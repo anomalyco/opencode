@@ -334,7 +334,7 @@ pub fn mcp_tool<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, c: &Call) -> El {
             .focus_default(p)
             .hover_group_focus()
             .hover_motion(HOVER_FADE, HOVER_FADE)
-            .on_press_tx(crate::disclosure::set::<S>(k, d.open(), id));
+            .on_press_tx(crate::disclosure::set::<S>(k, super::default_open(s, c), id));
     }
     let actions: Vec<El> = super::source_execute_code_action(s, p, cx.session, c)
         .into_iter()

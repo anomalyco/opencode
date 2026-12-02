@@ -238,7 +238,10 @@ fn call_row<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, id: &str, n: usize, call: 
 /// Script output row (`ExecuteOutputRow`).
 pub(crate) fn output_row<S: TimelineHost>(s: &S, p: &Pal, session: &str, id: &str, out: &str, flat: bool) -> El {
     let k = sub_key(id, "output");
+    // Shutting, the chevron and the row flip at once, while the output stays mounted under the
+    // row's clip: its height drops now so the fold springs from the press.
     let open = s.expanded().contains(&k);
+    let shutting = crate::disclosure::is_shutting(s, &k);
     let lines = out.split('\n').count();
     let mut line = row()
         .key(if flat { format!("output-row-{id}") } else { "output-row".into() })
@@ -262,14 +265,14 @@ pub(crate) fn output_row<S: TimelineHost>(s: &S, p: &Pal, session: &str, id: &st
         .child(text(opencode_i18n::t!("ui.tool.execute.output")).key("name").font(name_font).color(name_color))
         .child(text(opencode_i18n::plural!("ui.tool.execute.lines", lines)).key("args").font(TOOL_CODE).color(p.muted).group_color(p.text));
     let c = col().key(if flat { format!("script-output-{id}") } else { "output-item".into() }).w_full().child(line);
-    if open {
-        c.child(crate::disclosure::reveal(
-            s.knobs(),
-            col().key("output").w_full().pl(if flat { 0.0 } else { 20.0 }).mt(4.0).child(console(s, p, session, id, None, out)),
-        ))
-    } else {
-        c
+    if !open && !shutting {
+        return c;
     }
+    let body = crate::disclosure::reveal(
+        s.knobs(),
+        col().key("output").w_full().pl(if flat { 0.0 } else { 20.0 }).mt(4.0).child(console(s, p, session, id, None, out)),
+    );
+    c.child(if shutting { crate::disclosure::closing_holder(body) } else { body })
 }
 
 /// View code: a 20 pt ghost icon button (`timeline-next.css:557`, `script.tsx:66-76`) revealed

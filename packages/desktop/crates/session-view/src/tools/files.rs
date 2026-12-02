@@ -173,16 +173,18 @@ fn changed<'a>(c: &Call<'a>, f: &'a Value) -> Option<Entry<'a>> {
 /// rounded card separated by the small timeline gap (`timeline-next.css:76-94`, `opencode#67341`),
 /// open as Timeline detail's Edits say.
 pub fn group<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, calls: &[Call]) -> El {
-    group_with(s, p, cx, calls, s.timeline_detail().expanded(crate::detail::Category::Edit))
+    group_with(s, p, cx, calls, s.timeline_detail().expanded(crate::detail::Category::Edit), (usize::MAX, false))
 }
 
 /// [`group`] with each file shut until pressed, whatever Timeline detail says, as Changed files
-/// lists them (its `fileOpen` is only what was pressed).
-pub fn shut_group<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, calls: &[Call]) -> El {
-    group_with(s, p, cx, calls, false)
+/// lists them (its `fileOpen` is only what was pressed). Only the first `shown` files lay out;
+/// `closing` mounts the rest under a wrapper of no height, so a list springing shut falls from
+/// N files to `shown` rather than to none.
+pub fn shut_group<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, calls: &[Call], shown: usize, closing: bool) -> El {
+    group_with(s, p, cx, calls, false, (shown, closing))
 }
 
-fn group_with<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, calls: &[Call], open: bool) -> El {
+fn group_with<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, calls: &[Call], open: bool, split: (usize, bool)) -> El {
     let Some(first) = calls.first() else { return col() };
     let mut items: Vec<Item> = Vec::new();
     for e in calls.iter().flat_map(entries) {
@@ -204,14 +206,30 @@ fn group_with<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, calls: &[Call], open: bo
     }
     // Every changed file (direct edit or Code Mode script) renders as its own rounded card
     // separated by `rhythm::S` (`timeline-next.css:76-94`, `opencode#67341`).
-    let mut card = col().key("files").w_full().gap(crate::timeline::rhythm::S);
+    let (shown, closing) = split;
+    let shown = shown.min(items.len());
+    let mut visible = col().key("files-shown").w_full().gap(crate::timeline::rhythm::S);
+    let mut tail = col().key("files-tail").w_full().pt(crate::timeline::rhythm::S).gap(crate::timeline::rhythm::S);
+    let mut has_tail = false;
     let mut keyed: Vec<&str> = Vec::new();
     for (i, item) in items.iter().enumerate() {
         let owner = item.entries[0].call;
         // The first row a call shows carries its key, so opening the call from the host keeps it in view.
         let row_key = if keyed.contains(&owner.id) { format!("file-{}-{i}", first.id) } else { format!("tool-{}", owner.id) };
         keyed.push(owner.id);
-        card = card.child(file_item(s, p, cx, first.id, item, row_key, open));
+        let file = file_item(s, p, cx, first.id, item, row_key, open);
+        if i < shown {
+            visible = visible.child(file);
+        } else {
+            tail = tail.child(file);
+            has_tail = true;
+        }
+    }
+    // Outer column has no flex gap before `body_slot`, so a zero-height closing tail never
+    // leaves an extra gap that would jolt away when `Shutting` expires.
+    let mut card = col().key("files").w_full().child(visible);
+    if has_tail {
+        card = card.child(crate::disclosure::body_slot(tail, closing));
     }
     card
 }
@@ -243,7 +261,7 @@ fn file_item<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, group: &str, item: &Item,
     // File diffs open and close without animating their parent group's fold glide
     // (`packages/session-ui/src/timeline-next/tools/patch.tsx` `FileAccordionItem`,
     // `packages/ui/src/data-display/accordion/accordion.css`).
-    let toggle = || crate::disclosure::set_instant::<S>(k.clone(), open, row_key.clone());
+    let toggle = || crate::disclosure::set_instant::<S>(k.clone(), default_open, row_key.clone());
     // `apply-patch-file-info` (`patch.tsx:77-105`, `timeline-next.css:89-105`): the change counts
     // follow the file's name, and the grabber sits 4 pt closer to the right edge so its arrows
     // balance the file icon on the left.

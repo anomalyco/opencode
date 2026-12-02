@@ -70,13 +70,17 @@ fn quote<S: TimelineHost>(s: &S, p: &Pal, id: &str, i: usize, q: &Quote, pending
         return None;
     }
     let key = open_key(id, i);
+    // Shutting, the words clamp at once: the row's height drops on the press frame so its fold
+    // spring starts then, and the words stay painted under the row's clip.
+    let shutting = crate::disclosure::is_shutting(s, &key);
     let open = s.expanded().contains(&key);
     // A source's icon leads the quote, inline, so wrapped lines return to the bar
     // (`user-message-quotes.tsx:76`, `message-part.css:2058` `user-message-quote-icon`: 14 px in
     // icon-muted, 6 before the words). The clamp counts the lines with the icon's room taken.
     let glyph = crate::user_parts::source_glyph(q);
     let lines = laid_out_lines(quoted, width, glyph.is_some());
-    let expandable = open || lines > CLAMP;
+    // Shutting, it stays a button under the pointer so a press mid-fold springs it back open.
+    let expandable = open || shutting || lines > CLAMP;
     let ink = if pending { p.faint } else { p.muted };
     let mut words = text(quoted.to_owned()).key("text").font(BUBBLE).color(ink).wrap_anywhere();
     if let Some(glyph) = glyph {
@@ -89,7 +93,8 @@ fn quote<S: TimelineHost>(s: &S, p: &Pal, id: &str, i: usize, q: &Quote, pending
         words = words.inline_icon(0, mark);
     }
     let mut words = readable(p, words).dir_by_paragraph().shrink().min_w(0.0);
-    if !open {
+    let shutting = !open && crate::disclosure::is_shutting(s, &key);
+    if !open && !shutting {
         words = words.max_lines(CLAMP);
     }
     if !expandable {
@@ -111,9 +116,11 @@ fn quote<S: TimelineHost>(s: &S, p: &Pal, id: &str, i: usize, q: &Quote, pending
         .hover_motion(rune::Anim::INSTANT, rune::Anim::INSTANT)
         .instant_changes()
         .on_press_tx(move |s: &mut S, tx: &mut Tx| {
-            tx.instant();
-            crate::disclosure::toggle_expanded(s, &key);
-            tx.keep_on_screen(row_key.clone());
+            if crate::disclosure::press_fold(s, tx, &key, &row_key, &row_key, 0.0) {
+                // Opening at the timeline's end holds the prompt's top, so the quote grows
+                // below the line the reader pressed.
+                crate::disclosure::anchor_grow(s, tx, true, &row_key, &row_key);
+            }
         })
         .child(words.group_color(p.text));
     Some(behind_bar(p, pending, button, false))

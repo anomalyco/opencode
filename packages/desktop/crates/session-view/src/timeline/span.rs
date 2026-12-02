@@ -319,7 +319,7 @@ pub(super) fn project<S: TimelineHost>(s: &S, t: &Transcript, inp: &Inputs, rang
                 let interrupted = !inp.busy && (inp.stopped || crate::run_state::aborted(&t.messages[last]));
                 let sources = !inp.busy && open.reply.is_some_and(|i| super::parts::sources_of(s, t, i).is_some());
                 let footer = super::tail::lane_footer(text, open.reply.is_some(), interrupted, sources);
-                let lane_h = (tail + crate::working::LANE).max(footer) + crate::line_reveal::room(s);
+                let lane_h = (tail + crate::working::LANE).max(footer);
                 *pt = (*pt - (lane_h - footer).max(0.0)).max(0.0);
             }
         }
@@ -356,6 +356,15 @@ pub(super) fn project<S: TimelineHost>(s: &S, t: &Transcript, inp: &Inputs, rang
         let top = prompt_images(&mut out, &item.id, older, above);
         out.push(RowSpec { key: format!("u-{}", item.id), content: RowContent::Pending { id: item.id.clone(), pending_key, above, below, top, fold: fold(&item.id) }, streaming: false, under: 0.0, divider: None });
         prev = Some(&item.text);
+    }
+    if !pending.is_empty() {
+        out.push(RowSpec {
+            key: format!("pending-footer-{}", t.session),
+            content: RowContent::PendingFooter,
+            streaming: false,
+            under: 0.0,
+            divider: None,
+        });
     }
     dividers::pair_switches(t, &mut out);
     dividers::stack(t, &mut out);

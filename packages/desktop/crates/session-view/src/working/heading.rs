@@ -1,213 +1,32 @@
-//! Live thought summary heading extraction and reveal animation beside "Thinking".
-//!
-//! Matches Desktop's `reasoningHeading` (`packages/session-ui/src/timeline/projection.ts`) and
-//! `TextReveal` (`packages/ui/src/components/text-reveal.tsx`): while a thought streams shut,
-//! the trigger shows the latest completed heading (`**Heading**`, `# Heading`, `<h2>Heading</h2>`,
-//! or setext fallback) beside shimmering "Thinking" and animates each new heading smoothly in
-//! on `Live` tracks so server-driven streaming updates animate even on `Commit::Unprompted`.
+//! Live thought summary heading extraction and linear-masked vertical drum beside "Thinking".
 
-use std::cell::RefCell;
-use std::time::Duration;
-
-use rune::{Anim, Curve, Easing, El, Live, Spring, el, text};
+use opencode_ui::drum::Drum;
+use opencode_ui::roll::HEADING_STAGGER;
+use rune::El;
 
 use crate::TimelineHost;
 use crate::palette::Pal;
 use crate::style::UI;
 
-use super::{LINE, width};
-
-/// Outgoing heading fades out quickly while drifting downward, then the incoming heading drops
-/// into place from above through a soft top/bottom clip edge.
-const HEADING_OUT: f32 = 0.12;
-const HEADING_IN: f32 = 0.22;
-const HEADING_IN_HOLD: Duration = Duration::from_millis(40);
-const HEADING_SETTLE: f64 = 0.30;
-const HEADING_TRAVEL: f32 = 8.0;
-const HEADING_SPRING: Spring = Spring::new(0.26, 0.0);
-/// Bounded per-row animation slots so split panes can animate simultaneously without colliding.
-const MAX_SLOTS: usize = 4;
-
-/// Tracks animated thought-summary heading transitions keyed by thought disclosure key.
-#[derive(Default)]
-pub struct HeadingReveal {
-    slots: RefCell<Vec<Slot>>,
-}
-
-struct Slot {
-    key: String,
-    current: String,
-    outgoing: Option<String>,
-    started: Option<f64>,
-    in_opacity: Live<f32>,
-    in_offset: Live<[f32; 2]>,
-    out_opacity: Live<f32>,
-    out_offset: Live<[f32; 2]>,
-}
-
-/// Snapshot and live bindings returned for one build of a thought row's heading slot.
-pub struct HeadingFrame {
-    pub current: String,
-    pub outgoing: Option<String>,
-    pub in_opacity: rune::live::Binding<f32>,
-    pub in_offset: rune::live::Binding<[f32; 2]>,
-    pub out_opacity: rune::live::Binding<f32>,
-    pub out_offset: rune::live::Binding<[f32; 2]>,
-}
-
-impl Slot {
-    fn new(key: &str, heading: &str) -> Self {
-        Self {
-            key: key.to_owned(),
-            current: heading.to_owned(),
-            outgoing: None,
-            started: None,
-            in_opacity: Live::new(1.0),
-            in_offset: Live::new([0.0, 0.0]),
-            out_opacity: Live::new(0.0),
-            out_offset: Live::new([0.0, 0.0]),
-        }
-    }
-
-    fn snap(&mut self, heading: &str) {
-        self.current.clear();
-        self.current.push_str(heading);
-        self.outgoing = None;
-        self.started = None;
-        let _ = self.in_opacity.snap(1.0);
-        let _ = self.in_offset.snap([0.0, 0.0]);
-        let _ = self.out_opacity.snap(0.0);
-        let _ = self.out_offset.snap([0.0, 0.0]);
-    }
-
-    fn frame(&self) -> HeadingFrame {
-        HeadingFrame {
-            current: self.current.clone(),
-            outgoing: self.outgoing.clone(),
-            in_opacity: self.in_opacity.smooth_with(Anim::INSTANT).rest_with(Curve::tween(HEADING_IN, Easing::EASE_OUT)),
-            in_offset: self.in_offset.smooth_with(Anim::INSTANT).rest_with(HEADING_SPRING),
-            out_opacity: self.out_opacity.smooth_with(Anim::INSTANT).rest_with(Curve::ease_in_out(HEADING_OUT)),
-            out_offset: self.out_offset.smooth_with(Anim::INSTANT).rest_with(HEADING_SPRING),
-        }
-    }
-}
-
-impl HeadingReveal {
-    /// Records `heading` for thought row `key` at `now` on the app clock, pulsing `Live`
-    /// tracks when a new heading arrives unless `reduced` motion is active.
-    pub fn show(&self, key: &str, heading: &str, now: f64, reduced: bool) -> HeadingFrame {
-        let mut slots = self.slots.borrow_mut();
-        if let Some(pos) = slots.iter().position(|slot| slot.key == key) {
-            let slot = &mut slots[pos];
-            if reduced {
-                slot.snap(heading);
-            } else if slot.current != heading {
-                if heading.is_empty() {
-                    slot.snap("");
-                } else if slot.current.is_empty() {
-                    // First heading arriving on a streaming thought: drop and fade smoothly in.
-                    slot.current.push_str(heading);
-                    slot.outgoing = None;
-                    slot.started = Some(now);
-                    let _ = slot.in_opacity.pulse(0.0, 1.0, Duration::ZERO);
-                    let _ = slot.in_offset.pulse([0.0, -HEADING_TRAVEL], [0.0, 0.0], Duration::ZERO);
-                    let _ = slot.out_opacity.snap(0.0);
-                    let _ = slot.out_offset.snap([0.0, 0.0]);
-                } else if slot.outgoing.is_some()
-                    && slot.started.is_some_and(|t0| now - t0 < HEADING_IN_HOLD.as_secs_f64())
-                {
-                    slot.current.clear();
-                    slot.current.push_str(heading);
-                } else {
-                    let (alpha, y0) = match slot.outgoing.as_ref().and(slot.started) {
-                        Some(t0) => {
-                            let dt = (now - t0).max(0.0) as f32;
-                            let t = ((dt - HEADING_IN_HOLD.as_secs_f32()) / HEADING_IN).clamp(0.0, 1.0);
-                            (Easing::EASE_OUT.eval(t), HEADING_SPRING.sample(-HEADING_TRAVEL, 0.0, 0.0, dt).0)
-                        }
-                        None => (1.0, 0.0),
-                    };
-                    slot.outgoing = Some(std::mem::replace(&mut slot.current, heading.to_owned()));
-                    slot.started = Some(now);
-                    let _ = slot.in_opacity.pulse(0.0, 1.0, HEADING_IN_HOLD);
-                    let _ = slot.in_offset.pulse([0.0, -HEADING_TRAVEL], [0.0, 0.0], Duration::ZERO);
-                    let _ = slot.out_opacity.pulse(alpha, 0.0, Duration::ZERO);
-                    let _ = slot.out_offset.pulse([0.0, y0], [0.0, HEADING_TRAVEL], Duration::ZERO);
-                }
-            }
-            return slot.frame();
-        }
-        if slots.len() >= MAX_SLOTS {
-            let evict = slots.iter().position(|slot| slot.outgoing.is_none()).unwrap_or(0);
-            slots.remove(evict);
-        }
-        let slot = Slot::new(key, heading);
-        let frame = slot.frame();
-        slots.push(slot);
-        frame
-    }
-
-    pub(super) fn leaving_until(&self) -> Option<f64> {
-        self.slots
-            .borrow()
-            .iter()
-            .filter_map(|slot| slot.outgoing.as_ref().and(slot.started).map(|t0| t0 + HEADING_SETTLE))
-            .reduce(f64::min)
-    }
-
-    pub(super) fn settle(&mut self, now: f64) -> bool {
-        let mut settled = false;
-        for slot in self.slots.get_mut() {
-            if slot.started.is_some_and(|t0| now >= t0 + HEADING_SETTLE) {
-                if slot.outgoing.take().is_some() {
-                    settled = true;
-                }
-                slot.started = None;
-            }
-        }
-        settled
-    }
-}
-
-/// Renders the animated thought-summary heading beside shimmering "Thinking": sizes to the
-/// heading's natural width while short (keeping the chevron right after it) and shrinks with a
-/// trailing fade when wider than the trigger row.
+/// Renders the thought-summary heading beside shimmering "Thinking" in a unified linear-masked
+/// vertical drum (`Drum`), with `lead` leading gap opening/closing smoothly with the cell.
 pub fn heading_row<S: TimelineHost>(s: &S, p: &Pal, key: &str, heading: &str) -> El {
-    let f = s.working_state().fades.heading.show(key, heading, s.clock(), s.reduced_motion());
-    let pad = 4.0;
-    let slot_w = width(&f.current).max(f.outgoing.as_deref().map_or(0.0, width));
-    let prev = f.outgoing.unwrap_or_default();
-    let out = rune::row()
-        .key("out")
-        .pin(Some(0.0), Some(0.0), Some(0.0), None)
-        .h(LINE)
-        .center_y()
-        .child(text(prev).key("a").font(UI).color(p.muted).shrink().min_w(0.0).truncate_fade())
-        .live_offset(f.out_offset)
-        .live_opacity(f.out_opacity);
-    let incoming = rune::row()
-        .key("in")
-        .pin(Some(0.0), Some(0.0), Some(0.0), None)
-        .h(LINE)
-        .center_y()
-        .child(text(f.current).key("a").font(UI).color(p.muted).shrink().min_w(0.0).truncate_fade())
-        .live_offset(f.in_offset)
-        .live_opacity(f.in_opacity);
-    let inner = el().key("slot").w_full().min_w(0.0).h(LINE).child(out).child(incoming);
-    rune::row()
-        .key("heading")
-        .w(slot_w)
-        .width_leads()
-        .shrink()
-        .min_w(0.0)
-        .h(LINE + 2.0 * pad)
-        .py(pad)
-        .mt(-pad)
-        .mb(-pad)
-        .clip_fade(0.0, pad, 0.0, pad)
-        .motion(HEADING_SPRING)
-        .child(inner)
+    heading_row_with(s, p, key, heading, 0.0, 0.0)
 }
+
+/// Like [`heading_row`], with a leading gap (`lead`) that opens/closes with the cell and an
+/// optional stagger delay when entering alongside `Working -> Thinking`.
+pub fn heading_row_with<S: TimelineHost>(s: &S, p: &Pal, key: &str, heading: &str, lead: f32, delay: f32) -> El {
+    Drum::new(format!("heading/{key}"), heading, UI, p.muted)
+        .lead(lead)
+        .delay(delay)
+        .shrink(true)
+        .reduced(s.reduced_motion())
+        .build()
+}
+
+/// Stagger delay when a heading enters on the same frame as `Working -> Thinking`.
+pub const STAGGER: f32 = HEADING_STAGGER;
 
 /// Extracts the latest completed heading from a streaming reasoning body, matching Desktop's
 /// `reasoningHeading` (`packages/session-ui/src/timeline/projection.ts`): picks the latest by

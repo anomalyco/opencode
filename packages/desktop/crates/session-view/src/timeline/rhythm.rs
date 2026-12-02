@@ -122,14 +122,32 @@ pub(crate) fn prose_top_inset(body: &str) -> f32 {
 /// Bottom half-leading of `body`'s last line in points when it ends in text (rather than a
 /// fenced block, table, rule, or image), matching `text-box: trim-both text` (`timeline-next.css:425-428`).
 pub(crate) fn prose_bottom_trim(body: &str) -> f32 {
-    let last = body.trim().lines().next_back().unwrap_or("").trim();
+    let trimmed = body.trim();
+    let last = trimmed.lines().next_back().unwrap_or("").trim();
     if last.is_empty()
         || last.ends_with("```")
         || last.ends_with("~~~")
-        || (last.starts_with('|') && last.ends_with('|'))
+        || last.starts_with('|')
         || matches!(last, "---" | "***" | "___")
         || (last.starts_with("![") && last.ends_with(')'))
     {
+        return 0.0;
+    }
+    // Streaming inside an unclosed fenced block: the final rendered block is a code card, not prose.
+    let mut open_fence: Option<u8> = None;
+    for line in trimmed.lines() {
+        let l = line.trim_start();
+        if let Some(mark) = open_fence {
+            if (mark == b'`' && l.starts_with("```")) || (mark == b'~' && l.starts_with("~~~")) {
+                open_fence = None;
+            }
+        } else if l.starts_with("```") {
+            open_fence = Some(b'`');
+        } else if l.starts_with("~~~") {
+            open_fence = Some(b'~');
+        }
+    }
+    if open_fence.is_some() {
         return 0.0;
     }
     line_insets(atx_heading(last).unwrap_or(crate::style::MD)).1
@@ -298,10 +316,9 @@ pub(super) fn top_of(row: &mut RowContent) -> Option<&mut f32> {
     }
 }
 
-/// Extra bottom tail room past the 36 pt Working lane: constant `0.0` under any agent output
-/// (lines and prose alike) so Working never bobs up and down as tools and prose alternate;
-/// `L - S` only right under a prompt before the turn's first output arrives.
-pub(super) fn tail_extra(t: &Transcript, rows: &[RowSpec]) -> f32 {
-    let Some(prev) = rows.iter().rev().find_map(|r| edges_of(t, &r.content)) else { return 0.0 };
-    if prev.who == Who::User { L - S } else { 0.0 }
+/// Extra bottom tail room past the 36 pt Working lane: constant `0.0` everywhere so the
+/// active tail lane never shrinks backwards by `L - S` when the first assistant line arrives
+/// (the prompt bubble's own `meta-room` already gives `Working` full `L` clearance below it).
+pub(super) fn tail_extra(_t: &Transcript, _rows: &[RowSpec]) -> f32 {
+    0.0
 }

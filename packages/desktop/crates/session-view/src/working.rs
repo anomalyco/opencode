@@ -17,8 +17,8 @@ use std::collections::HashMap;
 
 mod fade;
 mod heading;
-pub use fade::{Fade, Fades, WordMorph};
-pub use heading::{HeadingReveal, heading_row, reasoning_heading};
+pub use fade::{Fade, Fades};
+pub use heading::{STAGGER as HEADING_STAGGER, heading_row, heading_row_with, reasoning_heading};
 
 use rune::color::{hex, srgb_decode, srgb_encode};
 use rune::{Color, Easing, El, LoopSpec, TextStyle, el, text};
@@ -31,6 +31,24 @@ use crate::knobs::{
 };
 use crate::palette::Pal;
 use crate::style::UI;
+
+/// Explicit turn-end handoff state machine synchronizing `Working -> Copy` with the streaming
+/// reply row's `GrowTrack` visual landing (`El::on_growth_settled`), capped at 280 ms.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub enum Handoff {
+    #[default]
+    Idle,
+    /// Turn is actively running or Adaptive Drip is still draining buffered bytes.
+    Active { session: String, run_key: String, saw_reply: bool },
+    /// Server & Drip finished; waiting for `El::on_growth_settled` (max 280 ms safety cap) so
+    /// `Working -> Copy` runs on a completely still frame.
+    Settling { session: String, run_key: String, deadline: f64 },
+    /// Visual ink landed (or unpinned / Esc / Reduced Motion / tool-only bypassed settling).
+    Settled { session: String, run_key: String },
+}
+
+/// Hard upper bound (seconds) waiting for `El::on_growth_settled` before releasing `Copy`.
+const SETTLE_CAP: f64 = 0.28;
 
 #[derive(Default)]
 pub struct Working {
@@ -47,6 +65,11 @@ pub struct Working {
     pub fades: Fades,
     /// "Waiting for shell" holding after its call returned.
     hold: Hold,
+    /// Synchronized turn-end handoff state for the active session's last lane.
+    handoff: Handoff,
+    /// Last live activity seen on the active session while settling, so `Handoff::Settling`
+    /// never flashes `"Working"` during the 280 ms settle window.
+    last_activity: Option<(String, LiveActivity)>,
 }
 
 /// How long "Waiting for shell" or Thinking holds once the run drops back to plain Working:
@@ -116,6 +139,9 @@ pub enum Waiting {
 /// whose subagents still run stays live under it (`TimelineHost::is_session_live`), where Working
 /// read as the model thinking while nothing in the session itself ran.
 pub fn status<S: TimelineHost>(s: &S, session: &str, run: SessionRunState) -> &'static str {
+    if !run.is_running() {
+        return words_of(s, run);
+    }
     match &s.working_state().hold {
         Hold::Holding { session: at, words, .. } if at == session => words,
         _ => words_of(s, run),
@@ -146,6 +172,39 @@ pub fn thinking<S: TimelineHost>(s: &S, session: &str) -> bool {
     s.with_transcript(session, |t| crate::turns::ends_in_thought(&t.messages[..t.visible_len(revert)])) == Some(true)
 }
 
+/// Latest completed reasoning heading for the active live thinking turn, shown beside `Thinking`
+/// inside the unified status lane (`tail::status_row`).
+pub fn live_thought_heading<S: TimelineHost>(s: &S, session: &str) -> Option<(String, String)> {
+    let detail = s.timeline_detail();
+    if detail.placement(crate::detail::Category::Thinking) != crate::detail::Placement::Grouped {
+        return None;
+    }
+    let revert = s.session_revert(session);
+    s.with_transcript(session, |t| {
+        let vis = &t.messages[..t.visible_len(revert)];
+        for m in vis.iter().rev() {
+            match m {
+                opencode_kit::model::Message::Assistant(a) => {
+                    for part in a.parts.iter().rev() {
+                        if let opencode_kit::model::Part::Reasoning { text, .. } = part
+                            && let Some(h) = reasoning_heading(text)
+                        {
+                            return Some((format!("status-thought-{session}"), h));
+                        }
+                        if matches!(part, opencode_kit::model::Part::Text { text } if !text.trim().is_empty()) {
+                            return None;
+                        }
+                    }
+                }
+                opencode_kit::model::Message::Notice(n) if n.kind == opencode_kit::model::NoticeKind::Idle => continue,
+                _ => return None,
+            }
+        }
+        None
+    })
+    .flatten()
+}
+
 impl Working {
     pub fn label(&self) -> &'static str {
         self.label.unwrap_or(opencode_i18n::t!("session.timeline.status.working"))
@@ -162,6 +221,54 @@ impl Working {
         }
         self.label = Some(label);
     }
+    /// True while `(session, run_key)` is waiting on `El::on_growth_settled` after stream end.
+    pub fn is_settling(&self, session: &str, run_key: &str) -> bool {
+        matches!(&self.handoff, Handoff::Settling { session: s, run_key: r, .. } if s == session && r == run_key)
+    }
+    /// Last live activity seen for `session`, preserved across `Handoff::Settling`.
+    pub fn settling_activity(&self, session: &str) -> Option<LiveActivity> {
+        self.last_activity.as_ref().and_then(|(s, a)| (s == session).then_some(*a))
+    }
+}
+
+/// Called from `El::on_growth_settled_tx` on the exact frame a streaming reply row's `GrowTrack`
+/// finishes landing and its bottom feather reaches 0. Releases `Handoff::Settling -> Settled`.
+pub fn on_growth_settled<S: TimelineHost>(s: &mut S, tx: &mut rune::Tx) {
+    let should_release = matches!(s.working_state().handoff, Handoff::Settling { .. });
+    if !should_release {
+        return;
+    }
+    let w = s.working_state_mut();
+    if let Handoff::Settling { session, run_key, .. } = std::mem::take(&mut w.handoff) {
+        w.handoff = Handoff::Settled { session, run_key };
+        tx.wake_after(std::time::Duration::from_secs_f64(f64::from(fade::FADE_OUT)));
+    }
+}
+
+/// Active turn's `(run_key, reply_id, has_prose)` for synchronizing `Handoff` in `working::sync`.
+fn active_turn_info<S: TimelineHost>(s: &S, session: &str) -> Option<(String, Option<String>, bool)> {
+    let revert = s.session_revert(session);
+    s.with_transcript(session, |t| {
+        let vis = &t.messages[..t.visible_len(revert)];
+        let last_user = vis.iter().rposition(|m| matches!(m, opencode_kit::model::Message::User { .. }))?;
+        let idle = vis[..last_user]
+            .iter()
+            .rposition(|m| matches!(m, opencode_kit::model::Message::Notice(n) if n.kind == opencode_kit::model::NoticeKind::Idle))
+            .map_or(0, |i| i + 1);
+        let run_start = (idle..=last_user).find(|&i| matches!(vis[i], opencode_kit::model::Message::User { .. })).unwrap_or(last_user);
+        let run_key = vis[run_start].id().to_owned();
+        let reply_id = vis[last_user + 1..].iter().rev().find_map(|m| match m {
+            opencode_kit::model::Message::Assistant(a)
+                if a.parts.iter().any(|p| matches!(p, opencode_kit::model::Part::Text { text } if !text.trim().is_empty())) =>
+            {
+                Some(a.id.clone())
+            }
+            _ => None,
+        });
+        let has_prose = reply_id.is_some();
+        Some((run_key, reply_id, has_prose))
+    })
+    .flatten()
 }
 
 /// After the frame's events: starts the clock of each run that began and drops those that
@@ -173,17 +280,63 @@ pub fn sync<S: TimelineHost>(s: &mut S, tx: &mut rune::Tx) -> bool {
     // words as they were, no finishing pass over and no fade out, nothing below changes, so
     // the state isn't written (a write marks it changed for every view that reads it).
     let clock = s.clock();
-    let raw = s.active_session_id().filter(|id| s.is_session_live(id)).and_then(|id| {
+    let active_sid = s.active_session_id().map(str::to_owned);
+    let turn_info = active_sid.as_deref().and_then(|id| active_turn_info(s, id));
+    let active_live = active_sid.as_deref().is_some_and(|id| s.is_session_live(id));
+    let active_draining = active_sid.as_deref().zip(turn_info.as_ref().and_then(|(_, r, _)| r.as_deref()))
+        .is_some_and(|(id, mid)| s.line_hold().is_draining(id, mid));
+    let active_has_prose = turn_info.as_ref().is_some_and(|(_, _, p)| *p);
+    let raw = s.active_session_id().filter(|id| s.is_session_live(id)).map(|id| {
         let run = s.run_state(id);
-        // While the turn ends in thoughts, the live thought row stands in for the status lane, so
-        // the status line never shows or holds "Thinking".
-        (run.activity() != Some(LiveActivity::Thinking)).then(|| (id, words_of(s, run)))
+        (id, words_of(s, run))
     });
     let w = s.working_state();
-    let (hold, held) = hold_step(&w.hold, HoldSeen { raw, shown: w.shown.as_ref().map(|(id, x)| (id.as_str(), *x)), now: clock });
+    let (mut hold, mut held) = hold_step(&w.hold, HoldSeen { raw, shown: w.shown.as_ref().map(|(id, x)| (id.as_str(), *x)), now: clock });
+    // Clear "Waiting for shell" hold immediately once prose streams or the run stops.
+    if active_has_prose && matches!(hold, Hold::Holding { .. }) && raw.is_some_and(|(_, w)| w == opencode_i18n::t!("session.timeline.status.working")) {
+        hold = Hold::Steady;
+        held = raw.map(|(_, w)| w);
+    }
+    let next_handoff = match (&w.handoff, active_sid.as_deref(), turn_info.as_ref()) {
+        (_, Some(sid), Some((rk, _, has_prose))) if active_live || active_draining => {
+            Handoff::Active { session: sid.to_owned(), run_key: rk.clone(), saw_reply: *has_prose }
+        }
+        (Handoff::Active { session, run_key, saw_reply }, Some(sid), Some((rk, _, has_prose)))
+            if session == sid && run_key == rk =>
+        {
+            let pinned = s.ends().at_end(sid);
+            let stopped = s.is_session_stopped(sid);
+            let reduced = s.reduced_motion();
+            if (*saw_reply || *has_prose) && pinned && !stopped && !reduced {
+                Handoff::Settling { session: sid.to_owned(), run_key: rk.clone(), deadline: clock + SETTLE_CAP }
+            } else {
+                Handoff::Settled { session: sid.to_owned(), run_key: rk.clone() }
+            }
+        }
+        (Handoff::Settling { session, run_key, deadline }, Some(sid), Some((rk, _, _)))
+            if session == sid && run_key == rk =>
+        {
+            if clock >= *deadline || !s.ends().at_end(sid) || s.is_session_stopped(sid) || s.reduced_motion() {
+                Handoff::Settled { session: sid.to_owned(), run_key: rk.clone() }
+            } else {
+                w.handoff.clone()
+            }
+        }
+        (Handoff::Settled { session, run_key }, Some(sid), Some((rk, _, _)))
+            if session == sid && run_key == rk =>
+        {
+            w.handoff.clone()
+        }
+        _ => Handoff::Idle,
+    };
     let words = raw.zip(held).map(|((id, _), words)| (id, words));
     let same_words = w.shown.as_ref().map(|(a, x)| (a.as_str(), *x)) == words;
-    let mut quiet = same_words && hold == w.hold && !w.fades.due(clock) && pass_end(s, w).is_none_or(|end| clock < end) && w.since.keys().all(|id| s.is_session_live(id));
+    let mut quiet = same_words
+        && hold == w.hold
+        && next_handoff == w.handoff
+        && !w.fades.due(clock)
+        && pass_end(s, w).is_none_or(|end| clock < end)
+        && w.since.keys().all(|id| s.is_session_live(id));
     if quiet {
         s.for_each_tracked_session(|id| quiet &= w.since.contains_key(id) || !s.is_session_live(id));
     }
@@ -198,10 +351,29 @@ pub fn sync<S: TimelineHost>(s: &mut S, tx: &mut rune::Tx) -> bool {
         _ => None,
     };
     let shown = words.map(|(id, words)| (id.to_owned(), words));
+    let live_activity = active_sid.as_deref().filter(|id| s.is_session_live(id)).and_then(|id| s.run_state(id).activity());
     let mut working = std::mem::take(s.working_state_mut());
-    let mut changed = working.shown != shown || working.fades.settle(clock);
+    let handoff_changed = working.handoff != next_handoff;
+    let words_changed = working.shown != shown;
+    let mut changed = words_changed || handoff_changed || working.fades.settle(clock);
+    if let (Some(sid), Some(act)) = (active_sid.as_deref(), live_activity) {
+        working.last_activity = Some((sid.to_owned(), act));
+    } else if matches!(next_handoff, Handoff::Idle | Handoff::Settled { .. }) {
+        working.last_activity = None;
+    }
     working.shown = shown;
     working.hold = hold;
+    working.handoff = next_handoff;
+    // Advance fades in background when a turn settles while scrolled offscreen so scrolling back
+    // never replays a stale Working -> Copy transition.
+    if handoff_changed
+        && let Handoff::Settled { ref session, ref run_key } = working.handoff
+        && !s.ends().at_end(session)
+    {
+        let tk = format!("{session}\u{0}{run_key}");
+        working.fades.working.show(&tk, false, clock, true);
+        working.fades.footer.show(&tk, active_has_prose, clock, true);
+    }
     if let Some(old) = relabel {
         working.relabeled = Relabel::Finishing { old, at: clock };
     }
@@ -250,7 +422,11 @@ fn arm<S: TimelineHost>(s: &S, clock: f64, tx: &mut rune::Tx) {
         Hold::Holding { until, .. } => Some(until),
         Hold::Steady => None,
     };
-    let due = [w.fades.leaving_until(), pass_end(s, w), hold].into_iter().flatten().fold(f64::INFINITY, f64::min);
+    let settle = match w.handoff {
+        Handoff::Settling { deadline, .. } => Some(deadline),
+        _ => None,
+    };
+    let due = [w.fades.leaving_until(), pass_end(s, w), hold, settle].into_iter().flatten().fold(f64::INFINITY, f64::min);
     if due.is_finite() {
         tx.wake_after(std::time::Duration::from_secs_f64((due - clock).max(0.0)));
     }
@@ -259,44 +435,16 @@ fn arm<S: TimelineHost>(s: &S, clock: f64, tx: &mut rune::Tx) {
 /// The label alone, as wide as its `words`, as Desktop's Working is. Hidden, it is drawn still:
 /// its loops would keep waking frames. On the active session's last lane (`morph`) new words
 /// take its one slot once the old are out ([`WordMorph`]), so it changes width only out of sight.
-pub fn row<S: TimelineHost>(s: &S, p: &Pal, session: &str, live: bool, words: &'static str, morph: Option<(&WordMorph, &str, bool)>) -> El {
+pub fn row<S: TimelineHost>(s: &S, p: &Pal, session: &str, live: bool, words: &'static str, drum_key: Option<&str>) -> El {
     let reduced = s.reduced_motion();
-    let (current, outgoing) = match morph {
-        Some((m, key, active)) => m.show(key, words, active, s.clock(), reduced),
-        None => (words, None),
-    };
     let on = live && !reduced;
-    let incoming = label(s, p, session, on, current);
-    let Some((m, _, _)) = morph else {
-        return rune::row().w(width(current)).h(LINE).center_y().child(incoming);
+    let Some(key) = drum_key else {
+        return rune::row().w(width(words)).h(LINE).center_y().child(label(s, p, session, on, words));
     };
-    let pad = 4.0;
-    let slot_w = width(current).max(outgoing.map_or(0.0, width));
-    let prev = outgoing.unwrap_or("");
-    let out = rune::row()
-        .key("out")
-        .w(if prev.is_empty() { 0.0 } else { width(prev) })
-        .h(LINE)
-        .child(if prev.is_empty() { text("").key("a").font(UI) } else { label(s, p, session, on, prev) })
-        .absolute(0.0, 0.0)
-        .live_offset(m.out_offset())
-        .live_opacity(m.out_opacity());
-    let inner = el()
-        .key("slot")
-        .w(slot_w)
-        .h(LINE)
-        .child(out)
-        .child(incoming.absolute(0.0, 0.0).live_offset(m.in_offset()).live_opacity(m.in_opacity()));
-    rune::row()
-        .w(slot_w)
-        .width_leads()
-        .h(LINE + 2.0 * pad)
-        .py(pad)
-        .mt(-pad)
-        .mb(-pad)
-        .clip_fade(0.0, pad, 0.0, pad)
-        .motion(fade::ROLL_SPRING)
-        .child(inner)
+    opencode_ui::drum::Drum::new(format!("status/{key}"), words, UI, p.muted)
+        .reduced(reduced)
+        .face(&|w, _is_live| label_str(s, p, session, on, w))
+        .build()
 }
 
 /// Desktop's Working lane under a turn (`h-9 pt-3`): its row is the bottom 24 of 36.
@@ -325,22 +473,22 @@ pub fn width(label: &str) -> f32 {
 }
 
 fn label<S: TimelineHost>(s: &S, p: &Pal, session: &str, on: bool, words: &'static str) -> El {
+    label_str(s, p, session, on, words)
+}
+
+fn label_str<S: TimelineHost>(s: &S, p: &Pal, session: &str, on: bool, words: &str) -> El {
     let (weak, strong) = colors(p);
-    // Under reduced motion official inherits `[data-slot="timeline-status-label"]`'s muted ink
-    // (`timeline-next.css:566`, `packages/ui/src/typography/text-shimmer/text-shimmer.css:135-147`),
-    // not shimmer's faint base color.
     let ink = if on { weak } else { p.muted };
-    // One text node: the sheen over it stays the same node, so its loops keep their phase across
-    // a change of words.
-    let base = rune::row().key("label").w_full().h(LINE).child(text(words).key("a").font(UI).color(ink));
-    if !on {
+    let base = rune::row().key("label").w_full().h(LINE).child(text(words.to_owned()).key("a").font(UI).color(ink));
+    if !on || words.is_empty() {
         return base;
     }
     let clock = s.clock();
     let run = Run { since: s.working_state().since.get(session).copied().unwrap_or(clock), now: clock };
     let lit = weak.mix(strong, s.knobs().get(&WORKING_INTENSITY));
     let w = width(words);
-    let mut b = band(s, w);
+    let waiting = words == opencode_i18n::t!("session.timeline.status.waitingShell");
+    let mut b = band_for(s, w, if waiting { 190.0 } else { s.knobs().get(&WORKING_SPEED) });
     // The sweep's finishing pass is the active session's (`sync`): another session drawn
     // beside it keeps its own rhythm. The pass carries on over the words the slot shows now,
     // never the words it showed before.
@@ -399,10 +547,14 @@ pub struct Band {
 /// The sweep over a label `w` wide. The band leaves the label entirely before it comes round;
 /// a pause is more travel past the end, out of sight.
 pub fn band<S: TimelineHost>(s: &S, w: f32) -> Band {
+    band_for(s, w, s.knobs().get(&WORKING_SPEED))
+}
+
+fn band_for<S: TimelineHost>(s: &S, w: f32, speed: f32) -> Band {
     let k = s.knobs();
     let width = (if k.get(&WORKING_UNIT) > 0.5 { w * k.get(&WORKING_BAND) / 100.0 } else { k.get(&WORKING_BAND) }).max(4.0);
     let span = w + width;
-    let pass = if k.get(&WORKING_PACE) > 0.5 { f64::from(span / k.get(&WORKING_SPEED)) } else { secs(k, &WORKING_PERIOD) };
+    let pass = if k.get(&WORKING_PACE) > 0.5 { f64::from(span / speed.max(20.0)) } else { secs(k, &WORKING_PERIOD) };
     let period = pass + secs(k, &WORKING_PAUSE);
     let soft = k.get(&WORKING_SOFTNESS) * width / 2.0;
     let x0 = -width;

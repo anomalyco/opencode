@@ -40,12 +40,14 @@ pub fn shell<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, c: &Call) -> El {
             .on_press_tx(move |s:&mut S,tx| if partial {if let Some(value)=super::raw_output(s,&session,&id){tx.copy(value);}} else {s.save_tool_output(&session,&id,tx)})
             .child(text(save).font(crate::style::UI_MED).color(p.text));
         let summary = row().key("size").w_full().gap(8.0).center_y().child(text(label).font(crate::style::UI).color(p.muted).wrap()).child(action);
-        let mut card=col().key("large-output").w_full().padding(12.0).gap(4.0).fill(p.bg_base).child(summary);
-        if d.open() {
+        let mut card=col().key("large-output").w_full().padding(12.0).fill(p.bg_base).child(summary);
+        if d.mounted() {
             let head=super::plain::clean(first);
             let tail=super::plain::clean(last);
-            let excerpt = readable(p,text(format!("{head}\n…\n{tail}")).font(TOOL_CODE).color(p.muted).wrap_anywhere()).key("excerpt").w_full();
-            card=card.child(crate::disclosure::reveal(s.knobs(),excerpt));
+            let excerpt = readable(p,text(format!("{head}\n…\n{tail}")).font(TOOL_CODE).color(p.muted).wrap_anywhere()).key("excerpt").w_full().pt(4.0);
+            // The size and its action stay; only the excerpt folds away, with top padding inside
+            // the slot so a zero-height closing wrapper leaves no flex gap behind.
+            card=card.child(crate::disclosure::body_slot(crate::disclosure::reveal(s.knobs(),excerpt), d.shutting));
         }
         return col().w_full().child(trigger(s,p,cx,c,d,t,Press::Toggle(super::key(c.id)),None)).child(card);
     }

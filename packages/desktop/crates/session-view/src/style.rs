@@ -53,6 +53,11 @@ pub fn reasoning<S: TimelineHost>(s: &S, p: &Pal, key: &str, parts: &[ThoughtPar
 #[allow(clippy::too_many_arguments)]
 pub fn reasoning_at<S: TimelineHost>(s: &S, p: &Pal, key: &str, parts: &[ThoughtPart], secs: Option<i64>, thinking: bool, open: bool, fade: f32, sticky: f32) -> El {
     let streaming = thinking;
+    // What it shows untouched: Timeline detail's Thinking setting while the model writes one.
+    let default_open = thinking && s.timeline_detail().expanded(crate::detail::Category::Thinking);
+    // Shutting, the thought stays mounted under the row's clip while its height folds away;
+    // `open` stays as the press sees it, so a press mid-fold springs it back (never a snap).
+    let closing = crate::disclosure::is_shutting(s, key);
     // `hideDetails={props.parts.every((part) => !part.text.trim())}` (`thought.tsx:50`).
     let has_details = parts.iter().any(|part| !part.body.trim().is_empty());
     let title = if streaming { crate::working::shimmer(s, p, opencode_i18n::t!("ui.sessionTurn.status.thinking"), UI, 0.0) } else { text(opencode_i18n::t!("ui.message.thought")).font(UI).color(p.muted) };
@@ -62,14 +67,7 @@ pub fn reasoning_at<S: TimelineHost>(s: &S, p: &Pal, key: &str, parts: &[Thought
     let latest_heading = streaming
         .then(|| parts.iter().rev().find_map(|part| crate::working::reasoning_heading(part.body)))
         .flatten();
-    if streaming && (open || latest_heading.is_none()) {
-        let _ = s.working_state().fades.heading.show(
-            key,
-            latest_heading.as_deref().unwrap_or(""),
-            s.clock(),
-            open || s.reduced_motion(),
-        );
-    }
+
     let heading = (!open).then_some(latest_heading).flatten();
     let duration = (!streaming).then_some(secs).flatten().map(|secs| crate::turns::elapsed(secs * 1000));
     let label = match (streaming, heading.as_deref(), duration.as_deref()) {
@@ -110,7 +108,7 @@ pub fn reasoning_at<S: TimelineHost>(s: &S, p: &Pal, key: &str, parts: &[Thought
             .hover_group_focus()
             // The triangle fades in under the pointer or keyboard focus (`collapsible.css:26-29`).
             .hover_motion(HOVER_FADE, HOVER_FADE)
-            .on_press_tx(crate::disclosure::set::<S>(key.to_owned(), open, hold.clone()))
+            .on_press_tx(crate::disclosure::set::<S>(key.to_owned(), default_open, hold.clone()))
             .child(if open || hover_none() { a } else { a.group_opacity(0.0, 1.0) })
     } else {
         trigger.role("group")
@@ -122,12 +120,12 @@ pub fn reasoning_at<S: TimelineHost>(s: &S, p: &Pal, key: &str, parts: &[Thought
     if has_details {
         head = head.fill(p.bg_base);
     }
-    if open && has_details {
+    if (open || closing) && has_details {
         let soft = rune::Shadow { y: 10.0, blur: 20.0, color: p.bg_base, ..Default::default() };
         head = head.sticky_top(sticky).stuck_shadow(soft);
     }
     let mut c = col().w_full().child(head);
-    if open && has_details {
+    if (open || closing) && has_details {
         let md = |part: &ThoughtPart| {
             let style = markdown_style(p, p.muted, content_w() - 48.0).body_font(THOUGHT).heading_font(1, THOUGHT).heading_font(2, THOUGHT).heading_font(3, THOUGHT).heading_font(4, THOUGHT);
             // Finished thoughts skip per-paragraph word reveal; only a live streaming part fades
@@ -143,15 +141,18 @@ pub fn reasoning_at<S: TimelineHost>(s: &S, p: &Pal, key: &str, parts: &[Thought
                 parts.iter().enumerate().filter(|(_, part)| part.streaming || !part.body.trim().is_empty()).map(|(i, part)| col().key(format!("part-{i}")).w_full().child(md(part))),
             ),
         };
-        // Fade the whole expanded thinking section in as a single unit while layout and collapse
-        // still snap under `disclosure::set`'s `tx.instant()`.
+        // The whole expanded thought fades in as one section while its height folds open on the
+        // fold's spring (`disclosure::set`, 0.20 s): a 0.12 s fade lands under the height's edge
+        // rather than trailing it (#1858).
         let fade_in = rune::Transition::asymmetric(rune::Transition::opacity(), rune::Transition::none())
-            .springs(rune::SpringPair::new(crate::disclosure::fold(s.knobs()), rune::Spring::NONE));
-        c = c.child(
-            nested_collapsible(p, NESTED_GAP, body, crate::disclosure::set::<S>(key.to_owned(), true, hold))
-                .transition(fade_in)
-                .enter_in_instant(),
-        );
+            .springs(rune::SpringPair::new(rune::Spring::new(0.12, 0.0), rune::Spring::NONE));
+        let section = nested_collapsible(p, NESTED_GAP, body, crate::disclosure::collapse::<S>(key.to_owned(), default_open, hold));
+        // Opening fades the whole section in as it folds open; shutting skips the fade, so nothing
+        // replays it. The section keeps one wrapper open and closing alike: only its height
+        // drops on the press frame (its words stay painted under the row's clip), never its
+        // place in the tree, which would remount it mid-shut.
+        let section = if closing { section } else { section.transition(fade_in).enter_in_instant() };
+        c = c.child(crate::disclosure::body_slot(section, closing));
     }
     c
 }

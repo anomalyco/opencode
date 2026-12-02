@@ -283,9 +283,8 @@ impl App {
                     || e.done.queued_delivery
                     // A delivered steer's Pending fades as its prompt lands.
                     || e.done.steer_delivery
-                    || (ty == "session.text.delta" && e.done.transcript && self.opens_text_block(id, &e.data))
                     || (e.done.transcript
-                        && matches!(ty, "session.tool.input.started" | "session.tool.called" | "session.tool.success" | "session.tool.error")));
+                        && matches!(ty, "session.text.delta" | "session.reasoning.delta" | "session.reasoning.started" | "session.reasoning.ended" | "session.tool.input.started" | "session.tool.called" | "session.tool.success" | "session.tool.error")));
             if animate {
                 tx.animated();
             }

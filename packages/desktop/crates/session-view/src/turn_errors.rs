@@ -311,14 +311,17 @@ pub fn notice_with<S: TimelineHost>(
             let key = format!("ev-{}", n.id);
             let open = s.expanded().contains(&key);
             let events: Vec<_> = crate::activity::events::notice_event(n).into_iter().collect();
+            // The row its trigger draws in (`n-{id}`): a press holds that while the list folds.
+            let hold = format!("n-{}/trigger", n.id);
             crate::activity::event_row::view(
                 s,
                 p,
                 session_of(s),
+                &key,
                 &events,
                 open,
-                crate::disclosure::set::<S>(key.clone(), open, String::new()),
-                crate::disclosure::set::<S>(key.clone(), true, String::new()),
+                crate::disclosure::set::<S>(key.clone(), false, hold.clone()),
+                crate::disclosure::collapse::<S>(key.clone(), false, hold),
             )
         }
         NoticeKind::Idle => col(),

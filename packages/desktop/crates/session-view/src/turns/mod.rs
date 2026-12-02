@@ -15,11 +15,12 @@
 //! Thoughts one after another with nothing between read as one thought (anomalyco/opencode#66349),
 //! and while the turn runs the thoughts it ends on read as Thinking until something else shows.
 
+mod labels;
 pub mod codemode;
 mod view;
 
 pub use codemode::{script_output_for_blocks, script_output_for_steps};
-pub use view::{block_row, calls, events as events_row, file_run_head_is_card, group, subagent as subagent_row, thoughts};
+pub use view::{block_row, calls, events as events_row, file_run_head_is_card, group, group_disclosure_key, subagent as subagent_row, thoughts};
 
 use opencode_kit::model::{Assistant, Attachment, Notice, Part, ToolStatus};
 
@@ -388,19 +389,25 @@ pub fn fold_with_flags<'a>(
                     // Thinking until the next part arrives, rather than leaving its row for a
                     // moment before that part takes it.
                     if is_last && (completed.is_none() || text.trim().is_empty()) {
-                        // Notices never join a thought (`all_notices`, as a finished one below).
-                        if grouped && all_notices(&group) {
-                            flush(&mut out, &mut group, &mut at, &mut key);
+                        if grouped {
+                            // Grouped (default): the unified status lane (`WordMorph`) rolls
+                            // Working <-> Thinking (+ live heading) in one slot without mounting a
+                            // separate floating Thinking row above Working.
+                            if all_notices(&group) {
+                                flush(&mut out, &mut group, &mut at, &mut key);
+                            }
+                            if group.is_empty() && key.is_none() {
+                                key = Some(format!("c-{}-{n}", a.id));
+                            }
+                            if !text.trim().is_empty() {
+                                fold_in(&mut group, &mut at, &mut key, &|| format!("c-{}-{n}", a.id), step, LocKind::Thought(n as u32));
+                            }
+                            continue;
                         }
-                        // Grouped thinking seeds the activity group's key before it shows, so the
-                        // group a call turns it into is the row the thought stood on.
-                        if grouped && group.is_empty() && key.is_none() {
-                            key = Some(format!("c-{}-{n}", a.id));
-                        }
-                        let (mut steps, kept) = take_tail(&mut out, &mut group, &mut at, &mut key);
+                        let (mut steps, _kept) = take_tail(&mut out, &mut group, &mut at, &mut key);
                         flush(&mut out, &mut group, &mut at, &mut key);
                         steps.push(step);
-                        let key = if grouped { kept.unwrap_or_else(|| thought_row_key(&steps)) } else { thought_row_key(&steps) };
+                        let key = thought_row_key(&steps);
                         out.push(Block::Thought { key, steps, live: true });
                         continue;
                     }
@@ -473,14 +480,19 @@ pub fn fold_with_flags<'a>(
             }
         }
     }
-    // While the turn runs, the thoughts it ends on read as Thinking until something else shows,
-    // since the model may think again in its next step (`projection.ts:499-503`, `:525-530`).
-    let (tail, kept) = if live { take_tail(&mut out, &mut group, &mut at, &mut key) } else { (Vec::new(), None) };
+    // When Thinking stands apart (Separate), the trailing thoughts read as a live Thinking row.
+    // When Grouped (default), the unified status lane (`WordMorph`) rolls Working <-> Thinking
+    // with the live heading in one slot — never double-stacking a second row above Working.
+    let separate_live = live && detail.placement(Category::Thinking) == Placement::Separate;
+    let (tail, _kept) = if separate_live { take_tail(&mut out, &mut group, &mut at, &mut key) } else { (Vec::new(), None) };
+    if live && detail.placement(Category::Thinking) == Placement::Grouped && all_thoughts(&group) {
+        group.clear();
+        at.clear();
+        key = None;
+    }
     flush(&mut out, &mut group, &mut at, &mut key);
     if !tail.is_empty() {
-        // Grouped, the trailing thoughts keep the group's key: a call that follows joins that
-        // group rather than replacing the row they stand on.
-        let key = if detail.placement(Category::Thinking) == Placement::Grouped { kept.unwrap_or_else(|| thought_row_key(&tail)) } else { thought_row_key(&tail) };
+        let key = thought_row_key(&tail);
         out.push(Block::Thought { key, steps: tail, live: true });
     }
     out

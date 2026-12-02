@@ -37,6 +37,7 @@ rune_register::register!(GROUP_LIST: Group = [
     crate::compaction::GROUP,
     crate::copied::GROUP,
     session_view::knobs::EXPERIMENTS,
+    session_view::experiments::GROUP,
 ]);
 
 /// The panel's order, which module paths don't give. A group not named here goes after these.

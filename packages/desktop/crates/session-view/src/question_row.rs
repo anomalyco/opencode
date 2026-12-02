@@ -9,7 +9,7 @@ use rune::{El, col, row, text};
 use serde_json::Value;
 
 use crate::TimelineHost;
-use crate::disclosure::toggle;
+use crate::disclosure::set;
 use crate::focus::FocusExt;
 use crate::palette::Pal;
 use crate::style::{UI, UI_MED, arrow, readable};
@@ -60,9 +60,10 @@ fn answered<S: TimelineHost>(s: &S, p: &Pal, key: &str, input: &Value, metadata:
         (Some(_), n) => opencode_i18n::t!("ui.question.subtitle.answered", count = n),
         (None, n) => format!("{n} {}", opencode_i18n::plural_text(opencode_i18n::plural_key!("ui.common.question"), n as u64)),
     };
-    // Answered, it starts open: `expanded` holds it while closed.
-    let closed = format!("{key}-closed");
-    let open = answers.is_some() && !s.expanded().contains(&closed);
+    // Answered, it starts open: `expanded` holds it while the reader shuts it.
+    let open = answers.is_some() && crate::disclosure::is_open(s, key, true);
+    // Shutting, the answers stay mounted under the row's clip while it folds.
+    let shutting = answers.is_some() && crate::disclosure::is_shutting(s, key);
     let mut trigger = row()
         .key("trigger")
         .role("button")
@@ -85,11 +86,11 @@ fn answered<S: TimelineHost>(s: &S, p: &Pal, key: &str, input: &Value, metadata:
             .focus_default(p)
             .hover_group_focus()
             .hover_motion(crate::style::HOVER_FADE, crate::style::HOVER_FADE)
-            .on_press_tx(toggle::<S>(closed, format!("{key}/trigger")))
+            .on_press_tx(set::<S>(key.to_owned(), true, format!("{key}/trigger")))
             .child(if open || crate::style::hover_none() { a } else { a.group_opacity(0.0, 1.0) });
     }
     let mut c = col().key(key.to_owned()).w_full().child(trigger);
-    if let (true, Some(answers)) = (open, answers) {
+    if let (true, Some(answers)) = (open || shutting, answers) {
         let items = questions.into_iter().zip(answers).enumerate().map(|(i, (q, a))| {
             col()
                 .key(format!("qa-{i}"))
@@ -100,7 +101,10 @@ fn answered<S: TimelineHost>(s: &S, p: &Pal, key: &str, input: &Value, metadata:
         });
         // 8 under the header; 4 under the last answer, whose 20 pt line ends 2 under its words,
         // so the words end 6 over the row's foot as a closed header's do (`rhythm::block_edges`).
-        c = c.child(crate::disclosure::reveal(s.knobs(), col().key("answers").w_full().pl(12.0).pt(8.0).pb(4.0).gap(12.0).children(items)));
+        let answers = crate::disclosure::reveal(s.knobs(), col().key("answers").w_full().pl(12.0).pt(8.0).pb(4.0).gap(12.0).children(items));
+        // Shutting, the answers' height drops now so the row springs at once, while they stay
+        // painted under its clip until the fold lands.
+        c = c.child(if shutting { crate::disclosure::closing_holder(answers) } else { answers });
     }
     c
 }

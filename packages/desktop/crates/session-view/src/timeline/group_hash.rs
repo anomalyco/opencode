@@ -91,7 +91,7 @@ pub(super) fn of<S: TimelineHost>(
 ) -> u64 {
     let edits = script_diffs && detail.placement(crate::detail::Category::Edit) != crate::detail::Placement::Hidden;
     let Some(version) = s.transcript_version(&t.session) else {
-        return hash_uncached(&t.messages[range], edits, script_diffs);
+        return hash_uncached(&t.messages[range], edits);
     };
     CACHE.with(|cell| {
         let mut map = cell.borrow_mut();
@@ -144,9 +144,9 @@ pub(super) fn of<S: TimelineHost>(
         for (rel, (slot, m)) in entry.per_msg[range.clone()].iter_mut().zip(&t.messages[range.clone()]).enumerate() {
             let trailing_from = trailing_text_from(rel, last_tool);
             let mh = if has_trailing_text(m, trailing_from) {
-                message_hash(m, edits, script_diffs, trailing_from)
+                message_hash(m, edits, trailing_from)
             } else {
-                *slot.get_or_insert_with(|| message_hash(m, edits, script_diffs, None))
+                *slot.get_or_insert_with(|| message_hash(m, edits, None))
             };
             mh.hash(&mut h);
         }
@@ -156,12 +156,12 @@ pub(super) fn of<S: TimelineHost>(
     })
 }
 
-fn hash_uncached(messages: &[Message], edits: bool, script_diffs: bool) -> u64 {
+fn hash_uncached(messages: &[Message], edits: bool) -> u64 {
     let last_tool = last_tool_in(messages);
     let mut h = DefaultHasher::new();
     messages.len().hash(&mut h);
     for (rel, m) in messages.iter().enumerate() {
-        message_hash(m, edits, script_diffs, trailing_text_from(rel, last_tool)).hash(&mut h);
+        message_hash(m, edits, trailing_text_from(rel, last_tool)).hash(&mut h);
     }
     h.finish()
 }
@@ -209,7 +209,7 @@ fn has_trailing_text(m: &Message, trailing_from: Option<usize>) -> bool {
     })
 }
 
-fn message_hash(m: &Message, edits: bool, script_diffs: bool, trailing_from: Option<usize>) -> u64 {
+fn message_hash(m: &Message, edits: bool, trailing_from: Option<usize>) -> u64 {
     let mut h = DefaultHasher::new();
     if let Message::Notice(n) = m {
         (3u8, &n.id, format!("{:?}", n.kind)).hash(&mut h);

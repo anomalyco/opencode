@@ -103,7 +103,6 @@ impl TurnTailState {
     /// it (`LiveActivity::Thinking` is only produced when thinking isn't hidden).
     pub fn status(self) -> Option<LiveActivity> {
         match self {
-            TurnTailState::Live(LiveActivity::Thinking) => None,
             TurnTailState::Live(a) => Some(a),
             _ => None,
         }

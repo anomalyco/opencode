@@ -240,6 +240,8 @@ fn quiet_view<S: TimelineHost>(s: &S, p: &Pal, c: &Compaction, run: Run) -> El {
     let expandable = !running && !body.is_empty();
     let key = Piece::Quiet.key(&c.id);
     let open = expandable && s.expanded().contains(&key);
+    // Shutting, the summary stays mounted under the row's clip until the fold lands.
+    let shutting = expandable && !open && crate::disclosure::is_shutting(s, &key);
     let lit = running && !s.reduced_motion();
     let words = quiet_label(s, p, running, open, start);
     let (over, under) = space(s, run);
@@ -254,9 +256,10 @@ fn quiet_view<S: TimelineHost>(s: &S, p: &Pal, c: &Compaction, run: Run) -> El {
     }
     let mut bar = col().key("bar").w_full().child(divider);
     let mut out = col().w_full();
-    if open {
+    if open || shutting {
         // While open it sticks to the timeline's top until the summary scrolls past, so it shuts
         // from anywhere in it; the summary softens into its fill as a tool group's steps do.
+        // Shutting from there, the summary slides away under it, never over it.
         let soft = rune::Shadow { y: 10.0, blur: 20.0, color: p.bg_base, ..Default::default() };
         bar = bar.fill(p.bg_base).sticky_top(crate::style::sticky_top()).stuck_shadow(soft);
         // Stuck, the bar keeps its fill over the room above its words, which the row above
@@ -268,7 +271,7 @@ fn quiet_view<S: TimelineHost>(s: &S, p: &Pal, c: &Compaction, run: Run) -> El {
         }
     }
     let mut out = out.child(bar);
-    if open {
+    if open || shutting {
         let summary = col()
             .key("summary")
             .w_full()
@@ -278,7 +281,10 @@ fn quiet_view<S: TimelineHost>(s: &S, p: &Pal, c: &Compaction, run: Run) -> El {
             .transition(Transition::none())
             .child(markdown_tinted::<S>(p, body, 0.0, false, p.muted, crate::genui::width(s)))
             .children(usage(c).map(|u| text(u).key("usage").font(UI).color(p.faint).mt(8.0)));
-        out = out.child(summary);
+        // Shutting, the summary stays laid out below a row that is only the divider, and the
+        // row's clip folds it away; the box keeps its path, so a press never remounts it.
+        let held = col().key("summary-box").w_full().transition(Transition::none());
+        out = out.child(if open { held } else { held.h(0.0) }.child(summary));
     }
     out
 }
@@ -290,9 +296,7 @@ fn quiet_view<S: TimelineHost>(s: &S, p: &Pal, c: &Compaction, run: Run) -> El {
 /// pressed, stuck to the top or not.
 pub fn press<S: TimelineHost>(s: &mut S, tx: &mut Tx, id: &str) {
     let row = Piece::Quiet.key(id);
-    tx.instant();
-    let opening = crate::disclosure::toggle_expanded(s, &row);
-    crate::disclosure::anchor(s, tx, opening, &row, &format!("{row}/bar"));
+    crate::disclosure::press_fold(s, tx, &row, &row, &format!("{row}/bar"), 0.0);
 }
 
 /// A divider's hairline that brightens when the compaction ends, with a light that gathers

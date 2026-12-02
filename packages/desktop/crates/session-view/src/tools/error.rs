@@ -22,6 +22,8 @@ pub fn card<S: TimelineHost>(s: &S, p: &Pal, session: &str, c: &Call) -> El {
 pub fn card_with<S: TimelineHost>(s: &S, p: &Pal, session: &str, c: &Call, default_open: bool, line_h: f32) -> El {
     let k = super::key(c.id);
     let open = crate::disclosure::is_open(s, &k, default_open);
+    // A fold springing shut keeps its body mounted under the row's clip until it lands.
+    let shutting = !open && crate::disclosure::is_shutting(s, &k);
     let raw = opencode_kit::model::tool_error(c.metadata).unwrap_or("");
     let cleaned = raw.trim_start().strip_prefix("Error:").unwrap_or(raw).trim().to_owned();
     let id = format!("tool-{}", c.id);
@@ -61,7 +63,7 @@ pub fn card_with<S: TimelineHost>(s: &S, p: &Pal, session: &str, c: &Call, defau
         .radius(4.0)
         .focus_default(p)
         .hover_motion(INSTANT, INSTANT)
-        .on_press_tx(crate::disclosure::set::<S>(k.clone(), open, id.clone()))
+        .on_press_tx(crate::disclosure::set::<S>(k.clone(), default_open, id.clone()))
         .child(words)
         .child(el().key("arrow").size(14.0, 14.0).ml(6.0).center().child(arrow(p, open).color(p.faint)));
     let mut line = row().key("line").w_full().min_h(line_h).gap(2.0).center_y().child(button);
@@ -74,7 +76,9 @@ pub fn card_with<S: TimelineHost>(s: &S, p: &Pal, session: &str, c: &Call, defau
     }
     // Its Copy fades in and out over 0.15 s ease (`tool-error-card.css:132-140`).
     let card = col().key("error-card").w_full().hover_group_focus().hover_motion(crate::style::HOVER_FADE, crate::style::HOVER_FADE).child(line);
-    if !open {
+    // A fold springing shut still builds its body: it stays painted under the row's clip until
+    // the fold lands, and the wrapper below takes its height away on the press frame.
+    if !open && !shutting {
         return card;
     }
     let copy_key = format!("copy-tool-{}-error", c.id);
@@ -117,7 +121,10 @@ pub fn card_with<S: TimelineHost>(s: &S, p: &Pal, session: &str, c: &Call, defau
     }
     content = content.child(readable(p, text(cleaned).font(UI.lh(20.0)).color(p.danger).wrap_anywhere()).selection_style(picked).w_full()).child(copy.pin(None, Some(0.0), Some(0.0), None));
     // The error hangs from the nested line like any other row's content; clicking the rail collapses it.
-    card.child(crate::disclosure::reveal(s.knobs(), crate::style::nested_collapsible(p, crate::style::NESTED_GAP, content, crate::disclosure::set::<S>(k, true, id))))
+    let body = crate::disclosure::reveal(s.knobs(), crate::style::nested_collapsible(p, crate::style::NESTED_GAP, content, crate::disclosure::collapse::<S>(k, default_open, id)));
+    // Shutting, the error's height drops now so its row springs at once, its words still
+    // painted under the row's clip until the fold lands.
+    card.child(crate::disclosure::body_slot(body, shutting))
 }
 
 /// The width the shut card of `c` takes whole: the warning mark, the name, the subtitle's first

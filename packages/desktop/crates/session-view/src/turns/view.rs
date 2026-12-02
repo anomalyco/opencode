@@ -2,15 +2,16 @@
 //! an activity group, the one thought a group of thoughts alone reads as, an events row, a row
 //! of thoughts, and calls on their own row.
 
-use rune::{El, Span, col, el, row, text};
+use rune::{El, col, el, row};
 
-use super::{Calls, Label, Loc, Step, call, file_like, file_tool, grouped_read, label, named_skill, script_change};
+use super::labels::{activity_words, used_words};
+use super::{Calls, Loc, Step, call, file_like, file_tool, grouped_read, label, named_skill, script_change};
 use crate::TimelineHost;
 use crate::activity::{event_row, events, label as activity};
 use crate::detail::Category;
 use crate::focus::FocusExt;
 use crate::palette::Pal;
-use crate::style::{HOVER_FADE, ThoughtPart, UI, arrow, reasoning_at};
+use crate::style::{HOVER_FADE, ThoughtPart, arrow, reasoning_at};
 
 /// Between an open group's label and its first step, and between items inside an open group:
 /// 16 from text to text (`--tool-content-gap: var(--timeline-gap-s)`,
@@ -27,6 +28,9 @@ const TRIGGER_INSET: f32 = 6.0;
 /// any stuck file header) starts: `GROUP_GAP` less the trigger's 6 pt bottom overhang
 /// (`timeline-next.css:487-494`, `16 + 6 + 20 = 42` total below `sticky_top`).
 const HEADER_PAD: f32 = GROUP_GAP - TRIGGER_INSET;
+/// A step's least height when a shut group is measured for the pinned end's sweep cap: its 28 pt
+/// trigger row, so a dozen steps already count as tall enough to hold the header.
+const STEP_HINT: f32 = 28.0;
 
 /// The folded row (`ContextGroup`): its label, and when open, every step in order, 14 in from a
 /// line 2 in from its edge (`timeline-next.css`, nested content). Plain reads in a row share a
@@ -35,12 +39,10 @@ const HEADER_PAD: f32 = GROUP_GAP - TRIGGER_INSET;
 /// The label only records what happened: what is live is the status line's (`StatusLane`), so
 /// it never shimmers. A group of thoughts alone is one thought row, without a group around it
 /// (`context-group.tsx:166-176`), and thoughts one after another in an opened group are one too
-/// (`ThoughtRun`); one of shell reports alone is the events row it is. The row opens and
-/// shuts immediately without fold animation (`disclosure::toggle_group`,
-/// `packages/session-ui/src/timeline-next/tools/context-group.tsx`), the timeline holding as
-/// Desktop's does, and while open the header sticks to the timeline's top until
-/// the group scrolls past. `live`: the turn is still running, so a step still under way
-/// shimmers.
+/// (`ThoughtRun`); one of shell reports alone is the events row it is. The row folds open and
+/// shut on the fold's spring (`disclosure::toggle_group`), the timeline holding as Desktop's
+/// does, and while open the header sticks to the timeline's top until the group scrolls past.
+/// `live`: the turn is still running, so a step still under way shimmers.
 #[allow(clippy::too_many_arguments)]
 pub fn group<S: TimelineHost>(
     s: &S,
@@ -54,7 +56,6 @@ pub fn group<S: TimelineHost>(
     fade: f32,
     extra_after: &std::collections::HashSet<&str>,
 ) -> El {
-    let open = s.expanded().contains(key);
     if steps.iter().all(|st| matches!(st, Step::Thought { .. })) {
         let foot = thought_foot(s, live, false, steps);
         return thoughts(s, p, steps, live, false, fade).pb((TRIGGER_INSET - foot).max(0.0));
@@ -62,16 +63,33 @@ pub fn group<S: TimelineHost>(
     let work = activity::work_events(steps);
     let work_only = !work.is_empty() && steps.iter().all(is_work);
     if work_only {
+        // Work alone folds by its events key, while its timeline row and scroll hold live on `key`.
+        let disclosure = group_disclosure_key(key, steps);
+        let hint = run_events(steps).len() as f32 * STEP_HINT;
+        let (rk, hk, dk) = (key.to_owned(), format!("{key}/trigger"), disclosure.clone());
+        let (rk2, hk2, dk2) = (rk.clone(), hk.clone(), disclosure.clone());
         return event_row::view(
             s,
             p,
             session,
+            &disclosure,
             &work,
-            open,
-            crate::disclosure::toggle_group::<S>(key.to_owned()),
-            crate::disclosure::collapse_group::<S>(key.to_owned()),
+            s.expanded().contains(&disclosure),
+            move |s: &mut S, tx: &mut rune::Tx| {
+                crate::disclosure::press_fold(s, tx, &dk, &rk, &hk, hint);
+            },
+            move |s: &mut S, tx: &mut rune::Tx| {
+                if s.expanded().contains(&dk2) && !crate::disclosure::is_shutting(s, &dk2) {
+                    crate::disclosure::press_fold(s, tx, &dk2, &rk2, &hk2, 0.0);
+                }
+            },
         );
     }
+    let open = s.expanded().contains(key);
+    // Shutting, the steps stay mounted below a header that has already folded to 28 pt, and the
+    // row's clip folds them away; the rail stops taking presses so a click mid-fold never
+    // re-opens the group (#460).
+    let shutting = !open && crate::disclosure::is_shutting(s, key);
     let named = activity::activity_with_work(steps, &work, s.full_codemode(session));
     let words_text = named.as_ref().map_or_else(|| label(steps).text(), activity::Activity::text);
     // Keep the trigger bounded by the timeline width so long multi-tool group labels truncate
@@ -86,6 +104,9 @@ pub fn group<S: TimelineHost>(
         .h(28.0)
         .gap(4.0)
         .center_y()
+        .animate_layout()
+        .animated_changes()
+        .motion(opencode_ui::roll::SLIDE)
         .radius(4.0)
         .focus_default(p)
         .hover_group_focus()
@@ -93,12 +114,12 @@ pub fn group<S: TimelineHost>(
         .hover_motion(HOVER_FADE, HOVER_FADE)
         // A step joining or the label changing crossfades the words while the arrow slides over.
         .animate_layout()
-        .on_press_tx(crate::disclosure::toggle_group::<S>(key.to_owned()));
+        .on_press_tx(crate::disclosure::toggle_group_with::<S>(key.to_owned(), steps.len() as f32 * STEP_HINT));
     // A card of files or an expanded thought in the group holds headers that stick under this one
     // (Desktop's `--sticky-accordion-top`, `message-part.css:1330-1332`, `opencode#65246`).
     let files = steps.iter().any(|st| file_tool(st) || matches!(st, Step::Change { file, .. } if crate::tools::script::is_card(file)));
-    let open_thought = open && has_open_thought(s, live, steps);
-    if open {
+    let open_thought = (open || shutting) && has_open_thought(s, live, steps);
+    if open || shutting {
         trigger = trigger.fill(p.bg_base).sticky_top(crate::style::sticky_top());
         trigger = if files || open_thought {
             // A solid strip under the label, which a stuck file or thought header meets; the soft
@@ -107,7 +128,8 @@ pub fn group<S: TimelineHost>(
             let pad_h = if files { HEADER_PAD } else { (HEADER_PAD - TRIGGER_INSET).max(0.0) };
             trigger.child(el().key("pad").pin(Some(0.0), Some(28.0), Some(0.0), None).h(pad_h).fill(p.bg_base))
         } else {
-            // Steps scroll under it and soften into its fill rather than meeting a hard edge.
+            // Steps scroll under it and soften into its fill rather than meeting a hard edge, and
+            // shutting from there they slide away under it.
             trigger.stuck_shadow(rune::Shadow { y: 10.0, blur: 20.0, color: p.bg_base, ..Default::default() })
         };
     }
@@ -119,7 +141,7 @@ pub fn group<S: TimelineHost>(
     let a = el().key("arrow").w(16.0).h(24.0).ml(2.0).center().child(arrow(p, open));
     trigger = trigger.child(if open || crate::style::hover_none() { a } else { a.group_opacity(0.0, 1.0) });
     let mut c = col().w_full().child(trigger);
-    if open {
+    if open || shutting {
         // A file header in the steps sticks under the label and the gap under it.
         let top = crate::style::sticky_top();
         // The steps stack as growth rows on the fold's spring, so a step folding open or shut
@@ -175,110 +197,59 @@ pub fn group<S: TimelineHost>(
                 // Rows build after the group's row returns, maybe beside another timeline's.
                 crate::style::set_sticky_top(top);
                 let (i, n) = items[j];
-                let built = s.with_transcript(&session, |t| {
+                let (built, closing) = s.with_transcript(&session, |t| {
                     let messages = t.messages.get(span.clone())?;
                     let steps: Vec<Step> = at.get(i..i + n)?.iter().map(|l| l.step(messages, flat)).collect::<Option<_>>()?;
                     let cx = crate::tools::Ctx { session: &session, live, sticky: top + 28.0 + HEADER_PAD };
-                    Some(step_item(s, &p, cx, &group_key, &steps, live, fade, &after_ids, &output_after))
-                }).flatten().unwrap_or_else(col);
-                // The gap is the row's own, so the list holds rows alone.
+                    Some((step_item(s, &p, cx, &group_key, &steps, live, fade, &after_ids, &output_after), closing_step(s, &group_key, &steps, &output_after)))
+                }).flatten().unwrap_or_else(|| (col(), false));
+                // The gap is the row's own, so the list holds rows alone. Each step is the
+                // innermost owner of the row it opens, so it feathers its own moving edge, and
+                // one folding shut clips at once so its own height drop springs it.
                 let feather = s.knobs().get(&crate::disclosure::FOLD_FEATHER);
-                col().w_full().pt(row_gaps[j]).child(built).fold_glide(crate::disclosure::fold(s.knobs())).fold_feather(feather)
+                let row = col().w_full().pt(row_gaps[j]).child(built).fold_glide(crate::disclosure::fold(s.knobs())).fold_feather(feather);
+                if closing { row.clip_soft(0.0) } else { row }
             })
             .virtual_rows_version(version);
-        let rail = crate::style::nested_rail(&p, rail_top, rail_bottom, crate::disclosure::collapse_group::<S>(key.to_owned()));
+        // The rail only collapses open groups: while shutting it stays a plain line, so a click
+        // mid-fold never re-opens the group (`nested-rail.ts`, #460).
+        let rail = if open {
+            crate::style::nested_rail(&p, rail_top, rail_bottom, crate::disclosure::collapse_group::<S>(key.to_owned()))
+        } else {
+            let line = p.border.alpha(p.border.a * 0.5);
+            el().key("rail").pin(Some(2.0), Some(rail_top), None, Some(rail_bottom)).w(1.0).fill(line)
+        };
         let list = col().key("steps").w_full().pt(top_gap).pb(pb).pl(14.0).transition(rune::Transition::none()).child(rail).child(list);
-        c = c.child(list);
+        // Shutting, the steps stay laid out below a row that is only the header, and the row's
+        // clip folds them away as its height springs down to it. The box keeps the steps' path
+        // the same either way, so they never remount on a press.
+        let held = col().key("steps-box").w_full().transition(rune::Transition::none());
+        c = c.child(if open { held } else { held.h(0.0) }.child(list));
     }
     c
-}
-
-/// An activity label's words (`context-tool-group-title[data-activity]`): the verb muted, what it
-/// touched in base ink, then a dot and the rest, 6 apart, all at 440. Main and secondary details
-/// share one shrinking text run so a long secondary list never squeezes the headline before it.
-fn activity_words<S: TimelineHost>(s: &S, p: &Pal, key: &str, a: &activity::Activity) -> El {
-    let mut r = row().key("words").gap(6.0).center_y().shrink().min_w(0.0)
-        .child(text(a.verb.clone()).key("verb").font(UI).color(p.muted));
-    for ns in &a.chips {
-        r = r.child(crate::tools::codemode::namespace_chip(p, ns));
-    }
-    let has_tail = !a.others.is_empty() || !a.other_chips.is_empty();
-    let append_tail = |mut r: El| -> El {
-        if !has_tail {
-            return r;
-        }
-        r = r.child(text("\u{00b7}").key("sep").font(UI).color(p.muted));
-        if !a.others.is_empty() {
-            let mut text_others = a.others.join(", ");
-            if !a.other_chips.is_empty() {
-                text_others.push(',');
-            }
-            r = r.child(text(text_others).key("others").font(UI).color(p.text).shrink().min_w(0.0).truncate_fade());
-        }
-        if !a.other_chips.is_empty() {
-            if let Some(verb) = &a.other_chips_verb {
-                r = r.child(text(verb.clone()).key("other-chips-verb").font(UI).color(p.text));
-            }
-            for ns in &a.other_chips {
-                r = r.child(crate::tools::codemode::namespace_chip(p, ns));
-            }
-        }
-        r
-    };
-    if a.chips.is_empty() && let Some(count) = rolling_count(s, p, key, "main", &a.main) {
-        return append_tail(r.child(count));
-    }
-    if !a.main.is_empty() && a.other_chips.is_empty() && !a.others.is_empty() {
-        let mut body = a.main.clone();
-        let sep_start = body.len();
-        body.push_str("  \u{00b7}  ");
-        let sep_end = body.len();
-        body.push_str(&a.others.join(", "));
-        return r.child(
-            text(body)
-                .key("detail")
-                .font(UI)
-                .color(p.text)
-                .spans(vec![Span::new(sep_start, sep_end).color(p.muted)])
-                .shrink()
-                .min_w(0.0)
-                .truncate_fade(),
-        );
-    }
-    if !a.main.is_empty() {
-        r = r.child(text(a.main.clone()).key("detail").font(UI).color(p.text).shrink().min_w(0.0).truncate_fade());
-    }
-    append_tail(r)
-}
-
-/// A group's count, as an odometer (`odometer::odometer`) keyed by the group's `key` and
-/// `slot`, so "Ran 2 commands" rolls to "Ran 3 commands" instead of snapping: `words` when they
-/// start with a number and Smooth timeline is on (`smooth_timeline` is false under reduced motion,
-/// falling back to plain tabular text).
-fn rolling_count<S: TimelineHost>(s: &S, p: &Pal, key: &str, slot: &str, words: &str) -> Option<El> {
-    if !s.smooth_timeline() {
-        return None;
-    }
-    let n = words.split_whitespace().next()?.parse::<f64>().ok()?;
-    Some(crate::odometer::odometer_staggered(format!("odo-{key}-{slot}"), words.to_owned(), n, UI, p.text))
-}
-
-/// "Used 2 Thoughts" or "Updates" (`UsedTitle`).
-fn used_words<S: TimelineHost>(s: &S, p: &Pal, key: &str, l: &Label) -> El {
-    let words = |key: &'static str, words: &str| (!words.is_empty()).then(|| text(words.to_owned()).key(key).font(UI).color(p.muted));
-    let count = |n: usize| rolling_count(s, p, key, "count", &n.to_string()).unwrap_or_else(|| text(n.to_string()).key("count").font(UI.features("'tnum' 1")).color(p.text));
-    row().key("words").gap(4.0).center_y().shrink().min_w(0.0)
-        .children(words("used", &l.before))
-        .children(l.count.map(count))
-        .children(words("between", &l.between))
-        .children((!l.title.is_empty()).then(|| text(l.title.clone()).key("title").font(UI).color(p.text).shrink().min_w(0.0).truncate_fade()))
-        .children(words("after", &l.after))
 }
 
 /// A step that is work running on, in an opened group: a background shell reporting back
 /// (`ContextGroup`'s `WorkRun`). Subagents never join a group.
 fn is_work(st: &Step) -> bool {
     matches!(st, Step::Notice(n) if events::notice_event(n).is_some())
+}
+
+/// The disclosure a group folds by, which its row's clip watches (`timeline::wrap`): a group of
+/// thoughts alone opens by its first thought's row (`r-{msg}-{index}`), work alone by the events
+/// row it is (`{key}:events:{work}`), and anything else by the group's own key (`c-`).
+pub fn group_disclosure_key(key: &str, steps: &[Step]) -> String {
+    if let Some(Step::Thought { msg, index, .. }) = steps.first()
+        && steps.iter().all(|st| matches!(st, Step::Thought { .. }))
+    {
+        return format!("r-{msg}-{index}");
+    }
+    if let Some(first) = steps.first().filter(|st| is_work(st))
+        && steps.iter().all(is_work)
+    {
+        return format!("{key}:events:{}", work_key(first));
+    }
+    key.to_owned()
 }
 
 /// An open group's rows: each the step at its first index and how many steps it draws (plain
@@ -379,7 +350,10 @@ fn thought_is_open<S: TimelineHost>(s: &S, live: bool, thinking: bool, steps: &[
     let Some(Step::Thought { msg, index, .. }) = steps.first() else { return false };
     let has_details = steps.iter().any(|st| matches!(st, Step::Thought { body, .. } if !body.trim().is_empty()));
     let thinking = thinking || (live && unfinished(steps));
-    has_details && crate::disclosure::is_open(s, &format!("r-{msg}-{index}"), thinking && s.timeline_detail().expanded(Category::Thinking))
+    let key = format!("r-{msg}-{index}");
+    // Shutting, it still holds its open padding until the fold lands, so nothing under it jumps
+    // 400 ms before it moves.
+    has_details && (crate::disclosure::is_open(s, &key, thinking && s.timeline_detail().expanded(Category::Thinking)) || crate::disclosure::is_shutting(s, &key))
 }
 
 /// Whether any run of thoughts in `steps` is expanded with non-empty text.
@@ -402,7 +376,12 @@ fn has_open_thought<S: TimelineHost>(s: &S, live: bool, steps: &[Step]) -> bool 
 /// Visual bottom overhang of a thought row (`TRIGGER_INSET` while shut, prose bottom half-leading
 /// while open).
 fn thought_foot<S: TimelineHost>(s: &S, live: bool, thinking: bool, steps: &[Step]) -> f32 {
-    if thought_is_open(s, live, thinking, steps) { crate::timeline::rhythm::prose_insets().1 } else { TRIGGER_INSET }
+    let Some(Step::Thought { msg, index, .. }) = steps.first() else { return TRIGGER_INSET };
+    let has_details = steps.iter().any(|st| matches!(st, Step::Thought { body, .. } if !body.trim().is_empty()));
+    let thinking = thinking || (live && unfinished(steps));
+    let key = format!("r-{msg}-{index}");
+    let open = has_details && crate::disclosure::is_open(s, &key, thinking && s.timeline_detail().expanded(Category::Thinking));
+    if open { crate::timeline::rhythm::prose_insets().1 } else { TRIGGER_INSET }
 }
 
 /// How far inside its box an open group's row visually starts (`TRIGGER_INSET` for a 28 pt
@@ -493,15 +472,17 @@ fn step_item<S: TimelineHost>(
     match first {
         st if is_work(st) => {
             let key = format!("{group}:events:{}", work_key(st));
+            let hold = format!("work-{key}");
             let open = s.expanded().contains(&key);
-            col().key(format!("work-{key}")).w_full().child(event_row::view(
+            col().key(hold.clone()).w_full().child(event_row::view(
                 s,
                 p,
                 cx.session,
+                &key,
                 &run_events(steps),
                 open,
-                crate::disclosure::set::<S>(key.clone(), open, String::new()),
-                crate::disclosure::set::<S>(key.clone(), true, String::new()),
+                crate::disclosure::set::<S>(key.clone(), false, hold.clone()),
+                crate::disclosure::collapse::<S>(key.clone(), false, hold),
             ))
         }
         // A 28 pt thought trigger has `TRIGGER_INSET` (6 pt) top overhang above its 16 pt line, so
@@ -522,13 +503,31 @@ fn step_item<S: TimelineHost>(
             col().key(format!("skills-{}", calls[0].id)).w_full().child(crate::tools::cached(s, p, cx, &calls, || crate::tools::skill_group(s, p, cx, &calls)))
         }
         st if st.tool_ref().is_some() => {
-            let t = st.tool_ref().unwrap();
+            let Some(t) = st.tool_ref() else { return col() };
             let c = crate::tools::Call { id: t.id, name: t.name, status: t.status, input: t.input, metadata: t.metadata };
             let after_changes = after_ids.contains(t.id);
             col().key(format!("step-{}", t.id)).w_full().child(crate::tools::view_with(s, p, cx, &c, after_changes))
         }
         Step::Change { .. } => file_runs_owned(s, p, cx, steps, output_after),
         _ => col(),
+    }
+}
+
+/// Whether `steps` is folding shut: thought (`r-`), work (`:events:`), tool, `/output`, or `-error`.
+fn closing_step<S: TimelineHost>(s: &S, group: &str, steps: &[Step], output_after: &std::collections::HashMap<String, (String, String)>) -> bool {
+    let tool = |id: &str| {
+        let b = crate::tools::key(id);
+        crate::disclosure::is_shutting(s, &b) || crate::disclosure::is_shutting(s, &format!("{b}/output")) || crate::disclosure::is_shutting(s, &format!("{b}-error"))
+    };
+    match steps.first() {
+        Some(Step::Thought { msg, index, .. }) => crate::disclosure::is_shutting(s, &format!("r-{msg}-{index}")),
+        Some(st) if is_work(st) => crate::disclosure::is_shutting(s, &format!("{group}:events:{}", work_key(st))),
+        Some(st) if file_like(st) || matches!(st, Step::Change { .. }) => steps.iter().any(|st| match st {
+            Step::Change { msg, script, index, .. } => output_after.get(&crate::tools::script::change_id(msg, script, *index)).is_some_and(|(e, _)| tool(e)),
+            _ => st.tool_ref().is_some_and(|t| tool(t.id) || output_after.get(t.id).is_some_and(|(e, _)| tool(e))),
+        }),
+        Some(st) => st.tool_ref().is_some_and(|t| tool(t.id)),
+        None => false,
     }
 }
 
@@ -555,7 +554,7 @@ fn thoughts_at<S: TimelineHost>(s: &S, p: &Pal, steps: &[Step], live: bool, thin
     let parts: Vec<ThoughtPart> = steps
         .iter()
         .filter_map(|st| match st {
-            Step::Thought { body, secs, .. } => Some(ThoughtPart { body: *body, streaming: live && secs.is_none() }),
+            Step::Thought { body, secs, .. } => Some(ThoughtPart { body, streaming: live && secs.is_none() }),
             _ => None,
         })
         .collect();
@@ -582,9 +581,10 @@ pub fn events<S: TimelineHost>(s: &S, p: &Pal, session: &str, key: &str, steps: 
         s,
         p,
         session,
+        key,
         &list,
         open,
-        crate::disclosure::toggle_group::<S>(key.to_owned()),
+        crate::disclosure::toggle_group_with::<S>(key.to_owned(), list.len() as f32 * STEP_HINT),
         crate::disclosure::collapse_group::<S>(key.to_owned()),
     )
 }

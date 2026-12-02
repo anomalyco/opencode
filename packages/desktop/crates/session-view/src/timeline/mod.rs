@@ -2,7 +2,7 @@
 //! reveal, disclosure glides, scroll follower, and edge fades (`p255`).
 
 use opencode_kit::model::{self, InboxItem, Message, Part, Transcript};
-use rune::{El, GrowthSpec, ScrollSpec, col, edge, el, row, text};
+use rune::{El, GrowthSpec, ScrollSpec, col, el, row, text};
 
 use crate::TimelineHost;
 use crate::compaction::Run;
@@ -20,6 +20,7 @@ mod projection;
 pub mod rhythm;
 mod span;
 pub mod tail;
+mod wrap;
 
 pub use dividers::divider_runs;
 pub use parts::*;
@@ -47,6 +48,10 @@ pub enum RowContent {
     /// under the same row key so delivery keeps it in place.
     /// `pending_key`: what its Pending matches by (`span`), one per run of joined steers.
     Pending { id: String, pending_key: String, above: bool, below: bool, top: f32, fold: Fold },
+    /// The single right-aligned "Pending" footer sitting in its own row below all undelivered
+    /// steers so new steers inserting above push it smoothly downward without ever clipping or
+    /// remounting it.
+    PendingFooter,
     /// A switched agent or model, a move, updated instructions (`turn_errors`), and what sits
     /// beside it should it draw as a divider, and the room over it as a line (`rhythm`).
     Notice { message: usize, alongside: Option<usize>, from: Option<usize>, run: Run, pt: f32 },
@@ -63,8 +68,9 @@ pub enum RowContent {
     TurnText { message: usize, part: usize, live: bool, pt: f32 },
     /// Block `block` of the turn in messages `start..end`, and its place in the rhythm from the
     /// fold that made it, so spacing the rows never folds the turn again. `loc` directly addresses
-    /// a single-step block (such as `Block::Subagent`) without re-folding the turn.
-    Turn { start: usize, end: usize, block: usize, live: bool, shimmers: bool, pt: f32, edges: rhythm::Edges, loc: Option<turns::Loc> },
+    /// a single-step block (such as `Block::Subagent`) without re-folding the turn. `fold`: the
+    /// disclosure the block folds by when that isn't the row's own key; empty for any other block.
+    Turn { start: usize, end: usize, block: usize, live: bool, shimmers: bool, pt: f32, edges: rhythm::Edges, loc: Option<turns::Loc>, fold: String },
     /// The running turn's tail (`tail::turn_tail`): the status line while it runs (`busy`),
     /// sealing in place as the reply's footer when it ends. `run`: the run's first prompt, which
     /// keys its fades, so a steer delivered mid-run keeps them and a new run lands at once.
@@ -87,76 +93,8 @@ pub enum RowContent {
 
 impl RowSpec {
     /// The room under what the row shows: to the row below, and over a divider's words.
-    fn room_under<S: TimelineHost>(&self, s: &S) -> f32 {
+    pub(crate) fn room_under<S: TimelineHost>(&self, s: &S) -> f32 {
         self.under + self.divider.map_or(0.0, |beside| crate::compaction::side(s, beside))
-    }
-
-    /// A row that folds open and shut under its header, keyed in `expanded` by its row key:
-    /// a tool group, a row of thoughts, or the quiet Compacted divider's summary.
-    fn folds(&self) -> bool {
-        // Activity groups (`c-`), thoughts on a row of their own (`th-`), and the quiet
-        // Compacted divider's summary.
-        self.key.starts_with("c-")
-            || self.key.starts_with("th-")
-            || matches!(self.content, RowContent::Compaction { piece: crate::compaction::Piece::Quiet, .. })
-    }
-
-    fn wrap<S: TimelineHost>(&self, s: &S, el: El) -> El {
-        self.wrap_paced(s, None, el, false)
-    }
-
-    /// A prompt's row: [`Self::wrap`] with its turn heading first, so a reader reaches the
-    /// heading, then the prompt.
-    fn wrap_turn<S: TimelineHost>(&self, s: &S, turn: (usize, usize), more: bool, text: &str, bubble: El) -> El {
-        if !s.assistive() {
-            return self.wrap(s, bubble);
-        }
-        // Out of layout and drawing nothing: the row's top line, for a reader's heading keys.
-        // The count and place are in its words, true whether the other turns are mounted or not.
-        let heading = el()
-            .key("turn-heading")
-            .absolute(0.0, 0.0)
-            .w_full()
-            .h(1.0)
-            .role("heading")
-            .level(2)
-            .label(turn_words(turn, more, text));
-        self.wrap_paced(s, Some(heading), bubble, false)
-    }
-
-    /// [`Self::wrap`], with `paced` streaming rows climbing at the stream's pace rather than a
-    /// line at a time: a reply with a fenced block in it, whose diagram, outline or code can
-    /// grow by many lines in one build.
-    fn wrap_paced<S: TimelineHost>(&self, s: &S, heading: Option<El>, el: El, paced: bool) -> El {
-        // The room between two rows is the upper row's, under what it shows (`rhythm`).
-        let row = col().w_full().max_w(crate::style::content_w()).pb(self.room_under(s)).children(heading).child(el);
-        let row = if matches!(self.content, RowContent::User { .. } | RowContent::Pending { .. }) && s.smooth_timeline() {
-            row.joined_row_face("bubble")
-        } else { row };
-        let k = s.knobs();
-        if self.streaming && (paced || crate::line_reveal::reveal(k) == crate::line_reveal::Reveal::HeldRoom) {
-            row.streaming(true)
-        } else if self.streaming {
-            // Streaming words open their row a line at a time, each line on its own quick spring
-            // the moment it wraps, clipped at its moving edge: the line shows whole almost at once,
-            // nothing paints over Working, and Working steps down by just that line, however
-            // slowly the words come (p252, `line_reveal`).
-            let smooth = s.smooth_timeline();
-            row.fold_glide(crate::line_reveal::line_grow(k, smooth)).fold_feather(crate::line_reveal::feather(k, smooth))
-        } else if matches!(self.content, RowContent::TurnTail { .. }) {
-            // The running turn's tail glides on the actions spring: the lane's lead and the
-            // footer's room grow and shrink inside the row rather than under the timeline.
-            row.fold_glide(crate::knobs::actions_tail(k))
-        } else if self.folds() {
-            // A fold glides on its own quick spring, however long it is. Shutting, what it showed
-            // hangs below the header until it unmounts, and Rune clips a row only while its height
-            // moves: a short group lands first, and its steps flashed over the rows below (t1107).
-            let row = if crate::disclosure::is_shutting(s, &self.key) { row.clip_soft(0.0) } else { row };
-            row.fold_glide(crate::disclosure::fold(k)).fold_feather(k.get(&crate::disclosure::FOLD_FEATHER))
-        } else {
-            // Finished content opens in one quick glide, which a pinned timeline follows.
-            row.arrives_whole()
-        }
     }
 
     /// A reply's text part (part `part` of message `mi`), its words held back for Grow, then
@@ -166,17 +104,15 @@ impl RowSpec {
     fn text_row<S: TimelineHost>(&self, s: &S, p: &Pal, t: &Transcript, mi: usize, part: usize, body: &str, fade: f32, live: bool, pt: f32, footer: bool) -> El {
         let message = t.messages[mi].id();
         let prompt = prompt_dir(t, mi);
+        // Adaptive Drip reveals bytes, so the trim sees the exact slice that draws.
+        let body = s.line_hold().paced(&t.session, message, part).filter(|&n| body.is_char_boundary(n)).map_or(body, |n| &body[..n]);
         // Prose always trims its bottom half-leading: the footer under it moves down by it
         // (`parts::footer_top`), so a row's height is the same whether its turn runs or ended.
         let trim_bottom = rhythm::prose_bottom_trim(body);
-        let md = |text: &str, fade: f32| {
-            let el = markdown_view_find(s, p, &self.key, text, fade, live, Some(message), prompt);
-            if trim_bottom > 0.0 { el.mb(-trim_bottom) } else { el }
-        };
-        // A burst paces in a slice at a time (`line_reveal::Paced`).
-        let body = s.line_hold().paced(message, part).filter(|&n| body.is_char_boundary(n)).map_or(body, |n| &body[..n]);
-        let words = crate::line_reveal::words(col().w_full().pt(pt), md, body, fade, s.line_hold().shown(message, part));
-        let row = self.wrap_paced(s, None, words, body.contains("```") || body.contains("~~~"));
+        let md_el = markdown_view_find(s, p, &self.key, body, fade, live, Some(message), prompt);
+        let md_el = if trim_bottom > 0.0 { md_el.mb(-trim_bottom) } else { md_el };
+        let words = col().w_full().pt(pt).child(md_el);
+        let row = self.wrap(s, words);
         match reply_hover(t, mi, part, live, footer) {
             Some(group) => row.hover_group_shared(group).hover_motion(crate::style::INSTANT, crate::style::INSTANT),
             None => row,
@@ -195,9 +131,7 @@ impl RowSpec {
                     {
                         // Only a reply with a diagram in it follows the column's width.
                         let dw = if body.contains("mermaid") { crate::genui::width(s).to_bits() } else { 0 };
-                        let reveal = crate::line_reveal::reveal(k);
-                        let smooth = s.smooth_timeline();
-                        let line = (reveal, crate::line_reveal::grow_ms(k, smooth).to_bits(), crate::line_reveal::feather(k, smooth).to_bits(), s.line_hold().shown(&a.id, *part), s.line_hold().paced(&a.id, *part));
+                        let line = (crate::experiments::version_key(k), s.line_hold().paced(&t.session, &a.id, *part));
                         // A code block's Copy shows its tick, its wrapping follows Settings and any
                         // per-block toggle, and math (display and inline) follows async completion;
                         // rows without fences read none of these.
@@ -262,7 +196,11 @@ impl RowSpec {
                 }
                 // Live thoughts and expanded standalone thoughts (async math/diagrams) stay unmemoized.
                 RowContent::Turn { start, end, block, live, shimmers, pt, .. } if !*shimmers && (self.key.starts_with("c-") || self.key.strip_prefix("th-").is_some_and(|r| !s.expanded().contains(&format!("r-{r}")))) => {
-                    let open = s.expanded().contains(&self.key);
+                    let disclosure = self.disclosure();
+                    let open = s.expanded().contains(&disclosure);
+                    // Shutting, the steps stay mounted under the row's clip, so the group builds
+                    // as open until the fold lands (`disclosure::poll`).
+                    let shutting = !open && crate::disclosure::is_shutting(s, &disclosure);
                     let fold = crate::disclosure::fold(k).duration.to_bits();
                     let feather = k.get(&crate::disclosure::FOLD_FEATHER).to_bits();
                     let detail = s.timeline_detail();
@@ -270,17 +208,18 @@ impl RowSpec {
                     let flatten_cm = s.flatten_code_mode();
                     let flat_exec = script_diffs && !flatten_cm;
                     let thoughts = s.expanded().stamp("r-");
-                    let tools_exp = open.then(|| s.expanded().stamp("tool:"));
+                    let tools_exp = (open || shutting)
+                        .then(|| (s.expanded().stamp("tool:"), s.expanded().stamp(&format!("{}:events:", self.key))));
                     let look = (p.theme, p.generation, p.dark, opencode_i18n::locale().id(), crate::style::hover_none());
                     let ver = (
                         &t.session,
                         group_hash::of(s, t, *start..*end, &detail, script_diffs, flatten_cm),
-                        open.then_some((*start, *end)),
+                        (open || shutting).then_some((*start, *end)),
                         *block,
                         *live,
                         [pt.to_bits(), self.room_under(s).to_bits(), fade.to_bits()],
                         look,
-                        (self.streaming, open),
+                        (self.streaming, open, shutting),
                         (fold, feather, crate::style::content_w().to_bits(), crate::scroller::device_scale().to_bits(), detail, (script_diffs, flatten_cm), s.shell_output_version(), crate::style::sticky_top().to_bits(), s.reduced_motion(), thoughts, tools_exp, s.smooth_timeline()),
                     );
                     return rune::memo(self.key.clone(), ver, || {
@@ -297,12 +236,18 @@ impl RowSpec {
                         && opencode_kit::mention::user_mentions(id).is_empty()
                         && !text.contains("ses_")
                     {
-                        let open = s.expanded().contains(&crate::fold::key(id));
+                        let prompt = crate::fold::key(id);
+                        let open = s.expanded().contains(&prompt);
+                        // Shutting, the prompt stays built under its row's clip while the fold
+                        // springs, and its own closed state must move the version or the memo
+                        // would keep the open body after the fold lands.
+                        let shutting = crate::disclosure::is_shutting(s, &prompt);
+                        let quotes = s.expanded().stamp(&format!("quote-open:{id}:"));
                         let meta = prompt_meta(s, t, Some(*message));
                         // A turn's place is only for its heading, which only a reader gets.
                         let (turn, more) = if s.assistive() { (turn_of(t, *message), s.more_above(&t.session)) } else { ((0, 0), false) };
                         let look = (p.theme, p.generation, p.dark, opencode_i18n::locale().id(), crate::style::hover_none());
-                        let ver = (&t.session, id.as_str(), text.as_str(), [*above, *below, fold.past, s.fold_user_messages(), open, self.streaming, s.smooth_timeline()], (look, fold.viewport.to_bits(), [top.to_bits(), self.room_under(s).to_bits()], crate::scroller::device_scale().to_bits()), find_ver, s.user_status_version(id), &meta, crate::style::content_w().to_bits(), turn, more, s.assistive());
+                        let ver = (&t.session, id.as_str(), text.as_str(), [*above, *below, fold.past, s.fold_user_messages(), open, shutting, self.streaming, s.smooth_timeline()], quotes, (look, fold.viewport.to_bits(), [top.to_bits(), self.room_under(s).to_bits()], crate::scroller::device_scale().to_bits()), find_ver, s.user_status_version(id), &meta, (crate::style::content_w().to_bits(), turn, more, s.assistive()));
                         return rune::memo(self.key.clone(), ver, || {
                             ROW_BUILDS.set(ROW_BUILDS.get() + 1);
                             let run = Place { above: *above, below: *below, top: *top, fold: *fold };
@@ -380,11 +325,11 @@ impl RowSpec {
                 Message::Compaction(c) => crate::compaction::view(s, p, c, *piece, *run),
                 _ => unreachable!(),
             },
+            RowContent::PendingFooter => parts::pending_footer_row(p),
             RowContent::CompactionQueued(run) => crate::compaction::queued(s, p, *run),
             RowContent::TurnDivider(run) => crate::compaction::divider_of(s, p, text(opencode_i18n::t!("ui.message.interrupted")).key("label").font(UI).color(p.faint), *run),
             RowContent::TurnDiff { idle, from, files, pt } => crate::turn_diff::view(s, p, &t.session, t.messages[*idle].id(), from, files, *pt),
-            // Held room keeps a line of room over Working, which streaming text draws into (#304).
-            RowContent::TurnTail { run, reply, anchor, busy, tail } => col().w_full().pt(crate::line_reveal::room(s)).child(turn_tail(s, p, t, run, *reply, *anchor, *busy, *tail)),
+            RowContent::TurnTail { run, reply, anchor, busy, tail } => turn_tail(s, p, t, run, *reply, *anchor, *busy, *tail),
             RowContent::TurnFooter { reply, anchor, interrupted, sources } => settled_tail(s, p, t, *reply, *anchor, *interrupted, *sources, reply.is_some() && latest_copy == *reply),
             RowContent::UserImages { id, pt } => attachments::view(s, p, id).map_or_else(col, |a| col().w_full().child(a)).pt(*pt),
             RowContent::ToolImages { start, end, tools } => attachments::tool_images(s, p, &t.messages[*start..*end], tools),
@@ -408,15 +353,9 @@ impl RowSpec {
                 }
                 let blocks = turns::fold_with_flags(&entries(&t.messages[*start..*end], &detail), *live, &detail, script_diffs, flatten_cm);
                 match blocks.get(*block) {
-                    Some(Block::Text { key, body, live, msg, part }) => {
-                        let message = key.strip_prefix("t-").and_then(|k| k.rsplit_once('-')).map(|(id, _)| id);
-                        let trim_bottom = rhythm::prose_bottom_trim(body);
-                        let md_el = markdown_view_find(s, p, &self.key, body, fade, *live, message, prompt_dir(t, start + msg));
-                        let text = col().w_full().pt(*pt).child(if trim_bottom > 0.0 { md_el.mb(-trim_bottom) } else { md_el });
-                        if let Some(group) = reply_hover(t, start + msg, *part, *live, footer_text(t, start + msg, *part)) {
-                            return self.wrap(s, text).hover_group_shared(group).hover_motion(crate::style::INSTANT, crate::style::INSTANT);
-                        }
-                        text
+                    Some(Block::Text { body, live, msg, part, .. }) => {
+                        let mi = start + msg;
+                        return self.text_row(s, p, t, mi, *part, body, fade, *live, *pt, footer_text(t, mi, *part));
                     }
                     _ => turns::block_row(s, p, &t.session, &blocks, *block, *start..*end, *live, fade, *pt, flat_exec),
                 }
@@ -506,9 +445,7 @@ pub fn timeline<S: TimelineHost>(s: &S, p: &Pal, id: &str, t: Option<&Transcript
     let t = t.filter(|_| !s.ends().due(id));
     let sticky = if header.is_some() { crate::style::HEADER_H } else { 0.0 };
     crate::style::set_sticky_top(sticky);
-    // Held room's streaming text draws past its row's edge into the room over Working.
-    let held_room = crate::line_reveal::reveal(s.knobs()) == crate::line_reveal::Reveal::HeldRoom;
-    let e = rune::growth::StreamEdge { overflow: held_room, ..edge::FEATHER };
+    let e = crate::experiments::stream_edge(s.knobs());
     let specs = t.map(|t| rows(s, t)).unwrap_or_default();
     let working_foot = crate::working::LANE - crate::working::LANE_TEXT_TOP - crate::working::LINE;
     let fade_floor = (crate::jump::fade(s, lane) - working_foot).max(crate::jump::fade(s, 0.0));
@@ -675,7 +612,7 @@ pub fn row_message<S: TimelineHost>(s: &S, t: &Transcript, key: &str) -> Option<
         RowContent::Turn { start, .. } | RowContent::ToolImages { start, .. } => Some(*start),
         RowContent::TurnDiff { idle, .. } => Some(*idle),
         RowContent::UserImages { id, .. } => t.messages.iter().position(|m| m.id() == id),
-        RowContent::Pending { .. } | RowContent::PendingNotice(..) | RowContent::CompactionQueued(_) | RowContent::TurnDivider(_) => None,
+        RowContent::Pending { .. } | RowContent::PendingFooter | RowContent::PendingNotice(..) | RowContent::CompactionQueued(_) | RowContent::TurnDivider(_) => None,
     }
 }
 
@@ -737,7 +674,11 @@ pub fn turn_rows(out: &mut Vec<RowSpec>, steps: &[Entry], start: usize, end: usi
             Block::Subagent { at, .. } if end - start == steps.len() => Some(*at),
             _ => None,
         };
-        let content = RowContent::Turn { start, end, block: i, live, shimmers, pt, edges: rhythm::block_edges(&b), loc };
+        let fold = match &b {
+            Block::Group { key, steps, .. } => turns::group_disclosure_key(key, steps),
+            _ => String::new(),
+        };
+        let content = RowContent::Turn { start, end, block: i, live, shimmers, pt, edges: rhythm::block_edges(&b), loc, fold };
         match b {
             Block::Group { key, steps, .. } => {
                 // An open group's steps arrive whole: as a streaming row, opening one paced its

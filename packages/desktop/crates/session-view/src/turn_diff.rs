@@ -43,6 +43,11 @@ pub fn view<S: TimelineHost>(s: &S, p: &Pal, session: &str, id: &str, from: &str
         return col();
     }
     let show_all = format!("turn-diff:{id}");
+    // Owned for the Show all press below: the handler outlives this frame.
+    let fold_key = format!("td-{id}");
+    // Shutting, the button says "Show all" at once while the files past the first five stay
+    // listed under the row's clip, their height dropped so the row springs to five from the press.
+    let shutting = crate::disclosure::is_shutting(s, &show_all);
     let all = s.expanded().contains(&show_all);
     let failed = matches!(state, State::Failed);
     let (adds, dels) = diffs.into_iter().flatten().fold((0, 0), |(a, d), f| (a + f["additions"].as_u64().unwrap_or(0), d + f["deletions"].as_u64().unwrap_or(0)));
@@ -66,19 +71,21 @@ pub fn view<S: TimelineHost>(s: &S, p: &Pal, session: &str, id: &str, from: &str
             }));
         let more = overflow.then(|| text(if all { opencode_i18n::t!("ui.sessionTurn.diffs.showLess") } else { opencode_i18n::t!("ui.sessionTurn.diffs.showAll") }).key("turn-diff-all").role("button").font(ACTION).color(p.accent).radius(4.0).focus_default(p)
             .on_press_tx(move |s: &mut S, tx: &mut Tx| {
-                tx.instant();
-                crate::disclosure::toggle_expanded(s, &show_all);
+                crate::disclosure::press_fold(s, tx, &show_all, &fold_key, &fold_key, 0.0);
             }));
         head = head.child(rune::spacer()).child(row().gap(12.0).center_y().children(retry).children(more));
     }
     let mut c = col().key("session-turn-diffs").w_full().gap(8.0).pt(pt).child(head);
     if let Some(d) = diffs {
-        let shown: Vec<Value> = if all { d.to_vec() } else { d.iter().take(LIMIT).cloned().collect() };
-        let metadata = serde_json::json!({ "files": shown });
+        // The first five files always stand. Shutting, only the ones past them fold away, in a
+        // wrapper of no height under the row's clip: the row springs from N files to five rather
+        // than collapsing to none and springing back.
+        let files: Vec<Value> = if all || shutting { d.to_vec() } else { d.iter().take(LIMIT).cloned().collect() };
+        let metadata = serde_json::json!({ "files": files });
         let call_id = format!("turn-diff-{id}");
         let call = crate::tools::Call { id: &call_id, name: "patch", status: &opencode_kit::model::ToolStatus::Completed, input: &Value::Null, metadata: &metadata };
         let cx = crate::tools::Ctx { session, live: false, sticky: crate::style::sticky_top() };
-        c = c.child(crate::tools::shut_group(s, p, cx, &[call]));
+        c = c.child(crate::tools::shut_group(s, p, cx, &[call], LIMIT, shutting && !all));
     }
     c
 }

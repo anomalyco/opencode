@@ -5,27 +5,40 @@
 //! `touched: false`: `props.open ?? defaultOpen`, `disclosure-machine.ts:135`). Toggling one
 //! makes it the reader's: [`Disclosure::Open`] or [`Disclosure::Shut`]. A fold (a tool group, a
 //! Compacted summary) that shuts keeps what it showed laid out under its row's clip while the row
-//! springs shut ([`Disclosure::Shutting`]), then follows its default (shut) again. Desktop's
-//! deferred body mounts (`DisclosureMount`) have no counterpart: Rune builds a body in the frame
-//! it opens.
+//! springs shut on its own 0.20 s spring (`Timeline disclosures`), then follows its default shut
+//! again ([`Disclosure::Shutting`]). Nothing here paints: the row's height folds and its clip
+//! reveals or hides what it holds, so a tall block never wipes a mask down the timeline (#1795,
+//! #1809). Desktop's deferred body mounts (`DisclosureMount`) have no counterpart: Rune builds a
+//! body in the frame it opens.
 
 use std::collections::HashMap;
 
 use rune::machine::Effects;
-use rune::{El, Spring, Transition, Tx};
+use rune::{El, Spring, Transition, Tx, el};
 use rune_knobs::{Group, Knob, Knobs};
 
 use crate::TimelineHost;
 
 /// A tool group folding open or shut, as a critically damped spring's duration: Kit asked for
 /// 150-200 ms, ease out, no bounce. However long the group, only what shows of it moves.
-pub const FOLD_SPEED: Knob = Knob::new("Fold speed", 0.08, 0.5, 0.18).step(0.01).about("Seconds a tool group takes to fold");
+pub const FOLD_SPEED: Knob = Knob::new("Fold speed", 0.08, 0.5, 0.20).step(0.01).about("Seconds a tool group takes to fold");
 
 /// How deep a fold's bottom edge feathers while it moves, opening and shutting: soft enough
 /// that lines dissolve into the rows below rather than being cut, crisp again once it lands.
 pub const FOLD_FEATHER: Knob = Knob::new("Fold edge", 0.0, 64.0, 24.0).step(1.0).about("Points the moving edge fades over");
 
-pub const GROUP: Group = Group::new("Tool groups", "tool-groups", &[FOLD_SPEED, FOLD_FEATHER]).under("Timeline");
+/// How a timeline disclosure opens and closes: on the fold spring, or at once.
+pub const FOLD_MOTION: Knob = Knob::choice("Timeline disclosures", &["0.20 s spring", "Instant"], 0)
+    .about("Spring for opening and closing timeline blocks")
+    .hints(&["Smooth 0.20 s height spring", "Instant snap (no fold)"]);
+
+/// How far a fold may sweep the transcript at the timeline's pinned end before it holds the
+/// pressed header instead: a group of forty tools is 1,150 pt, most of a screen in a fifth of a
+/// second, which reads as the transcript scrolling (#1795, #1809).
+pub const FOLD_TRAVEL_CAP: Knob = Knob::new("End sweep cap", 160.0, 900.0, 320.0).step(20.0)
+    .about("Max pinned-end travel before anchoring header");
+
+pub const GROUP: Group = Group::new("Tool groups", "tool-groups", &[FOLD_SPEED, FOLD_FEATHER, FOLD_MOTION, FOLD_TRAVEL_CAP]).under("Timeline");
 
 /// One disclosure the reader toggled.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -35,8 +48,9 @@ pub enum Disclosure {
     /// `status: "closed"`, touched: shut where its default shows it open.
     Shut,
     /// A fold springing shut: what it showed stays mounted under the row's clip until `until`
-    /// on the app clock, then it follows its default (shut) again.
-    Shutting { until: f64 },
+    /// on the app clock, then it follows its default: shut, or open where the reader shut a
+    /// disclosure that shows open untouched.
+    Shutting { until: f64, default_open: bool },
 }
 
 /// `toggle.requested` and the fold's own timer.
@@ -47,7 +61,7 @@ pub enum Event {
     /// The reader shut it; `default_open` is what it shows untouched.
     Shut { default_open: bool },
     /// A fold shuts: it springs shut until `until`.
-    Fold { until: f64 },
+    Fold { until: f64, default_open: bool },
     /// It follows its default again (a story or test resetting it).
     Forget,
     /// The app clock reached `now`: folds that finished shutting drop.
@@ -80,12 +94,29 @@ impl Disclosures {
                 self.0.remove(key);
                 Effects::none()
             }
-            Event::Fold { until } => {
-                self.0.insert(key.to_owned(), Disclosure::Shutting { until });
+            Event::Fold { until, default_open } => {
+                self.0.insert(key.to_owned(), Disclosure::Shutting { until, default_open });
                 Effects::one(Effect::WakeAt(until))
             }
             Event::Tick { now } => {
-                self.0.retain(|_, d| !matches!(d, Disclosure::Shutting { until } if *until <= now + 1e-9));
+                // A fold the reader shut follows its default (shut) again; one that shut a
+                // disclosure showing open untouched stays the reader's shut, so it does not
+                // spring back open a fifth of a second later.
+                let landed: Vec<(String, bool)> = self
+                    .0
+                    .iter()
+                    .filter_map(|(k, d)| match d {
+                        Disclosure::Shutting { until, default_open } if *until <= now + 1e-9 => Some((k.clone(), *default_open)),
+                        _ => None,
+                    })
+                    .collect();
+                for (k, default_open) in landed {
+                    if default_open {
+                        self.0.insert(k, Disclosure::Shut);
+                    } else {
+                        self.0.remove(&k);
+                    }
+                }
                 self.next_due().map_or(Effects::none(), |due| Effects::one(Effect::WakeAt(due)))
             }
         }
@@ -165,7 +196,7 @@ impl Disclosures {
 
     /// When the next fold finishes shutting.
     fn next_due(&self) -> Option<f64> {
-        self.0.values().filter_map(|d| if let Disclosure::Shutting { until } = d { Some(*until) } else { None }).reduce(f64::min)
+        self.0.values().filter_map(|d| if let Disclosure::Shutting { until, .. } = d { Some(*until) } else { None }).reduce(f64::min)
     }
 }
 
@@ -214,23 +245,136 @@ pub fn is_open<S: TimelineHost>(s: &S, key: &str, default: bool) -> bool {
 
 /// Opens or shuts `key` whatever its default.
 pub fn set_open<S: TimelineHost>(s: &mut S, key: &str, open: bool) {
-    s.expanded_mut().step(key, if open { Event::Open } else { Event::Shut { default_open: true } });
+    shut_or_open(s, key, open, true);
 }
 
-/// A press handler that opens or shuts `key` immediately without layout or growth motion, as
-/// [`toggle`] flips it, for a disclosure with a default (`open`: whether it shows open now).
-pub fn set<S: TimelineHost>(key: String, open: bool, hold: String) -> impl Fn(&mut S, &mut Tx) + 'static {
-    move |s: &mut S, tx: &mut Tx| {
-        tx.instant();
-        set_open(s, &key, !open);
-        anchor(s, tx, !open, &hold, &hold);
+/// Opens `key`, or shuts it for good when `default_open` says it would show open untouched, and
+/// takes the reader's state back to `default_open` otherwise.
+fn shut_or_open<S: TimelineHost>(s: &mut S, key: &str, open: bool, default_open: bool) {
+    s.expanded_mut().step(key, if open { Event::Open } else { Event::Shut { default_open } });
+}
+
+/// Whether timeline disclosures spring open and shut: the `Timeline disclosures` knob says so
+/// and the reader hasn't asked for reduced motion.
+pub fn springing<S: TimelineHost>(s: &S) -> bool {
+    !s.reduced_motion() && s.knobs().get(&FOLD_MOTION) < 0.5
+}
+
+/// The height a fold drew the last frame, `hint` when it is shut and so only its header is
+/// laid out: how far the fold would travel across the transcript when it flips. Read from the
+/// mounted row's drawn rect (`recall::Marks`, written by `drawn_rect_into`), which answers in a
+/// press handler where `rune::memo::layout_with` is always `None`.
+fn travel<S: TimelineHost>(s: &S, row: &str, open: bool, hint: f32) -> f32 {
+    if !open {
+        return hint;
+    }
+    let drawn = s.active_session_id().and_then(|id| s.ends().recall.marks(id).height(row));
+    match drawn {
+        // Less the 28 pt header the row keeps while shut (`turns::group`, `compaction`).
+        Some(h) => (h - 28.0).max(hint),
+        None => hint,
     }
 }
 
+/// Whether flipping a fold `row` at the timeline's pinned end would sweep the transcript more
+/// than `End sweep cap` in one spring: `open` where it stands now, `hint` how tall its body is
+/// when it is shut and can't be measured.
+pub fn sweeps_end<S: TimelineHost>(s: &S, row: &str, open: bool, hint: f32) -> bool {
+    if !s.active_session_id().is_some_and(|id| s.ends().at_end(id)) {
+        return false;
+    }
+    travel(s, row, open, hint) > s.knobs().get(&FOLD_TRAVEL_CAP)
+}
+
+/// A press handler that opens or shuts `key` on the fold's spring (`Timeline disclosures`),
+/// as [`toggle`] flips it, for a disclosure with a default (`default_open`: whether it shows
+/// open untouched). It reads the open state as it stands in the press, never from a render, so a
+/// second press before the next frame lands where the reader meant, and a default-open
+/// disclosure the reader shuts stays shut once its fold lands.
+pub fn set<S: TimelineHost>(key: String, default_open: bool, hold: String) -> impl Fn(&mut S, &mut Tx) + 'static {
+    set_with(key, default_open, hold, 0.0)
+}
+
+/// [`set`] with `hint`, how tall its body is while it is shut and can't be measured, for the
+/// pinned end's sweep cap.
+pub fn set_with<S: TimelineHost>(key: String, default_open: bool, hold: String, hint: f32) -> impl Fn(&mut S, &mut Tx) + 'static {
+    // The row its body draws in, for the pinned end's sweep cap (recall keeps its height).
+    let measured = row_key(&key).unwrap_or_else(|| hold.clone());
+    move |s: &mut S, tx: &mut Tx| {
+        let open = is_open(s, &key, default_open);
+        let opening = !open;
+        if springing(s) && !(open && sweeps_end(s, &measured, true, hint)) {
+            fold_to(s, &key, opening, default_open);
+            // A tall body folding open at the pinned end holds its pressed trigger instead of
+            // sweeping the transcript by its whole height (`anchor_tall`, #1795, #1809).
+            anchor_tall(s, tx, opening, &measured, &hold, hint);
+        } else {
+            tx.instant();
+            shut_or_open(s, &key, opening, default_open);
+            anchor(s, tx, opening, &hold, &hold);
+        }
+    }
+}
+
+/// A press handler that shuts `key` only: a nested rail's press (`nested_collapsible`), which
+/// on a disclosure already shut does nothing rather than opening it (#460).
+pub fn collapse<S: TimelineHost>(key: String, default_open: bool, hold: String) -> impl Fn(&mut S, &mut Tx) + 'static {
+    let measured = row_key(&key).unwrap_or_else(|| hold.clone());
+    move |s: &mut S, tx: &mut Tx| {
+        if !is_open(s, &key, default_open) || is_shutting(s, &key) {
+            return;
+        }
+        if springing(s) && !sweeps_end(s, &measured, true, 0.0) {
+            fold_to(s, &key, false, default_open);
+            anchor(s, tx, false, &hold, &hold);
+        } else {
+            tx.instant();
+            shut_or_open(s, &key, false, default_open);
+            anchor(s, tx, false, &hold, &hold);
+        }
+    }
+}
+
+/// The timeline row a disclosure's body draws in, where the row key is not its own: a thought
+/// run's `r-{msg}-{index}` draws in row `th-{msg}-{index}`, a question's `question-{id}` in
+/// `q-{id}`, a call's `tool:{id}` in `p-{id}`, a notice's `ev-{id}` in `n-{id}`. `None` where
+/// the body draws inside another row (a tool in a group), whose height is measured only by its
+/// own hint.
+pub fn row_key(key: &str) -> Option<String> {
+    let fit = |head: &str, next: &str| key.strip_prefix(head).map(|rest| format!("{next}{rest}"));
+    fit("r-", "th-")
+        .or_else(|| fit("question-", "q-"))
+        .or_else(|| fit("tool:", "p-"))
+        .or_else(|| fit("ev-", "n-"))
+}
+
+/// A closing body in a box whose layout height is zero: the row's height drops on the press
+/// frame, so its fold spring starts at once, while the body stays painted under the row's clip
+/// until `shut_secs` drops it.
+pub fn closing_holder(body: El) -> El {
+    el().key("closing-hold").w_full().h(0.0).child(body)
+}
+
+/// A disclosure's body in a wrapper that is always there: open, it lays the body out as it is,
+/// and `closing` it takes no height while the body stays painted under the row's clip. Unlike
+/// [`closing_holder`], the wrapper never takes the body's place, so the body's tree path stays
+/// the same across a shut and a re-open: it never remounts, and its fade never replays.
+pub fn body_slot(body: El, closing: bool) -> El {
+    let wrap = el().key("body-wrap").w_full();
+    let wrap = if closing { wrap.h(0.0) } else { wrap };
+    wrap.child(body)
+}
+
 /// A press handler that opens or shuts `key` without layout or growth motion, keeping `hold` in
-/// place when scrolled up.
-pub fn set_instant<S: TimelineHost>(key: String, open: bool, hold: String) -> impl Fn(&mut S, &mut Tx) + 'static {
-    set(key, open, hold)
+/// place when scrolled up: a file diff, whose content mounts and unmounts directly under its
+/// header rather than re-running its parent group's fold glide (#1362).
+pub fn set_instant<S: TimelineHost>(key: String, default_open: bool, hold: String) -> impl Fn(&mut S, &mut Tx) + 'static {
+    move |s: &mut S, tx: &mut Tx| {
+        let opening = !is_open(s, &key, default_open);
+        tx.instant();
+        shut_or_open(s, &key, opening, default_open);
+        anchor(s, tx, opening, &hold, &hold);
+    }
 }
 
 /// Steps the open session's follow state with a disclosure opening or shutting, `row` the
@@ -246,72 +390,147 @@ pub fn anchor<S: TimelineHost>(s: &mut S, tx: &mut Tx, opening: bool, row: &str,
     }
 }
 
+/// [`anchor`] for a disclosure that must hold its row's top even at the timeline's end: a long
+/// prompt or a clamped quote opening keeps its first line where the reader pressed it (`fold.rs`,
+/// `user_quotes`), so only its body grows below and its start stays put. Closing, the end holds
+/// as it always does.
+pub fn anchor_grow<S: TimelineHost>(s: &mut S, tx: &mut Tx, opening: bool, row: &str, header: &str) {
+    let id = s.active_session_id().map(str::to_owned);
+    let at_end = id.as_deref().is_some_and(|id| s.ends().at_end(id));
+    if at_end && !opening {
+        return;
+    }
+    if at_end {
+        // Leave the end before the fold grows: Rune rides a fold pinned to its end from its
+        // bottom, which is what scrolls the prompt's start away.
+        let _ = s.ends_mut().step(id.as_deref(), crate::follow::Event::AtEnd(false));
+    }
+    if let Some(crate::follow::Effect::Keep(key)) = s.ends_mut().step(id.as_deref(), crate::follow::Event::Disclosure { opening, row, header }) {
+        tx.keep_on_screen(key);
+    }
+}
+
+/// [`anchor`] with the pinned end in mind (#1795, #1809): a fold tall enough to sweep more than
+/// `End sweep cap` at the timeline's end leaves the end and holds the pressed header instead, so
+/// the body folds out below it while the rows above stay where they are. Returns `true` when a
+/// closing fold was too tall for the end and the caller must snap it cleanly, which is the one
+/// way a shut at the end never moves the transcript.
+pub fn anchor_tall<S: TimelineHost>(s: &mut S, tx: &mut Tx, opening: bool, row: &str, header: &str, hint: f32) -> bool {
+    if !sweeps_end(s, row, !opening, hint) {
+        anchor(s, tx, opening, row, header);
+        return false;
+    }
+    if !opening {
+        return true;
+    }
+    // Leave the end before the fold grows: Rune rides a fold pinned to its end from its bottom,
+    // which is what sweeps the rows above by the whole group. Anchored, the pressed header holds
+    // and the steps unfold beneath it (Desktop's anchorTo "start").
+    let id = s.active_session_id().map(str::to_owned);
+    if id.is_some() {
+        let _ = s.ends_mut().step(id.as_deref(), crate::follow::Event::AtEnd(false));
+    }
+    if let Some(crate::follow::Effect::Keep(key)) = s.ends_mut().step(id.as_deref(), crate::follow::Event::Disclosure { opening, row, header }) {
+        tx.keep_on_screen(key);
+    }
+    false
+}
+
 /// Whether fold `key` (a tool group, a Compacted summary) is springing shut, what it showed
 /// still laid out under the clip.
 pub fn is_shutting<S: TimelineHost>(s: &S, key: &str) -> bool {
-    matches!(s.expanded().get(key), Some(Disclosure::Shutting { until }) if s.clock() < until)
+    matches!(s.expanded().get(key), Some(Disclosure::Shutting { until, .. }) if s.clock() < until)
 }
 
-/// A press handler that flips `key` immediately without layout or growth motion. `hold`, the
+/// A press handler that flips `key` on the fold's spring (`Timeline disclosures`). `hold`, the
 /// pressed trigger, holds as [`anchor`] says.
 pub fn toggle<S: TimelineHost>(key: String, hold: String) -> impl Fn(&mut S, &mut Tx) + 'static {
     move |s: &mut S, tx: &mut Tx| {
-        tx.instant();
-        let opening = toggle_expanded(s, &key);
-        anchor(s, tx, opening, &hold, &hold);
+        press_fold(s, tx, &key, &hold, &hold, 0.0);
     }
+}
+
+/// Sets fold `key` open (`opening`) or springing shut, the reader's state landing when it has
+/// shut: a disclosure shutting a fifth of a second later follows `default_open` if its own
+/// press opened it. Returns whether `key` is now open.
+fn fold_to<S: TimelineHost>(s: &mut S, key: &str, opening: bool, default_open: bool) -> bool {
+    let event = if opening { Event::Open } else { Event::Fold { until: s.clock() + shut_secs(s.knobs()), default_open } };
+    // The fold's own wake comes from `poll`, which runs after every event.
+    let _ = s.expanded_mut().step(key, event);
+    opening
 }
 
 /// Flips fold `key`, a timeline row that folds on its own spring (`RowSpec::wrap`); true when it
 /// is now open. Shutting, it keeps what it shows mounted until `poll` drops it, so the row's
-/// clip folds it away, and a press mid-motion springs back from there.
+/// clip folds it away, and a press mid-motion springs back from there (never an instant snap,
+/// #460).
 pub fn flip_fold<S: TimelineHost>(s: &mut S, key: &str) -> bool {
-    let open = !s.expanded().contains(key);
-    let event = if open { Event::Open } else { Event::Fold { until: s.clock() + shut_secs(s.knobs()) } };
-    // The fold's own wake comes from `poll`, which runs after every event.
-    let _ = s.expanded_mut().step(key, event);
-    open
+    let opening = !s.expanded().contains(key);
+    fold_to(s, key, opening, false)
 }
 
-/// Opens or shuts tool group `key` (`turns::group`) immediately without layout or growth motion,
-/// matching Desktop's `ContextGroup` (`packages/session-ui/src/timeline-next/tools/context-group.tsx`).
-/// The timeline holds as [`anchor`] says: at its end, the end stays and the header rides up as
-/// the steps open; scrolled up, the group's row keeps its top and the steps push the rows below
-/// down. One pressed half under the top edge keeps its row's top there, and the header, sticky
-/// once open, stops at the edge with its steps under it (p277).
-pub fn toggle_group<S: TimelineHost>(key: String) -> impl Fn(&mut S, &mut Tx) + 'static {
-    move |s: &mut S, tx: &mut Tx| {
+/// Flips `key` as one of its presses does: on the fold's spring, unless reduced motion or
+/// `Timeline disclosures` says Instant, or closing it at the timeline's pinned end would sweep
+/// more than `End sweep cap` (that snaps cleanly instead, so the transcript never rides its
+/// whole height in a fifth of a second). `header`, the pressed trigger, holds as [`anchor`]
+/// says. `hint`: the fold's body height while it is shut and can't be measured. Returns whether
+/// `key` is now open. `row`: the timeline row it draws in, which holds when the fold is tall.
+pub fn press_fold<S: TimelineHost>(s: &mut S, tx: &mut Tx, key: &str, row: &str, header: &str, hint: f32) -> bool {
+    let open = s.expanded().contains(key);
+    if springing(s) && !(open && sweeps_end(s, row, true, hint)) {
+        let opening = flip_fold(s, key);
+        anchor_tall(s, tx, opening, row, header, hint);
+        opening
+    } else {
         tx.instant();
-        let opening = toggle_expanded(s, &key);
-        anchor(s, tx, opening, &key, &format!("{key}/trigger"));
+        let opening = toggle_expanded(s, key);
+        anchor(s, tx, opening, row, header);
+        opening
     }
 }
 
-/// Collapses tool group `key` immediately if it is currently open (`nested-rail.ts`).
+/// Opens or shuts tool group `key` (`turns::group`), the row folding on its own spring and the
+/// timeline holding as [`anchor`] says: scrolled up, the group's row keeps its top and the steps
+/// push the rows below down; at its end, the end stays and the header rides up as the steps open,
+/// unless the group is tall enough to sweep the transcript, where the header holds instead
+/// ([`anchor_tall`]). One pressed half under the top edge keeps its row's top there, and the
+/// header, sticky once open, stops at the edge with its steps under it (p277).
+pub fn toggle_group<S: TimelineHost>(key: String) -> impl Fn(&mut S, &mut Tx) + 'static {
+    toggle_group_with(key, 0.0)
+}
+
+/// [`toggle_group`] with `hint`, how tall the group's body is while it is shut and can't be
+/// measured (its steps' own estimate), for the pinned end's sweep cap.
+pub fn toggle_group_with<S: TimelineHost>(key: String, hint: f32) -> impl Fn(&mut S, &mut Tx) + 'static {
+    move |s: &mut S, tx: &mut Tx| {
+        press_fold(s, tx, &key, &key, &format!("{key}/trigger"), hint);
+    }
+}
+
+/// Collapses tool group `key` if it is currently open (`nested-rail.ts`): pressing a nested rail
+/// mid-fold is a no-op rather than re-opening it (#460).
 pub fn collapse_group<S: TimelineHost>(key: String) -> impl Fn(&mut S, &mut Tx) + 'static {
     move |s: &mut S, tx: &mut Tx| {
-        if !s.expanded().contains(&key) {
+        if !s.expanded().contains(&key) || is_shutting(s, &key) {
             return;
         }
-        tx.instant();
-        let opening = toggle_expanded(s, &key);
-        anchor(s, tx, opening, &key, &format!("{key}/trigger"));
+        press_fold(s, tx, &key, &key, &format!("{key}/trigger"), 0.0);
     }
 }
 
-/// Drops the steps of groups that have finished shutting, and wakes for the next.
+/// Drops the bodies of folds that have finished shutting, and wakes for the next.
 pub fn poll<S: TimelineHost>(s: &mut S, now: f64, tx: &mut Tx) -> bool {
     // Every poll comes here: the disclosures are written only when one finished shutting.
-    if !s.expanded().0.values().any(|d| matches!(d, Disclosure::Shutting { until } if *until <= now + 1e-9)) {
+    let landed = s.expanded().0.values().any(|d| matches!(d, Disclosure::Shutting { until, .. } if *until <= now + 1e-9));
+    if !landed {
         if let Some(due) = s.expanded().next_due() {
             tx.wake_at(due);
         }
         return false;
     }
-    let before = s.expanded().0.len();
     for effect in s.expanded_mut().step("", Event::Tick { now }) {
         let Effect::WakeAt(due) = effect;
         tx.wake_at(due);
     }
-    s.expanded().0.len() != before
+    true
 }

@@ -3,7 +3,6 @@
 use rune::{Curve, Easing, Spring};
 use rune_knobs::{Group, Knob, Knobs};
 
-use crate::line_reveal::{LINE_GROW, NEW_LINE_REVEAL, SMOOTH_LINE_GROW, SMOOTH_SOFT_EDGE, SOFT_EDGE};
 
 /// Its corner radius in points: 12 is Desktop's; 14 makes a full pill.
 pub const CAPSULE_RADIUS: Knob = Knob::new("Capsule radius", 0.0, 14.0, 8.0).step(1.0).about("Corner radius of the subagent capsule");
@@ -46,20 +45,20 @@ pub const SOURCES_ICONS: Knob = Knob::choice("Site icons", &["Letters", "Site ic
 pub const EXPERIMENTS: Group = Group::new("Experiments", "sources-chip", &[SOURCES_ENABLED, SOURCES_ICONS]);
 
 pub const TIMELINE: &[Knob] = &[
-    GLOW_LENGTH, GLOW_RISE, GLOW_DECAY, GLOW_TAIL, GLOW_FADE, ROW_GROWTH, NEW_LINE_REVEAL,
-    LINE_GROW, SOFT_EDGE, SMOOTH_LINE_GROW, SMOOTH_SOFT_EDGE, ACTIONS_TAIL, JUMP_IN, JUMP_OUT, JUMP_RISE, IMAGE_FLIGHT,
+    GLOW_LENGTH, GLOW_RISE, GLOW_DECAY, GLOW_TAIL, GLOW_FADE, ROW_GROWTH,
+    ACTIONS_TAIL, JUMP_IN, JUMP_OUT, JUMP_RISE, IMAGE_FLIGHT,
 ];
 
 pub const TIMELINE_GROUP: Group = Group::new("Timeline", "timeline", TIMELINE);
 
 /// The Working row's sweep (`working.rs`): a wide soft band at a steady speed.
 /// Seconds per pass in "Fixed period".
-pub const WORKING_PERIOD: Knob = Knob::new("Period", 0.4, 4.0, 1.2).step(0.05).about("Seconds per sweep in fixed-period mode");
+pub const WORKING_PERIOD: Knob = Knob::new("Period", 0.4, 4.0, 0.9).step(0.05).about("Seconds per sweep in fixed-period mode");
 /// One pass per period whatever the label's width, or a steady speed.
 pub const WORKING_PACE: Knob = Knob::choice("Pace", &["Fixed period", "pt/s"], 1)
     .about("Whether Working sweeps by period or speed")
     .hints(&["Same pass time for any width", "Constant speed in points per second"]);
-pub const WORKING_SPEED: Knob = Knob::new("Speed (pt/s)", 20.0, 400.0, 90.0).step(5.0).about("Sweep speed in points per second");
+pub const WORKING_SPEED: Knob = Knob::new("Speed (pt/s)", 20.0, 400.0, 145.0).step(5.0).about("Sweep speed in points per second");
 /// The band's width, in points or as a percentage of the label's.
 pub const WORKING_BAND: Knob = Knob::new("Band width", 8.0, 240.0, 140.0).step(1.0).about("Width of the moving highlight band");
 pub const WORKING_UNIT: Knob = Knob::choice("Band unit", &["pt", "% of label"], 0)

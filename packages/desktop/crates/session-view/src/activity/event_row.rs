@@ -12,13 +12,15 @@ use crate::focus::FocusExt;
 use crate::palette::Pal;
 use crate::style::{INSTANT, ROW_GAP, TOOL_CODE, UI, UI_MED, arrow, readable};
 
-/// The row of `events` in session `session`; `open` lists them, a press on the label runs `press`,
-/// and clicking the nested rail runs `collapse` (which only collapses and never re-opens mid-fold).
-/// Nothing when nothing in it has happened yet.
+/// The row of `events` in session `session` under disclosure `key`; `open` lists them, a press on
+/// the label runs `press`, and clicking the nested rail runs `collapse` (which only collapses and
+/// never re-opens mid-fold). Nothing when nothing in it has happened yet.
+#[allow(clippy::too_many_arguments)]
 pub fn view<S: TimelineHost>(
     s: &S,
     p: &Pal,
     session: &str,
+    key: &str,
     events: &[Event],
     open: bool,
     press: impl Fn(&mut S, &mut Tx) + 'static,
@@ -69,7 +71,10 @@ pub fn view<S: TimelineHost>(
     }
     // The trigger is the row's own `trigger`, which a fold holds in place (`disclosure::toggle_group`).
     let c = col().w_full().child(trigger);
-    if !open || items.is_empty() {
+    // Shutting, the list stays mounted under the row's clip while its height falls; its wrapper
+    // is there open and shut alike, so the list never remounts on the way out.
+    let shutting = crate::disclosure::is_shutting(s, key);
+    if items.is_empty() || (!open && !shutting) {
         return c;
     }
     // Rows 28 tall around a 16 pt line, 4 apart: 16 from text to text (`--timeline-gap-s`).
@@ -77,7 +82,8 @@ pub fn view<S: TimelineHost>(
     for (k, e) in items.into_iter().enumerate() {
         list = list.child(item(s, p, session, k, e));
     }
-    c.child(crate::disclosure::reveal(s.knobs(), crate::style::nested_collapsible(p, ROW_GAP, list, collapse)))
+    let body = crate::disclosure::reveal(s.knobs(), crate::style::nested_collapsible(p, ROW_GAP, list, collapse));
+    c.child(crate::disclosure::body_slot(body, shutting))
 }
 
 /// One shell an events row lists (`TimelineEventItem`): "Shell", its command on one line as a

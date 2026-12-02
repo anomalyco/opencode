@@ -16,6 +16,8 @@ pub mod scenes;
 #[cfg(feature = "stories")]
 pub mod shell;
 #[cfg(feature = "stories")]
+pub mod prototypes;
+#[cfg(feature = "stories")]
 pub mod timeline;
 pub mod usage;
 

@@ -213,68 +213,33 @@ pub fn user_bubble<S: TimelineHost>(s: &S, p: &Pal, session: &str, id: &str, bod
         face = face.child(if open || crate::style::hover_none() { corner.opacity(1.0).opacity_motion(INSTANT) } else { corner.group_opacity(0.0, 1.0) });
     }
     // A right-click anywhere on the bubble opens the chevron's menu, at the pointer.
-    let mut face = crate::images::menu::on_message::<S>(face, session, id);
+    let face = crate::images::menu::on_message::<S>(face, session, id);
     let status = s.user_status(p, id);
-    // The meta line, right under the bubble: the model, then Pending on a steer, which stays
-    // in view while the model shows only under the pointer (`message-part.css:271-458`).
-    // The absolute anchor keeps its place even when the first model arrives a commit
-    // after delivery. An empty anchor carries only the offset, no label or layout space.
-    // A pending label is drawn either way; Smooth timeline also keeps an empty anchor in place
-    // for the model that arrives a commit after delivery.
-    if status.is_none() && !below && (s.smooth_timeline() || !meta.is_empty() || pending) {
-        let mut line = row().key("meta").pin(None, None, Some(0.0), Some(-28.0)).h(20.0).gap(4.0).center_y().a11y_hidden();
-        for (k, (label, variant)) in meta.iter().enumerate() {
-            if k > 0 && !variant {
-                line = line.child(text("\u{00b7}").key(format!("sep{k}")).font(PROMPT_META).color(p.faint));
-            }
-            line = line.child(text(label.clone()).key(format!("item{k}")).font(PROMPT_META).color(p.faint));
-        }
-        // Offset the model, not the line's layout. It can return to the trailing edge
-        // without landing on the outgoing Pending glyphs under a stationary pointer.
-        if pending {
-            let width = |t: &str| rune::text::measure(t, &[], PROMPT_META, None).0;
-            let room = width(opencode_i18n::t!("ui.message.pending")) + width("·") + 8.0;
-            let sign = if opencode_i18n::direction() == opencode_i18n::Direction::Rtl { 1.0 } else { -1.0 };
-            line = line.offset(sign * room, 0.0);
-            if !meta.is_empty() {
-                line = line.child(text("·").key("pending-sep").font(PROMPT_META).color(p.faint).pin(None, None, Some(-4.0 - width("·")), None));
-            }
-        }
-        use rune::AnimExt as _;
-        line = line.offset_motion(if s.smooth_timeline() { rune::tok::motion::SNAP.delay(rune::Transition::opacity().springs.exit.duration) } else { INSTANT });
-        // Only the hover line moves sideways; the status stays at the bubble's trailing edge.
-        face = face.child(if open { line.opacity(1.0).opacity_motion(INSTANT) } else { line.group_opacity(0.0, 1.0) });
-    }
+    // User prompts don't show the assistant model name (and don't reserve 28 pt of dead space
+    // underneath them); only an undelivered pending steer reserves room for "Pending".
+    let _ = meta;
     let c = col()
         .w_full()
         .pt(over)
         .child(row().w_full().justify_end().child(row().w_frac(0.82).justify_end().child(face)));
+    let _ = (below, steer);
     match status {
         Some(status) => c.child(row().key("actions").w_full().h(20.0).mt(8.0).justify_end().child(status)),
-        // The meta line's room (`user-message-copy-wrapper`: 8 above, 20 tall), folded away in
-        // a run's earlier prompts.
-        None => {
-            let mut room = el().key("meta-room").w_full().h(if below { 0.0 } else { 28.0 });
-            if s.smooth_timeline() { room = room.child_exit(rune::Transition::opacity()); }
-            if pending && !below {
-                let lbl = pending_label(p).key("pending").pin(None, Some(9.0), Some(0.0), None).a11y_hidden();
-                let lbl = if s.smooth_timeline() {
-                    // One Pending per run of joined steers (`span`): it glides down as a steer
-                    // joins, and two runs never share a key.
-                    lbl.matched(steer.unwrap_or(id).to_owned()).transition(rune::Transition::opacity())
-                } else {
-                    lbl.transition(rune::Transition::none())
-                };
-                room = room.child(lbl);
-            }
-            c.child(room)
-        }
+        None => c,
     }
 }
 
-/// A steer's Pending, under its bubble's trailing edge.
-fn pending_label(p: &Pal) -> El {
-    text(opencode_i18n::t!("ui.message.pending")).font(PROMPT_META).color(p.faint)
+/// Dedicated right-aligned "Pending" row rendered once below all undelivered steers
+/// (`RowContent::PendingFooter`), so new steers inserting above physically push it smoothly
+/// downward at 100% opacity without ever clipping or remounting it.
+pub fn pending_footer_row(p: &Pal) -> El {
+    row()
+        .key("pending-footer")
+        .w_full()
+        .pt(6.0)
+        .h(24.0)
+        .justify_end()
+        .child(text(opencode_i18n::t!("ui.message.pending")).key("pending").font(PROMPT_META).color(p.faint))
 }
 
 /// Whether `s` contains any right-to-left script character or bidi override/isolate mark
@@ -331,10 +296,10 @@ pub fn turn_footer_text(t: &Transcript, message: usize, part: usize) -> bool {
 /// as Desktop shows a footer while its text part is hovered: a finished turn's own
 /// ([`settled_hover`]), or the running turn's ([`REPLY_HOVER`], `footer`: [`footer_text`]).
 pub fn reply_hover(t: &Transcript, mi: usize, part: usize, live: bool, footer: bool) -> Option<String> {
-    if !live && turn_footer_text(t, mi, part) {
+    if (!live && turn_footer_text(t, mi, part)) || footer {
         return Some(settled_hover(t.messages[mi].id()));
     }
-    footer.then(|| REPLY_HOVER.to_owned())
+    None
 }
 
 /// The hover group of a finished turn whose reply is message `id`.
@@ -467,17 +432,7 @@ fn ends_with_code(src: &str) -> bool {
             last_code = false;
         }
     }
-    last_code
-}
-
-/// The Sources chip's width: 2 in, its tiles (or the globe), 6, its words, 8 out.
-pub(super) fn chip_width(c: &crate::sources_chip::Chip) -> f32 {
-    let label = match c.count {
-        0 => opencode_i18n::t!("ui.sources.none").to_owned(),
-        n => opencode_i18n::plural!("ui.sources.count", n),
-    };
-    let icons = if c.sites.is_empty() { 18.0 } else { 16.0 + 13.0 * (c.sites.len() - 1) as f32 };
-    2.0 + icons + 6.0 + rune::text::measure(&label, &[], TextStyle::new(12.0, 440.0).lh(16.0).tracking(0.05), None).0 + 8.0
+    last_code && fence.is_none()
 }
 
 // ---------------------------------------------------------------------------------------------

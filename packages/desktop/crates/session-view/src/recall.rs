@@ -22,12 +22,15 @@ const ROWS_KEPT: usize = 256;
 /// The row handles a timeline holds before it lets the oldest go.
 const ROWS_MAX: usize = 2 * ROWS_KEPT;
 
+/// Each row's drawn rect, and when it was last built or shown (`touched`).
+type RowMarks = HashMap<String, (Live<[f32; 4]>, u64)>;
+
 /// One timeline's last drawn frame.
 pub struct Marks {
     view: Live<[f32; 4]>,
     /// Each row's drawn rect, and when it was last built or shown (`touched`), so the rows a
     /// virtual list still mounts above and below the viewport keep theirs.
-    rows: RefCell<HashMap<String, (Live<[f32; 4]>, u64)>>,
+    rows: RefCell<RowMarks>,
     touched: Cell<u64>,
     visible: RefCell<Vec<String>>,
 }
@@ -82,6 +85,14 @@ impl Recall {
 impl Marks {
     pub fn view(&self, el: El) -> El {
         el.drawn_rect_into(&self.view)
+    }
+
+    /// The height row `key` drew last frame, once it has drawn: live in an event handler,
+    /// where a build's layout is out of reach.
+    pub fn height(&self, key: &str) -> Option<f32> {
+        let rows = self.rows.borrow();
+        let [_, _, _, h] = rows.get(key)?.0.get();
+        (h > 0.0).then_some(h)
     }
 
     pub fn row(&self, key: &str, el: El) -> El {
