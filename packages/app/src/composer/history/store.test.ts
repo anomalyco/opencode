@@ -93,6 +93,29 @@ test.each([
   })
 })
 
+test("an image another window sent loads by id, not through that window's object URL", async () => {
+  const documents = new Map<string, string>()
+  const first = historyIn(windowPlatform(documents))
+  const second = historyIn(windowPlatform(documents))
+  await settle()
+
+  const image = {
+    type: "image" as const,
+    id: "shot",
+    filename: "shot.png",
+    mime: "image/png",
+    blob: { id: "sha256:shot", url: "blob:http://localhost/first-window" },
+  }
+
+  first.add([...text("look"), image], "normal", [], "ses_a")
+  await save()
+
+  expect(second.entries("normal", undefined)[0]?.prompt).toEqual([
+    ...text("look"),
+    { ...image, blob: { id: "sha256:shot", url: "" } },
+  ])
+})
+
 test("a history that failed to load leaves storage alone, and the next composer loads it again", async () => {
   const documents = new Map<string, string>()
   let failed = false

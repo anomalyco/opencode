@@ -6,6 +6,7 @@ import { createStore, type SetStoreFunction, type Store } from "solid-js/store"
 import { Option, Predicate, Schema } from "effect"
 import { pathKey } from "@/workspaces/path-key"
 import { ScopedKey, ServerScope } from "@/runtime/server/scope"
+import { withoutObjectUrls } from "./drafts"
 import { persistStore } from "./persist"
 import { canWriteBackHydration } from "./persist-machine"
 import { Persistence } from "./schema"
@@ -679,6 +680,7 @@ export function persisted<S extends Schema.ConstraintCodec<object, unknown>>(
     config.sync && typeof BroadcastChannel !== "undefined"
       ? new BroadcastChannel(`opencode.persist:${config.storage ?? "default"}:${config.key}`)
       : undefined
+  const sync = channel ? messageSync(channel) : undefined
 
   if (channel) onCleanup(() => channel.close())
 
@@ -689,7 +691,7 @@ export function persisted<S extends Schema.ConstraintCodec<object, unknown>>(
     storage,
     serialize,
     deserialize: Schema.decodeUnknownSync(json),
-    sync: channel ? messageSync(channel) : undefined,
+    sync: sync && draft ? [sync[0], (key, value) => sync[1](key, value && withoutObjectUrls(value))] : sync,
     // Drafts take the encoded document itself so large text is externalized without the store
     // re-parsing the serialized form on every save.
     write: draft
