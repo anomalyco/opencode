@@ -18,7 +18,9 @@ pub mod projects;
 pub mod providers;
 pub mod servers;
 pub mod shortcuts;
+pub mod sidebar_nav;
 pub mod theme_picker;
+
 pub mod timeline;
 pub mod worktrees;
 

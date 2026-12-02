@@ -217,15 +217,35 @@ pub fn index(s: &dyn SettingsHost) -> Vec<Entry> {
         .or_else(|| servers.first())
         .cloned()
         .unwrap_or_else(pages::servers::inventory::fallback_own);
-    let proto = s.settings().navigation_prototype();
+    let new_nav = s.settings().new_navigation_enabled();
+    let proto = !new_nav && s.settings().navigation_prototype();
     for (page, target, title, section, description, keywords) in ROWS {
         if matches!(page, Page::Servers | Page::Models) && !selected.availability.can_index() {
             continue;
         }
-        if proto && *target == "settings-tab-layout" {
+        if (proto || new_nav) && *target == "settings-tab-layout" {
             continue;
         }
         add(page.clone(), target, *title, *section, *description, keywords);
+    }
+    if crate::new_navigation::available() {
+        add(
+            Page::Experimental,
+            "settings-new-navigation",
+            key!("navigation.experiment.title"),
+            None,
+            Some(key!("navigation.experiment.description")),
+            "new navigation sidebar tabs sessions experiment",
+        );
+    }
+    if new_nav {
+        add(Page::General, "settings-navigation-mode", key!("navigation.setting.mode.title"), Some(key!("navigation.page.title")), Some(key!("navigation.setting.mode.description")), "tabs sessions navigation sidebar");
+        if s.settings().new_navigation.mode == crate::new_navigation::NavMode::Tabs {
+            add(Page::General, "settings-navigation-tab-position", key!("navigation.setting.tabPosition.title"), Some(key!("navigation.page.title")), Some(key!("navigation.setting.tabPosition.description")), "top side tabs position");
+        } else {
+            add(Page::General, "settings-navigation-group-by", key!("navigation.setting.groupBy.title"), Some(key!("navigation.page.title")), Some(key!("navigation.setting.groupBy.description")), "group status project server manual");
+            add(Page::General, "settings-navigation-row-details", key!("navigation.setting.rowDetails.title"), Some(key!("navigation.page.title")), Some(key!("navigation.setting.rowDetails.description")), "compact detailed row details");
+        }
     }
     if proto {
         add(

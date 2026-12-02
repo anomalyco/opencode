@@ -14,6 +14,7 @@ pub mod host;
 mod interface_mode;
 mod mode_card;
 mod navigation_mode;
+pub mod new_navigation;
 pub mod jobs;
 pub mod pages;
 pub mod prefs;
@@ -41,32 +42,17 @@ pub use types::{
     css_family, custom_name, font_index, step_zoom,
 };
 
-/// Overlay stack identifier for the Settings screen (`opencode_kernel::OverlayStack`).
 pub const OVERLAY_ID: &str = "dialog.settings";
-/// Overlay stack identifier for Settings › Providers' disconnect / remove confirmation.
 pub const PROVIDER_REMOVAL_OVERLAY_ID: &str = "dialog.settings.provider_removal";
-/// Overlay stack identifier for Settings › Worktrees' delete confirmation.
 pub const WORKTREE_DELETE_OVERLAY_ID: &str = "dialog.settings.worktree_delete";
-/// Overlay stack identifier for Settings › About's third-party notices dialog.
 pub const ABOUT_NOTICES_OVERLAY_ID: &str = "dialog.settings.about_notices";
 pub use pages::theme_picker::OVERLAY_ID as THEME_PICKER_OVERLAY_ID;
 
-/// Whether the Settings screen is open in this window (separate from persisted [`Settings`]).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum SettingsScreen {
-    #[default]
-    Closed,
-    Open,
-}
-
+pub enum SettingsScreen { #[default] Closed, Open }
 impl SettingsScreen {
-    pub fn is_open(self) -> bool {
-        matches!(self, Self::Open)
-    }
-
-    pub fn set_open(&mut self, open: bool) {
-        *self = if open { Self::Open } else { Self::Closed };
-    }
+    pub fn is_open(self) -> bool { matches!(self, Self::Open) }
+    pub fn set_open(&mut self, open: bool) { *self = if open { Self::Open } else { Self::Closed }; }
 }
 
 pub use prefs::question_composer_available;
@@ -181,6 +167,8 @@ pub struct Settings {
     pub wrap_code_blocks: bool,
     /// Preferences › Timeline › Open file links in (Rune's own `fileLinks`).
     pub file_links: FileLinks,
+    /// Experimental › New navigation (`settings.v3` -> `navigation`, `opencode#67793`).
+    pub new_navigation: new_navigation::NavigationSettings,
 }
 
 impl Default for Settings {
@@ -241,6 +229,7 @@ impl Default for Settings {
             turn_diffs: false,
             wrap_code_blocks: false,
             file_links: FileLinks::default(),
+            new_navigation: new_navigation::NavigationSettings::default(),
         }
     }
 }
@@ -315,6 +304,7 @@ impl Settings {
             "showTurnDiffs": self.turn_diffs,
             "wrapCodeBlocks": self.wrap_code_blocks,
             "fileLinks": self.file_links.name(),
+            "navigation": self.new_navigation.to_json(),
         })
     }
 
@@ -412,6 +402,7 @@ impl Settings {
             turn_diffs: v["showTurnDiffs"].as_bool().unwrap_or(false),
             wrap_code_blocks: v["wrapCodeBlocks"].as_bool().unwrap_or(false),
             file_links: FileLinks::parse(v["fileLinks"].as_str()),
+            new_navigation: new_navigation::NavigationSettings::from_json(&v["navigation"]),
         }
     }
 
@@ -431,9 +422,19 @@ impl Settings {
         if self.navigation_prototype() { self.tab_grouping } else { TabGrouping::None }
     }
 
-    /// The shell layout (`tabLayout`, `settings/model.tsx`): List always uses the sidebar, and the
-    /// prototype has no Inbox, so both resolve to side tabs.
+    /// Whether the New navigation experiment is switched on and offered by this build.
+    pub fn new_navigation_enabled(&self) -> bool {
+        new_navigation::available() && self.new_navigation.enabled
+    }
+
+    /// The shell layout (`tabLayout`, `settings/model.tsx`).
     pub fn effective_tab_layout(&self) -> TabLayout {
+        if self.new_navigation_enabled() {
+            return match (self.new_navigation.mode, self.new_navigation.tab_position) {
+                (new_navigation::NavMode::Tabs, new_navigation::TabPosition::Top) => TabLayout::Horizontal,
+                _ => TabLayout::Vertical,
+            };
+        }
         let forced = self.navigation_prototype() && (self.navigation == Navigation::List || self.tab_layout == TabLayout::Inbox);
         if forced { TabLayout::Vertical } else { self.tab_layout }
     }
