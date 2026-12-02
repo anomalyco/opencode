@@ -3,7 +3,7 @@
 import { defaultShareOptions, shareSizes, type ShareCard, type ShareOptions } from "./card"
 import type { Period } from "../component/period-toggle"
 import { translate, type Key } from "../i18n"
-import type { SpeedMetric, WeightFilter } from "../lib/benchmarks"
+import type { SpeedMetric, WeightFilter } from "../lib/ranking"
 import type { Locale } from "../lib/language"
 
 export const shareSections = [
