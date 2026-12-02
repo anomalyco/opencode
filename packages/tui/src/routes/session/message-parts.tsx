@@ -8,7 +8,7 @@ import type {
 } from "@opencode/client"
 import { viewerMedia, type MediaItem } from "../../component/media/model"
 import { MediaStrip } from "../../component/media/strip"
-import { useTranscriptMedia } from "../../config"
+import { useTranscriptMedia } from "../../config/flag"
 import { Spinner } from "../../component/spinner"
 import { useMedia } from "../../context/media"
 import { createSyntaxStyleMemo, useTheme, useThemes } from "../../context/theme"
