@@ -1,5 +1,5 @@
 import { Title } from "@solidjs/meta"
-import { createEffect, createMemo, Show, startTransition, Suspense, type ParentProps } from "solid-js"
+import { createEffect, createMemo, Show, Suspense, type ParentProps } from "solid-js"
 import { createStore } from "solid-js/store"
 import { createMediaQuery } from "@solid-primitives/media"
 import { ResizeHandle } from "@opencode/ui/resize-handle"
@@ -17,9 +17,6 @@ import { PluginServerCover } from "@/runtime/plugin/server-shell"
 import { PluginSlot } from "@/runtime/plugin/render"
 import { COMMAND_SEARCH_ID, useCommand } from "@/shell/commands/command"
 import { useLanguage } from "@/runtime/i18n/language"
-import { useGlobal } from "@/runtime/server/runtime"
-import { useServers } from "@/runtime/server/registry"
-import { useTabs } from "@/shell/tabs/tabs"
 import {
   CollapsedSidebarToggle,
   collapsedSidebarToggleEnd,
@@ -138,9 +135,6 @@ function MainShell(props: ParentProps) {
   const command = useCommand()
   const language = useLanguage()
   const dialog = useDialog()
-  const global = useGlobal()
-  const servers = useServers()
-  const tabs = useTabs()
   const mobile = createMediaQuery("(max-width: 767px)")
 
   createTipToasts()
@@ -274,24 +268,8 @@ function MainShell(props: ParentProps) {
       title: language.t("command.palette"),
       hidden: true,
       onSelect: async () => {
-        const conn = servers.visible.find((item) => servers.current(item)) ?? servers.visible[0]
-
-        if (!conn) return
-        const { HomeCommandPalette } = await import("@/home/start/command-palette")
-        void dialog.show(() => (
-          <HomeCommandPalette
-            server={conn}
-            onSelectSession={(entry) => {
-              if (!entry.sessionID || !entry.directory || !entry.server) return
-              const sessionID = entry.sessionID
-              const server = entry.server
-              global.serverCtx(server)?.projects.touch(entry.project?.worktree ?? entry.directory)
-              void startTransition(() => {
-                tabs.select(tabs.addSessionTab({ server, sessionId: sessionID }))
-              })
-            }}
-          />
-        ))
+        const { DialogCommandPalette } = await import("@/shell/commands/dialog")
+        void dialog.show(() => <DialogCommandPalette />)
       },
     },
   ])
