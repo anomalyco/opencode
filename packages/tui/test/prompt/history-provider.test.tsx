@@ -8,6 +8,7 @@ import { MAX_HISTORY_ENTRIES, PromptHistoryProvider, usePromptHistory } from "..
 import { tmpdir } from "../fixture/fixture"
 
 const prompt = (text: string) => ({ text, files: [], agents: [], pasted: [] })
+const earlier = { ...prompt("earlier"), sessionID: "ses_c" }
 
 test("down rejects at the newest history item with an empty prompt", async () => {
   await using tmp = await tmpdir()
@@ -75,18 +76,19 @@ test("keeps legacy unscoped history on the home composer", async () => {
 
 test("skips a prompt repeating the newest entry and recalls one sent to two sessions in a row once", async () => {
   await using tmp = await tmpdir()
-  const setup = await renderHistory(tmp.path)
+  const setup = await renderLoadedHistory(tmp.path)
   try {
     setup.home.append("ses_a", prompt("sent"))
-    await persisted(tmp.path, 1)
+    await persisted(tmp.path, 2)
     setup.a.append("ses_a", prompt("sent"))
     setup.b.append("ses_b", prompt("sent"))
 
     expect(setup.home.move(-1, "")).toStrictEqual({ ...prompt("sent"), skills: [] })
-    expect(setup.home.move(-1, "sent")).toBeUndefined()
+    expect(setup.home.move(-1, "sent")?.text).toBe("earlier")
     expect(setup.a.move(-1, "")?.text).toBe("sent")
     expect(setup.a.move(-1, "sent")).toBeUndefined()
-    expect(await persisted(tmp.path, 2)).toEqual([
+    expect(await persisted(tmp.path, 3)).toEqual([
+      earlier,
       { ...prompt("sent"), sessionID: "ses_a" },
       { ...prompt("sent"), sessionID: "ses_b" },
     ])
@@ -114,17 +116,18 @@ test("recalls every session's prompts in send order when a prompt is resent afte
 
 test("records a prompt resent after another session's and recalls it once in its session", async () => {
   await using tmp = await tmpdir()
-  const setup = await renderHistory(tmp.path)
+  const setup = await renderLoadedHistory(tmp.path)
   try {
     setup.a.append("ses_a", prompt("continue"))
-    await persisted(tmp.path, 1)
-    setup.b.append("ses_b", prompt("fix tests"))
     await persisted(tmp.path, 2)
+    setup.b.append("ses_b", prompt("fix tests"))
+    await persisted(tmp.path, 3)
     setup.a.append("ses_a", prompt("continue"))
 
     expect(setup.a.move(-1, "")?.text).toBe("continue")
     expect(setup.a.move(-1, "continue")).toBeUndefined()
-    expect(await persisted(tmp.path, 3)).toEqual([
+    expect(await persisted(tmp.path, 4)).toEqual([
+      earlier,
       { ...prompt("continue"), sessionID: "ses_a" },
       { ...prompt("fix tests"), sessionID: "ses_b" },
       { ...prompt("continue"), sessionID: "ses_a" },
@@ -201,6 +204,16 @@ async function renderHistory(root: string, persisted?: string) {
   ))
   await app.renderOnce()
   return { app, ...histories! }
+}
+
+// A load still in flight replaces entries appended before it resolves, so this waits for it to rewrite the file
+// without its corrupt line.
+async function renderLoadedHistory(root: string) {
+  const setup = await renderHistory(root, JSON.stringify(earlier) + "\ncorrupt\n")
+  const file = path.join(root, "state", "prompt-history.jsonl")
+  const deadline = Date.now() + 5_000
+  while ((await Bun.file(file).text()).includes("corrupt") && Date.now() < deadline) await Bun.sleep(5)
+  return setup
 }
 
 async function waitForHistory(history: ReturnType<typeof usePromptHistory>) {
