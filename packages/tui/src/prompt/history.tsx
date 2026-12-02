@@ -90,7 +90,7 @@ export function parsePromptHistory(text: string) {
   )
 }
 
-// Capping per session keeps a busy session from evicting the entries another session recalls.
+// The per-session cap keeps one busy session from filling the whole stored history.
 function trimPromptHistory(entries: PromptHistoryEntry[]) {
   const counts = new Map<string | undefined, number>()
   return entries
@@ -104,9 +104,10 @@ function trimPromptHistory(entries: PromptHistoryEntry[]) {
     .toReversed()
 }
 
+// Stops at the first difference: recall compares every pair of neighbouring entries on each Up/Down.
 export function isDuplicateEntry(previous: PromptHistoryEntry | undefined, next: PromptHistoryEntry): boolean {
   if (!previous) return false
-  return JSON.stringify(previous) === JSON.stringify(next)
+  return Bun.deepEquals(previous, next)
 }
 
 export function parsePromptInfo(value: unknown): PromptInfo | undefined {
@@ -133,14 +134,12 @@ const { use: useHistoryEntries, provider: PromptHistoryProvider } = createSimple
     const [store, setStore] = createStore({ history: [] as PromptHistoryEntry[] })
 
     return {
-      // Recall skips an entry repeating the one before it, whatever session each was sent to. Comparing text first
-      // keeps each keypress from serializing every entry's attachments.
+      // Recall skips an entry repeating the one before it, whatever session each was sent to.
       entries(sessionID: string | undefined) {
         const scoped = sessionID ? store.history.filter((entry) => entry.sessionID === sessionID) : store.history
         return scoped.filter(
           (entry, index) =>
             index === 0 ||
-            scoped[index - 1]!.text !== entry.text ||
             !isDuplicateEntry({ ...scoped[index - 1]!, sessionID: undefined }, { ...entry, sessionID: undefined }),
         )
       },

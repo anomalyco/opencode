@@ -104,7 +104,7 @@ fn session(entry: &Value) -> Option<&str> {
     entry.get("sessionID").and_then(Value::as_str)
 }
 
-/// `trimPromptHistory`. Capping per session keeps a busy session from evicting the entries another session recalls.
+/// `trimPromptHistory`. The per-session cap keeps one busy session from filling the whole stored history.
 fn trim_history(mut entries: Vec<Value>) -> Vec<Value> {
     let mut counts = HashMap::new();
     entries.reverse();
@@ -151,15 +151,17 @@ impl History {
     pub fn entries(&self, session_id: Option<&str>) -> Vec<&Value> {
         let mut entries: Vec<&Value> =
             self.entries.iter().filter(|entry| session_id.is_none() || session(entry) == session_id).collect();
-        let prompt = |entry: &Value| {
-            let mut prompt = entry.clone();
-            if let Some(fields) = prompt.as_object_mut() {
-                fields.shift_remove("sessionID");
+        // Comparing values stops at the first difference: recall runs this on each Up/Down.
+        entries.dedup_by(|entry, previous| match (entry.as_object(), previous.as_object()) {
+            (Some(entry), Some(previous)) => {
+                let size = |fields: &Map<String, Value>| fields.len() - usize::from(fields.contains_key("sessionID"));
+                size(entry) == size(previous)
+                    && entry.iter().all(|(key, value)| {
+                        key == "sessionID" || previous.get(key).is_some_and(|other| jsonc::same(value, other))
+                    })
             }
-            jsonc::stringify(&prompt)
-        };
-        // Comparing text first keeps each keypress from serializing every entry's attachments.
-        entries.dedup_by(|entry, previous| entry["text"] == previous["text"] && prompt(entry) == prompt(previous));
+            _ => jsonc::same(entry, previous),
+        });
         entries
     }
 
@@ -167,7 +169,7 @@ impl History {
     /// entry and trims to the limits. Returns whether the entry is new, so the caller saves it. Each prompt keeps its
     /// own place in the entries.
     pub fn append(&mut self, entry: Value) -> bool {
-        if self.entries.last().is_some_and(|previous| jsonc::stringify(previous) == jsonc::stringify(&entry)) {
+        if self.entries.last().is_some_and(|previous| jsonc::same(previous, &entry)) {
             return false;
         }
         self.entries.push(entry);
