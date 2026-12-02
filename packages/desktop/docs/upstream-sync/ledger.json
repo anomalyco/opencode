@@ -5,7 +5,7 @@
   "upstream_head": "db1d557fec68c525f3f5dc04f1b0db29cea62f1b",
   "upstream_pre_window_base": "3751be8138ebcf33343eb3f3d011b32fc814103c",
   "rune_desktop_repo": "anomalyco/opencode-rune",
-  "rune_desktop_head": "77d05aec66",
+  "rune_desktop_head": "e09117cbe3",
   "post_1114_commit_count": 1096,
   "post_1114_in_ledger": 393,
   "post_1114_skipped": 703,
@@ -20,11 +20,11 @@
   "pre_1114_carryover_rows": 15,
   "total_ledger_rows": 414,
   "status_counts": {
-    "have it": 300,
+    "have it": 301,
     "not applicable": 111,
     "differs on purpose": 1,
     "partly": 1,
-    "missing": 1
+    "missing": 0
   },
   "rows": [
     {
@@ -10608,17 +10608,16 @@
       ],
       "summary": "Syncs external session.archived and session.unarchived SSE events across active/archived session caches, fetches uncached older unarchived sessions, skips subagents, and filters archived sessions out of Home, Project Browser, Recent, and Customized lists.",
       "size": "M",
-      "status": "missing",
+      "status": "have it",
       "rune_files": [
         "crates/opencode-kit/src/client.rs",
         "apps/desktop/src/session/events/mod.rs",
         "apps/desktop/src/shell/view/home/browse.rs"
       ],
-      "status_evidence": "Open PR #2144 fixes apply_archive to clear archived-list entries on session.unarchived and fetch uncached older sessions via fetch_info, guards archive filing to root sessions, preserves existing archive timestamps, prepends restored sessions, and filters live-archived sessions in Project Browser; awaiting CI and merge.",
+      "status_evidence": "PR #2144 (dev e09117cbe3) fixes apply_archive to clear archived-list entries on session.unarchived and fetch uncached older sessions via fetch_info, guards archive filing to root sessions, preserves existing archive timestamps, prepends restored sessions, forwards eventCreated on session.unarchived, and filters live-archived sessions in Project Browser.",
       "depends_on": "none",
       "risks": "none",
-      "workstream": "UPSTREAM",
-      "open_pr_note": "open PR #2144"
+      "workstream": "UPSTREAM"
     }
   ],
   "browser_security_review": {
