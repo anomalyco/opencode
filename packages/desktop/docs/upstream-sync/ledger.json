@@ -2,12 +2,12 @@
   "generated_at": "2026-12-03",
   "upstream_repo": "anomalyco/opencode",
   "upstream_reference_base": "f6e0c2d0833ffe772035f221fed923e1cd5fb408",
-  "upstream_head": "00b90f22bd46082889fe7111b9ad4571220397af",
+  "upstream_head": "0af090a73ddcaaf682801108270d0784e0c2360a",
   "upstream_pre_window_base": "3751be8138ebcf33343eb3f3d011b32fc814103c",
   "rune_desktop_repo": "anomalyco/opencode-rune",
-  "rune_desktop_head": "acd7af2871",
-  "post_1114_commit_count": 1127,
-  "post_1114_in_ledger": 408,
+  "rune_desktop_head": "dba6c35f67",
+  "post_1114_commit_count": 1128,
+  "post_1114_in_ledger": 409,
   "post_1114_skipped": 719,
   "post_1114_skipped_breakdown": {
     "test-only": 48,
@@ -18,9 +18,9 @@
     "server-core-ai-codemode-internal": 437
   },
   "pre_1114_carryover_rows": 15,
-  "total_ledger_rows": 429,
+  "total_ledger_rows": 430,
   "status_counts": {
-    "have it": 316,
+    "have it": 317,
     "not applicable": 111,
     "differs on purpose": 1,
     "partly": 1,
@@ -11078,6 +11078,43 @@
         "crates/opencode-kit/src/model/preview.rs"
       ],
       "status_evidence": "PR #2209 (dev bcd7deea3d) drops Assistant::context_tokens and Tokens::parse_context_tokens from opencode-kit model/parse/transcript/preview and bumps preview::VERSION from 3 to 4.",
+      "depends_on": "none",
+      "risks": "none",
+      "workstream": "UPSTREAM"
+    },
+    {
+      "id": "UP-409",
+      "window": "post-1120",
+      "pr": 67687,
+      "sha": "0af090a73d",
+      "title": "feat(core): add experimental approval and save policies",
+      "merged": "2026-12-02",
+      "packages": [
+        "core",
+        "schema",
+        "client",
+        "app"
+      ],
+      "main_files": [
+        "packages/app/src/session/requests/auto-approve.ts",
+        "packages/app/src/session/requests/model.ts",
+        "packages/app/src/session/requests/session-permission-dock.tsx",
+        "packages/app/src/shell/layout/project-avatar-state.ts",
+        "packages/app/src/shell/notifications/notification.tsx"
+      ],
+      "summary": "Bypasses permission auto-approve when metadata.required is true (across auto-approver, permission dock, attention status, and notifications) and hides Allow always in the permission dock when save is empty.",
+      "size": "S",
+      "status": "have it",
+      "rune_files": [
+        "crates/opencode-kit/src/model/pending.rs",
+        "crates/session-view/src/dock/permission.rs",
+        "features/timeline-extras/src/auto_accept.rs",
+        "apps/desktop/src/session/meta/status.rs",
+        "apps/desktop/src/plugin_host/services/session_peer.rs",
+        "features/notifications/src/lib.rs",
+        "apps/desktop/src/workspace/system/sounds.rs"
+      ],
+      "status_evidence": "PR #2216 (dev dba6c35f67) parses can_save and required on Pending::Permission, hides Allow always when save is empty, and bypasses auto-accept for required permissions across dock, auto-accept, status, notifications, and sounds.",
       "depends_on": "none",
       "risks": "none",
       "workstream": "UPSTREAM"
