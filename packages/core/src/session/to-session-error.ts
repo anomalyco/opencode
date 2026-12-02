@@ -97,6 +97,7 @@ export function toSessionError(cause: unknown): SessionError.Error {
     return { type: "provider.unsupported-operation", message: cause.message }
   if (cause instanceof AgentNotFoundError) return { type: "unknown", message: cause.message }
   if (
+    cause instanceof SessionRunnerModel.NoProvidersError ||
     cause instanceof SessionRunnerModel.ModelNotSelectedError ||
     cause instanceof SessionRunnerModel.ModelUnavailableError ||
     cause instanceof ModelResolver.VariantUnavailableError ||
