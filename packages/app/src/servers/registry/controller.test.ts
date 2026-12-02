@@ -28,6 +28,7 @@ describe("sortServerConnections", () => {
 describe("canHideServer", () => {
   const sidecar: ServerConnection.Sidecar = { type: "sidecar", variant: "base", http: { url: "http://127.0.0.1:4096" } }
   const remote = server("https://remote.example.test")
+
   const ssh: ServerConnection.Plugin = {
     type: "plugin",
     key: "ssh:devbox",
