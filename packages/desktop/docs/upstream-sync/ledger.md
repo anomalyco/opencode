@@ -1,9 +1,9 @@
 # Upstream Sync Ledger: `anomalyco/opencode` -> `anomalyco/opencode-rune`
 
 - **Updated:** 2026-12-01
-- **Upstream `origin/dev` audited:** `f6e0c2d083` -> `6b506d3626` (**1106** post-14 Nov commits: **399** in ledger + **707** skipped) plus **15** pre-14 Nov carry-over rows (`3751be8138..f6e0c2d083`) and 6 owner-split sub-rows of `UP-095`.
-- **`opencode-rune` `origin/dev` checked:** `bcc1b8eb88`.
-- **Total ledger rows:** **420** - **305** have it, **111** not applicable, **1** differs on purpose, **1** partly, **2** missing.
+- **Upstream `origin/dev` audited:** `f6e0c2d083` -> `71cb050a68` (**1108** post-14 Nov commits: **401** in ledger + **707** skipped) plus **15** pre-14 Nov carry-over rows (`3751be8138..f6e0c2d083`) and 6 owner-split sub-rows of `UP-095`.
+- **`opencode-rune` `origin/dev` checked:** `1351f09d4a`.
+- **Total ledger rows:** **422** - **305** have it, **111** not applicable, **1** differs on purpose, **1** partly, **4** missing.
 - **Machine-readable twin:** `docs/upstream-sync/ledger.json` (generated together; identical rows).
 - **Status vs. Reviewed:** a row is **have it** only when its code is merged on `dev`; security-review tracking for browser rows lives in the separate **Reviewed** column.
 - **Open PR note column:** informational only (lists unmerged open PRs on `anomalyco/opencode-rune` that touch the same upstream PR; does not change row status).
@@ -27,8 +27,8 @@
 | **SCREENS-A** | 0 | 0 | 0 | _done_ |
 | **SCREENS-B** | 0 | 0 | 0 | _done_ |
 | **UPDATER** | 0 | 0 | 0 | _done_ |
-| **UPSTREAM** | 2 | 0 | 2 | `UP-398`, `UP-399` |
-| **Total** | **2** | **1** | **3** | |
+| **UPSTREAM** | 4 | 0 | 4 | `UP-398`, `UP-399`, `UP-400`, `UP-401` |
+| **Total** | **4** | **1** | **5** | |
 
 ## Browser Security Review Status (Tracked Separately in `Reviewed` Column)
 
@@ -466,3 +466,5 @@
 | UP-397 | #67759 (`b39609b5d4`)<br>feat(app): pop settings into a separate window | 2026-12-02 | **app, desktop**<br>`packages/{app/src/settings/{navigation.tsx,surface.tsx},app/src/shell/shell.tsx,desktop/src/main/windows/index.ts}` | Allows popping Settings into a dedicated singleton window with custom drag titlebar, Open in new window button and command, and live cross-window settings and language sync. | L | **have it** | `apps/desktop/src/workspace/windows/{mod,open,close,placement}.rs`, `shell/view/settings_window.rs`, `features/settings/src/{shell,host,lib}.rs` | PR #2163 (`bcc1b8eb88`) adds the singleton popped-out Settings window, custom titlebar, pop-out button and command, and live cross-window sync. | none | none | UPSTREAM | |
 | UP-398 | #67758 (`0252a56e9d`)<br>fix(ai): preserve context size across Anthropic fallback | 2026-12-02 | **client, schema**<br>`packages/client/src/{effect/api/api.ts,promise/generated/types.ts,solid/data.ts}` | Adds optional `contextTokens` to assistant messages and step ended/failed events and preserves it in client transcript state. | XS | **missing** | `crates/opencode-kit/src/model/{mod,parse,transcript,preview}.rs` | Open PR #2170 adds `Assistant::context_tokens`, parses `contextTokens` from messages and step events, and round-trips it in preview; awaiting CI and merge. | none | none | UPSTREAM | open PR #2170 |
 | UP-399 | #67756 (`6b506d3626`)<br>fix(app): filter hidden models in Recent/Favorites and add bulk visibility menu on direct providers | 2026-12-02 | **app**<br>`packages/app/src/{providers/models/{picker-sections.ts,select-dialog.tsx,provider-group.tsx},settings/{models/models.tsx,settings.css}}` | Filters hidden models out of Favorites and Recent in the model picker and adds Enable all / Disable all bulk visibility menu to direct provider headers in Settings > Models. | S | **missing** | `crates/session-view/src/pickers/host.rs`, `features/settings/src/pages/models.rs` | Open PR #2171 filters hidden models out of Favorites/Recent and adds `provider_visibility_menu` to direct provider headers; awaiting CI and merge. | none | none | UPSTREAM | open PR #2171 |
+| UP-400 | #67747 (`86653a7e16`)<br>feat(app): configure title generation model in Settings | 2026-12-02 | **app, client, schema**<br>`packages/app/src/settings/{models/{models.tsx,title-model.ts},search-catalog.ts}` | Adds Title generation model selector and Reset control on Settings > Models backed by global config `agents.title.model`, with effort variant support and Settings search indexing. | M | **missing** | `features/settings/src/{pages/{models_title.rs,models.rs},jobs.rs,search/mod.rs}` | Open PR #2175 adds the Title generation model row, Reset button, grouped model/variant menu, config read/write jobs, and search entry; awaiting CI and merge. | none | none | UPSTREAM | open PR #2175 |
+| UP-401 | #67748 (`71cb050a68`)<br>feat(app): add Regenerate title action across session menus | 2026-12-02 | **app**<br>`packages/app/src/{session/commands/regenerate-title*,home/sessions/view.tsx,shell/titlebar/*}` | Adds Regenerate title across session menus with a 90 s state machine, disables Rename while regenerating, and shows unchanged/failed regeneration toasts. | M | **missing** | `features/session-menu/src/{generate_title.rs,lib.rs}`, `apps/desktop/src/session/menu.rs`, `sidebar/{recent,pinned_area}.rs` | Open PR #2174 adds the Regenerate title state machine, menu items across all session menus, Rename guards, and i18n keys; awaiting CI and merge. | none | none | UPSTREAM | open PR #2174 |

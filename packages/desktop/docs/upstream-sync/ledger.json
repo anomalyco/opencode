@@ -2,12 +2,12 @@
   "generated_at": "2026-12-02",
   "upstream_repo": "anomalyco/opencode",
   "upstream_reference_base": "f6e0c2d0833ffe772035f221fed923e1cd5fb408",
-  "upstream_head": "6b506d3626e57104b260a460a33898bc72aeb676",
+  "upstream_head": "71cb050a68eea4057994babf96f1bd4794fe1c0f",
   "upstream_pre_window_base": "3751be8138ebcf33343eb3f3d011b32fc814103c",
   "rune_desktop_repo": "anomalyco/opencode-rune",
-  "rune_desktop_head": "bcc1b8eb88",
-  "post_1114_commit_count": 1106,
-  "post_1114_in_ledger": 399,
+  "rune_desktop_head": "1351f09d4a",
+  "post_1114_commit_count": 1108,
+  "post_1114_in_ledger": 401,
   "post_1114_skipped": 707,
   "post_1114_skipped_breakdown": {
     "test-only": 47,
@@ -18,13 +18,13 @@
     "server-core-ai-codemode-internal": 431
   },
   "pre_1114_carryover_rows": 15,
-  "total_ledger_rows": 420,
+  "total_ledger_rows": 422,
   "status_counts": {
     "have it": 305,
     "not applicable": 111,
     "differs on purpose": 1,
     "partly": 1,
-    "missing": 2
+    "missing": 4
   },
   "rows": [
     {
@@ -10798,6 +10798,72 @@
       "risks": "none",
       "workstream": "UPSTREAM",
       "open_pr_note": "open PR #2171"
+    },
+    {
+      "id": "UP-400",
+      "window": "post-1120",
+      "pr": 67747,
+      "sha": "86653a7e16",
+      "title": "feat(app): configure title generation model in Settings",
+      "merged": "2026-12-02",
+      "packages": [
+        "app",
+        "client",
+        "schema"
+      ],
+      "main_files": [
+        "packages/app/src/settings/models/models.tsx",
+        "packages/app/src/settings/models/title-model.ts",
+        "packages/app/src/settings/search-catalog.ts",
+        "packages/app/src/runtime/i18n/en.ts"
+      ],
+      "summary": "Adds Title generation model selector and Reset control on Settings > Models backed by global config agents.title.model, with effort variant support and Settings search indexing.",
+      "size": "M",
+      "status": "missing",
+      "rune_files": [
+        "features/settings/src/pages/models_title.rs",
+        "features/settings/src/pages/models.rs",
+        "features/settings/src/jobs.rs",
+        "features/settings/src/search/mod.rs",
+        "crates/opencode-i18n/locales/official/en.json"
+      ],
+      "status_evidence": "Open PR #2175 adds the Title generation model row, Reset button, grouped model/variant menu, config read/write jobs, Settings search entry, and i18n keys; awaiting CI and merge.",
+      "depends_on": "none",
+      "risks": "none",
+      "workstream": "UPSTREAM",
+      "open_pr_note": "open PR #2175"
+    },
+    {
+      "id": "UP-401",
+      "window": "post-1120",
+      "pr": 67748,
+      "sha": "71cb050a68",
+      "title": "feat(app): add Regenerate title action across session menus",
+      "merged": "2026-12-02",
+      "packages": [
+        "app"
+      ],
+      "main_files": [
+        "packages/app/src/session/commands/regenerate-title-machine.ts",
+        "packages/app/src/session/commands/regenerate-title.tsx",
+        "packages/app/src/home/sessions/view.tsx",
+        "packages/app/src/session/timeline/message-timeline.tsx",
+        "packages/app/src/shell/titlebar/tab-nav.tsx"
+      ],
+      "summary": "Adds Regenerate title across session menus with a 90 s state machine, disables Rename while regenerating, and shows unchanged/failed regeneration toasts.",
+      "size": "M",
+      "status": "missing",
+      "rune_files": [
+        "features/session-menu/src/generate_title.rs",
+        "features/session-menu/src/lib.rs",
+        "apps/desktop/src/session/menu.rs",
+        "apps/desktop/src/shell/view/sidebar/{recent,pinned_area}.rs"
+      ],
+      "status_evidence": "Open PR #2174 adds the Regenerate title state machine, menu items across tabs/header/Home/session cards/Recent/Pinned, Rename guards while regenerating, and i18n keys; awaiting CI and merge.",
+      "depends_on": "none",
+      "risks": "none",
+      "workstream": "UPSTREAM",
+      "open_pr_note": "open PR #2174"
     }
   ],
   "browser_security_review": {
