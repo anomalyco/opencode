@@ -618,23 +618,9 @@ function applyPatch(text: string, patch: Patch) {
   return applyTitleModelPatch(withShell, patch.agents.title.model)
 }
 
-// Native `agents.title.model` already outranks legacy V1 `small_model` and `agent.title.model` in ConfigNormalize,
-// so setting a model leaves legacy keys intact for older clients while clearing removes them to prevent snap-back.
 function applyTitleModelPatch(text: string, model: string | null) {
   if (model !== null) return editConfigJson(text, ["agents", "title", "model"], model)
-  const withoutLegacy = clearLegacyTitleModel(text)
-  return pruneEmptyObjectPath(editConfigJson(withoutLegacy, ["agents", "title", "model"], undefined), [
-    "agents",
-    "title",
-  ])
-}
-
-function clearLegacyTitleModel(text: string) {
-  const parsed: unknown = parse(text, [], { allowTrailingComma: true })
-  if (!isRecord(parsed)) return text
-  const withoutSmall = "small_model" in parsed ? editConfigJson(text, ["small_model"], undefined) : text
-  if (!isRecord(parsed.agent) || !isRecord(parsed.agent.title) || !("model" in parsed.agent.title)) return withoutSmall
-  return pruneEmptyObjectPath(editConfigJson(withoutSmall, ["agent", "title", "model"], undefined), ["agent", "title"])
+  return pruneEmptyObjectPath(editConfigJson(text, ["agents", "title", "model"], undefined), ["agents", "title"])
 }
 
 function pruneEmptyObjectPath(text: string, [rootKey, childKey]: readonly [string, string]) {

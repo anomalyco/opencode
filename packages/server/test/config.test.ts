@@ -110,13 +110,7 @@ it.live("updates and clears the global title agent model without replacing unrel
         config,
         `{
   // keep this comment
-  "model": "provider/model",
-  "small_model": "legacy/small",
-  "agent": {
-    "title": {
-      "model": "legacy/agent-title"
-    }
-  }
+  "model": "provider/model"
 }
 `,
       ),
@@ -136,7 +130,6 @@ it.live("updates and clears the global title agent model without replacing unrel
     expect(updatedText).toContain("// keep this comment")
     expect(updatedText).toContain('"model": "provider/model"')
     expect(updatedText).toContain('"anthropic/claude-haiku-5-5"')
-    expect(updatedText).toContain('"small_model"')
 
     const afterSetDoc = yield* readConfigDoc(server, config)
     expect(afterSetDoc?.info.agents?.title?.model).toMatchObject({
@@ -157,8 +150,6 @@ it.live("updates and clears the global title agent model without replacing unrel
     expect(clearedText).toContain("// keep this comment")
     expect(clearedText).toContain('"model": "provider/model"')
     expect(clearedText).not.toContain('"agents"')
-    expect(clearedText).not.toContain('"small_model"')
-    expect(clearedText).not.toContain('"agent"')
 
     const afterClearDoc = yield* readConfigDoc(server, config)
     expect(afterClearDoc?.info.agents?.title?.model).toBeUndefined()
