@@ -1546,7 +1546,7 @@ describe("CodeMode public contract", () => {
     const compiled = CodeMode.compile("return 1 + 1")
     expect(compiled.ok).toBe(true)
     if (compiled.ok)
-      expect(await Effect.runPromise(CodeMode.make().execute(compiled.compiled))).toMatchObject({ ok: true, value: 2 })
+      expect(await Effect.runPromise(CodeMode.make().execute(compiled.value))).toMatchObject({ ok: true, value: 2 })
     for (const code of ["const x: string = 'a'", "return (", "  \n "]) {
       const result = await Effect.runPromise(CodeMode.execute({ code }))
       expect(result.ok).toBe(false)

@@ -98,13 +98,13 @@ export const plain: Mode = { full: false, agents: false }
 export function prepare(
   code: string,
 ):
-  | { readonly ok: true; readonly compiled: CodeMode.Compiled; readonly inputs: Record<string, string> | undefined }
+  | { readonly ok: true; readonly script: CodeMode.Script; readonly inputs: Record<string, string> | undefined }
   | { readonly ok: false; readonly error: CodeMode.Diagnostic } {
   const blocks = CodeModeInputBlocks.parse(code)
   if (!blocks.ok) return blocks
   const compiled = CodeMode.compile(blocks.code)
   if (!compiled.ok) return { ok: false, error: CodeModeInputBlocks.explain(blocks, compiled.error) }
-  return { ok: true, compiled: compiled.compiled, inputs: blocks.inputs }
+  return { ok: true, script: compiled.value, inputs: blocks.inputs }
 }
 
 /** The session's Location and file services, which a run with the experimental `path` and `Bun` globals acts through. */
@@ -258,7 +258,7 @@ export const create = (
         // or stopped one keeps them too, since they really changed.
         const diffs = CodeModeDiffs.make(record(() => {}))
         const executed = yield* runtime(inventory)
-          .execute(program.compiled, program.inputs && { inputs: program.inputs }, {
+          .execute(program.script, program.inputs && { inputs: program.inputs }, {
             extensions: runExtensions(mode),
           })
           .pipe(
@@ -468,7 +468,7 @@ export const check = (
     hooks: runHooks,
     limits: input.limits,
   })
-    .execute(program.compiled, program.inputs ? { ...input.bindings, inputs: program.inputs } : input.bindings, {
+    .execute(program.script, program.inputs ? { ...input.bindings, inputs: program.inputs } : input.bindings, {
       extensions: runExtensions(input.mode),
     })
     .pipe(

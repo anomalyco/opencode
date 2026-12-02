@@ -79,9 +79,9 @@ function scan(code: string) {
 // Prepared as `Tool.check` prepares it when the program runs, so authorization at creation and every run see the same
 // program whatever the flags.
 function scanProgram(code: string): Result.Result<ProgramScan, string> {
-  const program = CodeModeTool.prepare(code)
-  if (!program.ok) return Result.fail(program.error.message)
-  const scanned = CodeMode.scanProgram(program.compiled.code, ["fetch", "Bun"], ["slice"])
+  const prepared = CodeModeTool.prepare(code)
+  if (!prepared.ok) return Result.fail(prepared.error.message)
+  const scanned = CodeMode.scanProgram(prepared.script.ast, ["fetch", "Bun"], ["slice"])
   if (Result.isFailure(scanned)) return Result.fail(scanned.failure.message)
   const forbidden = scanned.success.tools.find((path) => FORBIDDEN_TOOLS.has(path))
   if (forbidden !== undefined) return Result.fail(`Tool ${forbidden} cannot be used inside an automation`)
