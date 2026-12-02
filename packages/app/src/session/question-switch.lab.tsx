@@ -211,7 +211,7 @@ export const LinkPrompt = {
               type: "string",
               title: "Approval",
               description:
-                'One more approval (it turns on "require 2FA, disallow tokens" for all 3 packages): https://www.npmjs.com/auth/cli/2ff15723-dfa2-4eec-addd-53cb3ff7597f',
+                'One more approval (it turns on "require 2FA, disallow tokens" for all 3 packages):\nhttps://www.npmjs.com/auth/cli/2ff15723-dfa2-4eec-addd-53cb3ff7597f',
               options: [{ value: "done", label: "Done", description: "Approved." }],
               custom: true,
             },

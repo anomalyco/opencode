@@ -58,14 +58,18 @@ test("answer cards allow text selection without changing answers", async ({ moun
   await expect(files).not.toBeChecked()
 })
 
-test("question text links URLs", async ({ mount }) => {
+test("question text links URLs and keeps its line breaks", async ({ mount }) => {
   const component = await mount("session-question-switch--link-prompt")
   const question = component.locator('[data-component="dock-prompt"][data-kind="question"]')
+  const text = question.locator('[data-slot="question-text"]')
   const url = "https://www.npmjs.com/auth/cli/2ff15723-dfa2-4eec-addd-53cb3ff7597f"
-  const link = question.locator('[data-slot="question-text"]').getByRole("link", { name: url, exact: true })
+  const link = text.getByRole("link", { name: url, exact: true })
 
   await expect(link).toHaveAttribute("href", url)
   await expect(link).toHaveAttribute("target", "_blank")
+  await expect
+    .poll(() => text.innerText())
+    .toBe(`One more approval (it turns on "require 2FA, disallow tokens" for all 3 packages):\n${url}`)
 })
 
 test("MCP elicitation message and field descriptions link URLs", async ({ mount }) => {
