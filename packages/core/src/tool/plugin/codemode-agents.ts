@@ -186,6 +186,8 @@ export const Plugin = {
             ),
           )
 
+      const reminderText = `You ended without calling ${OUTPUT_TOOL}. Call it now with your result, and do nothing else.`
+
       const callError = (error: { readonly message: string; readonly type: string }) =>
         new CodeModeAgents.CallError({
           message: `${error.message} (session ${childID})`,
@@ -201,6 +203,17 @@ export const Plugin = {
           return yield* attempt()
         })
 
+      // A schema miss is a failed attempt too: run the task again while retries remain.
+      const schemaMiss = (): Effect.Effect<unknown, unknown> =>
+        Effect.gen(function* () {
+          if ((yield* taskPrompts()) > retries)
+            return yield* fail(
+              `The agent finished without returning a result that matches the schema (session ${childID}).`,
+            )
+          yield* sessions.prompt({ sessionID: childID, text: task })
+          return yield* attempt()
+        })
+
       const attempt = (): Effect.Effect<unknown, unknown> =>
         Effect.gen(function* () {
           // A failed turn both records the assistant error and fails resume; read the message either way, so retries
@@ -212,11 +225,11 @@ export const Plugin = {
           if (output === undefined) return SubagentCompletion.text(last)
           const recorded = yield* recordedOutput(childID, output)
           if (recorded !== undefined) return recorded.value
-          // One reminder: a model that answered in text usually calls the tool when told.
-          yield* sessions.prompt({
-            sessionID: childID,
-            text: `You ended without calling ${OUTPUT_TOOL}. Call it now with your result, and do nothing else.`,
-          })
+          // One reminder per attempt: a model that answered in text usually calls the tool when told. A resumed wait
+          // finds that reminder as the latest user turn already, and resume above waited for its answer to settle.
+          const [lastUser] = yield* sessions.messages({ sessionID: childID, limit: 1, order: "desc", type: "user" })
+          if (lastUser?.type === "user" && lastUser.text === reminderText) return yield* schemaMiss()
+          yield* sessions.prompt({ sessionID: childID, text: reminderText })
           const reminder = yield* Effect.result(sessions.resume(childID))
           const reminded = yield* recordedOutput(childID, output)
           if (reminded !== undefined) return reminded.value
@@ -231,13 +244,7 @@ export const Plugin = {
               return yield* failed(callError(lastReminder.error))
             return yield* Effect.fail(reminder.failure)
           }
-          // A schema miss is a failed attempt too: run the task again while retries remain.
-          if ((yield* taskPrompts()) > retries)
-            return yield* fail(
-              `The agent finished without returning a result that matches the schema (session ${childID}).`,
-            )
-          yield* sessions.prompt({ sessionID: childID, text: task })
-          return yield* attempt()
+          return yield* schemaMiss()
         })
       return yield* attempt()
     })

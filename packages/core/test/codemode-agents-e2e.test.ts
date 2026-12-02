@@ -27,6 +27,7 @@ import { Provider } from "@opencode/core/provider"
 import { AbsolutePath } from "@opencode/core/schema"
 import { Session } from "@opencode/core/session"
 import { SessionExecution } from "@opencode/core/session/execution"
+import { SessionMessage } from "@opencode/core/session/message"
 import { SessionRestart } from "@opencode/core/session/execution/restart"
 import { SessionRunnerModel } from "@opencode/core/session/runner/model"
 import { SessionStore } from "@opencode/core/session/store"
@@ -34,47 +35,52 @@ import { SubagentJob } from "@opencode/core/session/subagent-job"
 import { Skill } from "@opencode/core/skill"
 import { Tool } from "@opencode/core/tool"
 import { CodeModeAgentsPlugin } from "@opencode/core/tool/plugin/codemode-agents"
+import { CallID } from "@opencode/schema/tool"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { Global } from "@opencode/util/global"
-import { Context, Effect, Layer } from "effect"
+import { Context, Effect, Layer, Ref, Result } from "effect"
 import { tempGlobalLayer } from "./fixture/global"
 import { offlineModels } from "./fixture/models"
 import { tmpdirScoped } from "./fixture/tmpdir"
 import { testEffect } from "./lib/effect"
-import { registerToolPlugin } from "./lib/tool"
+import { noToolCalls, registerToolPlugin } from "./lib/tool"
 
 const e2e = testEffect(Layer.empty)
 
-const pluginSupervisor = makeLocationNode({
-  name: "test/codemode-agents-plugins",
-  layer: Layer.effectDiscard(
-    Effect.gen(function* () {
-      const hooks = yield* PluginHooks.Service
-      yield* registerToolPlugin(CodeModeAgentsPlugin.Plugin, {
-        session: { hook: (name, callback, options) => hooks.register("session", name, callback, options) },
-      })
-    }),
-  ),
-  deps: [
-    Agent.node,
-    CodeModeAgents.node,
-    Config.node,
-    Environment.node,
-    FileAccess.node,
-    Flag.node,
-    Job.node,
-    Location.node,
-    Model.node,
-    Permission.node,
-    PluginHooks.node,
-    Session.node,
-    Skill.node,
-    Bus.node,
-    SubagentJob.node,
-    Tool.node,
-  ],
-})
+const pluginSupervisor = (captured: Ref.Ref<CodeModeAgents.Implementation | undefined>) =>
+  makeLocationNode({
+    name: "test/codemode-agents-plugins",
+    layer: Layer.effectDiscard(
+      Effect.gen(function* () {
+        const hooks = yield* PluginHooks.Service
+        const registry = yield* CodeModeAgents.Service
+        yield* registerToolPlugin(CodeModeAgentsPlugin.Plugin, {
+          session: { hook: (name, callback, options) => hooks.register("session", name, callback, options) },
+        })
+        // Kept for tests that drive the registered implementation directly.
+        yield* Ref.set(captured, yield* registry.current)
+      }),
+    ),
+    deps: [
+      Agent.node,
+      CodeModeAgents.node,
+      Config.node,
+      Environment.node,
+      FileAccess.node,
+      Flag.node,
+      Job.node,
+      Location.node,
+      Model.node,
+      Permission.node,
+      PluginHooks.node,
+      Session.node,
+      Skill.node,
+      Bus.node,
+      SubagentJob.node,
+      Tool.node,
+    ],
+  })
 
 const nodes = LayerNode.group([
   Database.node,
@@ -121,6 +127,7 @@ const harness = Effect.fnUntraced(function* () {
     Bun.write(path.join(dir.path, "opencode.json"), JSON.stringify({ experimental: { codemode_agents: true } })),
   )
   const location = Location.Ref.make({ directory: AbsolutePath.make(dir.path) })
+  const captured = yield* Ref.make<CodeModeAgents.Implementation | undefined>(undefined)
   const scope = yield* Effect.scope
   const global = yield* Layer.buildWithScope(tempGlobalLayer, scope)
   const llmContext = yield* Layer.buildWithScope(
@@ -132,7 +139,7 @@ const harness = Effect.fnUntraced(function* () {
       Database.node.replace(Database.configured({ path: ":memory:" })),
       Global.node.replace(Layer.succeedContext(global)),
       offlineModels,
-      PluginSupervisor.node.replace(pluginSupervisor),
+      PluginSupervisor.node.replace(pluginSupervisor(captured)),
       LayerNodePlatform.llmClient.replace(Layer.succeedContext(llmContext as Context.Context<LLMClientService>)),
       SessionRunnerModel.node.replace(modelLayer),
     ]),
@@ -185,7 +192,8 @@ const harness = Effect.fnUntraced(function* () {
     })
   const store = Context.get(context, SessionStore.Service)
   const restart = Context.get(context, SessionRestart.Service)
-  return { sessions, parent, llm, run, store, restart }
+  const implementation = yield* Ref.get(captured)
+  return { sessions, parent, llm, run, store, restart, implementation }
 })
 
 const toolNames = (request: LLMRequest) => request.tools.map((tool) => tool.name)
@@ -295,6 +303,47 @@ describe("agent()", () => {
         },
       )
       expect(JSON.parse(result)).toEqual({ bugs: ["off by one"] })
+    }),
+  )
+
+  e2e.live("does not repeat the schema reminder when wait re-enters after it already ran", () =>
+    Effect.gen(function* () {
+      const h = yield* harness()
+      const implementation = h.implementation
+      if (implementation === undefined) throw new Error("agent() is not registered")
+      const execution: Parameters<CodeModeAgents.Implementation["llm"]>[1] = {
+        sessionID: h.parent.id,
+        agent: Agent.ID.make("build"),
+        messageID: SessionMessage.ID.make("msg_reminder_resume"),
+        id: CallID.make("call_reminder_resume"),
+        progress: () => Effect.void,
+        tool: noToolCalls,
+        signal: new AbortController().signal,
+      }
+      const output = CodeModeAgents.output({
+        type: "object",
+        properties: { bugs: { type: "array", items: { type: "string" } } },
+        required: ["bugs"],
+        additionalProperties: false,
+      })
+      if (Result.isFailure(output)) throw new Error(output.failure)
+      const input = { prompt: "Find bugs", agent: "reviewer", output: output.success }
+      yield* h.llm.push(TestLLM.text("I forgot", "miss-1"), TestLLM.text("Still forgot", "miss-2"))
+      const data = yield* implementation.agent.start(input, execution)
+      const childID = Session.ID.make(data.childSessionID)
+      const reminder = `You ended without calling ${CodeModeAgents.OUTPUT_TOOL}. Call it now with your result, and do nothing else.`
+
+      // The task and its one reminder both answer in text, so this attempt ends with the schema miss.
+      const first = yield* Effect.flip(implementation.agent.wait(data, input, execution))
+      expect(first.message).toContain("finished without returning a result")
+
+      // A resumed wait re-enters attempt() with the reminder already the latest user turn. It must not send it again.
+      const second = yield* Effect.flip(implementation.agent.wait(data, input, execution))
+      expect(second.message).toContain("finished without returning a result")
+      const reminders = (yield* h.sessions.messages({ sessionID: childID, type: "user" })).filter(
+        (message) => message.type === "user" && message.text === reminder,
+      )
+      expect(reminders).toHaveLength(1)
     }),
   )
 
