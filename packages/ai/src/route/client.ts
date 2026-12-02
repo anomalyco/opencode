@@ -1,4 +1,5 @@
 import { Cause, Effect, Option, Schema, Stream } from "effect"
+import { HttpClientRequest } from "effect/http"
 import { Auth } from "./auth.js"
 import { Endpoint, type EndpointPatch } from "./endpoint.js"
 import { RequestExecutor } from "./executor.js"
@@ -615,17 +616,43 @@ const forceableNames = (request: LLMRequest) => {
   return new Set(names([...request.tools, ...added], []))
 }
 
-/** Test-only projection of the execution compiler; exported from `@opencode/ai/testing`. */
+/**
+ * Test-only projection of the execution compiler; exported from `@opencode/ai/testing`. For HTTP transports it also
+ * returns the URL and the headers sent without authentication, plus the names of the headers authentication adds or
+ * changes, so credentials never appear in the result.
+ */
 export const compileRequest = Effect.fn("LLM.compileRequest")(function* (request: LLMRequest) {
   const compiled = yield* compile(request)
+  const authenticated = preparedHttpRequest(compiled.prepared)
+  const unauthenticated = preparedHttpRequest(
+    yield* compiled.route.with({ auth: Auth.none }).prepareTransport(compiled.body, compiled.request),
+  )
   return {
     route: compiled.route.id,
     protocol: compiled.route.protocol,
     model: compiled.request.model,
     body: compiled.body,
     metadata: { transport: compiled.route.transport.id },
+    url: unauthenticated?.url,
+    headers: unauthenticated && Object.fromEntries(Object.entries(unauthenticated.headers)),
+    authHeaders:
+      authenticated && unauthenticated
+        ? [...new Set([...Object.keys(authenticated.headers), ...Object.keys(unauthenticated.headers)])]
+            .filter((name) => authenticated.headers[name] !== unauthenticated.headers[name])
+            .sort()
+        : undefined,
   }
 })
+
+// HTTP transports prepare `{ request }`; transports that wrap HTTP (Gemini continuation, Responses channels) nest it
+// under `http`. Other transports have no HTTP request to report.
+const preparedHttpRequest = (prepared: unknown) => {
+  if (!ProviderShared.isRecord(prepared)) return undefined
+  if (HttpClientRequest.isHttpClientRequest(prepared.request)) return prepared.request
+  if (ProviderShared.isRecord(prepared.http) && HttpClientRequest.isHttpClientRequest(prepared.http.request))
+    return prepared.http.request
+  return undefined
+}
 
 const streamRequestWith = (runtime: TransportRuntime) => (request: LLMRequest, options?: StreamOptions) =>
   Stream.unwrap(

@@ -1522,7 +1522,9 @@ Response helpers build common event arrays: `TestLLM.text(value, id)`, `textWith
 return streams that fail or never finish after the given events.
 
 `compileRequest`, also from `@opencode/ai/testing`, compiles an `LLMRequest` through its route without sending it, so
-tests can assert the provider payload.
+tests can assert the provider payload. For HTTP routes it also returns the `url`, the `headers` sent without
+authentication, and `authHeaders`, the names of the headers authentication adds or changes, so results never contain
+credentials. `test/entrypoint-snapshot.test.ts` snapshots this for every `@opencode/ai/providers/*` entrypoint.
 
 To stub individual operations instead, `TestAI.layer` builds a full `AI` service from the parts you pass, text
 operations or members of any media group. Anything else fails with an "AI.<operation> is not implemented in this test"

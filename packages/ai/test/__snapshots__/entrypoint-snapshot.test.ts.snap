@@ -1,0 +1,4570 @@
+// Bun Snapshot v1, https://bun.sh/docs/test/snapshots
+
+exports[`provider entrypoint requests covers every provider entrypoint 1`] = `
+{
+  "./providers/alibaba": "LanguageModel",
+  "./providers/alibaba/chat": "LanguageModel",
+  "./providers/alibaba/embeddings": "EmbeddingModel",
+  "./providers/alibaba/images": "ImageModel",
+  "./providers/alibaba/messages": "LanguageModel",
+  "./providers/alibaba/responses": "LanguageModel",
+  "./providers/amazon-bedrock": "LanguageModel",
+  "./providers/amazon-bedrock/mantle": "LanguageModel",
+  "./providers/amazon-bedrock/mantle/chat": "LanguageModel",
+  "./providers/amazon-bedrock/mantle/messages": "LanguageModel",
+  "./providers/amazon-bedrock/mantle/responses": "LanguageModel",
+  "./providers/anthropic": "LanguageModel",
+  "./providers/anthropic-compatible": "LanguageModel",
+  "./providers/assemblyai": "none",
+  "./providers/azure": "LanguageModel",
+  "./providers/azure/chat": "LanguageModel",
+  "./providers/azure/embeddings": "EmbeddingModel",
+  "./providers/azure/images": "ImageModel",
+  "./providers/azure/messages": "LanguageModel",
+  "./providers/azure/responses": "LanguageModel",
+  "./providers/baseten": "LanguageModel",
+  "./providers/baseten/decisions": "DecisionModel",
+  "./providers/byteplus": "none",
+  "./providers/byteplus/videos": "VideoModel",
+  "./providers/cartesia": "none",
+  "./providers/cerebras": "LanguageModel",
+  "./providers/cloudflare-ai-gateway": "LanguageModel",
+  "./providers/cloudflare-ai-gateway/decisions": "DecisionModel",
+  "./providers/cloudflare-workers-ai": "LanguageModel",
+  "./providers/cloudflare-workers-ai/decisions": "DecisionModel",
+  "./providers/cloudflare-workers-ai/images": "ImageModel",
+  "./providers/cohere": "LanguageModel",
+  "./providers/cohere/chat": "LanguageModel",
+  "./providers/cohere/embeddings": "EmbeddingModel",
+  "./providers/deepgram": "none",
+  "./providers/deepinfra": "LanguageModel",
+  "./providers/deepinfra/embeddings": "EmbeddingModel",
+  "./providers/deepseek": "LanguageModel",
+  "./providers/digitalocean": "LanguageModel",
+  "./providers/digitalocean/decisions": "DecisionModel",
+  "./providers/digitalocean/embeddings": "EmbeddingModel",
+  "./providers/digitalocean/images": "ImageModel",
+  "./providers/digitalocean/responses": "LanguageModel",
+  "./providers/elevenlabs": "none",
+  "./providers/fireworks": "LanguageModel",
+  "./providers/fireworks/embeddings": "EmbeddingModel",
+  "./providers/google": "LanguageModel",
+  "./providers/google-vertex": "LanguageModel",
+  "./providers/google-vertex-messages": "LanguageModel",
+  "./providers/google-vertex/chat": "LanguageModel",
+  "./providers/google-vertex/embeddings": "EmbeddingModel",
+  "./providers/google-vertex/gemini": "LanguageModel",
+  "./providers/google-vertex/images": "ImageModel",
+  "./providers/google-vertex/interactions": "LanguageModel",
+  "./providers/google-vertex/messages": "LanguageModel",
+  "./providers/google-vertex/mistral": "LanguageModel",
+  "./providers/google-vertex/responses": "LanguageModel",
+  "./providers/google/decisions": "DecisionModel",
+  "./providers/google/embeddings": "EmbeddingModel",
+  "./providers/google/images": "ImageModel",
+  "./providers/google/interactions": "LanguageModel",
+  "./providers/google/videos": "VideoModel",
+  "./providers/groq": "LanguageModel",
+  "./providers/meta": "LanguageModel",
+  "./providers/meta/chat": "LanguageModel",
+  "./providers/meta/images": "ImageModel",
+  "./providers/meta/messages": "LanguageModel",
+  "./providers/meta/responses": "LanguageModel",
+  "./providers/minimax": "LanguageModel",
+  "./providers/minimax/chat": "LanguageModel",
+  "./providers/minimax/images": "ImageModel",
+  "./providers/minimax/messages": "LanguageModel",
+  "./providers/minimax/responses": "LanguageModel",
+  "./providers/minimax/videos": "VideoModel",
+  "./providers/mistral": "LanguageModel",
+  "./providers/moonshot": "LanguageModel",
+  "./providers/moonshot/chat": "LanguageModel",
+  "./providers/moonshot/messages": "LanguageModel",
+  "./providers/moonshot/responses": "LanguageModel",
+  "./providers/openai": "LanguageModel",
+  "./providers/openai-compatible": "LanguageModel",
+  "./providers/openai-compatible-responses": "LanguageModel",
+  "./providers/openai-compatible/decisions": "DecisionModel",
+  "./providers/openai-compatible/embeddings": "EmbeddingModel",
+  "./providers/openai-compatible/images": "ImageModel",
+  "./providers/openai-compatible/responses": "LanguageModel",
+  "./providers/openai/chat": "LanguageModel",
+  "./providers/openai/embeddings": "EmbeddingModel",
+  "./providers/openai/images": "ImageModel",
+  "./providers/openai/responses": "LanguageModel",
+  "./providers/opencode": "none",
+  "./providers/opencode/decisions": "DecisionModel",
+  "./providers/openrouter": "LanguageModel",
+  "./providers/openrouter/decisions": "DecisionModel",
+  "./providers/openrouter/embeddings": "EmbeddingModel",
+  "./providers/openrouter/images": "ImageModel",
+  "./providers/openrouter/responses": "LanguageModel",
+  "./providers/openrouter/videos": "VideoModel",
+  "./providers/togetherai": "LanguageModel",
+  "./providers/typesafe-ai": "none",
+  "./providers/typesafe-ai/decisions": "DecisionModel",
+  "./providers/venice": "LanguageModel",
+  "./providers/venice/responses": "LanguageModel",
+  "./providers/vercel-ai-gateway": "LanguageModel",
+  "./providers/vercel-ai-gateway/chat": "LanguageModel",
+  "./providers/vercel-ai-gateway/decisions": "DecisionModel",
+  "./providers/vercel-ai-gateway/embeddings": "EmbeddingModel",
+  "./providers/vercel-ai-gateway/images": "ImageModel",
+  "./providers/vercel-ai-gateway/messages": "LanguageModel",
+  "./providers/vercel-ai-gateway/responses": "LanguageModel",
+  "./providers/volcengine": "none",
+  "./providers/volcengine/videos": "VideoModel",
+  "./providers/xai": "LanguageModel",
+  "./providers/xai/images": "ImageModel",
+  "./providers/xai/videos": "VideoModel",
+  "./providers/zai": "LanguageModel",
+  "./providers/zai-coding-plan": "LanguageModel",
+  "./providers/zai-coding-plan/chat": "LanguageModel",
+  "./providers/zai-coding-plan/messages": "LanguageModel",
+  "./providers/zai-coding-plan/responses": "LanguageModel",
+  "./providers/zai/chat": "LanguageModel",
+  "./providers/zai/images": "ImageModel",
+}
+`;
+
+exports[`provider entrypoint requests ./providers/alibaba 1`] = `
+{
+  "authHeaders": [
+    "authorization",
+  ],
+  "body": {
+    "messages": [
+      {
+        "content": "You are a concise assistant.",
+        "role": "system",
+      },
+      {
+        "content": "What is the weather in Paris?",
+        "role": "user",
+      },
+    ],
+    "model": "test-model",
+    "stream": true,
+    "stream_options": {
+      "include_usage": true,
+    },
+    "tools": [
+      {
+        "function": {
+          "description": "Get the current weather for a city",
+          "name": "get_weather",
+          "parameters": {
+            "additionalProperties": false,
+            "properties": {
+              "city": {
+                "type": "string",
+              },
+            },
+            "required": [
+              "city",
+            ],
+            "type": "object",
+          },
+        },
+        "type": "function",
+      },
+    ],
+  },
+  "headers": {
+    "content-length": "441",
+    "content-type": "application/json",
+  },
+  "protocol": "alibaba-chat",
+  "providerMetadataKey": "alibaba",
+  "route": "alibaba-chat",
+  "transport": "http-json",
+  "url": "https://llm-fixture.eu-central-1.maas.aliyuncs.com/compatible-mode/v1/chat/completions",
+}
+`;
+
+exports[`provider entrypoint requests ./providers/alibaba/chat 1`] = `
+{
+  "authHeaders": [
+    "authorization",
+  ],
+  "body": {
+    "messages": [
+      {
+        "content": "You are a concise assistant.",
+        "role": "system",
+      },
+      {
+        "content": "What is the weather in Paris?",
+        "role": "user",
+      },
+    ],
+    "model": "test-model",
+    "stream": true,
+    "stream_options": {
+      "include_usage": true,
+    },
+    "tools": [
+      {
+        "function": {
+          "description": "Get the current weather for a city",
+          "name": "get_weather",
+          "parameters": {
+            "additionalProperties": false,
+            "properties": {
+              "city": {
+                "type": "string",
+              },
+            },
+            "required": [
+              "city",
+            ],
+            "type": "object",
+          },
+        },
+        "type": "function",
+      },
+    ],
+  },
+  "headers": {
+    "content-length": "441",
+    "content-type": "application/json",
+  },
+  "protocol": "alibaba-chat",
+  "providerMetadataKey": "alibaba",
+  "route": "alibaba-chat",
+  "transport": "http-json",
+  "url": "https://llm-fixture.eu-central-1.maas.aliyuncs.com/compatible-mode/v1/chat/completions",
+}
+`;
+
+exports[`provider entrypoint requests ./providers/alibaba/messages 1`] = `
+{
+  "authHeaders": [
+    "authorization",
+  ],
+  "body": {
+    "max_tokens": 32000,
+    "messages": [
+      {
+        "content": [
+          {
+            "cache_control": {
+              "type": "ephemeral",
+            },
+            "text": "What is the weather in Paris?",
+            "type": "text",
+          },
+        ],
+        "role": "user",
+      },
+    ],
+    "model": "test-model",
+    "stream": true,
+    "system": [
+      {
+        "cache_control": {
+          "type": "ephemeral",
+        },
+        "text": "You are a concise assistant.",
+        "type": "text",
+      },
+    ],
+    "tools": [
+      {
+        "cache_control": {
+          "type": "ephemeral",
+        },
+        "description": "Get the current weather for a city",
+        "input_schema": {
+          "additionalProperties": false,
+          "properties": {
+            "city": {
+              "type": "string",
+            },
+          },
+          "required": [
+            "city",
+          ],
+          "type": "object",
+        },
+        "name": "get_weather",
+      },
+    ],
+  },
+  "headers": {
+    "anthropic-version": "2023-06-01",
+    "content-length": "533",
+    "content-type": "application/json",
+  },
+  "protocol": "alibaba-messages",
+  "providerMetadataKey": "alibaba",
+  "route": "alibaba-messages",
+  "transport": "http-json",
+  "url": "https://llm-fixture.eu-central-1.maas.aliyuncs.com/apps/anthropic/v1/messages",
+}
+`;
+
+exports[`provider entrypoint requests ./providers/alibaba/responses 1`] = `
+{
+  "authHeaders": [
+    "authorization",
+  ],
+  "body": {
+    "input": [
+      {
+        "content": "You are a concise assistant.",
+        "role": "developer",
+        "type": "message",
+      },
+      {
+        "content": [
+          {
+            "text": "What is the weather in Paris?",
+            "type": "input_text",
+          },
+        ],
+        "role": "user",
+        "type": "message",
+      },
+    ],
+    "model": "test-model",
+    "prompt_cache_key": "snapshot-session",
+    "stream": true,
+    "tools": [
+      {
+        "description": "Get the current weather for a city",
+        "name": "get_weather",
+        "parameters": {
+          "additionalProperties": false,
+          "properties": {
+            "city": {
+              "type": "string",
+            },
+          },
+          "required": [
+            "city",
+          ],
+          "type": "object",
+        },
+        "strict": false,
+        "type": "function",
+      },
+    ],
+  },
+  "headers": {
+    "content-length": "506",
+    "content-type": "application/json",
+  },
+  "protocol": "alibaba-responses",
+  "providerMetadataKey": "alibaba",
+  "route": "alibaba-responses",
+  "transport": "http-json",
+  "url": "https://llm-fixture.eu-central-1.maas.aliyuncs.com/compatible-mode/v1/responses",
+}
+`;
+
+exports[`provider entrypoint requests ./providers/amazon-bedrock 1`] = `
+{
+  "authHeaders": [
+    "authorization",
+  ],
+  "body": {
+    "messages": [
+      {
+        "content": [
+          {
+            "text": "What is the weather in Paris?",
+          },
+        ],
+        "role": "user",
+      },
+    ],
+    "modelId": "test-model",
+    "system": [
+      {
+        "text": "You are a concise assistant.",
+      },
+    ],
+    "toolConfig": {
+      "tools": [
+        {
+          "toolSpec": {
+            "description": "Get the current weather for a city",
+            "inputSchema": {
+              "json": {
+                "additionalProperties": false,
+                "properties": {
+                  "city": {
+                    "type": "string",
+                  },
+                },
+                "required": [
+                  "city",
+                ],
+                "type": "object",
+              },
+            },
+            "name": "get_weather",
+          },
+        },
+      ],
+    },
+  },
+  "headers": {
+    "content-length": "399",
+    "content-type": "application/json",
+  },
+  "protocol": "bedrock-converse",
+  "providerMetadataKey": "bedrock",
+  "route": "bedrock-converse",
+  "transport": "http-json",
+  "url": "https://bedrock-runtime.us-east-1.amazonaws.com/model/test-model/converse-stream",
+}
+`;
+
+exports[`provider entrypoint requests ./providers/amazon-bedrock/mantle 1`] = `
+{
+  "authHeaders": [
+    "authorization",
+  ],
+  "body": {
+    "include": [
+      "reasoning.encrypted_content",
+    ],
+    "input": [
+      {
+        "content": "You are a concise assistant.",
+        "role": "developer",
+        "type": "message",
+      },
+      {
+        "content": [
+          {
+            "text": "What is the weather in Paris?",
+            "type": "input_text",
+          },
+        ],
+        "role": "user",
+        "type": "message",
+      },
+    ],
+    "model": "test-model",
+    "prompt_cache_key": "snapshot-session",
+    "store": false,
+    "stream": true,
+    "tools": [
+      {
+        "description": "Get the current weather for a city",
+        "name": "get_weather",
+        "parameters": {
+          "additionalProperties": false,
+          "properties": {
+            "city": {
+              "type": "string",
+            },
+          },
+          "required": [
+            "city",
+          ],
+          "type": "object",
+        },
+        "strict": false,
+        "type": "function",
+      },
+    ],
+  },
+  "headers": {
+    "content-length": "562",
+    "content-type": "application/json",
+  },
+  "protocol": "open-responses",
+  "providerMetadataKey": "mantle",
+  "route": "bedrock-mantle-responses",
+  "transport": "http-json",
+  "url": "https://bedrock-mantle.us-east-1.api.aws/v1/responses",
+}
+`;
+
+exports[`provider entrypoint requests ./providers/amazon-bedrock/mantle/chat 1`] = `
+{
+  "authHeaders": [
+    "authorization",
+  ],
+  "body": {
+    "messages": [
+      {
+        "content": "You are a concise assistant.",
+        "role": "system",
+      },
+      {
+        "content": "What is the weather in Paris?",
+        "role": "user",
+      },
+    ],
+    "model": "test-model",
+    "stream": true,
+    "stream_options": {
+      "include_usage": true,
+    },
+    "tools": [
+      {
+        "function": {
+          "description": "Get the current weather for a city",
+          "name": "get_weather",
+          "parameters": {
+            "additionalProperties": false,
+            "properties": {
+              "city": {
+                "type": "string",
+              },
+            },
+            "required": [
+              "city",
+            ],
+            "type": "object",
+          },
+          "strict": false,
+        },
+        "type": "function",
+      },
+    ],
+  },
+  "headers": {
+    "content-length": "456",
+    "content-type": "application/json",
+  },
+  "protocol": "openai-chat",
+  "providerMetadataKey": "mantle",
+  "route": "bedrock-mantle-chat",
+  "transport": "http-json",
+  "url": "https://bedrock-mantle.us-east-1.api.aws/v1/chat/completions",
+}
+`;
+
+exports[`provider entrypoint requests ./providers/amazon-bedrock/mantle/messages 1`] = `
+{
+  "authHeaders": [
+    "authorization",
+  ],
+  "body": {
+    "max_tokens": 32000,
+    "messages": [
+      {
+        "content": [
+          {
+            "cache_control": {
+              "type": "ephemeral",
+            },
+            "text": "What is the weather in Paris?",
+            "type": "text",
+          },
+        ],
+        "role": "user",
+      },
+    ],
+    "model": "test-model",
+    "stream": true,
+    "system": [
+      {
+        "cache_control": {
+          "type": "ephemeral",
+        },
+        "text": "You are a concise assistant.",
+        "type": "text",
+      },
+    ],
+    "tools": [
+      {
+        "cache_control": {
+          "type": "ephemeral",
+        },
+        "description": "Get the current weather for a city",
+        "input_schema": {
+          "additionalProperties": false,
+          "properties": {
+            "city": {
+              "type": "string",
+            },
+          },
+          "required": [
+            "city",
+          ],
+          "type": "object",
+        },
+        "name": "get_weather",
+      },
+    ],
+  },
+  "headers": {
+    "anthropic-beta": "interleaved-thinking-2025-05-14",
+    "anthropic-version": "2023-06-01",
+    "content-length": "533",
+    "content-type": "application/json",
+  },
+  "protocol": "anthropic-messages",
+  "providerMetadataKey": "mantle",
+  "route": "bedrock-mantle-messages",
+  "transport": "http-json",
+  "url": "https://bedrock-mantle.us-east-1.api.aws/anthropic/v1/messages",
+}
+`;
+
+exports[`provider entrypoint requests ./providers/amazon-bedrock/mantle/responses 1`] = `
+{
+  "authHeaders": [
+    "authorization",
+  ],
+  "body": {
+    "include": [
+      "reasoning.encrypted_content",
+    ],
+    "input": [
+      {
+        "content": "You are a concise assistant.",
+        "role": "developer",
+        "type": "message",
+      },
+      {
+        "content": [
+          {
+            "text": "What is the weather in Paris?",
+            "type": "input_text",
+          },
+        ],
+        "role": "user",
+        "type": "message",
+      },
+    ],
+    "model": "test-model",
+    "prompt_cache_key": "snapshot-session",
+    "store": false,
+    "stream": true,
+    "tools": [
+      {
+        "description": "Get the current weather for a city",
+        "name": "get_weather",
+        "parameters": {
+          "additionalProperties": false,
+          "properties": {
+            "city": {
+              "type": "string",
+            },
+          },
+          "required": [
+            "city",
+          ],
+          "type": "object",
+        },
+        "strict": false,
+        "type": "function",
+      },
+    ],
+  },
+  "headers": {
+    "content-length": "562",
+    "content-type": "application/json",
+  },
+  "protocol": "open-responses",
+  "providerMetadataKey": "mantle",
+  "route": "bedrock-mantle-responses",
+  "transport": "http-json",
+  "url": "https://bedrock-mantle.us-east-1.api.aws/v1/responses",
+}
+`;
+
+exports[`provider entrypoint requests ./providers/anthropic 1`] = `
+{
+  "authHeaders": [
+    "x-api-key",
+  ],
+  "body": {
+    "max_tokens": 32000,
+    "messages": [
+      {
+        "content": [
+          {
+            "cache_control": {
+              "type": "ephemeral",
+            },
+            "text": "What is the weather in Paris?",
+            "type": "text",
+          },
+        ],
+        "role": "user",
+      },
+    ],
+    "model": "test-model",
+    "stream": true,
+    "system": [
+      {
+        "cache_control": {
+          "type": "ephemeral",
+        },
+        "text": "You are a concise assistant.",
+        "type": "text",
+      },
+    ],
+    "tools": [
+      {
+        "cache_control": {
+          "type": "ephemeral",
+        },
+        "description": "Get the current weather for a city",
+        "input_schema": {
+          "additionalProperties": false,
+          "properties": {
+            "city": {
+              "type": "string",
+            },
+          },
+          "required": [
+            "city",
+          ],
+          "type": "object",
+        },
+        "name": "get_weather",
+      },
+    ],
+  },
+  "headers": {
+    "anthropic-beta": "interleaved-thinking-2025-05-14",
+    "anthropic-version": "2023-06-01",
+    "content-length": "533",
+    "content-type": "application/json",
+  },
+  "protocol": "anthropic-messages",
+  "providerMetadataKey": "anthropic",
+  "route": "anthropic-messages",
+  "transport": "http-json",
+  "url": "https://api.anthropic.com/v1/messages?beta=true",
+}
+`;
+
+exports[`provider entrypoint requests ./providers/anthropic-compatible 1`] = `
+{
+  "authHeaders": [
+    "x-api-key",
+  ],
+  "body": {
+    "max_tokens": 32000,
+    "messages": [
+      {
+        "content": [
+          {
+            "cache_control": {
+              "type": "ephemeral",
+            },
+            "text": "What is the weather in Paris?",
+            "type": "text",
+          },
+        ],
+        "role": "user",
+      },
+    ],
+    "model": "test-model",
+    "stream": true,
+    "system": [
+      {
+        "cache_control": {
+          "type": "ephemeral",
+        },
+        "text": "You are a concise assistant.",
+        "type": "text",
+      },
+    ],
+    "tools": [
+      {
+        "cache_control": {
+          "type": "ephemeral",
+        },
+        "description": "Get the current weather for a city",
+        "input_schema": {
+          "additionalProperties": false,
+          "properties": {
+            "city": {
+              "type": "string",
+            },
+          },
+          "required": [
+            "city",
+          ],
+          "type": "object",
+        },
+        "name": "get_weather",
+      },
+    ],
+  },
+  "headers": {
+    "anthropic-beta": "interleaved-thinking-2025-05-14",
+    "anthropic-version": "2023-06-01",
+    "content-length": "533",
+    "content-type": "application/json",
+  },
+  "protocol": "anthropic-messages",
+  "providerMetadataKey": "anthropic-compatible",
+  "route": "anthropic-compatible-messages",
+  "transport": "http-json",
+  "url": "https://anthropic.test/v1/messages",
+}
+`;
+
+exports[`provider entrypoint requests ./providers/azure 1`] = `
+{
+  "authHeaders": [
+    "api-key",
+  ],
+  "body": {
+    "include": [
+      "reasoning.encrypted_content",
+    ],
+    "input": [
+      {
+        "content": "You are a concise assistant.",
+        "role": "developer",
+        "type": "message",
+      },
+      {
+        "content": [
+          {
+            "text": "What is the weather in Paris?",
+            "type": "input_text",
+          },
+        ],
+        "role": "user",
+        "type": "message",
+      },
+    ],
+    "model": "test-model",
+    "prompt_cache_key": "snapshot-session",
+    "store": false,
+    "stream": true,
+    "tools": [
+      {
+        "description": "Get the current weather for a city",
+        "name": "get_weather",
+        "parameters": {
+          "additionalProperties": false,
+          "properties": {
+            "city": {
+              "type": "string",
+            },
+          },
+          "required": [
+            "city",
+          ],
+          "type": "object",
+        },
+        "strict": false,
+        "type": "function",
+      },
+    ],
+  },
+  "headers": {
+    "content-length": "562",
+    "content-type": "application/json",
+  },
+  "protocol": "openai-responses",
+  "providerMetadataKey": "azure",
+  "route": "azure-openai-responses",
+  "transport": "http-json",
+  "url": "https://fixture-resource.openai.azure.com/openai/v1/responses?api-version=v1",
+}
+`;
+
+exports[`provider entrypoint requests ./providers/azure/chat 1`] = `
+{
+  "authHeaders": [
+    "api-key",
+  ],
+  "body": {
+    "messages": [
+      {
+        "content": "You are a concise assistant.",
+        "role": "system",
+      },
+      {
+        "content": "What is the weather in Paris?",
+        "role": "user",
+      },
+    ],
+    "model": "test-model",
+    "prompt_cache_key": "snapshot-session",
+    "store": false,
+    "stream": true,
+    "stream_options": {
+      "include_usage": true,
+    },
+    "tools": [
+      {
+        "function": {
+          "description": "Get the current weather for a city",
+          "name": "get_weather",
+          "parameters": {
+            "additionalProperties": false,
+            "properties": {
+              "city": {
+                "type": "string",
+              },
+            },
+            "required": [
+              "city",
+            ],
+            "type": "object",
+          },
+          "strict": false,
+        },
+        "type": "function",
+      },
+    ],
+  },
+  "headers": {
+    "content-length": "508",
+    "content-type": "application/json",
+  },
+  "protocol": "openai-chat",
+  "providerMetadataKey": "azure",
+  "route": "azure-openai-chat",
+  "transport": "http-json",
+  "url": "https://fixture-resource.openai.azure.com/openai/v1/chat/completions?api-version=v1",
+}
+`;
+
+exports[`provider entrypoint requests ./providers/azure/messages 1`] = `
+{
+  "authHeaders": [
+    "x-api-key",
+  ],
+  "body": {
+    "max_tokens": 32000,
+    "messages": [
+      {
+        "content": [
+          {
+            "text": "What is the weather in Paris?",
+            "type": "text",
+          },
+        ],
+        "role": "user",
+      },
+    ],
+    "model": "test-model",
+    "stream": true,
+    "system": [
+      {
+        "text": "You are a concise assistant.",
+        "type": "text",
+      },
+    ],
+    "tools": [
+      {
+        "description": "Get the current weather for a city",
+        "input_schema": {
+          "additionalProperties": false,
+          "properties": {
+            "city": {
+              "type": "string",
+            },
+          },
+          "required": [
+            "city",
+          ],
+          "type": "object",
+        },
+        "name": "get_weather",
+      },
+    ],
+  },
+  "headers": {
+    "anthropic-beta": "interleaved-thinking-2025-05-14",
+    "anthropic-version": "2023-06-01",
+    "content-length": "422",
+    "content-type": "application/json",
+  },
+  "protocol": "anthropic-messages",
+  "providerMetadataKey": "azure",
+  "route": "azure-anthropic-messages",
+  "transport": "http-json",
+  "url": "https://fixture-resource.services.ai.azure.com/anthropic/v1/messages",
+}
+`;
+
+exports[`provider entrypoint requests ./providers/azure/responses 1`] = `
+{
+  "authHeaders": [
+    "api-key",
+  ],
+  "body": {
+    "include": [
+      "reasoning.encrypted_content",
+    ],
+    "input": [
+      {
+        "content": "You are a concise assistant.",
+        "role": "developer",
+        "type": "message",
+      },
+      {
+        "content": [
+          {
+            "text": "What is the weather in Paris?",
+            "type": "input_text",
+          },
+        ],
+        "role": "user",
+        "type": "message",
+      },
+    ],
+    "model": "test-model",
+    "prompt_cache_key": "snapshot-session",
+    "store": false,
+    "stream": true,
+    "tools": [
+      {
+        "description": "Get the current weather for a city",
+        "name": "get_weather",
+        "parameters": {
+          "additionalProperties": false,
+          "properties": {
+            "city": {
+              "type": "string",
+            },
+          },
+          "required": [
+            "city",
+          ],
+          "type": "object",
+        },
+        "strict": false,
+        "type": "function",
+      },
+    ],
+  },
+  "headers": {
+    "content-length": "562",
+    "content-type": "application/json",
+  },
+  "protocol": "openai-responses",
+  "providerMetadataKey": "azure",
+  "route": "azure-openai-responses",
+  "transport": "http-json",
+  "url": "https://fixture-resource.openai.azure.com/openai/v1/responses?api-version=v1",
+}
+`;
+
+exports[`provider entrypoint requests ./providers/baseten 1`] = `
+{
+  "authHeaders": [
+    "authorization",
+  ],
+  "body": {
+    "messages": [
+      {
+        "content": "You are a concise assistant.",
+        "role": "system",
+      },
+      {
+        "content": "What is the weather in Paris?",
+        "role": "user",
+      },
+    ],
+    "model": "test-model",
+    "stream": true,
+    "stream_options": {
+      "include_usage": true,
+    },
+    "tools": [
+      {
+        "function": {
+          "description": "Get the current weather for a city",
+          "name": "get_weather",
+          "parameters": {
+            "additionalProperties": false,
+            "properties": {
+              "city": {
+                "type": "string",
+              },
+            },
+            "required": [
+              "city",
+            ],
+            "type": "object",
+          },
+          "strict": false,
+        },
+        "type": "function",
+      },
+    ],
+  },
+  "headers": {
+    "content-length": "456",
+    "content-type": "application/json",
+  },
+  "protocol": "openai-chat",
+  "providerMetadataKey": "baseten",
+  "route": "baseten-chat",
+  "transport": "http-json",
+  "url": "https://inference.baseten.co/v1/chat/completions",
+}
+`;
+
+exports[`provider entrypoint requests ./providers/cerebras 1`] = `
+{
+  "authHeaders": [
+    "authorization",
+  ],
+  "body": {
+    "messages": [
+      {
+        "content": "You are a concise assistant.",
+        "role": "system",
+      },
+      {
+        "content": "What is the weather in Paris?",
+        "role": "user",
+      },
+    ],
+    "model": "test-model",
+    "prompt_cache_key": "snapshot-session",
+    "stream": true,
+    "stream_options": {
+      "include_usage": true,
+    },
+    "tools": [
+      {
+        "function": {
+          "description": "Get the current weather for a city",
+          "name": "get_weather",
+          "parameters": {
+            "additionalProperties": false,
+            "properties": {
+              "city": {
+                "type": "string",
+              },
+            },
+            "required": [
+              "city",
+            ],
+            "type": "object",
+          },
+          "strict": false,
+        },
+        "type": "function",
+      },
+    ],
+  },
+  "headers": {
+    "content-length": "494",
+    "content-type": "application/json",
+  },
+  "protocol": "openai-chat",
+  "providerMetadataKey": "cerebras",
+  "route": "cerebras-chat",
+  "transport": "http-json",
+  "url": "https://api.cerebras.ai/v1/chat/completions",
+}
+`;
+
+exports[`provider entrypoint requests ./providers/cloudflare-ai-gateway 1`] = `
+{
+  "authHeaders": [
+    "authorization",
+  ],
+  "body": {
+    "messages": [
+      {
+        "content": "You are a concise assistant.",
+        "role": "system",
+      },
+      {
+        "content": "What is the weather in Paris?",
+        "role": "user",
+      },
+    ],
+    "model": "test-model",
+    "stream": true,
+    "stream_options": {
+      "include_usage": true,
+    },
+    "tools": [
+      {
+        "function": {
+          "description": "Get the current weather for a city",
+          "name": "get_weather",
+          "parameters": {
+            "additionalProperties": false,
+            "properties": {
+              "city": {
+                "type": "string",
+              },
+            },
+            "required": [
+              "city",
+            ],
+            "type": "object",
+          },
+        },
+        "type": "function",
+      },
+    ],
+  },
+  "headers": {
+    "cf-aig-gateway-id": "fixture-gateway",
+    "content-length": "441",
+    "content-type": "application/json",
+  },
+  "protocol": "openai-chat",
+  "providerMetadataKey": "cloudflare-ai-gateway",
+  "route": "cloudflare-ai-gateway-chat",
+  "transport": "http-json",
+  "url": "https://api.cloudflare.com/client/v4/accounts/fixture-account/ai/v1/chat/completions",
+}
+`;
+
+exports[`provider entrypoint requests ./providers/cloudflare-workers-ai 1`] = `
+{
+  "authHeaders": [
+    "authorization",
+  ],
+  "body": {
+    "messages": [
+      {
+        "content": "You are a concise assistant.",
+        "role": "system",
+      },
+      {
+        "content": "What is the weather in Paris?",
+        "role": "user",
+      },
+    ],
+    "model": "test-model",
+    "stream": true,
+    "stream_options": {
+      "include_usage": true,
+    },
+    "tools": [
+      {
+        "function": {
+          "description": "Get the current weather for a city",
+          "name": "get_weather",
+          "parameters": {
+            "additionalProperties": false,
+            "properties": {
+              "city": {
+                "type": "string",
+              },
+            },
+            "required": [
+              "city",
+            ],
+            "type": "object",
+          },
+          "strict": false,
+        },
+        "type": "function",
+      },
+    ],
+  },
+  "headers": {
+    "content-length": "456",
+    "content-type": "application/json",
+  },
+  "protocol": "openai-chat",
+  "providerMetadataKey": "cloudflare-workers-ai",
+  "route": "cloudflare-workers-ai",
+  "transport": "http-json",
+  "url": "https://api.cloudflare.com/client/v4/accounts/fixture-account/ai/v1/chat/completions",
+}
+`;
+
+exports[`provider entrypoint requests ./providers/cohere 1`] = `
+{
+  "authHeaders": [
+    "authorization",
+  ],
+  "body": {
+    "messages": [
+      {
+        "content": "You are a concise assistant.",
+        "role": "system",
+      },
+      {
+        "content": [
+          {
+            "text": "What is the weather in Paris?",
+            "type": "text",
+          },
+        ],
+        "role": "user",
+      },
+    ],
+    "model": "test-model",
+    "stream": true,
+    "tools": [
+      {
+        "function": {
+          "description": "Get the current weather for a city",
+          "name": "get_weather",
+          "parameters": {
+            "additionalProperties": false,
+            "properties": {
+              "city": {
+                "type": "string",
+              },
+            },
+            "required": [
+              "city",
+            ],
+            "type": "object",
+          },
+        },
+        "type": "function",
+      },
+    ],
+  },
+  "headers": {
+    "content-length": "426",
+    "content-type": "application/json",
+  },
+  "protocol": "cohere-chat",
+  "providerMetadataKey": "cohere",
+  "route": "cohere-chat",
+  "transport": "http-json",
+  "url": "https://api.cohere.com/v2/chat",
+}
+`;
+
+exports[`provider entrypoint requests ./providers/cohere/chat 1`] = `
+{
+  "authHeaders": [
+    "authorization",
+  ],
+  "body": {
+    "messages": [
+      {
+        "content": "You are a concise assistant.",
+        "role": "system",
+      },
+      {
+        "content": "What is the weather in Paris?",
+        "role": "user",
+      },
+    ],
+    "model": "test-model",
+    "stream": true,
+    "stream_options": {
+      "include_usage": true,
+    },
+    "tools": [
+      {
+        "function": {
+          "description": "Get the current weather for a city",
+          "name": "get_weather",
+          "parameters": {
+            "additionalProperties": false,
+            "properties": {
+              "city": {
+                "type": "string",
+              },
+            },
+            "required": [
+              "city",
+            ],
+            "type": "object",
+          },
+        },
+        "type": "function",
+      },
+    ],
+  },
+  "headers": {
+    "content-length": "441",
+    "content-type": "application/json",
+  },
+  "protocol": "openai-chat",
+  "providerMetadataKey": "cohere",
+  "route": "cohere-chat-completions",
+  "transport": "http-json",
+  "url": "https://api.cohere.ai/compatibility/v1/chat/completions",
+}
+`;
+
+exports[`provider entrypoint requests ./providers/deepinfra 1`] = `
+{
+  "authHeaders": [
+    "authorization",
+  ],
+  "body": {
+    "messages": [
+      {
+        "content": "You are a concise assistant.",
+        "role": "system",
+      },
+      {
+        "content": "What is the weather in Paris?",
+        "role": "user",
+      },
+    ],
+    "model": "test-model",
+    "prompt_cache_key": "snapshot-session",
+    "stream": true,
+    "stream_options": {
+      "include_usage": true,
+    },
+    "tools": [
+      {
+        "function": {
+          "description": "Get the current weather for a city",
+          "name": "get_weather",
+          "parameters": {
+            "additionalProperties": false,
+            "properties": {
+              "city": {
+                "type": "string",
+              },
+            },
+            "required": [
+              "city",
+            ],
+            "type": "object",
+          },
+          "strict": false,
+        },
+        "type": "function",
+      },
+    ],
+  },
+  "headers": {
+    "content-length": "494",
+    "content-type": "application/json",
+  },
+  "protocol": "openai-chat",
+  "providerMetadataKey": "deepinfra",
+  "route": "deepinfra-chat",
+  "transport": "http-json",
+  "url": "https://api.deepinfra.com/v1/openai/chat/completions",
+}
+`;
+
+exports[`provider entrypoint requests ./providers/deepseek 1`] = `
+{
+  "authHeaders": [
+    "authorization",
+  ],
+  "body": {
+    "messages": [
+      {
+        "content": "You are a concise assistant.",
+        "role": "system",
+      },
+      {
+        "content": "What is the weather in Paris?",
+        "role": "user",
+      },
+    ],
+    "model": "test-model",
+    "stream": true,
+    "stream_options": {
+      "include_usage": true,
+    },
+    "tools": [
+      {
+        "function": {
+          "description": "Get the current weather for a city",
+          "name": "get_weather",
+          "parameters": {
+            "additionalProperties": false,
+            "properties": {
+              "city": {
+                "type": "string",
+              },
+            },
+            "required": [
+              "city",
+            ],
+            "type": "object",
+          },
+          "strict": false,
+        },
+        "type": "function",
+      },
+    ],
+  },
+  "headers": {
+    "content-length": "456",
+    "content-type": "application/json",
+  },
+  "protocol": "openai-chat",
+  "providerMetadataKey": "deepseek",
+  "route": "deepseek-chat",
+  "transport": "http-json",
+  "url": "https://api.deepseek.com/v1/chat/completions",
+}
+`;
+
+exports[`provider entrypoint requests ./providers/digitalocean 1`] = `
+{
+  "authHeaders": [
+    "authorization",
+  ],
+  "body": {
+    "messages": [
+      {
+        "content": [
+          {
+            "cache_control": {
+              "type": "ephemeral",
+            },
+            "text": "You are a concise assistant.",
+            "type": "text",
+          },
+        ],
+        "role": "system",
+      },
+      {
+        "content": [
+          {
+            "cache_control": {
+              "type": "ephemeral",
+            },
+            "text": "What is the weather in Paris?",
+            "type": "text",
+          },
+        ],
+        "role": "user",
+      },
+    ],
+    "model": "test-model",
+    "prompt_cache_key": "snapshot-session",
+    "stream": true,
+    "stream_options": {
+      "include_usage": true,
+    },
+    "tools": [
+      {
+        "cache_control": {
+          "type": "ephemeral",
+        },
+        "function": {
+          "description": "Get the current weather for a city",
+          "name": "get_weather",
+          "parameters": {
+            "additionalProperties": false,
+            "properties": {
+              "city": {
+                "type": "string",
+              },
+            },
+            "required": [
+              "city",
+            ],
+            "type": "object",
+          },
+          "strict": false,
+        },
+        "type": "function",
+      },
+    ],
+  },
+  "headers": {
+    "content-length": "655",
+    "content-type": "application/json",
+  },
+  "protocol": "digitalocean-chat",
+  "providerMetadataKey": "digitalocean",
+  "route": "digitalocean",
+  "transport": "http-json",
+  "url": "https://inference.do-ai.run/v1/chat/completions",
+}
+`;
+
+exports[`provider entrypoint requests ./providers/digitalocean/responses 1`] = `
+{
+  "authHeaders": [
+    "authorization",
+  ],
+  "body": {
+    "include": [
+      "reasoning.encrypted_content",
+    ],
+    "input": [
+      {
+        "content": "You are a concise assistant.",
+        "role": "developer",
+        "type": "message",
+      },
+      {
+        "content": [
+          {
+            "text": "What is the weather in Paris?",
+            "type": "input_text",
+          },
+        ],
+        "role": "user",
+        "type": "message",
+      },
+    ],
+    "model": "test-model",
+    "prompt_cache_key": "snapshot-session",
+    "store": false,
+    "stream": true,
+    "tools": [
+      {
+        "description": "Get the current weather for a city",
+        "name": "get_weather",
+        "parameters": {
+          "additionalProperties": false,
+          "properties": {
+            "city": {
+              "type": "string",
+            },
+          },
+          "required": [
+            "city",
+          ],
+          "type": "object",
+        },
+        "strict": false,
+        "type": "function",
+      },
+    ],
+  },
+  "headers": {
+    "content-length": "562",
+    "content-type": "application/json",
+  },
+  "protocol": "open-responses",
+  "providerMetadataKey": "digitalocean",
+  "route": "digitalocean-responses",
+  "transport": "http-json",
+  "url": "https://inference.do-ai.run/v1/responses",
+}
+`;
+
+exports[`provider entrypoint requests ./providers/fireworks 1`] = `
+{
+  "authHeaders": [
+    "authorization",
+  ],
+  "body": {
+    "messages": [
+      {
+        "content": "You are a concise assistant.",
+        "role": "system",
+      },
+      {
+        "content": "What is the weather in Paris?",
+        "role": "user",
+      },
+    ],
+    "model": "test-model",
+    "prompt_cache_key": "snapshot-session",
+    "stream": true,
+    "stream_options": {
+      "include_usage": true,
+    },
+    "tools": [
+      {
+        "function": {
+          "description": "Get the current weather for a city",
+          "name": "get_weather",
+          "parameters": {
+            "additionalProperties": false,
+            "properties": {
+              "city": {
+                "type": "string",
+              },
+            },
+            "required": [
+              "city",
+            ],
+            "type": "object",
+          },
+          "strict": false,
+        },
+        "type": "function",
+      },
+    ],
+  },
+  "headers": {
+    "content-length": "494",
+    "content-type": "application/json",
+  },
+  "protocol": "openai-chat",
+  "providerMetadataKey": "fireworks",
+  "route": "fireworks-chat",
+  "transport": "http-json",
+  "url": "https://api.fireworks.ai/inference/v1/chat/completions",
+}
+`;
+
+exports[`provider entrypoint requests ./providers/google 1`] = `
+{
+  "authHeaders": [
+    "x-goog-api-key",
+  ],
+  "body": {
+    "contents": [
+      {
+        "parts": [
+          {
+            "text": "What is the weather in Paris?",
+          },
+        ],
+        "role": "user",
+      },
+    ],
+    "systemInstruction": {
+      "parts": [
+        {
+          "text": "You are a concise assistant.",
+        },
+      ],
+    },
+    "tools": [
+      {
+        "functionDeclarations": [
+          {
+            "description": "Get the current weather for a city",
+            "name": "get_weather",
+            "parametersJsonSchema": {
+              "additionalProperties": false,
+              "properties": {
+                "city": {
+                  "type": "string",
+                },
+              },
+              "required": [
+                "city",
+              ],
+              "type": "object",
+            },
+          },
+        ],
+      },
+    ],
+  },
+  "headers": {
+    "content-length": "394",
+    "content-type": "application/json",
+  },
+  "protocol": "gemini",
+  "providerMetadataKey": "google",
+  "route": "gemini",
+  "transport": "http-json",
+  "url": "https://generativelanguage.googleapis.com/v1beta/models/test-model:streamGenerateContent?alt=sse",
+}
+`;
+
+exports[`provider entrypoint requests ./providers/google-vertex 1`] = `
+{
+  "authHeaders": [
+    "authorization",
+  ],
+  "body": {
+    "contents": [
+      {
+        "parts": [
+          {
+            "text": "What is the weather in Paris?",
+          },
+        ],
+        "role": "user",
+      },
+    ],
+    "systemInstruction": {
+      "parts": [
+        {
+          "text": "You are a concise assistant.",
+        },
+      ],
+    },
+    "tools": [
+      {
+        "functionDeclarations": [
+          {
+            "description": "Get the current weather for a city",
+            "name": "get_weather",
+            "parametersJsonSchema": {
+              "additionalProperties": false,
+              "properties": {
+                "city": {
+                  "type": "string",
+                },
+              },
+              "required": [
+                "city",
+              ],
+              "type": "object",
+            },
+          },
+        ],
+      },
+    ],
+  },
+  "headers": {
+    "content-length": "394",
+    "content-type": "application/json",
+  },
+  "protocol": "gemini",
+  "providerMetadataKey": "vertex",
+  "route": "google-vertex-gemini",
+  "transport": "http-json",
+  "url": "https://us-central1-aiplatform.googleapis.com/v1beta1/projects/fixture-project/locations/us-central1/publishers/google/models/test-model:streamGenerateContent?alt=sse",
+}
+`;
+
+exports[`provider entrypoint requests ./providers/google-vertex-messages 1`] = `
+{
+  "authHeaders": [
+    "authorization",
+  ],
+  "body": {
+    "anthropic_version": "vertex-2023-10-16",
+    "max_tokens": 32000,
+    "messages": [
+      {
+        "content": [
+          {
+            "cache_control": {
+              "type": "ephemeral",
+            },
+            "text": "What is the weather in Paris?",
+            "type": "text",
+          },
+        ],
+        "role": "user",
+      },
+    ],
+    "stream": true,
+    "system": [
+      {
+        "cache_control": {
+          "type": "ephemeral",
+        },
+        "text": "You are a concise assistant.",
+        "type": "text",
+      },
+    ],
+    "tools": [
+      {
+        "cache_control": {
+          "type": "ephemeral",
+        },
+        "description": "Get the current weather for a city",
+        "input_schema": {
+          "additionalProperties": false,
+          "properties": {
+            "city": {
+              "type": "string",
+            },
+          },
+          "required": [
+            "city",
+          ],
+          "type": "object",
+        },
+        "name": "get_weather",
+      },
+    ],
+  },
+  "headers": {
+    "anthropic-beta": "interleaved-thinking-2025-05-14",
+    "anthropic-version": "2023-06-01",
+    "content-length": "552",
+    "content-type": "application/json",
+  },
+  "protocol": "anthropic-messages",
+  "providerMetadataKey": "vertex",
+  "route": "google-vertex-messages",
+  "transport": "http-json",
+  "url": "https://us-central1-aiplatform.googleapis.com/v1/projects/fixture-project/locations/us-central1/publishers/anthropic/models/test-model:streamRawPredict",
+}
+`;
+
+exports[`provider entrypoint requests ./providers/google-vertex/chat 1`] = `
+{
+  "authHeaders": [
+    "authorization",
+  ],
+  "body": {
+    "messages": [
+      {
+        "content": "You are a concise assistant.",
+        "role": "system",
+      },
+      {
+        "content": "What is the weather in Paris?",
+        "role": "user",
+      },
+    ],
+    "model": "test-model",
+    "stream": true,
+    "stream_options": {
+      "include_usage": true,
+    },
+    "tools": [
+      {
+        "function": {
+          "description": "Get the current weather for a city",
+          "name": "get_weather",
+          "parameters": {
+            "additionalProperties": false,
+            "properties": {
+              "city": {
+                "type": "string",
+              },
+            },
+            "required": [
+              "city",
+            ],
+            "type": "object",
+          },
+          "strict": false,
+        },
+        "type": "function",
+      },
+    ],
+  },
+  "headers": {
+    "content-length": "456",
+    "content-type": "application/json",
+  },
+  "protocol": "openai-chat",
+  "providerMetadataKey": "vertex",
+  "route": "google-vertex-chat",
+  "transport": "http-json",
+  "url": "https://aiplatform.googleapis.com/v1/projects/fixture-project/locations/us-central1/endpoints/openapi/chat/completions",
+}
+`;
+
+exports[`provider entrypoint requests ./providers/google-vertex/gemini 1`] = `
+{
+  "authHeaders": [
+    "authorization",
+  ],
+  "body": {
+    "contents": [
+      {
+        "parts": [
+          {
+            "text": "What is the weather in Paris?",
+          },
+        ],
+        "role": "user",
+      },
+    ],
+    "systemInstruction": {
+      "parts": [
+        {
+          "text": "You are a concise assistant.",
+        },
+      ],
+    },
+    "tools": [
+      {
+        "functionDeclarations": [
+          {
+            "description": "Get the current weather for a city",
+            "name": "get_weather",
+            "parametersJsonSchema": {
+              "additionalProperties": false,
+              "properties": {
+                "city": {
+                  "type": "string",
+                },
+              },
+              "required": [
+                "city",
+              ],
+              "type": "object",
+            },
+          },
+        ],
+      },
+    ],
+  },
+  "headers": {
+    "content-length": "394",
+    "content-type": "application/json",
+  },
+  "protocol": "gemini",
+  "providerMetadataKey": "vertex",
+  "route": "google-vertex-gemini",
+  "transport": "http-json",
+  "url": "https://us-central1-aiplatform.googleapis.com/v1beta1/projects/fixture-project/locations/us-central1/publishers/google/models/test-model:streamGenerateContent?alt=sse",
+}
+`;
+
+exports[`provider entrypoint requests ./providers/google-vertex/interactions 1`] = `
+{
+  "authHeaders": [
+    "authorization",
+  ],
+  "body": {
+    "generation_config": {},
+    "input": [
+      {
+        "content": [
+          {
+            "text": "What is the weather in Paris?",
+            "type": "text",
+          },
+        ],
+        "type": "user_input",
+      },
+    ],
+    "model": "test-model",
+    "store": false,
+    "stream": true,
+    "system_instruction": "You are a concise assistant.",
+    "tools": [
+      {
+        "description": "Get the current weather for a city",
+        "name": "get_weather",
+        "parameters": {
+          "additionalProperties": false,
+          "properties": {
+            "city": {
+              "type": "string",
+            },
+          },
+          "required": [
+            "city",
+          ],
+          "type": "object",
+        },
+        "type": "function",
+      },
+    ],
+  },
+  "headers": {
+    "content-length": "446",
+    "content-type": "application/json",
+  },
+  "protocol": "google-interactions",
+  "providerMetadataKey": "vertex",
+  "route": "google-vertex-interactions",
+  "transport": "http-json",
+  "url": "https://us-central1-aiplatform.googleapis.com/v1beta1/projects/fixture-project/locations/us-central1/interactions?alt=sse",
+}
+`;
+
+exports[`provider entrypoint requests ./providers/google-vertex/messages 1`] = `
+{
+  "authHeaders": [
+    "authorization",
+  ],
+  "body": {
+    "anthropic_version": "vertex-2023-10-16",
+    "max_tokens": 32000,
+    "messages": [
+      {
+        "content": [
+          {
+            "cache_control": {
+              "type": "ephemeral",
+            },
+            "text": "What is the weather in Paris?",
+            "type": "text",
+          },
+        ],
+        "role": "user",
+      },
+    ],
+    "stream": true,
+    "system": [
+      {
+        "cache_control": {
+          "type": "ephemeral",
+        },
+        "text": "You are a concise assistant.",
+        "type": "text",
+      },
+    ],
+    "tools": [
+      {
+        "cache_control": {
+          "type": "ephemeral",
+        },
+        "description": "Get the current weather for a city",
+        "input_schema": {
+          "additionalProperties": false,
+          "properties": {
+            "city": {
+              "type": "string",
+            },
+          },
+          "required": [
+            "city",
+          ],
+          "type": "object",
+        },
+        "name": "get_weather",
+      },
+    ],
+  },
+  "headers": {
+    "anthropic-beta": "interleaved-thinking-2025-05-14",
+    "anthropic-version": "2023-06-01",
+    "content-length": "552",
+    "content-type": "application/json",
+  },
+  "protocol": "anthropic-messages",
+  "providerMetadataKey": "vertex",
+  "route": "google-vertex-messages",
+  "transport": "http-json",
+  "url": "https://us-central1-aiplatform.googleapis.com/v1/projects/fixture-project/locations/us-central1/publishers/anthropic/models/test-model:streamRawPredict",
+}
+`;
+
+exports[`provider entrypoint requests ./providers/google-vertex/mistral 1`] = `
+{
+  "authHeaders": [
+    "authorization",
+  ],
+  "body": {
+    "messages": [
+      {
+        "content": "You are a concise assistant.",
+        "role": "system",
+      },
+      {
+        "content": "What is the weather in Paris?",
+        "role": "user",
+      },
+    ],
+    "model": "test-model",
+    "stream": true,
+    "tools": [
+      {
+        "function": {
+          "description": "Get the current weather for a city",
+          "name": "get_weather",
+          "parameters": {
+            "additionalProperties": false,
+            "properties": {
+              "city": {
+                "type": "string",
+              },
+            },
+            "required": [
+              "city",
+            ],
+            "type": "object",
+          },
+          "strict": false,
+        },
+        "type": "function",
+      },
+    ],
+  },
+  "headers": {
+    "content-length": "416",
+    "content-type": "application/json",
+  },
+  "protocol": "mistral-chat",
+  "providerMetadataKey": "vertex",
+  "route": "google-vertex-mistral",
+  "transport": "http-json",
+  "url": "https://us-central1-aiplatform.googleapis.com/v1/projects/fixture-project/locations/us-central1/publishers/mistralai/models/test-model:streamRawPredict",
+}
+`;
+
+exports[`provider entrypoint requests ./providers/google-vertex/responses 1`] = `
+{
+  "authHeaders": [
+    "authorization",
+  ],
+  "body": {
+    "include": [
+      "reasoning.encrypted_content",
+    ],
+    "input": [
+      {
+        "content": "You are a concise assistant.",
+        "role": "developer",
+        "type": "message",
+      },
+      {
+        "content": [
+          {
+            "text": "What is the weather in Paris?",
+            "type": "input_text",
+          },
+        ],
+        "role": "user",
+        "type": "message",
+      },
+    ],
+    "model": "test-model",
+    "prompt_cache_key": "snapshot-session",
+    "store": false,
+    "stream": true,
+    "tools": [
+      {
+        "description": "Get the current weather for a city",
+        "name": "get_weather",
+        "parameters": {
+          "additionalProperties": false,
+          "properties": {
+            "city": {
+              "type": "string",
+            },
+          },
+          "required": [
+            "city",
+          ],
+          "type": "object",
+        },
+        "strict": false,
+        "type": "function",
+      },
+    ],
+  },
+  "headers": {
+    "content-length": "562",
+    "content-type": "application/json",
+  },
+  "protocol": "open-responses",
+  "providerMetadataKey": "vertex",
+  "route": "google-vertex-responses",
+  "transport": "http-json",
+  "url": "https://aiplatform.googleapis.com/v1/projects/fixture-project/locations/us-central1/endpoints/openapi/responses",
+}
+`;
+
+exports[`provider entrypoint requests ./providers/google/interactions 1`] = `
+{
+  "authHeaders": [
+    "x-goog-api-key",
+  ],
+  "body": {
+    "generation_config": {},
+    "input": [
+      {
+        "content": [
+          {
+            "text": "What is the weather in Paris?",
+            "type": "text",
+          },
+        ],
+        "type": "user_input",
+      },
+    ],
+    "model": "test-model",
+    "store": false,
+    "stream": true,
+    "system_instruction": "You are a concise assistant.",
+    "tools": [
+      {
+        "description": "Get the current weather for a city",
+        "name": "get_weather",
+        "parameters": {
+          "additionalProperties": false,
+          "properties": {
+            "city": {
+              "type": "string",
+            },
+          },
+          "required": [
+            "city",
+          ],
+          "type": "object",
+        },
+        "type": "function",
+      },
+    ],
+  },
+  "headers": {
+    "content-length": "446",
+    "content-type": "application/json",
+  },
+  "protocol": "google-interactions",
+  "providerMetadataKey": "google",
+  "route": "google-interactions",
+  "transport": "http-json",
+  "url": "https://generativelanguage.googleapis.com/v1beta/interactions",
+}
+`;
+
+exports[`provider entrypoint requests ./providers/groq 1`] = `
+{
+  "authHeaders": [
+    "authorization",
+  ],
+  "body": {
+    "messages": [
+      {
+        "content": "You are a concise assistant.",
+        "role": "system",
+      },
+      {
+        "content": "What is the weather in Paris?",
+        "role": "user",
+      },
+    ],
+    "model": "test-model",
+    "reasoning_format": "parsed",
+    "stream": true,
+    "stream_options": {
+      "include_usage": true,
+    },
+    "tools": [
+      {
+        "function": {
+          "description": "Get the current weather for a city",
+          "name": "get_weather",
+          "parameters": {
+            "additionalProperties": false,
+            "properties": {
+              "city": {
+                "type": "string",
+              },
+            },
+            "required": [
+              "city",
+            ],
+            "type": "object",
+          },
+        },
+        "type": "function",
+      },
+    ],
+  },
+  "headers": {
+    "content-length": "469",
+    "content-type": "application/json",
+  },
+  "protocol": "groq-chat",
+  "providerMetadataKey": "groq",
+  "route": "groq-chat",
+  "transport": "http-json",
+  "url": "https://api.groq.com/openai/v1/chat/completions",
+}
+`;
+
+exports[`provider entrypoint requests ./providers/meta 1`] = `
+{
+  "authHeaders": [
+    "authorization",
+  ],
+  "body": {
+    "include": [
+      "reasoning.encrypted_content",
+    ],
+    "input": [
+      {
+        "content": "You are a concise assistant.",
+        "role": "developer",
+        "type": "message",
+      },
+      {
+        "content": [
+          {
+            "text": "What is the weather in Paris?",
+            "type": "input_text",
+          },
+        ],
+        "role": "user",
+        "type": "message",
+      },
+    ],
+    "model": "test-model",
+    "prompt_cache_key": "snapshot-session",
+    "store": false,
+    "stream": true,
+    "tools": [
+      {
+        "description": "Get the current weather for a city",
+        "name": "get_weather",
+        "parameters": {
+          "additionalProperties": false,
+          "properties": {
+            "city": {
+              "type": "string",
+            },
+          },
+          "required": [
+            "city",
+          ],
+          "type": "object",
+        },
+        "strict": false,
+        "type": "function",
+      },
+    ],
+  },
+  "headers": {
+    "content-length": "562",
+    "content-type": "application/json",
+  },
+  "protocol": "meta-responses",
+  "providerMetadataKey": "meta",
+  "route": "meta-responses",
+  "transport": "http-json",
+  "url": "https://api.meta.ai/v1/responses",
+}
+`;
+
+exports[`provider entrypoint requests ./providers/meta/chat 1`] = `
+{
+  "authHeaders": [
+    "authorization",
+  ],
+  "body": {
+    "messages": [
+      {
+        "content": "You are a concise assistant.",
+        "role": "system",
+      },
+      {
+        "content": "What is the weather in Paris?",
+        "role": "user",
+      },
+    ],
+    "model": "test-model",
+    "prompt_cache_key": "snapshot-session",
+    "stream": true,
+    "stream_options": {
+      "include_usage": true,
+    },
+    "tools": [
+      {
+        "function": {
+          "description": "Get the current weather for a city",
+          "name": "get_weather",
+          "parameters": {
+            "additionalProperties": false,
+            "properties": {
+              "city": {
+                "type": "string",
+              },
+            },
+            "required": [
+              "city",
+            ],
+            "type": "object",
+          },
+          "strict": false,
+        },
+        "type": "function",
+      },
+    ],
+  },
+  "headers": {
+    "content-length": "494",
+    "content-type": "application/json",
+  },
+  "protocol": "openai-chat",
+  "providerMetadataKey": "meta",
+  "route": "meta-chat",
+  "transport": "http-json",
+  "url": "https://api.meta.ai/v1/chat/completions",
+}
+`;
+
+exports[`provider entrypoint requests ./providers/meta/messages 1`] = `
+{
+  "authHeaders": [
+    "authorization",
+  ],
+  "body": {
+    "max_tokens": 32000,
+    "messages": [
+      {
+        "content": [
+          {
+            "cache_control": {
+              "type": "ephemeral",
+            },
+            "text": "What is the weather in Paris?",
+            "type": "text",
+          },
+        ],
+        "role": "user",
+      },
+    ],
+    "model": "test-model",
+    "stream": true,
+    "system": [
+      {
+        "cache_control": {
+          "type": "ephemeral",
+        },
+        "text": "You are a concise assistant.",
+        "type": "text",
+      },
+    ],
+    "thinking": {
+      "display": "omitted",
+      "type": "adaptive",
+    },
+    "tools": [
+      {
+        "cache_control": {
+          "type": "ephemeral",
+        },
+        "description": "Get the current weather for a city",
+        "input_schema": {
+          "additionalProperties": false,
+          "properties": {
+            "city": {
+              "type": "string",
+            },
+          },
+          "required": [
+            "city",
+          ],
+          "type": "object",
+        },
+        "name": "get_weather",
+      },
+    ],
+  },
+  "headers": {
+    "content-length": "584",
+    "content-type": "application/json",
+  },
+  "protocol": "meta-messages",
+  "providerMetadataKey": "meta",
+  "route": "meta-messages",
+  "transport": "http-json",
+  "url": "https://api.meta.ai/v1/messages",
+}
+`;
+
+exports[`provider entrypoint requests ./providers/meta/responses 1`] = `
+{
+  "authHeaders": [
+    "authorization",
+  ],
+  "body": {
+    "include": [
+      "reasoning.encrypted_content",
+    ],
+    "input": [
+      {
+        "content": "You are a concise assistant.",
+        "role": "developer",
+        "type": "message",
+      },
+      {
+        "content": [
+          {
+            "text": "What is the weather in Paris?",
+            "type": "input_text",
+          },
+        ],
+        "role": "user",
+        "type": "message",
+      },
+    ],
+    "model": "test-model",
+    "prompt_cache_key": "snapshot-session",
+    "store": false,
+    "stream": true,
+    "tools": [
+      {
+        "description": "Get the current weather for a city",
+        "name": "get_weather",
+        "parameters": {
+          "additionalProperties": false,
+          "properties": {
+            "city": {
+              "type": "string",
+            },
+          },
+          "required": [
+            "city",
+          ],
+          "type": "object",
+        },
+        "strict": false,
+        "type": "function",
+      },
+    ],
+  },
+  "headers": {
+    "content-length": "562",
+    "content-type": "application/json",
+  },
+  "protocol": "meta-responses",
+  "providerMetadataKey": "meta",
+  "route": "meta-responses",
+  "transport": "http-json",
+  "url": "https://api.meta.ai/v1/responses",
+}
+`;
+
+exports[`provider entrypoint requests ./providers/minimax 1`] = `
+{
+  "authHeaders": [
+    "authorization",
+  ],
+  "body": {
+    "max_tokens": 32000,
+    "messages": [
+      {
+        "content": [
+          {
+            "cache_control": {
+              "type": "ephemeral",
+            },
+            "text": "What is the weather in Paris?",
+            "type": "text",
+          },
+        ],
+        "role": "user",
+      },
+    ],
+    "model": "test-model",
+    "stream": true,
+    "system": [
+      {
+        "cache_control": {
+          "type": "ephemeral",
+        },
+        "text": "You are a concise assistant.",
+        "type": "text",
+      },
+    ],
+    "tools": [
+      {
+        "cache_control": {
+          "type": "ephemeral",
+        },
+        "description": "Get the current weather for a city",
+        "input_schema": {
+          "additionalProperties": false,
+          "properties": {
+            "city": {
+              "type": "string",
+            },
+          },
+          "required": [
+            "city",
+          ],
+          "type": "object",
+        },
+        "name": "get_weather",
+      },
+    ],
+  },
+  "headers": {
+    "anthropic-version": "2023-06-01",
+    "content-length": "533",
+    "content-type": "application/json",
+  },
+  "protocol": "anthropic-messages",
+  "providerMetadataKey": "minimax",
+  "route": "minimax-messages",
+  "transport": "http-json",
+  "url": "https://api.minimax.io/anthropic/v1/messages",
+}
+`;
+
+exports[`provider entrypoint requests ./providers/minimax/chat 1`] = `
+{
+  "authHeaders": [
+    "authorization",
+  ],
+  "body": {
+    "messages": [
+      {
+        "content": "You are a concise assistant.",
+        "role": "system",
+      },
+      {
+        "content": "What is the weather in Paris?",
+        "role": "user",
+      },
+    ],
+    "model": "test-model",
+    "reasoning_split": true,
+    "stream": true,
+    "stream_options": {
+      "include_usage": true,
+    },
+    "tools": [
+      {
+        "function": {
+          "description": "Get the current weather for a city",
+          "name": "get_weather",
+          "parameters": {
+            "additionalProperties": false,
+            "properties": {
+              "city": {
+                "type": "string",
+              },
+            },
+            "required": [
+              "city",
+            ],
+            "type": "object",
+          },
+        },
+        "type": "function",
+      },
+    ],
+  },
+  "headers": {
+    "content-length": "464",
+    "content-type": "application/json",
+  },
+  "protocol": "minimax-chat",
+  "providerMetadataKey": "minimax",
+  "route": "minimax-chat",
+  "transport": "http-json",
+  "url": "https://api.minimax.io/v1/chat/completions",
+}
+`;
+
+exports[`provider entrypoint requests ./providers/minimax/messages 1`] = `
+{
+  "authHeaders": [
+    "authorization",
+  ],
+  "body": {
+    "max_tokens": 32000,
+    "messages": [
+      {
+        "content": [
+          {
+            "cache_control": {
+              "type": "ephemeral",
+            },
+            "text": "What is the weather in Paris?",
+            "type": "text",
+          },
+        ],
+        "role": "user",
+      },
+    ],
+    "model": "test-model",
+    "stream": true,
+    "system": [
+      {
+        "cache_control": {
+          "type": "ephemeral",
+        },
+        "text": "You are a concise assistant.",
+        "type": "text",
+      },
+    ],
+    "tools": [
+      {
+        "cache_control": {
+          "type": "ephemeral",
+        },
+        "description": "Get the current weather for a city",
+        "input_schema": {
+          "additionalProperties": false,
+          "properties": {
+            "city": {
+              "type": "string",
+            },
+          },
+          "required": [
+            "city",
+          ],
+          "type": "object",
+        },
+        "name": "get_weather",
+      },
+    ],
+  },
+  "headers": {
+    "anthropic-version": "2023-06-01",
+    "content-length": "533",
+    "content-type": "application/json",
+  },
+  "protocol": "anthropic-messages",
+  "providerMetadataKey": "minimax",
+  "route": "minimax-messages",
+  "transport": "http-json",
+  "url": "https://api.minimax.io/anthropic/v1/messages",
+}
+`;
+
+exports[`provider entrypoint requests ./providers/minimax/responses 1`] = `
+{
+  "authHeaders": [
+    "authorization",
+  ],
+  "body": {
+    "input": [
+      {
+        "content": "You are a concise assistant.",
+        "role": "developer",
+        "type": "message",
+      },
+      {
+        "content": [
+          {
+            "text": "What is the weather in Paris?",
+            "type": "input_text",
+          },
+        ],
+        "role": "user",
+        "type": "message",
+      },
+    ],
+    "model": "test-model",
+    "prompt_cache_key": "snapshot-session",
+    "stream": true,
+    "tools": [
+      {
+        "description": "Get the current weather for a city",
+        "name": "get_weather",
+        "parameters": {
+          "additionalProperties": false,
+          "properties": {
+            "city": {
+              "type": "string",
+            },
+          },
+          "required": [
+            "city",
+          ],
+          "type": "object",
+        },
+        "strict": false,
+        "type": "function",
+      },
+    ],
+  },
+  "headers": {
+    "content-length": "506",
+    "content-type": "application/json",
+  },
+  "protocol": "open-responses",
+  "providerMetadataKey": "minimax",
+  "route": "minimax-responses",
+  "transport": "http-json",
+  "url": "https://api.minimax.io/v1/responses",
+}
+`;
+
+exports[`provider entrypoint requests ./providers/mistral 1`] = `
+{
+  "authHeaders": [
+    "authorization",
+  ],
+  "body": {
+    "messages": [
+      {
+        "content": "You are a concise assistant.",
+        "role": "system",
+      },
+      {
+        "content": "What is the weather in Paris?",
+        "role": "user",
+      },
+    ],
+    "model": "test-model",
+    "prompt_cache_key": "snapshot-session",
+    "stream": true,
+    "tools": [
+      {
+        "function": {
+          "description": "Get the current weather for a city",
+          "name": "get_weather",
+          "parameters": {
+            "additionalProperties": false,
+            "properties": {
+              "city": {
+                "type": "string",
+              },
+            },
+            "required": [
+              "city",
+            ],
+            "type": "object",
+          },
+          "strict": false,
+        },
+        "type": "function",
+      },
+    ],
+  },
+  "headers": {
+    "content-length": "454",
+    "content-type": "application/json",
+  },
+  "protocol": "mistral-chat",
+  "providerMetadataKey": "mistral",
+  "route": "mistral-chat",
+  "transport": "http-json",
+  "url": "https://api.mistral.ai/v1/chat/completions",
+}
+`;
+
+exports[`provider entrypoint requests ./providers/moonshot 1`] = `
+{
+  "authHeaders": [
+    "authorization",
+  ],
+  "body": {
+    "messages": [
+      {
+        "content": "You are a concise assistant.",
+        "role": "system",
+      },
+      {
+        "content": "What is the weather in Paris?",
+        "role": "user",
+      },
+    ],
+    "model": "test-model",
+    "prompt_cache_key": "snapshot-session",
+    "stream": true,
+    "stream_options": {
+      "include_usage": true,
+    },
+    "tools": [
+      {
+        "function": {
+          "description": "Get the current weather for a city",
+          "name": "get_weather",
+          "parameters": {
+            "additionalProperties": false,
+            "properties": {
+              "city": {
+                "type": "string",
+              },
+            },
+            "required": [
+              "city",
+            ],
+            "type": "object",
+          },
+        },
+        "type": "function",
+      },
+    ],
+  },
+  "headers": {
+    "content-length": "479",
+    "content-type": "application/json",
+  },
+  "protocol": "moonshot-chat",
+  "providerMetadataKey": "moonshot",
+  "route": "moonshot-chat",
+  "transport": "http-json",
+  "url": "https://api.moonshot.ai/v1/chat/completions",
+}
+`;
+
+exports[`provider entrypoint requests ./providers/moonshot/chat 1`] = `
+{
+  "authHeaders": [
+    "authorization",
+  ],
+  "body": {
+    "messages": [
+      {
+        "content": "You are a concise assistant.",
+        "role": "system",
+      },
+      {
+        "content": "What is the weather in Paris?",
+        "role": "user",
+      },
+    ],
+    "model": "test-model",
+    "prompt_cache_key": "snapshot-session",
+    "stream": true,
+    "stream_options": {
+      "include_usage": true,
+    },
+    "tools": [
+      {
+        "function": {
+          "description": "Get the current weather for a city",
+          "name": "get_weather",
+          "parameters": {
+            "additionalProperties": false,
+            "properties": {
+              "city": {
+                "type": "string",
+              },
+            },
+            "required": [
+              "city",
+            ],
+            "type": "object",
+          },
+        },
+        "type": "function",
+      },
+    ],
+  },
+  "headers": {
+    "content-length": "479",
+    "content-type": "application/json",
+  },
+  "protocol": "moonshot-chat",
+  "providerMetadataKey": "moonshot",
+  "route": "moonshot-chat",
+  "transport": "http-json",
+  "url": "https://api.moonshot.ai/v1/chat/completions",
+}
+`;
+
+exports[`provider entrypoint requests ./providers/moonshot/messages 1`] = `
+{
+  "authHeaders": [
+    "authorization",
+  ],
+  "body": {
+    "max_tokens": 32000,
+    "messages": [
+      {
+        "content": [
+          {
+            "cache_control": {
+              "type": "ephemeral",
+            },
+            "text": "What is the weather in Paris?",
+            "type": "text",
+          },
+        ],
+        "role": "user",
+      },
+    ],
+    "model": "test-model",
+    "stream": true,
+    "system": [
+      {
+        "cache_control": {
+          "type": "ephemeral",
+        },
+        "text": "You are a concise assistant.",
+        "type": "text",
+      },
+    ],
+    "tools": [
+      {
+        "cache_control": {
+          "type": "ephemeral",
+        },
+        "description": "Get the current weather for a city",
+        "input_schema": {
+          "additionalProperties": false,
+          "properties": {
+            "city": {
+              "type": "string",
+            },
+          },
+          "required": [
+            "city",
+          ],
+          "type": "object",
+        },
+        "name": "get_weather",
+      },
+    ],
+  },
+  "headers": {
+    "content-length": "533",
+    "content-type": "application/json",
+  },
+  "protocol": "anthropic-messages",
+  "providerMetadataKey": "moonshot",
+  "route": "moonshot-messages",
+  "transport": "http-json",
+  "url": "https://api.moonshot.ai/anthropic/v1/messages",
+}
+`;
+
+exports[`provider entrypoint requests ./providers/moonshot/responses 1`] = `
+{
+  "authHeaders": [
+    "authorization",
+  ],
+  "body": {
+    "input": [
+      {
+        "content": "You are a concise assistant.",
+        "role": "developer",
+        "type": "message",
+      },
+      {
+        "content": [
+          {
+            "text": "What is the weather in Paris?",
+            "type": "input_text",
+          },
+        ],
+        "role": "user",
+        "type": "message",
+      },
+    ],
+    "model": "test-model",
+    "prompt_cache_key": "snapshot-session",
+    "stream": true,
+    "tools": [
+      {
+        "description": "Get the current weather for a city",
+        "name": "get_weather",
+        "parameters": {
+          "additionalProperties": false,
+          "properties": {
+            "city": {
+              "type": "string",
+            },
+          },
+          "required": [
+            "city",
+          ],
+          "type": "object",
+        },
+        "strict": false,
+        "type": "function",
+      },
+    ],
+  },
+  "headers": {
+    "content-length": "506",
+    "content-type": "application/json",
+  },
+  "protocol": "open-responses",
+  "providerMetadataKey": "moonshot",
+  "route": "moonshot-responses",
+  "transport": "http-json",
+  "url": "https://api.moonshot.ai/v1/responses",
+}
+`;
+
+exports[`provider entrypoint requests ./providers/openai 1`] = `
+{
+  "authHeaders": [
+    "authorization",
+  ],
+  "body": {
+    "include": [
+      "reasoning.encrypted_content",
+    ],
+    "input": [
+      {
+        "content": "You are a concise assistant.",
+        "role": "developer",
+        "type": "message",
+      },
+      {
+        "content": [
+          {
+            "text": "What is the weather in Paris?",
+            "type": "input_text",
+          },
+        ],
+        "role": "user",
+        "type": "message",
+      },
+    ],
+    "model": "test-model",
+    "prompt_cache_key": "snapshot-session",
+    "store": false,
+    "stream": true,
+    "tools": [
+      {
+        "description": "Get the current weather for a city",
+        "name": "get_weather",
+        "parameters": {
+          "additionalProperties": false,
+          "properties": {
+            "city": {
+              "type": "string",
+            },
+          },
+          "required": [
+            "city",
+          ],
+          "type": "object",
+        },
+        "strict": false,
+        "type": "function",
+      },
+    ],
+  },
+  "headers": {
+    "content-length": "562",
+    "content-type": "application/json",
+  },
+  "protocol": "openai-responses",
+  "providerMetadataKey": "openai",
+  "route": "openai-responses",
+  "transport": "http-json",
+  "url": "https://api.openai.com/v1/responses",
+}
+`;
+
+exports[`provider entrypoint requests ./providers/openai-compatible 1`] = `
+{
+  "authHeaders": [
+    "authorization",
+  ],
+  "body": {
+    "messages": [
+      {
+        "content": "You are a concise assistant.",
+        "role": "system",
+      },
+      {
+        "content": "What is the weather in Paris?",
+        "role": "user",
+      },
+    ],
+    "model": "test-model",
+    "stream": true,
+    "stream_options": {
+      "include_usage": true,
+    },
+    "tools": [
+      {
+        "function": {
+          "description": "Get the current weather for a city",
+          "name": "get_weather",
+          "parameters": {
+            "additionalProperties": false,
+            "properties": {
+              "city": {
+                "type": "string",
+              },
+            },
+            "required": [
+              "city",
+            ],
+            "type": "object",
+          },
+          "strict": false,
+        },
+        "type": "function",
+      },
+    ],
+  },
+  "headers": {
+    "content-length": "456",
+    "content-type": "application/json",
+  },
+  "protocol": "openai-chat",
+  "providerMetadataKey": "openai-compatible",
+  "route": "openai-compatible-chat",
+  "transport": "http-json",
+  "url": "https://compatible.test/v1/chat/completions",
+}
+`;
+
+exports[`provider entrypoint requests ./providers/openai-compatible-responses 1`] = `
+{
+  "authHeaders": [
+    "authorization",
+  ],
+  "body": {
+    "include": [
+      "reasoning.encrypted_content",
+    ],
+    "input": [
+      {
+        "content": "You are a concise assistant.",
+        "role": "developer",
+        "type": "message",
+      },
+      {
+        "content": [
+          {
+            "text": "What is the weather in Paris?",
+            "type": "input_text",
+          },
+        ],
+        "role": "user",
+        "type": "message",
+      },
+    ],
+    "model": "test-model",
+    "prompt_cache_key": "snapshot-session",
+    "store": false,
+    "stream": true,
+    "tools": [
+      {
+        "description": "Get the current weather for a city",
+        "name": "get_weather",
+        "parameters": {
+          "additionalProperties": false,
+          "properties": {
+            "city": {
+              "type": "string",
+            },
+          },
+          "required": [
+            "city",
+          ],
+          "type": "object",
+        },
+        "strict": false,
+        "type": "function",
+      },
+    ],
+  },
+  "headers": {
+    "content-length": "562",
+    "content-type": "application/json",
+  },
+  "protocol": "open-responses",
+  "providerMetadataKey": "openai-compatible",
+  "route": "openai-compatible-responses",
+  "transport": "http-json",
+  "url": "https://compatible.test/v1/responses",
+}
+`;
+
+exports[`provider entrypoint requests ./providers/openai-compatible/responses 1`] = `
+{
+  "authHeaders": [
+    "authorization",
+  ],
+  "body": {
+    "include": [
+      "reasoning.encrypted_content",
+    ],
+    "input": [
+      {
+        "content": "You are a concise assistant.",
+        "role": "developer",
+        "type": "message",
+      },
+      {
+        "content": [
+          {
+            "text": "What is the weather in Paris?",
+            "type": "input_text",
+          },
+        ],
+        "role": "user",
+        "type": "message",
+      },
+    ],
+    "model": "test-model",
+    "prompt_cache_key": "snapshot-session",
+    "store": false,
+    "stream": true,
+    "tools": [
+      {
+        "description": "Get the current weather for a city",
+        "name": "get_weather",
+        "parameters": {
+          "additionalProperties": false,
+          "properties": {
+            "city": {
+              "type": "string",
+            },
+          },
+          "required": [
+            "city",
+          ],
+          "type": "object",
+        },
+        "strict": false,
+        "type": "function",
+      },
+    ],
+  },
+  "headers": {
+    "content-length": "562",
+    "content-type": "application/json",
+  },
+  "protocol": "open-responses",
+  "providerMetadataKey": "openai-compatible",
+  "route": "openai-compatible-responses",
+  "transport": "http-json",
+  "url": "https://compatible.test/v1/responses",
+}
+`;
+
+exports[`provider entrypoint requests ./providers/openai/chat 1`] = `
+{
+  "authHeaders": [
+    "authorization",
+  ],
+  "body": {
+    "messages": [
+      {
+        "content": "You are a concise assistant.",
+        "role": "system",
+      },
+      {
+        "content": "What is the weather in Paris?",
+        "role": "user",
+      },
+    ],
+    "model": "test-model",
+    "prompt_cache_key": "snapshot-session",
+    "store": false,
+    "stream": true,
+    "stream_options": {
+      "include_usage": true,
+    },
+    "tools": [
+      {
+        "function": {
+          "description": "Get the current weather for a city",
+          "name": "get_weather",
+          "parameters": {
+            "additionalProperties": false,
+            "properties": {
+              "city": {
+                "type": "string",
+              },
+            },
+            "required": [
+              "city",
+            ],
+            "type": "object",
+          },
+          "strict": false,
+        },
+        "type": "function",
+      },
+    ],
+  },
+  "headers": {
+    "content-length": "508",
+    "content-type": "application/json",
+  },
+  "protocol": "openai-chat",
+  "providerMetadataKey": "openai",
+  "route": "openai-chat",
+  "transport": "http-json",
+  "url": "https://api.openai.com/v1/chat/completions",
+}
+`;
+
+exports[`provider entrypoint requests ./providers/openai/responses 1`] = `
+{
+  "authHeaders": [
+    "authorization",
+  ],
+  "body": {
+    "include": [
+      "reasoning.encrypted_content",
+    ],
+    "input": [
+      {
+        "content": "You are a concise assistant.",
+        "role": "developer",
+        "type": "message",
+      },
+      {
+        "content": [
+          {
+            "text": "What is the weather in Paris?",
+            "type": "input_text",
+          },
+        ],
+        "role": "user",
+        "type": "message",
+      },
+    ],
+    "model": "test-model",
+    "prompt_cache_key": "snapshot-session",
+    "store": false,
+    "stream": true,
+    "tools": [
+      {
+        "description": "Get the current weather for a city",
+        "name": "get_weather",
+        "parameters": {
+          "additionalProperties": false,
+          "properties": {
+            "city": {
+              "type": "string",
+            },
+          },
+          "required": [
+            "city",
+          ],
+          "type": "object",
+        },
+        "strict": false,
+        "type": "function",
+      },
+    ],
+  },
+  "headers": {
+    "content-length": "562",
+    "content-type": "application/json",
+  },
+  "protocol": "openai-responses",
+  "providerMetadataKey": "openai",
+  "route": "openai-responses",
+  "transport": "http-json",
+  "url": "https://api.openai.com/v1/responses",
+}
+`;
+
+exports[`provider entrypoint requests ./providers/openrouter 1`] = `
+{
+  "authHeaders": [
+    "authorization",
+  ],
+  "body": {
+    "messages": [
+      {
+        "content": "You are a concise assistant.",
+        "role": "system",
+      },
+      {
+        "content": "What is the weather in Paris?",
+        "role": "user",
+      },
+    ],
+    "model": "test-model",
+    "prompt_cache_key": "snapshot-session",
+    "stream": true,
+    "stream_options": {
+      "include_usage": true,
+    },
+    "tools": [
+      {
+        "function": {
+          "description": "Get the current weather for a city",
+          "name": "get_weather",
+          "parameters": {
+            "additionalProperties": false,
+            "properties": {
+              "city": {
+                "type": "string",
+              },
+            },
+            "required": [
+              "city",
+            ],
+            "type": "object",
+          },
+          "strict": false,
+        },
+        "type": "function",
+      },
+    ],
+    "usage": {
+      "include": true,
+    },
+  },
+  "headers": {
+    "content-length": "519",
+    "content-type": "application/json",
+  },
+  "protocol": "openrouter-chat",
+  "providerMetadataKey": "openrouter",
+  "route": "openrouter",
+  "transport": "http-json",
+  "url": "https://openrouter.ai/api/v1/chat/completions",
+}
+`;
+
+exports[`provider entrypoint requests ./providers/openrouter/responses 1`] = `
+{
+  "authHeaders": [
+    "authorization",
+  ],
+  "body": {
+    "include": [
+      "reasoning.encrypted_content",
+    ],
+    "input": [
+      {
+        "content": "You are a concise assistant.",
+        "role": "developer",
+        "type": "message",
+      },
+      {
+        "content": [
+          {
+            "text": "What is the weather in Paris?",
+            "type": "input_text",
+          },
+        ],
+        "role": "user",
+        "type": "message",
+      },
+    ],
+    "model": "test-model",
+    "prompt_cache_key": "snapshot-session",
+    "store": false,
+    "stream": true,
+    "tools": [
+      {
+        "description": "Get the current weather for a city",
+        "name": "get_weather",
+        "parameters": {
+          "additionalProperties": false,
+          "properties": {
+            "city": {
+              "type": "string",
+            },
+          },
+          "required": [
+            "city",
+          ],
+          "type": "object",
+        },
+        "strict": false,
+        "type": "function",
+      },
+    ],
+  },
+  "headers": {
+    "content-length": "562",
+    "content-type": "application/json",
+  },
+  "protocol": "openrouter-responses",
+  "providerMetadataKey": "openrouter",
+  "route": "openrouter-responses",
+  "transport": "http-json",
+  "url": "https://openrouter.ai/api/v1/responses",
+}
+`;
+
+exports[`provider entrypoint requests ./providers/togetherai 1`] = `
+{
+  "authHeaders": [
+    "authorization",
+  ],
+  "body": {
+    "messages": [
+      {
+        "content": "You are a concise assistant.",
+        "role": "system",
+      },
+      {
+        "content": "What is the weather in Paris?",
+        "role": "user",
+      },
+    ],
+    "model": "test-model",
+    "stream": true,
+    "stream_options": {
+      "include_usage": true,
+    },
+    "tools": [
+      {
+        "function": {
+          "description": "Get the current weather for a city",
+          "name": "get_weather",
+          "parameters": {
+            "additionalProperties": false,
+            "properties": {
+              "city": {
+                "type": "string",
+              },
+            },
+            "required": [
+              "city",
+            ],
+            "type": "object",
+          },
+        },
+        "type": "function",
+      },
+    ],
+  },
+  "headers": {
+    "content-length": "441",
+    "content-type": "application/json",
+  },
+  "protocol": "openai-chat",
+  "providerMetadataKey": "togetherai",
+  "route": "togetherai-chat",
+  "transport": "http-json",
+  "url": "https://api.together.xyz/v1/chat/completions",
+}
+`;
+
+exports[`provider entrypoint requests ./providers/venice 1`] = `
+{
+  "authHeaders": [
+    "authorization",
+  ],
+  "body": {
+    "messages": [
+      {
+        "content": "You are a concise assistant.",
+        "role": "system",
+      },
+      {
+        "content": "What is the weather in Paris?",
+        "role": "user",
+      },
+    ],
+    "model": "test-model",
+    "prompt_cache_key": "snapshot-session",
+    "stream": true,
+    "stream_options": {
+      "include_usage": true,
+    },
+    "tools": [
+      {
+        "function": {
+          "description": "Get the current weather for a city",
+          "name": "get_weather",
+          "parameters": {
+            "additionalProperties": false,
+            "properties": {
+              "city": {
+                "type": "string",
+              },
+            },
+            "required": [
+              "city",
+            ],
+            "type": "object",
+          },
+          "strict": false,
+        },
+        "type": "function",
+      },
+    ],
+    "venice_parameters": {
+      "include_venice_system_prompt": false,
+    },
+  },
+  "headers": {
+    "content-length": "553",
+    "content-type": "application/json",
+  },
+  "protocol": "venice-chat",
+  "providerMetadataKey": "venice",
+  "route": "venice-chat",
+  "transport": "http-json",
+  "url": "https://api.venice.ai/api/v1/chat/completions",
+}
+`;
+
+exports[`provider entrypoint requests ./providers/venice/responses 1`] = `
+{
+  "authHeaders": [
+    "authorization",
+  ],
+  "body": {
+    "include": [
+      "reasoning.encrypted_content",
+    ],
+    "input": [
+      {
+        "content": "You are a concise assistant.",
+        "role": "developer",
+        "type": "message",
+      },
+      {
+        "content": [
+          {
+            "text": "What is the weather in Paris?",
+            "type": "input_text",
+          },
+        ],
+        "role": "user",
+        "type": "message",
+      },
+    ],
+    "model": "test-model",
+    "prompt_cache_key": "snapshot-session",
+    "store": false,
+    "stream": true,
+    "tools": [
+      {
+        "description": "Get the current weather for a city",
+        "name": "get_weather",
+        "parameters": {
+          "additionalProperties": false,
+          "properties": {
+            "city": {
+              "type": "string",
+            },
+          },
+          "required": [
+            "city",
+          ],
+          "type": "object",
+        },
+        "strict": false,
+        "type": "function",
+      },
+    ],
+  },
+  "headers": {
+    "content-length": "562",
+    "content-type": "application/json",
+  },
+  "protocol": "open-responses",
+  "providerMetadataKey": "venice",
+  "route": "venice-responses",
+  "transport": "http-json",
+  "url": "https://api.venice.ai/api/v1/responses",
+}
+`;
+
+exports[`provider entrypoint requests ./providers/vercel-ai-gateway 1`] = `
+{
+  "authHeaders": [
+    "authorization",
+  ],
+  "body": {
+    "max_tokens": 32000,
+    "messages": [
+      {
+        "content": [
+          {
+            "text": "What is the weather in Paris?",
+            "type": "text",
+          },
+        ],
+        "role": "user",
+      },
+    ],
+    "model": "test-model",
+    "stream": true,
+    "system": [
+      {
+        "text": "You are a concise assistant.",
+        "type": "text",
+      },
+    ],
+    "tools": [
+      {
+        "description": "Get the current weather for a city",
+        "input_schema": {
+          "additionalProperties": false,
+          "properties": {
+            "city": {
+              "type": "string",
+            },
+          },
+          "required": [
+            "city",
+          ],
+          "type": "object",
+        },
+        "name": "get_weather",
+      },
+    ],
+  },
+  "headers": {
+    "anthropic-version": "2023-06-01",
+    "content-length": "422",
+    "content-type": "application/json",
+    "x-session-affinity": "snapshot-session",
+  },
+  "protocol": "vercel-ai-gateway-messages",
+  "providerMetadataKey": "vercel-ai-gateway",
+  "route": "vercel-ai-gateway-messages",
+  "transport": "http-json",
+  "url": "https://ai-gateway.vercel.sh/v1/messages",
+}
+`;
+
+exports[`provider entrypoint requests ./providers/vercel-ai-gateway/chat 1`] = `
+{
+  "authHeaders": [
+    "authorization",
+  ],
+  "body": {
+    "messages": [
+      {
+        "content": "You are a concise assistant.",
+        "role": "system",
+      },
+      {
+        "content": "What is the weather in Paris?",
+        "role": "user",
+      },
+    ],
+    "model": "test-model",
+    "stream": true,
+    "stream_options": {
+      "include_usage": true,
+    },
+    "tools": [
+      {
+        "function": {
+          "description": "Get the current weather for a city",
+          "name": "get_weather",
+          "parameters": {
+            "additionalProperties": false,
+            "properties": {
+              "city": {
+                "type": "string",
+              },
+            },
+            "required": [
+              "city",
+            ],
+            "type": "object",
+          },
+          "strict": false,
+        },
+        "type": "function",
+      },
+    ],
+  },
+  "headers": {
+    "content-length": "456",
+    "content-type": "application/json",
+    "x-session-affinity": "snapshot-session",
+  },
+  "protocol": "vercel-ai-gateway-chat",
+  "providerMetadataKey": "vercel-ai-gateway",
+  "route": "vercel-ai-gateway-chat",
+  "transport": "http-json",
+  "url": "https://ai-gateway.vercel.sh/v1/chat/completions",
+}
+`;
+
+exports[`provider entrypoint requests ./providers/vercel-ai-gateway/messages 1`] = `
+{
+  "authHeaders": [
+    "authorization",
+  ],
+  "body": {
+    "max_tokens": 32000,
+    "messages": [
+      {
+        "content": [
+          {
+            "text": "What is the weather in Paris?",
+            "type": "text",
+          },
+        ],
+        "role": "user",
+      },
+    ],
+    "model": "test-model",
+    "stream": true,
+    "system": [
+      {
+        "text": "You are a concise assistant.",
+        "type": "text",
+      },
+    ],
+    "tools": [
+      {
+        "description": "Get the current weather for a city",
+        "input_schema": {
+          "additionalProperties": false,
+          "properties": {
+            "city": {
+              "type": "string",
+            },
+          },
+          "required": [
+            "city",
+          ],
+          "type": "object",
+        },
+        "name": "get_weather",
+      },
+    ],
+  },
+  "headers": {
+    "anthropic-version": "2023-06-01",
+    "content-length": "422",
+    "content-type": "application/json",
+    "x-session-affinity": "snapshot-session",
+  },
+  "protocol": "vercel-ai-gateway-messages",
+  "providerMetadataKey": "vercel-ai-gateway",
+  "route": "vercel-ai-gateway-messages",
+  "transport": "http-json",
+  "url": "https://ai-gateway.vercel.sh/v1/messages",
+}
+`;
+
+exports[`provider entrypoint requests ./providers/vercel-ai-gateway/responses 1`] = `
+{
+  "authHeaders": [
+    "authorization",
+  ],
+  "body": {
+    "include": [
+      "reasoning.encrypted_content",
+    ],
+    "input": [
+      {
+        "content": "You are a concise assistant.",
+        "role": "developer",
+        "type": "message",
+      },
+      {
+        "content": [
+          {
+            "text": "What is the weather in Paris?",
+            "type": "input_text",
+          },
+        ],
+        "role": "user",
+        "type": "message",
+      },
+    ],
+    "model": "test-model",
+    "prompt_cache_key": "snapshot-session",
+    "store": false,
+    "stream": true,
+    "tools": [
+      {
+        "description": "Get the current weather for a city",
+        "name": "get_weather",
+        "parameters": {
+          "additionalProperties": false,
+          "properties": {
+            "city": {
+              "type": "string",
+            },
+          },
+          "required": [
+            "city",
+          ],
+          "type": "object",
+        },
+        "strict": false,
+        "type": "function",
+      },
+    ],
+  },
+  "headers": {
+    "content-length": "562",
+    "content-type": "application/json",
+    "x-session-affinity": "snapshot-session",
+  },
+  "protocol": "vercel-ai-gateway-responses",
+  "providerMetadataKey": "vercel-ai-gateway",
+  "route": "vercel-ai-gateway-responses",
+  "transport": "http-json",
+  "url": "https://ai-gateway.vercel.sh/v1/responses",
+}
+`;
+
+exports[`provider entrypoint requests ./providers/xai 1`] = `
+{
+  "authHeaders": [
+    "authorization",
+  ],
+  "body": {
+    "include": [
+      "reasoning.encrypted_content",
+    ],
+    "input": [
+      {
+        "content": "You are a concise assistant.",
+        "role": "developer",
+        "type": "message",
+      },
+      {
+        "content": [
+          {
+            "text": "What is the weather in Paris?",
+            "type": "input_text",
+          },
+        ],
+        "role": "user",
+        "type": "message",
+      },
+    ],
+    "model": "test-model",
+    "prompt_cache_key": "snapshot-session",
+    "store": false,
+    "stream": true,
+    "tools": [
+      {
+        "description": "Get the current weather for a city",
+        "name": "get_weather",
+        "parameters": {
+          "additionalProperties": false,
+          "properties": {
+            "city": {
+              "type": "string",
+            },
+          },
+          "required": [
+            "city",
+          ],
+          "type": "object",
+        },
+        "strict": false,
+        "type": "function",
+      },
+    ],
+  },
+  "headers": {
+    "content-length": "562",
+    "content-type": "application/json",
+  },
+  "protocol": "xai-responses",
+  "providerMetadataKey": "xai",
+  "route": "xai-responses",
+  "transport": "http-json",
+  "url": "https://api.x.ai/v1/responses",
+}
+`;
+
+exports[`provider entrypoint requests ./providers/zai 1`] = `
+{
+  "authHeaders": [
+    "authorization",
+  ],
+  "body": {
+    "messages": [
+      {
+        "content": "You are a concise assistant.",
+        "role": "system",
+      },
+      {
+        "content": "What is the weather in Paris?",
+        "role": "user",
+      },
+    ],
+    "model": "test-model",
+    "stream": true,
+    "stream_options": {
+      "include_usage": true,
+    },
+    "tools": [
+      {
+        "function": {
+          "description": "Get the current weather for a city",
+          "name": "get_weather",
+          "parameters": {
+            "additionalProperties": false,
+            "properties": {
+              "city": {
+                "type": "string",
+              },
+            },
+            "required": [
+              "city",
+            ],
+            "type": "object",
+          },
+        },
+        "type": "function",
+      },
+    ],
+  },
+  "headers": {
+    "content-length": "441",
+    "content-type": "application/json",
+  },
+  "protocol": "zai-chat",
+  "providerMetadataKey": "zai",
+  "route": "zai-chat",
+  "transport": "http-json",
+  "url": "https://api.z.ai/api/paas/v4/chat/completions",
+}
+`;
+
+exports[`provider entrypoint requests ./providers/zai-coding-plan 1`] = `
+{
+  "authHeaders": [
+    "authorization",
+  ],
+  "body": {
+    "messages": [
+      {
+        "content": "You are a concise assistant.",
+        "role": "system",
+      },
+      {
+        "content": "What is the weather in Paris?",
+        "role": "user",
+      },
+    ],
+    "model": "test-model",
+    "stream": true,
+    "stream_options": {
+      "include_usage": true,
+    },
+    "tools": [
+      {
+        "function": {
+          "description": "Get the current weather for a city",
+          "name": "get_weather",
+          "parameters": {
+            "additionalProperties": false,
+            "properties": {
+              "city": {
+                "type": "string",
+              },
+            },
+            "required": [
+              "city",
+            ],
+            "type": "object",
+          },
+        },
+        "type": "function",
+      },
+    ],
+  },
+  "headers": {
+    "content-length": "441",
+    "content-type": "application/json",
+  },
+  "protocol": "zai-chat",
+  "providerMetadataKey": "zai",
+  "route": "zai-coding-chat",
+  "transport": "http-json",
+  "url": "https://api.z.ai/api/coding/paas/v4/chat/completions",
+}
+`;
+
+exports[`provider entrypoint requests ./providers/zai-coding-plan/chat 1`] = `
+{
+  "authHeaders": [
+    "authorization",
+  ],
+  "body": {
+    "messages": [
+      {
+        "content": "You are a concise assistant.",
+        "role": "system",
+      },
+      {
+        "content": "What is the weather in Paris?",
+        "role": "user",
+      },
+    ],
+    "model": "test-model",
+    "stream": true,
+    "stream_options": {
+      "include_usage": true,
+    },
+    "tools": [
+      {
+        "function": {
+          "description": "Get the current weather for a city",
+          "name": "get_weather",
+          "parameters": {
+            "additionalProperties": false,
+            "properties": {
+              "city": {
+                "type": "string",
+              },
+            },
+            "required": [
+              "city",
+            ],
+            "type": "object",
+          },
+        },
+        "type": "function",
+      },
+    ],
+  },
+  "headers": {
+    "content-length": "441",
+    "content-type": "application/json",
+  },
+  "protocol": "zai-chat",
+  "providerMetadataKey": "zai",
+  "route": "zai-coding-chat",
+  "transport": "http-json",
+  "url": "https://api.z.ai/api/coding/paas/v4/chat/completions",
+}
+`;
+
+exports[`provider entrypoint requests ./providers/zai-coding-plan/messages 1`] = `
+{
+  "authHeaders": [
+    "authorization",
+  ],
+  "body": {
+    "max_tokens": 32000,
+    "messages": [
+      {
+        "content": [
+          {
+            "cache_control": {
+              "type": "ephemeral",
+            },
+            "text": "What is the weather in Paris?",
+            "type": "text",
+          },
+        ],
+        "role": "user",
+      },
+    ],
+    "model": "test-model",
+    "stream": true,
+    "system": [
+      {
+        "cache_control": {
+          "type": "ephemeral",
+        },
+        "text": "You are a concise assistant.",
+        "type": "text",
+      },
+    ],
+    "tools": [
+      {
+        "cache_control": {
+          "type": "ephemeral",
+        },
+        "description": "Get the current weather for a city",
+        "input_schema": {
+          "additionalProperties": false,
+          "properties": {
+            "city": {
+              "type": "string",
+            },
+          },
+          "required": [
+            "city",
+          ],
+          "type": "object",
+        },
+        "name": "get_weather",
+      },
+    ],
+  },
+  "headers": {
+    "anthropic-version": "2023-06-01",
+    "content-length": "533",
+    "content-type": "application/json",
+  },
+  "protocol": "zai-messages",
+  "providerMetadataKey": "zai",
+  "route": "zai-coding-messages",
+  "transport": "http-json",
+  "url": "https://api.z.ai/api/anthropic/v1/messages",
+}
+`;
+
+exports[`provider entrypoint requests ./providers/zai-coding-plan/responses 1`] = `
+{
+  "authHeaders": [
+    "authorization",
+  ],
+  "body": {
+    "input": [
+      {
+        "content": "You are a concise assistant.",
+        "role": "developer",
+        "type": "message",
+      },
+      {
+        "content": [
+          {
+            "text": "What is the weather in Paris?",
+            "type": "input_text",
+          },
+        ],
+        "role": "user",
+        "type": "message",
+      },
+    ],
+    "model": "test-model",
+    "prompt_cache_key": "snapshot-session",
+    "stream": true,
+    "tools": [
+      {
+        "description": "Get the current weather for a city",
+        "name": "get_weather",
+        "parameters": {
+          "additionalProperties": false,
+          "properties": {
+            "city": {
+              "type": "string",
+            },
+          },
+          "required": [
+            "city",
+          ],
+          "type": "object",
+        },
+        "strict": false,
+        "type": "function",
+      },
+    ],
+  },
+  "headers": {
+    "content-length": "506",
+    "content-type": "application/json",
+  },
+  "protocol": "open-responses",
+  "providerMetadataKey": "zai",
+  "route": "zai-coding-responses",
+  "transport": "http-json",
+  "url": "https://api.z.ai/api/v1/responses",
+}
+`;
+
+exports[`provider entrypoint requests ./providers/zai/chat 1`] = `
+{
+  "authHeaders": [
+    "authorization",
+  ],
+  "body": {
+    "messages": [
+      {
+        "content": "You are a concise assistant.",
+        "role": "system",
+      },
+      {
+        "content": "What is the weather in Paris?",
+        "role": "user",
+      },
+    ],
+    "model": "test-model",
+    "stream": true,
+    "stream_options": {
+      "include_usage": true,
+    },
+    "tools": [
+      {
+        "function": {
+          "description": "Get the current weather for a city",
+          "name": "get_weather",
+          "parameters": {
+            "additionalProperties": false,
+            "properties": {
+              "city": {
+                "type": "string",
+              },
+            },
+            "required": [
+              "city",
+            ],
+            "type": "object",
+          },
+        },
+        "type": "function",
+      },
+    ],
+  },
+  "headers": {
+    "content-length": "441",
+    "content-type": "application/json",
+  },
+  "protocol": "zai-chat",
+  "providerMetadataKey": "zai",
+  "route": "zai-chat",
+  "transport": "http-json",
+  "url": "https://api.z.ai/api/paas/v4/chat/completions",
+}
+`;
+
+exports[`provider entrypoint requests ./providers/amazon-bedrock (sigv4) 1`] = `
+{
+  "authHeaders": [
+    "authorization",
+    "x-amz-date",
+  ],
+  "body": {
+    "messages": [
+      {
+        "content": [
+          {
+            "text": "What is the weather in Paris?",
+          },
+        ],
+        "role": "user",
+      },
+    ],
+    "modelId": "test-model",
+    "system": [
+      {
+        "text": "You are a concise assistant.",
+      },
+    ],
+    "toolConfig": {
+      "tools": [
+        {
+          "toolSpec": {
+            "description": "Get the current weather for a city",
+            "inputSchema": {
+              "json": {
+                "additionalProperties": false,
+                "properties": {
+                  "city": {
+                    "type": "string",
+                  },
+                },
+                "required": [
+                  "city",
+                ],
+                "type": "object",
+              },
+            },
+            "name": "get_weather",
+          },
+        },
+      ],
+    },
+  },
+  "headers": {
+    "content-length": "399",
+    "content-type": "application/json",
+  },
+  "protocol": "bedrock-converse",
+  "providerMetadataKey": "bedrock",
+  "route": "bedrock-converse",
+  "transport": "http-json",
+  "url": "https://bedrock-runtime.us-east-1.amazonaws.com/model/test-model/converse-stream",
+}
+`;
+
+exports[`provider entrypoint requests ./providers/google-vertex (api key) 1`] = `
+{
+  "authHeaders": [
+    "x-goog-api-key",
+  ],
+  "body": {
+    "contents": [
+      {
+        "parts": [
+          {
+            "text": "What is the weather in Paris?",
+          },
+        ],
+        "role": "user",
+      },
+    ],
+    "systemInstruction": {
+      "parts": [
+        {
+          "text": "You are a concise assistant.",
+        },
+      ],
+    },
+    "tools": [
+      {
+        "functionDeclarations": [
+          {
+            "description": "Get the current weather for a city",
+            "name": "get_weather",
+            "parametersJsonSchema": {
+              "additionalProperties": false,
+              "properties": {
+                "city": {
+                  "type": "string",
+                },
+              },
+              "required": [
+                "city",
+              ],
+              "type": "object",
+            },
+          },
+        ],
+      },
+    ],
+  },
+  "headers": {
+    "content-length": "394",
+    "content-type": "application/json",
+  },
+  "protocol": "gemini",
+  "providerMetadataKey": "vertex",
+  "route": "google-vertex-gemini",
+  "transport": "http-json",
+  "url": "https://aiplatform.googleapis.com/v1/publishers/google/models/test-model:streamGenerateContent?alt=sse",
+}
+`;
