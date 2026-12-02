@@ -22,6 +22,9 @@ export const OUTPUT_TOKEN_MAX = 32_000
 // branch that requests it stays in lockstep.
 const INCLUDE_ENCRYPTED_REASONING = ["reasoning.encrypted_content"] as const
 
+export const SAP_AI_CORE_PACKAGE = "@jerome-benoit/sap-ai-provider"
+const LEGACY_SAP_AI_CORE_PACKAGE = "@jerome-benoit/sap-ai-provider-v2"
+
 export function sanitizeSurrogates(content: string) {
   return content.replace(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g, "\uFFFD")
 }
@@ -1180,7 +1183,8 @@ export function variants(model: Provider.Model): Record<string, Record<string, a
       // https://v5.ai-sdk.dev/providers/ai-sdk-providers/perplexity
       return {}
 
-    case "@jerome-benoit/sap-ai-provider-v2": {
+    case SAP_AI_CORE_PACKAGE:
+    case LEGACY_SAP_AI_CORE_PACKAGE: {
       if (id.includes("anthropic")) {
         if (adaptiveEfforts) {
           // Bedrock adaptive splits `effort` out into `output_config` (vs Anthropic
@@ -1825,7 +1829,8 @@ function reasoningEffort(model: Provider.Model, effort: string) {
       return { reasoningEffort: effort, reasoningSummary: "auto", include: INCLUDE_ENCRYPTED_REASONING }
     case "@ai-sdk/azure":
       return { reasoningEffort: effort, reasoningSummary: "auto", include: INCLUDE_ENCRYPTED_REASONING }
-    case "@jerome-benoit/sap-ai-provider-v2":
+    case SAP_AI_CORE_PACKAGE:
+    case LEGACY_SAP_AI_CORE_PACKAGE:
       if (model.id.includes("anthropic"))
         return { modelParams: { thinking: { type: "adaptive", display: "summarized" }, output_config: { effort } } }
       return { modelParams: { reasoning_effort: effort } }
@@ -1896,7 +1901,8 @@ function reasoningBudget(model: Provider.Model, budget: number) {
       return { thinking: { type: "enabled", tokenBudget: budget } }
     case "@ai-sdk/alibaba":
       return { enableThinking: true, thinkingBudget: budget }
-    case "@jerome-benoit/sap-ai-provider-v2":
+    case SAP_AI_CORE_PACKAGE:
+    case LEGACY_SAP_AI_CORE_PACKAGE:
       if (model.id.includes("anthropic"))
         return { modelParams: { thinking: { type: "enabled", budget_tokens: budget } } }
       if (model.id.includes("gemini"))

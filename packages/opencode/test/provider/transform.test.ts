@@ -3944,6 +3944,24 @@ describe("ProviderTransform.reasoningVariants", () => {
     )
   })
 
+  test.each(["@jerome-benoit/sap-ai-provider-v2", "@jerome-benoit/sap-ai-provider"])(
+    "converts SAP AI Core catalog effort and budget for %s",
+    (npm) => {
+      expect(
+        ProviderTransform.reasoningVariants(model([{ type: "effort", values: ["high"] }]), target(npm, "gpt-5")),
+      ).toEqual({ high: { modelParams: { reasoning_effort: "high" } } })
+      expect(
+        ProviderTransform.reasoningVariants(
+          model([{ type: "budget_tokens", min: 0, max: 16_000 }]),
+          target(npm, "gemini-2.5-flash"),
+        ),
+      ).toEqual({
+        high: { modelParams: { thinkingConfig: { includeThoughts: true, thinkingBudget: 8_000 } } },
+        max: { modelParams: { thinkingConfig: { includeThoughts: true, thinkingBudget: 16_000 } } },
+      })
+    },
+  )
+
   test.each(["luna", "sol", "terra"])("serializes Bedrock GPT-5.6 %s none effort", async (name) => {
     const item = target("@ai-sdk/amazon-bedrock", `global.openai.gpt-5.6-${name}`)
     const variants = ProviderTransform.reasoningVariants(
@@ -5874,7 +5892,7 @@ describe("ProviderTransform.variants", () => {
     })
   })
 
-  describe("@jerome-benoit/sap-ai-provider-v2", () => {
+  describe.each(["@jerome-benoit/sap-ai-provider-v2", "@jerome-benoit/sap-ai-provider"])("%s", (npm) => {
     const sapModel = (apiId: string, releaseDate = "2024-01-01") =>
       createMockModel({
         id: `sap-ai-core/${apiId}`,
@@ -5882,7 +5900,7 @@ describe("ProviderTransform.variants", () => {
         api: {
           id: apiId,
           url: "https://api.ai.sap",
-          npm: "@jerome-benoit/sap-ai-provider-v2",
+          npm,
         },
         release_date: releaseDate,
       })
