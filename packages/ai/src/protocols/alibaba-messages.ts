@@ -1,4 +1,6 @@
 import { Effect, Schema } from "effect"
+import { Api } from "../api.js"
+import { Framing } from "../route/framing.js"
 import { Protocol } from "../route/protocol.js"
 import { AnthropicMessages } from "./anthropic-messages.js"
 import { ProviderShared } from "./shared.js"
@@ -46,6 +48,16 @@ export const protocol = Protocol.make({
   stream: AnthropicMessages.protocol.stream,
   supportsEffortUpdates: AnthropicMessages.protocol.supportsEffortUpdates,
   toolUpdates: AnthropicMessages.protocol.toolUpdates,
+})
+
+/** Anthropic Messages with Model Studio's thinking options. */
+export const api = Api.http({
+  name: "messages",
+  kind: "language",
+  protocol,
+  path: AnthropicMessages.PATH,
+  framing: Framing.sse,
+  headers: () => ({ "anthropic-version": "2023-06-01" }),
 })
 
 export * as AlibabaMessages from "./alibaba-messages.js"

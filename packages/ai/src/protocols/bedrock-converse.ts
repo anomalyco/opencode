@@ -1,7 +1,8 @@
 import { Effect, Schema } from "effect"
 import { Base64 } from "effect/encoding"
+import { Api } from "../api.js"
 import { Route } from "../route/client.js"
-import { Endpoint } from "../route/endpoint.js"
+import { Endpoint, type EndpointInput } from "../route/endpoint.js"
 import { Protocol } from "../route/protocol.js"
 import {
   AIError,
@@ -961,19 +962,23 @@ export const protocol = Protocol.make({
   },
 })
 
+// Bedrock's URL embeds the region in the route endpoint host and the
+// validated modelId in the path. We read the validated body so the URL
+// matches the body that gets signed.
+const path = ({ body }: EndpointInput<BedrockConverseBody>) =>
+  `/model/${encodeURIComponent(body.modelId)}/converse-stream`
+
 export const route = Route.make({
   id: ADAPTER,
   provider: "bedrock",
   providerMetadataKey: "bedrock",
   protocol,
-  // Bedrock's URL embeds the region in the route endpoint host and the
-  // validated modelId in the path. We read the validated body so the URL
-  // matches the body that gets signed.
-  endpoint: Endpoint.path<BedrockConverseBody>(
-    ({ body }) => `/model/${encodeURIComponent(body.modelId)}/converse-stream`,
-  ),
+  endpoint: Endpoint.path(path),
   auth: BedrockAuth.auth,
   framing,
 })
+
+/** The Bedrock Converse API, which any host binds with its own regional base URL and auth. */
+export const api = Api.http({ name: "converse", kind: "language", protocol, path, framing })
 
 export * as BedrockConverse from "./bedrock-converse.js"
