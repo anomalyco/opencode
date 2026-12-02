@@ -205,8 +205,17 @@ const layer = Layer.effect(
 
     const evaluateInput = Effect.fnUntraced(function* (input: AssertInput) {
       const base = yield* configured(input.sessionID, input.agent)
-      if (PermissionPolicy.evaluateAll(base, input.action, input.resources) === "deny")
-        return { effect: "deny" as const, policy: base }
+      const denied = input.resources.flatMap((resource) => {
+        const rule = PermissionPolicy.evaluate(base, input.action, resource)
+        return rule.effect === "deny" ? [{ resource, pattern: rule.resource }] : []
+      })
+      if (denied.length)
+        return {
+          effect: "deny" as const,
+          policy: base,
+          resources: denied.map((item) => item.resource),
+          message: `Permission denied: ${input.action}. Blocked by configured rule patterns: ${JSON.stringify([...new Set(denied.map((item) => item.pattern))])}`,
+        }
       const effective = PermissionPolicy.fallback(base, yield* savedPolicy())
       const effect = PermissionPolicy.evaluateAll(effective, input.action, input.resources)
       const event = yield* hooks.trigger("permission", "evaluate", {
@@ -239,12 +248,16 @@ const layer = Layer.effect(
 
     const blocked = (
       input: AssertInput,
-      result: { readonly policy: PermissionPolicy.Policy; readonly message?: string },
+      result: {
+        readonly policy: PermissionPolicy.Policy
+        readonly message?: string
+        readonly resources?: ReadonlyArray<string>
+      },
     ) =>
       new BlockedError({
         rules: PermissionPolicy.relevant(result.policy, input.action),
         permission: input.action,
-        resources: input.resources,
+        resources: result.resources ?? input.resources,
         reason: result.message,
       })
 
