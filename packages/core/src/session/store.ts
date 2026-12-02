@@ -1,11 +1,28 @@
 export * as SessionStore from "./store.js"
 
-import { and, asc, desc, eq, gt, isNotNull, isNull, lt, notInArray, or, sql, type SQL } from "drizzle-orm"
+import {
+  and,
+  asc,
+  desc,
+  eq,
+  gt,
+  inArray,
+  isNotNull,
+  isNull,
+  lt,
+  notInArray,
+  or,
+  param,
+  sql,
+  type SQL,
+} from "drizzle-orm"
 import { Context, Effect, Layer, Schema } from "effect"
 import { Project } from "@opencode/schema/project"
 import { Workspace } from "@opencode/schema/workspace"
 import { AbsolutePath, PositiveInt, RelativePath } from "@opencode/schema/schema"
 import { Database } from "../database/database.js"
+import { LocationServiceMap } from "../location-service-map.js"
+import { ProjectTable } from "../project/sql.js"
 import { makeGlobalNode } from "@opencode/util/effect/app-node"
 import { SessionHistory } from "./history.js"
 import { MessageDecodeError } from "./error.js"
@@ -157,9 +174,27 @@ const layer = Layer.effect(
         const order = direction === "previous" ? (requestedOrder === "asc" ? "desc" : "asc") : requestedOrder
         const sortColumn = SessionTable.time_updated
         const conditions: SQL[] = []
-        if ("directory" in input) conditions.push(eq(SessionTable.directory, input.directory))
+        if ("directory" in input) conditions.push(directoryCondition(input.directory))
         if (input.workspaceID) conditions.push(eq(SessionTable.workspace_id, input.workspaceID))
-        if ("project" in input) conditions.push(eq(SessionTable.project_id, input.project))
+        if ("project" in input)
+          conditions.push(
+            // Project.resolve can record several rows for one worktree when its identity changes; list them all.
+            inArray(
+              SessionTable.project_id,
+              db
+                .select({ id: ProjectTable.id })
+                .from(ProjectTable)
+                .where(
+                  eq(
+                    ProjectTable.worktree,
+                    db
+                      .select({ worktree: ProjectTable.worktree })
+                      .from(ProjectTable)
+                      .where(eq(ProjectTable.id, input.project)),
+                  ),
+                ),
+            ),
+          )
         if ("project" in input && input.subpath !== undefined) conditions.push(eq(SessionTable.path, input.subpath))
         if (input.search) conditions.push(sql`${SessionTable.title} GLOB ${titlePattern(input.search)}`)
         if (input.parentID !== undefined)
@@ -308,6 +343,14 @@ const layer = Layer.effect(
 )
 
 export const node = makeGlobalNode({ service: Service, layer, deps: [Database.node] })
+
+// Sessions store canonical Location directories, so a query is canonicalized the same way. Windows and macOS volumes
+// ignore case by default; there the match folds ASCII case (NOCASE) so `D:\Repo` finds sessions created under `d:\repo`.
+function directoryCondition(directory: AbsolutePath) {
+  const canonical = LocationServiceMap.canonical({ directory }).directory
+  if (process.platform !== "win32" && process.platform !== "darwin") return eq(SessionTable.directory, canonical)
+  return sql`${SessionTable.directory} = ${param(canonical, SessionTable.directory)} collate nocase`
+}
 
 // SQLite's LIKE folds case for ASCII only, and none of our drivers (bun, node, Durable Objects) ships ICU or lets us
 // register a lowercase function everywhere. GLOB is case-sensitive but supports character classes, so each cased
