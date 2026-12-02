@@ -1303,13 +1303,13 @@ for (const query of ["?only=shader-broken"]) {
   check(by.game!.text === "n 119" && by.game!.reports.length === 0, `post rate: a game posting three times a frame runs all 120 frames (${by.game!.ms} ms) and shows its last view`, by.game)
   check(JSON.stringify(by.keyless!.reports) === JSON.stringify([{ phase: "main", message: "A draw post needs a string key" }]), "post rate: a draw post without a string key ends the run, reported in phase main", by.keyless)
   check(
-    JSON.stringify(by.oversized!.reports) === JSON.stringify([{ phase: "draw", message: "2001 draw commands is over the budget of 2000 per frame" }]),
-    "draw posts: one over 2,000 commands ends the run, reported in phase draw",
+    JSON.stringify(by.oversized!.reports) === JSON.stringify([{ phase: "draw", message: "2001 draw commands is over the budget of 2000 per frame", line: 3, column: 3 }]),
+    "draw posts: one over 2,000 commands ends the run, reported in phase draw at its line 3",
     by.oversized,
   )
   check(
-    JSON.stringify(by.invalid!.reports) === JSON.stringify([{ phase: "draw", message: 'draw command 1: unknown draw command "blur"' }]),
-    "draw posts: an invalid command ends the run in phase draw, named by its index",
+    JSON.stringify(by.invalid!.reports) === JSON.stringify([{ phase: "draw", message: 'draw command 1: unknown draw command "blur"', line: 3, column: 3 }]),
+    "draw posts: an invalid command ends the run in phase draw at its line 3, named by its index",
     by.invalid,
   )
   check(errors.length === 0, "post rate: no page errors", errors)
