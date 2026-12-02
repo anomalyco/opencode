@@ -68,6 +68,16 @@ export const SessionPart = Persistence.struct({
 
 export type SessionPart = typeof SessionPart.Type
 
+export const AttachmentMentionPart = Persistence.struct({
+  type: Schema.Literal("attachment"),
+  ...PartBase,
+  attachmentID: Schema.String,
+  filename: Schema.String,
+  mime: Schema.String,
+})
+
+export type AttachmentMentionPart = typeof AttachmentMentionPart.Type
+
 const ImageFields = {
   type: Schema.Literal("image"),
   id: Schema.String,
@@ -131,6 +141,7 @@ export const ContentPart = Schema.Union([
   AgentPart,
   SkillPart,
   SessionPart,
+  AttachmentMentionPart,
   ImageAttachmentPart,
   PathAttachmentPart,
 ])

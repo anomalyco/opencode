@@ -2,6 +2,7 @@ import { batch, untrack, type Accessor } from "solid-js"
 import type { SetStoreFunction, Store } from "solid-js/store"
 import type {
   ComposerAgentPart,
+  ComposerAttachmentMentionPart,
   ComposerFilePart,
   ComposerSkillPart,
   ComposerSessionPart,
@@ -75,7 +76,12 @@ export function createComposerEditorActions(input: ComposerStateStoreInput) {
       setStore()("context", "items", (items) => items.filter((item) => item.key !== key))
     },
     addMention(
-      mention: ComposerFilePart | ComposerAgentPart | ComposerSkillPart | ComposerSessionPart,
+      mention:
+        | ComposerFilePart
+        | ComposerAgentPart
+        | ComposerSkillPart
+        | ComposerSessionPart
+        | ComposerAttachmentMentionPart,
       range?: { start: number; end: number },
     ) {
       const prompt = withOffsets(store().prompt)
@@ -93,7 +99,21 @@ export function createComposerEditorActions(input: ComposerStateStoreInput) {
       setStore()("cursor", start + mention.content.length + 1)
     },
     removeAttachment(id: string) {
-      setStore()("prompt", (parts) => parts.filter((part) => !isAttachment(part) || part.id !== id))
+      setStore()("prompt", (parts) => {
+        const remaining = parts.filter((part) => !isAttachment(part) || part.id !== id)
+
+        if (!remaining.some((part) => part.type === "attachment" && part.attachmentID === id)) return remaining
+
+        return withOffsets(
+          mergeAdjacentText(
+            remaining.map((part) =>
+              part.type === "attachment" && part.attachmentID === id
+                ? { type: "text" as const, content: part.content, start: 0, end: 0 }
+                : part,
+            ),
+          ),
+        )
+      })
     },
   }
 }
@@ -143,7 +163,12 @@ function insertMention(
   prompt: ComposerPrompt,
   start: number,
   end: number,
-  mention: ComposerFilePart | ComposerAgentPart | ComposerSkillPart | ComposerSessionPart,
+  mention:
+    | ComposerFilePart
+    | ComposerAgentPart
+    | ComposerSkillPart
+    | ComposerSessionPart
+    | ComposerAttachmentMentionPart,
 ): ComposerPrompt {
   let position = 0
   let inserted = false
@@ -176,6 +201,22 @@ function insertMention(
   if (!inserted && start === end) parts.push(mention, { type: "text", content: " ", start: 0, end: 0 })
 
   return withOffsets(parts)
+}
+
+function mergeAdjacentText(prompt: ComposerPrompt): ComposerPrompt {
+  return prompt.reduce<ComposerPrompt>((merged, part) => {
+    const previous = merged.at(-1)
+
+    if (part.type === "text" && previous?.type === "text") {
+      merged[merged.length - 1] = { ...previous, content: previous.content + part.content }
+
+      return merged
+    }
+
+    merged.push(part)
+
+    return merged
+  }, [])
 }
 
 function withOffsets(prompt: ComposerPrompt): ComposerPrompt {

@@ -192,7 +192,7 @@ export function createComposerEditor(input: {
   function addPart(part: ComposerPersistedState["prompt"][number]) {
     if (isAttachment(part)) return false
 
-    if (part.type === "file" || part.type === "agent") {
+    if (part.type === "file" || part.type === "agent" || part.type === "skill" || part.type === "attachment") {
       draft.addMention(part)
 
       return true
@@ -213,6 +213,8 @@ export function createComposerEditor(input: {
           set: (prompt, cursor) => {
             draft.setPrompt(prompt, cursor)
             dispatch(DRAFT_EDITED)
+
+            if (cursor !== undefined && editor && document.activeElement === editor) restoreFocus(cursor)
           },
         }),
         editor: () => editor,
@@ -311,8 +313,12 @@ export function createComposerEditor(input: {
 
       const sessions = input.searchSessions?.(query) ?? []
 
-      // Only session titles contain spaces; fuzzy matches elsewhere would keep the popover over prose.
-      if (/\s/.test(query)) return sessions
+      // Only session titles and attachment filenames contain spaces; fuzzy matches elsewhere would keep the popover over prose.
+      if (/\s/.test(query)) {
+        const attachments = input.context().filter((item) => item.kind === "attachment" && item.label.includes(" "))
+
+        return [...attachments, ...sessions]
+      }
 
       const fixed = input.context().filter((item) => item.kind !== "file")
       const recent = input.context().filter((item) => item.kind === "file" && item.recent)
@@ -325,6 +331,8 @@ export function createComposerEditor(input: {
     filterKeys: ["label"],
     skipFilter: (item) => item.kind === "session" || (item.kind === "file" && !item.recent),
     groupBy: (item) => {
+      if (item.kind === "attachment") return "attachment"
+
       if (item.kind === "session") return "session"
 
       if (item.kind === "reference") return "reference"
@@ -340,7 +348,7 @@ export function createComposerEditor(input: {
       return "file"
     },
     sortGroupsBy: (a, b) => {
-      const order = ["skill", "agent", "session", "reference", "resource", "recent", "file"]
+      const order = ["attachment", "skill", "agent", "session", "reference", "resource", "recent", "file"]
 
       return order.indexOf(a.category) - order.indexOf(b.category)
     },

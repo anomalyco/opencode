@@ -10,6 +10,7 @@ import {
   TextPart,
 } from "@opencode/ai/effect"
 import type { Model } from "@opencode/schema/model"
+import { getFilename } from "@opencode/util/path"
 import { Option, Schema } from "effect"
 import { fileURLToPath } from "url"
 import { SessionMessage } from "../message.js"
@@ -62,32 +63,56 @@ const directoryAttachment = (file: FileAttachment): TextPart => ({
     .join("\n")}`,
 })
 
-const attachmentContent = (file: FileAttachment): Array<TextPart | MediaPart> => {
+const isMediaAttachment = (file: FileAttachment) => imageMimes.has(file.mime) || file.mime === "application/pdf"
+
+const mediaLabel = (file: FileAttachment, labelAllInline: boolean) => {
+  const location = attachmentLocation(file)
+  const mention = file.mention?.text
+  const mentionName = mention?.startsWith("@") ? mention.slice(1) : undefined
+
+  if (location !== undefined) {
+    if (mentionName && mentionName !== location && mentionName !== getFilename(location))
+      return `Attached file (${mention}): ${location}`
+    return `Attached file: ${location}`
+  }
+
+  if (mentionName) {
+    if (file.name && file.name !== mentionName && getFilename(file.name) !== mentionName)
+      return `Attached file (${mention}): ${file.name}`
+    return `Attached file: ${file.name ?? mentionName}`
+  }
+
+  if (!mention && labelAllInline && file.name) return `Attached file: ${file.name}`
+  return undefined
+}
+
+const attachmentContent = (file: FileAttachment, labelAllInline = false): Array<TextPart | MediaPart> => {
   if (file.mime === "text/plain") return [textAttachment(file)]
   if (file.mime === "application/x-directory") return [directoryAttachment(file)]
-  if (imageMimes.has(file.mime) || file.mime === "application/pdf") {
-    const location = attachmentLocation(file)
-    return [...(location === undefined ? [] : [TextPart.make(`Attached file: ${location}`)]), media(file)]
+  if (isMediaAttachment(file)) {
+    const label = mediaLabel(file, labelAllInline)
+    return [...(label === undefined ? [] : [TextPart.make(label)]), media(file)]
   }
   return []
 }
 
 const userAttachmentContent = (files: readonly FileAttachment[]) => {
+  const labelAllInline = files.some((file) => isMediaAttachment(file) && file.mention?.text.startsWith("@"))
   const eligible = files.filter(
-    (file) => imageMimes.has(file.mime) && file.source.type === "inline" && file.mention?.text,
+    (file) => isMediaAttachment(file) && file.source.type === "inline" && file.mention?.text,
   )
-  if (eligible.length < 2) return files.flatMap(attachmentContent)
+  if (eligible.length < 2) return files.flatMap((file) => attachmentContent(file, labelAllInline))
 
   const seen = new Map<string, Set<string>>()
   return files.flatMap((file) => {
-    if (!imageMimes.has(file.mime) || file.source.type !== "inline" || !file.mention?.text)
-      return attachmentContent(file)
+    if (!isMediaAttachment(file) || file.source.type !== "inline" || !file.mention?.text)
+      return attachmentContent(file, labelAllInline)
     const metadata = JSON.stringify([file.mime, file.name ?? null, file.description ?? null, file.mention.text])
     const payloads = seen.get(metadata) ?? new Set<string>()
     if (payloads.has(file.data)) return []
     payloads.add(file.data)
     seen.set(metadata, payloads)
-    return attachmentContent(file)
+    return attachmentContent(file, labelAllInline)
   })
 }
 

@@ -129,4 +129,104 @@ describe("Composer attachment ownership", () => {
     expect(signal?.aborted).toBe(true)
     second.dispose()
   })
+
+  test("inserts a linked @mention at the caret when pasting an image, but not on drop/picker or non-image pastes", async () => {
+    await new Promise<void>((resolveTest, rejectTest) => {
+      createRoot((dispose) => {
+        const state = target()
+        state.capture.set([{ type: "text", content: "Compare", start: 0, end: 7 }], 7)
+        let blobCount = 0
+
+        const attachments = createComposerAttachments({
+          capture: () => state.capture,
+          editor: () => document.createElement("div"),
+          focusEditor() {},
+          addPart: () => false,
+          setDraggingType() {},
+          directory: () => "/repo",
+          destination: () => ({
+            input: { image: true, pdf: true },
+            local: false,
+            upload: () => Promise.reject(new Error("native attachments must not upload")),
+          }),
+          isDialogActive: () => false,
+          duplicate() {},
+          onError: rejectTest,
+          onUploadError: rejectTest,
+          store: async () => {
+            const id = `blob-${++blobCount}`
+
+            return { id, url: `blob:${id}` }
+          },
+          readClipboardImage: async () => new File(["native"], "shot.png", { type: "image/png" }),
+        })
+
+        const transfer = (file?: File) => {
+          const data = new DataTransfer()
+
+          if (file) data.items.add(file)
+
+          return data
+        }
+
+        void (async () => {
+          // Pasting an image via clipboardData adds a leading space and linked @mention.
+          await attachments.handlePaste(
+            new ClipboardEvent("paste", {
+              cancelable: true,
+              clipboardData: transfer(new File(["first"], "shot.png", { type: "image/png" })),
+            }),
+          )
+
+          // Pasting a second image with the same filename via native clipboard disambiguates to @shot-2.png.
+          await attachments.handlePaste(new ClipboardEvent("paste", { cancelable: true, clipboardData: transfer() }))
+
+          // Pasting a PDF attaches without creating a mention.
+          await attachments.handlePaste(
+            new ClipboardEvent("paste", {
+              cancelable: true,
+              clipboardData: transfer(new File(["%PDF"], "spec.pdf", { type: "application/pdf" })),
+            }),
+          )
+
+          // Adding an image through picker/drop attaches without creating a mention.
+          await attachments.addAttachments([new File(["dropped"], "drop.png", { type: "image/png" })])
+
+          const images = state.prompt.prompt.filter((part) => part.type === "image")
+          expect(images.map((part) => part.filename)).toEqual(["shot.png", "shot.png", "spec.pdf", "drop.png"])
+
+          const inline = state.prompt.prompt.filter((part) => part.type !== "image" && part.type !== "path")
+          expect(inline).toEqual([
+            { type: "text", content: "Compare ", start: 0, end: 8 },
+            {
+              type: "attachment",
+              attachmentID: images[0]!.id,
+              filename: "shot.png",
+              mime: "image/png",
+              content: "@shot.png",
+              start: 8,
+              end: 17,
+            },
+            { type: "text", content: " ", start: 17, end: 18 },
+            {
+              type: "attachment",
+              attachmentID: images[1]!.id,
+              filename: "shot.png",
+              mime: "image/png",
+              content: "@shot-2.png",
+              start: 18,
+              end: 29,
+            },
+            { type: "text", content: " ", start: 29, end: 30 },
+          ])
+          expect(state.prompt.cursor).toBe(30)
+          dispose()
+          resolveTest()
+        })().catch((error) => {
+          dispose()
+          rejectTest(error)
+        })
+      })
+    })
+  })
 })

@@ -1,6 +1,6 @@
 import { afterEach, expect, jest, test } from "bun:test"
 import { createRoot } from "solid-js"
-import { createStore } from "solid-js/store"
+import { createStore, unwrap } from "solid-js/store"
 import type { ComposerPersistedState, ComposerSuggestion } from "@/composer/types"
 import { createComposerEditor } from "@/composer/editor/interaction"
 import { composerPopoverActiveID } from "@/composer/suggestions/machine"
@@ -113,9 +113,73 @@ test("moving the @ highlight reuses the current query results", async () => {
   }
 })
 
+test("ranks attached media first, selects it immediately on Enter, and matches spaced attachment names", async () => {
+  const shot: ComposerSuggestion = {
+    id: "attachment:att_1",
+    kind: "attachment",
+    label: "Screenshot 2026.png",
+    mention: {
+      type: "attachment",
+      attachmentID: "att_1",
+      filename: "Screenshot 2026.png",
+      mime: "image/png",
+      content: "@Screenshot 2026.png",
+      start: 0,
+      end: 0,
+    },
+  }
+
+  const hero: ComposerSuggestion = {
+    id: "attachment:att_2",
+    kind: "attachment",
+    label: "hero.png",
+    mention: {
+      type: "attachment",
+      attachmentID: "att_2",
+      filename: "hero.png",
+      mime: "image/png",
+      content: "@hero.png",
+      start: 0,
+      end: 0,
+    },
+  }
+
+  const value = setup({ he: ["src/hero.png"] }, { context: () => [shot, hero] })
+
+  try {
+    await value.type("@he", { search: false })
+    expect(activeID(value)).toBe("attachment:att_2")
+    await value.search()
+    expect(value.editor.suggestions().map((item) => item.id)).toEqual(["attachment:att_2", "file:src/hero.png"])
+
+    await value.type("@Screenshot 2026", { search: false })
+    expect(value.editor.state.popover.type).toBe("context")
+    expect(value.editor.suggestions().map((item) => item.id)).toEqual(["attachment:att_1"])
+
+    value.editor.onKeyDown(new KeyboardEvent("keydown", { key: "Enter" }))
+    expect(unwrap(value.editor.parts())).toMatchObject([
+      {
+        type: "attachment",
+        attachmentID: "att_1",
+        filename: "Screenshot 2026.png",
+        content: "@Screenshot 2026.png",
+        start: 0,
+        end: 20,
+      },
+      { type: "text", content: " ", start: 20, end: 21 },
+    ])
+
+    await value.type("@hero world", { search: false })
+    expect(value.editor.state.popover.type).toBe("closed")
+  } finally {
+    value.dispose()
+  }
+})
+
 function setup(
   results: Record<string, string[]>,
   options?: {
+    context?: () => ComposerSuggestion[]
     searchSessions?: (query: string) => ComposerSuggestion[]
     requestSessionSearch?: (word: string, signal: AbortSignal) => Promise<void>
   },
@@ -132,7 +196,7 @@ function setup(
     const editor = createComposerEditor({
       store,
       commands: () => [],
-      context: () => [],
+      context: () => options?.context?.() ?? [],
       searchContextFiles: (query) => {
         const paths = results[query]
 

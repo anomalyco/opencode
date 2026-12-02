@@ -934,7 +934,22 @@ export function queuedPromptText(item: QueuedPrompt) {
 export function queuedPromptAttachments(item: QueuedPrompt): (ImageAttachmentPart | PathAttachmentPart)[] {
   // Opted-in reads leave stored files as `media:` refs, which the generated inbox type does not describe.
   const files: readonly PromptAttachment[] = item.payload.files ?? []
-  const inline = files.filter((file) => isComposerAttachment(file))
+  const seen = new Map<string, Set<string>>()
+
+  const inline = files.filter((file) => {
+    if (!isComposerAttachment(file)) return false
+
+    if (!file.mention?.text) return true
+    const metadata = JSON.stringify([file.mime, file.name ?? null, file.description ?? null, file.mention.text])
+    const payload = "uri" in file ? file.uri : file.data
+    const payloads = seen.get(metadata) ?? new Set<string>()
+
+    if (payloads.has(payload)) return false
+    payloads.add(payload)
+    seen.set(metadata, payloads)
+
+    return true
+  })
 
   return [
     ...inline.map(
@@ -960,8 +975,13 @@ export function queuedPromptAttachments(item: QueuedPrompt): (ImageAttachmentPar
 
 export function isComposerAttachment(file: PromptAttachment) {
   const source = file.source
+  const inline = !source || source.type === "inline"
 
-  return !file.mention && (!source || source.type === "inline")
+  if (!inline) return false
+
+  if (!file.mention) return true
+
+  return file.mime.startsWith("image/") || file.mime === "application/pdf"
 }
 
 function promptText(prompt: Prompt) {

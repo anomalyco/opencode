@@ -5,6 +5,7 @@ import { dragOutText, draggingOut } from "@/runtime/platform/drag-out"
 import { uuid } from "@opencode/util/uuid"
 import type { ComposerPrompt } from "../types"
 import type { ImageAttachmentPart, PathAttachmentPart } from "../state"
+import { insertAttachmentMention } from "../prompt-parts"
 import type { AttachmentDestination } from "./destination"
 import { uploads } from "./uploads"
 
@@ -64,21 +65,46 @@ export function createComposerAttachments(
   // Media the model reads natively travels inline with the prompt, so its bytes live in the draft
   // store. Everything else, including text, reaches the model as a path on the server that its
   // tools open; those bytes never enter the store, and never get base64-encoded into the request.
-  const add = async (file: File, target = capture(), clipboard = false) => {
+  const add = async (file: File, target = capture(), options?: { clipboard?: boolean; paste?: boolean }) => {
     if (!target) return false
     const mime = await attachmentMime(file)
     const destination = input.destination()
 
-    if (native(mime, destination.input) && file.size <= MAX_INLINE_BYTES) return addInline(file, mime, target, clipboard)
+    if (native(mime, destination.input) && file.size <= MAX_INLINE_BYTES)
+      return addInline(file, mime, target, options)
     const sourcePath = input.getPathForFile?.(file) || undefined
 
-    if (destination.local && sourcePath) return addPath(target, { filename: file.name, mime, path: sourcePath })
-    void stage(file, mime, target, destination)
+    if (destination.local && sourcePath)
+      return addPath(target, { filename: file.name, mime, path: sourcePath }, options?.paste)
+    void stage(file, mime, target, destination, options?.paste)
 
     return true
   }
 
-  const addInline = async (file: File, mime: string, target: NonNullable<ReturnType<typeof capture>>, clipboard: boolean) => {
+  const commitAttachment = (
+    target: NonNullable<ReturnType<typeof capture>>,
+    attachment: ImageAttachmentPart | PathAttachmentPart,
+    paste?: boolean,
+  ) => {
+    const next = [...target.prompt.current(), attachment]
+    const cursor = target.prompt.cursor() ?? target.cursor
+
+    if (paste && attachment.mime.startsWith("image/")) {
+      const inserted = insertAttachmentMention(next, cursor, attachment)
+      target.prompt.set(inserted.prompt, inserted.cursor)
+
+      return
+    }
+
+    target.prompt.set(next, cursor)
+  }
+
+  const addInline = async (
+    file: File,
+    mime: string,
+    target: NonNullable<ReturnType<typeof capture>>,
+    options?: { clipboard?: boolean; paste?: boolean },
+  ) => {
     const blob = input.store ? await input.store(file) : await createBlobReference(file)
     const sourcePath = input.getPathForFile?.(file) || undefined
 
@@ -92,7 +118,7 @@ export function createComposerAttachments(
           part.blob.id === blob.id &&
           (sourcePath
             ? part.sourcePath === sourcePath
-            : !part.sourcePath && (clipboard || part.filename === file.name)),
+            : !part.sourcePath && (options?.clipboard || part.filename === file.name)),
       )
 
     if (duplicate) {
@@ -102,7 +128,7 @@ export function createComposerAttachments(
     }
 
     const attachment: ImageAttachmentPart = { type: "image", id: uuid(), filename: file.name, sourcePath, mime, blob }
-    target.prompt.set([...target.prompt.current(), attachment], target.cursor)
+    commitAttachment(target, attachment, options?.paste)
 
     return true
   }
@@ -110,6 +136,7 @@ export function createComposerAttachments(
   const addPath = (
     target: NonNullable<ReturnType<typeof capture>>,
     attachment: Pick<PathAttachmentPart, "filename" | "mime" | "path">,
+    paste?: boolean,
   ) => {
     if (target.prompt.current().some((part) => part.type === "path" && part.path === attachment.path)) {
       input.duplicate()
@@ -117,7 +144,7 @@ export function createComposerAttachments(
       return true
     }
 
-    target.prompt.set([...target.prompt.current(), { type: "path", id: uuid(), ...attachment }], target.prompt.cursor())
+    commitAttachment(target, { type: "path", id: uuid(), ...attachment }, paste)
 
     return true
   }
@@ -127,6 +154,7 @@ export function createComposerAttachments(
     mime: string,
     target: NonNullable<ReturnType<typeof capture>>,
     destination: AttachmentDestination,
+    paste?: boolean,
   ) => {
     const path = await uploads
       .track(
@@ -139,17 +167,21 @@ export function createComposerAttachments(
         return undefined
       })
 
-    if (path) addPath(target, { filename: file.name, mime, path })
+    if (path) addPath(target, { filename: file.name, mime, path }, paste)
   }
 
   // Callers start this without awaiting it, so a failure (for example a blob write on a full disk)
   // is reported through onError instead of escaping as an unhandled rejection.
-  const addAttachments = (files: File[], target = capture(), clipboard = false) =>
+  const addAttachments = (
+    files: File[],
+    target = capture(),
+    options?: { clipboard?: boolean; paste?: boolean },
+  ) =>
     files
       .reduce(async (result, file) => {
         const previous = await result
 
-        return (await add(file, target, clipboard)) || previous
+        return (await add(file, target, options)) || previous
       }, Promise.resolve(false))
       .catch((error) => {
         input.onError(error)
@@ -175,7 +207,7 @@ export function createComposerAttachments(
     })
 
     if (files.length > 0) {
-      await addAttachments(files, target)
+      await addAttachments(files, target, { paste: true })
 
       return
     }
@@ -185,7 +217,7 @@ export function createComposerAttachments(
     if (input.readClipboardImage && !plainText) {
       const file = await input.readClipboardImage()
 
-      if (file && (await addAttachments([file], target, true))) return
+      if (file && (await addAttachments([file], target, { clipboard: true, paste: true }))) return
     }
 
     if (!plainText) return

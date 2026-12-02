@@ -1,7 +1,7 @@
 import { SessionMessage } from "@opencode/schema/session-message"
 import type { SessionMessageUser } from "@opencode/client/promise"
 import { createEffect, createSignal, onCleanup, untrack, type Accessor } from "solid-js"
-import type { PromptComment } from "./comment-note"
+import type { PromptAttachmentReference, PromptComment } from "./comment-note"
 import type { PromptHistoryComment } from "./history/entry"
 import { isCommentItem, type ContextItem, type ImageAttachmentPart, type Prompt } from "./state"
 import { appendPrompt, clonePrompt, isAttachment, promptLength, serializePrompt } from "./prompt-parts"
@@ -599,23 +599,46 @@ function submissionText(prompt: Prompt) {
 function handoffMessage(
   value: Pick<ComposerSubmission, "id" | "prompt" | "context" | "images"> & { selection?: ComposerSelection },
 ): SessionMessageUser {
-  const text = submissionText(serializePrompt(value.prompt))
+  const serialized = serializePrompt(value.prompt)
+  const text = submissionText(serialized)
+  const attachmentMentions = new Map<string, { start: number; end: number; text: string }[]>()
+
+  for (const part of serialized) {
+    if (part.type !== "attachment") continue
+    const mentions = attachmentMentions.get(part.attachmentID) ?? []
+    mentions.push({ start: part.start, end: part.end, text: part.content })
+    attachmentMentions.set(part.attachmentID, mentions)
+  }
 
   return {
     id: value.id,
     type: "user",
     text,
-    files: value.images.map((image) => ({
-      data: "",
-      mime: image.mime,
-      source: { type: "uri", uri: image.blob.url },
-      name: image.sourcePath ?? image.filename,
-    })),
+    files: value.images.flatMap((image) => {
+      const base = {
+        data: "",
+        mime: image.mime,
+        source: { type: "uri" as const, uri: image.blob.url },
+        name: image.sourcePath ?? image.filename,
+      }
+
+      const mentions = attachmentMentions.get(image.id)
+
+      if (!mentions?.length) return [base]
+
+      return mentions.map((mention) => ({ ...base, mention }))
+    }),
     metadata: {
       displayText: text,
-      attachments: value.prompt.flatMap((part) =>
-        part.type === "path" ? [{ name: part.filename, mime: part.mime, path: part.path }] : [],
-      ),
+      attachments: value.prompt.flatMap((part) => {
+        if (part.type !== "path") return []
+        const mentions = attachmentMentions.get(part.id)
+        const reference: PromptAttachmentReference = { name: part.filename, mime: part.mime, path: part.path }
+
+        if (mentions?.length) reference.mentions = mentions
+
+        return [reference]
+      }),
       comments: value.context.flatMap((item): PromptComment[] => {
         if (item.type === "quote") return [quoteComment(item)]
 

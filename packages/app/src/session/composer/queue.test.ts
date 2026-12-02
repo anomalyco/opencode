@@ -227,6 +227,20 @@ describe("queuedPromptAttachments", () => {
         files: [
           { data: "aGk=", mime: "image/png", source: { type: "inline" as const }, name: "shot.png" },
           { data: "aGk=", mime: "application/pdf", source: { type: "inline" as const } },
+        {
+          data: "YmJi",
+          mime: "image/png",
+          source: { type: "inline" as const },
+          name: "hero.png",
+          mention: { start: 0, end: 9, text: "@hero.png" },
+        },
+        {
+          data: "YmJi",
+          mime: "image/png",
+          source: { type: "inline" as const },
+          name: "hero.png",
+          mention: { start: 14, end: 23, text: "@hero.png" },
+        },
         ],
       },
     } satisfies SessionInboxInfo
@@ -245,6 +259,13 @@ describe("queuedPromptAttachments", () => {
         filename: "attachment",
         mime: "application/pdf",
         blob: { id: "data:application/pdf;base64,aGk=", url: "data:application/pdf;base64,aGk=" },
+      },
+      {
+        type: "image",
+        id: "msg_original:file:2",
+        filename: "hero.png",
+        mime: "image/png",
+        blob: { id: "data:image/png;base64,YmJi", url: "data:image/png;base64,YmJi" },
       },
     ])
   })

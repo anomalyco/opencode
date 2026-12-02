@@ -28,7 +28,7 @@ import { createKnownServerSessions, createServerSessionEntries } from "@/shell/c
 import { rankSessionTitle } from "./session-match"
 import { useTabs } from "@/shell/tabs/tabs"
 import type { ComposerAdapter, ComposerControls, ComposerQueue } from "./adapter"
-import { isAttachment } from "./prompt-parts"
+import { attachmentMentionLabels, isAttachment } from "./prompt-parts"
 import { isCommentItem } from "./state"
 import type { PromptHistoryComment } from "./history/entry"
 import { createComposerHistory } from "./history/store"
@@ -232,7 +232,37 @@ export function createComposerModel(adapter: ComposerAdapter, options?: { queue?
     recentLimit: Number.POSITIVE_INFINITY,
   })
 
+  const attachedMentions = createMemo<ComposerSuggestion[]>(() => {
+    const items = attachments()
+
+    if (items.length === 0) return []
+    const labels = attachmentMentionLabels(items)
+
+    return items.map((attachment) => {
+      const label = labels.get(attachment.id) ?? attachment.filename
+      const detail = attachment.type === "path" ? attachment.path : attachment.sourcePath
+
+      return {
+        id: `attachment:${attachment.id}`,
+        kind: "attachment" as const,
+        label,
+        description: detail && detail !== label ? detail : undefined,
+        attachment,
+        mention: {
+          type: "attachment" as const,
+          attachmentID: attachment.id,
+          filename: attachment.filename,
+          mime: attachment.mime,
+          content: `@${label}`,
+          start: 0,
+          end: 0,
+        },
+      }
+    })
+  })
+
   const context = createMemo<ComposerSuggestion[]>(() => [
+    ...attachedMentions(),
     ...references(),
     ...skills().map((skill) => ({
       id: `skill:${skill.id}`,
