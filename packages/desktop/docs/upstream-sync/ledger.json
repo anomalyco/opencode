@@ -2,12 +2,12 @@
   "generated_at": "2026-12-02",
   "upstream_repo": "anomalyco/opencode",
   "upstream_reference_base": "f6e0c2d0833ffe772035f221fed923e1cd5fb408",
-  "upstream_head": "10ab00aeb9e7861f7afdfff0115633fffa26acca",
+  "upstream_head": "a389dc2635c324d79a757ce8dbbe6134b4aa051c",
   "upstream_pre_window_base": "3751be8138ebcf33343eb3f3d011b32fc814103c",
   "rune_desktop_repo": "anomalyco/opencode-rune",
-  "rune_desktop_head": "d5178f57f4",
-  "post_1114_commit_count": 1062,
-  "post_1114_in_ledger": 382,
+  "rune_desktop_head": "c49e58bdc9",
+  "post_1114_commit_count": 1063,
+  "post_1114_in_ledger": 383,
   "post_1114_skipped": 680,
   "post_1114_skipped_breakdown": {
     "test-only": 46,
@@ -18,10 +18,10 @@
     "server-core-ai-codemode-internal": 412
   },
   "pre_1114_carryover_rows": 15,
-  "total_ledger_rows": 403,
+  "total_ledger_rows": 404,
   "status_counts": {
     "have it": 296,
-    "not applicable": 105,
+    "not applicable": 106,
     "differs on purpose": 1,
     "partly": 1,
     "missing": 0
@@ -10300,6 +10300,29 @@
       "depends_on": "none",
       "risks": "none",
       "workstream": "UPSTREAM"
+    },
+    {
+      "id": "UP-383",
+      "window": "post-1120",
+      "pr": 67623,
+      "sha": "a389dc2635",
+      "title": "fix(plugin): align AI SDK provider dependency",
+      "merged": "2026-12-01",
+      "packages": [
+        "plugin"
+      ],
+      "main_files": [
+        "packages/plugin/package.json",
+        "bun.lock"
+      ],
+      "summary": "Bumps @ai-sdk/provider from 3.0.8 to 3.0.19 in the JS/TS @opencode/plugin package manifest and updates bun.lock.",
+      "size": "XS",
+      "status": "not applicable",
+      "rune_files": [],
+      "status_evidence": "[verified-hunks] JS/TS @opencode/plugin package.json dependency bump (@ai-sdk/provider 3.0.8 -> 3.0.19) and bun.lock entry only (+2/-4); zero runtime or UI code changed, and opencode-rune has no @ai-sdk/provider or JS/TS @opencode/plugin dependencies (native Rust + Luau plugin runtime).",
+      "depends_on": "none",
+      "risks": "none",
+      "workstream": "N/A"
     }
   ],
   "browser_security_review": {
