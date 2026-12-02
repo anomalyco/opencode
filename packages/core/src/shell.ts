@@ -303,9 +303,9 @@ const makeRunPool = <E, Extra = {}>(options: {
         ),
       ) ?? Effect.void
 
-  // Forgets a command, including the daemon's record of it, but keeps its output file: the model may still read
-  // the path it was given. The age sweep deletes the file later.
-  const forget = Effect.fnUntraced(function* (id: Shell.ID) {
+  // Eviction keeps the output file, since the model may still read the path it was given; the age sweep deletes it
+  // later. Only an explicit remove deletes it now.
+  const forget = Effect.fnUntraced(function* (id: Shell.ID, removeFile = false) {
     const run = runs.get(id)
     const index = exitOrder.indexOf(id)
     if (index !== -1) exitOrder.splice(index, 1)
@@ -316,17 +316,14 @@ const makeRunPool = <E, Extra = {}>(options: {
     // For persistent hosts, stop waiting first so forgetting the process is not mistaken for losing it.
     if (options.persistent && run.wait) yield* Fiber.interrupt(run.wait)
     yield* run.process.remove().pipe(Effect.ignore)
+    if (removeFile) yield* run.process.output.removeFile()
     yield* Deferred.fail(run.done, new NotFoundError({ id }))
     if (run.info.status === "running")
       yield* options.bus.publish(Shell.Event.Exited, { id, status: "killed" }, publishOptions)
     yield* options.bus.publish(Shell.Event.Deleted, { id }, publishOptions)
-    return run
   })
 
-  const remove = Effect.fnUntraced(function* (id: Shell.ID) {
-    const run = yield* forget(id)
-    if (run) yield* run.process.output.removeFile()
-  })
+  const remove = (id: Shell.ID) => forget(id, true)
 
   const evict = Effect.fnUntraced(function* () {
     while (exitOrder.length > EXITED_LIMIT) {
