@@ -67,6 +67,7 @@ type FormEvent = Extract<OpenCodeEvent, { type: "form.created" }>
 type CreatedEvent = Extract<OpenCodeEvent, { type: "session.created" }>
 
 export type Output =
+  | { readonly _tag: "StepUsage"; readonly tokens: TokenUsage.Info }
   | { readonly _tag: "SessionUpdate"; readonly update: SessionUpdate; readonly diff?: DiffSource }
   | { readonly _tag: "ChildUpdate"; readonly update: ACPChild.Update; readonly diff?: DiffSource }
   | {
@@ -243,7 +244,10 @@ function rootEvent(state: TurnState, event: OpenCodeEvent, ctx: TurnContext): Fo
     case "session.step.started":
       return sessionEvent({ ...state, stepError: undefined }, event, ctx, undefined)
     case "session.step.ended":
-      return { state: { ...recordStep(state, event.data.tokens), finish: event.data.finish }, outputs: [] }
+      return {
+        state: { ...recordStep(state, event.data.tokens), finish: event.data.finish },
+        outputs: [{ _tag: "StepUsage", tokens: event.data.tokens }],
+      }
     case "session.step.failed": {
       const recorded = event.data.tokens ? recordStep(state, event.data.tokens) : state
       return { state: { ...recorded, stepError: event.data.error }, outputs: [] }

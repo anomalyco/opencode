@@ -3,6 +3,7 @@ import type { McpServer } from "@agentclientprotocol/sdk"
 import { Schema } from "effect"
 import { currentValue } from "./select-options"
 import {
+  assistantMessage,
   durableEvent,
   ephemeralEvent,
   makeSession,
@@ -122,27 +123,33 @@ describe("acp session lifecycle over the wire", () => {
     })
   })
 
-  test("publishes a session's commands after the response that attaches it", async () => {
+  test("publishes commands and current context usage after each attach response", async () => {
     await using acp = await startWire()
-    acp.server.sessions.set("ses_loaded", makeSession("ses_loaded"))
-    acp.server.messages.set("ses_loaded", [{ id: "msg_0", type: "user", text: "hello", time: { created: 0 } }])
+    acp.server.sessions.set(
+      "ses_loaded",
+      makeSession("ses_loaded", { cost: 2, model: { providerID: "test", id: secondModel.id } }),
+    )
+    acp.server.messages.set("ses_loaded", [
+      assistantMessage("msg_1"),
+      assistantMessage("msg_2", { tokens: { input: 20, output: 3, reasoning: 4, cache: { read: 5, write: 6 } } }),
+      { id: "msg_3", type: "user", text: "hello", time: { created: 3 } },
+      assistantMessage("msg_4", { tokens: undefined }),
+    ])
     await acp.initialize()
     const params = { cwd: "/workspace", sessionId: "ses_loaded", mcpServers: [] }
 
-    expect(await untilCommands(acp, () => acp.newSession())).toEqual(["response", "available_commands_update"])
-    expect(await untilCommands(acp, () => acp.request("session/load", params))).toEqual([
+    const attached = ["response", "available_commands_update", "usage_update"]
+    expect(await untilUsage(acp, () => acp.newSession())).toEqual(attached)
+    expect(await untilUsage(acp, () => acp.request("session/load", params))).toEqual([
       "user_message_chunk",
-      "response",
-      "available_commands_update",
+      ...attached,
     ])
-    expect(await untilCommands(acp, () => acp.request("session/resume", params))).toEqual([
-      "response",
-      "available_commands_update",
-    ])
-    expect(await untilCommands(acp, () => acp.request("session/fork", params))).toEqual([
-      "response",
-      "available_commands_update",
-    ])
+    expect(await untilUsage(acp, () => acp.request("session/resume", params))).toEqual(attached)
+    expect(await untilUsage(acp, () => acp.request("session/fork", params))).toEqual(attached)
+    const restored = { used: 38, size: secondModel.limit.context, cost: { amount: 2, currency: "USD" } }
+    expect(
+      acp.updates.flatMap(({ update }) => (update.sessionUpdate === "usage_update" ? [update] : [])),
+    ).toMatchObject([{ used: 0, size: 100_000, cost: { amount: 0, currency: "USD" } }, restored, restored, restored])
   })
 
   test("converts MCP configs and deduplicates registrations per session and config", async () => {
@@ -322,15 +329,17 @@ const isSessionUpdate = Schema.is(
   }),
 )
 
-// Labels what the agent sends from the request until the commands that follow it, in wire order.
-async function untilCommands(acp: Wire, send: () => Promise<unknown>) {
+// Labels the replay, response, and post-attach notifications in wire order.
+async function untilUsage(acp: Wire, send: () => Promise<unknown>) {
   const start = acp.received.length
+  const updates = acp.updates.length
   await send()
-  return acp.until(() => {
-    const labels = acp.received.slice(start).map((message) => {
-      if (isSessionUpdate(message)) return message.params.update.sessionUpdate
-      return "method" in message ? message.method : "response"
-    })
-    return labels.includes("available_commands_update") && labels
-  }, "available commands")
+  await acp.until(
+    () => acp.updates.slice(updates).some((item) => item.update.sessionUpdate === "usage_update"),
+    "initial usage",
+  )
+  return acp.received.slice(start).map((message) => {
+    if (isSessionUpdate(message)) return message.params.update.sessionUpdate
+    return "method" in message ? message.method : "response"
+  })
 }

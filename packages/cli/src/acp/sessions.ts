@@ -11,6 +11,7 @@ import { ACPClient } from "./client"
 import { availableCommands, configOptions, type Change, type Selection } from "./config-option"
 import { ACPConnection } from "./connection"
 import { ACPError } from "./error"
+import { usageReporter } from "./usage"
 
 export type SupportedMcpServer = Exclude<McpServer, { readonly type: "acp" | "sse" }>
 
@@ -18,6 +19,7 @@ export type Attached = {
   readonly id: Session.ID
   readonly cwd: string
   readonly selection: Ref.Ref<Selection>
+  readonly reportUsage: ReturnType<typeof usageReporter>
 }
 
 export interface Interface {
@@ -25,6 +27,7 @@ export interface Interface {
     session: Session.Info,
     cwd: string,
     mcpServers: readonly SupportedMcpServer[],
+    usage?: "new" | "restore",
   ) => Effect.Effect<{ readonly attached: Attached; readonly configOptions: SessionConfigOption[] }, ACPError.Failure>
   readonly detach: (sessionID: string) => Effect.Effect<void>
   readonly release: (attached: Attached) => Effect.Effect<void>
@@ -169,14 +172,16 @@ export const make = Effect.fnUntraced(function* (input: {
     })
 
   return {
-    attach: Effect.fn("cli.acp.sessions.attach")(function* (session, cwd, mcpServers) {
+    attach: Effect.fn("cli.acp.sessions.attach")(function* (session, cwd, mcpServers, usage = "restore") {
       yield* Deferred.await(connected)
       const current = yield* input.catalog.get(cwd)
+      const selection = yield* Ref.make<Selection>({ model: session.model, modeID: session.agent })
       const entry: Entry = {
         attached: {
           id: session.id,
           cwd,
-          selection: yield* Ref.make<Selection>({ model: session.model, modeID: session.agent }),
+          selection,
+          reportUsage: usageReporter(input, session, cwd, selection),
         },
         scope: Scope.forkUnsafe(scope),
         selected: yield* Queue.unbounded<Change>(),
@@ -194,6 +199,7 @@ export const make = Effect.fnUntraced(function* (input: {
       yield* Effect.gen(function* () {
         yield* responded
         yield* sendCommands(session.id, current)
+        yield* entry.attached.reportUsage(usage)
         yield* Stream.merge(
           input.catalog.changes(cwd).pipe(Stream.map((catalog) => ({ catalog, patch: {} }))),
           Stream.fromQueue(entry.selected).pipe(Stream.map((patch) => ({ catalog: undefined, patch }))),
