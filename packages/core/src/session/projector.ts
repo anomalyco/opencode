@@ -1089,11 +1089,7 @@ function projectSession(
       })
     }
     case SessionEvent.Archived.type:
-      return setSession(db, event.data.sessionID, {
-        time_archived: event.created,
-        doorbell: null,
-        time_updated: event.created,
-      })
+      return setSession(db, event.data.sessionID, { time_archived: event.created, time_updated: event.created })
     case SessionEvent.Unarchived.type:
       return setSession(db, event.data.sessionID, { time_archived: null, time_updated: event.created })
     case SessionEvent.UsageRecorded.type:
