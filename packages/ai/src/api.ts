@@ -1,18 +1,21 @@
 import { Effect, Schema, Stream } from "effect"
+import type { HttpClientRequest, HttpClientResponse } from "effect/http"
 import type { Auth } from "./route/auth.js"
 import { Route, type AnyRoute, type CompactionOperations } from "./route/client.js"
 import { Endpoint, type EndpointPart } from "./route/endpoint.js"
+import { RequestExecutor } from "./route/executor.js"
 import type { Framing } from "./route/framing.js"
 import { Protocol } from "./route/protocol.js"
 import { HttpTransport, type HttpMiddleware, type Transport } from "./route/transport/index.js"
-import type {
-  AIError,
-  Capabilities,
-  LanguageModel,
-  LLMRequest,
-  ProviderID,
-  RequestOptions,
-  StreamEvent,
+import {
+  type AIError,
+  type Capabilities,
+  type LanguageModel,
+  type LLMRequest,
+  mergeCapabilities,
+  type ProviderID,
+  type RequestOptions,
+  type StreamEvent,
 } from "./schema/index.js"
 
 /** What a model does with an API. Each verb binds a model to an API of its kind. */
@@ -58,7 +61,14 @@ export type StreamFunction = (
 ) => Stream.Stream<StreamEvent, AIError>
 
 export interface CustomStreamOptions {
-  /** The caller's HTTP middleware, composed with the request's `fetch`. Forward it to any HTTP client the API uses. */
+  /**
+   * Sends one request through the request executor with the request's TLS, timeout and `fetch`, the caller's scoped
+   * middleware and executor-wide middleware applied. Every HTTP request the API makes goes through it.
+   */
+  readonly execute: (
+    request: HttpClientRequest.HttpClientRequest,
+  ) => Effect.Effect<HttpClientResponse.HttpClientResponse, AIError>
+  /** The caller's middleware composed with the request's `fetch`, which `execute` already applies. */
   readonly http?: HttpMiddleware
 }
 
@@ -126,8 +136,9 @@ export const make = <const Name extends string>(input: {
 }): Custom<Name> => ({ name: input.name, kind: input.kind, stream: input.stream })
 
 /**
- * The route a host serves this API on, with an explicit diagnostic id. Models built from it start from the API's
- * capabilities merged under the host's, so the route client, cache policy and compaction run unchanged.
+ * The route a host serves this API on, with an explicit diagnostic id, so the route client, cache policy and compaction
+ * run unchanged. The route carries the API's capabilities merged under the host's, and every model built from it, or
+ * from the route after `with`, starts from them.
  */
 export function bind<Compact extends CompactionOperations | undefined>(
   // oxlint-disable-next-line typescript-eslint/no-explicit-any
@@ -136,13 +147,7 @@ export function bind<Compact extends CompactionOperations | undefined>(
 ): AnyRoute<Compact>
 export function bind(api: Custom, host: Host): AnyRoute<undefined>
 export function bind(api: Any, host: Host): AnyRoute {
-  const route = "stream" in api ? custom(api, host) : httpRoute(api, host)
-  const capabilities = mergeCapabilities("protocol" in api ? api.capabilities : undefined, host.capabilities)
-  if (capabilities === undefined) return route
-  return {
-    ...route,
-    model: (input) => route.model({ ...input, capabilities: mergeCapabilities(capabilities, input.capabilities) }),
-  }
+  return "stream" in api ? custom(api, host) : httpRoute(api, host)
 }
 
 // oxlint-disable-next-line typescript-eslint/no-explicit-any
@@ -157,6 +162,7 @@ const httpRoute = (api: Http<string, CompactionOperations | undefined, any>, hos
     headers: headers(api.headers, host.headers),
     transport: api.transport,
     options: host.options,
+    capabilities: mergeCapabilities(api.capabilities, host.capabilities),
     compact: api.compact,
   })
 
@@ -202,37 +208,23 @@ const custom = (api: Custom, host: Host): AnyRoute =>
     transport: {
       id: api.name,
       prepare: (input) => Effect.succeed({ middleware: input.middleware }),
-      execute: (prepared: { readonly middleware?: HttpMiddleware }, request: LLMRequest) =>
+      execute: (prepared: { readonly middleware?: HttpMiddleware }, request: LLMRequest, runtime) =>
         Effect.succeed({
           frames: api
-            .stream(request, request.model, { http: prepared.middleware })
+            .stream(request, request.model, {
+              execute: (http) =>
+                RequestExecutor.withTimeout(
+                  RequestExecutor.withTls(runtime.http.execute, request.http?.tls),
+                  request.http?.timeout,
+                )(http, prepared.middleware),
+              http: prepared.middleware,
+            })
             .pipe(Stream.map((event) => new Emitted(event))),
         }),
     },
     options: host.options,
+    capabilities: host.capabilities,
   })
-
-/** Capability layers merged in order: a later layer's fields replace an earlier one's, one level deep. */
-export const mergeCapabilities = (...layers: ReadonlyArray<Capabilities | undefined>): Capabilities | undefined => {
-  const defined = layers.filter((layer) => layer !== undefined)
-  if (defined.length === 0) return undefined
-  return defined.reduce<Capabilities>(
-    (merged, layer) =>
-      Object.fromEntries(
-        [...new Set([...Object.keys(merged), ...Object.keys(layer)])].flatMap((key) => {
-          const before = merged[key as keyof Capabilities]
-          const after = layer[key as keyof Capabilities]
-          if (after === undefined) return before === undefined ? [] : [[key, before]]
-          if (isRecord(before) && isRecord(after)) return [[key, { ...before, ...after }]]
-          return [[key, after]]
-        }),
-      ),
-    {},
-  )
-}
-
-const isRecord = (value: unknown): value is Record<string, unknown> =>
-  typeof value === "object" && value !== null && !Array.isArray(value)
 
 /** Capabilities by model ID: `*` globs matched case-insensitively, every match merged in order. */
 export const modelCapabilities = (

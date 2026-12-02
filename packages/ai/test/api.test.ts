@@ -1,5 +1,6 @@
 import { describe, expect } from "bun:test"
 import { Effect, Stream } from "effect"
+import { HttpClientRequest } from "effect/http"
 import { Api } from "../src/api.js"
 import { ai, AI, type LanguageModel, Message, StreamEvent, ToolDefinition } from "../src/effect.js"
 import { OpenAIChat } from "../src/protocols/openai-chat.js"
@@ -107,6 +108,11 @@ describe("Api.bind", () => {
         capabilities: { store: true },
       })
       expect(model.capabilities).toEqual({ store: true, tools: { strict: true, choice: ["auto"] } })
+      // The layer lives on the route, so a configured copy and a model's own route keep it.
+      expect(model.route.with({ id: "other" }).model({ id: "m" }).capabilities).toEqual({
+        store: false,
+        tools: { strict: true, choice: ["auto"] },
+      })
       expect(Api.bind(ChatCompletions, deepseekHost).model({ id: "m" }).capabilities).toBeUndefined()
     }),
   )
@@ -163,11 +169,11 @@ describe("Api.make", () => {
   const echo = Api.make({
     name: "echo",
     kind: "language",
-    stream: (request, model, options) =>
+    stream: (request, model) =>
       Stream.make(
         StreamEvent.textDelta({
           id: "text-0",
-          text: `${model.id}:${request.messages.length}:${options.http === undefined}`,
+          text: `${model.id}:${request.messages.length}`,
         }),
         StreamEvent.finish({ reason: "stop" }),
       ),
@@ -181,19 +187,46 @@ describe("Api.make", () => {
         Effect.provide(dynamicResponse(() => Effect.die("custom APIs send no HTTP"))),
       )
       expect(Array.from(events)).toEqual([
-        StreamEvent.textDelta({ id: "text-0", text: "echo-1:1:true" }),
+        StreamEvent.textDelta({ id: "text-0", text: "echo-1:1" }),
         StreamEvent.finish({ reason: "stop" }),
       ])
     }),
   )
 
-  it.effect("forwards the caller's HTTP middleware", () =>
+  it.effect("sends the function's HTTP through the executor with the caller's middleware", () =>
     Effect.gen(function* () {
-      const events = yield* AI.stream(ai.request({ model, prompt: "hi" }), { http: (execute) => execute }).pipe(
+      const calls: Array<Call> = []
+      const fetching = Api.bind(
+        Api.make({
+          name: "fetching",
+          kind: "language",
+          stream: (_request, _model, options) =>
+            Stream.unwrap(
+              options.execute(HttpClientRequest.get("https://custom.test/v1/answer")).pipe(
+                Effect.flatMap((response) => response.text),
+                Effect.orDie,
+                Effect.map((text) =>
+                  Stream.make(StreamEvent.textDelta({ id: "text-0", text }), StreamEvent.finish({ reason: "stop" })),
+                ),
+              ),
+            ),
+        }),
+        { provider: "local", diagnosticID: "local-fetching" },
+      ).model({ id: "m" })
+      const events = yield* AI.stream(ai.request({ model: fetching, prompt: "hi" }), {
+        http: (request, handler) => handler(HttpClientRequest.setHeader(request, "x-middleware", "applied")),
+      }).pipe(
         Stream.runCollect,
-        Effect.provide(dynamicResponse(() => Effect.die("custom APIs send no HTTP"))),
+        Effect.provide(
+          dynamicResponse((input) =>
+            observe(calls, input).pipe(
+              Effect.map(({ call }) => input.respond(call.headers.get("x-middleware") ?? "missing")),
+            ),
+          ),
+        ),
       )
-      expect(Array.from(events)[0]).toMatchObject({ text: "echo-1:1:false" })
+      expect(calls.map((call) => call.url)).toEqual(["https://custom.test/v1/answer"])
+      expect(Array.from(events)[0]).toMatchObject({ text: "applied" })
     }),
   )
 
