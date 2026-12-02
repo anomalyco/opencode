@@ -427,7 +427,110 @@ export const layer = (options?: Options) =>
       return Service.of({
         resumeSuspendedSessions: Effect.gen(function* () {
           const active = yield* execution.active
-          const pending = yield* jobs.pendingBackground
+          const allPending = yield* jobs.pendingBackground
+          // Dead Code Mode workers (closed or orphaned unclosed workers with no surviving script) and their
+          // descendants: drop their orphaned jobs, stop any daemon shells they left running, release their claims,
+          // and persist `closed: true` on orphaned workers.
+          const orphanedWorkers = new Map<SessionSchema.ID, SessionSchema.Info>()
+          const deadWorkerCache = new Map<SessionSchema.ID, boolean>()
+          const isDeadWorkerTree = Effect.fnUntraced(function* (
+            sessionID: SessionSchema.ID,
+          ): Effect.fn.Return<boolean> {
+            const path: Array<SessionSchema.ID> = []
+            const seen = new Set<SessionSchema.ID>()
+            let current: SessionSchema.ID | undefined = sessionID
+            let dead = false
+            while (current !== undefined) {
+              const cached = deadWorkerCache.get(current)
+              if (cached !== undefined) {
+                dead = cached
+                break
+              }
+              if (seen.has(current)) break
+              seen.add(current)
+              path.push(current)
+              const session: SessionSchema.Info | undefined = yield* store.get(current)
+              if (!session) break
+              const marker = CodeModeAgents.sessionMarker(session.id, session.metadata)
+              if (marker !== undefined) {
+                if (marker.closed === true) {
+                  dead = true
+                  break
+                }
+                if (!active.has(session.id) && !CodeModeAgents.isOpenWorker(session.id)) {
+                  orphanedWorkers.set(session.id, session)
+                  dead = true
+                  break
+                }
+              }
+              current = session.parentID
+            }
+            for (const id of path) deadWorkerCache.set(id, dead)
+            return dead
+          })
+          const pending: Job.Background[] = []
+          for (const background of allPending) {
+            const recovery = background.recovery
+            const owner = recovery.kind === "subagent" ? recovery.parentSessionID : recovery.sessionID
+            const dead =
+              (yield* isDeadWorkerTree(owner)) ||
+              (recovery.kind === "subagent" && (yield* isDeadWorkerTree(recovery.childSessionID)))
+            if (!dead) {
+              pending.push(background)
+              continue
+            }
+            if (recovery.kind === "shell" && background.status === "running") {
+              const shell = yield* shellOf(recovery.sessionID)
+              if (shell && Schema.is(ID)(recovery.shellID)) {
+                yield* shell.stop(recovery.shellID, "killed").pipe(Effect.ignore)
+              }
+            }
+            if (recovery.kind === "subagent" && !active.has(recovery.childSessionID)) {
+              yield* store.release(recovery.childSessionID)
+            }
+            yield* jobs.completeBackground(background.notificationID)
+          }
+          for (const sessionID of yield* store.listSuspended()) {
+            if (active.has(sessionID) || !(yield* isDeadWorkerTree(sessionID))) continue
+            const calls = (yield* SessionHistory.incompleteAssistants(db, sessionID).pipe(
+              Effect.orElseSucceed(() => []),
+            )).flatMap((message) =>
+              message.type === "assistant"
+                ? message.content.flatMap((part) =>
+                    part.type === "tool" && part.name === ShellTool.name && part.state.status === "running"
+                      ? [{ assistantMessageID: message.id, part }]
+                      : [],
+                  )
+                : [],
+            )
+            const shell = calls.length > 0 ? yield* shellOf(sessionID) : undefined
+            if (shell) {
+              yield* Effect.forEach(
+                calls,
+                (call) =>
+                  shell
+                    .byToolCall({ sessionID, assistantMessageID: call.assistantMessageID, callID: call.part.id })
+                    .pipe(
+                      Effect.flatMap((info) =>
+                        info ? shell.stop(info.id, "killed").pipe(Effect.ignore) : Effect.void,
+                      ),
+                    ),
+                { discard: true },
+              )
+            }
+            yield* store.release(sessionID)
+          }
+          for (const session of orphanedWorkers.values()) {
+            yield* sessions
+              .setMetadata({
+                sessionID: session.id,
+                metadata: {
+                  ...(session.metadata ?? {}),
+                  [CodeModeAgents.METADATA_KEY]: { childID: session.id, structured: false, closed: true },
+                },
+              })
+              .pipe(Effect.catchTag("Session.NotFoundError", () => Effect.void))
+          }
           const children = new Set(
             pending.flatMap((background) =>
               background.status === "running" && background.recovery.kind === "subagent"
@@ -525,7 +628,11 @@ export const layer = (options?: Options) =>
               // Code Mode scripts do not suspend/resume yet, so an agent() child whose script died on restart has
               // nobody awaiting it; release its claim instead of reviving an orphan run.
               const session = yield* store.get(sessionID)
-              if (session && CodeModeAgents.sessionMarker(session.id, session.metadata) !== undefined) {
+              if (
+                session &&
+                CodeModeAgents.sessionMarker(session.id, session.metadata) !== undefined &&
+                !CodeModeAgents.isOpenWorker(session.id)
+              ) {
                 suspended.delete(sessionID)
                 yield* store.release(sessionID)
                 return false

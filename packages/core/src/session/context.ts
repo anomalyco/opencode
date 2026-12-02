@@ -215,7 +215,10 @@ const layer = Layer.effect(
         // the date and environment, which vary by day and directory.
         instructions: Instructions.combine([
           CodeModeInstructions.make(tools.codeModeCatalog),
-          CodeModeAgents.instructions(codeModeAgents && tools.codeModeCatalog !== undefined),
+          CodeModeAgents.instructions(
+            codeModeAgents && tools.codeModeCatalog !== undefined,
+            !Permission.Policy.isActionDenied(policy, "subagent"),
+          ),
           loaded.mcp,
           loaded.references,
           loaded.skills,
