@@ -2,25 +2,25 @@
   "generated_at": "2026-12-03",
   "upstream_repo": "anomalyco/opencode",
   "upstream_reference_base": "f6e0c2d0833ffe772035f221fed923e1cd5fb408",
-  "upstream_head": "a09228373ac52b44f54332e8f24555aaec31595b",
+  "upstream_head": "1aeddc0dbcdb8956e1f7920b9186f715357011be",
   "upstream_pre_window_base": "3751be8138ebcf33343eb3f3d011b32fc814103c",
   "rune_desktop_repo": "anomalyco/opencode-rune",
-  "rune_desktop_head": "840c89f434",
-  "post_1114_commit_count": 1122,
-  "post_1114_in_ledger": 407,
-  "post_1114_skipped": 715,
+  "rune_desktop_head": "bcd7deea3d",
+  "post_1114_commit_count": 1125,
+  "post_1114_in_ledger": 408,
+  "post_1114_skipped": 717,
   "post_1114_skipped_breakdown": {
     "test-only": 48,
     "ci-bench-deps": 40,
     "docs-site-data": 121,
-    "tui-only": 40,
+    "tui-only": 41,
     "cli-acp-only": 31,
-    "server-core-ai-codemode-internal": 435
+    "server-core-ai-codemode-internal": 436
   },
   "pre_1114_carryover_rows": 15,
-  "total_ledger_rows": 428,
+  "total_ledger_rows": 429,
   "status_counts": {
-    "have it": 315,
+    "have it": 316,
     "not applicable": 111,
     "differs on purpose": 1,
     "partly": 1,
@@ -11044,6 +11044,40 @@
         "features/switcher/src/entries.rs"
       ],
       "status_evidence": "PR #2197 (dev ef8cc81fde) adds parse_session_id (raw ses_... and @session:ses_...), skips debounce on exact session IDs, enables cross-server session search in SwitcherMode::All, matches sessions by ID substring, and surfaces exact archived/subagent IDs.",
+      "depends_on": "none",
+      "risks": "none",
+      "workstream": "UPSTREAM"
+    },
+    {
+      "id": "UP-408",
+      "window": "post-1120",
+      "pr": 67833,
+      "sha": "0fb65506f4",
+      "title": "refactor(core): keep message tokens context-sized and drop contextTokens field",
+      "merged": "2026-12-02",
+      "packages": [
+        "core",
+        "schema",
+        "protocol",
+        "client"
+      ],
+      "main_files": [
+        "packages/client/src/effect/api/api.ts",
+        "packages/client/src/promise/generated/types.ts",
+        "packages/client/src/solid/data.ts",
+        "packages/schema/src/session-message.ts",
+        "packages/schema/src/session-event.ts"
+      ],
+      "summary": "Keeps assistant message tokens context-sized directly and removes the separate contextTokens field from SessionMessage.Assistant, SessionStepEnded, SessionStepFailed, and client transcript state.",
+      "size": "XS",
+      "status": "have it",
+      "rune_files": [
+        "crates/opencode-kit/src/model/mod.rs",
+        "crates/opencode-kit/src/model/parse.rs",
+        "crates/opencode-kit/src/model/transcript.rs",
+        "crates/opencode-kit/src/model/preview.rs"
+      ],
+      "status_evidence": "PR #2209 (dev bcd7deea3d) drops Assistant::context_tokens and Tokens::parse_context_tokens from opencode-kit model/parse/transcript/preview and bumps preview::VERSION from 3 to 4.",
       "depends_on": "none",
       "risks": "none",
       "workstream": "UPSTREAM"
