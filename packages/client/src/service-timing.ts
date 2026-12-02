@@ -1,6 +1,7 @@
 export type EnsureTiming = {
   readonly pollInterval: number
   readonly requestTimeout: number
+  readonly unresponsiveAfter: number
   readonly spawnDelay: number
   readonly maxSpawnDelay: number
   readonly promiseTimeout: number
@@ -16,6 +17,9 @@ const timings = new WeakMap<object, EnsureTiming>()
 export const defaultEnsureTiming: EnsureTiming = {
   pollInterval: 25,
   requestTimeout: 2_000,
+  // A busy, booting or just-resumed service can miss many probes while healthy, and replacing it
+  // loses every running session, so a live owner must stay silent this long before it is replaced.
+  unresponsiveAfter: 30_000,
   spawnDelay: 5_000,
   maxSpawnDelay: 30_000,
   promiseTimeout: 120_000,

@@ -195,11 +195,42 @@ test("evicts an unresponsive registered service before starting its replacement"
   const replacement = await Bun.file(registration).json()
   fixture.track(replacement.pid)
 
-  expect((await Bun.file(registration + ".requests").text()).trim().split("\n")).toHaveLength(3)
   expect(await existing.exited).toBe(stoppedExitCode)
   expect(replacement.pid).not.toBe(original.pid)
   expect(endpoint.url).toBe(replacement.url)
   expect(await status(endpoint.url)).toMatchObject({ version: "test", pid: replacement.pid })
+})
+
+test("keeps a live registered service that answers again within the unresponsive window", async () => {
+  await using fixture = await serviceFixture()
+  const registration = fixture.registration
+  const existing = fixture.spawn("recovering")
+  await fixture.waitForFile()
+  const original = await Bun.file(registration).json()
+
+  const starts: EnsureReason[] = []
+  const pending = run(
+    ensure(
+      {
+        file: registration,
+        version: "test",
+        command: fixture.command("delayed", "10"),
+        onStart: (reason) => starts.push(reason),
+      },
+      { unresponsiveAfter: 2_000 },
+    ),
+  )
+  // Three timed-out probes used to be enough to replace the service.
+  await fixture.waitForRequests(4)
+  await writeFile(registration + ".recover", "")
+  const endpoint = await pending
+
+  expect(endpoint.url).toBe(original.url)
+  expect(await Bun.file(registration).json()).toEqual(original)
+  expect(existing.exitCode).toBeNull()
+  expect(await fixture.signal()).toBeUndefined()
+  expect(starts).toEqual([])
+  expect(await fixture.starts()).toEqual([])
 })
 
 test("signals an unresponsive registered service process", async () => {
