@@ -10,6 +10,7 @@
         "typescript": "catalog:",
       },
       "devDependencies": {
+        "@anomaly/tear": "catalog:",
         "@ast-grep/cli": "0.44.0",
         "@hona/strobe": "catalog:",
         "@opencode/client": "workspace:*",
@@ -1066,6 +1067,8 @@
     "solid-js": "catalog:",
   },
   "catalog": {
+    "@anomaly/tear": "0.1.0",
+    "@anomaly/tear-browser": "0.1.0",
     "@cloudflare/workers-types": "4.20251008.0",
     "@corvu/drawer": "0.2.4",
     "@effect/opentelemetry": "4.1.0",
@@ -1140,6 +1143,20 @@
     "@ai-sdk/provider-utils": ["@ai-sdk/provider-utils@4.0.23", "", { "dependencies": { "@ai-sdk/provider": "3.0.8", "@standard-schema/spec": "^1.1.0", "eventsource-parser": "^3.0.6" }, "peerDependencies": { "zod": "^3.25.76 || ^4.1.8" } }, "sha512-z8GlDaCmRSDlqkMF2f4/RFgWxdarvIbyuk+m6WXT1LYgsnGiXRJGTD2Z1+SDl3LqtFuRtGX1aghYvQLoHL/9pg=="],
 
     "@ampproject/remapping": ["@ampproject/remapping@2.3.0", "", { "dependencies": { "@jridgewell/gen-mapping": "^0.3.5", "@jridgewell/trace-mapping": "^0.3.24" } }, "sha512-30iZtAPgz+LTIYoeivqYo853f02jBYSd5uGnGpkFV0M3xOt9aN73erkgYAmZU43x4VfqcnLxW9Kpg3R5LC4YYw=="],
+
+    "@anomaly/tear": ["@anomaly/tear@0.1.0", "", { "optionalDependencies": { "@anomaly/tear-cli-darwin-arm64": "0.1.0", "@anomaly/tear-cli-darwin-x64": "0.1.0", "@anomaly/tear-cli-linux-arm64": "0.1.0", "@anomaly/tear-cli-linux-x64": "0.1.0", "@anomaly/tear-cli-win32-arm64": "0.1.0", "@anomaly/tear-cli-win32-x64": "0.1.0" }, "peerDependencies": { "@jest/globals": ">=29.0.0", "effect": "^4.0.0", "jest": ">=29.0.0", "jest-environment-node": ">=29.0.0", "jest-runner": ">=29.0.0", "typescript": ">=5.0.0", "vitest": ">=5.0.0" }, "optionalPeers": ["@jest/globals", "effect", "jest", "jest-environment-node", "jest-runner", "typescript", "vitest"], "bin": { "tear": "bin/tear.mjs" } }, "sha512-gke/88UP3jlT1EPbHA1GmS0JBDw3pmvoaimo94hWa0Avrax8gKuYu3wmCPJuSoX3IEoMZRZ2cBwA8e9BUPG7AA=="],
+
+    "@anomaly/tear-cli-darwin-arm64": ["@anomaly/tear-cli-darwin-arm64@0.1.0", "", { "os": "darwin", "cpu": "arm64" }, "sha512-F8+8Q9Sp6lMbUjgp7+fLamTpRf7L/RHKCjyGYkXNm1OZmnLV840TY/je90mcsMHkWeuFYI1qfa+QkihI7CGdBw=="],
+
+    "@anomaly/tear-cli-darwin-x64": ["@anomaly/tear-cli-darwin-x64@0.1.0", "", { "os": "darwin", "cpu": "x64" }, "sha512-ngk6Q/ZvupYYmL8rR8wOU1QnHi32HdREKUTM6JIBl7NweyGSZ1Hqd6OX7zkaRApJA4F0TImYEDhMsa/x39XahA=="],
+
+    "@anomaly/tear-cli-linux-arm64": ["@anomaly/tear-cli-linux-arm64@0.1.0", "", { "os": "linux", "cpu": "arm64", "libc": "glibc" }, "sha512-0fnQKW8seajle0Utjtya4E7UHsh60bvc6MN0+vNkSGeAEXgZ9JEMOXCH2cMZP07Zo54tnCyQzMrwTuS6DDkxiw=="],
+
+    "@anomaly/tear-cli-linux-x64": ["@anomaly/tear-cli-linux-x64@0.1.0", "", { "os": "linux", "cpu": "x64", "libc": "glibc" }, "sha512-t0oAHtoO/4dEkTTVHA5MVhFkyz+ZOUc/rdEqhs/42e3ZmpRlmP3g5KTfAqqe+qpiDrpEeCET3BbE5STinqeO5w=="],
+
+    "@anomaly/tear-cli-win32-arm64": ["@anomaly/tear-cli-win32-arm64@0.1.0", "", { "os": "win32", "cpu": "arm64" }, "sha512-TSw4cFa5Hwt9lKyxqdi2Qt+SYeAutIZM6e6DuIk2vfhGpcJepK/4Bm9Ub7N088yZ9F8n+tltNYS0nFdtimQ25g=="],
+
+    "@anomaly/tear-cli-win32-x64": ["@anomaly/tear-cli-win32-x64@0.1.0", "", { "os": "win32", "cpu": "x64" }, "sha512-C1Y1kvkm+ovpg1zy2+t8SqQX0hK3TB8/8n1U83J3qE34oURDAgroYsQSuF/H5AMgi0aHa4sDv7r5m7pVc91iPA=="],
 
     "@anthropic-ai/claude-agent-sdk": ["@anthropic-ai/claude-agent-sdk@0.3.301", "", { "optionalDependencies": { "@anthropic-ai/claude-agent-sdk-darwin-arm64": "0.3.301", "@anthropic-ai/claude-agent-sdk-darwin-x64": "0.3.301", "@anthropic-ai/claude-agent-sdk-linux-arm64": "0.3.301", "@anthropic-ai/claude-agent-sdk-linux-arm64-musl": "0.3.301", "@anthropic-ai/claude-agent-sdk-linux-x64": "0.3.301", "@anthropic-ai/claude-agent-sdk-linux-x64-musl": "0.3.301", "@anthropic-ai/claude-agent-sdk-win32-arm64": "0.3.301", "@anthropic-ai/claude-agent-sdk-win32-x64": "0.3.301" }, "peerDependencies": { "@anthropic-ai/sdk": ">=0.93.0", "@modelcontextprotocol/sdk": "^1.29.0", "zod": "^4.0.0" } }, "sha512-mAe4zIFRL9BejcFHQVc+D0gxrMR/7mDt5GgdekfWB2DNWZebHoeGhgP2R3rZ/BcEZnW10nSGV2IwWyywwZw83Q=="],
 
