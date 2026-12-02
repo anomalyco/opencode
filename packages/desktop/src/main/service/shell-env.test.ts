@@ -16,6 +16,15 @@ describe("shell env", () => {
     })
   })
 
+  test("parseShellEnv ignores login shell output before the env entries", () => {
+    const motd = "Welcome\n\x1b]8;id=1;https://example.com/\x1b\\docs\x1b]8;;\x1b\\\n"
+    expect(parseShellEnv(Buffer.from(`${motd}__OPENCODE_SHELL_ENV__\nSHELL=/bin/bash\0PATH=/usr/bin\0`))).toEqual({
+      SHELL: "/bin/bash",
+      PATH: "/usr/bin",
+    })
+    expect(parseShellEnv(Buffer.from(`${motd}SHELL=/bin/bash\0PATH=/usr/bin\0`))).toEqual({ PATH: "/usr/bin" })
+  })
+
   test("resolveUserShell falls back to the login shell before /bin/sh", () => {
     expect(resolveUserShell("/custom/env-shell", "/bin/zsh")).toBe("/custom/env-shell")
     expect(resolveUserShell(undefined, "/bin/zsh")).toBe("/bin/zsh")
