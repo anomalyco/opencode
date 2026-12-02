@@ -551,7 +551,7 @@ impl App {
     }
 
     pub fn session(&self, id: &str) -> Option<&SessionInfo> {
-        if self.sessions.len() >= 512 {
+        if self.sessions.len() >= session_catalog::THRESHOLD {
             return self
                 .kernel
                 .slots

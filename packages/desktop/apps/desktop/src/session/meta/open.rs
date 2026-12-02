@@ -92,7 +92,9 @@ impl App {
         crate::session_state::opened(self, id, tx);
         // Its own draft is in the composer on the first frame.
         let _ = self.show_draft();
-        let root = self.root_of(id).to_owned();
+        // Use `page_tab::root_of` so a restored subagent route keeps its held root tab before its
+        // `SessionInfo` lands from `Request::Lookup`, rather than spawning a tab for the child id.
+        let root = crate::launch::saved::page_tab::root_of(self, id).to_owned();
         // As in Desktop, you can type straight away, handing focus on from whatever control held it
         // when the session opened (including a titlebar button or side panel via a tab shortcut,
         // `session/composer/focus.tsx` #64418/#64504). A subagent's page waits for a click into its
@@ -151,6 +153,7 @@ impl App {
     /// once for all its windows (`App::apply_shared`).
     pub(crate) fn resync_shared(&mut self) {
         self.refresh_recent();
+        crate::inbox_model::reset_archived(self);
         self.forget_refreshed_worktrees();
         crate::reconnect::request_active(self, true);
         let Source::Live { requests: Some(r), .. } = &*self.source else { return };

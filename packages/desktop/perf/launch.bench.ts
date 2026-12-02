@@ -58,7 +58,7 @@ async function server(shape: Shape) {
   for (let i = 0; i < 150 && !(await up(shape)); i++) await Bun.sleep(100)
   if (!(await up(shape))) throw new Error(`the fixture server for ${shape} did not answer at ${serverUrl(shape)}`)
   // Its lists built before a timed launch reads them.
-  for (let i = 0; i < 3; i++) await fetch(`${serverUrl(shape)}/api/session?limit=120`).then((r) => r.arrayBuffer()).catch(() => {})
+  for (let i = 0; i < 3; i++) await fetch(`${serverUrl(shape)}/api/session?parentID=null&archived=false&order=desc&limit=500`).then((r) => r.arrayBuffer()).catch(() => {})
 }
 
 type Before = { case: string; target: string; home: string | null; env: Record<string, string> | null; exe: string | null }

@@ -492,27 +492,27 @@ pub(crate) struct Archive {
 /// One-shot fetch of the newest archived root sessions (`ARCHIVED_LIMIT`): mirrors [`Branches`]'s
 /// bounded backoff retries (`BRANCH_RETRY_LIMIT`) on failure before resting as `Failed`.
 #[derive(Default)]
-enum ArchivedFetch { #[default] Idle, Loading { failures: u32, landed: ArchivedSlot }, Retrying { failures: u32, due: f64 }, Loaded, Failed }
-enum ArchivedEvent { Poll { now: f64 }, Landed { result: Result<Vec<SessionInfo>, ()>, now: f64 }, SpawnFailed }
-enum ArchivedEffect { Spawn(ArchivedSlot), WakeAfter(Duration), Loaded(Vec<SessionInfo>) }
+enum ArchivedFetch { #[default] Idle, Loading { failures: u32, started_ms: i64, landed: ArchivedSlot }, Retrying { failures: u32, due: f64 }, Loaded, Failed }
+enum ArchivedEvent { Poll { now: f64, now_ms: i64 }, Landed { result: Result<Vec<SessionInfo>, ()>, now: f64 }, SpawnFailed, Reset }
+enum ArchivedEffect { Spawn(ArchivedSlot), WakeAfter(Duration), Loaded { list: Vec<SessionInfo>, started_ms: i64 } }
 
 impl ArchivedFetch {
-    fn begin(&mut self, failures: u32) -> Option<ArchivedEffect> {
+    fn begin(&mut self, failures: u32, started_ms: i64) -> Option<ArchivedEffect> {
         let slot: ArchivedSlot = Arc::new(Mutex::new(None));
-        *self = Self::Loading { failures, landed: Arc::clone(&slot) };
+        *self = Self::Loading { failures, started_ms, landed: Arc::clone(&slot) };
         Some(ArchivedEffect::Spawn(slot))
     }
 
     fn step(&mut self, event: ArchivedEvent) -> Option<ArchivedEffect> {
         match (std::mem::take(self), event) {
-            (Self::Idle, ArchivedEvent::Poll { .. }) => self.begin(0),
-            (Self::Retrying { failures, due }, ArchivedEvent::Poll { now }) if due <= now + 1e-9 => self.begin(failures),
-            (Self::Retrying { failures, due }, ArchivedEvent::Poll { now }) => {
+            (Self::Idle, ArchivedEvent::Poll { now_ms, .. }) => self.begin(0, now_ms),
+            (Self::Retrying { failures, due }, ArchivedEvent::Poll { now, now_ms }) if due <= now + 1e-9 => self.begin(failures, now_ms),
+            (Self::Retrying { failures, due }, ArchivedEvent::Poll { now, .. }) => {
                 *self = Self::Retrying { failures, due };
                 Some(ArchivedEffect::WakeAfter(Duration::from_secs_f64((due - now).max(0.0))))
             }
-            (Self::Loading { failures, .. }, ArchivedEvent::Landed { result, now }) => match result {
-                Ok(list) => { *self = Self::Loaded; Some(ArchivedEffect::Loaded(list)) }
+            (Self::Loading { failures, started_ms, .. }, ArchivedEvent::Landed { result, now }) => match result {
+                Ok(list) => { *self = Self::Loaded; Some(ArchivedEffect::Loaded { list, started_ms }) }
                 Err(()) if failures >= BRANCH_RETRY_LIMIT => { *self = Self::Failed; None }
                 Err(()) => {
                     let delay = (BRANCH_RETRY_DELAY * f64::from(1u32 << failures)).min(BRANCH_RETRY_MAX_DELAY);
@@ -520,7 +520,7 @@ impl ArchivedFetch {
                     Some(ArchivedEffect::WakeAfter(Duration::from_secs_f64(delay)))
                 }
             },
-            (Self::Loading { failures: 0, .. }, ArchivedEvent::SpawnFailed) => { *self = Self::Idle; None }
+            (Self::Loading { failures: 0, .. }, ArchivedEvent::SpawnFailed) | (_, ArchivedEvent::Reset) => { *self = Self::Idle; None }
             (Self::Loading { failures, .. }, ArchivedEvent::SpawnFailed) => { *self = Self::Retrying { failures, due: 0.0 }; None }
             (state, _) => { *self = state; None }
         }
@@ -606,14 +606,13 @@ pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
     };
     if s.tab_layout() != TabLayout::Inbox {
         rune::Tracked::untracked(&s.sidebar_inbox).tick_wake.set(TickWake::Idle);
-        if draft_dir.is_none() && hovered.is_none() && revealed.is_empty() {
-            return false;
-        }
+        let archived = needs_archived(s) && load_archived(s, now, tx);
+        if draft_dir.is_none() && hovered.is_none() && revealed.is_empty() { return archived; }
         let server = crate::servers::runtime::active(s).clone();
         s.sidebar_inbox.branches.enqueue_draft(&server, draft_dir);
         s.sidebar_inbox.branches.observe(&server, hovered.into_iter().chain(revealed));
         let waker = (*s.waker).clone();
-        return s.sidebar_inbox.branches.poll(&server, &s.source, waker.as_ref(), now, tx);
+        return archived | s.sidebar_inbox.branches.poll(&server, &s.source, waker.as_ref(), now, tx);
     }
     // A working root's pending requests load in `session_status::poll`, so a run waiting on a
     // person shows in Needs attention rather than Working (`inbox-settle-machine`).
@@ -674,10 +673,11 @@ fn load_archived(s: &mut App, now: f64, tx: &mut Tx) -> bool {
     if let Some(result) = landed {
         let archive = s.sidebar_inbox.archives.entry(here).or_default();
         return match archive.fetch.step(ArchivedEvent::Landed { result, now }) {
-            Some(ArchivedEffect::Loaded(list)) => {
-                // What was archived here while the read ran stays, ahead of what it read.
-                let read: Vec<SessionInfo> = list.into_iter().filter(|r| !archive.list.iter().any(|a| a.id == r.id)).collect();
-                archive.list.extend(read);
+            Some(ArchivedEffect::Loaded { list, started_ms }) => {
+                // Keep sessions archived locally while the read ran ahead of the fresh server page.
+                let mut next: Vec<SessionInfo> = archive.list.drain(..).filter(|a| a.archived.is_some_and(|t| t >= started_ms) && !list.iter().any(|r| r.id == a.id)).collect();
+                next.extend(list);
+                archive.list = next;
                 true
             }
             Some(ArchivedEffect::WakeAfter(after)) => { tx.wake_after(after); false }
@@ -686,10 +686,9 @@ fn load_archived(s: &mut App, now: f64, tx: &mut Tx) -> bool {
     }
     if resting { return false; }
     let Source::Live { server, .. } = &*s.source else { return false };
-    let server = server.clone();
-    let wake = (*s.waker).clone();
+    let (server, wake, now_ms) = (server.clone(), (*s.waker).clone(), *s.now_ms);
     let archive = s.sidebar_inbox.archives.entry(here).or_default();
-    match archive.fetch.step(ArchivedEvent::Poll { now }) {
+    match archive.fetch.step(ArchivedEvent::Poll { now, now_ms }) {
         Some(ArchivedEffect::Spawn(slot)) => {
             if rune::task::spawn("inbox-archived", move || {
                 let result = server.get("/api/session?parentID=null&archived=true&limit=50").map(|v| opencode_kit::model::parse_sessions(&v)).map_err(|_| ());
@@ -703,13 +702,14 @@ fn load_archived(s: &mut App, now: f64, tx: &mut Tx) -> bool {
     false
 }
 
-/// The runtime is about to leave the server the window is checked out on: while the inbox shows,
-/// its root sessions' rows, for while the window works against another server. Their folders'
-/// branches load on that server (its own `Branches`, which its half keeps).
+fn needs_archived(s: &App) -> bool { s.tab_layout() == TabLayout::Inbox || (s.settings.new_navigation_enabled() && s.settings.new_navigation.archived) }
+pub(crate) fn reset_archived(s: &mut App) {
+    let here = crate::servers::runtime::active(s).clone();
+    if let Some(a) = s.sidebar_inbox.archives.get_mut(&here) { a.fetch.step(ArchivedEvent::Reset); }
+}
+/// Snapshots this server's Inbox rows before leaving checkout, for multi-server Inbox rendering.
 pub fn snap(s: &mut App) {
-    if s.tab_layout() != TabLayout::Inbox {
-        return;
-    }
+    if s.tab_layout() != TabLayout::Inbox { return; }
     let key = crate::servers::runtime::active(s).clone();
     let mut rows: Vec<Row> = s
         .sessions
@@ -746,14 +746,14 @@ pub fn snap(s: &mut App) {
     s.sidebar_inbox.servers.sort_by_key(|(k, _)| order.iter().position(|o| o == k));
 }
 
-/// `runtime::poll`, for a server the window isn't checked out on: its rows' branches load.
+/// `runtime::poll`, for a server the window isn't checked out on: branches and archived roots load.
 pub fn poll_branches(s: &mut App, now: f64, tx: &mut Tx) -> bool {
-    if s.tab_layout() != TabLayout::Inbox {
-        return false;
-    }
+    let archived = needs_archived(s) && load_archived(s, now, tx);
+    if archived { snap(s); }
+    if s.tab_layout() != TabLayout::Inbox { return archived; }
     let server = crate::servers::runtime::active(s).clone();
     let waker = (*s.waker).clone();
-    s.sidebar_inbox.branches.poll(&server, &s.source, waker.as_ref(), now, tx)
+    archived | s.sidebar_inbox.branches.poll(&server, &s.source, waker.as_ref(), now, tx)
 }
 
 /// The age beside a row: "now" under a minute ("12s" while working), then m, h, d.

@@ -31,8 +31,8 @@ use crate::App;
 const GLOBAL: &str = "opencode.global.dat";
 const KEY: &str = "rune.launch.list";
 const VERSION: u64 = 1;
-/// More root sessions than a first screen lists (the sidebar's Recent shows 30).
-const SESSIONS: usize = 60;
+/// Matches Home's visible root session cap (`HOME_SESSION_LIMIT = 64`, `packages/app/src/home/sessions/index.ts`).
+const SESSIONS: usize = crate::home_search::HOME_SESSION_LIMIT;
 /// A project's icon is kept when it is this small (a data URL of a favicon): a larger one comes
 /// back with the server's answer, over the letter avatar.
 const ICON_MAX: usize = 4096;

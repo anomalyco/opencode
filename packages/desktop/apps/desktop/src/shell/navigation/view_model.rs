@@ -635,9 +635,12 @@ pub fn collect_input(s: &App) -> ViewInput {
         .map(|e| NavServer { key: e.key(), name: crate::servers::registry::label(&e.conn) })
         .collect();
     let projects: Vec<NavProject> = s.projects.iter().map(|p| NavProject { server: here.clone(), id: p.id.clone(), name: p.name.clone() }).collect();
+    // Chain the separately loaded archived roots (`inbox_archived()`) so New Navigation's
+    // "Show archived" section stays populated with `archived=false` on `SESSION_INDEX_PATH`.
     let sessions: Vec<NavSession> = s
         .sessions
         .iter()
+        .chain(s.inbox_archived().iter().filter(|a| s.session(&a.id).is_none()))
         .filter(|info| !crate::view::is_automation(&info.title))
         .map(|info| {
             let key = nav_key(&here, &info.id);

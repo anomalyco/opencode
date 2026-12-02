@@ -276,7 +276,19 @@ fn reply(s: &mut App, m: Incoming, tx: &mut Tx) -> bool {
                 session_view::jump::settle(s, tx);
             }
         }
-        Incoming::LookupMissing(id) => return s.start_lookup_missing(&id, tx),
+        Incoming::LookupMissing(id) => {
+            if s.start_lookup_missing(&id, tx) {
+                return true;
+            }
+            // A restored or `--session` route verified via `Request::Lookup` returned 404: fall back to Home.
+            let here = crate::servers::runtime::active(s);
+            if s.route == Route::here(id.clone()) && !s.tabs.iter().any(|t| !t.is_draft() && t.server == *here && t.id == id) {
+                s.launch.cold_transcript = None;
+                *s.route = Route::Home;
+                return true;
+            }
+            return false;
+        }
         Incoming::Inbox { session, items } => {
             if s.queue.starts.has(&session) {
                 s.promote_start(&session, None, tx);

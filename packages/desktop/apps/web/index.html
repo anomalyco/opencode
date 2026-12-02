@@ -208,14 +208,14 @@
       worker.postMessage({ module: compiled, lane, after });
     });
   }, () => {});
-  // The app's first reads (`launch.rs`'s FIRST_READS), asked for now, so the server answers while
-  // the module downloads; the app takes the answers up when it reads them with the same
-  // credential (`ureq_web::start_get`), and reads again otherwise.
+  // The app's first reads (`boot.rs`'s FIRST_READS; keep the session path in sync with
+  // `opencode_kit::client::SESSION_INDEX_PATH`), asked for now so the server answers while the
+  // module downloads; the app takes the answers up via `ureq_web::start_get`, or reads again.
   function startFirstReads() {
     const base = params.get('server').trim().replace(/\/+$/, '');
     const auth = password?.trim() ? `Basic ${btoa(String.fromCharCode(...new TextEncoder().encode(`opencode:${password.trim()}`)))}` : '';
     const headers = auth ? { Authorization: auth } : {};
-    const paths = ['/api/project', '/api/session?limit=120', '/api/model', '/api/agent', '/api/provider', '/api/session/active', '/api/config'];
+    const paths = ['/api/project', '/api/session?parentID=null&archived=false&order=desc&limit=500', '/api/model', '/api/agent', '/api/provider', '/api/session/active', '/api/config'];
     window.opencodeStarted = new Map(paths.map(path => {
       // Read whole as it comes: `done` holds the answer once it's in, so the app takes it at once
       // (`ureq_web::Started`), usually before its first frame.

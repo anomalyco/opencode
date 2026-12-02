@@ -14,8 +14,12 @@ use opencode_search::query::{Highlight, cycle};
 use rune::machine::{Attempt, Effects, Seq};
 use rune::{Key, KeyEvent, Latest, TextEdit, Tx, Waker};
 
-/// Home lists at most this many sessions (`HOME_SESSION_LIMIT`, `home/sessions/index.ts`).
+/// Home lists at most this many sessions (`HOME_SESSION_LIMIT`, `packages/app/src/home/sessions/index.ts`).
 pub const HOME_SESSION_LIMIT: usize = 64;
+
+/// Per-directory index limit (`HOME_SESSION_INDEX_LIMIT = HOME_SESSION_LIMIT + SESSION_RECENT_LIMIT`,
+/// `packages/app/src/home/sessions/index.ts:18`, `global-sync/types.ts:46`).
+pub const HOME_SESSION_INDEX_LIMIT: usize = HOME_SESSION_LIMIT + 50;
 
 /// `HOME_SESSION_LOOKUP_TIMEOUT_MS`.
 const LOOKUP_TIMEOUT: f64 = 10.0;

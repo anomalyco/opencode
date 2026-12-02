@@ -256,8 +256,15 @@ pub fn deferred() -> bool {
 }
 
 /// What [`First::fetch`] reads; the projects' answer says whether the server is OpenCode's.
-const FIRST_READS: [&str; 7] =
-    ["/api/project", "/api/session?limit=120", "/api/model", "/api/agent", "/api/provider", "/api/session/active", "/api/config"];
+const FIRST_READS: [&str; 7] = [
+    "/api/project",
+    opencode_kit::client::SESSION_INDEX_PATH,
+    "/api/model",
+    "/api/agent",
+    "/api/provider",
+    "/api/session/active",
+    "/api/config",
+];
 
 /// The page, as it starts: the browser asks for the first reads while the module starts and
 /// draws its first frame, and `on_ready`'s reads take up the answers.
@@ -646,14 +653,8 @@ impl App {
             Source::Fixture => None,
         };
         self.init_used_projects(saved_projects);
-        if let Route::Session { id, server } = &*self.route
-            && server == crate::servers::runtime::active(self)
-            && !self.tabs.iter().any(|t| t.id == *id)
-            && !self.sessions.iter().any(|s| s.id == *id)
-        {
-            self.launch.cold_transcript = None;
-            *self.route = Route::Home;
-        }
+        // Keep a restored Route::Session until `connect` verifies it via `Request::Lookup`
+        // (it may be a subagent, archived Inbox session, or older than 500 roots).
         self.sort_projects();
     }
 }
@@ -665,6 +666,18 @@ pub(super) fn connect(s: &mut App, tx: &mut Tx) {
     let mut missing: Vec<String> = s.running.iter().filter_map(|id| s.missing_ancestor(id)).collect();
     missing.sort();
     missing.dedup();
+    // Restored subagent, archived Inbox, or older routed session outside the active-root index:
+    // verify via `Lookup` so valid sessions load metadata/ancestors and 404s fall back to Home.
+    let routed_lookup = match &*s.route {
+        Route::Session { id, server }
+            if server == crate::servers::runtime::active(s)
+                && !s.tabs.iter().any(|t| !t.is_draft() && t.server == *server && t.id == *id)
+                && !s.sessions.iter().any(|x| x.id == *id) =>
+        {
+            Some(id.clone())
+        }
+        _ => None,
+    };
     s.set_media_fetch();
     if let (Source::Live { server, requests, writes, .. }, Some(waker)) = (&mut *s.source, (*s.waker).clone()) {
         s.pages.set(session_pages::Pages::live(server.clone(), waker.clone(), s.launch.early_page.take(), s.composer_ext.attach.store.image_cache()));
@@ -674,6 +687,9 @@ pub(super) fn connect(s: &mut App, tx: &mut Tx) {
         // Tabs for sessions past the listed page: their info, so marks and avatars resolve.
         for t in s.tabs.iter().filter(|t| !t.is_draft() && !s.sessions.iter().any(|x| x.id == t.id)) {
             r.send(Request::Info(t.id.clone())).ok();
+        }
+        if let Some(id) = routed_lookup {
+            r.send(Request::Lookup(id)).ok();
         }
         for id in missing {
             r.send(Request::Info(id)).ok();
@@ -714,6 +730,11 @@ pub(super) fn connect(s: &mut App, tx: &mut Tx) {
             .or_else(|| s.sessions.iter().find(|x| x.title.to_lowercase().contains(&q)))
             .map(|x| x.id.clone());
         if let Some(id) = found {
+            s.open(&id, tx);
+        } else if let Some(id) = crate::switcher::parse_session_id(&raw).map(str::to_owned) {
+            if let Source::Live { requests: Some(r), .. } = &*s.source {
+                r.send(Request::Lookup(id.clone())).ok();
+            }
             s.open(&id, tx);
         }
     }

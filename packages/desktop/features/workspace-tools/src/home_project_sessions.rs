@@ -1,7 +1,7 @@
 //! Scoped session fetch for Home's selected project (`packages/app/src/home/sessions/queries.ts:44-96`,
-//! `projectSessionsQuery`): quiet projects can be missing from the server-wide `/api/session?limit=120`
-//! index, so selecting a project on Home queries each checkout directory directly and merges the
-//! returned root sessions into the Home list.
+//! `projectSessionsQuery`): quiet projects can be missing from the bounded server-wide
+//! `/api/session?parentID=null&archived=false&order=desc&limit=500` index, so selecting a project on
+//! Home queries each checkout directory directly and merges the returned root sessions into the Home list.
 
 use opencode_kit::client::Server;
 use opencode_kit::model::{self, SessionInfo};
@@ -10,7 +10,7 @@ use opencode_search::query::percent_encode;
 use rune::machine::{Attempt, Effects, Seq};
 use rune::{Latest, Waker};
 
-use crate::home_search::HOME_SESSION_LIMIT;
+use crate::home_search::HOME_SESSION_INDEX_LIMIT;
 
 /// Cache key identifying one server + selected project checkout set.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -337,8 +337,10 @@ impl ProjectSessions {
                         let mut out = Vec::new();
                         let mut any_ok = false;
                         for dir in dirs {
+                            // Matches `projectSessionsQuery` (`packages/app/src/home/sessions/queries.ts:76-86`),
+                            // plus `archived=false` so archived sessions cannot crowd active ones out of the limit.
                             let path = format!(
-                                "/api/session?directory={}&parentID=null&limit={HOME_SESSION_LIMIT}&order=desc",
+                                "/api/session?directory={}&parentID=null&archived=false&limit={HOME_SESSION_INDEX_LIMIT}&order=desc",
                                 percent_encode(&dir),
                             );
                             if let Ok(v) = server.get(&path) {
