@@ -63,7 +63,7 @@ recorded.effect.with(
       expect(first.toolCalls).toMatchObject([{ name: "get_weather", input: { city: "Paris" } }])
       expect(first.finish.reason).toBe("tool-calls")
       expect(first.reasoning.length).toBeGreaterThan(0)
-      expect(first.events.some(StreamEvent.is.toolInputDelta)).toBe(true)
+      expect(first.events.some((event) => event.type === "tool-input-delta")).toBe(true)
       expectUsage(first)
       const continuation = {
         ...request,
@@ -112,5 +112,5 @@ recorded.effect.with(
 function expectUsage(response: LLMResponse) {
   expect(response.usage?.inputTokens).toBeGreaterThan(0)
   expect(response.usage?.outputTokens).toBeGreaterThan(0)
-  expect(response.events.filter(StreamEvent.is.finish)).toHaveLength(1)
+  expect(response.events.filter((event) => event.type === "finish")).toHaveLength(1)
 }

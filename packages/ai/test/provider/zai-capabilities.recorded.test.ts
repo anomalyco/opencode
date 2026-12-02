@@ -100,7 +100,7 @@ recorded.effect.with(
       )
       expect(response.text.toLowerCase()).toContain("jiggling restroom prison")
       expect(response.finish.reason).toBe("stop")
-      expect(response.events.filter(StreamEvent.is.finish)).toHaveLength(1)
+      expect(response.events.filter((event) => event.type === "finish")).toHaveLength(1)
     }),
   120_000,
 )

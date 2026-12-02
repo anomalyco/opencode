@@ -184,7 +184,7 @@ describe("fetch middleware", () => {
     })
     const deltas: Array<string> = []
     for await (const event of ai.stream(chat, { middleware: (request, next) => next(request) })) {
-      if (!StreamEvent.is.textDelta(event)) continue
+      if (event.type !== "text-delta") continue
       deltas.push(event.text)
       break
     }

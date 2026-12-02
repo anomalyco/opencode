@@ -51,7 +51,7 @@ for (const item of [
         const first = yield* generateResponse(request)
         expect(first.toolCalls).toMatchObject([{ name: "lookup_rate", input: { code: "ZEBRA" } }])
         expect(first.finish.reason).toBe("tool-calls")
-        expect(first.events.filter(StreamEvent.is.finish)).toHaveLength(1)
+        expect(first.events.filter((event) => event.type === "finish")).toHaveLength(1)
         const continuation = {
           ...request,
           toolChoice: { type: "none" },

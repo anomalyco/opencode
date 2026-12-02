@@ -101,7 +101,7 @@ for (const model of [
           ),
         )
         expect(response.finish.reason).toBe("length")
-        expect(response.events.filter(StreamEvent.is.textEnd)).toHaveLength(1)
+        expect(response.events.filter((event) => event.type === "text-end")).toHaveLength(1)
         const prepared = yield* compileRequest(
           ai.request({ model, messages: [response.message, Message.user("Continue")] }),
         )

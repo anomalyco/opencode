@@ -255,7 +255,7 @@ describe("llm constructors", () => {
     const streamedFromRequest = await Effect.runPromise(
       ai.stream(request).pipe(Stream.runCollect, Effect.provide(layer)),
     )
-    expect(Array.from(streamed).some(StreamEvent.is.textDelta)).toBe(true)
+    expect(Array.from(streamed).some((event) => event.type === "text-delta")).toBe(true)
     expect(streamedFromRequest).toEqual(streamed)
   })
 

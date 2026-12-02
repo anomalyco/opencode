@@ -175,7 +175,7 @@ responses.effect.with(
           maxTokens: 1024,
         }),
       )
-      const id = first.events.find(StreamEvent.is.finish)?.providerMetadata?.alibaba?.responseId
+      const id = first.events.find((event) => event.type === "finish")?.providerMetadata?.alibaba?.responseId
       expect(id).toBeString()
       if (typeof id !== "string") throw new Error("Missing Alibaba response ID")
       const second = yield* generateResponse(
@@ -213,7 +213,7 @@ responses.effect.with(
         ]),
       )
       expect(response.text.toLowerCase()).toContain("alibaba")
-      expect(response.events.some(StreamEvent.is.toolResult)).toBe(true)
+      expect(response.events.some((event) => event.type === "tool-result")).toBe(true)
       const replay = yield* compileRequest({
         ...request,
         messages: [...request.messages, response.message, Message.user("Summarize in one sentence.")],
@@ -247,7 +247,7 @@ responses.effect.with(
         expect.arrayContaining([expect.objectContaining({ name: "code_interpreter", providerExecuted: true })]),
       )
       expect(response.text).toContain("2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824")
-      expect(response.events.some(StreamEvent.is.toolResult)).toBe(true)
+      expect(response.events.some((event) => event.type === "tool-result")).toBe(true)
     }),
   180_000,
 )

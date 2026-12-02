@@ -52,7 +52,7 @@ for (const item of [
         ai.request({ model: item.model, prompt: "Reply exactly: OK", maxTokens: 64 }),
       )
       expect(response.text.trim()).toMatch(/^OK\.?$/)
-      expect(response.events.some(StreamEvent.is.textDelta)).toBe(true)
+      expect(response.events.some((event) => event.type === "text-delta")).toBe(true)
       expect(response.finish.reason).toBe("stop")
       expect(response.usage.outputTokens).toBeGreaterThan(0)
     }),

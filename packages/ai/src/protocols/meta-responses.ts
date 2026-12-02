@@ -195,7 +195,7 @@ const onEvent = Effect.fnUntraced(function* (state: OpenResponses.ParserState, i
   return [
     result[0],
     result[1].map((item) =>
-      StreamEvent.is.textEnd(item)
+      item.type === "text-end"
         ? StreamEvent.textEnd({
             ...item,
             providerMetadata: {

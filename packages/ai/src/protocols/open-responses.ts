@@ -1388,7 +1388,7 @@ const onOutputItemDone = Effect.fnUntraced(function* (state: ParserState, item: 
         ...state,
         lifecycle,
         hasFunctionCall:
-          resultEvents.some((event) => StreamEvent.is.toolCall(event) || StreamEvent.is.toolInputError(event)) ||
+          resultEvents.some((event) => event.type === "tool-call" || event.type === "tool-input-error") ||
           state.hasFunctionCall,
         tools: result.tools,
       },
@@ -1472,7 +1472,7 @@ const onResponseFinish = Effect.fnUntraced(function* (state: ParserState, event:
       tools: pending.tools,
       hasFunctionCall:
         current.hasFunctionCall ||
-        pending.events.some((event) => StreamEvent.is.toolCall(event) || StreamEvent.is.toolInputError(event)),
+        pending.events.some((event) => event.type === "tool-call" || event.type === "tool-input-error"),
     }
     events.push(...pending.events)
   }

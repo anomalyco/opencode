@@ -88,7 +88,9 @@ recorded.effect.with(
         { type: "image_generation", reasoning_strength: "low", enable_web_search: false, size: "1024x1024" },
       ])
       const first = yield* generateResponse(request)
-      const image = first.events.filter(StreamEvent.is.toolResult).find((event) => event.name === "image_generation")
+      const image = first.events
+        .filter((event) => event.type === "tool-result")
+        .find((event) => event.name === "image_generation")
       expect(image?.providerExecuted).toBe(true)
       expect(structuredClone(image?.result)).toMatchObject({
         type: "content",
@@ -110,7 +112,7 @@ recorded.effect.with(
       const second = yield* generateResponse(next)
       expect(
         second.events.some(
-          (event) => StreamEvent.is.toolResult(event) && event.name === "image_generation" && event.providerExecuted,
+          (event) => event.type === "tool-result" && event.name === "image_generation" && event.providerExecuted,
         ),
       ).toBe(true)
       expect(second.finish.reason).toBe("stop")

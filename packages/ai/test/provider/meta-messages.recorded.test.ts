@@ -44,8 +44,8 @@ for (const mode of ["adaptive", "enabled"] as const) {
         const response = yield* generateResponse(request)
         expect(response.text.replaceAll(",", "").trim()).toBe("37887")
         expect(response.finish.reason).toBe("stop")
-        expect(response.events.some(StreamEvent.is.textDelta)).toBe(true)
-        expect(response.events.filter(StreamEvent.is.finish)).toHaveLength(1)
+        expect(response.events.some((event) => event.type === "text-delta")).toBe(true)
+        expect(response.events.filter((event) => event.type === "finish")).toHaveLength(1)
         expect(
           response.message.content.find((part) => part.type === "reasoning")?.providerMetadata?.meta?.redactedData,
         ).toEqual(expect.stringMatching(/\S/))
@@ -86,7 +86,7 @@ recorded.effect.with(
       expect(first.finish.reason).toBe("tool-calls")
       expect(first.toolCalls).toHaveLength(1)
       expect(first.toolCalls[0]).toMatchObject({ name: "lookup_weather", input: { city: "Paris" } })
-      expect(first.events.some(StreamEvent.is.toolInputDelta)).toBe(true)
+      expect(first.events.some((event) => event.type === "tool-input-delta")).toBe(true)
       const encrypted = first.message.content.find((part) => part.type === "reasoning")?.providerMetadata?.meta
         ?.redactedData
       expect(encrypted).toEqual(expect.stringMatching(/\S/))

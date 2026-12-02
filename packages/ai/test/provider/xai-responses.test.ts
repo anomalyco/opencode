@@ -312,14 +312,14 @@ describe("xAI Responses route", () => {
         ),
       )
 
-      expect(response.events.find(StreamEvent.is.toolCall)).toMatchObject({
+      expect(response.events.find((event) => event.type === "tool-call")).toMatchObject({
         id: "x_search_1",
         name: "x_search",
         input: { query: "news" },
         providerExecuted: true,
         providerMetadata: { xai: { itemId: "x_search_1" } },
       })
-      expect(response.events.find(StreamEvent.is.toolResult)).toMatchObject({
+      expect(response.events.find((event) => event.type === "tool-result")).toMatchObject({
         result: { type: "json", value: item },
         providerMetadata: { xai: { itemId: "x_search_1" } },
       })

@@ -15,7 +15,6 @@ import {
   HttpContext,
   InvalidRequestError,
   isContextOverflow,
-  StreamEvent,
   Media,
   Message,
   ProviderID,
@@ -805,7 +804,7 @@ it.effect("routes AI SDK requests and responses through HTTP hook middleware", (
     expect(seen).toEqual(["POST https://example.test/v1/chat/completions", sent[0]?.body, sent[0]?.body, "status 200"])
     expect(
       Array.from(events)
-        .filter(StreamEvent.is.textDelta)
+        .filter((event) => event.type === "text-delta")
         .map((event) => event.text),
     ).toEqual(["rewritten"])
   }),
@@ -831,7 +830,7 @@ it.effect("sends AI SDK requests directly when no HTTP hook middleware is attach
     expect(typeof bodies[0]).toBe("string")
     expect(
       Array.from(events)
-        .filter(StreamEvent.is.textDelta)
+        .filter((event) => event.type === "text-delta")
         .map((event) => event.text),
     ).toEqual(["upstream"])
   }),
@@ -901,14 +900,14 @@ it.effect("emits malformed AI SDK tool input without executing it", () =>
       ),
     )
 
-    expect(events.find(StreamEvent.is.toolInputError)).toMatchObject({
+    expect(events.find((event) => event.type === "tool-input-error")).toMatchObject({
       id: "call_1",
       name: "lookup",
       raw,
     })
-    expect(events.some(StreamEvent.is.toolInputEnd)).toBeTrue()
-    expect(events.some(StreamEvent.is.toolCall)).toBeFalse()
-    expect(events.find(StreamEvent.is.finish)).toMatchObject({ reason: "tool-calls", raw: "tool_calls" })
+    expect(events.some((event) => event.type === "tool-input-end")).toBeTrue()
+    expect(events.some((event) => event.type === "tool-call")).toBeFalse()
+    expect(events.find((event) => event.type === "finish")).toMatchObject({ reason: "tool-calls", raw: "tool_calls" })
   }),
 )
 

@@ -313,7 +313,7 @@ describe("schema on ai.stream and ai.loop", () => {
         yield* ai.loop({ model, prompt: "Pick a city.", tools: [echo], schema: City }).pipe(Stream.runCollect),
       )
 
-      expect(events.filter(StreamEvent.is.toolResult).map((event) => event.name)).toEqual(["echo"])
+      expect(events.filter((event) => event.type === "tool-result").map((event) => event.name)).toEqual(["echo"])
       expect(events.filter((event) => event.type === "finish").map((event) => event.object)).toEqual([
         { city: "Paris" },
       ])
@@ -335,7 +335,7 @@ describe("schema on ai.stream and ai.loop", () => {
         yield* ai.loop({ model, prompt: "Pick a city.", tools: [echo], schema: City }).pipe(Stream.runCollect),
       )
 
-      expect(events.some(StreamEvent.is.toolResult)).toBe(false)
+      expect(events.some((event) => event.type === "tool-result")).toBe(false)
       expect(events.filter((event) => event.type === "finish").map((event) => event.object)).toEqual([
         { city: "Paris" },
       ])

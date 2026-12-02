@@ -123,7 +123,7 @@ it.effect("Cohere maps inclusive usage while retaining distinct billed units", (
       totalTokens: 120,
       providerMetadata: { cohere: { billed_units: { input_tokens: 30, output_tokens: 15 } } },
     })
-    expect(response.events.filter(StreamEvent.is.finish)).toHaveLength(1)
+    expect(response.events.filter((event) => event.type === "finish")).toHaveLength(1)
   }),
 )
 

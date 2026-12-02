@@ -730,9 +730,9 @@ describe("OpenAI-compatible Chat route", () => {
       expect(response.usage).toMatchObject({ inputTokens: 11, outputTokens: 7 })
       expect(response.toolCalls).toMatchObject([{ id: "call_1", name: "lookup", input: {} }])
       expect(response.toolCalls).toHaveLength(1)
-      expect(response.events.filter(StreamEvent.is.reasoningEnd)).toHaveLength(1)
-      expect(response.events.findIndex(StreamEvent.is.reasoningEnd)).toBeLessThan(
-        response.events.findIndex(StreamEvent.is.toolCall),
+      expect(response.events.filter((event) => event.type === "reasoning-end")).toHaveLength(1)
+      expect(response.events.findIndex((event) => event.type === "reasoning-end")).toBeLessThan(
+        response.events.findIndex((event) => event.type === "tool-call"),
       )
       const replay = yield* compileRequest(ai.request({ model, messages: [response.message] }))
       expect(replay.body.messages[0]).toMatchObject({
@@ -767,7 +767,7 @@ describe("OpenAI-compatible Chat route", () => {
       )
 
       expect(response.reasoning).toBe("Read the readme first. Then the manifest.")
-      expect(response.events.filter(StreamEvent.is.reasoningEnd)).toMatchObject([
+      expect(response.events.filter((event) => event.type === "reasoning-end")).toMatchObject([
         {
           providerMetadata: {
             "github-copilot": { reasoningField: "reasoning_text", reasoningOpaque: "opaque-second" },
@@ -800,7 +800,7 @@ describe("OpenAI-compatible Chat route", () => {
       )
 
       expect(response.reasoning).toBe("")
-      expect(response.events.filter(StreamEvent.is.reasoningEnd)).toMatchObject([
+      expect(response.events.filter((event) => event.type === "reasoning-end")).toMatchObject([
         { providerMetadata: { "github-copilot": { reasoningOpaque: "opaque-only" } } },
       ])
       const replay = yield* compileRequest(ai.request({ model: copilot, messages: [response.message] }))

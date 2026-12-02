@@ -433,7 +433,7 @@ describe("Open Responses-compatible route", () => {
         ),
       )
 
-      expect(response.events.filter(StreamEvent.is.reasoningStart)).toHaveLength(1)
+      expect(response.events.filter((event) => event.type === "reasoning-start")).toHaveLength(1)
       expect(response.message.content).toMatchObject([
         {
           type: "reasoning",
@@ -605,13 +605,13 @@ describe("Open Responses-compatible route", () => {
                     },
                   },
                 ])
-                expect(response.events.filter(StreamEvent.is.reasoningEnd)).toHaveLength(1)
+                expect(response.events.filter((event) => event.type === "reasoning-end")).toHaveLength(1)
                 return
               }
               expect(response.message.content).toEqual([
                 { type: "text", text: "Preserved", providerMetadata: metadata },
               ])
-              expect(response.events.filter(StreamEvent.is.textEnd)).toEqual([
+              expect(response.events.filter((event) => event.type === "text-end")).toEqual([
                 expect.objectContaining({ id: routing.id, providerMetadata: metadata }),
               ])
             }),
@@ -663,7 +663,7 @@ describe("Open Responses-compatible route", () => {
               },
             },
           ])
-          expect(response.events.filter(StreamEvent.is.reasoningEnd)).toEqual([
+          expect(response.events.filter((event) => event.type === "reasoning-end")).toEqual([
             {
               type: "reasoning-end",
               id: `${routing.id}:0`,
@@ -896,7 +896,7 @@ describe("Open Responses-compatible route", () => {
         ),
       )
 
-      expect(response.events.find(StreamEvent.is.toolCall)).toMatchObject({
+      expect(response.events.find((event) => event.type === "tool-call")).toMatchObject({
         input: { query: "complete" },
         providerMetadata: { example: { itemId: "item_1" } },
       })
@@ -1129,7 +1129,7 @@ describe("Open Responses-compatible route", () => {
       )
 
       expect(response.toolCalls).toEqual([])
-      expect(response.events.find(StreamEvent.is.finish)).toMatchObject({
+      expect(response.events.find((event) => event.type === "finish")).toMatchObject({
         providerMetadata: { example: { responseId: "resp_1" } },
       })
     }),

@@ -39,7 +39,7 @@ describe("OpenAI Responses image generation recorded", () => {
         }),
       )
 
-      const result = response.events.find(StreamEvent.is.toolResult)
+      const result = response.events.find((event) => event.type === "tool-result")
       expect(result).toBeDefined()
       expect(result?.providerExecuted).toBe(true)
       expect(result?.result.type).toBe("content")
@@ -58,7 +58,7 @@ describe("OpenAI Responses image generation recorded", () => {
           toolChoice: { type: "tool", name: "image_generation" },
         }),
       )
-      const editedResult = edited.events.find(StreamEvent.is.toolResult)
+      const editedResult = edited.events.find((event) => event.type === "tool-result")
       expect(editedResult?.result.type).toBe("content")
       if (editedResult?.result.type !== "content") return
       expect(editedResult.result.value[0]?.type).toBe("file")

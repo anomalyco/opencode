@@ -71,7 +71,6 @@ describe("public exports", () => {
     expect(promise.ai.video.start).toBeFunction()
     expect(Speech.generate).toBeFunction()
     expect(Speech.stream).toBeFunction()
-    expect(SpeechEvent.is.audioDelta).toBeFunction()
     expect(Generation).toBeFunction()
     expect(TestLLM.testLayer).toBeFunction()
     expect(TestLLM.Test.of).toBeFunction()
@@ -85,7 +84,7 @@ describe("public exports", () => {
     const event: RawEvent = StreamEvent.raw({ data: { type: "ping" } })
     const promiseEvent: InstanceType<typeof promise.RawEvent> = event
     expect(RawEvent).toBe(promise.RawEvent)
-    expect(StreamEvent.is.raw(promiseEvent)).toBe(true)
+    expect(promiseEvent.type).toBe("raw")
   })
 
   test("AI.layerWith shares one executor across every client", async () => {
