@@ -126,12 +126,12 @@ describe("OpenRouter", () => {
     }),
   )
 
-  it.effect("places breakpoints for any upstream when compatibility declares the cache format", () =>
+  it.effect("places breakpoints for any upstream when capabilities declare the cache format", () =>
     Effect.gen(function* () {
       const model = OpenRouter.configure({ apiKey: "test-key" }).model("vendor/claude-proxy")
       const prepared = yield* compileRequest(
         ai.request({
-          model: LanguageModel.update(model, { compatibility: { cacheFormat: "anthropic" } }),
+          model: LanguageModel.update(model, { capabilities: { cache: { affinity: true, format: "anthropic" } } }),
           system: "Base agent",
           tools: [{ name: "lookup", description: "Lookup", inputSchema: { type: "object", properties: {} } }],
           prompt: "Hello",

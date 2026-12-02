@@ -194,7 +194,7 @@ describe("ConfigProviderPlugin.Plugin", () => {
 
       const model = required(yield* models.get(Provider.ID.make("litellm"), Model.ID.make("claude-sonnet-5")))
       expect(model.compatibility).toEqual({ cacheFormat: "anthropic" })
-      expect((yield* ModelResolver.fromCatalogModel(model)).compatibility?.cacheFormat).toBe("anthropic")
+      expect((yield* ModelResolver.fromCatalogModel(model)).capabilities?.cache).toEqual({ format: "anthropic" })
     }),
   )
 
@@ -262,7 +262,7 @@ describe("ConfigProviderPlugin.Plugin", () => {
 
       const catalog = required(yield* models.get(providerID, Model.ID.make("catalog")))
       expect(catalog.compatibility).toEqual({ streamUsage: false })
-      expect((yield* ModelResolver.fromCatalogModel(catalog)).capabilities?.streamUsage).toBe(false)
+      expect((yield* ModelResolver.fromCatalogModel(catalog)).capabilities?.output?.streamUsage).toBe(false)
     }),
   )
 

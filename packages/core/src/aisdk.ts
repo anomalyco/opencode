@@ -39,7 +39,7 @@ import { Cause, Context, Effect, Layer, Option, Schema, Scope, Stream, Struct } 
 import { makeParser } from "effect/encoding/Sse"
 import { FetchHttpClient, HttpClientRequest, HttpClientResponse } from "effect/http"
 import { AsyncLocalStorage } from "node:async_hooks"
-import type { ID, RuntimeInfo } from "./model.js"
+import { runtimeCapabilities, type ID, type RuntimeInfo } from "./model.js"
 import { AISDKNative } from "./aisdk-native.js"
 import { Provider } from "./provider.js"
 import { State } from "./state.js"
@@ -421,7 +421,7 @@ function modelFromLanguage(info: RuntimeInfo, language: LanguageModelV3) {
     id: info.modelID ?? info.id,
     provider: providerID,
     route,
-    compatibility: info.compatibility,
+    capabilities: runtimeCapabilities(undefined, info.compatibility),
   })
 }
 

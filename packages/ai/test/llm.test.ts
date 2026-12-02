@@ -160,7 +160,7 @@ describe("llm constructors", () => {
     const updated = LanguageModel.update(base, {
       route: responsesRoute,
       options: { maxTokens: 20 },
-      compatibility: { sanitizer: "gemini", requireFinishReason: false },
+      capabilities: { tools: { sanitizer: "gemini" }, output: { requireFinishReason: false } },
     })
     const updatedInput = LanguageModel.input(updated)
 
@@ -168,14 +168,14 @@ describe("llm constructors", () => {
     expect(String(updated.id)).toBe("fake-model")
     expect(updated.route).toBe(responsesRoute)
     expect(updated.options?.maxTokens).toBe(20)
-    expect(updated.compatibility).toEqual({ sanitizer: "gemini", requireFinishReason: false })
+    expect(updated.capabilities).toEqual({ tools: { sanitizer: "gemini" }, output: { requireFinishReason: false } })
     expect(updatedInput.options).toBe(updated.options)
-    expect(updatedInput.compatibility).toBe(updated.compatibility)
+    expect(updatedInput.capabilities).toBe(updated.capabilities)
     expect(String(updatedInput.provider)).toBe("fake")
     expect(LanguageModel.update(updated, {})).toBe(updated)
   })
 
-  test("carries model defaults and compatibility through route model selection", () => {
+  test("carries model defaults and capabilities through route model selection", () => {
     const model = chatRoute.model({
       id: "kimi-k2",
       options: {
@@ -184,14 +184,14 @@ describe("llm constructors", () => {
         providerOptions: { parallelToolCalls: false },
         http: { body: { extra_body: true } },
       },
-      compatibility: { sanitizer: "moonshot" },
+      capabilities: { tools: { sanitizer: "moonshot" } },
     })
     const request = ai.request({ model, prompt: "Say hello." })
 
     expect(request.model.options).toMatchObject({ maxTokens: 1_024, stop: ["END"] })
     expect(request.model.options?.providerOptions).toEqual({ parallelToolCalls: false })
     expect(request.model.options?.http).toEqual({ body: { extra_body: true } })
-    expect(request.model.compatibility).toEqual({ sanitizer: "moonshot" })
+    expect(request.model.capabilities).toEqual({ tools: { sanitizer: "moonshot" } })
     expect(request.maxTokens).toBeUndefined()
     expect(request.providerOptions).toBeUndefined()
     expect(request.http).toBeUndefined()

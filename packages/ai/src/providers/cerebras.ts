@@ -40,11 +40,11 @@ export const configure = (input: Config = {}) => {
     model: (modelID: string | ModelID) =>
       configured.model<OpenAIProviderOptionsInput>({
         id: modelID,
-        compatibility: {
-          maxTokensField: "max_tokens",
-          reasoningField: "reasoning",
+        capabilities: {
+          cache: { affinity: true },
+          reasoning: { field: "reasoning" },
+          output: { maxTokensField: "max_tokens" },
         },
-        capabilities: { cache: { affinity: true } },
       }),
     configure,
   }

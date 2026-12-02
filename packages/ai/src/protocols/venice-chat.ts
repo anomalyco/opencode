@@ -1,12 +1,6 @@
 import { Effect, Schema } from "effect"
 import { Protocol } from "../route/protocol.js"
-import {
-  AIError,
-  StreamEvent,
-  type LanguageModelCompatibility,
-  type LLMRequest,
-  type Capabilities,
-} from "../schema/index.js"
+import { AIError, StreamEvent, type LLMRequest, type Capabilities } from "../schema/index.js"
 import { classifyProviderFailure } from "../provider-error.js"
 import { OpenAIChat } from "./openai-chat.js"
 import { JsonObject, optionalArray, optionalNull, ProviderShared } from "./shared.js"
@@ -329,11 +323,10 @@ const onHalt = Effect.fnUntraced(function* (state: State) {
   })
 })
 
-export const compatibility = {
-  maxTokensField: "max_completion_tokens",
-} satisfies LanguageModelCompatibility
-
-export const capabilities = { cache: { affinity: true } } satisfies Capabilities
+export const capabilities = {
+  cache: { affinity: true },
+  output: { maxTokensField: "max_completion_tokens" },
+} satisfies Capabilities
 
 export const protocol = Protocol.make({
   id: "venice-chat",

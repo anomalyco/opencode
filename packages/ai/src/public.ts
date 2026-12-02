@@ -13,7 +13,6 @@ export {
   RequestEncoding,
   ReasoningEfforts,
   ReasoningEffort,
-  LanguageModelCompatibility,
   LanguageModel,
   LanguageModelSchema,
   CacheTTL,

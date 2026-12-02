@@ -1111,7 +1111,7 @@ describe("Anthropic Messages route", () => {
           endpoint: { baseURL: "https://api.kimi.com/coding/v1/" },
           auth: Auth.header("x-api-key", "test"),
         })
-        .model({ id: "k3", compatibility: { requireSignature: true } })
+        .model({ id: "k3", capabilities: { reasoning: { signature: true } } })
       const prepared = yield* compileUnsignedReasoning(compatible)
 
       expect(prepared.body.messages).toEqual([])

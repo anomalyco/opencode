@@ -1,6 +1,6 @@
 import { Effect, Schema } from "effect"
 import { Protocol } from "../route/protocol.js"
-import type { LanguageModelCompatibility, LLMRequest, Capabilities } from "../schema/index.js"
+import type { LLMRequest, Capabilities } from "../schema/index.js"
 import { OpenAIChat } from "./openai-chat.js"
 import { ProviderShared } from "./shared.js"
 import { OpenResponsesOptions } from "./utils/open-responses-options.js"
@@ -54,13 +54,11 @@ const fromRequest = Effect.fn("ZAIChat.fromRequest")(function* (request: LLMRequ
   }
 })
 
-export const compatibility = {
-  maxTokensField: "max_tokens",
-  reasoningField: "reasoning_content",
-  zaiToolStream: false,
-} satisfies LanguageModelCompatibility
-
-export const capabilities = { tools: { strict: false } } satisfies Capabilities
+export const capabilities = {
+  tools: { strict: false, stream: false },
+  reasoning: { field: "reasoning_content" },
+  output: { maxTokensField: "max_tokens" },
+} satisfies Capabilities
 
 export const protocol = Protocol.make({
   id: "zai-chat",

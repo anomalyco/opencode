@@ -104,22 +104,22 @@ export const configure = (input: Config = {}) => {
   const chat = (modelID: string | ModelID) =>
     chatRoute.with(defaults).model<ChatOptionsInput>({
       id: modelID,
-      compatibility: {
-        maxTokensField: "max_tokens",
-        sanitizer: "moonshot",
-        reasoningField: "reasoning_content",
+      capabilities: {
+        tools: { strict: false, sanitizer: "moonshot" },
+        cache: { affinity: true },
+        reasoning: { field: "reasoning_content" },
+        output: { maxTokensField: "max_tokens" },
       },
-      capabilities: { tools: { strict: false }, cache: { affinity: true } },
     })
   const messages = (modelID: string | ModelID) =>
     messagesRoute.with(defaults).model<MessagesOptionsInput>({
       id: modelID,
-      compatibility: { requireSignature: false, sanitizer: "moonshot" },
+      capabilities: { tools: { sanitizer: "moonshot" }, reasoning: { signature: false } },
     })
   const responses = (modelID: string | ModelID) =>
     responsesRoute
       .with(defaults)
-      .model<ResponsesOptionsInput>({ id: modelID, compatibility: { sanitizer: "moonshot" } })
+      .model<ResponsesOptionsInput>({ id: modelID, capabilities: { tools: { sanitizer: "moonshot" } } })
   return { id, model: chat, chat, messages, responses, configure }
 }
 

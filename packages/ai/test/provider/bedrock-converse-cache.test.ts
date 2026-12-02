@@ -126,7 +126,7 @@ describe("Bedrock Converse cache policy", () => {
         Effect.gen(function* () {
           const prepared = yield* compileRequest(
             ai.request({
-              model: LanguageModel.update(bedrock.model(arn), { compatibility: { cacheFormat: "anthropic" } }),
+              model: LanguageModel.update(bedrock.model(arn), { capabilities: { cache: { format: "anthropic" } } }),
               system: [
                 { type: "text", text: "Agent" },
                 { type: "text", text: "Project" },
@@ -155,7 +155,7 @@ describe("Bedrock Converse cache policy", () => {
       Effect.gen(function* () {
         const prepared = yield* compileRequest(
           ai.request({
-            model: LanguageModel.update(bedrock.model(id), { compatibility: { cacheFormat: "alibaba" } }),
+            model: LanguageModel.update(bedrock.model(id), { capabilities: { cache: { format: "alibaba" } } }),
             system: "System prefix",
             prompt: "Question",
           }),

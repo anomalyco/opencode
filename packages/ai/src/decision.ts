@@ -177,7 +177,7 @@ export interface DecisionModelRoute<Options extends DecisionOptions = DecisionOp
   generate(request: DecisionRequest<DecisionModel<Options>>, execute: Execute): Effect.Effect<DecisionResponse, AIError>
 }
 
-/** Host quirks a protocol adapts to, like `LanguageModelCompatibility` for language models. */
+/** Host quirks a protocol adapts to, like `Capabilities` for language models. */
 export class DecisionModelCompatibility extends Schema.Class<DecisionModelCompatibility>("Decision.ModelCompatibility")(
   {
     /**

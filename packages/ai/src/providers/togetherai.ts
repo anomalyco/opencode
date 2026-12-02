@@ -40,8 +40,7 @@ export const configure = (input: Config = {}) => {
     model: (modelID: string | ModelID) =>
       configured.model<OpenAIProviderOptionsInput>({
         id: modelID,
-        compatibility: { maxTokensField: "max_tokens" },
-        capabilities: { tools: { strict: false } },
+        capabilities: { tools: { strict: false }, output: { maxTokensField: "max_tokens" } },
       }),
     configure,
   }

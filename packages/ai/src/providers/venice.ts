@@ -54,7 +54,6 @@ export const configure = (input: Config = {}) => {
   const chat = (modelID: string | ModelID) =>
     route.with(options).model<ChatOptionsInput>({
       id: modelID,
-      compatibility: VeniceChat.compatibility,
       capabilities: VeniceChat.capabilities,
     })
   const responses = (modelID: string | ModelID) =>

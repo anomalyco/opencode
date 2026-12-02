@@ -121,7 +121,7 @@ export const configure = (input: Config = {}) => {
   const messages = (modelID: string | ModelID) =>
     messagesRoute.with(defaults).model<MessagesOptionsInput>({
       id: modelID,
-      compatibility: { requireSignature: false },
+      capabilities: { reasoning: { signature: false } },
     })
   const chat = (modelID: string | ModelID) =>
     chatRoute.with(defaults).model<ChatOptionsInput>({

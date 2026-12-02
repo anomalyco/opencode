@@ -129,8 +129,7 @@ export const configure = (input: Config = {}) => {
   const chat = (modelID: string | ModelID) =>
     configuredChat.model<OpenResponsesProviderOptionsInput>({
       id: modelID,
-      compatibility: { maxTokensField: "max_completion_tokens" },
-      capabilities: { cache: { affinity: true } },
+      capabilities: { cache: { affinity: true }, output: { maxTokensField: "max_completion_tokens" } },
     })
   const messages = (modelID: string | ModelID) =>
     configuredMessages.model<MessagesOptionsInput>({

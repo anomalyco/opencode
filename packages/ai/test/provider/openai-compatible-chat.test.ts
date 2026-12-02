@@ -151,7 +151,10 @@ describe("OpenAI-compatible Chat route", () => {
           ai.request({
             model: OpenAICompatibleChat.route
               .with({ provider: "custom", endpoint: { baseURL: "https://api.custom.test/v1" } })
-              .model({ id: "claude-sonnet-5", compatibility: cacheFormat === undefined ? undefined : { cacheFormat } }),
+              .model({
+                id: "claude-sonnet-5",
+                capabilities: cacheFormat === undefined ? undefined : { cache: { format: cacheFormat } },
+              }),
             system: "You are concise.",
             prompt: "Say hello.",
             tools: [ToolDefinition.make({ name: "lookup", description: "Lookup data", inputSchema: {} })],
@@ -191,7 +194,7 @@ describe("OpenAI-compatible Chat route", () => {
     Effect.gen(function* () {
       const compatible = OpenAICompatibleChat.route
         .with({ provider: "custom", endpoint: { baseURL: "https://api.custom.test/v1" } })
-        .model({ id: "custom-model", compatibility: { maxTokensField: "max_completion_tokens" } })
+        .model({ id: "custom-model", capabilities: { output: { maxTokensField: "max_completion_tokens" } } })
       const prepared = yield* compileRequest(ai.request({ model: compatible, prompt: "Say hello.", maxTokens: 20 }))
 
       expect(prepared.body).toMatchObject({ max_completion_tokens: 20 })
@@ -335,7 +338,7 @@ describe("OpenAI-compatible Chat route", () => {
             .with({ provider: "custom", endpoint: { baseURL: "https://api.custom.test/v1" } })
             .model({
               id: item.id,
-              compatibility: "override" in item ? { requireAssistantAfterTool: item.override } : undefined,
+              capabilities: "override" in item ? { messages: { requireAssistantAfterTool: item.override } } : undefined,
             })
           const prepared = yield* compileRequest(
             ai.request({
@@ -368,7 +371,7 @@ describe("OpenAI-compatible Chat route", () => {
           id: "ordinary-model",
           provider: "custom",
           baseURL: "https://api.custom.test/v1",
-          compatibility: { requireReasoning: true, reasoningField: "reasoning" },
+          capabilities: { reasoning: { required: true, field: "reasoning" } },
           required: true,
           field: "reasoning",
         },
@@ -376,7 +379,7 @@ describe("OpenAI-compatible Chat route", () => {
           id: "deepseek-chat",
           provider: "deepseek",
           baseURL: "https://api.deepseek.com/v1",
-          compatibility: { requireReasoning: false },
+          capabilities: { reasoning: { required: false } },
           required: false,
         },
       ] as const
@@ -385,7 +388,7 @@ describe("OpenAI-compatible Chat route", () => {
         Effect.gen(function* () {
           const selected = OpenAICompatibleChat.route
             .with({ provider: item.provider, endpoint: { baseURL: item.baseURL } })
-            .model({ id: item.id, compatibility: "compatibility" in item ? item.compatibility : undefined })
+            .model({ id: item.id, capabilities: "capabilities" in item ? item.capabilities : undefined })
           const prepared = yield* compileRequest(
             ai.request({
               model: selected,
@@ -572,7 +575,7 @@ describe("OpenAI-compatible Chat route", () => {
     Effect.gen(function* () {
       const compatible = OpenAICompatibleChat.route
         .with({ provider: "custom", endpoint: { baseURL: "https://api.custom.test/v1" } })
-        .model({ id: "custom-model", compatibility: { requireFinishReason: false } })
+        .model({ id: "custom-model", capabilities: { output: { requireFinishReason: false } } })
       const response = yield* AI.generate({ ...request, model: compatible }).pipe(
         Effect.provide(fixedResponse(sseEvents(deltaChunk({ content: "Hello" }), deltaChunk({}, "")))),
       )

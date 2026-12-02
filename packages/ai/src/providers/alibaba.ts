@@ -106,16 +106,14 @@ export const configure = (input: Config) => {
   const opts = { ...rest, auth: AuthOptions.bearer(input, ["DASHSCOPE_API_KEY", "ALIBABA_API_KEY"]) }
   const common = { ...opts, endpoint: { baseURL: baseURL ?? `https://${host}/compatible-mode/v1` } }
   const chat = (id: string | ModelID) =>
-    chatRoute
-      .with(common)
-      .model<ChatOptionsInput>({ id, compatibility: AlibabaChat.compatibility, capabilities: AlibabaChat.capabilities })
+    chatRoute.with(common).model<ChatOptionsInput>({ id, capabilities: AlibabaChat.capabilities })
   const messages = (id: string | ModelID) =>
     messagesRoute
       .with({
         ...opts,
         endpoint: { baseURL: baseURL ?? `https://${host}/apps/anthropic/v1` },
       })
-      .model<MessagesOptionsInput>({ id, compatibility: { requireSignature: false } })
+      .model<MessagesOptionsInput>({ id, capabilities: { reasoning: { signature: false } } })
   const responses = (id: string | ModelID) => responsesRoute.with(common).model<ResponsesOptionsInput>({ id })
   const media = MediaRoute.deployment({ ...input, baseURL: baseURL ?? `https://${host}/api/v1` }, opts.auth)
   const image = (id: string | ModelID, providerOptions?: ProviderOptions) =>

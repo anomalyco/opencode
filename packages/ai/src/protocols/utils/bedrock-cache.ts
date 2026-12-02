@@ -37,7 +37,7 @@ export const breakpoints = (model: LLMRequest["model"]) => {
     // Assume modern Claude releases retain caching support; older generations need an explicit exception.
     // Other model families use implicit caching where available.
     supported:
-      model.compatibility?.cacheFormat === "anthropic" ||
+      (model.capabilities?.cache !== false && model.capabilities?.cache?.format === "anthropic") ||
       (model.id.includes("anthropic.claude-") && (short || !LEGACY_CLAUDE.some((id) => model.id.includes(id)))),
     ttl1h: !short,
   }
