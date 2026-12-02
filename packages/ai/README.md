@@ -322,7 +322,19 @@ await ai.video.start({ model, prompt: "A red balloon floats up" }, { middleware:
 Downloading a `url` asset never uses the caller's scoped middleware, so hooks that add credentials can't reach another
 host such as a CDN or a presigned storage URL. A result URL on the provider's own origin carries the middleware of the
 call that returned it (`asset.middleware`), so it downloads the same way later. Set `middleware` yourself with
-`Media.url(url, { middleware })`.
+`Media.url(url, { middleware })`: a `FetchMiddleware` from `@opencode/ai`, an `HttpMiddleware` from `@opencode/ai/effect`.
+
+```ts
+import { ai, Media } from "@opencode/ai"
+
+const asset = Media.url("https://files.example.com/report.pdf", {
+  middleware: (request, next) => {
+    request.headers.set("authorization", `Bearer ${token}`)
+    return next(request)
+  },
+})
+await ai.write(asset, "./report.pdf") // also ai.bytes(asset), ai.base64(asset), ai.materialize(asset)
+```
 
 ## Venice AI
 

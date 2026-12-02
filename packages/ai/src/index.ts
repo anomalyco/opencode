@@ -1,12 +1,12 @@
-import { Cause, Context, Effect, Exit, Layer, ManagedRuntime, Option, Result, Schema, Stream } from "effect"
-import { HttpBody, HttpClientRequest, HttpClientResponse } from "effect/http"
+import { Effect, Layer, ManagedRuntime, Schema, Stream } from "effect"
 import { AI } from "./ai.js"
 import { Decision, type DecisionModel, type DecisionQuestions, type DecisionRequestInput } from "./decision.js"
 import { Embedding, type EmbeddingModel, type EmbeddingRequestInput } from "./embedding.js"
+import { type FetchMiddleware, fromFetch } from "./fetch-middleware.js"
 import type { AwaitOptions, Event, Generation, Snapshot } from "./generation.js"
 import { Image, type ImageModel, type ImageRequest, type ImageRequestInput } from "./image.js"
 import { LLM } from "./llm.js"
-import { Media } from "./media.js"
+import { Media } from "./promise-media.js"
 import {
   type CheckpointRequest,
   type CompactionRequest,
@@ -14,7 +14,7 @@ import {
   type StreamOptions,
   type TriggerCompactOptions,
 } from "./route/client.js"
-import { RequestExecutor, type HttpMiddleware } from "./route/executor.js"
+import { RequestExecutor } from "./route/executor.js"
 import {
   AIError,
   InvalidRequestError,
@@ -65,12 +65,6 @@ export interface Options {
   /** Executor layer; defaults to `RequestExecutor.fetchLayer`. Inject a recorder or `RequestExecutor.middleware(fn)` here. */
   readonly layer?: Layer.Layer<RequestExecutor.Service>
 }
-
-/**
- * Wraps a provider request with standard fetch types: change the `Request`, inspect or replace the `Response`, or answer
- * without calling `next`. Response bodies stream through unread, and `request.signal` aborts when the call does.
- */
-export type FetchMiddleware = (request: Request, next: (request: Request) => Promise<Response>) => Promise<Response>
 
 export interface RunOptions {
   readonly signal?: AbortSignal
@@ -394,58 +388,6 @@ const scoped = <Self extends Effect.Effect<unknown, unknown, unknown> | Stream.S
   middleware: FetchMiddleware | undefined,
 ) => (middleware === undefined ? self : RequestExecutor.withMiddleware(fromFetch(middleware))(self))
 
-// Hands `middleware` a web `Request` that aborts with the call, and maps each `Request` it forwards and the `Response`
-// it returns back to the executor's types. Response bodies are converted as streams, never buffered.
-const fromFetch =
-  (middleware: FetchMiddleware): HttpMiddleware =>
-  (request, handler) =>
-    Effect.contextWith((context) => {
-      const sent = new WeakMap<Response, HttpClientRequest.HttpClientRequest>()
-      return Effect.tryPromise({
-        try: async (signal) => {
-          const web = Result.getOrThrow(HttpClientRequest.toWebResult(request, { signal, context }))
-          const response = await middleware(web, async (forwarded) => {
-            const next = await fromWebRequest(forwarded, web.body === forwarded.body ? request.body : undefined)
-            const exit = await Effect.runPromiseExitWith(context)(handler(next), {
-              signal: AbortSignal.any([signal, forwarded.signal]),
-            })
-            if (Exit.isFailure(exit)) throw Cause.squash(exit.cause)
-            const result = toWebResponse(exit.value, context)
-            sent.set(result, next)
-            return result
-          })
-          return HttpClientResponse.fromWeb(sent.get(response) ?? request, response)
-        },
-        catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
-      })
-    })
-
-// A forwarded request whose body is still the one it was handed keeps the original body; a replaced body is read into
-// bytes so the executor can send it more than once.
-const fromWebRequest = async (request: Request, body: HttpBody.HttpBody | undefined) => {
-  const converted = HttpClientRequest.fromWeb(request)
-  if (body !== undefined) return HttpClientRequest.setBody(converted, body)
-  if (converted.body._tag === "Empty") return converted
-  return HttpClientRequest.bodyUint8Array(
-    converted,
-    new Uint8Array(await request.arrayBuffer()),
-    request.headers.get("content-type") ?? undefined,
-  )
-}
-
-// A null-body status can't be given a body, even an empty one.
-const NULL_BODY = new Set([204, 205, 304])
-
-const toWebResponse = (response: HttpClientResponse.HttpClientResponse, context: Context.Context<never>) =>
-  Option.getOrElse(
-    HttpClientResponse.toWeb(response),
-    () =>
-      new Response(NULL_BODY.has(response.status) ? null : Stream.toReadableStreamWith(response.stream, context), {
-        status: response.status,
-        headers: response.headers,
-      }),
-  )
-
 const fileError = (message: string, cause: unknown) =>
   new AIError({ reason: new InvalidRequestError({ message, cause }) })
 
@@ -478,5 +420,7 @@ export const tool = <
 /** Default client over `RequestExecutor.fetchLayer`; the runtime builds its layer on first use and holds nothing to dispose. */
 export const ai: Omit<Client, "dispose"> = make()
 
+export type { FetchMiddleware } from "./fetch-middleware.js"
+export { Media }
 export * as AI from "./index.js"
 export * from "./public.js"
