@@ -2,12 +2,12 @@
   "generated_at": "2026-12-03",
   "upstream_repo": "anomalyco/opencode",
   "upstream_reference_base": "f6e0c2d0833ffe772035f221fed923e1cd5fb408",
-  "upstream_head": "b9cc1597b96cafbbeffcaad3bbf9ddc5086b26b9",
+  "upstream_head": "a29a8102675217a409d779891014c3cf83bb6016",
   "upstream_pre_window_base": "3751be8138ebcf33343eb3f3d011b32fc814103c",
   "rune_desktop_repo": "anomalyco/opencode-rune",
-  "rune_desktop_head": "4fe2324fc3",
-  "post_1114_commit_count": 1115,
-  "post_1114_in_ledger": 405,
+  "rune_desktop_head": "e3674a6e1e",
+  "post_1114_commit_count": 1116,
+  "post_1114_in_ledger": 406,
   "post_1114_skipped": 710,
   "post_1114_skipped_breakdown": {
     "test-only": 48,
@@ -18,13 +18,13 @@
     "server-core-ai-codemode-internal": 432
   },
   "pre_1114_carryover_rows": 15,
-  "total_ledger_rows": 426,
+  "total_ledger_rows": 427,
   "status_counts": {
     "have it": 311,
     "not applicable": 111,
     "differs on purpose": 1,
     "partly": 1,
-    "missing": 2
+    "missing": 3
   },
   "rows": [
     {
@@ -10984,6 +10984,33 @@
       "risks": "XL experiment (+5667/-127 across 30 files); staged into clean reviewable PRs.",
       "workstream": "UPSTREAM",
       "open_pr_note": "open PR #2187 (Part 1)"
+    },
+    {
+      "id": "UP-406",
+      "window": "post-1120",
+      "pr": 67800,
+      "sha": "a29a810267",
+      "title": "feat(gui-plugins): show the folder path before the file name in the file viewer",
+      "merged": "2026-12-02",
+      "packages": [
+        "gui-plugins"
+      ],
+      "main_files": [
+        "packages/gui-plugins/src/file/artifact-toolbar.tsx",
+        "packages/gui-plugins/src/file/artifact-view.css"
+      ],
+      "summary": "Shows the relative folder path in faint ink with a trailing slash before the file name in the file viewer toolbar, with full path tooltip.",
+      "size": "XS",
+      "status": "missing",
+      "rune_files": [
+        "features/files/src/viewer.rs",
+        "features/files/src/viewer/toolbar.rs"
+      ],
+      "status_evidence": "Open PR #2189 computes the relative directory from the session root and displays it in faint ink with a trailing slash before the file name in artifact_toolbar; awaiting CI and merge.",
+      "depends_on": "none",
+      "risks": "none",
+      "workstream": "UPSTREAM",
+      "open_pr_note": "open PR #2189"
     }
   ],
   "browser_security_review": {
