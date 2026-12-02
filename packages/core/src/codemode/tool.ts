@@ -229,7 +229,9 @@ export const create = (
         // Changed only under the lock; each publish and the result take a copy.
         const calls: Array<ExecuteCall> = []
         const lock = Semaphore.makeUnsafe(1)
-        // Each update replaces the last, so send at most one per 100 ms; a trailing one carries the latest rows.
+        // Each update replaces the last and carries every row, and every event client receives it, so the wait before
+        // the next one grows with the rows recorded so far: 1 ms per row, at least 100 ms. A trailing one carries the
+        // latest rows.
         // A success drops a pending one when the scope closes, since the result carries the final rows.
         const scope = yield* Effect.scope
         const publishedAt = yield* Ref.make(Number.NEGATIVE_INFINITY)
@@ -248,7 +250,8 @@ export const create = (
             Effect.gen(function* () {
               update(calls)
               if (yield* Ref.get(trailing)) return
-              const wait = (yield* Ref.get(publishedAt)) + 100 - (yield* Clock.currentTimeMillis)
+              const wait =
+                (yield* Ref.get(publishedAt)) + Math.max(100, calls.length) - (yield* Clock.currentTimeMillis)
               if (wait <= 0) return yield* publish
               yield* Ref.set(trailing, true)
               yield* Effect.sleep(wait).pipe(Effect.andThen(lock.withPermit(publish)), Effect.forkIn(scope))
