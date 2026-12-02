@@ -6,6 +6,7 @@ export * as Machine from "./machine.js"
  */
 
 import { Schema } from "effect"
+import { optional } from "./schema.js"
 
 /** A worker version: `major.minor.patch` in ASCII digits with no leading zeros, as the worker's `parse_version` reads it. */
 export const Version = Schema.String.check(
@@ -92,6 +93,24 @@ export const AddPayload = Schema.Struct({
   replace: Schema.optional(Schema.Boolean),
 }).annotate({ identifier: "Machine.AddPayload" })
 export type AddPayload = typeof AddPayload.Type
+
+export const UpdatePayload = Schema.Struct({
+  /** The worker version to run, `major.minor.patch`. The version this server recommends when absent. */
+  version: optional(Schema.String),
+  /** `drain` when absent. */
+  mode: optional(UpdateMode),
+}).annotate({ identifier: "Machine.UpdatePayload" })
+export type UpdatePayload = typeof UpdatePayload.Type
+
+/** The worker's first answer to an update, and the work in progress a draining update waits for. */
+export const UpdateResult = Schema.Struct({
+  machine: Schema.String,
+  version: Version,
+  state: UpdateState,
+  runningProcesses: Schema.optionalKey(Schema.Int),
+  activeForwards: Schema.optionalKey(Schema.Int),
+}).annotate({ identifier: "Machine.UpdateResult" })
+export type UpdateResult = typeof UpdateResult.Type
 
 export const Invite = Schema.Struct({
   name: Schema.String,
