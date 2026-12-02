@@ -186,6 +186,10 @@ impl SessionMenuHost for App {
         crate::status_toast::fail(self, title, description);
     }
 
+    fn toast_say(&mut self, title: &str, description: &str) {
+        crate::status_toast::say(self, title, description);
+    }
+
     fn toast_succeed(&mut self, title: &str, description: &str) {
         crate::status_toast::succeed(self, title, description);
     }
@@ -437,7 +441,10 @@ impl Feature<App> for SessionMenuFeature {
                 generate_title::set_title(s, &id, words);
             })
             .bind_id(Bind::Rename.id())
-            .when(App::in_root_session),
+            .when(|s| {
+                let menus = s.kernel.slots.get(&MENUS);
+                s.open_root_session().is_some_and(|id| menus.renaming().is_none() && !menus.generating(crate::servers::runtime::active(s), &id))
+            }),
         );
         builder.add_command(
             CommandEntry::<App>::from_key(

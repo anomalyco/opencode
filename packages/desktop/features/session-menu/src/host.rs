@@ -203,6 +203,10 @@ pub trait SessionMenuHost: opencode_kernel::AppEnv + opencode_kernel::AppOverlay
     fn toast_fail(&mut self, title: &str, description: &str) {
         let _ = (title, description);
     }
+    /// Shows a neutral informational toast.
+    fn toast_say(&mut self, title: &str, description: &str) {
+        let _ = (title, description);
+    }
     /// Shows a success toast.
     fn toast_succeed(&mut self, title: &str, description: &str) {
         let _ = (title, description);

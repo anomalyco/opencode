@@ -121,6 +121,9 @@ fn back_to_editing(state: &mut State, late: Option<String>) -> Effects<Effect> {
 
 /// Opens the rename dialog on `t`'s current title.
 pub fn open(host: &mut dyn SessionMenuHost, t: &Target) {
+    if host.menus().generating(&t.server, &t.id) {
+        return;
+    }
     let Some(title) = on_server(host, &t.server, |h| h.session(&t.id).map(|i| i.title.clone())).flatten() else {
         return;
     };

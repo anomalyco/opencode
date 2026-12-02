@@ -172,6 +172,9 @@ fn failed(save: &Save, ok: bool, current: Option<&str>) -> Effects<Effect> {
 
 /// Starts editing `t`'s title in place, all of it selected; one open elsewhere ends first.
 pub fn begin_rename(host: &mut dyn SessionMenuHost, t: &Target) {
+    if host.menus().generating(&t.server, &t.id) {
+        return;
+    }
     let Some(title) = on_server(host, &t.server, |h| h.session(&t.id).map(|i| i.title.clone())).flatten() else {
         return;
     };
@@ -297,6 +300,7 @@ pub fn rename_session(host: &mut dyn SessionMenuHost, id: &str, title: &str) -> 
 /// is a click away (Home's row cancels, the tab and the header save, as Desktop's blur
 /// handlers do).
 pub fn poll_rename(host: &mut dyn SessionMenuHost, now: f64, tx: &mut Tx) -> bool {
+    let gen_changed = crate::generate_title::poll(host, now, tx);
     let before = host.menus().renaming();
     let focused = host.menus().edit.focused;
     let arming = matches!(host.menus().rename, Edit::Arming { .. });
@@ -319,5 +323,5 @@ pub fn poll_rename(host: &mut dyn SessionMenuHost, now: f64, tx: &mut Tx) -> boo
         }
     }
     let dialog = crate::rename_dialog::poll(host, now, tx);
-    before != host.menus().renaming() || dialog
+    gen_changed || before != host.menus().renaming() || dialog
 }
