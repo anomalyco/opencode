@@ -614,7 +614,19 @@ export const daemonNode = makeGlobalNode({
                 outputPath: input.outputPath,
                 metadata: input.metadata,
               })
-              .pipe(Effect.map(wrapPipe)),
+              .pipe(
+                // A lost reply does not mean the command did not start: take it back by its ID if the daemon has it.
+                Effect.catchTag("PersistentPty.RequestError", (error) =>
+                  pty.listPipes().pipe(
+                    Effect.map((pipes) =>
+                      pipes.find((pipe) => Option.getOrUndefined(decodeStored(pipe.metadata))?.id === input.info.id),
+                    ),
+                    Effect.catch(() => Effect.succeed(undefined)),
+                    Effect.flatMap((pipe) => (pipe ? Effect.succeed(pipe) : Effect.fail(error))),
+                  ),
+                ),
+                Effect.map(wrapPipe),
+              ),
         })
         const entry = { runs: placed.runs, recovered: Deferred.makeUnsafe<void>() }
         places.set(key, entry)

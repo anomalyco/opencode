@@ -570,7 +570,10 @@ const oneShot = Effect.fnUntraced(function* (registration: Registration, request
     (socket) => Effect.sync(() => socket.destroy()),
   ).pipe(
     Effect.timeoutOrElse({
-      duration: Duration.seconds(5),
+      // Starting a process can take a while on a loaded machine, and giving up early leaves it running untracked.
+      duration: Duration.seconds(
+        "op" in request && (request.op === "create_pipe" || request.op === "create_pty") ? 30 : 5,
+      ),
       orElse: () =>
         Effect.fail(
           new DaemonError({
