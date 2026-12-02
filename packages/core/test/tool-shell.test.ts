@@ -1012,10 +1012,10 @@ describe("ShellTool", () => {
       return withSession(tmp.path, (registry) =>
         Effect.gen(function* () {
           const result = yield* runScript(registry, "call-dropped-timeout", {
-            code: `return await tools.shell({ command: "echo hi", timeout: 5000 })`,
+            code: `return await tools.shell({ command: ${JSON.stringify(helloCommand)}, timeout: 5000 })`,
           })
           expect(result.status).toBe("completed")
-          expect(JSON.parse(result.output.output)).toMatchObject({ exitCode: 0, output: "hi\n" })
+          expect(JSON.parse(result.output.output)).toMatchObject({ exitCode: 0, output: "hello" })
         }),
       )
     }),
