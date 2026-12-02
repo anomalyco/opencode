@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import { Effect, Layer } from "effect"
 import { HttpClientRequest } from "effect/http"
-import { ai, ImageClient, Media } from "../../src/effect.js"
+import { AI, ai, Media } from "../../src/effect.js"
 import { CloudflareWorkersAI } from "../../src/providers.js"
 import { ProviderConfigurationError } from "../../src/schema/index.js"
 import { it } from "../lib/effect.js"
@@ -34,7 +34,7 @@ describe("Cloudflare Workers AI Images", () => {
       expect(response.providerMetadata).toEqual({ "cloudflare-workers-ai": { usage: { neurons: 12 } } })
     }).pipe(
       Effect.provide(
-        ImageClient.layer.pipe(
+        AI.layer.pipe(
           Layer.provide(
             dynamicResponse((input) =>
               Effect.gen(function* () {
@@ -71,7 +71,7 @@ describe("Cloudflare Workers AI Images", () => {
   it.effect("rejects an envelope without an image", () =>
     ai.image.generate({ model: workers.image("@cf/black-forest-labs/flux-1-schnell"), prompt: "test" }).pipe(
       Effect.provide(
-        ImageClient.layer.pipe(
+        AI.layer.pipe(
           Layer.provide(
             fixedResponse(JSON.stringify({ result: {}, success: true, errors: [], messages: [] }), {
               headers: { "content-type": "application/json" },
@@ -93,7 +93,7 @@ describe("Cloudflare Workers AI Images", () => {
       })
       .pipe(
         Effect.provide(
-          ImageClient.layer.pipe(
+          AI.layer.pipe(
             Layer.provide(
               dynamicResponse((input) =>
                 Effect.gen(function* () {
@@ -127,7 +127,7 @@ describe("Cloudflare Workers AI Images", () => {
       })
       .pipe(
         Effect.provide(
-          ImageClient.layer.pipe(
+          AI.layer.pipe(
             Layer.provide(
               dynamicResponse((input) => {
                 expect(JSON.parse(input.text)).toEqual({ prompt: "Make it green", image_b64: "AQID" })
@@ -150,6 +150,6 @@ describe("Cloudflare Workers AI Images", () => {
         (request) => ai.image.generate(request).pipe(Effect.flip),
       )
       expect(errors.map((error) => error.reason._tag)).toEqual(["UnsupportedOperation", "UnsupportedOperation"])
-    }).pipe(Effect.provide(ImageClient.layer.pipe(Layer.provide(fixedResponse("unused"))))),
+    }).pipe(Effect.provide(AI.layer.pipe(Layer.provide(fixedResponse("unused"))))),
   )
 })

@@ -1,9 +1,9 @@
+import { TestAI } from "@opencode/ai/testing"
 import { expect, test } from "bun:test"
 import {
   AIError,
   InvalidRequestError,
-  LLMClient,
-  LLMEvent,
+  StreamEvent,
   LanguageModel,
   Message,
   ToolDefinition,
@@ -12,7 +12,7 @@ import {
 import { OpenAIChat } from "@opencode/ai/protocols"
 import { Database } from "@opencode/core/database/database"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
-import { llmClient } from "@opencode/core/effect/app-node-platform"
+import { aiClient } from "@opencode/core/effect/app-node-platform"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { Bus } from "@opencode/core/bus"
 import { EventTable } from "@opencode/core/event/sql"
@@ -21,6 +21,7 @@ import { Flag } from "@opencode/core/flag"
 import { Job } from "@opencode/core/job"
 import { SessionCompaction } from "@opencode/core/session/compaction"
 import { SessionCompactionBackground } from "@opencode/core/session/compaction-background"
+import { CodeModeAgents } from "@opencode/core/codemode/agents"
 import { SessionCompactionSubagents } from "@opencode/core/session/compaction-subagents"
 import type { SessionContext } from "@opencode/core/session/context"
 import { MessageDecodeError } from "@opencode/core/session/error"
@@ -72,7 +73,7 @@ const cost = [
     },
   },
 ]
-const client = Layer.mock(LLMClient.Service)({
+const client = TestAI.layer({
   stream: (request: LLMRequest) => {
     requests.push(request)
     if (reject?.(request)) {
@@ -86,10 +87,9 @@ const client = Layer.mock(LLMClient.Service)({
       Stream.drain,
       Stream.concat(
         Stream.make(
-          LLMEvent.textDelta({ id: "summary", text: "## Objective\n- manual summary" }),
-          LLMEvent.stepFinish({
-            index: 0,
-            reason: { normalized: "stop" },
+          StreamEvent.textDelta({ id: "summary", text: "## Objective\n- manual summary" }),
+          StreamEvent.finish({
+            reason: "stop",
             usage: {
               inputTokens: 15,
               outputTokens: 6,
@@ -98,9 +98,6 @@ const client = Layer.mock(LLMClient.Service)({
               cacheWriteInputTokens: 2,
               reasoningTokens: 2,
             },
-          }),
-          LLMEvent.finish({
-            reason: { normalized: "stop" },
           }),
         ),
       ),
@@ -126,7 +123,7 @@ const layer = AppNodeBuilder.build(
   ]),
   [
     Bus.node.replace(Bus.configured({ persist: true })),
-    llmClient.replace(client),
+    aiClient.replace(client),
     Location.node.replace(Location.boundNode({ directory: AbsolutePath.make("/project") })),
   ],
 )
@@ -525,6 +522,22 @@ it.effect("auto compaction estimates current content against the buffered prompt
       expect(SessionCompaction.estimateContext({ ...selected, messages: [user] })).toBe(fallback + 20)
     }
 
+    // When the provider reports contextTokens (e.g. after Anthropic server-side fallback or compaction),
+    // prompt sizing uses contextTokens rather than the summed billed token breakdown.
+    const answered = {
+      ...input(160_000, contextLimited).messages[0],
+      contextTokens: 60_000,
+    }
+    expect(SessionCompaction.estimateContext({ ...grown, messages: [answered] })).toBe(60_000)
+    expect(yield* due({ ...grown, messages: [answered] })).toBe(false)
+
+    // A non-zero contextTokens measurement counts as measured even when incremental billed input is zero.
+    const continuation = {
+      ...input(0, contextLimited).messages[0],
+      contextTokens: 70_000,
+    }
+    expect(SessionCompaction.estimateContext({ ...grown, messages: [continuation] })).toBe(70_000)
+
     const checkpoint = Schema.decodeUnknownSync(SessionMessage.CompactionCompleted)({
       id: SessionMessage.ID.create(),
       type: "compaction",
@@ -708,8 +721,8 @@ it.effect("manual compaction summarizes short context instead of no-op", () =>
     ])
 
     expect(requests).toHaveLength(1)
-    expect(requests[0]?.promptCacheKey).toBe(parentID)
-    expect(requests[0]?.headers).toEqual({
+    expect(requests[0]?.affinity).toBe(parentID)
+    expect(requests[0]?.http?.headers).toEqual({
       "x-opencode-session-id": session.id,
       "x-opencode-parent-session-id": parentID,
       "x-session-affinity": parentID,
@@ -1067,7 +1080,7 @@ it.effect("forked session compaction reuses the fork root prompt cache key", () 
     })
 
     expect(requests).toHaveLength(1)
-    expect(requests[0]?.promptCacheKey).toBe(rootID)
+    expect(requests[0]?.affinity).toBe(rootID)
   }),
 )
 
@@ -1638,6 +1651,31 @@ it.effect("a background summary starts on a window whose threshold is under 64k"
   }),
 )
 
+it.effect("background precompute derives cycleStart from contextTokens when billed input is doubled", () =>
+  Effect.gen(function* () {
+    requests = []
+    const compaction = yield* SessionCompaction.Service
+    const session = yield* insertSession(Session.ID.make("ses_precompute_fallback_cycle"))
+    // A 64k window compacts at 48k. If the first response had doubled billed input (40k) with contextTokens 20k,
+    // half the real room is 14k (trigger at 34k) instead of 4k (trigger at 44k).
+    const small = (messages: readonly SessionMessage.Info[]) => ({
+      ...loaded(session, messages),
+      model: { ...resolved, limit: { context: 64_000, output: 16_000 } },
+    })
+    const first = { ...measured("First answer", 40_000), contextTokens: 20_000 }
+    const within = [textUser("First question"), first, textUser("Second question"), measured("Second answer", 36_000)]
+    const due = [...within, textUser("Third question"), measured("Third answer", 50_000)]
+
+    yield* compaction.precompute(Effect.succeed(small(within)))
+    expect(yield* compaction.compact({ reason: "auto", context: small(due) })).toEqual({ status: "completed" })
+
+    expect(requests).toHaveLength(1)
+    const summarized = JSON.stringify(requests[0].messages)
+    expect(summarized).toContain("Second question")
+    expect(summarized).not.toContain("Second answer")
+  }),
+)
+
 it.effect("a background summary waits for a response whose prompt is still cached", () =>
   Effect.gen(function* () {
     const compaction = yield* SessionCompaction.Service
@@ -1705,7 +1743,13 @@ const runningShell = (sessionID: Session.ID, shellID: string, command = `run ${s
 
 /** Keeps a background subagent job for `childSessionID` running until the test ends. */
 const runningSubagent = (parentSessionID: Session.ID, childSessionID: Session.ID) =>
-  runningJob(childSessionID, { kind: "subagent", parentSessionID, childSessionID, agent: "explore", description: "Run" })
+  runningJob(childSessionID, {
+    kind: "subagent",
+    parentSessionID,
+    childSessionID,
+    agent: "explore",
+    description: "Run",
+  })
 
 const runningJob = (id: string, recovery: Job.Recovery) =>
   Effect.gen(function* () {
@@ -1807,6 +1851,27 @@ flagged.effect("compaction lists an automation run's child only while the parent
     expect(yield* subagentsOf(parent.id)).toMatchObject([
       { id: "ses_aut_continued_1", status: "running" },
       { id: "ses_sub_real", status: "idle" },
+    ])
+  }),
+)
+
+flagged.effect("compaction lists a Code Mode agent() child only while the parent continues it as a subagent", () =>
+  Effect.gen(function* () {
+    const parent = yield* insertSession(Session.ID.make("ses_subagents_codemode"))
+    yield* child(parent.id, "ses_sub_real_cm", 1)
+    const marker = (id: string) => ({ [CodeModeAgents.METADATA_KEY]: { childID: id, structured: false } })
+    yield* Effect.forEach(Array.from({ length: SessionCompactionSubagents.MAX_IDLE }), (_, index) => {
+      const id = `ses_cm_idle_${index}`
+      return child(parent.id, id, 10 + index, { metadata: marker(id) })
+    })
+    yield* child(parent.id, "ses_cm_continued_1", 100, { metadata: marker("ses_cm_continued_1") })
+    yield* runningSubagent(parent.id, Session.ID.make("ses_cm_continued_1"))
+    const messages = [textUser("Question")]
+    yield* storeMessages(parent.id, messages)
+    expect(yield* compactManually(parent, messages)).toEqual({ status: "completed" })
+    expect(yield* subagentsOf(parent.id)).toMatchObject([
+      { id: "ses_cm_continued_1", status: "running" },
+      { id: "ses_sub_real_cm", status: "idle" },
     ])
   }),
 )

@@ -1,5 +1,6 @@
 export * as SessionRunCoordinator from "./run-coordinator.js"
 
+import { withoutParentSpan } from "@opencode/util/observability/tracing"
 import { Deferred, Effect, Exit, Fiber, FiberSet, Scope } from "effect"
 import type { Promotable } from "./inbox.js"
 
@@ -68,7 +69,7 @@ export const make = <Key, E, Reason = never>(options: {
 }): Effect.Effect<Coordinator<Key, E, Reason>, never, Scope.Scope> =>
   Effect.gen(function* () {
     const executions = new Map<Key, Execution<E, Reason>>()
-    const fork = yield* FiberSet.makeRuntime<never, void, never>()
+    const fork = yield* FiberSet.makeRuntime<never, void, never>().pipe(withoutParentSpan)
 
     const loop = (key: Key, execution: Execution<E, Reason>, force: boolean): Effect.Effect<void, E> =>
       Effect.suspend(() => options.drain(key, force, execution.scope)).pipe(

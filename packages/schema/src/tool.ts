@@ -49,6 +49,16 @@ export interface Context {
    * running, so a tool must finish its work within the call.
    */
   readonly automation?: { readonly id: Automation.ID }
+  /** Calls other tools from inside this one. */
+  readonly tool: Calls
+}
+
+export interface Calls {
+  /**
+   * Calls another registered tool as part of this call: the same input checks, `execute` hooks and permission rules as
+   * a call the model makes, with permission requests shown on this call. Fails with the tool's error.
+   */
+  readonly call: (name: string, input: unknown) => Effect.Effect<Result, Error>
 }
 
 export interface Namespace {
@@ -69,6 +79,11 @@ export interface Options<
         readonly description?: string
         readonly input?: CMInput
         readonly output?: CMOutput
+        /**
+         * Safe to interrupt at a Code Mode suspend and run again on resume with the same key. Set it only for tools
+         * whose execution has no side effects, or whose repeated execution is harmless.
+         */
+        readonly idempotent?: boolean
       }
   /** @deprecated Use `codemode.pinned` instead. Removed in the next minor. */
   readonly pinned?: boolean

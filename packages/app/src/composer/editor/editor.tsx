@@ -23,6 +23,7 @@ import { Icon } from "@opencode/ui/icon"
 import { IconButton } from "@opencode/ui/icon-button"
 import { Loader } from "@opencode/ui/loader"
 import { ProviderModelIcon } from "@/providers/models/provider-group"
+import { usePlatform } from "@/runtime/platform/platform"
 import { useI18n } from "@opencode/ui/context/i18n"
 import { Button } from "@opencode/ui/button"
 import { Keybind } from "@opencode/ui/keybind"
@@ -104,6 +105,7 @@ export type ComposerEditorProps = {
 export function ComposerEditor(props: ComposerEditorProps) {
   const i18n = useI18n()
   const markdown = useMarkdown()
+  const platform = usePlatform()
   const state = props.controller.state
   const view = props.controller.view
   const suggestionsID = createUniqueId()
@@ -116,9 +118,11 @@ export function ComposerEditor(props: ComposerEditorProps) {
   const [overflow, setOverflow] = createStore({ start: false, end: false })
   // A history preview holds the composer at the height it had when the list opened.
   const historyHeight = createMemo(() => composerHistoryPreviewHeight(state))
-  // Phones and tablets, whatever their width: a narrow desktop window keeps the desktop composer.
-  const touch = createMediaQuery("(hover: none) and (pointer: coarse)")
-  // The shell's slot at the bottom of the screen; without one (a story), the touch bar stays under the composer.
+  // Phones and tablets in the web app, whatever their width. Electron desktop never uses the touch dock: on Windows,
+  // Chromium reports (hover: none) and (pointer: coarse) over remote desktop and on touch-capable 2-in-1s or pen
+  // displays even when a physical keyboard and mouse are connected.
+  const touch = platform.platform === "desktop" ? () => false : createMediaQuery("(hover: none) and (pointer: coarse)")
+  // The shell's slot at the bottom of the screen; without one (a page), the touch bar stays under the composer.
   const [dock, setDock] = createSignal<HTMLElement>()
 
   onMount(() => setDock(document.querySelector<HTMLElement>('[data-slot="composer-touch-bar-mount"]') ?? undefined))
@@ -828,14 +832,14 @@ function ComposerAttachments(props: {
                   value={comment.comment}
                   placement="top"
                   openDelay={800}
-                  disabled={comment.type === "quote" || (comment.type === "note" && !comment.comment.trim())}
+                  disabled={comment.type === "quote" || comment.type === "note"}
                   contentClass="max-w-[300px] break-words"
                 >
                   <CommentCard
                     comment={comment.comment ?? ""}
                     target={commentCardTarget(comment)}
                     title={quoteTitle(comment)}
-                    tooltip={quoteHint(comment) || (comment.type === "note" && !comment.comment.trim())}
+                    tooltip={quoteHint(comment) || comment.type === "note"}
                     active={commentActive(comment)}
                     onClick={() => {
                       if (comment.type !== "quote") return props.onCommentClick?.(comment)
@@ -1555,6 +1559,8 @@ function ComposerEditorSubmitButton(props: {
   onSubmit: () => void
   onStop: () => void
 }) {
+  let sent = Number.NEGATIVE_INFINITY
+
   return (
     <Tooltip
       placement="top"
@@ -1582,17 +1588,23 @@ function ComposerEditorSubmitButton(props: {
           event.stopPropagation()
 
           if (props.stopping) {
-            props.onStop()
+            if (event.timeStamp - sent >= STOP_AFTER_SEND_MS) props.onStop()
 
             return
           }
 
+          sent = event.timeStamp
           props.onSubmit()
         }}
       />
     </Tooltip>
   )
 }
+
+// Stop takes Send's place as soon as a send leaves the composer blank, so the second click of a double click on Send
+// would stop the session it just prompted. A Stop this soon after a Send is ignored; the keyboard stop is its own
+// shortcut and is not delayed.
+const STOP_AFTER_SEND_MS = 400
 
 // The composer's actions on a touch device, where Return only adds a line: this bar is the one way to send, steer,
 // queue or stop, and every target is at least 44px. Docked, it spans the bottom of the shell, which is the top of the
@@ -1637,6 +1649,7 @@ function ComposerEditorTouchBar(props: { controller: ComposerEditorModel; docked
   }
 
   const busy = () => (view.submit.busy?.() ?? false) && !view.submit.stopping()
+  let sent = Number.NEGATIVE_INFINITY
 
   return (
     <div
@@ -1707,7 +1720,9 @@ function ComposerEditorTouchBar(props: { controller: ComposerEditorModel; docked
             variant="neutral"
             class="h-11 gap-2 rounded-xl px-4 text-[15px] leading-5"
             onMouseDown={keep}
-            onClick={props.controller.stop}
+            onClick={(event: MouseEvent) => {
+              if (event.timeStamp - sent >= STOP_AFTER_SEND_MS) props.controller.stop()
+            }}
           >
             <Icon name="stop" />
             {i18n.t("ui.promptInput.stop")}
@@ -1721,7 +1736,10 @@ function ComposerEditorTouchBar(props: { controller: ComposerEditorModel; docked
               variant="neutral"
               class="h-11 rounded-xl px-4 text-[15px] leading-5"
               onMouseDown={keep}
-              onClick={() => props.controller.submit({ alternate: true })}
+              onClick={(event: MouseEvent) => {
+                sent = event.timeStamp
+                props.controller.submit({ alternate: true })
+              }}
             >
               {delivery === "steer" ? i18n.t("ui.promptInput.steer") : i18n.t("ui.promptInput.queue")}
             </Button>
@@ -1734,7 +1752,10 @@ function ComposerEditorTouchBar(props: { controller: ComposerEditorModel; docked
           disabled={!props.controller.canSubmit()}
           aria-busy={busy()}
           onMouseDown={keep}
-          onClick={() => props.controller.submit()}
+          onClick={(event: MouseEvent) => {
+            sent = event.timeStamp
+            props.controller.submit()
+          }}
         >
           {label()}
           <Show when={busy()} fallback={<Icon name={props.controller.mode() === "shell" ? "enter" : "arrow-up"} />}>

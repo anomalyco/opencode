@@ -49,10 +49,12 @@ import {
 const INTEGRATION_PRIORITY: Record<string, number> = {
   opencode: 0,
   "opencode-go": 1,
-  openai: 2,
-  "github-copilot": 3,
+  "google-ai-plan": 2,
+  openai: 3,
   anthropic: 4,
-  google: 5,
+  "claude-agent": 5,
+  "github-copilot": 6,
+  google: 7,
 }
 
 type ConnectMethod = Exclude<IntegrationInfo["methods"][number], { type: "env" }>
@@ -138,6 +140,8 @@ export function DialogIntegration(
       return {
         title: integration.name,
         value: integration.id,
+        // Matches the ID too, so "google" finds the Google integration that shows as "Gemini API key".
+        searchText: integration.id,
         description: methods.length === 0 ? "Environment only" : undefined,
         footer: status ? "Sign in required →" : connectionSummary(integration) || undefined,
         footerColor: status ? theme.text.feedback.warning.base : undefined,

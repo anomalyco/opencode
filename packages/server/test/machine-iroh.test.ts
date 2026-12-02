@@ -1,7 +1,10 @@
 import { expect } from "bun:test"
 import { NodeHttpServer } from "@effect/platform-node"
-import { OpenCode } from "@opencode/client"
+import { isInvalidRequestError, OpenCode } from "@opencode/client"
+import { Database } from "@opencode/core/database/database"
 import { Environment } from "@opencode/core/environment/index"
+import { KV } from "@opencode/core/kv"
+import { MachineTable } from "@opencode/core/machine/sql"
 import { Identity } from "@opencode/core/machine/identity"
 import { Iroh } from "@opencode/core/machine/iroh"
 import loadBinding from "@opencode/core/machine/iroh-binding"
@@ -145,13 +148,17 @@ const home = Effect.fnUntraced(function* (machines: boolean) {
   }
 })
 
-/** A worker's endpoint on loopback, and a dial of the home key over it whose stream is the link's carrier. */
-const workerEndpoint = Effect.fnUntraced(function* (home: Endpoint) {
+/**
+ * A worker's endpoint on loopback, its Iroh key from `seed` when given, and a dial of the home key over it whose stream
+ * is the link's carrier.
+ */
+const workerEndpoint = Effect.fnUntraced(function* (home: Endpoint, seed?: Uint8Array) {
   const binding = yield* Effect.promise(() => loadBinding())
   if (!binding) return yield* Effect.die(new Error("no Iroh build for this platform"))
   const builder = binding.Endpoint.builder()
   builder.applyMinimal()
   builder.bindAddr("127.0.0.1:0")
+  if (seed) builder.secretKey(Array.from(seed))
   const endpoint = yield* Effect.acquireRelease(
     Effect.promise(() => builder.bind()),
     (endpoint) => Effect.promise(() => endpoint.close()),
@@ -216,15 +223,55 @@ it.live("pairs a worker over Iroh, carries its frames, and refuses a bad join wi
         ),
     })
     yield* fake.restore
-    yield* until(Effect.map(server.machines.list(), (list) => list.some((machine) => machine.online)))
+    yield* until(Effect.map(server.machines.list(), (list) => list.some((machine) => machine.status.type === "online")))
     const listed = yield* Effect.promise(() => server.api.experimental.machine.list())
-    expect(listed[0].connection).toMatchObject({ kind: "iroh", path: "direct" })
-    expect(listed[0].connection?.rtt).toBeGreaterThanOrEqual(0)
+    const status = listed[0].status
+    expect(status).toMatchObject({ type: "online", connection: { type: "iroh", route: { path: "direct" } } })
+    expect(
+      status.type === "online" && status.connection?.type === "iroh" && status.connection.route?.rtt,
+    ).toBeGreaterThanOrEqual(0)
     const files = (yield* server.machines.get(Environment.ID.make("gpu"))).files
     const bytes = randomBytes(200_000)
     yield* files.write("/note.bin", bytes)
     expect(Buffer.compare((yield* files.read("/note.bin")).bytes, bytes)).toBe(0)
     expect(server.state.loads).toBe(1)
+  }),
+)
+
+it.live("reports the path of a worker that dials again while its old Iroh connection is still open", () =>
+  Effect.gen(function* () {
+    const server = yield* home(true)
+    const added = yield* Effect.promise(() => server.api.experimental.machine.add({ name: "gpu", reach: [] }))
+    const join = Option.getOrThrow(Join.decode(added.join))
+    // As when a worker restarts or redials before the home's idle timeout: Iroh keeps the first connection's path
+    // selected for the key, so no path of the second connection is marked selected on the home.
+    const seed = randomBytes(32)
+    const first = yield* workerEndpoint(server.state.endpoint!, seed)
+    yield* first(join.home)
+    const dial = yield* workerEndpoint(server.state.endpoint!, seed)
+    const identity = Identity.fromSeed(randomBytes(32))
+    const fake = yield* makeWorker({
+      connect: (connection) =>
+        Effect.scoped(
+          Effect.gen(function* () {
+            const dialed = yield* dial(join.home)
+            const linked = yield* Link.connect(dialed.carrier, { home: join.home, identity, secret: join.secret })
+            linked.send(connection.hello)
+            yield* Effect.raceFirst(
+              Stream.runForEach(linked.messages, (message) => Effect.sync(() => connection.send(message))),
+              Stream.runForEach(connection.messages, (message) => Effect.sync(() => linked.send(message))),
+            )
+          }),
+        ),
+    })
+    yield* fake.restore
+    yield* until(Effect.map(server.machines.list(), (list) => list.some((machine) => machine.status.type === "online")))
+    const listed = yield* Effect.promise(() => server.api.experimental.machine.list())
+    const status = listed[0].status
+    expect(status).toMatchObject({ type: "online", connection: { type: "iroh", route: { path: "direct" } } })
+    expect(
+      status.type === "online" && status.connection?.type === "iroh" && status.connection.route?.rtt,
+    ).toBeGreaterThanOrEqual(0)
   }),
 )
 
@@ -255,5 +302,29 @@ it.live("never imports Iroh while machines are off, or on with no machines", () 
     const on = yield* home(true)
     yield* Effect.promise(() => on.api.experimental.machine.list())
     expect([off.state.loads, on.state.loads]).toEqual([0, 0])
+  }),
+)
+
+it.live("rejects oversized reach URLs with 400 before mutating MachineTable or KV", () =>
+  Effect.gen(function* () {
+    const server = yield* home(true)
+    const db = Context.get(server.context, Database.Service).db
+    const kv = Context.get(server.context, KV.Service)
+
+    // Both a huge URL and a borderline URL pushed past Join.MAX_LENGTH by the prepended { type: 'iroh' } entry fail cleanly.
+    for (const [repeat, expectedLoads] of [
+      [4_000, 0],
+      [2_875, 1],
+    ] as const) {
+      const reach = [{ type: "url" as const, url: "wss://example.com/" + "a".repeat(repeat) }]
+      const error = yield* Effect.promise(() =>
+        server.api.experimental.machine.add({ name: "gpu", reach }).catch((err) => err),
+      )
+      expect(isInvalidRequestError(error)).toBe(true)
+      expect(error).toMatchObject({ kind: "join_too_long", field: "reach" })
+      expect(server.state.loads).toBe(expectedLoads)
+      expect(yield* db.select().from(MachineTable).all().pipe(Effect.orDie)).toEqual([])
+      expect((yield* kv.scan({ prefix: "machine.invite:" })).entries).toEqual([])
+    }
   }),
 )

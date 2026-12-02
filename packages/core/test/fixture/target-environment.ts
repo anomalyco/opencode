@@ -11,7 +11,7 @@ import { hostEnvironmentLayer } from "./environment"
 import { location } from "./location"
 
 /** Options for a paired machine's environment in tests. */
-export const machineOptions = { local: false, path: posix, shell: "sh" } as const
+export const machineOptions = { local: false, available: true, path: posix, shell: "sh" } as const
 
 /**
  * A session on the host at `directory` whose resolved targets all live in another environment, in memory
@@ -48,7 +48,14 @@ export const elsewhere = (
       const session = yield* FileAccess.Service
       return FileAccess.Service.of({
         ...session,
-        resolve: (input) => session.resolve(input).pipe(Effect.map(placed)),
+        resolve: (input) =>
+          session
+            .resolve(
+              input.base?.environment.id === environment.id
+                ? { ...input, base: { ...input.base, environment: { id: Environment.localID } } }
+                : input,
+            )
+            .pipe(Effect.map(placed)),
         authorizeRead: (input, context, options) =>
           session.authorizeRead(input, context, options).pipe(Effect.map(placed)),
       })

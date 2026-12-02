@@ -1,11 +1,12 @@
 import { expect, test } from "bun:test"
 import { Effect } from "effect"
-import { ai, isRetryable, LLMClient, LLMEvent, Media, Message, SystemPart } from "../../src/effect.js"
+import { AI, ai, isRetryable, StreamEvent, Media, Message, SystemPart } from "../../src/effect.js"
 import { Cohere } from "../../src/providers/cohere.js"
 import { compileRequest } from "../../src/route/client.js"
 import { it } from "../lib/effect.js"
 import { fixedResponse } from "../lib/http.js"
 import { sseEvents } from "../lib/sse.js"
+import { generateResponse } from "../lib/response.js"
 
 const cohere = Cohere.configure({ apiKey: "fixture" })
 
@@ -83,7 +84,7 @@ it.effect("Cohere compatibility omits unsupported OpenAI fields", () =>
 
 it.effect("Cohere maps inclusive usage while retaining distinct billed units", () =>
   Effect.gen(function* () {
-    const response = yield* LLMClient.generate(
+    const response = yield* generateResponse(
       ai.request({ model: cohere.model("command-a-03-2025"), prompt: "Hi" }),
     ).pipe(
       Effect.provide(
@@ -122,15 +123,16 @@ it.effect("Cohere maps inclusive usage while retaining distinct billed units", (
       totalTokens: 120,
       providerMetadata: { cohere: { billed_units: { input_tokens: 30, output_tokens: 15 } } },
     })
-    expect(response.events.filter(LLMEvent.is.finish)).toHaveLength(1)
+    expect(response.events.filter((event) => event.type === "finish")).toHaveLength(1)
   }),
 )
 
 it.effect("Cohere rejects incomplete streams", () =>
   Effect.gen(function* () {
-    const error = yield* LLMClient.generate(
-      ai.request({ model: cohere.model("command-a-03-2025"), prompt: "Hi" }),
-    ).pipe(Effect.provide(fixedResponse(sseEvents({ type: "message-start" }))), Effect.flip)
+    const error = yield* AI.generate(ai.request({ model: cohere.model("command-a-03-2025"), prompt: "Hi" })).pipe(
+      Effect.provide(fixedResponse(sseEvents({ type: "message-start" }))),
+      Effect.flip,
+    )
     expect(error.reason).toMatchObject({ _tag: "InvalidProviderOutput", classification: "incomplete-stream" })
     expect(error.message).toContain("The provider response ended unexpectedly.")
     expect(error.isRetryable).toBe(true)
@@ -140,7 +142,7 @@ it.effect("Cohere rejects incomplete streams", () =>
 it.effect("Cohere ignores unknown stream events but rejects malformed known ones", () =>
   Effect.gen(function* () {
     const generate = (...events: ReadonlyArray<unknown>) =>
-      LLMClient.generate(ai.request({ model: cohere.model("command-a-03-2025"), prompt: "Hi" })).pipe(
+      AI.generate(ai.request({ model: cohere.model("command-a-03-2025"), prompt: "Hi" })).pipe(
         Effect.provide(fixedResponse(sseEvents(...events))),
       )
     const response = yield* generate(
@@ -150,7 +152,7 @@ it.effect("Cohere ignores unknown stream events but rejects malformed known ones
       { type: "content-end", index: 0 },
       { type: "message-end", delta: { finish_reason: "COMPLETE" } },
     )
-    expect(response.text).toBe("OK")
+    expect(Message.text(response.message)).toBe("OK")
 
     const error = yield* generate(
       { type: "message-start" },
@@ -163,7 +165,7 @@ it.effect("Cohere ignores unknown stream events but rejects malformed known ones
 
 it.effect("Cohere preserves native tool plans in continued history", () =>
   Effect.gen(function* () {
-    const response = yield* LLMClient.generate(
+    const response = yield* generateResponse(
       ai.request({ model: cohere.model("command-a-03-2025"), prompt: "Hi" }),
     ).pipe(
       Effect.provide(
@@ -279,9 +281,7 @@ const errors = [
 it.effect("Cohere HTTP errors map to AI error reasons", () =>
   Effect.forEach(errors, (item) =>
     Effect.gen(function* () {
-      const error = yield* LLMClient.generate(
-        ai.request({ model: cohere.model("command-a-03-2025"), prompt: "Hi" }),
-      ).pipe(
+      const error = yield* AI.generate(ai.request({ model: cohere.model("command-a-03-2025"), prompt: "Hi" })).pipe(
         Effect.provide(
           fixedResponse(JSON.stringify({ id: "fixture", error_type: item.error_type, message: item.message }), {
             status: item.status,

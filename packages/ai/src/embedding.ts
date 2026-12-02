@@ -1,5 +1,6 @@
 import { Effect, Schema } from "effect"
-import { EmbeddingClient, Service, type Execute } from "./embedding-client.js"
+import { AI } from "./ai.js"
+import type { Execute } from "./embedding-client.js"
 import { Media } from "./media.js"
 import { tryRequest } from "./media-model.js"
 import {
@@ -49,7 +50,7 @@ export class EmbeddingModel<Options extends EmbeddingOptions = EmbeddingOptions>
   readonly id: ModelID
   readonly provider: ProviderID
   readonly route: EmbeddingModelRoute<Options>
-  /** Deployment headers, timeouts and `http` overlays, below each request's own. */
+  /** Deployment `http` settings, below each request's own. */
   readonly transport?: TransportOptions
   /** Defaults under each request's `providerOptions`, such as options a provider package reads from its settings. */
   readonly providerOptions?: ProviderOptions
@@ -153,12 +154,12 @@ const validate = Schema.decodeUnknownSync(EmbeddingRequestSchema)
 
 export function generate<const Model extends EmbeddingModel>(
   input: EmbeddingRequestInput<Model>,
-): Effect.Effect<EmbeddingResponse, AIError, Service> {
+): Effect.Effect<EmbeddingResponse, AIError, AI.Service> {
   return tryRequest(() => {
     const normalized = request(input)
     validate(normalized)
     return normalized
-  }).pipe(Effect.flatMap(EmbeddingClient.generate))
+  }).pipe(Effect.flatMap((request) => AI.Service.use((ai) => ai.embedding.generate(request))))
 }
 
 export const Embedding = {

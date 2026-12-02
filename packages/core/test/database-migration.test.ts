@@ -70,6 +70,16 @@ const parkedClient = (arrived: Deferred.Deferred<void>, gate: Deferred.Deferred<
   ).pipe(Layer.provide(SqliteClient.layer({ filename: ":memory:", disableWAL: true })), Layer.provide(Reactivity.layer))
 
 describe("DatabaseMigration", () => {
+  test("never runs raw PRAGMA foreign_keys inside migrations", () => {
+    const rawPragma = /pragma\s+(?:\w+\.)?foreign_keys\b/i
+    for (const migration of migrations) {
+      const sources = "statements" in migration ? migration.statements : [migration.up.toString()]
+      for (const source of sources) {
+        expect(rawPragma.test(source), migration.id + " contains raw PRAGMA foreign_keys").toBe(false)
+      }
+    }
+  })
+
   test("defaults missing workspace names while preserving legacy workspace data", async () => {
     await run(
       Effect.gen(function* () {

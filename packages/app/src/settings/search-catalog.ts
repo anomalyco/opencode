@@ -91,6 +91,13 @@ export const clientSettings: Entry<SettingsRootTab>[] = [
   },
   {
     tab: "general",
+    label: "settings.general.row.keepServiceRunning.title",
+    target: "settings-keep-service-running",
+    keywords: "background service server quit exit close tray stop",
+    available: "desktop",
+  },
+  {
+    tab: "general",
     label: "settings.general.row.mobileTitlebarBottom.title",
     target: "settings-mobile-titlebar-bottom",
     available: "mobile",
@@ -148,18 +155,78 @@ export const clientSettings: Entry<SettingsRootTab>[] = [
   },
   {
     tab: "experimental",
-    label: "settings.experimental.row.automations.title",
-    target: "settings-automations",
-    description: "settings.experimental.row.automations.description",
-    keywords: "automations schedules timers cron watches events",
+    label: "settings.experimental.row.newCodeModeTimeline.title",
+    target: "settings-new-code-mode-timeline",
+    description: "settings.experimental.row.newCodeModeTimeline.description",
+    keywords: "new code mode timeline flatten execute scripts tools",
   },
-  {
-    tab: "experimental",
-    label: "settings.experimental.row.newQuestionUI.title",
-    target: "settings-new-question-ui",
-    description: "settings.experimental.row.newQuestionUI.description",
-    keywords: "question answers keyboard dock redesign",
-  },
+  // Matches newNavigationAvailable in settings/model.tsx (local and dev builds, and any dev server); that module is
+  // too heavy to import here.
+  ...(import.meta.env?.VITE_OPENCODE_CHANNEL === "local" ||
+  import.meta.env?.VITE_OPENCODE_CHANNEL === "dev" ||
+  import.meta.env?.DEV
+    ? [
+        {
+          tab: "experimental",
+          label: "navigation.experiment.title",
+          target: "settings-new-navigation",
+          description: "navigation.experiment.description",
+          keywords: "new navigation sidebar sessions list tabs inbox group status",
+        } satisfies Entry<SettingsRootTab>,
+        // New navigation's Sidebar section in General, rendered while the experiment is on.
+        {
+          tab: "general",
+          label: "navigation.page.title",
+          target: "settings-navigation-mode",
+          description: "navigation.page.description",
+          keywords: "new navigation sidebar sessions tabs",
+        } satisfies Entry<SettingsRootTab>,
+        {
+          tab: "general",
+          label: "navigation.setting.mode.title",
+          target: "settings-navigation-mode",
+          description: "navigation.setting.mode.description",
+          section: "navigation.page.title",
+          keywords: "tabs sessions list sidebar layout",
+        } satisfies Entry<SettingsRootTab>,
+        {
+          tab: "general",
+          label: "navigation.setting.tabPosition.title",
+          target: "settings-navigation-tab-position",
+          description: "navigation.setting.tabPosition.description",
+          section: "navigation.page.title",
+          keywords: "top side tabs vertical horizontal",
+        } satisfies Entry<SettingsRootTab>,
+        {
+          tab: "general",
+          label: "navigation.setting.groupBy.title",
+          target: "settings-navigation-group-by",
+          description: "navigation.setting.groupBy.description",
+          section: "navigation.page.title",
+          keywords: "group status project server manual sessions",
+        } satisfies Entry<SettingsRootTab>,
+        {
+          tab: "general",
+          label: "navigation.setting.rowDetails.title",
+          target: "settings-navigation-row-details",
+          description: "navigation.setting.rowDetails.description",
+          section: "navigation.page.title",
+          keywords: "compact detailed rows branch server project",
+        } satisfies Entry<SettingsRootTab>,
+      ]
+    : []),
+  // Matches questionComposerAvailable in settings/model.tsx.
+  ...(import.meta.env?.VITE_OPENCODE_CHANNEL === "local" || import.meta.env?.VITE_OPENCODE_CHANNEL === "dev"
+    ? [
+        {
+          tab: "experimental",
+          label: "settings.experimental.row.questionComposer.title",
+          target: "settings-question-composer",
+          description: "settings.experimental.row.questionComposer.description",
+          keywords: "question answers keyboard dock composer custom answer",
+        } satisfies Entry<SettingsRootTab>,
+      ]
+    : []),
   {
     tab: "experimental",
     label: "settings.experimental.row.tabGroups.title",
@@ -292,6 +359,13 @@ export const serverSettings: Entry<SettingsServerTab | "servers">[] = [
   { tab: "workspaces", label: "settings.tab.workspaces", keywords: "workspaces disk usage cleanup delete" },
   { tab: "providers", label: "settings.providers.title", keywords: "connect api key credentials" },
   { tab: "models", label: "settings.models.title", keywords: "model picker visibility" },
+  {
+    tab: "models",
+    label: "settings.models.titleModel.title",
+    target: "settings-title-model",
+    description: "settings.models.titleModel.description",
+    keywords: "title name thread regenerate ai model automatic small",
+  },
   { tab: "extensions", label: "settings.tab.extensions" },
   {
     tab: "extensions",

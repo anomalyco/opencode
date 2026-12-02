@@ -53,8 +53,8 @@ allow-registry = ["https://github.com/rust-lang/crates.io-index"]
 allow-git = [
     # The HCL grammar, which the workspace takes from git at a tag, unlike its other grammars.
     "https://github.com/tree-sitter-grammars/tree-sitter-hcl",
-    # mlua and mlua-sys at Luau 747, behind opencode-plugin's `luau` feature, until mlua 0.12.3 is on crates.io.
-    "https://github.com/mlua-rs/mlua",
-    # luau0-src from a Luau fork with fixes not yet upstream, behind the same feature, until upstream Luau takes them.
-    "https://github.com/simonklee/luau-src-rs",
+    # Integration branch pinned until the psychoscript changes land upstream.
+    "https://github.com/anomalyco/psychoscript",
+    # Pinned by psychoscript's `regex-budget`: fork holding five commits not upstream in ridiculousfish/regress.
+    "https://github.com/simonklee/regress",
 ]
