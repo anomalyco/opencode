@@ -2,25 +2,25 @@
   "generated_at": "2026-12-02",
   "upstream_repo": "anomalyco/opencode",
   "upstream_reference_base": "f6e0c2d0833ffe772035f221fed923e1cd5fb408",
-  "upstream_head": "71cb050a68eea4057994babf96f1bd4794fe1c0f",
+  "upstream_head": "6eae2e79b3a773903a7f199d678a3c0849defe54",
   "upstream_pre_window_base": "3751be8138ebcf33343eb3f3d011b32fc814103c",
   "rune_desktop_repo": "anomalyco/opencode-rune",
-  "rune_desktop_head": "1351f09d4a",
-  "post_1114_commit_count": 1108,
-  "post_1114_in_ledger": 401,
-  "post_1114_skipped": 707,
+  "rune_desktop_head": "c5f8477b31",
+  "post_1114_commit_count": 1113,
+  "post_1114_in_ledger": 404,
+  "post_1114_skipped": 709,
   "post_1114_skipped_breakdown": {
-    "test-only": 47,
-    "ci-bench-deps": 39,
+    "test-only": 48,
+    "ci-bench-deps": 40,
     "docs-site-data": 120,
     "tui-only": 40,
     "cli-acp-only": 30,
     "server-core-ai-codemode-internal": 431
   },
   "pre_1114_carryover_rows": 15,
-  "total_ledger_rows": 422,
+  "total_ledger_rows": 425,
   "status_counts": {
-    "have it": 305,
+    "have it": 308,
     "not applicable": 111,
     "differs on purpose": 1,
     "partly": 1,
@@ -10756,18 +10756,17 @@
       ],
       "summary": "Adds optional contextTokens to assistant messages and session step ended/failed events and preserves it in client transcript state.",
       "size": "XS",
-      "status": "missing",
+      "status": "have it",
       "rune_files": [
         "crates/opencode-kit/src/model/mod.rs",
         "crates/opencode-kit/src/model/parse.rs",
         "crates/opencode-kit/src/model/transcript.rs",
         "crates/opencode-kit/src/model/preview.rs"
       ],
-      "status_evidence": "Open PR #2170 adds Assistant::context_tokens, parses contextTokens from assistant messages and step ended/failed events, and round-trips it in the preview codec; awaiting CI and merge.",
+      "status_evidence": "PR #2170 (dev 6d025930fd) adds Assistant::context_tokens, parses contextTokens from assistant messages and step ended/failed events, and round-trips it in the preview codec.",
       "depends_on": "none",
       "risks": "none",
-      "workstream": "UPSTREAM",
-      "open_pr_note": "open PR #2170"
+      "workstream": "UPSTREAM"
     },
     {
       "id": "UP-399",
@@ -10788,16 +10787,15 @@
       ],
       "summary": "Filters hidden models out of Favorites and Recent in the model picker and adds the Enable all / Disable all bulk visibility menu to direct provider headers in Settings > Models.",
       "size": "S",
-      "status": "missing",
+      "status": "have it",
       "rune_files": [
         "crates/session-view/src/pickers/host.rs",
         "features/settings/src/pages/models.rs"
       ],
-      "status_evidence": "Open PR #2171 filters hidden and speed-variant models out of Favorites/Recent in model_items and adds provider_visibility_menu to direct provider headers in Settings > Models; awaiting CI and merge.",
+      "status_evidence": "PR #2171 (dev acd8c8bcb7) filters hidden and speed-variant models out of Favorites/Recent in model_items and adds provider_visibility_menu to direct provider headers in Settings > Models.",
       "depends_on": "none",
       "risks": "none",
-      "workstream": "UPSTREAM",
-      "open_pr_note": "open PR #2171"
+      "workstream": "UPSTREAM"
     },
     {
       "id": "UP-400",
@@ -10864,6 +10862,93 @@
       "risks": "none",
       "workstream": "UPSTREAM",
       "open_pr_note": "open PR #2174"
+    },
+    {
+      "id": "UP-402",
+      "window": "post-1120",
+      "pr": 67754,
+      "sha": "f0cedf579e",
+      "title": "feat(app): support paintable drag-to-toggle for model visibility",
+      "merged": "2026-12-02",
+      "packages": [
+        "app"
+      ],
+      "main_files": [
+        "packages/app/src/providers/models/paint-machine.ts",
+        "packages/app/src/providers/models/paint.ts",
+        "packages/app/src/providers/models/manage.tsx",
+        "packages/app/src/settings/models/models.tsx",
+        "packages/app/src/settings/settings.css"
+      ],
+      "summary": "Adds press-and-drag visibility painting across model rows in Manage Models and Settings > Models using an explicit state machine.",
+      "size": "M",
+      "status": "missing",
+      "rune_files": [
+        "crates/opencode-ui/src/model_paint.rs",
+        "crates/session-view/src/pickers/manage.rs",
+        "features/settings/src/pages/models.rs"
+      ],
+      "status_evidence": "Open PR #2178 adds opencode_ui::model_paint and wires press-and-drag visibility painting onto Manage Models and Settings > Models rows; awaiting CI and merge.",
+      "depends_on": "none",
+      "risks": "none",
+      "workstream": "UPSTREAM",
+      "open_pr_note": "open PR #2178"
+    },
+    {
+      "id": "UP-403",
+      "window": "post-1120",
+      "pr": 67784,
+      "sha": "157bfe3eb3",
+      "title": "fix(app): match the Home Automations icon size to the sidebar",
+      "merged": "2026-12-02",
+      "packages": [
+        "app"
+      ],
+      "main_files": [
+        "packages/app/src/home/projects/view.tsx"
+      ],
+      "summary": "Removes size=\"small\" from the Home Automations clock icon so it renders at normal 16 px matching the sidebar Automations row.",
+      "size": "XS",
+      "status": "have it",
+      "rune_files": [
+        "apps/desktop/src/shell/view/home/projects.rs",
+        "apps/desktop/src/shell/view/sidebar.rs"
+      ],
+      "status_evidence": "[verified-hunks] Rune already renders Home Automations via nav_row() using icon(&crate::automations::CLOCK, 16.0) in apps/desktop/src/shell/view/home/projects.rs:74,113, matching sidebar action_row() icon(..., 16.0) in apps/desktop/src/shell/view/sidebar.rs:81,324.",
+      "depends_on": "none",
+      "risks": "none",
+      "workstream": "UPSTREAM"
+    },
+    {
+      "id": "UP-404",
+      "window": "post-1120",
+      "pr": 67752,
+      "sha": "d94fbc4935",
+      "title": "feat(app): redesign theme picker with swatches and live preview",
+      "merged": "2026-12-02",
+      "packages": [
+        "app",
+        "ui"
+      ],
+      "main_files": [
+        "packages/app/src/settings/appearance/theme-picker-machine.ts",
+        "packages/app/src/settings/appearance/theme-picker.tsx",
+        "packages/app/src/settings/appearance/theme-picker.css",
+        "packages/ui/src/theme/swatch.ts",
+        "packages/ui/src/theme/context.tsx"
+      ],
+      "summary": "Replaces the Appearance theme dropdown with a rich swatch grid picker supporting live hover/keyboard preview and revert on cancel.",
+      "size": "L",
+      "status": "missing",
+      "rune_files": [
+        "crates/opencode-ui/src/themes/mod.rs",
+        "features/settings/src/pages/appearance.rs",
+        "apps/desktop/src/shell/appearance/mod.rs"
+      ],
+      "status_evidence": "Appearance theme row currently uses a plain text menu picker without color swatches or live hover/keyboard preview; queued for port.",
+      "depends_on": "none",
+      "risks": "none",
+      "workstream": "UPSTREAM"
     }
   ],
   "browser_security_review": {
