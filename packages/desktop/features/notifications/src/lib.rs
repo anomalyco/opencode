@@ -401,7 +401,9 @@ fn decide(host: &dyn NotificationsHost, ty: &str, data: &Value, sid: &str, runni
         }
         "permission.asked" | "form.created" => {
             let (kind, title, asker) = request(ty, data, sid)?;
-            if host.is_session_silenced(&asker) || !prefs.get(kind) || (ty == "permission.asked" && host.auto_accepts_permission(&asker)) {
+            // `notification.tsx:430-433` (`opencode#67687`): `metadata.required === true` notifies even under auto-approve.
+            let required = data["metadata"]["required"].as_bool() == Some(true);
+            if host.is_session_silenced(&asker) || !prefs.get(kind) || (ty == "permission.asked" && !required && host.auto_accepts_permission(&asker)) {
                 return None;
             }
             // The asking session's own tab, else its root's: a subagent's request waits there.

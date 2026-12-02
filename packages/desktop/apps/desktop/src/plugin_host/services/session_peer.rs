@@ -175,15 +175,15 @@ pub(super) fn session_status_for(
             if sid != &info.id && !app.descends(sid, &info.id) {
                 continue;
             }
-            let is_form = match app.pending.iter().find(|p| p.id() == req_id) {
-                Some(opencode_kit::model::Pending::Form { .. }) => true,
-                Some(opencode_kit::model::Pending::Permission { .. }) => false,
-                None => !req_id.starts_with("per"),
+            let (is_form, required) = match app.pending.iter().find(|p| p.id() == req_id) {
+                Some(opencode_kit::model::Pending::Form { .. }) => (true, false),
+                Some(opencode_kit::model::Pending::Permission { required, .. }) => (false, *required),
+                None => (!req_id.starts_with("per"), false),
             };
             if is_form {
                 has_form = true;
             } else if !app.kernel.slots.get(&crate::permission::PERMISSION_SENT).busy(req_id)
-                && !app.auto_accepts(sid)
+                && (!app.auto_accepts(sid) || required)
             {
                 has_perm = true;
             }

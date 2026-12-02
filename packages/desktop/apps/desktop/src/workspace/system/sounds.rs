@@ -134,7 +134,8 @@ fn decide<'a>(app: &'a App, ty: &str, data: &serde_json::Value, sid: &str, runni
         "permission.asked" | "form.created" => {
             let (kind, asker, request_id, sound) = if ty == "permission.asked" {
                 let asker = data["sessionID"].as_str().unwrap_or(sid);
-                if app.auto_accepts(asker) {
+                let required = data["metadata"]["required"].as_bool() == Some(true);
+                if !required && app.auto_accepts(asker) {
                     return None;
                 }
                 ("permission", asker, data["id"].as_str().unwrap_or(""), sounds.permissions.as_deref())

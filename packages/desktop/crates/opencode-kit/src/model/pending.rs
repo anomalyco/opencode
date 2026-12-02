@@ -7,7 +7,18 @@ use super::*;
 pub enum Pending {
     /// A tool wants to run: `action` on `resources`. `input` is the tool's arguments as
     /// `key: value` lines, when the request carries them (`metadata.input`, an MCP tool's).
-    Permission { id: String, session: String, action: String, resources: Vec<String>, message: String, input: Vec<String> },
+    /// `can_save` reflects a non-empty `save` list (`session-permission-dock.tsx:55`), and
+    /// `required` reflects `metadata.required === true` (`opencode#67687`).
+    Permission {
+        id: String,
+        session: String,
+        action: String,
+        resources: Vec<String>,
+        message: String,
+        input: Vec<String>,
+        can_save: bool,
+        required: bool,
+    },
     /// A form, such as the question tool's: one field per question.
     Form { id: String, session: String, title: String, fields: Vec<Field> },
 }
@@ -71,6 +82,8 @@ pub fn parse_permission(v: &Value) -> Option<Pending> {
             .flatten()
             .map(|(k, item)| format!("{k}: {}", item.as_str().map_or_else(|| item.to_string(), str::to_owned)))
             .collect(),
+        can_save: v["save"].as_array().is_some_and(|a| !a.is_empty()),
+        required: v["metadata"]["required"].as_bool() == Some(true),
     })
 }
 

@@ -267,12 +267,13 @@ impl App {
             if self.root_of(session) != root {
                 continue;
             }
-            let form = match self.pending.iter().find(|p| p.id() == id) {
-                Some(Pending::Form { .. }) => true,
-                Some(Pending::Permission { .. }) => false,
-                None => !id.starts_with("per"),
+            let (form, required) = match self.pending.iter().find(|p| p.id() == id) {
+                Some(Pending::Form { .. }) => (true, false),
+                Some(Pending::Permission { required, .. }) => (false, *required),
+                None => (!id.starts_with("per"), false),
             };
-            if !form && (self.kernel.slots.get(&crate::permission::PERMISSION_SENT).busy(id) || self.auto_accepts(session)) {
+            // `project-avatar-state.ts:66` (`opencode#67687`): `metadata.required === true` still needs the user.
+            if !form && (self.kernel.slots.get(&crate::permission::PERMISSION_SENT).busy(id) || (self.auto_accepts(session) && !required)) {
                 continue;
             }
             let slot = if form { &mut found.1 } else { &mut found.0 };

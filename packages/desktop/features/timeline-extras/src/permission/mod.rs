@@ -295,6 +295,7 @@ pub fn scene_permission_ask(session_id: &str) -> Value {
         "sessionID": session_id,
         "action": "bash",
         "resources": ["bun test test/net/backoff.test.ts"],
+        "save": ["bun test test/net/backoff.test.ts"],
     })
 }
 

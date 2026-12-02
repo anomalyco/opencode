@@ -82,11 +82,12 @@ pub fn toggle_auto_accept(host: &mut dyn AutoAcceptHost, tx: &mut Tx) {
     host.toast_say(title.to_owned(), description.to_owned());
 }
 
-/// A request that just arrived: answered at once when auto-accept is on.
+/// A request that just arrived: answered at once when auto-accept is on unless policy requires
+/// explicit user approval (`auto-approve.ts:256,268`, `opencode#67687`).
 pub fn auto_answer(host: &mut dyn AutoAcceptHost, id: &str) {
     let ro: &dyn AutoAcceptHost = &*host;
     let covered = ro.pending().iter().any(|p| {
-        matches!(p, Pending::Permission { id: pid, session, .. } if pid == id && auto_accepts(ro, session))
+        matches!(p, Pending::Permission { id: pid, session, required: false, .. } if pid == id && auto_accepts(ro, session))
     });
     if covered {
         host.reply_permission(id, "once");
@@ -100,7 +101,7 @@ fn answer_auto_accepted(host: &mut dyn AutoAcceptHost) {
         .pending()
         .iter()
         .filter_map(|p| match p {
-            Pending::Permission { id, session, .. } if auto_accepts(ro, session) => Some(id.clone()),
+            Pending::Permission { id, session, required: false, .. } if auto_accepts(ro, session) => Some(id.clone()),
             _ => None,
         })
         .collect();

@@ -28,6 +28,8 @@ fn open(s: &mut App, _: &mut Play<App>) {
         resources: vec!["bun run test".into()],
         message: String::new(),
         input: Vec::new(),
+        can_save: true,
+        required: false,
     });
     s.settings.auto_accept = s.fixture_run.variant == 1;
     if s.settings.auto_accept {

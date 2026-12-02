@@ -58,14 +58,19 @@ pub const PERMISSION_FOCUS: &str = "permission-card";
 /// auto-accept answers them. A subagent's page shows its own and its subagents'.
 pub fn asked<S: DockHost>(s: &S) -> Option<Pending> {
     let id = s.active_session_id()?;
-    if s.dock_auto_accept() || super::question::id(s).is_some() {
+    if super::question::id(s).is_some() {
         return None;
     }
+    let auto_accept = s.dock_auto_accept();
     let child = s.dock_parent(id).is_some();
+    // `model.ts:154-156` (`opencode#67687`): requests with `metadata.required === true` bypass auto-accept.
     let asks: Vec<Pending> = s
         .dock_pending(id)
         .into_iter()
-        .filter(|p| matches!(p, Pending::Permission { .. }) && (!child || under(s, p.session(), id)))
+        .filter(|p| {
+            matches!(p, Pending::Permission { required, .. } if !auto_accept || *required)
+                && (!child || under(s, p.session(), id))
+        })
         .collect();
     let own = asks.iter().position(|p| p.session() == id).unwrap_or(0);
     asks.into_iter().nth(own)
@@ -93,7 +98,7 @@ pub fn decide<S: DockHost>(s: &mut S, id: &str, decision: &str, tx: &mut Tx) {
 
 /// The permission's face of the composer surface: header and patterns, then the answers.
 pub fn face<S: DockHost>(s: &S, p: &Pal) -> Option<Vec<El>> {
-    let Pending::Permission { id, action, resources, message, input, .. } = asked(s)? else { return None };
+    let Pending::Permission { id, action, resources, message, input, can_save, .. } = asked(s)? else { return None };
     // What a reader hears on the card that takes focus when the request arrives (`speech.rs`):
     // what the tool does, then on what.
     let said = [description(&action).unwrap_or_else(|| crate::turns::tool_title(&action)), message.as_str()].into_iter()
@@ -154,7 +159,8 @@ pub fn face<S: DockHost>(s: &S, p: &Pal) -> Option<Vec<El>> {
                 .key("permission-actions")
                 .gap(8.0)
                 .child(answer("perm-deny", opencode_i18n::t!("ui.permission.deny"), Variant::Ghost, "reject"))
-                .child(answer("perm-always", opencode_i18n::t!("ui.permission.allowAlways"), Variant::Neutral, "always"))
+                // `session-permission-dock.tsx:55` (`opencode#67687`): hide Allow always when `save` is empty.
+                .children(can_save.then(|| answer("perm-always", opencode_i18n::t!("ui.permission.allowAlways"), Variant::Neutral, "always")))
                 .child(answer("perm-once", opencode_i18n::t!("ui.permission.allowOnce"), Variant::Submit, "once")),
         );
     // Its own card (`dock-prompt[data-kind="permission"]`): mask the tray edge behind the card
