@@ -1783,7 +1783,7 @@ Each named provider owns its module, endpoint, authentication, and route setup. 
 ```ts
 import { DeepSeek, Fireworks } from "@opencode/ai/providers"
 
-const deepseek = DeepSeek.configure({ apiKey }).model("deepseek-chat")
+const deepseek = DeepSeek.model("deepseek-chat", { apiKey })
 const fireworks = Fireworks.configure({ apiKey }).model("accounts/fireworks/models/my-model")
 ```
 

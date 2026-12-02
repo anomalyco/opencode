@@ -146,6 +146,7 @@ export function bind<Compact extends CompactionOperations | undefined>(
   host: Host,
 ): AnyRoute<Compact>
 export function bind(api: Custom, host: Host): AnyRoute<undefined>
+export function bind(api: Any, host: Host): AnyRoute
 export function bind(api: Any, host: Host): AnyRoute {
   return "stream" in api ? custom(api, host) : httpRoute(api, host)
 }

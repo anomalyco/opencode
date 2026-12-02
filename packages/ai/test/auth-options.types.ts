@@ -274,9 +274,9 @@ XAI.configure({ apiKey: "xai-key" }).responses("grok-4", {})
 // @ts-expect-error xAI Chat selectors only accept model ids.
 XAI.configure({ apiKey: "xai-key" }).chat("grok-4", {})
 
-DeepSeek.configure({ apiKey: "deepseek-key" }).model("deepseek-chat")
-// @ts-expect-error OpenAI-compatible family selectors only accept model ids.
-DeepSeek.configure({ apiKey: "deepseek-key" }).model("deepseek-chat", {})
+DeepSeek.deepseek.with({ apiKey: "deepseek-key" }).model("deepseek-chat")
+// @ts-expect-error DeepSeek takes no provider-specific settings.
+DeepSeek.deepseek.with({ apiKey: "deepseek-key", region: "us-east-1" })
 
 CloudflareWorkersAI.configure({ accountId: "account", apiKey: "cf-key" }).model("@cf/meta/llama")
 // @ts-expect-error Cloudflare Workers AI model selectors only accept model ids.

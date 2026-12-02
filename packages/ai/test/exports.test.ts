@@ -128,10 +128,12 @@ describe("public exports", () => {
     expect(OpenAI.embedding).toBeFunction()
     expect(OpenAI.provider.responses).toBe(OpenAI.responses)
     expect(OpenAI.configure({ apiKey: "fixture" }).responses).toBeFunction()
-    for (const provider of [Baseten, DeepSeek, Fireworks]) {
+    for (const provider of [Baseten, Fireworks]) {
       expect(provider.configure).toBeFunction()
       expect(provider.model).toBeFunction()
     }
+    expect(DeepSeek.deepseek.with).toBeFunction()
+    expect(DeepSeek.model).toBeFunction()
     for (const name of ["baseten", "cerebras", "deepinfra", "deepseek", "fireworks", "groq", "togetherai"]) {
       expect(OpenAICompatible).not.toHaveProperty(name)
     }

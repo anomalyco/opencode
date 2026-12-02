@@ -4,10 +4,10 @@ import { HttpClientRequest } from "effect/http"
 import { Api } from "../src/api.js"
 import { ai, AI, type LanguageModel, Message, StreamEvent, ToolDefinition } from "../src/effect.js"
 import { OpenAIChat } from "../src/protocols/openai-chat.js"
-import * as DeepSeek from "../src/providers/deepseek.js"
 import { AuthOptions } from "../src/route/auth-options.js"
 import { compileRequest } from "../src/route/client.js"
 import { it } from "./lib/effect.js"
+import { legacyDeepSeek } from "./lib/legacy-deepseek.js"
 import { dynamicResponse, observe, type Call } from "./lib/http.js"
 import { deltaChunk, usageChunk } from "./lib/openai-chunks.js"
 import { weatherTool, weatherToolLoopRequest } from "./recorded-scenarios.js"
@@ -27,7 +27,7 @@ const bound = Api.bind(ChatCompletions, deepseekHost).model({
   id: "deepseek-chat",
   compatibility: { maxTokensField: "max_tokens" },
 })
-const legacy = DeepSeek.model("deepseek-chat", { apiKey: "fixture" })
+const legacy = legacyDeepSeek("deepseek-chat", { apiKey: "fixture" })
 
 const scenarios: Record<string, (model: LanguageModel) => ReturnType<typeof ai.request>> = {
   text: (model) => ai.request({ model, prompt: "Reply with exactly: Hello!", maxTokens: 20, temperature: 0 }),
@@ -84,7 +84,7 @@ const send = (request: ReturnType<typeof ai.request>) =>
 
 describe("Api.bind", () => {
   Object.entries(scenarios).forEach(([name, scenario]) => {
-    it.effect(`compiles ChatCompletions on the DeepSeek host like DeepSeek.route: ${name}`, () =>
+    it.effect(`compiles ChatCompletions on the DeepSeek host like DeepSeek's route: ${name}`, () =>
       Effect.gen(function* () {
         const compiled = yield* compileRequest(scenario(bound))
         const expected = yield* compileRequest(scenario(legacy))

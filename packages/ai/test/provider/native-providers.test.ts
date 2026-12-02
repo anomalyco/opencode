@@ -62,7 +62,7 @@ describe("native OpenAI-compatible providers", () => {
       ],
       [Cerebras.configure({ apiKey: "test" }).model("model"), "cerebras"],
       [Baseten.configure({ apiKey: "test" }).model("model"), "baseten"],
-      [DeepSeek.configure({ apiKey: "test" }).model("model"), "deepseek"],
+      [DeepSeek.model("model", { apiKey: "test" }), "deepseek"],
       [Fireworks.configure({ apiKey: "test" }).model("model"), "fireworks"],
       [DeepInfra.configure({ apiKey: "test" }).model("model"), "deepinfra"],
       [Groq.configure({ apiKey: "test" }).model("model"), "groq"],
@@ -98,15 +98,20 @@ describe("native OpenAI-compatible providers", () => {
 
   it.effect("preserves extracted providers' Chat requests and identity through custom endpoints", () =>
     Effect.gen(function* () {
-      for (const provider of [Baseten, DeepSeek, Fireworks]) {
-        const settings = {
-          apiKey: "fixture",
-          baseURL: "https://gateway.example/v1",
-          reasoningEffort: "high",
-        }
-        const selected = provider.configure(settings).model("test-model")
-        expect(selected.provider).toBe(provider.id)
-        expect(selected.route.id).toBe(`${provider.id}-chat`)
+      const settings = {
+        apiKey: "fixture",
+        baseURL: "https://gateway.example/v1",
+        reasoningEffort: "high",
+      }
+      const providers = [
+        ["baseten", Baseten.configure(settings).model("test-model")],
+        // Settings passed to `configure` never read `reasoningEffort`, so the package path gets the same connection.
+        ["deepseek", DeepSeek.model("test-model", { apiKey: settings.apiKey, baseURL: settings.baseURL })],
+        ["fireworks", Fireworks.configure(settings).model("test-model")],
+      ] as const
+      for (const [id, selected] of providers) {
+        expect(selected.provider).toBe(id)
+        expect(selected.route.id).toBe(`${id}-chat`)
         expect(selected.route.protocol).toBe("openai-chat")
         expect(selected.route.endpoint.baseURL).toBe(settings.baseURL)
         const input = {
@@ -118,7 +123,7 @@ describe("native OpenAI-compatible providers", () => {
         const generic = yield* compileRequest(
           ai.request({
             ...input,
-            model: OpenAICompatible.configure({ ...settings, provider: provider.id }).model("test-model"),
+            model: OpenAICompatible.configure({ ...settings, provider: id }).model("test-model"),
           }),
         )
         expect(native.body).toEqual(generic.body)
@@ -229,7 +234,7 @@ describe("native OpenAI-compatible providers", () => {
           url: "https://inference.baseten.co/v1/chat/completions",
         },
         {
-          model: DeepSeek.configure().model("deepseek-chat"),
+          model: DeepSeek.model("deepseek-chat"),
           env: { DEEPSEEK_API_KEY: "deepseek-secret" },
           token: "deepseek-secret",
           url: "https://api.deepseek.com/v1/chat/completions",
