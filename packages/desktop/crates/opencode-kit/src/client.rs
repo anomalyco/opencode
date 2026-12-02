@@ -6,8 +6,6 @@
 //! Authorization header.
 
 #[cfg(not(target_arch = "wasm32"))]
-use std::io::{BufRead, BufReader, Read};
-#[cfg(not(target_arch = "wasm32"))]
 use std::net::{SocketAddr, TcpStream};
 use std::time::Duration;
 
@@ -23,7 +21,7 @@ use crate::wire_error::{WireError, WireKind};
 mod automations;
 pub mod browser_rpc;
 mod downloads;
-mod http;
+pub(crate) mod http;
 mod hub;
 mod ids;
 mod jobs;
@@ -40,9 +38,10 @@ mod preview;
 pub use preview::{PreviewAbort, PreviewHttpHead};
 #[cfg(not(target_arch = "wasm32"))]
 mod reach;
+pub mod rewrite;
+mod sse;
 #[cfg(not(target_arch = "wasm32"))]
 mod streams;
-pub mod rewrite;
 mod upload;
 #[cfg(target_arch = "wasm32")]
 pub mod web;
@@ -647,115 +646,4 @@ impl Server {
         out.extend(self.pending_forms(session).unwrap_or_default());
         out
     }
-
-    /// Reads `stream` as `epoch` (`packages/client/src/solid/connection.ts`): 2 s connect/header
-    /// timeout, `stream.idle` (45 s) read timeout, gated on `server.connected`.
-    #[cfg(not(target_arch = "wasm32"))]
-    fn events(&self, stream: &streams::Stream, epoch: u64, state: &mut worker::StreamState) -> Result<(), WireError> {
-        use crate::wire_error::{read_failure, transport};
-        use worker::{Handshake, StreamEffect, StreamEvent, stream_step};
-        let down = |kind: WireKind| WireError::new("GET", "/api/event", kind);
-        let config = net_trust::agent_config_for(&self.base)
-            .timeout_resolve(Some(worker::CONNECT_TIMEOUT))
-            .timeout_connect(Some(worker::CONNECT_TIMEOUT))
-            .timeout_recv_response(Some(worker::CONNECT_TIMEOUT))
-            .timeout_per_read(Some(stream.idle))
-            .http_status_as_error(false).max_redirects(0);
-        let agent: ureq::Agent = if http::loopback(&self.base) { config.proxy(None) } else { config }.build().into();
-        let mut req = agent.get(format!("{}/api/event", self.base)).header("Accept", "text/event-stream");
-        if let Some(a) = &self.auth {
-            req = req.header("Authorization", a);
-        }
-        let mut resp = req.call().map_err(|e| down(transport(e)))?;
-        let content_type = resp.headers().get("content-type").and_then(|v| v.to_str().ok()).unwrap_or("").to_owned();
-        if resp.status().as_u16() != 200 {
-            let location = resp.headers().get("location").and_then(|v| v.to_str().ok()).map(str::to_owned);
-            let body = resp.body_mut().with_config().limit(64 << 10).read_to_vec().unwrap_or_default();
-            let answer = http::Answer { status: resp.status().as_u16(), content_type, location, body, first_byte: Instant::now() };
-            return Err(answer.json("GET", "/api/event").err().unwrap_or_else(|| down(WireKind::Shape("an empty answer".into()))));
-        }
-        if !content_type.trim_start().to_ascii_lowercase().starts_with("text/event-stream") {
-            return Err(down(WireKind::NotOpenCode { status: 200, what: http::kind_of(&content_type, false) }));
-        }
-        let mut reader = BufReader::new(resp.into_body().into_reader());
-        let mut line = String::new();
-        loop {
-            if !stream.live(epoch) {
-                stream_step(state, StreamEvent::Closed);
-                return Ok(());
-            }
-            let shrink = line.len() <= 64 * 1024 && line.capacity() > 256 * 1024;
-            line.clear();
-            if shrink {
-                line.shrink_to(64 * 1024);
-            }
-            let limit = 32 << 20;
-            let read = (&mut reader).take(limit + 1).read_line(&mut line).map_err(|e| down(read_failure(e)))?;
-            if read == 0 { break; }
-            if read as u64 > limit { return Err(down(WireKind::TooLarge { limit, length: None })); }
-            stream.heard();
-            let Some(event) = event_line(line.trim_end_matches(['\r', '\n'])) else { continue };
-            let connected = matches!(&event, Incoming::Event { ty, .. } if ty == "server.connected");
-            let mut pending_frame = Some(event);
-            let mut delivered = false;
-            for effect in stream_step(state, StreamEvent::Frame { connected, now: Instant::now() }) {
-                match effect {
-                    StreamEffect::DeliverHandshake(h) => {
-                        let msg = match h {
-                            Handshake::Opened => Incoming::Opened,
-                            Handshake::Reconnected => Incoming::Reconnected,
-                        };
-                        if stream.inbox.send(msg).is_err() {
-                            stream_step(state, StreamEvent::Closed);
-                            return Ok(());
-                        }
-                        delivered = true;
-                    }
-                    StreamEffect::DeliverFrame => {
-                        if let Some(msg) = pending_frame.take() {
-                            if stream.inbox.send(msg).is_err() {
-                                stream_step(state, StreamEvent::Closed);
-                                return Ok(());
-                            }
-                            delivered = true;
-                        }
-                    }
-                    StreamEffect::RejectHandshake(err) => return Err(err),
-                    _ => {}
-                }
-            }
-            if delivered {
-                (stream.wake)();
-            }
-        }
-        Err(down(WireKind::Dropped("the stream ended".into())))
-    }
-}
-
-/// One line of the event stream as the app hears it: a `data:` line's event, or nothing for a
-/// heartbeat, a comment or a line it can't read.
-fn event_line(line: &str) -> Option<Incoming> {
-    let data = line.strip_prefix("data:")?;
-    let mut v = serde_json::from_str::<Value>(data.trim()).ok()?;
-    let ty = v["type"].as_str().unwrap_or("").to_owned();
-    if ty.is_empty() || ty == "server.heartbeat" {
-        return None;
-    }
-    let mut data = v["data"].take();
-    // Compaction and notice events keep `eventID`; execution events use `executionEventID` for sound dedup.
-    if let Some(id) = v["id"].as_str() {
-        if ty.starts_with("session.compaction.") || ty == "session.shell.started" || crate::model::is_notice_event(&ty) { data["eventID"] = id.into(); }
-        else if ty.starts_with("session.execution.") { data["executionEventID"] = id.into(); }
-    }
-    // When a request was asked, for the inbox's waiting age.
-    if ty.starts_with("session.execution.") || matches!(ty.as_str(), "session.created" | "permission.asked" | "form.created" | "session.archived" | "session.unarchived") {
-        data["eventCreated"] = v["created"].clone();
-    }
-    // The location an event is about (a branch change's folder, the location `location.shutdown`
-    // evicted, a location-scoped catalog update).
-    let location = v["location"].take();
-    if !location.is_null() && (data.is_object() || data.is_null()) {
-        data["eventLocation"] = location;
-    }
-    Some(Incoming::Event { ty, data })
 }

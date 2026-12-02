@@ -52,9 +52,14 @@ const IDLE_REUSE: Duration = Duration::from_secs(4);
 /// Whether `base` names this machine, where no proxy belongs: a `HTTP_PROXY` set for the web
 /// would otherwise send the local server's (and a tunnel's) requests away.
 pub(crate) fn loopback(base: &str) -> bool {
-    let host = base.split("://").nth(1).unwrap_or("").split('/').next().unwrap_or("");
-    let host = host.rsplit_once(':').map_or(host, |(h, p)| if p.parse::<u16>().is_ok() { h } else { host });
-    matches!(host, "127.0.0.1" | "localhost" | "[::1]") || host.starts_with("127.")
+    let authority = base.trim().split("://").nth(1).unwrap_or("").split(['/', '?', '#']).next().unwrap_or("");
+    let authority = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
+    let host = if let Some(rest) = authority.strip_prefix('[') {
+        rest.split_once(']').map_or(authority, |(h, _)| h)
+    } else {
+        authority.rsplit_once(':').map_or(authority, |(h, p)| if p.parse::<u16>().is_ok() { h } else { authority })
+    };
+    host.eq_ignore_ascii_case("localhost") || host.parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback())
 }
 
 /// The agent a server's requests share (connections kept alive between them). A plain `http://`

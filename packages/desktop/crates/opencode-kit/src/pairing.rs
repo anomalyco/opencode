@@ -32,10 +32,23 @@ pub fn parse(value: &str) -> Option<Link> {
     Some(Link { server: format!("{scheme}://{host}"), code: code.to_owned() })
 }
 
+/// Maximum response body accepted from `/auth/connect/<code>`.
+const MAX_REDEEM_BYTES: u64 = 64 << 10;
+
 /// Trades the link's code for a session token. The code works once: a second try, or one after
-/// it expires, is refused.
+/// it expires, is refused. Never follows redirects so the single-use code cannot leak to another host.
 pub fn redeem(link: &Link) -> Result<String, String> {
-    let agent: ureq::Agent = net_trust::agent_config().timeout_global(Some(Duration::from_secs(10))).http_status_as_error(false).build().into();
+    let config = net_trust::agent_config_for(&link.server)
+        .timeout_global(Some(Duration::from_secs(10)))
+        .http_status_as_error(false)
+        .max_redirects(0);
+    let agent: ureq::Agent = if crate::client::http::loopback(&link.server) {
+        config.proxy(None)
+    } else {
+        config
+    }
+    .build()
+    .into();
     let mut resp = agent
         .get(format!("{}/auth/connect/{}", link.server, link.code))
         .header("Accept", "application/json")
@@ -43,10 +56,21 @@ pub fn redeem(link: &Link) -> Result<String, String> {
         .map_err(|e| format!("Can't reach {}: {e}", link.server))?;
     match resp.status().as_u16() {
         200 => {}
+        300..=399 => return Err(format!("{} redirected unexpectedly ({})", link.server, resp.status().as_u16())),
         401 => return Err("That link has expired or was already used. Make a new one with `opencode pair`.".into()),
         n => return Err(format!("{} answered {n}", link.server)),
     }
-    let text = resp.body_mut().read_to_string().map_err(|e| format!("Can't read {}'s answer: {e}", link.server))?;
+    let content_type = resp.headers().get("content-type").and_then(|v| v.to_str().ok()).unwrap_or("");
+    if !crate::wire_error::is_json(content_type) {
+        let got = if content_type.is_empty() { "none" } else { content_type };
+        return Err(format!("{} sent unexpected content type ({got})", link.server));
+    }
+    let text = resp
+        .body_mut()
+        .with_config()
+        .limit(MAX_REDEEM_BYTES)
+        .read_to_string()
+        .map_err(|e| format!("Can't read {}'s answer: {e}", link.server))?;
     let body: Value = serde_json::from_str(&text).map_err(|e| format!("{} sent something unexpected: {e}", link.server))?;
     body["token"].as_str().filter(|t| !t.is_empty()).map(str::to_owned).ok_or_else(|| format!("{} sent no token", link.server))
 }

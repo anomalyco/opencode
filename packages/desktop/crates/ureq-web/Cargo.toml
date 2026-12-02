@@ -12,7 +12,7 @@ js-sys = "0.3"
 # Its fibers, where a request waits on its fetch.
 rune.workspace = true
 wasm-bindgen = "0.2"
-web-sys = { version = "0.3", features = ["Headers", "Request", "RequestInit", "Response", "Window", "XmlHttpRequest"] }
+web-sys = { version = "0.3", features = ["AbortController", "AbortSignal", "Headers", "Request", "RequestInit", "Response", "Window", "XmlHttpRequest"] }
 
 [lints]
 workspace = true

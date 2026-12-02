@@ -237,6 +237,7 @@ pub(crate) fn read_failure(e: std::io::Error) -> WireKind {
 pub(crate) fn transport(e: ureq::Error) -> WireKind {
     match e {
         ureq::Error::Timeout(_) => WireKind::TimedOut,
+        ureq::Error::BodyExceedsLimit(limit) => WireKind::TooLarge { limit, length: None },
         ureq::Error::StatusCode(status) => WireKind::Status { status, tag: None, message: None },
         ureq::Error::Io(e) if e.contains("connection failed") => WireKind::Unreachable(e),
         ureq::Error::Io(e) => WireKind::Other(e),

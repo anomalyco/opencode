@@ -4,8 +4,9 @@
 //! The app makes its requests from `rune::task` work, where they're a `fetch` the work waits
 //! on without holding the page.
 //!
-//! What a browser can't do: a page's synchronous request has no time limit (the timeouts are
-//! taken and ignored), and the whole body arrives before the call returns.
+//! Task-work `fetch` requests honor global timeouts via `AbortController`; the synchronous
+//! `XMLHttpRequest` fallback outside task work has no time limit, and the whole body arrives
+//! before the call returns.
 
 #![cfg(target_arch = "wasm32")]
 
@@ -17,6 +18,7 @@ use std::time::Duration;
 
 pub use http;
 use rune::time::Instant;
+use wasm_bindgen::closure::Closure;
 use wasm_bindgen::{JsCast, JsValue};
 
 /// A request's failure, worded as ureq words it, so callers' checks on the text read the same.
@@ -24,8 +26,10 @@ use wasm_bindgen::{JsCast, JsValue};
 pub enum Error {
     /// The server answered with this status (only when statuses count as errors).
     StatusCode(u16),
-    /// No answer in time. A browser reports none: its synchronous requests can't time out.
+    /// No answer in time (request aborted by its `AbortController` timer).
     Timeout(Timeout),
+    /// The response body exceeded the configured byte limit.
+    BodyExceedsLimit(u64),
     /// The browser couldn't make the request: no server, or CORS refused the page's origin.
     Io(String),
 }
@@ -38,6 +42,7 @@ impl fmt::Display for Error {
         match self {
             Error::StatusCode(n) => write!(f, "http status: {n}"),
             Error::Timeout(_) => write!(f, "timeout: global"),
+            Error::BodyExceedsLimit(limit) => write!(f, "body exceeds limit: {limit}"),
             Error::Io(e) => write!(f, "io: {e}"),
         }
     }
@@ -48,15 +53,17 @@ impl std::error::Error for Error {}
 #[derive(Clone, Default)]
 pub struct Agent {
     status_errors: bool,
+    timeout: Option<Duration>,
 }
 
 pub struct Config {
     status_errors: bool,
+    timeout: Option<Duration>,
 }
 
 impl Agent {
     pub fn config_builder() -> Config {
-        Config { status_errors: true }
+        Config { status_errors: true, timeout: None }
     }
     pub fn get(&self, url: impl AsRef<str>) -> RequestBuilder<WithoutBody> {
         self.request("GET", url)
@@ -81,16 +88,17 @@ impl Agent {
         let (parts, body) = request.into_parts();
         let bytes = body.into_bytes().map_err(|e| Error::Io(e.to_string()))?;
         let headers: Vec<(&str, &str)> = parts.headers.iter().filter_map(|(k, v)| Some((k.as_str(), v.to_str().ok()?))).collect();
-        call(parts.method.as_str(), &parts.uri.to_string(), &headers, (!bytes.is_empty()).then_some(bytes.as_slice()), self.status_errors)
+        call(parts.method.as_str(), &parts.uri.to_string(), &headers, (!bytes.is_empty()).then_some(bytes.as_slice()), self.status_errors, self.timeout)
     }
 
     fn request<B>(&self, method: &'static str, url: impl AsRef<str>) -> RequestBuilder<B> {
-        RequestBuilder { method, url: url.as_ref().to_owned(), headers: Vec::new(), status_errors: self.status_errors, body: PhantomData }
+        RequestBuilder { method, url: url.as_ref().to_owned(), headers: Vec::new(), status_errors: self.status_errors, timeout: self.timeout, body: PhantomData }
     }
 }
 
 impl Config {
-    pub fn timeout_global(self, _: Option<Duration>) -> Self {
+    pub fn timeout_global(mut self, timeout: Option<Duration>) -> Self {
+        self.timeout = timeout;
         self
     }
     pub fn timeout_connect(self, _: Option<Duration>) -> Self {
@@ -127,12 +135,12 @@ impl Config {
 /// ureq's proxy setting, which a page has no say in.
 pub struct Proxy;
 
-/// A request's own settings (`RequestBuilder::config`): only its time limit, which a browser's
-/// synchronous request can't keep anyway.
+/// A request's own settings (`RequestBuilder::config`), overriding the agent's global timeout.
 pub struct RequestConfig<B>(RequestBuilder<B>);
 
 impl<B> RequestConfig<B> {
-    pub fn timeout_global(self, _: Option<Duration>) -> Self {
+    pub fn timeout_global(mut self, timeout: Option<Duration>) -> Self {
+        self.0.timeout = timeout;
         self
     }
     pub fn build(self) -> RequestBuilder<B> {
@@ -142,7 +150,7 @@ impl<B> RequestConfig<B> {
 
 impl From<Config> for Agent {
     fn from(config: Config) -> Agent {
-        Agent { status_errors: config.status_errors }
+        Agent { status_errors: config.status_errors, timeout: config.timeout }
     }
 }
 
@@ -151,8 +159,8 @@ pub fn get(url: impl AsRef<str>) -> RequestBuilder<WithoutBody> {
     Agent::from(Agent::config_builder()).get(url)
 }
 
-fn call(method: &str, url: &str, headers: &[(&str, &str)], body: Option<&[u8]>, status_errors: bool) -> Result<Response, Error> {
-    let (status, list, bytes) = request_with_headers(method, url, headers, body).map_err(Error::Io)?;
+fn call(method: &str, url: &str, headers: &[(&str, &str)], body: Option<&[u8]>, status_errors: bool, timeout: Option<Duration>) -> Result<Response, Error> {
+    let (status, list, bytes) = request_with_timeout(method, url, headers, body, timeout)?;
     if status_errors && status >= 400 {
         return Err(Error::StatusCode(status));
     }
@@ -173,6 +181,7 @@ pub struct RequestBuilder<B> {
     url: String,
     headers: Vec<(String, String)>,
     status_errors: bool,
+    timeout: Option<Duration>,
     body: PhantomData<B>,
 }
 
@@ -188,7 +197,7 @@ impl<B> RequestBuilder<B> {
 
     fn run(self, body: Option<&[u8]>) -> Result<Response, Error> {
         let headers: Vec<(&str, &str)> = self.headers.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
-        call(self.method, &self.url, &headers, body, self.status_errors)
+        call(self.method, &self.url, &headers, body, self.status_errors, self.timeout)
     }
 }
 
@@ -197,7 +206,7 @@ impl RequestBuilder<WithoutBody> {
         self.run(None)
     }
     pub fn force_send_body(self) -> RequestBuilder<WithBody> {
-        RequestBuilder { method: self.method, url: self.url, headers: self.headers, status_errors: self.status_errors, body: PhantomData }
+        RequestBuilder { method: self.method, url: self.url, headers: self.headers, status_errors: self.status_errors, timeout: self.timeout, body: PhantomData }
     }
 }
 
@@ -332,11 +341,13 @@ impl BodyConfig<'_> {
     }
     fn check(&self) -> Result<(), Error> {
         if self.body.0.len() as u64 > self.limit {
-            return Err(Error::Io(format!("body larger than {} bytes", self.limit)));
+            return Err(Error::BodyExceedsLimit(self.limit));
         }
         Ok(())
     }
 }
+
+const CONN_FAILED: &str = "connection failed: the browser couldn't reach the server";
 
 /// A request: the status the server answered and its body, or why the browser couldn't ask (no
 /// server there, or its CORS rules refuse this page's origin).
@@ -350,15 +361,22 @@ pub fn request_status(method: &str, url: &str, headers: &[(&str, &str)], body: O
 /// goes on drawing and taking input. Anywhere else it's a synchronous `XMLHttpRequest`, which
 /// holds the page until the answer comes: the app makes its requests from task work.
 pub fn request_with_headers(method: &str, url: &str, headers: &[(&str, &str)], body: Option<&[u8]>) -> Result<(u16, Vec<(String, String)>, Vec<u8>), String> {
-    let failed = |_| "connection failed: the browser couldn't reach the server".to_owned();
-    if let Some(answer) = fetch(method, url, headers, body) {
-        return answer.map_err(failed);
+    request_with_timeout(method, url, headers, body, None).map_err(|e| match e {
+        Error::Io(msg) => msg,
+        other => other.to_string(),
+    })
+}
+
+fn request_with_timeout(method: &str, url: &str, headers: &[(&str, &str)], body: Option<&[u8]>, timeout: Option<Duration>) -> Result<(u16, Vec<(String, String)>, Vec<u8>), Error> {
+    let failed = |_| Error::Io(CONN_FAILED.to_owned());
+    if let Some(answer) = fetch(method, url, headers, body, timeout) {
+        return answer;
     }
     // A synchronous XHR cannot stop at a body budget. File and transcript reads must run
     // on the fetching task (or take an already-finished prefetch), never block a UI handler.
     let path = url.split('?').next().unwrap_or(url);
     if path.contains("/api/fs/read/") || path.contains("/api/session/") && path.contains("/message") {
-        return Err("response requires a streamed read".into());
+        return Err(Error::Io("response requires a streamed read".into()));
     }
     let xhr = send(method, url, headers, body).map_err(failed)?;
     let status = xhr.status().map_err(failed)?;
@@ -416,7 +434,7 @@ pub fn start_get(url: &str, headers: &[(&str, &str)]) {
         if started.iter().any(|s| s.url == url && s.auth == auth) {
             return;
         }
-        if let Ok(request) = build("GET", url, headers, None) {
+        if let Ok(request) = build("GET", url, headers, None, None) {
             started.push(Started { url: url.to_owned(), auth, at: Instant::now(), entry: read_ahead(&window.fetch_with_request(&request), url) });
         }
     });
@@ -479,9 +497,12 @@ fn answer(done: &JsValue) -> (u16, Vec<(String, String)>, Vec<u8>) {
     }).collect();
     (status, headers, js_sys::Uint8Array::new(&field(done, "body")).to_vec())
 }
-fn build(method: &str, url: &str, headers: &[(&str, &str)], body: Option<&[u8]>) -> Result<web_sys::Request, JsValue> {
+fn build(method: &str, url: &str, headers: &[(&str, &str)], body: Option<&[u8]>, signal: Option<&web_sys::AbortSignal>) -> Result<web_sys::Request, JsValue> {
     let init = web_sys::RequestInit::new();
     init.set_method(method);
+    if let Some(signal) = signal {
+        init.set_signal(Some(signal));
+    }
     let h = web_sys::Headers::new()?;
     for (name, value) in headers {
         h.append(name, value)?;
@@ -493,30 +514,109 @@ fn build(method: &str, url: &str, headers: &[(&str, &str)], body: Option<&[u8]>)
     web_sys::Request::new_with_str_and_init(url, &init)
 }
 
+/// Clears the timeout timer on settlement or drop before freeing the JS callback closure.
+struct TimeoutGuard {
+    window: web_sys::Window,
+    handle: i32,
+    _callback: Closure<dyn FnMut()>,
+}
+
+impl Drop for TimeoutGuard {
+    fn drop(&mut self) {
+        self.window.clear_timeout_with_handle(self.handle);
+    }
+}
+
+fn arm_timeout(window: &web_sys::Window, abort: &web_sys::AbortController, limit: Duration) -> Option<TimeoutGuard> {
+    let abort = abort.clone();
+    let callback = Closure::<dyn FnMut()>::new(move || {
+        abort.abort();
+    });
+    let ms = limit.as_millis().min(i32::MAX as u128) as i32;
+    let handle = window
+        .set_timeout_with_callback_and_timeout_and_arguments_0(callback.as_ref().unchecked_ref(), ms)
+        .ok()?;
+    Some(TimeoutGuard { window: window.clone(), handle, _callback: callback })
+}
+
+/// Races a pre-started GET promise against `timeout`, clearing the timer on settlement.
+fn wait_started(promise: &js_sys::Promise, window: &web_sys::Window, timeout: Option<Duration>) -> Option<Result<JsValue, Error>> {
+    let Some(limit) = timeout else {
+        return Some(rune::task::wait(promise)?.map_err(|_| Error::Io(CONN_FAILED.to_owned())));
+    };
+    if limit.is_zero() {
+        return Some(Err(Error::Timeout(Timeout)));
+    }
+    const SENTINEL: &str = "__ureq_web_timeout__";
+    let mut handle = None;
+    let ms = limit.as_millis().min(i32::MAX as u128) as i32;
+    let timer = js_sys::Promise::new(&mut |resolve, _| {
+        handle = window
+            .set_timeout_with_callback_and_timeout_and_arguments_1(&resolve, ms, &JsValue::from_str(SENTINEL))
+            .ok();
+    });
+    struct ClearTimer {
+        window: web_sys::Window,
+        handle: Option<i32>,
+    }
+    impl Drop for ClearTimer {
+        fn drop(&mut self) {
+            if let Some(h) = self.handle {
+                self.window.clear_timeout_with_handle(h);
+            }
+        }
+    }
+    let _clear = ClearTimer { window: window.clone(), handle };
+    let raced = js_sys::Promise::race(&js_sys::Array::of2(promise, &timer));
+    match rune::task::wait(&raced)? {
+        Ok(v) if v.as_string().as_deref() == Some(SENTINEL) => Some(Err(Error::Timeout(Timeout))),
+        Ok(v) => Some(Ok(v)),
+        Err(_) => Some(Err(Error::Io(CONN_FAILED.to_owned()))),
+    }
+}
+
 /// The request as a `fetch` the task work waits on, or a started GET's answer already in;
 /// `None` outside task work otherwise.
-fn fetch(method: &str, url: &str, headers: &[(&str, &str)], body: Option<&[u8]>) -> Option<Result<(u16, Vec<(String, String)>, Vec<u8>), JsValue>> {
+fn fetch(method: &str, url: &str, headers: &[(&str, &str)], body: Option<&[u8]>, timeout: Option<Duration>) -> Option<Result<(u16, Vec<(String, String)>, Vec<u8>), Error>> {
     let can_wait = rune::task::can_wait();
     if let Some(entry) = (method == "GET" && body.is_none()).then(|| take_started(url, headers, can_wait)).flatten() {
         // In already: no wait at all.
         let done = field(&entry, "done");
         if done.is_object() { return Some(Ok(answer(&done))); }
         let promise: js_sys::Promise = field(&entry, "promise").unchecked_into();
-        return Some(rune::task::wait(&promise)?.map(|done| answer(&done)));
+        let waited = match web_sys::window() {
+            Some(window) => wait_started(&promise, &window, timeout)?,
+            None => rune::task::wait(&promise)?.map_err(|_| Error::Io(CONN_FAILED.to_owned())),
+        };
+        return Some(waited.map(|done| answer(&done)));
     }
     // Outside task work nothing can wait for a fetch: it would go out, and the XMLHttpRequest
     // after it too.
     if !can_wait {
         return None;
     }
+    if timeout.is_some_and(|d| d.is_zero()) {
+        return Some(Err(Error::Timeout(Timeout)));
+    }
     let window = web_sys::window()?;
-    let promise = match build(method, url, headers, body) {
-        Ok(request) => window.fetch_with_request(&request),
-        Err(e) => return Some(Err(e)),
+    let abort = match web_sys::AbortController::new() {
+        Ok(a) => a,
+        Err(_) => return Some(Err(Error::Io(CONN_FAILED.to_owned()))),
     };
+    let promise = match build(method, url, headers, body, Some(&abort.signal())) {
+        Ok(request) => window.fetch_with_request(&request),
+        Err(_) => return Some(Err(Error::Io(CONN_FAILED.to_owned()))),
+    };
+    let _guard = timeout.and_then(|limit| arm_timeout(&window, &abort, limit));
     let entry = read_ahead(&promise, url);
-    let result = field(&entry, "promise").unchecked_into();
-    Some(rune::task::wait(&result)?.map(|done| answer(&done)))
+    let result: js_sys::Promise = field(&entry, "promise").unchecked_into();
+    let waited = rune::task::wait(&result)?;
+    drop(_guard);
+    match waited {
+        Ok(done) => Some(Ok(answer(&done))),
+        Err(_) if abort.signal().aborted() => Some(Err(Error::Timeout(Timeout))),
+        Err(_) => Some(Err(Error::Io(CONN_FAILED.to_owned()))),
+    }
 }
 
 fn send(method: &str, url: &str, headers: &[(&str, &str)], body: Option<&[u8]>) -> Result<web_sys::XmlHttpRequest, JsValue> {

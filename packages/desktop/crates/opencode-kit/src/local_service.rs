@@ -38,7 +38,7 @@ pub fn parse_service_json(text: &str) -> Option<LocalService> {
     let port = u16::try_from(port).ok().filter(|p| *p > 0)?;
     let host = match raw_host.trim() {
         "" | "0.0.0.0" | "localhost" | "127.0.0.1" => "127.0.0.1",
-        "::1" | "[::1]" => "[::1]",
+        "::" | "[::]" | "::1" | "[::1]" => "[::1]",
         _ => return None,
     };
     let password = v
@@ -125,10 +125,14 @@ fn page_password(base: &str) -> Option<String> {
     PAGE_PASSWORDS.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|(b, _)| b == base).map(|(_, p)| p.clone())
 }
 
-/// Whether `server`, which accepts connections, answers as OpenCode's server.
+/// Whether `server`, which accepts connections, answers as OpenCode's server
+/// (`packages/client/src/service-probe.ts:39-90`).
 #[cfg(not(target_arch = "wasm32"))]
 fn answers(server: &Server) -> bool {
-    server.get_json("/api/info", None, std::time::Duration::from_millis(500)).is_ok()
+    server
+        .get_json("/api/info", None, std::time::Duration::from_millis(500))
+        .ok()
+        .is_some_and(|(v, _)| crate::servers::probe::ServerInfo::from_json(&v).is_some())
 }
 
 #[cfg(not(target_arch = "wasm32"))]

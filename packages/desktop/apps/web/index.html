@@ -80,6 +80,37 @@
   // catalog), the user's language comes from its catalog beside the page, which the module reads
   // a moment later too. Until it's here the page shows nothing that has words.
   /* bounded-response-reader */
+  // When `scripts/web-page.mjs` runs, it injects `crates/ureq-web/src/body.js` above (`boundedBody`).
+  // Keep an inline fallback with identical limits and `{ status, headers, body }` shape so
+  // `startFirstReads()` still works if this page is loaded directly without that build step.
+  const readBoundedBody = typeof boundedBody === 'function' ? boundedBody : async function (response, url) {
+    const path = new URL(url, location.href).pathname;
+    const message = /\/api\/session\/[^/]+\/message(?:\/|$)/.test(path);
+    const single = message && (/[?&]limit=1(?:&|$)/.test(url) || /\/api\/session\/[^/]+\/message\/[^/?]+$/.test(path));
+    const office = path.includes('/api/fs/read/') && /\.(?:docx|xlsx|pptx)$/i.test(path);
+    const limit = response.status >= 300 ? 65536 : single ? 64 << 20 : message ? 32 << 20 : office ? 64 << 20 : path.includes('/api/fs/read/') ? 16 << 20 : 64 << 20;
+    const length = Number(response.headers.get('content-length'));
+    const budget = response.status >= 300 ? limit : length > limit ? (message ? 8192 : 0) : limit + 1;
+    const chunks = [];
+    let size = 0;
+    if (response.body) {
+      const reader = response.body.getReader();
+      try {
+        while (size < budget) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          const n = Math.min(budget - size, value.length);
+          chunks.push(n === value.length ? value : value.slice(0, n));
+          size += n;
+        }
+        if (size === budget) await reader.cancel();
+      } finally { reader.releaseLock(); }
+    }
+    const body = new Uint8Array(size);
+    let pos = 0;
+    for (const chunk of chunks) { body.set(chunk, pos); pos += chunk.length; }
+    return { status: response.status, headers: [...response.headers], body };
+  };
   const PAGE = JSON.parse(document.querySelector('#page').textContent);
   let messages = PAGE.en ?? {};
   const say = (key, vars = {}) => (messages[key] ?? PAGE.en?.[key] ?? key).replace(/\{\{(\w+)\}\}/g, (_, name) => vars[name] ?? '');
@@ -139,8 +170,28 @@
   // A password never stays in the address: taken out before anything loads, and kept only in
   // this page's memory (the app sends it as the Authorization header) unless the user asks to
   // stay signed in.
-  let password = params.get('password') ?? params.get('auth_token');
-  if (password !== null) {
+  // Matches `packages/app/src/runtime/server/api.ts:9-20` and
+  // `packages/server/src/middleware/authorization.ts:22-38`: `?auth_token=` is
+  // `base64("opencode:<password>")`, while `?password=` is raw plaintext.
+  // Unlike official `authFromToken`, fall back to `raw` when not valid UTF-8 `user:password`
+  // so legacy plaintext tokens still work without decoding alphanumeric strings into garbage.
+  function decodeAuthToken(raw) {
+    if (raw === null) return null;
+    try {
+      const normalized = raw.trim().replace(/ /g, '+').replace(/-/g, '+').replace(/_/g, '/');
+      const padded = normalized.padEnd(normalized.length + (4 - normalized.length % 4) % 4, '=');
+      const bytes = Uint8Array.from(atob(padded), c => c.charCodeAt(0));
+      const decoded = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+      const colon = decoded.indexOf(':');
+      return colon >= 0 ? decoded.slice(colon + 1) : raw;
+    } catch {
+      return raw;
+    }
+  }
+  const rawPassword = params.get('password');
+  const rawAuthToken = params.get('auth_token');
+  let password = rawPassword !== null ? rawPassword : decodeAuthToken(rawAuthToken);
+  if (rawPassword !== null || rawAuthToken !== null) {
     params.delete('password');
     params.delete('auth_token');
     history.replaceState(null, '', location.pathname + (params.size ? `?${params}` : ''));
@@ -221,7 +272,7 @@
       // (`ureq_web::Started`), usually before its first frame.
       const entry = { auth, done: undefined };
       entry.promise = fetch(base + path, { headers }).then(async (r) => {
-        entry.done = await boundedBody(r, base + path);
+        entry.done = await readBoundedBody(r, base + path);
         return entry.done;
       });
       // Seen here so one nobody takes up isn't an unhandled rejection; the app's read still sees it fail.
@@ -373,6 +424,10 @@
       lastKnock = { status: response.status, challenge: response.headers.has('www-authenticate'), bodyTag: '' };
       if (response.status === 401) lastKnock.bodyTag = await response.json().then(b => String(b?._tag ?? ''), () => 'not-json');
       if (response.status === 401) return 'password';
+      // Official `packages/server/src/process.ts:223-226, 244-258` returns 503 while starting or
+      // stopping (and proxies return 502/504 during restarts): treat as unreachable so `open()`
+      // proceeds into the app's retry loop instead of rejecting as `'notServer'`.
+      if (response.status === 502 || response.status === 503 || response.status === 504) return 'unreachable';
       const info = response.ok ? await response.json().catch(() => null) : null;
       return typeof info?.version === 'string' ? 'ok' : 'notServer';
     } catch {
