@@ -1769,7 +1769,7 @@ test("a composer recalls and keeps prompts another window sent after this window
   await second.editor.press("ArrowDown")
   await expect(second.editor).toBeEmpty()
 
-  // The other window's draft composer stays mounted, so it has not read this prompt.
+  // The other window's draft composer stays mounted while this window sends.
   await first.editor.fill("Sent in A2")
   await first.editor.press("Enter")
   await expect.poll(() => readPromptHistory(page)).toEqual(["Sent in A2", "Sent in A"])

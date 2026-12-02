@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import type { AsyncStorage, PersistenceSyncAPI, PersistenceSyncCallback, SyncStorage } from "@solid-primitives/storage"
+import type { PersistenceSyncAPI, PersistenceSyncCallback, SyncStorage } from "@solid-primitives/storage"
 import { createRoot } from "solid-js"
 import { createStore } from "solid-js/store"
 import { flushPersisted, persistStore } from "./persist"
@@ -9,12 +9,7 @@ const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 
 type State = { count: number; label: string }
 
-function setup(input: {
-  initial?: string | null
-  delay?: number
-  sync?: PersistenceSyncAPI
-  storage?: SyncStorage | AsyncStorage
-}) {
+function setup(input: { initial?: string | null; delay?: number; sync?: PersistenceSyncAPI }) {
   const writes: string[] = []
 
   return createRoot((dispose) => {
@@ -24,13 +19,13 @@ function setup(input: {
       store,
       setStore,
       name: "state",
-      storage: input.storage ?? {
+      storage: {
         getItem: () => input.initial ?? null,
         setItem: (_key: string, value: string) => {
           writes.push(value)
         },
         removeItem: () => {},
-      },
+      } satisfies SyncStorage,
       serialize: JSON.stringify,
       deserialize: JSON.parse,
       sync: input.sync,
@@ -141,54 +136,6 @@ describe("persistStore", () => {
     expect(value.writes).toEqual([JSON.stringify({ count: 1, label: "" })])
     value.dispose()
   })
-
-  test("reload applies a value another window stored", async () => {
-    let stored: string | null = null
-    const value = setup({ delay: 10_000, storage: { getItem: () => stored, setItem: () => {}, removeItem: () => {} } })
-
-    stored = JSON.stringify({ count: 7, label: "remote" })
-    await value.persist.reload()
-    expect(value.store).toEqual({ count: 7, label: "remote" })
-    value.dispose()
-  })
-
-  test.each(["after", "before"] as const)(
-    "a reload that starts %s this store's save does not restore the value from before it",
-    async (order) => {
-      const landed = Promise.withResolvers<void>()
-      let stored: string | null = JSON.stringify({ count: 0, label: "stored" })
-
-      const value = setup({
-        delay: 10_000,
-        storage: {
-          getItem: async () => stored,
-          setItem: async (_key: string, next: string) => {
-            await landed.promise
-            stored = next
-          },
-          removeItem: async () => undefined,
-        },
-      })
-
-      await value.persist.init
-
-      const save = () => {
-        value.set("count", 1)
-        value.persist.flush()
-      }
-
-      if (order === "after") save()
-      const reloaded = value.persist.reload()
-
-      if (order === "before") save()
-      // A read that does not wait for the write finishes here, while storage still holds the older value.
-      await wait(0)
-      landed.resolve()
-      await reloaded
-      expect(value.store).toEqual({ count: 1, label: "stored" })
-      value.dispose()
-    },
-  )
 
   test("a broadcast during an async load is not overwritten when the older load resolves", async () => {
     const load = Promise.withResolvers<string | null>()

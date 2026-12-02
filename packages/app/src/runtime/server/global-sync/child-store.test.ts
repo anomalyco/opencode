@@ -10,7 +10,6 @@ const persist: typeof persisted = (_target, _schema, initial) => [
   ...createStore(initial),
   null,
   Object.assign(() => true, { promise: undefined }),
-  () => Promise.resolve(),
 ]
 
 const path = { state: "", config: "", worktree: "", directory: "", home: "" }

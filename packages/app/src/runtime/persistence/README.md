@@ -3,8 +3,8 @@
 `persisted(target, schema, initial, platformOverride?)` creates a Solid store whose
 type comes from an Effect Schema codec. The required `initial` value supplies
 store defaults and is checked against that type. The function returns the store, setter, storage
-initialization result, readiness accessor, and a `reload` that applies the stored value unless the
-store has an unsaved edit or is still loading. Both web and desktop use this boundary, including cross-window updates.
+initialization result, and readiness accessor. Both web and desktop use this
+boundary, including cross-window updates.
 
 ```ts
 const Preferences = Persistence.struct({
@@ -114,9 +114,9 @@ use only the current schema's encoder, never the legacy reader's encoder.
 codec for focused tests. Test canonical encoding and decode/encode/decode stability
 as well as historical fixtures.
 
-The initial load normalizes stored JSON through decoding and encoding, writing back the
-canonical representation when it changed, and falls back to initial state for an invalid
-document; malformed individual values can instead be recovered by their schemas.
+Reads normalize stored JSON through decoding and encoding, writing back the
+canonical representation when it changed. Invalid documents fall back to initial
+state; malformed individual values can instead be recovered by their schemas.
 Cross-window values are decoded before entering the store. Writes use the same
 codec's encoder.
 

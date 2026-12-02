@@ -172,50 +172,6 @@ describe("persist store machine", () => {
     events.forEach((event) => expect(transitionPersistStore(disposed.state, event).state).toBe(disposed.state))
   })
 
-  test("a reload reads storage only while the store is clean and applies a value that differs", () => {
-    const requested = transitionPersistStore({ status: "clean", last: stored }, { type: "read.requested", attempt: 1 })
-    expect(requested).toEqual({
-      state: { status: "clean", last: stored, reading: 1 },
-      effects: [{ type: "read", attempt: 1 }],
-    })
-
-    const resolve = (raw: string | null) =>
-      transitionPersistStore(requested.state, { type: "read.resolved", attempt: 1, raw })
-
-    expect(resolve(remote)).toEqual({
-      state: { status: "clean", last: remote },
-      effects: [{ type: "hydrate", raw: remote }],
-    })
-    expect(resolve(stored)).toEqual({ state: { status: "clean", last: stored }, effects: [] })
-    expect(resolve(null)).toEqual({ state: { status: "clean", last: stored }, effects: [] })
-
-    const dirty: PersistStoreState = { status: "dirty", last: stored, remote: undefined, baseline: undefined }
-
-    ;[dirty, loading()].forEach((state) => {
-      const result = transitionPersistStore(state, { type: "read.requested", attempt: 1 })
-      expect(result.state).toBe(state)
-      expect(result.effects).toEqual([])
-    })
-  })
-
-  test.each<[string, PersistStoreEvent[]]>([
-    ["an edit", [{ type: "edited", baseline: undefined }]],
-    [
-      "a save",
-      [
-        { type: "edited", baseline: undefined },
-        { type: "flushed", serialized: edited },
-      ],
-    ],
-    ["a new value from another window", [{ type: "remote.received", raw: remote }]],
-    ["a newer read", [{ type: "read.requested", attempt: 2 }]],
-  ])("a reload's read is ignored after %s", (_name, events) => {
-    const after = replay({ status: "clean", last: stored }, [{ type: "read.requested", attempt: 1 }, ...events])
-    const resolved = transitionPersistStore(after.state, { type: "read.resolved", attempt: 1, raw: zero })
-    expect(resolved.state).toBe(after.state)
-    expect(resolved.effects).toEqual([])
-  })
-
   test("events that do not apply return the same state", () => {
     const clean: PersistStoreState = { status: "clean", last: stored }
     expect(transitionPersistStore(clean, { type: "remote.received", raw: stored }).state).toBe(clean)

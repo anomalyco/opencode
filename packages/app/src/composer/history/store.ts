@@ -49,20 +49,15 @@ function createComposerHistoryStore(
   }
 }
 
-// One history for the app, never disposed: a new session's composer records its first prompt after it unmounts, once
-// the session exists, and the session's own composer must recall it. Other windows write the same documents, so every
-// later composer mount reads them again.
+// One history for the app: a new session's composer records its first prompt after it unmounts, once the session
+// exists, and the session's own composer must recall it.
 const histories = new WeakMap<Platform, ReturnType<typeof createComposerHistory>>()
 
 export function useComposerHistory() {
   const platform = usePlatform()
   const existing = histories.get(platform)
 
-  if (existing) {
-    existing.reload()
-
-    return existing
-  }
+  if (existing) return existing
 
   const history = createRoot(() => createComposerHistory(platform))
   histories.set(platform, history)
@@ -71,48 +66,49 @@ export function useComposerHistory() {
 }
 
 function createComposerHistory(platform: Platform) {
-  const [normal, setNormal, normalInit, , reloadNormal] = persisted(
-    Persist.prompt(Persist.global("prompt-history")),
+  // `sync` applies the prompts other windows save, so this window's next save keeps them.
+  const [normal, setNormal, normalInit] = persisted(
+    { ...Persist.prompt(Persist.global("prompt-history")), sync: true },
     PromptHistoryState,
     { entries: [] },
     platform,
   )
 
-  const [shell, setShell, shellInit, , reloadShell] = persisted(
-    Persist.prompt(Persist.global("prompt-history-shell")),
+  const [shell, setShell, shellInit] = persisted(
+    { ...Persist.prompt(Persist.global("prompt-history-shell")), sync: true },
     PromptHistoryState,
     { entries: [] },
     platform,
   )
+
+  // A history that failed to load takes no prompts, so it never saves over storage; the next composer loads it again.
+  void Promise.all([normalInit, shellInit]).catch(() => histories.delete(platform))
 
   const history = createComposerHistoryStore(normal, setNormal, shell, setShell)
-  const queues = { normal: changeQueue(normalInit, reloadNormal), shell: changeQueue(shellInit, reloadShell) }
 
   return {
     ...history,
-    reload() {
-      queues.normal()
-      queues.shell()
-    },
     add(prompt: Prompt, mode: "normal" | "shell", comments: PromptHistoryComment[], sessionID: string) {
+      const ready = mode === "shell" ? shellInit : normalInit
+
+      if (!(ready instanceof Promise)) return history.add(prompt, mode, comments, sessionID)
       const saved = clonePrompt(prompt)
       const metadata = clonePromptHistoryComments(comments)
-      queues[mode](() => history.add(saved, mode, metadata, sessionID))
+      void ready.then(
+        () => history.add(saved, mode, metadata, sessionID),
+        () => undefined,
+      )
     },
     remove(prompt: Prompt, mode: "normal" | "shell", comments: PromptHistoryComment[], sessionID: string) {
+      const ready = mode === "shell" ? shellInit : normalInit
+
+      if (!(ready instanceof Promise)) return history.remove(prompt, mode, comments, sessionID)
       const saved = clonePrompt(prompt)
       const metadata = clonePromptHistoryComments(comments)
-      queues[mode](() => history.remove(saved, mode, metadata, sessionID))
+      void ready.then(
+        () => history.remove(saved, mode, metadata, sessionID),
+        () => undefined,
+      )
     },
-  }
-}
-
-// Each change applies to a fresh read of storage, so it keeps entries other windows saved. Every read goes through the
-// queue: one started while a change waits would supersede that change's read.
-function changeQueue(init: Promise<string | null> | string | null, reload: () => Promise<void>) {
-  let last: Promise<unknown> = Promise.resolve(init).catch(() => undefined)
-
-  return (change?: () => void) => {
-    last = last.then(reload).then(change)
   }
 }

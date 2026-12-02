@@ -46,17 +46,12 @@ export function persistStore<T extends object>(input: {
   delay?: number
   /** Replaces `storage.setItem` for stores whose storage can take the value itself; rejects when it fails. */
   write?: (value: T, serialized: string) => Promise<void>
-  /** Replaces `storage.getItem` when a reload reads storage again. */
-  readCurrent?: () => Promise<string | null>
 }) {
   const delay = input.delay ?? persistSaveDelay
   const init = input.storage.getItem(input.name)
   const initial = createPersistStoreState(init instanceof Promise ? { async: true } : { raw: init })
   const [persistState, setPersistState] = createSignal(initial.state)
   let timer: ReturnType<typeof setTimeout> | undefined
-  let writes: Promise<unknown> = Promise.resolve()
-  let reads = 0
-  let pendingRead: Promise<void> = Promise.resolve()
 
   const stopSave = () => {
     clearTimeout(timer)
@@ -87,18 +82,6 @@ export function persistStore<T extends object>(input: {
       return
     }
 
-    if (effect.type === "read") {
-      // Storage can still hold the value from before this store's own pending writes.
-      pendingRead = writes
-        .then(() => (input.readCurrent ? input.readCurrent() : input.storage.getItem(input.name)))
-        .then(
-          (raw) => dispatch({ type: "read.resolved", attempt: effect.attempt, raw }),
-          () => dispatch({ type: "read.resolved", attempt: effect.attempt, raw: null }),
-        )
-
-      return
-    }
-
     input.sync?.[1](input.name, effect.serialized)
     const failed = () => dispatch({ type: "write.failed", attempted: effect.serialized, fallback: effect.fallback })
 
@@ -110,12 +93,10 @@ export function persistStore<T extends object>(input: {
     if (result === false) return failed()
 
     if (result instanceof Promise) {
-      const settled = result.catch((error) => {
+      result.catch((error) => {
         console.error(`[persistence] write failed for ${input.name}`, error)
         failed()
       })
-
-      writes = writes.then(() => settled)
     }
   }
 
@@ -124,13 +105,6 @@ export function persistStore<T extends object>(input: {
 
     if (!needsPersistFlush(untrack(persistState))) return
     dispatch({ type: "flushed", serialized: untrack(() => input.serialize(input.store)) })
-  }
-
-  // Applies what storage holds now, unless the store has an unsaved edit or is still loading.
-  const reload = () => {
-    dispatch({ type: "read.requested", attempt: ++reads })
-
-    return pendingRead
   }
 
   // SAFETY: Solid's setter overloads are too deep to spread generically; the wrapper only forwards its arguments.
@@ -181,7 +155,7 @@ export function persistStore<T extends object>(input: {
   // A memo, so readers rerun only when readiness changes, not on every edit and save.
   const ready = createMemo(() => isPersistReady(persistState()))
 
-  return { setStore, init, flush, reload, state: persistState, ready }
+  return { setStore, init, flush, state: persistState, ready }
 }
 
 function sameOrigin(url: string | undefined) {

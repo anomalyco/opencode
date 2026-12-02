@@ -24,7 +24,6 @@ type PersistedWithReady<T> = [
   SetStoreFunction<T>,
   InitType,
   Accessor<boolean> & { promise: undefined | Promise<unknown> },
-  () => Promise<void>,
 ]
 
 type PersistTarget = {
@@ -697,12 +696,6 @@ export function persisted<S extends Schema.ConstraintCodec<object, unknown>>(
       ? // A failed chunk upload is retried by the next save; see drafts.ts.
         (value) => draft.setDocument(prefix + config.key, encode(value))
       : undefined,
-    // Only the initial load relocates and writes back: a relocation that cannot commit would delete its source.
-    readCurrent: async () => {
-      const raw = await currentStorage?.getItem(config.key)
-
-      return raw ? (normalize(raw) ?? null) : null
-    },
   })
 
   return [
@@ -710,6 +703,5 @@ export function persisted<S extends Schema.ConstraintCodec<object, unknown>>(
     persist.setStore,
     persist.init,
     Object.assign(persist.ready, { promise: persist.init instanceof Promise ? persist.init : undefined }),
-    persist.reload,
   ]
 }
