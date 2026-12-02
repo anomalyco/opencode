@@ -74,6 +74,7 @@ export const Plugin = {
                 return yield* new ToolFailure({
                   message: `${OUTPUT_TOOL} only works in an agent started by a Code Mode script with a schema.`,
                 })
+              // The child's own request, possibly after a restart: the schema comes from its durable marker.
               const compiled = CodeModeAgents.compile(expected.schema, expected.wrapped)
               if (Result.isFailure(compiled))
                 return yield* new ToolFailure({ message: `Invalid stored output schema: ${compiled.failure}` })

@@ -252,6 +252,7 @@ export const extension = Extension.make({
       start: (args) =>
         Effect.gen(function* () {
           const input = yield* parseAgent(args)
+          parsedAgents.set(args, input)
           const run = yield* runState
           if (run.stopped !== undefined)
             return yield* Effect.fail(
@@ -263,7 +264,7 @@ export const extension = Extension.make({
         }),
       wait: (data, call) =>
         Effect.gen(function* () {
-          const input = yield* parseAgent(call.args)
+          const input = parsedAgents.get(call.args) ?? (yield* parseAgent(call.args))
           const run = yield* runState
           const implementation = yield* requireImplementation
           const execution = yield* CodeModeExecution.Service
@@ -397,11 +398,22 @@ export function output(schema: unknown): Result.Result<Output, string> {
   if (!isRecord(schema)) return Result.fail("schema must be a JSON Schema object.")
   // A script's JSON Schema is a boundary value: the codec below is what checks that it is usable.
   const json = schema as JsonSchema.JsonSchema
-  const wrapped = json.type !== "object"
-  const root: JsonSchema.JsonSchema = wrapped
-    ? { type: "object", properties: { value: json }, required: ["value"], additionalProperties: false }
-    : json
-  return compile(root, wrapped)
+  if (json.type === "object") return compile(json, false)
+  // Refs such as `#/$defs/item` resolve against the root, so definitions and root-only keywords move up to the wrapper.
+  const { $schema, $id, $defs, definitions, ...value } = json
+  return compile(
+    {
+      ...($schema === undefined ? {} : { $schema }),
+      ...($id === undefined ? {} : { $id }),
+      type: "object",
+      properties: { value },
+      required: ["value"],
+      additionalProperties: false,
+      ...($defs === undefined ? {} : { $defs }),
+      ...(definitions === undefined ? {} : { definitions }),
+    },
+    true,
+  )
 }
 
 /** Checks a model's answer against `output`; the failure lists what to fix, for the model to try again. */
@@ -581,7 +593,10 @@ const parseOutputResult = (name: string, schema: unknown): Result.Result<Output 
   return Result.fail(new TypeError(`${name}(): ${result.failure}`))
 }
 
-// The arguments cross to start and wait alike, so a resumed wait rebuilds the same input from call.args.
+// The arguments cross to start and wait alike, so a resumed wait rebuilds the same input from call.args. Within a run
+// wait gets the same args array start did, so it reuses start's input instead of compiling the schema again.
+const parsedAgents = new WeakMap<ReadonlyArray<unknown>, AgentInput>()
+
 const parseAgent = (args: ReadonlyArray<unknown>) =>
   Effect.gen(function* () {
     const input = yield* Effect.fromResult(parseInputResult(AgentOptions, "agent", args[0], args[1]))
