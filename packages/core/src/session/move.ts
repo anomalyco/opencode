@@ -131,7 +131,7 @@ const layer = Layer.effect(
           payload: destination,
           delivery: input.delivery ?? "steer",
         })
-        const admitted = yield* admission.serialized(
+        yield* admission.serialized(
           input.sessionID,
           Effect.gen(function* () {
             const latest = yield* get(input.sessionID)
@@ -153,19 +153,21 @@ const layer = Layer.effect(
               const first = cancellations[0]
               if (!first) yield* bus.publish(...moved).pipe(Effect.asVoid)
               else yield* bus.publishAll([first, ...cancellations.slice(1), moved])
-              return false
+              return
             }
             yield* admission
               .admit({
                 id: SessionMessage.ID.create(),
                 sessionID: input.sessionID,
                 item,
+                wake: item.delivery === "queue" ? "input" : "steer",
               })
               .pipe(Effect.orDie)
-            return true
           }),
         )
-        if (admitted) yield* execution.wake(input.sessionID)
+        // An admitted move rang the doorbell; a direct move rings nothing, so the Session only drains
+        // work that already rang it (an idle move must not promote a parked notice into a new turn).
+        yield* execution.poke(input.sessionID)
         const children = yield* store.list({ directory: session.location.directory, parentID: session.id })
         yield* Effect.forEach(
           children.filter((child) => child.location.workspaceID === session.location.workspaceID),

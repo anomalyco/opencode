@@ -77,6 +77,13 @@ const execution = Layer.succeed(
         duringWake = Effect.void
         return effect
       }),
+    poke: (sessionID) =>
+      Effect.suspend(() => {
+        wakes.push(sessionID)
+        const effect = duringWake
+        duringWake = Effect.void
+        return effect
+      }),
     awaitIdle: () => Effect.void,
   }),
 )

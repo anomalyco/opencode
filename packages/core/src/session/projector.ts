@@ -1089,7 +1089,11 @@ function projectSession(
       })
     }
     case SessionEvent.Archived.type:
-      return setSession(db, event.data.sessionID, { time_archived: event.created, time_updated: event.created })
+      return setSession(db, event.data.sessionID, {
+        time_archived: event.created,
+        doorbell: null,
+        time_updated: event.created,
+      })
     case SessionEvent.Unarchived.type:
       return setSession(db, event.data.sessionID, { time_archived: null, time_updated: event.created })
     case SessionEvent.UsageRecorded.type:
@@ -1223,9 +1227,11 @@ function projectSession(
           .pipe(Effect.orDie)
         // The boundary took the terminal messages with it, so the summary follows the newest one left.
         const terminal = yield* latestTerminal(db, event.data.sessionID)
+        // The discarded history takes its owed drains with it; new work rings again.
         yield* setSession(db, event.data.sessionID, {
           ...terminalSummary(terminal, false),
           revert: null,
+          doorbell: null,
           time_updated: event.created,
         })
         yield* InstructionState.rewind(db, event.data.sessionID, boundary.seq)
