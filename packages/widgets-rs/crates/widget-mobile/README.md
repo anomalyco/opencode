@@ -37,7 +37,7 @@ of 202 (`widget_wire::MAX_VALUE_DEPTH`). Restore a widget run with the widget en
     run; the run's own failure first). Clients get the normalised commands (clamped values, defaults for absent
     fields);
   - `ExecutionFailure` `TypeError: Argument <n> to __widget_emit contains a function, which cannot be passed to the
-    host. (line, col)`: a function in the view anywhere but a node's `onPress`, `onChange`, `onPointer`;
+    host.` and its stack (`\n    at …`): a function in the view anywhere but a node's `onPress`, `onChange`, `onPointer`;
   - `InvalidDataValue` `The step gave no view`: an init or event step that never called `__widget_emit`;
   - and the run's own failures, as `run` has them.
 - **Live runs:** with `startLive(..., encoder: widgetEncoder())` (and `LiveRun.restore(..., encoder:)`), posts reach

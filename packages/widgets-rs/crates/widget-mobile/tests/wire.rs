@@ -620,7 +620,7 @@ fn functions_where_none_may_go_fail_the_call_with_the_runtimes_type_error() {
     ] {
         let e = run_bytes(source, RunOptions::default()).unwrap_err();
         let message = format!(
-            "TypeError: Argument {arg} to {label} contains a function, which cannot be passed to the host. (line 2, col 1)"
+            "TypeError: Argument {arg} to {label} contains a function, which cannot be passed to the host.\n    at <program>:2:1"
         );
         assert_eq!(
             e,
@@ -700,6 +700,15 @@ fn ids(node: &Node, out: &mut Vec<String>) {
     node.children().iter().for_each(|c| ids(c, out));
 }
 
+/// A failure as the wire fixtures write it: they come from `packages/widget`'s TypeScript host on a PsychoScript that
+/// ended a message with ` (line L, col C)` where it now ends with its stack (`\n    at …`).
+fn fixture_form(reason: &str, location: Option<(u32, u32)>) -> String {
+    match (reason.find("\n    at "), location) {
+        (Some(at), Some((line, col))) => format!("{} (line {line}, col {col})", &reason[..at]),
+        _ => reason.to_owned(),
+    }
+}
+
 #[test]
 fn native_steps_give_the_conformance_fixtures() {
     // `prelude + "\n" + source` on `input`, natively (fixtures from opencode widgets 523750c6a, protocol 2): the view
@@ -725,12 +734,19 @@ fn native_steps_give_the_conformance_fixtures() {
         n += 1;
         if let Some(e) = f.get("error") {
             let Err(PsychoScriptError::Runtime {
-                kind, reason, line, ..
+                kind,
+                reason,
+                line,
+                column,
             }) = &out
             else {
                 panic!("{name}: {out:?}")
             };
-            assert_eq!(reason, e["message"].as_str().unwrap(), "{name}");
+            assert_eq!(
+                fixture_form(reason, line.zip(*column)),
+                e["message"].as_str().unwrap(),
+                "{name}"
+            );
             if e["view"] == true {
                 assert_eq!((kind.as_str(), *line), ("InvalidView", None), "{name}");
             } else {

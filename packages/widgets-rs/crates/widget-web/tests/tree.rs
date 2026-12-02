@@ -23,6 +23,15 @@ fn widget() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../widget")
 }
 
+/// A failure as the wire fixtures write it: they come from `packages/widget`'s TypeScript host on a PsychoScript that
+/// ended a message with ` (line L, col C)` where it now ends with its stack (`\n    at …`).
+fn fixture_form(reason: &str, location: Option<(u32, u32)>) -> String {
+    match (reason.find("\n    at "), location) {
+        (Some(at), Some((line, col))) => format!("{} (line {line}, col {col})", &reason[..at]),
+        _ => reason.to_owned(),
+    }
+}
+
 fn dir() -> PathBuf {
     widget().join("test/fixtures/wire")
 }
@@ -321,7 +330,10 @@ fn every_fixture_runs_natively_to_its_view_result_or_error() {
             Err(e) => {
                 let want = error["message"].as_str().unwrap_or("(no error)");
                 assert_eq!(
-                    (matches!(e, Error::View { .. }), e.reason()),
+                    (
+                        matches!(e, Error::View { .. }),
+                        fixture_form(e.reason(), e.location()).as_str()
+                    ),
                     (error["view"] == true, want),
                     "{}",
                     f.name

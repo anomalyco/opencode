@@ -1050,7 +1050,7 @@ for (const query of ["?only=broken-demo", "?only=broken-demo&nosource=1"]) {
   check(
     report?.phase === "event" &&
       /TypeError/.test(report?.message) &&
-      !/\(line \d+/.test(report?.message) &&
+      !/\(line \d+|<program>:/.test(report?.message) &&
       report?.line === 4 &&
       typeof report?.column === "number",
     `failures: a handler's exception is reported once, with its widget-template-relative position${query.includes("nosource") ? " (prelude found without source)" : ""}`,

@@ -961,11 +961,12 @@ class Widget implements MountedWidget {
 
   /** `e` with its position in the widget template's source: dropped when it falls in the prelude or past the widget template. */
   private relative(e: ErrorInfo): ErrorInfo {
-    if (e.line === undefined) return e
+    // The language ends a message with its stack, `    at …<program>:L:C` lines in the program's own positions: the
+    // fields carry the place.
+    const message = e.message.replace(/(?:\n {4}at [^\n]*)+$/, "")
+    if (e.line === undefined) return { ...e, message }
     const offset = this.prelude()
     const total = this.options.program.split("\n").length
-    // The language puts the program-absolute place at the end of a runtime message too: the fields carry it now.
-    const message = e.message.replace(new RegExp(`\\s*\\(line ${e.line}, col(?:umn)? \\d+\\)\\.?$`), "")
     const { line: _, column: __, ...rest } = { ...e, message }
     if (offset === null || e.line <= offset || e.line > total) return rest
     return { ...rest, line: e.line - offset, column: e.column }

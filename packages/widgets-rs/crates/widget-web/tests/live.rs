@@ -826,17 +826,13 @@ fn a_function_posted_where_none_may_go_fails_the_run_at_the_call() {
     let Some(LiveExit::Failed { error }) = exit else {
         panic!("{exit:?}")
     };
-    assert_eq!(
-        (error.reason(), error.location().map(|(l, _)| l)),
-        (
-            format!(
-                "Error: No canvas with key \"nope\" in the rendered view (line {}, col 3)",
-                prelude_lines() + 3
-            )
-            .as_str(),
-            Some(prelude_lines() + 3)
-        )
+    // Its stack, from `main` at the call, down through the live prelude's frames.
+    let head = format!(
+        "Error: No canvas with key \"nope\" in the rendered view\n    at main (<program>:{}:3)\n",
+        prelude_lines() + 3
     );
+    assert!(error.reason().starts_with(&head), "{error}");
+    assert_eq!(error.location(), Some((prelude_lines() + 3, 3)));
 }
 
 /// What a live program has before its source (`packages/widget/src`, read in place): the prelude, a newline, the
