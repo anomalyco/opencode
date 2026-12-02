@@ -9,6 +9,7 @@ import { OpenAI, Azure, XAI, Anthropic, OpenAICompatibleResponses } from "../../
 import { testEffect } from "../lib/effect.js"
 import { dynamicResponse, fixedResponse } from "../lib/http.js"
 import { sseEvents } from "../lib/sse.js"
+import { ModelHost } from "../../src/model-host.js"
 
 const checkpoint = { type: "compaction", id: "cmp_1", encrypted_content: "opaque" }
 const retained = {
@@ -135,7 +136,7 @@ for (const model of [
             name: item.type,
             result: { type: "json", value: item },
             providerExecuted: true,
-            providerMetadata: { [model.route.providerMetadataKey ?? model.provider]: { itemId: item.id } },
+            providerMetadata: { [ModelHost.metadataKey(model)]: { itemId: item.id } },
           }),
         ],
       })
@@ -234,31 +235,33 @@ for (const model of [
         })
       }),
     ),
-  ).effect(`${model.route.id} retains messages, reasoning, and media through typed conversation parts`, () =>
-    Effect.gen(function* () {
-      const request = ai.request({
-        model,
-        prompt: "hello",
-      })
-      const compacted = yield* ai.compact(request)
-      expect(compacted.replacement.map((message) => message.role)).toEqual([
-        "user",
-        "assistant",
-        "assistant",
-        "assistant",
-        "user",
-        "assistant",
-      ])
-      expect(compacted.replacement[1]?.content).toEqual([
-        { type: "text", text: "First" },
-        { type: "text", text: "Second" },
-      ])
-      expect(compacted.replacement[2]?.content.map((part) => part.type)).toEqual(["reasoning", "reasoning"])
-      expect(compacted.replacement[4]?.content.map((part) => part.type)).toEqual(["media", "media", "media"])
-      const codec = Schema.fromJsonString(Schema.Array(Message))
-      const messages = Schema.decodeSync(codec)(Schema.encodeSync(codec)(compacted.replacement))
-      yield* AI.generate({ ...request, messages })
-    }),
+  ).effect(
+    `${ModelHost.diagnosticID(model)} retains messages, reasoning, and media through typed conversation parts`,
+    () =>
+      Effect.gen(function* () {
+        const request = ai.request({
+          model,
+          prompt: "hello",
+        })
+        const compacted = yield* ai.compact(request)
+        expect(compacted.replacement.map((message) => message.role)).toEqual([
+          "user",
+          "assistant",
+          "assistant",
+          "assistant",
+          "user",
+          "assistant",
+        ])
+        expect(compacted.replacement[1]?.content).toEqual([
+          { type: "text", text: "First" },
+          { type: "text", text: "Second" },
+        ])
+        expect(compacted.replacement[2]?.content.map((part) => part.type)).toEqual(["reasoning", "reasoning"])
+        expect(compacted.replacement[4]?.content.map((part) => part.type)).toEqual(["media", "media", "media"])
+        const codec = Schema.fromJsonString(Schema.Array(Message))
+        const messages = Schema.decodeSync(codec)(Schema.encodeSync(codec)(compacted.replacement))
+        yield* AI.generate({ ...request, messages })
+      }),
   )
 }
 
@@ -479,7 +482,7 @@ for (const model of [
   OpenAICompatibleResponses.configure({ apiKey: "test", baseURL: "https://compatible.example/v1" }).model("model"),
 ]) {
   testEffect(fixedResponse("must not execute")).effect(
-    `${model.route.id} does not inherit an unsupported compact endpoint`,
+    `${ModelHost.diagnosticID(model)} does not inherit an unsupported compact endpoint`,
     () =>
       Effect.gen(function* () {
         // @ts-expect-error Untyped callers must still receive the runtime capability error.

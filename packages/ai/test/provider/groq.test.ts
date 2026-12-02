@@ -6,12 +6,13 @@ import { Groq } from "../../src/providers/groq.js"
 import { compileRequest } from "../../src/route/client.js"
 import { it } from "../lib/effect.js"
 import { weatherTool } from "../recorded-scenarios.js"
+import { ModelHost } from "../../src/model-host.js"
 
 it.effect("Groq reuses Chat streaming and defaults to parsed reasoning", () =>
   Effect.gen(function* () {
     expect(Groq.protocol.stream).toBe(OpenAIChat.protocol.stream)
     const model = Groq.configure({ apiKey: "fixture" }).model("llama-3.3-70b-versatile")
-    expect(model.route.endpoint.baseURL).toBe("https://api.groq.com/openai/v1")
+    expect(ModelHost.baseURL(model)).toBe("https://api.groq.com/openai/v1")
     const compiled = yield* compileRequest(ai.request({ model, prompt: "Hello", tools: [weatherTool], maxTokens: 64 }))
     expect(compiled.body).toMatchObject({
       max_completion_tokens: 64,
@@ -47,7 +48,7 @@ it.effect("Groq lowers its own options for custom catalog identities and endpoin
         providerOptions: { parallelToolCalls: false, includeReasoning: false },
       }),
     )
-    expect(model.route.endpoint.baseURL).toBe("https://gateway.example/v1")
+    expect(ModelHost.baseURL(model)).toBe("https://gateway.example/v1")
     expect(model.options?.http?.headers).toEqual({ "x-client": "test" })
     expect(model.options?.http?.body).toEqual({ custom: "value" })
     expect(compiled.body).toMatchObject({

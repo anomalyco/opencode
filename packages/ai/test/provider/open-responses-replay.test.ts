@@ -8,13 +8,14 @@ import { it } from "../lib/effect.js"
 import { fixedResponse } from "../lib/http.js"
 import { sseEvents } from "../lib/sse.js"
 import { generateResponse } from "../lib/response.js"
+import { ModelHost } from "../../src/model-host.js"
 
 for (const model of [
   OpenAI.configure({ apiKey: "test-key" }).responses("example-model"),
   configure({ apiKey: "test-key", baseURL: "https://responses.example.test/v1" }).model("example-model"),
 ]) {
   describe(`${model.route.protocol} message replay`, () => {
-    const key = model.route.providerMetadataKey ?? "openresponses"
+    const key = ModelHost.metadataKey(model, "openresponses")
 
     it.effect("marks assistant text completed regardless of stored status", () =>
       Effect.gen(function* () {
@@ -144,7 +145,7 @@ describe("Responses replay of commentary after a tool call in the same turn", ()
   ] as const) {
     it.effect(`${keepsPhase ? "keeps" : "drops"} the phase for ${model.route.protocol} ${model.id}`, () =>
       Effect.gen(function* () {
-        const key = model.route.providerMetadataKey ?? "openresponses"
+        const key = ModelHost.metadataKey(model, "openresponses")
         const prepared = yield* compileRequest(
           ai.request({
             model,

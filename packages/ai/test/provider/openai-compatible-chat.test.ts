@@ -9,6 +9,7 @@ import { it } from "../lib/effect.js"
 import { dynamicResponse, fixedResponse } from "../lib/http.js"
 import { sseEvents } from "../lib/sse.js"
 import { generateResponse } from "../lib/response.js"
+import { ModelHost } from "../../src/model-host.js"
 
 const Json = Schema.fromJsonString(Schema.Unknown)
 const decodeJson = Schema.decodeUnknownSync(Json)
@@ -101,7 +102,7 @@ describe("OpenAI-compatible Chat route", () => {
         provider: "deepseek",
         route: { id: "openai-compatible-chat" },
       })
-      expect(prepared.model.route.endpoint).toMatchObject({
+      expect(ModelHost.endpoint(prepared.model)).toMatchObject({
         baseURL: "https://api.deepseek.test/v1/",
         query: { "api-version": "2026-01-01" },
       })

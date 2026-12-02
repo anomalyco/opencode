@@ -15,6 +15,7 @@ import {
 import { LLMResponse } from "../src/schema/index.js"
 import { generateResponse } from "./lib/response.js"
 import { tool } from "../src/tool.js"
+import { ModelHost } from "../src/model-host.js"
 
 export const weatherToolName = "get_weather"
 
@@ -258,7 +259,8 @@ const runTextScenario = (context: GoldenScenarioContext) =>
     assistant.expectText(/^Hello!?$/, {
       system: "You are concise.",
       maxTokens: context.maxTokens ?? 40,
-      providerOptions: context.model.route.id === "gemini" ? { thinkingConfig: { thinkingBudget: 0 } } : undefined,
+      providerOptions:
+        ModelHost.diagnosticID(context.model) === "gemini" ? { thinkingConfig: { thinkingBudget: 0 } } : undefined,
     }),
   ])
 

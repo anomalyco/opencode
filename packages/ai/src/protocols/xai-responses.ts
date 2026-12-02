@@ -7,6 +7,7 @@ import { JsonObject, optionalNull, ProviderShared } from "./shared.js"
 import { ResponsesHostedTools } from "./utils/responses-hosted-tools.js"
 import { ResponsesCompaction } from "./utils/responses-compaction.js"
 import { OpenAIFreeform } from "./openai-freeform.js"
+import { ModelHost } from "../model-host.js"
 
 const ADAPTER = "xai-responses"
 const NAME = "xAI Responses"
@@ -62,7 +63,7 @@ const fromRequest = Effect.fn("XAIResponses.fromRequest")(function* (request: LL
     return yield* ProviderShared.unsupportedOperation({
       operation: "in-band-compaction",
       provider: request.model.provider,
-      route: request.model.route.id,
+      route: ModelHost.diagnosticID(request.model),
       message: "xAI requires explicit compaction through ai.compact; automatic context management is not supported",
     })
   const options = yield* ProviderShared.validateWith(Schema.decodeUnknownEffect(Options))(request.providerOptions ?? {})

@@ -7,12 +7,13 @@ import { it } from "../lib/effect.js"
 import { fixedResponse } from "../lib/http.js"
 import { sseEvents } from "../lib/sse.js"
 import { generateResponse } from "../lib/response.js"
+import { ModelHost } from "../../src/model-host.js"
 
 const cohere = Cohere.configure({ apiKey: "fixture" })
 
 test("Cohere exposes native and compatible endpoints without Core remapping", () => {
-  expect(cohere.model("command-a-03-2025").route.endpoint.baseURL).toBe("https://api.cohere.com/v2")
-  expect(cohere.chat("command-a-03-2025").route.endpoint.baseURL).toBe("https://api.cohere.ai/compatibility/v1")
+  expect(ModelHost.baseURL(cohere.model("command-a-03-2025"))).toBe("https://api.cohere.com/v2")
+  expect(ModelHost.baseURL(cohere.chat("command-a-03-2025"))).toBe("https://api.cohere.ai/compatibility/v1")
   expect(
     Cohere.model("command-a-03-2025", { apiKey: "fixture", headers: { "X-Test": "yes" }, body: { temperature: 0 } })
       .options?.http,

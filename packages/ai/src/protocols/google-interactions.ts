@@ -28,6 +28,7 @@ import { Lifecycle } from "./utils/lifecycle.js"
 import { MediaInput } from "./utils/media-input.js"
 import { GeminiGenerateContent } from "./utils/gemini-generate-content.js"
 import { ToolStream } from "./utils/tool-stream.js"
+import { ModelHost } from "../model-host.js"
 
 const ADAPTER = "google-interactions"
 const CONTINUATION = "requires_continuation"
@@ -294,7 +295,7 @@ const signature = (metadata: ProviderMetadata | undefined, key: string) => {
 
 const lowerMessages = Effect.fnUntraced(function* (request: LLMRequest) {
   const steps: InputStep[] = []
-  const key = request.model.route.providerMetadataKey ?? request.model.provider
+  const key = ModelHost.metadataKey(request.model)
   for (const message of request.messages) {
     if (message.role === "system") {
       const part = yield* ProviderShared.wrappedSystemUpdate("Google Interactions", message)
@@ -726,7 +727,7 @@ export const transport: Transport<Body, Prepared, Event | NextRequest> = {
   prepare: (input) => sse.prepare(input).pipe(Effect.map((http) => ({ http, input }))),
   execute: (prepared, request, runtime) =>
     Effect.gen(function* () {
-      const label = `${request.model.provider}/${request.model.route.id}`
+      const label = `${request.model.provider}/${ModelHost.diagnosticID(request.model)}`
       const raw = new WeakMap<object, string>()
       const respond = (
         execution: TransportExecution<string>,
@@ -882,8 +883,8 @@ export const protocol = Protocol.make({
   stream: {
     event: Schema.Union([Schema.instanceOf(NextRequest), Schema.toType(Event), WireEvent]),
     initial: (request): ParserState => ({
-      route: `${request.model.provider}/${request.model.route.id}`,
-      metadataKey: request.model.route.providerMetadataKey ?? request.model.provider,
+      route: `${request.model.provider}/${ModelHost.diagnosticID(request.model)}`,
+      metadataKey: ModelHost.metadataKey(request.model),
       lifecycle: Lifecycle.initial(),
       hop: 0,
       hasToolCalls: false,

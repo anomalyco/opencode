@@ -15,6 +15,7 @@ import { MediaProtocol } from "../route/media-protocol.js"
 import { AIError, UnsupportedOperationError, mergeJsonRecords } from "../schema/index.js"
 import { encodeJson } from "../utils/json.js"
 import { JsonObject, ProviderShared } from "./shared.js"
+import { ModelHost } from "../model-host.js"
 
 export const DEFAULT_PATH = "/systemone"
 
@@ -118,7 +119,7 @@ const placeMedia = Effect.fnUntraced(function* (request: DecisionRequest, mediaI
       reason: new UnsupportedOperationError({
         operation: "decision.media",
         provider: request.model.provider,
-        route: request.model.route.id,
+        route: ModelHost.diagnosticID(request.model),
         message: `${NAME} takes ${accepted} here; got ${asset.mediaType}`,
       }),
     })

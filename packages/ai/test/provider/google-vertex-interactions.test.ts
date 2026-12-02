@@ -9,6 +9,7 @@ import { it } from "../lib/effect.js"
 import { dynamicResponse, fixedResponse } from "../lib/http.js"
 import { sseEvents } from "../lib/sse.js"
 import { generateResponse } from "../lib/response.js"
+import { ModelHost } from "../../src/model-host.js"
 
 describe("Google Vertex Interactions", () => {
   it.effect("streams through the global project endpoint with OAuth and Vertex service tiers", () =>
@@ -135,7 +136,7 @@ describe("Google Vertex Interactions", () => {
     const model = GoogleVertexInteractions.configure({ project: "vertex-project", location: "eu" }).model(
       "gemini-3.8-flash",
     )
-    expect(model.route.endpoint.baseURL).toBe(
+    expect(ModelHost.baseURL(model)).toBe(
       "https://aiplatform.eu.rep.googleapis.com/v1beta1/projects/vertex-project/locations/eu",
     )
     expect(model.provider).toBe("google-vertex")

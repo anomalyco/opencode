@@ -17,6 +17,7 @@ import { it } from "../lib/effect.js"
 import { fixedResponse } from "../lib/http.js"
 import { sseEvents } from "../lib/sse.js"
 import { generateResponse } from "../lib/response.js"
+import { ModelHost } from "../../src/model-host.js"
 
 const model = XAI.configure({ apiKey: "test", baseURL: "https://api.x.ai/v1" }).responses("grok-4.6")
 
@@ -58,7 +59,7 @@ describe("xAI Responses route", () => {
       const prepared = yield* compileRequest(ai.request({ model, prompt: "Hello" }))
       expect(prepared.route).toBe("xai-responses")
       expect(prepared.protocol).toBe("xai-responses")
-      expect(prepared.model.route.providerMetadataKey).toBe("xai")
+      expect(ModelHost.metadataKey(prepared.model)).toBe("xai")
       expect(prepared.body.store).toBe(false)
       expect(prepared.body.include).toEqual(["reasoning.encrypted_content"])
     }),
@@ -334,6 +335,6 @@ it.effect("names the xAI Chat route separately from its OpenAI Chat protocol", (
     )
     expect(prepared.route).toBe("xai-chat")
     expect(prepared.protocol).toBe("openai-chat")
-    expect(prepared.model.route.providerMetadataKey).toBe("xai")
+    expect(ModelHost.metadataKey(prepared.model)).toBe("xai")
   }),
 )

@@ -9,6 +9,7 @@ import { Endpoint } from "../../src/route/endpoint.js"
 import { it } from "../lib/effect.js"
 import { dynamicResponse } from "../lib/http.js"
 import { sseEvents } from "../lib/sse.js"
+import { ModelHost } from "../../src/model-host.js"
 
 const tool = ToolDefinition.make({
   name: "lookup",
@@ -28,10 +29,10 @@ it.effect("ZAI owns standard and Coding Plan endpoints and bearer credentials", 
     ]) {
       const request = ai.request({ model: item.model, prompt: "Hello" })
       const compiled = yield* compileRequest(request)
-      const url = Endpoint.render(item.model.route.endpoint, { request, body: compiled.body }).toString()
+      const url = Endpoint.render(ModelHost.endpoint(item.model), { request, body: compiled.body }).toString()
       expect(url).toBe(`https://api.z.ai/api${item.path}`)
       expect(item.model.provider).toBe(item.provider)
-      expect(item.model.route.providerMetadataKey).toBe("zai")
+      expect(ModelHost.metadataKey(item.model)).toBe("zai")
       expect(compiled.body.thinking).toBeUndefined()
       expect(compiled.body.reasoning_effort).toBeUndefined()
       expect(compiled.body.reasoning).toBeUndefined()

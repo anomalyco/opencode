@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test"
 import { model } from "@opencode/ai/providers/openai"
 import { ai } from "../src/effect.js"
 import { Endpoint } from "../src/route/endpoint.js"
+import { ModelHost } from "../src/model-host.js"
 
 const configuration = (provider: string, message: string) =>
   expect.objectContaining({ _tag: "ProviderConfiguration", provider, message })
@@ -25,8 +26,8 @@ describe("provider package entrypoints", () => {
     modules.forEach((module, index) => {
       const model = module.model("qwen3.8-max", settings)
       expect(model.provider).toBe("alibaba")
-      expect(model.route.id).toBe(routes[index])
-      expect(model.route.endpoint.baseURL).toBe(
+      expect(ModelHost.diagnosticID(model)).toBe(routes[index])
+      expect(ModelHost.baseURL(model)).toBe(
         `https://llm-fixture.eu-central-1.maas.aliyuncs.com/${index === 2 ? "apps/anthropic/v1" : "compatible-mode/v1"}`,
       )
       expect(model.options?.http?.headers).toEqual(settings.headers)
@@ -51,8 +52,8 @@ describe("provider package entrypoints", () => {
     modules.forEach((module, index) => {
       const selected = module.model("kimi-k3", settings)
       expect(selected.provider).toBe("moonshotai")
-      expect(selected.route.id).toBe(routes[index])
-      expect(selected.route.endpoint.baseURL).toBe(settings.baseURL)
+      expect(ModelHost.diagnosticID(selected)).toBe(routes[index])
+      expect(ModelHost.baseURL(selected)).toBe(settings.baseURL)
       expect(selected.options?.http?.headers).toEqual(settings.headers)
       expect(selected.options?.http?.body).toEqual(settings.body)
     })
@@ -88,9 +89,9 @@ describe("provider package entrypoints", () => {
     for (const [provider, baseURL, protocol, module] of providers) {
       const selected = module.model("gpt-5.4", settings)
       expect(selected.provider).toBe(provider)
-      expect(selected.route.id).toBe(`${provider}-responses`)
+      expect(ModelHost.diagnosticID(selected)).toBe(`${provider}-responses`)
       expect(selected.route.protocol).toBe(protocol)
-      expect(selected.route.endpoint).toMatchObject({ baseURL, path: "/responses" })
+      expect(ModelHost.endpoint(selected)).toMatchObject({ baseURL, path: "/responses" })
       expect(selected.options?.http?.headers).toEqual(settings.headers)
       expect(selected.options?.http?.body).toEqual(settings.body)
       expect(selected.options?.providerOptions).toEqual({
@@ -98,7 +99,7 @@ describe("provider package entrypoints", () => {
         store: false,
         include: ["reasoning.encrypted_content"],
       })
-      expect(module.model("gpt-5.4", { ...settings, baseURL: "https://gateway.test/v1" }).route.endpoint.baseURL).toBe(
+      expect(ModelHost.baseURL(module.model("gpt-5.4", { ...settings, baseURL: "https://gateway.test/v1" }))).toBe(
         "https://gateway.test/v1",
       )
     }
@@ -117,7 +118,7 @@ describe("provider package entrypoints", () => {
     modules.forEach((module, index) => {
       const selected = module.model("command-a-03-2025", settings)
       expect(selected.provider).toBe("cohere")
-      expect([selected.route.id, selected.route.endpoint.baseURL]).toEqual(routes[index])
+      expect([ModelHost.diagnosticID(selected), ModelHost.baseURL(selected)]).toEqual(routes[index])
       expect(selected.options?.http?.headers).toEqual(settings.headers)
       expect(selected.options?.http?.body).toEqual(settings.body)
     })
@@ -140,8 +141,8 @@ describe("provider package entrypoints", () => {
     modules.forEach((module, index) => {
       const selected = module.model("MiniMax-M3", settings)
       expect(selected.provider).toBe("minimax")
-      expect(selected.route.id).toBe(routes[index])
-      expect(selected.route.endpoint.baseURL).toBe(settings.baseURL)
+      expect(ModelHost.diagnosticID(selected)).toBe(routes[index])
+      expect(ModelHost.baseURL(selected)).toBe(settings.baseURL)
       expect(selected.options?.http?.headers).toEqual(settings.headers)
       expect(selected.options?.http?.body).toEqual(settings.body)
     })
@@ -173,8 +174,8 @@ describe("provider package entrypoints", () => {
     modules.forEach((module, index) => {
       const selected = module.model("glm-5.3", settings)
       expect(selected.provider).toBe(index < 2 ? "zai" : "zai-coding-plan")
-      expect(selected.route.id).toBe(routes[index])
-      expect(selected.route.endpoint.baseURL).toBe(settings.baseURL)
+      expect(ModelHost.diagnosticID(selected)).toBe(routes[index])
+      expect(ModelHost.baseURL(selected)).toBe(settings.baseURL)
       expect(selected.options?.http?.headers).toEqual(settings.headers)
       expect(selected.options?.http?.body).toEqual(settings.body)
     })
@@ -191,8 +192,8 @@ describe("provider package entrypoints", () => {
     }
     const deepinfra = DeepInfra.model("google/gemma-3-27b-it", settings)
 
-    expect(deepinfra.route.id).toBe("deepinfra-chat")
-    expect(deepinfra.route.endpoint.baseURL).toBe("https://provider.example.test/v1/openai")
+    expect(ModelHost.diagnosticID(deepinfra)).toBe("deepinfra-chat")
+    expect(ModelHost.baseURL(deepinfra)).toBe("https://provider.example.test/v1/openai")
     expect(deepinfra.options?.providerOptions).toEqual({ reasoningEffort: "high" })
     expect(deepinfra.options?.http?.headers).toEqual(settings.headers)
     expect(deepinfra.options?.http?.body).toEqual(settings.body)
@@ -212,7 +213,7 @@ describe("provider package entrypoints", () => {
         reasoningEffort: "high",
       })
       expect(selected.provider).toBe(provider.id)
-      expect(selected.route.endpoint.baseURL).toBe(provider.baseURL({ accountId: "account" }))
+      expect(ModelHost.baseURL(selected)).toBe(provider.baseURL({ accountId: "account" }))
       expect(selected.options?.http?.headers).toMatchObject({ "x-application": "opencode" })
       expect(selected.options?.http?.body).toEqual({ custom: true })
       expect(selected.options?.providerOptions).toEqual({ reasoningEffort: "high" })
@@ -238,7 +239,7 @@ describe("provider package entrypoints", () => {
     })
 
     for (const selected of [openrouter, xai]) {
-      expect(selected.route.endpoint.baseURL).toBe(settings.baseURL)
+      expect(ModelHost.baseURL(selected)).toBe(settings.baseURL)
       expect(selected.options?.http?.headers).toEqual(settings.headers)
       expect(selected.options?.http?.body).toEqual(settings.body)
     }
@@ -255,7 +256,7 @@ describe("provider package entrypoints", () => {
       unrelatedInheritedSetting: true,
     })
 
-    expect(selected.route.id).toBe("openai-responses")
+    expect(ModelHost.diagnosticID(selected)).toBe("openai-responses")
     expect(selected.options?.http?.headers).toEqual({ "x-application": "opencode" })
     expect(selected.options?.http?.body).toEqual({ service_tier: "priority" })
   })
@@ -273,8 +274,8 @@ describe("provider package entrypoints", () => {
     })
 
     expect(String(selected.provider)).toBe("example")
-    expect(selected.route.id).toBe("openai-compatible-responses")
-    expect(selected.route.endpoint).toMatchObject({
+    expect(ModelHost.diagnosticID(selected)).toBe("openai-compatible-responses")
+    expect(ModelHost.endpoint(selected)).toMatchObject({
       baseURL: "https://responses.example.test/v1",
       path: "/responses",
     })
@@ -299,14 +300,14 @@ describe("provider package entrypoints", () => {
     })
 
     expect(String(selected.provider)).toBe("example")
-    expect(selected.route.id).toBe("anthropic-compatible-messages")
+    expect(ModelHost.diagnosticID(selected)).toBe("anthropic-compatible-messages")
     expect(selected.route.protocol).toBe("anthropic-messages")
-    expect(selected.route.providerMetadataKey).toBe("example")
-    expect(selected.route.endpoint).toMatchObject({
+    expect(ModelHost.metadataKey(selected)).toBe("example")
+    expect(ModelHost.endpoint(selected)).toMatchObject({
       baseURL: "https://messages.example.test/v1",
     })
     expect(
-      Endpoint.render(selected.route.endpoint, {
+      Endpoint.render(ModelHost.endpoint(selected), {
         request: ai.request({ model: selected, prompt: "Hello" }),
         body: {},
       }).toString(),
@@ -323,7 +324,7 @@ describe("provider package entrypoints", () => {
       thinking: { type: "adaptive" },
     })
 
-    expect(selected.route.id).toBe("anthropic-messages")
+    expect(ModelHost.diagnosticID(selected)).toBe("anthropic-messages")
     expect(selected.options?.providerOptions).toEqual({ thinking: { type: "adaptive" } })
   })
 
@@ -382,12 +383,12 @@ describe("provider package entrypoints", () => {
     const responses = AzureResponses.model("deployment", settings)
     const chat = AzureChat.model("deployment", settings)
 
-    expect(Azure.model("deployment", settings).route.id).toBe("azure-openai-responses")
-    expect(responses.route.id).toBe("azure-openai-responses")
-    expect(responses.route.endpoint.baseURL).toBe("https://opencode-test.openai.azure.com/openai/v1")
+    expect(ModelHost.diagnosticID(Azure.model("deployment", settings))).toBe("azure-openai-responses")
+    expect(ModelHost.diagnosticID(responses)).toBe("azure-openai-responses")
+    expect(ModelHost.baseURL(responses)).toBe("https://opencode-test.openai.azure.com/openai/v1")
     expect(responses.options?.http?.headers).toEqual({ "x-application": "opencode" })
     expect(responses.options?.http?.body).toEqual({ service_tier: "priority" })
-    expect(chat.route.id).toBe("azure-openai-chat")
+    expect(ModelHost.diagnosticID(chat)).toBe("azure-openai-chat")
   })
 
   test("constructs Azure deployment URLs and preserves custom gateway URLs", async () => {
@@ -403,12 +404,12 @@ describe("provider package entrypoints", () => {
       baseURL: "https://gateway.example/azure/",
     })
 
-    expect(deployment.route.endpoint).toMatchObject({
+    expect(ModelHost.endpoint(deployment)).toMatchObject({
       baseURL: "https://opencode-test.openai.azure.com/openai/deployments/custom-deployment",
       query: { "api-version": "2025-01-01-preview" },
     })
-    expect(gateway.route.endpoint.baseURL).toBe("https://gateway.example/azure")
-    expect(gateway.route.endpoint.query).toBeUndefined()
+    expect(ModelHost.baseURL(gateway)).toBe("https://gateway.example/azure")
+    expect(ModelHost.endpoint(gateway).query).toBeUndefined()
   })
 
   test("maps Google package settings onto the Gemini model", async () => {
@@ -422,8 +423,8 @@ describe("provider package entrypoints", () => {
       thinkingConfig: { thinkingBudget: 1_024 },
     })
 
-    expect(selected.route.id).toBe("gemini")
-    expect(selected.route.endpoint.baseURL).toBe("https://generativelanguage.test/v1beta")
+    expect(ModelHost.diagnosticID(selected)).toBe("gemini")
+    expect(ModelHost.baseURL(selected)).toBe("https://generativelanguage.test/v1beta")
     expect(selected.options?.http?.headers).toEqual({ "x-application": "opencode" })
     expect(selected.options?.http?.body).toEqual({ safetySettings: [] })
     expect(selected.options?.providerOptions).toEqual({ thinkingConfig: { thinkingBudget: 1_024 } })
@@ -433,8 +434,8 @@ describe("provider package entrypoints", () => {
       thinkingLevel: "low",
       store: true,
     })
-    expect(interactions.route.id).toBe("google-interactions")
-    expect(interactions.route.endpoint.baseURL).toBe("https://generativelanguage.test/v1beta")
+    expect(ModelHost.diagnosticID(interactions)).toBe("google-interactions")
+    expect(ModelHost.baseURL(interactions)).toBe("https://generativelanguage.test/v1beta")
     expect(interactions.options?.providerOptions).toEqual({ thinkingLevel: "low", store: true })
     expect(Google.configure().interactions("gemini-3.8-flash").route.protocol).toBe("google-interactions")
   })
@@ -465,32 +466,34 @@ describe("provider package entrypoints", () => {
       project: "vertex-project",
     })
 
-    expect(gemini.route.id).toBe("google-vertex-gemini")
+    expect(ModelHost.diagnosticID(gemini)).toBe("google-vertex-gemini")
     expect(gemini.route.protocol).toBe("gemini")
-    expect(gemini.route.endpoint.baseURL).toBe("https://aiplatform.googleapis.com/v1/publishers/google")
+    expect(ModelHost.baseURL(gemini)).toBe("https://aiplatform.googleapis.com/v1/publishers/google")
     expect(gemini.options?.http?.headers).toEqual({ "x-application": "opencode" })
     expect(gemini.options?.http?.body).toEqual({ safetySettings: [] })
     expect(
-      GoogleVertex.model("gemini-3.5-flash", {
-        accessToken: "fixture",
-        location: "eu",
-        project: "vertex-project",
-      }).route.endpoint.baseURL,
+      ModelHost.baseURL(
+        GoogleVertex.model("gemini-3.5-flash", {
+          accessToken: "fixture",
+          location: "eu",
+          project: "vertex-project",
+        }),
+      ),
     ).toBe("https://aiplatform.eu.rep.googleapis.com/v1beta1/projects/vertex-project/locations/eu/publishers/google")
-    expect(messages.route.id).toBe("google-vertex-messages")
+    expect(ModelHost.diagnosticID(messages)).toBe("google-vertex-messages")
     expect(messages.route.protocol).toBe("anthropic-messages")
-    expect(messages.route.endpoint.baseURL).toBe(
+    expect(ModelHost.baseURL(messages)).toBe(
       "https://aiplatform.googleapis.com/v1/projects/vertex-project/locations/global/publishers/anthropic/models",
     )
-    expect(chat.route.id).toBe("google-vertex-chat")
+    expect(ModelHost.diagnosticID(chat)).toBe("google-vertex-chat")
     expect(chat.route.protocol).toBe("openai-chat")
-    expect(chat.route.endpoint).toMatchObject({
+    expect(ModelHost.endpoint(chat)).toMatchObject({
       baseURL: "https://aiplatform.googleapis.com/v1/projects/vertex-project/locations/global/endpoints/openapi",
       path: "/chat/completions",
     })
-    expect(responses.route.id).toBe("google-vertex-responses")
+    expect(ModelHost.diagnosticID(responses)).toBe("google-vertex-responses")
     expect(responses.route.protocol).toBe("open-responses")
-    expect(responses.route.endpoint).toMatchObject({
+    expect(ModelHost.endpoint(responses)).toMatchObject({
       baseURL: "https://aiplatform.googleapis.com/v1/projects/vertex-project/locations/global/endpoints/openapi",
       path: "/responses",
     })
@@ -511,9 +514,9 @@ describe("provider package entrypoints", () => {
       thinkingLevel: "low",
       store: false,
     })
-    expect(selected.route.id).toBe("google-vertex-interactions")
+    expect(ModelHost.diagnosticID(selected)).toBe("google-vertex-interactions")
     expect(selected.route.protocol).toBe("google-interactions")
-    expect(selected.route.endpoint).toMatchObject({
+    expect(ModelHost.endpoint(selected)).toMatchObject({
       baseURL: "https://aiplatform.googleapis.com/v1beta1/projects/vertex-project/locations/global",
       path: "/interactions",
       query: { alt: "sse" },

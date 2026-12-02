@@ -9,6 +9,7 @@ import { Auth } from "../../src/route/auth.js"
 import { compileRequest } from "../../src/route/client.js"
 import { Endpoint } from "../../src/route/endpoint.js"
 import { it } from "../lib/effect.js"
+import { ModelHost } from "../../src/model-host.js"
 
 describe("MiniMax provider", () => {
   test("composes the baseline Messages and Responses protocols", () => {
@@ -29,8 +30,8 @@ describe("MiniMax provider", () => {
         const request = ai.request({ model: item.model, prompt: "Hello" })
         const compiled = yield* compileRequest(request)
         expect(item.model.provider).toBe("minimax")
-        expect(item.model.route.providerMetadataKey).toBe("minimax")
-        const url = Endpoint.render(item.model.route.endpoint, { request, body: compiled.body }).toString()
+        expect(ModelHost.metadataKey(item.model)).toBe("minimax")
+        const url = Endpoint.render(ModelHost.endpoint(item.model), { request, body: compiled.body }).toString()
         expect(url).toBe(`https://api.minimax.io${item.path}`)
         const headers = yield* item.model.route.auth.apply({
           request,
@@ -53,7 +54,7 @@ describe("MiniMax provider", () => {
       }).model("custom-model")
       const request = ai.request({ model, prompt: "Hello" })
       const compiled = yield* compileRequest(request)
-      expect(Endpoint.render(model.route.endpoint, { request, body: compiled.body }).toString()).toBe(
+      expect(Endpoint.render(ModelHost.endpoint(model), { request, body: compiled.body }).toString()).toBe(
         "https://gateway.example/anthropic/v1/messages",
       )
       expect(model.route.headers?.({ request })).toEqual({ "anthropic-version": "2023-06-01" })

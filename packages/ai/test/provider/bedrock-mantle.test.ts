@@ -11,6 +11,7 @@ import { dynamicResponse, fixedResponse } from "../lib/http.js"
 import { sseEvents } from "../lib/sse.js"
 import { recordedTests } from "../recorded-test.js"
 import { generateResponse } from "../lib/response.js"
+import { ModelHost } from "../../src/model-host.js"
 
 const credentials = {
   region: "us-east-2",
@@ -46,9 +47,9 @@ describe("Amazon Bedrock Mantle provider", () => {
         protocol: "open-responses",
         body: { model: "openai.gpt-oss-120b", store: false },
       })
-      expect(provider.model("openai.gpt-oss-120b").route.providerMetadataKey).toBe("mantle")
-      expect(provider.chat("openai.gpt-oss-120b").route.providerMetadataKey).toBe("mantle")
-      expect(provider.messages("anthropic.claude-opus-4-8").route.providerMetadataKey).toBe("mantle")
+      expect(ModelHost.metadataKey(provider.model("openai.gpt-oss-120b"))).toBe("mantle")
+      expect(ModelHost.metadataKey(provider.chat("openai.gpt-oss-120b"))).toBe("mantle")
+      expect(ModelHost.metadataKey(provider.messages("anthropic.claude-opus-4-8"))).toBe("mantle")
     }),
   )
 

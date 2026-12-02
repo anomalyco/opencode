@@ -10,6 +10,7 @@ import {
 } from "./recorded-scenarios.js"
 import { recordedTests } from "./recorded-test.js"
 import { kebab } from "./recorded-utils.js"
+import { ModelHost } from "../src/model-host.js"
 
 type Transport = "http" | "websocket"
 
@@ -44,13 +45,13 @@ const scenarioInput = (input: ScenarioInput) => (typeof input === "string" ? { i
 const defaultPrefix = (target: TargetInput) => {
   if (target.prefix) return target.prefix
   const transport = target.transport === "websocket" ? "-websocket" : ""
-  return `${target.model.provider}-${target.protocol ?? target.model.route.id}${transport}`
+  return `${target.model.provider}-${target.protocol ?? ModelHost.diagnosticID(target.model)}${transport}`
 }
 
 const metadata = (target: TargetInput) => ({
   provider: target.model.provider,
   ...(target.protocol ? { protocol: target.protocol } : {}),
-  route: target.model.route.id,
+  route: ModelHost.diagnosticID(target.model),
   transport: target.transport ?? "http",
   model: target.model.id,
   ...target.metadata,

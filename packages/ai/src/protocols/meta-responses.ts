@@ -6,6 +6,7 @@ import { OpenResponses } from "./open-responses.js"
 import { JsonObject, optionalArray, optionalNull, ProviderShared } from "./shared.js"
 import { ResponsesHostedTools } from "./utils/responses-hosted-tools.js"
 import { detectMediaType } from "../utils/media-type.js"
+import { ModelHost } from "../model-host.js"
 
 const ADAPTER = "meta-responses"
 const NAME = "Meta Responses"
@@ -60,7 +61,7 @@ const adapter = {
 } satisfies OpenResponses.ProviderAdapter
 
 const fromRequest = Effect.fn("MetaResponses.fromRequest")(function* (request: LLMRequest) {
-  const key = request.model.route.providerMetadataKey ?? String(request.model.provider)
+  const key = ModelHost.metadataKey(request.model)
   const body = yield* OpenResponses.fromRequestWithAdapter(
     {
       ...request,

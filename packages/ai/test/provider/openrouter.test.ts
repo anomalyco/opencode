@@ -6,6 +6,7 @@ import * as OpenRouter from "../../src/providers/openrouter.js"
 import { it } from "../lib/effect.js"
 import { dynamicResponse, fixedResponse } from "../lib/http.js"
 import { sseEvents } from "../lib/sse.js"
+import { ModelHost } from "../../src/model-host.js"
 
 describe("OpenRouter", () => {
   it.effect("prepares OpenRouter models through the OpenAI-compatible Chat route", () =>
@@ -17,7 +18,7 @@ describe("OpenRouter", () => {
         provider: "openrouter",
         route: { id: "openrouter" },
       })
-      expect(model.route.endpoint.baseURL).toBe("https://openrouter.ai/api/v1")
+      expect(ModelHost.baseURL(model)).toBe("https://openrouter.ai/api/v1")
 
       const prepared = yield* compileRequest(ai.request({ model, prompt: "Say hello." }))
 

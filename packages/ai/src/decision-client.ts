@@ -10,6 +10,7 @@ import type {
 } from "./decision.js"
 import type { RequestExecutor } from "./route/executor.js"
 import { AIError, InvalidProviderOutputError } from "./schema/index.js"
+import { ModelHost } from "./model-host.js"
 
 export type Execute = RequestExecutor.Interface["execute"]
 
@@ -27,7 +28,7 @@ export const make = (execute: Execute): Interface => ({
       return response as DecisionResponseFor<typeof request.questions>
     return yield* new AIError({
       reason: new InvalidProviderOutputError({
-        route: route.id,
+        route: ModelHost.diagnosticID(request.model),
         message: "Decision answers do not match the requested questions",
         cause: response.answers,
       }),

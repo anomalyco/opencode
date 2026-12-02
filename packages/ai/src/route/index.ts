@@ -27,6 +27,7 @@ export { classifyProviderFailure } from "../provider-error.js"
 export { mergeTransport, ProtocolID, RouteID } from "../schema/index.js"
 export { emptyInputJsonSchema } from "../tool.js"
 export { ProviderPackage } from "../provider-package.js"
+export { ModelHost } from "../model-host.js"
 export type {
   ChannelCheckpoint,
   ChannelCreate,

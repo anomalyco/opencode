@@ -12,6 +12,7 @@ import { it } from "../lib/effect.js"
 import { dynamicResponse } from "../lib/http.js"
 import { sseEvents } from "../lib/sse.js"
 import { generateResponse } from "../lib/response.js"
+import { ModelHost } from "../../src/model-host.js"
 
 it.effect("Meta composes baseline protocols with provider-owned endpoints and defaults", () =>
   Effect.gen(function* () {
@@ -24,11 +25,11 @@ it.effect("Meta composes baseline protocols with provider-owned endpoints and de
     expect(meta.model).toBe(meta.responses)
     for (const model of [responses, chat]) {
       expect(model.provider).toBe("meta")
-      expect(model.route.providerMetadataKey).toBe("meta")
-      expect(model.route.endpoint.baseURL).toBe("https://api.meta.ai/v1")
+      expect(ModelHost.metadataKey(model)).toBe("meta")
+      expect(ModelHost.baseURL(model)).toBe("https://api.meta.ai/v1")
     }
-    expect(responses.route.endpoint.path).toBe("/responses")
-    expect(chat.route.endpoint.path).toBe("/chat/completions")
+    expect(ModelHost.endpoint(responses).path).toBe("/responses")
+    expect(ModelHost.endpoint(chat).path).toBe("/chat/completions")
     const compiled = yield* compileRequest(ai.request({ model: responses, prompt: "Hello" }))
     expect(compiled.protocol).toBe("meta-responses")
     expect(compiled.body).toMatchObject({ store: false, include: ["reasoning.encrypted_content"] })
@@ -91,7 +92,7 @@ it.effect("Meta package selectors preserve overrides and Chat token policy on cu
         body: { custom: "value" },
         reasoningEffort: "future-effort",
       })
-      expect(model.route.endpoint.baseURL).toBe("https://gateway.example/v1")
+      expect(ModelHost.baseURL(model)).toBe("https://gateway.example/v1")
       expect(model.options?.http?.headers).toEqual({ "x-client": "test" })
       expect(model.options?.http?.body).toEqual({ custom: "value" })
       const compiled = yield* compileRequest(

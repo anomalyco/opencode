@@ -2,6 +2,7 @@ import { Effect, Schema } from "effect"
 import type { MediaRoute } from "./route/media.js"
 import { AIError, UnsupportedOperationError } from "./schema/index.js"
 import type { VideoJob, VideoModel, VideoRequest, VideoResponse, VideoStatus } from "./video.js"
+import { ModelHost } from "./model-host.js"
 
 export interface Interface {
   readonly start: (request: VideoRequest) => Effect.Effect<VideoJob, AIError>
@@ -38,8 +39,8 @@ export const make = (execute: MediaRoute.Execute): Interface => {
                 reason: new UnsupportedOperationError({
                   operation: "video.cancel",
                   provider: model.provider,
-                  route: model.route.id,
-                  message: `${model.provider}/${model.route.id} has no way to cancel a video generation`,
+                  route: ModelHost.diagnosticID(model),
+                  message: `${model.provider}/${ModelHost.diagnosticID(model)} has no way to cancel a video generation`,
                 }),
               }),
             ),

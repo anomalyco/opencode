@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test"
 import { Effect, Layer } from "effect"
 import { ai, AI, AIError, Generation, LanguageModel, StreamEvent, Media, RawEvent } from "@opencode/ai/effect"
 import { Speech, SpeechEvent } from "@opencode/ai/experimental"
-import { Route, Protocol, RequestExecutor, WebSocketTransport } from "@opencode/ai/route"
+import { ModelHost, Route, Protocol, RequestExecutor, WebSocketTransport } from "@opencode/ai/route"
 import {
   Alibaba,
   AssemblyAI,
@@ -109,6 +109,7 @@ describe("public exports", () => {
     expect(Route.make).toBeFunction()
     expect(Protocol.make).toBeFunction()
     expect(WebSocketTransport.makeDirect).toBeFunction()
+    expect(ModelHost.diagnosticID).toBeFunction()
   })
 
   test("internal entrypoints expose what other workspace packages use", async () => {
@@ -136,7 +137,9 @@ describe("public exports", () => {
       expect(OpenAICompatible).not.toHaveProperty(name)
     }
     expect(
-      OpenAICompatibleResponses.configure({ baseURL: "https://responses.test/v1" }).model("fixture").route.id,
+      ModelHost.diagnosticID(
+        OpenAICompatibleResponses.configure({ baseURL: "https://responses.test/v1" }).model("fixture"),
+      ),
     ).toBe("openai-compatible-responses")
     expect(CloudflareAIGateway.configure).toBeFunction()
     expect(CloudflareAIGateway.configure({ accountId: "fixture", gatewayApiKey: "fixture" }).model).toBeFunction()
@@ -146,51 +149,67 @@ describe("public exports", () => {
     expect(OpenRouter.decision).toBeFunction()
     expect(TypeSafeAI.decision).toBeFunction()
     expect(OpenCode.decision).toBeFunction()
-    expect(VercelAIGateway.decision("typesafe-ai/jev").route.id).toBe("openai-decisions")
+    expect(ModelHost.diagnosticID(VercelAIGateway.decision("typesafe-ai/jev"))).toBe("openai-decisions")
     expect(Baseten.decision).toBeFunction()
     expect(DigitalOcean.decision).toBeFunction()
-    expect(OpenAI.decision("gpt-6-luna").route.id).toBe("openai-decisions")
+    expect(ModelHost.diagnosticID(OpenAI.decision("gpt-6-luna"))).toBe("openai-decisions")
     expect(XAI.model).toBeFunction()
     expect(XAI.provider.responses).toBe(XAI.responses)
     expect(XAI.provider.chat).toBe(XAI.chat)
-    expect(XAI.configure({ apiKey: "fixture" }).responses("grok-4.3").route.id).toBe("xai-responses")
-    expect(XAI.configure({ apiKey: "fixture" }).chat("grok-4.3").route.id).toBe("xai-chat")
-    expect(OpenAI.configure({ apiKey: "fixture" }).image("gpt-image-2").route.id).toBe("openai-images")
+    expect(ModelHost.diagnosticID(XAI.configure({ apiKey: "fixture" }).responses("grok-4.3"))).toBe("xai-responses")
+    expect(ModelHost.diagnosticID(XAI.configure({ apiKey: "fixture" }).chat("grok-4.3"))).toBe("xai-chat")
+    expect(ModelHost.diagnosticID(OpenAI.configure({ apiKey: "fixture" }).image("gpt-image-2"))).toBe("openai-images")
     expect(OpenAI.provider.image).toBe(OpenAI.image)
-    expect(Google.configure({ apiKey: "fixture" }).image("imagen-4.0-generate-001").route.id).toBe("google-images")
-    expect(Google.provider.image).toBe(Google.image)
-    expect(XAI.configure({ apiKey: "fixture" }).image("grok-imagine-image").route.id).toBe("xai-images")
-    expect(XAI.provider.image).toBe(XAI.image)
-    expect(Meta.configure({ apiKey: "fixture" }).image("muse-image").route.id).toBe("meta-images")
-    expect(Meta.provider.image).toBe(Meta.image)
-    expect(ZAI.configure({ apiKey: "fixture" }).image("glm-image").route.id).toBe("zai-images")
-    expect(ZAI.provider.image).toBe(ZAI.image)
-    expect(MiniMax.configure({ apiKey: "fixture" }).image("image-01").route.id).toBe("minimax-images")
-    expect(MiniMax.provider.image).toBe(MiniMax.image)
-    expect(Alibaba.configure({ region: "ap-southeast-1", apiKey: "fixture" }).image("qwen-image-2.0").route.id).toBe(
-      "alibaba-images",
+    expect(ModelHost.diagnosticID(Google.configure({ apiKey: "fixture" }).image("imagen-4.0-generate-001"))).toBe(
+      "google-images",
     )
-    expect(VercelAIGateway.configure({ apiKey: "fixture" }).image("meta/muse-image-1.0").route.id).toBe("openai-images")
+    expect(Google.provider.image).toBe(Google.image)
+    expect(ModelHost.diagnosticID(XAI.configure({ apiKey: "fixture" }).image("grok-imagine-image"))).toBe("xai-images")
+    expect(XAI.provider.image).toBe(XAI.image)
+    expect(ModelHost.diagnosticID(Meta.configure({ apiKey: "fixture" }).image("muse-image"))).toBe("meta-images")
+    expect(Meta.provider.image).toBe(Meta.image)
+    expect(ModelHost.diagnosticID(ZAI.configure({ apiKey: "fixture" }).image("glm-image"))).toBe("zai-images")
+    expect(ZAI.provider.image).toBe(ZAI.image)
+    expect(ModelHost.diagnosticID(MiniMax.configure({ apiKey: "fixture" }).image("image-01"))).toBe("minimax-images")
+    expect(MiniMax.provider.image).toBe(MiniMax.image)
+    expect(
+      ModelHost.diagnosticID(
+        Alibaba.configure({ region: "ap-southeast-1", apiKey: "fixture" }).image("qwen-image-2.0"),
+      ),
+    ).toBe("alibaba-images")
+    expect(ModelHost.diagnosticID(VercelAIGateway.configure({ apiKey: "fixture" }).image("meta/muse-image-1.0"))).toBe(
+      "openai-images",
+    )
     expect(VercelAIGateway.provider.image).toBe(VercelAIGateway.image)
     expect(
-      CloudflareWorkersAI.configure({ accountId: "fixture", apiKey: "fixture" }).image(
-        "@cf/black-forest-labs/flux-1-schnell",
-      ).route.id,
+      ModelHost.diagnosticID(
+        CloudflareWorkersAI.configure({ accountId: "fixture", apiKey: "fixture" }).image(
+          "@cf/black-forest-labs/flux-1-schnell",
+        ),
+      ),
     ).toBe("cloudflare-workers-ai-images")
-    expect(XAI.configure({ apiKey: "fixture" }).video("grok-imagine-video-1.5").route.id).toBe("xai-video")
+    expect(ModelHost.diagnosticID(XAI.configure({ apiKey: "fixture" }).video("grok-imagine-video-1.5"))).toBe(
+      "xai-video",
+    )
     expect(XAI.provider.video).toBe(XAI.video)
-    expect(OpenAI.configure({ apiKey: "fixture" }).speech("gpt-4o-mini-tts").route.id).toBe("openai-speech")
-    expect(Google.configure({ apiKey: "fixture" }).speech("gemini-2.5-flash-preview-tts").route.id).toBe(
+    expect(ModelHost.diagnosticID(OpenAI.configure({ apiKey: "fixture" }).speech("gpt-4o-mini-tts"))).toBe(
+      "openai-speech",
+    )
+    expect(ModelHost.diagnosticID(Google.configure({ apiKey: "fixture" }).speech("gemini-2.5-flash-preview-tts"))).toBe(
       "google-speech",
     )
-    expect(ElevenLabs.configure({ apiKey: "fixture" }).speech("eleven_flash_v2_5").route.id).toBe("elevenlabs-speech")
-    expect(Cartesia.configure({ apiKey: "fixture" }).speech("sonic-3").route.id).toBe("cartesia-speech")
-    expect(Deepgram.configure({ apiKey: "fixture" }).speech("aura-2-thalia-en").route.id).toBe("deepgram-speech")
+    expect(ModelHost.diagnosticID(ElevenLabs.configure({ apiKey: "fixture" }).speech("eleven_flash_v2_5"))).toBe(
+      "elevenlabs-speech",
+    )
+    expect(ModelHost.diagnosticID(Cartesia.configure({ apiKey: "fixture" }).speech("sonic-3"))).toBe("cartesia-speech")
+    expect(ModelHost.diagnosticID(Deepgram.configure({ apiKey: "fixture" }).speech("aura-2-thalia-en"))).toBe(
+      "deepgram-speech",
+    )
     expect(OpenAI.configure({ apiKey: "fixture" }).transcription("gpt-transcribe").route.kind).toBe("stream")
     expect(Google.configure({ apiKey: "fixture" }).transcription("gemini-3.5-transcribe").route.kind).toBe("stream")
     expect(Deepgram.configure({ apiKey: "fixture" }).transcription("nova-3").route.kind).toBe("inline")
     expect(AssemblyAI.configure({ apiKey: "fixture" }).transcription("universal-3-5-pro").route.kind).toBe("queued")
-    expect(ElevenLabs.configure({ apiKey: "fixture" }).transcription("scribe_v2").route.id).toBe(
+    expect(ModelHost.diagnosticID(ElevenLabs.configure({ apiKey: "fixture" }).transcription("scribe_v2"))).toBe(
       "elevenlabs-transcription",
     )
     expect(ElevenLabs.configure({ apiKey: "fixture" }).transcription("scribe_v2").route.kind).toBe("inline")
@@ -198,13 +217,13 @@ describe("public exports", () => {
   })
 
   test("protocol barrels expose supported low-level routes", () => {
-    expect(OpenAIChat.route.id).toBe("openai-chat")
-    expect(OpenAICompatibleChat.route.id).toBe("openai-compatible-chat")
+    expect(ModelHost.diagnosticID(OpenAIChat)).toBe("openai-chat")
+    expect(ModelHost.diagnosticID(OpenAICompatibleChat)).toBe("openai-compatible-chat")
     expect(OpenResponses.protocol.id).toBe("open-responses")
     expect(OpenResponsesChannel.transport).toBeFunction()
-    expect(OpenAICompatibleResponses.route.id).toBe("openai-compatible-responses")
+    expect(ModelHost.diagnosticID(OpenAICompatibleResponses)).toBe("openai-compatible-responses")
     expect(OpenAICompatibleResponses.route.protocol).toBe("open-responses")
     expect(OpenAIResponses.route.id).toBe("openai-responses")
-    expect(AnthropicMessages.route.id).toBe("anthropic-messages")
+    expect(ModelHost.diagnosticID(AnthropicMessages)).toBe("anthropic-messages")
   })
 })

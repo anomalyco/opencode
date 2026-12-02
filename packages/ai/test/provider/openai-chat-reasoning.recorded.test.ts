@@ -8,6 +8,7 @@ import { compileRequest } from "../../src/route/client.js"
 import { recordedTests } from "../recorded-test.js"
 import { expectWeatherToolLoop, goldenWeatherToolLoopRequest, runWeatherToolLoop } from "../recorded-scenarios.js"
 import { generateResponse } from "../lib/response.js"
+import { ModelHost } from "../../src/model-host.js"
 
 const cases = [
   {
@@ -64,7 +65,7 @@ for (const item of cases) {
           expect(response.reasoning.length).toBeGreaterThan(0)
           expect(response.events.some((event) => event.type === "reasoning-delta")).toBe(true)
           const metadata = response.message.content.find((part) => part.type === "reasoning")?.providerMetadata?.[
-            item.model.route.providerMetadataKey ?? String(item.model.provider)
+            ModelHost.metadataKey(item.model)
           ]
           expect(metadata?.reasoningField).toBe(item.structured ? "reasoning" : "reasoning_content")
           expect(Array.isArray(metadata?.reasoningDetails)).toBe(item.structured)
@@ -87,7 +88,7 @@ for (const item of cases) {
             {
               role: "assistant",
               content:
-                item.model.route.id === "openrouter"
+                ModelHost.diagnosticID(item.model) === "openrouter"
                   ? [{ type: "text", text: response.text, cache_control: { type: "ephemeral" } }]
                   : response.text,
               reasoning: response.reasoning,
@@ -129,11 +130,7 @@ for (const item of cases) {
           ).toMatch(/^Paris is sunny\.?$/)
           const details = events
             .filter((event) => event.type === "reasoning-end")
-            .map(
-              (event) =>
-                event.providerMetadata?.[item.model.route.providerMetadataKey ?? String(item.model.provider)]
-                  ?.reasoningDetails,
-            )
+            .map((event) => event.providerMetadata?.[ModelHost.metadataKey(item.model)]?.reasoningDetails)
             .find(Array.isArray)
           expect(Array.isArray(details)).toBe(item.structured)
           if (!item.structured || !Array.isArray(details)) return

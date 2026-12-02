@@ -11,6 +11,7 @@ import { Endpoint } from "../../src/route/endpoint.js"
 import { it } from "../lib/effect.js"
 import { dynamicResponse } from "../lib/http.js"
 import { sseEvents } from "../lib/sse.js"
+import { ModelHost } from "../../src/model-host.js"
 
 it.effect("Moonshot composes shared protocols with explicit endpoints and bearer authentication", () =>
   Effect.gen(function* () {
@@ -25,10 +26,10 @@ it.effect("Moonshot composes shared protocols with explicit endpoints and bearer
     ]) {
       const request = ai.request({ model: item.model, prompt: "Hello" })
       const compiled = yield* compileRequest(request)
-      const url = Endpoint.render(item.model.route.endpoint, { request, body: compiled.body }).toString()
+      const url = Endpoint.render(ModelHost.endpoint(item.model), { request, body: compiled.body }).toString()
       expect(url).toBe(`https://api.moonshot.ai${item.path}`)
       expect(item.model.provider).toBe("moonshotai")
-      expect(item.model.route.providerMetadataKey).toBe("moonshot")
+      expect(ModelHost.metadataKey(item.model)).toBe("moonshot")
       const headers = yield* item.model.route.auth.apply({
         request,
         method: "POST",
@@ -62,7 +63,7 @@ it.effect("Moonshot preserves default reasoning across model IDs on custom endpo
       expect(compiled.body.store).toBeUndefined()
       expect(compiled.body.thinking).toBeUndefined()
       expect(compiled.body.reasoning_effort).toBeUndefined()
-      expect(model.route.endpoint.baseURL).toBe("https://gateway.example/v1")
+      expect(ModelHost.baseURL(model)).toBe("https://gateway.example/v1")
       const headers = yield* model.route.auth.apply({
         request,
         method: "POST",

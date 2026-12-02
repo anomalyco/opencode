@@ -4,6 +4,7 @@ import { ai, Media, Message } from "../../src/effect.js"
 import { OpenAI, Azure, XAI } from "../../src/providers.js"
 import { compileRequest } from "../../src/route/client.js"
 import { it } from "../lib/effect.js"
+import { ModelHost } from "../../src/model-host.js"
 
 for (const model of [
   OpenAI.configure({ apiKey: "test" }).responses("fixture"),
@@ -17,8 +18,7 @@ for (const model of [
         details.map((detail) => ({
           type: "media",
           media: Media.url("https://example.com/image.png", { mediaType: "image/png" }),
-          providerMetadata:
-            detail === undefined ? undefined : { [model.route.providerMetadataKey ?? model.provider]: { detail } },
+          providerMetadata: detail === undefined ? undefined : { [ModelHost.metadataKey(model)]: { detail } },
         })),
       )
       const codec = Schema.fromJsonString(Message)

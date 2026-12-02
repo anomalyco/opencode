@@ -1,6 +1,7 @@
 import { ToolDefinition, type JsonSchema, type LanguageModel, type LLMRequest } from "../../schema/index.js"
 import { isRecord } from "../../utils/record.js"
 import { GeminiJsonSchema } from "./gemini-json-schema.js"
+import { ModelHost } from "../../model-host.js"
 
 const { SCHEMA_MAPS, VALUES, mapValues } = GeminiJsonSchema
 
@@ -87,7 +88,7 @@ const modelCompatibility = (schema: JsonSchema, model: LanguageModel): JsonSchem
   const root = objectRoot(schema)
   switch (
     model.compatibility?.sanitizer ??
-    model.route.sanitizer ??
+    ModelHost.sanitizer(model) ??
     MODEL_NAMES.find(([name]) => name.test(model.id))?.[1]
   ) {
     case "gemini":

@@ -5,6 +5,7 @@ import { EmbeddingRoute } from "../route/embedding.js"
 import { Endpoint } from "../route/endpoint.js"
 import { MediaProtocol } from "../route/media-protocol.js"
 import { AIError, UnsupportedOperationError, mergeJsonRecords, type OpenString } from "../schema/index.js"
+import { ModelHost } from "../model-host.js"
 
 const ID = "openai-embeddings"
 const NAME = "OpenAI Embeddings"
@@ -43,7 +44,7 @@ const fromRequest = Effect.fn("OpenAIEmbeddings.fromRequest")(function* (request
       reason: new UnsupportedOperationError({
         operation: "embedding.media",
         provider: request.model.provider,
-        route: request.model.route.id,
+        route: ModelHost.diagnosticID(request.model),
         message: `${NAME} embeds text only; pass media values to a host with a multimodal embedding API`,
       }),
     })

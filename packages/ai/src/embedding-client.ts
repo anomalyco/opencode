@@ -2,6 +2,7 @@ import { Effect } from "effect"
 import type { EmbeddingModel, EmbeddingOptions, EmbeddingRequest, EmbeddingResponse } from "./embedding.js"
 import type { RequestExecutor } from "./route/executor.js"
 import { AIError, InvalidProviderOutputError } from "./schema/index.js"
+import { ModelHost } from "./model-host.js"
 
 export type Execute = RequestExecutor.Interface["execute"]
 
@@ -18,7 +19,7 @@ export const make = (execute: Execute): Interface => ({
     if (response.embeddings.length === request.values.length) return response
     return yield* new AIError({
       reason: new InvalidProviderOutputError({
-        route: route.id,
+        route: ModelHost.diagnosticID(request.model),
         message: `Expected ${request.values.length} embeddings, got ${response.embeddings.length}`,
       }),
     })

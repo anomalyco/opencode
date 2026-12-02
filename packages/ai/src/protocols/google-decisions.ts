@@ -15,6 +15,7 @@ import { encodeJson } from "../utils/json.js"
 import { JsonObject, knownString, ProviderShared } from "./shared.js"
 import { SystemOne } from "./system-one.js"
 import { MediaInput } from "./utils/media-input.js"
+import { ModelHost } from "../model-host.js"
 
 const ID = "google-decisions"
 const NAME = "Google Decisions"
@@ -107,7 +108,7 @@ const mediaPart = (request: DecisionRequest, asset: Media.Asset, resolution: str
         reason: new UnsupportedOperationError({
           operation: "decision.media",
           provider: request.model.provider,
-          route: request.model.route.id,
+          route: ModelHost.diagnosticID(request.model),
           message: `${NAME} takes images, audio, video and PDFs; got ${asset.mediaType}`,
         }),
       }),

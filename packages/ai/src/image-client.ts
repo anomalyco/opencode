@@ -3,6 +3,7 @@ import { MediaClient } from "./media-client.js"
 import type { MediaRoute } from "./route/media.js"
 import { AIError, UnsupportedOperationError } from "./schema/index.js"
 import type { ImageEvent, ImageJob, ImageModel, ImageRequest, ImageResponse, ImageStatus } from "./image.js"
+import { ModelHost } from "./model-host.js"
 
 /** `start`, `status`, `result` and `cancel` fail with `UnsupportedOperation` on inline and stream routes. */
 export interface Interface
@@ -55,8 +56,8 @@ export const make = (execute: MediaRoute.Execute): Interface => {
                 reason: new UnsupportedOperationError({
                   operation: "image.cancel",
                   provider: model.provider,
-                  route: model.route.id,
-                  message: `${model.provider}/${model.route.id} has no way to cancel an image generation`,
+                  route: ModelHost.diagnosticID(model),
+                  message: `${model.provider}/${ModelHost.diagnosticID(model)} has no way to cancel an image generation`,
                 }),
               }),
             ),

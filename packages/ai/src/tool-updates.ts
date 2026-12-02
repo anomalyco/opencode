@@ -5,6 +5,7 @@
 import { Message, SystemMessage, type LLMRequest, type ToolChanges, type ToolEntry } from "./schema/messages.js"
 import type { Capabilities } from "./schema/options.js"
 import { flattenTools } from "./protocols/shared.js"
+import { ModelHost } from "./model-host.js"
 
 export type ToolUpdate = NonNullable<NonNullable<Capabilities["tools"]>["updates"]>[number]
 
@@ -26,7 +27,7 @@ export const addsTools = (request: LLMRequest) =>
 
 /** The changes this route sends in place: the model's `tools.updates` that the protocol's encoding covers. */
 export const toolUpdateKinds = (request: LLMRequest) => {
-  const encoding = request.model.route.toolUpdates
+  const encoding = ModelHost.toolUpdates(request.model)
   return (request.model.capabilities?.tools?.updates ?? []).filter((kind) => encoding?.kinds.includes(kind))
 }
 
@@ -59,7 +60,7 @@ const plan = (request: LLMRequest, supported: ReadonlyArray<ToolUpdate>): LLMReq
     message.role === "system" && message.tools !== undefined ? [{ index, ...message.tools }] : [],
   )
   if (changes.length === 0) return request
-  const encoding = request.model.route.toolUpdates
+  const encoding = ModelHost.toolUpdates(request.model)
   const declarable = (tool: ToolEntry) => encoding?.declarable?.(tool) ?? true
   const firstTurn = request.messages.findIndex((message) => message.role !== "system")
   const steps = changes.reduce<{

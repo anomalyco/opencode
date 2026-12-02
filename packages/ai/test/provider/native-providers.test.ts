@@ -32,6 +32,7 @@ import { compileRequest } from "../../src/route/client.js"
 import { it } from "../lib/effect.js"
 import { dynamicResponse } from "../lib/http.js"
 import { sseEvents } from "../lib/sse.js"
+import { ModelHost } from "../../src/model-host.js"
 
 describe("native OpenAI-compatible providers", () => {
   test("assigns provider-owned metadata namespaces across native routes", () => {
@@ -74,7 +75,7 @@ describe("native OpenAI-compatible providers", () => {
       [XAI.configure({ apiKey: "test" }).responses("model"), "xai"],
     ] as const
 
-    for (const [model, key] of providers) expect(model.route.providerMetadataKey).toBe(key)
+    for (const [model, key] of providers) expect(ModelHost.metadataKey(model)).toBe(key)
   })
 
   test("preserves native Together AI and Cerebras provider and route identities", () => {
@@ -87,13 +88,13 @@ describe("native OpenAI-compatible providers", () => {
       capabilities: { tools: { strict: false } },
       route: { id: "togetherai-chat", protocol: "openai-chat" },
     })
-    expect(together.route.endpoint.baseURL).toBe("https://api.together.xyz/v1")
+    expect(ModelHost.baseURL(together)).toBe("https://api.together.xyz/v1")
     expect(cerebras).toMatchObject({
       provider: "cerebras",
       compatibility: { maxTokensField: "max_tokens", reasoningField: "reasoning" },
       route: { id: "cerebras-chat", protocol: "openai-chat" },
     })
-    expect(cerebras.route.endpoint.baseURL).toBe("https://api.cerebras.ai/v1")
+    expect(ModelHost.baseURL(cerebras)).toBe("https://api.cerebras.ai/v1")
   })
 
   it.effect("preserves extracted providers' Chat requests and identity through custom endpoints", () =>
@@ -106,9 +107,9 @@ describe("native OpenAI-compatible providers", () => {
         }
         const selected = provider.configure(settings).model("test-model")
         expect(selected.provider).toBe(provider.id)
-        expect(selected.route.id).toBe(`${provider.id}-chat`)
+        expect(ModelHost.diagnosticID(selected)).toBe(`${provider.id}-chat`)
         expect(selected.route.protocol).toBe("openai-chat")
-        expect(selected.route.endpoint.baseURL).toBe(settings.baseURL)
+        expect(ModelHost.baseURL(selected)).toBe(settings.baseURL)
         const input = {
           prompt: "Use a tool.",
           maxTokens: 48,
@@ -133,7 +134,7 @@ describe("native OpenAI-compatible providers", () => {
       compatibility: { maxTokensField: "max_tokens", reasoningField: "reasoning_content" },
       route: { id: "deepinfra-chat", protocol: "openai-chat" },
     })
-    expect(deepinfra.route.endpoint.baseURL).toBe("https://api.deepinfra.com/v1/openai")
+    expect(ModelHost.baseURL(deepinfra)).toBe("https://api.deepinfra.com/v1/openai")
   })
 
   it.effect("applies native provider request defaults even with a custom gateway URL", () =>
@@ -196,7 +197,7 @@ describe("native OpenAI-compatible providers", () => {
       "https://gateway.example/v1/openai",
       "https://gateway.example/v1/openai/",
     ]) {
-      expect(DeepInfra.configure({ apiKey: "fixture", baseURL }).model("gemma").route.endpoint.baseURL).toBe(
+      expect(ModelHost.baseURL(DeepInfra.configure({ apiKey: "fixture", baseURL }).model("gemma"))).toBe(
         "https://gateway.example/v1/openai",
       )
     }
@@ -212,7 +213,7 @@ describe("native OpenAI-compatible providers", () => {
         reasoningEffort: "high",
       })
 
-      expect(selected.route.endpoint.baseURL).toBe("https://gateway.example/v1")
+      expect(ModelHost.baseURL(selected)).toBe("https://gateway.example/v1")
       expect(selected.options?.http?.headers).toEqual({ "x-application": "opencode" })
       expect(selected.options?.http?.body).toEqual({ service_tier: "priority" })
       expect(selected.options?.providerOptions).toEqual({ reasoningEffort: "high" })
