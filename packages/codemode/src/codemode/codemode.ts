@@ -553,11 +553,26 @@ type HostWork = {
 }
 
 /**
- * `HostWork` as psychoscript's Effect driver makes it: a `Host.fn` whose function returns an Effect hands one to the
- * driver, which is private to psychoscript. It is read by shape so an extension hook can wait for that work.
+ * The `HostWork` constructor psychoscript's Effect driver makes an Effect-returning host function return. It is private
+ * to psychoscript, so it is read from an instance made here: a lazy `Host.fn` is never started, and the constructor
+ * survives bundling, where a minifier renames the `HostWork` class itself.
+ */
+const hostWork = Host.fn(() => Effect.void).run([], {} as Host.Call)
+const HostWorkCtor =
+  typeof hostWork === "object" && hostWork !== null && typeof (hostWork as { start?: unknown }).start === "function"
+    ? hostWork.constructor
+    : undefined
+
+/**
+ * Whether a value is `HostWork`: the work a `Host.fn` whose function returns an Effect hands the driver. An extension
+ * hook waits for it, so it must be told apart from a plain value without relying on the class name.
  */
 const isHostWork = (value: unknown): value is HostWork =>
-  typeof value === "object" && value !== null && typeof (value as { readonly start?: unknown }).start === "function"
+  typeof value === "object" &&
+  value !== null &&
+  HostWorkCtor !== undefined &&
+  value instanceof HostWorkCtor &&
+  typeof (value as { start?: unknown }).start === "function"
 
 // A language program whose outcomes report the run's tool calls in place of its metadata, in a scope so extension
 // finalizers always run when the program finishes, throws, times out, suspends, or is interrupted.
