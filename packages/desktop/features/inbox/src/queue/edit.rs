@@ -14,7 +14,7 @@ use opencode_ui::prompt_history::Entry;
 
 use super::QueueHost;
 use super::machine::{Draft, Effect, Event, Queue, Row, merged_text};
-use super::view::{row_files, row_text};
+use super::view::row_label;
 
 /// The queued prompt open in the composer of the open session.
 pub fn editing(host: &dyn QueueHost) -> Option<&str> {
@@ -25,20 +25,18 @@ pub fn editing(host: &dyn QueueHost) -> Option<&str> {
 /// The open session's queue rows, as the strip shows them.
 pub fn rows(host: &dyn QueueHost, session: &str) -> Vec<Row> {
     let items: Vec<&model::InboxItem> = host.inboxes().get(session).map(|i| i.queued().collect()).unwrap_or_default();
-    let label = |item: &model::InboxItem| (row_text(item), row_files(item));
     match host.queue_ops().get(session) {
-        Some(q) => q.rows(&items, label),
-        None => Queue::default().rows(&items, label),
+        Some(q) => q.rows(&items, row_label),
+        None => Queue::default().rows(&items, row_label),
     }
 }
 
 /// The session's raw server queued rows filtered only by `gone` (`queuedPromptRows(items, [], gone)`).
 pub fn base_rows(host: &dyn QueueHost, session: &str) -> Vec<Row> {
     let items: Vec<&model::InboxItem> = host.inboxes().get(session).map(|i| i.queued().collect()).unwrap_or_default();
-    let label = |item: &model::InboxItem| (row_text(item), row_files(item));
     match host.queue_ops().get(session) {
-        Some(q) => q.base_rows(&items, label),
-        None => Queue::default().base_rows(&items, label),
+        Some(q) => q.base_rows(&items, row_label),
+        None => Queue::default().base_rows(&items, row_label),
     }
 }
 

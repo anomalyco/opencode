@@ -6,7 +6,7 @@
 
 use std::rc::Rc;
 
-use opencode_kit::model::{self, InboxItem};
+use opencode_kit::model::{self, InboxItem, PromptComment};
 use opencode_ui::keymap::{Bind, LABEL as KEYMAP_LABEL, chips as keymap_chips};
 use rune::{El, Icon, Key, KeyEvent, Tx, col, el, icon, row, text};
 use rune_theme_opencode::icons as ic;
@@ -16,7 +16,7 @@ use opencode_ui::style::{UI, UI_MED};
 
 use super::QueueHost;
 use super::drag;
-use super::machine::{Queue, Row as QueueRow};
+use super::machine::Queue;
 
 const UNDO: Icon = Icon {
     name: "outline-undo",
@@ -39,35 +39,174 @@ const VIRTUAL_PAST: usize = 12;
 /// The handle's width: its padding either side of two dot columns 2 apart.
 const HANDLE_W: f32 = 4.0 + 2.0 + 2.0 + 2.0 + 4.0;
 
-/// What a pending steer's bubble says: its words, or its attachment count when it has none.
-pub fn pending_label(item: &InboxItem) -> String {
-    let files = model::user_files(&item.id).len().max(item.files.len());
-    let quotes = model::user_comments(&item.id).len();
-    match (item.text.trim().is_empty(), quotes) {
-        (false, _) => item.text.clone(),
-        (true, 0) => attachments_label(files),
-        (true, 1) if files == 0 => "1 quote".into(),
-        (true, n) if files == 0 => format!("{n} quotes"),
-        (true, _) => attachments_label(files + quotes),
+/// Preview shown in place of missing prompt text for a queued prompt carrying quotes or plugin
+/// notes (`QueuePreview`, `packages/app/src/session/composer/queue-machine.ts:39-41`, `opencode#67544`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Preview {
+    Quote { text: String, comment: Option<String> },
+    Note { label: String, icon: Option<String>, comment: Option<String> },
+}
+
+/// A row of the strip (`QueueRow`, `queue-machine.ts:29-37`, `opencode#67544`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Row {
+    pub id: String,
+    pub text: String,
+    pub preview: Option<Preview>,
+    pub quotes: usize,
+    pub files: usize,
+    pub pending: bool,
+}
+
+type QueueRow = Row;
+
+/// Extracted display fields for one queued prompt row (`queuedPromptRows`, `opencode#67544`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RowLabel {
+    pub text: String,
+    pub preview: Option<Preview>,
+    pub quotes: usize,
+    pub files: usize,
+}
+
+impl RowLabel {
+    pub fn into_row(self, id: String, pending: bool) -> Row {
+        Row { id, text: self.text, preview: self.preview, quotes: self.quotes, files: self.files, pending }
     }
 }
 
-/// A queued prompt's words as its row shows them: on one line, as a `truncate` button collapses
-/// its whitespace.
-pub(crate) fn row_text(item: &InboxItem) -> String {
-    item.text.split_whitespace().collect::<Vec<_>>().join(" ")
+fn collapse_ws(s: &str) -> String {
+    s.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-/// How many attachments a queued prompt carries: its files, the files it names by path, and its
-/// quotes (`queuedPromptRows`).
-pub(crate) fn row_files(item: &InboxItem) -> usize {
+/// What a pending steer's bubble says: its words, or its quote/attachment count when it has none.
+pub fn pending_label(item: &InboxItem) -> String {
+    let files = model::user_files(&item.id).len().max(item.files.len());
+    let quotes = model::user_comments(&item.id)
+        .iter()
+        .filter(|c| matches!(c, PromptComment::Quote(_) | PromptComment::Note(_)))
+        .count();
+    if !item.text.trim().is_empty() {
+        return item.text.clone();
+    }
+    format_counts(false, quotes, files)
+}
+
+/// Extracts text, optional quote/note preview, remaining quote count, and file attachment count
+/// for a queued prompt (`queuedPromptRows`, `packages/app/src/session/composer/queue-machine.ts:855-898`).
+pub(crate) fn row_label(item: &InboxItem) -> RowLabel {
+    let text = collapse_ws(&item.text);
+    let comments = model::user_comments(&item.id);
+    // File comments already contribute their context file, so they count with the files.
+    let quotes: Vec<&PromptComment> = comments
+        .iter()
+        .filter(|c| matches!(c, PromptComment::Quote(_) | PromptComment::Note(_)))
+        .collect();
+    let preview = if text.is_empty() { queue_preview(&quotes) } else { None };
+    let extra_quotes = quotes.len().saturating_sub(usize::from(preview.is_some()));
     let files = model::inbox_payload(&item.id).and_then(|p| p["files"].as_array().map(Vec::len)).unwrap_or(0);
-    let files = files.max(model::user_files(&item.id).len()).max(item.files.len());
-    files + opencode_kit::mention::user_path_attachments(&item.id).len() + model::user_comments(&item.id).len()
+    let files = files.max(model::user_files(&item.id).len()).max(item.files.len())
+        + opencode_kit::mention::user_path_attachments(&item.id).len();
+    RowLabel { text, preview, quotes: extra_quotes, files }
 }
 
-fn attachments_label(n: usize) -> String {
-    if n == 1 { "1 attachment".into() } else { format!("{n} attachments") }
+fn queue_preview(comments: &[&PromptComment]) -> Option<Preview> {
+    for c in comments {
+        if let PromptComment::Quote(q) = c {
+            let quoted = collapse_ws(&q.text);
+            if !quoted.is_empty() {
+                let comment = q.comment().map(collapse_ws).filter(|s| !s.is_empty());
+                return Some(Preview::Quote { text: quoted, comment });
+            }
+        }
+    }
+    for c in comments {
+        if let PromptComment::Note(n) = c {
+            let label = n.title.as_deref().map(str::trim).filter(|t| !t.is_empty()).unwrap_or(&n.label);
+            let comment = Some(collapse_ws(&n.comment)).filter(|s| !s.is_empty());
+            return Some(Preview::Note { label: collapse_ws(label), icon: n.icon.clone(), comment });
+        }
+    }
+    None
+}
+
+fn format_counts(has_preview: bool, quotes: usize, files: usize) -> String {
+    let mut parts = Vec::with_capacity(2);
+    if quotes > 0 {
+        let label = if has_preview {
+            opencode_i18n::plural!("session.queue.moreQuotes", quotes)
+        } else {
+            opencode_i18n::plural!("session.queue.quotes", quotes)
+        };
+        parts.push(label);
+    }
+    if files > 0 {
+        parts.push(opencode_i18n::plural!("session.queue.attachments", files));
+    }
+    parts.join(", ")
+}
+
+fn counts_label(r: &QueueRow) -> String {
+    format_counts(r.preview.is_some(), r.quotes, r.files)
+}
+
+fn row_a11y_label(r: &QueueRow, counts: &str) -> String {
+    if !r.text.is_empty() {
+        return r.text.clone();
+    }
+    match &r.preview {
+        Some(Preview::Quote { text, comment: Some(c) }) => format!("{text} {c}"),
+        Some(Preview::Quote { text, comment: None }) => text.clone(),
+        Some(Preview::Note { label, comment: Some(c), .. }) => format!("{label} {c}"),
+        Some(Preview::Note { label, comment: None, .. }) => label.clone(),
+        None => counts.to_owned(),
+    }
+}
+
+fn words_body(p: &Pal, r: &QueueRow, dim: bool, counts: &str, mut container: El) -> El {
+    let color = if dim { p.faint } else { p.text };
+    container = container.gap(8.0).center_y();
+    if !r.text.is_empty() {
+        return container.child(text(r.text.clone()).key("label").font(UI).color(color).truncate_fade());
+    }
+    match &r.preview {
+        Some(Preview::Quote { text: quoted, comment }) => {
+            let bar = el().w(2.0).self_stretch().fill(if dim { p.border } else { p.q.border_strong });
+            let q = row()
+                .key("quote-preview")
+                .min_w(48.0)
+                .shrink()
+                .gap(8.0)
+                .center_y()
+                .child(bar)
+                .child(text(quoted.clone()).font(UI).color(if dim { p.faint } else { p.muted }).truncate().shrink().min_w(0.0));
+            container = container.child(q);
+            if let Some(c) = comment {
+                container = container.child(text(c.clone()).key("comment").font(UI).color(color).truncate().shrink().min_w(0.0));
+            }
+            container
+        }
+        Some(Preview::Note { label, icon: icon_name, comment }) => {
+            let glyph = match icon_name.as_deref() {
+                Some("select-element") => &ic::SELECT_ELEMENT,
+                _ => &ic::GLOBE,
+            };
+            let n = row()
+                .key("note-preview")
+                .min_w(0.0)
+                .shrink()
+                .gap(6.0)
+                .center_y()
+                .child(icon(glyph, 16.0).color(p.icon_muted))
+                .child(text(label.clone()).font(UI).color(color).truncate().shrink().min_w(0.0));
+            container = container.child(n);
+            if let Some(c) = comment {
+                container = container.child(text(c.clone()).key("comment").font(UI).color(color).truncate().shrink().min_w(0.0));
+            }
+            container
+        }
+        None => container.child(text(counts.to_owned()).key("label").font(UI).color(color).truncate_fade()),
+    }
 }
 
 /// The queue: Desktop's tray above the composer (`queue-panel.tsx:88-158`). The tray is the
@@ -337,7 +476,8 @@ fn icon_button<H: QueueHost + 'static>(p: &Pal, key: &str, label: &str, glyph: &
 /// way shows its words faint and a loader in place of its actions.
 fn queue_row<H: QueueHost + 'static>(p: &Pal, session: &str, r: &QueueRow, ids: &[String], st: RowState) -> El {
     let busy = st.busy;
-    let label = if r.text.is_empty() { attachments_label(r.files) } else { r.text.clone() };
+    let counts = counts_label(r);
+    let label = row_a11y_label(r, &counts);
     let (ss, is, from) = (session.to_owned(), r.id.clone(), st.key.clone());
     let (su, iu) = (session.to_owned(), r.id.clone());
     let (sr, ir) = (session.to_owned(), r.id.clone());
@@ -354,7 +494,7 @@ fn queue_row<H: QueueHost + 'static>(p: &Pal, session: &str, r: &QueueRow, ids: 
         Shown::Never => e.opacity(0.0),
         Shown::OnHover => e.group_opacity(0.0, 1.0),
     };
-    let color = if st.editing || r.pending { p.faint } else { p.text };
+    let dim = st.editing || r.pending;
     let steer_label = if busy { opencode_i18n::t!("session.queue.steer") } else { opencode_i18n::t!("session.queue.send") };
     let steer = row()
         .key("steer")
@@ -389,18 +529,23 @@ fn queue_row<H: QueueHost + 'static>(p: &Pal, session: &str, r: &QueueRow, ids: 
     } else {
         steer
     };
-    let words = row()
-        .key("edit")
-        .role("button")
-        .label(label.clone())
-        .self_start()
-        .shrink()
-        .min_w(0.0)
-        // `rounded-sm`: the app's `--radius-sm` is 0.25rem.
-        .radius(4.0)
-        .on_press_tx(move |s: &mut H, tx: &mut Tx| on_edit_press(s, &se, &ie, tx))
-        .child(text(label.clone()).key("label").font(UI).color(color).truncate_fade())
-        .child(marker(format!("edit-{}", st.index)));
+    let words = words_body(
+        p,
+        r,
+        dim,
+        &counts,
+        row()
+            .key("edit")
+            .role("button")
+            .label(label)
+            .self_start()
+            .shrink()
+            .min_w(0.0)
+            // `rounded-sm`: the app's `--radius-sm` is 0.25rem.
+            .radius(4.0)
+            .on_press_tx(move |s: &mut H, tx: &mut Tx| on_edit_press(s, &se, &ie, tx)),
+    )
+    .child(marker(format!("edit-{}", st.index)));
     // `queue-panel.tsx:228-230`: `cursor-progress` while the message is being sent, `cursor-text`
     // at rest, neither (the arrow) while it is open in the composer.
     let words = if r.pending {
@@ -415,11 +560,11 @@ fn queue_row<H: QueueHost + 'static>(p: &Pal, session: &str, r: &QueueRow, ids: 
     // takes no input and says nothing to a screen reader, and gives way to the real words (bound
     // by the actions) on the same hover track that shows the actions.
     let full = (shown != Shown::Always).then(|| {
-        let words = row().self_start().shrink().min_w(0.0).child(text(label).font(UI).color(color).truncate_fade());
-        let full = row().key("full").pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).pl(2.0).pr(4.0).gap(8.0).center_y().inert().a11y_hidden().child(el().w(HANDLE_W)).child(line(p, r, words));
+        let words = words_body(p, r, dim, &counts, row().self_start().shrink().min_w(0.0));
+        let full = row().key("full").pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).pl(2.0).pr(4.0).gap(8.0).center_y().inert().a11y_hidden().child(el().w(HANDLE_W)).child(line(p, r, &counts, words));
         if shown == Shown::OnHover { full.group_opacity(1.0, 0.0) } else { full }
     });
-    let words = reveal(line(p, r, words));
+    let words = reveal(line(p, r, &counts, words));
     let left = row().grow(1.0).shrink().min_w(0.0).gap(8.0).center_y().child(handle::<H>(p, session, &r.id, ids, st.index, st.changing || r.pending)).child(words);
     let actions = if r.pending {
         row().key("actions").gap(4.0).center_y().child(opencode_ui::style::activity_ring_sized(p, 14.0))
@@ -461,10 +606,14 @@ fn queue_row<H: QueueHost + 'static>(p: &Pal, session: &str, r: &QueueRow, ids: 
     }
 }
 
-/// A row's words and, after them, its attachment count when it has words too.
-fn line(p: &Pal, r: &QueueRow, words: El) -> El {
-    let line = row().shrink().min_w(0.0).gap(16.0).center_y().child(words);
-    if r.files > 0 && !r.text.is_empty() { line.child(text(attachments_label(r.files)).font(UI).color(p.muted)) } else { line }
+/// A row's words/preview and, after them, its extra quote and attachment counts (`queue-panel.tsx:232,278-282`).
+fn line(p: &Pal, r: &QueueRow, counts: &str, words: El) -> El {
+    let line = row().shrink().min_w(0.0).gap(8.0).center_y().child(words);
+    if (!r.text.is_empty() || r.preview.is_some()) && !counts.is_empty() {
+        line.child(text(counts.to_owned()).font(UI).color(p.muted))
+    } else {
+        line
+    }
 }
 
 /// An empty box over its parent, keyed by the row's place in the strip so scripts can find the

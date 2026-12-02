@@ -15,6 +15,9 @@ use opencode_kit::wire_error::{WireError, WireKind};
 use rune::machine::{Attempt, Effects, Seq};
 use opencode_ui::prompt_history::Entry;
 
+pub use super::view::Row;
+use super::view::RowLabel;
+
 /// `QUEUE_MUTATION_TIMEOUT_MS`: bounds every change, a steer or removal too, so a reply that
 /// never comes can't hold the queue changing for good.
 pub const MUTATION_TIMEOUT_SECS: f64 = 60.0;
@@ -146,14 +149,7 @@ pub struct Active {
     due: Option<f64>,
 }
 
-/// A row of the strip (`QueueRow`).
-#[derive(Clone, Debug, PartialEq)]
-pub struct Row {
-    pub id: String,
-    pub text: String,
-    pub files: usize,
-    pub pending: bool,
-}
+
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub enum State {
@@ -338,7 +334,7 @@ impl Queue {
     /// The strip's rows (`selectQueueRows`): the queued prompts, less those a change took out,
     /// with edits in flight showing their words, pending, and a reorder's rows where they were
     /// dropped.
-    pub fn rows(&self, items: &[&InboxItem], label: impl Fn(&InboxItem) -> (String, usize)) -> Vec<Row> {
+    pub fn rows(&self, items: &[&InboxItem], label: impl Fn(&InboxItem) -> RowLabel) -> Vec<Row> {
         let operations: Vec<&Operation> = self.operations().collect();
         let hidden: Vec<&str> = self.gone.iter().map(|(g, _)| g.as_str()).chain(operations.iter().filter(|o| o.hides()).map(|o| o.id())).collect();
         let edits: Vec<&EditOp> = operations.iter().filter_map(|o| if let Operation::Edit(e) = o { Some(&**e) } else { None }).collect();
@@ -358,8 +354,15 @@ impl Queue {
                     return None;
                 }
                 let edit = edits.iter().rev().find(|e| e.original == id || e.moved.iter().any(|(o, n)| *o == e.original && n == id));
-                let (text, files) = edit.map_or_else(|| label(item), |e| (e.text.clone(), e.files));
-                Some(Row { id: id.to_owned(), text, files, pending: moves.iter().any(|(old, next)| old == id || next == id) })
+                let l = edit.map_or_else(
+                    || label(item),
+                    |e| {
+                        let base = label(item);
+                        let quotes = if e.text.is_empty() { 0 } else { base.quotes + usize::from(base.preview.is_some()) };
+                        RowLabel { text: e.text.clone(), preview: None, quotes, files: e.files }
+                    },
+                );
+                Some(l.into_row(id.to_owned(), moves.iter().any(|(old, next)| old == id || next == id)))
             })
             .collect();
         match self.active().map(|a| &a.operation) {
@@ -375,14 +378,11 @@ impl Queue {
 
     /// The server's queued rows filtered only by `gone` (`queuedPromptRows(items, [], gone)`),
     /// used when activating a queued `First` operation against freshly synced server rows.
-    pub fn base_rows(&self, items: &[&InboxItem], label: impl Fn(&InboxItem) -> (String, usize)) -> Vec<Row> {
+    pub fn base_rows(&self, items: &[&InboxItem], label: impl Fn(&InboxItem) -> RowLabel) -> Vec<Row> {
         items
             .iter()
             .filter(|i| !self.gone.iter().any(|(g, _)| g == &i.id))
-            .map(|item| {
-                let (text, files) = label(item);
-                Row { id: item.id.clone(), text, files, pending: false }
-            })
+            .map(|item| label(item).into_row(item.id.clone(), false))
             .collect()
     }
 
