@@ -334,15 +334,18 @@ const extensionValue = <R>(
 ): unknown => {
   if (value instanceof Host.Fn) {
     const observing = observeHooks(extension, label, hooks)
-    return observing === undefined ? value : Host.observe(lowered(value) as Host.Fn<unknown>, observing)
+    const made = lowered(value) as Host.Fn<unknown>
+    return observing === undefined ? made : Host.observe(made, observing)
   }
   if (value instanceof Host.DurableFn) {
     const observing = observeHooks(extension, label, hooks)
-    return observing === undefined ? value : Host.observe(lowered(value) as Host.DurableFn<unknown>, observing)
+    const made = lowered(value) as Host.DurableFn<unknown>
+    return observing === undefined ? made : Host.observe(made, observing)
   }
   if (value instanceof Host.Namespace) {
     const observing = observeHooks(extension, label, hooks)
-    return observing === undefined ? value : Host.observe(lowered(value) as Host.Namespace<unknown>, observing)
+    const made = lowered(value) as Host.Namespace<unknown>
+    return observing === undefined ? made : Host.observe(made, observing)
   }
   if (typeof value === "function") {
     const plain = extensionPlain(value)

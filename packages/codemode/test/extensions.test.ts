@@ -351,6 +351,36 @@ describe("extension functions", () => {
     expect(waits).toBe(2)
     expect(events).toEqual(["before:agent", "after:agent:success", "before:agent.start", "after:agent.start:success"])
   })
+  test("host function members cross the same with or without extension hooks", async () => {
+    const make = () =>
+      Extension.make({
+        name: "members",
+        globals: {
+          tool: Host.fn(() => 1, { properties: { later: async (value: number) => value + 1 } }),
+          job: Host.durableFn({
+            start: () => Effect.succeed({}),
+            wait: () => Effect.succeed({ value: 1 }),
+            cancel: () => Effect.void,
+            properties: { given: (fn: unknown) => typeof fn },
+          }),
+          ns: Host.namespace({
+            keys: () => ["read"],
+            resolve: (path) =>
+              path.join(".") === "read"
+                ? Host.fn(() => 1, { properties: { given: (fn: unknown) => typeof fn } })
+                : Host.missing(`no ${path.join(".")}`),
+          }),
+        },
+      })
+    const code = `const p = tool.later(1); return [p instanceof Promise, await p, job.given(() => 1), typeof ns.read()]`
+    const plain = await value(code, CodeMode.make({ extensions: [make()] }))
+    const hooked = await value(
+      code,
+      CodeMode.make({ extensions: [make()], hooks: { "extension.before": () => Effect.void } }),
+    )
+    expect(plain).toEqual(hooked)
+    expect(plain).toEqual([true, 2, "undefined", "number"])
+  })
 })
 
 describe("values are converted at the boundary, never shared", () => {
