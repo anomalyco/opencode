@@ -429,6 +429,8 @@ function renderCatalog(root: CatalogNode): ReadonlyArray<CodeModeCatalog.Tool | 
     })
 }
 
+const MAX_TOOL_CALLS = 1000
+
 // Inventories are immutable snapshots, so tool definitions, schemas, and the search index are built
 // once per inventory and shared by its catalog and every execution.
 const runtimes = new WeakMap<
@@ -439,7 +441,13 @@ const runtimes = new WeakMap<
 function runtime(inventory: Inventory) {
   const cached = runtimes.get(inventory)
   if (cached) return cached
-  const created = CodeMode.make({ tools: inventoryTools(inventory), extensions, hooks: runHooks })
+  const created = CodeMode.make({
+    tools: inventoryTools(inventory),
+    extensions,
+    hooks: runHooks,
+    // A script whose loop never ends would otherwise keep calling external tools until someone stops it.
+    limits: { maxToolCalls: MAX_TOOL_CALLS },
+  })
   runtimes.set(inventory, created)
   return created
 }
