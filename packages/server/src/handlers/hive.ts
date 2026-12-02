@@ -1,3 +1,4 @@
+import { Flag } from "@opencode/core/flag"
 import { HiveService } from "@opencode/core/hive/service"
 import { LocationServiceMap } from "@opencode/core/location-service-map"
 import { SessionStore } from "@opencode/core/session/store"
@@ -99,6 +100,8 @@ const pending = Effect.fn("server.hive.pending")(function* () {
 })
 
 const usage = Effect.fn("server.hive.usage")(function* (query: { readonly sessionID: Session.ID }) {
+  const flags = yield* Flag.Service
+  if (!(yield* flags.enabled("hive"))) return yield* response(Effect.succeed({ agents: [] }))
   const store = yield* SessionStore.Service
   const children = yield* store.list({ parentID: query.sessionID })
   const hive = children.flatMap((child) =>

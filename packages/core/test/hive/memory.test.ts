@@ -243,7 +243,59 @@ describe("digests", () => {
   })
 })
 
+describe("note frontmatter", () => {
+  test("markStale ignores a path folder outside the project", async () => {
+    const { tmp } = await project()
+    await using _ = tmp
+    await using outside = await tmpdir()
+    await Bun.write(path.join(outside.path, "x.ts"), "export const x = 1\n")
+    await HiveMemoryVault.ensure(tmp.path)
+    const modules = HiveMemoryVault.paths(tmp.path).modules
+    const block = HiveMemoryDigest.extract(`<scout_digest target="src/tool">\nfiles: a.ts\n</scout_digest>`)[0]
+    const ts = new Date(Date.now() + 60_000).toISOString()
+    const stored = { ts, kind: block.kind, raw: block.raw, stale: false }
+    await HiveMemoryNotes.rebuild({ root: tmp.path, now, touched: new Set(["src/tool"]), digests: new Map([["src/tool", [stored]]]) })
+    // Backdated, so every folder's files are newer than the digest and a scanned note would be marked stale.
+    const original = (await Bun.file(path.join(modules, "src.tool.md")).text()).replace(ts, "2020-01-01T00:00:00.000Z")
+    const escapes = ["../outside", path.relative(tmp.path, outside.path), outside.path, "src/../../outside"]
+    for (const [index, folder] of escapes.entries()) {
+      const file = path.join(modules, `evil${index}.md`)
+      await Bun.write(file, original.replace(/^path: .*$/m, `path: ${JSON.stringify(folder)}`))
+      const before = await Bun.file(file).text()
+      expect(await HiveMemoryNotes.markStale(tmp.path, now)).not.toContain(file)
+      expect(await Bun.file(file).text()).toBe(before)
+    }
+    // The same note with a folder inside the project is still marked.
+    await Bun.write(path.join(modules, "src.tool.md"), original)
+    expect(await HiveMemoryNotes.markStale(tmp.path, now)).toContain(path.join(modules, "src.tool.md"))
+  })
+})
+
 describe("openspec", () => {
+  test("archive hands its abort signal to the generator and the runner", async () => {
+    await using tmp = await tmpdir()
+    const controller = new AbortController()
+    const seen: Array<AbortSignal | undefined> = []
+    const result = await HiveMemoryOpenSpec.archive({
+      root: tmp.path,
+      spec: "# S",
+      signal: controller.signal,
+      generator: {
+        generate: async (_input, signal) => {
+          seen.push(signal)
+          return { id: "x", proposal: "p", design: "", tasks: "t", specs: [] }
+        },
+      },
+      runner: async (_args, _cwd, signal) => {
+        seen.push(signal)
+        return { code: 0, stdout: "{}", stderr: "" }
+      },
+    })
+    expect(result.status).toBe("archived")
+    expect(seen.every((signal) => signal === controller.signal)).toBe(true)
+    expect(seen).toHaveLength(3)
+  })
+
   const spec = (items: string) => `# Spec\n\n## 3. Plan\n- [ ] not part of verification\n\n## 4. Verification Criteria\n${items}\n\n## 5. Notes\n- [ ] later\n`
 
   test("verified needs at least one item and every item ticked", () => {

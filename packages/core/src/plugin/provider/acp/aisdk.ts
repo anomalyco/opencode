@@ -5,12 +5,15 @@ import { SessionID } from "@opencode/schema/session-id"
 import { Effect } from "effect"
 import { Agent } from "../../../agent.js"
 import { HiveHarness } from "../../../hive/harness.js"
+import type { Hive } from "@opencode/schema/hive"
 import { AcpConnection } from "./connection.js"
 import { AcpLanguageModel } from "./language-model.js"
 import { AcpMcp } from "./mcp.js"
 import { AcpPermission } from "./permission.js"
 import { AcpProvider } from "./provider.js"
 import type { AcpSessions } from "./sessions.js"
+
+const REPROBE_MS = 5_000
 
 export const register = Effect.fn("AcpAISDK.register")(function* (
   ctx: Context,
@@ -22,8 +25,19 @@ export const register = Effect.fn("AcpAISDK.register")(function* (
   const context = yield* Effect.context<never>()
   const run = Effect.runPromiseWith(context)
 
+  // Probing starts a process, so a burst of failing prompts probes once.
+  const probed = { at: 0 }
+  const reprobe = Effect.suspend(() => {
+    if (Date.now() - probed.at < REPROBE_MS) return harnesses.list()
+    probed.at = Date.now()
+    return harnesses.refresh()
+  })
+
   const prepare = Effect.fn("AcpAISDK.prepare")(function* (providerID: string, call: AcpLanguageModel.Call) {
-    const harness = (yield* harnesses.list()).find((item) => item.providerID === providerID && item.found)
+    const find = (list: ReadonlyArray<Hive.Harness>) => list.find((item) => item.providerID === providerID && item.found)
+    const cached = find(yield* harnesses.list())
+    // The cached sign-in state may be stale (the user may have signed in since), so a signed-out harness is probed again.
+    const harness = cached?.signedIn === false ? find(yield* reprobe) : cached
     if (!harness) return yield* Effect.die(new Error(`ACP harness not found for provider ${providerID}`))
     if (harness.signedIn === false) return yield* Effect.die(new AcpConnection.AuthRequired(harness.problem ?? "Not signed in"))
     const command = yield* Effect.promise(() => HiveHarness.locate(harness.command))
@@ -41,7 +55,8 @@ export const register = Effect.fn("AcpAISDK.register")(function* (
         run: async (call, signal) => {
           const { target, orchestrator } = await run(prepare(providerID, call), { signal })
           const sessionID = call.sessionID
-          return sessions.run(
+          return sessions
+            .run(
             {
               target,
               sessionID,
@@ -70,7 +85,15 @@ export const register = Effect.fn("AcpAISDK.register")(function* (
                 }),
             },
             signal,
-          )
+            )
+            .catch((error: unknown) => {
+              // The harness may have been signed in when it was probed and signed out since.
+              if (AcpConnection.isAuthError(error)) {
+                probed.at = Date.now()
+                void run(harnesses.refresh()).catch(() => undefined)
+              }
+              throw error
+            })
         },
       }
       evt.sdk = { languageModel: (modelID: string) => new AcpLanguageModel.Model(providerID, modelID, dependencies) }

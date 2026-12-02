@@ -75,6 +75,11 @@ new AgentSideConnection((conn): Agent => {
         cancelled.delete(params.sessionId)
         return { stopReason: "cancelled" }
       }
+      if (command === "ignore") {
+        // Never answers and ignores session/cancel, like a wedged harness.
+        await say(params.sessionId, "waiting")
+        return new Promise(() => undefined)
+      }
       if (command === "think") {
         await say(params.sessionId, "pondering ", "agent_thought_chunk")
         await conn.sessionUpdate({

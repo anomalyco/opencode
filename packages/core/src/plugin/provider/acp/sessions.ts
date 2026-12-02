@@ -13,6 +13,16 @@ import type { AcpMcp } from "./mcp.js"
 import { AcpProbe } from "./probe.js"
 
 export const IDLE_MS = 5 * 60 * 1000
+/** How long a harness gets to answer `session/cancel` before its process is killed. */
+export const CANCEL_GRACE_MS = 5_000
+
+/** The turn was aborted and the harness did not stop in time. */
+export class Cancelled extends Error {
+  constructor(message: string) {
+    super(message)
+    this.name = "AcpCancelled"
+  }
+}
 
 export interface Request {
   readonly target: AcpProbe.Target
@@ -36,6 +46,7 @@ export interface Result {
 
 export interface Options {
   readonly idleMs?: number
+  readonly cancelGraceMs?: number
 }
 
 export interface Interface {
@@ -57,8 +68,8 @@ interface Live {
   readonly modelConfigID: string
   readonly bridge: AcpMcp.Bridge | undefined
   model: string
-  primed: boolean
-  dead: boolean
+  /** Hash of the system prompt the harness has: set once it was delivered and the prompt that carried it resolved. */
+  delivered: string | undefined
 }
 
 interface Entry {
@@ -72,6 +83,7 @@ interface Entry {
 
 export function make(options: Options = {}): Interface {
   const idleMs = options.idleMs ?? IDLE_MS
+  const graceMs = options.cancelGraceMs ?? CANCEL_GRACE_MS
   const entries = new Map<string, Entry>()
 
   const stop = (entry: Entry) => {
@@ -130,19 +142,38 @@ export function make(options: Options = {}): Interface {
       modelConfigID: option?.id ?? "model",
       bridge,
       model: option?.currentValue ?? "",
-      primed: claude,
-      dead: false,
+      // Claude Code got the system prompt with the session itself.
+      delivered: claude ? hash(request.system) : undefined,
     }
   }
 
+  const spawn = (entry: Entry, request: Request) => {
+    const attempt: Promise<Live> = create(request, entry.turn, () => {
+      // A replaced session's process ending must not stop its successor.
+      if (entry.live === attempt) stop(entry)
+    })
+    entry.live = attempt
+    attempt.catch(() => {
+      if (entry.live === attempt) stop(entry)
+    })
+    return attempt
+  }
+
+  const release = (live: Live) => {
+    live.bridge?.close()
+    live.connection.close()
+  }
+
   const execute = async (entry: Entry, request: Request, signal: AbortSignal): Promise<Result> => {
+    if (signal.aborted) return { stopReason: "cancelled" }
     clearTimeout(entry.timer.current)
-    if (entry.live === undefined) {
-      const attempt = create(request, entry.turn, () => stop(entry))
-      entry.live = attempt
-      attempt.catch(() => stop(entry))
-    }
-    const live = await entry.live
+    const system = hash(request.system)
+    const current = entry.live === undefined ? undefined : await entry.live
+    // Claude Code takes its system prompt when the session is created, so a changed prompt (agent switch, reroute)
+    // needs a new ACP session.
+    const restart = current !== undefined && request.target.id === "claude" && current.delivered !== system
+    if (restart) release(current)
+    const live = await (entry.live === undefined || restart ? spawn(entry, request) : entry.live)
     if (signal.aborted) return { stopReason: "cancelled" }
     const rpc = live.connection.rpc
     const guard = live.connection.guard
@@ -153,24 +184,42 @@ export function make(options: Options = {}): Interface {
       live.model = request.model
     }
     // The harness has no way to tell the system prompt from the user's words, so for it this is a block of its own.
-    const prompt = live.primed
-      ? [{ type: "text" as const, text: request.text }]
-      : [
-          { type: "text" as const, text: request.system },
-          { type: "text" as const, text: request.text },
-        ]
-    live.primed = true
+    const prompt =
+      live.delivered === system
+        ? [{ type: "text" as const, text: request.text }]
+        : [
+            { type: "text" as const, text: request.system },
+            { type: "text" as const, text: request.text },
+          ]
     entry.turn.current = { emit: request.emit, decide: request.decide }
-    const cancel = () => void rpc.cancel({ sessionId: live.acpSessionID }).catch(() => undefined)
-    signal.addEventListener("abort", cancel, { once: true })
-    return guard(rpc.prompt({ sessionId: live.acpSessionID, prompt }))
-      .then((response) => ({ stopReason: response.stopReason, usage: response.usage }))
+    const grace = { timer: undefined as ReturnType<typeof setTimeout> | undefined, stop: () => {} }
+    // A harness that ignores session/cancel must not hold the turn forever: after the grace period it is killed.
+    const forced = new Promise<never>((_, reject) => {
+      const cancel = () => {
+        void rpc.cancel({ sessionId: live.acpSessionID }).catch(() => undefined)
+        grace.timer = setTimeout(() => {
+          stop(entry)
+          reject(new Cancelled("The harness did not stop after session/cancel and was killed"))
+        }, graceMs)
+      }
+      if (signal.aborted) return cancel()
+      signal.addEventListener("abort", cancel, { once: true })
+      grace.stop = () => signal.removeEventListener("abort", cancel)
+    })
+    return Promise.race([
+      guard(rpc.prompt({ sessionId: live.acpSessionID, prompt })).then((response) => {
+        live.delivered = system
+        return { stopReason: response.stopReason, usage: response.usage }
+      }),
+      forced,
+    ])
       .catch((error: unknown) => {
         if (AcpConnection.isAuthError(error)) throw new AcpConnection.AuthRequired(signedOut(request.target))
         throw error
       })
       .finally(() => {
-        signal.removeEventListener("abort", cancel)
+        clearTimeout(grace.timer)
+        grace.stop()
         entry.turn.current = undefined
       })
   }
@@ -209,5 +258,7 @@ export function make(options: Options = {}): Interface {
     },
   }
 }
+
+const hash = (text: string) => new Bun.CryptoHasher("sha256").update(text).digest("hex")
 
 const signedOut = (target: AcpProbe.Target) => `Not signed in: run \`${AcpProbe.loginHint(target)}\` once`

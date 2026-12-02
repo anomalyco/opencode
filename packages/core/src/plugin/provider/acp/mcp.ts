@@ -54,6 +54,8 @@ export function serve(sessionID: string, dispatch: Dispatch): Bridge {
   const server = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
+    // A subagent call may wait on a permission prompt for as long as the user takes.
+    idleTimeout: 0,
     fetch: async (request) => {
       if (request.headers.get("authorization") !== `Bearer ${token}`) return new Response("Unauthorized", { status: 401 })
       if (request.method !== "POST") return new Response("Method Not Allowed", { status: 405 })

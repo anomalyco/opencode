@@ -2,6 +2,7 @@ export * as HiveMemoryNotes from "./notes.js"
 
 import { readdir, stat } from "node:fs/promises"
 import path from "node:path"
+import { Option, Schema } from "effect"
 import { HiveMemoryDigest } from "./digest.js"
 import { HiveMemoryVault } from "./vault.js"
 
@@ -219,9 +220,9 @@ export async function markStale(root: string, now: Date) {
     const text = (await readNote(file)) ?? ""
     const stored = HiveMemoryDigest.parse(text)
     if (stored.length === 0) continue
-    const folder = /^path: (".*")$/m.exec(text)?.[1]
+    const folder = inside(root, Option.getOrUndefined(decodeFolder(/^path: (".*")$/m.exec(text)?.[1] ?? "")))
     if (folder === undefined) continue
-    const result = await scan(root, JSON.parse(folder))
+    const result = await scan(root, folder)
     if (result.files.length === 0) continue
     const digests = HiveMemoryDigest.mark(stored, result.newest)
     if (digests.every((digest, index) => digest.stale === stored[index].stale)) continue
@@ -229,4 +230,13 @@ export async function markStale(root: string, now: Date) {
       changed.push(file)
   }
   return changed
+}
+
+const decodeFolder = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.String))
+
+/** The frontmatter is editable text, so its folder must stay inside the project (same rule as digest targets). */
+function inside(root: string, folder: string | undefined) {
+  if (folder === undefined || path.isAbsolute(folder) || folder === ".." || folder.startsWith("../")) return undefined
+  const relative = path.relative(root, path.resolve(root, folder))
+  return relative === ".." || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative) ? undefined : folder
 }

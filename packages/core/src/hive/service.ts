@@ -5,7 +5,7 @@ import { Model as ModelSchema } from "@opencode/schema/model"
 import type { SessionID } from "@opencode/schema/session-id"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
 import { Global } from "@opencode/util/global"
-import { Context, Deferred, Effect, Layer, PubSub, Result, Semaphore, Stream } from "effect"
+import { Context, Deferred, Effect, Layer, PubSub, Result, Schema, Semaphore, Stream } from "effect"
 import os from "os"
 import path from "path"
 import { Bus } from "../bus.js"
@@ -46,6 +46,10 @@ export interface Interface {
   readonly setRouteKind: (stack: string, kind: Hive.RouteKind) => Effect.Effect<void>
   /** `agent` is an agent or orchestrator name of the active swarm (a full `hive/<swarm>/<name>` ID is accepted too). */
   readonly pin: (agent: string, route: Hive.Route) => Effect.Effect<void, Hive.InvalidFile>
+  /** Like `pin` for several agents; all are validated first, then persisted and announced once. */
+  readonly pinMany: (
+    pins: ReadonlyArray<{ readonly agent: string; readonly route: Hive.Route }>,
+  ) => Effect.Effect<void, Hive.InvalidFile>
   /** `exists: true` with `replace: false` writes nothing; the caller confirms and calls again with `replace: true`. */
   readonly addSwarm: (path: string, replace: boolean) => Effect.Effect<{ name: string; exists: boolean }, Hive.InvalidFile>
   readonly addStack: (path: string, replace: boolean) => Effect.Effect<{ name: string; exists: boolean }, Hive.InvalidFile>
@@ -74,6 +78,10 @@ export class Service extends Context.Service<Service, Interface>()("@opencode/Hi
 
 const disabled = (message = "Hive is not enabled.") => new Hive.InvalidFile({ path: "", message })
 
+const REFRESH_INTERVAL_MS = 30_000
+
+const isName = Schema.is(Hive.Name)
+
 const routeOf = (ref: ModelSchema.Ref) => `${ref.providerID}/${ref.id}${ref.variant ? `#${ref.variant}` : ""}`
 
 const layer = Layer.effect(
@@ -90,18 +98,45 @@ const layer = Layer.effect(
     const lock = Semaphore.makeUnsafe(1)
     const parked = new Map<string, { readonly request: RerouteRequest; readonly reply: Deferred.Deferred<RerouteReply> }>()
     const cache = { state: HivePaths.emptyState as Hive.State }
+    const scope = yield* Effect.scope
+    const refreshed = { at: 0 }
+    const initialized = { done: false }
+    const initLock = Semaphore.makeUnsafe(1)
 
-    const enabled = flags.enabled("hive")
+    // Reads the persisted state and writes the built-in compiled agents once, on first enabled access. IO failures
+    // are logged and degrade to the empty state; they must never break startup or the caller.
+    const init = Effect.suspend(() =>
+      initialized.done
+        ? Effect.void
+        : initLock.withPermit(
+            Effect.suspend(() => {
+              if (initialized.done) return Effect.void
+              return Effect.gen(function* () {
+                cache.state = yield* Effect.tryPromise(() => HiveStore.readState(config))
+                yield* Effect.tryPromise(() => HiveStore.ensureCompiled(config, HiveBuiltin.swarms))
+              }).pipe(
+                Effect.catchCause((cause) => Effect.logWarning("hive initialization failed", { cause })),
+                Effect.ensuring(Effect.sync(() => void (initialized.done = true))),
+              )
+            }),
+          ),
+    )
+
+    /** The `hive` flag; when on, the lazy initialization has run. */
+    const enabled = Effect.gen(function* () {
+      if (!(yield* flags.enabled("hive"))) return false
+      yield* init
+      return true
+    })
+
+    const ioFailed = (file: string) => (error: unknown) =>
+      new Hive.InvalidFile({ path: file, message: `File access failed: ${error instanceof Error ? error.message : String(error)}` })
+    const io = <A>(file: string, run: () => Promise<A>) => Effect.tryPromise({ try: run, catch: ioFailed(file) })
 
     const announce = Effect.gen(function* () {
       yield* PubSub.publish(changes, undefined)
       yield* bus.publish(Hive.Event.Updated, {}, { global: true })
     })
-
-    if (yield* enabled) {
-      cache.state = yield* Effect.promise(() => HiveStore.readState(config))
-      yield* Effect.promise(() => HiveStore.ensureCompiled(config, HiveBuiltin.swarms))
-    }
 
     // Models and harnesses arrive asynchronously from plugins; every stack and route depends on them.
     // One fiber per source: Stream.merge subscribes a fiber hop late and could miss an early change.
@@ -152,20 +187,13 @@ const layer = Layer.effect(
       return data.reachable.has(ref)
     }
 
+    // The file is written first: a failed write leaves the cache, and so every reader, on the last persisted state.
     const persist = (state: Hive.State) =>
       Effect.gen(function* () {
+        yield* io(HivePaths.dirs(config).state, () => HiveStore.writeState(config, state))
         cache.state = state
-        yield* Effect.promise(() => HiveStore.writeState(config, state))
         yield* announce
       })
-
-    const mutate = <A, E>(effect: Effect.Effect<A, E>) =>
-      lock.withPermit(
-        Effect.gen(function* () {
-          if (!(yield* enabled)) return yield* Effect.die(disabled())
-          return yield* effect
-        }),
-      )
 
     // Mutations that can fail report a disabled Hive as InvalidFile instead of dying.
     const guarded = <A>(effect: Effect.Effect<A, Hive.InvalidFile>) =>
@@ -178,6 +206,11 @@ const layer = Layer.effect(
 
     const status = Effect.fn("Hive.status")(function* () {
       if (!(yield* enabled)) return { state: HivePaths.emptyState, swarms: [], stacks: [], harnesses: [], agents: [] } satisfies Hive.Status
+      // Newly installed or signed-in harnesses show up on a later status; never block this one on probing.
+      if (Date.now() - refreshed.at >= REFRESH_INTERVAL_MS) {
+        refreshed.at = Date.now()
+        yield* harnesses.refresh().pipe(Effect.ignore, Effect.forkIn(scope))
+      }
       const data = yield* snapshot
       const active = activeOf(data)
       const stack = data.stacks.find((item) => item.name === data.state.stack)
@@ -239,17 +272,54 @@ const layer = Layer.effect(
       readonly refuse: (value: A) => Hive.InvalidFile | undefined
       readonly write: (value: A, source: string) => Promise<void>
     }) {
-      const source = yield* Effect.promise(() => HiveStore.readSource(input.file))
+      const source = yield* io(input.file, () => HiveStore.readSource(input.file))
       if (source === undefined) return yield* new Hive.InvalidFile({ path: input.file, message: "The file cannot be read." })
       const parsed = HiveStore.parse(source, input.file, input.validate)
       if (Result.isFailure(parsed)) return yield* parsed.failure
       const refused = input.refuse(parsed.success)
       if (refused) return yield* refused
-      const exists = yield* Effect.promise(() => HiveStore.exists(path.join(input.directory, `${parsed.success.name}.json`)))
+      const exists = yield* io(input.file, () => HiveStore.exists(path.join(input.directory, `${parsed.success.name}.json`)))
       if (exists && !input.replace) return { name: parsed.success.name, exists }
-      yield* Effect.promise(() => input.write(parsed.success, source))
+      yield* io(input.file, () => input.write(parsed.success, source))
       return { name: parsed.success.name, exists }
     })
+
+    const listing = (directory: string | undefined) =>
+      Effect.promise(async () => {
+        const desktop = path.join(os.homedir(), "Desktop")
+        const start = directory ?? ((await Bun.file(desktop).exists()) || (await HiveStore.listDirectory(desktop)).entries.length > 0 ? desktop : os.homedir())
+        return HiveStore.listDirectory(start)
+      })
+
+    const pinMany = (pins: ReadonlyArray<{ readonly agent: string; readonly route: Hive.Route }>) =>
+      guarded(
+        Effect.gen(function* () {
+          const data = yield* snapshot
+          const active = activeOf(data)
+          const first = pins[0]
+          if (first === undefined) return
+          if (active === undefined) return yield* new Hive.InvalidFile({ path: first.agent, message: "No swarm is active." })
+          const known = new Set([...active.orchestrators, ...active.agents].map((item) => item.name))
+          const resolved = yield* Effect.forEach(pins, (pin) =>
+            Effect.gen(function* () {
+              const name = HivePaths.parseAgentID(pin.agent)?.agent ?? pin.agent
+              if (!isName(name)) return yield* new Hive.InvalidFile({ path: pin.agent, message: `Invalid agent name: ${name}.` })
+              if (!known.has(name))
+                return yield* new Hive.InvalidFile({ path: pin.agent, message: `Swarm ${active.name} has no agent named ${name}.` })
+              if (!isReachable(pin.route, data))
+                return yield* new Hive.InvalidFile({
+                  path: pin.route,
+                  message: `Route ${pin.route} is not reachable: its provider is not connected or its harness was not found.`,
+                })
+              return [name, pin.route] as const
+            }),
+          )
+          yield* persist({
+            ...data.state,
+            pins: { ...data.state.pins, [active.name]: { ...data.state.pins[active.name], ...Object.fromEntries(resolved) } },
+          })
+        }),
+      )
 
     return Service.of({
       status,
@@ -275,6 +345,8 @@ const layer = Layer.effect(
       selectSwarm: (name) =>
         guarded(
           Effect.gen(function* () {
+            if (name !== undefined && !isName(name))
+              return yield* new Hive.InvalidFile({ path: name, message: `Invalid swarm name: ${name}.` })
             const data = yield* snapshot
             if (name !== undefined && !data.swarms.some((swarm) => swarm.name === name))
               return yield* new Hive.InvalidFile({ path: name, message: `Unknown swarm: ${name}.` })
@@ -295,26 +367,14 @@ const layer = Layer.effect(
           }),
         ),
       setRouteKind: (stack, kind) =>
-        mutate(persistWith((state) => ({ ...state, routeKind: { ...state.routeKind, [stack]: kind } }))).pipe(
-          Effect.catchDefect(() => Effect.void),
-        ),
-      pin: (agent, route) =>
-        guarded(
+        lock.withPermit(
           Effect.gen(function* () {
-            const data = yield* snapshot
-            const active = activeOf(data)
-            if (active === undefined) return yield* new Hive.InvalidFile({ path: agent, message: "No swarm is active." })
-            const name = HivePaths.parseAgentID(agent)?.agent ?? agent
-            if (![...active.orchestrators, ...active.agents].some((item) => item.name === name))
-              return yield* new Hive.InvalidFile({ path: agent, message: `Swarm ${active.name} has no agent named ${name}.` })
-            if (!isReachable(route, data))
-              return yield* new Hive.InvalidFile({ path: route, message: `Route ${route} is not reachable: its provider is not connected or its harness was not found.` })
-            yield* persist({
-              ...data.state,
-              pins: { ...data.state.pins, [active.name]: { ...data.state.pins[active.name], [name]: route } },
-            })
-          }),
+            if (!(yield* enabled)) return
+            yield* persist({ ...cache.state, routeKind: { ...cache.state.routeKind, [stack]: kind } })
+          }).pipe(Effect.catch((error) => Effect.logWarning("hive route kind was not saved", { error }))),
         ),
+      pin: (agent, route) => pinMany([{ agent, route }]),
+      pinMany,
       addSwarm: (file, replace) =>
         guarded(
           Effect.gen(function* () {
@@ -356,11 +416,13 @@ const layer = Layer.effect(
           Effect.gen(function* () {
             const data = yield* snapshot
             if (kind === "swarm") {
+              if (!isName(name)) return yield* new Hive.InvalidFile({ path: name, message: `Invalid swarm name: ${name}.` })
               if (HiveBuiltin.swarms.some((swarm) => swarm.name === name))
                 return yield* new Hive.InvalidFile({ path: name, message: `${name} is a built-in swarm and cannot be removed.` })
-              if (!(yield* Effect.promise(() => HiveStore.exists(path.join(HivePaths.dirs(config).swarms, `${name}.json`)))))
+              // Only a name read back from the swarms directory is ever joined into a path.
+              if (!data.swarms.some((swarm) => swarm.name === name && !swarm.builtin))
                 return yield* new Hive.InvalidFile({ path: name, message: `Unknown swarm: ${name}.` })
-              yield* Effect.promise(() => HiveStore.removeSwarm(config, name))
+              yield* io(name, () => HiveStore.removeSwarm(config, name))
               const { [name]: _pins, ...pins } = data.state.pins
               const { swarm: active, ...rest } = data.state
               yield* persist(active === name ? { ...rest, pins } : { ...data.state, pins })
@@ -369,16 +431,16 @@ const layer = Layer.effect(
             const stack = data.stacks.find((item) => item.name === name)
             if (stack?.source !== "custom")
               return yield* new Hive.InvalidFile({ path: name, message: `${name} is not a custom stack and cannot be removed.` })
-            yield* Effect.promise(() => HiveStore.removeStack(config, name))
+            if (!isName(name)) return yield* new Hive.InvalidFile({ path: name, message: `Invalid stack name: ${name}.` })
+            yield* io(name, () => HiveStore.removeStack(config, name))
             const { stack: active, ...rest } = data.state
             yield* persist(active === name ? { ...rest, pins: {} } : data.state)
           }),
         ),
       files: (directory) =>
-        Effect.promise(async () => {
-          const desktop = path.join(os.homedir(), "Desktop")
-          const start = directory ?? ((await Bun.file(desktop).exists()) || (await HiveStore.listDirectory(desktop)).entries.length > 0 ? desktop : os.homedir())
-          return HiveStore.listDirectory(start)
+        Effect.gen(function* () {
+          if (!(yield* enabled)) return { directory: directory ?? os.homedir(), entries: [] } satisfies HiveStore.Directory
+          return yield* listing(directory)
         }),
       maxParallel: Effect.fn("Hive.maxParallel")(function* (agentID) {
         if (!(yield* enabled)) return undefined
@@ -391,24 +453,32 @@ const layer = Layer.effect(
           const reply = yield* Deferred.make<RerouteReply>()
           parked.set(request.id, { request, reply })
           yield* bus.publish(Hive.Event.RerouteRequested, request, { global: true })
-          const answer = yield* Deferred.await(reply).pipe(Effect.ensuring(Effect.sync(() => parked.delete(request.id))))
-          yield* act(answer).pipe(
-            Effect.ensuring(bus.publish(Hive.Event.RerouteResolved, { id: request.id }, { global: true })),
+          // Interruption while parked resolves the request too, and drops its pending entry.
+          yield* Effect.gen(function* () {
+            yield* act(yield* Deferred.await(reply))
+          }).pipe(
+            Effect.ensuring(
+              Effect.suspend(() => {
+                parked.delete(request.id)
+                return bus.publish(Hive.Event.RerouteResolved, { id: request.id }, { global: true })
+              }),
+            ),
           )
         }),
       rerouteReply: (id, reply) =>
-        Effect.suspend(() => {
+        Effect.gen(function* () {
+          if (!(yield* enabled)) return false
           const entry = parked.get(id)
-          if (entry === undefined) return Effect.succeed(false)
+          if (entry === undefined) return false
           parked.delete(id)
-          return Deferred.succeed(entry.reply, reply)
+          return yield* Deferred.succeed(entry.reply, reply)
         }),
-      pending: () => Effect.sync(() => [...parked.values()].map((entry) => entry.request)),
+      pending: () =>
+        Effect.gen(function* () {
+          if (!(yield* enabled)) return []
+          return [...parked.values()].map((entry) => entry.request)
+        }),
     })
-
-    function persistWith(update: (state: Hive.State) => Hive.State) {
-      return Effect.suspend(() => persist(update(cache.state)))
-    }
   }),
 )
 

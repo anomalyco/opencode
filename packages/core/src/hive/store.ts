@@ -3,7 +3,7 @@ export * as HiveStore from "./store.js"
 import { Hive } from "@opencode/schema/hive"
 import { Option, Result, Schema } from "effect"
 import type { Dirent } from "node:fs"
-import { mkdir, readdir, rm } from "node:fs/promises"
+import { mkdir, readdir, rename, rm } from "node:fs/promises"
 import path from "path"
 import { HiveCompile } from "./compile.js"
 import { HivePaths } from "./paths.js"
@@ -37,8 +37,16 @@ export async function readState(config: string): Promise<Hive.State> {
   )
 }
 
+/** Writes `<file>.tmp` then renames it, so a crash never leaves a half-written file behind. */
+async function writeAtomic(file: string, content: string) {
+  await mkdir(path.dirname(file), { recursive: true })
+  const temporary = `${file}.tmp`
+  await Bun.write(temporary, content)
+  await rename(temporary, file)
+}
+
 export async function writeState(config: string, state: Hive.State) {
-  await Bun.write(HivePaths.dirs(config).state, JSON.stringify(state, null, 2) + "\n")
+  await writeAtomic(HivePaths.dirs(config).state, JSON.stringify(state, null, 2) + "\n")
 }
 
 /** Every `*.json` file in a directory, sorted; a missing directory is empty. */
@@ -105,8 +113,7 @@ export async function writeSwarm(
   compiled: ReadonlyArray<{ path: string; content: string }>,
 ) {
   const dirs = HivePaths.dirs(config)
-  await mkdir(dirs.swarms, { recursive: true })
-  await Bun.write(path.join(dirs.swarms, `${swarm.name}.json`), source)
+  await writeAtomic(path.join(dirs.swarms, `${swarm.name}.json`), source)
   await rm(path.join(dirs.agents, swarm.name), { recursive: true, force: true })
   await Promise.all(compiled.map((file) => Bun.write(path.join(dirs.agents, file.path), file.content)))
 }
@@ -119,8 +126,7 @@ export async function removeSwarm(config: string, name: string) {
 
 export async function writeStack(config: string, name: string, source: string) {
   const dirs = HivePaths.dirs(config)
-  await mkdir(dirs.stacks, { recursive: true })
-  await Bun.write(path.join(dirs.stacks, `${name}.json`), source)
+  await writeAtomic(path.join(dirs.stacks, `${name}.json`), source)
 }
 
 export async function removeStack(config: string, name: string) {

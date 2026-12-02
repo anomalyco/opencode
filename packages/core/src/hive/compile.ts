@@ -54,6 +54,9 @@ function normalizeSwarm(file: Hive.SwarmFile, path: string): Result.Result<Hive.
     ...list.map((orchestrator, index) => ({ name: orchestrator.name, field: `${label(index)}.name` })),
     ...file.agents.map((agent, index) => ({ name: agent.name, field: `agents[${index}].name` })),
   ]
+  // AGENTS.md is the compiled index file; "agents" would collide with it on case-insensitive filesystems.
+  const reserved = named.find((entry) => entry.name.toLowerCase() === "agents")
+  if (reserved !== undefined) return invalidField(path, reserved.field, `"${reserved.name}" is reserved.`)
   const duplicate = named.find((entry, index) => named.findIndex((other) => other.name === entry.name) !== index)
   if (duplicate !== undefined)
     return invalidField(path, duplicate.field, `"${duplicate.name}" is already used by another orchestrator or agent.`)

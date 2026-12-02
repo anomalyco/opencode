@@ -115,6 +115,13 @@ describe("HiveCompile.validateSwarm", () => {
   })
 })
 
+describe("HiveCompile reserved names", () => {
+  test("rejects agent names that collide with AGENTS.md", () => {
+    expect(messageOf(HiveCompile.validateSwarm(swarmInput({ agents: [agent("agents")] }), "demo.json"))).toContain("reserved")
+    expect(messageOf(HiveCompile.validateSwarm(swarmInput({ orchestrators: [agent("agents")] }), "demo.json"))).toContain("reserved")
+  })
+})
+
 describe("HiveCompile.validateStack", () => {
   test("requires at least one tier", () => {
     const empty = HiveCompile.validateStack({ name: "mine", tiers: {} }, "mine.json")

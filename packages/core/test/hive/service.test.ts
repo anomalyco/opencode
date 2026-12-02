@@ -165,4 +165,48 @@ describe("HiveService", () => {
       expect(yield* exists(path.join(dirs.agents, "hivemind", "scout.md"))).toBe(true)
     }),
   )
+
+  it.live("refuses names that would escape the hive directories", () =>
+    Effect.gen(function* () {
+      const h = yield* boot({ swarms: [swarm("mine", 2)], active: "mine" })
+      const outside = path.join(h.config, "victim.json")
+      yield* write(outside, {})
+      for (const name of ["../../victim", "..", "a/b", "Mine"]) {
+        expect((yield* h.hive.remove("swarm", name).pipe(Effect.flip)).message).toContain("Invalid")
+        expect((yield* h.hive.remove("stack", name).pipe(Effect.flip)).message).toContain("not a custom stack")
+        expect((yield* h.hive.selectSwarm(name).pipe(Effect.flip)).message).toContain("Invalid")
+        expect((yield* h.hive.pin(name, "alt/rescue").pipe(Effect.flip)).message).toContain("Invalid")
+      }
+      expect((yield* h.hive.remove("swarm", "ghost").pipe(Effect.flip)).message).toContain("Unknown swarm")
+      expect(yield* exists(outside)).toBe(true)
+    }),
+  )
+
+  it.live("pinMany persists several pins at once and validates all of them first", () =>
+    Effect.gen(function* () {
+      const h = yield* boot({ swarms: [swarm("mine", 2)], active: "mine" })
+      yield* h.hive.pinMany([
+        { agent: "worker", route: "alt/rescue" },
+        { agent: "hive/mine/lead", route: "alt/rescue" },
+      ])
+      expect((yield* readJson(HivePaths.dirs(h.config).state)).pins).toEqual({ mine: { worker: "alt/rescue", lead: "alt/rescue" } })
+      yield* h.hive.selectStack("Anthropic")
+      expect((yield* h.hive.pinMany([{ agent: "worker", route: "alt/rescue" }, { agent: "ghost", route: "alt/rescue" }]).pipe(Effect.flip)).message).toContain("no agent")
+      expect((yield* h.hive.status()).state.pins).toEqual({})
+    }),
+  )
+
+  it.live("leaves no temporary files and keeps the cache on the last persisted state when the write fails", () =>
+    Effect.gen(function* () {
+      const h = yield* boot({ swarms: [swarm("mine", 2)], active: "mine" })
+      const state = HivePaths.dirs(h.config).state
+      expect(yield* exists(`${state}.tmp`)).toBe(false)
+      // A directory squatting on the target makes the rename fail.
+      yield* Effect.promise(() => import("node:fs/promises").then((fs) => fs.rm(state, { force: true })))
+      yield* Effect.promise(() => import("node:fs/promises").then((fs) => fs.mkdir(state, { recursive: true })))
+      const before = (yield* h.hive.status()).state
+      expect((yield* h.hive.selectSwarm(undefined).pipe(Effect.flip)).message).toContain("File access failed")
+      expect((yield* h.hive.status()).state).toEqual(before)
+    }),
+  )
 })

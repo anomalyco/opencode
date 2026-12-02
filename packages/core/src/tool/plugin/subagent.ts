@@ -192,7 +192,8 @@ export const Plugin = {
               // Only hive children are queued: at most maxParallel of the dispatching orchestrator's swarm run per root session.
               const size =
                 agent.id.startsWith("hive/") && Option.isSome(hive) && Option.isSome(queue)
-                  ? yield* hive.value.maxParallel(parent.agent ?? agent.id)
+                  ? // Fail closed: a hive agent whose limit is unknown runs one at a time instead of ungated.
+                    ((yield* hive.value.maxParallel(parent.agent ?? agent.id)) ?? 1)
                   : undefined
               const gate =
                 size === undefined || Option.isNone(queue)

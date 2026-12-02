@@ -301,6 +301,98 @@ describe("ACP provider", () => {
     expect(parts.at(-1)).toMatchObject({ type: "finish", finishReason: { raw: "cancelled" } })
   })
 
+  const direct = (registry: AcpSessions.Interface, directory: string, input: Partial<AcpSessions.Request>, signal = new AbortController().signal) =>
+    registry.run(
+      {
+        target: { id: "codex", command: bun, args: [agent] },
+        sessionID: "ses_1",
+        directory,
+        model: "fast",
+        system: "SYS",
+        text: "hello",
+        decide: async () => ({ outcome: { outcome: "cancelled" } }),
+        emit: () => undefined,
+        ...input,
+      },
+      signal,
+    )
+
+  test("a harness that ignores session/cancel is killed after the grace period", async () => {
+    const directory = await tmpdir()
+    temporary.push(directory)
+    const registry = AcpSessions.make({ cancelGraceMs: 100 })
+    registries.push(registry)
+    const abort = new AbortController()
+    const updates: string[] = []
+    const turn = direct(
+      registry,
+      directory.path,
+      {
+        text: "ignore",
+        emit: (update) => {
+          if (update.sessionUpdate === "agent_message_chunk") abort.abort()
+          updates.push(update.sessionUpdate)
+        },
+      },
+      abort.signal,
+    )
+    await expect(turn).rejects.toBeInstanceOf(AcpSessions.Cancelled)
+    // The wedged process is gone, so the next turn gets a fresh ACP session.
+    const next = await direct(registry, directory.path, { text: "hello" })
+    expect(next.stopReason).toBe("end_turn")
+  })
+
+  test("an already aborted turn never starts a process", async () => {
+    const directory = await tmpdir()
+    temporary.push(directory)
+    const registry = AcpSessions.make()
+    registries.push(registry)
+    const abort = new AbortController()
+    abort.abort()
+    const result = await direct(registry, directory.path, { target: { id: "codex", command: missing, args: [] } }, abort.signal)
+    expect(result.stopReason).toBe("cancelled")
+  })
+
+  const reports = (registry: AcpSessions.Interface, directory: string, input: Partial<AcpSessions.Request>) => {
+    const parts: string[] = []
+    return direct(registry, directory, {
+      ...input,
+      emit: (update) => {
+        if (update.sessionUpdate === "agent_message_chunk" && update.content.type === "text") parts.push(update.content.text)
+      },
+    }).then(() => JSON.parse(parts.join("")) as { blocks: string[]; prompts: number; meta?: unknown })
+  }
+
+  test("a changed system prompt is delivered again", async () => {
+    const directory = await tmpdir()
+    temporary.push(directory)
+    const registry = AcpSessions.make()
+    registries.push(registry)
+    await reports(registry, directory.path, {})
+    expect((await reports(registry, directory.path, {})).blocks).toEqual(["hello"])
+    expect(await reports(registry, directory.path, { system: "OTHER" })).toMatchObject({
+      blocks: ["OTHER", "hello"],
+      prompts: 3,
+    })
+  })
+
+  test("a changed system prompt restarts a claude session with the new append", async () => {
+    const directory = await tmpdir()
+    temporary.push(directory)
+    const registry = AcpSessions.make()
+    registries.push(registry)
+    const target = { id: "claude", command: bun, args: [agent] }
+    await reports(registry, directory.path, { target })
+    const second = await reports(registry, directory.path, { target, system: "OTHER" })
+    expect(second.prompts).toBe(1)
+    expect(second.blocks).toEqual(["hello"])
+    expect(second.meta).toEqual({
+      claudeCode: { options: { systemPrompt: { type: "preset", preset: "claude_code", append: "OTHER" } } },
+    })
+    // The restarted session is the live one.
+    expect((await reports(registry, directory.path, { target, system: "OTHER" })).prompts).toBe(2)
+  })
+
   test("an orchestrator's session gets the subagent-only MCP server", async () => {
     const orchestrator = await setup({ bridge: true })
     expect(report(await collect(orchestrator.model, prompt("hello"))).mcp).toBe(1)

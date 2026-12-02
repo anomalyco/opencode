@@ -2,6 +2,9 @@ export * as HiveMemoryVault from "./vault.js"
 
 import { mkdir, readFile, appendFile } from "node:fs/promises"
 import path from "node:path"
+import { Option, Schema } from "effect"
+
+const decodeJson = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Unknown))
 
 /** Folder name of the project memory vault, created under the project directory. */
 export const name = ".hive"
@@ -63,13 +66,7 @@ export async function readState(root: string): Promise<State> {
     .text()
     .catch(() => "")
   if (!text) return {}
-  const parsed: unknown = (() => {
-    try {
-      return JSON.parse(text)
-    } catch {
-      return undefined
-    }
-  })()
+  const parsed = Option.getOrUndefined(decodeJson(text))
   if (typeof parsed !== "object" || parsed === null) return {}
   const record = parsed as Record<string, unknown>
   return {

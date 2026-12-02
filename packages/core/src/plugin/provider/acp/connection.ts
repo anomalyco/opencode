@@ -10,6 +10,7 @@ import {
   type RequestPermissionResponse,
   type SessionNotification,
 } from "@agentclientprotocol/sdk"
+import { Effect } from "effect"
 
 export interface Spec {
   readonly command: string
@@ -135,9 +136,6 @@ export function kill(pid: number) {
     Bun.spawn(["taskkill", "/PID", String(pid), "/T", "/F"], { stdout: "ignore", stderr: "ignore" })
     return
   }
-  try {
-    process.kill(-pid, "SIGKILL")
-  } catch {
-    // The group is already gone.
-  }
+  // A failure means the group is already gone.
+  Effect.runSync(Effect.try(() => process.kill(-pid, "SIGKILL")).pipe(Effect.ignore))
 }

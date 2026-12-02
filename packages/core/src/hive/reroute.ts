@@ -31,7 +31,7 @@ export const hook = Effect.fnUntraced(function* (ctx: Context) {
     const parsed = HivePaths.parseAgentID(event.agent)
     if (parsed === undefined || !needsReroute(event)) return Effect.void
     const pin = (names: ReadonlyArray<string>, route: Hive.Route) =>
-      Effect.forEach(names, (name) => hive.pin(name, route), { discard: true }).pipe(
+      hive.pinMany(names.map((agent) => ({ agent, route }))).pipe(
         Effect.as(true),
         Effect.catchTag("Hive.InvalidFile", () => Effect.succeed(false)),
       )

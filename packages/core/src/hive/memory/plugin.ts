@@ -12,6 +12,9 @@ import { HiveMemoryState } from "./state.js"
 import { HiveMemoryTouched } from "./touched.js"
 import { HiveMemoryVault } from "./vault.js"
 
+/** The whole conversion, generation and openspec runs included. A timeout interrupts and kills them. */
+const ARCHIVE_TIMEOUT = "120 seconds"
+
 export interface Options {
   /** Model of the `$` tier of the active stack for the OpenSpec conversion. Without one, the default small model runs it. */
   readonly model?: () => Effect.Effect<Model.Ref | undefined>
@@ -35,7 +38,8 @@ export const make = (options: Options = {}) =>
       })
 
       const generator: HiveMemoryOpenSpec.Generator = {
-        generate: (input) =>
+        // Runs inside the archive's fiber: its signal interrupts the generation with the archive.
+        generate: (input, signal) =>
           Effect.runPromise(
             Effect.gen(function* () {
               const model = options.model ? yield* options.model() : undefined
@@ -45,6 +49,7 @@ export const make = (options: Options = {}) =>
               })
               return HiveMemoryOpenSpec.parse(result.text)
             }),
+            { signal },
           ),
       }
 
@@ -105,9 +110,10 @@ export const make = (options: Options = {}) =>
         const digest = HiveMemoryOpenSpec.hash(spec)
         const state = yield* Effect.promise(() => HiveMemoryVault.readState(root))
         if (state.archivedHash === digest || state.failedHash === digest) return false
-        const result = yield* Effect.tryPromise(() =>
-          HiveMemoryOpenSpec.archive({ root, spec, generator }),
+        const result = yield* Effect.tryPromise((signal) =>
+          HiveMemoryOpenSpec.archive({ root, spec, generator, signal }),
         ).pipe(
+          Effect.timeout(ARCHIVE_TIMEOUT),
           Effect.catch((error) =>
             Effect.succeed<HiveMemoryOpenSpec.Result>({ status: "failed", message: String(error) }),
           ),

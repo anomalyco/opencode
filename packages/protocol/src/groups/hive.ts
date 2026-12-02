@@ -118,7 +118,7 @@ export const HiveEndpoints = [
     ),
   HttpApiEndpoint.post("hive.pin", "/api/experimental/hive/pin", {
     query: LocationQuery,
-    payload: Schema.Struct({ agent: Schema.String, route: Hive.Route }),
+    payload: Schema.Struct({ agent: Hive.Name, route: Hive.Route }),
     success: Location.response(Empty),
     error: [HiveInvalidFileError, LocationNotFoundError],
   })
@@ -142,7 +142,7 @@ export const HiveEndpoints = [
     .annotateMerge(annotations("stackAdd", "Add a stack", "Add a custom stack from a JSON file.")),
   HttpApiEndpoint.post("hive.remove", "/api/experimental/hive/remove", {
     query: LocationQuery,
-    payload: Schema.Struct({ kind: Schema.Literals(["swarm", "stack"]), name: Schema.String }),
+    payload: Schema.Struct({ kind: Schema.Literals(["swarm", "stack"]), name: Hive.Name }),
     success: Location.response(Empty),
     error: [HiveInvalidFileError, LocationNotFoundError],
   })

@@ -2593,7 +2593,7 @@ export type ExperimentalHiveRouteKindOperation<E = never> = (
 
 export type ExperimentalHivePinInput = {
   readonly location?: { readonly directory?: string | undefined } | undefined
-  readonly agent: string
+  readonly agent: Hive.Name
   readonly route: Hive.Route
 }
 export type ExperimentalHivePinOutput = { readonly location: Location.PublicRef; readonly data: {} }
@@ -2630,7 +2630,7 @@ export type ExperimentalHiveStackAddOperation<E = never> = (
 export type ExperimentalHiveRemoveInput = {
   readonly location?: { readonly directory?: string | undefined } | undefined
   readonly kind: "swarm" | "stack"
-  readonly name: string
+  readonly name: Hive.Name
 }
 export type ExperimentalHiveRemoveOutput = { readonly location: Location.PublicRef; readonly data: {} }
 export type ExperimentalHiveRemoveOperation<E = never> = (

@@ -18,7 +18,8 @@ const decodeChange = Schema.decodeUnknownOption(Change)
 
 /** Converts SPEC.md into an OpenSpec change. `feedback` carries the validation errors of the previous attempt. */
 export interface Generator {
-  readonly generate: (input: { spec: string; feedback?: string }) => Promise<Change>
+  /** `signal` aborts the generation when the archive is interrupted or times out. */
+  readonly generate: (input: { spec: string; feedback?: string }, signal?: AbortSignal) => Promise<Change>
 }
 
 export interface Result {
@@ -34,7 +35,10 @@ export interface Run {
   readonly stdout: string
   readonly stderr: string
 }
-export type Runner = (args: ReadonlyArray<string>, cwd: string) => Promise<Run>
+export type Runner = (args: ReadonlyArray<string>, cwd: string, signal?: AbortSignal) => Promise<Run>
+
+/** One openspec process may run this long before it is killed. */
+export const RUN_TIMEOUT_MS = 60_000
 
 export const specFile = (root: string) => path.join(root, ".opencode", "SPEC.md")
 
@@ -63,12 +67,16 @@ export function binary() {
 }
 
 /** Runs the `openspec` CLI with telemetry off. */
-export const run: Runner = async (args, cwd) => {
+export const run: Runner = async (args, cwd, signal) => {
   const process_ = Bun.spawn([Bun.which("node") ?? process.execPath, binary(), ...args], {
     cwd,
     env: { ...process.env, OPENSPEC_TELEMETRY: "0", DO_NOT_TRACK: "1", NO_COLOR: "1" },
     stdout: "pipe",
     stderr: "pipe",
+    // Kills the process on timeout and when the caller is interrupted.
+    timeout: RUN_TIMEOUT_MS,
+    killSignal: "SIGKILL",
+    signal,
   })
   const [stdout, stderr, code] = await Promise.all([
     new Response(process_.stdout).text(),
@@ -107,12 +115,13 @@ export async function archive(input: {
   spec: string
   generator: Generator
   runner?: Runner
+  signal?: AbortSignal
 }): Promise<Result> {
   const runner = input.runner ?? run
   const vault = HiveMemoryVault.paths(input.root).vault
   const attempt = async (feedback?: string) => {
-    const id = await write(input.root, await input.generator.generate({ spec: input.spec, feedback }))
-    const validation = await runner(["validate", id, "--strict", "--json", "--no-interactive"], vault)
+    const id = await write(input.root, await input.generator.generate({ spec: input.spec, feedback }, input.signal))
+    const validation = await runner(["validate", id, "--strict", "--json", "--no-interactive"], vault, input.signal)
     return { id, validation, errors: errorsOf(validation) }
   }
 
@@ -122,6 +131,7 @@ export async function archive(input: {
   const archived = await runner(
     ["archive", second.id, "-y", ...(skip ? ["--skip-specs", "--no-validate"] : []), "--json"],
     vault,
+    input.signal,
   )
   if (archived.code !== 0)
     return { status: "failed", id: second.id, message: `openspec archive failed: ${trim(archived.stderr || archived.stdout)}` }
@@ -140,14 +150,12 @@ function errorsOf(run: Run) {
 const trim = (text: string) => (text.length > 4_000 ? text.slice(0, 4_000) + "..." : text)
 
 function archivedPath(vault: string, stdout: string) {
-  try {
-    const parsed: unknown = JSON.parse(stdout)
-    const value = (parsed as { archive?: { path?: unknown } }).archive?.path
-    return typeof value === "string" ? path.relative(vault, value).split(path.sep).join("/") : undefined
-  } catch {
-    return undefined
-  }
+  const parsed = Option.getOrUndefined(decodeJson(stdout))
+  const value = (parsed as { archive?: { path?: unknown } } | undefined)?.archive?.path
+  return typeof value === "string" ? path.relative(vault, value).split(path.sep).join("/") : undefined
 }
+
+const decodeJson = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Unknown))
 
 export const PROMPT = `You convert a project specification into an OpenSpec change. Reply with ONLY one JSON object, no code fence and no commentary, of the shape:
 {"id": "<kebab-case change id>", "proposal": "<proposal.md>", "design": "<design.md, may be empty>", "tasks": "<tasks.md>", "specs": [{"capability": "<kebab-case capability>", "content": "<spec.md delta>"}]}
