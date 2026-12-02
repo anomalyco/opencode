@@ -2462,6 +2462,44 @@ describe("SessionDoorbell", () => {
     }),
   )
 
+  it.effect("prompting an archived Session rings and drains its doorbell while it stays archived", () =>
+    Effect.gen(function* () {
+      const database = yield* Database.Service
+      const bus = yield* Bus.Service
+      const inbox = yield* SessionInbox.Service
+      const sessionID = Session.ID.make("ses_archived_prompt")
+      yield* seedSessions(database, [sessionID])
+      yield* bus.publish(SessionEvent.Archived, { sessionID })
+      const drains: Array<SessionInbox.Promotable | undefined> = []
+      const context = yield* buildExecution(yield* Scope.fork(yield* Effect.scope), (input) =>
+        Effect.sync(() => void drains.push(input.promotable)),
+      )
+      const execution = Context.get(context, SessionExecution.Service)
+      // What `Session.prompt` does with the default `resume`: admit with an input wake, then poke.
+      yield* inbox
+        .admit({
+          id: SessionMessage.ID.create(),
+          sessionID,
+          item: { type: "synthetic", delivery: "steer", payload: SessionInbox.SyntheticPayload.make({ text: "hi" }) },
+          wake: "input",
+        })
+        .pipe(Effect.orDie)
+      expect(yield* doorbell(database, sessionID)).toBe("input")
+      expect(yield* SessionDoorbell.listRinging(database.db)).toContain(sessionID)
+      yield* execution.poke(sessionID)
+      yield* execution.awaitIdle(sessionID)
+      expect(drains).toEqual(["input"])
+      expect(yield* doorbell(database, sessionID)).toBeNull()
+      const row = yield* database.db
+        .select({ archived: SessionTable.time_archived })
+        .from(SessionTable)
+        .where(eq(SessionTable.id, sessionID))
+        .get()
+        .pipe(Effect.orDie)
+      expect(row?.archived).toEqual(expect.any(Number))
+    }),
+  )
+
   it.effect("an idle Session stopped between admission and its poke stays stopped", () =>
     Effect.gen(function* () {
       const database = yield* Database.Service

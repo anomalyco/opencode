@@ -34,8 +34,7 @@ type DatabaseService = Database.Interface["db"]
 
 const pinned = { time_updated: sql`${SessionTable.time_updated}` }
 
-const muted = (sessionID: SessionSchema.ID) =>
-  and(eq(SessionTable.id, sessionID), isNull(SessionTable.revert), isNull(SessionTable.time_archived))
+const muted = (sessionID: SessionSchema.ID) => and(eq(SessionTable.id, sessionID), isNull(SessionTable.revert))
 
 /**
  * Records work that needs a drain. "input" subsumes "steer". A reverted Session may ring: the
@@ -48,11 +47,11 @@ export const ring = (db: DatabaseService, sessionID: SessionSchema.ID, scope: Pr
       doorbell: scope === "input" ? "input" : sql`coalesce(${SessionTable.doorbell}, 'steer')`,
       ...pinned,
     })
-    .where(and(eq(SessionTable.id, sessionID), isNull(SessionTable.time_archived)))
+    .where(eq(SessionTable.id, sessionID))
     .run()
     .pipe(Effect.orDie, Effect.asVoid)
 
-/** The doorbell's scope, without taking it. Muted while reverted or archived. */
+/** The doorbell's scope, without taking it. Muted while reverted. */
 export const peek = (db: DatabaseService, sessionID: SessionSchema.ID) =>
   db
     .select({ doorbell: SessionTable.doorbell })
@@ -74,24 +73,23 @@ export const take = Effect.fnUntraced(function* (db: DatabaseService, sessionID:
 
 /**
  * Moves the doorbell into a claim: sets `time_suspended` when unclaimed and takes the doorbell,
- * atomically with `Execution.Started`. Returns whether a claim already existed and the scope taken.
+ * atomically with `Execution.Started`. Returns the scope taken. An unforced start that takes nothing
+ * claims nothing: it was silenced and rolls back.
  */
-export const claimAndTake = Effect.fnUntraced(function* (db: DatabaseService, sessionID: SessionSchema.ID) {
-  const row = yield* db
-    .select({ claimed: SessionTable.time_suspended })
-    .from(SessionTable)
-    .where(eq(SessionTable.id, sessionID))
-    .get()
-    .pipe(Effect.orDie)
+export const claimAndTake = Effect.fnUntraced(function* (
+  db: DatabaseService,
+  sessionID: SessionSchema.ID,
+  force: boolean,
+) {
   const taken = yield* take(db, sessionID)
-  if (row && row.claimed === null)
-    yield* db
-      .update(SessionTable)
-      .set({ time_suspended: Date.now(), ...pinned })
-      .where(and(eq(SessionTable.id, sessionID), isNull(SessionTable.time_suspended)))
-      .run()
-      .pipe(Effect.orDie)
-  return { claimed: row !== undefined && row.claimed !== null, taken }
+  if (!force && taken === undefined) return undefined
+  yield* db
+    .update(SessionTable)
+    .set({ time_suspended: Date.now(), ...pinned })
+    .where(and(eq(SessionTable.id, sessionID), isNull(SessionTable.time_suspended)))
+    .run()
+    .pipe(Effect.orDie)
+  return taken
 })
 
 /** Silences the doorbell. */
@@ -119,14 +117,7 @@ export const listRinging = (db: DatabaseService) =>
   db
     .select({ id: SessionTable.id })
     .from(SessionTable)
-    .where(
-      and(
-        isNotNull(SessionTable.doorbell),
-        isNull(SessionTable.time_suspended),
-        isNull(SessionTable.revert),
-        isNull(SessionTable.time_archived),
-      ),
-    )
+    .where(and(isNotNull(SessionTable.doorbell), isNull(SessionTable.time_suspended), isNull(SessionTable.revert)))
     .all()
     .pipe(
       Effect.orDie,

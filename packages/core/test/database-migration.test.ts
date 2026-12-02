@@ -249,7 +249,7 @@ describe("DatabaseMigration", () => {
     )
   })
 
-  test("moves wake_on_restart marks to doorbells on live, unreverted sessions", async () => {
+  test("moves wake_on_restart marks to doorbells on unreverted sessions", async () => {
     await run(
       Effect.gen(function* () {
         const db = yield* makeDb
@@ -280,7 +280,7 @@ describe("DatabaseMigration", () => {
           { id: "ses_marked", doorbell: "steer", time_updated: 10 },
           { id: "ses_unmarked", doorbell: null, time_updated: 20 },
           { id: "ses_reverted", doorbell: null, time_updated: 30 },
-          { id: "ses_archived", doorbell: null, time_updated: 40 },
+          { id: "ses_archived", doorbell: "steer", time_updated: 40 },
         ])
         expect(
           (yield* db.all<{ name: string }>(sql`SELECT name FROM pragma_table_info('session_inbox')`)).map(

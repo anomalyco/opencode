@@ -116,7 +116,7 @@ export const layer = Layer.effect(
             box.scope = "input"
             return
           }
-          const { taken } = yield* SessionDoorbell.claimAndTake(db, sessionID)
+          const taken = yield* SessionDoorbell.claimAndTake(db, sessionID, force)
           if (!force && taken === undefined) return yield* Effect.fail(new Silenced())
           box.scope = force || taken === undefined ? "input" : taken
         }),
