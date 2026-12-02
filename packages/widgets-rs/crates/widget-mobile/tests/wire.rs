@@ -604,6 +604,36 @@ fn programs_of_another_protocol_dont_run() {
 }
 
 #[test]
+fn a_failures_message_as_reported_has_no_stack() {
+    // The reason ends with the stack in the whole program's positions (P2 is line 1); what the app shows and reports
+    // is the head, its place in the line and column.
+    let e = run_bytes(
+        "function f() {\n  throw new RangeError(\"boom\")\n}\nf()\nreturn {}",
+        RunOptions::default(),
+    )
+    .unwrap_err();
+    let PsychoScriptError::Runtime {
+        reason,
+        line,
+        column,
+        ..
+    } = e
+    else {
+        panic!("{e:?}")
+    };
+    assert_eq!(
+        reason,
+        "RangeError: boom\n    at f (<program>:3:9)\n    at <program>:5:1"
+    );
+    let message = widget_mobile::widget_failure_message(reason);
+    assert!(!message.contains("\n    at "), "{message}");
+    assert_eq!(
+        (message.as_str(), line, column),
+        ("RangeError: boom", Some(3), Some(9))
+    );
+}
+
+#[test]
 fn functions_where_none_may_go_fail_the_call_with_the_runtimes_type_error() {
     for (source, label, arg) in [
         (

@@ -60,6 +60,20 @@ pub const OLDER: &str =
 /// A program built for a newer protocol: a client error, not reported.
 pub const NEWER: &str = "This widget needs a newer version of this app";
 
+/// A failure's message as a widget shows and reports it (`widgets.md`, Failures): without the stack PsychoScript ends
+/// it with (`\n    at …` lines, in the whole program's positions); the line and column, made template-relative, say
+/// where.
+pub fn failure_message(reason: &str) -> &str {
+    let mut end = reason.len();
+    while let Some(at) = reason[..end].rfind('\n') {
+        if !reason[at + 1..end].starts_with("    at ") {
+            break;
+        }
+        end = at;
+    }
+    &reason[..end]
+}
+
 /// The protocol a program was built for: its first line's `const __widget_protocol = <n>`, else 1.
 pub fn protocol(program: &str) -> u32 {
     let line = program.split('\n').next().unwrap_or("");

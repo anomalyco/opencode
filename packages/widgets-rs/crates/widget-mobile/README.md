@@ -72,6 +72,8 @@ of 202 (`widget_wire::MAX_VALUE_DEPTH`). Restore a widget run with the widget en
   it can't write (an unknown post type) is `InvalidDataValue`, an invalid post (`invalid post: ...`). widget-wire's
   `InvalidGpu` (`gpu`) is a GPU batch post `encode_post` can't write; this encoder hands batches to the run's GPU
   instead, where their errors stop canvases.
+- **Messages:** a run's failure `reason` ends with its stack (`\n    at …` lines, in the whole program's positions).
+  Show and report `widgetFailureMessage(reason)` (`widget_wire::failure_message`), the message without it, with the error's line and column made template-relative (`widgets.md`, Failures).
 
 ## ShaderCanvas
 

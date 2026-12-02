@@ -21,4 +21,12 @@ pub use encoder::widget_encoder;
 pub use hooks::gpu_record_batches;
 pub use shader::ShaderCanvas;
 
+/// A failure's `reason` as the app shows it and sends it with `report` (`widget_wire::failure_message`): without the
+/// stack it ends with, whose positions are the whole program's. The error's line and column, the prelude's lines
+/// subtracted, say where.
+#[uniffi::export]
+pub fn widget_failure_message(reason: String) -> String {
+    widget_wire::failure_message(&reason).to_owned()
+}
+
 uniffi::setup_scaffolding!("widget_mobile");
