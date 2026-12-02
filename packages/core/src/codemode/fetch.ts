@@ -79,10 +79,11 @@ const fetch = (input: string | URL, given: Init = {}) =>
             Effect.fail(new Error(`The user rejected fetching ${next}: ${error.feedback}`)),
           ),
         )
-    const signal = AbortSignal.any([execution.signal, AbortSignal.timeout(TIMEOUT_MS)])
     let target = url
     let request = init
     for (let redirects = 0; ; redirects++) {
+      // Fresh timeout per hop so time spent waiting on a redirect approval prompt does not time out the fetch.
+      const signal = AbortSignal.any([execution.signal, AbortSignal.timeout(TIMEOUT_MS)])
       const response = yield* Effect.tryPromise({
         try: () => globalThis.fetch(target, { ...request, redirect: "manual", signal }),
         catch: (error) => error,

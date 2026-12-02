@@ -890,6 +890,8 @@ describe("WebFetchTool registration", () => {
       expect(request.save).toBeUndefined()
       expect(requests.map((entry) => entry.url)).toEqual([start])
 
+      // Waiting longer than the request timeout for approval must not time out the fetch.
+      yield* TestClock.adjust(Duration.seconds(WebFetchTool.DEFAULT_TIMEOUT_SECONDS + 1))
       yield* permissions.reply({ requestID: request.id, reply: "once" })
       expect(yield* Fiber.join(fiber)).toMatchObject({
         status: "completed",

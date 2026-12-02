@@ -2,7 +2,7 @@ export * as WebFetchTool from "./webfetch.js"
 
 import type { Context } from "@opencode/plugin/effect/plugin"
 import { ToolFailure } from "@opencode/ai/effect"
-import { Duration, Effect, Schema } from "effect"
+import { Clock, Duration, Effect, Schema } from "effect"
 import { FetchHttpClient, HttpClient, HttpClientError, HttpClientRequest, HttpClientResponse } from "effect/http"
 import { Parser } from "htmlparser2"
 import { Mime } from "../../mime.js"
@@ -75,17 +75,44 @@ const assertHttpUrl = (url: URL) => {
 export const MAX_REDIRECTS = 10
 const redirectStatuses = new Set([301, 302, 303, 307, 308])
 
+type Timed = <A, E, R>(effect: Effect.Effect<A, E, R>) => Effect.Effect<A, E | Error, R>
+
+const timeoutBudget = (seconds: number): Timed => {
+  let remaining = Duration.toMillis(Duration.seconds(seconds))
+  return (effect) =>
+    Effect.gen(function* () {
+      if (remaining <= 0) return yield* Effect.fail(new Error("Request timed out"))
+      const started = yield* Clock.currentTimeMillis
+      return yield* effect.pipe(
+        Effect.timeoutOrElse({
+          duration: Duration.millis(remaining),
+          orElse: () => Effect.fail(new Error("Request timed out")),
+        }),
+        Effect.ensuring(
+          Effect.gen(function* () {
+            const elapsed = (yield* Clock.currentTimeMillis) - started
+            remaining = Math.max(0, remaining - elapsed)
+          }),
+        ),
+      )
+    })
+}
+
 // Follows redirects here instead of in fetch so each new URL is checked against the permission rules first.
 const execute = (
   http: HttpClient.HttpClient,
   check: (url: string) => Effect.Effect<void, Error>,
+  timed: Timed,
   url: string,
   format: Format,
   userAgent = openCodeUserAgent,
   redirects = 0,
 ): Effect.Effect<HttpClientResponse.HttpClientResponse, Error> =>
-  http.execute(request(url, format, userAgent)).pipe(
-    Effect.provideService(FetchHttpClient.RequestInit, { redirect: "manual" }),
+  timed(
+    http
+      .execute(request(url, format, userAgent))
+      .pipe(Effect.provideService(FetchHttpClient.RequestInit, { redirect: "manual" })),
+  ).pipe(
     Effect.flatMap((response) => {
       const location = response.headers.location
       if (!redirectStatuses.has(response.status) || !location) return HttpClientResponse.filterStatusOk(response)
@@ -101,7 +128,7 @@ const execute = (
           catch: (error) => (error instanceof Error ? error : new Error(String(error))),
         })
         yield* check(next)
-        return yield* execute(http, check, next, format, userAgent, redirects + 1)
+        return yield* execute(http, check, timed, next, format, userAgent, redirects + 1)
       })
     }),
   )
@@ -155,31 +182,25 @@ export const Plugin = {
                 ...Permission.invocation(context),
               })
 
-              const { body, contentType } = yield* Effect.gen(function* () {
-                const check = (next: string) =>
-                  permission.assert({
-                    action: name,
-                    resources: [next],
-                    save: Permission.site(next),
-                    metadata: { ...input, url: next },
-                    ...Permission.invocation(context),
-                  })
-                const response = yield* execute(http, check, url, input.format).pipe(
-                  Effect.catchIf(isCloudflareChallenge, () => execute(http, check, url, input.format, "opencode")),
-                )
-                const contentType = response.headers["content-type"] || ""
-                const mime = mimeFrom(contentType)
-                if (isImageAttachment(mime))
-                  return yield* Effect.fail(new Error(`Unsupported fetched image content type: ${mime}`))
-                if (!Mime.isTextual(mime))
-                  return yield* Effect.fail(new Error(`Unsupported fetched file content type: ${mime}`))
-                return { body: yield* collectBody(response), contentType }
-              }).pipe(
-                Effect.timeoutOrElse({
-                  duration: Duration.seconds(input.timeout ?? DEFAULT_TIMEOUT_SECONDS),
-                  orElse: () => Effect.fail(new Error("Request timed out")),
-                }),
+              const timed = timeoutBudget(input.timeout ?? DEFAULT_TIMEOUT_SECONDS)
+              const check = (next: string) =>
+                permission.assert({
+                  action: name,
+                  resources: [next],
+                  save: Permission.site(next),
+                  metadata: { ...input, url: next },
+                  ...Permission.invocation(context),
+                })
+              const response = yield* execute(http, check, timed, url, input.format).pipe(
+                Effect.catchIf(isCloudflareChallenge, () => execute(http, check, timed, url, input.format, "opencode")),
               )
+              const contentType = response.headers["content-type"] || ""
+              const mime = mimeFrom(contentType)
+              if (isImageAttachment(mime))
+                return yield* Effect.fail(new Error(`Unsupported fetched image content type: ${mime}`))
+              if (!Mime.isTextual(mime))
+                return yield* Effect.fail(new Error(`Unsupported fetched file content type: ${mime}`))
+              const body = yield* timed(collectBody(response))
               const content = new TextDecoder().decode(body)
               const output = yield* Effect.try({
                 try: () => convert(content, contentType, input.format),
