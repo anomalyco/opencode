@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { Context, Effect, Schema } from "effect"
+import { Context, Deferred, Effect, Fiber, Option, Schema, Scope } from "effect"
 import { CodeMode, Extension, Host, Tool } from "../src/index.js"
 
 const held: Array<unknown> = []
@@ -637,6 +637,49 @@ describe("Effect globals", () => {
     )
     expect(result).toMatchObject({ ok: true, value: "fetch is not allowed" })
     expect(sent).toEqual([])
+  })
+
+  test("execute and program().run() close their scope on return, throw, timeout, and interruption", async () => {
+    const closed: Array<string> = []
+    const started = Deferred.makeUnsafe<void>()
+    const scoped = Extension.make({
+      name: "scoped",
+      globals: {
+        open: Host.fn(
+          (args) =>
+            Effect.gen(function* () {
+              const name = args[0] as string
+              const scope = yield* Effect.serviceOption(Scope.Scope)
+              if (Option.isSome(scope)) {
+                yield* Scope.addFinalizer(
+                  scope.value,
+                  Effect.sync(() => void closed.push(name)),
+                )
+              }
+              return name
+            }),
+          { type: "async" },
+        ),
+        hang: Host.fn(() => Deferred.succeed(started, undefined).pipe(Effect.andThen(Effect.never)), { type: "async" }),
+      },
+    })
+    const runtime = CodeMode.make({ extensions: [scoped] })
+    const ok = await Effect.runPromise(runtime.execute(`await open("a"); return 1`))
+    expect(ok).toMatchObject({ ok: true, value: 1 })
+    const err = await Effect.runPromise(runtime.execute(`await open("b"); throw new Error("boom")`))
+    expect(err.ok).toBe(false)
+    const prog = await Effect.runPromise(runtime.program(`await open("c"); return 2`).run())
+    expect(prog).toMatchObject({ ok: true, value: 2 })
+
+    const timedOut = await Effect.runPromise(
+      CodeMode.make({ extensions: [scoped], limits: { timeoutMs: 25 } }).execute(`await open("d"); while (true) {}`),
+    )
+    expect(timedOut).toMatchObject({ ok: false, error: { kind: "TimeoutExceeded" } })
+
+    const interrupted = Effect.runFork(runtime.execute(`await open("e"); await hang()`))
+    await Effect.runPromise(Deferred.await(started))
+    await Effect.runPromise(Fiber.interrupt(interrupted))
+    expect(closed).toEqual(["a", "b", "c", "d", "e"])
   })
 })
 

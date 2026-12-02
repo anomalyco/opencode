@@ -12,6 +12,7 @@ import { makeGlobalNode, makeLocationNode } from "@opencode/util/effect/app-node
 import { filesystem } from "@opencode/util/effect/app-node-platform"
 import { Database } from "@opencode/core/database/database"
 import { Bus } from "@opencode/core/bus"
+import { CodeModeAgents } from "@opencode/core/codemode/agents"
 import { CodeModeCatalog } from "@opencode/core/codemode/catalog"
 import { CodeModeJob } from "@opencode/core/codemode/job"
 import { CodeModeTool } from "@opencode/core/codemode/tool"
@@ -1723,6 +1724,64 @@ describe("ShellTool", () => {
           // Cancelling stops the command and keeps it, output file included.
           expect((yield* shell.wait(id)).status).toBe("killed")
           expect(yield* shell.list()).toEqual([])
+        }),
+      )
+    }),
+  )
+
+  it.live("still emits a cancelled notice for non-worker sessions torn down via Job.cancelSession", () =>
+    withTempDir((tmp) => {
+      reset()
+      return withSession(tmp.path, (registry) =>
+        Effect.gen(function* () {
+          const bus = yield* Bus.Service
+          const admitted = yield* bus.subscribe(SessionEvent.InboxEnqueued).pipe(
+            Stream.filter((event) => event.data.sessionID === sessionID && event.data.item.type === "synthetic"),
+            Stream.runHead,
+            Effect.forkScoped({ startImmediately: true }),
+          )
+          const result = yield* executeTool(
+            registry,
+            call({ command: progressOverflowCommand(0, "release"), background: true }),
+          )
+          const id = ID.make(String(result.metadata?.shellID))
+          const jobs = yield* Job.Service
+          const shell = yield* Shell.Service
+          yield* jobs.cancelSession(sessionID)
+          expect((yield* shell.wait(id)).status).toBe("killed")
+          const notice = yield* Fiber.join(admitted)
+          expect(notice._tag).toBe("Some")
+          if (notice._tag !== "Some" || notice.value.data.item.type !== "synthetic") return
+          expect(notice.value.data.item.payload.text).toContain("Cancelled")
+          expect(notice.value.data.item.payload.metadata).toMatchObject({ shellID: id, state: "cancelled" })
+        }),
+      )
+    }),
+  )
+
+  it.live("suppresses background cancel notices for worker sessions torn down via Job.cancelSession", () =>
+    withTempDir((tmp) => {
+      reset()
+      return withSession(tmp.path, (registry) =>
+        Effect.gen(function* () {
+          yield* Effect.acquireRelease(
+            Effect.sync(() => CodeModeAgents.openWorker(sessionID)),
+            () => Effect.sync(() => CodeModeAgents.releaseWorker(sessionID)),
+          )
+          const result = yield* executeTool(
+            registry,
+            call({ command: progressOverflowCommand(0, "release"), background: true }),
+          )
+          const id = ID.make(String(result.metadata?.shellID))
+          const jobs = yield* Job.Service
+          const shell = yield* Shell.Service
+          const sessions = yield* Session.Service
+          yield* jobs.cancelSession(sessionID)
+          expect((yield* shell.wait(id)).status).toBe("killed")
+          yield* Effect.yieldNow
+          yield* Effect.yieldNow
+          expect(yield* jobs.pendingBackground).toEqual([])
+          expect(yield* sessions.inbox(sessionID)).toEqual([])
         }),
       )
     }),

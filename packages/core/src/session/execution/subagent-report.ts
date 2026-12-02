@@ -73,9 +73,27 @@ export const make = (deps: Deps) => {
     return undefined
   })
 
+  const hasInactiveWorkerAncestor = Effect.fnUntraced(function* (sessionID: SessionSchema.ID) {
+    const seen = new Set<SessionSchema.ID>()
+    let current: SessionSchema.ID | undefined = sessionID
+    while (current !== undefined && !seen.has(current)) {
+      seen.add(current)
+      if (CodeModeAgents.isStopping(current)) return true
+      const session: SessionSchema.Info | undefined = yield* deps.store.get(current)
+      if (!session) return false
+      if (CodeModeAgents.isClosedWorker(session.id, session.metadata)) return true
+      current = session.parentID
+    }
+    return false
+  })
+
   const deliverReport = Effect.fnUntraced(function* (report: Job.SubagentOutboxReport) {
     const parentID = report.recovery.parentSessionID
-    if (!(yield* deps.store.get(parentID))) {
+    if (
+      !(yield* deps.store.get(parentID)) ||
+      CodeModeAgents.isStopping(report.recovery.childSessionID) ||
+      (yield* hasInactiveWorkerAncestor(parentID))
+    ) {
       yield* deps.jobs.completeBackground(report.notificationID)
       return
     }
@@ -126,7 +144,7 @@ export const make = (deps: Deps) => {
     )
     if (!delivered) return
     const parent = yield* deps.store.get(parentID)
-    if (parent && !parent.revert) yield* deps.wake(parentID)
+    if (parent && !parent.revert && !(yield* hasInactiveWorkerAncestor(parentID))) yield* deps.wake(parentID)
   })
 
   const prepare = Effect.fnUntraced(function* (
@@ -163,7 +181,12 @@ export const make = (deps: Deps) => {
         yield* deps.store.release(sessionID, period?.startedSeq)
         const child = yield* deps.store.get(sessionID)
         const parent = child?.parentID ? yield* deps.store.get(child.parentID) : undefined
-        if (!child?.parentID || !parent) {
+        if (
+          !child?.parentID ||
+          !parent ||
+          CodeModeAgents.isStopping(sessionID) ||
+          (yield* hasInactiveWorkerAncestor(parent.id))
+        ) {
           if (jobState.mode === "background") {
             yield* deps.jobs.deleteBackgroundRow(jobState.notificationID)
             box.postCommit = { type: "cleanup", notificationID: jobState.notificationID }

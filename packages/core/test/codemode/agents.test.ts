@@ -38,13 +38,28 @@ const provide = <A, E>(
 const executeWith = (implementation: CodeModeAgents.Implementation | undefined, code: string) =>
   Effect.runPromise(provide(implementation, runtime.execute(code)))
 
-// No session: the arguments are checked before agent() or llm() look for one.
+// No session: the arguments are checked before agent(), agents.start() or llm() look for one.
 const execute = (code: string) => executeWith(undefined, code)
 
 const output = (schema: unknown) => {
   const result = CodeModeAgents.output(schema)
   if (Result.isFailure(result)) throw new Error(result.failure)
   return result.success
+}
+
+const makeWorker = (
+  id: string,
+  overrides: Partial<CodeModeAgents.Worker> = {},
+  gate?: CodeModeAgents.TurnGate,
+): CodeModeAgents.Worker => {
+  const wrap = gate ?? ((effect) => effect)
+  return {
+    id,
+    ask: (input) => wrap(overrides.ask ? overrides.ask(input) : Effect.succeed("done"), input.retries ?? 0),
+    jobs: overrides.jobs ?? (() => Effect.succeed([])),
+    stop: overrides.stop ?? (() => Effect.void),
+    close: overrides.close ?? (() => Effect.void),
+  }
 }
 
 describe("output and check", () => {
@@ -106,7 +121,7 @@ describe("output and check", () => {
   })
 })
 
-describe("agent() and llm() arguments", () => {
+describe("agent(), agents.start() and llm() arguments", () => {
   const failure = async (code: string) => {
     const result = await execute(code)
     if (result.ok) throw new Error("expected failure")
@@ -119,12 +134,36 @@ describe("agent() and llm() arguments", () => {
     expect(await failure(`await agent("x", { shema: {} })`)).toContain(
       "valid options: agent, model, effort, label, schema, retries",
     )
+    expect(await failure(`await agents.start({ unknown: true })`)).toContain(
+      "valid options: agent, model, effort, label",
+    )
     expect(await failure(`await llm("x", { schema: "string" })`)).toContain("schema must be a JSON Schema object")
     expect(await failure(`await llm("x", { effort: "turbo" })`)).toContain("valid options:")
   })
+
+  test("handle.ask() validates prompt, options, retries, and schema", async () => {
+    const impl: CodeModeAgents.Implementation = {
+      agent: {
+        start: () => Effect.succeed({ childSessionID: "ses_child" }),
+        wait: () => Effect.succeed("done"),
+        cancel: () => Effect.void,
+      },
+      start: () => Effect.succeed(makeWorker("w1")),
+      llm: () => Effect.succeed("done"),
+    }
+    const checkFail = async (code: string) => {
+      const result = await executeWith(impl, `const w = await agents.start()\n${code}`)
+      if (result.ok) throw new Error("expected failure")
+      return result.error.message
+    }
+    expect(await checkFail(`await w.ask("")`)).toContain("non-empty prompt")
+    expect(await checkFail(`await w.ask("x", { bogus: 1 })`)).toContain("valid options: schema, retries")
+    expect(await checkFail(`await w.ask("x", { retries: 4 })`)).toContain("valid options: schema, retries")
+    expect(await checkFail(`await w.ask("x", { schema: "bad" })`)).toContain("schema must be a JSON Schema object")
+  })
 })
 
-describe("agent() and llm() runs", () => {
+describe("agent(), agents.start() and llm() runs", () => {
   const barrier = (size: number) => {
     let entered = 0
     const release = Promise.withResolvers<void>()
@@ -146,6 +185,7 @@ describe("agent() and llm() runs", () => {
 
   const implementation = (overrides: Partial<CodeModeAgents.Implementation>): CodeModeAgents.Implementation => ({
     agent: agent(),
+    start: (input) => Effect.succeed(makeWorker("w1", {}, input.gate)),
     llm: () => Effect.succeed("done"),
     ...overrides,
   })
@@ -180,42 +220,166 @@ describe("agent() and llm() runs", () => {
     expect(result).toMatchObject({ ok: true, value: 101 })
   })
 
-  test("stops starting calls after a usage or rate limit", async () => {
+  test("stops starting calls after a usage or rate limit across agent(), w.ask(), agents.start() and llm()", async () => {
     let calls = 0
     const result = await executeWith(
       implementation({
         agent: agent({
-          start: () =>
-            Effect.suspend(() => {
-              calls++
-              return Effect.fail(new CodeModeAgents.CallError({ message: "rate limited", limit: true }))
-            }),
+          start: () => {
+            calls++
+            return Effect.succeed({ childSessionID: "ses_unexpected" })
+          },
         }),
+        start: (input) =>
+          Effect.succeed(
+            makeWorker(
+              "w_limit",
+              {
+                ask: () =>
+                  Effect.suspend(() => {
+                    calls++
+                    return Effect.fail(new CodeModeAgents.CallError({ message: "rate limited", limit: true }))
+                  }),
+              },
+              input.gate,
+            ),
+          ),
+        llm: () => {
+          calls++
+          return Effect.succeed("unexpected")
+        },
       }),
-      `try { await agent("first", { retries: 3 }) } catch (error) {}\ntry { await agent("second") } catch (error) { return error.message }`,
+      [
+        `const w = await agents.start()`,
+        `try { await w.ask("first", { retries: 3 }) } catch {}`,
+        `const errors = []`,
+        `try { await agent("blocked") } catch (e) { errors.push(e.message) }`,
+        `try { await w.ask("second") } catch (e) { errors.push(e.message) }`,
+        `try { await agents.start() } catch (e) { errors.push(e.message) }`,
+        `try { await llm("third") } catch (e) { errors.push(e.message) }`,
+        `return errors`,
+      ].join("\n"),
     )
     expect(calls).toBe(1)
     expect(result).toMatchObject({
       ok: true,
-      value: "agent() was not started: an earlier call hit a limit (rate limited).",
+      value: [
+        "agent() was not started: an earlier call hit a limit (rate limited).",
+        "agent() was not started: an earlier call hit a limit (rate limited).",
+        "agent() was not started: an earlier call hit a limit (rate limited).",
+        "llm() was not started: an earlier call hit a limit (rate limited).",
+      ],
     })
   })
 
-  test("retries failures that are not limits", async () => {
-    let calls = 0
+  test("retries non-limit failures in llm() and w.ask()", async () => {
+    let llmCalls = 0
+    let askCalls = 0
     const result = await executeWith(
       implementation({
+        start: (input) =>
+          Effect.succeed(
+            makeWorker(
+              "w_retry",
+              {
+                ask: () =>
+                  Effect.suspend(() => {
+                    askCalls++
+                    if (askCalls < 2)
+                      return Effect.fail(new CodeModeAgents.CallError({ message: "transient", limit: false }))
+                    return Effect.succeed("ask-ok")
+                  }),
+              },
+              input.gate,
+            ),
+          ),
         llm: () =>
           Effect.suspend(() => {
-            calls++
-            if (calls < 3) return Effect.fail(new CodeModeAgents.CallError({ message: "temporary", limit: false }))
-            return Effect.succeed("recovered")
+            llmCalls++
+            if (llmCalls < 3) return Effect.fail(new CodeModeAgents.CallError({ message: "temporary", limit: false }))
+            return Effect.succeed("llm-ok")
           }),
       }),
-      `return await llm("task", { retries: 2 })`,
+      `const w = await agents.start()\nreturn [await w.ask("go", { retries: 2 }), await llm("task", { retries: 2 })]`,
     )
-    expect(calls).toBe(3)
-    expect(result).toMatchObject({ ok: true, value: "recovered" })
+    expect(askCalls).toBe(2)
+    expect(llmCalls).toBe(3)
+    expect(result).toMatchObject({ ok: true, value: ["ask-ok", "llm-ok"] })
+  })
+
+  test("exposes id, ask, jobs, stop, close and auto-closes handles on return and error", async () => {
+    const events: Array<string> = []
+    let nextID = 0
+    const impl = implementation({
+      start: (input) =>
+        Effect.sync(() => {
+          const id = `w_${++nextID}`
+          return makeWorker(
+            id,
+            {
+              ask: (askInput) => Effect.succeed(`${id}:${askInput.message}`),
+              jobs: () =>
+                Effect.succeed([
+                  { id: "sh_1", kind: "shell", title: "sleep 1", command: "sleep 1", status: "running", startedAt: 10 },
+                  { id: "cm_1", kind: "codemode", title: "Code Mode script", status: "running", startedAt: 20 },
+                ]),
+              stop: () => Effect.sync(() => void events.push(`stop:${id}`)),
+              close: () => Effect.sync(() => void events.push(`close:${id}`)),
+            },
+            input.gate,
+          )
+        }),
+    })
+    const ok = await executeWith(
+      impl,
+      [
+        `const w = await agents.start({ label: "worker" })`,
+        `const reply = await w.ask("hello")`,
+        `const running = await w.jobs()`,
+        `await w.stop()`,
+        `return { id: w.id, reply, running }`,
+      ].join("\n"),
+    )
+    expect(ok).toMatchObject({
+      ok: true,
+      value: {
+        id: "w_1",
+        reply: "w_1:hello",
+        running: [
+          { id: "sh_1", kind: "shell", title: "sleep 1", command: "sleep 1", status: "running", startedAt: 10 },
+          { id: "cm_1", kind: "codemode", title: "Code Mode script", status: "running", startedAt: 20 },
+        ],
+      },
+    })
+    const failed = await executeWith(impl, `await agents.start()\nthrow new Error("boom")`)
+    expect(failed.ok).toBe(false)
+    expect(events).toEqual(["stop:w_1", "close:w_1", "close:w_2"])
+  })
+})
+
+describe("instructions", () => {
+  test("hides agent() and agents.start() when subagent spawning is denied", async () => {
+    const full = await Effect.runPromise(CodeModeAgents.instructions(true, true)[0]!.read)
+    const llmOnly = await Effect.runPromise(CodeModeAgents.instructions(true, false)[0]!.read)
+    expect(typeof full === "string" && full).toContain("agents.start(")
+    expect(typeof full === "string" && full).toContain("Handles close automatically when `execute` returns")
+    expect(typeof llmOnly === "string" && llmOnly).toContain("llm(")
+    expect(typeof llmOnly === "string" && llmOnly).not.toContain("agents.start(")
+    expect(typeof llmOnly === "string" && llmOnly).not.toContain("await agent(")
+  })
+})
+
+describe("sessionMarker and isClosedWorker", () => {
+  test("keys closed state strictly on durable closed: true rather than openWorkers membership", () => {
+    const id = "ses_worker_marker"
+    const unclosed = { [CodeModeAgents.METADATA_KEY]: { childID: id, structured: false } }
+    const closed = { [CodeModeAgents.METADATA_KEY]: { childID: id, structured: false, closed: true } }
+
+    expect(CodeModeAgents.sessionMarker(id, unclosed)).toEqual({ childID: id, structured: false })
+    expect(CodeModeAgents.sessionMarker(id, closed)).toEqual({ childID: id, structured: false, closed: true })
+    expect(CodeModeAgents.isClosedWorker(id, unclosed)).toBe(false)
+    expect(CodeModeAgents.isClosedWorker(id, closed)).toBe(true)
+    expect(CodeModeAgents.isClosedWorker("ses_other", closed)).toBe(false)
   })
 })
 
@@ -265,6 +429,7 @@ describe("durable agent() and idempotent llm()", () => {
 
   const implementationWith = (overrides: Partial<CodeModeAgents.Implementation>): CodeModeAgents.Implementation => ({
     agent: agent(),
+    start: (input) => Effect.succeed(makeWorker("w1", {}, input.gate)),
     llm: () => Effect.succeed("done"),
     ...overrides,
   })
