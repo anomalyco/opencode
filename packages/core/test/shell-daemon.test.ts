@@ -342,7 +342,7 @@ describe("Shell on the process daemon", () => {
     }),
   )
 
-  it.live("forgets a command in the daemon before deleting its file, on remove and on eviction", () =>
+  it.live("forgets a command in the daemon before deleting its file on remove, and keeps the file on eviction", () =>
     Effect.gen(function* () {
       const env = yield* daemonShells()
       yield* env.withShell(env.directory, (shell) =>
@@ -364,11 +364,10 @@ describe("Shell on the process daemon", () => {
               return info
             }),
           )
-          // Waiters resolve before retention runs, which forgets the process and then deletes its file.
-          yield* until(() => !existsSync(finished[0]!.file))
+          // Waiters resolve before retention runs, which forgets the process but keeps its file.
+          yield* until(() => !env.daemon.processes.some((process) => process.id === 2))
           expect(yield* shell.get(finished[0]!.id).pipe(Effect.flip)).toBeInstanceOf(Shell.NotFoundError)
-          expect(existsSync(finished[0]!.file)).toBe(false)
-          expect(env.daemon.processes.map((process) => process.id)).not.toContain(2)
+          expect(existsSync(finished[0]!.file)).toBe(true)
           expect(existsSync(finished[1]!.file)).toBe(true)
         }),
       )
