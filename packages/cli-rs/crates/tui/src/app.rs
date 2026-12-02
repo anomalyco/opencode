@@ -665,6 +665,7 @@ pub fn mount_with(app: &App, deps: Deps, args: Args) -> Rc<Tui> {
     }
     crate::features::highlights::install(&tui, deps.continue_);
     crate::features::devtools::mount(&tui, &shell);
+    crate::media::install(&tui);
     crate::features::startup::run(&tui, deps.continue_);
     tui
 }
