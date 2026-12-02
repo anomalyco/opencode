@@ -55,16 +55,44 @@ function WeightToggle(props: { value: WeightFilter; onChange: (value: WeightFilt
   )
 }
 
+// Under the table: the weights filter, which is also the bars' legend, and Show all past the top ten.
+function RankFooter(props: {
+  weight: WeightFilter
+  onWeight: (value: WeightFilter) => void
+  label: string
+  total: number
+  expanded: boolean
+  onExpand: (value: boolean) => void
+}) {
+  return (
+    <div data-slot="rank-footer">
+      <WeightToggle value={props.weight} onChange={props.onWeight} label={props.label} />
+      <Show when={props.total > rankLimit}>
+        <button
+          type="button"
+          data-slot="rank-more"
+          aria-expanded={props.expanded}
+          onClick={() => props.onExpand(!props.expanded)}
+        >
+          {props.expanded ? `Show top ${rankLimit}` : `Show all ${props.total}`}
+        </button>
+      </Show>
+    </div>
+  )
+}
+
 export function BenchmarksSection(props: { series: BenchmarkSeries[]; catalogLabs: readonly string[] }) {
   const language = useLanguage()
   const i18n = useI18n()
   const [selectedId, setSelectedId] = createSignal<BenchmarkId>(props.series[0]?.id ?? "swe-bench-pro")
   const [weight, setWeight] = createSignal<WeightFilter>("all")
+  const [expanded, setExpanded] = createSignal(false)
   const [activeIndex, setActiveIndex] = createSignal(0)
 
   const currentSeries = createMemo(() => props.series.find((item) => item.id === selectedId()) ?? props.series[0])
 
-  const rows = createMemo(() => filterWeights(currentSeries()?.entries ?? [], weight()).slice(0, rankLimit))
+  const ranked = createMemo(() => filterWeights(currentSeries()?.entries ?? [], weight()))
+  const rows = createMemo(() => (expanded() ? ranked() : ranked().slice(0, rankLimit)))
 
   return (
     <section id="benchmarks" data-section="benchmarks">
@@ -79,31 +107,21 @@ export function BenchmarksSection(props: { series: BenchmarkSeries[]; catalogLab
           />
         }
         action={
-          <div data-slot="rank-controls">
-            <Show when={props.series.length > 0}>
-              <label data-component="rank-select">
-                <span data-slot="visually-hidden">Benchmark</span>
-                <select
-                  aria-label="Benchmark"
-                  value={currentSeries()?.id ?? ""}
-                  onChange={(event) => {
-                    setSelectedId(event.currentTarget.value as BenchmarkId)
-                    setActiveIndex(0)
-                  }}
-                >
-                  <For each={props.series}>{(item) => <option value={item.id}>{item.label}</option>}</For>
-                </select>
-              </label>
-            </Show>
-            <WeightToggle
-              value={weight()}
-              onChange={(value) => {
-                setWeight(value)
-                setActiveIndex(0)
-              }}
-              label="Filter benchmark models by weights"
-            />
-          </div>
+          <Show when={props.series.length > 0}>
+            <label data-component="rank-select">
+              <span data-slot="visually-hidden">Benchmark</span>
+              <select
+                aria-label="Benchmark"
+                value={currentSeries()?.id ?? ""}
+                onChange={(event) => {
+                  setSelectedId(event.currentTarget.value as BenchmarkId)
+                  setActiveIndex(0)
+                }}
+              >
+                <For each={props.series}>{(item) => <option value={item.id}>{item.label}</option>}</For>
+              </select>
+            </label>
+          </Show>
         }
       />
 
@@ -183,6 +201,17 @@ export function BenchmarksSection(props: { series: BenchmarkSeries[]; catalogLab
           </tbody>
         </table>
       </Show>
+      <RankFooter
+        weight={weight()}
+        onWeight={(value) => {
+          setWeight(value)
+          setActiveIndex(0)
+        }}
+        label="Filter benchmark models by weights"
+        total={ranked().length}
+        expanded={expanded()}
+        onExpand={setExpanded}
+      />
     </section>
   )
 }
@@ -192,9 +221,11 @@ export function ModelSpeedSection(props: { data: HomeSpeedEntry[] }) {
   const i18n = useI18n()
   const [metric, setMetric] = createSignal<SpeedMetric>("tps")
   const [weight, setWeight] = createSignal<WeightFilter>("all")
+  const [expanded, setExpanded] = createSignal(false)
   const [activeIndex, setActiveIndex] = createSignal(0)
 
-  const rows = createMemo(() => speedRanking(props.data, metric(), weight()).slice(0, rankLimit))
+  const ranked = createMemo(() => speedRanking(props.data, metric(), weight()))
+  const rows = createMemo(() => (expanded() ? ranked() : ranked().slice(0, rankLimit)))
 
   const maxValue = createMemo(() => {
     const items = rows()
@@ -217,39 +248,29 @@ export function ModelSpeedSection(props: { data: HomeSpeedEntry[] }) {
           />
         }
         action={
-          <div data-slot="rank-controls">
-            <div data-component="usage-filter" data-variant="range" role="group" aria-label="Speed metric">
-              <button
-                type="button"
-                data-active={metric() === "tps" ? "true" : undefined}
-                aria-pressed={metric() === "tps"}
-                onClick={() => {
-                  setMetric("tps")
-                  setActiveIndex(0)
-                }}
-              >
-                TOK/S
-              </button>
-              <button
-                type="button"
-                data-active={metric() === "ttft" ? "true" : undefined}
-                aria-pressed={metric() === "ttft"}
-                onClick={() => {
-                  setMetric("ttft")
-                  setActiveIndex(0)
-                }}
-              >
-                TTFT
-              </button>
-            </div>
-            <WeightToggle
-              value={weight()}
-              onChange={(value) => {
-                setWeight(value)
+          <div data-component="usage-filter" data-variant="range" role="group" aria-label="Speed metric">
+            <button
+              type="button"
+              data-active={metric() === "tps" ? "true" : undefined}
+              aria-pressed={metric() === "tps"}
+              onClick={() => {
+                setMetric("tps")
                 setActiveIndex(0)
               }}
-              label="Filter speed models by weights"
-            />
+            >
+              TOK/S
+            </button>
+            <button
+              type="button"
+              data-active={metric() === "ttft" ? "true" : undefined}
+              aria-pressed={metric() === "ttft"}
+              onClick={() => {
+                setMetric("ttft")
+                setActiveIndex(0)
+              }}
+            >
+              TTFT
+            </button>
           </div>
         }
       />
@@ -330,6 +351,17 @@ export function ModelSpeedSection(props: { data: HomeSpeedEntry[] }) {
           </tbody>
         </table>
       </Show>
+      <RankFooter
+        weight={weight()}
+        onWeight={(value) => {
+          setWeight(value)
+          setActiveIndex(0)
+        }}
+        label="Filter speed models by weights"
+        total={ranked().length}
+        expanded={expanded()}
+        onExpand={setExpanded}
+      />
     </section>
   )
 }

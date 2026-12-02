@@ -7649,51 +7649,43 @@ body {
   --rank-proprietary: #6b8fff;
 }
 
-/* Benchmarks and Model Speed have more controls than the other sections. Where they don't fit beside the title, they
-   wrap under it, still at the right, rather than squeeze the title into a narrow column. */
-@media (min-width: 48rem) {
-  [data-page="stats"]
-    :is([data-section="benchmarks"], [data-section="model-speed"])
-    > [data-slot="section-heading-row"] {
-    flex-wrap: wrap;
-    row-gap: 0;
-  }
-
-  [data-page="stats"]
-    :is([data-section="benchmarks"], [data-section="model-speed"])
-    > [data-slot="section-heading-row"]
-    > h2 {
-    flex: 1 1 32rem;
-  }
-
-  [data-page="stats"]
-    :is([data-section="benchmarks"], [data-section="model-speed"])
-    > [data-slot="section-heading-row"]
-    > [data-slot="section-actions"] {
-    margin-inline-start: auto;
-  }
-}
-
-/* On phones, where the controls take two rows, Share sits level with the first. */
-@media (max-width: 47.999rem) {
-  [data-page="stats"] :is([data-section="benchmarks"], [data-section="model-speed"]) [data-slot="section-actions"] {
-    align-items: flex-start;
-  }
-}
-
-[data-page="stats"] [data-slot="rank-controls"] {
+/* Under the Benchmarks and Model Speed tables: the weights filter, doubling as the bars' legend, and Show all, a
+   neutral button like Share that outranks the page's reset for buttons in [data-component="content"]. */
+[data-page="stats"] [data-slot="rank-footer"] {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  justify-content: flex-end;
-  gap: 8px;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 16px;
 }
 
-[data-page="stats"] [data-slot="rank-controls"] button {
+[data-page="stats"] [data-slot="rank-footer"] button {
   display: inline-flex;
   align-items: center;
   gap: 6px;
   white-space: nowrap;
+}
+
+[data-page="stats"] [data-slot="rank-footer"] button[data-slot="rank-more"] {
+  height: 28px;
+  padding: 0 10px;
+  font: inherit;
+  font-size: 13px;
+  color: var(--stats-muted);
+  background: var(--stats-layer);
+  border: 1px solid var(--stats-line);
+  border-radius: 0;
+  cursor: pointer;
+}
+
+[data-page="stats"] [data-slot="rank-footer"] button[data-slot="rank-more"]:hover {
+  color: var(--stats-text);
+}
+
+[data-page="stats"] [data-slot="rank-footer"] button[data-slot="rank-more"]:focus-visible {
+  outline: 2px solid var(--stats-accent);
+  outline-offset: 2px;
 }
 
 [data-page="stats"] [data-slot="rank-swatch"] {
@@ -7898,10 +7890,6 @@ body {
 @media (max-width: 720px) {
   [data-page="stats"] :is([data-section="benchmarks"], [data-section="model-speed"]) {
     padding: 56px 16px;
-  }
-
-  [data-page="stats"] [data-slot="rank-controls"] {
-    justify-content: flex-start;
   }
 
   [data-page="stats"] [data-slot="rank-heading"],
