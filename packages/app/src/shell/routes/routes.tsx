@@ -5,6 +5,7 @@ import { AutomationSourceProvider } from "@/automations/source"
 import { Home } from "@/home/route"
 import { ServerProvider } from "@/runtime/server/current"
 import { useLanguage } from "@/runtime/i18n/language"
+import { usePluginServers } from "@/runtime/plugin/servers"
 import { useGlobal } from "@/runtime/server/runtime"
 import { ServerConnection, useServers } from "@/runtime/server/registry"
 import { isServerUnauthorized } from "@/runtime/server/health-machine"
@@ -91,8 +92,10 @@ export function AppRoutes() {
 }
 
 function TargetServerRoute(props: ParentProps) {
-  const params = useParams<{ serverKey: string }>()
+  const params = useParams<{ serverKey: string; id: string }>()
   const global = useGlobal()
+  const plugins = usePluginServers()
+  const tabs = useTabs()
   const language = useLanguage()
   const navigate = useNavigate()
   const key = createMemo(() => requireServerKey(params.serverKey))
@@ -106,7 +109,14 @@ function TargetServerRoute(props: ParentProps) {
       fallback={
         <SessionRouteFrame padded>
           <SessionPanelFrame raised>
-            <ServerUnavailableNotice server={key()}>
+            <ServerUnavailableNotice
+              server={plugins.entry(key())?.entry.name ?? key()}
+              onClose={
+                tabs.sessionTab(key(), params.id)
+                  ? () => tabs.removeSessionTab({ server: key(), sessionId: params.id })
+                  : undefined
+              }
+            >
               <Button onClick={() => navigate("/")}>{language.t("home.title")}</Button>
             </ServerUnavailableNotice>
           </SessionPanelFrame>

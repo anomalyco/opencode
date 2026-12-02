@@ -1,6 +1,17 @@
 import { base64Encode } from "@opencode/util/encode"
 import { expect, test, type Locator } from "@playwright/test"
-import { NO_PROVIDER, REMOTE_SERVER, SERVER, holdRoute, project, provider, session } from "../utils/app"
+import {
+  NO_PROVIDER,
+  REMOTE_SERVER,
+  SERVER,
+  holdRoute,
+  project,
+  provider,
+  seed,
+  session,
+  sessionHref,
+  tabKey,
+} from "../utils/app"
 import { mockOpenCodeServer, mockServers } from "../utils/mock-server"
 import { expectSessionTitle } from "../utils/waits"
 
@@ -234,6 +245,39 @@ test("SSH asks for the account password after a rejected key passphrase", async 
   await dialog.getByRole("button", { name: "Continue", exact: true }).click()
   await expect(dialog).toHaveCount(0)
   await expect(settings.getByRole("region", { name: "key-fallback", exact: true })).toBeVisible()
+})
+
+test("a restored tab for a stopped WSL server shows its name and can be closed", async ({ page }) => {
+  const local = session({ id: "ses_wsl_restore", directory: "/repo", title: "Local session" })
+  await mockOpenCodeServer(page, {
+    directory: local.directory,
+    project: project({ id: "proj_wsl_restore", directory: local.directory }),
+    provider: NO_PROVIDER,
+    sessions: [local],
+    pageMessages: () => ({ items: [] }),
+  })
+  await seed(page, {
+    storage: {
+      "opencode.window.settings-wsl-test.dat:tabs": [
+        { type: "session", server: "sidecar", sessionId: local.id },
+        { type: "session", server: "wsl:Ubuntu", sessionId: local.id },
+      ],
+      "opencode.window.settings-wsl-test.dat:tabs.info": {
+        [tabKey(local.id, "wsl:Ubuntu")]: { title: "Ubuntu session" },
+      },
+    },
+  })
+  const href = sessionHref(local.id, "wsl:Ubuntu")
+  await page.goto(
+    `/e2e/utils/settings-wsl.html?${new URLSearchParams({ server: SERVER, mode: "stopped", path: href })}`,
+  )
+  const main = page.getByRole("main")
+  const tab = page.locator(`a[data-titlebar-tab-link][href="${href}"]`)
+  await expect(tab).toBeVisible()
+  await expect(main.getByText(/^Ubuntu isn't responding/)).toBeVisible()
+  await main.getByRole("button", { name: "Close Tab", exact: true }).click()
+  await expectSessionTitle(page, local.title)
+  await expect(tab).toHaveCount(0)
 })
 
 test("WSL session and draft tabs outlive the plugin going away until the server is removed", async ({ page }) => {

@@ -8,7 +8,6 @@ import { selectServerVersion } from "@/runtime/server/health-machine"
 import { type ServerConnection, useServers } from "@/runtime/server/registry"
 
 export function ServerUnavailablePanel(props: { reason: "incompatible" | "unreachable"; onClose?: () => void }) {
-  const language = useLanguage()
   const server = useServer()
   const servers = useServers()
 
@@ -16,17 +15,14 @@ export function ServerUnavailablePanel(props: { reason: "incompatible" | "unreac
     <ServerUnavailableNotice
       server={servers.label(server.conn)}
       incompatibleVersion={props.reason === "incompatible" ? (selectServerVersion(server.health) ?? "1") : undefined}
-    >
-      <Show when={props.onClose}>
-        <Button variant="neutral" size="normal" icon="close" onClick={() => props.onClose?.()}>
-          {language.t("session.error.notFound.closeTab")}
-        </Button>
-      </Show>
-    </ServerUnavailableNotice>
+      onClose={props.onClose}
+    />
   )
 }
 
-export function ServerUnavailableNotice(props: ParentProps<{ server: string; incompatibleVersion?: string }>) {
+export function ServerUnavailableNotice(
+  props: ParentProps<{ server: string; incompatibleVersion?: string; onClose?: () => void }>,
+) {
   const language = useLanguage()
 
   return (
@@ -48,7 +44,11 @@ export function ServerUnavailableNotice(props: ParentProps<{ server: string; inc
               : language.t("session.error.unreachable.description", { server: props.server })}
           </div>
         </div>
-        {props.children}
+        <Show when={props.onClose} fallback={props.children}>
+          <Button variant="neutral" size="normal" icon="close" onClick={() => props.onClose?.()}>
+            {language.t("session.error.notFound.closeTab")}
+          </Button>
+        </Show>
       </div>
     </div>
   )

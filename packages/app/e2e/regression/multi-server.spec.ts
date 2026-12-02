@@ -330,7 +330,7 @@ test("adding a new server sets its own inbox cutoff so its older sessions do not
   await expect(rows.filter({ hasText: "Old remote settled session" })).toHaveCount(1)
 })
 
-test("a session restored for an unlisted WSL server can return to Home", async ({ page }) => {
+test("a session route for an unknown server can return to Home", async ({ page }) => {
   const server = "wsl:Ubuntu"
   await setup(page, { tabs: [{ server, session: sessionB.id }] })
   await page.goto(sessionHref(sessionB.id, server))
