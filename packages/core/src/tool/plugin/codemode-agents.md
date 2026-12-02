@@ -84,7 +84,7 @@ const label = await llm(`Is this a bug report or a feature request?\n\n${issue.b
 })
 ```
 
-Options: `schema`, `system`, `model`, `effort`, `label`, `retries`. Defaults to low reasoning effort when the model supports it; pass `effort: "high"` for harder steps. It sees only `system` and `prompt`, so include the text it should work on. Use it to classify, extract, summarize, deduplicate or judge text the script already has. If the step needs to read files or run commands, use `agent()` or `agent.start()`.
+Options: `schema`, `system`, `model`, `effort`, `label`, `retries`. An answer that misses `schema` is a failed attempt; each retry is told what was wrong, so pass `retries: 1` or more when the shape is strict. Defaults to low reasoning effort when the model supports it; pass `effort: "high"` for harder steps. It sees only `system` and `prompt`, so include the text it should work on. Use it to classify, extract, summarize, deduplicate or judge text the script already has. If the step needs to read files or run commands, use `agent()` or `agent.start()`.
 
 ## Schemas
 

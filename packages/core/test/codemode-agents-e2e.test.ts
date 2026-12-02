@@ -459,7 +459,7 @@ describe("llm()", () => {
     Effect.gen(function* () {
       const h = yield* harness()
       const result = yield* h.run(
-        `return await llm("Classify: the app crashes on save", { schema: { type: "object", properties: { kind: { enum: ["bug", "feature"] } }, required: ["kind"], additionalProperties: false } })`,
+        `return await llm("Classify: the app crashes on save", { retries: 1, schema: { type: "object", properties: { kind: { enum: ["bug", "feature"] } }, required: ["kind"], additionalProperties: false } })`,
         {
           build: [
             TestLLM.toolCall("call-1", "respond", { kind: "crash" }),
@@ -473,6 +473,24 @@ describe("llm()", () => {
       expect(calls[0]?.messages).toHaveLength(1)
       expect(text(calls[0]!)).not.toContain("Run the script")
       expect(text(calls[1]!)).toContain("did not match the required schema")
+    }),
+  )
+
+  e2e.live("spends retries once on schema misses, without asking again inside each attempt", () =>
+    Effect.gen(function* () {
+      const h = yield* harness()
+      const result = yield* h.run(
+        `try { return await llm("Classify", { retries: 1, schema: { type: "object", properties: { kind: { enum: ["bug", "feature"] } }, required: ["kind"], additionalProperties: false } }) } catch (e) { return e.message }`,
+        {
+          build: [
+            TestLLM.toolCall("call-1", "respond", { kind: "crash" }),
+            TestLLM.toolCall("call-2", "respond", { kind: "crash" }),
+            TestLLM.toolCall("call-3", "respond", { kind: "bug" }),
+          ],
+        },
+      )
+      expect(result).toContain("did not return a value that matches the schema")
+      expect((yield* h.llm.requests()).filter((request) => toolNames(request).includes("respond"))).toHaveLength(2)
     }),
   )
 

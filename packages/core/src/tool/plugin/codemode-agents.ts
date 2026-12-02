@@ -29,7 +29,13 @@ import skillContent from "./codemode-agents.md" with { type: "text" }
 export const OUTPUT_TOOL = CodeModeAgents.OUTPUT_TOOL
 
 const DEFAULT_AGENT = "general"
-const LLM_ATTEMPTS = 3
+const REMINDER = `You ended without calling ${OUTPUT_TOOL}. Call it now with your result, and do nothing else.`
+// Tags the prompts agent() and ask() send to a child, so attempts and reminders are counted from its history
+// whatever the prompt text ends up as.
+const TASK_TAG = { [CodeModeAgents.METADATA_KEY]: "task" }
+const REMINDER_TAG = { [CodeModeAgents.METADATA_KEY]: "reminder" }
+const tagOf = (message: SessionMessage.Info | undefined) =>
+  message?.type === "user" ? message.metadata?.[CodeModeAgents.METADATA_KEY] : undefined
 
 export const SkillDescription =
   "Read before writing a Code Mode script that calls agent(), agent.start() or llm(): the full API, schemas, and patterns for fanning work out, verifying it and combining the results."
@@ -250,7 +256,7 @@ export const Plugin = {
         ],
       })
       // Wake it now, so it keeps running while the script waits, and across a suspend.
-      yield* sessions.prompt({ sessionID: child.id, text: frame(input.prompt, output !== undefined) })
+      yield* sessions.prompt({ sessionID: child.id, text: frame(input.prompt, output !== undefined), metadata: TASK_TAG })
       return { childSessionID: child.id }
     })
 
@@ -272,13 +278,7 @@ export const Plugin = {
       const taskPrompts = () =>
         sessions
           .messages({ sessionID: childID, type: "user" })
-          .pipe(
-            Effect.map(
-              (messages) => messages.filter((message) => message.type === "user" && message.text === task).length,
-            ),
-          )
-
-      const reminderText = `You ended without calling ${OUTPUT_TOOL}. Call it now with your result, and do nothing else.`
+          .pipe(Effect.map((messages) => messages.filter((message) => tagOf(message) === "task").length))
 
       const callError = (error: { readonly message: string; readonly type: string }) =>
         new CodeModeAgents.CallError({
@@ -291,7 +291,7 @@ export const Plugin = {
       const failed = (error: CodeModeAgents.CallError): Effect.Effect<unknown, unknown> =>
         Effect.gen(function* () {
           if (error.limit || (yield* taskPrompts()) > retries) return yield* error
-          yield* sessions.prompt({ sessionID: childID, text: task })
+          yield* sessions.prompt({ sessionID: childID, text: task, metadata: TASK_TAG })
           return yield* attempt()
         })
 
@@ -302,7 +302,7 @@ export const Plugin = {
             return yield* fail(
               `The agent finished without returning a result that matches the schema (session ${childID}).`,
             )
-          yield* sessions.prompt({ sessionID: childID, text: task })
+          yield* sessions.prompt({ sessionID: childID, text: task, metadata: TASK_TAG })
           return yield* attempt()
         })
 
@@ -320,10 +320,12 @@ export const Plugin = {
           const recorded = yield* recordedOutput(childID, output)
           if (recorded !== undefined) return recorded.value
           // One reminder per attempt: a model that answered in text usually calls the tool when told. A resumed wait
-          // finds that reminder as the latest user turn already, and resume above waited for its answer to settle.
-          const [lastUser] = yield* sessions.messages({ sessionID: childID, limit: 1, order: "desc", type: "user" })
-          if (lastUser?.type === "user" && lastUser.text === reminderText) return yield* schemaMiss()
-          yield* sessions.prompt({ sessionID: childID, text: reminderText })
+          // finds that reminder as the latest tagged prompt already, and resume above waited for its answer to settle.
+          const lastTagged = (yield* sessions.messages({ sessionID: childID, order: "desc", type: "user" })).find(
+            (message) => tagOf(message) !== undefined,
+          )
+          if (tagOf(lastTagged) === "reminder") return yield* schemaMiss()
+          yield* sessions.prompt({ sessionID: childID, text: REMINDER, metadata: REMINDER_TAG })
           const reminder = yield* Effect.result(sessions.resume(childID))
           const reminded = yield* recordedOutput(childID, output)
           if (reminded !== undefined) return reminded.value
@@ -406,7 +408,10 @@ export const Plugin = {
             })
 
           // Runs one turn until idle, admitting the prompt with resume: false so execution runs through sessions.resume.
-          const drainTurn = (text: string): Effect.Effect<SessionMessage.Info | undefined, CodeModeAgents.CallError> =>
+          const drainTurn = (
+            text: string,
+            metadata: Record<string, string>,
+          ): Effect.Effect<SessionMessage.Info | undefined, CodeModeAgents.CallError> =>
             Effect.gen(function* () {
               const [before] = yield* sessions.messages({
                 sessionID: child.id,
@@ -414,7 +419,7 @@ export const Plugin = {
                 order: "desc",
                 type: "assistant",
               })
-              yield* sessions.prompt({ sessionID: child.id, text, resume: false })
+              yield* sessions.prompt({ sessionID: child.id, text, metadata, resume: false })
               yield* sessions
                 .resume(child.id)
                 .pipe(
@@ -458,18 +463,16 @@ export const Plugin = {
                   : followUpStructured(askInput.message)
               return yield* Effect.gen(function* () {
                 if (output === undefined) {
-                  const last = yield* drainTurn(promptText)
+                  const last = yield* drainTurn(promptText, TASK_TAG)
                   return last === undefined || last.id === askAfterID ? "" : SubagentCompletion.text(last)
                 }
                 if (isClosing()) return yield* fail(`Worker ${child.id} is closed.`)
                 yield* setMarker(output)
-                yield* drainTurn(promptText)
+                yield* drainTurn(promptText, TASK_TAG)
                 const first = yield* recordedOutput(child.id, output, askAfterID)
                 if (first !== undefined) return first.value
                 // One reminder: a model that answered in text usually calls the tool when told.
-                yield* drainTurn(
-                  `You ended without calling ${OUTPUT_TOOL}. Call it now with your result, and do nothing else.`,
-                )
+                yield* drainTurn(REMINDER, REMINDER_TAG)
                 const second = yield* recordedOutput(child.id, output, askAfterID)
                 if (second === undefined)
                   return yield* fail(
@@ -568,28 +571,25 @@ export const Plugin = {
       }
       const output = input.output
       if (output === undefined) return (yield* sessions.generate({ ...request, prompt: input.prompt })).text
-      // Each attempt tells the model what was wrong with the last answer.
-      const attempt = (issues: string | undefined, remaining: number): Effect.Effect<unknown, unknown> =>
-        Effect.gen(function* () {
-          const result = yield* sessions.generate({
-            ...request,
-            output: output.json,
-            prompt:
-              issues === undefined
-                ? input.prompt
-                : `${input.prompt}\n\nYour previous answer did not match the required schema:\n${issues}\nAnswer again, fixing these.`,
-          })
-          const checked =
-            result.output === undefined
-              ? Result.fail("- the answer did not use the required output tool")
-              : CodeModeAgents.check(output, result.output)
-          if (Result.isSuccess(checked)) return checked.success
-          if (remaining > 1) return yield* attempt(checked.failure, remaining - 1)
-          return yield* fail(
-            `llm() did not return a value that matches the schema after ${LLM_ATTEMPTS} attempts:\n${checked.failure}`,
-          )
-        })
-      return yield* attempt(undefined, LLM_ATTEMPTS)
+      // A retry after a schema miss tells the model what was wrong with the last answer.
+      const result = yield* sessions.generate({
+        ...request,
+        output: output.json,
+        prompt:
+          input.issues === undefined
+            ? input.prompt
+            : `${input.prompt}\n\nYour previous answer did not match the required schema:\n${input.issues}\nAnswer again, fixing these.`,
+      })
+      const checked =
+        result.output === undefined
+          ? Result.fail("- the answer did not use the required output tool")
+          : CodeModeAgents.check(output, result.output)
+      if (Result.isSuccess(checked)) return checked.success
+      return yield* new CodeModeAgents.CallError({
+        message: `llm() did not return a value that matches the schema:\n${checked.failure}`,
+        limit: false,
+        issues: checked.failure,
+      })
     })
 
     yield* registry.register({

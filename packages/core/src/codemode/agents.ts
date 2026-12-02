@@ -158,12 +158,16 @@ export interface LlmInput {
   readonly effort?: Effort
   readonly system?: string
   readonly output?: Output
+  /** What was wrong with the previous attempt's answer, when it missed the schema. */
+  readonly issues?: string
 }
 
 /** A failed agent() or llm() call. `limit` marks a usage, quota or rate limit, which stops the run starting more. */
 export class CallError extends Schema.TaggedError<CallError>()("CodeModeAgents.CallError", {
   message: Schema.String,
   limit: Schema.Boolean,
+  /** Set when an llm() answer missed the schema, for the retry to fix. */
+  issues: Schema.optional(Schema.String),
 }) {}
 
 type Execution = CodeModeExecution.Service["Service"]
@@ -334,6 +338,8 @@ export const extension = Extension.make({
           const run = yield* runState
           const implementation = yield* requireImplementation
           const execution = yield* CodeModeExecution.Service
+          // A schema miss is a failed attempt like any other; the retry, if any remain, is told what to fix.
+          let issues: string | undefined
           const call = Effect.suspend(() =>
             implementation.llm(
               {
@@ -342,10 +348,11 @@ export const extension = Extension.make({
                 ...(input.options?.effort === undefined ? {} : { effort: input.options.effort }),
                 ...(input.options?.system === undefined ? {} : { system: input.options.system }),
                 ...(output === undefined ? {} : { output }),
+                ...(issues === undefined ? {} : { issues }),
               },
               execution,
             ),
-          )
+          ).pipe(Effect.tapError((error) => Effect.sync(() => void (issues = error.issues ?? issues))))
           return yield* runCall(run, "llm", input.options?.retries ?? 0, call)
         }),
       { type: "async", idempotent: true },
