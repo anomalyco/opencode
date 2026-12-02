@@ -216,6 +216,8 @@ test("inactive session attention dots share the close control without marking th
   const tabB = page.locator(`[data-titlebar-tab-slot]:has(a[href="${sessionHref(b.id)}"])`)
   const dot = tabB.locator('[data-mark="attention"]')
   const status = tabB.locator('[data-slot="tab-status"]')
+  const settings = tabB.getByRole("button", { name: "Tab settings", exact: true })
+  const handle = tabB.locator('[data-slot="tab-drag-handle"]')
   const close = tabB.getByRole("button", { name: "Close tab", exact: true })
   await expect(tabA.locator('[data-slot="tab-title"]')).toHaveText(a.title)
   await expect(tabB.locator('[data-slot="tab-title"]')).toHaveText(b.title)
@@ -244,8 +246,12 @@ test("inactive session attention dots share the close control without marking th
   await page.mouse.move(0, 0)
   await tabB.locator("[data-titlebar-tab-link]").focus()
   await page.keyboard.press("Tab")
-  await expect(close).toBeFocused()
+  await expect(settings).toBeFocused()
   await expect(status).toHaveCSS("opacity", "0")
+  await page.keyboard.press("Tab")
+  await expect(handle).toBeFocused()
+  await page.keyboard.press("Tab")
+  await expect(close).toBeFocused()
   await expect(close).toHaveCSS("opacity", "1")
   await close.blur()
   await expect(status).toHaveCSS("opacity", "1")
@@ -297,9 +303,9 @@ for (const [tabLayout, direction, label] of [
 
     const titles = page.locator("[data-titlebar-tab-slot] [data-titlebar-tab-title]")
 
-    const draft = page.locator(`a[data-titlebar-tab-link][href="${draftHref("draft_bulk_close")}"]`)
+    const draft = page.locator(`[data-titlebar-tab-slot]:has(a[href="${draftHref("draft_bulk_close")}"])`)
 
-    const tabB = page.locator(`a[data-titlebar-tab-link][href="${sessionHref(b.id)}"]`)
+    const tabB = page.locator(`[data-titlebar-tab-slot]:has(a[href="${sessionHref(b.id)}"])`)
 
     const menu = page.getByRole("menu")
 
@@ -308,7 +314,7 @@ for (const [tabLayout, direction, label] of [
     const modifier = await page.evaluate(() => (/Mac/.test(navigator.platform) ? "Meta" : "Control"))
 
     await expect(titles).toHaveText([a.title, "Session", b.title, c.title])
-    await draft.click({ button: "right" })
+    await draft.getByRole("button", { name: "Tab settings", exact: true }).click()
     await expect(menu.getByRole("menuitem")).toHaveText(["Close tab", "Close other tabs", label])
     await menu.getByRole("menuitem", { name: label, exact: true }).click()
     await expect(titles).toHaveText([a.title, "Session"])
@@ -324,14 +330,14 @@ for (const [tabLayout, direction, label] of [
 
     await page.locator(`a[data-titlebar-tab-link][href="${sessionHref(a.id)}"]`).click()
     await expect(active).toHaveText(a.title)
-    await tabB.click({ button: "right" })
+    await tabB.locator("[data-titlebar-tab-link]").click({ button: "right" })
     await menu.getByRole("menuitem", { name: label, exact: true }).click()
     await expect(titles).toHaveText([a.title, "Session", b.title])
     await expect(active).toHaveText(a.title)
     await page.keyboard.press(`${modifier}+Shift+t`)
     await expect(titles).toHaveText([a.title, "Session", b.title, c.title])
 
-    await tabB.click({ button: "right" })
+    await tabB.getByRole("button", { name: "Tab settings", exact: true }).click()
     await expect(menu.getByRole("menuitem")).toHaveText([
       "Rename",
       "Copy",
@@ -344,7 +350,7 @@ for (const [tabLayout, direction, label] of [
     await menu.getByRole("menuitem", { name: "Close other tabs", exact: true }).click()
     await expect(titles).toHaveText([b.title])
     await expect(active).toHaveText(b.title)
-    await tabB.click({ button: "right" })
+    await tabB.getByRole("button", { name: "Tab settings", exact: true }).click()
     await expect(menu.getByRole("menuitem", { name: "Close other tabs", exact: true })).toBeDisabled()
     await expect(menu.getByRole("menuitem", { name: label, exact: true })).toBeDisabled()
     await page.keyboard.press("Escape")
@@ -366,12 +372,20 @@ for (const tabLayout of ["horizontal", "vertical"] as const) {
     await mockWorkspace(page, { name: "Tabs", sessions: [a, b], seed: { settings: { appearance: { tabLayout } } } })
     await page.goto(sessionHref(a.id))
     const title = page.locator(`[data-titlebar-tab-slot]:has(a[href="${sessionHref(a.id)}"]) [data-slot="tab-title"]`)
+    const settings = page
+      .locator(`[data-titlebar-tab-slot]:has(a[href="${sessionHref(a.id)}"])`)
+      .getByRole("button", { name: "Tab settings", exact: true })
     const editor = page.locator('[data-slot="tab-title"][contenteditable="plaintext-only"]')
     await expect(title).toHaveText(a.title)
     const save = await holdRoute(page, (url) => url.pathname === `/api/session/${a.id}`, { method: "PATCH" })
 
     await title.dblclick()
     await expect(editor).toBeFocused()
+    expect(
+      await editor.evaluate((element) =>
+        element.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, button: 2 })),
+      ),
+    ).toBe(true)
     await editor.fill("First name")
     await editor.press("Enter")
     expect((await save.arrived).postDataJSON()).toEqual({ title: "First name" })
@@ -383,7 +397,7 @@ for (const tabLayout of ["horizontal", "vertical"] as const) {
     await editor.press("Enter")
     await expect(title).toHaveText("Second name")
 
-    await title.click({ button: "right" })
+    await settings.click()
     await page.getByRole("menuitem", { name: "Rename", exact: true }).click()
     await expect(editor).toBeFocused()
     await editor.fill("Third name")
@@ -433,6 +447,9 @@ for (const tabLayout of ["horizontal", "vertical"] as const) {
     await mockWorkspace(page, { name: "Tabs", sessions: [a, b], seed: { settings: { appearance: { tabLayout } } } })
     await page.goto(sessionHref(a.id))
     const title = page.locator(`[data-titlebar-tab-slot]:has(a[href="${sessionHref(a.id)}"]) [data-slot="tab-title"]`)
+    const settings = page
+      .locator(`[data-titlebar-tab-slot]:has(a[href="${sessionHref(a.id)}"])`)
+      .getByRole("button", { name: "Tab settings", exact: true })
 
     const remove = page.waitForRequest(
       (request) => request.method() === "DELETE" && request.url().endsWith(`/api/session/${a.id}`),
@@ -440,7 +457,7 @@ for (const tabLayout of ["horizontal", "vertical"] as const) {
 
     await expect(title).toHaveText(a.title)
 
-    await title.click({ button: "right" })
+    await settings.click()
     await page.getByRole("menuitem", { name: "Delete…", exact: true }).click()
 
     const dialog = page.getByRole("dialog")
@@ -448,7 +465,7 @@ for (const tabLayout of ["horizontal", "vertical"] as const) {
     await expect(dialog).toHaveCount(0)
     await expect(title).toHaveText(a.title)
 
-    await title.click({ button: "right" })
+    await settings.click()
     await page.getByRole("menuitem", { name: "Delete…", exact: true }).click()
     await dialog.getByRole("button", { name: "Delete session", exact: true }).click()
     await remove
@@ -728,9 +745,7 @@ for (const row of [
   })
 }
 
-test("icon-only inactive tabs retain their avatar and attention badge instead of showing a close overlay", async ({
-  page,
-}) => {
+test("overflowing horizontal tabs keep their settings, drag and close controls available", async ({ page }) => {
   await mockWorkspace(page, {
     name: "CompactTabs",
     sessions: [
@@ -753,14 +768,26 @@ test("icon-only inactive tabs retain their avatar and attention badge instead of
   })
   await page.goto(sessionHref(a.id))
   const tabB = page.locator(`[data-titlebar-tab-slot]:has(a[href="${sessionHref(b.id)}"])`)
-  await expect(tabB.locator('[data-slot="tab-title"]')).toBeHidden()
+  await expect(tabB.locator('[data-slot="tab-title"]')).toBeVisible()
   await expect(tabB.locator('[data-component="project-avatar-v2"]')).toBeVisible()
-  await expect(tabB.locator('[data-slot="tab-avatar-unread-dot"]')).toBeVisible()
-  await expect(tabB.locator('[data-slot="tab-avatar-unread-dot"]')).toHaveCSS("width", "6px")
-  await expect(tabB.locator('[data-slot="tab-avatar-unread-dot"]')).toHaveCSS("height", "6px")
-  await expect(tabB.locator('[data-slot="tab-close"]')).toBeHidden()
+  await expect(tabB.locator('[data-slot="tab-status"]')).toBeVisible()
+  const tabBox = await tabB.boundingBox()
+  expect(tabBox).not.toBeNull()
+
+  for (const control of [
+    tabB.getByRole("button", { name: "Tab settings", exact: true }),
+    tabB.locator('[data-slot="tab-drag-handle"]'),
+    tabB.getByRole("button", { name: "Close tab", exact: true }),
+  ]) {
+    await expect(control).toBeVisible()
+    const box = await control.boundingBox()
+    expect(box).not.toBeNull()
+    expect(box!.x).toBeGreaterThanOrEqual(tabBox!.x)
+    expect(box!.x + box!.width).toBeLessThanOrEqual(tabBox!.x + tabBox!.width + 1)
+  }
+
   await tabB.hover()
-  await expect(tabB.locator('[data-slot="tab-close"]')).toBeHidden()
+  await expect(tabB.getByRole("button", { name: "Tab settings", exact: true })).toBeVisible()
   await tabB.locator("[data-titlebar-tab-link]").click()
   await expectPath(page, sessionHref(b.id))
   await expect(tabB.locator('[data-slot="tab-avatar-unread-dot"]')).toHaveCount(0)
@@ -781,10 +808,10 @@ test("an unread tab whose run failed shows the failed dot, as the inbox does", a
   await expect(tab(c.id).locator('[data-mark="unread"]')).toBeVisible()
   await expect(tab(c.id).locator('[data-mark="failed"]')).toBeHidden()
 
-  await tab(c.id).locator("[data-titlebar-tab-link]").click({ button: "right" })
+  await tab(c.id).getByRole("button", { name: "Tab settings", exact: true }).click()
   await page.getByRole("menuitem", { name: "Mark as read", exact: true }).click()
   await expect(tab(c.id).locator('[data-mark="unread"]')).toBeHidden()
-  await tab(c.id).locator("[data-titlebar-tab-link]").click({ button: "right" })
+  await tab(c.id).getByRole("button", { name: "Tab settings", exact: true }).click()
   await expect(page.getByRole("menu").getByRole("menuitem")).toHaveText([
     "Rename",
     "Mark as unread",
@@ -799,7 +826,7 @@ test("an unread tab whose run failed shows the failed dot, as the inbox does", a
   await expect(tab(c.id).locator('[data-mark="unread"]')).toBeVisible()
   await tab(c.id).locator("[data-titlebar-tab-link]").click()
   await expectPath(page, sessionHref(c.id))
-  await tab(c.id).locator("[data-titlebar-tab-link]").click({ button: "right" })
+  await tab(c.id).getByRole("button", { name: "Tab settings", exact: true }).click()
   await page.getByRole("menuitem", { name: "Mark as unread", exact: true }).click()
   await page.mouse.move(0, 0)
   await expect(tab(c.id).locator('[data-mark="unread"]')).toBeVisible()
@@ -822,10 +849,10 @@ test("the tab menu copies the session ID, title and project ID", async ({ page, 
 
   await page.goto(sessionHref(a.id))
 
-  const link = page.locator(`[data-titlebar-tab-slot]:has(a[href="${sessionHref(b.id)}"]) [data-titlebar-tab-link]`)
+  const row = page.locator(`[data-titlebar-tab-slot]:has(a[href="${sessionHref(b.id)}"])`)
 
   const copy = async (item: string) => {
-    await link.click({ button: "right" })
+    await row.getByRole("button", { name: "Tab settings", exact: true }).click()
     await page.getByRole("menuitem", { name: "Copy", exact: true }).hover()
     await page.getByRole("menu").last().getByRole("menuitem", { name: item, exact: true }).click()
     await expect(page.getByRole("menu")).toHaveCount(0)
@@ -880,7 +907,7 @@ test("Recent and Pinned rows show the side tabs' status dots and shortcuts for s
   // A permission asked before the window connected marks the running session, as on an unselected side tab.
   await expect(row(d.id).locator('[data-mark="attention"]')).toBeVisible()
 
-  await link(b.id).click({ button: "right" })
+  await row(b.id).getByRole("button", { name: "Tab settings", exact: true }).click()
   await page.getByRole("menuitem", { name: "Pin", exact: true }).click()
   const pinned = page.getByRole("group", { name: "Pinned", exact: true })
   await expect(pinned.locator(`a[href="${href(b.id)}"]`)).toHaveCount(1)
@@ -1345,12 +1372,6 @@ test("vertical tab gaps hover and select the nearest row", async ({ page }) => {
   await page.mouse.click(upper.x + upper.width / 2, middle)
   await expectPath(page, sessionHref(c.id))
 
-  await page.mouse.move(upper.x + upper.width / 2, middle - 1)
-  await page.mouse.down()
-  await page.mouse.move(upper.x + upper.width / 2, lower.y + lower.height - 2, { steps: 8 })
-  await page.mouse.up()
-  await expect(rows.locator("[data-titlebar-tab-title]")).toHaveText([a.title, c.title, b.title])
-
   await tabB.getByRole("button", { name: "Close tab", exact: true }).click()
   await expect(rows.locator("[data-titlebar-tab-title]")).toHaveText([a.title, c.title])
   await expectPath(page, sessionHref(c.id))
@@ -1429,6 +1450,10 @@ test("tab preview opens cold, switches immediately between tabs, and closes outs
   await tabB.hover()
   await page.clock.runFor(800)
   await expect(preview).toContainText(b.title)
+  const handle = await tabB.locator('[data-slot="tab-drag-handle"]').boundingBox()
+
+  if (!handle) throw new Error("tab drag handle has no bounding box")
+  await page.mouse.move(handle.x + handle.width / 2, handle.y + handle.height / 2)
   await page.mouse.down()
   await page.mouse.move(box.x + box.width / 2, box.y + box.height + 20, { steps: 8 })
   await page.clock.runFor(1000)
@@ -2545,7 +2570,9 @@ test("archiving the open inbox session opens the row below it, not the next tab"
   await expect(row(first)).toHaveAttribute("data-state", "active")
 })
 
-test("the inbox lists archived sessions in a collapsed section and pins sessions at the top of Recent", async ({ page }) => {
+test("the inbox lists archived sessions in a collapsed section and pins sessions at the top of Recent", async ({
+  page,
+}) => {
   await page.clock.install({ time: T0 + 41 * 60_000 })
   await mockWorkspace(page, {
     name: "ArchivedInbox",
@@ -2635,7 +2662,11 @@ test("opening an archived session peeks it under collapsed Archived instead of l
         title: "Selected archived session",
         time: { created: T0 - 100, updated: T0 - 50, idle: T0 - 50, viewed: T0 - 50, archived: T0 + 10 },
       },
-      { id: "ses_peek_active", title: "Active inbox session", time: { created: T0, updated: T0, idle: T0, viewed: T0 } },
+      {
+        id: "ses_peek_active",
+        title: "Active inbox session",
+        time: { created: T0, updated: T0, idle: T0, viewed: T0 },
+      },
       {
         id: "ses_peek_archived_other",
         title: "Other archived session",
@@ -2845,7 +2876,10 @@ test("the inbox list's own menu moves Working between the bottom shelf and above
   ])
 
   // A card's own menu stays the card's.
-  await list.locator('[data-slot="sidebar-inbox-item"]').filter({ hasText: "Read inbox session" }).click({ button: "right" })
+  await list
+    .locator('[data-slot="sidebar-inbox-item"]')
+    .filter({ hasText: "Read inbox session" })
+    .click({ button: "right" })
   await expect(page.getByRole("menuitemradio")).toHaveCount(0)
   await page.keyboard.press("Escape")
 
@@ -3392,7 +3426,9 @@ test("tab groups reorder without color drift, collapse and auto-expand on naviga
   const sidebar = page.locator('[data-slot="vertical-tabs-sidebar"]')
   const localHeader = sidebar.locator(`[data-tab-group-header][data-group-key="server:${SERVER}"]`)
   const remoteHeader = sidebar.locator(`[data-tab-group-header][data-group-key="server:${REMOTE_SERVER}"]`)
-  const remoteTab = sidebar.locator(`[data-titlebar-tab-slot]:has(a[href="${sessionHref(remoteOne.id, REMOTE_SERVER)}"])`)
+  const remoteTab = sidebar.locator(
+    `[data-titlebar-tab-slot]:has(a[href="${sessionHref(remoteOne.id, REMOTE_SERVER)}"])`,
+  )
 
   await expect(sidebar.locator("[data-tab-group]")).toHaveCount(2)
   await expect(remoteTab).toBeVisible()
@@ -3450,10 +3486,31 @@ test("tab groups reorder without color drift, collapse and auto-expand on naviga
   const slotOne = sidebar.locator(`[data-titlebar-tab-slot]:has(a[href="${sessionHref(localOne.id)}"])`)
   const slotTwo = sidebar.locator(`[data-titlebar-tab-slot]:has(a[href="${sessionHref(localTwo.id)}"])`)
   const slotThree = sidebar.locator(`[data-titlebar-tab-slot]:has(a[href="${sessionHref(localThree.id)}"])`)
-  const [boxOne, boxTwo] = await Promise.all([slotOne.boundingBox(), slotTwo.boundingBox()])
+  const titles = () => sidebar.locator("[data-titlebar-tab-slot] [data-titlebar-tab-title]")
+  const keyboardHandle = slotTwo.locator('[data-slot="tab-drag-handle"]')
+  await keyboardHandle.focus()
+  await page.keyboard.press("Space")
+  await expect(sidebar.locator("[data-titlebar-tab-list]")).toHaveAttribute("data-dragging", "true")
+  await sidebar.getByRole("button", { name: "Search sessions", exact: true }).focus()
+  await expect(sidebar.locator("[data-titlebar-tab-list]")).not.toHaveAttribute("data-dragging", "true")
+  await keyboardHandle.focus()
+  await page.keyboard.press("Space")
+  await page.keyboard.press("ArrowDown")
+  await page.keyboard.press("Space")
+  await expect(titles()).toHaveText([remoteOne.title, localOne.title, localThree.title, localTwo.title])
+  await keyboardHandle.focus()
+  await page.keyboard.press("Space")
+  await page.keyboard.press("ArrowUp")
+  await page.keyboard.press("Space")
+  await expect(titles()).toHaveText([remoteOne.title, localOne.title, localTwo.title, localThree.title])
 
-  if (!boxOne || !boxTwo) throw new Error("tab slots have no bounding box")
-  await page.mouse.move(boxTwo.x + 40, boxTwo.y + 14)
+  const [boxOne, handleTwo] = await Promise.all([
+    slotOne.boundingBox(),
+    slotTwo.locator('[data-slot="tab-drag-handle"]').boundingBox(),
+  ])
+
+  if (!boxOne || !handleTwo) throw new Error("tab slots have no bounding box")
+  await page.mouse.move(handleTwo.x + handleTwo.width / 2, handleTwo.y + handleTwo.height / 2)
   await page.mouse.down()
   await page.mouse.move(boxOne.x + 40, boxOne.y + 3, { steps: 6 })
   await expect(slotOne).not.toHaveAttribute("data-combine-target", "true")
@@ -3465,30 +3522,40 @@ test("tab groups reorder without color drift, collapse and auto-expand on naviga
   await expect(manualGroup).toHaveCount(1)
   await expect(manualGroup.locator("[data-titlebar-tab-slot]")).toHaveCount(2)
 
+  const groupedHandle = manualGroup.locator("[data-titlebar-tab-slot]").last().locator('[data-slot="tab-drag-handle"]')
+  await groupedHandle.focus()
+  await page.keyboard.press("Space")
+  await page.keyboard.press("Space")
+  await expect(manualGroup).toHaveCount(1)
+  await expect(manualGroup.locator("[data-titlebar-tab-slot]")).toHaveCount(2)
+
   // Dragging an ungrouped tab onto the manual group header adds it to the group, and dragging below extracts it back out.
-  const [boxThree, manualHdrBox] = await Promise.all([
-    slotThree.boundingBox(),
+  const [handleThree, manualHdrBox] = await Promise.all([
+    slotThree.locator('[data-slot="tab-drag-handle"]').boundingBox(),
     manualGroup.locator("[data-tab-group-header]").boundingBox(),
   ])
 
-  if (!boxThree || !manualHdrBox) throw new Error("manual group targets have no bounding box")
-  await page.mouse.move(boxThree.x + 40, boxThree.y + 14)
+  if (!handleThree || !manualHdrBox) throw new Error("manual group targets have no bounding box")
+  await page.mouse.move(handleThree.x + handleThree.width / 2, handleThree.y + handleThree.height / 2)
   await page.mouse.down()
   await page.mouse.move(manualHdrBox.x + 50, manualHdrBox.y + 15, { steps: 6 })
   await expect(manualGroup.locator("[data-tab-group-header]")).toHaveAttribute("data-drop-over", "true")
   await page.mouse.up()
   await expect(manualGroup.locator("[data-titlebar-tab-slot]")).toHaveCount(3)
 
-  const [lastGroupedBox, groupFullBox] = await Promise.all([
-    manualGroup.locator("[data-titlebar-tab-slot]").last().boundingBox(),
+  const [lastGroupedHandle, groupFullBox] = await Promise.all([
+    manualGroup.locator("[data-titlebar-tab-slot]").last().locator('[data-slot="tab-drag-handle"]').boundingBox(),
     manualGroup.boundingBox(),
   ])
 
-  if (!lastGroupedBox || !groupFullBox) throw new Error("grouped slot has no bounding box")
+  if (!lastGroupedHandle || !groupFullBox) throw new Error("grouped slot has no bounding box")
   const lastSlot = manualGroup.locator("[data-titlebar-tab-slot]").last()
-  await page.mouse.move(lastGroupedBox.x + 40, lastGroupedBox.y + 14)
+  await page.mouse.move(
+    lastGroupedHandle.x + lastGroupedHandle.width / 2,
+    lastGroupedHandle.y + lastGroupedHandle.height / 2,
+  )
   await page.mouse.down()
-  await page.mouse.move(lastGroupedBox.x + 40, groupFullBox.y + groupFullBox.height + 28, { steps: 6 })
+  await page.mouse.move(lastGroupedHandle.x + 40, groupFullBox.y + groupFullBox.height + 28, { steps: 6 })
   await expect(lastSlot).toHaveAttribute("data-lane-shift", "out")
   await page.mouse.up()
   await expect(manualGroup.locator("[data-titlebar-tab-slot]")).toHaveCount(2)

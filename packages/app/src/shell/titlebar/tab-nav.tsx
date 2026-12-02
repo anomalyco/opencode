@@ -23,6 +23,7 @@ import {
   INITIAL_TAB_RENAME_STATE,
   isTabRenaming,
   selectTabMenuOpen,
+  selectTabMenuRestoreFocus,
   selectTabPreviewBlocked,
   transitionTabRename,
   type TabRenameEffect,
@@ -66,6 +67,102 @@ type SessionTabActions = TabCloseActions & {
   onDelete: () => void
 }
 
+// Touch and pen holds also emit contextmenu; keyboard and Ctrl-click use button 0.
+function selectTabContextMenu(event: MouseEvent) {
+  if (event instanceof PointerEvent && event.pointerType !== "mouse" && event.pointerType !== "") return false
+  if (event.button !== 0 && event.button !== 2) return false
+  if (event.button === 0 && !event.ctrlKey && event.detail > 0) return false
+  return true
+}
+
+function clearTabMenuTriggerFocus(root: HTMLElement) {
+  // The focus manager restores the trigger after close-autofocus; scrolling must leave it unselected.
+  setTimeout(() => root.querySelector<HTMLElement>("button[aria-haspopup]")?.blur(), 0)
+}
+
+function dismissMenuOnScroll(root: () => HTMLElement | undefined, open: () => boolean, close: () => void) {
+  createEffect(() => {
+    if (!open()) return
+    const scroller = root()?.closest<HTMLElement>("[data-scrollable]")
+
+    if (!scroller) return
+    const dismiss = () => close()
+    scroller.addEventListener("scroll", dismiss, { passive: true })
+    onCleanup(() => scroller.removeEventListener("scroll", dismiss))
+  })
+}
+
+function TabActions(props: {
+  actions?: TabCloseActions
+  dragHandle?: {
+    ref?: Ref<HTMLButtonElement>
+    onKeyDown?: JSX.EventHandler<HTMLButtonElement, KeyboardEvent>
+    onBlur?: JSX.EventHandler<HTMLButtonElement, FocusEvent>
+  }
+  status?: JSX.Element
+  dragging?: boolean
+  disabled?: boolean
+}) {
+  const language = useLanguage()
+  const disabled = () => props.disabled || props.dragging
+
+  return (
+    <div data-slot="tab-actions">
+      <Show when={props.status}>
+        {(status) => (
+          <span data-slot="tab-status" aria-hidden="true">
+            {status()}
+          </span>
+        )}
+      </Show>
+      <Menu.Trigger
+        as={IconButton}
+        data-slot="tab-settings"
+        class="focus-visible:-outline-offset-2"
+        size="small"
+        variant="ghost-muted"
+        icon={<Icon name="settings-gear" />}
+        disabled={disabled()}
+        aria-label={language.t("titlebar.tabSettings")}
+      />
+      <Show when={props.dragHandle}>
+        {(handle) => (
+          <IconButton
+            ref={handle().ref}
+            data-slot="tab-drag-handle"
+            class="focus-visible:-outline-offset-2"
+            size="small"
+            variant="ghost-muted"
+            icon={<Icon name="menu" />}
+            aria-label={language.t("titlebar.dragTab")}
+            onKeyDown={handle().onKeyDown}
+            onBlur={handle().onBlur}
+            onPointerDown={(event) => event.preventDefault()}
+          />
+        )}
+      </Show>
+      <Show when={props.actions}>
+        {(actions) => (
+          <div data-slot="tab-close">
+            <IconButton
+              size="small"
+              variant="ghost-muted"
+              class="hover-reveal focus-visible:-outline-offset-2"
+              onClick={(event) => {
+                event.preventDefault()
+                event.stopPropagation()
+                actions().onClose()
+              }}
+              icon={<Icon name="close" />}
+              aria-label={language.t("common.closeTab")}
+            />
+          </div>
+        )}
+      </Show>
+    </div>
+  )
+}
+
 /** A session row: an open tab with its close actions, or a list row with its own menu that can start the inline rename. */
 export function TabNavItem(
   props: (SessionTabActions | { menu: (rename: () => void) => JSX.Element }) & {
@@ -98,6 +195,11 @@ export function TabNavItem(
     hidden?: boolean
     orientation?: "horizontal" | "vertical"
     contextMenuExtra?: () => JSX.Element
+    dragHandle?: {
+      ref?: Ref<HTMLButtonElement>
+      onKeyDown?: JSX.EventHandler<HTMLButtonElement, KeyboardEvent>
+      onBlur?: JSX.EventHandler<HTMLButtonElement, FocusEvent>
+    }
   },
 ) {
   const language = useLanguage()
@@ -284,6 +386,18 @@ export function TabNavItem(
     next.effects.forEach(runRenameEffect)
   }
 
+  const changeMenu = (open: boolean) => {
+    dispatchRename({ type: "menu.changed", open })
+
+    if (open) setPopoverOpen(false)
+  }
+
+  dismissMenuOnScroll(
+    () => tabRoot,
+    () => selectTabMenuOpen(renameState()),
+    () => dispatchRename({ type: "menu.dismissed" }),
+  )
+
   function runRenameEffect(effect: TabRenameEffect) {
     if (effect.type === "editor.arm") {
       titleEl.textContent = effect.text
@@ -450,13 +564,19 @@ export function TabNavItem(
       data-editing={editing()}
       data-avatar={props.hideAvatar ? "hidden" : undefined}
       class="group relative flex h-7 w-full min-w-0 select-none flex-row items-center gap-1.5 overflow-hidden whitespace-nowrap rounded-[6px] px-1.5 [container-type:inline-size]"
-      classList={{ invisible: props.hidden }}
+      classList={{ "tab-draggable": !!props.dragHandle, invisible: props.hidden }}
       data-active={props.active}
       data-status={status()}
       data-dragging={props.dragging}
       data-state={props.active || props.pressed ? "pressed" : undefined}
       onPointerEnter={() => hover(true)}
       onPointerLeave={() => hover(false)}
+      onContextMenu={(event) => {
+        if (editing()) return
+        event.preventDefault()
+        if (props.dragging || !selectTabContextMenu(event)) return
+        changeMenu(true)
+      }}
       onMouseDown={(event) => {
         if (event.button !== MIDDLE_MOUSE_BUTTON) return
         event.preventDefault()
@@ -476,11 +596,7 @@ export function TabNavItem(
       <Show when={promptPulse()} keyed>
         <span data-slot="tab-prompt-pulse" aria-hidden="true" onAnimationEnd={() => setPromptPulse(0)} />
       </Show>
-      <Menu.Context.Trigger
-        as="a"
-        disabled={editing() || props.dragging}
-        aria-haspopup="menu"
-        aria-expanded={selectTabMenuOpen(renameState())}
+      <a
         data-slot="tab-link"
         data-titlebar-tab-link
         aria-current={props.active ? "page" : undefined}
@@ -494,7 +610,7 @@ export function TabNavItem(
           // Navigate on mousedown to shave the press-release delay off tab switches.
           if (event.button !== 0) return
 
-          if (editing()) return
+          if (editing() || props.dragging) return
 
           if (props.suppressNavigation) return
           props.onNavigate()
@@ -505,7 +621,7 @@ export function TabNavItem(
           // Mouse navigation already happened on mousedown; detail 0 means keyboard activation.
           if (event.detail > 0) return
 
-          if (editing()) return
+          if (editing() || props.dragging) return
 
           if (props.suppressNavigation) return
           props.onNavigate()
@@ -576,7 +692,7 @@ export function TabNavItem(
             event.preventDefault()
           }}
         />
-      </Menu.Context.Trigger>
+      </a>
       <Show when={props.label}>
         {(label) => (
           <span
@@ -588,40 +704,31 @@ export function TabNavItem(
         )}
       </Show>
 
-      <div data-slot="tab-close" classList={{ "pointer-events-none": !actions }}>
-        <span data-slot="tab-status" aria-hidden="true">
-          <ActivityRing data-mark="busy" />
-          <span data-mark="attention" data-slot="tab-status-dot" />
-          <span data-mark="unread" data-slot="tab-status-dot" />
-          <span data-mark="failed" data-slot="tab-status-dot" />
-          <MutedIcon data-mark="muted" />
-        </span>
-        <Show when={actions}>
-          <IconButton
-            size="small"
-            variant="ghost-muted"
-            class="hover-reveal relative z-10"
-            onPointerDown={(event) => {
-              event.preventDefault()
-              event.stopPropagation()
-            }}
-            onClick={closeTab}
-            icon={<Icon name="close" />}
-            aria-label={language.t("common.closeTab")}
-          />
-        </Show>
-      </div>
+      <TabActions
+        actions={actions}
+        dragHandle={props.dragHandle}
+        dragging={props.dragging}
+        disabled={editing()}
+        status={
+          <>
+            <ActivityRing data-mark="busy" />
+            <span data-mark="attention" data-slot="tab-status-dot" />
+            <span data-mark="unread" data-slot="tab-status-dot" />
+            <span data-mark="failed" data-slot="tab-status-dot" />
+            <MutedIcon data-mark="muted" />
+          </>
+        }
+      />
     </div>
   )
 
   return (
-    <Menu.Context
+    <Menu
       modal={false}
-      onOpenChange={(open) => {
-        dispatchRename({ type: "menu.changed", open })
-
-        if (open) setPopoverOpen(false)
-      }}
+      placement="bottom-end"
+      gutter={4}
+      open={selectTabMenuOpen(renameState())}
+      onOpenChange={changeMenu}
     >
       <TabPreviewPopover
         trigger={tab()}
@@ -638,11 +745,18 @@ export function TabNavItem(
           serverName: serverLabel(),
         }}
       />
-      <Menu.Context.Portal>
-        <Menu.Context.Content
+      <Menu.Portal>
+        <Menu.Content
           onCloseAutoFocus={(event) => {
             // The title, not the trigger, takes focus while renaming.
             const current = untrack(renameState)
+
+            if (!selectTabMenuRestoreFocus(current)) {
+              event.preventDefault()
+              clearTabMenuTriggerFocus(tabRoot)
+
+              return
+            }
 
             if (!isTabRenaming(current)) return
             event.preventDefault()
@@ -694,9 +808,9 @@ export function TabNavItem(
               </Menu.Item>
             </>
           )}
-        </Menu.Context.Content>
-      </Menu.Context.Portal>
-    </Menu.Context>
+        </Menu.Content>
+      </Menu.Portal>
+    </Menu>
   )
 }
 
@@ -737,22 +851,42 @@ export function DraftTabItem(
     hidden?: boolean
     orientation?: "horizontal" | "vertical"
     contextMenuExtra?: () => JSX.Element
+    dragHandle?: {
+      ref?: Ref<HTMLButtonElement>
+      onKeyDown?: JSX.EventHandler<HTMLButtonElement, KeyboardEvent>
+      onBlur?: JSX.EventHandler<HTMLButtonElement, FocusEvent>
+    }
   },
 ) {
-  const language = useLanguage()
-
-  const [menu, setMenu] = createStore({ open: false })
-
+  const [menu, setMenu] = createStore({ open: false, restoreFocus: true })
+  let tabRoot!: HTMLDivElement
   const closeTab = (event: MouseEvent) => {
     event.preventDefault()
     event.stopPropagation()
     props.onClose()
   }
 
+  dismissMenuOnScroll(
+    () => tabRoot,
+    () => menu.open,
+    () => setMenu({ open: false, restoreFocus: false }),
+  )
+
   return (
-    <Menu.Context modal={false} onOpenChange={(open) => setMenu("open", open)}>
+    <Menu
+      modal={false}
+      placement="bottom-end"
+      gutter={4}
+      open={menu.open}
+      onOpenChange={(open) => {
+        setMenu("open", open)
+        if (open) setMenu("restoreFocus", true)
+      }}
+    >
       <div
         ref={(el) => {
+          tabRoot = el
+
           if (Predicate.isFunction(props.ref)) props.ref(el)
         }}
         data-titlebar-tab
@@ -762,7 +896,12 @@ export function DraftTabItem(
         data-dragging={props.dragging}
         data-state={props.active || props.pressed ? "pressed" : undefined}
         class="group relative flex h-7 w-full min-w-0 flex-row items-center gap-1.5 overflow-hidden rounded-[6px] px-1.5 [container-type:inline-size] whitespace-nowrap"
-        classList={{ invisible: props.hidden }}
+        classList={{ "tab-draggable": !!props.dragHandle, invisible: props.hidden }}
+        onContextMenu={(event) => {
+          event.preventDefault()
+          if (props.dragging || !selectTabContextMenu(event)) return
+          setMenu({ open: true, restoreFocus: true })
+        }}
         onMouseDown={(event) => {
           if (event.button !== MIDDLE_MOUSE_BUTTON) return
           event.preventDefault()
@@ -773,11 +912,7 @@ export function DraftTabItem(
           closeTab(event)
         }}
       >
-        <Menu.Context.Trigger
-          as="a"
-          disabled={props.dragging}
-          aria-haspopup="menu"
-          aria-expanded={menu.open}
+        <a
           data-slot="tab-link"
           data-titlebar-tab-link
           href={props.href}
@@ -790,7 +925,7 @@ export function DraftTabItem(
             // Navigate on mousedown to shave the press-release delay off tab switches.
             if (event.button !== 0) return
 
-            if (props.suppressNavigation) return
+            if (props.dragging || props.suppressNavigation) return
             props.onNavigate()
           }}
           onClick={(event) => {
@@ -799,7 +934,7 @@ export function DraftTabItem(
             // Mouse navigation already happened on mousedown; detail 0 means keyboard activation.
             if (event.detail > 0) return
 
-            if (props.suppressNavigation) return
+            if (props.dragging || props.suppressNavigation) return
             props.onNavigate()
           }}
           class="flex h-full min-w-0 flex-1 flex-row items-center gap-1.5 text-[13px] font-medium text-v2-text-text-faint group-data-[active='true']:text-v2-text-text-base [-webkit-user-drag:none]"
@@ -834,7 +969,7 @@ export function DraftTabItem(
           >
             {props.title}
           </span>
-        </Menu.Context.Trigger>
+        </a>
         <Show when={props.label}>
           {(label) => (
             <span
@@ -845,27 +980,16 @@ export function DraftTabItem(
             </span>
           )}
         </Show>
-        <div data-slot="tab-close">
-          <IconButton
-            size="small"
-            variant="ghost-muted"
-            onPointerDown={(event) => {
-              event.preventDefault()
-              event.stopPropagation()
-            }}
-            onMouseDown={(event) => {
-              event.preventDefault()
-              event.stopPropagation()
-            }}
-            class="hover-reveal relative z-10"
-            onClick={closeTab}
-            icon={<Icon name="close" />}
-            aria-label={language.t("common.closeTab")}
-          />
-        </div>
+        <TabActions actions={props} dragHandle={props.dragHandle} dragging={props.dragging} />
       </div>
-      <Menu.Context.Portal>
-        <Menu.Context.Content>
+      <Menu.Portal>
+        <Menu.Content
+          onCloseAutoFocus={(event) => {
+            if (menu.restoreFocus) return
+            event.preventDefault()
+            clearTabMenuTriggerFocus(tabRoot)
+          }}
+        >
           <Show when={props.contextMenuExtra}>
             {(extra) => (
               <>
@@ -880,8 +1004,8 @@ export function DraftTabItem(
             onCloseOthers={props.onCloseOthers}
             onCloseAfter={props.onCloseAfter}
           />
-        </Menu.Context.Content>
-      </Menu.Context.Portal>
-    </Menu.Context>
+        </Menu.Content>
+      </Menu.Portal>
+    </Menu>
   )
 }

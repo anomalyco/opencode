@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test"
 import {
   INITIAL_TAB_RENAME_STATE,
   isTabRenaming,
+  selectTabMenuRestoreFocus,
   selectTabPreviewBlocked,
   transitionTabRename,
   type TabRenameEffect,
@@ -105,6 +106,18 @@ describe("tab rename machine", () => {
 
     expect(result.state).toMatchObject({ status: "idle", menuOpen: false })
     expect(result.effects).toEqual([])
+  })
+
+  test("scroll dismissal suppresses trigger focus until the next menu open", () => {
+    const opened = replay([{ type: "menu.changed", open: true }])
+    expect(selectTabMenuRestoreFocus(opened.state)).toBe(true)
+
+    const dismissed = replay([{ type: "menu.dismissed" }], opened.state)
+    expect(dismissed.state).toMatchObject({ menuOpen: false })
+    expect(selectTabMenuRestoreFocus(dismissed.state)).toBe(false)
+
+    const reopened = replay([{ type: "menu.changed", open: true }], dismissed.state)
+    expect(selectTabMenuRestoreFocus(reopened.state)).toBe(true)
   })
 
   test("Rename in the menu starts the edit at once and closes the menu", () => {

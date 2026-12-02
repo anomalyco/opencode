@@ -58,6 +58,9 @@ import type { CustomVerticalDragBinding, TabStripSection } from "./tab-strip"
 import { sessionTabTitle } from "./tab-title"
 import "./tab-groups.css"
 
+const KEYBOARD_POINTER_ID = -1
+const KEYBOARD_ACTIVATION_OFFSET = 5
+
 type SectionPlan = {
   key: string
   tabs: Tab[]
@@ -500,6 +503,7 @@ export const { use: useTabGroups, provider: TabGroupsProvider } = createSimpleCo
         }
 
         if (effect.type === "dwell.start") {
+          if ("pointerType" in previous && previous.pointerType === "keyboard") return
           clearDwellTimer()
           const attempt = effect.attempt
           dwellTimer = setTimeout(() => dispatchDrag({ type: "dwell.elapsed", attempt }), effect.delayMs)
@@ -518,6 +522,15 @@ export const { use: useTabGroups, provider: TabGroupsProvider } = createSimpleCo
 
       return next.state
     }
+
+    createEffect(() => {
+      const current = drag()
+
+      if (current.status === "idle" || current.pointerId !== KEYBOARD_POINTER_ID || current.source.kind !== "tab")
+        return
+      if (resolvedByKey().has(current.source.tabKey)) return
+      dispatchDrag({ type: "cancel" })
+    })
 
     onCleanup(() => {
       detachWindowListeners()
@@ -739,6 +752,20 @@ export const { use: useTabGroups, provider: TabGroupsProvider } = createSimpleCo
       dispatchDrag({ type: "cancel" })
     }
 
+    const sourceForTab = (key: string): VerticalDragSource | undefined => {
+      const group = groupByTabKey().get(key)
+      const meta = resolvedByKey().get(key)
+
+      if (!meta) return
+      return {
+        kind: "tab",
+        tabKey: key,
+        label: meta.title,
+        groupKey: group?.key,
+        manualId: group?.manualId,
+      }
+    }
+
     const onPointerDown = (event: PointerEvent, listEl: HTMLDivElement, scrollEl: HTMLDivElement) => {
       if (event.pointerType !== "touch" && event.button !== 0) return
 
@@ -776,17 +803,9 @@ export const { use: useTabGroups, provider: TabGroupsProvider } = createSimpleCo
         const slotEl = event.target.closest<HTMLElement>("[data-titlebar-tab-slot][data-tab-key]")
         const key = slotEl?.dataset.tabKey
 
-        if (key) {
-          const group = groupByTabKey().get(key)
-          const meta = resolvedByKey().get(key)
-          source = {
-            kind: "tab",
-            tabKey: key,
-            label: meta?.title ?? language.t("session.tab.session"),
-            groupKey: group?.key,
-            manualId: group?.manualId,
-          }
-        }
+        if (slotEl && !event.target.closest('[data-slot="tab-drag-handle"]')) return
+
+        if (key) source = sourceForTab(key)
       }
 
       if (!source) return
@@ -861,6 +880,100 @@ export const { use: useTabGroups, provider: TabGroupsProvider } = createSimpleCo
       }
     }
 
+    const onDragHandleKeyDown = (event: KeyboardEvent, id: string) => {
+      const current = untrack(drag)
+
+      if (current.status !== "idle" && current.pointerId !== KEYBOARD_POINTER_ID) return
+      if (event.key === "Tab") {
+        if (current.status !== "idle") cancelDrag()
+
+        return
+      }
+      if (event.key === "Escape") {
+        if (current.status === "idle") return
+        event.preventDefault()
+        event.stopPropagation()
+        cancelDrag()
+
+        return
+      }
+
+      const activate = event.key === " " || event.key === "Enter"
+      const direction = event.key === "ArrowUp" ? -1 : event.key === "ArrowDown" ? 1 : 0
+
+      if (!activate && direction === 0) return
+      event.preventDefault()
+      event.stopPropagation()
+
+      const element = event.currentTarget
+
+      if (!(element instanceof HTMLButtonElement)) return
+      const listEl = element.closest<HTMLElement>("[data-titlebar-tab-list]")
+      const scrollEl = listEl?.parentElement
+
+      if (!(listEl instanceof HTMLDivElement) || !(scrollEl instanceof HTMLDivElement)) return
+
+      if (activate) {
+        if (current.status !== "idle") {
+          dispatchDrag({ type: "pointer.up", pointerId: KEYBOARD_POINTER_ID })
+
+          return
+        }
+
+        const source = sourceForTab(id)
+
+        if (!source) return
+        detachWindowListeners()
+        activeListEl = listEl
+        activeScrollEl = scrollEl
+
+        const bounds = element.getBoundingClientRect()
+        const listBounds = listEl.getBoundingClientRect()
+        // Stay in the indent lane so keyboard pickup and movement preserve manual group membership.
+        const x = listBounds.left + 13
+        const y = bounds.top + bounds.height / 2
+
+        dispatchDrag({
+          type: "pointer.down",
+          pointerId: KEYBOARD_POINTER_ID,
+          pointerType: "keyboard",
+          x,
+          y,
+          source,
+        })
+        dispatchDrag({
+          type: "pointer.move",
+          pointerId: KEYBOARD_POINTER_ID,
+          x,
+          y: y + KEYBOARD_ACTIVATION_OFFSET,
+          contentY: y + KEYBOARD_ACTIVATION_OFFSET - listBounds.top,
+          geometry: measureGeometry(listEl),
+        })
+
+        return
+      }
+
+      if (current.status !== "dragging") return
+      const source = current.source
+
+      if (source.kind !== "tab") return
+      const peers = current.geometry.rows.filter((item) => item.kind === "tab" && item.groupKey === source.groupKey)
+      const cursor = peers.findIndex((item) => current.contentY <= item.bottom)
+      const target = peers[(cursor === -1 ? peers.length : cursor) + direction]
+
+      if (!target || target.kind !== "tab") return
+      const contentY = direction > 0 ? target.bottom + 1 : target.top - 1
+      const y = contentY + listEl.getBoundingClientRect().top
+
+      dispatchDrag({
+        type: "pointer.move",
+        pointerId: KEYBOARD_POINTER_ID,
+        x: current.currentX,
+        y,
+        contentY,
+      })
+    }
+
     const onScroll = (listEl: HTMLDivElement) => {
       const current = untrack(drag)
 
@@ -896,6 +1009,13 @@ export const { use: useTabGroups, provider: TabGroupsProvider } = createSimpleCo
       groupRailAdjustment: (groupKey: string) => selectGroupRailAdjustment(drag(), groupKey),
       combineOfTab: (key: string) => selectCombineOfTab(drag(), key),
       onPointerDown,
+      onDragHandleKeyDown,
+      onDragHandleBlur: () => {
+        const current = untrack(drag)
+
+        if (current.status !== "idle" && current.pointerId === KEYBOARD_POINTER_ID) cancelDrag()
+      },
+      cancel: cancelDrag,
       onScroll,
     }
 

@@ -22,6 +22,7 @@ type TabRenameFields = {
   readonly editIssued: number
   readonly saveIssued: number
   readonly menuOpen: boolean
+  readonly menuRestoreFocus: boolean
   readonly save: TabRenameSave
 }
 
@@ -51,6 +52,8 @@ export type TabRenameState =
 
 export type TabRenameEvent =
   | { readonly type: "menu.changed"; readonly open: boolean }
+  /** Scrolling dismissed the menu, so focus does not return to its trigger. */
+  | { readonly type: "menu.dismissed" }
   /** `enabled` is false while the tab is dragged. */
   | {
       readonly type: "edit.start"
@@ -106,6 +109,7 @@ export const INITIAL_TAB_RENAME_STATE: TabRenameState = Object.freeze({
   editIssued: 0,
   saveIssued: 0,
   menuOpen: false,
+  menuRestoreFocus: true,
   save: Object.freeze({ status: "idle", settledAttempt: 0 }),
 })
 
@@ -122,10 +126,15 @@ export function transitionTabRename(state: TabRenameState, event: TabRenameEvent
       effects: [...disarm(state), ...(state.save.status === "saving" ? [{ type: "save.clear-timers" } as const] : [])],
     }
 
+  if (event.type === "menu.dismissed")
+    return state.menuOpen
+      ? { state: { ...state, menuOpen: false, menuRestoreFocus: false }, effects: NONE }
+      : unchanged(state)
+
   if (event.type === "menu.changed")
     return state.menuOpen === event.open
       ? unchanged(state)
-      : { state: { ...state, menuOpen: event.open }, effects: NONE }
+      : { state: { ...state, menuOpen: event.open, menuRestoreFocus: true }, effects: NONE }
 
   if (event.type === "edit.start") {
     // A rename already open keeps its title, its draft and its blur handling.
@@ -225,6 +234,10 @@ export function selectTabMenuOpen(state: TabRenameState) {
   return state.status !== "disposed" && state.menuOpen
 }
 
+export function selectTabMenuRestoreFocus(state: TabRenameState) {
+  return state.status !== "disposed" && state.menuRestoreFocus
+}
+
 export function selectTabPreviewBlocked(state: TabRenameState) {
   return isTabRenaming(state) || selectTabMenuOpen(state)
 }
@@ -285,7 +298,13 @@ function saveFailed(
 }
 
 function fields(state: LiveState): TabRenameFields {
-  return { editIssued: state.editIssued, saveIssued: state.saveIssued, menuOpen: state.menuOpen, save: state.save }
+  return {
+    editIssued: state.editIssued,
+    saveIssued: state.saveIssued,
+    menuOpen: state.menuOpen,
+    menuRestoreFocus: state.menuRestoreFocus,
+    save: state.save,
+  }
 }
 
 function disarm(state: LiveState): readonly TabRenameEffect[] {

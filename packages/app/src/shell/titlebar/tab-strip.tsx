@@ -14,7 +14,7 @@ import {
 import { createResizeObserver } from "@solid-primitives/resize-observer"
 import { Key } from "@solid-primitives/keyed"
 import { createStore } from "solid-js/store"
-import { DragDropProvider, PointerSensor } from "@dnd-kit/solid"
+import { DragDropProvider, KeyboardSensor, PointerSensor } from "@dnd-kit/solid"
 import { isSortable, useSortable } from "@dnd-kit/solid/sortable"
 import { Accessibility, AutoScroller, Feedback, PointerActivationConstraints } from "@dnd-kit/dom"
 import { RestrictToHorizontalAxis, RestrictToVerticalAxis } from "@dnd-kit/abstract/modifiers"
@@ -61,6 +61,9 @@ import type { SessionInfo } from "@opencode/client/promise"
 
 const IS_MAC = typeof navigator !== "undefined" && /(Mac|iPod|iPhone|iPad)/.test(navigator.platform)
 
+// Explicit settings/drag/close controls need room; a crowded strip scrolls instead of clipping them.
+const HORIZONTAL_TAB_WIDTH = "w-56 min-w-56 max-w-56 flex-shrink"
+
 export const previousSessionCommand = { id: "session.previous", keybind: "alt+arrowup" }
 
 export const nextSessionCommand = { id: "session.next", keybind: "alt+arrowdown" }
@@ -102,6 +105,8 @@ function SessionTabSlot(
     combineColor?: string
     combineOrder?: "before" | "after"
     contextMenuExtra?: () => JSX.Element
+    onDragHandleKeyDown?: (event: KeyboardEvent) => void
+    onDragHandleBlur?: () => void
     onDelete: () => void
     onNavigate: (element: HTMLDivElement) => void
   },
@@ -145,7 +150,7 @@ function SessionTabSlot(
       style={props.offsetY ? { transform: `translate3d(0, ${props.offsetY}px, 0)` } : undefined}
       class="relative flex"
       classList={{
-        "w-56 min-w-7 max-w-56 flex-shrink": props.orientation === "horizontal",
+        [HORIZONTAL_TAB_WIDTH]: props.orientation === "horizontal",
         "w-full shrink-0": props.orientation === "vertical",
         "flex-col": !!props.footer,
       }}
@@ -177,6 +182,11 @@ function SessionTabSlot(
         dragging={props.customDrag ? !!props.dragSource : sortable.isDragSource()}
         orientation={props.orientation}
         contextMenuExtra={props.contextMenuExtra}
+        dragHandle={{
+          ref: props.customDrag ? undefined : sortable.handleRef,
+          onKeyDown: props.onDragHandleKeyDown,
+          onBlur: props.onDragHandleBlur,
+        }}
       />
       {props.footer}
     </div>
@@ -208,6 +218,8 @@ function SessionTabEntry(
     combineColor?: string
     combineOrder?: "before" | "after"
     contextMenuExtra?: () => JSX.Element
+    onDragHandleKeyDown?: (event: KeyboardEvent) => void
+    onDragHandleBlur?: () => void
     onNavigate: (element: HTMLDivElement) => void
   },
 ) {
@@ -296,6 +308,8 @@ function SessionTabEntry(
         combineColor={props.combineColor}
         combineOrder={props.combineOrder}
         contextMenuExtra={props.contextMenuExtra}
+        onDragHandleKeyDown={props.onDragHandleKeyDown}
+        onDragHandleBlur={props.onDragHandleBlur}
         onDelete={() => dialog.show(() => <DeleteDialog />)}
         onNavigate={props.onNavigate}
         onClose={props.onClose}
@@ -570,6 +584,8 @@ function DraftTabSlot(
     combineColor?: string
     combineOrder?: "before" | "after"
     contextMenuExtra?: () => JSX.Element
+    onDragHandleKeyDown?: (event: KeyboardEvent) => void
+    onDragHandleBlur?: () => void
     onNavigate: (element: HTMLDivElement) => void
   },
 ) {
@@ -612,7 +628,7 @@ function DraftTabSlot(
       style={props.offsetY ? { transform: `translate3d(0, ${props.offsetY}px, 0)` } : undefined}
       class="relative flex"
       classList={{
-        "w-56 min-w-7 max-w-56 flex-shrink": props.orientation === "horizontal",
+        [HORIZONTAL_TAB_WIDTH]: props.orientation === "horizontal",
         "w-full shrink-0": props.orientation === "vertical",
         "flex-col": !!props.footer,
       }}
@@ -633,6 +649,11 @@ function DraftTabSlot(
         dragging={props.customDrag ? !!props.dragSource : sortable.isDragSource()}
         orientation={props.orientation}
         contextMenuExtra={props.contextMenuExtra}
+        dragHandle={{
+          ref: props.customDrag ? undefined : sortable.handleRef,
+          onKeyDown: props.onDragHandleKeyDown,
+          onBlur: props.onDragHandleBlur,
+        }}
       />
       {props.footer}
     </div>
@@ -668,6 +689,9 @@ export type CustomVerticalDragBinding = {
   groupRailAdjustment: (groupKey: string) => { top: number; bottom: number; empty: boolean } | undefined
   combineOfTab: (key: string) => { color: string; sourceOrder: "before" | "after" } | undefined
   onPointerDown: (event: PointerEvent, listEl: HTMLDivElement, scrollEl: HTMLDivElement) => void
+  onDragHandleKeyDown: (event: KeyboardEvent, tabKey: string) => void
+  onDragHandleBlur: () => void
+  cancel: () => void
   onScroll: (listEl: HTMLDivElement) => void
 }
 
@@ -711,6 +735,8 @@ export function TitlebarTabStrip(props: {
   const vertical = () => props.orientation === "vertical"
   const sections = () => props.sections
   const customDrag = () => (vertical() ? props.customVerticalDrag : undefined)
+
+  onCleanup(() => customDrag()?.cancel())
 
   const displayTabs = createMemo(
     () =>
@@ -989,6 +1015,8 @@ export function TitlebarTabStrip(props: {
           muted={vertical() ? props.tabMuted?.(tab) : undefined}
           menuItems={vertical() && props.tabMenu ? () => props.tabMenu?.(tab) : undefined}
           customDrag={!!customDrag()}
+          onDragHandleKeyDown={customDrag() ? (event) => customDrag()?.onDragHandleKeyDown(event, id) : undefined}
+          onDragHandleBlur={customDrag() ? () => customDrag()?.onDragHandleBlur() : undefined}
           dragSource={customDrag()?.isDraggingTab(id)}
           offsetY={customDrag()?.tabTransformY(id)}
           laneShift={customDrag()?.tabLaneShift(id)}
@@ -1019,6 +1047,8 @@ export function TitlebarTabStrip(props: {
         title={language.t("session.tab.session")}
         shortcut={shortcut(visibleIndex())}
         customDrag={!!customDrag()}
+        onDragHandleKeyDown={customDrag() ? (event) => customDrag()?.onDragHandleKeyDown(event, id) : undefined}
+        onDragHandleBlur={customDrag() ? () => customDrag()?.onDragHandleBlur() : undefined}
         dragSource={customDrag()?.isDraggingTab(id)}
         offsetY={customDrag()?.tabTransformY(id)}
         laneShift={customDrag()?.tabLaneShift(id)}
@@ -1133,6 +1163,7 @@ export function TitlebarTabStrip(props: {
     >
       <div
         ref={scrollRef}
+        data-scrollable
         data-slot={vertical() ? "vertical-tabs-scroll" : "titlebar-tabs-scroll"}
         class="flex min-w-0 no-scrollbar [app-region:no-drag]"
         classList={{
@@ -1169,6 +1200,8 @@ export function TitlebarTabStrip(props: {
                     '[data-slot="tab-close"], [data-group-menu-trigger], [contenteditable="true"], [contenteditable="plaintext-only"]',
                   ),
               }),
+              // Match the 28px row pitch so one arrow crosses a row reliably.
+              KeyboardSensor.configure({ offset: 25 }),
             ]}
             modifiers={[
               vertical() ? RestrictToVerticalAxis : RestrictToHorizontalAxis,
