@@ -2,8 +2,8 @@
 
 - **Updated:** 2026-12-01
 - **Upstream `origin/dev` audited:** `f6e0c2d083` -> `a29a810267` (**1116** post-14 Nov commits: **406** in ledger + **710** skipped) plus **15** pre-14 Nov carry-over rows (`3751be8138..f6e0c2d083`) and 6 owner-split sub-rows of `UP-095`.
-- **`opencode-rune` `origin/dev` checked:** `73ec288bc1`.
-- **Total ledger rows:** **427** - **313** have it, **111** not applicable, **1** differs on purpose, **1** partly, **1** missing.
+- **`opencode-rune` `origin/dev` checked:** `7a6b6bed5a`.
+- **Total ledger rows:** **427** - **313** have it, **111** not applicable, **1** differs on purpose, **2** partly, **0** missing.
 - **Machine-readable twin:** `docs/upstream-sync/ledger.json` (generated together; identical rows).
 - **Status vs. Reviewed:** a row is **have it** only when its code is merged on `dev`; security-review tracking for browser rows lives in the separate **Reviewed** column.
 - **Open PR note column:** informational only (lists unmerged open PRs on `anomalyco/opencode-rune` that touch the same upstream PR; does not change row status).
@@ -27,8 +27,8 @@
 | **SCREENS-A** | 0 | 0 | 0 | _done_ |
 | **SCREENS-B** | 0 | 0 | 0 | _done_ |
 | **UPDATER** | 0 | 0 | 0 | _done_ |
-| **UPSTREAM** | 1 | 0 | 1 | `UP-405` |
-| **Total** | **1** | **1** | **2** | |
+| **UPSTREAM** | 0 | 1 | 1 | `UP-405` (partly) |
+| **Total** | **0** | **2** | **2** | |
 
 ## Browser Security Review Status (Tracked Separately in `Reviewed` Column)
 
@@ -471,5 +471,5 @@
 | UP-402 | #67754 (`f0cedf579e`)<br>feat(app): support paintable drag-to-toggle for model visibility | 2026-12-02 | **app**<br>`packages/app/src/{providers/models/{paint-machine.ts,paint.ts,manage.tsx},settings/{models/models.tsx,settings.css}}` | Adds press-and-drag visibility painting across model rows in Manage Models and Settings > Models using an explicit state machine. | M | **have it** | `crates/opencode-ui/src/model_paint.rs`, `crates/session-view/src/pickers/manage.rs`, `features/settings/src/pages/models.rs` | PR #2178 (`d4b6928615`) adds `opencode_ui::model_paint` and wires press-and-drag visibility painting onto Manage Models and Settings > Models rows. | none | none | UPSTREAM | |
 | UP-403 | #67784 (`157bfe3eb3`)<br>fix(app): match the Home Automations icon size to the sidebar | 2026-12-02 | **app**<br>`packages/app/src/home/projects/view.tsx` | Removes `size="small"` from the Home Automations clock icon so it renders at normal 16 px matching the sidebar. | XS | **have it** | `apps/desktop/src/shell/view/{home/projects.rs,sidebar.rs}` | [verified-hunks] Rune already draws Home Automations via `nav_row()` at 16.0 pt (`home/projects.rs:74,113`), matching sidebar `action_row()` (`sidebar.rs:81,324`). | none | none | UPSTREAM | |
 | UP-404 | #67752 (`d94fbc4935`)<br>feat(app): redesign theme picker with swatches and live preview | 2026-12-02 | **app, ui**<br>`packages/{app/src/settings/appearance/theme-picker*,ui/src/theme/{swatch.ts,context.tsx}}` | Replaces the Appearance theme dropdown with a rich swatch grid picker supporting live hover/keyboard preview and revert on cancel. | L | **have it** | `crates/opencode-ui/src/theme_swatch.rs`, `features/settings/src/pages/{theme_picker,appearance}.rs`, `apps/desktop/src/{dialogs/settings/feature,shell/view/mod}.rs` | PR #2180 (`9a58bd2394`) adds 5-band swatches, searchable theme picker popover, and live preview. | none | none | UPSTREAM | |
-| UP-405 | #67793 (`85d9d7620e`)<br>feat(app): add the New navigation experiment | 2026-12-02 | **app**<br>`packages/app/src/{shell/navigation/*,settings/{experimental,general,model}.tsx}` | Adds the New navigation experiment (local/dev builds): Tabs or customizable Sessions sidebar with grouping, row details/actions, customize menu, manual tab groups, and one-time seeding. | XL | **missing** | `features/settings/src/{new_navigation,pages/sidebar_nav,pages/experimental,pages/general}.rs`, `crates/opencode-i18n/locales/official/en.json` | Open PR #2187 (Part 1) adds contract, settings schema, seeding, Experimental toggle, Sidebar settings UI, search entries, and 95 i18n keys; Part 2 follows. | none | XL staged port | UPSTREAM | open PR #2187 (Part 1) |
+| UP-405 | #67793 (`85d9d7620e`)<br>feat(app): add the New navigation experiment | 2026-12-02 | **app**<br>`packages/app/src/{shell/navigation/*,settings/{experimental,general,model}.tsx}` | Adds the New navigation experiment (local/dev builds): Tabs or customizable Sessions sidebar with grouping, row details/actions, customize menu, manual tab groups, and one-time seeding. | XL | **partly** | `features/settings/src/{new_navigation,pages/sidebar_nav,pages/experimental,pages/general}.rs`, `crates/opencode-i18n/locales/official/en.json` | PR #2187 (`7a6b6bed5a`, Part 1) lands contract, settings schema, seeding, Experimental toggle, Sidebar settings UI, search entries, and 95 i18n keys; Part 2 (Sessions list/rows, Customize menu, Tabs/groups) remaining. | none | XL staged port | UPSTREAM | |
 | UP-406 | #67800 (`a29a810267`)<br>feat(gui-plugins): show the folder path before the file name in the file viewer | 2026-12-02 | **gui-plugins**<br>`packages/gui-plugins/src/file/{artifact-toolbar.tsx,artifact-view.css}` | Shows the relative folder path in faint ink with a trailing slash before the file name in the file viewer toolbar, with full path tooltip. | XS | **have it** | `features/files/src/{viewer.rs,viewer/toolbar.rs}` | PR #2189 (`73ec288bc1`) renders the relative folder prefix in faint ink before the file name in `artifact_toolbar`. | none | none | UPSTREAM | |

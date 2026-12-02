@@ -5,7 +5,7 @@
   "upstream_head": "a29a8102675217a409d779891014c3cf83bb6016",
   "upstream_pre_window_base": "3751be8138ebcf33343eb3f3d011b32fc814103c",
   "rune_desktop_repo": "anomalyco/opencode-rune",
-  "rune_desktop_head": "73ec288bc1",
+  "rune_desktop_head": "7a6b6bed5a",
   "post_1114_commit_count": 1116,
   "post_1114_in_ledger": 406,
   "post_1114_skipped": 710,
@@ -23,8 +23,8 @@
     "have it": 313,
     "not applicable": 111,
     "differs on purpose": 1,
-    "partly": 1,
-    "missing": 1
+    "partly": 2,
+    "missing": 0
   },
   "rows": [
     {
@@ -10972,17 +10972,16 @@
       ],
       "summary": "Adds the New navigation experiment (local/dev builds): Tabs or customizable Sessions sidebar with status/project/server/manual grouping, row detail levels, row actions, running-at-bottom pin bar, customize menu, manual tab groups, and one-time seeding from legacy layout.",
       "size": "XL",
-      "status": "missing",
+      "status": "partly",
       "rune_files": [
         "features/settings/src/{lib,prefs,pages/experimental,pages/general}.rs",
         "apps/desktop/src/shell/view/{sidebar,titlebar}.rs",
         "crates/opencode-i18n/locales/official/en.json"
       ],
-      "status_evidence": "Open PR #2187 (Part 1) adds the New navigation contract, settings.v3 navigation schema, first-enable seeding, Experimental toggle, Sidebar settings UI, Settings search entries, and 95 navigation.* i18n keys; Part 2 (Sessions list/rows, Customize menu, Tabs/groups) follows.",
+      "status_evidence": "PR #2187 (dev 7a6b6bed5a, Part 1) adds the New navigation contract, settings.v3 navigation schema, first-enable seeding, Experimental toggle, Sidebar settings UI, Settings search entries, and all 95 navigation.* i18n keys. Part 2 (pure navigationView projection, Sessions list/rows, Customize menu, and Tabs/manual groups integration) remaining.",
       "depends_on": "none",
       "risks": "XL experiment (+5667/-127 across 30 files); staged into clean reviewable PRs.",
-      "workstream": "UPSTREAM",
-      "open_pr_note": "open PR #2187 (Part 1)"
+      "workstream": "UPSTREAM"
     },
     {
       "id": "UP-406",
