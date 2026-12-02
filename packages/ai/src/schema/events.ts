@@ -1,5 +1,6 @@
 import { Schema } from "effect"
 import { LLM } from "@opencode/schema/llm"
+import { withStatics } from "@opencode/schema/schema"
 import { ContentBlockID, ToolCallID } from "./ids.js"
 import {
   AssistantMessage,
@@ -100,7 +101,7 @@ export type UsageInput = Usage | ConstructorParameters<typeof Usage>[0]
  * Usage reported by media routes. Providers bill images, video, speech, and transcription in different units, so
  * each response carries the unit it was actually metered in instead of forcing everything into tokens.
  */
-export const MediaUsage = Schema.Union([
+const mediaUsageSchema = Schema.Union([
   Schema.Struct({
     type: Schema.Literal("tokens"),
     input: Schema.optional(Schema.Number),
@@ -113,9 +114,19 @@ export const MediaUsage = Schema.Union([
   Schema.Struct({ type: Schema.Literal("credits"), credits: Schema.Number }),
   Schema.Struct({ type: Schema.Literal("compute"), seconds: Schema.Number }),
 ])
-  .pipe(Schema.toTaggedUnion("type"))
   .annotate({ identifier: "AI.MediaUsage" })
-export type MediaUsage = Schema.Schema.Type<typeof MediaUsage>
+  .pipe(Schema.toTaggedUnion("type"))
+export type MediaUsage = Schema.Schema.Type<typeof mediaUsageSchema>
+
+export const MediaUsage = withStatics(mediaUsageSchema, {
+  is: {
+    tokens: mediaUsageSchema.guards.tokens,
+    seconds: mediaUsageSchema.guards.seconds,
+    characters: mediaUsageSchema.guards.characters,
+    credits: mediaUsageSchema.guards.credits,
+    compute: mediaUsageSchema.guards.compute,
+  },
+})
 
 /** Token usage from a provider's counts. A usage object without any count is no usage, so it returns undefined. */
 export const tokenUsage = (counts: {

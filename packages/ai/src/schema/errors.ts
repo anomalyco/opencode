@@ -1,5 +1,6 @@
 import { Schema } from "effect"
 import { NonNegativeInt } from "@opencode/schema"
+import { withStatics } from "@opencode/schema/schema"
 import { Tool } from "@opencode/schema/tool"
 import { ProviderID, RouteID } from "./ids.js"
 import type { TextResponse } from "./events.js"
@@ -138,7 +139,7 @@ export class TimeoutError extends Schema.TaggedError<TimeoutError>("AI.Error.Tim
   timeoutMs: Schema.optional(NonNegativeInt),
 }) {}
 
-export const AIErrorReason = Schema.Union([
+const aiErrorReasonSchema = Schema.Union([
   InvalidRequestError,
   UnsupportedOperationError,
   AuthenticationError,
@@ -151,7 +152,23 @@ export const AIErrorReason = Schema.Union([
   UnknownProviderError,
   TimeoutError,
 ]).pipe(Schema.toTaggedUnion("_tag"))
-export type AIErrorReason = Schema.Schema.Type<typeof AIErrorReason>
+export type AIErrorReason = Schema.Schema.Type<typeof aiErrorReasonSchema>
+
+export const AIErrorReason = withStatics(aiErrorReasonSchema, {
+  is: {
+    invalidRequest: aiErrorReasonSchema.guards.InvalidRequest,
+    unsupportedOperation: aiErrorReasonSchema.guards.UnsupportedOperation,
+    authentication: aiErrorReasonSchema.guards.Authentication,
+    rateLimit: aiErrorReasonSchema.guards.RateLimit,
+    quotaExceeded: aiErrorReasonSchema.guards.QuotaExceeded,
+    contentPolicy: aiErrorReasonSchema.guards.ContentPolicy,
+    providerInternal: aiErrorReasonSchema.guards.ProviderInternal,
+    transport: aiErrorReasonSchema.guards.Transport,
+    invalidProviderOutput: aiErrorReasonSchema.guards.InvalidProviderOutput,
+    unknownProvider: aiErrorReasonSchema.guards.UnknownProvider,
+    timeout: aiErrorReasonSchema.guards.Timeout,
+  },
+})
 
 export class AIError extends Schema.TaggedError<AIError>()("AI.Error", {
   reason: AIErrorReason,

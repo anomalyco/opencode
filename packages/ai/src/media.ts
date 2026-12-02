@@ -2,6 +2,7 @@ export * as Media from "./media.js"
 
 import { Effect, FileSystem, Result, Schema, SchemaGetter, Stream } from "effect"
 import { Base64 } from "effect/encoding"
+import { withStatics } from "@opencode/schema/schema"
 import { HttpClientRequest } from "effect/http"
 import { ProviderID } from "./schema/ids.js"
 import { AIError, InvalidRequestError } from "./schema/errors.js"
@@ -51,10 +52,19 @@ const RefSource = Schema.Struct({
   mediaType: Schema.optional(Schema.String),
 })
 
-export const Source = Schema.Union([BytesSource, Base64Source, UrlSource, RefSource])
-  .pipe(Schema.toTaggedUnion("type"))
+const sourceSchema = Schema.Union([BytesSource, Base64Source, UrlSource, RefSource])
   .annotate({ identifier: "Media.Source" })
-export type Source = Schema.Schema.Type<typeof Source>
+  .pipe(Schema.toTaggedUnion("type"))
+export type Source = Schema.Schema.Type<typeof sourceSchema>
+
+export const Source = withStatics(sourceSchema, {
+  is: {
+    bytes: sourceSchema.guards.bytes,
+    base64: sourceSchema.guards.base64,
+    url: sourceSchema.guards.url,
+    ref: sourceSchema.guards.ref,
+  },
+})
 
 // ---------------------------------------------------------------------------
 // Kind, Info

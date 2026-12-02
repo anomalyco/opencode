@@ -348,10 +348,9 @@ export namespace Message {
   export type Input = SystemInput | UserInput | AssistantInput | ToolInput
 }
 
-const messageSchema = Schema.Union([SystemMessage, UserMessage, AssistantMessage, ToolMessage]).pipe(
-  Schema.toTaggedUnion("role"),
-  Schema.annotate({ identifier: "LLM.Message" }),
-)
+const messageSchema = Schema.Union([SystemMessage, UserMessage, AssistantMessage, ToolMessage])
+  .annotate({ identifier: "LLM.Message" })
+  .pipe(Schema.toTaggedUnion("role"))
 
 const isParts = <Part extends { readonly type: string }>(
   input: Part | ReadonlyArray<Part>,
@@ -404,6 +403,12 @@ function make(input: Message | Message.Input): Message {
 const contentOf = (message: Message): ReadonlyArray<Message["content"][number]> => message.content
 
 export const Message = withStatics(messageSchema, {
+  is: {
+    system: messageSchema.guards.system,
+    user: messageSchema.guards.user,
+    assistant: messageSchema.guards.assistant,
+    tool: messageSchema.guards.tool,
+  },
   /** Concatenated text of a message's text parts. */
   text: (message: Message) =>
     contentOf(message)

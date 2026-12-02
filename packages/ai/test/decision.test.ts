@@ -1,4 +1,4 @@
-import { describe, expect } from "bun:test"
+import { describe, expect, test } from "bun:test"
 import { Effect, Layer } from "effect"
 import { HttpClientRequest } from "effect/http"
 import { AI, ai, DecisionUsage, Media } from "../src/effect.js"
@@ -12,6 +12,7 @@ import {
   TypeSafeAI,
   VercelAIGateway,
 } from "../src/providers.js"
+import { DecisionAnswer, DecisionPart, DecisionQuestion } from "../src/decision.js"
 import { it } from "./lib/effect.js"
 import { dynamicResponse, json, type Handler } from "./lib/http.js"
 
@@ -84,6 +85,15 @@ const expectedAnswers = [
 ]
 
 describe("Decision", () => {
+  test("decision unions expose per-variant guards under is", () => {
+    expect(DecisionPart.is.json({ type: "json", value: { ok: true } })).toBe(true)
+    expect(DecisionPart.is.text({ type: "json", value: { ok: true } })).toBe(false)
+    expect(DecisionQuestion.is.predicate(questions[2])).toBe(true)
+    expect(DecisionQuestion.is.score(questions[2])).toBe(false)
+    expect(DecisionAnswer.is.error({ name: "refund", type: "error", reason: "refusal" })).toBe(true)
+    expect(DecisionAnswer.is.predicate({ name: "refund", type: "predicate", probability: 0.97 })).toBe(true)
+  })
+
   it.effect("decides through System One with TypeSafe image assets", () =>
     Effect.gen(function* () {
       const response = yield* ai.decision.generate({

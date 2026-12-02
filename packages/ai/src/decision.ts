@@ -1,4 +1,5 @@
 import { Effect, Schema } from "effect"
+import { withStatics } from "@opencode/schema/schema"
 import { AI } from "./ai.js"
 import type { Execute } from "./decision-client.js"
 import { Media } from "./media.js"
@@ -25,10 +26,18 @@ export const DecisionMediaPart = Schema.Struct({
   media: Media.AssetSchema,
   filename: Schema.optional(Schema.String),
 })
-export const DecisionPart = Schema.Union([DecisionTextPart, DecisionJsonPart, DecisionMediaPart]).pipe(
+const decisionPartSchema = Schema.Union([DecisionTextPart, DecisionJsonPart, DecisionMediaPart]).pipe(
   Schema.toTaggedUnion("type"),
 )
-export type DecisionPart = Schema.Schema.Type<typeof DecisionPart>
+export type DecisionPart = Schema.Schema.Type<typeof decisionPartSchema>
+
+export const DecisionPart = withStatics(decisionPartSchema, {
+  is: {
+    text: decisionPartSchema.guards.text,
+    json: decisionPartSchema.guards.json,
+    media: decisionPartSchema.guards.media,
+  },
+})
 
 /** A media part as input: `media` may be plain data, with `mediaType` naming its type when the content can't. */
 export type DecisionMediaPartInput = Omit<typeof DecisionMediaPart.Type, "media"> & {
@@ -75,10 +84,18 @@ export const ScoreQuestion = Schema.Struct({
 })
 export type ScoreQuestion = Schema.Schema.Type<typeof ScoreQuestion>
 
-export const DecisionQuestion = Schema.Union([PredicateQuestion, ChoiceQuestion, ScoreQuestion]).pipe(
+const decisionQuestionSchema = Schema.Union([PredicateQuestion, ChoiceQuestion, ScoreQuestion]).pipe(
   Schema.toTaggedUnion("type"),
 )
-export type DecisionQuestion = Schema.Schema.Type<typeof DecisionQuestion>
+export type DecisionQuestion = Schema.Schema.Type<typeof decisionQuestionSchema>
+
+export const DecisionQuestion = withStatics(decisionQuestionSchema, {
+  is: {
+    predicate: decisionQuestionSchema.guards.predicate,
+    choice: decisionQuestionSchema.guards.choice,
+    score: decisionQuestionSchema.guards.score,
+  },
+})
 export type DecisionQuestions = ReadonlyArray<DecisionQuestion>
 
 // Only what makes a request meaningless is checked here; counts and sizes are the host's to enforce.
@@ -134,10 +151,19 @@ export const DecisionErrorAnswer = Schema.Struct({
 })
 export type DecisionErrorAnswer = Schema.Schema.Type<typeof DecisionErrorAnswer>
 
-export const DecisionAnswer = Schema.Union([PredicateAnswer, ChoiceAnswer, ScoreAnswer, DecisionErrorAnswer]).pipe(
+const decisionAnswerSchema = Schema.Union([PredicateAnswer, ChoiceAnswer, ScoreAnswer, DecisionErrorAnswer]).pipe(
   Schema.toTaggedUnion("type"),
 )
-export type DecisionAnswer = Schema.Schema.Type<typeof DecisionAnswer>
+export type DecisionAnswer = Schema.Schema.Type<typeof decisionAnswerSchema>
+
+export const DecisionAnswer = withStatics(decisionAnswerSchema, {
+  is: {
+    predicate: decisionAnswerSchema.guards.predicate,
+    choice: decisionAnswerSchema.guards.choice,
+    score: decisionAnswerSchema.guards.score,
+    error: decisionAnswerSchema.guards.error,
+  },
+})
 
 type ChoiceValueOf<Question> = Question extends { readonly choices: ReadonlyArray<{ readonly value: infer Value }> }
   ? Value

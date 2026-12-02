@@ -13,6 +13,8 @@ import {
   InvalidRequestError,
   StreamEvent,
   LanguageModel,
+  MediaUsage,
+  Message,
   ModelID,
   ProviderID,
   ProviderInternalError,
@@ -29,6 +31,7 @@ import {
   UnsupportedOperationError,
   Usage,
 } from "../src/schema/index.js"
+import { Media } from "../src/media.js"
 import { ProviderShared } from "../src/protocols/shared.js"
 import { Framing } from "../src/route/framing.js"
 import { it } from "./lib/effect.js"
@@ -90,6 +93,36 @@ describe("llm schema", () => {
       previous: "low",
     })
     expect(EffortPart.make()).toEqual({ type: "effort" })
+  })
+})
+
+describe("variant guards", () => {
+  test("Message.is narrows by role", () => {
+    const user = Message.user("hi")
+    expect(Message.is.user(user)).toBe(true)
+    expect(Message.is.assistant(user)).toBe(false)
+    expect(Message.is.system(Message.system("rules"))).toBe(true)
+    expect(Message.is.tool(Message.tool({ id: "read", name: "read", result: "ok" }))).toBe(true)
+  })
+
+  test("AIErrorReason.is narrows by tag", () => {
+    const reason = new RateLimitError({ message: "slow down" })
+    expect(AIErrorReason.is.rateLimit(reason)).toBe(true)
+    expect(AIErrorReason.is.transport(reason)).toBe(false)
+    expect(AIErrorReason.is.timeout(new TimeoutError({ message: "late" }))).toBe(true)
+  })
+
+  test("Media.Source.is narrows by type", () => {
+    const source = { type: "url", url: "https://example.test/a.png" }
+    expect(Media.Source.is.url(source)).toBe(true)
+    expect(Media.Source.is.ref(source)).toBe(false)
+    expect(Media.Source.is.base64({ type: "base64", data: "AQID", mediaType: "image/png" })).toBe(true)
+  })
+
+  test("MediaUsage.is narrows by unit", () => {
+    expect(MediaUsage.is.seconds({ type: "seconds", seconds: 4 })).toBe(true)
+    expect(MediaUsage.is.tokens({ type: "seconds", seconds: 4 })).toBe(false)
+    expect(MediaUsage.is.credits({ type: "credits", credits: 2 })).toBe(true)
   })
 })
 
