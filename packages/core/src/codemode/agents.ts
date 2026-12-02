@@ -387,11 +387,22 @@ export function output(schema: unknown): Result.Result<Output, string> {
   if (!isRecord(schema)) return Result.fail("schema must be a JSON Schema object.")
   // A script's JSON Schema is a boundary value: the codec below is what checks that it is usable.
   const json = schema as JsonSchema.JsonSchema
-  const wrapped = json.type !== "object"
-  const root: JsonSchema.JsonSchema = wrapped
-    ? { type: "object", properties: { value: json }, required: ["value"], additionalProperties: false }
-    : json
-  return compile(root, wrapped)
+  if (json.type === "object") return compile(json, false)
+  // Refs such as `#/$defs/item` resolve against the root, so definitions and root-only keywords move up to the wrapper.
+  const { $schema, $id, $defs, definitions, ...value } = json
+  return compile(
+    {
+      ...($schema === undefined ? {} : { $schema }),
+      ...($id === undefined ? {} : { $id }),
+      type: "object",
+      properties: { value },
+      required: ["value"],
+      additionalProperties: false,
+      ...($defs === undefined ? {} : { $defs }),
+      ...(definitions === undefined ? {} : { definitions }),
+    },
+    true,
+  )
 }
 
 /** Checks a model's answer against `output`; the failure lists what to fix, for the model to try again. */

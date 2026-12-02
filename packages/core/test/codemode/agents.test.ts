@@ -102,6 +102,16 @@ describe("output and check", () => {
     expect(CodeModeAgents.check(schema, { value: [{ file: "a.ts" }] })).toEqual(Result.succeed([{ file: "a.ts" }]))
   })
 
+  test("moves $defs to the wrapper so refs in a wrapped schema still resolve", () => {
+    const schema = output({
+      type: "array",
+      items: { $ref: "#/$defs/finding" },
+      $defs: { finding: { type: "object", properties: { file: { type: "string" } }, required: ["file"] } },
+    })
+    expect(CodeModeAgents.check(schema, { value: [{ file: "a.ts" }] })).toEqual(Result.succeed([{ file: "a.ts" }]))
+    expect(Result.isFailure(CodeModeAgents.check(schema, { value: [{ file: 1 }] }))).toBe(true)
+  })
+
   test("keeps pattern in JSON Schema for the model without failing compilation", () => {
     const schema = output({
       type: "object",
