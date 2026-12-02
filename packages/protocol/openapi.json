@@ -8195,6 +8195,8 @@
               "additionalProperties": false
             },
             "required": false,
+            "style": "deepObject",
+            "explode": true,
             "description": "Location to run the request in, sent as location[directory]. Omit to use the server's default location."
           },
           {
@@ -10360,6 +10362,8 @@
               "additionalProperties": false
             },
             "required": false,
+            "style": "deepObject",
+            "explode": true,
             "description": "Location to run the request in, sent as location[directory]. Omit to use the server's default location."
           }
         ],
@@ -13608,6 +13612,8 @@
               "additionalProperties": false
             },
             "required": false,
+            "style": "deepObject",
+            "explode": true,
             "description": "Location to run the request in, sent as location[directory]. Omit to use the server's default location."
           }
         ],
@@ -13717,6 +13723,8 @@
               "additionalProperties": false
             },
             "required": false,
+            "style": "deepObject",
+            "explode": true,
             "description": "Location to run the request in, sent as location[directory]. Omit to use the server's default location."
           },
           {
@@ -13847,6 +13855,8 @@
               "additionalProperties": false
             },
             "required": false,
+            "style": "deepObject",
+            "explode": true,
             "description": "Location to run the request in, sent as location[directory]. Omit to use the server's default location."
           }
         ],
@@ -13981,6 +13991,8 @@
               "additionalProperties": false
             },
             "required": false,
+            "style": "deepObject",
+            "explode": true,
             "description": "Location to run the request in, sent as location[directory]. Omit to use the server's default location."
           }
         ],
@@ -14100,6 +14112,8 @@
               "additionalProperties": false
             },
             "required": false,
+            "style": "deepObject",
+            "explode": true,
             "description": "Location to run the request in, sent as location[directory]. Omit to use the server's default location."
           }
         ],
@@ -14232,6 +14246,8 @@
               "additionalProperties": false
             },
             "required": false,
+            "style": "deepObject",
+            "explode": true,
             "description": "Location to run the request in, sent as location[directory]. Omit to use the server's default location."
           }
         ],
@@ -14336,6 +14352,8 @@
               "additionalProperties": false
             },
             "required": false,
+            "style": "deepObject",
+            "explode": true,
             "description": "Location to run the request in, sent as location[directory]. Omit to use the server's default location."
           }
         ],
