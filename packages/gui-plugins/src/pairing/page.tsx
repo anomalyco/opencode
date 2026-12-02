@@ -2,18 +2,7 @@ import { Button } from "@opencode/ui/button"
 import { TextInput } from "@opencode/ui/text-input"
 import { Dialog, DialogBody, DialogHeader, DialogTitleGroup } from "@opencode/ui/dialog"
 import { Loader } from "@opencode/ui/loader"
-import {
-  createEffect,
-  createMemo,
-  createSignal,
-  Match,
-  on,
-  onCleanup,
-  Show,
-  Switch,
-  untrack,
-  type Accessor,
-} from "solid-js"
+import { createMemo, createSignal, Match, onCleanup, Show, Switch, untrack, type Accessor } from "solid-js"
 import { renderSVG } from "@opencode/util/qr"
 import { createKeyed, usePlugin, type DialogHandle, type Live, type IpcClient } from "@opencode/plugin/gui"
 import type { Pairing } from "./contract"
@@ -386,12 +375,9 @@ function DialogPairing(props: {
   const [invalid, setInvalid] = createSignal(false)
 
   // Another phase of the dialog, such as Try again setting up remote access, leaves the editor.
-  createEffect(
-    on(
-      () => view().kind,
-      () => setEditing(false),
-      { defer: true },
-    ),
+  createKeyed(
+    () => view().kind,
+    () => setEditing(false),
   )
 
   const edit = () => {
