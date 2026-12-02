@@ -98,6 +98,7 @@ fn install_effects(tui: &Rc<Tui>) {
         if !title.replace(title_enabled(&info)) && title.get() {
             crate::features::title::route_changed(tui);
         }
+        crate::media::sync_transport(tui);
         // Turning rich media off closes the viewer and stops the playing tile.
         if !tui.rich_media() {
             crate::media::viewer::close(tui);

@@ -605,6 +605,25 @@ fn posters_follow_a_tile_moved_without_a_scroll_or_resize() {
     }
 }
 
+/// With rich media on, Kitty images go through files; turning it off brings back the transport asked for before.
+#[test]
+fn rich_media_asks_for_the_kitty_file_transport() {
+    use opentui::native::KittyImageTransport;
+    let app = TestApp::new(60, 20);
+    let tui = support::mount_empty(&app, support::component_info(json!({})), None);
+    let before = tui.app.kitty_image_transport_status().requested;
+    let mut rng = Rng::new(53);
+    for _ in 0..12 {
+        let on = rng.below(2) == 0;
+        // Without a config file, a settings write applies at once.
+        opencode_tui::dialogs::settings::update(&tui, move |draft| {
+            opencode_tui::dialogs::settings::set_path(draft, &["experimental", "rich_media"], json!(on));
+        });
+        let requested = tui.app.kitty_image_transport_status().requested;
+        assert_eq!(requested, if on { KittyImageTransport::File } else { before }, "rich media {on}");
+    }
+}
+
 /// A click on any column seeks to a time whose playhead is that column, the ends are the start and the end, and
 /// later columns are later times.
 #[test]
