@@ -2,6 +2,7 @@
 // (or product page) that has it. Checked against the v2.2.0–v2.2.5 release notes on 2026-11-03.
 // Design mode offers them as copy options (home.announcement); the first is the default.
 export const announcements = [
+  { text: "Use your Google AI Ultra plan in OpenCode", link: "", href: "/docs/providers/#google" },
   // v2.2.0: "Create, install and share Desktop plugins (experimental)".
   { text: "Create, install and share desktop plugins.", link: "See what's new in 2.2", href: "/changelog/v2.2.0" },
   // v2.2.4: "Persistent Desktop Terminals".
@@ -15,4 +16,5 @@ export const announcements = [
 ] as const
 
 /** A message as one line of Design mode copy: the announcement, then its link text. */
-export const announcementCopy = (item: (typeof announcements)[number]) => `${item.text} ${item.link}`
+export const announcementCopy = (item: (typeof announcements)[number]) =>
+  [item.text, item.link].filter(Boolean).join(" ")
