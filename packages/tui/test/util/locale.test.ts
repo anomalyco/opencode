@@ -20,9 +20,9 @@ test("rolls the compact form over at the rounding boundary", () => {
 })
 
 test("formats timestamps as ISO 8601 local date-times", () => {
-  const input = Date.UTC(2026, 10, 13, 7, 41, 7)
+  const input = Date.UTC(2026, 10, 13, 7, 41, 7, 123)
   const value = Locale.iso(input)
-  expect(value).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(Z|[+-]\d{2}:\d{2})$/)
+  expect(value).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}(Z|[+-]\d{2}:\d{2})$/)
   expect(Date.parse(value)).toBe(input)
 })
 

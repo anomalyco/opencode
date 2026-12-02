@@ -24,14 +24,15 @@ export function iso(input: number): string {
   const hours = date.getHours().toString().padStart(2, "0")
   const minutes = date.getMinutes().toString().padStart(2, "0")
   const seconds = date.getSeconds().toString().padStart(2, "0")
+  const milliseconds = date.getMilliseconds().toString().padStart(3, "0")
   const offset = -date.getTimezoneOffset()
-  if (offset === 0) return `${year}-${month}-${day}T${hours}:${minutes}:${seconds}Z`
+  if (offset === 0) return `${year}-${month}-${day}T${hours}:${minutes}:${seconds}.${milliseconds}Z`
 
   const sign = offset < 0 ? "-" : "+"
   const absolute = Math.abs(offset)
   const offsetHours = Math.floor(absolute / 60).toString().padStart(2, "0")
   const offsetMinutes = (absolute % 60).toString().padStart(2, "0")
-  return `${year}-${month}-${day}T${hours}:${minutes}:${seconds}${sign}${offsetHours}:${offsetMinutes}`
+  return `${year}-${month}-${day}T${hours}:${minutes}:${seconds}.${milliseconds}${sign}${offsetHours}:${offsetMinutes}`
 }
 
 export function number(num: number): string {
