@@ -1,9 +1,9 @@
 # Upstream Sync Ledger: `anomalyco/opencode` -> `anomalyco/opencode-rune`
 
 - **Updated:** 2026-12-01
-- **Upstream `origin/dev` audited:** `f6e0c2d083` -> `cccace9f89` (**1078** post-14 Nov commits: **387** in ledger + **691** skipped) plus **15** pre-14 Nov carry-over rows (`3751be8138..f6e0c2d083`) and 6 owner-split sub-rows of `UP-095`.
-- **`opencode-rune` `origin/dev` checked:** `816d1882e5`.
-- **Total ledger rows:** **408** - **297** have it, **109** not applicable, **1** differs on purpose, **1** partly, **0** missing.
+- **Upstream `origin/dev` audited:** `f6e0c2d083` -> `43925d89a3` (**1082** post-14 Nov commits: **388** in ledger + **694** skipped) plus **15** pre-14 Nov carry-over rows (`3751be8138..f6e0c2d083`) and 6 owner-split sub-rows of `UP-095`.
+- **`opencode-rune` `origin/dev` checked:** `2e1728f059`.
+- **Total ledger rows:** **409** - **297** have it, **109** not applicable, **1** differs on purpose, **1** partly, **1** missing.
 - **Machine-readable twin:** `docs/upstream-sync/ledger.json` (generated together; identical rows).
 - **Status vs. Reviewed:** a row is **have it** only when its code is merged on `dev`; security-review tracking for browser rows lives in the separate **Reviewed** column.
 - **Open PR note column:** informational only (lists unmerged open PRs on `anomalyco/opencode-rune` that touch the same upstream PR; does not change row status).
@@ -27,8 +27,8 @@
 | **SCREENS-A** | 0 | 0 | 0 | _done_ |
 | **SCREENS-B** | 0 | 0 | 0 | _done_ |
 | **UPDATER** | 0 | 0 | 0 | _done_ |
-| **UPSTREAM** | 0 | 0 | 0 | _done_ |
-| **Total** | **0** | **1** | **1** | |
+| **UPSTREAM** | 1 | 0 | 1 | `UP-388` |
+| **Total** | **1** | **1** | **2** | |
 
 ## Browser Security Review Status (Tracked Separately in `Reviewed` Column)
 
@@ -454,3 +454,4 @@
 | UP-385 | #67646 (`5a93249d28`)<br>refactor: remove hot-loop and zero-span Effect.fn wrappers | 2026-12-01 | **ai, client, core, server**<br>`packages/client/src/rpc-runtime.ts`, `packages/server/src/handlers/*.ts` | Switches hot-loop TypeScript `Effect.fn` wrappers to `Effect.fnUntraced` across server/core/ai and `packages/client/src/rpc-runtime.ts`. | XS | **not applicable** | - | TypeScript Effect-TS internal tracing refactor only (1 line in `rpc-runtime.ts`); zero wire/UI change and Rune uses native Rust `opencode-kit`. | none | none | N/A | |
 | UP-386 | #66179 (`f07d4687f4`)<br>fix(app): fall back to physical key on non-Latin layouts | 2026-12-01 | **app**<br>`packages/app/src/shell/commands/keymap.ts` | Falls back to physical US key for letters, digits, and 11 punctuation keys on non-Latin layouts while preserving logical ASCII keys. | S | **have it** | `crates/opencode-ui/src/{keymap/mod.rs,popover/nav.rs}`, `crates/session-view/src/{composer/mod.rs,pickers/host.rs}`, `features/*/src/*.rs`, `apps/desktop/src/shell/nav/history.rs` | Rune `Chord::matches_tx` handles all keys; PR #2106 (`c7cf839df1`) wired remaining `.matches(ev)` handlers to `matches_tx(ev, tx)`. | none | none | UPSTREAM | |
 | UP-387 | #67635 (`e04f8f0e6e`)<br>feat(plugin): let http.request hooks answer a request | 2026-12-02 | **core, plugin**<br>`packages/core/src/session/model-request.ts`, `packages/plugin/src/{effect,promise}/session.ts` | Lets server-side `@opencode/plugin` `http.request` hooks answer a model request by setting `response?: Response`. | XS | **not applicable** | - | Server-side `@opencode/plugin` SDK hook only (no GUI/desktop/app changes). | none | none | N/A | |
+| UP-388 | #67520 (`5f97187629`)<br>feat(app): hide servers and their sessions across tabs, sidebars, and notifications | 2026-12-02 | **app**<br>`packages/app/src/{servers/registry,settings/servers,shell/tabs,shell/titlebar,shell/notifications}` | Allows hiding any server (with another visible), adds dimmed `Hidden` badge and `Hide`/`Show` labels, hides tabs/pins/groups/closed-tab restores/session list, leaves active hidden routes, and silences sounds/notifications. | L | **missing** | `apps/desktop/src/{workspace/servers/registry.rs,shell/tabs/*,shell/view/*,workspace/system/*}`, `features/settings/src/pages/servers.rs` | Open PR #2117 ports server hiding across Settings, Home, strips, sidebars, pins, groups, closed tabs, and notifications; awaiting CI and merge. | none | none | UPSTREAM | open PR #2117 |

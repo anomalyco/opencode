@@ -2,29 +2,29 @@
   "generated_at": "2026-12-02",
   "upstream_repo": "anomalyco/opencode",
   "upstream_reference_base": "f6e0c2d0833ffe772035f221fed923e1cd5fb408",
-  "upstream_head": "cccace9f89369dda8effe6645e7c2902a950f205",
+  "upstream_head": "43925d89a374d78ec43b695d84bd2e69b4cfdad4",
   "upstream_pre_window_base": "3751be8138ebcf33343eb3f3d011b32fc814103c",
   "rune_desktop_repo": "anomalyco/opencode-rune",
-  "rune_desktop_head": "816d1882e5",
-  "post_1114_commit_count": 1078,
-  "post_1114_in_ledger": 387,
-  "post_1114_skipped": 691,
+  "rune_desktop_head": "2e1728f059",
+  "post_1114_commit_count": 1082,
+  "post_1114_in_ledger": 388,
+  "post_1114_skipped": 694,
   "post_1114_skipped_breakdown": {
     "test-only": 46,
     "ci-bench-deps": 38,
     "docs-site-data": 119,
     "tui-only": 39,
     "cli-acp-only": 28,
-    "server-core-ai-codemode-internal": 421
+    "server-core-ai-codemode-internal": 424
   },
   "pre_1114_carryover_rows": 15,
-  "total_ledger_rows": 408,
+  "total_ledger_rows": 409,
   "status_counts": {
     "have it": 297,
     "not applicable": 109,
     "differs on purpose": 1,
     "partly": 1,
-    "missing": 0
+    "missing": 1
   },
   "rows": [
     {
@@ -10434,6 +10434,43 @@
       "depends_on": "none",
       "risks": "none",
       "workstream": "N/A"
+    },
+    {
+      "id": "UP-388",
+      "window": "post-1120",
+      "pr": 67520,
+      "sha": "5f97187629",
+      "title": "feat(app): hide servers and their sessions across tabs, sidebars, and notifications",
+      "merged": "2026-12-02",
+      "packages": [
+        "app"
+      ],
+      "main_files": [
+        "packages/app/src/servers/registry/controller.ts",
+        "packages/app/src/settings/servers/servers.tsx",
+        "packages/app/src/shell/tabs/tabs.tsx",
+        "packages/app/src/shell/tabs/closed.ts",
+        "packages/app/src/shell/notifications/notification.tsx",
+        "packages/app/src/shell/titlebar/titlebar.tsx"
+      ],
+      "summary": "Allows hiding any server when another visible server remains, adds dimmed Hidden badge and Hide/Show labels in Settings > Servers, hides its tabs/pins/groups/session-list entries/closed-tab restores, leaves active hidden routes immediately, and silences sounds and notifications.",
+      "size": "L",
+      "status": "missing",
+      "rune_files": [
+        "apps/desktop/src/workspace/servers/registry.rs",
+        "features/settings/src/pages/servers.rs",
+        "apps/desktop/src/shell/tabs/actions.rs",
+        "apps/desktop/src/shell/tabs/mod.rs",
+        "apps/desktop/src/shell/tabs/pins.rs",
+        "apps/desktop/src/shell/view/sidebar/pinned_area.rs",
+        "apps/desktop/src/workspace/system/sounds.rs",
+        "apps/desktop/src/workspace/system/notifications.rs"
+      ],
+      "status_evidence": "Open PR #2117 ports hiding any server (own/HTTP/WSL/SSH), Hide/Show labels and dimmed Hidden badge, immediate route/preview leave, visible-tab filtering across strips/sidebars/pins/groups/closed-tabs/project-switcher, and notification/sound/speech suppression; awaiting CI and merge.",
+      "depends_on": "none",
+      "risks": "none",
+      "workstream": "UPSTREAM",
+      "open_pr_note": "open PR #2117"
     }
   ],
   "browser_security_review": {
