@@ -5,7 +5,7 @@
   "upstream_head": "a29a8102675217a409d779891014c3cf83bb6016",
   "upstream_pre_window_base": "3751be8138ebcf33343eb3f3d011b32fc814103c",
   "rune_desktop_repo": "anomalyco/opencode-rune",
-  "rune_desktop_head": "9a58bd2394",
+  "rune_desktop_head": "73ec288bc1",
   "post_1114_commit_count": 1116,
   "post_1114_in_ledger": 406,
   "post_1114_skipped": 710,
@@ -20,11 +20,11 @@
   "pre_1114_carryover_rows": 15,
   "total_ledger_rows": 427,
   "status_counts": {
-    "have it": 312,
+    "have it": 313,
     "not applicable": 111,
     "differs on purpose": 1,
     "partly": 1,
-    "missing": 2
+    "missing": 1
   },
   "rows": [
     {
@@ -11000,16 +11000,15 @@
       ],
       "summary": "Shows the relative folder path in faint ink with a trailing slash before the file name in the file viewer toolbar, with full path tooltip.",
       "size": "XS",
-      "status": "missing",
+      "status": "have it",
       "rune_files": [
         "features/files/src/viewer.rs",
         "features/files/src/viewer/toolbar.rs"
       ],
-      "status_evidence": "Open PR #2189 computes the relative directory from the session root and displays it in faint ink with a trailing slash before the file name in artifact_toolbar; awaiting CI and merge.",
+      "status_evidence": "PR #2189 (dev 73ec288bc1) computes the relative directory from the session root and displays it in faint ink with a trailing slash before the file name in artifact_toolbar.",
       "depends_on": "none",
       "risks": "none",
-      "workstream": "UPSTREAM",
-      "open_pr_note": "open PR #2189"
+      "workstream": "UPSTREAM"
     }
   ],
   "browser_security_review": {
