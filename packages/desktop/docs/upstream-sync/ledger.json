@@ -2,12 +2,12 @@
   "generated_at": "2026-12-02",
   "upstream_repo": "anomalyco/opencode",
   "upstream_reference_base": "f6e0c2d0833ffe772035f221fed923e1cd5fb408",
-  "upstream_head": "47fd6e928cf9268ca2492ca15c508d6229bd941f",
+  "upstream_head": "b39609b5d426a501a32c73cb27068a107322501d",
   "upstream_pre_window_base": "3751be8138ebcf33343eb3f3d011b32fc814103c",
   "rune_desktop_repo": "anomalyco/opencode-rune",
-  "rune_desktop_head": "9ae78a1358",
-  "post_1114_commit_count": 1101,
-  "post_1114_in_ledger": 396,
+  "rune_desktop_head": "77eb24fcd9",
+  "post_1114_commit_count": 1102,
+  "post_1114_in_ledger": 397,
   "post_1114_skipped": 705,
   "post_1114_skipped_breakdown": {
     "test-only": 47,
@@ -18,9 +18,9 @@
     "server-core-ai-codemode-internal": 429
   },
   "pre_1114_carryover_rows": 15,
-  "total_ledger_rows": 417,
+  "total_ledger_rows": 418,
   "status_counts": {
-    "have it": 303,
+    "have it": 304,
     "not applicable": 111,
     "differs on purpose": 1,
     "partly": 1,
@@ -10694,17 +10694,48 @@
       ],
       "summary": "Removes the 4 x 40 / 40 x 4 hover and drag pill pseudo-element from all ResizeHandle edges (panels, bottom dock, review sidebar).",
       "size": "XS",
-      "status": "missing",
+      "status": "have it",
       "rune_files": [
         "features/panels/src/view/mod.rs",
         "features/panels/src/dock.rs",
         "apps/desktop/src/plugin_host/native/sidebar.rs"
       ],
-      "status_evidence": "Open PR #2157 removes resize_pill from side/split/bottom panel resize handles and removes the hover/drag pill from the native panel/review sidebar resize handle; awaiting CI and merge.",
+      "status_evidence": "PR #2157 (dev 77eb24fcd9) removes resize_pill from side/split/bottom panel resize handles and removes the hover/drag pill from the native panel/review sidebar resize handle.",
+      "depends_on": "none",
+      "risks": "none",
+      "workstream": "UPSTREAM"
+    },
+    {
+      "id": "UP-397",
+      "window": "post-1120",
+      "pr": 67759,
+      "sha": "b39609b5d4",
+      "title": "feat(app): pop settings into a separate window",
+      "merged": "2026-12-02",
+      "packages": [
+        "app",
+        "desktop"
+      ],
+      "main_files": [
+        "packages/app/src/settings/navigation.tsx",
+        "packages/app/src/settings/surface.tsx",
+        "packages/app/src/shell/shell.tsx",
+        "packages/desktop/src/main/windows/index.ts"
+      ],
+      "summary": "Allows popping Settings into a dedicated singleton window with custom drag titlebar, Open in new window button and command, and live cross-window settings and language sync.",
+      "size": "L",
+      "status": "missing",
+      "rune_files": [
+        "apps/desktop/src/workspace/windows/{mod,open,close,placement}.rs",
+        "apps/desktop/src/shell/view/settings_window.rs",
+        "features/settings/src/{shell,host,lib}.rs",
+        "apps/desktop/src/dialogs/settings/{feature,mod}.rs"
+      ],
+      "status_evidence": "Open PR #2163 adds the singleton popped-out Settings window, SettingsWindowShell titlebar, pop-out button and command, and live cross-window settings/zoom/language sync; awaiting CI and merge.",
       "depends_on": "none",
       "risks": "none",
       "workstream": "UPSTREAM",
-      "open_pr_note": "open PR #2157"
+      "open_pr_note": "open PR #2163"
     }
   ],
   "browser_security_review": {
