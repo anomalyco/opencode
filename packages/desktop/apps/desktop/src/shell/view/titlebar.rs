@@ -70,18 +70,23 @@ pub(super) fn titlebar(s: &App, p: &Pal, cx: &mut Cx<App>) -> Option<El> {
     // Under Settings › Group tabs each project's or server's tabs stand together, the tabs with
     // no project after them (`grouped.horizontal()`, `titlebar.tsx:922`), a 16 × 1 divider
     // between two groups (`tab-strip.tsx:1060-1068`).
-    let mut sections = super::tab_strip::Sections::default();
-    let visible_indices: Vec<usize> = match crate::tabs::auto_groups::groups(s) {
-        Some(groups) => groups.iter().filter(|g| !g.tabs.is_empty()).fold(vec![], |mut shown, g| {
-            if !shown.is_empty() {
-                let line = el().key("auto-group-divider").size(1.0, 16.0).fill(p.border_muted).a11y_hidden();
-                sections.breaks.push(rune_kit::shell::TabBreak::new(format!("divider-{}", g.key), shown.len(), line, 1.0));
-            }
-            shown.extend(&g.tabs);
-            shown
-        }),
-        None if proto => s.tabs.iter().enumerate().filter(|(_, t)| s.tab_visible(t) && !crate::tabs::pins::holds(s, t)).map(|(i, _)| i).collect(),
-        None => (0..s.tabs.len()).filter(|&i| s.tab_visible(&s.tabs[i])).collect(),
+    let (visible_indices, sections) = if s.settings.new_navigation_enabled() {
+        crate::shell::navigation::tabs::horizontal_strip_indices(s, p)
+    } else {
+        let mut sections = super::tab_strip::Sections::default();
+        let visible_indices: Vec<usize> = match crate::tabs::auto_groups::groups(s) {
+            Some(groups) => groups.iter().filter(|g| !g.tabs.is_empty()).fold(vec![], |mut shown, g| {
+                if !shown.is_empty() {
+                    let line = el().key("auto-group-divider").size(1.0, 16.0).fill(p.border_muted).a11y_hidden();
+                    sections.breaks.push(rune_kit::shell::TabBreak::new(format!("divider-{}", g.key), shown.len(), line, 1.0));
+                }
+                shown.extend(&g.tabs);
+                shown
+            }),
+            None if proto => s.tabs.iter().enumerate().filter(|(_, t)| s.tab_visible(t) && !crate::tabs::pins::holds(s, t)).map(|(i, _)| i).collect(),
+            None => (0..s.tabs.len()).filter(|&i| s.tab_visible(&s.tabs[i])).collect(),
+        };
+        (visible_indices, sections)
     };
     // The strip's width matters only while the tabs can't all have their full 224 pt: below
     // that the tabs share it. Read through `layout_with`, a resize where every tab keeps its

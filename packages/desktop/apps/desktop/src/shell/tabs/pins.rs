@@ -442,7 +442,7 @@ pub fn is_current(s: &App, r: &PinRef) -> bool {
 }
 
 pub fn holds(s: &App, tab: &Tab) -> bool {
-    if tab.is_draft() || !s.settings.navigation_prototype() {
+    if tab.is_draft() || !(s.settings.navigation_prototype() || s.settings.new_navigation_enabled()) {
         return false;
     }
     let r = PinRef::new(tab.server.clone(), tab.id.clone());
@@ -450,7 +450,7 @@ pub fn holds(s: &App, tab: &Tab) -> bool {
 }
 
 pub fn holds_session(s: &App, server: &ServerKey, id: &str) -> bool {
-    if !s.settings.navigation_prototype() {
+    if !(s.settings.navigation_prototype() || s.settings.new_navigation_enabled()) {
         return false;
     }
     state(s).doc.is_pinned(&PinRef::new(server.clone(), id))
@@ -593,6 +593,10 @@ pub fn menu_lines(s: &App, server: &ServerKey, session_id: &str) -> Vec<Line> {
     }
     if current_group.is_some() {
         sub = sub.separator().item(Item::new("pin:group-out", t!("tabs.groups.removeFromGroup")));
+    }
+    // New navigation groups sessions in `navigation.groups`, not in pin folders (`pinned-area.tsx:629`).
+    if s.settings.new_navigation_enabled() {
+        return vec![Line::Extra(pin_item)];
     }
     vec![
         Line::Extra(pin_item),

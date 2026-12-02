@@ -142,7 +142,7 @@ pub(crate) fn vertical_with_nav(s: &App, p: &Pal, divider: bool, nav_order: &[St
 /// Horizontal `PinnedArea` for top tabs (`pinned-area.tsx`, `orientation="horizontal"`):
 /// leading divider, icon-only pinned sessions and outlined groups, trailing divider.
 pub(crate) fn horizontal(s: &App, p: &Pal) -> Option<El> {
-    if !s.settings.navigation_prototype() {
+    if !(s.settings.navigation_prototype() || s.settings.new_navigation_enabled()) {
         return None;
     }
     let items = pins::visible_items(s);

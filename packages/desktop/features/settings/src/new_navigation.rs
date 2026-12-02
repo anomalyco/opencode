@@ -10,10 +10,11 @@ use crate::types::TabLayout;
 /// Maximum number of inline row action buttons (`MAX_ROW_ACTIONS = 2`).
 pub const MAX_ROW_ACTIONS: usize = 2;
 
-/// Whether this build offers the New navigation experiment (local and dev builds only,
-/// matching `newNavigationAvailable` in `settings/model.tsx`).
+/// Whether this build offers the New navigation experiment (local, dev, and PR verification builds,
+/// matching `question_composer_available` in `prefs.rs` and `newNavigationAvailable` in `settings/model.tsx`).
 pub fn available() -> bool {
-    matches!(crate::build_channel(), "local" | "dev")
+    let channel = crate::build_channel();
+    matches!(channel, "local" | "dev") || channel.starts_with("pr-")
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

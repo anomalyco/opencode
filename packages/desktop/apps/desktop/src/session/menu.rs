@@ -255,10 +255,30 @@ impl SessionMenuHost for App {
     }
 
     fn tab_menu_extra(&self, uid: &str) -> Vec<crate::session_menu::Line> {
+        if self.settings.new_navigation_enabled() {
+            let mut out = crate::shell::navigation::groups::tab_menu_lines(self, uid);
+            if let Some(t) = self.tab(uid)
+                && !t.is_draft()
+            {
+                let mut lead = crate::tabs::pins::menu_lines(self, &t.server, &t.id);
+                lead.extend(out);
+                out = lead;
+            }
+            return out;
+        }
         crate::tabs::groups::tab_menu(self, uid)
     }
 
     fn run_tab_menu_extra(&mut self, uid: &str, menu_id: &str, _tx: &mut Tx) -> bool {
+        if self.settings.new_navigation_enabled() {
+            if let Some(t) = self.tab(uid)
+                && !t.is_draft()
+                && crate::tabs::pins::run_menu(self, &t.server.clone(), &t.id.clone(), menu_id)
+            {
+                return true;
+            }
+            return crate::shell::navigation::groups::run_tab_menu(self, uid, menu_id);
+        }
         crate::tabs::groups::run_tab_menu(self, uid, menu_id)
     }
 

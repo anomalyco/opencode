@@ -18,6 +18,8 @@ pub(crate) enum NavSurface {
     ConsolidatedTabs,
     TabGroups,
     Sections,
+    NewNavSessions,
+    NewNavTabs,
     PlainTabs,
 }
 
@@ -578,6 +580,12 @@ impl App {
         if self.narrow() {
             return NavSurface::Narrow;
         }
+        if self.settings.new_navigation_enabled() {
+            return match self.settings.new_navigation.mode {
+                crate::settings::new_navigation::NavMode::Sessions => NavSurface::NewNavSessions,
+                crate::settings::new_navigation::NavMode::Tabs => NavSurface::NewNavTabs,
+            };
+        }
         match self.tab_layout() {
             crate::layout_state::TabLayout::Inbox => NavSurface::Inbox,
             crate::layout_state::TabLayout::Vertical => match self.settings.sidebar_organize.effective() {
@@ -640,6 +648,8 @@ impl App {
             }
             NavSurface::TabGroups => crate::tabs::groups::visible_uids(self).unwrap_or_else(plain),
             NavSurface::Sections => crate::tabs::sections::visible_uids(self).unwrap_or_else(plain),
+            NavSurface::NewNavSessions => crate::shell::navigation::list::visible_uids(self),
+            NavSurface::NewNavTabs => crate::shell::navigation::tabs::visible_uids(self),
             NavSurface::Narrow | NavSurface::PlainTabs => plain(),
         }
     }
@@ -666,7 +676,9 @@ impl App {
                 | NavSurface::Recent
                 | NavSurface::ConsolidatedList
                 | NavSurface::ConsolidatedSections
-                | NavSurface::ConsolidatedTabs,
+                | NavSurface::ConsolidatedTabs
+                | NavSurface::NewNavSessions
+                | NavSurface::NewNavTabs,
             ) if !self.settings_open() => Some(tabs::session_uid(server, self.root_of(id))),
             _ => self.current_tab(),
         }
@@ -680,7 +692,7 @@ impl App {
         {
             return Some((t.server.clone(), t.id.clone()));
         }
-        if self.settings.navigation_prototype()
+        if (self.settings.navigation_prototype() || self.settings.new_navigation_enabled())
             && let Some(r) = crate::tabs::pins::visible_refs(self).into_iter().find(|r| r.uid() == uid)
         {
             return Some((r.server, r.session_id));

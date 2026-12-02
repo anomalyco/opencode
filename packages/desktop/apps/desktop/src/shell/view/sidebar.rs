@@ -285,12 +285,16 @@ fn contents(s: &App, p: &Pal, top: f32, peek_shown: bool) -> El {
                 .center_y()
                 .children(header_slots_iter.take().unwrap_or_default())
         }))
-        .child(col().key("actions").w_full().gap(3.0).children(actions(s, p, home, new)))
+        .children((s.nav_surface() != crate::tabs::actions::NavSurface::NewNavSessions).then(|| {
+            col().key("actions").w_full().gap(3.0).children(actions(s, p, home, new))
+        }))
         .children({
             let sections = crate::plugin_host::sidebar_section_slots(s, p);
             (!sections.is_empty()).then(|| col().key("plugin-sidebar-sections").w_full().mt(10.0).gap(8.0).children(sections))
         })
-        .child(if crate::tabs::groups::on(s) { tab_groups::controls(s, p) } else { el().key("tabs-gap").w_full().h(16.0) })
+        .children((s.nav_surface() != crate::tabs::actions::NavSurface::NewNavSessions).then(|| {
+            if crate::tabs::groups::on(s) { tab_groups::controls(s, p) } else { el().key("tabs-gap").w_full().h(16.0) }
+        }))
         .child(list(s, p))
         .children(crate::plugin_host::sidebar_items(s, p))
 }
@@ -361,6 +365,8 @@ fn list(s: &App, p: &Pal) -> El {
         NavSurface::ConsolidatedTabs => pinned_area::side_tabs(s, p),
         NavSurface::TabGroups => tab_groups::list(s, p),
         NavSurface::Sections => sections::list(s, p, None),
+        NavSurface::NewNavSessions => crate::shell::navigation::list::view(s, p),
+        NavSurface::NewNavTabs => crate::shell::navigation::tabs::vertical(s, p),
         NavSurface::Narrow | NavSurface::PlainTabs => tab_strip(s, p, "tabs", TabOrientation::Vertical, None, None),
     }
 }
