@@ -451,6 +451,30 @@ describe("SessionExecution lifecycle", () => {
     }),
   )
 
+  it.effect("keeps a queued prompt parked while restart continues the interrupted turn", () =>
+    Effect.gen(function* () {
+      const database = yield* Database.Service
+      const sessionID = Session.ID.make("ses_resume_queued")
+      yield* seedSessions(database, [sessionID], { time_suspended: Date.now() })
+      yield* seedInbox(database, sessionID, ["queue"])
+
+      const drains: Array<{ at?: SessionRunner.Position; promotable?: SessionInbox.Promotable }> = []
+      const drained = yield* Deferred.make<void>()
+      const context = yield* buildExecution(yield* Scope.fork(yield* Effect.scope), (input) =>
+        Effect.sync(() => void drains.push({ at: input.at, promotable: input.promotable })).pipe(
+          Effect.andThen(Deferred.succeed(drained, undefined)),
+        ),
+      )
+      yield* Context.get(context, SessionRestart.Service).resumeSuspendedSessions
+      yield* Deferred.await(drained)
+      yield* Context.get(context, SessionExecution.Service).awaitIdle(sessionID)
+
+      // Entering mid-turn reaches only steers and a queued control, so the queued prompt waits
+      // for the turn's idle boundary instead of joining the continuation.
+      expect(drains).toEqual([{ at: { _tag: "Continue", step: 1 }, promotable: "input" }])
+    }),
+  )
+
   it.effect("terminalizes a turn that exhausts its resume budget instead of crash-looping", () =>
     Effect.gen(function* () {
       const database = yield* Database.Service
