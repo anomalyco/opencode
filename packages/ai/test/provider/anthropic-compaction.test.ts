@@ -69,7 +69,6 @@ for (const fixture of [
       outputTokens: 220,
       totalTokens: 180_870,
       contextTokens: 90_050,
-      contextUsage: { input: 50, cacheRead: 90_000, cacheWrite: 0 },
     },
   },
 ]) {
@@ -153,7 +152,6 @@ testEffect(
       outputTokens: 220,
       totalTokens: 180_870,
       contextTokens: 90_050,
-      contextUsage: { input: 50, cacheRead: 90_000, cacheWrite: 0 },
     })
   }),
 )

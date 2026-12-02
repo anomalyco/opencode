@@ -46,15 +46,14 @@ test("records billed-accurate cost while storing context-sized tokens for fallba
     },
   ]
 
-  // Anthropic server-side fallback: two 120k iterations sum to 240k billed input, while the answering attempt's
-  // contextUsage is 20k input + 100k cacheRead = 120k.
+  // Anthropic server-side fallback: two 120k iterations sum to 240k billed input, while contextTokens is 120k.
+  // Stored tokens scale proportionally to sum to 120k while cost stays billed-accurate on the full 240k.
   const fallback = SessionUsage.record(
     new Usage({
       nonCachedInputTokens: 40_000,
       cacheReadInputTokens: 200_000,
       outputTokens: 1_000,
       contextTokens: 120_000,
-      contextUsage: { input: 20_000, cacheRead: 100_000, cacheWrite: 0 },
     }),
     tiered,
   )
@@ -67,25 +66,6 @@ test("records billed-accurate cost while storing context-sized tokens for fallba
   expect(fallback).not.toHaveProperty("contextTokens")
   // Billed at standard tier on full billed tokens: (40k * 3 + 1k * 15 + 200k * 0.3) / 1M = 0.195
   expect(fallback.cost).toBeCloseTo(0.195, 10)
-
-  // When contextTokens is reported without contextUsage and is smaller than billed cache tokens,
-  // stored tokens fall back to { input: contextTokens, cache: { read: 0, write: 0 } } while cost stays billed-accurate.
-  const collapsed = SessionUsage.record(
-    new Usage({
-      nonCachedInputTokens: 40_000,
-      cacheReadInputTokens: 200_000,
-      outputTokens: 1_000,
-      contextTokens: 120_000,
-    }),
-    tiered,
-  )
-  expect(collapsed.tokens).toEqual({
-    input: 120_000,
-    output: 1_000,
-    reasoning: 0,
-    cache: { read: 0, write: 0 },
-  })
-  expect(collapsed.cost).toBeCloseTo(0.195, 10)
 
   // Google Interactions raw_prompt_token: contextTokens exceeds billed prompt tokens; input is adjusted while
   // preserving cache breakdown, and cost is computed from billed tokens using contextTokens for tier selection.

@@ -1106,27 +1106,17 @@ const mapUsage = (
   )
   const inputTokens = ProviderShared.sumTokens(nonCached, cacheRead, cacheWrite)
   const outputTokens = ProviderShared.sumTokens(...iterations.map((item) => item.output_tokens))
-  const lastIsMessage = last?.type === "message" || last?.type === "fallback_message"
-  const contextTokens = lastIsMessage
-    ? ProviderShared.sumTokens(
-        last.input_tokens ?? undefined,
-        last.cache_read_input_tokens ?? undefined,
-        last.cache_creation_input_tokens ?? undefined,
-      )
-    : undefined
-  const contextUsage =
-    lastIsMessage && contextTokens !== undefined
-      ? {
-          input: last.input_tokens ?? 0,
-          cacheRead: last.cache_read_input_tokens ?? 0,
-          cacheWrite: last.cache_creation_input_tokens ?? 0,
-        }
-      : undefined
   return new Usage({
     inputTokens,
     outputTokens,
-    contextTokens,
-    contextUsage,
+    contextTokens:
+      last?.type === "message" || last?.type === "fallback_message"
+        ? ProviderShared.sumTokens(
+            last.input_tokens ?? undefined,
+            last.cache_read_input_tokens ?? undefined,
+            last.cache_creation_input_tokens ?? undefined,
+          )
+        : undefined,
     nonCachedInputTokens: nonCached,
     cacheReadInputTokens: cacheRead,
     cacheWriteInputTokens: cacheWrite,
@@ -1155,7 +1145,6 @@ const mergeUsage = (left: Usage | undefined, right: Usage | undefined, providerM
     inputTokens,
     outputTokens,
     contextTokens: right.contextTokens ?? left.contextTokens,
-    contextUsage: right.contextUsage ?? left.contextUsage,
     nonCachedInputTokens,
     cacheReadInputTokens,
     cacheWriteInputTokens,
