@@ -1,8 +1,13 @@
 import { describe, expect, test } from "bun:test"
 import { Tool } from "@opencode/codemode"
 import { CodeModeTool } from "@opencode/core/codemode/tool"
-import type { Info } from "@opencode/schema/tool"
-import { Effect, Schema } from "effect"
+import { Agent } from "@opencode/schema/agent"
+import { Session } from "@opencode/schema/session"
+import { SessionMessage } from "@opencode/schema/session-message"
+import { CallID, type Info } from "@opencode/schema/tool"
+import { Effect, Exit, Fiber, Schema } from "effect"
+import { permissionService } from "../lib/permission"
+import { noToolCalls } from "../lib/tool"
 
 const Value = Schema.Struct({ value: Schema.Number })
 
@@ -21,6 +26,60 @@ const durable = {
   wait: (data: Schema.Json) => Effect.succeed({ output: { value: (data as { value: number }).value } }),
   cancel: () => Effect.void,
 }
+
+const allowAll = permissionService({ assert: () => Effect.void })
+
+const context = {
+  sessionID: Session.ID.make("ses_durable"),
+  agent: Agent.ID.make("build"),
+  messageID: SessionMessage.ID.make("msg_durable"),
+  id: CallID.make("call_durable"),
+  progress: () => Effect.void,
+  tool: noToolCalls,
+}
+
+const codeMode = (info: Info, durable: CodeModeTool.Durable) =>
+  CodeModeTool.create(
+    { tools: new Map([[info.name, info]]) },
+    CodeModeTool.plain,
+    () => Effect.die("The runtime runs tool calls through Run."),
+    allowAll,
+    undefined,
+    undefined,
+    undefined,
+    durable,
+  )
+
+describe("durable calls", () => {
+  test("cancels a start interrupted after the tool returned its data", async () => {
+    const cancelled: Array<Schema.Json> = []
+    let start: Fiber.Fiber<unknown, unknown> | undefined
+    // The tool's data interrupts its own fiber while its JSON is taken, after start returned it but before
+    // psychoscript saved it: the call never starts, so cancel has to run from the start's own interruption.
+    const data = {
+      value: 1,
+      toJSON: () => {
+        start!.interruptUnsafe()
+        return { value: 1 }
+      },
+    }
+    const tool = codeMode(registration("probe", { codemode: { durable } }), {
+      start: () =>
+        Effect.withFiber((fiber) => {
+          start = fiber
+          return Effect.succeed(data as unknown as Schema.Json)
+        }),
+      wait: () => Effect.die("a cancelled start never waits"),
+      cancel: (_name, _tool, value) => Effect.sync(() => void cancelled.push(value)),
+    })
+
+    const exit = await Effect.runPromise(
+      tool.execute({ code: "return await tools.probe({ value: 1 })" }, context).pipe(Effect.exit),
+    )
+    expect(Exit.hasInterrupts(exit)).toBe(true)
+    expect(cancelled).toEqual([{ value: 1 }])
+  })
+})
 
 describe("inventoryTools", () => {
   test("wraps only tools registered as durable", () => {

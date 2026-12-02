@@ -95,8 +95,11 @@ type DurablePhases = {
   readonly cancel: (name: string, tool: Info, data: Schema.Json) => Effect.Effect<void, unknown>
 }
 
-// Per-execution parts of a runtime shared by every execution against the same inventory.
-class Run extends Context.Service<
+/**
+ * The per-execution parts of a runtime shared by every execution against the same inventory. `inventoryTools`'s tools
+ * run through it, so a caller that owns a program's run and suspend provides it.
+ */
+export class Run extends Context.Service<
   Run,
   {
     readonly executeTool: (name: string, tool: Info, input: unknown) => Effect.Effect<unknown, unknown>
@@ -338,13 +341,19 @@ export const create = (
                           ),
                         ),
                       wait: (name, tool, data) =>
-                        durable.wait(name, tool, data, durableContext).pipe(
-                          Effect.map(resultValue),
-                          Effect.provideService(Parent, context.id),
-                          Effect.mapError(
-                            (error) => new ToolFailure({ message: toSessionError(error).message, error }),
-                          ),
-                        ),
+                        Effect.gen(function* () {
+                          const index = yield* Ref.getAndUpdate(callIndex, (index) => index + 1)
+                          const waited = yield* durable.wait(name, tool, data, durableContext).pipe(
+                            Effect.provideService(Parent, context.id),
+                            Effect.mapError(
+                              (error) => new ToolFailure({ message: toSessionError(error).message, error }),
+                            ),
+                          )
+                          const outputFileParts = outputFiles(resultContent(waited))
+                          if (outputFileParts.length > 0)
+                            yield* Ref.update(files, (items) => [...items, { index, files: outputFileParts }])
+                          return resultValue(waited)
+                        }),
                       cancel: (name, tool, data) =>
                         durable
                           .cancel(name, tool, data, durableContext)

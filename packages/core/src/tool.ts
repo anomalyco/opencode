@@ -1,6 +1,6 @@
 export * as Tool from "./tool.js"
 export { CallID, Content, Error, FileContent, TextContent } from "@opencode/schema/tool"
-export type { Calls, Context, Info, Metadata, Namespace, Options, Result } from "@opencode/schema/tool"
+export type { Calls, Context, Durable, Info, Metadata, Namespace, Options, Result } from "@opencode/schema/tool"
 
 import { ToolDefinition, type ToolCall } from "@opencode/ai/effect"
 import { CodeMode } from "@opencode/codemode"
@@ -114,6 +114,11 @@ export interface NormalizedResult extends Tool.Result {
 export interface Snapshot {
   readonly definitions: ReadonlyArray<ToolDefinition>
   readonly codeModeCatalog?: CodeModeCatalog.Inventory
+  /** Runs a durable Code Mode call's phases through this request's input handling, permissions and plugin hooks. */
+  readonly durable?: (
+    tools: ReadonlyMap<string, Tool.Info>,
+    reachable: ReadonlyMap<string, Tool.Info>,
+  ) => CodeModeTool.Durable
   readonly execute: (input: {
     readonly sessionID: SessionSchema.ID
     readonly agent: Agent.ID
@@ -301,7 +306,7 @@ const layer = Layer.effect(
     // a direct call. The JSON saved in a suspended script holds the call's nested call ID, its input for the after
     // hook, and the tool's own data. A plugin may repair the input but may not rename the tool: the call reconnects
     // to the work its own start began.
-    const saved = Schema.Struct({ callID: Tool.CallID, input: Schema.Json, data: Schema.Json })
+    const saved = Schema.Struct({ callID: Tool.CallID, input: Schema.optionalKey(Schema.Json), data: Schema.Json })
     const decodeSaved = Schema.decodeUnknownOption(saved)
     const durableSpec = (tool: Tool.Info) => {
       const codemode = tool.options?.codemode
@@ -311,7 +316,7 @@ const layer = Layer.effect(
       tools: ReadonlyMap<string, Tool.Info>,
       reachable: ReadonlyMap<string, Tool.Info>,
     ): CodeModeTool.Durable => ({
-      start: Effect.fnUntraced(function* (name, tool, input, context) {
+      start: Effect.fn("Tool.durable.start")(function* (name, tool, input, context) {
         // One nested call for the whole durable call: its start, wait and cancel all report the same ID, and it is
         // saved so a wait in another process keeps it.
         return yield* Effect.scoped(
@@ -337,7 +342,9 @@ const layer = Layer.effect(
               const data = yield* Effect.suspend(() =>
                 spec.start(decoded, { ...phase, tool: calls(reachable, phase) }),
               ).pipe(Effect.mapError(settleError))
-              return { callID: id, input: event.input as Schema.Json, data }
+              // Saved as JSON, dropping undefined fields: a missing input is left out rather than saved as one.
+              const stored = event.input === undefined ? undefined : JSON.parse(JSON.stringify(event.input))
+              return { callID: id, ...(stored === undefined ? {} : { input: stored }), data }
             }).pipe(
               Effect.map((value) => Result.succeed(value)),
               Effect.catchTag("Tool.Error", (failure) => Effect.succeed(Result.fail(failure))),
@@ -348,7 +355,7 @@ const layer = Layer.effect(
           }),
         )
       }),
-      wait: Effect.fnUntraced(function* (name, tool, data, context) {
+      wait: Effect.fn("Tool.durable.wait")(function* (name, tool, data, context) {
         const stored = decodeSaved(data)
         const spec = durableSpec(tool)
         if (Option.isNone(stored) || spec === undefined)
@@ -376,7 +383,7 @@ const layer = Layer.effect(
           }),
         )
       }),
-      cancel: Effect.fnUntraced(function* (name, tool, data, context) {
+      cancel: Effect.fn("Tool.durable.cancel")(function* (name, tool, data, context) {
         const stored = decodeSaved(data)
         const spec = durableSpec(tool)
         if (Option.isNone(stored) || spec === undefined) return
@@ -534,6 +541,7 @@ const layer = Layer.effect(
               })()
           return {
             ...(codemode === undefined ? {} : { codeModeCatalog: codemode.catalog }),
+            durable: durableRunner,
             definitions: [
               ...Array.from(direct)
                 .sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0))

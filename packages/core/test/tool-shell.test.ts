@@ -218,26 +218,26 @@ const parity = {
 }
 // On an in-process fake daemon, so daemon-only behavior is covered without the real binary.
 let fake: Effect.Success<ReturnType<typeof fakeDaemon>> | undefined
-const fakeDaemonIt = testEffect(
-  AppNodeBuilder.build(nodes, [
-    ...daemonReplacements,
-    PluginSupervisor.node.replace(shellPluginSupervisor),
-    PersistentPty.node.replace(
-      makeGlobalNode({
-        service: PersistentPty.Service,
-        layer: Layer.unwrap(
-          fakeDaemon().pipe(
-            Effect.map((daemon) => {
-              fake = daemon
-              return PersistentPty.layerWith(daemon.options)
-            }),
-          ),
+const fakeDaemonLayer = AppNodeBuilder.build(nodes, [
+  ...daemonReplacements,
+  PluginSupervisor.node.replace(shellPluginSupervisor),
+  PersistentPty.node.replace(
+    makeGlobalNode({
+      service: PersistentPty.Service,
+      layer: Layer.unwrap(
+        fakeDaemon().pipe(
+          Effect.map((daemon) => {
+            fake = daemon
+            return PersistentPty.layerWith(daemon.options)
+          }),
         ),
-        deps: [Bus.node, Global.node],
-      }),
-    ),
-  ]).pipe(Layer.provide(noFlagOverrides)),
-)
+      ),
+      deps: [Bus.node, Global.node],
+    }),
+  ),
+])
+const fakeDaemonIt = testEffect(fakeDaemonLayer.pipe(Layer.provide(noFlagOverrides)))
+const fakeCodeModeIt = testEffect(fakeDaemonLayer.pipe(Layer.provide(Layer.succeed(Flag.Overrides, "full_codemode"))))
 const permissionIt = testEffect(
   AppNodeBuilder.build(LayerNode.group([nodes, PermissionSaved.node]), [
     SessionExecution.node.replace(executionNode),
@@ -2663,6 +2663,316 @@ describe("ShellTool", () => {
           expect((yield* shell.get(id)).status).toBe("running")
           expect((yield* shell.list()).map((info) => info.id)).toContain(id)
           yield* shell.remove(id)
+        }),
+      )
+    }),
+  )
+})
+
+fakeCodeModeIt.live("leaves a durable Code Mode shell running when its cancel lands during a handoff", () =>
+  withTempDir((tmp) => {
+    reset()
+    return withSession(tmp.path, (registry) =>
+      Effect.gen(function* () {
+        const info = (yield* registry.list()).find((tool) => tool.id === "shell")!
+        const codemode = info.options?.codemode
+        if (typeof codemode !== "object" || codemode === null || codemode.durable === undefined)
+          throw new Error("shell is not registered as a durable Code Mode tool")
+        const context: Tool.Context = {
+          sessionID,
+          ...toolIdentity,
+          id: Tool.CallID.make("call-durable-handoff"),
+          progress: () => Effect.void,
+          tool: noToolCalls,
+        }
+        const data = yield* codemode.durable.start({ command: idleCommand }, context)
+        const shellID = (data as { shellID: string }).shellID
+        const pty = yield* PersistentPty.Service
+        expect(yield* pty.handoff()).not.toBeNull()
+        yield* codemode.durable.cancel(data)
+        // The next server takes the command over through its recorded tool call, so it is not stopped here.
+        const shell = yield* Shell.Service
+        expect((yield* shell.get(ID.make(shellID))).status).toBe("running")
+        expect(fake?.ops).not.toContain("signal")
+        yield* shell.stop(ID.make(shellID), "killed")
+      }),
+    )
+  }),
+)
+
+describe("durable registry runner", () => {
+  const gates = () => Queue.unbounded<Deferred.Deferred<void>>()
+
+  // A durable Code Mode tool whose registration is run by the registry, with waits the test holds open.
+  const registryDurable = (
+    name: string,
+    input: Tool.Info["input"],
+    output: Tool.Info["output"],
+    data: (input: unknown) => Schema.Json,
+    counters: { starts: Array<unknown>; cancels: Array<unknown> },
+    waits: Queue.Queue<Deferred.Deferred<void>>,
+  ): Tool.Info => ({
+    name,
+    description: `The ${name} tool`,
+    input,
+    output,
+    options: {
+      codemode: {
+        durable: {
+          start: (value) =>
+            Effect.sync(() => {
+              counters.starts.push(value)
+              return data(value)
+            }),
+          wait: (data) =>
+            Effect.gen(function* () {
+              const gate = yield* Deferred.make<void>()
+              yield* Queue.offer(waits, gate)
+              yield* Deferred.await(gate)
+              return { output: data }
+            }),
+          cancel: (data) => Effect.sync(() => void counters.cancels.push(data)),
+        },
+      },
+    },
+    execute: () => Effect.die("The runtime runs durable calls through the registry."),
+  })
+
+  // The saved run's records, read back into values, so the durable call's saved JSON can be checked.
+  const savedValue = (state: any, value: unknown): unknown => {
+    if (!Array.isArray(value)) return value
+    const [kind, payload] = value
+    if (kind === "r") return savedRecord(state, payload as number)
+    if (kind === "u") return undefined
+    if (kind === "n" || kind === "i") return payload
+    return value
+  }
+  const savedRecord = (state: any, index: number): unknown => {
+    const record = state.records[index]
+    if (record.t !== "Object" || record.e === undefined) return record
+    const value: Record<string, unknown> = {}
+    for (let i = 0; i < record.e.length; i += 2) value[record.e[i]] = savedValue(state, record.e[i + 1])
+    return value
+  }
+  const savedDurable = (state: CodeMode.Snapshot) => {
+    const index = state.records.findIndex((record: any) => record.t === "Object" && record.e?.[0] === "callID")
+    if (index === -1) throw new Error("the saved run holds no durable call")
+    return savedRecord(state, index) as { callID: Tool.CallID; input?: unknown; data: unknown }
+  }
+
+  // The next wait the tool starts, or a failure when the run ends without one.
+  const nextWait = <E>(
+    waits: Queue.Queue<Deferred.Deferred<void>>,
+    running: Fiber.Fiber<CodeMode.Outcome, E>,
+  ): Effect.Effect<Deferred.Deferred<void>, Error> =>
+    Effect.raceFirst(Queue.take(waits), Fiber.await(running).pipe(Effect.as(undefined))).pipe(
+      Effect.flatMap((gate) =>
+        gate === undefined ? Effect.fail(new Error("the durable wait never ran")) : Effect.succeed(gate),
+      ),
+    )
+
+  const runtimes = (snapshot: Tool.Snapshot, infos: ReadonlyArray<Tool.Info>) => {
+    const inventory = { tools: new Map(infos.map((info) => [info.name, info])) }
+    const durable = snapshot.durable?.(inventory.tools, inventory.tools)
+    if (durable === undefined) throw new Error("the snapshot has no durable runner")
+    const context: Tool.Context = {
+      sessionID,
+      ...toolIdentity,
+      id: Tool.CallID.make("call-durable-registry"),
+      codemode: true,
+      progress: () => Effect.void,
+      tool: noToolCalls,
+    }
+    const codeMode = CodeMode.make({ tools: CodeModeTool.inventoryTools(inventory) })
+    const run = <E>(program: CodeMode.Program<CodeModeTool.Run, E>): Effect.Effect<CodeMode.Outcome, E> =>
+      program.run().pipe(
+        Effect.provideService(CodeModeTool.Run, {
+          executeTool: () => Effect.die("These tests call only durable tools."),
+          durable: {
+            start: (name, tool, input) => durable.start(name, tool, input, context),
+            wait: (name, tool, data) =>
+              durable.wait(name, tool, data, context).pipe(Effect.map((result) => result.output)),
+            cancel: (name, tool, data) => durable.cancel(name, tool, data, context),
+          },
+          hooks: {},
+        }),
+      )
+    return {
+      program: (code: string, runId: string) => codeMode.program(code, undefined, { runId }),
+      resume: (state: Uint8Array) => codeMode.resume(state),
+      run,
+    }
+  }
+
+  codeModeIt.live("suspends and resumes a durable call through the registry, saving its call ID and input", () =>
+    withTempDir((tmp) => {
+      reset()
+      return withSession(tmp.path, (registry) =>
+        Effect.gen(function* () {
+          const waits = yield* gates()
+          const counters = { starts: [] as Array<unknown>, cancels: [] as Array<unknown> }
+          const info = registryDurable(
+            "later",
+            Schema.Struct({ value: Schema.Number }),
+            Schema.Struct({ value: Schema.Number }),
+            (value) => value as Schema.Json,
+            counters,
+            waits,
+          )
+          yield* registry.transform((editor) => editor.add(info))
+          const events: Array<{ id: Tool.CallID; input: unknown; status: string }> = []
+          const hooks = yield* PluginHooks.Service
+          yield* hooks.register("tool", "execute.after", (event) =>
+            Effect.sync(() => {
+              if (event.tool === "later") events.push({ id: event.id, input: event.input, status: event.status })
+            }),
+          )
+          const snapshot = yield* registry.snapshot()
+          const first = runtimes(snapshot, [info])
+          const program = first.program("return await tools.later({ value: 7 })", "registry-durable")
+          const running = yield* Effect.forkScoped(first.run(program))
+          yield* nextWait(waits, running)
+          const suspended = yield* program.suspend()
+          if (suspended.ok !== "suspended") throw new Error("the run was not suspended")
+          expect(yield* Fiber.join(running)).toEqual(suspended)
+          expect(counters).toMatchObject({ starts: [{ value: 7 }], cancels: [] })
+          // The saved state holds the nested call's ID, the input for the after hook, and the tool's data.
+          const saved = savedDurable(suspended.state)
+          expect(saved.input).toEqual({ value: 7 })
+          expect(saved.data).toEqual({ value: 7 })
+
+          // A fresh runtime resumes from the saved bytes; the detached first wait never reports the call.
+          const second = runtimes(snapshot, [info])
+          const resumed = yield* Effect.forkScoped(second.run(second.resume(CodeMode.toBytes(suspended.state))))
+          yield* Deferred.succeed(yield* nextWait(waits, resumed), undefined)
+          expect(yield* Fiber.join(resumed)).toMatchObject({ ok: true, value: { value: 7 } })
+          expect(counters.starts).toHaveLength(1)
+          expect(events).toEqual([{ id: saved.callID, input: { value: 7 }, status: "completed" }])
+        }),
+      )
+    }),
+  )
+
+  codeModeIt.live("suspends and resumes a durable call with no input and still fires execute.after", () =>
+    withTempDir((tmp) => {
+      reset()
+      return withSession(tmp.path, (registry) =>
+        Effect.gen(function* () {
+          const waits = yield* gates()
+          const counters = { starts: [] as Array<unknown>, cancels: [] as Array<unknown> }
+          const info = registryDurable("empty", Schema.Any, Schema.Any, () => ({}), counters, waits)
+          yield* registry.transform((editor) => editor.add(info))
+          const hooks = yield* PluginHooks.Service
+          const events: Array<{ id: Tool.CallID; input: unknown }> = []
+          // A plugin can repair a call's input to undefined; the saved state must not then need one.
+          yield* hooks.register("tool", "execute.before", (event) =>
+            Effect.sync(() => {
+              if (event.tool === "empty") event.input = undefined
+            }),
+          )
+          yield* hooks.register("tool", "execute.after", (event) =>
+            Effect.sync(() => {
+              if (event.tool === "empty") events.push({ id: event.id, input: event.input })
+            }),
+          )
+          const snapshot = yield* registry.snapshot()
+          const first = runtimes(snapshot, [info])
+          const program = first.program("return await tools.empty()", "registry-durable-empty")
+          const running = yield* Effect.forkScoped(first.run(program))
+          yield* nextWait(waits, running)
+          const suspended = yield* program.suspend()
+          if (suspended.ok !== "suspended") throw new Error("the run was not suspended")
+          expect(yield* Fiber.join(running)).toEqual(suspended)
+          expect(counters.starts).toEqual([undefined])
+          const saved = savedDurable(suspended.state)
+          expect("input" in saved).toBe(false)
+          expect(saved.data).toEqual({})
+
+          const second = runtimes(snapshot, [info])
+          const resumed = yield* Effect.forkScoped(second.run(second.resume(CodeMode.toBytes(suspended.state))))
+          yield* Deferred.succeed(yield* nextWait(waits, resumed), undefined)
+          expect(yield* Fiber.join(resumed)).toMatchObject({ ok: true })
+          expect(events).toEqual([{ id: saved.callID, input: undefined }])
+        }),
+      )
+    }),
+  )
+
+  codeModeIt.live("collects a durable call's output files when it settles", () =>
+    withTempDir((tmp) => {
+      reset()
+      return withSession(tmp.path, (registry) =>
+        Effect.gen(function* () {
+          const info: Tool.Info = {
+            name: "file",
+            description: "The file tool",
+            input: Schema.Struct({}),
+            output: Schema.Struct({ ok: Schema.Boolean }),
+            options: {
+              codemode: {
+                durable: {
+                  start: () => Effect.succeed({}),
+                  wait: () =>
+                    Effect.succeed({
+                      output: { ok: true },
+                      content: [
+                        {
+                          type: "file" as const,
+                          mime: "text/plain",
+                          uri: "data:text/plain;base64,aGVsbG8=",
+                          name: "hello.txt",
+                        },
+                      ],
+                    }),
+                  cancel: () => Effect.void,
+                },
+              },
+            },
+            execute: () => Effect.die("The runtime runs durable calls through the registry."),
+          }
+          yield* registry.transform((editor) => editor.add(info))
+          const result = yield* executeTool(registry, {
+            sessionID,
+            ...toolIdentity,
+            call: {
+              type: "tool-call",
+              id: "call-durable-file",
+              name: "execute",
+              input: { code: "return await tools.file()" },
+            },
+          })
+          expect(result.status).toBe("completed")
+          expect(result.output).toMatchObject({
+            files: [{ data: "aGVsbG8=", mime: "text/plain", name: "hello.txt" }],
+          })
+        }),
+      )
+    }),
+  )
+
+  codeModeIt.live("cancels a durable call through the registry on a real interrupt", () =>
+    withTempDir((tmp) => {
+      reset()
+      return withSession(tmp.path, (registry) =>
+        Effect.gen(function* () {
+          const waits = yield* gates()
+          const counters = { starts: [] as Array<unknown>, cancels: [] as Array<unknown> }
+          const info = registryDurable(
+            "later",
+            Schema.Struct({ value: Schema.Number }),
+            Schema.Struct({ value: Schema.Number }),
+            (value) => value as Schema.Json,
+            counters,
+            waits,
+          )
+          yield* registry.transform((editor) => editor.add(info))
+          const snapshot = yield* registry.snapshot()
+          const runtime = runtimes(snapshot, [info])
+          const program = runtime.program("return await tools.later({ value: 8 })", "registry-durable-interrupt")
+          const running = yield* Effect.forkScoped(runtime.run(program))
+          yield* nextWait(waits, running)
+          yield* Fiber.interrupt(running)
+          expect(counters).toMatchObject({ starts: [{ value: 8 }], cancels: [{ value: 8 }] })
         }),
       )
     }),

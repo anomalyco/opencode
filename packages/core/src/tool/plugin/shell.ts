@@ -516,6 +516,8 @@ export const Plugin = {
       cancel: Effect.fn("ShellTool.durable.cancel")(function* (data: Schema.Json) {
         const found = Schema.decodeUnknownOption(DurableData)(data)
         if (Option.isNone(found) || !Schema.is(ID)(found.value.shellID)) return
+        // A command survives the handoff to the next server, which takes it over through its recorded tool call.
+        if (shell.handoffPrepared()) return
         yield* shell.stop(found.value.shellID, "killed").pipe(Effect.ignore)
       }),
     }
