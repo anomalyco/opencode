@@ -27,9 +27,11 @@ export type Compiled = Language.Compiled
 const compiler = Language.make()
 
 /** Compiles a program without running it, or gives the `Diagnostic` a run of it would fail with first. */
-export const compile = (code: string) => {
+export const compile = (
+  code: string,
+): { readonly ok: true; readonly compiled: Compiled } | { readonly ok: false; readonly error: Diagnostic } => {
   const compiled = compiler.compile(code)
-  return compiled.ok ? compiled : { ok: false as const, error: diagnostic(compiled.error) }
+  return compiled.ok ? compiled : { ok: false, error: diagnostic(compiled.error) }
 }
 
 /** A tool call admitted during an execution. */
