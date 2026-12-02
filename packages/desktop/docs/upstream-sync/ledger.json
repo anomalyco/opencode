@@ -2,26 +2,26 @@
   "generated_at": "2026-12-02",
   "upstream_repo": "anomalyco/opencode",
   "upstream_reference_base": "f6e0c2d0833ffe772035f221fed923e1cd5fb408",
-  "upstream_head": "ecdd4d8e30e47c8747205e6339001f7796492204",
+  "upstream_head": "cccace9f89369dda8effe6645e7c2902a950f205",
   "upstream_pre_window_base": "3751be8138ebcf33343eb3f3d011b32fc814103c",
   "rune_desktop_repo": "anomalyco/opencode-rune",
-  "rune_desktop_head": "24ca4ce15d",
-  "post_1114_commit_count": 1076,
-  "post_1114_in_ledger": 386,
-  "post_1114_skipped": 690,
+  "rune_desktop_head": "816d1882e5",
+  "post_1114_commit_count": 1078,
+  "post_1114_in_ledger": 387,
+  "post_1114_skipped": 691,
   "post_1114_skipped_breakdown": {
     "test-only": 46,
     "ci-bench-deps": 38,
     "docs-site-data": 119,
     "tui-only": 39,
     "cli-acp-only": 28,
-    "server-core-ai-codemode-internal": 420
+    "server-core-ai-codemode-internal": 421
   },
   "pre_1114_carryover_rows": 15,
-  "total_ledger_rows": 407,
+  "total_ledger_rows": 408,
   "status_counts": {
     "have it": 297,
-    "not applicable": 108,
+    "not applicable": 109,
     "differs on purpose": 1,
     "partly": 1,
     "missing": 0
@@ -10409,6 +10409,31 @@
       "depends_on": "none",
       "risks": "none",
       "workstream": "UPSTREAM"
+    },
+    {
+      "id": "UP-387",
+      "window": "post-1120",
+      "pr": 67635,
+      "sha": "e04f8f0e6e",
+      "title": "feat(plugin): let http.request hooks answer a request",
+      "merged": "2026-12-02",
+      "packages": [
+        "core",
+        "plugin"
+      ],
+      "main_files": [
+        "packages/core/src/session/model-request.ts",
+        "packages/plugin/src/effect/session.ts",
+        "packages/plugin/src/promise/session.ts"
+      ],
+      "summary": "Lets server-side @opencode/plugin session http.request hooks short-circuit model requests by populating SessionHttpRequest.response.",
+      "size": "XS",
+      "status": "not applicable",
+      "rune_files": [],
+      "status_evidence": "Server-side @opencode/plugin SDK hook in packages/core/src/session/model-request.ts and packages/plugin/src/{effect,promise}/session.ts (1 field: response?: Response); zero desktop/app/gui-plugin changes.",
+      "depends_on": "none",
+      "risks": "none",
+      "workstream": "N/A"
     }
   ],
   "browser_security_review": {
