@@ -1250,34 +1250,157 @@ describe("Shell worker-owned remote output files", () => {
     }),
   )
 
-  it.effect("returns actual file size when probing a running file-backed command at Number.MAX_SAFE_INTEGER", () =>
+  it.effect(
+    "returns actual file size when probing a running or exited file-backed command at Number.MAX_SAFE_INTEGER",
+    () =>
+      Effect.gen(function* () {
+        const { machine, worker } = yield* connectWorker()
+
+        yield* Effect.gen(function* () {
+          const shell = yield* Shell.Service
+          const info = yield* shell.create({ command: "tail-probe", cwd: "/work", environment: machine.environment })
+          const run = worker.runs[0]!
+
+          expect(yield* shell.output(info.id, { cursor: Number.MAX_SAFE_INTEGER })).toEqual({
+            output: "",
+            cursor: 0,
+            size: 0,
+            truncated: false,
+          })
+
+          yield* run.print("first\nsecond")
+          expect(yield* shell.output(info.id, { cursor: Number.MAX_SAFE_INTEGER })).toEqual({
+            output: "",
+            cursor: 12,
+            size: 12,
+            truncated: false,
+          })
+          expect(yield* shell.output(info.id, { cursor: Number.MAX_SAFE_INTEGER, limit: 0 })).toEqual({
+            output: "",
+            cursor: 12,
+            size: 12,
+            truncated: false,
+          })
+          expect(fsCalls(worker.received, "read").at(-1)).toMatchObject({ range: { offset: 0, length: 0 } })
+
+          // While transiently offline on a running command, tail-seek preserves lastSize rather than MAX_SAFE_INTEGER.
+          yield* worker.cut
+          expect(yield* shell.output(info.id, { cursor: Number.MAX_SAFE_INTEGER })).toEqual({
+            output: "",
+            cursor: 12,
+            size: 12,
+            truncated: false,
+          })
+          expect(yield* shell.output(info.id, { cursor: Number.MAX_SAFE_INTEGER, limit: 0 })).toEqual({
+            output: "",
+            cursor: 12,
+            size: 12,
+            truncated: false,
+          })
+          yield* worker.restore
+
+          yield* run.exit(0)
+          yield* shell.wait(info.id)
+          expect(yield* shell.output(info.id, { cursor: Number.MAX_SAFE_INTEGER })).toEqual({
+            output: "",
+            cursor: 12,
+            size: 12,
+            truncated: false,
+          })
+
+          // Even after the output file is deleted, tail-seek after exit reports finalBytes rather than MAX_SAFE_INTEGER.
+          yield* machine.environment.files.remove(EnvironmentPath.parse(info.file)!.path)
+          expect(yield* shell.output(info.id, { cursor: Number.MAX_SAFE_INTEGER })).toEqual({
+            output: "",
+            cursor: 12,
+            size: 12,
+            truncated: false,
+          })
+        }).pipe(Effect.provide(shellLayer()))
+      }),
+  )
+
+  it.effect("preserves a mid-stream cursor and reports full cut size when an exited output file is deleted", () =>
     Effect.gen(function* () {
       const { machine, worker } = yield* connectWorker()
 
       yield* Effect.gen(function* () {
         const shell = yield* Shell.Service
-        const info = yield* shell.create({ command: "tail-probe", cwd: "/work", environment: machine.environment })
-        const run = worker.runs[0]!
+        const line = `${"a".repeat(1023)}\n`
+        const deleted = yield* shell.create({
+          command: "big-deleted",
+          cwd: "/work",
+          environment: machine.environment,
+        })
+        yield* worker.runs[0]!.print(line.repeat(640))
+        yield* worker.runs[0]!.exit(0)
+        yield* shell.wait(deleted.id)
 
-        expect(yield* shell.output(info.id, { cursor: Number.MAX_SAFE_INTEGER })).toEqual({
+        const firstPage = yield* shell.output(deleted.id, { cursor: 0, limit: 10_000 })
+        expect(firstPage.cursor).toBe(10_000)
+        yield* machine.environment.files.remove(EnvironmentPath.parse(deleted.file)!.path)
+
+        expect(yield* shell.output(deleted.id, { cursor: 10_000, limit: 64 })).toEqual({
           output: "",
-          cursor: 0,
-          size: 0,
+          cursor: 10_000,
+          size: 10_000,
+          truncated: false,
+        })
+        expect(yield* shell.output(deleted.id, { cursor: 10_000, limit: 0 })).toEqual({
+          output: "",
+          cursor: 10_000,
+          size: 655_360,
           truncated: false,
         })
 
-        yield* run.print("first\nsecond")
-        expect(yield* shell.output(info.id, { cursor: Number.MAX_SAFE_INTEGER })).toEqual({
-          output: "",
-          cursor: 12,
-          size: 12,
-          truncated: false,
-        })
-
-        yield* run.exit(0)
-        yield* shell.wait(info.id)
+        const deletedRes = yield* shell.result(deleted)
+        expect(deletedRes.capture?.truncated).toBe(true)
+        expect(deletedRes.capture?.output).toBe(
+          `[640 KB cut; full output saved to ${deleted.file}]\n\n[output file ${deleted.file} stopped early: output file not found]`,
+        )
       }).pipe(Effect.provide(shellLayer()))
     }),
+  )
+
+  it.effect(
+    "pauses a mid-stream shell.output cursor across a transient disconnect and resumes without duplicating bytes",
+    () =>
+      Effect.gen(function* () {
+        const { machine, worker } = yield* connectWorker()
+
+        yield* Effect.gen(function* () {
+          const shell = yield* Shell.Service
+          const payload = "A".repeat(10_000) + "B".repeat(5_000)
+          const transient = yield* shell.create({
+            command: "offline-resume",
+            cwd: "/work",
+            environment: machine.environment,
+          })
+          yield* worker.runs[0]!.print(payload)
+          yield* worker.runs[0]!.exit(0)
+          yield* shell.wait(transient.id)
+
+          const head = yield* shell.output(transient.id, { cursor: 0, limit: 10_000 })
+          expect(head).toEqual({ output: "A".repeat(10_000), cursor: 10_000, size: 15_000, truncated: false })
+
+          yield* worker.cut
+          const offlinePoll = yield* Effect.forkChild(
+            shell.output(transient.id, { cursor: head.cursor, limit: 10_000 }),
+            { startImmediately: true },
+          )
+          yield* Effect.yieldNow
+          for (const delay of ["100 millis", "200 millis", "400 millis", "800 millis"] as const) {
+            yield* TestClock.adjust(delay)
+            yield* Effect.yieldNow
+          }
+          const paused = yield* Fiber.join(offlinePoll)
+          expect(paused).toEqual({ output: "", cursor: 10_000, size: 10_000, truncated: false })
+
+          yield* worker.restore
+          const rest = yield* shell.output(transient.id, { cursor: paused.cursor, limit: 10_000 })
+          expect(rest).toEqual({ output: "B".repeat(5_000), cursor: 15_000, size: 15_000, truncated: false })
+        }).pipe(Effect.provide(shellLayer()))
+      }),
   )
 
   it.effect("falls back to spawner and ShellCapture when the connected worker lacks output-file capability", () =>
