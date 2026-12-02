@@ -64,6 +64,14 @@ export type FinishReason = Schema.Schema.Type<typeof FinishReason>
 export class Usage extends Schema.Class<Usage>("AI.Usage")({
   /** Effective input size of the final message iteration, when reported; not billed totals. */
   contextTokens: Schema.optional(Schema.Number),
+  /** Final message iteration's prompt breakdown when a request ran multiple provider iterations. */
+  contextUsage: Schema.optional(
+    Schema.Struct({
+      input: Schema.Number,
+      cacheRead: Schema.Number,
+      cacheWrite: Schema.Number,
+    }),
+  ),
   inputTokens: Schema.optional(Schema.Number),
   outputTokens: Schema.optional(Schema.Number),
   nonCachedInputTokens: Schema.optional(Schema.Number),

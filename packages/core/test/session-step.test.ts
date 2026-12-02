@@ -435,7 +435,7 @@ it.live("leaves an interrupted step as a crash would while the server hands its 
 )
 
 for (const finish of ["stop", "content-filter"] as const) {
-  it.effect(`persists contextTokens onto the assistant message when a step settles with ${finish}`, () =>
+  it.effect(`persists context-sized tokens and billed cost onto the assistant message when a step settles with ${finish}`, () =>
     Effect.gen(function* () {
       const db = (yield* Database.Service).db
       const llm = yield* TestLLM.Test
@@ -481,6 +481,7 @@ for (const finish of ["stop", "content-filter"] as const) {
             cacheWriteInputTokens: 500,
             outputTokens: 220,
             contextTokens: 90_050,
+            contextUsage: { input: 50, cacheRead: 90_000, cacheWrite: 0 },
           },
         }),
       )
@@ -508,9 +509,11 @@ for (const finish of ["stop", "content-filter"] as const) {
         yield* db.select().from(SessionMessageTable).where(eq(SessionMessageTable.id, assistantMessageID)).all(),
       )
       expect(message?.data).toMatchObject({
-        tokens: { input: 150, output: 220, reasoning: 0, cache: { read: 180_000, write: 500 } },
-        contextTokens: 90_050,
+        tokens: { input: 50, output: 220, reasoning: 0, cache: { read: 90_000, write: 0 } },
       })
+      expect(message?.data).not.toHaveProperty("contextTokens")
+      // Billed cost uses full billed tokens: (150 * 1 + 220 * 2 + 180_000 * 0.1 + 500 * 0.5) / 1_000_000 = 0.01884
+      expect((message?.data as { cost?: number } | undefined)?.cost).toBeCloseTo(0.01884, 10)
     }),
   )
 }

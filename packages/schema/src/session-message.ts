@@ -238,8 +238,6 @@ export const Assistant = Schema.Struct({
   native: Native.pipe(optional),
   cost: Money.USD.pipe(optional),
   tokens: TokenUsage.Info.pipe(optional),
-  /** Inclusive prompt size of the final attempt, when the provider reports it. */
-  contextTokens: Schema.Finite.pipe(optional),
   error: SessionError.Error.pipe(optional),
   retry: AssistantRetry.pipe(optional),
   time: Schema.Struct({

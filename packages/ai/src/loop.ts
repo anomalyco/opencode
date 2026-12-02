@@ -101,6 +101,7 @@ export const addUsage = (total: Usage | undefined, step: Usage | undefined) => {
   return new Usage({
     // Context size describes the latest call, not a running total.
     contextTokens: step.contextTokens ?? total.contextTokens,
+    contextUsage: step.contextUsage ?? total.contextUsage,
     inputTokens: sum("inputTokens"),
     outputTokens: sum("outputTokens"),
     nonCachedInputTokens: sum("nonCachedInputTokens"),

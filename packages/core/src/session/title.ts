@@ -72,8 +72,7 @@ export const layer = Layer.effect(
           ? bus.publish(SessionEvent.UsageRecorded, {
               sessionID: input.session.id,
               source: "title",
-              cost: usage.cost,
-              tokens: usage.tokens,
+              ...usage,
             })
           : Effect.void,
       )
