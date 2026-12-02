@@ -366,18 +366,21 @@ impl App {
         if !host.has_live_sidecar() || !host.engine_tab_hibernation() {
             return None;
         }
+        let now = Instant::now();
         let mut earliest: Option<Instant> = None;
         for t in host.tabs() {
             if let Some(since) = t.residency().hidden_since()
                 && can_freeze_tab(self, t.id)
             {
-                let at = since + FREEZE_AFTER;
+                // `tick_browser_residency` already ran on this turn; if a due tab could not
+                // transition yet, back off 1 s instead of spinning at 40 Hz.
+                let at = (since + FREEZE_AFTER).max(now + Duration::from_secs(1));
                 earliest = Some(earliest.map_or(at, |cur| cur.min(at)));
             }
             if let Some(since) = t.residency().inactive_since()
                 && can_hibernate_tab(self, t.id, false)
             {
-                let at = since + HIBERNATE_AFTER;
+                let at = (since + HIBERNATE_AFTER).max(now + Duration::from_secs(1));
                 earliest = Some(earliest.map_or(at, |cur| cur.min(at)));
             }
         }

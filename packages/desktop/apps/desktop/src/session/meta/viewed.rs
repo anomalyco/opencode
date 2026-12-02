@@ -215,6 +215,18 @@ pub fn connected(s: &mut App) {
     }
 }
 
+/// Explicit timer-arming state for viewed-report retries so each deadline is scheduled once.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum RetryWake {
+    #[default]
+    Idle,
+    Armed(i64),
+}
+
+thread_local! {
+    static RETRY_WAKE: std::cell::Cell<RetryWake> = const { std::cell::Cell::new(RetryWake::Idle) };
+}
+
 /// Each frame on a checked-out server: sends the reports whose retry is due.
 pub fn poll_retries(s: &mut App, tx: &mut Tx) {
     let server = crate::servers::runtime::active(s).clone();
@@ -222,13 +234,22 @@ pub fn poll_retries(s: &mut App, tx: &mut Tx) {
     let waiting: Vec<(String, i64)> = REPORTS.with_borrow(|reports| {
         reports.iter().filter(|((k, _), _)| *k == server).filter_map(|((_, root), r)| r.due().map(|due| (root.clone(), due))).collect()
     });
+    let mut earliest: Option<i64> = None;
     for (root, due) in waiting {
         if due <= now {
             dispatch(s, &root, Event::Due { now });
         } else {
-            tx.wake_after(Duration::from_millis(u64::try_from(due - now).unwrap_or(0)));
+            earliest = Some(earliest.map_or(due, |cur| cur.min(due)));
         }
     }
+    RETRY_WAKE.with(|cell| match (cell.get(), earliest) {
+        (_, None) => cell.set(RetryWake::Idle),
+        (RetryWake::Armed(prev), Some(due)) if prev > now && prev <= due => {}
+        (_, Some(due)) => {
+            cell.set(RetryWake::Armed(due));
+            tx.wake_after(Duration::from_millis(u64::try_from(due - now).unwrap_or(0)));
+        }
+    });
 }
 
 /// Each frame in the window: marks the routed session viewed while the window is focused, and

@@ -68,13 +68,14 @@ impl SideState {
         self.to_json_where(|_| true)
     }
 
-    /// The sessions `keep` names, as [`SideState::to_json`] keeps them.
+    /// The sessions `keep` names, as [`SideState::to_json`] keeps them (key-sorted so JSON
+    /// output stays deterministic under `serde_json`'s `preserve_order`).
     pub fn to_json_where(&self, keep: impl Fn(&str) -> bool) -> Value {
-        let sessions: serde_json::Map<String, Value> = self
-            .sessions
-            .iter()
-            .filter(|(k, _)| keep(k))
-            .map(|(k, v)| (k.clone(), v.to_json()))
+        let mut keys: Vec<&String> = self.sessions.keys().filter(|k| keep(k)).collect();
+        keys.sort_unstable();
+        let sessions: serde_json::Map<String, Value> = keys
+            .into_iter()
+            .filter_map(|k| self.sessions.get(k).map(|v| (k.clone(), v.to_json())))
             .collect();
         match self.shared_open {
             Some(open) => json!({ "sessions": sessions, "sharedOpen": open }),

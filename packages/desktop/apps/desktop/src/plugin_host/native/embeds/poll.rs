@@ -2,9 +2,6 @@
 //! cleanup for plugin-owned embedded web surfaces.
 
 #[cfg(not(target_arch = "wasm32"))]
-use std::time::Duration;
-
-#[cfg(not(target_arch = "wasm32"))]
 use rune::time::Instant;
 use rune::Tx;
 use rune_luau::Data;
@@ -338,10 +335,18 @@ pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
         for id in unsynced {
             super::bridge::sync_ready_embed(app, &id);
         }
-        super::bridge::poll_message_bridges(app, now, tx);
-        if let Some(next) = app.kernel.slots.get(&EMBEDS).pending_cdp.values().map(|p| p.deadline).min() {
-            tx.wake_after(next.saturating_duration_since(now).max(Duration::from_millis(25)));
+        let bridge_wake = super::bridge::poll_message_bridges(app, now);
+        let cdp_wake = app.kernel.slots.untracked(&EMBEDS).pending_cdp.values().map(|p| p.deadline).min();
+        let earliest = match (bridge_wake, cdp_wake) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        };
+        let wake_cell = &app.kernel.slots.untracked(&EMBEDS).poll_wake;
+        let mut wake = wake_cell.get();
+        if let Some(delay) = wake.step(now, earliest) {
+            tx.wake_after(delay);
         }
+        wake_cell.set(wake);
         if changed {
             crate::plugin_host::bump();
         }

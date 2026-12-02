@@ -95,13 +95,16 @@ impl ActiveSync {
         delay
     }
 
-    fn take_due(&mut self, now: f64) -> Option<f64> {
-        let due = self.retry_at?;
-        if due <= now + 1e-9 {
+    fn is_due(&self, now: f64) -> bool {
+        self.retry_at.is_some_and(|due| due <= now + 1e-9)
+    }
+
+    fn take_due(&mut self, now: f64) -> bool {
+        if self.is_due(now) {
             self.retry_at = None;
-            Some(0.0)
+            true
         } else {
-            Some(due - now)
+            false
         }
     }
 }
@@ -278,16 +281,10 @@ pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
         changed |= step_link(s, &server, Event::Tick { now }, tx);
     }
     // A `&mut` borrow of `stops` is a write that rebuilds every region reading it (the composer
-    // dock): borrow it only when a retry is set, not on every poll.
-    if rune::Tracked::untracked(&s.stops).active_sync.retry_at.is_some()
-        && let Some(remaining) = s.stops.active_sync.take_due(now)
-    {
-        if remaining <= 0.0 {
-            request_active(s, false);
-            crate::windows::peer::touch(s);
-        } else {
-            tx.wake_after(Duration::from_secs_f64(remaining));
-        }
+    // dock): borrow it only when the retry armed by `active_failed` is actually due.
+    if rune::Tracked::untracked(&s.stops).active_sync.is_due(now) && s.stops.active_sync.take_due(now) {
+        request_active(s, false);
+        crate::windows::peer::touch(s);
     }
     changed
 }

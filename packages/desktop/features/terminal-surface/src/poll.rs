@@ -166,7 +166,7 @@ pub fn poll_terminal(host: &mut dyn TerminalSurfaceHost, tx: &mut Tx) -> bool {
             let _ = side_ops::remove_exited_pty(host, &tid);
         }
         if title_changed {
-            persist::queue_terminal_save(host);
+            persist::queue_terminal_title_save(host);
         }
         if bell {
             for effect in host.terminal_mut().bell.step(BellEvent::Rang { now }) {

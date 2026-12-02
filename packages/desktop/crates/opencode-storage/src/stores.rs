@@ -125,8 +125,9 @@ impl DocumentStore<'_> {
     }
 
     /// [`DocumentStore::set`] for a draft the journal recorded at revision `rev`
-    /// ([`crate::journal::record`]): the database keeps the revision with it.
-    pub fn set_rev(&self, key: &str, value: Option<String>, rev: u64) {
+    /// ([`crate::journal::record`]): the database keeps the revision with it. Returns `true` when
+    /// the document changed and a write was queued.
+    pub fn set_rev(&self, key: &str, value: Option<String>, rev: u64) -> bool {
         {
             let cache = self.storage.cache();
             let same = match (cache.docs.get(key), &value) {
@@ -135,7 +136,7 @@ impl DocumentStore<'_> {
                 _ => false,
             };
             if same {
-                return;
+                return false;
             }
         }
         let value: Option<Arc<str>> = value.map(Into::into);
@@ -154,6 +155,7 @@ impl DocumentStore<'_> {
             #[cfg(not(target_arch = "wasm32"))]
             rev,
         });
+        true
     }
 
     /// The keys stored under `prefix` (what's in memory and what waits on disk).
@@ -200,11 +202,13 @@ impl WindowStore<'_> {
     }
 
     /// Records the frame (coalesced for 250 ms). Call it when a move or resize settles and on close.
-    pub fn set_frame(&self, id: &str, frame: WindowFrame) {
+    /// Returns `true` when the frame changed and a write was queued.
+    pub fn set_frame(&self, id: &str, frame: WindowFrame) -> bool {
         if self.storage.cache().windows.insert(id.to_owned(), frame) == Some(frame) {
-            return;
+            return false;
         }
         self.storage.send(Cmd::Window { id: id.to_owned(), frame: Some(frame) });
+        true
     }
 
     /// The window ids saved at the last quit (`opencode.settings` `windowIds`), in order.

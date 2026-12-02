@@ -727,11 +727,23 @@ pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
             changed = true;
         }
     }
-    changed |= crate::surfaces::browser::prompts::poll(app, tx, now) | crate::surfaces::browser::context_menu::poll(app, tx) | crate::surfaces::browser::comment::poll(app, tx) | crate::surfaces::browser::extensions::poll_popup_focus(app, tx);
-    if let Some(next) = app.workspace_panes.browser.devtools.values().map(|p| p.deadline).min() { tx.wake_after(next.saturating_duration_since(now).max(Duration::from_millis(25))); }
-    // A cookie import or Clear browsing data fails at its deadline even when nothing else wakes the app.
-    if let Some(next) = app.cookie_jobs_deadline() { tx.wake_after(next.saturating_duration_since(now).max(Duration::from_millis(25))); }
-    if let Some(next) = app.browser_visibility_wake() { tx.wake_after(next.saturating_duration_since(now).max(Duration::from_millis(25))); }
+    let (prompts_changed, prompts_wake) = crate::surfaces::browser::prompts::poll(app, tx, now);
+    changed |= prompts_changed | crate::surfaces::browser::context_menu::poll(app, tx) | crate::surfaces::browser::comment::poll(app, tx) | crate::surfaces::browser::extensions::poll_popup_focus(app, tx);
+    let earliest = [
+        prompts_wake,
+        app.workspace_panes.browser.devtools.values().map(|p| p.deadline).min(),
+        app.cookie_jobs_deadline(),
+        app.browser_visibility_wake(),
+    ]
+    .into_iter()
+    .flatten()
+    .min();
+    let wake_cell = &rune::Tracked::untracked(&app.workspace_panes.browser).visibility.poll_wake;
+    let mut wake = wake_cell.get();
+    if let Some(delay) = wake.step(now, earliest) {
+        tx.wake_after(delay);
+    }
+    wake_cell.set(wake);
     let picks: Vec<_> = if app.workspace_panes.browser.host.has_picked() { app.workspace_panes.browser.host.drain_picked_elements().collect() } else { Vec::new() };
     for pick in picks {
         app.open_browser_element_comment(pick.clone());

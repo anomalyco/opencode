@@ -80,14 +80,20 @@ fn session_of_key(key: &str) -> Option<&str> {
 }
 
 /// Whether the record carries plugin value `name`/`key` when it fits: a global value or a shown
-/// session's, of a plugin namespace the record doesn't carry whole already.
+/// session's, of a plugin namespace the record doesn't carry whole already (and never a lazy one
+/// such as `plugin.terminal`).
 pub(crate) fn wanted(name: &str, key: &str, shown: &[&str]) -> bool {
-    name.starts_with("plugin.") && !crate::is_boot_namespace(name) && !key.starts_with(HOST_KEY_PREFIX) && session_of_key(key).is_none_or(|s| shown.contains(&s))
+    name.starts_with("plugin.")
+        && !crate::is_boot_namespace(name)
+        && !crate::is_lazy_plugin_namespace(name)
+        && !key.starts_with(HOST_KEY_PREFIX)
+        && session_of_key(key).is_none_or(|s| shown.contains(&s))
 }
 
 /// Writes the plugin slice: `Covered` when the record is authoritative for plugins, the shown
-/// sessions, then each wanted value that fits (`PluginValue`) or doesn't (`Omitted`).
-pub(crate) fn boot_slice<'a>(w: &mut Writer, covered: bool, shown: &[&str], rows: impl Iterator<Item = (&'a str, &'a str, &'a str)>) {
+/// sessions, then each wanted value that fits (`PluginValue`) or doesn't (`Omitted`, including
+/// rows whose value was skipped in SQL because it exceeded `VALUE_CAP`).
+pub(crate) fn boot_slice<'a>(w: &mut Writer, covered: bool, shown: &[&str], rows: impl Iterator<Item = (&'a str, &'a str, Option<&'a str>)>) {
     if covered {
         w.push(Kind::Covered, "plugins", "", &[]);
     }
@@ -96,7 +102,10 @@ pub(crate) fn boot_slice<'a>(w: &mut Writer, covered: bool, shown: &[&str], rows
     }
     let mut used = 0;
     for (name, key, value) in rows {
-        if value.len() <= VALUE_CAP && used + value.len() <= SLICE_CAP {
+        if let Some(value) = value
+            && value.len() <= VALUE_CAP
+            && used + value.len() <= SLICE_CAP
+        {
             used += value.len();
             w.push(Kind::PluginValue, name, key, value.as_bytes());
         } else {

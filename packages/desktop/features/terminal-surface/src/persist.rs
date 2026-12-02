@@ -301,39 +301,90 @@ impl Snapshot {
 }
 
 const SAVE_DELAY: Duration = Duration::from_millis(1000);
+/// Delay and minimum gap for passive OSC title-only saves so shells/spinners updating their
+/// window title repeatedly do not re-capture and rewrite 2,000-row VT buffers every second.
+const TITLE_SAVE_DELAY: Duration = Duration::from_secs(30);
+const TITLE_SAVE_COOLDOWN: Duration = Duration::from_secs(60);
 
-/// The newest snapshot of each server waiting to be written, and whether a write is due. A save
-/// waits a second from the first change (the storage design's terminal tier) and captures once
-/// for all that came meanwhile, on a task (`rune::task::spawn_after`): no thread waits for saves.
-static PENDING: std::sync::Mutex<(Vec<Snapshot>, bool)> = std::sync::Mutex::new((Vec::new(), false));
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SaveUrgency {
+    Normal,
+    Title,
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum SaveTimer {
+    #[default]
+    Idle,
+    Armed { urgency: SaveUrgency, generation: u64 },
+}
+
+struct PendingSaves {
+    snapshots: Vec<Snapshot>,
+    timer: SaveTimer,
+    next_gen: u64,
+    last_write: Option<rune::time::Instant>,
+}
+
+impl PendingSaves {
+    const fn new() -> Self {
+        Self { snapshots: Vec::new(), timer: SaveTimer::Idle, next_gen: 0, last_write: None }
+    }
+}
+
+/// The newest snapshot of each server waiting to be written, and its debounce schedule. Structural
+/// changes wait 1 s; passive OSC title updates coalesce over 30–60 s (close/quit flushes at once).
+static PENDING: std::sync::Mutex<PendingSaves> = std::sync::Mutex::new(PendingSaves::new());
 /// Held across a take and its writes, so an older capture never lands after a newer one.
 static WRITING: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-fn pending() -> std::sync::MutexGuard<'static, (Vec<Snapshot>, bool)> {
+fn pending() -> std::sync::MutexGuard<'static, PendingSaves> {
     PENDING.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
-fn save(snapshot: Snapshot) {
+fn save(snapshot: Snapshot, urgency: SaveUrgency) {
     let mut p = pending();
-    p.0.retain(|s| s.server != snapshot.server);
-    p.0.push(snapshot);
-    if p.1 {
-        return;
-    }
-    p.1 = true;
+    p.snapshots.retain(|s| s.server != snapshot.server);
+    p.snapshots.push(snapshot);
+    let delay = match (p.timer, urgency) {
+        (SaveTimer::Armed { urgency: SaveUrgency::Normal, .. }, _) => return,
+        (SaveTimer::Armed { urgency: SaveUrgency::Title, .. }, SaveUrgency::Title) => return,
+        (_, SaveUrgency::Normal) => SAVE_DELAY,
+        (SaveTimer::Idle, SaveUrgency::Title) => {
+            let now = rune::time::Instant::now();
+            p.last_write
+                .map(|at| (at + TITLE_SAVE_COOLDOWN).saturating_duration_since(now).max(TITLE_SAVE_DELAY))
+                .unwrap_or(TITLE_SAVE_DELAY)
+        }
+    };
+    p.next_gen = p.next_gen.wrapping_add(1);
+    let generation = p.next_gen;
+    p.timer = SaveTimer::Armed { urgency, generation };
     drop(p);
     // No task thread: the next save tries again, and a flush writes it.
-    if rune::task::spawn_after("terminal-saves", SAVE_DELAY, write_pending).is_err() {
-        pending().1 = false;
+    if rune::task::spawn_after("terminal-saves", delay, move || write_pending(Some(generation))).is_err() {
+        let mut p = pending();
+        if matches!(p.timer, SaveTimer::Armed { generation: cur, .. } if cur == generation) {
+            p.timer = SaveTimer::Idle;
+        }
     }
 }
 
-fn write_pending() {
+fn write_pending(expected: Option<u64>) {
     let _writing = WRITING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let waiting = {
         let mut p = pending();
-        p.1 = false;
-        std::mem::take(&mut p.0)
+        if let Some(want) = expected
+            && !matches!(p.timer, SaveTimer::Armed { generation, .. } if generation == want)
+        {
+            return;
+        }
+        p.timer = SaveTimer::Idle;
+        let waiting = std::mem::take(&mut p.snapshots);
+        if !waiting.is_empty() {
+            p.last_write = Some(rune::time::Instant::now());
+        }
+        waiting
     };
     waiting.into_iter().for_each(Snapshot::write);
 }
@@ -341,16 +392,16 @@ fn write_pending() {
 /// A window closes or the app quits: the saves waiting land in the storage now (up to a second
 /// for the terminals' captures), before the storage's own flush. Nothing waiting: returns at once.
 pub fn flush() {
-    if pending().0.is_empty() {
+    if pending().snapshots.is_empty() {
         return;
     }
     #[cfg(target_arch = "wasm32")]
-    write_pending();
+    write_pending(None);
     #[cfg(not(target_arch = "wasm32"))]
     {
         let (done, wait) = std::sync::mpsc::sync_channel(1);
         let spawned = rune::task::spawn("terminal-saves", move || {
-            write_pending();
+            write_pending(None);
             done.send(()).ok();
         });
         if spawned.is_ok() {
@@ -406,6 +457,16 @@ fn take_stored_terminals(host: &mut dyn TerminalSurfaceHost) {
 /// Hands what the window's terminals hold for its server to the saver thread, which captures
 /// the open ones (their 2,000-row buffers) and writes their rows a second later.
 pub fn queue_terminal_save(host: &mut dyn TerminalSurfaceHost) {
+    queue_terminal_save_with(host, SaveUrgency::Normal);
+}
+
+/// Passive OSC title updates coalesce over a longer cooldown so animated terminal titles never
+/// rewrite every open workspace's 2,000-row VT buffers every second.
+pub fn queue_terminal_title_save(host: &mut dyn TerminalSurfaceHost) {
+    queue_terminal_save_with(host, SaveUrgency::Title);
+}
+
+fn queue_terminal_save_with(host: &mut dyn TerminalSurfaceHost, urgency: SaveUrgency) {
     if !host.persists() {
         return;
     }
@@ -450,7 +511,7 @@ pub fn queue_terminal_save(host: &mut dyn TerminalSurfaceHost) {
                 .collect(),
         });
     }
-    save(Snapshot { server: server_base, unhydrated, live, empty, writer });
+    save(Snapshot { server: server_base, unhydrated, live, empty, writer }, urgency);
 }
 
 /// Loads a workspace on first dock access: on a live server, the session's running

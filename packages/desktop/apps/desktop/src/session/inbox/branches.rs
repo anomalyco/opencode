@@ -92,12 +92,21 @@ type BranchResult = (ServerKey, String, Result<Option<String>, ()>);
 /// The rows' branches by `(server, folder)`: passive local Inbox/Home rows read `.git/HEAD`
 /// off-thread without booting server project locations (preserving Home project recency order),
 /// explicit draft/picker choices load from `/api/vcs`, and `vcs.branch.updated` keeps all rows live.
+/// Explicit timer-arming state for branch placeholder/retry deadlines so each deadline is armed once.
+#[derive(Clone, Copy, Default, PartialEq)]
+enum BranchWake {
+    #[default]
+    Idle,
+    Armed(f64),
+}
+
 #[derive(Default)]
 pub struct Branches {
     by_dir: HashMap<BranchKey, Branch>,
     queue: Vec<(BranchKey, String)>,
     local_observed: Vec<(BranchKey, String)>,
     landed: Arc<Mutex<Vec<BranchResult>>>,
+    wake: BranchWake,
 }
 
 impl Branches {
@@ -253,8 +262,13 @@ impl Branches {
                 _ => {}
             }
         }
-        if let Some(due) = next_due {
-            tx.wake_after(Duration::from_secs_f64((due - now).max(0.0)));
+        match (self.wake, next_due) {
+            (_, None) => self.wake = BranchWake::Idle,
+            (BranchWake::Armed(prev), Some(due)) if prev > now + 1e-9 && prev <= due + 1e-9 => {}
+            (_, Some(due)) => {
+                self.wake = BranchWake::Armed(due);
+                tx.wake_at(due);
+            }
         }
         let Source::Live { server, .. } = s else {
             // A fixture has no git: its rows show none.

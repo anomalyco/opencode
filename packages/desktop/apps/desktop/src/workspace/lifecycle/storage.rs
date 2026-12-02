@@ -513,11 +513,12 @@ pub fn delete(name: &str, key: &str) {
 fn put(name: &str, key: &str, value: Option<Arc<str>>) {
     with(
         |s| {
-            match &value {
+            let before = s.state().revision(name);
+            let after = match &value {
                 Some(v) => s.state().set(name, key, v.clone()),
                 None => s.state().delete(name, key),
             };
-            s.commit_soon();
+            if after != before { s.commit_soon(); }
         },
         |boot, queued| {
             let current = queued.state(name, key).unwrap_or_else(|| boot.state(name, key).map(Arc::from));
@@ -576,8 +577,7 @@ pub fn hand_off_doc(key: &str) -> u64 {
 fn put_doc(key: &str, value: Option<String>, rev: u64) {
     with(
         |s| {
-            s.documents().set_rev(key, value.clone(), rev);
-            s.commit_soon();
+            if s.documents().set_rev(key, value.clone(), rev) { s.commit_soon(); }
         },
         |boot, queued| {
             let current = queued.doc(key).unwrap_or_else(|| boot.document(key).map(str::to_owned));
@@ -619,8 +619,7 @@ pub fn frame(id: &str) -> Option<WindowFrame> {
 pub fn set_frame(id: &str, frame: WindowFrame) {
     with(
         |s| {
-            s.windows().set_frame(id, frame);
-            s.commit_soon();
+            if s.windows().set_frame(id, frame) { s.commit_soon(); }
         },
         |boot, queued| {
             if queued.frames.iter().rev().find(|(i, _)| i == id).map(|(_, f)| *f).or_else(|| boot.frame(id)) != Some(frame) {

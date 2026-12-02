@@ -245,12 +245,40 @@ impl CloseSlide {
     }
 }
 
+/// Explicit timer-arming state for browser polling deadlines so each deadline is scheduled once
+/// instead of re-pushing a fresh `tx.wake_after` on every poll.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum BrowserPollWake {
+    #[default]
+    Idle,
+    Armed(Instant),
+}
+
+impl BrowserPollWake {
+    pub fn step(&mut self, now: Instant, want: Option<Instant>) -> Option<Duration> {
+        match (*self, want) {
+            (_, None) => {
+                *self = Self::Idle;
+                None
+            }
+            (Self::Armed(prev), Some(at)) if prev > now && prev <= at => None,
+            (_, Some(at)) => {
+                let delay = at.saturating_duration_since(now).max(Duration::from_millis(25));
+                *self = Self::Armed(now + delay);
+                Some(delay)
+            }
+        }
+    }
+}
+
 /// Per-window browser pane visibility tracker (stored on `BrowserPane`, zero fields on `App`).
 #[derive(Clone, Debug, Default)]
 pub struct BrowserVisibilityState {
     pub window: WindowVisState,
     pub slide: CloseSlide,
     track: PaneTrack,
+    /// Armed wake deadline for browser poll timers (`Cell` so reading/updating avoids `Tracked` writes).
+    pub poll_wake: std::cell::Cell<BrowserPollWake>,
 }
 
 impl App {

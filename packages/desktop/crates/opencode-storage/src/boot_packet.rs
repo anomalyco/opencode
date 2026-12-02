@@ -339,7 +339,7 @@ pub(crate) fn from_cache(cache: &crate::cache::Cache) -> BootPacket {
         crate::cache::Namespace::Unloaded { .. } => None,
     });
     let rows: Vec<(&str, &str, &str)> = rows.flatten().filter(|(n, k, _)| crate::plugins::wanted(n, k, &shown)).collect();
-    crate::plugins::boot_slice(&mut w, cache.complete, &shown, rows.into_iter());
+    crate::plugins::boot_slice(&mut w, cache.complete, &shown, rows.into_iter().map(|(n, k, v)| (n, k, Some(v))));
     for (id, f) in &cache.windows {
         w.push(Kind::Window, id, "", &encode_frame(f));
     }

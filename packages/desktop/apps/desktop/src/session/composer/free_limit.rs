@@ -42,9 +42,18 @@ pub enum State {
     Active { reset_at: Option<i64> },
 }
 
+/// Explicit timer-arming state for the free-limit expiry wake so each deadline is armed once.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum ExpiryWake {
+    #[default]
+    Idle,
+    Armed(i64),
+}
+
+#[derive(Debug, Default)]
 pub struct FreeLimit {
     pub state: State,
+    wake: std::cell::Cell<ExpiryWake>,
 }
 
 pub enum Event {
@@ -174,13 +183,24 @@ fn poll(s: &mut App, _now: f64, tx: &mut Tx) -> bool {
 }
 
 fn arm_expiry(s: &App, tx: &mut Tx) {
-    let State::Active { reset_at: Some(at) } = s.kernel.slots.get(&FREE_LIMIT).state else { return };
+    let slot = s.kernel.slots.untracked(&FREE_LIMIT);
+    let State::Active { reset_at: Some(at) } = slot.state else {
+        slot.wake.set(ExpiryWake::Idle);
+        return;
+    };
     if s.composer_ext.pickers.has_paid_provider() {
+        slot.wake.set(ExpiryWake::Idle);
         return;
     }
-    let remaining_ms = (at - *s.now_ms).max(0) as u64;
+    let now_ms = *s.now_ms;
+    let remaining_ms = (at - now_ms).clamp(50, 3_600_000);
+    let due_ms = now_ms.saturating_add(remaining_ms);
+    if matches!(slot.wake.get(), ExpiryWake::Armed(prev) if prev > now_ms && prev <= due_ms) {
+        return;
+    }
+    slot.wake.set(ExpiryWake::Armed(due_ms));
     // Wake once when the limit expires (capped at 1 h so wall-clock jumps still settle cleanly).
-    tx.wake_after(Duration::from_millis(remaining_ms.min(3_600_000).max(50)));
+    tx.wake_after(Duration::from_millis(remaining_ms as u64));
 }
 
 fn formatted_reset(reset_at: Option<i64>, now_ms: i64) -> Option<String> {

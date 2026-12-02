@@ -175,13 +175,13 @@ const BRIDGE_DRAIN_JS: &str = "(() => {    if (!window.__opencodeBridge) {      
 /// Polls the in-page message bridge ONLY for mounted `Ready` embeds whose owning plugin VM has
 /// subscribed to `Embeds.Message`. Zero timers or CDP traffic when unused.
 #[cfg(not(target_arch = "wasm32"))]
-pub fn poll_message_bridges(app: &mut App, now: Instant, tx: &mut Tx) {
+pub fn poll_message_bridges(app: &mut App, now: Instant) -> Option<Instant> {
     if !app.workspace_panes.browser.host.has_live_sidecar() {
-        return;
+        return None;
     }
     let mounted = active_mounted_tab_ids(app);
     if mounted.is_empty() {
-        return;
+        return None;
     }
     let mut due: Vec<(String, u64)> = Vec::new();
     let mut next_wake: Option<Instant> = None;
@@ -235,9 +235,7 @@ pub fn poll_message_bridges(app: &mut App, now: Instant, tx: &mut Tx) {
             next_wake = Some(next_wake.map_or(next_at, |cur| cur.min(next_at)));
         }
     }
-    if let Some(when) = next_wake {
-        tx.wake_after(when.saturating_duration_since(now).max(Duration::from_millis(25)));
-    }
+    next_wake
 }
 
 #[cfg(not(target_arch = "wasm32"))]

@@ -161,11 +161,23 @@ pub fn is_boot_namespace(name: &str) -> bool {
     BOOT_NAMESPACES.contains(&name) || name.starts_with("opencode.window.")
 }
 
+/// Plugin namespaces loaded lazily after the first frame (never read from the boot record):
+/// keeping them out of the plugin slice avoids scanning multi-megabyte terminal buffers on every
+/// boot record rebuild and avoids triggering rebuilds/checkpoints on terminal saves.
+pub const LAZY_PLUGIN_NAMESPACES: [&str; 1] = ["plugin.terminal"];
+
+pub fn is_lazy_plugin_namespace(name: &str) -> bool {
+    LAZY_PLUGIN_NAMESPACES.contains(&name)
+}
+
 /// Whether a change to `name`/`key` can change the boot record: a boot namespace's row, or a
 /// plugin value its plugin slice may carry (any session's: which sessions show changes too).
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn in_boot_record(name: &str, key: &str) -> bool {
-    is_boot_namespace(name) || (name.starts_with("plugin.") && !key.starts_with(HOST_KEY_PREFIX))
+    is_boot_namespace(name)
+        || (name.starts_with("plugin.")
+            && !is_lazy_plugin_namespace(name)
+            && !key.starts_with(HOST_KEY_PREFIX))
 }
 
 /// Every boot namespace's rows, as SQL (the boot record's rebuild and stage B's read).

@@ -83,6 +83,52 @@ enum Message {
     Event(Event),
 }
 
+/// Backoff for repeated automatic staging failures of the same release version so a broken
+/// download, verification failure, or full disk does not re-download and unpack the full bundle
+/// on every 10-minute scheduled check. A newer feed version or a manual user check/install resets it.
+#[derive(Clone, Debug, Default)]
+enum StageBackoff {
+    #[default]
+    Ready,
+    Backoff {
+        version: String,
+        error: String,
+        failures: u32,
+        /// Next earliest automatic retry; `None` once retries are exhausted for this version.
+        retry_at: Option<Instant>,
+    },
+}
+
+impl StageBackoff {
+    fn reset(&mut self) {
+        *self = Self::Ready;
+    }
+
+    fn record_failure(&mut self, version: String, error: String, now: Instant) {
+        let failures = match self {
+            Self::Backoff { version: prev, failures, .. } if *prev == version => failures.saturating_add(1),
+            _ => 1,
+        };
+        let retry_at = match failures {
+            1 => Some(now + Duration::from_secs(60 * 60)),
+            2 => Some(now + Duration::from_secs(4 * 60 * 60)),
+            _ => None,
+        };
+        *self = Self::Backoff { version, error, failures, retry_at };
+    }
+
+    fn blocks(&self, version: &str, now: Instant) -> Option<&str> {
+        match self {
+            Self::Backoff { version: failed, error, retry_at, .. }
+                if failed == version && retry_at.is_none_or(|at| now < at) =>
+            {
+                Some(error.as_str())
+            }
+            _ => None,
+        }
+    }
+}
+
 pub struct UpdaterService {
     state: State,
     snapshot: Snapshot,
@@ -99,6 +145,7 @@ pub struct UpdaterService {
     /// The service's own requests (the schedule's checks, auto-install): nobody takes their answers.
     own: HashSet<Ticket>,
     answers: HashMap<Ticket, Answer>,
+    stage_backoff: StageBackoff,
     quit: bool,
 }
 
@@ -114,7 +161,7 @@ impl UpdaterService {
         let worker = Worker { messages: msg_tx, wakers: wakers.clone(), progress: progress.clone(), last_wake: Mutex::new(Instant::now()) };
         std::thread::Builder::new().name("opencode-updater".into()).spawn(move || worker.run(make, job_rx)).ok();
         let snapshot = Snapshot { state: machine::view(&state), progress: None, version: version.to_owned(), channel };
-        UpdaterService { state, snapshot, revision: 0, apply_error: None, platform: OnceCell::new(), jobs, messages, progress, wakers, next: 0, own: HashSet::new(), answers: HashMap::new(), quit: false }
+        UpdaterService { state, snapshot, revision: 0, apply_error: None, platform: OnceCell::new(), jobs, messages, progress, wakers, next: 0, own: HashSet::new(), answers: HashMap::new(), stage_backoff: StageBackoff::Ready, quit: false }
     }
 
     /// Wakes waker's event loop whenever the worker has news (each window's).
@@ -140,6 +187,7 @@ impl UpdaterService {
 
     /// Checks the feed now; a ready update stays ready while the check runs.
     pub fn check(&mut self) -> Ticket {
+        self.stage_backoff.reset();
         let t = self.ticket();
         self.dispatch(Event::CheckRequested(t));
         t
@@ -147,6 +195,7 @@ impl UpdaterService {
 
     /// Restarts into the ready update (a last check first, which may download a newer one).
     pub fn install(&mut self) -> Ticket {
+        self.stage_backoff.reset();
         let t = self.ticket();
         self.dispatch(Event::InstallRequested(t));
         t
@@ -229,9 +278,41 @@ impl UpdaterService {
         self.next
     }
 
-    fn dispatch(&mut self, event: Event) {
-        if let Event::ApplyFailed(ref why) = event {
-            self.apply_error = Some(why.clone());
+    fn staging_version(&self, attempt: Attempt) -> Option<&str> {
+        match &self.state {
+            State::Downloading { attempt: a, version, .. } if *a == attempt => Some(version.as_str()),
+            State::Ready { refresh: Some(machine::Refresh::Staging { attempt: a, next, .. }), .. } if *a == attempt => Some(next.as_str()),
+            State::Installing { plan: Plan::Staging { attempt: a, next, .. }, .. } if *a == attempt => Some(next.as_str()),
+            _ => None,
+        }
+    }
+
+    fn scheduled_check_only(&self, attempt: Attempt) -> bool {
+        let waiters = match &self.state {
+            State::Checking { attempt: a, waiters, .. } if *a == attempt => waiters,
+            State::Ready { refresh: Some(machine::Refresh::Checking { attempt: a, waiters }), .. } if *a == attempt => waiters,
+            _ => return false,
+        };
+        !waiters.is_empty() && waiters.iter().all(|w| self.own.contains(w))
+    }
+
+    fn dispatch(&mut self, mut event: Event) {
+        match &event {
+            Event::ApplyFailed(why) => self.apply_error = Some(why.clone()),
+            Event::StageSucceeded(_) => self.stage_backoff.reset(),
+            Event::StageFailed(attempt, err) => {
+                if let Some(version) = self.staging_version(*attempt).map(str::to_owned) {
+                    self.stage_backoff.record_failure(version, err.clone(), Instant::now());
+                }
+            }
+            Event::CheckSucceeded(attempt, Some(machine::Target::Restart(version)))
+                if self.scheduled_check_only(*attempt) =>
+            {
+                if let Some(reason) = self.stage_backoff.blocks(version, Instant::now()).map(str::to_owned) {
+                    event = Event::CheckFailed(*attempt, reason);
+                }
+            }
+            _ => {}
         }
         let (next, effects) = machine::transition(&self.state, event);
         self.state = next;
