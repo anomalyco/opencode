@@ -20,8 +20,7 @@ const draft: SessionForkDraft = { prompt: [{ type: "text", content: "retry this"
 const request = (messageID = "msg_1"): SessionForkEvent => ({
   type: "fork.requested",
   sessionID: "ses_1",
-  messageID,
-  draft,
+  boundary: { type: "before", messageID, draft },
 })
 
 function replay(events: SessionForkEvent[], from: SessionForkState) {
@@ -41,13 +40,16 @@ describe("transitionSessionFork", () => {
     const [first, second, other] = replay([request(), request(), request("msg_2")], createSessionForkState("dialog"))
 
     expect(first?.effects).toEqual([
-      { type: "fork.start", attempt: 1, sessionID: "ses_1", messageID: "msg_1", timeoutMs: FORK_TIMEOUT_MS },
+      { type: "fork.start", attempt: 1, sessionID: "ses_1", before: "msg_1", timeoutMs: FORK_TIMEOUT_MS },
     ])
     expect(second?.state).toBe(first!.state)
     expect(second?.effects).toEqual([])
     expect(other?.state).toBe(first!.state)
     expect(other?.effects).toEqual([])
-    expect(selectSessionForkView(first!.state)).toEqual({ disabled: true, pendingMessageID: "msg_1" })
+    expect(selectSessionForkView(first!.state)).toEqual({
+      disabled: true,
+      pending: { type: "before", messageID: "msg_1" },
+    })
   })
 
   test("dismissing the dialog mid-fork cancels it, and its late result neither navigates nor toasts", () => {
@@ -78,9 +80,28 @@ describe("transitionSessionFork", () => {
       { type: "fork.open", attempt: 1, session: forked, draft },
       { type: "dialog.close" },
     ])
-    expect(selectSessionForkView(opened!.state)).toEqual({ disabled: true, pendingMessageID: undefined })
+    expect(selectSessionForkView(opened!.state)).toEqual({ disabled: true, pending: undefined })
     expect(disposed?.state).toBe(opened!.state)
     expect(disposed?.effects).toEqual([])
+  })
+
+  test("a full-session fork copies the whole history and opens with an empty composer", () => {
+    const [started, opened] = replay(
+      [
+        { type: "fork.requested", sessionID: "ses_1", boundary: { type: "full" } },
+        { type: "fork.succeeded", attempt: 1, session: forked },
+      ],
+      createSessionForkState("dialog"),
+    )
+
+    expect(started?.effects).toEqual([
+      { type: "fork.start", attempt: 1, sessionID: "ses_1", before: undefined, timeoutMs: FORK_TIMEOUT_MS },
+    ])
+    expect(selectSessionForkView(started!.state)).toEqual({ disabled: true, pending: { type: "full" } })
+    expect(opened?.effects).toEqual([
+      { type: "fork.open", attempt: 1, session: forked, draft: undefined },
+      { type: "dialog.close" },
+    ])
   })
 
   test("the timeline opens its fork without a dialog and can fork again", () => {
@@ -92,7 +113,7 @@ describe("transitionSessionFork", () => {
     expect(opened?.state).toEqual({ status: "idle", surface: "inline", attempt: 1 })
     expect(opened?.effects).toEqual([{ type: "fork.open", attempt: 1, session: forked, draft }])
     expect(again?.effects).toEqual([
-      { type: "fork.start", attempt: 2, sessionID: "ses_1", messageID: "msg_2", timeoutMs: FORK_TIMEOUT_MS },
+      { type: "fork.start", attempt: 2, sessionID: "ses_1", before: "msg_2", timeoutMs: FORK_TIMEOUT_MS },
     ])
   })
 

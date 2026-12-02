@@ -33,9 +33,9 @@ function ForkDialogLab(props: Args) {
       <ForkDialog
         messages={messages.slice(0, props.messageCount)}
         disabled={props.forking && props.messageCount > 0}
-        pendingMessageID={props.forking && props.messageCount > 0 ? messages[0].id : undefined}
-        onSelect={(messageID) => {
-          setStore("selected", messageID)
+        pending={props.forking && props.messageCount > 0 ? { type: "before", messageID: messages[0].id } : undefined}
+        onSelect={(target) => {
+          setStore("selected", target.type === "full" ? "Full session" : target.messageID)
           dialog.close()
         }}
       />

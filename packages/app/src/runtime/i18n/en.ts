@@ -490,6 +490,7 @@ export const dict = {
     "MCP server: {{name}}\nStatus: failed\nConfiguration: mcp.servers.{{name}}\nError: {{error}}",
   "dialog.fork.search.empty": "No messages found",
   "dialog.fork.description": "Choose a message to fork from",
+  "dialog.fork.full": "Full session",
 
   "mcp.status.connected": "Connected",
   "mcp.status.failed": "Failed",
