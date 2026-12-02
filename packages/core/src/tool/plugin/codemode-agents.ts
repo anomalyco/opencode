@@ -32,7 +32,7 @@ const DEFAULT_AGENT = "general"
 const LLM_ATTEMPTS = 3
 
 export const SkillDescription =
-  "Read before writing a Code Mode script that calls agent(), agents.start() or llm(): the full API, schemas, and patterns for fanning work out, verifying it and combining the results."
+  "Read before writing a Code Mode script that calls agent(), agent.start() or llm(): the full API, schemas, and patterns for fanning work out, verifying it and combining the results."
 
 export const Plugin = {
   id: "opencode.tool.codemode-agents",
