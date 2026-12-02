@@ -2,10 +2,14 @@
 //! (packages/app/src/automations/format.ts, opencode#66393).
 
 use std::cmp::Ordering;
+use std::sync::OnceLock;
 
 use opencode_i18n::date::{self, Moment, Style, Unit, Width};
 use opencode_i18n::{list, t};
 use opencode_kit::model::{AutomationInfo, AutomationOutcome, AutomationStatus, AutomationTrigger};
+
+/// Fallback reference instant (2026-01-01T00:00:00Z) when a record has no timestamp yet.
+const FALLBACK_REF_MS: i64 = 1_767_225_600_000;
 
 /// Splits a schedule label into `(before, time, after)` so the wall-clock time can show the
 /// timezone in a tooltip (`packages/app/src/automations/format.ts:11-26`, `opencode#67373`).
@@ -31,7 +35,11 @@ pub fn trigger_time_span(row: &AutomationInfo, label: &str) -> Option<(String, S
             let rest = &label[end..];
             let trimmed = rest.strip_prefix(' ').unwrap_or(rest);
             let lead = rest.len() - trimmed.len();
-            if trimmed.len() >= 2 && matches!(trimmed.as_bytes()[0].to_ascii_uppercase(), b'A' | b'P') && trimmed.as_bytes()[1].to_ascii_uppercase() == b'M' {
+            if trimmed.len() >= 2
+                && (trimmed.as_bytes()[0].eq_ignore_ascii_case(&b'a') || trimmed.as_bytes()[0].eq_ignore_ascii_case(&b'p'))
+                && trimmed.as_bytes()[1].eq_ignore_ascii_case(&b'm')
+                && trimmed.as_bytes().get(2).is_none_or(|b| !b.is_ascii_alphanumeric())
+            {
                 end += lead + 2;
             }
             return Some((label[..start].to_owned(), label[start..end].to_owned(), label[end..].to_owned()));
@@ -42,6 +50,11 @@ pub fn trigger_time_span(row: &AutomationInfo, label: &str) -> Option<(String, S
 }
 
 /// Human-readable description of row.trigger (format.ts:triggerLabel).
+///
+/// Intentional departure from official (`packages/app/src/automations/format.ts`): single-instant
+/// `At` schedules render in the system's local time, and recurring cron schedules that depend on a
+/// wall-clock hour or zone append `row.tz` when it differs from the system's zone so the list does
+/// not require hover or mental zone conversion (`opencode-rune#2142`).
 pub fn trigger_label(row: &AutomationInfo) -> String {
     match &row.trigger {
         AutomationTrigger::At { at, .. } => {
@@ -52,7 +65,16 @@ pub fn trigger_label(row: &AutomationInfo) -> String {
             t!("automations.trigger.every", interval = interval)
         }
         AutomationTrigger::Cron { cron, .. } => {
-            describe_cron(cron).unwrap_or_else(|| cron.clone())
+            let (base, kind) = match describe_cron(cron) {
+                Some(desc) => (desc.label, desc.zone_kind),
+                None => (cron.clone(), CronZoneKind::Clock),
+            };
+            let tz = row.tz.trim();
+            if !tz.is_empty() && cron_zone_differs(row, cron, kind) {
+                format!("{base} {tz}")
+            } else {
+                base
+            }
         }
         AutomationTrigger::Event { server, event, .. } => {
             t!("automations.trigger.event", event = event, server = server)
@@ -69,9 +91,36 @@ pub fn described_cron(row: &AutomationInfo) -> Option<&str> {
     }
 }
 
+/// The exact Unix-millisecond instant of a one-time `At` trigger, when known from `next_due_at`,
+/// an explicit offset in `at` (`Z` or `±HH:MM`), or a fixed-offset `row.tz` (such as `UTC`).
+pub fn at_trigger_instant(row: &AutomationInfo) -> Option<i64> {
+    let AutomationTrigger::At { at, .. } = &row.trigger else {
+        return None;
+    };
+    if let Some(next) = row.next_due_at {
+        return Some(next);
+    }
+    parse_iso_instant(at, &row.tz)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CronZoneKind {
+    /// Fixed hour(s) and/or day-of-month/weekday (shifts with any offset difference).
+    Clock,
+    /// Hourly at a fixed minute (`Every hour at :15`): shifts only on sub-hour offset differences.
+    HourlyMinute(u32),
+    /// Pure minute interval (`Every 15 minutes`): zone-invariant.
+    None,
+}
+
+struct CronDesc {
+    label: String,
+    zone_kind: CronZoneKind,
+}
+
 /// Covers the common cron shapes ("every weekday at 9"); anything else keeps its raw cron text
 /// (packages/app/src/automations/format.ts:describeCron). This also reads a day of the month.
-fn describe_cron(cron: &str) -> Option<String> {
+fn describe_cron(cron: &str) -> Option<CronDesc> {
     let fields: Vec<&str> = cron.split_whitespace().collect();
     if fields.len() != 5 {
         return None;
@@ -89,25 +138,28 @@ fn describe_cron(cron: &str) -> Option<String> {
     if !days.is_empty() {
         if let ([day], [hour], [minute], true) = (&days[..], &hours[..], &minutes[..], weekdays.is_empty()) {
             let day = opencode_i18n::integer(i64::from(*day));
-            return Some(t!("rune.automations.trigger.monthly", day = day, time = clock(*hour, *minute)));
+            return Some(CronDesc {
+                label: t!("rune.automations.trigger.monthly", day = day, time = clock(*hour, *minute)),
+                zone_kind: CronZoneKind::Clock,
+            });
         }
         return None;
     }
 
     if let ([minute], [hour]) = (&minutes[..], &hours[..]) {
         let time = clock(*hour, *minute);
-        if weekdays.is_empty() {
-            return Some(t!("automations.trigger.daily", time = time));
-        }
-        if weekdays == [1, 2, 3, 4, 5] {
-            return Some(t!("automations.trigger.weekdays", time = time));
-        }
-        if weekdays == [0, 6] {
-            return Some(t!("automations.trigger.weekends", time = time));
-        }
-        let names: Vec<&str> = weekdays.iter().map(|&d| date::weekday_name(d, Width::Long)).collect();
-        let days = list(&names);
-        return Some(t!("automations.trigger.days", days = days, time = time));
+        let label = if weekdays.is_empty() {
+            t!("automations.trigger.daily", time = time)
+        } else if weekdays == [1, 2, 3, 4, 5] {
+            t!("automations.trigger.weekdays", time = time)
+        } else if weekdays == [0, 6] {
+            t!("automations.trigger.weekends", time = time)
+        } else {
+            let names: Vec<&str> = weekdays.iter().map(|&d| date::weekday_name(d, Width::Long)).collect();
+            let days = list(&names);
+            t!("automations.trigger.days", days = days, time = time)
+        };
+        return Some(CronDesc { label, zone_kind: CronZoneKind::Clock });
     }
 
     if !weekdays.is_empty() {
@@ -120,14 +172,22 @@ fn describe_cron(cron: &str) -> Option<String> {
         let [minute] = minutes[..] else { return None };
         let step = hours.get(1)?.checked_sub(hours[0]).filter(|step| *step > 0)?;
         let even = hours.len() as u32 * step == 24 && hours.iter().enumerate().all(|(i, &h)| h == hours[0] + i as u32 * step);
-        return even.then(|| t!("automations.trigger.hours", count = step, minute = format!("{minute:02}")));
+        return even.then(|| CronDesc {
+            label: t!("automations.trigger.hours", count = step, minute = format!("{minute:02}")),
+            zone_kind: CronZoneKind::Clock,
+        });
     }
 
     if let [minute] = minutes[..] {
-        let minute = format!("{minute:02}");
-        return Some(t!("automations.trigger.hourly", minute = minute));
+        return Some(CronDesc {
+            label: t!("automations.trigger.hourly", minute = format!("{minute:02}")),
+            zone_kind: CronZoneKind::HourlyMinute(minute),
+        });
     }
-    even_step(&minutes, 60).map(|step| t!("automations.trigger.minutes", count = step))
+    even_step(&minutes, 60).map(|step| CronDesc {
+        label: t!("automations.trigger.minutes", count = step),
+        zone_kind: CronZoneKind::None,
+    })
 }
 
 /// The step of `values` when they run from 0 in equal steps through a cycle of `cycle` (`*/15`
@@ -200,63 +260,351 @@ fn parse_cron_atom(s: &str, dow: bool) -> Option<u32> {
 }
 
 fn wall_clock(at: &str, row: &AutomationInfo) -> String {
-    if let Some(next) = row.next_due_at {
-        return format_date(next, &row.tz);
+    if let Some(instant) = at_trigger_instant(row) {
+        return format_date(instant);
     }
     if let Some(m) = parse_iso_wall_clock(at) {
-        return date::format(Style::DateTime, m);
+        let base = date::format(Style::DateTime, m);
+        let tz = row.tz.trim();
+        let ref_ms = reference_ms(row);
+        if !tz.is_empty() && zone_differs_from_local(tz, ref_ms) {
+            return format!("{base} {tz}");
+        }
+        return base;
     }
     at.to_owned()
 }
 
 fn parse_iso_wall_clock(s: &str) -> Option<Moment> {
-    let (d, t) = s.split_once('T')?;
+    let (d, t) = s.split_once(['T', 't'])?;
+    let (year, month, day) = parse_iso_date(d)?;
+    let (time_part, _) = split_iso_time_and_offset(t)?;
+    let (hour, minute, _) = parse_iso_time(time_part)?;
+    Some(Moment { year, month, day, hour, minute, offset: 0 })
+}
+
+fn parse_iso_instant(s: &str, tz: &str) -> Option<i64> {
+    let (d, t) = s.split_once(['T', 't'])?;
+    let (year, month, day) = parse_iso_date(d)?;
+    let (time_part, offset_secs) = split_iso_time_and_offset(t)?;
+    let (hour, minute, second) = parse_iso_time(time_part)?;
+    let offset = match offset_secs {
+        Some(off) => off,
+        None => fixed_tz_offset(tz)?,
+    };
+    let days = date::days_from_civil(year, month, day);
+    let secs = days
+        .checked_mul(86_400)?
+        .checked_add(i64::from(hour) * 3600 + i64::from(minute) * 60 + i64::from(second))?
+        .checked_sub(i64::from(offset))?;
+    secs.checked_mul(1000)
+}
+
+fn parse_iso_date(d: &str) -> Option<(i32, u32, u32)> {
     let mut dp = d.split('-');
     let year: i32 = dp.next()?.parse().ok()?;
     let month: u32 = dp.next()?.parse().ok()?;
     let day: u32 = dp.next()?.parse().ok()?;
-    if dp.next().is_some() || !(1..=12).contains(&month) || !(1..=31).contains(&day) {
+    if dp.next().is_some() || !(1..=12).contains(&month) || day == 0 || day > days_in_month(year, month) {
         return None;
     }
-    let time_only = t.trim_end_matches('Z').split(['+', '-']).next()?;
-    let mut tp = time_only.split(':');
+    Some((year, month, day))
+}
+
+fn days_in_month(year: i32, month: u32) -> u32 {
+    match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 => {
+            let leap = (year % 4 == 0 && year % 100 != 0) || year % 400 == 0;
+            if leap { 29 } else { 28 }
+        }
+        _ => 0,
+    }
+}
+
+fn split_iso_time_and_offset(t: &str) -> Option<(&str, Option<i32>)> {
+    if let Some(time_part) = t.strip_suffix(['Z', 'z']) {
+        return Some((time_part, Some(0)));
+    }
+    if let Some(pos) = t.find(['+', '-']) {
+        let off = parse_hhmm_offset(&t[pos..])?;
+        return Some((&t[..pos], Some(off)));
+    }
+    Some((t, None))
+}
+
+fn parse_iso_time(s: &str) -> Option<(u32, u32, u32)> {
+    let main = s.split_once(['.', ',']).map_or(s, |(m, _)| m);
+    let mut tp = main.split(':');
     let hour: u32 = tp.next()?.parse().ok()?;
     let minute: u32 = tp.next()?.parse().ok()?;
-    if hour > 23 || minute > 59 {
+    let second: u32 = match tp.next() {
+        Some(sec) => sec.parse().ok()?,
+        None => 0,
+    };
+    if tp.next().is_some() || hour > 23 || minute > 59 || second > 59 {
         return None;
     }
-    Some(Moment { year, month, day, hour, minute, offset: 0 })
+    Some((hour, minute, second))
 }
 
-/// Formats Unix milliseconds as medium date + short time (format.ts:formatDate).
-pub fn format_date(at_ms: i64, _tz: &str) -> String {
-    let secs = at_ms.div_euclid(1000);
-    let days = secs.div_euclid(86_400);
-    let rem = secs.rem_euclid(86_400) as u32;
-    let (year, month, day) = civil_from_days(days);
-    let moment = Moment {
-        year,
-        month,
-        day,
-        hour: rem / 3600,
-        minute: (rem % 3600) / 60,
-        offset: 0,
+fn parse_hhmm_offset(s: &str) -> Option<i32> {
+    let (sign, rest) = match s.as_bytes().first()? {
+        b'+' => (1i32, &s[1..]),
+        b'-' => (-1i32, &s[1..]),
+        _ => return None,
     };
-    date::format(Style::DateTime, moment)
+    let (hours, minutes): (i32, i32) = if let Some((h, m)) = rest.split_once(':') {
+        if !(1..=2).contains(&h.len()) || m.len() != 2 || !h.bytes().all(|b| b.is_ascii_digit()) || !m.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        (h.parse().ok()?, m.parse().ok()?)
+    } else if rest.len() == 4 && rest.bytes().all(|b| b.is_ascii_digit()) {
+        (rest[..2].parse().ok()?, rest[2..].parse().ok()?)
+    } else if (1..=2).contains(&rest.len()) && rest.bytes().all(|b| b.is_ascii_digit()) {
+        (rest.parse().ok()?, 0)
+    } else {
+        return None;
+    };
+    if hours > 14 || minutes > 59 || (hours == 14 && minutes > 0) {
+        return None;
+    }
+    Some(sign * (hours * 3600 + minutes * 60))
 }
 
-fn civil_from_days(z: i64) -> (i32, u32, u32) {
-    let z = z + 719_468;
-    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
-    let doe = (z - era * 146_097) as u32;
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let y = yoe as i64 + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 };
-    let y = y + i64::from(m <= 2);
-    (y as i32, m, d)
+/// Formats Unix milliseconds in the system's local time as medium date + short time.
+///
+/// Intentional departure from official (`packages/app/src/automations/format.ts:formatDate`),
+/// which converts instants to `row.tz` via `Intl.DateTimeFormat(..., { timeZone })`: Rune has no
+/// bundled IANA tz database, and rendering single instants with the system's own DST offset for
+/// `at_ms` via `rune::LocalTime::at` avoids mental zone conversion while keeping the automation's
+/// zone in the tooltip (`opencode-rune#2142`).
+pub fn format_date(at_ms: i64) -> String {
+    date::format(Style::DateTime, opencode_ui::style::moment(rune::LocalTime::at(at_ms)))
+}
+
+/// Tooltip rows for an instant rendered in the system's local time so the displayed text and
+/// tooltip never contradict each other while still showing the automation's configured zone.
+pub fn instant_zone_tooltip(at_ms: i64, tz: &str) -> (String, Option<String>) {
+    let local = rune::LocalTime::at(at_ms);
+    let offset = date::zone(local.offset);
+    let tz = tz.trim();
+    let local_name = local_tz_name();
+
+    if tz.is_empty() {
+        let primary = match local_name {
+            Some(name) => format!("{name} ({offset})"),
+            None => offset,
+        };
+        return (primary, None);
+    }
+
+    let same_zone = local_name.is_some_and(|name| tz_eq(name, tz))
+        || (local_name.is_none()
+            && fixed_tz_offset(tz) == Some(local.offset)
+            && (is_utc_zone(tz) || system_matches_fixed_offset(local.offset, at_ms)));
+    if same_zone {
+        let primary = if is_utc_zone(tz) && local.offset == 0 {
+            tz.to_owned()
+        } else {
+            format!("{tz} ({offset})")
+        };
+        return (primary, None);
+    }
+
+    let local_row = match local_name {
+        Some(name) => format!("Local · {name} ({offset})"),
+        None => format!("Local ({offset})"),
+    };
+    (local_row, Some(format!("Automation · {tz}")))
+}
+
+fn reference_ms(row: &AutomationInfo) -> i64 {
+    let ms = row.next_due_at.or(row.last_run_at).unwrap_or(row.time.updated);
+    if ms == 0 { FALLBACK_REF_MS } else { ms }
+}
+
+fn cron_zone_differs(row: &AutomationInfo, cron: &str, kind: CronZoneKind) -> bool {
+    let tz = row.tz.trim();
+    if tz.is_empty() {
+        return false;
+    }
+    match kind {
+        CronZoneKind::None => false,
+        CronZoneKind::HourlyMinute(minute) => {
+            if let Some(next) = row.next_due_at {
+                return rune::LocalTime::at(next).minute != minute;
+            }
+            let local_off = rune::LocalTime::at(reference_ms(row)).offset;
+            if let Some(fixed_off) = fixed_tz_offset(tz) {
+                return (local_off - fixed_off).rem_euclid(3600) != 0;
+            }
+            if local_tz_name().is_some_and(|name| tz_eq(name, tz)) {
+                return false;
+            }
+            local_off.rem_euclid(3600) != 0
+        }
+        CronZoneKind::Clock => {
+            if let Some(local_name) = local_tz_name() {
+                return !tz_eq(local_name, tz);
+            }
+            if let Some(fixed_off) = fixed_tz_offset(tz) {
+                return !system_matches_fixed_offset(fixed_off, reference_ms(row));
+            }
+            if let Some(next) = row.next_due_at
+                && let Some(matches) = cron_matches_local_instant(cron, next)
+            {
+                return !matches;
+            }
+            true
+        }
+    }
+}
+
+fn zone_differs_from_local(tz: &str, ref_ms: i64) -> bool {
+    if let Some(local_name) = local_tz_name() {
+        return !tz_eq(local_name, tz);
+    }
+    if let Some(fixed_off) = fixed_tz_offset(tz) {
+        return !system_matches_fixed_offset(fixed_off, ref_ms);
+    }
+    true
+}
+
+fn cron_matches_local_instant(cron: &str, instant_ms: i64) -> Option<bool> {
+    let fields: Vec<&str> = cron.split_whitespace().collect();
+    if fields.len() != 5 {
+        return None;
+    }
+    let minutes = parse_cron_field(fields[0], 0, 59, false)?;
+    let hours = parse_cron_field(fields[1], 0, 23, false)?;
+    let days = parse_cron_field(fields[2], 1, 31, false)?;
+    let months = parse_cron_field(fields[3], 1, 12, false)?;
+    let weekdays = parse_cron_field(fields[4], 0, 6, true)?;
+    let local = rune::LocalTime::at(instant_ms);
+    let wd = opencode_ui::style::moment(local).weekday();
+    Some(
+        (minutes.is_empty() || minutes.contains(&local.minute))
+            && (hours.is_empty() || hours.contains(&local.hour))
+            && (days.is_empty() || days.contains(&local.day))
+            && (months.is_empty() || months.contains(&local.month))
+            && (weekdays.is_empty() || weekdays.contains(&wd)),
+    )
+}
+
+fn is_utc_zone(tz: &str) -> bool {
+    matches!(
+        tz.trim().to_ascii_uppercase().as_str(),
+        "UTC" | "ETC/UTC" | "ETC/UCT" | "UCT" | "GMT" | "ETC/GMT" | "ETC/GMT+0" | "ETC/GMT-0" | "ETC/GMT0" | "GMT0" | "GMT+0" | "GMT-0" | "UTC+0" | "UTC-0" | "Z"
+    )
+}
+
+fn tz_eq(a: &str, b: &str) -> bool {
+    let (a, b) = (a.trim(), b.trim());
+    a.eq_ignore_ascii_case(b) || (is_utc_zone(a) && is_utc_zone(b))
+}
+
+fn fixed_tz_offset(tz: &str) -> Option<i32> {
+    let t = tz.trim();
+    if is_utc_zone(t) {
+        return Some(0);
+    }
+    if t.starts_with(['+', '-']) {
+        return parse_hhmm_offset(t);
+    }
+    let upper = t.to_ascii_uppercase();
+    if let Some(rest) = upper.strip_prefix("ETC/GMT") {
+        // IANA Etc/GMT uses POSIX signs: Etc/GMT+5 is UTC-5, Etc/GMT-3 is UTC+3.
+        let (sign, digits) = match rest.as_bytes().first()? {
+            b'+' => (-1i32, &rest[1..]),
+            b'-' => (1i32, &rest[1..]),
+            _ => return None,
+        };
+        if !(1..=2).contains(&digits.len()) || !digits.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        let hours: i32 = digits.parse().ok()?;
+        return (hours <= 14).then_some(sign * hours * 3600);
+    }
+    if let Some(rest) = upper.strip_prefix("UTC").or_else(|| upper.strip_prefix("GMT"))
+        && rest.starts_with(['+', '-'])
+    {
+        return parse_hhmm_offset(rest);
+    }
+    None
+}
+
+/// True when the system's local offset equals `offset` at `ref_ms` and on both Jan 1 and Jul 1 of
+/// that year (ruling out DST zones like `Europe/London` that only match `UTC` in winter).
+fn system_matches_fixed_offset(offset: i32, ref_ms: i64) -> bool {
+    let local = rune::LocalTime::at(ref_ms);
+    if local.offset != offset {
+        return false;
+    }
+    let year = if (1970..=2100).contains(&local.year) { local.year } else { 2026 };
+    let jan_ms = date::days_from_civil(year, 1, 1) * 86_400_000;
+    let jul_ms = date::days_from_civil(year, 7, 1) * 86_400_000;
+    rune::LocalTime::at(jan_ms).offset == offset && rune::LocalTime::at(jul_ms).offset == offset
+}
+
+fn local_tz_name() -> Option<&'static str> {
+    static LOCAL_TZ: OnceLock<Option<String>> = OnceLock::new();
+    LOCAL_TZ.get_or_init(detect_local_tz_name).as_deref()
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn env_tz_name() -> Option<String> {
+    // Platform timezone override boundary (read once via OnceLock).
+    #[allow(clippy::disallowed_methods)]
+    let raw = std::env::var("TZ").ok()?;
+    let trimmed = raw.trim().trim_start_matches(':');
+    if trimmed.is_empty() {
+        return None;
+    }
+    if trimmed.contains('/') || is_utc_zone(trimmed) {
+        Some(trimmed.to_owned())
+    } else {
+        None
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+fn detect_local_tz_name() -> Option<String> {
+    let opts = js_sys::Intl::DateTimeFormat::new(&js_sys::Array::new(), &js_sys::Object::new()).resolved_options();
+    js_sys::Reflect::get(&opts, &wasm_bindgen::JsValue::from_str("timeZone"))
+        .ok()
+        .and_then(|v| v.as_string())
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty())
+}
+
+#[cfg(all(unix, not(target_arch = "wasm32")))]
+fn detect_local_tz_name() -> Option<String> {
+    if let Some(tz) = env_tz_name() {
+        return Some(tz);
+    }
+    if let Ok(target) = std::fs::read_link("/etc/localtime")
+        && let Some(path) = target.to_str()
+        && let Some((_, tail)) = path.rsplit_once("zoneinfo/")
+    {
+        let tz = tail.trim_start_matches('/').trim();
+        if !tz.is_empty() {
+            return Some(tz.to_owned());
+        }
+    }
+    if let Ok(contents) = std::fs::read_to_string("/etc/timezone") {
+        let tz = contents.trim();
+        if !tz.is_empty() {
+            return Some(tz.to_owned());
+        }
+    }
+    None
+}
+
+#[cfg(all(not(unix), not(target_arch = "wasm32")))]
+fn detect_local_tz_name() -> Option<String> {
+    env_tz_name()
 }
 
 /// Relative time matching Intl.RelativeTimeFormat(locale, { numeric: "auto" })

@@ -14,7 +14,7 @@ use serde_json::Value;
 use crate::App;
 
 use super::AUTOMATIONS;
-use super::format::{format_date, relative_time, status_label, trigger_time_span};
+use super::format::{at_trigger_instant, format_date, instant_zone_tooltip, relative_time, status_label, trigger_time_span};
 use super::parts::{
     BODY, BODY_MED, CODE, META, META_MED, SHELL_CODE, TITLE, body_card, copy_path_button, field, inline_token,
     selectable_text, session_link,
@@ -64,7 +64,7 @@ pub(super) fn inspector(s: &App, p: &Pal, entry: &Entry, context: &[String]) -> 
                 .center_y()
                 .child(text(relative_time(at, *s.now_ms)).font(BODY).color(p.muted))
                 .child(text("·").font(BODY).color(p.faint))
-                .child(time_with_zone(p, format_date(at, &info.tz), &info.tz, BODY))
+                .child(instant_with_zone(p, format_date(at), at, &info.tz, BODY))
         });
         article = article.child(subject_section(
             "auto-section-output",
@@ -88,7 +88,7 @@ fn header(p: &Pal, entry: &Entry, context: &[String], failed: bool, busy: bool) 
         status_pill(p.danger, true, text(t!("automations.note.failed")).font(BODY).color(p.danger))
     } else if expired && let Some(at) = info.expires {
         let template = t!("automations.endedOn", date = SLOT);
-        sentence(template, time_with_zone(p, format_date(at, &info.tz), &info.tz, BODY), p.muted)
+        sentence(template, instant_with_zone(p, format_date(at), at, &info.tz, BODY), p.muted)
     } else if live {
         status_pill(p.success, true, text(t!("automations.note.live")).font(BODY).color(p.success))
     } else if info.status == AutomationStatus::Paused {
@@ -110,11 +110,15 @@ fn header(p: &Pal, entry: &Entry, context: &[String], failed: bool, busy: bool) 
             None => text(entry.trigger.clone()).key("auto-when-trigger").font(BODY).color(p.muted).dir(Direction::Auto),
         }
     } else if let Some((before, time, after)) = trigger_time_span(info, &entry.trigger) {
+        let time_el = match at_trigger_instant(info) {
+            Some(at_ms) => instant_with_zone(p, time, at_ms, &info.tz, BODY),
+            None => time_with_zone(p, time, &info.tz, BODY),
+        };
         let mut r = row().key("auto-when-trigger").center_y().shrink().min_w(0.0);
         if !before.is_empty() {
             r = r.child(text(before).font(BODY).color(p.muted));
         }
-        r = r.child(time_with_zone(p, time, &info.tz, BODY));
+        r = r.child(time_el);
         if !after.is_empty() {
             r = r.child(text(after).font(BODY).color(p.muted));
         }
@@ -283,7 +287,7 @@ fn footer_meta(s: &App, p: &Pal, entry: &Entry) -> El {
             .center_y()
             .child(text(relative_time(at, *s.now_ms)).font(META).color(p.muted))
             .child(text("·").font(META).color(p.faint))
-            .child(time_with_zone(p, format_date(at, &info.tz), &info.tz, META));
+            .child(instant_with_zone(p, format_date(at), at, &info.tz, META));
         rows = rows.child(field(p, t!("automations.nextRunLabel"), META, next_val));
     }
     let shown = s.tilde(&entry.server, &info.directory);
@@ -304,7 +308,7 @@ fn footer_meta(s: &App, p: &Pal, entry: &Entry) -> El {
     if info.status != AutomationStatus::Done
         && let Some(at) = info.expires
     {
-        rows = rows.child(field(p, t!("automations.expires"), META, time_with_zone(p, format_date(at, &info.tz), &info.tz, META)));
+        rows = rows.child(field(p, t!("automations.expires"), META, instant_with_zone(p, format_date(at), at, &info.tz, META)));
     }
     col()
         .w_full()
@@ -332,6 +336,15 @@ fn status_pill(dot_color: rune::Color, show_dot: bool, label: El) -> El {
 
 fn time_with_zone(p: &Pal, words: String, tz: &str, font: rune::TextStyle) -> El {
     text(words).font(font).color(p.text).help(tz.to_owned()).help_above()
+}
+
+fn instant_with_zone(p: &Pal, words: String, at_ms: i64, tz: &str, font: rune::TextStyle) -> El {
+    let (primary, secondary) = instant_zone_tooltip(at_ms, tz);
+    let el = text(words).font(font).color(p.text).help(primary).help_above();
+    match secondary {
+        Some(row) => el.help_row(row),
+        None => el,
+    }
 }
 
 fn event_filter_tooltip(args: Option<&serde_json::Map<String, Value>>) -> Option<String> {
