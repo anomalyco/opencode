@@ -1,6 +1,7 @@
-import { For, Show, createSignal, createUniqueId } from "solid-js"
+import { For, Show, createUniqueId } from "solid-js"
 import { Schema } from "effect"
 import { Button } from "@opencode/ui/button"
+import { useDialog } from "@opencode/ui/context/dialog"
 import { Icon } from "@opencode/ui/icon"
 import { Menu } from "@opencode/ui/menu"
 import { Select } from "@opencode/ui/select"
@@ -16,6 +17,7 @@ import "@/settings/settings.css"
 import "@/settings/general/interface-mode.css"
 import {
   AUTO_ARCHIVES,
+  DEFAULT_ROW_LAYOUT,
   GROUP_BYS,
   MAX_ROW_ACTIONS,
   NAVIGATION_MODES,
@@ -24,7 +26,7 @@ import {
   SHOW_COUNTS,
   TAB_POSITIONS,
 } from "./model"
-import { NavigationLayoutEditor } from "./layout-editor"
+import { NavigationLayoutDialog } from "./layout-editor"
 import { toggleRowAction } from "./row-actions"
 
 /**
@@ -39,7 +41,16 @@ export function NavigationSettingsSection() {
 
   const navigation = () => settings.navigation.get()
 
-  const [editing, setEditing] = createSignal(false)
+  const dialog = useDialog()
+
+  // Custom takes effect when the dialog's Done saves a layout, so cancelling keeps the previous Row details.
+  const editLayout = () =>
+    dialog.show(() => (
+      <NavigationLayoutDialog
+        layout={navigation().rowLayout ?? DEFAULT_ROW_LAYOUT}
+        onSave={(rowLayout) => settings.navigation.set({ rowDetails: "custom", rowLayout })}
+      />
+    ))
 
   return (
     <>
@@ -83,36 +94,32 @@ export function NavigationSettingsSection() {
               description={language.t("navigation.setting.rowDetails.description")}
             >
               <div class="flex items-center gap-1">
-                <Button
-                  type="button"
-                  size="small"
-                  variant="ghost"
-                  data-action="settings-navigation-customize-layout"
-                  aria-expanded={editing()}
-                  onClick={() => setEditing(!editing())}
-                >
-                  {language.t("navigation.setting.rowDetails.customize")}
-                </Button>
+                <Show when={navigation().rowDetails === "custom"}>
+                  <Button
+                    type="button"
+                    size="small"
+                    variant="ghost"
+                    data-action="settings-navigation-edit-layout"
+                    onClick={editLayout}
+                  >
+                    {language.t("navigation.setting.rowDetails.edit")}
+                  </Button>
+                </Show>
                 <Select
                   data-action="settings-navigation-row-details"
                   options={[...ROW_DETAILS]}
                   current={navigation().rowDetails}
                   label={(value) => language.t(`navigation.setting.rowDetails.${value}`)}
-                  onSelect={(value) => value && settings.navigation.set({ rowDetails: value })}
+                  onSelect={(value) => {
+                    if (value === "custom") return editLayout()
+
+                    if (value) settings.navigation.set({ rowDetails: value })
+                  }}
                   placement="bottom-end"
                   gutter={6}
                 />
               </div>
             </SettingsRow>
-            <Show when={editing()}>
-              <div class="py-3">
-                <NavigationLayoutEditor
-                  settings={navigation()}
-                  onChange={(change) => settings.navigation.set(change)}
-                  onDone={() => setEditing(false)}
-                />
-              </div>
-            </Show>
           </Show>
         </SettingsList>
       </section>

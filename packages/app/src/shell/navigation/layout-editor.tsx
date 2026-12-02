@@ -2,6 +2,8 @@ import { createSignal, For, Show } from "solid-js"
 import { Feedback, PointerActivationConstraints } from "@dnd-kit/dom"
 import { DragDropProvider, PointerSensor, useDraggable, useDroppable } from "@dnd-kit/solid"
 import { Button } from "@opencode/ui/button"
+import { useDialog } from "@opencode/ui/context/dialog"
+import { Dialog, DialogBody, DialogFooter, DialogHeader, DialogTitleGroup } from "@opencode/ui/dialog"
 import { Icon } from "@opencode/ui/icon"
 import { IconButton } from "@opencode/ui/icon-button"
 import { Menu } from "@opencode/ui/menu"
@@ -16,7 +18,6 @@ import {
   type FormItem,
   type ItemForm,
   type Lane,
-  type NavigationSettings,
   type NavSession,
   type RowItem,
   type RowLayout,
@@ -25,17 +26,7 @@ import {
   type Status,
 } from "./model"
 import { NavigationSessionRow, type NavigationRowContext } from "./row"
-import {
-  editLayout,
-  laneOf,
-  moveBefore,
-  moveItem,
-  nudgeItem,
-  resetLayout,
-  sameLayout,
-  setForm,
-  shownLayout,
-} from "./row-layout"
+import { editLayout, laneOf, moveBefore, moveItem, nudgeItem, resetLayout, sameLayout, setForm } from "./row-layout"
 
 const LOCAL = ServerConnection.Key.make("navigation-preview-local")
 
@@ -79,19 +70,17 @@ const isRowItem = (value: unknown): value is RowItem => ROW_ITEMS.some((item) =>
 const isFormItem = (item: RowItem): item is FormItem => FORM_ITEMS.some((entry) => entry === item)
 
 /**
- * The row layout editor under Row details: a live preview of real rows above three lanes. Drag an item between lanes,
- * or use its menu (Move to…, Move left/right, and Icon only or Icon and name for Branch and Server). Any edit saves the
- * layout as Custom; Title stays on a line, and a line left empty doesn't show.
+ * The row layout dialog for Row details → Custom: a live preview of real rows above three lanes. Drag an item between
+ * lanes, or use its menu (Move to…, Move left/right, and Icon only or Icon and name for Branch and Server). Edits stay
+ * in the dialog until Done saves them as Custom; Cancel or closing keeps what was saved. Title stays on a line, and a
+ * line left empty doesn't show.
  */
-export function NavigationLayoutEditor(props: {
-  settings: NavigationSettings
-  onChange: (change: Pick<NavigationSettings, "rowDetails" | "rowLayout">) => void
-  /** Shows Done, which closes the editor. */
-  onDone?: () => void
-}) {
+export function NavigationLayoutDialog(props: { layout: RowLayout; onSave: (layout: RowLayout) => void }) {
   const language = useLanguage()
 
-  const layout = () => shownLayout(props.settings) ?? DEFAULT_ROW_LAYOUT
+  const dialog = useDialog()
+
+  const [layout, setLayout] = createSignal(props.layout)
 
   const [dragging, setDragging] = createSignal<RowItem>()
 
@@ -106,9 +95,13 @@ export function NavigationLayoutEditor(props: {
 
     const next = change(current)
 
-    if (next === current) return
+    if (next !== current) setLayout(next)
+  }
 
-    props.onChange(editLayout(props.settings, () => next))
+  const save = () => {
+    // A stored layout is a store proxy; editLayout hands back a plain copy.
+    props.onSave(editLayout({ rowDetails: "custom", rowLayout: layout() }, (copy) => copy).rowLayout)
+    dialog.close()
   }
 
   const move = (item: RowItem, change: (layout: RowLayout) => RowLayout) => {
@@ -181,109 +174,106 @@ export function NavigationLayoutEditor(props: {
   })
 
   return (
-    <section
-      data-component="navigation-layout-editor"
-      aria-label={language.t("navigation.layout.title")}
-      class="flex flex-col gap-4 rounded-[10px] border border-v2-border-border-base bg-v2-background-bg-deep p-4"
-    >
-      <div class="flex items-start justify-between gap-4">
-        <div class="flex flex-col gap-0.5">
-          <h3 class="text-[13px] leading-4 font-medium text-v2-text-text-base">
-            {language.t("navigation.layout.title")}
-          </h3>
-          <span class="text-12-regular text-v2-text-text-muted">{language.t("navigation.layout.description")}</span>
-        </div>
-        <div class="flex shrink-0 gap-1">
-          <Button
-            variant="ghost"
-            size="small"
-            data-action="navigation-layout-reset"
-            disabled={sameLayout(layout(), DEFAULT_ROW_LAYOUT)}
-            onClick={() => update(() => resetLayout())}
+    <Dialog size="x-large" fit>
+      <DialogHeader>
+        <DialogTitleGroup
+          title={language.t("navigation.layout.title")}
+          description={language.t("navigation.layout.description")}
+        />
+      </DialogHeader>
+      <DialogBody class="overflow-y-auto">
+        <div data-component="navigation-layout-editor" class="flex flex-col gap-4 px-4 pb-1">
+          <div
+            data-slot="navigation-layout-preview"
+            role="group"
+            aria-label={language.t("navigation.layout.preview")}
+            inert
+            class="flex w-[280px] flex-col self-center rounded-[8px] border border-v2-border-border-muted bg-v2-background-bg-deep px-[3px] py-1"
           >
-            {language.t("navigation.layout.reset")}
-          </Button>
-          <Show when={props.onDone}>
-            {(done) => (
-              <Button variant="outline" size="small" data-action="navigation-layout-done" onClick={() => done()()}>
-                {language.t("navigation.layout.done")}
-              </Button>
-            )}
-          </Show>
+            <For each={rows}>{(row) => <NavigationSessionRow ctx={ctx()} row={row} section={SECTION} />}</For>
+          </div>
+
+          <DragDropProvider
+            sensors={[
+              PointerSensor.configure({
+                activationConstraints: [new PointerActivationConstraints.Distance({ value: 4 })],
+                preventActivation: (event) =>
+                  event.target instanceof Element &&
+                  !!event.target.closest('[data-slot="navigation-layout-chip-menu"]'),
+              }),
+            ]}
+            plugins={(defaults) => [
+              ...defaults.filter((plugin) => plugin !== Feedback),
+              Feedback.configure({ dropAnimation: null }),
+            ]}
+            onDragStart={(event) => {
+              const id = event.operation.source?.id
+
+              if (isRowItem(id)) setDragging(id)
+            }}
+            onDragEnd={(event) => {
+              const item = dragging()
+
+              setDragging(undefined)
+
+              const target = String(event.operation.target?.id ?? "")
+
+              if (event.canceled || !item || target === "") return
+
+              const lane = LANES.find((entry) => `lane:${entry}` === target)
+
+              if (lane) return move(item, (current) => moveBefore(current, item, lane, undefined))
+
+              const before = target.slice("chip:".length)
+
+              if (isRowItem(before)) move(item, (current) => moveBefore(current, item, laneOf(current, before), before))
+            }}
+          >
+            <div
+              data-slot="navigation-layout-lanes"
+              class="flex flex-col gap-2"
+              data-dragging={dragging() ? "" : undefined}
+            >
+              <For each={LANES}>
+                {(lane) => (
+                  <LaneView
+                    lane={lane}
+                    layout={layout()}
+                    dragging={dragging()}
+                    itemLabel={itemLabel}
+                    laneLabel={laneLabel}
+                    onMove={(item, to) => move(item, (current) => moveItem(current, item, to))}
+                    onNudge={(item, offset) => update((current) => nudgeItem(current, item, offset))}
+                    onForm={(item, form) => update((current) => setForm(current, item, form))}
+                  />
+                )}
+              </For>
+            </div>
+          </DragDropProvider>
+          <span class="text-12-regular text-v2-text-text-faint">{language.t("navigation.layout.hint")}</span>
+          <span class="sr-only" aria-live="polite">
+            {announcement()}
+          </span>
         </div>
-      </div>
-
-      <div
-        data-slot="navigation-layout-preview"
-        role="group"
-        aria-label={language.t("navigation.layout.preview")}
-        inert
-        class="flex w-[280px] flex-col self-center rounded-[8px] border border-v2-border-border-muted bg-v2-background-bg-deep px-[3px] py-1"
-      >
-        <For each={rows}>{(row) => <NavigationSessionRow ctx={ctx()} row={row} section={SECTION} />}</For>
-      </div>
-
-      <DragDropProvider
-        sensors={[
-          PointerSensor.configure({
-            activationConstraints: [new PointerActivationConstraints.Distance({ value: 4 })],
-            preventActivation: (event) =>
-              event.target instanceof Element && !!event.target.closest('[data-slot="navigation-layout-chip-menu"]'),
-          }),
-        ]}
-        plugins={(defaults) => [
-          ...defaults.filter((plugin) => plugin !== Feedback),
-          Feedback.configure({ dropAnimation: null }),
-        ]}
-        onDragStart={(event) => {
-          const id = event.operation.source?.id
-
-          if (isRowItem(id)) setDragging(id)
-        }}
-        onDragEnd={(event) => {
-          const item = dragging()
-
-          setDragging(undefined)
-
-          const target = String(event.operation.target?.id ?? "")
-
-          if (event.canceled || !item || target === "") return
-
-          const lane = LANES.find((entry) => `lane:${entry}` === target)
-
-          if (lane) return move(item, (current) => moveBefore(current, item, lane, undefined))
-
-          const before = target.slice("chip:".length)
-
-          if (isRowItem(before)) move(item, (current) => moveBefore(current, item, laneOf(current, before), before))
-        }}
-      >
-        <div
-          data-slot="navigation-layout-lanes"
-          class="flex flex-col gap-2"
-          data-dragging={dragging() ? "" : undefined}
+      </DialogBody>
+      <DialogFooter>
+        <Button
+          variant="ghost"
+          class="me-auto"
+          data-action="navigation-layout-reset"
+          disabled={sameLayout(layout(), DEFAULT_ROW_LAYOUT)}
+          onClick={() => update(() => resetLayout())}
         >
-          <For each={LANES}>
-            {(lane) => (
-              <LaneView
-                lane={lane}
-                layout={layout()}
-                dragging={dragging()}
-                itemLabel={itemLabel}
-                laneLabel={laneLabel}
-                onMove={(item, to) => move(item, (current) => moveItem(current, item, to))}
-                onNudge={(item, offset) => update((current) => nudgeItem(current, item, offset))}
-                onForm={(item, form) => update((current) => setForm(current, item, form))}
-              />
-            )}
-          </For>
-        </div>
-      </DragDropProvider>
-      <span class="text-12-regular text-v2-text-text-faint">{language.t("navigation.layout.hint")}</span>
-      <span class="sr-only" aria-live="polite">
-        {announcement()}
-      </span>
-    </section>
+          {language.t("navigation.layout.reset")}
+        </Button>
+        <Button variant="ghost" onClick={() => dialog.close()}>
+          {language.t("common.cancel")}
+        </Button>
+        <Button variant="contrast" data-action="navigation-layout-done" onClick={save}>
+          {language.t("navigation.layout.done")}
+        </Button>
+      </DialogFooter>
+    </Dialog>
   )
 }
 

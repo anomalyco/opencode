@@ -1163,7 +1163,7 @@ export const dict = {
   "navigation.empty.noMatch": "No sessions match",
   "navigation.running.one": "{{count}} running",
   "navigation.running.other": "{{count}} running",
-  "navigation.setting.rowDetails.customize": "Customize layout",
+  "navigation.setting.rowDetails.edit": "Edit layout",
   "navigation.layout.title": "Row layout",
   "navigation.layout.description": "Drag items between lines. Status takes the time slot.",
   "navigation.layout.hint":

@@ -191,8 +191,23 @@ test("a Custom row layout from the layout editor persists across reload", async 
   await expect(lines).toHaveAttribute("data-lines", "2")
 
   const settings = await openSettings(page, "Preferences")
-  await settings.locator('[data-action="settings-navigation-customize-layout"]').click()
-  const editor = settings.locator('[data-component="navigation-layout-editor"]')
+  const details = settings.locator('[data-action="settings-navigation-row-details"]')
+  const edit = settings.locator('[data-action="settings-navigation-edit-layout"]')
+  const dialog = page.getByRole("dialog", { name: "Row layout" })
+  const editor = dialog.locator('[data-component="navigation-layout-editor"]')
+  await expect(edit).toHaveCount(0)
+
+  // Cancelling the first Custom keeps Detailed.
+  await details.click()
+  await page.getByRole("option", { name: "Custom", exact: true }).click()
+  await expect(editor).toBeVisible()
+  await dialog.getByRole("button", { name: "Cancel", exact: true }).click()
+  await expect(dialog).toHaveCount(0)
+  await expect(details).toHaveText(/Detailed/)
+  await expect(edit).toHaveCount(0)
+
+  await details.click()
+  await page.getByRole("option", { name: "Custom", exact: true }).click()
   await expect(editor).toBeVisible()
 
   for (const item of ["Project name", "Branch", "Server"]) {
@@ -201,9 +216,16 @@ test("a Custom row layout from the layout editor persists across reload", async 
     await expect(editor.locator('[data-lane="hidden"]').getByText(item, { exact: true })).toBeVisible()
   }
 
-  await expect(settings.locator('[data-action="settings-navigation-row-details"]')).toHaveText(/Custom/)
-  await editor.getByRole("button", { name: "Done", exact: true }).click()
-  await expect(editor).toHaveCount(0)
+  await expect(details).toHaveText(/Detailed/)
+  await dialog.getByRole("button", { name: "Done", exact: true }).click()
+  await expect(dialog).toHaveCount(0)
+  await expect(details).toHaveText(/Custom/)
+
+  // Edit layout reopens the saved layout.
+  await edit.click()
+  await expect(editor.locator('[data-lane="hidden"]').getByText("Branch", { exact: true })).toBeVisible()
+  await page.keyboard.press("Escape")
+  await expect(dialog).toHaveCount(0)
   await settings.getByRole("button", { name: "Back to app", exact: true }).click()
   await expect(lines).toHaveAttribute("data-lines", "1")
 
