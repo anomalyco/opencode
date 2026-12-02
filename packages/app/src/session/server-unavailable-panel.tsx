@@ -1,7 +1,7 @@
 import { Button } from "@opencode/ui/button"
 import { useDialog } from "@opencode/ui/context/dialog"
 import { Icon } from "@opencode/ui/icon"
-import { Show } from "solid-js"
+import { Show, type ParentProps } from "solid-js"
 import { useLanguage } from "@/runtime/i18n/language"
 import { useServer } from "@/runtime/server/current"
 import { selectServerVersion } from "@/runtime/server/health-machine"
@@ -13,29 +13,42 @@ export function ServerUnavailablePanel(props: { reason: "incompatible" | "unreac
   const servers = useServers()
 
   return (
+    <ServerUnavailableNotice
+      server={servers.label(server.conn)}
+      incompatibleVersion={props.reason === "incompatible" ? (selectServerVersion(server.health) ?? "1") : undefined}
+    >
+      <Show when={props.onClose}>
+        <Button variant="neutral" size="normal" icon="close" onClick={() => props.onClose?.()}>
+          {language.t("session.error.notFound.closeTab")}
+        </Button>
+      </Show>
+    </ServerUnavailableNotice>
+  )
+}
+
+export function ServerUnavailableNotice(props: ParentProps<{ server: string; incompatibleVersion?: string }>) {
+  const language = useLanguage()
+
+  return (
     <div class="flex-1 min-h-0 overflow-hidden">
       <div class="h-full px-6 pb-42 -mt-4 flex flex-col items-center justify-center text-center gap-4">
         <Icon name="outline-hexagonal-warning" size="large" class="text-v2-state-fg-danger" />
         <div class="flex flex-col items-center gap-2">
           <div class="text-16-medium text-text max-w-md">
-            {props.reason === "incompatible"
+            {props.incompatibleVersion
               ? language.t("session.error.incompatible")
               : language.t("session.error.unreachable")}
           </div>
           <div class="text-13-regular text-text-weak max-w-md">
-            {props.reason === "incompatible"
+            {props.incompatibleVersion
               ? language.t("session.error.incompatible.description", {
-                  server: servers.label(server.conn),
-                  version: selectServerVersion(server.health) ?? "1",
+                  server: props.server,
+                  version: props.incompatibleVersion,
                 })
-              : language.t("session.error.unreachable.description", { server: servers.label(server.conn) })}
+              : language.t("session.error.unreachable.description", { server: props.server })}
           </div>
         </div>
-        <Show when={props.onClose}>
-          <Button variant="neutral" size="normal" icon="close" onClick={() => props.onClose?.()}>
-            {language.t("session.error.notFound.closeTab")}
-          </Button>
-        </Show>
+        {props.children}
       </div>
     </div>
   )
