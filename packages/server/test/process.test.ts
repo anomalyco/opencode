@@ -216,9 +216,22 @@ it.live("pairing links sign in browsers with a cookie and API clients with a tok
     expect((yield* request("/api/info", { headers: { cookie, origin: "http://127.0.0.1:1" } })).status).toBe(401)
     expect((yield* request("/api/info", { headers: { cookie: `${cookie}x` } })).status).toBe(401)
 
+    const eventsController = new AbortController()
+    const events = yield* Effect.promise(() =>
+      fetch(new URL("/api/event?types=server.paired", base), {
+        headers: { authorization: `Basic ${btoa("opencode:secret")}` },
+        signal: eventsController.signal,
+      }),
+    )
+    expect(events.status).toBe(200)
+    const reader = events.body!.getReader()
+    yield* Effect.addFinalizer(() => Effect.sync(() => eventsController.abort()))
+    yield* Effect.promise(() => readUntil(reader, '"type":"server.connected"'))
+
     const client = yield* pair
     const redeemed = yield* request(`/auth/connect/${client.code}`)
     expect(redeemed.status).toBe(200)
+    yield* Effect.promise(() => readUntil(reader, '"type":"server.paired"'))
     const session = (yield* Effect.promise(() => redeemed.json())) as { token: string }
     expect(
       (yield* request("/api/info", { headers: { authorization: `Basic ${btoa(`opencode:${session.token}`)}` } }))

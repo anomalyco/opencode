@@ -453,13 +453,22 @@ fn a_configured_typescript_plugin_is_listed_as_skipped_with_its_reason() {
 }
 
 fn pair_server(fails: bool) -> Answer {
+    pair_server_with(fails, false)
+}
+
+fn pair_server_with(fails: bool, loopback_only: bool) -> Answer {
     Box::new(move |_, path, _| match path {
         "/api/location" => Some((200, location())),
         "/api/info" => Some((
             200,
             json!({
                 "version": "0.0.0-test", "pid": 4242,
-                "urls": ["http://127.0.0.1:4096/", "http://192.168.1.20:4096/"], "paths": { "tmp": "/tmp" },
+                "urls": if loopback_only {
+                    json!(["http://127.0.0.1:4096/", "http://[::1]:4096/"])
+                } else {
+                    json!(["http://127.0.0.1:4096/", "http://192.168.1.20:4096/"])
+                },
+                "paths": { "tmp": "/tmp" },
             }),
         )),
         "/api/pair" if fails => Some((503, json!({ "_tag": "ServiceUnavailable", "message": "Pairing is disabled" }))),
@@ -585,6 +594,21 @@ fn pair_matches_typescript() {
     pair::show(&tui);
     wait_for(&app, "expire in");
     assert_dialog(&app, "E.18b/pair-narrow", "Pair");
+    app.press("end");
+    wait_for(&app, "▀▀▀▀▀▀▀");
+
+    let app = TestApp::new(32, 24);
+    let tui = mount_with(&app, support::component_info(json!({})), pair_server(false)).tui;
+    pair::show(&tui);
+    wait_for(&app, "Widen the terminal");
+    app.resize(100, 40);
+    assert_dialog(&app, "E.18b/pair", "Pair");
+
+    let app = TestApp::new(100, 40);
+    let tui = mount_with(&app, support::component_info(json!({})), pair_server_with(false, true)).tui;
+    pair::show(&tui);
+    wait_for(&app, "expire in");
+    assert_dialog(&app, "E.18b/pair-loopback", "Pair");
 
     let app = TestApp::new(100, 40);
     let tui = mount_with(&app, support::component_info(json!({})), pair_server(true)).tui;
@@ -608,7 +632,8 @@ fn a_pair_link_opens_on_click() {
 #[test]
 fn pair_links_follow_the_server_urls() {
     let server = serde_json::from_value(json!({
-        "version": "1", "pid": 1, "urls": ["http://[::1]:4096", "https://box.example:443/"], "paths": { "tmp": "/tmp" },
+        "version": "1", "pid": 1, "hostname": "Workstation",
+        "urls": ["http://[::1]:4096", "https://box.example:443/"], "paths": { "tmp": "/tmp" },
     }))
     .unwrap();
     let code = serde_json::from_value(json!({ "code": "AB", "expires_in": 90 })).unwrap();
@@ -616,7 +641,20 @@ fn pair_links_follow_the_server_urls() {
     assert_eq!(value.links, ["http://[::1]:4096/auth/connect/AB", "https://box.example/auth/connect/AB"]);
     assert_eq!(value.localhost.as_deref(), Some("http://localhost:4096/auth/connect/AB"));
     assert_eq!(value.minutes, 2);
-    assert!(value.loopback);
+    assert!(value.reachable);
+    let expected_qr = opencode_ui::qr::render_unicode_compact(
+        &opencode_ui::pairing_link::pair_page_link("AB", &["https://box.example".into()], Some("Workstation")),
+        1,
+    );
+    assert_eq!(value.qr.as_deref(), Some(expected_qr.as_str()));
+
+    let loopback_only = serde_json::from_value(json!({
+        "version": "1", "pid": 1, "urls": ["http://127.0.0.1:4096", "http://[::1]:4096"], "paths": { "tmp": "/tmp" },
+    }))
+    .unwrap();
+    let local_value = pair::pairing(&loopback_only, &code);
+    assert!(!local_value.reachable);
+    assert_eq!(local_value.qr, None);
 }
 
 #[test]

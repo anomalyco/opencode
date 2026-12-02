@@ -1,4 +1,5 @@
 import { isUnauthorizedError, OpenCode } from "@opencode/client/promise"
+import { pairPagePayload } from "@opencode/util/pairing-link"
 import { Option, Schema } from "effect"
 import { checkServerHealth } from "@/runtime/server/health"
 import { normalizeServerUrl } from "@/runtime/server/registry"
@@ -12,7 +13,7 @@ export function serverAddress(value: string) {
 
   if (url.protocol !== "http:" && url.protocol !== "https:") return
 
-  if (url.username || url.password || url.search || url.hash) return
+  if (url.username || url.password || url.port === "0" || url.href.includes("?") || url.href.includes("#")) return
 
   return normalized
 }
@@ -26,19 +27,25 @@ const decodePayload = Schema.decodeUnknownOption(
 )
 
 // `opencode pair` prints links carrying a single-use code that the server exchanges for a session token.
-// Its QR code carries the same code with every reachable server address as {"code","urls","name"?} JSON.
+// Its QR code carries the same code with every reachable server address as {"code","urls","name"?} JSON, inside an
+// https://opencode.ai/pair link (older versions encoded the bare JSON).
 export function pairingLink(value: string) {
-  const trimmed = value.trim()
+  const page = pairPagePayload(value)?.trim()
+
+  if (page !== undefined && !page.startsWith("{")) return
+  const trimmed = page ?? value.trim()
 
   if (trimmed.startsWith("{")) {
     const payload = Option.getOrUndefined(decodePayload(trimmed))
 
     if (!payload || !CODE.test(payload.code)) return
-    const urls = [...new Set(payload.urls)].map(serverAddress)
+    const addresses = payload.urls.map(serverAddress)
 
-    if (urls.length === 0 || urls.some((url) => url === undefined)) return
+    if (addresses.length === 0 || addresses.some((url) => url === undefined)) return
+    const urls = [...new Set(addresses.filter((url) => url !== undefined))]
+    const name = payload.name?.trim() || undefined
 
-    return { urls: urls.filter((url) => url !== undefined), code: payload.code, name: payload.name }
+    return { urls, code: payload.code, name }
   }
 
   const url = URL.parse(trimmed)

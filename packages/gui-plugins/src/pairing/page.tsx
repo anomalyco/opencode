@@ -9,6 +9,7 @@ import { copyEffectFailed, createCopyState, transitionCopy, viewCopy, type CopyE
 import { createDispatch } from "./dispatch"
 import type definition from "./index"
 import {
+  CODE_INFO_TIMEOUT_MS,
   createPairingState,
   dialogUrl,
   pairingEffectFailed,
@@ -21,7 +22,7 @@ import {
   type PairingEffect,
   type PairingEvent,
 } from "./machine"
-import { remoteAddress } from "./remote"
+import { pairingAddresses, readOptionalInfo, remoteAddress } from "./remote"
 
 type Client = IpcClient<typeof Pairing.spec>
 
@@ -31,6 +32,9 @@ type OpenedDialog = { dialog?: DialogHandle }
 /** The pending clipboard timeout, or the return from "Copied" to the copy label. */
 type CopyTimer = { id?: ReturnType<typeof setTimeout> }
 
+/** Reconnect backoff timer for the dialog's `server.paired` event subscription. */
+type StreamTimer = { id?: ReturnType<typeof setTimeout> }
+
 /**
  * The parts of the local server's `ServerRef` the page uses. The renderer passes the live ref, so `client` is read
  * on every call and follows a restarted server.
@@ -38,8 +42,14 @@ type CopyTimer = { id?: ReturnType<typeof setTimeout> }
 export type PairingServer = {
   readonly client: {
     readonly server: {
-      info(options: { signal: AbortSignal }): Promise<{ readonly urls: readonly string[] }>
+      info(options: { signal: AbortSignal }): Promise<{ readonly urls: readonly string[]; readonly hostname?: string }>
       pair(options: { signal: AbortSignal }): Promise<{ readonly code: string; readonly expires_in: number }>
+    }
+    readonly event?: {
+      subscribe(options: {
+        readonly types: readonly ["server.paired"]
+        readonly signal: AbortSignal
+      }): AsyncIterable<{ readonly type: string }>
     }
   }
 }
@@ -120,7 +130,9 @@ export default function PairingPage(props: {
     }
 
     if (effect.type === "open-dialog") {
-      opened.dialog = dialogs.open(() => <DialogPairing dialog={() => pairingState().dialog} onEvent={dispatch} />)
+      opened.dialog = dialogs.open(() => (
+        <DialogPairing dialog={() => pairingState().dialog} server={props.server} onEvent={dispatch} />
+      ))
 
       return
     }
@@ -168,9 +180,13 @@ export default function PairingPage(props: {
       if (!server) return missing()
 
       return void server.client.server.info({ signal: start(attempt, effect.timeoutMs, missing) }).then((info) => {
-        const tunnel = remoteAddress(info.urls)
+        const urls = pairingAddresses(info.urls)
 
-        dispatch(tunnel ? { type: "tunnel.found", attempt, tunnel } : { type: "tunnel.missing", attempt })
+        dispatch(
+          remoteAddress(info.urls)
+            ? { type: "tunnel.found", attempt, urls, name: info.hostname }
+            : { type: "tunnel.missing", attempt, urls, name: info.hostname },
+        )
       }, missing)
     }
 
@@ -178,17 +194,24 @@ export default function PairingPage(props: {
 
     if (!server) return failed()
 
-    void server.client.server.pair({ signal: start(attempt, effect.timeoutMs, failed) }).then(
-      (pairing) =>
-        dispatch({
-          type: "code.loaded",
-          attempt,
-          code: pairing.code,
-          expiresIn: pairing.expires_in,
-          now: Date.now(),
-        }),
-      failed,
-    )
+    const signal = start(attempt, effect.timeoutMs, failed)
+
+    void Promise.all([
+      server.client.server.pair({ signal }),
+      readOptionalInfo((options) => server.client.server.info(options), signal, CODE_INFO_TIMEOUT_MS),
+    ]).then(([pairing, info]) => {
+      const urls = info ? pairingAddresses(info.urls) : undefined
+
+      dispatch({
+        type: "code.loaded",
+        attempt,
+        code: pairing.code,
+        expiresIn: pairing.expires_in,
+        now: Date.now(),
+        urls: urls?.length ? urls : undefined,
+        name: info?.hostname,
+      })
+    }, failed)
   }
 
   // Follows pairing's main side through its generations, and its pending and inactive states, which a `Live`
@@ -281,7 +304,10 @@ export default function PairingPage(props: {
 
 function DialogPairing(props: {
   dialog: Accessor<DialogState>
-  onEvent: (event: Extract<PairingEvent, { type: "code.refresh" | "retry" | "tick" | "dialog.closed" }>) => void
+  server: Accessor<PairingServer | undefined>
+  onEvent: (
+    event: Extract<PairingEvent, { type: "code.refresh" | "code.redeemed" | "retry" | "tick" | "dialog.closed" }>,
+  ) => void
 }) {
   const ctx = usePlugin()
   const system = ctx.system
@@ -339,6 +365,50 @@ function DialogPairing(props: {
 
   onCleanup(() => dispatchCopy({ type: "disposed" }))
 
+  // Subscribes to the local server's shared event stream while the dialog is open, reconnecting across service
+  // restarts (such as turning remote access on) so a redeemed single-use code is always replaced at once.
+  createKeyed(
+    () => props.server()?.client.event,
+    (events) => {
+      const controller = new AbortController()
+      const signal = AbortSignal.any([ctx.signal, controller.signal])
+      const retry: StreamTimer = {}
+
+      onCleanup(() => {
+        clearTimeout(retry.id)
+        controller.abort()
+      })
+      void (async () => {
+        while (!signal.aborted) {
+          try {
+            for await (const event of events.subscribe({ types: ["server.paired"], signal })) {
+              if (signal.aborted) return
+
+              if (event.type === "server.paired") {
+                dispatchCopy({ type: "reset" })
+                props.onEvent({ type: "code.redeemed" })
+              }
+            }
+          } catch {
+            // Reconnect below unless the dialog or plugin closed.
+          }
+
+          if (signal.aborted) return
+          await new Promise<void>((resolve) => {
+            const done = () => {
+              clearTimeout(retry.id)
+              signal.removeEventListener("abort", done)
+              resolve()
+            }
+
+            retry.id = setTimeout(done, 1000)
+            signal.addEventListener("abort", done, { once: true })
+          })
+        }
+      })()
+    },
+  )
+
   const refresh = (disabled: () => boolean) => (
     <Button
       variant="ghost"
@@ -364,8 +434,9 @@ function DialogPairing(props: {
     return current.kind === "loading" ? current : undefined
   })
 
-  // The QR code carries the remote address as `opencode pair --remote` prints it, {"code","urls"} JSON, which the
-  // app's scanner reads. Keyed by its content, so the countdown and a refresh in flight never draw it again.
+  // The QR code carries an https://opencode.ai/pair link with every reachable server address and its name, which any
+  // phone camera opens in the OpenCode app and the app's scanner reads. Keyed by its content, so the countdown and a
+  // refresh in flight never draw it again.
   const payload = createMemo(() => ready()?.qr)
 
   const qr = createMemo(() => {

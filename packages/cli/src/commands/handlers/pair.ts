@@ -3,12 +3,12 @@ import { EOL } from "os"
 import { Effect, Option, Schedule } from "effect"
 import { Service } from "@opencode/client/effect/service"
 import { OpenCode } from "@opencode/client/promise"
+import { pairingQRLink, reachableURLs } from "@opencode/util/pairing-link"
 import { renderUnicodeCompact } from "@opencode/util/qr"
 import { Commands } from "../commands"
 import { Runtime } from "../../framework/runtime"
 import { RemoteTunnel } from "../../services/remote-tunnel"
 import { ServiceConfig } from "../../services/service-config"
-import { isLoopback, serverURLs } from "../../services/service-urls"
 
 export default Runtime.handler(
   Commands.commands.pair,
@@ -27,29 +27,16 @@ export default Runtime.handler(
     }
     const endpoint = yield* Service.ensure(yield* ServiceConfig.options())
     const client = OpenCode.make({ baseUrl: endpoint.url, headers: Service.headers(endpoint) })
-    const urls = yield* pairingURLs(client, input)
+    const target = yield* pairingTarget(client, input)
     const pairing = yield* Effect.tryPromise(() => client.server.pair())
-    const links = urls.map((url) => new URL(`/auth/connect/${pairing.code}`, url).href)
-    // Loopback URLs are useless to the scanning device, so the QR code only carries reachable addresses.
-    const remote = urls.filter((url) => !isLoopback(new URL(url).hostname))
+    const links = target.urls.map((url) => new URL(`/auth/connect/${pairing.code}`, url).href)
     process.stdout.write(
       [
         "",
         `  Open a link to connect. Links work once and expire in ${Math.round(pairing.expires_in / 60)} minutes.`,
         "",
         ...(links.length ? links.map((link) => `  ${link}`) : ["  (no server URLs)"]),
-        ...(remote.length
-          ? [
-              "",
-              // renderUnicodeCompact separates rows with "\n" on every platform, so splitting on EOL ("\r\n" on Windows) indents only the first row.
-              renderUnicodeCompact(JSON.stringify({ code: pairing.code, urls: remote }), {
-                border: 2,
-              })
-                .split("\n")
-                .map((line) => "  " + line)
-                .join(EOL),
-            ]
-          : []),
+        ...qrLines(pairing.code, target.urls, target.hostname),
         "",
       ].join(EOL) + EOL,
     )
@@ -69,6 +56,22 @@ export default Runtime.handler(
     )
   }),
 )
+
+// The QR code carries only addresses the scanning device can reach, as many as a scannable code holds. With none
+// that fit, the printed links still work.
+export function qrLines(code: string, urls: readonly string[], name?: string) {
+  if (reachableURLs(urls).length === 0) return []
+  const link = pairingQRLink({ code, urls, name })
+  if (link === undefined) return ["", "  The addresses are too long for a QR code; open a link instead."]
+  return [
+    "",
+    // renderUnicodeCompact separates rows with "\n" on every platform, so splitting on EOL ("\r\n" on Windows) indents only the first row.
+    renderUnicodeCompact(link, { border: 2 })
+      .split("\n")
+      .map((line) => "  " + line)
+      .join(EOL),
+  ]
+}
 
 export const remoteWarning = [
   "This will expose your OpenCode server to the internet.",
@@ -116,23 +119,25 @@ export const remoteConsent = Effect.fn("cli.pair.remote-consent")(function* (
   return true
 })
 
-const pairingURLs = Effect.fnUntraced(function* (
+const pairingTarget = Effect.fnUntraced(function* (
   client: ReturnType<typeof OpenCode.make>,
   input: Runtime.Input<typeof Commands.commands.pair>,
 ) {
-  if (input.remote) return [yield* remoteURL(client)]
-  return yield* serverURLs(client, input.url)
+  if (input.remote) return yield* remoteTarget(client)
+  if (Option.isSome(input.url)) return { urls: [input.url.value], hostname: undefined }
+  const info = yield* Effect.tryPromise(() => client.server.info())
+  return { urls: info.urls, hostname: info.hostname }
 })
 
 // The service attaches the tunnel in the background, so wait for its URL to appear in server info.
-const remoteURL = Effect.fnUntraced(function* (client: ReturnType<typeof OpenCode.make>) {
+const remoteTarget = Effect.fnUntraced(function* (client: ReturnType<typeof OpenCode.make>) {
   const tunnelURL = Effect.gen(function* () {
     const route = (yield* ServiceConfig.read()).remote?.route
     const hostname = route === undefined ? undefined : yield* RemoteTunnel.hostname(route)
     const info = yield* Effect.tryPromise(() => client.server.info())
     const url = info.urls.find((candidate) => hostname !== undefined && new URL(candidate).hostname === hostname)
     if (url === undefined) return yield* Effect.fail(new Error("Remote tunnel is not ready"))
-    return url
+    return { urls: [url], hostname: info.hostname }
   })
   return yield* tunnelURL.pipe(
     Effect.retry({ schedule: Schedule.spaced("1 second") }),

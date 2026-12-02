@@ -1,5 +1,6 @@
 import { Button } from "@opencode/ui/button"
 import { useDialog } from "@opencode/ui/context/dialog"
+import { pairPageLink } from "@opencode/util/pairing-link"
 import { createEffect, createSignal, onMount, Show, type ComponentProps } from "solid-js"
 import type { ServerConnection } from "@/runtime/server/registry"
 import { createServerConnectController, type ServerConnectControllerOptions } from "./controller"
@@ -199,7 +200,7 @@ function CameraPreview(props: ComponentProps<typeof PairingScanner> & { scene: C
 
           if (props.scene === "decode") failed()
 
-          if (props.scene === "expired") read(JSON.stringify({ code: "expired", urls: [address] }))
+          if (props.scene === "expired") read(pairPageLink({ code: "expired", urls: [address] }))
 
           if (props.scene === "redeeming" || props.scene === "timeout") read(`${address}/auth/connect/pending`)
         })
@@ -213,7 +214,7 @@ function CameraPreview(props: ComponentProps<typeof PairingScanner> & { scene: C
     <>
       <PairingScanner {...props} camera={camera} />
       <Show when={props.scene !== "opening" && props.scene !== "denied" && props.scene !== "redeeming"}>
-        <Button variant="neutral" onClick={() => detect?.(JSON.stringify({ code: "example", urls: [address] }))}>
+        <Button variant="neutral" onClick={() => detect?.(pairPageLink({ code: "example", urls: [address] }))}>
           Read fixture QR code
         </Button>
       </Show>

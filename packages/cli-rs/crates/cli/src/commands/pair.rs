@@ -1,12 +1,12 @@
 //! One-time pairing links. Remote pairing enables the tunnel before requesting its URL.
 
-use std::net::Ipv4Addr;
 use std::time::Duration;
 
 use opencode_api::client::Client;
 use opencode_local::service_config::Info;
 use opencode_service::delegate;
 use opencode_service::ts_command::TsCommand;
+use opencode_ui::pairing_link::{pairing_qr_link, reachable_urls};
 use opencode_ui::qr;
 use opencode_util::{bail, err, error};
 
@@ -49,12 +49,18 @@ async fn pair(local: &Local, args: &PairArgs) -> error::Result<()> {
     let found = local.ensure().await?;
     let endpoint = found.service.endpoint;
     let client = endpoint.client(local.transport())?;
-    let urls = match args.remote {
-        true => vec![remote_url(local, &client).await?],
-        false => server_urls(&client, args.url.as_deref()).await?,
+    let (urls, hostname) = match args.remote {
+        true => remote_target(local, &client).await?,
+        false => match args.url.as_deref() {
+            Some(url) => (vec![url.to_owned()], None),
+            None => {
+                let info = client.server_info().await?;
+                (info.urls, info.hostname)
+            }
+        },
     };
     let pairing = client.server_pair().await?;
-    print(&links(&urls, &pairing.code, pairing.expires_in))?;
+    print(&links(&urls, &pairing.code, pairing.expires_in, hostname.as_deref()))?;
     if args.remote || args.url.is_some() {
         return Ok(());
     }
@@ -73,7 +79,7 @@ pub(crate) async fn server_urls(client: &Client, url: Option<&str>) -> error::Re
 }
 
 /// The links, and a QR code of the reachable ones, as TS prints them to stdout.
-fn links(urls: &[String], code: &str, expires_in: i64) -> String {
+fn links(urls: &[String], code: &str, expires_in: i64, name: Option<&str>) -> String {
     let links: Vec<String> = urls
         .iter()
         .map(|url| {
@@ -82,11 +88,6 @@ fn links(urls: &[String], code: &str, expires_in: i64) -> String {
                 .and_then(|base| opencode_api::js::join_url(&base, &format!("/auth/connect/{code}")))
                 .map_or_else(|_| format!("{url}/auth/connect/{code}"), String::from)
         })
-        .collect();
-    // Loopback URLs are useless to the scanning device, so the QR code only carries reachable addresses.
-    let remote: Vec<&String> = urls
-        .iter()
-        .filter(|url| !opencode_api::js::parse_url(url).is_ok_and(|url| is_loopback(url.host_str().unwrap_or(""))))
         .collect();
     let mut lines = vec![
         String::new(),
@@ -100,19 +101,22 @@ fn links(urls: &[String], code: &str, expires_in: i64) -> String {
         lines.push("  (no server URLs)".into());
     }
     lines.extend(links.iter().map(|link| format!("  {link}")));
-    if !remote.is_empty() {
-        let payload = serde_json::json!({ "code": code, "urls": remote }).to_string();
-        lines.push(String::new());
-        lines.push(
-            qr::render_unicode_compact(&payload, 2)
-                .split('\n')
-                .map(|line| format!("  {line}"))
-                .collect::<Vec<_>>()
-                .join("\n"),
-        );
-    }
+    lines.extend(qr_lines(code, urls, name));
     lines.push(String::new());
     lines.join("\n") + "\n"
+}
+
+fn qr_lines(code: &str, urls: &[String], name: Option<&str>) -> Vec<String> {
+    if reachable_urls(urls).is_empty() {
+        return Vec::new();
+    }
+    let Some(link) = pairing_qr_link(code, urls, name) else {
+        return vec![String::new(), "  The addresses are too long for a QR code; open a link instead.".into()];
+    };
+    vec![
+        String::new(),
+        qr::render_unicode_compact(&link, 2).split('\n').map(|line| format!("  {line}")).collect::<Vec<_>>().join("\n"),
+    ]
 }
 
 /// The SSH port-forwarding hint for a service on a loopback address, for stderr.
@@ -135,13 +139,6 @@ fn ssh_hint(endpoint: &str) -> Option<String> {
         .join("\n")
             + "\n",
     )
-}
-
-pub(crate) fn is_loopback(hostname: &str) -> bool {
-    let normalized = hostname.strip_suffix('.').unwrap_or(hostname);
-    matches!(normalized, "localhost" | "::1" | "[::1]")
-        || normalized.ends_with(".localhost")
-        || normalized.parse::<Ipv4Addr>().is_ok_and(|ip| ip.is_loopback())
 }
 
 /// `remoteConsent`: remote access is explained and accepted only the first time it is turned on. Returns
@@ -174,19 +171,21 @@ fn consent(local: &Local, config: &Info, yes: bool) -> error::Result<bool> {
 
 /// Tunnel attachment runs in the background. Poll `/api/info` until it is ready; get the route from this channel's
 /// service config.
-async fn remote_url(local: &Local, client: &Client) -> error::Result<String> {
-    let attempt = async || -> Option<String> {
+async fn remote_target(local: &Local, client: &Client) -> error::Result<(Vec<String>, Option<String>)> {
+    let attempt = async || -> Option<(Vec<String>, Option<String>)> {
         let route = local.config().read().ok()?.remote?.route;
         let hostname = delegate::tunnel_hostname(&local.paths, &route).ok()??;
         let info = client.server_info().await.ok()?;
-        info.urls.into_iter().find(|candidate| {
+        let server_hostname = info.hostname;
+        let url = info.urls.into_iter().find(|candidate| {
             opencode_api::js::parse_url(candidate).is_ok_and(|url| url.host_str() == Some(hostname.as_str()))
-        })
+        })?;
+        Some((vec![url], server_hostname))
     };
     let poll = async {
         loop {
-            if let Some(url) = attempt().await {
-                return url;
+            if let Some(target) = attempt().await {
+                return target;
             }
             tokio::time::sleep(Duration::from_secs(1)).await;
         }
@@ -206,16 +205,21 @@ mod tests {
 
     #[test]
     fn links_follow_the_server_urls() {
-        let text = links(&["http://127.0.0.1:4096".into(), "http://[::1]:4096/".into()], "abc", 600);
+        let text = links(&["http://127.0.0.1:4096".into(), "http://[::1]:4096/".into()], "abc", 600, None);
         assert_eq!(
             text,
             "\n  Open a link to connect. Links work once and expire in 10 minutes.\n\n  http://127.0.0.1:4096/auth/connect/abc\n  http://[::1]:4096/auth/connect/abc\n\n"
         );
-        assert!(links(&[], "abc", 90).contains("expire in 2 minutes.\n\n  (no server URLs)\n"));
-        let remote = links(&["https://x.example/base".into()], "abc", 600);
+        assert!(links(&[], "abc", 90, None).contains("expire in 2 minutes.\n\n  (no server URLs)\n"));
+        let remote = links(&["https://x.example/base".into()], "abc", 600, Some("Workstation"));
         assert!(remote.contains("  https://x.example/auth/connect/abc\n\n  ████"));
-        assert!(!links(&["http://localhost.:4096".into()], "abc", 600).contains("████"));
-        assert!(links(&["https://127.example.com".into()], "abc", 600).contains("████"));
+        assert!(!links(&["http://localhost.:4096".into()], "abc", 600, None).contains("████"));
+        assert!(links(&["https://127.example.com".into()], "abc", 600, None).contains("████"));
+        let long = format!("http://{}.example:4096", "a".repeat(400));
+        assert!(
+            links(&[long], "abc", 600, None)
+                .contains("  The addresses are too long for a QR code; open a link instead.\n")
+        );
     }
 
     /// machine.test.ts "machine reach".
@@ -231,7 +235,7 @@ mod tests {
             ("[::1]", true),
             ("example.com", false),
         ] {
-            assert_eq!(is_loopback(hostname), expected, "{hostname}");
+            assert_eq!(opencode_ui::pairing_link::is_loopback_host(hostname), expected, "{hostname}");
         }
     }
 
@@ -239,7 +243,7 @@ mod tests {
     fn server_urls_with_non_ascii_hosts_do_not_panic() {
         let url = "https://Bücher.example";
         assert!(matches!(opencode_api::js::parse_url(url), Err(opencode_api::js::UrlError::NonAsciiHost(_))));
-        assert!(links(&[url.into()], "abc", 600).contains("  https://Bücher.example/auth/connect/abc\n\n  ████"));
+        assert!(links(&[url.into()], "abc", 600, None).contains("  https://Bücher.example/auth/connect/abc\n"));
         assert_eq!(ssh_hint(url), None);
     }
 }

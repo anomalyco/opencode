@@ -90,7 +90,7 @@ export type ServerConnectEvent =
   | { readonly type: "camera.timed-out"; readonly attempt: number }
   | { readonly type: "scan.started" }
   | { readonly type: "scan.cancelled" }
-  | { readonly type: "scan.completed"; readonly link: string }
+  | { readonly type: "scan.completed"; readonly link: string; readonly name?: string }
   | { readonly type: "submitted" }
   | { readonly type: "submit.succeeded"; readonly attempt: number; readonly http: ServerConnection.HttpBase }
   | { readonly type: "submit.failed"; readonly attempt: number; readonly error: ServerConnectError }
@@ -172,7 +172,13 @@ export function transitionServerConnect(state: ServerConnectState, event: Server
       }
     }
 
-    if (event.type === "scan.completed") return submit(state, { ...state.draft, method: "link", link: event.link })
+    if (event.type === "scan.completed")
+      return submit(state, {
+        ...state.draft,
+        method: "link",
+        link: event.link,
+        name: state.draft.name.trim() ? state.draft.name : (event.name ?? ""),
+      })
 
     return same
   }

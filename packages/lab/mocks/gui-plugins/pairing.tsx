@@ -57,7 +57,7 @@ export function pairingRemote(input: {
     client: {
       server: {
         info: async () => {
-          const urls = ["http://localhost.invalid"]
+          const urls = ["http://loopback.localhost"]
 
           if (state.enabled && state.tunnelPolls === 0) urls.push("https://pairing.invalid")
           if (state.tunnelPolls > 0) state.tunnelPolls -= 1

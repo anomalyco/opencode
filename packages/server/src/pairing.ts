@@ -1,5 +1,7 @@
 export * as ServerPairing from "./pairing"
 
+import { Bus } from "@opencode/core/bus"
+import { ServerEvent } from "@opencode/schema/server-event"
 import { Cache, Context, Duration, Effect, Layer } from "effect"
 import { makeGlobalNode } from "@opencode/util/effect/app-node"
 import { randomBytes } from "node:crypto"
@@ -19,6 +21,7 @@ const noLookup = () => Effect.die(new Error("ServerPairing cache must be used vi
 const layer = Layer.effect(
   Service,
   Effect.gen(function* () {
+    const bus = yield* Bus.Service
     const cache = yield* Cache.make<string, true>({ capacity: 1_000, lookup: noLookup, timeToLive: TTL })
     return Service.of({
       issue: Effect.fn("ServerPairing.issue")(function* () {
@@ -27,10 +30,12 @@ const layer = Layer.effect(
         return { code, expires_in: Duration.toSeconds(TTL) }
       }),
       consume: Effect.fn("ServerPairing.consume")(function* (code) {
-        return yield* Cache.invalidateWhen(cache, code, () => true)
+        const redeemed = yield* Cache.invalidateWhen(cache, code, () => true)
+        if (redeemed) yield* bus.publish(ServerEvent.Paired, {})
+        return redeemed
       }),
     })
   }),
 )
 
-export const node = makeGlobalNode({ service: Service, layer, deps: [] })
+export const node = makeGlobalNode({ service: Service, layer, deps: [Bus.node] })

@@ -50,7 +50,12 @@ let servers: unknown[] = SERVERS
 const PLUGINS = [
   {
     id: "team.plugins",
-    source: { type: "package", target: "git+ssh://git@github.com/example/team-plugins.git", version: "dadba13", outdated: true },
+    source: {
+      type: "package",
+      target: "git+ssh://git@github.com/example/team-plugins.git",
+      version: "dadba13",
+      outdated: true,
+    },
     features: { server: true },
     state: { status: "active" },
   },
@@ -61,7 +66,12 @@ const PLUGINS = [
     state: { status: "failed", error: "Cannot find module 'zod' from audit.ts", ref: "err_audit" },
   },
   { id: "opencode.core", source: { type: "builtin" }, features: { server: true }, state: { status: "active" } },
-  { id: "theme.pack", source: { type: "package", target: "theme-pack" }, features: { tui: true }, state: { status: "active" } },
+  {
+    id: "theme.pack",
+    source: { type: "package", target: "theme-pack" },
+    features: { tui: true },
+    state: { status: "active" },
+  },
 ]
 
 // The Rust built-ins (crates/tui/src/plugins/host.rs) and the plugin crates/tui/tests/all/system.rs adds.
@@ -89,10 +99,12 @@ const INFO = {
   paths: { tmp: "/tmp" },
 }
 let pairFails = false
+let pairLoopback = false
 
 const calls = createFetch((url) => {
   if (url.pathname === "/api/location") return json(location)
-  if (url.pathname === "/api/info") return json(INFO)
+  if (url.pathname === "/api/info")
+    return json(pairLoopback ? { ...INFO, urls: ["http://127.0.0.1:4096/", "http://[::1]:4096/"] } : INFO)
   if (url.pathname === "/api/pair")
     return pairFails
       ? json({ _tag: "ServiceUnavailable", message: "Pairing is disabled" }, { status: 503 })
@@ -190,11 +202,14 @@ servers = []
 await render("E.18b/status-empty", status, (f) => f.includes("No MCP servers"), { mcp: true })
 servers = SERVERS
 
-// Pair: side by side from 96 columns and 36 rows, else stacked in a scroll box.
+// Pair: side by side from 96 columns when the QR code fits beside the links, else stacked in a scroll box.
 const pair = () => <DialogPair />
 const paired = (f: string) => f.includes("expire in")
 await render("E.18b/pair", pair, paired, { width: 100, height: 40 })
 await render("E.18b/pair-narrow", pair, paired, { width: 80, height: 30 })
+pairLoopback = true
+await render("E.18b/pair-loopback", pair, paired, { width: 100, height: 40 })
+pairLoopback = false
 pairFails = true
 await render("E.18b/pair-error", pair, (f) => f.includes("Could not load"), { width: 100, height: 40 })
 pairFails = false

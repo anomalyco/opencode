@@ -44,7 +44,7 @@ export type ScannerEvent =
   | { readonly type: "code.detected"; readonly data: string }
   /** The decoder failed on a frame for a reason other than finding no code. */
   | { readonly type: "decode.failed" }
-  | { readonly type: "redeem.succeeded"; readonly attempt: number; readonly link: string }
+  | { readonly type: "redeem.succeeded"; readonly attempt: number; readonly link: string; readonly name?: string }
   | { readonly type: "redeem.failed"; readonly attempt: number; readonly error: ScannerScanError }
   | { readonly type: "redeem.timed-out"; readonly attempt: number }
   | { readonly type: "cooldown.expired"; readonly code: string; readonly attempt: number }
@@ -57,7 +57,7 @@ export type ScannerEffect =
   | { readonly type: "cooldown.start"; readonly code: string; readonly attempt: number; readonly delayMs: number }
   | { readonly type: "cooldown.clear" }
   | { readonly type: "scanner.stop" }
-  | { readonly type: "complete"; readonly link: string }
+  | { readonly type: "complete"; readonly link: string; readonly name?: string }
 
 export type ScannerTransition = { readonly state: ScannerState; readonly effects: readonly ScannerEffect[] }
 
@@ -122,16 +122,17 @@ export function transitionScanner(state: ScannerState, event: ScannerEvent): Sca
 
   if (!("attempt" in event) || event.attempt !== state.attempt) return { state, effects: NONE }
 
-  if (event.type === "redeem.succeeded")
+  if (event.type === "redeem.succeeded") {
+    const complete: ScannerEffect =
+      event.name === undefined
+        ? { type: "complete", link: event.link }
+        : { type: "complete", link: event.link, name: event.name }
+
     return {
       state: { status: "done" },
-      effects: [
-        { type: "redeem.timer.stop" },
-        { type: "cooldown.clear" },
-        { type: "scanner.stop" },
-        { type: "complete", link: event.link },
-      ],
+      effects: [{ type: "redeem.timer.stop" }, { type: "cooldown.clear" }, { type: "scanner.stop" }, complete],
     }
+  }
 
   if (event.type !== "redeem.failed" && event.type !== "redeem.timed-out") return { state, effects: NONE }
 
