@@ -27,6 +27,8 @@ pub struct Goal {
     pub status: Status,
     #[serde(default)]
     pub reason: Option<String>,
+    #[serde(default)]
+    pub queue: Vec<String>,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
@@ -225,12 +227,13 @@ fn color(goal: &Goal) -> &'static str {
     }
 }
 
-fn label(goal: &Goal) -> &'static str {
-    match goal.status {
+fn label(goal: &Goal) -> String {
+    let label = match goal.status {
         Status::Paused => "goal paused",
         Status::Complete => "goal met",
         Status::Active => "goal",
-    }
+    };
+    if goal.queue.is_empty() { label.to_owned() } else { format!("{label} +{}", goal.queue.len()) }
 }
 
 pub fn status(session: &str, goal: &Goal) -> abi::v2::Node {
@@ -274,6 +277,12 @@ fn panel(session: &str, goal: &Goal) -> Panel {
     let mut details = vec![Node::text([Span::new(format!("◎ {state}"))]).fg(color(goal)).wrap(Wrap::None)];
     if let Some(reason) = &goal.reason {
         details.push(Node::text([Span::new(reason.clone())]).fg("text.muted"));
+    }
+    if !goal.queue.is_empty() {
+        details.push(Node::text([Span::new("Queued next")]).fg("text.muted"));
+        goal.queue.iter().for_each(|objective| {
+            details.push(Node::text([Span::new(format!("• {objective}"))]).fg("text.muted"));
+        });
     }
     Panel::new(
         PANEL.to_owned(),

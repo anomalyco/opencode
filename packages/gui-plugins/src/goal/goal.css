@@ -41,3 +41,23 @@
     color: var(--v2-state-fg-success);
   }
 }
+
+[data-slot="goal-queue"] {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+
+  [data-slot="goal-queue-title"] {
+    font-size: 12px;
+    line-height: 18px;
+    color: var(--v2-text-text-muted);
+  }
+
+  ol {
+    margin: 0;
+    padding-inline-start: 18px;
+    color: var(--v2-text-text-muted);
+    font-size: 13px;
+    white-space: pre-wrap;
+  }
+}

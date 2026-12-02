@@ -1,4 +1,4 @@
-import { createSignal, Match, onCleanup, Show, Switch, untrack } from "solid-js"
+import { createSignal, For, Match, onCleanup, Show, Switch, untrack } from "solid-js"
 import { ComposerPill, createKeyed, Style, type ComposerPillProps, type Plugin } from "@opencode/plugin/gui"
 import { Goal } from "@opencode/schema/goal"
 import { Button } from "@opencode/ui/button"
@@ -209,8 +209,13 @@ const setup: Plugin.Setup<typeof GoalDefinition> = (ctx) => {
       if (!current) return
 
       const view = status[current.status]
+      const queued = current.queue?.length ?? 0
 
-      return { label: ctx.t(view.label), icon: view.icon, tone: view.tone }
+      return {
+        label: queued > 0 ? `${ctx.t(view.label)} +${queued}` : ctx.t(view.label),
+        icon: view.icon,
+        tone: view.tone,
+      }
     },
     menu: (input) => {
       const busy = () => selectGoalBusy(goalState(), input.session.key)
@@ -227,6 +232,14 @@ const setup: Plugin.Setup<typeof GoalDefinition> = (ctx) => {
               <p dir="auto" data-slot="goal-objective" data-scrollable>
                 {current().objective}
               </p>
+              <Show when={current().queue?.length}>
+                <div data-slot="goal-queue">
+                  <span data-slot="goal-queue-title">{ctx.t("queued")}</span>
+                  <ol>
+                    <For each={current().queue}>{(objective) => <li>{objective}</li>}</For>
+                  </ol>
+                </div>
+              </Show>
               {/* Until the goal has a reason, the status is the pill's alone. */}
               <Show when={current().reason}>
                 {(reason) => (

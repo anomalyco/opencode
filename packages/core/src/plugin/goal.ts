@@ -83,6 +83,46 @@ export const Plugin = define({
         Effect.flatMap((goal) => (goal?.status === "active" ? settle(sessionID, goal, "paused", reason) : Effect.void)),
       )
 
+    // A new goal starts at round 0 with its own budget; `queue` holds the objectives still waiting behind it.
+    const start = (objective: string, queue: ReadonlyArray<string>, updatedAt: number): State => ({
+      id: crypto.randomUUID(),
+      objective,
+      status: "active",
+      rounds: 0,
+      maxRounds: MAX_ROUNDS,
+      boot: boot(),
+      updatedAt,
+      ...(queue.length > 0 ? { queue } : {}),
+    })
+
+    // Timelines show a described synthetic message as one notice row instead of the whole kickoff.
+    const kickoff = (goal: State, previous?: string) => ({
+      text: render(KICKOFF, {
+        objective: escape(goal.objective),
+        previous: previous === undefined ? "" : `The previous goal was met: ${previous}\n`,
+      }),
+      description: `Goal: ${truncate(goal.objective, 120)}`,
+      metadata: { source: "goal", goalID: goal.id },
+    })
+
+    // Once a goal is met, the next queued objective takes its place without ending the execution.
+    const finish = Effect.fn("GoalPlugin.finish")(function* (sessionID: Session.ID, goal: State, reason: string) {
+      const [next, ...rest] = goal.queue ?? []
+      if (next === undefined) return yield* settle(sessionID, goal, "complete", reason)
+      const completed: State = {
+        ...goal,
+        status: "complete",
+        reason,
+        queue: rest,
+        updatedAt: yield* Clock.currentTimeMillis,
+      }
+      if (!(yield* replace(sessionID, goal, completed))) return
+      const started = start(next, rest, yield* Clock.currentTimeMillis)
+      // The user may have paused, cleared or replaced the goal while the completed state was written.
+      if (!(yield* replace(sessionID, completed, started))) return
+      yield* ctx.session.synthetic({ sessionID, ...kickoff(started, reason) })
+    })
+
     // One compaction per round when the reviewer's request is too large; a second overflow pauses instead. An entry
     // lives only until the reviewer answers or the goal pauses.
     const compacted = new Map<Session.ID, string>()
@@ -91,13 +131,13 @@ export const Plugin = define({
     // for example after a compaction, the round counts as progress.
     const usedTools = Effect.fn("GoalPlugin.usedTools")(function* (sessionID: Session.ID, goalID: string) {
       const messages = yield* ctx.session.context({ sessionID })
-      const start = messages.findLastIndex(
+      const begin = messages.findLastIndex(
         (message) => (message.type === "synthetic" || message.type === "user") && message.metadata?.goalID === goalID,
       )
       return (
-        start === -1 ||
+        begin === -1 ||
         messages
-          .slice(start + 1)
+          .slice(begin + 1)
           .some((message) => message.type === "assistant" && message.content.some((part) => part.type === "tool"))
       )
     })
@@ -183,7 +223,7 @@ export const Plugin = define({
       if (verdict === undefined)
         return yield* settle(sessionID, latest, "paused", "The goal reviewer gave no usable verdict")
       if (verdict.verdict === "wait") return
-      if (verdict.verdict === "done") return yield* settle(sessionID, latest, "complete", verdict.reason)
+      if (verdict.verdict === "done") return yield* finish(sessionID, latest, verdict.reason)
       if (verdict.verdict !== "continue") return yield* settle(sessionID, latest, "paused", verdict.reason)
 
       const stalled = sameReason(latest.reason, verdict.reason) || !(yield* usedTools(sessionID, latest.id))
@@ -348,7 +388,7 @@ export const Plugin = define({
     yield* ctx.command.transform((editor) => {
       editor.add({
         name: "goal",
-        description: "keep working until an objective is met [pause|resume|clear]",
+        description: "keep working until an objective is met, then start the next [pause|resume|clear]",
         execute: (input) =>
           Effect.gen(function* () {
             const text = unquote(input.prompt.text.trim())
@@ -377,6 +417,7 @@ export const Plugin = define({
                 maxRounds: goal.maxRounds,
                 boot: boot(),
                 updatedAt: yield* Clock.currentTimeMillis,
+                ...(goal.queue && goal.queue.length > 0 ? { queue: goal.queue } : {}),
               }
               yield* write(input.sessionID, resumed)
               return yield* ctx.session.synthetic({
@@ -394,15 +435,16 @@ export const Plugin = define({
               return yield* Effect.fail(
                 new Error(`A goal objective is limited to ${MAX_OBJECTIVE} characters (got ${text.length}).`),
               )
-            const created: State = {
-              id: crypto.randomUUID(),
-              objective: text,
-              status: "active",
-              rounds: 0,
-              maxRounds: MAX_ROUNDS,
-              boot: boot(),
-              updatedAt: yield* Clock.currentTimeMillis,
+            // A goal that is still running or paused keeps its place, and the objective starts once it is met.
+            if (goal && goal.status !== "complete") {
+              yield* write(input.sessionID, {
+                ...goal,
+                queue: [...(goal.queue ?? []), text],
+                updatedAt: yield* Clock.currentTimeMillis,
+              })
+              return
             }
+            const created = start(text, [], yield* Clock.currentTimeMillis)
             yield* write(input.sessionID, created)
             const session = yield* ctx.session.get({ sessionID: input.sessionID })
             // Titles come from the first user message, and a notice kickoff is not one, so name the Session here.
@@ -413,26 +455,23 @@ export const Plugin = define({
               })
             )
               yield* ctx.session.update({ sessionID: input.sessionID, title: truncate(text, 60) })
-            const kickoff = render(KICKOFF, { objective: escape(text) })
-            const metadata = { source: "goal", goalID: created.id }
             const attached = [input.prompt.files, input.prompt.agents, input.prompt.skills].some(
               (items) => items !== undefined && items.length > 0,
             )
             // Timelines show a described synthetic message as one notice row instead of the whole kickoff. Only a
             // prompt can carry attachments, so those still go through as the user's message.
+            const notice = kickoff(created)
             if (attached)
               return yield* ctx.session.prompt({
                 ...input.prompt,
                 sessionID: input.sessionID,
-                text: kickoff,
-                metadata,
+                text: notice.text,
+                metadata: notice.metadata,
                 delivery: input.delivery,
               })
             yield* ctx.session.synthetic({
               sessionID: input.sessionID,
-              text: kickoff,
-              description: `Goal: ${truncate(text, 120)}`,
-              metadata,
+              ...notice,
               delivery: input.delivery,
             })
           }).pipe(Effect.asVoid),
@@ -464,7 +503,11 @@ function sameReason(previous: string | undefined, next: string) {
 
 function describe(goal: State) {
   const status = goal.status === "active" ? "Goal active" : goal.status === "paused" ? "Goal paused" : "Goal achieved"
-  return [`${status}: ${goal.objective}`, goal.reason].filter(Boolean).join("\n")
+  const queued =
+    goal.queue === undefined || goal.queue.length === 0
+      ? undefined
+      : `${goal.queue.length} more ${goal.queue.length === 1 ? "goal" : "goals"} queued`
+  return [`${status}: ${goal.objective}`, goal.reason, queued].filter(Boolean).join("\n")
 }
 
 // Reviewers sometimes wrap the JSON in a code fence or add a sentence around it.

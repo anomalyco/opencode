@@ -2,7 +2,7 @@ import type { Plugin } from "@opencode/plugin/tui"
 import { Goal } from "@opencode/schema/goal"
 import type { ScrollBoxRenderable } from "@opentui/core"
 import { useTerminalDimensions } from "@opentui/solid"
-import { createEffect, createMemo, createSignal, on, onCleanup, Show, type Accessor } from "solid-js"
+import { createEffect, createMemo, createSignal, For, on, onCleanup, Show, type Accessor } from "solid-js"
 import { useConfig } from "../../config"
 import { Keymap } from "../../context/keymap"
 import { useTheme } from "../../context/theme"
@@ -58,9 +58,9 @@ function goalColor(theme: Plugin.Context["theme"], goal: Goal.State) {
 }
 
 function goalLabel(goal: Goal.State) {
-  if (goal.status === "paused") return "goal paused"
-  if (goal.status === "complete") return "goal met"
-  return "goal"
+  const label = goal.status === "paused" ? "goal paused" : goal.status === "complete" ? "goal met" : "goal"
+  const queued = goal.queue?.length ?? 0
+  return queued > 0 ? `${label} +${queued}` : label
 }
 
 /**
@@ -127,6 +127,7 @@ export function GoalDialog(props: {
   )
   const [scroll, setScroll] = createSignal<ScrollBoxRenderable>()
   const goal = props.goal
+  const queued = createMemo(() => goal()?.queue ?? [])
   const run = (text: "pause" | "resume" | "clear") => {
     if (text === "clear") props.context.ui.dialog.clear()
     void props.context.client.session.command({ sessionID: props.sessionID, name: "goal", text }).catch((error) =>
@@ -202,6 +203,14 @@ export function GoalDialog(props: {
                 </text>
                 <Show when={current().reason}>{(reason) => <text fg={theme.text.muted}>{reason()}</text>}</Show>
               </box>
+              <Show when={queued().length > 0}>
+                <box>
+                  <text fg={theme.text.muted} wrapMode="none">
+                    {queued().length} queued
+                  </text>
+                  <For each={queued()}>{(objective) => <text fg={theme.text.muted}>• {objective}</text>}</For>
+                </box>
+              </Show>
             </box>
           </scrollbox>
         </DialogLayout>

@@ -528,6 +528,72 @@ describe("goal plugin", () => {
       expect(yield* goal(session.id)).toBeUndefined()
     }),
   )
+
+  it.live("queues a new goal and starts it once the current one is met", () =>
+    Effect.gen(function* () {
+      const session = yield* project()
+      const sessions = yield* Session.Service
+      const verdicts = reviewer(
+        '{"verdict":"continue","reason":"The first goal is not done."}',
+        '{"verdict":"done","reason":"The first goal is done."}',
+        '{"verdict":"done","reason":"The second goal is done."}',
+      )
+      yield* serve(verdicts.respond)
+
+      yield* sessions.command({ sessionID: session.id, command: "goal", text: "First goal" })
+      yield* sessions.command({ sessionID: session.id, command: "goal", text: "Second goal" })
+      yield* sessions.wait(session.id)
+
+      expect(verdicts.asked()).toBe(3)
+      expect(yield* goal(session.id)).toMatchObject({
+        objective: "Second goal",
+        status: "complete",
+        reason: "The second goal is done.",
+        rounds: 0,
+      })
+      const notices = (yield* sessions.messages({ sessionID: session.id, order: "asc" })).filter(
+        (message) => message.type === "synthetic",
+      )
+      // The queued objective gets its own kickoff notice once the first one is met.
+      expect(notices.map((message) => message.type === "synthetic" && message.description)).toEqual([
+        "Goal: First goal",
+        undefined,
+        "Goal: Second goal",
+      ])
+      const second = notices.at(-1)
+      expect(second?.type === "synthetic" && second.text).toContain("The previous goal was met: The first goal is done.")
+    }),
+  )
+
+  it.live("keeps queued goals when a paused goal resumes", () =>
+    Effect.gen(function* () {
+      const session = yield* project()
+      const sessions = yield* Session.Service
+      const verdicts = reviewer(
+        '{"verdict":"paused","reason":"The user asked to stop for now."}',
+        '{"verdict":"done","reason":"The first goal is done."}',
+        '{"verdict":"done","reason":"The second goal is done."}',
+      )
+      yield* serve(verdicts.respond)
+
+      yield* sessions.command({ sessionID: session.id, command: "goal", text: "First goal" })
+      yield* sessions.wait(session.id)
+      expect(yield* goal(session.id)).toMatchObject({ status: "paused", objective: "First goal" })
+
+      yield* sessions.command({ sessionID: session.id, command: "goal", text: "Second goal" })
+      expect(yield* goal(session.id)).toMatchObject({ status: "paused", queue: ["Second goal"] })
+
+      yield* sessions.command({ sessionID: session.id, command: "goal", text: "resume" })
+      yield* sessions.wait(session.id)
+
+      expect(verdicts.asked()).toBe(3)
+      expect(yield* goal(session.id)).toMatchObject({
+        objective: "Second goal",
+        status: "complete",
+        reason: "The second goal is done.",
+      })
+    }),
+  )
 })
 
 const REVIEW_MARKER = "You are now the reviewer for the session's goal"
