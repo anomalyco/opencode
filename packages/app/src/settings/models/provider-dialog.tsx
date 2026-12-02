@@ -4,22 +4,15 @@ import { Icon } from "@opencode/ui/icon"
 import { IconButton } from "@opencode/ui/icon-button"
 import { Loader } from "@opencode/ui/loader"
 import { TextInput } from "@opencode/ui/text-input"
-import { createMemo, createSignal, For, onCleanup, Show, untrack, type Component } from "solid-js"
+import { createMemo, For, Show, type Component } from "solid-js"
 import { createStore } from "solid-js/store"
 import { useLanguage } from "@/runtime/i18n/language"
 import { useServerSDK } from "@/runtime/server/client"
-import { formatServerError } from "@/runtime/server/errors"
 import { createExtensionLoad } from "@/settings/extension-load"
-import { showToast } from "@/shell/notifications/toast"
 import { ProviderModelIcon } from "@/providers/models/provider-group"
+import type { ConfigEdit } from "./config-edit"
 import type { ConfigModels } from "./config-models"
 import { useModelTests } from "./model-test"
-import {
-  createConfigEditState,
-  transitionConfigEdit,
-  type ConfigEditEffect,
-  type ConfigEditEvent,
-} from "./provider-config-machine"
 import { ModelTestIndicator } from "./test-indicator"
 import "@/settings/settings.css"
 import "@/shell/search-list.css"
@@ -30,7 +23,9 @@ type Provider = { id: string; name: string; canonical?: string }
  * A provider's live model list, as its own API reports it. The list is the provider's, not the catalog's: a model here
  * can be added to the global config, or removed from it, and each model can be tested with a real minimal request.
  */
-export const DialogProviderModels: Component<{ provider: Provider; config: ConfigModels }> = (props) => {
+export const DialogProviderModels: Component<{ provider: Provider; config: ConfigModels; edits: ConfigEdit }> = (
+  props,
+) => {
   const language = useLanguage()
   const sdk = useServerSDK()
   const tests = useModelTests()
@@ -45,40 +40,6 @@ export const DialogProviderModels: Component<{ provider: Provider; config: Confi
     },
   })
 
-  const [edit, setEdit] = createSignal(createConfigEditState())
-
-  const dispatch = (event: ConfigEditEvent) => {
-    const previous = untrack(edit)
-    const result = transitionConfigEdit(previous, event)
-    if (result.state !== previous) setEdit(result.state)
-    result.effects.forEach(run)
-  }
-
-  const run = (effect: ConfigEditEffect) => {
-    const model = effect.edit
-    void sdk.api.experimental.config
-      .update({
-        providers: {
-          [model.providerID]: { models: { [model.modelID]: model.add ? {} : null } },
-        },
-      })
-      .then(
-        () => {
-          dispatch({ type: "edit.settled", attempt: effect.attempt })
-          props.config.reload()
-        },
-        (cause: unknown) => {
-          dispatch({ type: "edit.settled", attempt: effect.attempt })
-          showToast({
-            title: language.t("dialog.providerModels.writeFailed"),
-            description: formatServerError(cause, language.t),
-          })
-        },
-      )
-  }
-
-  onCleanup(() => dispatch({ type: "disposed" }))
-
   const ready = () => live.view().status === "ready" && props.config.status() === "ready"
   const failed = () => live.view().status === "error" || props.config.status() === "error"
 
@@ -90,14 +51,14 @@ export const DialogProviderModels: Component<{ provider: Provider; config: Confi
     return view.value.filter((model) => `${model.id} ${model.name ?? ""}`.toLowerCase().includes(query))
   })
 
-  const writing = () => edit().status === "writing"
+  const writing = () => props.edits.writing()
 
   function remove(modelID: string) {
-    dispatch({ type: "edit.requested", edit: { providerID: props.provider.id, modelID, add: false } })
+    props.edits.remove(props.provider.id, modelID)
   }
 
   function add(modelID: string) {
-    dispatch({ type: "edit.requested", edit: { providerID: props.provider.id, modelID, add: true } })
+    props.edits.add(props.provider.id, modelID)
   }
 
   return (

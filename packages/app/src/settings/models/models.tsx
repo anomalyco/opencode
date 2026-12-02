@@ -29,6 +29,7 @@ import { SettingsSearchEmpty } from "@/settings/search-empty"
 import { SettingsSearchField } from "@/settings/search-field"
 import { settingsScroller } from "@/settings/scroller"
 import { useConfigModels } from "./config-models"
+import { useConfigEdit } from "./config-edit"
 import { useModelTests } from "./model-test"
 import { ProviderActions } from "./provider-actions"
 import { DialogProviderModels } from "./provider-dialog"
@@ -66,6 +67,7 @@ export const SettingsModels: Component<{
   const data = useData()
   const tests = useModelTests()
   const config = useConfigModels()
+  const edits = useConfigEdit(config)
 
   // The flag endpoint is location-scoped and nothing else on this page asks for it, so the tools read it themselves.
   createEffect(() => {
@@ -152,6 +154,17 @@ export const SettingsModels: Component<{
                       onClick={() => tests.run([key])}
                     />
                   </Show>
+                  <Show when={modelTools() && config.models(item.provider.id).has(item.id)}>
+                    <IconButton
+                      variant="ghost-muted"
+                      size="small"
+                      icon={<Icon name="trash" />}
+                      aria-label={language.t("dialog.providerModels.remove", { model: item.name })}
+                      title={language.t("dialog.providerModels.remove", { model: item.name })}
+                      disabled={edits.writing()}
+                      onClick={() => edits.remove(item.provider.id, item.id)}
+                    />
+                  </Show>
                   <div data-model-paint-key={modelPaintKey(key)}>
                     <Switch
                       checked={models.visible(key)}
@@ -183,7 +196,9 @@ export const SettingsModels: Component<{
         provider={provider}
         tests={tests}
         configured={() => config.models(provider.id)}
-        onSettings={() => void dialog.show(() => <DialogProviderModels provider={provider} config={config} />)}
+        onSettings={() =>
+          void dialog.show(() => <DialogProviderModels provider={provider} config={config} edits={edits} />)
+        }
       />
     )
   }
