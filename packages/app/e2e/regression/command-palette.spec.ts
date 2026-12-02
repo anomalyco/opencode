@@ -38,8 +38,8 @@ test("home commands do not wait for session search", async ({ page }) => {
     await route.fallback()
   })
   await input.fill("open settings")
-  await expect(dialog.getByRole("option")).toHaveCount(1)
-  await expect(dialog.getByRole("option", { name: /^Open settings/ })).toHaveAttribute("aria-selected", "true")
+  await expect(dialog.getByRole("option")).toHaveText([/^Open settings/, /^Open settings in new window/])
+  await expect(dialog.getByRole("option").first()).toHaveAttribute("aria-selected", "true")
   await input.press("Enter")
   await expect(page).toHaveURL("/settings")
   await expect(page.getByTestId("settings-screen").getByRole("tab", { name: "Preferences", exact: true })).toBeVisible()
@@ -279,11 +279,14 @@ test("Search commands lists only commands and runs the chosen one", async ({ pag
   const search = page.getByRole("dialog").getByRole("combobox")
   await expect(search).toHaveAttribute("placeholder", "Search commands")
   await expect(search).toBeFocused()
-  await expect(page.getByRole("dialog").getByRole("option", { name: /^Open settings/ })).toBeVisible()
+  await expect(page.getByRole("dialog").getByRole("option", { name: /^Open settings/ }).first()).toBeVisible()
   await search.fill("Palette fixture")
   await expect(page.getByRole("dialog").getByText("No results found", { exact: true })).toBeVisible()
   await search.fill("open settings")
-  await expect(page.getByRole("dialog").getByRole("option")).toHaveCount(1)
+  await expect(page.getByRole("dialog").getByRole("option")).toHaveText([
+    /^Open settings/,
+    /^Open settings in new window/,
+  ])
   await search.press("Enter")
   await expect(page).toHaveURL("/settings")
 })
