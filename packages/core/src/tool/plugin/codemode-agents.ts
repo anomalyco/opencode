@@ -14,7 +14,6 @@ import { Model } from "../../model.js"
 import { Permission } from "../../permission.js"
 import { AbsolutePath } from "../../schema.js"
 import { Session } from "../../session.js"
-import type { SessionMessage } from "../../session/message.js"
 import { SessionSchema } from "../../session/schema.js"
 import { SubagentCompletion } from "../../session/subagent-completion.js"
 import { SubagentDepth } from "../../session/subagent-depth.js"
@@ -99,20 +98,6 @@ export const Plugin = {
     yield* ctx.session.hook("compaction", shape)
     yield* ctx.session.hook("generate", shape)
 
-    // Runs the child until it goes idle, stopping it when the script stops waiting.
-    const drain = (childID: SessionSchema.ID, text: string): Effect.Effect<SessionMessage.Info | undefined, unknown> =>
-      Effect.gen(function* () {
-        yield* sessions.prompt({ sessionID: childID, text, resume: false })
-        yield* sessions.resume(childID).pipe(Effect.onInterrupt(() => sessions.interrupt(childID)))
-        const [last] = yield* sessions.messages({ sessionID: childID, limit: 1, order: "desc", type: "assistant" })
-        if (last?.type === "assistant" && last.error !== undefined)
-          return yield* new CodeModeAgents.CallError({
-            message: `${last.error.message} (session ${childID})`,
-            limit: isLimit(last.error.type),
-          })
-        return last
-      })
-
     const recordedOutput = (childID: SessionSchema.ID, output: CodeModeAgents.Output) =>
       sessions.messages({ sessionID: childID, order: "desc", type: "assistant" }).pipe(
         Effect.map((messages) => {
@@ -128,10 +113,13 @@ export const Plugin = {
         }),
       )
 
-    const agent = Effect.fn("CodeModeAgents.agent")(function* (
+    type Execution = Parameters<CodeModeAgents.Implementation["llm"]>[1]
+
+    // Creates the child and wakes it, then returns the handle a resumed wait reconnects to.
+    const startAgent = Effect.fn("CodeModeAgents.agent.start")(function* (
       input: CodeModeAgents.AgentInput,
-      execution: Parameters<CodeModeAgents.Implementation["agent"]>[1],
-    ): Effect.fn.Return<unknown, unknown> {
+      execution: Execution,
+    ): Effect.fn.Return<CodeModeAgents.AgentData, unknown> {
       const parent = yield* sessions.get(execution.sessionID)
       const depth = yield* SubagentDepth.reached(parent, sessions, config)
       if (depth !== undefined)
@@ -169,21 +157,104 @@ export const Plugin = {
           ? {}
           : { permissions: [...(parent.permissions ?? []), { action: OUTPUT_TOOL, resource: "*", effect: "allow" }] }),
       })
-      if (output === undefined) return SubagentCompletion.text(yield* drain(child.id, frame(input.prompt, false)))
-      yield* drain(child.id, frame(input.prompt, true))
-      const first = yield* recordedOutput(child.id, output)
-      if (first !== undefined) return first.value
-      // One reminder: a model that answered in text usually calls the tool when told.
-      yield* drain(
-        child.id,
-        `You ended without calling ${OUTPUT_TOOL}. Call it now with your result, and do nothing else.`,
-      )
-      const second = yield* recordedOutput(child.id, output)
-      if (second === undefined)
-        return yield* fail(
-          `The agent finished without returning a result that matches the schema (session ${child.id}).`,
-        )
-      return second.value
+      // Wake it now, so it keeps running while the script waits, and across a suspend.
+      yield* sessions.prompt({ sessionID: child.id, text: frame(input.prompt, output !== undefined) })
+      return { childSessionID: child.id }
+    })
+
+    // Reconnects to the child and reads its result. The child outlives this process, so a resumed wait starts from
+    // its message history rather than from anything start kept in memory.
+    const waitAgent = Effect.fn("CodeModeAgents.agent.wait")(function* (
+      data: CodeModeAgents.AgentData,
+      input: CodeModeAgents.AgentInput,
+      _execution: Execution,
+    ): Effect.fn.Return<unknown, unknown> {
+      const childID = SessionSchema.ID.make(data.childSessionID)
+      const output = input.output
+      const retries = input.retries ?? 0
+      const task = frame(input.prompt, output !== undefined)
+
+      // Counts what the child's durable history already recorded, so a retry after a resume does not start over.
+      const failures = () =>
+        sessions
+          .messages({ sessionID: childID, type: "assistant" })
+          .pipe(
+            Effect.map(
+              (messages) =>
+                messages.filter((message) => message.type === "assistant" && message.error !== undefined).length,
+            ),
+          )
+      const taskPrompts = () =>
+        sessions
+          .messages({ sessionID: childID, type: "user" })
+          .pipe(
+            Effect.map(
+              (messages) => messages.filter((message) => message.type === "user" && message.text === task).length,
+            ),
+          )
+
+      const callError = (error: { readonly message: string; readonly type: string }) =>
+        new CodeModeAgents.CallError({
+          message: `${error.message} (session ${childID})`,
+          limit: isLimit(error.type),
+        })
+
+      // A failed attempt retries the task in the same child while retries remain, counting attempts already recorded
+      // in its history so a resume never starts the count over.
+      const failed = (error: CodeModeAgents.CallError): Effect.Effect<unknown, unknown> =>
+        Effect.gen(function* () {
+          if (error.limit || (yield* failures()) > retries) return yield* error
+          yield* sessions.prompt({ sessionID: childID, text: task })
+          return yield* attempt()
+        })
+
+      const attempt = (): Effect.Effect<unknown, unknown> =>
+        Effect.gen(function* () {
+          // A failed turn both records the assistant error and fails resume; read the message either way, so retries
+          // and limit detection use the child's durable outcome rather than the transient resume error.
+          const resumed = yield* Effect.result(sessions.resume(childID))
+          const [last] = yield* sessions.messages({ sessionID: childID, limit: 1, order: "desc", type: "assistant" })
+          if (last?.type === "assistant" && last.error !== undefined) return yield* failed(callError(last.error))
+          if (Result.isFailure(resumed)) return yield* Effect.fail(resumed.failure)
+          if (output === undefined) return SubagentCompletion.text(last)
+          const recorded = yield* recordedOutput(childID, output)
+          if (recorded !== undefined) return recorded.value
+          // One reminder: a model that answered in text usually calls the tool when told.
+          yield* sessions.prompt({
+            sessionID: childID,
+            text: `You ended without calling ${OUTPUT_TOOL}. Call it now with your result, and do nothing else.`,
+          })
+          const reminder = yield* Effect.result(sessions.resume(childID))
+          const reminded = yield* recordedOutput(childID, output)
+          if (reminded !== undefined) return reminded.value
+          if (Result.isFailure(reminder)) {
+            const [lastReminder] = yield* sessions.messages({
+              sessionID: childID,
+              limit: 1,
+              order: "desc",
+              type: "assistant",
+            })
+            if (lastReminder?.type === "assistant" && lastReminder.error !== undefined)
+              return yield* failed(callError(lastReminder.error))
+            return yield* Effect.fail(reminder.failure)
+          }
+          // A schema miss is a failed attempt too: run the task again while retries remain.
+          if ((yield* taskPrompts()) > retries)
+            return yield* fail(
+              `The agent finished without returning a result that matches the schema (session ${childID}).`,
+            )
+          yield* sessions.prompt({ sessionID: childID, text: task })
+          return yield* attempt()
+        })
+      return yield* attempt()
+    })
+
+    // Only a real abort reaches here; a suspend detaches the wait and leaves the child running.
+    const cancelAgent = Effect.fn("CodeModeAgents.agent.cancel")(function* (
+      data: CodeModeAgents.AgentData,
+      _execution: Execution,
+    ) {
+      yield* sessions.interrupt(SessionSchema.ID.make(data.childSessionID))
     })
 
     const llm = Effect.fn("CodeModeAgents.llm")(function* (
@@ -232,7 +303,11 @@ export const Plugin = {
     })
 
     yield* registry.register({
-      agent: (input, execution) => agent(input, execution).pipe(Effect.mapError(callError)),
+      agent: {
+        start: (input, execution) => startAgent(input, execution).pipe(Effect.mapError(callError)),
+        wait: (data, input, execution) => waitAgent(data, input, execution).pipe(Effect.mapError(callError)),
+        cancel: (data, execution) => cancelAgent(data, execution),
+      },
       llm: (input, execution) => llm(input, execution).pipe(Effect.mapError(callError)),
     })
 

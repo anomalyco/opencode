@@ -280,6 +280,41 @@ describe("agent()", () => {
       expect(JSON.parse(result)).toEqual(["hi", "hi"])
     }),
   )
+
+  e2e.live("retries the task after the schema reminder still misses when retries remain", () =>
+    Effect.gen(function* () {
+      const h = yield* harness()
+      const result = yield* h.run(
+        `return await agent("Find bugs", { agent: "reviewer", retries: 1, schema: { type: "object", properties: { bugs: { type: "array", items: { type: "string" } } }, required: ["bugs"], additionalProperties: false } })`,
+        {
+          reviewer: [
+            TestLLM.text("I forgot", "miss-1"),
+            TestLLM.text("Still forgot", "miss-2"),
+            TestLLM.toolCall("call-good", "structured_output", { bugs: ["off by one"] }),
+          ],
+        },
+      )
+      expect(JSON.parse(result)).toEqual({ bugs: ["off by one"] })
+    }),
+  )
+
+  e2e.live("retries a failed child in the same session when retries remain", () =>
+    Effect.gen(function* () {
+      const h = yield* harness()
+      const result = yield* h.run(`return await agent("Say hi", { agent: "reviewer", retries: 1 })`, {
+        reviewer: [
+          TestLLM.failAfter(new AIError({ reason: new InvalidRequestError({ message: "provider exploded" }) })),
+          TestLLM.text("hi", "child-retry"),
+        ],
+      })
+      expect(result).toBe("hi")
+      const [child] = (yield* h.sessions.list({ parentID: h.parent.id })).data
+      const messages = yield* h.sessions.messages({ sessionID: child!.id, type: "assistant" })
+      // The failed attempt and the successful retry share one child session.
+      expect(messages).toHaveLength(2)
+      expect(messages.some((message) => message.type === "assistant" && message.error !== undefined)).toBe(true)
+    }),
+  )
 })
 
 describe("llm()", () => {

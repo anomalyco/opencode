@@ -6,29 +6,37 @@ import { Agent } from "@opencode/core/agent"
 import { SessionMessage } from "@opencode/core/session/message"
 import { SessionSchema } from "@opencode/core/session/schema"
 import { CallID } from "@opencode/schema/tool"
-import { Effect, Result } from "effect"
+import { Effect, Fiber, Result } from "effect"
 import { noToolCalls } from "../lib/tool"
 
 const runtime = CodeMode.make({ tools: {}, extensions: [CodeModeAgents.extension] })
 
-const executeWith = (implementation: CodeModeAgents.Implementation | undefined, code: string) =>
-  Effect.runPromise(
-    runtime.execute(code).pipe(
-      Effect.provideService(
-        CodeModeAgents.Service,
-        CodeModeAgents.Service.of({ register: () => Effect.void, current: Effect.succeed(implementation) }),
-      ),
-      Effect.provideService(CodeModeExecution.Service, {
-        sessionID: SessionSchema.ID.make("ses_test"),
-        agent: Agent.ID.make("build"),
-        messageID: SessionMessage.ID.make("msg_test"),
-        id: CallID.make("call_test"),
-        progress: () => Effect.void,
-        tool: noToolCalls,
-        signal: new AbortController().signal,
-      }),
+// A new object per run: the extension keys its limit state by it, as each execute call does.
+const makeExecution = (): CodeModeExecution.Service["Service"] => ({
+  sessionID: SessionSchema.ID.make("ses_test"),
+  agent: Agent.ID.make("build"),
+  messageID: SessionMessage.ID.make("msg_test"),
+  id: CallID.make("call_test"),
+  progress: () => Effect.void,
+  tool: noToolCalls,
+  signal: new AbortController().signal,
+})
+
+const provide = <A, E>(
+  implementation: CodeModeAgents.Implementation | undefined,
+  effect: Effect.Effect<A, E, CodeModeAgents.Service | CodeModeExecution.Service>,
+  context = makeExecution(),
+) =>
+  effect.pipe(
+    Effect.provideService(
+      CodeModeAgents.Service,
+      CodeModeAgents.Service.of({ register: () => Effect.void, current: Effect.succeed(implementation) }),
     ),
+    Effect.provideService(CodeModeExecution.Service, context),
   )
+
+const executeWith = (implementation: CodeModeAgents.Implementation | undefined, code: string) =>
+  Effect.runPromise(provide(implementation, runtime.execute(code)))
 
 // No session: the arguments are checked before agent() or llm() look for one.
 const execute = (code: string) => executeWith(undefined, code)
@@ -127,8 +135,17 @@ describe("agent() and llm() runs", () => {
     }
   }
 
+  const agent = (
+    overrides: Partial<CodeModeAgents.Implementation["agent"]> = {},
+  ): CodeModeAgents.Implementation["agent"] => ({
+    start: () => Effect.succeed({ childSessionID: "ses_child" }),
+    wait: () => Effect.succeed("done"),
+    cancel: () => Effect.void,
+    ...overrides,
+  })
+
   const implementation = (overrides: Partial<CodeModeAgents.Implementation>): CodeModeAgents.Implementation => ({
-    agent: () => Effect.succeed("done"),
+    agent: agent(),
     llm: () => Effect.succeed("done"),
     ...overrides,
   })
@@ -137,7 +154,7 @@ describe("agent() and llm() runs", () => {
     const enter = barrier(20)
     const calls = Array.from({ length: 20 }, (_, index) => `agent("task ${index}")`)
     const result = await executeWith(
-      implementation({ agent: () => Effect.promise(enter) }),
+      implementation({ agent: agent({ wait: () => Effect.promise(enter) }) }),
       `return (await Promise.all([${calls.join(", ")}])).length`,
     )
     expect(result).toMatchObject({ ok: true, value: 20 })
@@ -167,11 +184,13 @@ describe("agent() and llm() runs", () => {
     let calls = 0
     const result = await executeWith(
       implementation({
-        agent: () =>
-          Effect.suspend(() => {
-            calls++
-            return Effect.fail(new CodeModeAgents.CallError({ message: "rate limited", limit: true }))
-          }),
+        agent: agent({
+          start: () =>
+            Effect.suspend(() => {
+              calls++
+              return Effect.fail(new CodeModeAgents.CallError({ message: "rate limited", limit: true }))
+            }),
+        }),
       }),
       `try { await agent("first", { retries: 3 }) } catch (error) {}\ntry { await agent("second") } catch (error) { return error.message }`,
     )
@@ -197,5 +216,266 @@ describe("agent() and llm() runs", () => {
     )
     expect(calls).toBe(3)
     expect(result).toMatchObject({ ok: true, value: "recovered" })
+  })
+})
+
+describe("durable agent() and idempotent llm()", () => {
+  const latch = <A = void>() => {
+    let resolve!: (value: A) => void
+    const promise = new Promise<A>((done) => (resolve = done))
+    return { promise, resolve }
+  }
+
+  const suspendedOf = (outcome: CodeMode.Outcome): CodeMode.Suspended => {
+    if (outcome.ok !== "suspended") throw new Error(`expected a suspend, got ${JSON.stringify(outcome)}`)
+    return outcome
+  }
+
+  const background = (
+    implementation: CodeModeAgents.Implementation,
+    program: CodeMode.Program<CodeModeAgents.Service | CodeModeExecution.Service, unknown>,
+    context = makeExecution(),
+  ) => {
+    const fiber = Effect.runFork(provide(implementation, program.run(), context))
+    return { result: Fiber.join(fiber), suspend: program.suspend() }
+  }
+
+  const resumeWith = (
+    implementation: CodeModeAgents.Implementation,
+    state: CodeMode.Snapshot,
+    hooks?: CodeMode.Hooks,
+  ) =>
+    background(
+      implementation,
+      CodeMode.make({
+        tools: {},
+        extensions: [CodeModeAgents.extension],
+        ...(hooks === undefined ? {} : { hooks }),
+      }).resume(CodeMode.toBytes(state)),
+    )
+
+  const agent = (
+    overrides: Partial<CodeModeAgents.Implementation["agent"]> = {},
+  ): CodeModeAgents.Implementation["agent"] => ({
+    start: () => Effect.succeed({ childSessionID: "ses_child" }),
+    wait: () => Effect.succeed("done"),
+    cancel: () => Effect.void,
+    ...overrides,
+  })
+
+  const implementationWith = (overrides: Partial<CodeModeAgents.Implementation>): CodeModeAgents.Implementation => ({
+    agent: agent(),
+    llm: () => Effect.succeed("done"),
+    ...overrides,
+  })
+
+  /** A wait whose attempts the test answers by hand, checking structured answers against the input's schema. */
+  const manualWait = () => {
+    const attempts: Array<{
+      data: CodeModeAgents.AgentData
+      input: CodeModeAgents.AgentInput
+      interrupted: boolean
+      answer: (value: unknown) => void
+    }> = []
+    let waiting = latch()
+    return {
+      attempts,
+      waiting: () => waiting.promise,
+      reset: () => {
+        waiting = latch()
+      },
+      wait: (data: CodeModeAgents.AgentData, input: CodeModeAgents.AgentInput) =>
+        Effect.callback<unknown, CodeModeAgents.CallError>((resume) => {
+          const attempt = {
+            data,
+            input,
+            interrupted: false,
+            answer: (value: unknown) => {
+              const checked =
+                input.output === undefined ? Result.succeed(value) : CodeModeAgents.check(input.output, value)
+              resume(
+                Result.isSuccess(checked)
+                  ? Effect.succeed(checked.success)
+                  : Effect.fail(new CodeModeAgents.CallError({ message: checked.failure, limit: false })),
+              )
+            },
+          }
+          attempts.push(attempt)
+          waiting.resolve()
+          return Effect.sync(() => void (attempt.interrupted = true))
+        }),
+    }
+  }
+
+  test("suspends an in-flight llm() without firing after, then reruns it in a fresh runtime", async () => {
+    const attempts: Array<{ interrupted: boolean; answer: (value: string) => void }> = []
+    let called = latch()
+    const events: Array<string> = []
+    const hooks: CodeMode.Hooks = {
+      "extension.before": (call) => Effect.sync(() => void events.push(`before ${call.name}`)),
+      "extension.after": (call, result) => Effect.sync(() => void events.push(`after ${call.name} ${result.status}`)),
+    }
+    const program = CodeMode.make({ tools: {}, extensions: [CodeModeAgents.extension], hooks }).program(
+      `return await llm("task")`,
+      undefined,
+      { runId: "llm-resume" },
+    )
+    const implementation = implementationWith({
+      llm: () =>
+        Effect.callback<string>((resume) => {
+          const attempt = {
+            interrupted: false,
+            answer: (value: string) => resume(Effect.succeed(value)),
+          }
+          attempts.push(attempt)
+          called.resolve()
+          return Effect.sync(() => void (attempt.interrupted = true))
+        }),
+    })
+    const run = background(implementation, program)
+    await called.promise
+    expect(attempts).toHaveLength(1)
+    expect(events).toEqual(["before llm"])
+
+    const suspended = suspendedOf(await Effect.runPromise(run.suspend))
+    expect(suspendedOf(await Effect.runPromise(run.result))).toBe(suspended)
+    // The call is kept queued under the key its resumed run calls again.
+    expect(JSON.stringify(suspended.state)).toContain("llm-resume:0")
+    expect(attempts[0]!.interrupted).toBe(true)
+    // Detaching to suspend does not fire extension.after.
+    expect(events).toEqual(["before llm"])
+
+    called = latch()
+    const resumed = resumeWith(implementation, suspended.state, hooks)
+    await called.promise
+    expect(attempts).toHaveLength(2)
+    attempts[1]!.answer("done")
+    expect(await Effect.runPromise(resumed.result)).toMatchObject({ ok: true, value: "done" })
+    expect(events).toEqual(["before llm", "before llm", "after llm success"])
+  })
+
+  test("suspends while agent() waits, leaves the child running, and reconnects on resume", async () => {
+    const starts: Array<CodeModeAgents.AgentInput> = []
+    const cancels: Array<CodeModeAgents.AgentData> = []
+    const waits = manualWait()
+    const implementation = implementationWith({
+      agent: agent({
+        start: (input) =>
+          Effect.sync(() => {
+            starts.push(input)
+            return { childSessionID: "ses_child" }
+          }),
+        wait: waits.wait,
+        cancel: (data) => Effect.sync(() => void cancels.push(data)),
+      }),
+    })
+    const run = background(
+      implementation,
+      runtime.program(`return await agent("task")`, undefined, { runId: "agent-resume" }),
+    )
+    await waits.waiting()
+    const suspended = suspendedOf(await Effect.runPromise(run.suspend))
+    // Suspend detaches the wait: the child keeps running, and cancel is never called.
+    expect(cancels).toEqual([])
+    expect(waits.attempts[0]!.interrupted).toBe(true)
+
+    waits.reset()
+    const resumed = resumeWith(implementation, suspended.state)
+    await waits.waiting()
+    expect(starts).toHaveLength(1)
+    expect(starts[0]!.prompt).toBe("task")
+    expect(waits.attempts[1]!.data).toEqual({ childSessionID: "ses_child" })
+    expect(cancels).toEqual([])
+    waits.attempts[1]!.answer("hello")
+    expect(await Effect.runPromise(resumed.result)).toMatchObject({ ok: true, value: "hello" })
+  })
+
+  test("re-reads the schema from the call's arguments on resume and returns the checked value", async () => {
+    const starts: Array<CodeModeAgents.AgentInput> = []
+    const waits = manualWait()
+    const implementation = implementationWith({
+      agent: agent({
+        start: (input) =>
+          Effect.sync(() => {
+            starts.push(input)
+            return { childSessionID: "ses_child" }
+          }),
+        wait: waits.wait,
+      }),
+    })
+    const run = background(
+      implementation,
+      runtime.program(
+        `return await agent("find bugs", { schema: { type: "object", properties: { bugs: { type: "array", items: { type: "string" } } }, required: ["bugs"], additionalProperties: false } })`,
+        undefined,
+        { runId: "agent-schema" },
+      ),
+    )
+    await waits.waiting()
+    const suspended = suspendedOf(await Effect.runPromise(run.suspend))
+    expect(waits.attempts[0]!.input.output?.wrapped).toBe(false)
+
+    waits.reset()
+    const resumed = resumeWith(implementation, suspended.state)
+    await waits.waiting()
+    expect(starts).toHaveLength(1)
+    expect(waits.attempts[1]!.input.output?.json).toEqual({
+      type: "object",
+      properties: { bugs: { type: "array", items: { type: "string" } } },
+      required: ["bugs"],
+      additionalProperties: false,
+    })
+    waits.attempts[1]!.answer({ bugs: ["off by one"] })
+    expect(await Effect.runPromise(resumed.result)).toMatchObject({
+      ok: true,
+      value: { bugs: ["off by one"] },
+    })
+  })
+
+  test("an aborted run calls cancel() once with the child session", async () => {
+    const cancels: Array<CodeModeAgents.AgentData> = []
+    const waits = manualWait()
+    const program = runtime.program(`return await agent("task")`, undefined, { runId: "agent-cancel" })
+    const fiber = Effect.runFork(
+      provide(
+        implementationWith({
+          agent: agent({
+            wait: waits.wait,
+            cancel: (data) => Effect.sync(() => void cancels.push(data)),
+          }),
+        }),
+        program.run(),
+      ),
+    )
+    await waits.waiting()
+    await Effect.runPromise(Fiber.interrupt(fiber))
+    expect(cancels).toEqual([{ childSessionID: "ses_child" }])
+  })
+
+  test("blocks suspend while start() is still creating the child, and leaves the run going", async () => {
+    const started = latch()
+    const release = latch()
+    const waits = manualWait()
+    const implementation = implementationWith({
+      agent: agent({
+        start: () =>
+          Effect.gen(function* () {
+            started.resolve()
+            yield* Effect.promise(() => release.promise)
+            return { childSessionID: "ses_child" }
+          }),
+        wait: waits.wait,
+      }),
+    })
+    const program = runtime.program(`return await agent("task")`, undefined, { runId: "agent-start" })
+    const fiber = Effect.runFork(provide(implementation, program.run()))
+    await started.promise
+    const error = await Effect.runPromise(Effect.flip(program.suspend()))
+    expect(error.running).toEqual([{ key: "agent-start:0", path: "agent" }])
+
+    release.resolve()
+    await waits.waiting()
+    waits.attempts[0]!.answer("done")
+    expect(await Effect.runPromise(Fiber.join(fiber))).toMatchObject({ ok: true, value: "done" })
   })
 })
