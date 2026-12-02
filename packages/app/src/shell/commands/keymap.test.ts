@@ -209,6 +209,8 @@ test.each([
   { keybind: "alt+arrowup", init: { key: "ArrowUp", altKey: true } },
   { keybind: "mod+comma", init: { key: ",", ctrlKey: true } },
   { keybind: "shift+enter", init: { key: "Enter", shiftKey: true } },
+  { keybind: "mod+shift+l", init: { key: "Л", code: "KeyL", ctrlKey: true, shiftKey: true } },
+  { keybind: "mod+k", init: { key: "к", code: "KeyK", ctrlKey: true } },
 ])("$keybind matches the key the layout types", (row) => {
   const ran: string[] = []
   setup([command("run", row.keybind, ran)])
