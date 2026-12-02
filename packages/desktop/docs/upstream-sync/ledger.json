@@ -2,12 +2,12 @@
   "generated_at": "2026-12-02",
   "upstream_repo": "anomalyco/opencode",
   "upstream_reference_base": "f6e0c2d0833ffe772035f221fed923e1cd5fb408",
-  "upstream_head": "19a6b78857a928b573ac3a1f2b02e739c9944514",
+  "upstream_head": "8b3bb7dda472f62f0d5f5feca9db6d4799eca669",
   "upstream_pre_window_base": "3751be8138ebcf33343eb3f3d011b32fc814103c",
   "rune_desktop_repo": "anomalyco/opencode-rune",
-  "rune_desktop_head": "a4ba1434c9",
-  "post_1114_commit_count": 1093,
-  "post_1114_in_ledger": 391,
+  "rune_desktop_head": "fdb39376ba",
+  "post_1114_commit_count": 1094,
+  "post_1114_in_ledger": 392,
   "post_1114_skipped": 702,
   "post_1114_skipped_breakdown": {
     "test-only": 46,
@@ -18,13 +18,13 @@
     "server-core-ai-codemode-internal": 429
   },
   "pre_1114_carryover_rows": 15,
-  "total_ledger_rows": 412,
+  "total_ledger_rows": 413,
   "status_counts": {
     "have it": 299,
     "not applicable": 111,
     "differs on purpose": 1,
     "partly": 1,
-    "missing": 0
+    "missing": 1
   },
   "rows": [
     {
@@ -10558,6 +10558,37 @@
       "depends_on": "none",
       "risks": "none",
       "workstream": "N/A"
+    },
+    {
+      "id": "UP-392",
+      "window": "post-1120",
+      "pr": 67731,
+      "sha": "8b3bb7dda4",
+      "title": "feat(app): add a Full session row to the /fork picker",
+      "merged": "2026-12-02",
+      "packages": [
+        "app"
+      ],
+      "main_files": [
+        "packages/app/src/runtime/i18n/en.ts",
+        "packages/app/src/session/commands/fork-dialog.tsx",
+        "packages/app/src/session/fork-machine.ts",
+        "packages/app/src/session/fork.ts"
+      ],
+      "summary": "Prepends a searchable Full session row above newest-first prompts in the /fork picker so bare Enter forks the entire session with an empty composer.",
+      "size": "S",
+      "status": "missing",
+      "rune_files": [
+        "crates/opencode-i18n/locales/official/en.json",
+        "crates/opencode-runtime/src/machines/fork.rs",
+        "features/history/src/fork/machine.rs",
+        "features/history/src/fork/mod.rs"
+      ],
+      "status_evidence": "Open PR #2140 adds Target/Boundary (Full | Before) to the fork state machine, prepends Full session (dialog.fork.full) above prompts in the /fork picker, opens full forks with an empty composer, and supports full fixture forks; awaiting CI and merge.",
+      "depends_on": "none",
+      "risks": "none",
+      "workstream": "UPSTREAM",
+      "open_pr_note": "open PR #2140"
     }
   ],
   "browser_security_review": {

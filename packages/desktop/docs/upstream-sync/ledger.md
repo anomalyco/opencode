@@ -1,9 +1,9 @@
 # Upstream Sync Ledger: `anomalyco/opencode` -> `anomalyco/opencode-rune`
 
 - **Updated:** 2026-12-01
-- **Upstream `origin/dev` audited:** `f6e0c2d083` -> `19a6b78857` (**1093** post-14 Nov commits: **391** in ledger + **702** skipped) plus **15** pre-14 Nov carry-over rows (`3751be8138..f6e0c2d083`) and 6 owner-split sub-rows of `UP-095`.
-- **`opencode-rune` `origin/dev` checked:** `a4ba1434c9`.
-- **Total ledger rows:** **412** - **299** have it, **111** not applicable, **1** differs on purpose, **1** partly, **0** missing.
+- **Upstream `origin/dev` audited:** `f6e0c2d083` -> `8b3bb7dda4` (**1094** post-14 Nov commits: **392** in ledger + **702** skipped) plus **15** pre-14 Nov carry-over rows (`3751be8138..f6e0c2d083`) and 6 owner-split sub-rows of `UP-095`.
+- **`opencode-rune` `origin/dev` checked:** `fdb39376ba`.
+- **Total ledger rows:** **413** - **299** have it, **111** not applicable, **1** differs on purpose, **1** partly, **1** missing.
 - **Machine-readable twin:** `docs/upstream-sync/ledger.json` (generated together; identical rows).
 - **Status vs. Reviewed:** a row is **have it** only when its code is merged on `dev`; security-review tracking for browser rows lives in the separate **Reviewed** column.
 - **Open PR note column:** informational only (lists unmerged open PRs on `anomalyco/opencode-rune` that touch the same upstream PR; does not change row status).
@@ -27,8 +27,8 @@
 | **SCREENS-A** | 0 | 0 | 0 | _done_ |
 | **SCREENS-B** | 0 | 0 | 0 | _done_ |
 | **UPDATER** | 0 | 0 | 0 | _done_ |
-| **UPSTREAM** | 0 | 0 | 0 | _done_ |
-| **Total** | **0** | **1** | **1** | |
+| **UPSTREAM** | 1 | 0 | 1 | `UP-392` |
+| **Total** | **1** | **1** | **2** | |
 
 ## Browser Security Review Status (Tracked Separately in `Reviewed` Column)
 
@@ -458,3 +458,4 @@
 | UP-389 | #67674 (`aeaf2d0cb7`)<br>fix(gui): drop /btw's client timeout so the provider's timeouts apply | 2026-12-02 | **gui-plugins**<br>`packages/gui-plugins/src/btw/{machine.ts,model.ts,panel.tsx,i18n/en.ts}` | Removes the 300 s client-side timeout and timeout error copy from `/btw` so server and provider timeouts apply. | XS | **have it** | `plugins/btw/{machine,init,panel}.luau`, `plugins/btw/locales/en.json`, `crates/opencode-kit/src/integration.rs` | PR #2120 (`c804e44f77`) drops the 300 s Luau timeout + timeout variant/copy and drops the 600 s HTTP client timeout on `POST /api/session/:id/generate`. | none | none | UPSTREAM | |
 | UP-390 | #67305 (`694f39ef69`)<br>feat(core): add worker update RPC and hello-refused protocol hint | 2026-12-01 | **core, schema, protocol, client, cli-rs**<br>`packages/core/src/machine/*`, `packages/client/src/promise/generated/types.ts` | Adds server-side machine worker update RPC and optional `version?: string` on `MachineStatus` (`online`) in generated TS client types. | XS | **not applicable** | - | Server-side machine worker RPC only; zero app/desktop/ui changes and no `MachineStatus` UI in Rune. | none | none | N/A | |
 | UP-391 | #67315 (`ecb1894e28`)<br>feat(server,cli): add machine update endpoint and opencode machine update command | 2026-12-02 | **server, cli, cli-rs, protocol, schema, client**<br>`packages/server/src/handlers/machine.ts`, `packages/cli/src/commands/handlers/machine/update.ts`, `packages/client/src/promise/generated/client.ts` | Adds server machine-update endpoint, `opencode machine update` CLI command, and generated TS client/protocol bindings. | XS | **not applicable** | - | Server and CLI command plus generated TS client/OpenAPI bindings only; zero app/desktop/ui changes. | none | none | N/A | |
+| UP-392 | #67731 (`8b3bb7dda4`)<br>feat(app): add a Full session row to the /fork picker | 2026-12-02 | **app**<br>`packages/app/src/session/{commands/fork-dialog.tsx,fork-machine.ts,fork.ts}` | Prepends a searchable `Full session` row above prompts in the `/fork` picker so bare Enter forks the whole session with an empty composer. | S | **missing** | `crates/opencode-runtime/src/machines/fork.rs`, `features/history/src/fork/{machine,mod}.rs` | Open PR #2140 adds `Target`/`Boundary` (`Full` | `Before`) and prepends `Full session` (`dialog.fork.full`) in `/fork`; awaiting CI and merge. | none | none | UPSTREAM | open PR #2140 |
