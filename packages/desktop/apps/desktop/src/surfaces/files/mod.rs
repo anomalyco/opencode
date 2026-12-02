@@ -348,6 +348,10 @@ impl FilesHost for App {
         App::opens_as_page_for_session(self, self.active_session_id(), path)
     }
 
+    fn can_preview_in_browser(&self, sid: &str) -> bool {
+        App::can_preview_in_browser_for_session(self, Some(sid))
+    }
+
     fn open_workspace_preview(&mut self, sid: &str, rel_path: &str, tx: &mut Tx) {
         self.show_pane_tab(tx, |s| {
             s.open_workspace_preview_tab(sid, rel_path, None, true);

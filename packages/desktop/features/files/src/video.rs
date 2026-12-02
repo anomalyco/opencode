@@ -23,6 +23,16 @@ use crate::FilesHost;
 
 pub use opencode_kit::path::is_video;
 
+/// Open-codec web video containers (`.webm`, `.ogv`) that the embedded Chromium browser can
+/// decode natively (VP8/VP9/AV1, Opus/Vorbis/Theora) even when the OS native player cannot.
+pub fn is_open_web_video(path: &str) -> bool {
+    opencode_kit::path::basename(path)
+        .rsplit_once('.')
+        .is_some_and(|(stem, ext)| {
+            !stem.is_empty() && (ext.eq_ignore_ascii_case("webm") || ext.eq_ignore_ascii_case("ogv"))
+        })
+}
+
 /// Builds the `/api/fs/read/...` path and lowercase file extension for downloading remote media
 /// via `Authorization` HTTP headers (never `auth_token` query parameters).
 pub fn remote_read_request(directory: &str, path: &str) -> (String, String) {
@@ -271,15 +281,6 @@ fn step_time_update(state: &mut TimeUpdate, event: TimeUpdateEvent) -> TimeUpdat
     }
 }
 
-/// Decode-failure fallback lifecycle for an open video clip.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-enum DecodeFallback {
-    #[default]
-    Active,
-    /// Decoding failed and the file has been handed off to ordinary file reading.
-    ReadingAsFile,
-}
-
 /// Snapshot of visible video presentation state used to detect discrete updates (end-of-stream,
 /// late metadata, mute/scrub/tick changes) without hashing idle deadlines or hidden timestamps.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -308,8 +309,6 @@ pub struct FileVideo {
     reported: Cell<Option<Presentation>>,
     /// The timeline under a drag: the clip time it points at.
     scrub: Cell<Scrub>,
-    /// Decode-failure handoff state (`poll`).
-    fallback: DecodeFallback,
     /// Keeps an authenticated remote download alive on disk until this player drops.
     #[cfg(not(target_arch = "wasm32"))]
     _temp_file: Option<opencode_kit::client::TempMediaFile>,
@@ -330,7 +329,6 @@ impl FileVideo {
             time_update: Cell::default(),
             reported: Cell::default(),
             scrub: Cell::new(Scrub::Idle),
-            fallback: DecodeFallback::Active,
             #[cfg(not(target_arch = "wasm32"))]
             _temp_file: None,
         }
@@ -547,13 +545,9 @@ pub fn poll(host: &mut dyn FilesHost, tx: &mut Tx) -> bool {
     let now = tx.clock();
     let mut overlay_changed = false;
     let mut state_changed = false;
-    let mut read = Vec::new();
-    for (sid, ws) in host.files().sessions.iter() {
-        for (path, v) in ws.videos.iter() {
+    for ws in host.files().sessions.values() {
+        for v in ws.videos.values() {
             v.flush_pending_seek();
-            if v.failed() && v.fallback == DecodeFallback::Active {
-                read.push((sid.clone(), path.clone()));
-            }
             let paused = !v.player.is_playing();
             let event = match (v.overlay.get(), v.player.state()) {
                 (Overlay::Loading, PlayerState::Loading) => None,
@@ -567,17 +561,6 @@ pub fn poll(host: &mut dyn FilesHost, tx: &mut Tx) -> bool {
             state_changed |= v.sync_time_update(now, tx);
             state_changed |= v.presentation_changed();
         }
-    }
-    // A clip that can't play is read as the file it is, as Desktop shows a failed decode.
-    for (sid, path) in read {
-        if let Some(ws) = host.files_mut().sessions.get_mut(&sid) {
-            if let Some(v) = ws.videos.get_mut(&path) {
-                v.fallback = DecodeFallback::ReadingAsFile;
-            }
-            ws.docs.remove(&path);
-        }
-        crate::ops::ensure_file_loaded(host, &sid, &path);
-        instant_changed = true;
     }
     if overlay_changed || state_changed {
         host.touch_files();

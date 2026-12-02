@@ -172,8 +172,17 @@ function failure.renderPage(view: View, i18n: I18nService, info: LoadFailure, ac
     }, children)
 end
 
--- Renders a single-line notice bar above the page (`failure-view.tsx::FailureBar`).
-function failure.renderBar(view: View, i18n: I18nService, key: string, words: string, retry: (() -> ())?, dismiss: () -> ()): ui.Node
+-- Renders a single-line notice bar above the page with an optional action button and dismiss button.
+function failure.renderActionBar(
+    view: View,
+    i18n: I18nService,
+    key: string,
+    words: string,
+    actionLabel: string?,
+    action: (() -> ())?,
+    dismiss: () -> (),
+    actionKey: string?
+): ui.Node
     local rowItems: { ui.Node } = {
         ui.text(words, {
             role = "alert",
@@ -187,14 +196,14 @@ function failure.renderBar(view: View, i18n: I18nService, key: string, words: st
             minW = 0,
         }),
     }
-    if retry then
+    if action and actionLabel and actionLabel ~= "" then
         table.insert(rowItems, ui.button({
-            key = `{key}-retry`,
-            text = i18n:T("common.retry"),
+            key = actionKey or `{key}-action`,
+            text = actionLabel,
             size = "small",
             variant = "neutral",
             onPress = view:Handler(function()
-                retry()
+                action()
             end),
         }))
     end
@@ -213,6 +222,20 @@ function failure.renderBar(view: View, i18n: I18nService, key: string, words: st
         ui.row({ dir = "auto", w = "full", px = 12, py = 8, gap = 12, align = "center", fill = "surface-1" }, rowItems),
         ui.col({ w = "full", h = 1, fill = "border-weak" }),
     })
+end
+
+-- Renders a single-line notice bar above the page (`failure-view.tsx::FailureBar`).
+function failure.renderBar(view: View, i18n: I18nService, key: string, words: string, retry: (() -> ())?, dismiss: () -> ()): ui.Node
+    return failure.renderActionBar(
+        view,
+        i18n,
+        key,
+        words,
+        if retry then i18n:T("common.retry") else nil,
+        retry,
+        dismiss,
+        `{key}-retry`
+    )
 end
 
 return failure

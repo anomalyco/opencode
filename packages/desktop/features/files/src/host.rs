@@ -322,6 +322,12 @@ pub trait FilesHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback {
         let _ = path;
         false
     }
+    /// Whether session `sid` can open workspace files (such as open-codec WebM/Ogg videos) in an
+    /// isolated `oc-preview://` browser tab.
+    fn can_preview_in_browser(&self, sid: &str) -> bool {
+        let _ = sid;
+        false
+    }
     /// Opens workspace-relative `rel_path` as an isolated `oc-preview://` tab for session `sid`.
     /// Lands at once in an open side region; a closed one flies open (`show_pane_tab`).
     fn open_workspace_preview(&mut self, sid: &str, rel_path: &str, tx: &mut Tx) {

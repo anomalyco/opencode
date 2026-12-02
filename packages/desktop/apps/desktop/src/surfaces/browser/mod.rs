@@ -91,6 +91,10 @@ mod web {
             false
         }
 
+        pub fn can_preview_in_browser_for_session(&self, _: Option<&str>) -> bool {
+            false
+        }
+
         pub fn open_workspace_preview_tab(&mut self, _: &str, _: &str, _: Option<SessionPane>, _: bool) -> u64 {
             0
         }
@@ -347,6 +351,12 @@ mod native {
 
         pub fn opens_as_page_for_session(&self, sid: Option<&str>, path: &str) -> bool {
             self.opens_as_page(path) && self.browser_offers_workspace(sid)
+        }
+
+        pub fn can_preview_in_browser_for_session(&self, sid: Option<&str>) -> bool {
+            self.browser_plugin_ready()
+                && self.browser_preview_supported()
+                && self.browser_offers_workspace(sid)
         }
 
         /// Zero-allocation lookup of the browser tab the page's side panel has selected, whichever

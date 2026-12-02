@@ -230,6 +230,8 @@
   "rune.files.root.refused": "This folder is reached through a link that couldn't be checked at start-up, so its file links and Reveal are turned off. Restart OpenCode to try again.",
   "rune.files.noMatches": "No matching files",
   "rune.files.tree": "Workspace files",
+  "rune.files.video.unsupported": "This video can't be played here",
+  "rune.files.video.unsupportedHint": "This format or codec isn't supported by the built-in player.",
   "rune.files.workspace": "Workspace",
   "rune.find.close": "Close find",
   "rune.fork.slow": "Waiting for the server…",

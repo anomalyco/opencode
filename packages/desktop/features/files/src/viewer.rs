@@ -338,8 +338,9 @@ pub fn code_area<H: FilesHost + PopupHost + 'static>(
     if let Some(img) = picture {
         return out.child(image::stage(s, p, img));
     }
-    // One that can't play shows as another binary file, as Desktop's `decode.failed` does.
-    if let Some(v) = clip.filter(|v| !matches!(v.player.state(), rune::PlayerState::Failed(_))) {
+    // A failed decode renders a dedicated unsupported-format stage inside `video::stage` with
+    // open-in-browser / reveal actions rather than downloading the full file as binary.
+    if let Some(v) = clip {
         return out.child(video::stage(s, p, session_id, path, v));
     }
     if rendered && markdown::is_markdown(path) && let Some(d) = doc {

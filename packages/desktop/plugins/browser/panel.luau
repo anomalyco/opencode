@@ -18,6 +18,12 @@ local panel = {}
 -- The new tab page lists this many of the newest visits.
 local RECENT = 5
 
+export type VideoNotice = {
+    text: string,
+    actionLabel: string?,
+    action: (() -> ())?,
+}
+
 export type Env = {
     device: ((View, BrowserTab, PanelProps) -> ui.Node?)?,
     deviceOpen: ((BrowserTab) -> boolean)?,
@@ -44,6 +50,7 @@ export type Env = {
     -- Active notices and find state per tab.
     refusalNotice: (tab: BrowserTab) -> refusal.Notice?,
     failureNotice: (tab: BrowserTab) -> failure.Notice?,
+    videoNotice: ((tab: BrowserTab) -> VideoNotice?)?,
     findView: (tab: BrowserTab) -> find.View?,
     -- Whether an agent just revealed `tab` within the 500 ms click-guard window.
     revealGuarded: (tab: BrowserTab) -> boolean,
@@ -765,7 +772,7 @@ function panel.render(env: Env, view: View, props: PanelProps): ui.Node
         chromeH += 44
     end
 
-    -- 2. Command / download failure bar
+    -- 2. Command / download failure bar, or proprietary-video codec notice
     local failNotice = env.failureNotice(tab)
     if failNotice ~= nil then
         table.insert(items, failure.renderBar(view, env.I18n, "browser-failure-bar", failNotice.text, failNotice.retry, function()
@@ -777,6 +784,22 @@ function panel.render(env: Env, view: View, props: PanelProps): ui.Node
         if dlBar ~= nil then
             table.insert(items, dlBar)
             chromeH += 40
+        elseif loadErr == nil and env.videoNotice ~= nil then
+            local vNotice = env.videoNotice(tab)
+            if vNotice ~= nil then
+                table.insert(items, failure.renderActionBar(
+                    view,
+                    env.I18n,
+                    "browser-video-codec-bar",
+                    vNotice.text,
+                    vNotice.actionLabel,
+                    vNotice.action,
+                    function()
+                        env.act("video.notice.dismiss", tab)
+                    end
+                ))
+                chromeH += 40
+            end
         end
     end
 

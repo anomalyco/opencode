@@ -74,6 +74,7 @@ return plugin.defineWindow(function(ctx)
     local refusalNotices: { [string]: refusal.Notice } = {}
     local dismissedRefusals: { [string]: number } = {}
     local failureNotices: { [string]: failure.Notice } = {}
+    local dismissedVideoNotices: { [string]: string } = {}
     local nextNoticeId = 0
     local unseenTabs: { [string]: boolean } = {}
     local revealUntil: { [string]: number } = {}
@@ -114,6 +115,19 @@ return plugin.defineWindow(function(ctx)
     local function isPreviewUrl(url: string): boolean
         local lower = string.lower(url)
         return string.sub(lower, 1, 7) == "file://" or isServerFile(lower)
+    end
+
+    -- Containers commonly encoded with proprietary codecs (H.264/HEVC/AAC) that Spotify's
+    -- open-codec CEF build cannot decode, leaving a silent 0:00 player.
+    local function isProprietaryVideoUrl(url: string): boolean
+        local clean = string.match(url, "^([^?#]*)") or url
+        local name = string.match(clean, "([^/\\]+)$") or ""
+        local stem, ext = string.match(name, "^(.+)%.([^.]+)$")
+        if stem == nil or stem == "" or ext == nil then
+            return false
+        end
+        local lower = string.lower(ext)
+        return lower == "mp4" or lower == "m4v" or lower == "mov"
     end
 
     local function isPreviewTab(tab: BrowserTab): boolean
@@ -616,6 +630,7 @@ return plugin.defineWindow(function(ctx)
             refusalNotices[id] = nil
             dismissedRefusals[id] = nil
             failureNotices[id] = nil
+            dismissedVideoNotices[id] = nil
             unseenTabs[id] = nil
             revealUntil[id] = nil
             if activeFindTab == id then
@@ -1005,6 +1020,9 @@ return plugin.defineWindow(function(ctx)
         elseif what == "failure.dismiss" then
             failureNotices[tab.Id] = nil
             refresh()
+        elseif what == "video.notice.dismiss" then
+            dismissedVideoNotices[tab.Id] = pageUrl(tab)
+            refresh()
         elseif what == "options" then
             local url = pageUrl(tab)
             local localPath = localFilePath(url)
@@ -1171,6 +1189,50 @@ return plugin.defineWindow(function(ctx)
         end,
         failureNotice = function(tab: BrowserTab)
             return failureNotices[tab.Id]
+        end,
+        videoNotice = function(tab: BrowserTab): panel.VideoNotice?
+            if tab:Loading() or tab:LoadError() ~= nil then
+                return nil
+            end
+            local url = pageUrl(tab)
+            if url == "" or not isProprietaryVideoUrl(url) or dismissedVideoNotices[tab.Id] == url then
+                return nil
+            end
+            local session = Sessions:Routed()
+            local rel = workspaceSourceRel(url, session)
+            local canNativeFiles = App.Platform == "macos" or App.Platform == "windows"
+            if rel ~= nil and session ~= nil and canNativeFiles then
+                local sid = session.id
+                return {
+                    text = I18n:T("video.unsupportedCodec"),
+                    actionLabel = I18n:T("video.openInFiles"),
+                    action = function()
+                        Workspace:OpenFile(sid, rel, { preview = false })
+                    end,
+                }
+            end
+            if reachable(url, tab) then
+                return {
+                    text = I18n:T("video.unsupportedCodec"),
+                    actionLabel = I18n:T("external.open"),
+                    action = function()
+                        act("external", tab)
+                    end,
+                }
+            end
+            local localPath = localFilePath(url)
+            if localPath ~= nil and Server:IsLocal() then
+                return {
+                    text = I18n:T("video.unsupportedCodec"),
+                    actionLabel = I18n:T("external.reveal"),
+                    action = function()
+                        act("reveal", tab)
+                    end,
+                }
+            end
+            return {
+                text = I18n:T("video.unsupportedCodec"),
+            }
         end,
         findView = function(tab: BrowserTab)
             local v = find.view(getFind(tab.Id))
