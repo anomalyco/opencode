@@ -602,9 +602,28 @@ runtime, use the [custom provider](#custom) recipe and list its models explicitl
 
 ## QVAC
 
-[QVAC](https://qvac.tether.io) serves local models through an OpenAI-compatible API. Declare a model alias in
-`qvac.config.json`, then start the server with the [QVAC CLI](https://www.npmjs.com/package/@qvac/cli). It listens on
-`http://127.0.0.1:11434` by default.
+[QVAC](https://qvac.tether.io) runs open models on your own machine. Add the
+[`@qvac/opencode-plugin`](https://www.npmjs.com/package/@qvac/opencode-plugin) plugin to a project and OpenCode starts
+a local QVAC server, adds the `qvac` provider, and selects `qvac/qwen3.5-9b`. The first run downloads the model.
+
+```jsonc title="opencode.jsonc"
+{
+  "$schema": "https://opencode.ai/config.json",
+  "plugins": ["@qvac/opencode-plugin"],
+}
+```
+
+Pick another model with the plugin's `model` option, such as `gpt-oss-20b` or `qwen3.5-4b`.
+
+```jsonc title="opencode.jsonc"
+{
+  "$schema": "https://opencode.ai/config.json",
+  "plugins": [{ "package": "@qvac/opencode-plugin", "options": { "model": "gpt-oss-20b" } }],
+}
+```
+
+To run the server yourself, declare a model alias in `qvac.config.json` and start it with the
+[QVAC CLI](https://www.npmjs.com/package/@qvac/cli). It listens on `http://127.0.0.1:11435` by default.
 
 ```json title="qvac.config.json"
 {
@@ -634,12 +653,13 @@ OpenAI-compatible runtime and list the alias as a model.
   "providers": {
     "qvac": {
       "package": "@opencode/ai/providers/openai-compatible",
-      "settings": { "baseURL": "http://127.0.0.1:11434/v1" },
+      "settings": { "baseURL": "http://127.0.0.1:11435/v1" },
       "models": {
-        "qwen3.5-9b": { "name": "Qwen3.5 9B" },
+        "qwen3.5-9b": { "name": "Qwen3.5 9B", "limit": { "context": 32768 } },
         "qwen3.5-9b-fast": {
           "modelID": "qwen3.5-9b",
           "name": "Qwen3.5 9B (no reasoning)",
+          "limit": { "context": 32768 },
           "body": { "reasoning_budget": 0 },
         },
       },
