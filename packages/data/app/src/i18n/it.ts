@@ -14,6 +14,8 @@ export const dict = {
   "nav.cacheRatio": "Rapporto cache",
   "nav.marketShare": "Quota di mercato",
   "nav.geoBreakdown": "Ripartizione geografica",
+  "nav.benchmarks": "Benchmark",
+  "nav.modelSpeed": "Velocità dei modelli",
   "nav.overview": "Panoramica",
   "nav.usage": "Utilizzo",
   "nav.users": "Utenti",
@@ -274,7 +276,8 @@ export const dict = {
   "methodology.retention":
     "La quota di utenti di un modello in una settimana che lo usano di nuovo la settimana successiva.",
   "methodology.benchmarksLabel": "Benchmark",
-  "methodology.benchmarks": "Punteggi pubblicati dal catalogo models.dev, allineati a una singola versione di benchmark per vista.",
+  "methodology.benchmarks":
+    "Punteggi pubblicati dal catalogo models.dev, allineati a una singola versione di benchmark per vista.",
   "methodology.citeLabel": "Citazione",
   "methodology.cite":
     "Cita OpenCode Data (opencode.ai/data) indicando l'orario di aggiornamento mostrato in cima alla pagina.",
@@ -319,6 +322,24 @@ export const dict = {
   "share.tokenCost.stat": "per 1M di token di output per {{name}}",
   "share.cache.headline": "{{name}} ha servito dalla cache il {{ratio}} dei suoi token di input",
   "share.cache.stat": "dei token di input di {{name}} è arrivato dalla cache",
+  "share.weights.open": "Pesi aperti",
+  "share.weights.closed": "Pesi chiusi",
+  "share.benchmarks.headline": "{{name}} guida {{benchmark}} con {{score}}",
+  "share.benchmarks.headline.open": "{{name}} guida i modelli a pesi aperti su {{benchmark}} con {{score}}",
+  "share.benchmarks.headline.closed": "{{name}} guida i modelli chiusi su {{benchmark}} con {{score}}",
+  "share.benchmarks.stat": "su {{benchmark}} per {{name}}",
+  "share.speed.tps.range": "Token di output al secondo",
+  "share.speed.tps.headline": "{{name}} è il modello più veloce su OpenCode, con {{value}}",
+  "share.speed.tps.headline.open": "{{name}} è il modello a pesi aperti più veloce su OpenCode, con {{value}}",
+  "share.speed.tps.headline.closed": "{{name}} è il modello chiuso più veloce su OpenCode, con {{value}}",
+  "share.speed.tps.stat": "velocità di output per {{name}}",
+  "share.speed.ttft.range": "Tempo al primo token",
+  "share.speed.ttft.headline": "{{name}} ha il tempo al primo token più rapido su OpenCode, con {{value}}",
+  "share.speed.ttft.headline.open":
+    "{{name}} ha il tempo al primo token più rapido tra i modelli a pesi aperti, con {{value}}",
+  "share.speed.ttft.headline.closed":
+    "{{name}} ha il tempo al primo token più rapido tra i modelli chiusi, con {{value}}",
+  "share.speed.ttft.stat": "al primo token per {{name}}",
   "share.market.headline": "{{lab}} ha servito il {{share}} dei token OpenCode {{when}}",
   "share.market.stat": "dei token OpenCode è andato ai modelli {{lab}}, {{when}}",
   "share.geo.headline": "{{country}} ha inviato più token OpenCode negli ultimi 2 mesi, il {{share}} del totale",

@@ -8096,6 +8096,19 @@ body {
     display: flex;
   }
 
+  /* Links that don't fit in one row wrap onto a second one, which is clipped, rather than run under the lockup and
+     the actions; longer languages lose the last few. The padding keeps the focus outline inside the clip, and the
+     row gap keeps the second row out of it. */
+  [data-page="stats"] [data-component="section-nav"] ul {
+    flex-wrap: wrap;
+    justify-content: center;
+    row-gap: 8px;
+    height: 40px;
+    margin: -4px;
+    padding: 4px;
+    overflow: hidden;
+  }
+
   [data-page="stats"] [data-slot="menu-button"] {
     display: none;
   }

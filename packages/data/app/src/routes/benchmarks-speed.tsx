@@ -1,17 +1,24 @@
 import { ProviderIcon } from "@opencode/ui/provider-icon"
 import { createMemo, createSignal, For, Show, type JSX } from "solid-js"
+import { useI18n } from "../context/i18n"
 import { useLanguage } from "../context/language"
-import type { BenchmarkId, BenchmarkSeries } from "../lib/benchmarks"
+import {
+  filterWeights,
+  formatTtfb,
+  rankLimit,
+  speedRanking,
+  type BenchmarkId,
+  type BenchmarkSeries,
+  type SpeedMetric,
+  type WeightFilter,
+} from "../lib/benchmarks"
 import type { HomePageData } from "../lib/page-data"
 import { providerIconId } from "../lib/provider-icon"
+import { benchmarksCard, modelSpeedCard } from "../share/sections"
+import { ShareButton } from "../share/share"
 import { SectionHeading } from "./section-heading"
 
-type WeightFilter = "all" | "open" | "proprietary"
-type SpeedMetric = "tps" | "ttft"
-
 type HomeSpeedEntry = HomePageData["speed"][number]
-
-const ROW_LIMIT = 10
 
 function formatPrice(output?: number) {
   if (output == null || !Number.isFinite(output)) return "–"
@@ -19,11 +26,6 @@ function formatPrice(output?: number) {
   if (output >= 10) return `$${output.toFixed(0)}/1M`
   if (output >= 1) return `$${output.toFixed(2)}/1M`
   return `$${output.toFixed(3)}/1M`
-}
-
-function formatTtfb(ms: number) {
-  if (ms < 1000) return `${Math.round(ms)}ms`
-  return `${(ms / 1000).toFixed(2)}s`
 }
 
 function WeightToggle(props: { value: WeightFilter; onChange: (value: WeightFilter) => void; label: string }) {
@@ -55,24 +57,14 @@ function WeightToggle(props: { value: WeightFilter; onChange: (value: WeightFilt
 
 export function BenchmarksSection(props: { series: BenchmarkSeries[]; catalogLabs: readonly string[] }) {
   const language = useLanguage()
+  const i18n = useI18n()
   const [selectedId, setSelectedId] = createSignal<BenchmarkId>(props.series[0]?.id ?? "swe-bench-pro")
   const [weight, setWeight] = createSignal<WeightFilter>("all")
   const [activeIndex, setActiveIndex] = createSignal(0)
 
-  const currentSeries = createMemo(
-    () => props.series.find((item) => item.id === selectedId()) ?? props.series[0],
-  )
+  const currentSeries = createMemo(() => props.series.find((item) => item.id === selectedId()) ?? props.series[0])
 
-  const rows = createMemo(() => {
-    const entries = currentSeries()?.entries ?? []
-    const filtered =
-      weight() === "open"
-        ? entries.filter((item) => item.openWeights)
-        : weight() === "proprietary"
-          ? entries.filter((item) => !item.openWeights)
-          : entries
-    return filtered.slice(0, ROW_LIMIT)
-  })
+  const rows = createMemo(() => filterWeights(currentSeries()?.entries ?? [], weight()).slice(0, rankLimit))
 
   return (
     <section id="benchmarks" data-section="benchmarks">
@@ -80,6 +72,12 @@ export function BenchmarksSection(props: { series: BenchmarkSeries[]; catalogLab
         href="#benchmarks"
         title="Benchmarks"
         description="Published scores by model."
+        share={
+          <ShareButton
+            label={i18n.t("share.openSection", { title: i18n.t("nav.benchmarks") })}
+            card={(locale) => benchmarksCard(locale, props.series, currentSeries()?.id, weight())}
+          />
+        }
         action={
           <div data-slot="rank-controls">
             <Show when={props.series.length > 0}>
@@ -117,7 +115,11 @@ export function BenchmarksSection(props: { series: BenchmarkSeries[]; catalogLab
           </div>
         }
       >
-        <table data-component="rank-chart" role="table" aria-label={`${currentSeries()?.label ?? "Benchmarks"} rankings`}>
+        <table
+          data-component="rank-chart"
+          role="table"
+          aria-label={`${currentSeries()?.label ?? "Benchmarks"} rankings`}
+        >
           <thead role="rowgroup">
             <tr data-slot="rank-heading" role="row">
               <th data-column="rank" role="columnheader" scope="col">
@@ -187,23 +189,12 @@ export function BenchmarksSection(props: { series: BenchmarkSeries[]; catalogLab
 
 export function ModelSpeedSection(props: { data: HomeSpeedEntry[] }) {
   const language = useLanguage()
+  const i18n = useI18n()
   const [metric, setMetric] = createSignal<SpeedMetric>("tps")
   const [weight, setWeight] = createSignal<WeightFilter>("all")
   const [activeIndex, setActiveIndex] = createSignal(0)
 
-  const rows = createMemo(() => {
-    const filtered =
-      weight() === "open"
-        ? props.data.filter((item) => item.openWeights)
-        : weight() === "proprietary"
-          ? props.data.filter((item) => !item.openWeights)
-          : props.data
-    const sorted =
-      metric() === "tps"
-        ? filtered.toSorted((a, b) => b.tps - a.tps || a.ttfbMs - b.ttfbMs)
-        : filtered.toSorted((a, b) => a.ttfbMs - b.ttfbMs || b.tps - a.tps)
-    return sorted.slice(0, ROW_LIMIT)
-  })
+  const rows = createMemo(() => speedRanking(props.data, metric(), weight()))
 
   const maxValue = createMemo(() => {
     const items = rows()
@@ -219,6 +210,12 @@ export function ModelSpeedSection(props: { data: HomeSpeedEntry[] }) {
         href="#model-speed"
         title="Model Speed"
         description="Output speed and latency by model."
+        share={
+          <ShareButton
+            label={i18n.t("share.openSection", { title: i18n.t("nav.modelSpeed") })}
+            card={(locale) => modelSpeedCard(locale, props.data, metric(), weight())}
+          />
+        }
         action={
           <div data-slot="rank-controls">
             <div data-component="usage-filter" data-variant="range" role="group" aria-label="Speed metric">
@@ -289,9 +286,7 @@ export function ModelSpeedSection(props: { data: HomeSpeedEntry[] }) {
             <For each={rows()}>
               {(item, index) => {
                 const pct = () =>
-                  metric() === "tps"
-                    ? (item.tps / maxValue()) * 100
-                    : (item.ttfbMs / maxValue()) * 100
+                  metric() === "tps" ? (item.tps / maxValue()) * 100 : (item.ttfbMs / maxValue()) * 100
                 return (
                   <tr
                     data-slot="rank-row"

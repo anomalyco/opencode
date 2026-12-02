@@ -11,6 +11,15 @@ import type {
 } from "@opencode/data-core/domain/home"
 import type { Period } from "../component/period-toggle"
 import { translate } from "../i18n"
+import {
+  filterWeights,
+  formatTtfb,
+  rankLimit,
+  speedRanking,
+  type BenchmarkSeries,
+  type SpeedMetric,
+  type WeightFilter,
+} from "../lib/benchmarks"
 import { tag, type Locale } from "../lib/language"
 import type { HomePageData } from "../lib/page-data"
 import { providerIconId } from "../lib/provider-icon"
@@ -33,6 +42,8 @@ export function homeShareCard(locale: Locale, section: ShareSection, data: HomeP
   if (section === "leaderboard")
     return leaderboardCard(locale, data.leaderboard[view.leaderboard], view.leaderboard, data.catalogLabs)
   if (section === "comparison") return comparisonCard(locale, data, data.catalogLabs)
+  if (section === "benchmarks") return benchmarksCard(locale, data.benchmarks, view.benchmark, view.weights)
+  if (section === "model-speed") return modelSpeedCard(locale, data.speed, view.metric, view.weights)
   return geoCard(locale, data.country.slice(0, 15))
 }
 
@@ -405,6 +416,81 @@ export function marketShareCard(
   }
 }
 
+// The chosen benchmark's top ten, among the models with the weights shown, as the section lists them.
+export function benchmarksCard(
+  locale: Locale,
+  series: BenchmarkSeries[],
+  benchmark: string | undefined,
+  weights: WeightFilter = "all",
+): ShareDraft | undefined {
+  const chosen = series.find((item) => item.id === benchmark) ?? series[0]
+  const rows = filterWeights(chosen?.entries ?? [], weights).slice(0, rankLimit)
+  const top = rows[0]
+  if (!chosen || !top) return undefined
+  const led = { name: top.name, benchmark: chosen.label, score: formatScore(top.score) }
+  return {
+    id: "benchmarks",
+    locale,
+    title: shareTitle(locale, "benchmarks"),
+    range: weightedRange(locale, chosen.label, weights),
+    highlight: top.name,
+    headline: translate(locale, weightedKey(weights, "share.benchmarks.headline"), led),
+    stat: { value: led.score, label: translate(locale, "share.benchmarks.stat", led) },
+    chart: rankedShareChart(
+      rows.map((item) => ({ label: item.name, value: formatScore(item.score), fill: item.score / 100 })),
+    ),
+    view: { period: "weekly", leaderboard: "weekly", benchmark: chosen.id, weights },
+  }
+}
+
+// The fastest ten by output speed or by time to first token, as the section lists them.
+export function modelSpeedCard(
+  locale: Locale,
+  entries: HomePageData["speed"],
+  metric: SpeedMetric = "tps",
+  weights: WeightFilter = "all",
+): ShareDraft | undefined {
+  const rows = speedRanking(entries, metric, weights)
+  const top = rows[0]
+  if (!top) return undefined
+  const value = (item: (typeof rows)[number]) => (metric === "tps" ? formatSpeed(item.tps) : formatTtfb(item.ttfbMs))
+  const max = Math.max(1, ...rows.map((item) => (metric === "tps" ? item.tps : item.ttfbMs)))
+  const fast = { name: top.name, value: value(top) }
+  const key = metric === "tps" ? "share.speed.tps" : "share.speed.ttft"
+  return {
+    id: "model-speed",
+    locale,
+    title: shareTitle(locale, "model-speed"),
+    range: weightedRange(locale, translate(locale, `${key}.range` as const), weights),
+    highlight: top.name,
+    headline: translate(locale, weightedKey(weights, `${key}.headline` as const), fast),
+    stat: { value: fast.value, label: translate(locale, `${key}.stat` as const, fast) },
+    chart: rankedShareChart(
+      rows.map((item) => ({
+        label: item.name,
+        value: value(item),
+        fill: (metric === "tps" ? item.tps : item.ttfbMs) / max,
+      })),
+    ),
+    view: { period: "weekly", leaderboard: "weekly", metric, weights },
+  }
+}
+
+// The eyebrow names the weights when the section shows only open or only closed models.
+function weightedRange(locale: Locale, label: string, weights: WeightFilter) {
+  if (weights === "all") return label
+  return `${label} · ${translate(locale, weights === "open" ? "share.weights.open" : "share.weights.closed")}`
+}
+
+function weightedKey<K extends "share.benchmarks.headline" | "share.speed.tps.headline" | "share.speed.ttft.headline">(
+  weights: WeightFilter,
+  key: K,
+) {
+  if (weights === "open") return `${key}.open` as const
+  if (weights === "proprietary") return `${key}.closed` as const
+  return key
+}
+
 export function geoCard(locale: Locale, countries: CountryEntry[]): ShareDraft | undefined {
   const top = countries[0]
   if (!top) return undefined
@@ -570,6 +656,14 @@ export function formatRatio(value: number) {
 
 export function formatDollars(value: number) {
   return `$${value.toFixed(value > 0 && value < 0.01 ? 4 : 2)}`
+}
+
+export function formatScore(value: number) {
+  return `${value.toFixed(1)}%`
+}
+
+export function formatSpeed(value: number) {
+  return `${Math.round(value)} tok/s`
 }
 
 export function formatSessionCost(value: number) {

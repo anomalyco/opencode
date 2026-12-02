@@ -711,10 +711,16 @@ function drawIntro(
   const eyebrow = (options.layout === "chart" ? card.range : `${card.title} · ${card.range}`).toLocaleUpperCase(
     tag(card.locale),
   )
+  // A long eyebrow (a long benchmark name, a longer language) sets smaller rather than running off the card.
+  ctx.font = `400 32px ${font}`
+  const eyebrowSize = Math.min(
+    32,
+    Math.floor((32 * max) / (ctx.measureText(eyebrow).width + [...eyebrow].length * 32 * 0.06)),
+  )
   rise(ctx, time, 0.05, y + 32, 32, () => {
     ctx.fillStyle = colors.faint
-    ctx.font = `400 32px ${font}`
-    spaced(ctx, eyebrow, pad, y + 32, 32 * 0.06)
+    ctx.font = `400 ${eyebrowSize}px ${font}`
+    spaced(ctx, eyebrow, pad, y + 32, eyebrowSize * 0.06)
   })
 
   if (options.layout === "number") {
