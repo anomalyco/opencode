@@ -2410,6 +2410,7 @@ declare module "opencode:plugin" {
     type: "online"
     os: string
     arch: string
+    version?: string
     connection?: MachineTransport
   } | {
     type: "incompatible"
@@ -2425,6 +2426,20 @@ declare module "opencode:plugin" {
       rtt: number | "Infinity" | "-Infinity" | "NaN"
     }
   }
+
+  export type MachineUpdateMode = "drain" | "force"
+
+  export type MachineUpdateResult = {
+    machine: string
+    version: MachineVersion
+    state: MachineUpdateState
+    runningProcesses?: number
+    activeForwards?: number
+  }
+
+  export type MachineUpdateState = "downloading" | "draining" | "restarting" | "up-to-date"
+
+  export type MachineVersion = string
 
   export type McpLocalConfigEncoded = {
     type: "local"
@@ -4785,6 +4800,11 @@ declare module "opencode:plugin" {
         remove: (input: {
           name: string
         }) => Promise<void>
+        update: (input: {
+          name: string
+          version?: string
+          mode?: MachineUpdateMode
+        }) => Promise<MachineUpdateResult>
       }
       mcp: {
         add: (input: {

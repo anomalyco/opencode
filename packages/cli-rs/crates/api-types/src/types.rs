@@ -11716,6 +11716,8 @@ pub struct MachineStatusOnline {
     pub os: String,
     pub arch: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub connection: Option<MachineTransport>,
 }
 
@@ -11897,6 +11899,48 @@ pub type ExperimentalMachineAddOutput = MachineInvite;
 pub struct ExperimentalMachineRemoveInput {
     pub name: String,
 }
+
+literal_enum! {
+/// `Machine.UpdateMode`
+MachineUpdateMode {
+    Drain => "drain",
+    Force => "force",
+}
+}
+
+/// Input of `Client::experimental_machine_update`.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct ExperimentalMachineUpdateInput {
+    pub name: String,
+    pub version: Option<String>,
+    pub mode: Option<MachineUpdateMode>,
+}
+
+string_type!(MachineVersion, "`Machine.Version`");
+
+literal_enum! {
+/// `Machine.UpdateState`
+MachineUpdateState {
+    Downloading => "downloading",
+    Draining => "draining",
+    Restarting => "restarting",
+    UpToDate => "up-to-date",
+}
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MachineUpdateResult {
+    pub machine: String,
+    pub version: MachineVersion,
+    pub state: MachineUpdateState,
+    #[serde(rename = "runningProcesses", default, skip_serializing_if = "Option::is_none")]
+    pub running_processes: Option<i64>,
+    #[serde(rename = "activeForwards", default, skip_serializing_if = "Option::is_none")]
+    pub active_forwards: Option<i64>,
+}
+
+/// Output of `Client::experimental_machine_update`.
+pub type ExperimentalMachineUpdateOutput = MachineUpdateResult;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct PushSettings {

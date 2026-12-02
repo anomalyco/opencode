@@ -490,6 +490,7 @@ export const dict = {
     "MCP server: {{name}}\nStatus: failed\nConfiguration: mcp.servers.{{name}}\nError: {{error}}",
   "dialog.fork.search.empty": "No messages found",
   "dialog.fork.description": "Choose a message to fork from",
+  "dialog.fork.full": "Full session",
 
   "mcp.status.connected": "Connected",
   "mcp.status.failed": "Failed",
@@ -572,6 +573,9 @@ export const dict = {
   "dialog.server.menu.remove": "Remove",
   "dialog.server.menu.hide": "Hide from project list",
   "dialog.server.menu.show": "Show in project list",
+  "server.menu.hide": "Hide",
+  "server.menu.show": "Show",
+  "settings.servers.hidden": "Hidden",
 
   "server.row.incompatible":
     "This server is running OpenCode {{version}}, which isn't compatible with this app. Upgrade it to OpenCode V2 to continue.",

@@ -1,7 +1,6 @@
 import { describe, expect } from "bun:test"
 import { Effect } from "effect"
-import { ai, CacheHint, LanguageModel, Message } from "../../src/effect.js"
-import { LLMClient } from "../../src/route.js"
+import { AI, ai, CacheHint, LanguageModel, Message } from "../../src/effect.js"
 import { compileRequest } from "../../src/route/client.js"
 import * as OpenRouter from "../../src/providers/openrouter.js"
 import { it } from "../lib/effect.js"
@@ -392,7 +391,7 @@ describe("OpenRouter", () => {
   )
 
   it.effect("sends OpenRouter routing options on the Responses route", () =>
-    LLMClient.generate(
+    AI.generate(
       ai.request({
         model: OpenRouter.configure({
           apiKey: "test-key",
@@ -486,7 +485,7 @@ describe("OpenRouter", () => {
   it.effect("preserves the upstream provider finish reason", () =>
     Effect.gen(function* () {
       const model = OpenRouter.configure({ apiKey: "test-key" }).model("anthropic/claude-sonnet-4.6")
-      const response = yield* LLMClient.generate(ai.request({ model, prompt: "Say hello." })).pipe(
+      const response = yield* AI.generate(ai.request({ model, prompt: "Say hello." })).pipe(
         Effect.provide(
           fixedResponse(
             sseEvents({
@@ -503,7 +502,7 @@ describe("OpenRouter", () => {
   it.effect("fails on a mid-stream provider error", () =>
     Effect.gen(function* () {
       const model = OpenRouter.configure({ apiKey: "test-key" }).model("openai/gpt-4o-mini")
-      const error = yield* LLMClient.generate(ai.request({ model, prompt: "Say hello." })).pipe(
+      const error = yield* AI.generate(ai.request({ model, prompt: "Say hello." })).pipe(
         Effect.provide(
           fixedResponse(
             sseEvents({

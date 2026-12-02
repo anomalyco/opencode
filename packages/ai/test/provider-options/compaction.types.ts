@@ -1,10 +1,10 @@
 import { Effect } from "effect"
 import {
+  AI,
   ai,
   CompactionPart,
   LanguageModel,
-  LLMClient,
-  LLMEvent,
+  StreamEvent,
   type LLMRequest,
   Message,
   ProviderID,
@@ -51,7 +51,7 @@ ai.compact(unsupported.azureChat)
 ai.compact(unsupported.xaiChat)
 // @ts-expect-error Protocol compatibility does not guarantee endpoint support.
 ai.compact(unsupported.compatible)
-LLMClient.Service.use((client) => {
+AI.Service.use((client) => {
   // @ts-expect-error The service enforces the same capability as the convenience function.
   return client.compact(unsupported.anthropic)
 })
@@ -89,7 +89,7 @@ CompactionPart.make({ provider })
 // @ts-expect-error Encrypted and summary representations are mutually exclusive.
 CompactionPart.make({ provider, encrypted: "opaque", text: "summary" })
 // @ts-expect-error A failed summary cannot also carry encrypted content.
-LLMEvent.compaction({ provider, encrypted: "opaque", text: null })
+StreamEvent.compaction({ provider, encrypted: "opaque", text: null })
 // @ts-expect-error The canonical message type also enforces the invariant.
 Message.assistant({ type: "compaction", provider })
 if (checkpoint.encrypted !== undefined) {

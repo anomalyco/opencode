@@ -91,6 +91,14 @@ export interface Port {
 
 export type PeerError = NotFound | Machine.PeerFailed | Machine.NotSent | Machine.Unknown
 
+export type UpdateError =
+  | NotFound
+  | Machine.InvalidVersion
+  | Machine.UpdateFailed
+  | Machine.UpdateTimeout
+  | Machine.NotSent
+  | Machine.Unknown
+
 export interface Interface {
   /** Makes the machine known for good, returning its validated ID. Its live state is whatever its next connection reports. */
   readonly add: (name: string) => Effect.Effect<Environment.ID, InvalidName | AlreadyExists>
@@ -134,6 +142,14 @@ export interface Interface {
   readonly forward: (from: Port, to: Port) => Effect.Effect<string, PeerError>
   /** Ends a forward. False when there was no such forward. */
   readonly unforward: (id: string) => Effect.Effect<boolean>
+  /**
+   * Asks the machine's worker to update itself to `options.version` (`Machine.WORKER_VERSION` when absent) from its
+   * own update source, and returns its first answer.
+   */
+  readonly update: (
+    id: Environment.ID,
+    options?: Machine.UpdateOptions,
+  ) => Effect.Effect<Machine.UpdateResult, UpdateError>
 }
 
 export class Service extends Context.Service<Service, Interface>()("@opencode/Machines") {}
@@ -194,7 +210,12 @@ const layer = Layer.effect(
 
     const status = (id: Environment.ID, current: Machine.Status): Status => {
       if (current._tag === "Connected") {
-        const online = { type: "online", os: current.hello.os, arch: current.hello.arch } as const
+        const online = {
+          type: "online",
+          os: current.hello.os,
+          arch: current.hello.arch,
+          ...(current.hello.version === undefined ? {} : { version: current.hello.version }),
+        } as const
         return current.connection ? { ...online, connection: current.connection } : online
       }
       if (current._tag === "Refused") return { type: "incompatible", reason: current.reason }
@@ -462,6 +483,11 @@ const layer = Layer.effect(
           { concurrency: "unbounded" },
         )
         return true
+      }),
+      update: Effect.fn("Machines.update")(function* (id, options) {
+        const machine = instances.get(id)
+        if (!machine) return yield* new NotFound({ machine: id })
+        return yield* machine.update(options)
       }),
     })
   }),

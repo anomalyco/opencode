@@ -152,10 +152,18 @@ function isLocalDirectory(directory: string) {
   return true
 }
 
+const MAX_SESSION_ID_LENGTH = 256
+
+// One id and nothing else: no traversal (`..`), extra segments or separators, and nothing a link could hide —
+// whitespace, control and bidirectional characters are not in the set.
+const SESSION_ID_PATTERN = /^ses[A-Za-z0-9._-]+$/
+
 function parseSessionLink(url: URL): SessionDeepLink | undefined {
   const sessionID = url.pathname.slice(1)
 
-  if (!sessionID.startsWith("ses") || sessionID.includes("/")) return
+  if (sessionID.length > MAX_SESSION_ID_LENGTH) return
+
+  if (sessionID.includes("..") || !SESSION_ID_PATTERN.test(sessionID)) return
 
   return { type: "session", sessionID }
 }

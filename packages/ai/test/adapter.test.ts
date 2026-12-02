@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import { Effect, Schema, Stream } from "effect"
-import { ai } from "../src/effect.js"
-import { Route, Endpoint, LLMClient, Protocol, type Framing } from "../src/route.js"
+import { AI, ai } from "../src/effect.js"
+import { Route, Endpoint, Protocol, type Framing } from "../src/route.js"
 import { compileRequest } from "../src/route/client.js"
 import { LanguageModel, LLMResponse } from "../src/schema/index.js"
 import { testEffect } from "./lib/effect.js"
@@ -39,7 +39,7 @@ const fakeFraming: Framing.Definition<FakeEvent> = {
     ).pipe(Stream.flatMap(Stream.fromIterable)),
 }
 
-const raiseEvent = (event: FakeEvent): import("../src/schema").LLMEvent =>
+const raiseEvent = (event: FakeEvent): import("../src/schema").StreamEvent =>
   event.type === "finish"
     ? { type: "finish", reason: event.reason }
     : { type: "text-delta", id: "text-0", text: event.text }
@@ -112,7 +112,7 @@ const unterminated = testEffect(
 describe("llm route", () => {
   it.effect("stream and generate use the route pipeline", () =>
     Effect.gen(function* () {
-      const llm = yield* LLMClient.Service
+      const llm = yield* AI.Service
       const events = Array.from(yield* llm.stream(request).pipe(Stream.runCollect))
       const response = yield* llm.generate(request)
       const reduced = LLMResponse.fromEvents(events)
@@ -129,7 +129,7 @@ describe("llm route", () => {
 
   unterminated.effect("fails when the normalized stream ends without a terminal event", () =>
     Effect.gen(function* () {
-      const error = yield* (yield* LLMClient.Service).stream(request).pipe(Stream.runDrain, Effect.flip)
+      const error = yield* (yield* AI.Service).stream(request).pipe(Stream.runDrain, Effect.flip)
 
       expect(error.reason).toMatchObject({ _tag: "InvalidProviderOutput", classification: "incomplete-stream" })
       expect(error.message).toContain("The provider response ended unexpectedly.")

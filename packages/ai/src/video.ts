@@ -125,11 +125,7 @@ export class VideoResponse extends Schema.Class<VideoResponse>("Video.Response")
   videos: Schema.Array(Media.AssetSchema),
   usage: Schema.optional(MediaUsage),
   providerMetadata: Schema.optional(ProviderMetadata),
-}) {
-  get video() {
-    return this.videos[0]
-  }
-}
+}) {}
 
 // ---------------------------------------------------------------------------
 // Call API

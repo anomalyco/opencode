@@ -28,8 +28,8 @@ export const goModels: GoModel[] = [
   {
     id: "gemini-4-argon",
     name: "Gemini 4 Argon",
-    requests: 440,
-    allowance: 30,
+    requests: 220,
+    allowance: 15,
     featured: true,
   },
   { id: "glm-5.2", name: "GLM-5.2", requests: 880, allowance: 60 },
@@ -77,12 +77,12 @@ export const goModels: GoModel[] = [
     regions: true,
   },
   {
-    id: "beam-free",
-    name: "Beam Free",
+    id: "beam-contributor",
+    name: "Beam Contributor",
     requests: Infinity,
     allowance: Infinity,
     featured: true,
-    limitedTime: true,
+    fresh: true,
   },
   {
     id: "iceman-contributor-free",
@@ -102,7 +102,7 @@ const plusLimits: Record<string, [number, number]> = {
   "grok-4.7": [676, 60],
   "glm-5.3": [2933, 200],
   "step-5": [1700, 60],
-  "gemini-4-argon": [1760, 120],
+  "gemini-4-argon": [880, 60],
   "glm-5.2": [2640, 180],
   "deepseek-v4-pro": [4200, 60],
   hy4: [10840, 240],
@@ -123,7 +123,7 @@ const plusLimits: Record<string, [number, number]> = {
   "mimo-v2.6-flash": [60200, 120],
   "muse-spark-1.3-contributor": [90600, 120],
   "muse-spark-1.2-contributor": [90600, 120],
-  "beam-free": [Infinity, Infinity],
+  "beam-contributor": [Infinity, Infinity],
   "iceman-contributor-free": [Infinity, Infinity],
 }
 
@@ -135,7 +135,7 @@ const teamsLimits: Record<string, [number, number]> = {
   "grok-4.7": [225, 20],
   "glm-5.3": [1540, 105],
   "step-5": [568, 20],
-  "gemini-4-argon": [513, 35],
+  "gemini-4-argon": [293, 20],
   "glm-5.2": [953, 65],
   "deepseek-v4-pro": [1400, 20],
   hy4: [2936, 65],
@@ -156,7 +156,7 @@ const teamsLimits: Record<string, [number, number]> = {
   "mimo-v2.6-flash": [32608, 65],
   "muse-spark-1.3-contributor": [49075, 65],
   "muse-spark-1.2-contributor": [49075, 65],
-  "beam-free": [Infinity, Infinity],
+  "beam-contributor": [Infinity, Infinity],
   "iceman-contributor-free": [Infinity, Infinity],
 }
 

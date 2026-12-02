@@ -1,9 +1,8 @@
 import { describe, expect, test } from "bun:test"
 import { Effect, Redacted } from "effect"
 import { HttpClientRequest } from "effect/http"
-import { ai, Message, ToolCallPart } from "../../src/effect.js"
+import { AI, ai, Message, ToolCallPart } from "../../src/effect.js"
 import { GoogleVertexInteractions } from "../../src/providers.js"
-import { LLMClient } from "../../src/route.js"
 import { Auth } from "../../src/route/auth.js"
 import { compileRequest } from "../../src/route/client.js"
 import { it } from "../lib/effect.js"
@@ -80,7 +79,7 @@ describe("Google Vertex Interactions", () => {
 
   it.effect("uses the project-free Express endpoint with API-key auth", () =>
     Effect.gen(function* () {
-      yield* LLMClient.generate(
+      yield* AI.generate(
         ai.request({
           model: GoogleVertexInteractions.configure({ apiKey: "vertex-key" }).model("gemini-3.8-flash"),
           prompt: "Say hello.",
@@ -114,7 +113,7 @@ describe("Google Vertex Interactions", () => {
         auth: Auth.effect(Effect.sync(() => Redacted.make(tokens.shift() ?? "unexpected-token"))).bearer(),
       }).model("gemini-3.8-flash")
       const headers: string[] = []
-      yield* Effect.forEach(["First.", "Second."], (prompt) => LLMClient.generate(ai.request({ model, prompt }))).pipe(
+      yield* Effect.forEach(["First.", "Second."], (prompt) => AI.generate(ai.request({ model, prompt }))).pipe(
         Effect.provide(
           dynamicResponse((input) =>
             Effect.sync(() => {
@@ -168,9 +167,7 @@ describe("Google Vertex Interactions", () => {
     Effect.gen(function* () {
       const model = GoogleVertexInteractions.configure({ apiKey: "vertex-key" }).model("gemini-3.8-flash")
       const generate = (...events: ReadonlyArray<unknown>) =>
-        LLMClient.generate(ai.request({ model, prompt: "Hi" })).pipe(
-          Effect.provide(fixedResponse(sseEvents(...events))),
-        )
+        AI.generate(ai.request({ model, prompt: "Hi" })).pipe(Effect.provide(fixedResponse(sseEvents(...events))))
       const response = yield* generate(
         { event_type: "step.start", index: 0, step: { type: "model_output" } },
         { event_type: "interaction.heartbeat" },
@@ -206,7 +203,7 @@ describe("Google Vertex Interactions", () => {
       ]
       for (const item of cases) {
         const event = { event_type: "interaction.completed", interaction: { status: "failed", errors: item.errors } }
-        const error = yield* LLMClient.generate(ai.request({ model, prompt: "Hi" })).pipe(
+        const error = yield* AI.generate(ai.request({ model, prompt: "Hi" })).pipe(
           Effect.provide(fixedResponse(sseEvents(event))),
           Effect.flip,
         )

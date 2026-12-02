@@ -41,7 +41,8 @@
       "packages/data/*"
     ],
     "catalog": {
-      "@effect/opentelemetry": "4.1.0",
+      "@anomaly/tear": "0.1.0",
+      "@anomaly/tear-browser": "0.1.0",
       "@effect/platform-node": "4.1.0",
       "@effect/platform-node-shared": "4.1.0",
       "@effect/sql-sqlite-bun": "4.1.0",
@@ -107,6 +108,7 @@
     }
   },
   "devDependencies": {
+    "@anomaly/tear": "catalog:",
     "@ast-grep/cli": "0.44.0",
     "@hona/strobe": "catalog:",
     "@opencode/client": "workspace:*",

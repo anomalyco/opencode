@@ -124,6 +124,8 @@ export function createPinnedSessions(input: {
 }) {
   const global = useGlobal()
 
+  const servers = useServers()
+
   const tabs = useTabs()
 
   const language = useLanguage()
@@ -142,7 +144,11 @@ export function createPinnedSessions(input: {
 
       if (!pin) return
 
-      const ctx = global.serverCtx(ServerConnection.Key.make(pin.server))
+      const server = ServerConnection.Key.make(pin.server)
+
+      if (servers.isHidden(server)) return
+
+      const ctx = global.serverCtx(server)
 
       if (!ctx || ctx.sdk.connection.status() !== "connected") return
 
@@ -170,6 +176,8 @@ export function createPinnedSessions(input: {
       if (!pin) return []
 
       const server = ServerConnection.Key.make(pin.server)
+
+      if (servers.isHidden(server)) return []
 
       const session = global.serverCtx(server)?.data.session.get(pin.sessionID)
 

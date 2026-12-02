@@ -63,14 +63,15 @@ export type Peers = ReturnType<typeof makePeers>
 /**
  * A worker in memory that keeps the worker's rules: files on a memory driver, scripted processes, and controls to
  * cut, restore and redial the connection, drop the next message of a type heading either way, and restart. Its
- * connections are served in the caller's scope. `system` is what its hello says it runs on.
+ * connections are served in the caller's scope. `system` is what its hello says it runs on, and `version` the
+ * version it says it is; it answers an update to that version `up-to-date` and any other `downloading`.
  */
 export const makeWorker = (
   host: {
     readonly connect: (connection: Machine.Connection) => Effect.Effect<void, unknown>
   },
   peers = makePeers(),
-  system: Pick<Machine.Hello, "os" | "home" | "shell"> = { os: "linux", home: "/home/worker" },
+  system: Pick<Machine.Hello, "os" | "home" | "shell" | "version"> = { os: "linux", home: "/home/worker" },
 ) =>
   Effect.gen(function* () {
     const scope = yield* Effect.scope
@@ -272,6 +273,16 @@ export const makeWorker = (
         table.delete(message.id)
         return
       }
+      if (message.type === "update")
+        return emit({
+          type: "update",
+          ...(message.req === undefined ? {} : { req: message.req }),
+          ok: true,
+          state: message.version === system.version ? "up-to-date" : "downloading",
+          runningProcesses: [...table.values()].filter((process) => !process.ended).length,
+          activeForwards: peers.forwards.size,
+        })
+      if (message.type === "hello-refused") return
       const process = table.get(message.id)
       if (message.type === "stdin") {
         if (!process || process.run.inputClosed || process.ended)

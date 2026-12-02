@@ -396,9 +396,6 @@ const en = {
   // The style that colours the card in the winner's colour.
   "share.style.top": "Top",
   // An embed shows the latest data, or keeps the numbers it was made with.
-  "share.data": "Data",
-  "share.data.live": "Live data",
-  "share.data.fixed": "Fixed data",
   "share.music": "Music",
   "share.music.none": "No music",
   "share.music.mute": "Mute music",

@@ -1,5 +1,5 @@
 import { expect } from "bun:test"
-import { ai, LanguageModel, LLMEvent } from "@opencode/ai/effect"
+import { ai, LanguageModel, StreamEvent } from "@opencode/ai/effect"
 import { OpenAIChat } from "@opencode/ai/protocols/openai-chat"
 import { TestLLM } from "@opencode/ai/testing"
 import { Agent } from "@opencode/core/agent"
@@ -98,7 +98,7 @@ for (const fixture of [
               reasoningTokens: 2,
             },
           },
-          LLMEvent.toolCall({ id: "call-test", name: "test", input: {} }),
+          StreamEvent.toolCall({ id: "call-test", name: "test", input: {} }),
         ),
       )
       const result = yield* steps
@@ -272,8 +272,8 @@ const stopTwoTools = (how: {
     yield* llm.push(
       TestLLM.complete(
         { reason: "tool-calls", usage: { inputTokens: 1, outputTokens: 1 } },
-        LLMEvent.toolCall({ id: "call-cooperative", name: "test", input: {} }),
-        LLMEvent.toolCall({ id: "call-stuck", name: "test", input: {} }),
+        StreamEvent.toolCall({ id: "call-cooperative", name: "test", input: {} }),
+        StreamEvent.toolCall({ id: "call-stuck", name: "test", input: {} }),
       ),
     )
     const stopped: Effect.Effect<never, Permission.DeclinedError | Tool.Error> =

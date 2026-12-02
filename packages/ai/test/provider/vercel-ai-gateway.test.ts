@@ -1,6 +1,6 @@
 import { expect } from "bun:test"
 import { ConfigProvider, Effect } from "effect"
-import { ai, CacheHint, LLMClient, LLMEvent, Message } from "../../src/effect.js"
+import { AI, ai, CacheHint, StreamEvent, Message } from "../../src/effect.js"
 import { VercelAIGateway } from "../../src/providers/vercel-ai-gateway.js"
 import { compileRequest } from "../../src/route/client.js"
 import { it } from "../lib/effect.js"
@@ -169,7 +169,7 @@ it.effect("Gateway Messages preserves signatures and billing metadata through to
         ),
       ),
     )
-    expect(response.events.find(LLMEvent.is.finish)?.providerMetadata?.gateway).toMatchObject({
+    expect(response.events.find((event) => event.type === "finish")?.providerMetadata?.gateway).toMatchObject({
       cost: "0.001",
       routing: { finalProvider: "bedrock" },
     })
@@ -249,7 +249,7 @@ it.effect("Gateway Responses replays encrypted reasoning alongside tool calls", 
 it.effect("Gateway 401 and 403 failures are terminal and retain HTTP context", () =>
   Effect.gen(function* () {
     for (const status of [401, 403]) {
-      const error = yield* LLMClient.generate(
+      const error = yield* AI.generate(
         ai.request({
           model: VercelAIGateway.configure({ apiKey: "fixture" }).chat("openai/gpt-6-luna"),
           prompt: "Hello",
@@ -276,7 +276,7 @@ it.effect("Gateway 401 and 403 failures are terminal and retain HTTP context", (
 it.effect("Gateway authentication supports OIDC fallback and affinity without reading session state", () =>
   Effect.gen(function* () {
     for (const api of ["messages", "responses", "chat"] as const) {
-      yield* LLMClient.generate(
+      yield* AI.generate(
         ai.request({
           model: VercelAIGateway.configure()[api]("openai/gpt-6-luna"),
           prompt: "Hello",

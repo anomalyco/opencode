@@ -2,9 +2,8 @@ import { describe, expect } from "bun:test"
 import { Deferred, Effect, Fiber, Layer, Ref, Stream } from "effect"
 import { Headers, HttpClientError, HttpClientRequest, HttpClientResponse } from "effect/http"
 import { Socket } from "effect/socket"
-import { ai, AIError, HttpContext, InvalidProviderOutputError, isRetryable, TransportError } from "../src/effect.js"
+import { AI, ai, AIError, HttpContext, InvalidProviderOutputError, isRetryable, TransportError } from "../src/effect.js"
 import {
-  LLMClient,
   RequestExecutor,
   WebSocketTransport,
   type HttpMiddleware,
@@ -790,7 +789,7 @@ describe("RequestExecutor", () => {
     Effect.gen(function* () {
       const attempts = yield* Ref.make(0)
       const model = route.with({ endpoint: { baseURL: "https://api.openai.test/v1" } }).model({ id: "gpt-4o-mini" })
-      const error = yield* LLMClient.generate(ai.request({ model, prompt: "Say hello." })).pipe(
+      const error = yield* AI.generate(ai.request({ model, prompt: "Say hello." })).pipe(
         Effect.provide(
           dynamicResponse((input) =>
             Ref.update(attempts, (value) => value + 1).pipe(
@@ -1069,13 +1068,13 @@ describe("WebSocket channel execution", () => {
       expect(response.text).toBe("Hi")
       expect(yield* Ref.get(commits)).toBe(1)
 
-      yield* LLMClient.generate(request, { webSocket: executor(Stream.make("not-json")) }).pipe(
+      yield* AI.generate(request, { webSocket: executor(Stream.make("not-json")) }).pipe(
         Effect.provide(fixedResponse("")),
         Effect.flip,
       )
       expect(yield* Ref.get(commits)).toBe(1)
 
-      yield* LLMClient.stream(request, { webSocket: executor(Stream.fromArray(frames)) }).pipe(
+      yield* AI.stream(request, { webSocket: executor(Stream.fromArray(frames)) }).pipe(
         Stream.take(1),
         Stream.runDrain,
         Effect.provide(fixedResponse("")),
@@ -1099,7 +1098,7 @@ describe("WebSocket channel execution", () => {
             complete: Ref.update(commits, (value) => value + 1),
           }),
       }
-      const fiber = yield* LLMClient.stream(request, { webSocket: executor }).pipe(
+      const fiber = yield* AI.stream(request, { webSocket: executor }).pipe(
         Stream.runDrain,
         Effect.provide(fixedResponse("")),
         Effect.forkChild({ startImmediately: true }),

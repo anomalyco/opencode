@@ -1,7 +1,6 @@
 import { expect } from "bun:test"
 import { Effect, Schema } from "effect"
-import { ai, Message } from "../../src/effect.js"
-import { LLMClient } from "../../src/route/client.js"
+import { AI, ai, Message } from "../../src/effect.js"
 import { Anthropic, GoogleVertexMessages } from "../../src/providers/index.js"
 import { testEffect } from "../lib/effect.js"
 import { dynamicResponse, fixedResponse } from "../lib/http.js"
@@ -49,7 +48,7 @@ for (const fixture of [
     ),
   ).effect(fixture.name, () =>
     Effect.gen(function* () {
-      const result = yield* LLMClient.generate(
+      const result = yield* AI.generate(
         ai.request({
           model: Anthropic.configure({ apiKey: "test" }).model("claude-opus-4-6"),
           prompt: "hello",
@@ -140,7 +139,7 @@ for (const model of [
           expect(first.usage?.contextTokens).toBe(1000)
           const codec = Schema.fromJsonString(Message)
           const message = Schema.decodeSync(codec)(Schema.encodeSync(codec)(first.message))
-          yield* LLMClient.generate({
+          yield* AI.generate({
             ...request,
             providerOptions: {},
             messages: [...request.messages, message, Message.user("continue")],
@@ -162,7 +161,7 @@ for (const events of [
     `rejects malformed compaction lifecycle: ${JSON.stringify(events)}`,
     () =>
       Effect.gen(function* () {
-        const error = yield* LLMClient.generate(
+        const error = yield* AI.generate(
           ai.request({ model: Anthropic.configure({ apiKey: "test" }).model("claude-opus-4-6"), prompt: "hello" }),
         ).pipe(Effect.flip)
         expect(error.reason._tag).toBe("InvalidProviderOutput")
