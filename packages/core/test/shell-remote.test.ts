@@ -924,7 +924,7 @@ describe("Shell unified lifecycle and remote output capture", () => {
     }),
   )
 
-  it.live("evicts remote exited commands past the retention cap and removes their spilled files", () =>
+  it.live("evicts remote exited commands past the retention cap and keeps their spilled files", () =>
     Effect.gen(function* () {
       const { env } = makeRemoteEnv("pro", {
         chunks: [Buffer.from(Array.from({ length: 2050 }, (_, i) => `r${i}\n`).join(""))],
@@ -940,9 +940,9 @@ describe("Shell unified lifecycle and remote output capture", () => {
           const info = yield* shell.create({ command: `run ${i}`, cwd: "/repo", environment: env })
           yield* shell.wait(info.id)
         }
-        // 26th exited command evicts the oldest and deletes its spilled remote file.
+        // 26th exited command evicts the oldest but keeps its spilled remote file.
         expect(yield* shell.get(first.id).pipe(Effect.flip)).toBeInstanceOf(Shell.NotFoundError)
-        expect(yield* Environment.exists(env.files, firstPath)).toBe(false)
+        expect(yield* Environment.exists(env.files, firstPath)).toBe(true)
       }).pipe(Effect.provide(shellLayer()))
     }),
   )

@@ -46,8 +46,8 @@ export class NotFoundError extends Schema.TaggedError<NotFoundError>()("Shell.No
   id: Shell.ID,
 }) {}
 
-// Keep recent exited processes observable in memory, including their file-backed output.
-// The process-local cap complements the time-based sweep, which also cleans files left by restarts.
+// Keep recent exited processes observable in memory. Evicting one past the cap keeps its output file;
+// the time-based sweep deletes files, including those left by restarts.
 const EXITED_LIMIT = 25
 export const RETENTION = Duration.days(7)
 export const DIRECTORY = "shell"
@@ -157,7 +157,7 @@ export interface Interface {
   // ended or timed out, even while its process is still being killed or its output captured.
   readonly timeout: (id: Shell.ID, duration: number) => Effect.Effect<Shell.Info, NotFoundError>
   // Stops a running command gracefully (SIGTERM, then SIGKILL after 3 s) without forgetting it: it ends
-  // with the given status and stays observable, file included, until retention evicts it. Returns at
+  // with the given status and stays observable until retention evicts it. Returns at
   // once; `wait` observes the exit. Ignored once the command has ended or is already stopping.
   readonly stop: (id: Shell.ID, reason: StopReason) => Effect.Effect<Shell.Info, NotFoundError>
   // The daemon command a tool call started, while it is known here (including one taken back after a restart).
@@ -303,7 +303,9 @@ const makeRunPool = <E, Extra = {}>(options: {
         ),
       ) ?? Effect.void
 
-  const remove = Effect.fnUntraced(function* (id: Shell.ID) {
+  // Eviction keeps the output file, since the model may still read the path it was given; the age sweep deletes it
+  // later. Only an explicit remove deletes it now.
+  const forget = Effect.fnUntraced(function* (id: Shell.ID, removeFile = false) {
     const run = runs.get(id)
     const index = exitOrder.indexOf(id)
     if (index !== -1) exitOrder.splice(index, 1)
@@ -314,18 +316,20 @@ const makeRunPool = <E, Extra = {}>(options: {
     // For persistent hosts, stop waiting first so forgetting the process is not mistaken for losing it.
     if (options.persistent && run.wait) yield* Fiber.interrupt(run.wait)
     yield* run.process.remove().pipe(Effect.ignore)
-    yield* run.process.output.removeFile()
+    if (removeFile) yield* run.process.output.removeFile()
     yield* Deferred.fail(run.done, new NotFoundError({ id }))
     if (run.info.status === "running")
       yield* options.bus.publish(Shell.Event.Exited, { id, status: "killed" }, publishOptions)
     yield* options.bus.publish(Shell.Event.Deleted, { id }, publishOptions)
   })
 
+  const remove = (id: Shell.ID) => forget(id, true)
+
   const evict = Effect.fnUntraced(function* () {
     while (exitOrder.length > EXITED_LIMIT) {
       const oldest = exitOrder[0]
       if (!oldest) break
-      yield* remove(oldest)
+      yield* forget(oldest)
     }
   })
 
@@ -670,13 +674,14 @@ const layer = () =>
       // Take local commands back before returning the service so session restart recovery sees them.
       const daemonRuns = environment.local && PersistentPty.available ? yield* daemon.at(location) : undefined
 
-      // Sweep expired remote spills at most once per target directory in a Location's lifetime, on first spill.
-      const sweptRemoteDirs = new Set<string>()
+      // Sweep expired remote spills on spill, at most hourly per target directory.
+      const sweptRemoteDirs = new Map<string, number>()
       const scheduleRemoteSweep = (target: Environment.Interface, storagePath: string) => {
         const dir = target.path.dirname(storagePath)
         const key = `${target.id}\0${dir}`
-        if (sweptRemoteDirs.has(key)) return
-        sweptRemoteDirs.add(key)
+        const now = Date.now()
+        if (now - (sweptRemoteDirs.get(key) ?? -Infinity) < Duration.toMillis(Duration.hours(1))) return
+        sweptRemoteDirs.set(key, now)
         const keep = new Set([
           target.path.basename(storagePath),
           ...spawned.runs.list().map((run) => `${run.info.id}.out`),
