@@ -195,7 +195,6 @@ export const Plugin = {
       input: {
         readonly agent?: string
         readonly model?: string
-        readonly effort?: CodeModeAgents.Effort
       },
       execution: Execution,
     ) =>
@@ -215,9 +214,8 @@ export const Plugin = {
           save: [info.id],
           ...Permission.invocation(execution),
         })
-        const baseModel =
+        const model =
           input.model === undefined ? (info.model ?? parent.model) : yield* resolveModelRef(models, input.model)
-        const model = yield* applyEffort(models, baseModel, input.effort, false)
         return { parent, info, model }
       })
 
@@ -550,13 +548,9 @@ export const Plugin = {
       execution: Parameters<CodeModeAgents.Implementation["llm"]>[1],
     ): Effect.fn.Return<unknown, unknown> {
       const parent = yield* sessions.get(execution.sessionID)
-      const baseModel = input.model === undefined ? parent.model : yield* resolveModelRef(models, input.model)
-      // llm() defaults to lower reasoning effort unless the caller asked for a specific effort or #variant.
-      const model = yield* applyEffort(
+      const model = yield* lowVariant(
         models,
-        baseModel,
-        input.effort,
-        input.effort === undefined && baseModel?.variant === undefined,
+        input.model === undefined ? parent.model : yield* resolveModelRef(models, input.model),
       )
       const request = {
         sessionID: execution.sessionID,
@@ -614,28 +608,14 @@ export const Plugin = {
   }),
 }
 
-// Maps a requested effort level onto the model's supported variants (exact match, else nearest lower variant).
-// For `defaultLow`, prefers `low` (then `minimal`/`none`) so fast `llm()` calls don't burn heavy reasoning tokens.
-const applyEffort = Effect.fn("CodeModeAgents.applyEffort")(function* (
+// llm() picks the model's low variant (else minimal/none) unless the ref already has one, so fast calls don't burn heavy reasoning tokens.
+const lowVariant = Effect.fn("CodeModeAgents.lowVariant")(function* (
   models: Model.Interface,
   ref: Model.Ref | undefined,
-  effort: CodeModeAgents.Effort | undefined,
-  defaultLow: boolean,
 ) {
-  if (ref === undefined) return undefined
-  if (effort === undefined && !defaultLow) return ref
+  if (ref === undefined || ref.variant !== undefined) return ref
   const info = yield* models.get(ref.providerID, ref.id)
-  if (info === undefined || info.variants.length === 0) return ref
-  const available = new Set<string>(info.variants.map((item) => item.id))
-  const pick =
-    effort !== undefined
-      ? (CodeModeAgents.EFFORTS.slice(0, CodeModeAgents.EFFORTS.indexOf(effort) + 1)
-          .toReversed()
-          .find((candidate) => available.has(candidate)) ??
-        CodeModeAgents.EFFORTS.slice(CodeModeAgents.EFFORTS.indexOf(effort) + 1).find((candidate) =>
-          available.has(candidate),
-        ))
-      : (["low", "minimal", "none"] as const).find((candidate) => available.has(candidate))
+  const pick = (["low", "minimal", "none"] as const).find((id) => info?.variants.some((variant) => variant.id === id))
   if (pick === undefined) return ref
   return Model.Ref.make({ providerID: ref.providerID, id: ref.id, variant: Model.VariantID.make(pick) })
 })
