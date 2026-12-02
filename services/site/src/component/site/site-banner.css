@@ -60,6 +60,10 @@
       text-overflow: ellipsis;
     }
 
+    [data-slot="text-phone"] {
+      display: none;
+    }
+
     /* "NEW", the bar's highlight: the bar's blue in mono caps on a solid highlight-white badge,
        padded like the chip style. */
     [data-slot="new"] {
@@ -75,18 +79,61 @@
     /* × at the right end, centred on the GitHub mark's vertical line below it: the fixed corner
        mark beside the sidebar and on bare pages; on small screens the top bar's mark, left of the
        menu button (the button ends 2rem in from the page edge, the mark sits 0.5rem before it).
-       A 40px target, in the body colour (the blue bars' shared styles, site.css). */
+       A 44px target centred on the message's line (--bar-row is the row under the safe area). The
+       × rests muted and turns full white on hover, over a darker blue square: the bar's own blue
+       mixed with black (a press goes a step darker), as an icon button's hover does. A
+       mix-blend-mode multiply can't reach the bar's blue, because the button's z-index isolates it. */
     [data-slot="dismiss"] {
       position: absolute;
       --dismiss-centre: calc(var(--github-right, 1.5rem) + var(--github-size, 2.5rem) / 2);
-      inset-inline-end: calc(var(--page-offset, 0px) + var(--dismiss-centre) - 20px);
-      bottom: 6px;
+      inset-inline-end: calc(var(--page-offset, 0px) + var(--dismiss-centre) - 22px);
+      bottom: calc((var(--bar-row, 2.75rem) - 44px) / 2);
       z-index: 1;
       display: grid;
       place-items: center;
-      width: 40px;
-      height: 40px;
+      width: 44px;
+      height: 44px;
       padding: 0;
+      color: rgb(255 255 255 / 0.72);
+
+      &::before {
+        content: "";
+        position: absolute;
+        /* A 28px square in the middle of the 44px target. */
+        inset: 8px;
+        background: color-mix(in srgb, var(--bar-blue) 86%, #000);
+        opacity: 0;
+        transition: opacity 150ms ease;
+      }
+
+      svg {
+        position: relative;
+      }
+    }
+
+    @media (hover: hover) and (pointer: fine) {
+      [data-slot="dismiss"]:hover {
+        color: var(--bar-highlight);
+
+        &::before {
+          opacity: 1;
+        }
+      }
+    }
+
+    [data-slot="dismiss"]:focus-visible {
+      color: var(--bar-highlight);
+    }
+
+    [data-slot="dismiss"]:active::before {
+      opacity: 1;
+      background: color-mix(in srgb, var(--bar-blue) 78%, #000);
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      [data-slot="dismiss"]::before {
+        transition: none;
+      }
     }
 
     /* Settings › Banner label "plain": "NEW" in plain highlight caps at the message's cap height
@@ -138,26 +185,39 @@
       line-clamp: 2;
     }
 
-    [data-slot="dismiss"] {
-      bottom: calc((3.75rem - 40px) / 2);
-    }
+    --bar-row: 3.75rem;
   }
 }
 
 /* Phones: the message drops its link text ("See what's new in 2.2"; the whole bar is the link) and
-   the × moves to the bar's end, so two lines hold the longer translations too. */
+   uses the shorter phone message where there is one, and the × moves to the bar's end, so two lines
+   hold the longer translations too. */
 @media (max-width: 40rem) {
   [data-banner-host] > [data-component="announcement-banner"] {
     a {
       padding-inline-end: calc(var(--edge, 1.5rem) + 1.75rem);
     }
 
-    [data-slot="link-text"] {
+    [data-slot="link-text"],
+    [data-slot="text-full"] {
       display: none;
+    }
+
+    [data-slot="text-phone"] {
+      display: inline;
     }
   }
 
   [data-site]:not([data-bare]) > [data-component="announcement-banner"] [data-slot="dismiss"][data-slot] {
-    inset-inline-end: calc(var(--edge, 1.5rem) - 12px);
+    inset-inline-end: calc(var(--edge, 1.5rem) - 14px);
+  }
+}
+
+/* Narrow phones (under 416px): the phone message drops its end ("in OpenCode"), so it stays on one
+   line with its chevron and keeps at least 24px clear of the × (at 402px the full line would end
+   18px from it). */
+@media (max-width: 25.9375rem) {
+  [data-banner-host] > [data-component="announcement-banner"] [data-slot="text-phone-end"] {
+    display: none;
   }
 }
