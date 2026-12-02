@@ -1,9 +1,9 @@
 import { describe, expect, test } from "bun:test"
 import { Content } from "@opencode/schema/tool"
 import { Effect, Schema, Stream } from "effect"
-import { ai, StreamEvent, toDefinitions, ToolCallPart, ToolOutput } from "../src/effect.js"
+import { AI, ai, StreamEvent, toDefinitions, ToolCallPart, ToolOutput } from "../src/effect.js"
 import { LLMResponse } from "../src/schema/index.js"
-import { Auth, LLMClient } from "../src/route.js"
+import { Auth } from "../src/route.js"
 import * as AnthropicMessages from "../src/protocols/anthropic-messages.js"
 import * as OpenAIChat from "../src/protocols/openai-chat.js"
 import * as OpenAIResponses from "../src/protocols/openai-responses.js"
@@ -72,7 +72,7 @@ const schema_only_weather = tool({
   output: Schema.Struct({ temperature: Schema.Number, condition: Schema.String }),
 })
 
-describe("LLMClient tools", () => {
+describe("AI tools", () => {
   it.effect("uses the selected model route when adding runtime tools", () =>
     Effect.gen(function* () {
       const layer = scriptedResponses([
@@ -553,7 +553,7 @@ describe("LLMClient tools", () => {
       ])
 
       const events = Array.from(
-        yield* LLMClient.stream({ ...baseRequest, tools: toDefinitions([schema_only_weather]) }).pipe(
+        yield* AI.stream({ ...baseRequest, tools: toDefinitions([schema_only_weather]) }).pipe(
           Stream.runCollect,
           Effect.provide(layer),
         ),

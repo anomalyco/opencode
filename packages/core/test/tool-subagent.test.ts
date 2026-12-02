@@ -162,7 +162,7 @@ const completionIt = testEffect(
       Global.node.replace(tempGlobalLayer),
       offlineModels,
       PluginSupervisor.node.replace(subagentPluginSupervisor),
-      LayerNodePlatform.llmClient.replace(completionLLM),
+      LayerNodePlatform.aiClient.replace(completionLLM),
       SessionRunnerModel.node.replace(
         Layer.succeed(SessionRunnerModel.Service, {
           select: (session) => Effect.fail(new SessionRunnerModel.ModelNotSelectedError({ sessionID: session.id })),

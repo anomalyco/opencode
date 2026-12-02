@@ -1,7 +1,7 @@
 import { describe, expect } from "bun:test"
 import path from "path"
-import { AIError, InvalidRequestError, LanguageModel } from "@opencode/ai/effect"
-import type { LLMClientService, LLMRequest } from "@opencode/ai/effect"
+import { AI, AIError, InvalidRequestError, LanguageModel } from "@opencode/ai/effect"
+import type { LLMRequest } from "@opencode/ai/effect"
 import { OpenAIChat } from "@opencode/ai/protocols"
 import { TestLLM } from "@opencode/ai/testing"
 import { Agent } from "@opencode/core/agent"
@@ -140,7 +140,7 @@ const harness = Effect.fnUntraced(function* () {
       Global.node.replace(Layer.succeedContext(global)),
       offlineModels,
       PluginSupervisor.node.replace(pluginSupervisor(captured)),
-      LayerNodePlatform.llmClient.replace(Layer.succeedContext(llmContext as Context.Context<LLMClientService>)),
+      LayerNodePlatform.aiClient.replace(Layer.succeedContext(llmContext as Context.Context<AI.Service>)),
       SessionRunnerModel.node.replace(modelLayer),
     ]),
     scope,

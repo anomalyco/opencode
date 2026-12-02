@@ -272,7 +272,7 @@ const image = Effect.gen(function* () {
 await Effect.runPromise(image.pipe(Effect.provide(AI.fetchLayer), Effect.provide(NodeFileSystem.layer)))
 ```
 
-Advanced: `AI.layer` (media) and `LLMClient.layer` (text) require `RequestExecutor.Service`. Compose them with
+Advanced: `AI.layer` requires `RequestExecutor.Service`. Compose it with
 `Layer.provideMerge`, not `Layer.provide`: `asset.bytes()`, `Media.write`, and Gemini's `media` output parts need the
 executor too, and hiding it fails type-checking with `RequestExecutorService` left in the requirements.
 
@@ -1240,7 +1240,7 @@ if (status.status === "completed") await ai.write((await ai.video.result(model, 
 Everything below is exported from `@opencode/ai/effect` unless noted.
 
 - **`ai.request({...})`** — build a provider-neutral `LLMRequest`, a plain object. Accepts ergonomic inputs (`system: string`, `prompt: string`) and normalizes them into `system`, `messages` and `tools` arrays. Edit it with a spread, or pass the edited object back to `ai.request`.
-- **`ai.generate` / `ai.stream`** — run direct input or an `LLMRequest` through `LLMClient` for one-import use.
+- **`ai.generate` / `ai.stream`** — run direct input or an `LLMRequest` through the `AI` service for one-import use.
 - **`ai.loop`** — stream model calls, running `tool(...)` tools between them until the model stops calling tools.
 - **`ai.collect`** — fold a stream from `ai.stream` or `ai.loop` into its final result (`text`, `steps`, `messages`, `usage`).
 - **`Message.user(...)` / `Message.assistant(...)` / `Message.tool(...)`** — message constructors from the canonical schema model.
@@ -1252,7 +1252,7 @@ Everything below is exported from `@opencode/ai/effect` unless noted.
 - **`Generation`** — provider-neutral handle for an in-flight media generation (`await`, `refresh`, `cancel`, `events`) used by queued media routes.
 - **`ai.decision.request` / `ai.decision.generate`** — typed predicate, choice, and score questions over text, JSON, and media input.
 - **`ai.embedding.request` / `ai.embedding.generate`** — one vector per text or media value, with optional `dimensions` and `inputType`.
-- **`AI`** — one Effect service for every media modality, grouped as `image`, `video`, `speech`, `transcription`, `decision` and `embedding`; text calls still go through `LLMClient`. `AI.layer` requires `RequestExecutor.Service`; `AI.layerWith(executor)` and `AI.fetchLayer` provide `AI`, `LLMClient` and the executor in one layer.
+- **`AI`** — one Effect service for every operation: text as `stream`, `generate` and `compact`, and media grouped as `image`, `video`, `speech`, `transcription`, `decision` and `embedding`. `AI.stream` and `AI.generate` run a prepared `LLMRequest` through it. `AI.layer` requires `RequestExecutor.Service`; `AI.layerWith(executor)` and `AI.fetchLayer` provide `AI` and the executor in one layer.
 - **`@opencode/ai`** (Promise root) — a default `ai` with the text calls (`request`, `generate`, `stream`, `loop`, `compact`, `canCompact`) at the top level plus `image`, `decision`, `embedding` and `video` (plus `experimental.speech` and `experimental.transcription`) as Promise / `AsyncIterable` APIs, `run(effect)` for any package Effect, plus `file`, `write`, `bytes`, `base64`, and `materialize` for assets. `AI.make({ layer? })` builds a client over a custom executor. The same `ai` from `@opencode/ai/effect` returns `Effect` and `Stream`.
 - **`@opencode/ai/experimental`** — APIs that may change without compatibility guarantees: `Speech`, `Transcription`, `Extraction`, and `Realtime`. See [Experimental](#experimental).
 
@@ -1478,8 +1478,9 @@ const programWithTestClient = Effect.gen(function* () {
 }).pipe(Effect.provide(TestLLM.testLayer()))
 ```
 
-`testLayer()` provides the same object under `LLMClient.Service` and `TestLLM.Test`. Production consumes the
-normal client; tests use the additional controls. Each layer build has fresh state.
+`testLayer()` provides its text operations under `AI.Service` and the full object under `TestLLM.Test`. Production
+consumes the normal service; tests use the additional controls. Each layer build has fresh state. The `AI` it provides
+implements text only; media calls fail as not implemented.
 
 - `test.push(...)` queues one-shot responses in execution order. Each argument is one response.
 - `test.always(response)` installs a repeatable fallback. The layer's `fallback` option sets its initial value.
@@ -1512,7 +1513,23 @@ return streams that fail or never finish after the given events.
 `compileRequest`, also from `@opencode/ai/testing`, compiles an `LLMRequest` through its route without sending it, so
 tests can assert the provider payload.
 
-Other modalities and the Promise client have no test double. Test them over a custom executor layer, such as
+To stub individual operations instead, `TestAI.layer` builds a full `AI` service from the parts you pass, text
+operations or members of any media group. Anything else fails with an "AI.<operation> is not implemented in this test"
+defect when called:
+
+```ts
+import { Effect, Stream } from "effect"
+import { TestAI, TestLLM } from "@opencode/ai/testing"
+
+const layer = TestAI.layer({
+  stream: () => Stream.fromIterable(TestLLM.text("Hello", "text-1")),
+  image: { generate: () => Effect.succeed(fixtureImage) },
+})
+```
+
+`TestAI.make(implementation)` returns the same service value without a layer.
+
+Other modalities and the Promise client have no scripted test double. Test them over a custom executor layer, such as
 `AI.make({ layer })`, that answers the HTTP requests.
 
 ## Provider compaction
@@ -1590,7 +1607,7 @@ Enable OpenAI compaction with typed provider options:
 
 ```ts
 import { Effect } from "effect"
-import { ai, LLMClient, Message } from "@opencode/ai/effect"
+import { ai, AI, Message } from "@opencode/ai/effect"
 import { OpenAI } from "@opencode/ai/providers"
 
 const request = ai.request({
@@ -1601,7 +1618,7 @@ const request = ai.request({
   },
 })
 const continued = Effect.gen(function* () {
-  const response = yield* LLMClient.generate(request)
+  const response = yield* AI.generate(request)
   return { ...request, messages: [...request.messages, response.message, Message.user("Continue")] }
 })
 ```

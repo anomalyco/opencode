@@ -1,9 +1,12 @@
 export * as TestLLM from "./testing.js"
+export { TestAI } from "./test-ai.js"
 export { compileRequest } from "./route/client.js"
 
+import { AI } from "./ai.js"
+import { TestAI } from "./test-ai.js"
 import {
-  LLMClient,
   generateWith,
+  type TextOperations,
   type CompactionRequest,
   type CheckpointRequest,
   type EndpointCompactOptions,
@@ -29,7 +32,7 @@ export type Response =
 
 export type Gate = Readonly<{ started: Effect.Effect<void>; release: Effect.Effect<void> }>
 
-type ClientInterface = Context.Service.Shape<typeof LLMClient.Service>
+type ClientInterface = TextOperations
 
 export type Responder = (request: LLMRequest) => Response
 
@@ -132,10 +135,10 @@ const make = (options: LayerOptions) =>
     })
   })
 
-/** Provides one shared implementation under the normal client and test-control tags. */
+/** Provides one shared implementation under `AI` (text only; media groups are not implemented) and the test-control tag. */
 export const testLayer = (options: LayerOptions = {}) =>
   Layer.effectContext(
-    Effect.map(make(options), (test) => Context.make(LLMClient.Service, test).pipe(Context.add(Test, test))),
+    Effect.map(make(options), (test) => Context.make(AI.Service, TestAI.make(test)).pipe(Context.add(Test, test))),
   )
 
 /** The response queue, fallback, request log, and gates behind the test controls. */

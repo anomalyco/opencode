@@ -1,7 +1,7 @@
 import { expect } from "bun:test"
 import { Effect, Schema } from "effect"
-import { ai, Message, ToolDefinition } from "../../src/effect.js"
-import { LLMClient, Route } from "../../src/route/client.js"
+import { AI, ai, Message, ToolDefinition } from "../../src/effect.js"
+import { Route } from "../../src/route/client.js"
 import { Auth } from "../../src/route/auth.js"
 import { Endpoint } from "../../src/route/endpoint.js"
 import { OpenAIResponses } from "../../src/protocols/openai-responses.js"
@@ -94,7 +94,7 @@ testEffect(
         return next(request)
       },
     }
-    yield* LLMClient.generate(request, options)
+    yield* AI.generate(request, options)
     yield* ai.compact(request, options)
     expect(headers).toEqual(["fixture", "fixture"])
     expect(middleware).toEqual(["/fixture/responses", "/fixture/responses/compact"])
@@ -159,7 +159,7 @@ for (const model of [
           model.provider === "xai" ? "UnsupportedOperation" : "InvalidRequest",
         ],
       ] as const) {
-        const error = yield* LLMClient.generate(candidate).pipe(Effect.flip)
+        const error = yield* AI.generate(candidate).pipe(Effect.flip)
         expect(error.reason._tag).toBe(tag)
         if (candidate.tools.length > 0) {
           const compactError = yield* ai.compact(candidate).pipe(Effect.flip)
@@ -257,7 +257,7 @@ for (const model of [
       expect(compacted.replacement[4]?.content.map((part) => part.type)).toEqual(["media", "media", "media"])
       const codec = Schema.fromJsonString(Schema.Array(Message))
       const messages = Schema.decodeSync(codec)(Schema.encodeSync(codec)(compacted.replacement))
-      yield* LLMClient.generate({ ...request, messages })
+      yield* AI.generate({ ...request, messages })
     }),
   )
 }
@@ -392,7 +392,7 @@ for (const model of [
       const compacted = yield* ai.compact(request)
       const codec = Schema.fromJsonString(Schema.Array(Message))
       const messages = Schema.decodeSync(codec)(Schema.encodeSync(codec)(compacted.replacement))
-      yield* LLMClient.generate({ ...request, messages })
+      yield* AI.generate({ ...request, messages })
     }),
   )
 }
@@ -403,7 +403,7 @@ testEffect(fixedResponse("must not execute")).effect("xAI rejects automatic comp
       ...ai.request({ model: XAI.configure({ apiKey: "test" }).responses("grok-4.6"), prompt: "hello" }),
       providerOptions: { contextManagement: [{ type: "compaction" }] },
     }
-    const error = yield* LLMClient.generate(request).pipe(Effect.flip)
+    const error = yield* AI.generate(request).pipe(Effect.flip)
     expect(error.reason._tag).toBe("UnsupportedOperation")
     expect(error.message).toContain("ai.compact")
     if (error.reason._tag === "UnsupportedOperation") expect(error.reason.operation).toBe("in-band-compaction")
@@ -469,7 +469,7 @@ for (const model of [
       ])
       const codec = Schema.fromJsonString(Schema.Array(Message))
       const messages = Schema.decodeSync(codec)(Schema.encodeSync(codec)(compacted.replacement))
-      yield* LLMClient.generate({ ...request, messages: [...messages, Message.user("continue")] })
+      yield* AI.generate({ ...request, messages: [...messages, Message.user("continue")] })
     }),
   )
 }

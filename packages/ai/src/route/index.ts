@@ -1,7 +1,6 @@
-export { Route, LLMClient } from "./client.js"
+export { Route } from "./client.js"
 export type {
   AnyRoute,
-  LLMClientService,
   StreamOptions,
   CompactMethod,
   CompactionOperations,

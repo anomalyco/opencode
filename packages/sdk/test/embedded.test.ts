@@ -1,10 +1,10 @@
 import fs from "fs/promises"
 import path from "path"
 import { expect } from "bun:test"
-import { LanguageModel, LLMClient } from "@opencode/ai/effect"
+import { LanguageModel } from "@opencode/ai/effect"
 import { OpenAIChat } from "@opencode/ai/protocols"
-import { TestLLM } from "@opencode/ai/testing"
-import { llmClient } from "@opencode/core/effect/app-node-platform"
+import { TestAI, TestLLM } from "@opencode/ai/testing"
+import { aiClient } from "@opencode/core/effect/app-node-platform"
 import { makeMemoryDriver } from "@opencode/core/environment/index"
 import { SessionRunnerModel } from "@opencode/core/session/runner/model"
 import { WorkspaceDriver } from "@opencode/core/workspace/driver"
@@ -76,7 +76,7 @@ for (const selection of ["explicit", "default"] as const) {
             fs: { filewatcher: false },
           },
           {
-            overrides: [llmClient.replace(Layer.succeed(LLMClient.Service, llm))],
+            overrides: [aiClient.replace(TestAI.layer(llm))],
           },
         )
         yield* loaded("custom/fictional-chat", opencode.model.list({ location: location(fixture) }), (models) =>
@@ -147,7 +147,7 @@ it.live("seeds host plugins from CreateOptions and loads delayed model plugins w
           plugins: [plugin],
         },
         {
-          overrides: [llmClient.replace(Layer.succeed(LLMClient.Service, llm))],
+          overrides: [aiClient.replace(TestAI.layer(llm))],
         },
       )
 
@@ -547,7 +547,7 @@ const workspaceModelScenario = (fixture: Fixture, policy: "eager" | "lazy") =>
         workspaceProviders: { fake: driver },
       },
       {
-        overrides: [llmClient.replace(client), SessionRunnerModel.node.replace(models)],
+        overrides: [aiClient.replace(client), SessionRunnerModel.node.replace(models)],
       },
     )
     const workspaceID = yield* opencode.workspace.create({ provider: "fake" })
@@ -649,10 +649,7 @@ it.live(
             workspaceProviders: { fake: driver },
           },
           {
-            overrides: [
-              llmClient.replace(Layer.succeed(LLMClient.Service, llm)),
-              SessionRunnerModel.node.replace(models),
-            ],
+            overrides: [aiClient.replace(TestAI.layer(llm)), SessionRunnerModel.node.replace(models)],
           },
         )
         const workspaceID = yield* opencode.workspace.create({ provider: "fake" })

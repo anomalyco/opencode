@@ -2,8 +2,7 @@ import { describe, expect } from "bun:test"
 import { gunzipSync, zstdDecompressSync } from "node:zlib"
 import { Effect } from "effect"
 import { HttpClientRequest } from "effect/http"
-import { ai, type RequestEncoding } from "../src/effect.js"
-import { LLMClient } from "../src/route.js"
+import { AI, ai, type RequestEncoding } from "../src/effect.js"
 import { configure } from "../src/providers/openai.js"
 import { dynamicResponse } from "./lib/http.js"
 import { deltaChunk, finishChunk } from "./lib/openai-chunks.js"
@@ -27,7 +26,7 @@ const send = (prompt: string, encoding?: RequestEncoding) =>
         })
       }),
     )
-    yield* LLMClient.generate(ai.request({ model, prompt, http: encoding ? { encoding } : undefined })).pipe(
+    yield* AI.generate(ai.request({ model, prompt, http: encoding ? { encoding } : undefined })).pipe(
       Effect.provide(server),
     )
     return seen[0]

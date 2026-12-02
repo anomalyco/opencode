@@ -1,7 +1,7 @@
 export * as SessionGenerate from "./generate.js"
 
 import type { FileSystem } from "../filesystem.js"
-import { AIError, LLMClient, Message, SystemPart } from "@opencode/ai/effect"
+import { AI, AIError, Message, SystemPart } from "@opencode/ai/effect"
 import { Effect, type JsonSchema } from "effect"
 import { Agent } from "../agent.js"
 import { Bus } from "../bus.js"
@@ -57,7 +57,7 @@ export interface Input {
 export const generate = Effect.fn("SessionGenerate.generate")(function* (input: Input) {
   const instances = yield* Instance.Service
   const database = yield* Database.Service
-  const llm = yield* LLMClient.Service
+  const llm = yield* AI.Service
   const bus = yield* Bus.Service
 
   return yield* Effect.gen(function* () {

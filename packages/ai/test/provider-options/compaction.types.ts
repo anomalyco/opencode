@@ -1,9 +1,9 @@
 import { Effect } from "effect"
 import {
+  AI,
   ai,
   CompactionPart,
   LanguageModel,
-  LLMClient,
   StreamEvent,
   type LLMRequest,
   Message,
@@ -51,7 +51,7 @@ ai.compact(unsupported.azureChat)
 ai.compact(unsupported.xaiChat)
 // @ts-expect-error Protocol compatibility does not guarantee endpoint support.
 ai.compact(unsupported.compatible)
-LLMClient.Service.use((client) => {
+AI.Service.use((client) => {
   // @ts-expect-error The service enforces the same capability as the convenience function.
   return client.compact(unsupported.anthropic)
 })

@@ -1,9 +1,8 @@
 import { describe, expect } from "bun:test"
 import { Effect, Stream } from "effect"
-import { ai, StreamEvent } from "../../src/effect.js"
+import { AI, ai, StreamEvent } from "../../src/effect.js"
 import { OpenResponses } from "../../src/protocols/open-responses.js"
 import { configure } from "../../src/providers/openai-compatible-responses.js"
-import { LLMClient } from "../../src/route.js"
 import { it } from "../lib/effect.js"
 import { fixedResponse } from "../lib/http.js"
 import { sseEvents } from "../lib/sse.js"
@@ -16,10 +15,7 @@ const completed = { type: "response.completed", response: { id: "resp_1" } }
 
 const collect = (...input: OpenResponses.Event[]) =>
   Effect.gen(function* () {
-    const events = yield* LLMClient.stream(request).pipe(
-      Stream.runCollect,
-      Effect.provide(fixedResponse(sseEvents(...input))),
-    )
+    const events = yield* AI.stream(request).pipe(Stream.runCollect, Effect.provide(fixedResponse(sseEvents(...input))))
     expectLifecycle(
       events,
       input.some((event) => event.type === "response.completed"),

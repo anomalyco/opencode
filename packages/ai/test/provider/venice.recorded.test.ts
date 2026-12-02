@@ -1,8 +1,7 @@
 import { expect } from "bun:test"
 import { Effect, Schema } from "effect"
-import { ai, StreamEvent, Message, ToolDefinition } from "../../src/effect.js"
+import { AI, ai, StreamEvent, Message, ToolDefinition } from "../../src/effect.js"
 import { Venice } from "../../src/providers.js"
-import { LLMClient } from "../../src/route.js"
 import { compileRequest } from "../../src/route/client.js"
 import { recordedTests } from "../recorded-test.js"
 import { generateResponse } from "../lib/response.js"
@@ -199,7 +198,7 @@ recorded.effect.with(
       expect((yield* compileRequest(followUp)).body.messages).toEqual(
         expect.arrayContaining([expect.objectContaining({ role: "assistant", thought_signature: signature })]),
       )
-      expect(Message.text((yield* LLMClient.generate(followUp)).message)).toContain("385")
+      expect(Message.text((yield* AI.generate(followUp)).message)).toContain("385")
     }),
   180_000,
 )
@@ -225,7 +224,7 @@ recorded.effect.with(
 
 recorded.effect.with("surfaces Venice model errors", { tags: ["error"] }, () =>
   Effect.gen(function* () {
-    const result = yield* LLMClient.generate(
+    const result = yield* AI.generate(
       ai.request({ model: Venice.configure({ apiKey }).chat("no-such-model-xyz"), prompt: "Hello" }),
     ).pipe(Effect.result)
     expect(result._tag).toBe("Failure")

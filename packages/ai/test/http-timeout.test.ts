@@ -3,7 +3,7 @@ import { Deferred, Effect, Fiber, Layer, Redacted, Stream } from "effect"
 import * as TestClock from "effect/testing/TestClock"
 import { AI, ai, type AIError, Media, Message } from "../src/effect.js"
 import { Realtime } from "../src/experimental.js"
-import { LLMClient, mergeTransport, RequestExecutor } from "../src/route.js"
+import { mergeTransport, RequestExecutor } from "../src/route.js"
 import { AssemblyAI, BytePlus, OpenAI } from "../src/providers.js"
 import { dynamicResponse, handlerLayer } from "./lib/http.js"
 import { deltaChunk, finishChunk } from "./lib/openai-chunks.js"
@@ -56,7 +56,7 @@ const stalledServer = Effect.gen(function* () {
 describe("HTTP transport timeouts", () => {
   it.effect("fails when response headers take longer than five minutes", () =>
     Effect.gen(function* () {
-      const fiber = yield* LLMClient.generate(ai.request({ model, prompt: "Hello" })).pipe(
+      const fiber = yield* AI.generate(ai.request({ model, prompt: "Hello" })).pipe(
         Effect.provide(silentServer),
         Effect.flip,
         Effect.forkChild({ startImmediately: true }),
@@ -76,7 +76,7 @@ describe("HTTP transport timeouts", () => {
   it.effect("fails when the response body stalls for fifteen minutes", () =>
     Effect.gen(function* () {
       const server = yield* stalledServer
-      const fiber = yield* LLMClient.generate(ai.request({ model, prompt: "Hello" })).pipe(
+      const fiber = yield* AI.generate(ai.request({ model, prompt: "Hello" })).pipe(
         Effect.provide(server.layer),
         Effect.flip,
         Effect.forkChild({ startImmediately: true }),
@@ -93,7 +93,7 @@ describe("HTTP transport timeouts", () => {
 
   it.effect("applies a configured header timeout", () =>
     Effect.gen(function* () {
-      const fiber = yield* LLMClient.generate(
+      const fiber = yield* AI.generate(
         ai.request({ model, prompt: "Hello", http: { timeout: { headers: 1_000 } } }),
       ).pipe(Effect.provide(silentServer), Effect.flip, Effect.forkChild({ startImmediately: true }))
       yield* TestClock.adjust("1 second")
@@ -105,7 +105,7 @@ describe("HTTP transport timeouts", () => {
 
   it.effect("disables the header timeout with false", () =>
     Effect.gen(function* () {
-      const fiber = yield* LLMClient.generate(
+      const fiber = yield* AI.generate(
         ai.request({ model, prompt: "Hello", http: { timeout: { headers: false } } }),
       ).pipe(Effect.provide(slowHeadersServer), Effect.forkChild({ startImmediately: true }))
       yield* TestClock.adjust("10 minutes")
@@ -118,7 +118,7 @@ describe("HTTP transport timeouts", () => {
   it.effect("disables the chunk timeout with false", () =>
     Effect.gen(function* () {
       const server = yield* stalledServer
-      const fiber = yield* LLMClient.generate(
+      const fiber = yield* AI.generate(
         ai.request({ model, prompt: "Hello", http: { timeout: { chunk: false } } }),
       ).pipe(Effect.provide(server.layer), Effect.forkChild({ startImmediately: true }))
       yield* Deferred.await(server.stalled)
@@ -134,7 +134,7 @@ describe("HTTP transport timeouts", () => {
   it.effect("applies a whole-request timeout while the body is still streaming", () =>
     Effect.gen(function* () {
       const server = yield* stalledServer
-      const fiber = yield* LLMClient.generate(
+      const fiber = yield* AI.generate(
         ai.request({ model, prompt: "Hello", http: { timeout: { total: 60_000, chunk: false } } }),
       ).pipe(Effect.provide(server.layer), Effect.flip, Effect.forkChild({ startImmediately: true }))
       yield* Deferred.await(server.stalled)
@@ -148,7 +148,7 @@ describe("HTTP transport timeouts", () => {
 
   it.effect("bounds the header wait by a shorter whole-request timeout", () =>
     Effect.gen(function* () {
-      const fiber = yield* LLMClient.generate(
+      const fiber = yield* AI.generate(
         ai.request({ model, prompt: "Hello", http: { timeout: { total: 1_000, headers: false } } }),
       ).pipe(Effect.provide(silentServer), Effect.flip, Effect.forkChild({ startImmediately: true }))
       yield* TestClock.adjust("1 second")

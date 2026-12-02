@@ -1,16 +1,6 @@
 import { describe, expect, test } from "bun:test"
 import { Effect, Layer } from "effect"
-import {
-  ai,
-  AI,
-  AIError,
-  Generation,
-  LanguageModel,
-  LLMClient,
-  StreamEvent,
-  Media,
-  RawEvent,
-} from "@opencode/ai/effect"
+import { ai, AI, AIError, Generation, LanguageModel, StreamEvent, Media, RawEvent } from "@opencode/ai/effect"
 import { Speech, SpeechEvent } from "@opencode/ai/experimental"
 import { Route, Protocol, RequestExecutor, WebSocketTransport } from "@opencode/ai/route"
 import {
@@ -65,8 +55,8 @@ describe("public exports", () => {
   test("root exposes app-facing runtime APIs", async () => {
     const promise = await import("@opencode/ai")
     expect(ai.request).toBeFunction()
-    expect(LLMClient.Service).toBeFunction()
-    expect(LLMClient.layer).toBeDefined()
+    expect(AI.Service).toBeFunction()
+    expect(AI.layer).toBeDefined()
     expect(AIError).toBeFunction()
     expect(LanguageModel.make).toBeFunction()
     expect(Media.bytes).toBeFunction()
@@ -109,7 +99,6 @@ describe("public exports", () => {
     )
     await Effect.runPromise(
       Effect.gen(function* () {
-        yield* LLMClient.Service
         yield* AI.Service
         yield* RequestExecutor.Service
       }).pipe(Effect.provide(AI.layerWith(counting))),
