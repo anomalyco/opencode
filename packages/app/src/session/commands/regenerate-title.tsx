@@ -65,7 +65,13 @@ export function createSessionTitleRegenerator(): SessionTitleRegenerator {
       const controller = new AbortController()
 
       const timer = setTimeout(
-        () => dispatch({ type: "regenerate.timed-out", attempt: effect.attempt, target: effect.target }),
+        () =>
+          dispatch({
+            type: "regenerate.timed-out",
+            attempt: effect.attempt,
+            target: effect.target,
+            previousTitle,
+          }),
         effect.timeoutMs,
       )
 
@@ -117,7 +123,18 @@ export function createSessionTitleRegenerator(): SessionTitleRegenerator {
         global.servers.list().find((item) => ServerConnection.key(item) === effect.target.server),
       )
 
-      if (!ctx) return
+      const failToast = () =>
+        showToast({
+          variant: "error",
+          title: language.t("toast.session.regenerateTitle.failed.title"),
+          description: language.t("toast.session.regenerateTitle.failed.description"),
+        })
+
+      if (!ctx) {
+        if (effect.outcome === "timed-out") failToast()
+
+        return
+      }
 
       // The HTTP response can beat the renamed event; refresh the session so the new title projects everywhere.
       ctx.data.session.invalidate(effect.target.sessionID)
@@ -128,13 +145,20 @@ export function createSessionTitleRegenerator(): SessionTitleRegenerator {
           if (updated?.title !== undefined && conn)
             patchSessionTitleCache(queryClient, conn, effect.target.sessionID, updated.title)
 
-          if (effect.notifyUnchanged && updated?.title === effect.previousTitle)
+          if (effect.outcome === "succeeded" && updated?.title === effect.previousTitle) {
             showToast({
               title: language.t("toast.session.regenerateTitle.unchanged.title"),
               description: language.t("toast.session.regenerateTitle.unchanged.description"),
             })
+
+            return
+          }
+
+          if (effect.outcome === "timed-out" && (!updated?.title || updated.title === effect.previousTitle)) failToast()
         })
-        .catch(() => undefined)
+        .catch(() => {
+          if (effect.outcome === "timed-out") failToast()
+        })
 
       return
     }

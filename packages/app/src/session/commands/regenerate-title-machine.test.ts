@@ -77,7 +77,7 @@ describe("transitionSessionTitleRegenerate", () => {
         type: "session.refresh",
         target: target("ses_a", "http://server-a:4096"),
         previousTitle: "Old",
-        notifyUnchanged: true,
+        outcome: "succeeded",
       },
     ])
   })
@@ -107,13 +107,13 @@ describe("transitionSessionTitleRegenerate", () => {
       type: "regenerate.timed-out",
       attempt: 2,
       target: target("ses_a"),
+      previousTitle: "Old",
     })
 
     expect(selectSessionTitleRegenerating(timedOut.state, target("ses_a"))).toBe(false)
     expect(timedOut.effects).toEqual([
       { type: "regenerate.abort", attempt: 2 },
-      { type: "session.refresh", target: target("ses_a"), notifyUnchanged: false },
-      { type: "toast.regenerate-failed" },
+      { type: "session.refresh", target: target("ses_a"), previousTitle: "Old", outcome: "timed-out" },
     ])
   })
 

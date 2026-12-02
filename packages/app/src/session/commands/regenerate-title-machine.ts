@@ -1,7 +1,7 @@
 import type { ServerConnection } from "@/runtime/server/registry"
 
-// Covers a primary title-model call plus fallback to the session's primary model.
-export const SESSION_TITLE_REGENERATE_TIMEOUT_MS = 45_000
+// Covers a configured title-model call plus fallback to the session's primary model on slow providers.
+export const SESSION_TITLE_REGENERATE_TIMEOUT_MS = 90_000
 
 export type SessionTitleRegenerateTarget = {
   readonly server: ServerConnection.Key
@@ -35,7 +35,12 @@ export type SessionTitleRegenerateEvent =
       readonly target: SessionTitleRegenerateTarget
       readonly message?: string
     }
-  | { readonly type: "regenerate.timed-out"; readonly attempt: number; readonly target: SessionTitleRegenerateTarget }
+  | {
+      readonly type: "regenerate.timed-out"
+      readonly attempt: number
+      readonly target: SessionTitleRegenerateTarget
+      readonly previousTitle?: string
+    }
   | { readonly type: "disposed" }
 
 export type SessionTitleRegenerateEffect =
@@ -50,7 +55,7 @@ export type SessionTitleRegenerateEffect =
       readonly type: "session.refresh"
       readonly target: SessionTitleRegenerateTarget
       readonly previousTitle?: string
-      readonly notifyUnchanged: boolean
+      readonly outcome: "succeeded" | "timed-out"
     }
   | { readonly type: "toast.regenerate-failed"; readonly message?: string }
 
@@ -114,19 +119,24 @@ export function transitionSessionTitleRegenerate(
           type: "session.refresh",
           target: event.target,
           previousTitle: event.previousTitle,
-          notifyUnchanged: true,
+          outcome: "succeeded",
         },
       ],
     }
 
   if (event.type === "regenerate.timed-out")
-    // Aborting the client fetch does not undo a title the server already saved, so refresh the session too.
+    // Aborting the client fetch does not undo a title the server already saved; refresh before reporting failure
+    // so a late server commit is not contradicted by an error toast.
     return {
       state: next,
       effects: [
         { type: "regenerate.abort", attempt: event.attempt },
-        { type: "session.refresh", target: event.target, notifyUnchanged: false },
-        { type: "toast.regenerate-failed" },
+        {
+          type: "session.refresh",
+          target: event.target,
+          previousTitle: event.previousTitle,
+          outcome: "timed-out",
+        },
       ],
     }
 
