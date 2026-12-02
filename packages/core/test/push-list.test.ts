@@ -13,6 +13,15 @@ import { testEffect } from "./lib/effect"
 import { waitUntil } from "./lib/eventually"
 
 const it = testEffect(LayerNode.compile(LayerNode.group([PushList.node, KV.node, Bus.node])))
+const added = testEffect(
+  LayerNode.compile(
+    LayerNode.group([
+      PushList.configured({ relays: ["https://relay.example.com/", "http://plain.example.com"] }),
+      KV.node,
+      Bus.node,
+    ]),
+  ),
+)
 
 const id = Push.DeviceID.make("12345678-1234-1234-1234-123456789abc")
 const sessionID = Session.ID.make("ses_push_bells")
@@ -114,6 +123,18 @@ describe("PushList", () => {
       const past = yield* list.register(id, { ...input(key), expiresAt: 0 }).pipe(Effect.exit)
       expect(Exit.isFailure(past)).toBe(true)
       expect((yield* list.info()).devices).toEqual([])
+    }),
+  )
+
+  added.effect("accepts https callback URLs on relays the server's owner added", () =>
+    Effect.gen(function* () {
+      const list = yield* PushList.Service
+      yield* list.register(id, { ...input(phoneKey()), callbackURL: "https://relay.example.com/v2/notify/x" })
+      yield* list.register(id, input(phoneKey()))
+      for (const url of ["https://other.example.com/v2/notify/x", "http://plain.example.com/v2/notify/x"]) {
+        const exit = yield* list.register(id, { ...input(phoneKey()), callbackURL: url }).pipe(Effect.exit)
+        expect(Exit.isFailure(exit)).toBe(true)
+      }
     }),
   )
 

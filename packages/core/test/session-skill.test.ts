@@ -11,6 +11,7 @@ import { Config } from "@opencode/core/config"
 import { Image } from "@opencode/core/image"
 import { Location } from "@opencode/core/location"
 import { LocationServiceMap } from "@opencode/core/location-service-map"
+import { makeLocationServiceMap } from "./fixture/location-service-map"
 import type { LocationServices } from "@opencode/core/location-services"
 import { Project } from "@opencode/core/project"
 import { Plugin } from "@opencode/core/plugin"
@@ -43,7 +44,7 @@ const locations = makeGlobalNode({
   service: LocationServiceMap.Service,
   layer: Layer.effect(
     LocationServiceMap.Service,
-    LocationServiceMap.make(
+    makeLocationServiceMap(
       (ref: Location.Ref) =>
         // These tests need skill activation and prompt preparation from the same location services.
         // oxlint-disable-next-line typescript-eslint/no-unsafe-type-assertion

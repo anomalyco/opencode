@@ -3,7 +3,7 @@ import { AnimatedNumber } from "@opencode/ui/animated-number"
 import { Badge } from "@opencode/ui/badge"
 import { type UiI18n, useI18n } from "@opencode/ui/context/i18n"
 import { TextShimmer } from "@opencode/ui/text-shimmer"
-import { createMemo, For, Index, Match, Show, Switch } from "solid-js"
+import { createMemo, For, Index, type JSX, Match, Show, Switch } from "solid-js"
 import { BasicTool } from "../../components/basic-tool"
 import { useData } from "../../context"
 import {
@@ -29,8 +29,10 @@ import { toolEvent, workKey, type TimelineEvent } from "../events"
 import { toolRule } from "../rules"
 import { sameFileFact, toolStopped } from "../../timeline/facts"
 import { activityLabel, activityText, usedLabel } from "./activity-label"
+import { NamespaceChip } from "./codemode-tools"
 import { FileGroup } from "./file-group"
 import { ToolResultImages } from "../../tools/tool-result-images"
+import { canViewExecuteCode, ExecuteCodeAction } from "./script"
 import { ThoughtRow } from "./thought"
 import { ToolDisplay } from "./tool-display"
 
@@ -65,6 +67,8 @@ export function ContextGroup(props: {
   onFileOpenChange?: (path: string, open: boolean) => void
   patchGroupKey?: (tools: SessionMessageAssistantTool[]) => string
   onRevealShell?: (shellID: string) => void
+  flattenCodeMode?: boolean
+  sourceExecute?: (tool: SessionMessageAssistantTool) => SessionMessageAssistantTool | undefined
 }) {
   const i18n = useI18n()
   const data = useData()
@@ -212,14 +216,24 @@ export function ContextGroup(props: {
                   {(value) => (
                     <span data-slot="context-tool-group-title" data-activity="">
                       <span data-slot="context-tool-group-verb">{value().verb}</span>
+                      <For each={value().chips ?? []}>{(ns) => <NamespaceChip name={ns} />}</For>
                       <Show when={value().main}>
                         <span data-slot="context-tool-group-detail">{value().main}</span>
                       </Show>
-                      <Show when={value().others.length > 0}>
+                      <Show when={value().others.length > 0 || (value().otherChips?.length ?? 0) > 0}>
                         <span data-slot="context-tool-group-separator" aria-hidden="true">
                           ·
                         </span>
-                        <span data-slot="context-tool-group-detail">{value().others.join(", ")}</span>
+                        <Show when={value().others.length > 0}>
+                          <span data-slot="context-tool-group-detail">
+                            {value().others.join(", ")}
+                            {(value().otherChips?.length ?? 0) > 0 ? "," : ""}
+                          </span>
+                        </Show>
+                        <Show when={(value().otherChips?.length ?? 0) > 0}>
+                          <span data-slot="context-tool-group-detail">{i18n.t("ui.timeline.activity.usedOther")}</span>
+                          <For each={value().otherChips ?? []}>{(ns) => <NamespaceChip name={ns} />}</For>
+                        </Show>
                       </Show>
                     </span>
                   )}
@@ -347,6 +361,8 @@ export function ContextGroup(props: {
                             onToolOpenChange={props.onToolOpenChange}
                             fileOpen={props.fileOpen}
                             onFileOpenChange={props.onFileOpenChange}
+                            flattenCodeMode={props.flattenCodeMode}
+                            sourceExecute={props.sourceExecute}
                           />
                         </div>
                       )}
@@ -376,10 +392,13 @@ function GroupItem(props: {
   onToolOpenChange?: (id: string, open: boolean) => void
   fileOpen?: (path: string) => boolean | undefined
   onFileOpenChange?: (path: string, open: boolean) => void
+  flattenCodeMode?: boolean
+  sourceExecute?: (tool: SessionMessageAssistantTool) => SessionMessageAssistantTool | undefined
 }) {
   const tool = createMemo(() => props.tools[0]!)
   const name = createMemo(() => toolRule(tool()).name)
   const defaultOpen = createMemo(() => props.toolDefaultOpen?.(tool()))
+  const sourceExecute = createMemo(() => props.sourceExecute?.(tool()))
 
   return (
     <Switch
@@ -399,6 +418,8 @@ function GroupItem(props: {
           deferContent
           virtualizeDiff={false}
           onContentRendered={props.onSizeChange}
+          flattenCodeMode={props.flattenCodeMode}
+          sourceExecute={sourceExecute()}
         />
       }
     >
@@ -412,7 +433,14 @@ function GroupItem(props: {
         />
       </Match>
       <Match when={tool().state.status !== "error" && ["glob", "grep", "list"].includes(name())}>
-        <SearchItem tool={tool()} />
+        <SearchItem
+          tool={tool()}
+          action={
+            props.flattenCodeMode && canViewExecuteCode(sourceExecute()) ? (
+              <ExecuteCodeAction tool={sourceExecute()!} />
+            ) : undefined
+          }
+        />
       </Match>
       <Match when={props.tools.length > 1 && props.tools.every(loadsSkill)}>
         <SkillsItem tools={props.tools} />
@@ -432,7 +460,7 @@ function GroupItem(props: {
 }
 
 // A search in an opened group: what was searched, and how many matches it found.
-function SearchItem(props: { tool: SessionMessageAssistantTool }) {
+function SearchItem(props: { tool: SessionMessageAssistantTool; action?: JSX.Element }) {
   const i18n = useI18n()
   const trigger = createMemo(() => searchTrigger(props.tool, i18n))
 
@@ -463,6 +491,7 @@ function SearchItem(props: { tool: SessionMessageAssistantTool }) {
           </div>
         </div>
       </div>
+      <Show when={props.action}>{(action) => <span data-slot="basic-tool-action">{action()}</span>}</Show>
     </div>
   )
 }

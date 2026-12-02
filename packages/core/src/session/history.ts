@@ -397,6 +397,7 @@ export const firstUserMessage = Effect.fn("SessionHistory.firstUserMessage")(fun
     .from(SessionMessageTable)
     .where(and(eq(SessionMessageTable.session_id, sessionID), eq(SessionMessageTable.type, "user")))
     .orderBy(asc(SessionMessageTable.seq))
+    .limit(1)
     .get()
     .pipe(Effect.orDie)
   return row && Schema.is(Schema.String)(row.text) ? { id: row.id, text: row.text } : undefined

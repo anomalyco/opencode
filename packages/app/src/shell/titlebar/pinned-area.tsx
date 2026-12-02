@@ -12,9 +12,10 @@ import { Tooltip } from "@opencode/ui/tooltip"
 import { uuid } from "@opencode/util/uuid"
 import { useLanguage } from "@/runtime/i18n/language"
 import { Persist, persisted } from "@/runtime/persistence/storage"
-import { ServerConnection } from "@/runtime/server/registry"
+import { ServerConnection, useServers } from "@/runtime/server/registry"
 import { useGlobal, type ServerCtx } from "@/runtime/server/runtime"
 import { createSessionExporter } from "@/session/commands/export-session"
+import { useSessionTitleRegenerator } from "@/session/commands/regenerate-title"
 import { SessionCopyMenu } from "@/session/session-copy-menu"
 import { SessionReadMenuItem } from "@/session/session-read-menu-item"
 import { sessionStatus, useSessionTabAvatarState } from "@/shell/layout/project-avatar-state"
@@ -54,6 +55,7 @@ export const { use: usePins, provider: PinsProvider } = createSimpleContext({
   gate: false,
   init: (props: { currentTab: () => Tab | undefined }) => {
     const global = useGlobal()
+    const servers = useServers()
     const settings = useSettings()
     const tabs = useTabs()
     const language = useLanguage()
@@ -73,6 +75,17 @@ export const { use: usePins, provider: PinsProvider } = createSimpleContext({
 
     const ctxOf = (ref: PinRef) => global.serverCtx(ServerConnection.Key.make(ref.server))
 
+    const isVisibleRef = (ref: PinRef) => !servers.isHidden(ServerConnection.Key.make(ref.server))
+
+    const visibleItems = createMemo(() =>
+      state.items.flatMap((item): PinsState["items"] => {
+        if (item.type === "session") return isVisibleRef(item) ? [item] : []
+        const sessions = item.sessions.filter(isVisibleRef)
+
+        return sessions.length > 0 ? [{ ...item, sessions }] : []
+      }),
+    )
+
     // The server context each pin's one load ran against, so a replaced context loads it again.
     const loads = new Map<string, ServerCtx>()
 
@@ -82,7 +95,7 @@ export const { use: usePins, provider: PinsProvider } = createSimpleContext({
       const missing = (ref: PinRef) => !!ctxOf(ref)?.data.session.missing(ref.sessionId)
 
       apply((current) => prunePins(current, missing))
-      state.items
+      visibleItems()
         .flatMap((item) => (item.type === "session" ? [item] : item.sessions))
         .forEach((ref) => {
           const ctx = ctxOf(ref)
@@ -142,7 +155,7 @@ export const { use: usePins, provider: PinsProvider } = createSimpleContext({
       tabKey({ type: "session", server: ServerConnection.Key.make(ref.server), sessionId: ref.sessionId })
 
     const keys = createMemo(() =>
-      state.items.flatMap((item) => (item.type === "session" ? [keyOf(item)] : visible(item).map(keyOf))),
+      visibleItems().flatMap((item) => (item.type === "session" ? [keyOf(item)] : visible(item).map(keyOf))),
     )
 
     const open = (ref: PinRef) => {
@@ -163,6 +176,7 @@ export const { use: usePins, provider: PinsProvider } = createSimpleContext({
     return {
       ready,
       state,
+      visibleItems,
       groups,
       refOf,
       session,
@@ -248,7 +262,7 @@ export function createPinnedLeading(orientation: Orientation): () => TabStripLea
     ) : undefined
 
   return () =>
-    pins.state.items.length === 0
+    pins.visibleItems().length === 0
       ? undefined
       : {
           content,
@@ -286,7 +300,7 @@ export function PinnedArea(props: { orientation: Orientation; divider?: boolean 
       >
         <SectionLabel label={language.t("sidebar.recent.pinned")} />
       </Show>
-      <Key each={pins.state.items} by={(item) => (item.type === "session" ? pinKey(item) : `group:${item.id}`)}>
+      <Key each={pins.visibleItems()} by={(item) => (item.type === "session" ? pinKey(item) : `group:${item.id}`)}>
         {(item) => (
           <Switch>
             <Match when={sessionItem(item())}>
@@ -301,7 +315,7 @@ export function PinnedArea(props: { orientation: Orientation; divider?: boolean 
       <Show
         when={props.orientation === "horizontal"}
         fallback={
-          <Show when={props.divider && tabs.store.some((tab) => !pins.holds(tab))}>
+          <Show when={props.divider && tabs.visible.some((tab) => !pins.holds(tab))}>
             <div role="separator" aria-hidden="true" class="mx-2 my-3 h-px shrink-0 bg-v2-border-border-muted" />
           </Show>
         }
@@ -541,11 +555,21 @@ export function PinnedSession(props: { pin: PinRef; orientation: Orientation; gr
 
   const exporter = createSessionExporter()
 
+  const titleRegenerator = useSessionTitleRegenerator()
+
   const exportTarget = () => ({ server: server(), sessionID: props.pin.sessionId })
 
   const menu = (rename: () => void): JSX.Element => (
     <>
-      <Menu.Item onSelect={rename}>{language.t("common.rename")}</Menu.Item>
+      <Menu.Item disabled={titleRegenerator.regenerating(exportTarget())} onSelect={rename}>
+        {language.t("common.rename")}
+      </Menu.Item>
+      <Menu.Item
+        disabled={!session() || !!session()?.parentID || titleRegenerator.regenerating(exportTarget())}
+        onSelect={() => titleRegenerator.regenerate({ ...exportTarget(), previousTitle: session()?.title })}
+      >
+        {language.t("common.regenerateTitle")}
+      </Menu.Item>
       <PinMenuItems pin={props.pin} />
       <SessionReadMenuItem server={server()} session={session()} />
       <Menu.Separator />
@@ -556,6 +580,8 @@ export function PinnedSession(props: { pin: PinRef; orientation: Orientation; gr
       >
         {language.t("common.export")}…
       </Menu.Item>
+      <Menu.Separator />
+      <Menu.Item onSelect={() => pins.close(props.pin)}>{language.t("common.closeTab")}</Menu.Item>
     </>
   )
 

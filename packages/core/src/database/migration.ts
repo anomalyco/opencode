@@ -3,7 +3,6 @@ export * as DatabaseMigration from "./migration.js"
 import { sql } from "drizzle-orm"
 import { Effect } from "effect"
 import type { SqlClient } from "effect/sql"
-import { supportsForeignKeyToggle } from "#sqlite"
 import { EffectDrizzleSqlite } from "./drizzle.js"
 import { migrations } from "./migration.gen.js"
 import legacyCredentials from "./migration/20260805200742_import_legacy_credentials.js"
@@ -14,10 +13,28 @@ type Database = EffectDrizzleSqlite.EffectSQLiteDatabase & { readonly $client?: 
 type Transaction = Parameters<Parameters<Database["transaction"]>[0]>[0]
 type Queryable = Pick<Database, "all" | "get" | "run">
 
-export type Migration = {
+type Declarative = {
+  id: string
+  foreignKeys?: boolean
+  statements: ReadonlyArray<string>
+}
+
+export type Imperative = {
   id: string
   foreignKeys?: boolean
   up: (tx: Transaction) => Effect.Effect<void, unknown, Global.Service>
+}
+
+export type Migration = Declarative | Imperative
+
+// Pure SQL migrations run their statements in order; imperative ones own their
+// Effect. Both share the same transaction and foreign-key handling below.
+export function execute(migration: Migration, tx: Transaction) {
+  if ("statements" in migration)
+    return Effect.gen(function* () {
+      for (const statement of migration.statements) yield* tx.run(statement)
+    })
+  return migration.up(tx)
 }
 
 // In-process callers serialize through the Database layer's per-path semaphore;
@@ -37,7 +54,7 @@ export function apply(db: Database, options = { legacyCredentials: true }) {
           const started = Date.now()
           yield* Effect.logInfo("database schema bootstrap started", { migrations: migrations.length })
           yield* schema.up(tx)
-          if (options.legacyCredentials) yield* legacyCredentials.up(tx)
+          if (options.legacyCredentials) yield* execute(legacyCredentials, tx)
           yield* tx.run(
             sql`CREATE TABLE ${sql.identifier("migration")} (id TEXT PRIMARY KEY, time_completed INTEGER NOT NULL)`,
           )
@@ -74,7 +91,7 @@ export function applyOnly(db: Database, input: Migration[]) {
             }
             const started = Date.now()
             yield* Effect.logInfo("database migration started", { migration: migration.id })
-            yield* migration.up(tx)
+            yield* execute(migration, tx)
             yield* tx.run(
               sql`INSERT INTO ${sql.identifier("migration")} (id, time_completed) VALUES (${migration.id}, ${Date.now()})`,
             )
@@ -88,15 +105,14 @@ export function applyOnly(db: Database, input: Migration[]) {
           : Effect.gen(function* () {
               // Durable Object SQLite rejects the foreign_keys toggle; the closest
               // allowlisted relaxation is deferring enforcement to transaction commit.
-              const toggleForeignKeys =
-                supportsForeignKeyToggle &&
-                !(db.$client !== undefined && EffectDrizzleSqlite.managesTransactionsNatively(db.$client))
-              const relaxForeignKeys = toggleForeignKeys
-                ? db.run(sql`PRAGMA foreign_keys = OFF`)
-                : db.run(sql`PRAGMA defer_foreign_keys = ON`)
-              const restoreForeignKeys = toggleForeignKeys
-                ? Effect.asVoid(db.run(sql`PRAGMA foreign_keys = ON`))
-                : Effect.void
+              const nativeTransactions =
+                db.$client !== undefined && EffectDrizzleSqlite.managesTransactionsNatively(db.$client)
+              const relaxForeignKeys = nativeTransactions
+                ? db.run(sql`PRAGMA defer_foreign_keys = ON`)
+                : db.run(sql`PRAGMA foreign_keys = OFF`)
+              const restoreForeignKeys = nativeTransactions
+                ? Effect.void
+                : Effect.asVoid(db.run(sql`PRAGMA foreign_keys = ON`))
               yield* relaxForeignKeys
               return yield* apply.pipe(Effect.ensuring(restoreForeignKeys.pipe(Effect.orDie)))
             })

@@ -90,6 +90,7 @@ const Handlers = Runtime.handlers(Commands, {
     add: () => import("./commands/handlers/machine/add"),
     list: () => import("./commands/handlers/machine/list"),
     remove: () => import("./commands/handlers/machine/remove"),
+    update: () => import("./commands/handlers/machine/update"),
   },
   pair: () => import("./commands/handlers/pair"),
   reload: () => import("./commands/handlers/reload"),

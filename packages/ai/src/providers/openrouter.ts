@@ -299,7 +299,7 @@ export const configure = (input: Config = {}) => {
   const embedding = (modelID: string | ModelID, providerOptions?: ProviderOptions) =>
     embeddingRoute.model<OpenRouterEmbeddingOptions>({ id: modelID, providerOptions })
   const chat = (modelID: string | ModelID) =>
-    chatRoute.model<OpenRouterProviderOptionsInput>({ id: modelID, capabilities: { promptCacheKey: true } })
+    chatRoute.model<OpenRouterProviderOptionsInput>({ id: modelID, capabilities: { cache: { affinity: true } } })
   return {
     id,
     model: chat,

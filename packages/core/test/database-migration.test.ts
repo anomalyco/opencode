@@ -187,7 +187,7 @@ describe("DatabaseMigration", () => {
         DatabaseMigration.applyOnly(db, [
           {
             id: "session-cost",
-            up: (tx) => Effect.asVoid(tx.run(sql`ALTER TABLE session ADD COLUMN cost INTEGER`)),
+            statements: ["ALTER TABLE session ADD COLUMN cost INTEGER"],
           },
         ]),
       ).pipe(Effect.provideService(Global.Service, Global.make({ data: tmp.path })), Effect.scoped),

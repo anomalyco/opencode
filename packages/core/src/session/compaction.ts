@@ -1,13 +1,12 @@
 export * as SessionCompaction from "./compaction.js"
 
 import {
+  AI,
   ai,
   AIError,
   type ContentPart,
   InvalidProviderOutputError,
-  isContextOverflowFailure,
-  LLMClient,
-  LLMEvent,
+  isContextOverflow,
   type LLMRequest,
   Message,
   type ToolEntry,
@@ -22,7 +21,7 @@ import { Cause, Clock, Context, DateTime, Effect, Exit, Fiber, Layer, Result, Sc
 import { Agent } from "../agent.js"
 import { Bus } from "../bus.js"
 import { Database } from "../database/database.js"
-import { llmClient } from "../effect/app-node-platform.js"
+import { aiClient } from "../effect/app-node-platform.js"
 import { Flag } from "../flag.js"
 import { Job } from "../job.js"
 import { Model } from "../model.js"
@@ -260,7 +259,7 @@ export const layer = Layer.effect(
     const bus = yield* Bus.Service
     const flags = yield* Flag.Service
     const jobs = yield* Job.Service
-    const llm = yield* LLMClient.Service
+    const llm = yield* AI.Service
     const catalog = yield* Model.Service
     const models = yield* SessionRunnerModel.Service
     const db = (yield* Database.Service).db
@@ -367,7 +366,7 @@ export const layer = Layer.effect(
       const ceiling = calculateCeiling(context.model.limit, settings.buffer)
       const estimate = given ?? estimatePrompt(context)
       const first = context.messages.find((message) => hasMeasuredPrompt(message, context.model.ref))
-      const cycleStart = first?.type === "assistant" && first.tokens ? promptTokens(first.tokens) : 0
+      const cycleStart = first?.type === "assistant" ? measuredPromptTokens(first) : 0
       if (total(estimate) < ceiling - Math.min(PRECOMPUTE_LEAD, (ceiling - cycleStart) / 2)) return
 
       const anchorIndex = context.messages.findLastIndex((message) => hasMeasuredPrompt(message, context.model.ref))
@@ -710,7 +709,7 @@ export const layer = Layer.effect(
           continue
         }
 
-        if (tooLarge || isContextOverflowFailure(cause)) {
+        if (tooLarge || isContextOverflow(cause)) {
           const step = SHRINK_STEPS[rejections]
           if (step === undefined) return yield* Effect.fail<Failure>({ error })
           rejected ??= size ? total(size) : estimateRequest(request)
@@ -831,43 +830,41 @@ export const layer = Layer.effect(
         Stream.runFoldEffect(
           (): Streamed => ({ text: "" }),
           (streamed, event): Effect.Effect<Streamed, AIError | Failure> => {
-            if (LLMEvent.is.textDelta(event)) {
+            if (event.type === "text-delta") {
               const next = { ...streamed, text: streamed.text + event.text }
               if (background) return Effect.succeed(next)
               return bus.publish(SessionEvent.Compaction.Delta, { sessionID, text: event.text }).pipe(Effect.as(next))
             }
 
-            if (LLMEvent.is.stepFinish(event)) {
-              return spend(sessionID, SessionUsage.record(event.usage, context.model.cost), background?.usage).pipe(
-                Effect.as(streamed),
-              )
-            }
-
-            if (!LLMEvent.is.finish(event)) return Effect.succeed(streamed)
-            switch (event.reason.normalized) {
-              case "unknown":
-                return Effect.fail(
-                  new AIError({
-                    reason: new InvalidProviderOutputError({
-                      message: "The provider response ended with an unknown finish reason.",
-                      classification: "incomplete-stream",
-                    }),
-                  }),
-                )
-              case "error":
-                return Effect.fail(
-                  new AIError({ reason: new UnknownProviderError({ message: "Compaction generation failed" }) }),
-                )
-              case "length":
-                return unusable({
-                  type: "compaction.failed",
-                  message: "Compaction summary reached the output token limit",
-                })
-              case "content-filter":
-                return unusable(contentFilterError("Compaction summary was blocked by the provider", event.reason))
-              default:
-                return Effect.succeed(streamed)
-            }
+            if (event.type !== "finish") return Effect.succeed(streamed)
+            return spend(sessionID, SessionUsage.record(event.usage, context.model.cost), background?.usage).pipe(
+              Effect.andThen((): Effect.Effect<Streamed, AIError | Failure> => {
+                switch (event.reason) {
+                  case "unknown":
+                    return Effect.fail(
+                      new AIError({
+                        reason: new InvalidProviderOutputError({
+                          message: "The provider response ended with an unknown finish reason.",
+                          classification: "incomplete-stream",
+                        }),
+                      }),
+                    )
+                  case "error":
+                    return Effect.fail(
+                      new AIError({ reason: new UnknownProviderError({ message: "Compaction generation failed" }) }),
+                    )
+                  case "length":
+                    return unusable({
+                      type: "compaction.failed",
+                      message: "Compaction summary reached the output token limit",
+                    })
+                  case "content-filter":
+                    return unusable(contentFilterError("Compaction summary was blocked by the provider", event.detail))
+                  default:
+                    return Effect.succeed(streamed)
+                }
+              }),
+            )
           },
         ),
       )
@@ -933,7 +930,12 @@ export const layer = Layer.effect(
       Effect.gen(function* () {
         if (!usage) return
         record(usage)
-        yield* bus.publish(SessionEvent.UsageRecorded, { sessionID, source: "compaction", ...usage })
+        yield* bus.publish(SessionEvent.UsageRecorded, {
+          sessionID,
+          source: "compaction",
+          cost: usage.cost,
+          tokens: usage.tokens,
+        })
       })
 
     const publish = Effect.fnUntraced(function* (
@@ -944,6 +946,7 @@ export const layer = Layer.effect(
       const sessionID = context.session.id
       const reason = trigger.reason === "manual" ? "manual" : "auto"
       const usage = spent.get(sessionID)
+      const billed = usage ? { cost: usage.cost, tokens: usage.tokens } : undefined
 
       if ("error" in outcome) {
         yield* bus.publish(SessionEvent.Compaction.Failed, {
@@ -951,7 +954,7 @@ export const layer = Layer.effect(
           reason,
           inputID: trigger.reason === "manual" ? trigger.inputID : undefined,
           error: outcome.error,
-          ...usage,
+          ...billed,
         })
         return { status: "failed", error: outcome.error }
       }
@@ -974,7 +977,7 @@ export const layer = Layer.effect(
           model: context.model.ref,
           native: outcome.native,
           text: outcome.text,
-          ...usage,
+          ...billed,
         },
         { metadata },
       )
@@ -1008,7 +1011,7 @@ export const node = makeLocationNode({
     Database.node,
     Flag.node,
     Job.node,
-    llmClient,
+    aiClient,
     Model.node,
     SessionModelRequest.node,
     SessionRunnerModel.node,
@@ -1033,6 +1036,9 @@ const tailLimit = (budget: number) => Math.floor(budget * PRECOMPUTED_TAIL_SHARE
 
 const promptTokens = (tokens: { input: number; cache: { read: number; write: number } }) =>
   tokens.input + tokens.cache.read + tokens.cache.write
+
+const measuredPromptTokens = (message: SessionMessage.Assistant) =>
+  message.contextTokens ?? (message.tokens ? promptTokens(message.tokens) : 0)
 
 const DURATION_UNITS = { ms: 1, s: 1_000, m: 60_000, h: 3_600_000, d: 86_400_000 }
 
@@ -1196,7 +1202,7 @@ export const estimatePrompt = (context: SessionContext.Loaded): Estimate => {
 
   const tokens = anchor.tokens
   return {
-    measured: tokens.input + tokens.cache.read + tokens.cache.write + tokens.output + tokens.reasoning,
+    measured: measuredPromptTokens(anchor) + tokens.output + tokens.reasoning,
     estimated: unmeasured.reduce((sum, message) => sum + estimateMessage(message), 0),
   }
 }
@@ -1240,7 +1246,7 @@ const hasMeasuredPrompt = (message: SessionMessage.Info, model: SessionContext.L
   message.model.providerID === model.providerID &&
   !message.error &&
   message.tokens !== undefined &&
-  promptTokens(message.tokens) > 0
+  measuredPromptTokens(message) > 0
 
 /** The prompt size, only while the model, variant and agent that were measured still match; they shape the request. */
 const measuredPrompt = (context: SessionContext.Loaded) => {

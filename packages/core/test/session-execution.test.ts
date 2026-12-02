@@ -11,6 +11,7 @@ import { Job } from "@opencode/core/job"
 import { JobTable } from "@opencode/core/job/sql"
 import { KV } from "@opencode/core/kv"
 import { LocationServiceMap } from "@opencode/core/location-service-map"
+import { makeLocationServiceMap } from "./fixture/location-service-map"
 import type { LocationServices } from "@opencode/core/location-services"
 import { Project } from "@opencode/core/project"
 import { ProjectTable } from "@opencode/core/project/sql"
@@ -1574,6 +1575,43 @@ describe("SessionRestart background recovery", () => {
     }),
   )
 
+  it.effect("a user stop retires a report wake received during the parent execution", () =>
+    Effect.gen(function* () {
+      const database = yield* Database.Service
+      const jobs = yield* Job.Service
+      const parent = Session.ID.make("ses_stop_report_parent")
+      const child = Session.ID.make("ses_stop_report_child")
+      yield* seedSessions(database, [parent])
+      yield* seedSessions(database, [child], { parent_id: parent })
+      const started = yield* Deferred.make<void>()
+      const context = yield* buildExecution(yield* Scope.fork(yield* Effect.scope), () =>
+        Deferred.succeed(started, undefined).pipe(Effect.andThen(Effect.never)),
+      )
+      const execution = Context.get(context, SessionExecution.Service)
+      const restart = Context.get(context, SessionRestart.Service)
+      yield* execution.wake(parent)
+      yield* Deferred.await(started)
+      yield* jobs.recordSubagentReport({
+        notificationID: SessionMessage.ID.create(),
+        status: "completed",
+        output: "done",
+        recovery: {
+          kind: "subagent",
+          parentSessionID: parent,
+          childSessionID: child,
+          agent: "review",
+          description: "review",
+        },
+      })
+      yield* restart.resumeSuspendedSessions
+      expect(yield* execution.interrupt(parent)).toBe(true)
+      yield* execution.awaitIdle(parent)
+      yield* restart.resumeSuspendedSessions
+      expect(yield* execution.isActive(parent)).toBe(false)
+      expect(yield* SessionInbox.list(database.db, parent)).toHaveLength(1)
+    }),
+  )
+
   it.effect("wakes the parent of an admitted report if the restart sweep fails afterward", () =>
     Effect.gen(function* () {
       const database = yield* Database.Service
@@ -1800,6 +1838,7 @@ describe("SessionRestart background recovery", () => {
         expect(yield* SessionInbox.list(database.db, parent)).toHaveLength(2)
         expect(yield* restarted.pendingBackground).toEqual([])
         yield* restart.resumeSuspendedSessions
+        yield* execution.awaitIdle(parent)
         expect(drained).toHaveLength(resumeAttempts < 2 ? 1 : 0)
       }),
     )
@@ -1939,12 +1978,12 @@ describe("SessionExecution interrupt continuation", () => {
       yield* seedInbox(database, sessionID, ["steer", "queue"])
 
       const draining = yield* Deferred.make<void>()
-      const drains: Array<{ force: boolean; promotable?: SessionInbox.Promotable }> = []
+      const drains: Array<{ at?: SessionRunner.Position; promotable?: SessionInbox.Promotable }> = []
       const scope = yield* Scope.make()
       yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void))
       const context = yield* buildExecution(scope, (input) =>
         Effect.suspend(() => {
-          drains.push({ force: input.force, promotable: input.promotable })
+          drains.push({ at: input.at, promotable: input.promotable })
           if (drains.length > 1) return Effect.void
           return Deferred.succeed(draining, undefined).pipe(Effect.andThen(Effect.never))
         }),
@@ -1958,8 +1997,8 @@ describe("SessionExecution interrupt continuation", () => {
 
       // The successor drain is steer-scoped: queued next-turn work stays parked.
       expect(drains).toEqual([
-        { force: true, promotable: "input" },
-        { force: false, promotable: "steer" },
+        { at: { _tag: "Fresh", forced: true }, promotable: "input" },
+        { at: { _tag: "Fresh", forced: false }, promotable: "steer" },
       ])
     }),
   )
@@ -2000,18 +2039,18 @@ describe("SessionExecution interrupt continuation", () => {
       yield* seedSessions(database, [sessionID])
       yield* seedInbox(database, sessionID, ["steer"])
 
-      const drains: Array<{ force: boolean; promotable?: SessionInbox.Promotable }> = []
+      const drains: Array<{ at?: SessionRunner.Position; promotable?: SessionInbox.Promotable }> = []
       const scope = yield* Scope.make()
       yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void))
       const context = yield* buildExecution(scope, (input) =>
-        Effect.sync(() => void drains.push({ force: input.force, promotable: input.promotable })),
+        Effect.sync(() => void drains.push({ at: input.at, promotable: input.promotable })),
       )
       const execution = Context.get(context, SessionExecution.Service)
 
       yield* execution.interrupt(sessionID, { resume: true })
       yield* execution.awaitIdle(sessionID)
 
-      expect(drains).toEqual([{ force: false, promotable: "steer" }])
+      expect(drains).toEqual([{ at: { _tag: "Fresh", forced: false }, promotable: "steer" }])
     }),
   )
 
@@ -2023,12 +2062,12 @@ describe("SessionExecution interrupt continuation", () => {
       yield* seedInbox(database, sessionID, [{ delivery: "queue", type: "compaction" }])
 
       const draining = yield* Deferred.make<void>()
-      const drains: Array<{ force: boolean; promotable?: SessionInbox.Promotable }> = []
+      const drains: Array<{ at?: SessionRunner.Position; promotable?: SessionInbox.Promotable }> = []
       const scope = yield* Scope.make()
       yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void))
       const context = yield* buildExecution(scope, (input) =>
         Effect.suspend(() => {
-          drains.push({ force: input.force, promotable: input.promotable })
+          drains.push({ at: input.at, promotable: input.promotable })
           if (drains.length > 1) return Effect.void
           return Deferred.succeed(draining, undefined).pipe(Effect.andThen(Effect.never))
         }),
@@ -2042,8 +2081,8 @@ describe("SessionExecution interrupt continuation", () => {
 
       // Control work is housekeeping, not next-turn input: continue runs it.
       expect(drains).toEqual([
-        { force: true, promotable: "input" },
-        { force: false, promotable: "steer" },
+        { at: { _tag: "Fresh", forced: true }, promotable: "input" },
+        { at: { _tag: "Fresh", forced: false }, promotable: "steer" },
       ])
     }),
   )
@@ -2055,11 +2094,11 @@ describe("SessionExecution interrupt continuation", () => {
       yield* seedSessions(database, [sessionID])
       yield* seedInbox(database, sessionID, ["queue", { delivery: "queue", type: "compaction" }])
 
-      const drains: Array<{ force: boolean; promotable?: SessionInbox.Promotable }> = []
+      const drains: Array<{ at?: SessionRunner.Position; promotable?: SessionInbox.Promotable }> = []
       const scope = yield* Scope.make()
       yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void))
       const context = yield* buildExecution(scope, (input) =>
-        Effect.sync(() => void drains.push({ force: input.force, promotable: input.promotable })),
+        Effect.sync(() => void drains.push({ at: input.at, promotable: input.promotable })),
       )
       const execution = Context.get(context, SessionExecution.Service)
 
@@ -2217,7 +2256,7 @@ function buildExecution(
     )
     const locations = Layer.effect(
       LocationServiceMap.Service,
-      LocationServiceMap.make(
+      makeLocationServiceMap(
         () =>
           // The local execution test only needs the Session runner (and the Shell, if given) from the Location graph.
           // oxlint-disable-next-line typescript-eslint/no-unsafe-type-assertion

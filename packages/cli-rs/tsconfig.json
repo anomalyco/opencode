@@ -11,5 +11,6 @@
   },
   "include": ["script", "parity"],
   // Oracle harnesses that import TUI sources need the TUI's Solid JSX settings; they run from packages/tui.
-  "exclude": ["parity/oracle/*/"]
+  // Psychoscript plugins (`init.ts`) and expected refusals are checked by `check:plugin-types` against `opencode:plugin`.
+  "exclude": ["parity/oracle/*/", "parity/plugins/*/init.ts", "script/script-expect"]
 }
