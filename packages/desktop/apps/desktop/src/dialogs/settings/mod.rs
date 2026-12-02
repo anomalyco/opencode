@@ -200,6 +200,10 @@ impl SettingsHost for App {
         App::set_pinch_zoom(self, on, tx);
     }
 
+    fn set_keep_service_running(&mut self, enabled: bool) {
+        App::set_keep_service_running(self, enabled);
+    }
+
     fn set_scheme(&mut self, scheme: Scheme, tx: &mut Tx) {
         App::set_scheme(self, scheme, tx);
     }

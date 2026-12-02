@@ -60,6 +60,13 @@ impl App {
         }
     }
 
+    pub fn set_keep_service_running(&mut self, enabled: bool) {
+        self.change_settings(|x| x.keep_service_running = enabled);
+        if !self.window.id.is_empty() {
+            crate::windows::sync_keep_service_running(&self.window.id, enabled);
+        }
+    }
+
     pub fn settings_key(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool {
         settings_key(self, ev, tx)
     }

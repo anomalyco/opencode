@@ -355,6 +355,27 @@ pub fn sync_color_scheme(exclude_id: &str, scheme: crate::settings::Scheme) {
     }
 }
 
+/// Syncs `settings.keep_service_running` across every other open host window so quitting from
+/// another window cannot overwrite the process-wide quit policy with a stale value.
+pub fn sync_keep_service_running(exclude_id: &str, enabled: bool) {
+    let others: Vec<AppHandle<App>> = OPEN.with(|o| {
+        o.borrow()
+            .iter()
+            .filter(|w| w.id != exclude_id && w.life != life::Life::Kept)
+            .map(|w| w.app.clone())
+            .collect()
+    });
+    for app in others {
+        app.update_if(move |s, _| {
+            if s.settings.keep_service_running == enabled {
+                return false;
+            }
+            s.settings.keep_service_running = enabled;
+            true
+        });
+    }
+}
+
 /// Window `id`'s native handle, while it's open (a kept window has closed: its frame was saved
 /// as it did).
 pub fn handle(id: &str) -> Option<WindowHandle> {

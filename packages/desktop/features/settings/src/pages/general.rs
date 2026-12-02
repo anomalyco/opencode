@@ -89,7 +89,8 @@ fn toggle_spellcheck(s: &mut dyn SettingsHost) {
 
 #[cfg(not(target_arch = "wasm32"))]
 fn toggle_keep_service_running(s: &mut dyn SettingsHost) {
-    change_settings(s, |x| x.keep_service_running = !x.keep_service_running);
+    let next = !s.settings().keep_service_running;
+    s.set_keep_service_running(next);
 }
 
 fn toggle_mobile_diff_wrap(s: &mut dyn SettingsHost) {
