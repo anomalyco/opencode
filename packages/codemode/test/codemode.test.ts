@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test"
 import { Cause, Effect, Schema } from "effect"
-import { CodeMode, Extension, Tool, toolError } from "../src/index.js"
+import { CodeMode, Extension, Host, Tool, toolError } from "../src/index.js"
 
 const run = (tool: Tool.Tool<never>) =>
   Effect.runPromise(CodeMode.make({ tools: { host: { call: tool } } }).execute("return await tools.host.call({})"))
@@ -327,8 +327,8 @@ describe("CodeMode call hooks", () => {
           globals: {
             value: () => record("value", () => 1),
             asyncFn: async () => record("asyncFn", () => 1),
-            promise: Extension.async(() => record("promise", () => Promise.resolve(1))),
-            effect: Extension.async(() => Effect.sync(() => record("effect", () => 1))),
+            promise: Host.fn(() => record("promise", () => Promise.resolve(1)), { type: "async" }),
+            effect: Host.fn(() => record("effect", () => Effect.sync(() => 1)), { type: "async" }),
           },
         }),
       ],
