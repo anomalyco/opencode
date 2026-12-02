@@ -3,6 +3,7 @@ import { stat } from "node:fs/promises"
 import path from "node:path"
 import {
   Cause,
+  Context,
   Deferred,
   Duration,
   Effect,
@@ -11,6 +12,7 @@ import {
   Layer,
   PlatformError,
   Queue,
+  Scope,
   Sink,
   Stream,
   Tracer,
@@ -26,6 +28,7 @@ import { EnvironmentPath } from "@opencode/core/environment/path"
 import { FileAccess } from "@opencode/core/file-access"
 import { Flag } from "@opencode/core/flag"
 import { Location } from "@opencode/core/location"
+import { Machine } from "@opencode/core/machine/index"
 import { PersistentPty } from "@opencode/core/persistent-pty"
 import { AbsolutePath } from "@opencode/core/schema"
 import { Shell } from "@opencode/core/shell"
@@ -279,7 +282,9 @@ describe("Shell unified lifecycle and remote output capture", () => {
           expect(res.info.status).toBe("exited")
           expect(res.info.exit).toBe(0)
           expect(res.capture?.truncated).toBe(true)
-          expect(res.capture?.output).toContain(`\n\n[lines 26-615 of 640 cut (590 KB); full output saved to ${info.file}]\n\n`)
+          expect(res.capture?.output).toContain(
+            `\n\n[lines 26-615 of 640 cut (590 KB); full output saved to ${info.file}]\n\n`,
+          )
 
           // Streaming used chunked write + append (bounded chunks, never buffering the whole 640 KiB before writing).
           const writeOps = writes.filter((w) => w.op === "write")
@@ -1084,5 +1089,765 @@ describe("Shell unified lifecycle and remote output capture", () => {
         expect(reads).toBe(0)
       }).pipe(Effect.provide(layer))
     }),
+  )
+
+  it.effect("retries first-write ensureFile across Machine.Unknown and Machine.NotSent reconnects without error", () =>
+    Effect.gen(function* () {
+      const id = Environment.ID.make("pro-ensure-reconnect")
+      const fullText = Array.from({ length: 2050 }, (_, i) => `line ${i + 1}\n`).join("")
+      const firstFailed = yield* Deferred.make<void>()
+      let writeCalls = 0
+      let statCalls = 0
+      const base = makeRemoteEnv(id, { chunks: [Buffer.from(fullText)] })
+      const env: Environment.Interface = {
+        ...base.env,
+        files: {
+          ...base.env.files,
+          stat: (file) =>
+            Effect.sync(() => {
+              statCalls++
+            }).pipe(Effect.andThen(base.env.files.stat(file))),
+          write: (file, bytes) =>
+            Effect.suspend(() => {
+              writeCalls++
+              if (writeCalls === 1) {
+                return Deferred.succeed(firstFailed, undefined).pipe(
+                  Effect.andThen(
+                    Effect.fail(new Environment.Failed({ path: file, cause: new Machine.Unknown({ machine: id }) })),
+                  ),
+                )
+              }
+              if (writeCalls === 2) {
+                return Effect.fail(
+                  new Environment.Failed({
+                    path: file,
+                    cause: new Machine.NotSent({ machine: id, offline: { _tag: "Disconnected" } }),
+                  }),
+                )
+              }
+              return base.env.files.write(file, bytes)
+            }),
+        },
+      }
+
+      yield* Effect.gen(function* () {
+        const shell = yield* Shell.Service
+        const info = yield* shell.create({ command: "seq 2050", cwd: "/repo", environment: env })
+        const parsed = EnvironmentPath.parse(info.file)!
+
+        const pendingResult = yield* Effect.forkChild(shell.result(info), { startImmediately: true })
+        yield* Deferred.await(firstFailed)
+        yield* Effect.yieldNow
+        expect(writeCalls).toBe(1)
+
+        yield* TestClock.adjust("250 millis")
+        expect(writeCalls).toBe(2)
+
+        yield* TestClock.adjust("500 millis")
+        const res = yield* Fiber.join(pendingResult)
+        expect(writeCalls).toBe(3)
+        expect(statCalls).toBe(0)
+        expect(res.capture?.truncated).toBe(true)
+        expect(res.capture?.output).toContain(`full output saved to ${info.file}`)
+        expect(res.capture?.output).not.toContain("stopped early")
+
+        const saved = yield* base.env.files.read(parsed.path)
+        expect(Buffer.from(saved.bytes).toString("utf8")).toBe(fullText)
+      }).pipe(Effect.provide(shellLayer()))
+    }),
+  )
+
+  it.effect("retries remote append after Machine.NotSent and writes exact trailing bytes once", () =>
+    Effect.gen(function* () {
+      const id = Environment.ID.make("pro-append-notsent")
+      const firstAppendFailed = yield* Deferred.make<void>()
+      let writeCalls = 0
+      let appendCalls = 0
+      let statCalls = 0
+      const remote = yield* makeStreamingRemoteEnv({
+        id,
+        wrapFiles: (base) => ({
+          ...base,
+          stat: (file) =>
+            Effect.sync(() => {
+              statCalls++
+            }).pipe(Effect.andThen(base.stat(file))),
+          write: (file, bytes) =>
+            Effect.sync(() => {
+              writeCalls++
+            }).pipe(Effect.andThen(base.write(file, bytes))),
+          append: (file, bytes) =>
+            Effect.suspend(() => {
+              appendCalls++
+              if (appendCalls === 1) {
+                return Deferred.succeed(firstAppendFailed, undefined).pipe(
+                  Effect.andThen(
+                    Effect.fail(
+                      new Environment.Failed({
+                        path: file,
+                        cause: new Machine.NotSent({ machine: id, offline: { _tag: "Disconnected" } }),
+                      }),
+                    ),
+                  ),
+                )
+              }
+              if (appendCalls === 2) {
+                return Effect.fail(
+                  new Environment.Failed({
+                    path: file,
+                    cause: new Machine.NotSent({ machine: id, offline: { _tag: "Disconnected" } }),
+                  }),
+                )
+              }
+              return base.append(file, bytes)
+            }),
+        }),
+      })
+
+      yield* Effect.gen(function* () {
+        const shell = yield* Shell.Service
+        const info = yield* shell.create({ command: "build-drain", cwd: "/repo", environment: remote.env })
+        const parsed = EnvironmentPath.parse(info.file)!
+        const chunkA = Buffer.alloc(128 * 1024, 65)
+        const chunkB = Buffer.from("tail-after-notsent\n".repeat(400))
+
+        yield* remote.emit(chunkA)
+        yield* remote.emit(chunkB)
+        yield* remote.end()
+        yield* remote.exit(0)
+
+        yield* Deferred.await(firstAppendFailed)
+        yield* Effect.yieldNow
+        expect(writeCalls).toBe(1)
+        expect(appendCalls).toBe(1)
+
+        yield* TestClock.adjust("250 millis")
+        expect(appendCalls).toBe(2)
+
+        yield* TestClock.adjust("500 millis")
+        const res = yield* shell.result(info)
+        expect(appendCalls).toBe(3)
+        expect(statCalls).toBe(0)
+        expect(res.capture?.output).not.toContain("stopped early")
+        expect(res.capture?.output).toContain("tail-after-notsent")
+
+        const saved = yield* remote.baseFiles.read(parsed.path)
+        expect(Buffer.from(saved.bytes).equals(Buffer.concat([chunkA, chunkB]))).toBe(true)
+      }).pipe(Effect.provide(shellLayer()))
+    }),
+  )
+
+  it.effect("reconciles Machine.Unknown append via stat and retries append when bytes did not land", () =>
+    Effect.gen(function* () {
+      const id = Environment.ID.make("pro-unknown-unlanded")
+      const firstAppendFailed = yield* Deferred.make<void>()
+      let appendCalls = 0
+      let statCalls = 0
+      const remote = yield* makeStreamingRemoteEnv({
+        id,
+        wrapFiles: (base) => ({
+          ...base,
+          stat: (file) =>
+            Effect.suspend(() => {
+              statCalls++
+              if (statCalls === 1) {
+                return Effect.fail(
+                  new Environment.Failed({
+                    path: file,
+                    cause: new Machine.NotSent({ machine: id, offline: { _tag: "Disconnected" } }),
+                  }),
+                )
+              }
+              return base.stat(file)
+            }),
+          append: (file, bytes) =>
+            Effect.suspend(() => {
+              appendCalls++
+              if (appendCalls === 1) {
+                return Deferred.succeed(firstAppendFailed, undefined).pipe(
+                  Effect.andThen(
+                    Effect.fail(new Environment.Failed({ path: file, cause: new Machine.Unknown({ machine: id }) })),
+                  ),
+                )
+              }
+              return base.append(file, bytes)
+            }),
+        }),
+      })
+
+      yield* Effect.gen(function* () {
+        const shell = yield* Shell.Service
+        const info = yield* shell.create({ command: "build-unknown-unlanded", cwd: "/repo", environment: remote.env })
+        const parsed = EnvironmentPath.parse(info.file)!
+        const chunkA = Buffer.alloc(128 * 1024, 65)
+        const chunkB = Buffer.from("tail-unlanded\n".repeat(400))
+
+        yield* remote.emit(chunkA)
+        yield* remote.emit(chunkB)
+        yield* remote.end()
+        yield* remote.exit(0)
+
+        yield* Deferred.await(firstAppendFailed)
+        yield* Effect.yieldNow
+        expect(appendCalls).toBe(1)
+        expect(statCalls).toBe(0)
+
+        // Worker still offline at 250ms: stat fails with NotSent and keeps uncertain state.
+        yield* TestClock.adjust("250 millis")
+        expect(statCalls).toBe(1)
+        expect(appendCalls).toBe(1)
+
+        // Worker back at 750ms: stat sees flushedBytes (128 KiB) and immediately retries append.
+        yield* TestClock.adjust("500 millis")
+        const res = yield* shell.result(info)
+        expect(statCalls).toBe(2)
+        expect(appendCalls).toBe(2)
+        expect(res.capture?.output).not.toContain("stopped early")
+        expect(res.capture?.output).toContain("tail-unlanded")
+
+        const saved = yield* remote.baseFiles.read(parsed.path)
+        expect(Buffer.from(saved.bytes).equals(Buffer.concat([chunkA, chunkB]))).toBe(true)
+      }).pipe(Effect.provide(shellLayer()))
+    }),
+  )
+
+  it.effect("reconciles Machine.Unknown append via stat without duplicating bytes when append already landed", () =>
+    Effect.gen(function* () {
+      const id = Environment.ID.make("pro-unknown-landed")
+      const firstAppendFailed = yield* Deferred.make<void>()
+      let appendCalls = 0
+      let statCalls = 0
+      const remote = yield* makeStreamingRemoteEnv({
+        id,
+        wrapFiles: (base) => ({
+          ...base,
+          stat: (file) =>
+            Effect.sync(() => {
+              statCalls++
+            }).pipe(Effect.andThen(base.stat(file))),
+          append: (file, bytes) =>
+            Effect.suspend(() => {
+              appendCalls++
+              if (appendCalls === 1) {
+                return base
+                  .append(file, bytes)
+                  .pipe(
+                    Effect.andThen(Deferred.succeed(firstAppendFailed, undefined)),
+                    Effect.andThen(
+                      Effect.fail(new Environment.Failed({ path: file, cause: new Machine.Unknown({ machine: id }) })),
+                    ),
+                  )
+              }
+              return base.append(file, bytes)
+            }),
+        }),
+      })
+
+      yield* Effect.gen(function* () {
+        const shell = yield* Shell.Service
+        const info = yield* shell.create({ command: "build-unknown-landed", cwd: "/repo", environment: remote.env })
+        const parsed = EnvironmentPath.parse(info.file)!
+        const chunkA = Buffer.alloc(128 * 1024, 65)
+        const chunkB = Buffer.from("tail-already-landed\n".repeat(400))
+
+        yield* remote.emit(chunkA)
+        yield* remote.emit(chunkB)
+        yield* remote.end()
+        yield* remote.exit(0)
+
+        yield* Deferred.await(firstAppendFailed)
+        yield* Effect.yieldNow
+        expect(appendCalls).toBe(1)
+
+        yield* TestClock.adjust("250 millis")
+        const res = yield* shell.result(info)
+        expect(statCalls).toBe(1)
+        expect(appendCalls).toBe(1)
+        expect(res.capture?.output).not.toContain("stopped early")
+        expect(res.capture?.output).toContain("tail-already-landed")
+
+        const saved = yield* remote.baseFiles.read(parsed.path)
+        expect(saved.bytes.length).toBe(chunkA.length + chunkB.length)
+        expect(Buffer.from(saved.bytes).equals(Buffer.concat([chunkA, chunkB]))).toBe(true)
+
+        const tailSlice = yield* shell.output(info.id, { cursor: chunkA.length, limit: 20 })
+        expect(tailSlice.output).toBe("tail-already-landed\n")
+      }).pipe(Effect.provide(shellLayer()))
+    }),
+  )
+
+  it.effect(
+    "surfaces stopped early when retry window expires offline, fails non-transient ensureFile immediately, and aborts retry sleeps on remove",
+    () =>
+      Effect.gen(function* () {
+        const fullText = Array.from({ length: 2050 }, (_, i) => `line ${i + 1}\n`).join("")
+
+        // 1. Machine stays offline across the full 15s retry window during ensureFile().
+        const offlineID = Environment.ID.make("pro-stay-offline")
+        const firstOfflineWrite = yield* Deferred.make<void>()
+        let offlineWriteCalls = 0
+        const offlineBase = makeRemoteEnv(offlineID, { chunks: [Buffer.from(fullText)] })
+        const offlineEnv: Environment.Interface = {
+          ...offlineBase.env,
+          files: {
+            ...offlineBase.env.files,
+            write: (file) =>
+              Effect.suspend(() => {
+                offlineWriteCalls++
+                const fail = Effect.fail(
+                  new Environment.Failed({
+                    path: file,
+                    cause: new Machine.NotSent({ machine: offlineID, offline: { _tag: "Disconnected" } }),
+                  }),
+                )
+                return offlineWriteCalls === 1
+                  ? Deferred.succeed(firstOfflineWrite, undefined).pipe(Effect.andThen(fail))
+                  : fail
+              }),
+          },
+        }
+
+        // 2. Non-transient error during ensureFile() fails immediately with zero retries and reports stopped early.
+        let diskFullCalls = 0
+        const diskFullBase = makeRemoteEnv("pro-ensure-disk-full", { chunks: [Buffer.from(fullText)] })
+        const diskFullEnv: Environment.Interface = {
+          ...diskFullBase.env,
+          files: {
+            ...diskFullBase.env.files,
+            write: (file) =>
+              Effect.sync(() => {
+                diskFullCalls++
+              }).pipe(
+                Effect.andThen(Effect.fail(new Environment.Failed({ path: file, cause: new Error("disk full") }))),
+              ),
+          },
+        }
+
+        // 3. Removing a shell while flush is sleeping for reconnect wakes immediately and writes no zombie file.
+        const removeID = Environment.ID.make("pro-remove-during-retry")
+        const firstRemoveWrite = yield* Deferred.make<void>()
+        let removeWriteCalls = 0
+        const removeRemote = yield* makeStreamingRemoteEnv({
+          id: removeID,
+          wrapFiles: (base) => ({
+            ...base,
+            write: (file, bytes) =>
+              Effect.suspend(() => {
+                removeWriteCalls++
+                if (removeWriteCalls === 1) {
+                  return Deferred.succeed(firstRemoveWrite, undefined).pipe(
+                    Effect.andThen(
+                      Effect.fail(
+                        new Environment.Failed({
+                          path: file,
+                          cause: new Machine.NotSent({ machine: removeID, offline: { _tag: "Disconnected" } }),
+                        }),
+                      ),
+                    ),
+                  )
+                }
+                return base.write(file, bytes)
+              }),
+          }),
+        })
+
+        yield* Effect.gen(function* () {
+          const shell = yield* Shell.Service
+
+          // Case 1: 15s offline retry exhaustion
+          const offlineInfo = yield* shell.create({ command: "seq 2050", cwd: "/repo", environment: offlineEnv })
+          const offlineFiber = yield* Effect.forkChild(shell.result(offlineInfo), { startImmediately: true })
+          yield* Deferred.await(firstOfflineWrite)
+          yield* Effect.yieldNow
+          yield* TestClock.adjust("15 seconds")
+          const offlineRes = yield* Fiber.join(offlineFiber)
+          expect(offlineWriteCalls).toBeGreaterThan(10)
+          expect(offlineRes.capture?.output).toContain(
+            `[output file ${offlineInfo.file} stopped early: pro-stay-offline is offline, command not sent]`,
+          )
+
+          // Case 2: non-transient ensureFile failure (zero TestClock advance, 1 attempt)
+          const diskFullInfo = yield* shell.create({ command: "seq 2050", cwd: "/repo", environment: diskFullEnv })
+          const diskFullRes = yield* shell.result(diskFullInfo)
+          expect(diskFullCalls).toBe(1)
+          expect(diskFullRes.capture?.output).toContain(`[output file ${diskFullInfo.file} stopped early: disk full]`)
+
+          // Case 3: remove during retry sleep
+          const removeInfo = yield* shell.create({
+            command: "stream-remove-retry",
+            cwd: "/repo",
+            environment: removeRemote.env,
+          })
+          const removeParsed = EnvironmentPath.parse(removeInfo.file)!
+          yield* removeRemote.offer(Buffer.alloc(128 * 1024, 65))
+          yield* Deferred.await(firstRemoveWrite)
+          yield* Effect.yieldNow
+          expect(removeWriteCalls).toBe(1)
+
+          // Completes immediately without advancing TestClock and cancels future retries.
+          yield* shell.remove(removeInfo.id)
+          yield* TestClock.adjust("15 seconds")
+          expect(removeWriteCalls).toBe(1)
+          expect(yield* Environment.exists(removeRemote.baseFiles, removeParsed.path)).toBe(false)
+
+          // Case 4: unexpected file size after Machine.Unknown append fails cleanly with outputError
+          const mismatchID = Environment.ID.make("pro-size-mismatch")
+          const mismatchFailed = yield* Deferred.make<void>()
+          let mismatchAppends = 0
+          const mismatchRemote = yield* makeStreamingRemoteEnv({
+            id: mismatchID,
+            wrapFiles: (base) => ({
+              ...base,
+              append: (file, bytes) =>
+                Effect.suspend(() => {
+                  mismatchAppends++
+                  return base
+                    .append(file, bytes.subarray(0, 10))
+                    .pipe(
+                      Effect.andThen(Deferred.succeed(mismatchFailed, undefined)),
+                      Effect.andThen(
+                        Effect.fail(
+                          new Environment.Failed({ path: file, cause: new Machine.Unknown({ machine: mismatchID }) }),
+                        ),
+                      ),
+                    )
+                }),
+            }),
+          })
+          const mismatchInfo = yield* shell.create({
+            command: "stream-size-mismatch",
+            cwd: "/repo",
+            environment: mismatchRemote.env,
+          })
+          yield* mismatchRemote.emit(Buffer.alloc(128 * 1024, 65))
+          yield* mismatchRemote.emit(Buffer.alloc(1024, 66))
+          yield* mismatchRemote.end()
+          yield* mismatchRemote.exit(0)
+          yield* Deferred.await(mismatchFailed)
+          yield* Effect.yieldNow
+          yield* TestClock.adjust("250 millis")
+          const mismatchRes = yield* shell.result(mismatchInfo)
+          expect(mismatchAppends).toBe(1)
+          expect(mismatchRes.capture?.output).toContain(
+            `[output file ${mismatchInfo.file} stopped early: Unexpected output file size after reconnect`,
+          )
+        }).pipe(Effect.provide(shellLayer()))
+      }),
+  )
+
+  it.effect(
+    "interrupts shell.output and shell.result immediately during retry sleeps while preserving pending batches",
+    () =>
+      Effect.gen(function* () {
+        // 1. Interrupting shell.output during an offline append retry sleep aborts the caller at 0ms and keeps the batch.
+        const outID = Environment.ID.make("pro-interrupt-output")
+        const firstAppendFailed = yield* Deferred.make<void>()
+        let appendCalls = 0
+        const outRemote = yield* makeStreamingRemoteEnv({
+          id: outID,
+          wrapFiles: (base) => ({
+            ...base,
+            append: (file, bytes) =>
+              Effect.suspend(() => {
+                appendCalls++
+                if (appendCalls === 1) {
+                  return Deferred.succeed(firstAppendFailed, undefined).pipe(
+                    Effect.andThen(
+                      Effect.fail(
+                        new Environment.Failed({
+                          path: file,
+                          cause: new Machine.NotSent({ machine: outID, offline: { _tag: "Disconnected" } }),
+                        }),
+                      ),
+                    ),
+                  )
+                }
+                return base.append(file, bytes)
+              }),
+          }),
+        })
+
+        // 2. Interrupting shell.result during an offline ensureFile retry sleep aborts at 0ms and keeps the batch.
+        const resID = Environment.ID.make("pro-interrupt-result")
+        const fullText = Array.from({ length: 2050 }, (_, i) => `line ${i + 1}\n`).join("")
+        const firstWriteFailed = yield* Deferred.make<void>()
+        let writeCalls = 0
+        const resBase = makeRemoteEnv(resID, { chunks: [Buffer.from(fullText)] })
+        const resEnv: Environment.Interface = {
+          ...resBase.env,
+          files: {
+            ...resBase.env.files,
+            write: (file, bytes) =>
+              Effect.suspend(() => {
+                writeCalls++
+                if (writeCalls === 1) {
+                  return Deferred.succeed(firstWriteFailed, undefined).pipe(
+                    Effect.andThen(
+                      Effect.fail(
+                        new Environment.Failed({
+                          path: file,
+                          cause: new Machine.NotSent({ machine: resID, offline: { _tag: "Disconnected" } }),
+                        }),
+                      ),
+                    ),
+                  )
+                }
+                return resBase.env.files.write(file, bytes)
+              }),
+          },
+        }
+
+        yield* Effect.gen(function* () {
+          const shell = yield* Shell.Service
+
+          // Case 1: shell.output
+          const outInfo = yield* shell.create({ command: "stream-out", cwd: "/repo", environment: outRemote.env })
+          const outParsed = EnvironmentPath.parse(outInfo.file)!
+          const chunkA1 = Buffer.alloc(64 * 1024, 65)
+          const chunkA2 = Buffer.alloc(64 * 1024, 65)
+          const chunkB = Buffer.alloc(64 * 1024, 66)
+          const chunkC = Buffer.alloc(128 * 1024, 67)
+
+          // Two 64 KiB chunks spill 128 KiB via write; chunkB evicts chunkA1 from tail (tailOffset = 64 KiB).
+          yield* outRemote.emit(chunkA1)
+          yield* outRemote.emit(chunkA2)
+          yield* outRemote.emit(chunkB)
+
+          const reading = yield* Effect.forkChild(shell.output(outInfo.id, { cursor: 0, limit: 16 }), {
+            startImmediately: true,
+          })
+          yield* Deferred.await(firstAppendFailed)
+          yield* Effect.yieldNow
+          expect(appendCalls).toBe(1)
+
+          // Interrupts immediately with zero TestClock advance while background flush keeps chunkB.
+          yield* Fiber.interrupt(reading)
+          expect(Exit.hasInterrupts(yield* Fiber.await(reading))).toBe(true)
+
+          // Reconnect completes the background append; subsequent chunkC evicts chunkB from tail so disk must hold it.
+          yield* TestClock.adjust("250 millis")
+          expect(appendCalls).toBe(2)
+          yield* outRemote.emit(chunkC)
+          yield* outRemote.end()
+          yield* outRemote.exit(0)
+          yield* shell.wait(outInfo.id)
+
+          const sliceB = yield* shell.output(outInfo.id, { cursor: 128 * 1024, limit: 16 })
+          expect(sliceB.output).toBe("B".repeat(16))
+          const savedOut = yield* outRemote.baseFiles.read(outParsed.path)
+          expect(Buffer.from(savedOut.bytes).equals(Buffer.concat([chunkA1, chunkA2, chunkB, chunkC]))).toBe(true)
+
+          // Case 2: shell.result
+          const resInfo = yield* shell.create({ command: "seq 2050", cwd: "/repo", environment: resEnv })
+          const resParsed = EnvironmentPath.parse(resInfo.file)!
+          yield* shell.wait(resInfo.id)
+          expect(writeCalls).toBe(0)
+
+          const resulting = yield* Effect.forkChild(shell.result(resInfo), { startImmediately: true })
+          yield* Deferred.await(firstWriteFailed)
+          yield* Effect.yieldNow
+          expect(writeCalls).toBe(1)
+
+          // Interrupts immediately with zero TestClock advance.
+          yield* Fiber.interrupt(resulting)
+          expect(Exit.hasInterrupts(yield* Fiber.await(resulting))).toBe(true)
+
+          // Worker reconnects at 250ms and writes the pending batch once.
+          yield* TestClock.adjust("250 millis")
+          expect(writeCalls).toBe(2)
+          const settled = yield* shell.result(resInfo)
+          expect(settled.capture?.truncated).toBe(true)
+          expect(settled.capture?.output).not.toContain("stopped early")
+          const savedRes = yield* resBase.env.files.read(resParsed.path)
+          expect(Buffer.from(savedRes.bytes).toString("utf8")).toBe(fullText)
+        }).pipe(Effect.provide(shellLayer()))
+      }),
+  )
+
+  it.effect(
+    "settles shell.result with wait budget and shell.timeout(id, 0) without waiting out offline retry windows",
+    () =>
+      Effect.gen(function* () {
+        const id = Environment.ID.make("pro-bounded-wait")
+        let online = false
+        let writeCalls = 0
+        let appendCalls = 0
+        const disconnect = (file: string) =>
+          Effect.fail(
+            new Environment.Failed({
+              path: file,
+              cause: new Machine.NotSent({ machine: id, offline: { _tag: "Disconnected" } }),
+            }),
+          )
+
+        const smallRemote = yield* makeStreamingRemoteEnv({
+          id,
+          wrapFiles: (base) => ({
+            ...base,
+            write: (file, bytes) =>
+              Effect.suspend(() => {
+                writeCalls++
+                return online ? base.write(file, bytes) : disconnect(file)
+              }),
+          }),
+        })
+
+        let largeOnline = true
+        const largeRemote = yield* makeStreamingRemoteEnv({
+          id,
+          wrapFiles: (base) => ({
+            ...base,
+            append: (file, bytes) =>
+              Effect.suspend(() => {
+                appendCalls++
+                return largeOnline ? base.append(file, bytes) : disconnect(file)
+              }),
+            read: (file, options) => (largeOnline ? base.read(file, options) : disconnect(file)),
+          }),
+        })
+
+        let promoteOnline = false
+        let promoteWrites = 0
+        const promoteRemote = yield* makeStreamingRemoteEnv({
+          id,
+          wrapFiles: (base) => ({
+            ...base,
+            write: (file, bytes) =>
+              Effect.suspend(() => {
+                promoteWrites++
+                return promoteOnline ? base.write(file, bytes) : disconnect(file)
+              }),
+          }),
+        })
+
+        yield* Effect.gen(function* () {
+          const shell = yield* Shell.Service
+
+          // 1. Running remote shell with small output settles right at the 500ms wait budget while offline.
+          const smallInfo = yield* shell.create({ command: "sleep 60", cwd: "/repo", environment: smallRemote.env })
+          const smallParsed = EnvironmentPath.parse(smallInfo.file)!
+          yield* smallRemote.emit(Buffer.from("partial\n"))
+
+          const waitingSmall = yield* Effect.forkChild(shell.result(smallInfo, { wait: "500 millis" }), {
+            startImmediately: true,
+          })
+          yield* Effect.yieldNow
+          yield* TestClock.adjust("500 millis")
+          const smallRes = yield* Fiber.join(waitingSmall)
+          expect(smallRes.info.status).toBe("running")
+          expect(smallRes.capture?.output).toBe("partial\n")
+          expect(writeCalls).toBe(1)
+
+          online = true
+          yield* TestClock.adjust("250 millis")
+          expect(writeCalls).toBe(2)
+          expect(Buffer.from((yield* smallRemote.baseFiles.read(smallParsed.path)).bytes).toString("utf8")).toBe(
+            "partial\n",
+          )
+
+          // 2. Running remote shell with > 128 KiB output settles right at 500ms even when head read + append hit NotSent.
+          const largeInfo = yield* shell.create({ command: "big-sleep", cwd: "/repo", environment: largeRemote.env })
+          yield* largeRemote.emit(Buffer.alloc(128 * 1024, 65))
+          yield* largeRemote.emit(Buffer.alloc(72 * 1024, 66))
+          largeOnline = false
+
+          const waitingLarge = yield* Effect.forkChild(shell.result(largeInfo, { wait: "500 millis" }), {
+            startImmediately: true,
+          })
+          yield* Effect.yieldNow
+          yield* TestClock.adjust("500 millis")
+          const largeRes = yield* Fiber.join(waitingLarge)
+          expect(largeRes.info.status).toBe("running")
+          expect(largeRes.capture?.truncated).toBe(true)
+          expect(largeRes.capture?.output).toContain("B".repeat(64))
+          expect(appendCalls).toBe(1)
+
+          largeOnline = true
+          yield* TestClock.adjust("250 millis")
+
+          // 3. Foreground-to-background timeout(id, 0) promotion returns immediately (0ms) while offline and flushes on reconnect.
+          const promoteInfo = yield* shell.create({
+            command: "long-fg",
+            cwd: "/repo",
+            timeout: 5_000,
+            environment: promoteRemote.env,
+          })
+          const promoteParsed = EnvironmentPath.parse(promoteInfo.file)!
+          yield* promoteRemote.emit(Buffer.from("promoted\n"))
+          yield* shell.timeout(promoteInfo.id, 0)
+          expect(promoteWrites).toBe(1)
+
+          promoteOnline = true
+          yield* TestClock.adjust("250 millis")
+          expect(promoteWrites).toBe(2)
+          expect(Buffer.from((yield* promoteRemote.baseFiles.read(promoteParsed.path)).bytes).toString("utf8")).toBe(
+            "promoted\n",
+          )
+
+          yield* smallRemote.end()
+          yield* smallRemote.exit(0)
+          yield* largeRemote.end()
+          yield* largeRemote.exit(0)
+          yield* promoteRemote.end()
+          yield* promoteRemote.exit(0)
+          yield* shell.wait(smallInfo.id)
+          yield* shell.wait(largeInfo.id)
+          yield* shell.wait(promoteInfo.id)
+        }).pipe(Effect.provide(shellLayer()))
+      }),
+  )
+
+  it.effect(
+    "aborts in-flight retry on an already-exited retained remote run during Location teardown without stalling",
+    () =>
+      Effect.gen(function* () {
+        const id = Environment.ID.make("pro-teardown-exited")
+        const fullText = Array.from({ length: 2050 }, (_, i) => `line ${i + 1}\n`).join("")
+        const firstWriteFailed = yield* Deferred.make<void>()
+        let writeCalls = 0
+        const base = makeRemoteEnv(id, { chunks: [Buffer.from(fullText)] })
+        const env: Environment.Interface = {
+          ...base.env,
+          files: {
+            ...base.env.files,
+            write: (file) =>
+              Effect.suspend(() => {
+                writeCalls++
+                const fail = Effect.fail(
+                  new Environment.Failed({
+                    path: file,
+                    cause: new Machine.NotSent({ machine: id, offline: { _tag: "Disconnected" } }),
+                  }),
+                )
+                return writeCalls === 1
+                  ? Deferred.succeed(firstWriteFailed, undefined).pipe(Effect.andThen(fail))
+                  : fail
+              }),
+          },
+        }
+
+        const scope = yield* Scope.make()
+        const ctx = yield* Layer.buildWithScope(shellLayer(), scope)
+        const shell = Context.get(ctx, Shell.Service)
+
+        // Exits with < 128 KiB output (spilled === false) and stays retained in spawned.runs.
+        const info = yield* shell.create({ command: "seq 2050", cwd: "/repo", environment: env })
+        const exited = yield* shell.wait(info.id)
+        expect(exited.status).toBe("exited")
+        expect(writeCalls).toBe(0)
+
+        // Start a lazy post-exit flush while the worker is offline, then interrupt the caller so only the
+        // background retry loop on the retained exited Run remains active.
+        const resulting = yield* Effect.forkChild(shell.result(info), { startImmediately: true })
+        yield* Deferred.await(firstWriteFailed)
+        yield* Effect.yieldNow
+        expect(writeCalls).toBe(1)
+        yield* Fiber.interrupt(resulting)
+
+        // Closing the Location scope cancels retries on retained exited runs immediately without advancing TestClock.
+        yield* Scope.close(scope, Exit.void)
+        yield* TestClock.adjust("15 seconds")
+        expect(writeCalls).toBe(1)
+      }),
   )
 })

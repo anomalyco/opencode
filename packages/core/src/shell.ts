@@ -3,6 +3,7 @@ export * as Shell from "./shell.js"
 import path from "path"
 import { isUtf8 } from "node:buffer"
 import {
+  Clock,
   Context,
   Deferred,
   Duration,
@@ -384,8 +385,8 @@ const makeRunPool = <E, Extra = {}>(options: {
 
   const timeout = Effect.fnUntraced(function* (run: Run, duration: number) {
     // Materialize a remote output file on foreground-to-background promotion even if the process already exited
-    // while its output stream is still draining.
-    if (duration === 0) yield* run.process.output.ensureFile()
+    // while its output stream is still draining, without stalling handoff across offline reconnect sleeps.
+    if (duration === 0) yield* run.process.output.ensureFile({ retryWait: Duration.zero })
     if (run.stopReason !== undefined || run.info.status !== "running" || run.process.hasExited?.()) return
     if (run.timeoutFiber) yield* Fiber.interrupt(run.timeoutFiber)
     run.timeoutFiber = undefined
@@ -526,7 +527,10 @@ const makeRunPool = <E, Extra = {}>(options: {
     const pending = Array.from(runs.values())
     runs.clear()
     exitOrder.length = 0
-    for (const run of pending) yield* Deferred.interrupt(run.done)
+    for (const run of pending) {
+      yield* run.process.output.cancel()
+      yield* Deferred.interrupt(run.done)
+    }
   })
 
   return {
@@ -573,6 +577,7 @@ export const daemonNode = makeGlobalNode({
             newlines: () => lines,
             error: () => err,
             ensureFile: () => Effect.void,
+            cancel: () => Effect.void,
             removeFile: () => ShellCapture.removeLocalFile(info.outputPath),
           },
           store: (metadata) => pty.setPipeMetadata(info.id, metadata),
@@ -750,6 +755,15 @@ const layer = () =>
         options?: { readonly wait?: Duration.Input },
       ) {
         yield* annotate(started)
+        const waitMs = options?.wait === undefined ? undefined : Duration.toMillis(options.wait)
+        const waitDeadline =
+          waitMs === undefined || !Number.isFinite(waitMs)
+            ? undefined
+            : (yield* Clock.currentTimeMillis) + Math.max(0, waitMs)
+        const remainingWait = Effect.gen(function* () {
+          if (waitDeadline === undefined) return undefined
+          return Duration.millis(Math.max(0, waitDeadline - (yield* Clock.currentTimeMillis)))
+        })
         const info = yield* (
           options?.wait === undefined
             ? wait(started.id)
@@ -769,33 +783,41 @@ const layer = () =>
           const maxBytes = limits?.max_bytes ?? ToolOutput.MAX_BYTES
           const run = (yield* locateRun(info.id)).run
           const store = run.process.output
+          const readStore = (start: number, length: number) =>
+            Effect.flatMap(remainingWait, (retryWait) => store.read(start, length, { retryWait }))
+          const ensureStoreFile = Effect.flatMap(remainingWait, (retryWait) => store.ensureFile({ retryWait }))
           const written = yield* store.size()
           // Output within the byte limit is read once; longer output only at its two ends.
-          const all = written <= maxBytes + 3 ? yield* store.read(0, written) : undefined
+          const all = written <= maxBytes + 3 ? yield* readStore(0, written) : undefined
           // A running command can stop mid-character; the rest of it is still to come, so leave it out.
-          const ending = all ?? (yield* store.read(Math.max(0, written - 4), Math.min(written, 4)))
+          const ending = all ?? (yield* readStore(Math.max(0, written - 4), Math.min(written, 4)))
           const size =
             written -
             ending.length +
             (splitCharacter(ending, ending.length, run.info.status === "running")?.start ?? ending.length)
           const whole = all && size <= maxBytes ? all.subarray(0, size) : undefined
-          const outputError = store.error()
-          const stoppedEarly = outputError ? `\n\n[output file ${info.file} stopped early: ${outputError}]` : ""
+          const stoppedNotice = () => {
+            const outputError = store.error()
+            return outputError ? `\n\n[output file ${info.file} stopped early: ${outputError}]` : ""
+          }
           const killed = run.killed ? { killed: run.killed } : {}
           if (whole && newlinesIn(whole) + (whole.at(-1) === 10 || whole.length === 0 ? 0 : 1) <= maxLines) {
             // Ensure the output file exists whenever the caller references info.file.
-            if (options?.wait !== undefined) yield* store.ensureFile()
+            if (options?.wait !== undefined) yield* ensureStoreFile
+            const stoppedEarly = stoppedNotice()
             const text = whole.toString("utf8")
             // One blank line before the notice, whether or not the output ended with a newline.
             const shown = stoppedEarly && text.endsWith("\n") ? text.slice(0, -1) : text
             return { output: `${shown || "(no output)"}${stoppedEarly}`, truncated: false, ...killed }
           }
-          yield* store.ensureFile()
-          const newlines = store.newlines() ?? (whole ? newlinesIn(whole) : yield* countNewlines(store, size))
+          yield* ensureStoreFile
+          const newlines =
+            store.newlines() ??
+            (whole ? newlinesIn(whole) : yield* countNewlines(store, size, { retryWait: yield* remainingWait }))
           // Each end is read with up to 3 bytes more, to cut on whole characters and see the line breaks next to the cut.
           const tailFrom = Math.max(0, size - Math.floor(maxBytes / 2) - 3)
-          const head = whole ?? (yield* store.read(0, Math.min(size, Math.ceil(maxBytes / 2) + 3)))
-          const tail = whole ? whole.subarray(tailFrom) : yield* store.read(tailFrom, size - tailFrom)
+          const head = whole ?? (yield* readStore(0, Math.min(size, Math.ceil(maxBytes / 2) + 3)))
+          const tail = whole ? whole.subarray(tailFrom) : yield* readStore(tailFrom, size - tailFrom)
           const ends = keepEnds(head, tail, tailFrom, size, maxBytes, maxLines)
           const total = newlines === undefined ? undefined : newlines + (tail.at(-1) === 10 ? 0 : 1)
           return {
@@ -803,7 +825,7 @@ const layer = () =>
               [ends.start.toString(), cutNote(ends, total, info.file), ends.end.toString()]
                 .filter((part) => part !== "")
                 .map((part) => part.replace(/\r?\n$/, ""))
-                .join("\n\n") + stoppedEarly,
+                .join("\n\n") + stoppedNotice(),
             truncated: true,
             ...killed,
           }
@@ -944,6 +966,7 @@ const spawnProcess = Effect.fnUntraced(function* (
     Effect.gen(function* () {
       const ready = Deferred.makeUnsafe<CommandProcess, AppProcess.AppProcessError>()
       const release = Deferred.makeUnsafe<void>()
+      let cancelCapture: Effect.Effect<void> = Effect.void
       const manager = runFork(
         Effect.scoped(
           Effect.gen(function* () {
@@ -968,6 +991,7 @@ const spawnProcess = Effect.fnUntraced(function* (
               runFork,
               onFirstRemoteSpill,
             )
+            cancelCapture = capture.cancel()
             if (input.info.metadata.background === true) yield* capture.ensureFile()
 
             const outputDone = Latch.makeUnsafe()
@@ -978,6 +1002,7 @@ const spawnProcess = Effect.fnUntraced(function* (
               Effect.ensuring(capture.dispose().pipe(Effect.andThen(outputDone.open))),
               Effect.forkScoped({ startImmediately: true }),
             )
+            yield* Effect.addFinalizer((exit) => (Exit.isFailure(exit) ? capture.cancel() : Effect.void))
 
             let exited = false
             yield* Deferred.succeed(ready, {
@@ -1008,6 +1033,7 @@ const spawnProcess = Effect.fnUntraced(function* (
                 Effect.sync(() => void runFork(handle.kill({ killSignal: signal }).pipe(Effect.ignore))),
               remove: () =>
                 Effect.gen(function* () {
+                  yield* capture.cancel()
                   yield* Fiber.interrupt(pumpFiber)
                   if (!exited) runFork(handle.kill({ forceKillAfter: STOP_GRACE }).pipe(Effect.ignore))
                   yield* Deferred.succeed(release, undefined)
@@ -1020,17 +1046,23 @@ const spawnProcess = Effect.fnUntraced(function* (
       manager.addObserver((exit) => {
         if (Exit.isFailure(exit)) Deferred.doneUnsafe(ready, Exit.failCause(exit.cause))
       })
-      return yield* restore(Deferred.await(ready)).pipe(Effect.onInterrupt(() => Fiber.interrupt(manager)))
+      return yield* restore(Deferred.await(ready)).pipe(
+        Effect.onInterrupt(() => cancelCapture.pipe(Effect.andThen(Fiber.interrupt(manager)))),
+      )
     }),
   )
 })
 
-const countNewlines = Effect.fnUntraced(function* (store: ShellCapture.OutputStore, size: number) {
+const countNewlines = Effect.fnUntraced(function* (
+  store: ShellCapture.OutputStore,
+  size: number,
+  options?: ShellCapture.FlushOptions,
+) {
   if (size === 0) return 0
   if (size > COUNT_NEWLINES_LIMIT) return undefined
   let count = 0
   for (let offset = 0; offset < size; offset += 256 * 1024) {
-    const chunk = yield* store.read(offset, Math.min(256 * 1024, size - offset))
+    const chunk = yield* store.read(offset, Math.min(256 * 1024, size - offset), options)
     if (chunk.length === 0) break
     for (let index = chunk.indexOf(10); index !== -1; index = chunk.indexOf(10, index + 1)) count++
   }
