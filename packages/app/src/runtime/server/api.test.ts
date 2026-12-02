@@ -6,6 +6,7 @@ import {
   fileStreamUrl,
   machineFileStreamUrl,
   serverRelativeUrl,
+  serverRequestHeaders,
 } from "./api"
 
 test.each([
@@ -26,12 +27,21 @@ test("authTokenFromCredentials ignores usernames in legacy saved credentials", (
 test("fileStreamUrl never puts a credential in a media URL", () => {
   const input = { path: "clips/final cut.mp4", directory: "/work/app" }
   expect(fileStreamUrl({ url: "http://127.0.0.1:4096", password: "secret" }, input)).toBeUndefined()
+  expect(
+    fileStreamUrl({ url: "http://127.0.0.1:4096", headers: [{ name: "X-Api-Key", value: "key" }] }, input),
+  ).toBeUndefined()
+  expect(fileStreamUrl({ url: "http://127.0.0.1:4096", headers: [{ name: "", value: "" }] }, input)).toBe(
+    "http://127.0.0.1:4096/api/fs/read/clips/final%20cut.mp4?location%5Bdirectory%5D=%2Fwork%2Fapp",
+  )
   expect(fileStreamUrl({ url: "http://127.0.0.1:4096" }, input)).toBe(
     "http://127.0.0.1:4096/api/fs/read/clips/final%20cut.mp4?location%5Bdirectory%5D=%2Fwork%2Fapp",
   )
 
   const path = "win:C:/clips/final cut.mp4"
   expect(machineFileStreamUrl({ url: "http://127.0.0.1:4096", password: "secret" }, path)).toBeUndefined()
+  expect(
+    machineFileStreamUrl({ url: "http://127.0.0.1:4096", headers: [{ name: "X-Api-Key", value: "key" }] }, path),
+  ).toBeUndefined()
   expect(machineFileStreamUrl({ url: "http://127.0.0.1:4096" }, path)).toBe(
     "http://127.0.0.1:4096/api/experimental/machine/file/read?path=win%3AC%3A%2Fclips%2Ffinal+cut.mp4",
   )
@@ -45,6 +55,20 @@ test("serverRelativeUrl keeps the server's base path for a ticketed read", () =>
   expect(serverRelativeUrl({ url: "https://host.example/opencode", password: "secret" }, url)).toBe(
     `https://host.example/opencode${url}`,
   )
+})
+
+test("a saved header replaces Basic auth regardless of case, and unsendable rows are dropped", () => {
+  expect(
+    serverRequestHeaders({
+      password: "secret",
+      headers: [
+        { name: "authorization", value: "Bearer token" },
+        { name: "Cookie", value: "secret" },
+        { name: "X-Api-Key", value: "first" },
+        { name: "x-api-key", value: "last" },
+      ],
+    }),
+  ).toEqual({ authorization: "Bearer token", "x-api-key": "last" })
 })
 
 test("saved headers are sent, and an explicit Authorization wins over the password", async () => {

@@ -56,6 +56,25 @@ describe("server persistence schema", () => {
     expect(Schema.decodeUnknownSync(schema)(encoded)).toEqual(state)
   })
 
+  test("keeps a connection's custom headers through decode and encode", () => {
+    const schema = serverSchema()
+
+    const list = [
+      {
+        type: "http" as const,
+        http: {
+          url: "https://proxy.example",
+          headers: [{ name: "CF-Access-Client-Id", value: "id" }],
+        },
+      },
+    ]
+
+    const state = Schema.decodeUnknownSync(schema)({ list })
+
+    expect(state.list).toEqual(list)
+    expect(Schema.encodeSync(schema)(state)).toEqual(state)
+  })
+
   test("defaults missing or malformed fields and drops invalid entries independently", () => {
     const decode = Schema.decodeUnknownSync(serverSchema())
     expect(decode({})).toEqual(initial)

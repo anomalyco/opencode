@@ -199,39 +199,58 @@ export function DialogServer(props: {
                 <span class="settings-server-dialog-label">{language.t("server.connect.headers.title")}</span>
                 <Index each={view().draft.headers}>
                   {(header, index) => (
-                    <div class="flex w-full min-w-0 items-center gap-2">
-                      <TextInput
-                        type="text"
-                        appearance="large"
-                        class="!min-w-0 flex-1"
-                        spellcheck={false}
-                        autocapitalize="off"
-                        value={header().name}
-                        placeholder={language.t("server.connect.headers.name")}
-                        aria-label={language.t("server.connect.headers.name")}
-                        disabled={view().disabled}
-                        onInput={(event) => changeHeader(index, "name", event.currentTarget.value)}
-                        onKeyDown={keyDown}
-                      />
-                      <TextInput
-                        type="text"
-                        appearance="large"
-                        class="!min-w-0 flex-1"
-                        spellcheck={false}
-                        autocapitalize="off"
-                        value={header().value}
-                        placeholder={language.t("server.connect.headers.value")}
-                        aria-label={language.t("server.connect.headers.value")}
-                        disabled={view().disabled}
-                        onInput={(event) => changeHeader(index, "value", event.currentTarget.value)}
-                        onKeyDown={keyDown}
-                      />
-                      <IconButton
-                        icon={<Icon name="trash" />}
-                        aria-label={language.t("server.connect.headers.remove")}
-                        disabled={view().disabled}
-                        onClick={() => form.dispatch({ type: "header.removed", index })}
-                      />
+                    <div class="flex w-full min-w-0 flex-col gap-1">
+                      <div class="flex w-full min-w-0 items-center gap-2">
+                        <TextInput
+                          type="text"
+                          appearance="large"
+                          class="!min-w-0 flex-1"
+                          spellcheck={false}
+                          autocapitalize="off"
+                          value={header().name}
+                          placeholder={language.t("server.connect.headers.name")}
+                          aria-label={language.t("server.connect.headers.name")}
+                          invalid={!!view().headerErrors[index]}
+                          aria-invalid={!!view().headerErrors[index]}
+                          aria-describedby={
+                            view().headerErrors[index] ? `dialog-server-header-${index}-error` : undefined
+                          }
+                          disabled={view().disabled}
+                          onInput={(event) => changeHeader(index, "name", event.currentTarget.value)}
+                          onKeyDown={keyDown}
+                        />
+                        <TextInput
+                          type="text"
+                          appearance="large"
+                          class="!min-w-0 flex-1"
+                          spellcheck={false}
+                          autocapitalize="off"
+                          value={header().value}
+                          placeholder={language.t("server.connect.headers.value")}
+                          aria-label={language.t("server.connect.headers.value")}
+                          invalid={!!view().headerErrors[index]}
+                          aria-invalid={!!view().headerErrors[index]}
+                          aria-describedby={
+                            view().headerErrors[index] ? `dialog-server-header-${index}-error` : undefined
+                          }
+                          disabled={view().disabled}
+                          onInput={(event) => changeHeader(index, "value", event.currentTarget.value)}
+                          onKeyDown={keyDown}
+                        />
+                        <IconButton
+                          icon={<Icon name="trash" />}
+                          aria-label={language.t("server.connect.headers.remove")}
+                          disabled={view().disabled}
+                          onClick={() => form.dispatch({ type: "header.removed", index })}
+                        />
+                      </div>
+                      <Show when={view().headerErrors[index]}>
+                        {(error) => (
+                          <span id={`dialog-server-header-${index}-error`} class="settings-server-dialog-error">
+                            {error()}
+                          </span>
+                        )}
+                      </Show>
                     </div>
                   )}
                 </Index>
@@ -245,7 +264,7 @@ export function DialogServer(props: {
                 >
                   {language.t("server.connect.headers.add")}
                 </Button>
-                <span class="settings-server-dialog-hint">{language.t("server.connect.headers.hint")}</span>
+                <span class="settings-server-dialog-hint mb-4">{language.t("server.connect.headers.hint")}</span>
               </div>
             </Show>
             <Show when={view().showScan}>

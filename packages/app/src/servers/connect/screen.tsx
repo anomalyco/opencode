@@ -131,49 +131,68 @@ export function ConnectServerForm(props: {
                 <span class="server-connect-headers-title">{language.t("server.connect.headers.title")}</span>
                 <Index each={view().draft.headers}>
                   {(header, index) => (
-                    <div class="server-connect-header-row">
-                      <TextInput
-                        type="text"
-                        spellcheck={false}
-                        autocapitalize="off"
-                        appearance="large"
-                        value={header().name}
-                        placeholder={language.t("server.connect.headers.name")}
-                        aria-label={language.t("server.connect.headers.name")}
-                        disabled={view().disabled}
-                        onInput={(event) =>
-                          form.dispatch({
-                            type: "header.changed",
-                            index,
-                            part: "name",
-                            value: event.currentTarget.value,
-                          })
-                        }
-                      />
-                      <TextInput
-                        type="text"
-                        spellcheck={false}
-                        autocapitalize="off"
-                        appearance="large"
-                        value={header().value}
-                        placeholder={language.t("server.connect.headers.value")}
-                        aria-label={language.t("server.connect.headers.value")}
-                        disabled={view().disabled}
-                        onInput={(event) =>
-                          form.dispatch({
-                            type: "header.changed",
-                            index,
-                            part: "value",
-                            value: event.currentTarget.value,
-                          })
-                        }
-                      />
-                      <IconButton
-                        icon={<Icon name="trash" />}
-                        aria-label={language.t("server.connect.headers.remove")}
-                        disabled={view().disabled}
-                        onClick={() => form.dispatch({ type: "header.removed", index })}
-                      />
+                    <div class="flex flex-col gap-1">
+                      <div class="server-connect-header-row">
+                        <TextInput
+                          type="text"
+                          spellcheck={false}
+                          autocapitalize="off"
+                          appearance="large"
+                          value={header().name}
+                          placeholder={language.t("server.connect.headers.name")}
+                          aria-label={language.t("server.connect.headers.name")}
+                          invalid={!!view().headerErrors[index]}
+                          aria-invalid={!!view().headerErrors[index]}
+                          aria-describedby={
+                            view().headerErrors[index] ? `server-connect-header-${index}-error` : undefined
+                          }
+                          disabled={view().disabled}
+                          onInput={(event) =>
+                            form.dispatch({
+                              type: "header.changed",
+                              index,
+                              part: "name",
+                              value: event.currentTarget.value,
+                            })
+                          }
+                        />
+                        <TextInput
+                          type="text"
+                          spellcheck={false}
+                          autocapitalize="off"
+                          appearance="large"
+                          value={header().value}
+                          placeholder={language.t("server.connect.headers.value")}
+                          aria-label={language.t("server.connect.headers.value")}
+                          invalid={!!view().headerErrors[index]}
+                          aria-invalid={!!view().headerErrors[index]}
+                          aria-describedby={
+                            view().headerErrors[index] ? `server-connect-header-${index}-error` : undefined
+                          }
+                          disabled={view().disabled}
+                          onInput={(event) =>
+                            form.dispatch({
+                              type: "header.changed",
+                              index,
+                              part: "value",
+                              value: event.currentTarget.value,
+                            })
+                          }
+                        />
+                        <IconButton
+                          icon={<Icon name="trash" />}
+                          aria-label={language.t("server.connect.headers.remove")}
+                          disabled={view().disabled}
+                          onClick={() => form.dispatch({ type: "header.removed", index })}
+                        />
+                      </div>
+                      <Show when={view().headerErrors[index]}>
+                        {(error) => (
+                          <p id={`server-connect-header-${index}-error`} class="server-connect-error">
+                            {error()}
+                          </p>
+                        )}
+                      </Show>
                     </div>
                   )}
                 </Index>

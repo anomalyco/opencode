@@ -549,6 +549,12 @@ export const dict = {
   "server.connect.headers.remove": "Remove header",
   "server.connect.headers.hint":
     "Sent with every request, for a proxy in front of the server such as Cloudflare Access.",
+  "server.connect.headers.invalid": "Fix the highlighted header rows before connecting.",
+  "server.connect.headers.error.name": "Enter a header name, or remove this row.",
+  "server.connect.headers.error.invalid": "Use only letters, digits, and !#$%&'*+-.^_`|~ in a header name.",
+  "server.connect.headers.error.forbidden": "The browser cannot send this header.",
+  "server.connect.headers.error.value": "A header value cannot contain line breaks or control characters.",
+  "server.connect.headers.error.duplicate": "This header is already listed.",
   "server.connect.link.prompt": "Have a pairing link?",
   "server.connect.link.use": "Use pairing link",
   "server.connect.button": "Connect",

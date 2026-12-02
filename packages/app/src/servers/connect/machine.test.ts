@@ -390,6 +390,39 @@ describe("server connect form", () => {
     })
   })
 
+  test("an unsendable header row is explained and blocks submit", () => {
+    const result = replay({ kind: "add" }, [
+      password,
+      field("url", "new:4096"),
+      { type: "header.added" },
+      header(0, "name", "Cookie"),
+      header(0, "value", "secret"),
+    ])
+
+    const view = selectServerConnectView(result.state, context)
+    expect(view.headerErrors).toEqual(["server.connect.headers.error.forbidden"])
+    expect(view.canSubmit).toBe(false)
+
+    const submit = transitionServerConnect(result.state, submitted)
+    expect(submit.state).toMatchObject({ status: "editing", error: { type: "headers-invalid" } })
+    expect(submit.effects).toEqual([])
+  })
+
+  test("a header repeated with different casing is flagged", () => {
+    const result = replay({ kind: "add" }, [
+      password,
+      { type: "header.added" },
+      header(0, "name", "X-Api-Key"),
+      { type: "header.added" },
+      header(1, "name", "x-api-key"),
+    ])
+
+    expect(selectServerConnectView(result.state, context).headerErrors).toEqual([
+      undefined,
+      "server.connect.headers.error.duplicate",
+    ])
+  })
+
   test("an unchanged edit of a signed-out server checks the credentials again", () => {
     const result = replay(edit({ password: "secret", unauthorized: true }), [password, submitted])
 

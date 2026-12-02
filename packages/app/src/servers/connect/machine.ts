@@ -1,4 +1,5 @@
 import type { ServerConnection } from "@/runtime/server/registry"
+import { headerProblems, type HeaderProblem } from "@/runtime/server/headers"
 import { isMixedContent } from "./browser"
 import type { ConnectMethod } from "./method"
 import { bareServerAddress, legacyPairingLink, pairingLink, serverAddress } from "./pairing"
@@ -57,6 +58,7 @@ export type ServerConnectError =
   | { readonly type: "link-invalid" }
   | { readonly type: "link-legacy" }
   | { readonly type: "address-invalid" }
+  | { readonly type: "headers-invalid" }
   /** Already localized by `useRedeemPairing`. */
   | { readonly type: "redeem"; readonly message: string }
   | { readonly type: "connection-failed"; readonly url: string }
@@ -265,6 +267,7 @@ export type ServerConnectErrorKey =
   | "server.connect.link.invalid"
   | "server.connect.link.legacy"
   | "server.connect.address.invalid"
+  | "server.connect.headers.invalid"
   | "server.connect.mixedContent"
   | "server.connect.failed"
   | "dialog.server.add.error"
@@ -273,6 +276,11 @@ export type ServerConnectViewKey =
   | ServerConnectErrorKey
   | "server.connect.camera.unavailable"
   | "server.connect.camera.native"
+  | "server.connect.headers.error.name"
+  | "server.connect.headers.error.invalid"
+  | "server.connect.headers.error.forbidden"
+  | "server.connect.headers.error.value"
+  | "server.connect.headers.error.duplicate"
 
 export type ServerConnectErrorContext = {
   readonly surface: "screen" | "dialog"
@@ -290,6 +298,8 @@ export function formatServerConnectError(error: ServerConnectError, context: Ser
 
   if (error.type === "address-invalid") return context.t("server.connect.address.invalid")
 
+  if (error.type === "headers-invalid") return context.t("server.connect.headers.invalid")
+
   if (context.pageHref && isMixedContent(context.pageHref, error.url)) return context.t("server.connect.mixedContent")
 
   return context.t(context.surface === "screen" ? "server.connect.failed" : "dialog.server.add.error")
@@ -299,8 +309,11 @@ export function selectServerConnectView(state: ServerConnectState, context: Serv
   const link = state.draft.method === "link"
   const primary = link ? state.draft.link : state.draft.url
   const camera = state.camera.status
+  const headers = headerProblems(state.draft.headers)
 
   return {
+    /** One localized message per header row, aligned with the draft; undefined for a valid or blank row. */
+    headerErrors: headers.map((problem) => (problem ? context.t(headerProblemKeys[problem]) : undefined)),
     // Shown, disabled, while the camera check runs, so the hint does not flash in first.
     showScan: link && (camera === "available" || camera === "probing"),
     canScan: state.status === "editing" && link && camera === "available",
@@ -308,7 +321,7 @@ export function selectServerConnectView(state: ServerConnectState, context: Serv
     scanning: state.status === "scanning",
     busy: state.status === "submitting",
     disabled: state.status !== "editing",
-    canSubmit: state.status === "editing" && primary.trim().length > 0,
+    canSubmit: state.status === "editing" && primary.trim().length > 0 && !headers.some(Boolean),
     signedOut: state.target.kind === "edit" && state.target.original.unauthorized,
     draft: state.draft,
     error: state.status === "editing" && state.error ? formatServerConnectError(state.error, context) : undefined,
@@ -324,6 +337,14 @@ function cameraHint(camera: ServerCameraState["status"], context: ServerConnectE
   if (camera === "unavailable") return context.t("server.connect.camera.unavailable")
 
   return undefined
+}
+
+const headerProblemKeys: Record<HeaderProblem, ServerConnectViewKey> = {
+  "name-missing": "server.connect.headers.error.name",
+  "name-invalid": "server.connect.headers.error.invalid",
+  "name-forbidden": "server.connect.headers.error.forbidden",
+  "value-invalid": "server.connect.headers.error.value",
+  duplicate: "server.connect.headers.error.duplicate",
 }
 
 const stop = { type: "timer.stop" } as const
@@ -378,6 +399,10 @@ function editing(state: Form, draft: ServerConnectDraft, error?: ServerConnectEr
 
 // Where the form points: a pasted or scanned pairing link wins, in either field; else the address and password.
 function submit(state: Form, draft: ServerConnectDraft): ServerConnectTransition {
+  // Headers are saved whichever method reaches the server, so an invalid row blocks both paths.
+  if (headerProblems(draft.headers).some(Boolean))
+    return { state: editing(state, draft, { type: "headers-invalid" }), effects: [] }
+
   const value = draft.method === "link" ? draft.link : draft.url
   const link = pairingLink(value)
   const attempt = state.attempt + 1
