@@ -29,6 +29,8 @@ import automationEventPosition from "@opencode/core/database/migration/202611161
 import automationActiveIndex from "@opencode/core/database/migration/20261116213417_automation_active_index"
 import artifactMigration from "@opencode/core/database/migration/20261125001949_artifact"
 import artifactProviderMigration from "@opencode/core/database/migration/20261125002931_artifact-provider"
+import inboxWakeOnRestartMigration from "@opencode/core/database/migration/20261201211559_inbox_wake_on_restart"
+import sessionDoorbellMigration from "@opencode/core/database/migration/20261202195633_session_doorbell"
 import automationTimeout from "@opencode/core/database/migration/20261210063519_automation_timeout"
 import sessionAssetMigration from "@opencode/core/database/migration/20261211112203_session_asset"
 import { Global } from "@opencode/util/global"
@@ -247,6 +249,48 @@ describe("DatabaseMigration", () => {
         yield* DatabaseMigration.applyOnly(db, [dropSessionPendingMigration])
 
         expect(yield* db.all(sql`SELECT name FROM sqlite_master WHERE name LIKE 'session_pending%'`)).toEqual([])
+      }),
+    )
+  })
+
+  test("moves wake_on_restart marks to doorbells on live, unreverted sessions", async () => {
+    await run(
+      Effect.gen(function* () {
+        const db = yield* makeDb
+        yield* db.run(
+          sql`CREATE TABLE session_v2 (id text PRIMARY KEY, revert text, time_archived integer, time_updated integer NOT NULL)`,
+        )
+        yield* db.run(sql`CREATE TABLE session_inbox (id text PRIMARY KEY, session_id text NOT NULL)`)
+        yield* DatabaseMigration.applyOnly(db, [inboxWakeOnRestartMigration])
+        yield* db.run(sql`
+          INSERT INTO session_v2 (id, revert, time_archived, time_updated) VALUES
+            ('ses_marked', NULL, NULL, 10),
+            ('ses_unmarked', NULL, NULL, 20),
+            ('ses_reverted', '{}', NULL, 30),
+            ('ses_archived', NULL, 5, 40)
+        `)
+        yield* db.run(sql`
+          INSERT INTO session_inbox (id, session_id, wake_on_restart) VALUES
+            ('msg_marked_1', 'ses_marked', 1),
+            ('msg_marked_2', 'ses_marked', 0),
+            ('msg_unmarked', 'ses_unmarked', 0),
+            ('msg_reverted', 'ses_reverted', 1),
+            ('msg_archived', 'ses_archived', 1)
+        `)
+
+        yield* DatabaseMigration.applyOnly(db, [sessionDoorbellMigration])
+
+        expect(yield* db.all(sql`SELECT id, doorbell, time_updated FROM session_v2 ORDER BY time_updated`)).toEqual([
+          { id: "ses_marked", doorbell: "steer", time_updated: 10 },
+          { id: "ses_unmarked", doorbell: null, time_updated: 20 },
+          { id: "ses_reverted", doorbell: null, time_updated: 30 },
+          { id: "ses_archived", doorbell: null, time_updated: 40 },
+        ])
+        expect(
+          (yield* db.all<{ name: string }>(sql`SELECT name FROM pragma_table_info('session_inbox')`)).map(
+            (column) => column.name,
+          ),
+        ).toEqual(["id", "session_id"])
       }),
     )
   })
