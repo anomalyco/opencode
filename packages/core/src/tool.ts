@@ -1,6 +1,28 @@
 export * as Tool from "./tool.js"
-export { CallID, Content, Error, FileContent, TextContent } from "@opencode/schema/tool"
-export type { Calls, Context, Durable, Info, Metadata, Namespace, Options, Result } from "@opencode/schema/tool"
+export {
+  CallID,
+  Content,
+  durable,
+  durablePhases,
+  Error,
+  FileContent,
+  idempotent,
+  isIdempotent,
+  TextContent,
+} from "@opencode/schema/tool"
+export type {
+  Calls,
+  Context,
+  Durable,
+  DurableOptions,
+  Execute,
+  Idempotent,
+  Info,
+  Metadata,
+  Namespace,
+  Options,
+  Result,
+} from "@opencode/schema/tool"
 
 import { ToolDefinition, type ToolCall } from "@opencode/ai/effect"
 import { CodeMode } from "@opencode/codemode"
@@ -90,6 +112,11 @@ export interface Interface extends State.Transformable<Editor> {
    * whole-tool permission filtering and each tool's own executor policy).
    */
   readonly check: (input: CheckInput) => Effect.Effect<CodeMode.Result>
+  /**
+   * Runs durable Code Mode calls of `tools` through the registry, as `execute` runs them, for a host that runs,
+   * suspends and resumes a program itself (see `CodeModeTool.provideDurable`).
+   */
+  readonly durable: (tools: ReadonlyMap<string, Tool.Info>) => Effect.Effect<CodeModeTool.Durable>
 }
 
 export interface CheckInput {
@@ -327,10 +354,7 @@ const layer = Layer.effect(
       const value = jsonValue(input)
       return value !== undefined ? value : jsonValue(decoded)
     }
-    const durableSpec = (tool: Tool.Info) => {
-      const codemode = tool.options?.codemode
-      return typeof codemode === "object" && codemode !== null ? codemode.durable : undefined
-    }
+    const durableSpec = (tool: Tool.Info) => Tool.durablePhases(tool.execute)
     const durableRunner = (
       tools: ReadonlyMap<string, Tool.Info>,
       reachable: ReadonlyMap<string, Tool.Info>,
@@ -692,6 +716,7 @@ const layer = Layer.effect(
           durableRunner(tools, tools),
         )
       }),
+      durable: (tools) => Effect.succeed(durableRunner(tools, tools)),
     })
   }),
 )

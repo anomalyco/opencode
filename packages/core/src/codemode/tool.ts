@@ -13,7 +13,7 @@ import type {
 } from "@opencode/schema/tool"
 import { Identifier } from "@opencode/schema/identifier"
 import { TextBoundary } from "@opencode/util/text-boundary"
-import { CallID } from "@opencode/schema/tool"
+import { CallID, durablePhases, isIdempotent } from "@opencode/schema/tool"
 import { Clock, Context, Effect, Option, Ref, Schema, Scope, Semaphore } from "effect"
 import { toSessionError } from "../session/to-session-error.js"
 import { definition, normalizedName } from "../tool/runtime.js"
@@ -540,23 +540,7 @@ export const check = (
     .pipe(
       Effect.provideService(Run, {
         executeTool: (name, tool, input) => executeTool(name, tool, input).pipe(Effect.map(resultValue)),
-        durable:
-          durable === undefined
-            ? undefined
-            : {
-                start: (name, tool, toolInput) =>
-                  durable.start(name, tool, toolInput, { ...input.context, codemode: true }).pipe(
-                    Effect.provideService(Parent, input.context.id),
-                    Effect.mapError((error) => new ToolFailure({ message: toSessionError(error).message, error })),
-                  ),
-                wait: (name, tool, data) =>
-                  durable.wait(name, tool, data, { ...input.context, codemode: true }).pipe(
-                    Effect.provideService(Parent, input.context.id),
-                    Effect.mapError((error) => new ToolFailure({ message: toSessionError(error).message, error })),
-                    Effect.map(resultValue),
-                  ),
-                cancel: (name, tool, data) => durable.cancel(name, tool, data, { ...input.context, codemode: true }),
-              },
+        durable: durable === undefined ? undefined : nestedPhases(durable, { ...input.context, codemode: true }),
         hooks: {},
       }),
       (program) =>
@@ -566,6 +550,38 @@ export const check = (
       Effect.scoped,
     )
 }
+
+// A durable call's phases as nested calls of the execute call `context` describes, failing as a direct call would.
+const nestedPhases = (durable: Durable, context: ToolContext): DurablePhases => ({
+  start: (name, tool, input) =>
+    durable.start(name, tool, input, context).pipe(
+      Effect.provideService(Parent, context.id),
+      Effect.mapError((error) => new ToolFailure({ message: toSessionError(error).message, error })),
+    ),
+  wait: (name, tool, data) =>
+    durable.wait(name, tool, data, context).pipe(
+      Effect.provideService(Parent, context.id),
+      Effect.mapError((error) => new ToolFailure({ message: toSessionError(error).message, error })),
+      Effect.map(resultValue),
+    ),
+  cancel: (name, tool, data) =>
+    durable.cancel(name, tool, data, context).pipe(Effect.provideService(Parent, context.id)),
+})
+
+/**
+ * Runs a program over `inventoryTools` whose host runs, suspends and resumes it itself: its durable calls run through
+ * `durable` as nested calls of `context`'s execute call, as in `create`. Calls of other tools fail.
+ */
+export const provideDurable =
+  (durable: Durable, context: ToolContext) =>
+  <A, E, R>(program: Effect.Effect<A, E, R>) =>
+    program.pipe(
+      Effect.provideService(Run, {
+        executeTool: (name) => Effect.fail(new ToolFailure({ message: `Tool "${name}" is not durable.` })),
+        durable: nestedPhases(durable, { ...context, codemode: true }),
+        hooks: {},
+      }),
+    )
 
 export function inventoryTools(inventory: Inventory) {
   // A path may carry namespace metadata, a callable tool, child tools, or all three.
@@ -578,8 +594,10 @@ export function inventoryTools(inventory: Inventory) {
       (typeof codemode === "object" && codemode !== null ? undefined : inventory.definitions?.get(name)) ??
       definition(registration, true)
     const execute = (input: unknown) => Run.use((run) => run.executeTool(name, registration, input))
-    const idempotent = typeof codemode === "object" && codemode !== null && codemode.idempotent === true
-    const durable = typeof codemode === "object" && codemode !== null ? codemode.durable : undefined
+    const idempotent =
+      isIdempotent(registration.execute) ||
+      (typeof codemode === "object" && codemode !== null && codemode.idempotent === true)
+    const durable = durablePhases(registration.execute)
     // Without a registry runner there is nothing to start, settle or cancel the work through.
     const phase = <A>(run: (durable: DurablePhases) => Effect.Effect<A, unknown>) =>
       Run.use((service) =>
