@@ -116,7 +116,7 @@ test("an image another window sent loads by id, not through that window's object
   ])
 })
 
-test("a history that failed to load leaves storage alone, and the next composer loads it again", async () => {
+test("a history that failed to load leaves storage alone and is released, and the next composer loads it again", async () => {
   const documents = new Map<string, string>()
   let failed = false
 
@@ -144,4 +144,5 @@ test("a history that failed to load leaves storage alone, and the next composer 
   await save()
 
   expect(stored(documents)).toEqual({ entries: [entry("sent", "ses_a"), entry("sent earlier", "ses_a")] })
+  expect(unloaded.entries("normal", undefined)).toEqual([])
 })

@@ -59,13 +59,13 @@ export function useComposerHistory() {
 
   if (existing) return existing
 
-  const history = createRoot(() => createComposerHistory(platform))
+  const history = createRoot((dispose) => createComposerHistory(platform, dispose))
   histories.set(platform, history)
 
   return history
 }
 
-function createComposerHistory(platform: Platform) {
+function createComposerHistory(platform: Platform, dispose: () => void) {
   // `sync` applies the prompts other windows save, so this window's next save keeps them.
   const [normal, setNormal, normalInit] = persisted(
     { ...Persist.prompt(Persist.global("prompt-history")), sync: true },
@@ -81,8 +81,12 @@ function createComposerHistory(platform: Platform) {
     platform,
   )
 
-  // A history that failed to load takes no prompts, so it never saves over storage; the next composer loads it again.
-  void Promise.all([normalInit, shellInit]).catch(() => histories.delete(platform))
+  // A history that failed to load takes no prompts, so it never saves over storage. It is released, and the next
+  // composer loads it again.
+  void Promise.all([normalInit, shellInit]).catch(() => {
+    histories.delete(platform)
+    dispose()
+  })
 
   const history = createComposerHistoryStore(normal, setNormal, shell, setShell)
 
