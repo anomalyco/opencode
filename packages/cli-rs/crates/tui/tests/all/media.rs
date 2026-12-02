@@ -15,6 +15,7 @@ use opencode_tui::media::seek::{Throttle, head, time_at};
 use opencode_tui::media::tile::strip_tiles;
 use opencode_tui::{Deps, Route};
 use opencode_util::temp::TempDir;
+use opentui::prelude::*;
 use opentui::testing::TestApp;
 use serde_json::{Value, json};
 
@@ -472,6 +473,50 @@ fn image_protocols_match_typescript() {
     for ((protocol, [tmux, kitty, sixel, resolution]), expected) in cases.iter().zip(expected) {
         let actual = resolve_protocol(*protocol, *tmux, *kitty, *sixel, *resolution);
         assert_eq!(json!(name(actual)), expected, "{:?}", values[0]);
+    }
+}
+
+/// A tile's poster state follows where the tile is, whatever moves it: here only the height of a box above it, which
+/// scrolls nothing and resizes no tile. Each tile is near the screen exactly when it is within half a screen of it.
+#[test]
+fn posters_follow_a_tile_moved_without_a_scroll_or_resize() {
+    use opencode_tui::media::tile::Strip;
+    let app = TestApp::new(60, 20);
+    let tui =
+        support::mount_empty(&app, support::component_info(json!({ "experimental": { "rich_media": true } })), None);
+    let spacer = View::new(app.app()).height(0).shrink(0.0);
+    let strip = Strip::new(&tui);
+    let video = MediaItem {
+        id: "v".into(),
+        kind: MediaKind::Video,
+        mime: "video/mp4".into(),
+        uri: format!("data:video/mp4;base64,{}", fixture("video-only.mp4")),
+        name: Some("v.mp4".into()),
+        path: None,
+        source: None,
+        location: None,
+    };
+    let height = 4;
+    strip.update(&[video], 60, height, std::rc::Rc::new(|_, _| {}));
+    let column = View::new(app.app())
+        .absolute()
+        .position(Edge::Left, 0)
+        .position(Edge::Top, 0)
+        .width(Length::percent(100.0))
+        .z_index(5000)
+        .column()
+        .child(&spacer)
+        .child(strip.root());
+    app.app().root().add(&column);
+    let mut rng = Rng::new(47);
+    for _ in 0..40 {
+        let top = rng.below(60) as i32;
+        spacer.height(top as u16);
+        // The frame lays the box out and finds the tile moved; the next places it.
+        app.render();
+        app.render();
+        let near = top < 20 + 10 && top + i32::from(height) > -10;
+        assert_eq!(tui.media.posters_shown(), usize::from(near), "a tile at row {top}");
     }
 }
 

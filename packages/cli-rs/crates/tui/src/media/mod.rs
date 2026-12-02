@@ -46,6 +46,10 @@ pub struct Media {
     pub(crate) checks: RefCell<HashMap<String, checks::Check>>,
     pub(crate) viewer: RefCell<Option<Rc<viewer::Viewer>>>,
     pub(crate) pip: RefCell<Option<Rc<pip::Pip>>>,
+    /// Where each tracked tile was at the last placement, and whether it showed.
+    placed: RefCell<HashMap<u64, (f64, f64, bool)>>,
+    /// A check of the tiles' places waits for the end of a frame whose layout changed.
+    relaid: Cell<bool>,
 }
 
 struct Tracked {
@@ -69,6 +73,8 @@ impl Media {
             checks: RefCell::default(),
             viewer: RefCell::default(),
             pip: RefCell::default(),
+            placed: RefCell::default(),
+            relaid: Cell::new(false),
         }
     }
 
@@ -98,6 +104,12 @@ impl Media {
     #[doc(hidden)]
     pub fn poster_players(&self) -> usize {
         self.players.borrow().len()
+    }
+
+    /// How many tiles are on screen or near it.
+    #[doc(hidden)]
+    pub fn posters_shown(&self) -> usize {
+        self.shown.borrow().len()
     }
 
     /// The open viewer's sound and loop: whether it is muted, and whether it loops.
@@ -199,6 +211,33 @@ pub fn resolve_protocol(
     }
 }
 
+/// Starts following layout changes for the tiles. `app::mount` calls it once.
+pub(crate) fn install(tui: &Rc<Tui>) {
+    // Hiding or showing an ancestor resizes no tile and scrolls nothing, and nor does a tile moving in a scroll box whose
+    // content keeps its size, as one shorter than the box does. So after a frame whose layout changed, once its geometry
+    // is published, the tiles are compared with where they were placed; other frames cost nothing.
+    tui.app.on_layout_changed(bind!(tui, |tui, _, _, _| {
+        if tui.media.tracked.borrow().is_empty() || tui.media.relaid.replace(true) {
+            return;
+        }
+        tui.app.defer(bind!(tui, |tui, _| {
+            tui.media.relaid.set(false);
+            if !tui.media.measuring.get() && moved(&tui) {
+                place(&tui);
+            }
+        }));
+    }));
+}
+
+/// Whether a tracked tile moved, hid or showed since the last placement.
+fn moved(tui: &Tui) -> bool {
+    let placed = tui.media.placed.borrow();
+    tui.media.tracked.borrow().iter().any(|(key, tracked)| {
+        let rect = tracked.view.element().rect();
+        placed.get(key) != Some(&(rect.screen_x, rect.screen_y, tracked.view.is_shown()))
+    })
+}
+
 /// Follows where an inline video tile is, until [`untrack`]. `refresh` runs when its poster state changes.
 pub(crate) fn track(tui: &Tui, key: u64, view: &View, refresh: Weak<dyn Fn(&Tui)>) {
     tui.media.tracked.borrow_mut().insert(key, Tracked { view: view.clone(), refresh });
@@ -250,6 +289,15 @@ fn place(tui: &Tui) {
     let now = tui.app.now();
     let (width, height) = tui.app.size();
     let screen = Clip { x: 0.0, y: 0.0, width: f64::from(width), height: f64::from(height) };
+    *media.placed.borrow_mut() = media
+        .tracked
+        .borrow()
+        .iter()
+        .map(|(key, tracked)| {
+            let rect = tracked.view.element().rect();
+            (*key, (rect.screen_x, rect.screen_y, tracked.view.is_shown()))
+        })
+        .collect();
     let tiles: Vec<(u64, f64, bool)> = media
         .tracked
         .borrow()
