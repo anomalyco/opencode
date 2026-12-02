@@ -91,8 +91,8 @@ static LAYOUT_RIGHT_FULL: Icon = Icon {
 /// A region: a keystroke elsewhere builds none of it, nor resolves its tabs (each panel's `list`).
 /// What isn't `Tracked` is its inputs: the palette, the chrome, the laid width, the reserve, the
 /// plugins' versions and whether the composer has the keyboard.
-/// `main` is the main area's origin, which the column paints contained against (inside the region,
-/// so a reused region's root is the one it built).
+/// `main` is the main area's origin, used for the outer region's containment and to align the
+/// column's top edge (`layer_top`) to `<main>`'s pixel grid.
 pub fn side_region<H: PanelsHost + 'static>(
     host: &H,
     p: &Pal,
@@ -162,7 +162,8 @@ fn side_region_in<H: PanelsHost + 'static>(
     // The column's opacity track exists before the first open. Its heavy body mounts only if
     // this session has shown it; another session's pane never pays for it here.
     // `session-side-panel-content` (`screen.tsx:521`, `will-change-[opacity]`) opens its own
-    // composited layer inside `<main>`, so its origin snaps inside `<main>`'s snapped origin.
+    // composited layer: `layer_top` aligns vertically with `<main>`, while `paint_contained_self`
+    // locks horizontal snapping to the panel's own left edge during resizes and `SIDE_SPRING` slides.
     let chrome = host.panel_chrome();
     let col_bottom = (if col_open { 8.0 + bottom_reserve } else { 8.0 }) + chrome.foot;
     let top = chrome.top;
@@ -175,7 +176,7 @@ fn side_region_in<H: PanelsHost + 'static>(
         .key("side-column")
         .pin(Some(bleed), Some(layer_top), None, Some(col_bottom - (layer_top - top)))
         .w(w)
-        .paint_contained([main[0], layer_top])
+        .paint_contained_self()
         .opacity(if col_open { 1.0 } else { 0.0 })
         .opacity_motion(if col_open { OPEN_FADE } else { CLOSE_FADE });
     if on_session {
@@ -259,6 +260,7 @@ fn region_body<H: PanelsHost + 'static>(
             col()
                 .w_full()
                 .h(split_h)
+                .paint_contained_self()
                 .child(el().w_full().h(1.0).fill(p.border))
                 .child(pane_el.grow(1.0).min_h(0.0))
         };

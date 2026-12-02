@@ -96,6 +96,7 @@ pub fn bottom_dock<H: PanelsHost + 'static>(
         .key("bottom-panel")
         .w_full()
         .h(h)
+        .paint_contained_self()
         .radius(10.0)
         .fill(p.bg_base)
         .elevate(p.raised)

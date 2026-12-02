@@ -342,7 +342,7 @@ pub fn layer(host: &dyn PanelsHost, p: &Pal) -> Option<El> {
     let mut layer = el().key("pane-drag-layer").pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).inert();
     if let Some(t) = target {
         let [x, y, w, h] = t.rect;
-        let mark = el().key(if t.strip { "pane-drop-indicator" } else { "pane-drop-zone" }).absolute(x, y).size(w, h);
+        let mark = el().key(if t.strip { "pane-drop-indicator" } else { "pane-drop-zone" }).absolute(x, y).unmirrored().size(w, h);
         let mark = if t.strip {
             mark.radius(w.min(h) / 2.0).fill(accent)
         } else {
@@ -353,6 +353,8 @@ pub fn layer(host: &dyn PanelsHost, p: &Pal) -> Option<El> {
     let chip = el()
         .key("pane-drag-title")
         .absolute(at[0] + 12.0, at[1] + 12.0)
+        .unmirrored()
+        .paint_contained_self()
         .max_w(240.0)
         .h(28.0)
         .px(10.0)

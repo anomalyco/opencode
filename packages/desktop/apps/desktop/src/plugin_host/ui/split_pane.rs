@@ -291,10 +291,10 @@ pub(crate) fn node(a: &mut NodeArgs) -> Result<El, String> {
     let rule_color = if dragging { p.v2.border_focus } else { p.border_muted };
 
     let first_pane = match dir {
-        SplitDir::Horizontal => col().key("split-first").w(current_size).h_full().min_w(0.0).min_h(0.0).child(first),
-        SplitDir::Vertical => col().key("split-first").h(current_size).w_full().min_w(0.0).min_h(0.0).child(first),
+        SplitDir::Horizontal => col().key("split-first").w(current_size).h_full().min_w(0.0).min_h(0.0).paint_contained_self().child(first),
+        SplitDir::Vertical => col().key("split-first").h(current_size).w_full().min_w(0.0).min_h(0.0).paint_contained_self().child(first),
     };
-    let second_pane = col().key("split-second").grow(1.0).shrink().min_w(0.0).min_h(0.0).child(second);
+    let second_pane = col().key("split-second").grow(1.0).shrink().min_w(0.0).min_h(0.0).paint_contained_self().child(second);
 
     let drag_key = full_key.clone();
     let drag_plugin = plugin.clone();

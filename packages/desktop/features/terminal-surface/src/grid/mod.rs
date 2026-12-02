@@ -349,7 +349,7 @@ fn render_viewport<H: TerminalSurfaceHost + 'static>(
         let y = if below + 28.0 > avail_h { (f32::from(last) * cell_h - 34.0).max(0.0) } else { below };
         let x = (f32::from(left) * cell_w).min((clip_w - 90.0).max(0.0));
         canvas_layer = canvas_layer.child(
-            el().key("terminal-quote").absolute(x, y).child(render_quote_bar::<H>(p, ws_key, &tab.id, (cell_w, cell_h))),
+            el().key("terminal-quote").absolute(x, y).unmirrored().paint_contained_self().child(render_quote_bar::<H>(p, ws_key, &tab.id, (cell_w, cell_h))),
         );
     }
     // The quote last taken: where its comment editor measures from, while its rows still hold;

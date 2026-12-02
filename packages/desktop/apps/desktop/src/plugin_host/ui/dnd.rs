@@ -670,6 +670,7 @@ pub(crate) fn overlay(app: &App, p: &Pal) -> Vec<El> {
     let mut ghost = row()
         .key("plugin-dnd-ghost")
         .absolute(0.0, 0.0)
+        .paint_contained_self()
         .live_offset(&rt.ghost_offset)
         .h(26.0)
         .px(8.0)

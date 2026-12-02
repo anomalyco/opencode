@@ -170,10 +170,5 @@ pub fn toolbar<H: LineCommentsHost + 'static>(s: &H, p: &Pal, cx: &mut Cx<H>) ->
         dispatch(s, Event::Add, tx);
     });
     let bar = toolbar_shell(p, button).unmirrored();
-    if !measured {
-        return Some(bar.absolute(0.0, 0.0).opacity(0.0));
-    }
-    let scale = cx.env().scale;
-    let (x, y) = (crate::snap_device_px(x, zoomed[0], scale), crate::snap_device_px(y, zoomed[1], scale));
-    Some(bar.absolute(x, y).paint_contained([zoomed[0] + x, zoomed[1] + y]))
+    Some(if measured { bar.absolute(x, y).paint_contained_self() } else { bar.absolute(0.0, 0.0).opacity(0.0) })
 }
