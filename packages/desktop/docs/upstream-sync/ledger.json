@@ -2,12 +2,12 @@
   "generated_at": "2026-12-02",
   "upstream_repo": "anomalyco/opencode",
   "upstream_reference_base": "f6e0c2d0833ffe772035f221fed923e1cd5fb408",
-  "upstream_head": "db0e9d8e4f87823ad73cb387be0de953add96220",
+  "upstream_head": "15ea76f6d12728f811ed298136e0ac8eece112e1",
   "upstream_pre_window_base": "3751be8138ebcf33343eb3f3d011b32fc814103c",
   "rune_desktop_repo": "anomalyco/opencode-rune",
-  "rune_desktop_head": "ccad84d0c0",
-  "post_1114_commit_count": 1097,
-  "post_1114_in_ledger": 394,
+  "rune_desktop_head": "c6eb8e7fe0",
+  "post_1114_commit_count": 1098,
+  "post_1114_in_ledger": 395,
   "post_1114_skipped": 703,
   "post_1114_skipped_breakdown": {
     "test-only": 46,
@@ -18,13 +18,13 @@
     "server-core-ai-codemode-internal": 429
   },
   "pre_1114_carryover_rows": 15,
-  "total_ledger_rows": 415,
+  "total_ledger_rows": 416,
   "status_counts": {
     "have it": 301,
     "not applicable": 111,
     "differs on purpose": 1,
     "partly": 1,
-    "missing": 1
+    "missing": 2
   },
   "rows": [
     {
@@ -10648,6 +10648,34 @@
       "risks": "none",
       "workstream": "UPSTREAM",
       "open_pr_note": "open PR #2151"
+    },
+    {
+      "id": "UP-395",
+      "window": "post-1120",
+      "pr": 67760,
+      "sha": "15ea76f6d1",
+      "title": "fix(session-ui): keep opened group row spacing at 16px in New timeline",
+      "merged": "2026-12-02",
+      "packages": [
+        "session-ui"
+      ],
+      "main_files": [
+        "packages/session-ui/src/timeline-next/row.tsx",
+        "packages/session-ui/src/timeline-next/timeline-next.css"
+      ],
+      "summary": "Keeps opened context-tool-group header and item row spacing at 16 px (--timeline-gap-s) in New timeline, removes py-1 on grouped notices, and changes notice inner row min-height from 20 px to 16 px.",
+      "size": "XS",
+      "status": "missing",
+      "rune_files": [
+        "crates/session-view/src/turns/view.rs",
+        "crates/session-view/src/turn_errors.rs",
+        "crates/session-view/src/timeline/rhythm.rs"
+      ],
+      "status_evidence": "Open PR #2153 sets GROUP_GAP to rhythm::S (16.0), removes py(4.0) on grouped Step::Notice, changes notice min_h to 16.0, and aligns notice edge insets to 0.0; awaiting CI and merge.",
+      "depends_on": "none",
+      "risks": "none",
+      "workstream": "UPSTREAM",
+      "open_pr_note": "open PR #2153"
     }
   ],
   "browser_security_review": {
