@@ -44,6 +44,9 @@ export const truncate = (value: string, max: number) => {
 
 const STILL_RUNNING = "\n\nBackground work still running:\n"
 
+/** The most characters of a report the parent receives inline; a looping child can otherwise post hundreds of KB. */
+export const MAX_REPORT_CHARS = 50_000
+
 export function formatBody(
   body: string,
   childSessionID: SessionSchema.ID,
@@ -80,7 +83,12 @@ export const deliver = Effect.fnUntraced(function* <E>(
         : (input.output ?? input.error ?? "Subagent cancelled")
   // Older rows lack the snapshot. Replay their recorded job status and preserve the full report body.
   const state = input.status === "completed" && recovery.outstanding?.length ? "running" : input.status
-  const formatted = formatBody(body, recovery.childSessionID, recovery.outstanding)
+  const chars = Array.from(body)
+  const bounded =
+    chars.length <= MAX_REPORT_CHARS
+      ? body
+      : `${chars.slice(0, MAX_REPORT_CHARS).join("")}\n\n[Report cut to its first ${MAX_REPORT_CHARS} of ${chars.length} characters. Session ${recovery.childSessionID} keeps the full text.]`
+  const formatted = formatBody(bounded, recovery.childSessionID, recovery.outstanding)
   yield* sessions.synthetic({
     ...(input.notificationID ? { id: input.notificationID } : {}),
     sessionID: recovery.parentSessionID,
