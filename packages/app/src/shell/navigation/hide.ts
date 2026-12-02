@@ -9,7 +9,8 @@ export const repliedSince: HideOps["repliedSince"] = (session, hiddenAt) =>
 export const isHiddenUntilReply: HideOps["isHiddenUntilReply"] = (session, hiddenAt) =>
   hiddenAt !== undefined && !repliedSince(session, hiddenAt)
 
-export const hide: HideOps["hide"] = (state, key, now) => (state[key] === now ? state : { ...state, [key]: now })
+export const hide: HideOps["hide"] = (state, key, activity) =>
+  state[key] === activity ? state : { ...state, [key]: activity }
 
 export const unhide: HideOps["unhide"] = (state, key) => {
   if (!(key in state)) return state

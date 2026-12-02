@@ -394,10 +394,10 @@ export const AUTO_ARCHIVE_INTERVAL = 60 * 60 * 1000
 /** Days without activity before auto-archive takes a session, or undefined for Never. */
 export const autoArchiveDays = (value: AutoArchive) => (value === "never" ? undefined : Number(value))
 
-/** What auto-archive never takes, as this window sees it. */
+/** What auto-archive never takes. */
 export type ArchiveKeep = {
   pins: NavigationKey[]
-  /** Keys open as tabs in this window. */
+  /** Keys open as tabs in any window or browser tab (`open-sessions.ts`). */
   open: RowKey[]
   selected: RowKey | undefined
 }
@@ -424,20 +424,24 @@ export type ArchiveOps = {
 
 // PR 2: Hide until reply (`hide.ts`, persisted in `shell/state/session-preferences.ts`)
 
-/** Session key → when it was hidden (ms). Stored under `session.preferences` → `hiddenUntilReply`. */
+/**
+ * Session key → the session's own `activity` when it was hidden (server time, ms), so no client clock is compared with
+ * server times. Entries written before this held the client's clock and compare the same way. Stored under
+ * `session.preferences` → `hiddenUntilReply`.
+ */
 export type HiddenUntilReply = Record<NavigationKey, number>
 
 /**
  * Pure hide-until-reply rules, exported by name from `hide.ts`. A session hidden until reply leaves the list (it
  * surfaces while it needs you) and comes back for good once the agent replies: a request arrives, or its activity
- * moves past `hiddenAt` while it is no longer running. Every operation returns the same object when nothing changes.
+ * moves past its activity when hidden (`hiddenAt`) while it is no longer running. Every operation returns the same object when nothing changes.
  */
 export type HideOps = {
   /** The agent replied after `hiddenAt`: `requestSince > hiddenAt`, or `activity > hiddenAt` and not working. */
   repliedSince: (session: NavSession, hiddenAt: number) => boolean
   /** Hidden and not replied since. False when `hiddenAt` is undefined. */
   isHiddenUntilReply: (session: NavSession, hiddenAt: number | undefined) => boolean
-  hide: (state: HiddenUntilReply, key: NavigationKey, now: number) => HiddenUntilReply
+  hide: (state: HiddenUntilReply, key: NavigationKey, activity: number) => HiddenUntilReply
   unhide: (state: HiddenUntilReply, key: NavigationKey) => HiddenUntilReply
   /**
    * Drops entries whose session replied, so they stay back for good. Keys with no session in `sessions` stay (not
@@ -454,7 +458,8 @@ export type HideOps = {
 export type HiddenUntilReplyPreferences = {
   /** Every stored entry, keyed `${server}\0${id}` after endpoint normalization (the `NavigationKey` shape). */
   hiddenUntilReply: () => HiddenUntilReply
-  hideUntilReply: (server: string, id: string, now: number) => void
+  /** `activity` is the session's `NavSession.activity` as it is hidden. */
+  hideUntilReply: (server: string, id: string, activity: number) => void
   /** Restore, or a reply the source saw. */
   showAgain: (server: string, id: string) => void
 }

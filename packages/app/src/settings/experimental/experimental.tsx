@@ -8,10 +8,11 @@ import { SettingsRow } from "@/settings/row"
 import { Schema } from "effect"
 import { Persistence } from "@/runtime/persistence/schema"
 import { Persist, persisted } from "@/runtime/persistence/storage"
-import { EMPTY_NAVIGATION_GROUPS } from "@/shell/navigation/contract"
+import { EMPTY_NAVIGATION_GROUPS, type SeedInput } from "@/shell/navigation/contract"
 import { NavigationGroupsSchema } from "@/shell/navigation/groups"
 import { migratePins, migrateTabGroups } from "@/shell/navigation/migrate"
 import { seedNavigation } from "@/shell/navigation/seed"
+import { firstEnable } from "./first-enable"
 import { EMPTY_PINS, PinsStateSchema } from "@/shell/tabs/pins"
 import { useTabs } from "@/shell/tabs/tabs"
 import { DEFAULT_TAB_GROUPS_STATE, TabGroupsStateSchema } from "@/shell/titlebar/tab-groups"
@@ -50,10 +51,9 @@ function createNavigationMigration() {
   )
 
   return {
+    /** Writing before a store has loaded would replace what it holds, so `run` only after all of these are ready. */
+    stores: [tabs.ready, tabGroupsReady, recentReady, pinsReady, groupsReady],
     run: () => {
-      // Writing before a store has loaded would replace what it holds.
-      if (!tabs.ready() || !tabGroupsReady() || !recentReady() || !pinsReady() || !groupsReady()) return
-
       const currentPins = { items: pins.items, collapsed: pins.collapsed }
 
       const currentGroups = { groups: groups.groups, membership: groups.membership, order: groups.order }
@@ -75,24 +75,27 @@ export const SettingsExperimental: Component = () => {
 
   const migration = createNavigationMigration()
 
-  // The first enable seeds from the current layout, read before the switch hides it. It never runs again.
+  // The first enable migrates, then seeds from the current layout, read before the switch hides it. Once seeded it
+  // never runs again.
   const setNewNavigation = (enabled: boolean) => {
-    const current = settings.navigation.get()
+    if (!enabled || settings.navigation.get().seeded) return settings.navigation.set({ enabled })
 
-    if (!enabled || current.seeded) return settings.navigation.set({ enabled })
+    const layout = {
+      tabLayout: settings.appearance.tabLayout(),
+      sidebarOrganize: settings.general.sidebarOrganize(),
+      tabGroups: settings.general.tabGroups(),
+      prototypeNavigation: settings.appearance.navigation(),
+      prototypeGrouping: settings.appearance.tabGrouping(),
+      customizeSubagents: customizedSubagents(),
+    } satisfies Omit<SeedInput, "current">
 
-    migration.run()
-    settings.navigation.set(
-      seedNavigation({
-        tabLayout: settings.appearance.tabLayout(),
-        sidebarOrganize: settings.general.sidebarOrganize(),
-        tabGroups: settings.general.tabGroups(),
-        prototypeNavigation: settings.appearance.navigation(),
-        prototypeGrouping: settings.appearance.tabGrouping(),
-        customizeSubagents: customizedSubagents(),
-        current,
-      }),
-    )
+    void firstEnable({
+      stores: migration.stores,
+      enable: () => settings.navigation.set({ enabled: true }),
+      pending: () => settings.navigation.get().enabled && !settings.navigation.get().seeded,
+      migrate: migration.run,
+      seed: () => settings.navigation.set(seedNavigation({ ...layout, current: settings.navigation.get() })),
+    })
   }
 
   return (

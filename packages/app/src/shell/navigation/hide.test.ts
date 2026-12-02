@@ -1,7 +1,8 @@
-import { describe, expect, test } from "bun:test"
+import { afterEach, describe, expect, setSystemTime, test } from "bun:test"
 import { createRoot, createSignal } from "solid-js"
 import { ServerConnection } from "@/runtime/server/registry"
 import { navigationKey, type HiddenUntilReply, type NavSession, type RowKey } from "./contract"
+import { navigationArchive } from "./archive"
 import { hide, isHiddenUntilReply, pruneReplied, repliedSince, trackHideUntilReply, unhide } from "./hide"
 
 const NOW = 1_800_000_000_000
@@ -152,5 +153,59 @@ describe("trackHideUntilReply", () => {
     expect(state.shown).toEqual(["a"])
     expect(state.unread).toEqual([])
     state.dispose()
+  })
+})
+
+describe("hiding from the row action", () => {
+  afterEach(() => {
+    setSystemTime()
+  })
+
+  // The server's clock runs five minutes ahead of the client's, so the session's last activity is after Date.now().
+  const hideWithSkew = () => {
+    setSystemTime(NOW)
+
+    const quiet = session("a", { activity: NOW + 5 * minute })
+
+    const stored: Record<string, number> = {}
+
+    const controller = navigationArchive({
+      sessions: () => [quiet],
+      selected: () => undefined,
+      view: () => ({ sections: [], order: [], empty: false, filteredOut: false }),
+      entryOf: (key) => key,
+      archive: async () => true,
+      unarchive: async () => true,
+      hideUntilReply: (_server, id, activity) => {
+        stored[id] = activity
+      },
+      showAgain: () => {},
+      select: () => {},
+      announce: () => {},
+      t: (key) => key,
+    })
+
+    controller.hideSession(quiet.key)
+
+    return { quiet, stored }
+  }
+
+  test("keeps a session hidden when the server's clock is ahead of the client's", () => {
+    const run = hideWithSkew()
+
+    expect(run.stored).toEqual({ a: NOW + 5 * minute })
+    expect(isHiddenUntilReply(run.quiet, run.stored.a)).toBe(true)
+  })
+
+  test("shows it again once the session's own activity moves on", () => {
+    const run = hideWithSkew()
+
+    const later = NOW + 6 * minute
+
+    expect(repliedSince({ ...run.quiet, activity: later }, run.stored.a)).toBe(true)
+    expect(repliedSince({ ...run.quiet, activity: later, status: "working" }, run.stored.a)).toBe(false)
+    expect(repliedSince({ ...run.quiet, status: "question", requestSince: later, activity: later }, run.stored.a)).toBe(
+      true,
+    )
   })
 })

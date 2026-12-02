@@ -15,7 +15,7 @@ import {
 const Preferences = Persistence.struct({
   hidden: Persistence.array(Schema.String),
   muted: Persistence.array(Schema.String),
-  /** Hide until reply: `recentSessionKey(server, id)` → hiddenAt (ms). See `HideOps` in `shell/navigation/contract.ts`. */
+  /** Hide until reply: `recentSessionKey(server, id)` → the session's activity when hidden (server time, ms). See `HiddenUntilReply`. */
   hiddenUntilReply: Persistence.optional(Persistence.record(Schema.Number)),
 })
 
@@ -65,10 +65,10 @@ export function createSessionPreferences() {
       Object.entries(state.hiddenUntilReply ?? {}).filter((entry) => identity(entry[0]) !== key(server, id)),
     )
 
-  const hideUntilReply: HiddenUntilReplyPreferences["hideUntilReply"] = (server, id, now) =>
+  const hideUntilReply: HiddenUntilReplyPreferences["hideUntilReply"] = (server, id, activity) =>
     whenReady(() => {
-      if (hiddenUntilReply()[key(server, id)] === now) return
-      set("hiddenUntilReply", reconcile({ ...without(server, id), [recentSessionKey(server, id)]: now }))
+      if (hiddenUntilReply()[key(server, id)] === activity) return
+      set("hiddenUntilReply", reconcile({ ...without(server, id), [recentSessionKey(server, id)]: activity }))
     })
 
   const showAgain: HiddenUntilReplyPreferences["showAgain"] = (server, id) =>
@@ -90,7 +90,7 @@ export function createSessionPreferences() {
     muted: (server: string, id: string) => keys.muted().has(key(server, id)),
     update,
     hiddenUntilReply,
-    /** When the session was hidden until reply, through the same endpoint identity as `hidden`. */
+    /** The session's activity when it was hidden until reply, through the same endpoint identity as `hidden`. */
     hiddenAt: (server: string, id: string): number | undefined => hiddenUntilReply()[key(server, id)],
     hideUntilReply,
     showAgain,

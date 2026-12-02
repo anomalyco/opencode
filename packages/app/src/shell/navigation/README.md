@@ -17,6 +17,8 @@ v4 Sessions prototype. Plan: `~/.opencode/plan/new-navigation-experiment.md`.
   groups from `groups.ts` (`Persist.global("navigation.groups")`). Pins stay in `navigation.pins`.
 - `settings-page.tsx` and `customize-menu.tsx` only read and write `NavigationSettings`.
 - `seed.ts` (`seedNavigation`) runs once on first enable and maps the current layout to settings.
+- `open-sessions.ts` shares each window's open rows (`Persist.global("navigation.open-sessions")`, synced), so
+  auto-archive in any window or browser tab keeps what is open in all of them.
 - `titlebar.tsx` switches to this sidebar while `settings.general.newNavigation()` is on.
 
 Every visible string is an `en.ts` key under `navigation.*` (group colors use `common.color.*`).

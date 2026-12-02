@@ -13,6 +13,7 @@ import {
   type NavSession,
   type RowKey,
 } from "./contract"
+import { createOpenSessions } from "./open-sessions"
 import type { NavigationSource } from "./source"
 
 const DAY = 24 * 60 * 60 * 1000
@@ -127,7 +128,7 @@ export function navigationArchive<Entry>(input: {
   /** Resolves false after reporting the failure. */
   archive: (entry: Entry) => Promise<boolean>
   unarchive: (entry: Entry) => Promise<boolean>
-  hideUntilReply: (server: string, id: string, now: number) => void
+  hideUntilReply: (server: string, id: string, activity: number) => void
   showAgain: (server: string, id: string) => void
   select: (key: RowKey) => void
   announce: (text: string) => void
@@ -182,7 +183,7 @@ export function navigationArchive<Entry>(input: {
 
     const next = nextOf(key)
 
-    input.hideUntilReply(session.server, session.id, Date.now())
+    input.hideUntilReply(session.server, session.id, session.activity)
 
     if (next) input.select(next)
     input.announce(input.t("navigation.announce.hidden", { title: session.title }))
@@ -195,8 +196,8 @@ export function navigationArchive<Entry>(input: {
 
 /**
  * Auto-archive while New navigation is on: once the Inbox index has loaded, again every `AUTO_ARCHIVE_INTERVAL`, and
- * at once when the setting changes. Takes `autoArchiveCandidates` as this window sees them through the production
- * archive path, and announces how many it took.
+ * at once when the setting changes. Takes `autoArchiveCandidates` through the production archive path, keeping what is
+ * open in any window or browser tab, and announces how many it took.
  */
 export function createAutoArchive(input: {
   source: NavigationSource
@@ -213,12 +214,23 @@ export function createAutoArchive(input: {
   const timer = setInterval(() => setTick((value) => value + 1), AUTO_ARCHIVE_INTERVAL)
   onCleanup(() => clearInterval(timer))
 
+  const open = createOpenSessions({
+    open: () => {
+      const selected = input.source.selected()
+
+      return selected ? [...input.source.open(), selected] : input.source.open()
+    },
+    tick,
+  })
+
   const pass = async () => {
     const value = settings.navigation.get().autoArchive
 
-    const keys = autoArchiveCandidates(input.source.sessions(), { autoArchive: value }, Date.now(), {
+    const now = Date.now()
+
+    const keys = autoArchiveCandidates(input.source.sessions(), { autoArchive: value }, now, {
       pins: input.source.pins(),
-      open: input.source.open(),
+      open: [...input.source.open(), ...open.elsewhere(now)],
       selected: input.source.selected(),
     })
 
@@ -251,7 +263,7 @@ export function createAutoArchive(input: {
   createEffect(
     on(
       [
-        () => settings.general.newNavigation() && !input.source.inbox.loading(),
+        () => settings.general.newNavigation() && !input.source.inbox.loading() && open.ready(),
         () => settings.navigation.get().autoArchive,
         tick,
       ],
