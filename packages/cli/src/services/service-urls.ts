@@ -1,5 +1,5 @@
 import { Effect, Option } from "effect"
-import { isIP } from "node:net"
+export { isLoopbackHost as isLoopback } from "@opencode/util/pairing-link"
 
 export function parseServerURL(value: string) {
   const url = new URL(value)
@@ -15,10 +15,3 @@ export const serverURLs = Effect.fnUntraced(function* (
   if (Option.isSome(url)) return [url.value]
   return (yield* Effect.tryPromise(() => client.server.info())).urls
 })
-
-export function isLoopback(hostname: string) {
-  const normalized = hostname.replace(/\.$/, "")
-  if (normalized === "localhost" || normalized.endsWith(".localhost") || normalized === "::1" || normalized === "[::1]")
-    return true
-  return isIP(normalized) === 4 && normalized.startsWith("127.")
-}

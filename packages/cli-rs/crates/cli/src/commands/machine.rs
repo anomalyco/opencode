@@ -18,7 +18,9 @@ use serde::Deserialize;
 
 use super::Context;
 use super::client::{Connected, block_on, connect};
-use super::pair::{is_loopback, server_urls};
+use opencode_ui::pairing_link::is_loopback_host;
+
+use super::pair::server_urls;
 use super::service::Local;
 use super::stats::js_round;
 use crate::args::{MachineArgs, MachineCommand};
@@ -106,7 +108,7 @@ fn reach(urls: &[String]) -> Vec<MachineReach> {
             let mut url = opencode_api::js::join_url(&opencode_api::js::parse_url(raw).ok()?, LINK_PATH).ok()?;
             // As `url.protocol = ...`, a scheme the URL cannot take leaves it as it was.
             let _ = url.set_scheme(if url.scheme() == "https" { "wss" } else { "ws" });
-            let loopback = is_loopback(url.host_str().unwrap_or(""));
+            let loopback = is_loopback_host(url.host_str().unwrap_or(""));
             Some((String::from(url), loopback))
         })
         .collect();
@@ -131,7 +133,7 @@ fn add_text(invite: &MachineInvite, tty: bool, now: i64, zone: Zone) -> String {
     };
     let reachable = |entry: &MachineInviteReachItem| match entry {
         MachineInviteReachItem::Url(entry) => {
-            opencode_api::js::parse_url(&entry.url).is_ok_and(|url| !is_loopback(url.host_str().unwrap_or("")))
+            opencode_api::js::parse_url(&entry.url).is_ok_and(|url| !is_loopback_host(url.host_str().unwrap_or("")))
         }
         _ => false,
     };

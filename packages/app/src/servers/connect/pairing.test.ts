@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test"
+import { pairPageLink } from "@opencode/util/pairing-link"
 import { bareServerAddress, legacyPairingLink, pairingLink } from "./pairing"
 
 describe("pairing link", () => {
@@ -12,7 +13,10 @@ describe("pairing link", () => {
   test("reads every server address from opencode pair QR codes", () => {
     expect(
       pairingLink(
-        JSON.stringify({ code: "abc_DEF-123", urls: ["http://192.168.1.2:49374", "http://100.64.0.3:49374"] }),
+        JSON.stringify({
+          code: "abc_DEF-123",
+          urls: ["http://192.168.1.2:49374/", "http://192.168.1.2:49374", "http://100.64.0.3:49374"],
+        }),
       ),
     ).toEqual({
       urls: ["http://192.168.1.2:49374", "http://100.64.0.3:49374"],
@@ -20,7 +24,24 @@ describe("pairing link", () => {
     })
   })
 
-  test("reads the server name a QR code carries", () => {
+  test("reads every server address and optional name from opencode.ai/pair QR links", () => {
+    const urls = ["https://r1.example.opentunnel.xyz", "http://192.168.1.2:49374"]
+
+    expect(pairingLink(pairPageLink({ code: "abc_DEF-123", urls }))).toEqual({ urls, code: "abc_DEF-123" })
+    expect(pairingLink(pairPageLink({ code: "abc_DEF-123", urls, name: " Anomaly Box " }))).toEqual({
+      urls,
+      code: "abc_DEF-123",
+      name: "Anomaly Box",
+    })
+    expect(pairingLink(pairPageLink({ code: "a/b", urls }))).toBeUndefined()
+    expect(pairingLink(pairPageLink({ code: "abc", urls: [] }))).toBeUndefined()
+
+    const nonJsonFragment = Buffer.from("http://192.168.1.2:49374/auth/connect/abc").toString("base64url")
+
+    expect(pairingLink(`https://opencode.ai/pair#${nonJsonFragment}`)).toBeUndefined()
+  })
+
+  test("reads the server name a legacy JSON QR code carries", () => {
     expect(
       pairingLink(JSON.stringify({ code: "abc", urls: ["http://192.168.1.2:49374"], name: "Anomaly Box" })),
     ).toEqual({

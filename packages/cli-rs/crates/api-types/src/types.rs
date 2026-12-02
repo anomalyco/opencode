@@ -9282,6 +9282,22 @@ pub struct VcsBranchUpdated {
     pub data: VcsBranchUpdatedData,
 }
 
+/// Any value but `null`.
+pub type ServerPairedData = crate::de::NotNull;
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct ServerPaired {
+    pub id: EventID,
+    #[serde(serialize_with = "crate::ser::number")]
+    pub created: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub metadata: Option<IndexMap<String, serde_json::Value>>,
+    pub r#type: tag::ServerPaired,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub location: Option<LocationRef>,
+    pub data: ServerPairedData,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct McpStatusChangedData {
     pub server: String,
@@ -9539,6 +9555,7 @@ pub enum V2Event {
     InstallationUpdated(InstallationUpdated),
     InstallationUpdateAvailable(InstallationUpdateAvailable),
     VcsBranchUpdated(VcsBranchUpdated),
+    ServerPaired(ServerPaired),
     McpStatusChanged(McpStatusChanged),
     McpResourcesChanged(McpResourcesChanged),
     ExperimentalMcpEvent(ExperimentalMcpEvent),
@@ -9657,6 +9674,7 @@ impl V2Event {
             Some("installation.updated") => raw.variant().map(Self::InstallationUpdated),
             Some("installation.update-available") => raw.variant().map(Self::InstallationUpdateAvailable),
             Some("vcs.branch.updated") => raw.variant().map(Self::VcsBranchUpdated),
+            Some("server.paired") => raw.variant().map(Self::ServerPaired),
             Some("mcp.status.changed") => raw.variant().map(Self::McpStatusChanged),
             Some("mcp.resources.changed") => raw.variant().map(Self::McpResourcesChanged),
             Some("experimental.mcp.event") => raw.variant().map(Self::ExperimentalMcpEvent),
@@ -9771,6 +9789,7 @@ impl V2Event {
             Self::InstallationUpdated(value) => value.r#type.as_str(),
             Self::InstallationUpdateAvailable(value) => value.r#type.as_str(),
             Self::VcsBranchUpdated(value) => value.r#type.as_str(),
+            Self::ServerPaired(value) => value.r#type.as_str(),
             Self::McpStatusChanged(value) => value.r#type.as_str(),
             Self::McpResourcesChanged(value) => value.r#type.as_str(),
             Self::ExperimentalMcpEvent(value) => value.r#type.as_str(),
@@ -9883,6 +9902,7 @@ impl V2Event {
             Self::InstallationUpdated(value) => value.id.as_str(),
             Self::InstallationUpdateAvailable(value) => value.id.as_str(),
             Self::VcsBranchUpdated(value) => value.id.as_str(),
+            Self::ServerPaired(value) => value.id.as_str(),
             Self::McpStatusChanged(value) => value.id.as_str(),
             Self::McpResourcesChanged(value) => value.id.as_str(),
             Self::ExperimentalMcpEvent(value) => value.id.as_str(),
@@ -9995,6 +10015,7 @@ impl V2Event {
             Self::InstallationUpdated(value) => Some(value.created),
             Self::InstallationUpdateAvailable(value) => Some(value.created),
             Self::VcsBranchUpdated(value) => Some(value.created),
+            Self::ServerPaired(value) => Some(value.created),
             Self::McpStatusChanged(value) => Some(value.created),
             Self::McpResourcesChanged(value) => Some(value.created),
             Self::ExperimentalMcpEvent(value) => Some(value.created),
@@ -10106,6 +10127,7 @@ impl V2Event {
             Self::InstallationUpdated(value) => value.metadata.as_ref(),
             Self::InstallationUpdateAvailable(value) => value.metadata.as_ref(),
             Self::VcsBranchUpdated(value) => value.metadata.as_ref(),
+            Self::ServerPaired(value) => value.metadata.as_ref(),
             Self::McpStatusChanged(value) => value.metadata.as_ref(),
             Self::McpResourcesChanged(value) => value.metadata.as_ref(),
             Self::ExperimentalMcpEvent(value) => value.metadata.as_ref(),
@@ -10218,6 +10240,7 @@ impl V2Event {
             | Self::InstallationUpdated(_)
             | Self::InstallationUpdateAvailable(_)
             | Self::VcsBranchUpdated(_)
+            | Self::ServerPaired(_)
             | Self::McpStatusChanged(_)
             | Self::McpResourcesChanged(_)
             | Self::ExperimentalMcpEvent(_)
@@ -10330,6 +10353,7 @@ impl V2Event {
             | Self::InstallationUpdated(_)
             | Self::InstallationUpdateAvailable(_)
             | Self::VcsBranchUpdated(_)
+            | Self::ServerPaired(_)
             | Self::McpStatusChanged(_)
             | Self::McpResourcesChanged(_)
             | Self::ExperimentalMcpEvent(_)
@@ -10442,6 +10466,7 @@ impl V2Event {
             | Self::InstallationUpdated(_)
             | Self::InstallationUpdateAvailable(_)
             | Self::VcsBranchUpdated(_)
+            | Self::ServerPaired(_)
             | Self::McpStatusChanged(_)
             | Self::McpResourcesChanged(_)
             | Self::ExperimentalMcpEvent(_)
@@ -10556,6 +10581,7 @@ pub enum EventKind {
     InstallationUpdated,
     InstallationUpdateAvailable,
     VcsBranchUpdated,
+    ServerPaired,
     McpStatusChanged,
     McpResourcesChanged,
     ExperimentalMcpEvent,
@@ -10569,7 +10595,7 @@ pub enum EventKind {
 
 impl EventKind {
     /// How many kinds there are, `Unknown` included.
-    pub const COUNT: usize = 106;
+    pub const COUNT: usize = 107;
 
     /// The kind an event whose `type` is `tag` decodes to.
     pub fn from_tag(tag: &str) -> Self {
@@ -10671,6 +10697,7 @@ impl EventKind {
             "installation.updated" => Self::InstallationUpdated,
             "installation.update-available" => Self::InstallationUpdateAvailable,
             "vcs.branch.updated" => Self::VcsBranchUpdated,
+            "server.paired" => Self::ServerPaired,
             "mcp.status.changed" => Self::McpStatusChanged,
             "mcp.resources.changed" => Self::McpResourcesChanged,
             "experimental.mcp.event" => Self::ExperimentalMcpEvent,
@@ -10790,6 +10817,7 @@ impl V2Event {
             Self::InstallationUpdated(_) => EventKind::InstallationUpdated,
             Self::InstallationUpdateAvailable(_) => EventKind::InstallationUpdateAvailable,
             Self::VcsBranchUpdated(_) => EventKind::VcsBranchUpdated,
+            Self::ServerPaired(_) => EventKind::ServerPaired,
             Self::McpStatusChanged(_) => EventKind::McpStatusChanged,
             Self::McpResourcesChanged(_) => EventKind::McpResourcesChanged,
             Self::ExperimentalMcpEvent(_) => EventKind::ExperimentalMcpEvent,
@@ -14669,7 +14697,7 @@ pub mod tag {
         ProviderUpdated = "provider.updated", PtyCreated = "pty.created", PtyDeleted = "pty.deleted",
         PtyExited = "pty.exited", PtyUpdated = "pty.updated", Reasoning = "reasoning",
         ReferenceUpdated = "reference.updated", Remote = "remote", Retry = "retry", Running = "running",
-        Score = "score", Sdk = "sdk", ServerConnected = "server.connected",
+        Score = "score", Sdk = "sdk", ServerConnected = "server.connected", ServerPaired = "server.paired",
         SessionAgentSelected = "session.agent.selected", SessionArchived = "session.archived",
         SessionCompactionDelta = "session.compaction.delta", SessionCompactionEnded = "session.compaction.ended",
         SessionCompactionFailed = "session.compaction.failed", SessionCompactionStarted = "session.compaction.started",

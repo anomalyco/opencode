@@ -10662,6 +10662,7 @@
                     "installation.updated",
                     "installation.update-available",
                     "vcs.branch.updated",
+                    "server.paired",
                     "mcp.status.changed",
                     "mcp.resources.changed",
                     "experimental.mcp.event"
@@ -10775,6 +10776,7 @@
                           "installation.updated",
                           "installation.update-available",
                           "vcs.branch.updated",
+                          "server.paired",
                           "mcp.status.changed",
                           "mcp.resources.changed",
                           "experimental.mcp.event"
@@ -29543,6 +29545,9 @@
             "$ref": "#/components/schemas/vcs.branch.updated"
           },
           {
+            "$ref": "#/components/schemas/server.paired"
+          },
+          {
             "$ref": "#/components/schemas/mcp.status.changed"
           },
           {
@@ -31409,6 +31414,34 @@
           "type": {
             "type": "string",
             "enum": ["reference.updated"]
+          },
+          "location": {
+            "$ref": "#/components/schemas/Location.Ref"
+          },
+          "data": {
+            "not": {
+              "type": "null"
+            }
+          }
+        },
+        "required": ["id", "created", "type", "data"],
+        "additionalProperties": false
+      },
+      "server.paired": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/Event.ID"
+          },
+          "created": {
+            "type": "number"
+          },
+          "metadata": {
+            "type": "object"
+          },
+          "type": {
+            "type": "string",
+            "enum": ["server.paired"]
           },
           "location": {
             "$ref": "#/components/schemas/Location.Ref"

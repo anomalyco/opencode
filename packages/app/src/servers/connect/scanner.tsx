@@ -18,7 +18,7 @@ import "./scanner.css"
 // spent code; the form gets back a link it can show, and fills it in.
 export function PairingScanner(props: {
   redeem: RedeemPairing
-  onScan: (link: string) => void
+  onScan: (link: string, name?: string) => void
   onCancel: () => void
   camera?: typeof createCamera
 }) {
@@ -62,11 +62,15 @@ export function PairingScanner(props: {
         void Promise.try(() => props.redeem(data)).then(
           (redeemed) => {
             if (redeemed && "pairing" in redeemed) {
-              // A QR code carries {"code","urls"} JSON; the form shows the link for the address that paired instead.
-              const code = pairingLink(data)?.code
-              const link = code ? new URL(`/auth/connect/${code}`, redeemed.pairing.url).href : data
+              // A QR code carries every address; the form shows the link for the address that paired instead.
+              const parsed = pairingLink(data)
+              const link = parsed ? new URL(`/auth/connect/${parsed.code}`, redeemed.pairing.url).href : data
 
-              return dispatch({ type: "redeem.succeeded", attempt, link })
+              return dispatch(
+                parsed?.name === undefined
+                  ? { type: "redeem.succeeded", attempt, link }
+                  : { type: "redeem.succeeded", attempt, link, name: parsed.name },
+              )
             }
 
             dispatch({
@@ -104,7 +108,7 @@ export function PairingScanner(props: {
 
       if (effect.type === "scanner.stop") return scanner.stop()
 
-      props.onScan(effect.link)
+      props.onScan(effect.link, effect.name)
     }
 
     // QrScanner hides detached videos, so initialize only after this preview is mounted.

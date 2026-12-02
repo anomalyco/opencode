@@ -40,7 +40,7 @@ describe("pairing scanner machine", () => {
     const paired = replay([
       { type: "camera.ready" },
       { type: "code.detected", data: "good" },
-      { type: "redeem.succeeded", attempt: 1, link: "https://host/auth/connect/abc" },
+      { type: "redeem.succeeded", attempt: 1, link: "https://host/auth/connect/abc", name: "Workstation" },
     ])
 
     expect(paired.state).toEqual({ status: "done" })
@@ -48,7 +48,7 @@ describe("pairing scanner machine", () => {
       { type: "redeem.timer.stop" },
       { type: "cooldown.clear" },
       { type: "scanner.stop" },
-      { type: "complete", link: "https://host/auth/connect/abc" },
+      { type: "complete", link: "https://host/auth/connect/abc", name: "Workstation" },
     ])
     expect(transitionScanner(paired.state, { type: "code.detected", data: "good" }).effects).toEqual([])
     expect(transitionScanner(paired.state, { type: "decode.failed" }).state).toBe(paired.state)

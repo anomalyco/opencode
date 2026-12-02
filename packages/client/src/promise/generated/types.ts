@@ -2281,6 +2281,15 @@ export type VcsBranchUpdated = {
   data: { branch?: string }
 }
 
+export type ServerPaired = {
+  id: EventID
+  created: number
+  metadata?: { [x: string]: any }
+  type: "server.paired"
+  location?: LocationRef
+  data: {}
+}
+
 export type McpStatusChanged = {
   id: EventID
   created: number
@@ -3272,6 +3281,7 @@ export type V2Event =
   | InstallationUpdated
   | InstallationUpdateAvailable
   | VcsBranchUpdated
+  | ServerPaired
   | McpStatusChanged
   | McpResourcesChanged
   | ExperimentalMcpEvent
@@ -4844,6 +4854,7 @@ export type EventSubscribeInput = {
         | "installation.updated"
         | "installation.update-available"
         | "vcs.branch.updated"
+        | "server.paired"
         | "mcp.status.changed"
         | "mcp.resources.changed"
         | "experimental.mcp.event"

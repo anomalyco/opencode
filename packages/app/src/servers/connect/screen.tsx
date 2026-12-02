@@ -47,7 +47,11 @@ export function ConnectServerForm(props: {
               <props.scanner
                 redeem={form.redeem}
                 onCancel={() => form.dispatch({ type: "scan.cancelled" })}
-                onScan={(link) => form.dispatch({ type: "scan.completed", link })}
+                onScan={(link, name) =>
+                  form.dispatch(
+                    name === undefined ? { type: "scan.completed", link } : { type: "scan.completed", link, name },
+                  )
+                }
               />
             </Suspense>
           }

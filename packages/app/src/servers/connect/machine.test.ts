@@ -435,6 +435,20 @@ describe("server connect form", () => {
     expect(save([field("name", "Mine"), field("link", qr), submitted])).toMatchObject({
       action: { type: "add", connection: { displayName: "Mine" } },
     })
+
+    const scanned = replay(
+      { kind: "add" },
+      [
+        { type: "scan.started" },
+        { type: "scan.completed", link: "http://new:4096/auth/connect/abc", name: "Anomaly Box" },
+        succeeded(1, "http://new:4096", "token"),
+      ],
+      withCamera({ kind: "add" }),
+    )
+
+    expect(scanned.effects.find((effect) => effect.type === "save")).toMatchObject({
+      action: { type: "add", connection: { displayName: "Anomaly Box" } },
+    })
   })
 
   test("an edit starts from the server, on a pairing link when it signed out", () => {

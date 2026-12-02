@@ -16,6 +16,7 @@ pub mod locale;
 pub mod markdown;
 pub mod motion;
 pub mod open;
+pub mod pairing_link;
 pub mod palette;
 pub mod path;
 pub mod permission;

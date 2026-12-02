@@ -1,10 +1,12 @@
 import { describe, expect, test } from "bun:test"
+import { pairPageLink, pairPagePayload } from "@opencode/util/pairing-link"
 import {
   CODE_TIMEOUT_MS,
   REMOTE_CHANGE_TIMEOUT_MS,
   REMOTE_READ_RETRIES,
   REMOTE_READ_TIMEOUT_MS,
   SCREEN_TIMEOUT_MS,
+  TUNNEL_LAN_RETRIES,
   TUNNEL_RETRIES,
   TUNNEL_RETRY_DELAY_MS,
   TUNNEL_TIMEOUT_MS,
@@ -85,10 +87,12 @@ const polling = replay(
   started,
 ).state
 
+const LAN = "http://192.168.1.20:49374"
+
 // The dialog shows a code that expires 60 s after it loaded at 1000.
 const ready = replay(
   [
-    { type: "tunnel.found", attempt: 3, tunnel: TUNNEL },
+    { type: "tunnel.found", attempt: 3, urls: [TUNNEL, LAN], name: "Workstation" },
     { type: "code.loaded", attempt: 4, code: "abc", expiresIn: 60, now: 1_000 },
   ],
   polling,
@@ -402,9 +406,193 @@ describe("transitionPairing", () => {
     expect(step(expired.state, { type: "tick", now: 601_000 }).state).toBe(expired.state)
   })
 
+  test("encodes an opencode.ai/pair QR link with tunnel, LAN fallback addresses, and server name", () => {
+    const view = viewDialog(ready.dialog)
+
+    expect(view).toEqual({
+      kind: "ready",
+      url: `${TUNNEL}/auth/connect/abc`,
+      qr: pairPageLink({ code: "abc", urls: [TUNNEL, LAN], name: "Workstation" }),
+      refreshing: false,
+    })
+    expect(view.kind === "ready" ? JSON.parse(pairPagePayload(view.qr) ?? "") : undefined).toEqual({
+      code: "abc",
+      urls: [TUNNEL, LAN],
+      name: "Workstation",
+    })
+  })
+
+  test("falls back to reachable LAN addresses when the tunnel stalls or remote setup fails", () => {
+    // Tunnel polling with LAN addresses falls back after TUNNEL_LAN_RETRIES instead of stalling 3 minutes.
+    const stalled = Array.from({ length: TUNNEL_LAN_RETRIES * 2 + 1 }).reduce<PairingState>((state) => {
+      const dialog = state.dialog
+
+      if (dialog.status !== "tunnel") return state
+
+      return step(
+        state,
+        dialog.step === "polling"
+          ? { type: "tunnel.missing", attempt: dialog.attempt, urls: [LAN], name: "Workstation" }
+          : { type: "wait.ended", for: "tunnel", attempt: dialog.attempt },
+      ).state
+    }, polling)
+
+    expect(stalled.dialog).toEqual({ status: "code", attempt: stalled.issued, urls: [LAN], name: "Workstation" })
+
+    const lanReady = step(stalled, {
+      type: "code.loaded",
+      attempt: stalled.issued,
+      code: "lan1",
+      expiresIn: 60,
+      now: 0,
+    })
+
+    expect(viewDialog(lanReady.state.dialog)).toEqual({
+      kind: "ready",
+      url: `${LAN}/auth/connect/lan1`,
+      qr: pairPageLink({ code: "lan1", urls: [LAN], name: "Workstation" }),
+      refreshing: false,
+    })
+
+    // When the tunnel finishes attaching 2 seconds after the LAN fallback, background ticks upgrade the QR and link
+    // in place without burning the current single-use code, then stop polling.
+    const tick1 = step(lanReady.state, { type: "tick", now: 1_000 })
+
+    expect(tick1.effects).toEqual([
+      { type: "poll-tunnel", attempt: lanReady.state.issued + 1, timeoutMs: TUNNEL_TIMEOUT_MS },
+    ])
+
+    const stillMissing = step(tick1.state, { type: "tunnel.missing", attempt: lanReady.state.issued + 1, urls: [LAN] })
+    const tick2 = step(stillMissing.state, { type: "tick", now: 2_000 })
+
+    const upgraded = step(tick2.state, {
+      type: "tunnel.found",
+      attempt: stillMissing.state.issued + 1,
+      urls: [TUNNEL, LAN],
+      name: "Workstation",
+    })
+
+    expect(viewDialog(upgraded.state.dialog)).toEqual({
+      kind: "ready",
+      url: `${TUNNEL}/auth/connect/lan1`,
+      qr: pairPageLink({ code: "lan1", urls: [TUNNEL, LAN], name: "Workstation" }),
+      refreshing: false,
+    })
+    expect(step(upgraded.state, { type: "tick", now: 3_000 })).toEqual({ state: upgraded.state, effects: [] })
+
+    // Refreshing also picks up the tunnel once it attaches, aborting any background tunnel poll in flight.
+    const refreshed = replay(
+      [
+        { type: "code.refresh" },
+        {
+          type: "code.loaded",
+          attempt: tick1.state.issued + 1,
+          code: "both",
+          expiresIn: 60,
+          now: 1_000,
+          urls: [TUNNEL, LAN],
+          name: "Workstation",
+        },
+      ],
+      tick1.state,
+    ).state
+
+    expect(viewDialog(refreshed.dialog)).toEqual({
+      kind: "ready",
+      url: `${TUNNEL}/auth/connect/both`,
+      qr: pairPageLink({ code: "both", urls: [TUNNEL, LAN], name: "Workstation" }),
+      refreshing: false,
+    })
+
+    // Remote setup failing checks local addresses once: pairs over LAN when reachable, fails when loopback-only.
+    const turning = replay([{ type: "dialog.opened" }, { type: "read.succeeded", attempt: 1, enabled: false }], started)
+    const fallback = step(turning.state, { type: "change.failed", attempt: 3 })
+
+    expect(fallback.state.dialog).toEqual({ status: "tunnel", attempt: 4, step: "polling", retries: 0, fallback: true })
+
+    const fallbackCode = step(fallback.state, { type: "tunnel.missing", attempt: 4, urls: [LAN], name: "Workstation" })
+
+    expect(fallbackCode.state.dialog).toEqual({
+      status: "code",
+      attempt: 5,
+      urls: [LAN],
+      name: "Workstation",
+    })
+    expect(step(fallback.state, { type: "tunnel.missing", attempt: 4, urls: [] }).state.dialog).toEqual({
+      status: "failed",
+      reason: "remote",
+    })
+
+    // Subsequent settles while remote access remains failed preserve an active LAN fallback QR, and re-run the LAN
+    // fallback if the local server briefly blips unavailable and comes back.
+    const fallbackReady = step(fallbackCode.state, {
+      type: "code.loaded",
+      attempt: 5,
+      code: "lan2",
+      expiresIn: 60,
+      now: 0,
+    }).state
+
+    const rereadFailed = failReads(
+      step(fallbackReady, { type: "main.changed", main: { status: "active", generation: 2 } }).state,
+    ).state
+
+    expect(rereadFailed.remote).toEqual({ status: "failed", generation: 2, previous: undefined })
+    expect(rereadFailed.dialog).toBe(fallbackReady.dialog)
+
+    const blipped = replay(
+      [
+        { type: "server.changed", available: false },
+        { type: "server.changed", available: true },
+      ],
+      fallbackReady,
+    )
+
+    expect(blipped.state.dialog).toEqual({
+      status: "tunnel",
+      attempt: fallbackReady.issued + 1,
+      step: "polling",
+      retries: 0,
+      fallback: true,
+    })
+  })
+
+  test("redeeming a single-use code clears the burned QR at once and fetches a fresh code", () => {
+    const redeemed = step(ready, { type: "code.redeemed" })
+
+    expect(redeemed.effects).toEqual([{ type: "fetch-code", attempt: 5, timeoutMs: CODE_TIMEOUT_MS }])
+    expect(viewDialog(redeemed.state.dialog)).toEqual({ kind: "loading", setup: false })
+    expect(dialogUrl(redeemed.state.dialog)).toBeUndefined()
+
+    const fresh = step(redeemed.state, { type: "code.loaded", attempt: 5, code: "next", expiresIn: 60, now: 2_000 })
+    expect(viewDialog(fresh.state.dialog)).toEqual({
+      kind: "ready",
+      url: `${TUNNEL}/auth/connect/next`,
+      qr: pairPageLink({ code: "next", urls: [TUNNEL, LAN], name: "Workstation" }),
+      refreshing: false,
+    })
+
+    // If a manual refresh was already in flight, redeeming hides the burned QR and keeps waiting on that fetch.
+    const refreshing = step(ready, { type: "code.refresh" }).state
+    const redeemedDuringRefresh = step(refreshing, { type: "code.redeemed" })
+    expect(redeemedDuringRefresh.effects).toEqual([])
+    expect(viewDialog(redeemedDuringRefresh.state.dialog)).toEqual({ kind: "loading", setup: false })
+    expect(
+      dialogUrl(
+        step(redeemedDuringRefresh.state, {
+          type: "code.loaded",
+          attempt: 5,
+          code: "fresh2",
+          expiresIn: 60,
+          now: 3_000,
+        }).state.dialog,
+      ),
+    ).toBe(`${TUNNEL}/auth/connect/fresh2`)
+  })
+
   test("answers for another attempt change nothing", () => {
     expect(step(started, { type: "read.succeeded", attempt: 9, enabled: true }).state).toBe(started)
-    expect(step(polling, { type: "tunnel.found", attempt: 1, tunnel: TUNNEL }).state).toBe(polling)
+    expect(step(polling, { type: "tunnel.found", attempt: 1, urls: [TUNNEL] }).state).toBe(polling)
     expect(step(polling, { type: "wait.ended", for: "tunnel", attempt: 3 }).state).toBe(polling)
     expect(step(ready, { type: "code.loaded", attempt: 4, code: "x", expiresIn: 60, now: 0 }).state).toBe(ready)
     expect(step(ready, { type: "change.succeeded", attempt: 1 }).state).toBe(ready)
