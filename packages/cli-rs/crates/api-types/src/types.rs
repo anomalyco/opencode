@@ -1654,13 +1654,6 @@ pub struct SessionMessageAssistant {
     pub cost: Option<MoneyUSD>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tokens: Option<TokenUsageInfo>,
-    #[serde(
-        rename = "contextTokens",
-        default,
-        serialize_with = "crate::ser::option_number",
-        skip_serializing_if = "Option::is_none"
-    )]
-    pub context_tokens: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<SessionStructuredError>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -3952,13 +3945,6 @@ pub struct SessionStepEndedData {
     #[serde(serialize_with = "crate::ser::number")]
     pub cost: MoneyUSD,
     pub tokens: TokenUsageInfo,
-    #[serde(
-        rename = "contextTokens",
-        default,
-        serialize_with = "crate::ser::option_number",
-        skip_serializing_if = "Option::is_none"
-    )]
-    pub context_tokens: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub snapshot: Option<SnapshotID>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -3996,13 +3982,6 @@ pub struct SessionStepFailedData {
     pub cost: Option<MoneyUSD>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tokens: Option<TokenUsageInfo>,
-    #[serde(
-        rename = "contextTokens",
-        default,
-        serialize_with = "crate::ser::option_number",
-        skip_serializing_if = "Option::is_none"
-    )]
-    pub context_tokens: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub snapshot: Option<SnapshotID>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -12976,6 +12955,8 @@ literal_enum! {
 ConfigEntryDocumentInfoPoliciesItemAction {
     ProviderUse => "provider.use",
     ToolUse => "tool.use",
+    ExperimentalToolAuto => "experimental.tool.auto",
+    ExperimentalPermissionSave => "experimental.permission.save",
     IntegrationConnect => "integration.connect",
     IntegrationUse => "integration.use",
     McpUse => "mcp.use",

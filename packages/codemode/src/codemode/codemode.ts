@@ -344,6 +344,20 @@ const extensionValue = <R>(
   )
 }
 
+const extensionProperties = <R>(
+  extension: Extension,
+  label: string,
+  properties: Readonly<Record<string, unknown>> | undefined,
+  hooks: ToolRuntime.Hooks<R>,
+): Readonly<Record<string, unknown>> | undefined => {
+  if (properties === undefined) return undefined
+  const entries = Object.entries(properties)
+  if (entries.length === 0) return undefined
+  return Object.fromEntries(
+    entries.map(([key, item]) => [key, extensionValue(extension, `${label}.${key}`, item, hooks)]),
+  )
+}
+
 const AsyncFunction = (async () => {}).constructor
 
 /** A plain extension function as a synchronous host function, asynchronous only when it is an `async` function. */
@@ -354,8 +368,10 @@ const extensionPlain = <R>(
   hooks: ToolRuntime.Hooks<R>,
 ): Host.Fn<unknown> => {
   const type = value instanceof AsyncFunction ? "async" : "sync"
+  const properties = extensionProperties(extension, name, value as unknown as Readonly<Record<string, unknown>>, hooks)
   return hostFn((args, call) => observe(extension, name, type, args, call, hooks, () => value(...args)), value, {
     type,
+    ...(properties === undefined ? {} : { properties }),
   })
 }
 
@@ -365,8 +381,9 @@ const extensionFn = <R>(
   name: string,
   value: Host.Fn<unknown>,
   hooks: ToolRuntime.Hooks<R>,
-): Host.Fn<unknown> =>
-  hostFn(
+): Host.Fn<unknown> => {
+  const properties = extensionProperties(extension, name, value.properties, hooks)
+  return hostFn(
     (args, call) => observe(extension, name, value.type, args, call, hooks, () => value.run(args, call)),
     value.source ?? value.run,
     value.type === "async"
@@ -376,14 +393,17 @@ const extensionFn = <R>(
           snapshot: value.snapshot,
           constructible: value.constructible,
           takesFunctions: value.takesFunctions,
+          properties,
         }
       : {
           type: value.type,
           snapshot: value.snapshot,
           constructible: value.constructible,
           takesFunctions: value.takesFunctions,
+          properties,
         },
   )
+}
 
 /** An extension's `Host.namespace`, whose resolved host functions go through the extension hooks like globals. */
 const extensionNamespace = <R>(
@@ -420,7 +440,8 @@ const extensionDurable = <R>(
   const invocationFor = (call: Host.DurableCall): ToolRuntime.ExtensionInvocation =>
     invocations.get(call.key) ?? { extension: extension.name, name, args: call.args }
   const invoke = (result: unknown, context: Context.Context<R>) => settled(result, context) ?? Effect.succeed(result)
-  return Host.durableFn<DataValue, R>({
+  const properties = extensionProperties(extension, name, value.properties, hooks)
+  return Host.durableFn<DataValue, R, Host.Properties>({
     start: (args, call) =>
       Effect.gen(function* () {
         const invocation: ToolRuntime.ExtensionInvocation = { extension: extension.name, name, args }
@@ -466,6 +487,7 @@ const extensionDurable = <R>(
         invocations.delete(call.key)
         return yield* ended
       }),
+    ...(properties === undefined ? {} : { properties }),
   })
 }
 
@@ -484,6 +506,7 @@ const hostFn = (
     adapted.constructible,
     adapted.takesFunctions,
     source,
+    adapted.properties,
   )
 }
 

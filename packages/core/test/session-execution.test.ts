@@ -26,12 +26,21 @@ import { SessionRunner } from "@opencode/core/session/runner/index"
 import { SessionInboxTable, SessionTable } from "@opencode/core/session/sql"
 import { SessionStore } from "@opencode/core/session/store"
 import { Shell } from "@opencode/core/shell"
+import path from "node:path"
 import { BlobStore } from "@opencode/core/blob-store"
+import { Environments } from "@opencode/core/environment/environments"
 import { Environment } from "@opencode/core/environment/index"
+import { FileAccess } from "@opencode/core/file-access"
+import { Flag } from "@opencode/core/flag"
+import { Location } from "@opencode/core/location"
+import { Machines } from "@opencode/core/machine/machines"
+import { Permission } from "@opencode/core/permission"
+import { Tool } from "@opencode/core/tool"
 import { VideoGeneration } from "@opencode/core/video-generation"
 import { VideoID } from "@opencode/schema/generate"
 import { FSUtil } from "@opencode/util/fs-util"
 import { Global } from "@opencode/util/global"
+import { location } from "./fixture/location"
 import { tmpdirScoped } from "./fixture/tmpdir"
 import { Agent } from "@opencode/core/agent"
 import { ID } from "@opencode/core/model"
@@ -1138,6 +1147,111 @@ describe("SessionRestart background recovery", () => {
     }),
   )
 
+  it.live("recovers remote video jobs onto their recorded target environment with restored cwd and permissions", () =>
+    Effect.gen(function* () {
+      const database = yield* Database.Service
+      const bus = yield* Bus.Service
+      const store = yield* SessionStore.Service
+      const jobs = yield* Job.Service
+      const directory = (yield* tmpdirScoped("opencode-video-remote-restart-")).path
+      const hostEnvironment = Environment.make(Environment.localID, Environment.makeMemoryDriver(), { local: true })
+      const remoteID = Environment.ID.make("gpu")
+      const remoteEnvironment = Environment.make(remoteID, Environment.makeMemoryDriver(), { path: path.posix })
+      const environments = Environments.Service.of({
+        get: (id) => Effect.succeed(id === remoteID ? remoteEnvironment : hostEnvironment),
+        lookup: (id) =>
+          id === remoteID ? Effect.succeed(remoteEnvironment) : Effect.fail(new Machines.NotFound({ machine: id })),
+        has: (id) => Effect.succeed(id === Environment.localID || id === remoteID),
+        availability: () => Effect.succeed({ _tag: "Ready" }),
+      })
+
+      // Deny external_directory so /work/out.mp4 and /work/out-1.mp4 only pass when restored cwd (/work on gpu) is provided.
+      const sessionID = Session.ID.make("ses_video_remote_ok")
+      yield* seedSessions(database, [sessionID], {
+        permission: [
+          { action: "*", resource: "*", effect: "allow" },
+          { action: "external_directory", resource: "*", effect: "deny" },
+        ],
+      })
+      const videoID = VideoID.create()
+      const remoteWork = { absolute: AbsolutePath.make("/work"), environment: { id: remoteID } }
+      yield* jobs.start({
+        id: videoID,
+        type: "generate_video",
+        recovery: {
+          kind: "video",
+          sessionID,
+          path: "/work/out.mp4",
+          videoID,
+          target: {
+            base: remoteWork,
+            cwd: remoteWork,
+            agent: Agent.defaultID,
+            messageID: SessionMessage.ID.create(),
+            callID: Tool.CallID.make(`call_${videoID}`),
+            authorizedExternal: [],
+          },
+        },
+        run: Effect.never,
+      })
+      yield* jobs.background(videoID)
+
+      const scope = yield* Scope.fork(yield* Effect.scope)
+      const services = yield* Layer.buildWithScope(
+        AppNodeBuilder.build(
+          LayerNode.group([BlobStore.node, Environment.node, Environments.node, FileAccess.node, Permission.node]),
+          [
+            Global.node.replace(Global.layerWith({ data: directory, config: directory })),
+            Database.node.replace(Layer.succeed(Database.Service, database)),
+            Bus.node.replace(Layer.succeed(Bus.Service, bus)),
+            SessionStore.node.replace(Layer.succeed(SessionStore.Service, store)),
+            Environment.node.replace(Layer.succeed(Environment.Service, hostEnvironment)),
+            Environments.node.replace(Layer.succeed(Environments.Service, environments)),
+            Location.node.replace(
+              Layer.succeed(
+                Location.Service,
+                Location.Service.of(location({ directory: AbsolutePath.make("/project") })),
+              ),
+            ),
+            Flag.node.replace(Flag.testLayer([], { overrides: "machines" })),
+          ],
+        ),
+        scope,
+      )
+      const blobs = Context.get(services, BlobStore.Service)
+      const [b0, b1] = yield* Effect.all([0, 1].map((n) => blobs.write(Stream.make(Uint8Array.of(1, n)))))
+      const restarted = yield* Job.make.pipe(Effect.provideService(Scope.Scope, scope))
+      const videos = VideoGeneration.Service.of({
+        start: () => Effect.die("a recovered video must not be submitted again"),
+        get: () => Effect.die("unused"),
+        wait: (id) => Effect.succeed({ id, status: "completed" as const, blobs: [b0, b1] }),
+        cancel: () => Effect.die("unused"),
+      })
+      const context = yield* buildExecution(
+        scope,
+        () => Effect.void,
+        undefined,
+        restarted,
+        undefined,
+        Layer.mergeAll(Layer.succeedContext(services), Layer.succeed(VideoGeneration.Service, videos)),
+      )
+      yield* Context.get(context, SessionRestart.Service).resumeSuspendedSessions
+      yield* restarted.wait({ id: videoID })
+
+      const texts = yield* SessionInbox.list(database.db, sessionID).pipe(
+        Effect.map((inbox) => inbox.flatMap((item) => (item.type === "synthetic" ? [item.payload.text] : []))),
+        Effect.repeat({ until: (texts) => texts.length === 1, schedule: Schedule.spaced("5 millis") }),
+        Effect.timeout("10 seconds"),
+      )
+      expect(texts).toEqual([
+        `<background-result kind="video" id="${videoID}" state="completed">\nVideo request finished. Saved 2 videos: /work/out.mp4, /work/out-1.mp4.\n</background-result>`,
+      ])
+      expect((yield* remoteEnvironment.files.read("/work/out.mp4")).bytes).toEqual(Uint8Array.of(1, 0))
+      expect((yield* remoteEnvironment.files.read("/work/out-1.mp4")).bytes).toEqual(Uint8Array.of(1, 1))
+      expect(yield* Environment.exists(hostEnvironment.files, "/work/out.mp4")).toBe(false)
+    }),
+  )
+
   for (const delivered of [false, true]) {
     it.effect(`does not duplicate a shell notification already ${delivered ? "delivered" : "admitted"}`, () =>
       Effect.gen(function* () {
@@ -2162,7 +2276,9 @@ function seedInbox(
 function seedSessions(
   database: Database.Service["Service"],
   sessionIDs: ReadonlyArray<Session.ID>,
-  values: Partial<Pick<typeof SessionTable.$inferInsert, "time_suspended" | "resume_attempts" | "parent_id">> = {},
+  values: Partial<
+    Pick<typeof SessionTable.$inferInsert, "time_suspended" | "resume_attempts" | "parent_id" | "permission">
+  > = {},
 ) {
   return Effect.gen(function* () {
     yield* database.db

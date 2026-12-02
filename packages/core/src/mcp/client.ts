@@ -517,6 +517,9 @@ export const connect = Effect.fnUntraced(function* (options: ConnectOptions) {
       (error instanceof SdkHttpError && error.code === SdkErrorCode.ClientHttpAuthentication)
     )
       return new NeedsAuthError({ server, message: describe(error) })
+    // Reconnecting after an expiry closes this client, aborting any other calls still in flight on it.
+    if (session.reported && error instanceof SdkError && error.code === SdkErrorCode.ConnectionClosed)
+      return new SessionExpiredError({ server })
     if (!(error instanceof SdkHttpError) || session.transport?.sessionId === undefined) return new Error(explain(error))
     const body = typeof error.data.text === "string" ? error.data.text : ""
     // Some servers answer a method they don't implement with a 404 that carries a JSON-RPC method-not-found error.

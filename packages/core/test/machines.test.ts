@@ -2,6 +2,7 @@ import { expect } from "bun:test"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { Database } from "@opencode/core/database/database"
 import { Environment } from "@opencode/core/environment/index"
+import { KV } from "@opencode/core/kv"
 import { Identity } from "@opencode/core/machine/identity"
 import { Join } from "@opencode/core/machine/join"
 import { Machine } from "@opencode/core/machine/index"
@@ -57,7 +58,7 @@ const tempGlobal = (directory: string) =>
   )
 
 const buildLayers = (directory: string, replacements: LayerNode.Replacements) =>
-  AppNodeBuilder.build(LayerNode.group([Database.node, Machines.node, Identity.node]), [
+  AppNodeBuilder.build(LayerNode.group([Database.node, KV.node, Machines.node, Identity.node]), [
     tempGlobal(directory),
     ...replacements,
   ])
@@ -534,6 +535,34 @@ it.effect("spends a join secret once, expires it and refuses a stranger, all as 
         const expired = yield* machines.join({ secret: late.secret, key }).pipe(Effect.flip)
         expect(expired).toBeInstanceOf(Machines.InvalidJoin)
         expect(expired.message).toBe(stranger.message)
+      }),
+    ).pipe(Effect.provide(tempLayers(tmp.path), { local: true }))
+  }),
+)
+
+it.effect("refuses an oversized join string before writing KV or clobbering an existing invite", () =>
+  Effect.gen(function* () {
+    const tmp = yield* tmpdirScoped()
+    yield* Effect.scoped(
+      Effect.gen(function* () {
+        const machines = yield* Machines.Service
+        const kv = yield* KV.Service
+        const id = yield* machines.add("gpu")
+        const oversized = [{ type: "url" as const, url: "https://home.example/" + "a".repeat(4_000) }]
+
+        expect(yield* machines.invite(id, { reach: oversized }).pipe(Effect.flip)).toBeInstanceOf(Machines.JoinTooLong)
+        expect((yield* kv.scan({ prefix: "machine.invite:" })).entries).toEqual([])
+        expect(yield* machines.invite(machineID("ghost"), { reach: oversized }).pipe(Effect.flip)).toBeInstanceOf(
+          Machines.NotFound,
+        )
+
+        // A subsequent oversized invite preserves the existing valid invitation; paired precedence beats JoinTooLong.
+        const valid = yield* invite(machines, id)
+        expect(yield* machines.invite(id, { reach: oversized }).pipe(Effect.flip)).toBeInstanceOf(Machines.JoinTooLong)
+        expect(yield* machines.join({ secret: valid.secret, key: new Uint8Array(32).fill(9) })).toBe(id)
+        expect(yield* machines.invite(id, { reach: oversized }).pipe(Effect.flip)).toBeInstanceOf(
+          Machines.AlreadyPaired,
+        )
       }),
     ).pipe(Effect.provide(tempLayers(tmp.path), { local: true }))
   }),

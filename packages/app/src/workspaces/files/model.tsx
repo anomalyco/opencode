@@ -38,7 +38,7 @@ export type { FileSelection, SelectedLineRange, FileState }
 
 export { selectionFromLines }
 
-export const { use: useFile, provider: FileProvider } = createSimpleContext({
+export const { use: useFile, provider: FileProvider, context: FileContext } = createSimpleContext({
   name: "File",
   gate: false,
   init: () => {

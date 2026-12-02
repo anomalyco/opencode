@@ -38,18 +38,30 @@ export function calculateCost(costs: Model.Info["cost"], usage: TokenUsage.Info,
 export type Recorded = {
   readonly tokens: TokenUsage.Info
   readonly cost: Money.USD
-  readonly contextTokens?: number
+}
+
+const contextSizedTokens = (billed: TokenUsage.Info, contextTokens: number | undefined): TokenUsage.Info => {
+  const prompt = billed.input + billed.cache.read + billed.cache.write
+  if (contextTokens === undefined || contextTokens === prompt) return billed
+  if (contextTokens > prompt) return { ...billed, input: billed.input + (contextTokens - prompt) }
+  const ratio = contextTokens / prompt
+  const read = Math.round(billed.cache.read * ratio)
+  const write = Math.min(contextTokens - read, Math.round(billed.cache.write * ratio))
+  return {
+    ...billed,
+    input: Math.max(0, contextTokens - read - write),
+    cache: { read, write },
+  }
 }
 
 export const record = (usage: Usage | undefined, costs: Model.Info["cost"]): Recorded => {
-  const normalized = tokens(usage)
+  const billed = tokens(usage)
   const contextTokens = usage?.contextTokens === undefined ? undefined : safe(usage.contextTokens)
   return {
-    tokens: normalized,
+    tokens: contextSizedTokens(billed, contextTokens),
     // What an endpoint says it charged beats the catalog, which can't see its peak pricing, subscriptions or routing.
     // A reported zero is authoritative.
-    cost: usage?.cost === undefined ? calculateCost(costs, normalized, contextTokens) : Money.USD.make(usage.cost),
-    ...(contextTokens === undefined ? {} : { contextTokens }),
+    cost: usage?.cost === undefined ? calculateCost(costs, billed, contextTokens) : Money.USD.make(usage.cost),
   }
 }
 

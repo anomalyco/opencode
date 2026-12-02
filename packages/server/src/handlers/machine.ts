@@ -25,7 +25,7 @@ import { isWebSocketUpgrade } from "@opencode/protocol/groups/machine"
 import type { Machine } from "@opencode/schema/machine"
 import { makeGlobalNode } from "@opencode/util/effect/app-node"
 import { Global } from "@opencode/util/global"
-import { Context, Effect, Latch, Layer, Option, Scope, Semaphore } from "effect"
+import { Clock, Context, Effect, Latch, Layer, Option, Schema, Scope, Semaphore } from "effect"
 import { HttpMiddleware, type HttpServerRequest, HttpServerResponse } from "effect/http"
 import { HttpApiSchema } from "effect/http-api"
 import { Socket } from "effect/socket"
@@ -364,18 +364,41 @@ export const makeMachine = Effect.gen(function* () {
     }),
     add: Effect.fn("MachineHandler.add")(function* (payload: Machine.AddPayload) {
       yield* requireEnabled
+      // Validate name and payload reach before `iroh` imports the native binding and binds a listener.
+      if (!Schema.is(Machines.Name)(payload.name))
+        return yield* new InvalidRequestError({
+          message: new Machines.InvalidName({ name: payload.name }).message,
+          kind: "invalid_name",
+          field: "name",
+        })
+      const expires = (yield* Clock.currentTimeMillis) + Machines.INVITE_TTL
+      const ensureJoinFits = (candidate: ReadonlyArray<Machine.InviteReach>) => {
+        const length = Join.encodedLength(candidate, expires)
+        if (length <= Join.MAX_LENGTH) return Effect.void
+        return Effect.fail(
+          new InvalidRequestError({
+            message: new Machines.JoinTooLong({ length }).message,
+            kind: "join_too_long",
+            field: "reach",
+          }),
+        )
+      }
+      yield* ensureJoinFits(payload.reach)
+      // Prefer Iroh first so laptops moving off a home LAN don't wait for a stale LAN URL timeout; URLs remain as fallback.
+      const reach = Option.isSome(yield* iroh) ? [{ type: "iroh" as const }, ...payload.reach] : payload.reach
+      if (reach !== payload.reach) yield* ensureJoinFits(reach)
       const id = yield* machines.add(payload.name).pipe(
         Effect.catchTag("Machines.AlreadyExists", (error) => Effect.succeed(error.machine)),
         Effect.catchTag("Machines.InvalidName", (error) =>
           Effect.fail(new InvalidRequestError({ message: error.message, kind: "invalid_name", field: "name" })),
         ),
       )
-      // Prefer Iroh first so laptops moving off a home LAN don't wait for a stale LAN URL timeout; URLs remain as fallback.
-      const reach = Option.isSome(yield* iroh) ? [{ type: "iroh" as const }, ...payload.reach] : payload.reach
       const join = yield* machines.invite(id, { reach, replace: payload.replace }).pipe(
         Effect.catchTags({
           "Machines.AlreadyPaired": (error) =>
             Effect.fail(new ConflictError({ message: error.message, resource: error.machine })),
+          "Machines.JoinTooLong": (error) =>
+            Effect.fail(new InvalidRequestError({ message: error.message, kind: "join_too_long", field: "reach" })),
           "Machines.NotFound": (error) =>
             Effect.fail(new MachineNotFoundError({ machine: error.machine, message: error.message })),
           "Identity.InvalidKey": (error) => Effect.die(error),

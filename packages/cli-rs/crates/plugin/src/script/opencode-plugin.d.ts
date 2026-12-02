@@ -1388,7 +1388,7 @@ declare module "opencode:plugin" {
     automations?: boolean
     permissions?: PermissionRuleset
     policies?: Array<{
-      action: "provider.use" | "tool.use" | "integration.connect" | "integration.use" | "mcp.use" | "skill.use" | "plugin.use" | "websearch.use"
+      action: "provider.use" | "tool.use" | "experimental.tool.auto" | "experimental.permission.save" | "integration.connect" | "integration.use" | "mcp.use" | "skill.use" | "plugin.use" | "websearch.use"
       resource: string
       effect: "allow" | "deny"
     }>
@@ -1477,7 +1477,7 @@ declare module "opencode:plugin" {
       subagent_depth?: number
       location_idle_timeout?: string | false
       policies?: Array<{
-        action: "provider.use" | "tool.use" | "integration.connect" | "integration.use" | "mcp.use" | "skill.use" | "plugin.use" | "websearch.use"
+        action: "provider.use" | "tool.use" | "experimental.tool.auto" | "experimental.permission.save" | "integration.connect" | "integration.use" | "mcp.use" | "skill.use" | "plugin.use" | "websearch.use"
         resource: string
         effect: "allow" | "deny"
       }>
@@ -3383,7 +3383,6 @@ declare module "opencode:plugin" {
     native?: SessionMessageNative
     cost?: MoneyUSD
     tokens?: TokenUsageInfo
-    contextTokens?: number
     error?: SessionStructuredError
     retry?: SessionMessageAssistantRetry
   }
@@ -3788,7 +3787,6 @@ declare module "opencode:plugin" {
     native?: SessionMessageNative
     cost: MoneyUSD
     tokens: TokenUsageInfo
-    contextTokens?: number
     snapshot?: SnapshotID
     files?: RelativePath[]
   }>
@@ -3802,7 +3800,6 @@ declare module "opencode:plugin" {
     native?: SessionMessageNative
     cost?: MoneyUSD
     tokens?: TokenUsageInfo
-    contextTokens?: number
     snapshot?: SnapshotID
     files?: RelativePath[]
   }>
