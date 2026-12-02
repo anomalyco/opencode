@@ -1,14 +1,17 @@
-//! The composer's catalogs: server-wide providers/config/models plus per-location agents
-//! (`/api/agent?location[directory]=…`, matching `packages/client/src/solid/data.ts:1067` and
-//! `packages/app/src/providers/models/selection.tsx:324-336`). Refresh on the stream's new
-//! handshake, not by replaying the launch (which also restores tabs and sessions). Each list
-//! recovers alone.
+//! The composer's per-location catalogs: `/api/provider`, `/api/config`, `/api/model`, and
+//! `/api/agent` scoped by `?location[directory]=…` (matching
+//! `packages/client/src/solid/data.ts:1067,1460-1528` and
+//! `packages/app/src/providers/models/selection.tsx:324-336`). Boot populates the server-default
+//! slot (`""`) as initial fallback until the active directory's read lands. Refresh on the
+//! stream's new handshake, not by replaying the launch (which also restores tabs and sessions).
+//! Each list and location recovers alone.
 
 use std::collections::HashMap;
 use std::time::Duration;
 
 use opencode_kit::client::Server;
 use opencode_kit::integration::location_query;
+use opencode_kit::path::{same as same_path, trim as trim_path};
 use rune::Tx;
 use rune::machine::{Attempt, Effects, Seq};
 use serde_json::Value;
@@ -20,8 +23,8 @@ use crate::{ConnectHost, ConnectJob, ConnectReply, ConnectRequest};
 const SETTLE_SECS: f64 = 0.25;
 /// Minimum interval between SSE-triggered refetches for the same catalog list (seconds).
 const MIN_GAP_SECS: f64 = 1.0;
-/// Maximum number of per-directory agent slots kept per server.
-const MAX_AGENT_LOCATIONS: usize = 32;
+/// Maximum number of per-directory slots kept per catalog per server.
+const MAX_LOCATIONS: usize = 32;
 
 /// One of the four catalogs the composer's pickers read.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -32,65 +35,34 @@ pub enum PickerList {
     Agents,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum GlobalList {
-    Providers,
-    Config,
-    Models,
-}
+impl PickerList {
+    pub const ALL: [Self; 4] = [Self::Providers, Self::Config, Self::Models, Self::Agents];
 
-const GLOBAL_LISTS: [GlobalList; 3] = [
-    GlobalList::Providers,
-    GlobalList::Config,
-    GlobalList::Models,
-];
-
-impl GlobalList {
     fn idx(self) -> usize {
         match self {
             Self::Providers => 0,
             Self::Config => 1,
             Self::Models => 2,
-        }
-    }
-
-    fn picker_list(self) -> PickerList {
-        match self {
-            Self::Providers => PickerList::Providers,
-            Self::Config => PickerList::Config,
-            Self::Models => PickerList::Models,
-        }
-    }
-
-    fn apply(self, host: &mut dyn ConnectHost, reply: Option<&Value>) -> bool {
-        let Some(list) = extract_list(reply) else {
-            return false;
-        };
-        match self {
-            Self::Providers => host.load_providers(list),
-            Self::Config => host.load_config(list),
-            Self::Models => host.load_models(list),
-        }
-        true
-    }
-}
-
-impl PickerList {
-    fn global(self) -> Option<GlobalList> {
-        match self {
-            Self::Providers => Some(GlobalList::Providers),
-            Self::Config => Some(GlobalList::Config),
-            Self::Models => Some(GlobalList::Models),
-            Self::Agents => None,
+            Self::Agents => 3,
         }
     }
 
     fn path(self, dir: Option<&str>) -> String {
+        let q = location_query(dir);
         match self {
-            Self::Providers => "/api/provider".to_owned(),
-            Self::Config => "/api/config".to_owned(),
-            Self::Models => "/api/model".to_owned(),
-            Self::Agents => format!("/api/agent{}", location_query(dir)),
+            Self::Providers => format!("/api/provider{q}"),
+            Self::Config => format!("/api/config{q}"),
+            Self::Models => format!("/api/model{q}"),
+            Self::Agents => format!("/api/agent{q}"),
+        }
+    }
+
+    fn apply_list(self, host: &mut dyn ConnectHost, list: &Value) {
+        match self {
+            Self::Providers => host.load_providers(list),
+            Self::Config => host.load_config(list),
+            Self::Models => host.load_models(list),
+            Self::Agents => host.load_agents(list),
         }
     }
 }
@@ -111,24 +83,28 @@ fn dir_opt(dir: &str) -> Option<String> {
     (!dir.is_empty()).then(|| dir.to_owned())
 }
 
-/// Per-location fetch state for `/api/agent?location[directory]=…`.
+fn dir_eq(a: &str, b: &str) -> bool {
+    same_path(trim_path(a), trim_path(b))
+}
+
+/// Per-location fetch state for a single catalog (`/api/{provider,config,model,agent}`).
 #[derive(Clone, Debug, Default)]
-enum AgentSlot {
+enum CatalogSlot {
     /// Not yet loaded for this location, or invalidated and waiting to be read.
     #[default]
     Idle,
-    /// Waiting for an SSE `agent.updated` burst to settle before sending a GET; preserves the
+    /// Waiting for an SSE `*.updated` burst to settle before sending a GET; preserves the
     /// last known list so the picker does not flicker empty while waiting.
     Debouncing { due: f64, list: Option<Value>, rev: u64 },
     /// A GET is in flight for this location; preserves the last known list while reloading.
     Loading { attempt: Attempt, list: Option<Value>, rev: u64 },
     /// Loaded and fresh for this location.
     Loaded { list: Value, rev: u64 },
-    /// Retries exhausted (or 4xx); retries on invalidation, reconnect, or opening the agent picker.
+    /// Retries exhausted (or 4xx); retries on invalidation, reconnect, or opening the picker.
     Failed { list: Option<Value>, rev: u64 },
 }
 
-impl AgentSlot {
+impl CatalogSlot {
     fn list(&self) -> Option<(&Value, u64)> {
         match self {
             Self::Idle => None,
@@ -151,25 +127,25 @@ impl AgentSlot {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-struct ProjectedAgents {
+struct ProjectedCatalog {
     source: String,
     rev: u64,
 }
 
-/// Server-scoped per-location agent catalog cache and fetch state machine.
+/// Server-scoped per-location catalog cache and fetch state machine.
 #[derive(Default)]
-struct AgentLocations {
+struct LocationCatalog {
     seq: Seq,
     rev: u64,
     /// Keyed by directory path (`""` = server default location).
-    slots: HashMap<String, AgentSlot>,
+    slots: HashMap<String, CatalogSlot>,
     /// Last SSE-triggered send timestamp per directory, for `MIN_GAP_SECS` throttling.
     last_sent: HashMap<String, f64>,
-    /// Which slot/revision is currently projected onto `Pickers::agents` / `agent_models`.
-    projected: Option<ProjectedAgents>,
+    /// Which slot/revision is currently projected onto the host's picker state.
+    projected: Option<ProjectedCatalog>,
 }
 
-enum AgentEvent<'a> {
+enum CatalogEvent<'a> {
     BootReply(Option<Value>),
     Ensure {
         dir: &'a str,
@@ -200,32 +176,32 @@ enum AgentEvent<'a> {
     },
 }
 
-enum AgentEffect {
+enum CatalogEffect {
     Fetch { dir: Option<String>, attempt: Attempt, read: PickerRead },
     WakeAfter(Duration),
     Changed,
 }
 
-impl AgentLocations {
+impl LocationCatalog {
     fn next_rev(&mut self) -> u64 {
         self.rev += 1;
         self.rev
     }
 
     fn evict_if_full(&mut self, keep: &str) {
-        while self.slots.len() >= MAX_AGENT_LOCATIONS {
+        while self.slots.len() >= MAX_LOCATIONS {
             let victim = self
                 .slots
                 .iter()
                 .filter(|(k, v)| {
                     !k.is_empty()
                         && k.as_str() != keep
-                        && !matches!(v, AgentSlot::Loading { .. } | AgentSlot::Debouncing { .. })
+                        && !matches!(v, CatalogSlot::Loading { .. } | CatalogSlot::Debouncing { .. })
                 })
                 .min_by_key(|(_, v)| match v {
-                    AgentSlot::Idle => 0,
-                    AgentSlot::Loaded { rev, .. } | AgentSlot::Failed { rev, .. } => *rev,
-                    AgentSlot::Loading { .. } | AgentSlot::Debouncing { .. } => u64::MAX,
+                    CatalogSlot::Idle => 0,
+                    CatalogSlot::Loaded { rev, .. } | CatalogSlot::Failed { rev, .. } => *rev,
+                    CatalogSlot::Loading { .. } | CatalogSlot::Debouncing { .. } => u64::MAX,
                 })
                 .map(|(k, _)| k.clone());
             let Some(victim) = victim else { break };
@@ -237,12 +213,12 @@ impl AgentLocations {
     fn store_loaded(&mut self, dir: &str, list: Value, canon: Option<&str>) {
         self.evict_if_full(dir);
         let rev = self.next_rev();
-        self.slots.insert(dir.to_owned(), AgentSlot::Loaded { list: list.clone(), rev });
+        self.slots.insert(dir.to_owned(), CatalogSlot::Loaded { list: list.clone(), rev });
         if let Some(canon) = canon.filter(|c| !c.is_empty() && *c != dir)
-            && !matches!(self.slots.get(canon), Some(AgentSlot::Loading { .. } | AgentSlot::Debouncing { .. }))
+            && !matches!(self.slots.get(canon), Some(CatalogSlot::Loading { .. } | CatalogSlot::Debouncing { .. }))
         {
             self.evict_if_full(canon);
-            self.slots.insert(canon.to_owned(), AgentSlot::Loaded { list, rev });
+            self.slots.insert(canon.to_owned(), CatalogSlot::Loaded { list, rev });
         }
     }
 
@@ -250,16 +226,16 @@ impl AgentLocations {
         self.evict_if_full(dir);
         let min_at = self.last_sent.get(dir).map_or(0.0, |last| last + MIN_GAP_SECS);
         let due = (now + SETTLE_SECS).max(min_at);
-        let (list, rev) = self.slots.remove(dir).map_or((None, 0), AgentSlot::take_list);
-        self.slots.insert(dir.to_owned(), AgentSlot::Debouncing { due, list, rev });
+        let (list, rev) = self.slots.remove(dir).map_or((None, 0), CatalogSlot::take_list);
+        self.slots.insert(dir.to_owned(), CatalogSlot::Debouncing { due, list, rev });
     }
 
-    fn start_fetch(&mut self, dir: &str, read: PickerRead) -> AgentEffect {
+    fn start_fetch(&mut self, dir: &str, read: PickerRead) -> CatalogEffect {
         self.evict_if_full(dir);
-        let (list, rev) = self.slots.remove(dir).map_or((None, 0), AgentSlot::take_list);
+        let (list, rev) = self.slots.remove(dir).map_or((None, 0), CatalogSlot::take_list);
         let attempt = self.seq.next();
-        self.slots.insert(dir.to_owned(), AgentSlot::Loading { attempt, list, rev });
-        AgentEffect::Fetch { dir: dir_opt(dir), attempt, read }
+        self.slots.insert(dir.to_owned(), CatalogSlot::Loading { attempt, list, rev });
+        CatalogEffect::Fetch { dir: dir_opt(dir), attempt, read }
     }
 
     fn effective_list(&self, dir: &str) -> Option<(&str, &Value, u64)> {
@@ -268,16 +244,16 @@ impl AgentLocations {
             .and_then(|(k, slot)| slot.list().map(|(v, rev)| (k.as_str(), v, rev)))
             .or_else(|| {
                 (!dir.is_empty())
-                    .then(|| self.slots.get("").and_then(AgentSlot::list).map(|(v, rev)| ("", v, rev)))
+                    .then(|| self.slots.get("").and_then(CatalogSlot::list).map(|(v, rev)| ("", v, rev)))
                     .flatten()
             })
     }
 
     fn needs_ensure(&self, dir: &str, force_retry: bool) -> bool {
         match self.slots.get(dir) {
-            None | Some(AgentSlot::Idle) => true,
-            Some(AgentSlot::Failed { .. }) => force_retry,
-            Some(AgentSlot::Loaded { .. } | AgentSlot::Loading { .. } | AgentSlot::Debouncing { .. }) => false,
+            None | Some(CatalogSlot::Idle) => true,
+            Some(CatalogSlot::Failed { .. }) => force_retry,
+            Some(CatalogSlot::Loaded { .. } | CatalogSlot::Loading { .. } | CatalogSlot::Debouncing { .. }) => false,
         }
     }
 
@@ -289,24 +265,24 @@ impl AgentLocations {
     }
 }
 
-fn step_agents(state: &mut AgentLocations, event: AgentEvent<'_>) -> Effects<AgentEffect> {
+fn step_catalog(state: &mut LocationCatalog, event: CatalogEvent<'_>) -> Effects<CatalogEffect> {
     let mut effects = Effects::none();
     match event {
-        AgentEvent::BootReply(reply) => {
+        CatalogEvent::BootReply(reply) => {
             if let Some(list) = extract_list(reply.as_ref()).cloned() {
                 let canon = canonical_dir(reply.as_ref()).map(str::to_owned);
                 state.store_loaded("", list, canon.as_deref());
-                effects.push(AgentEffect::Changed);
+                effects.push(CatalogEffect::Changed);
             } else {
                 effects.push(state.start_fetch("", PickerRead::Retry(0)));
             }
         }
-        AgentEvent::Ensure { dir, force_retry } => {
+        CatalogEvent::Ensure { dir, force_retry } => {
             if state.needs_ensure(dir, force_retry) {
                 effects.push(state.start_fetch(dir, PickerRead::Fresh));
             }
         }
-        AgentEvent::Refresh { active_dir } => {
+        CatalogEvent::Refresh { active_dir } => {
             let active = active_dir.filter(|d| !d.is_empty());
             state.slots.retain(|k, _| k.is_empty() || active.is_some_and(|a| k == a));
             state.last_sent.retain(|k, _| k.is_empty() || active.is_some_and(|a| k == a));
@@ -315,7 +291,7 @@ fn step_agents(state: &mut AgentLocations, event: AgentEvent<'_>) -> Effects<Age
                 effects.push(state.start_fetch(dir, PickerRead::Fresh));
             }
         }
-        AgentEvent::Updated { loc, active_dir, server_dir, now } => {
+        CatalogEvent::Updated { loc, active_dir, server_dir, now } => {
             let active = active_dir.filter(|d| !d.is_empty());
             match loc.filter(|d| !d.is_empty()) {
                 None => {
@@ -325,32 +301,32 @@ fn step_agents(state: &mut AgentLocations, event: AgentEvent<'_>) -> Effects<Age
                     if let Some(dir) = active {
                         state.schedule_slot(dir, now);
                     }
-                    effects.push(AgentEffect::WakeAfter(Duration::from_secs_f64(SETTLE_SECS)));
+                    effects.push(CatalogEffect::WakeAfter(Duration::from_secs_f64(SETTLE_SECS)));
                 }
                 Some(dir) => {
                     let mut scheduled = false;
-                    if active == Some(dir) {
-                        state.schedule_slot(dir, now);
+                    if let Some(a) = active.filter(|a| dir_eq(a, dir)) {
+                        state.schedule_slot(a, now);
                         scheduled = true;
                     } else {
-                        state.slots.remove(dir);
-                        state.last_sent.remove(dir);
+                        state.slots.retain(|k, _| k.is_empty() || !dir_eq(k, dir));
+                        state.last_sent.retain(|k, _| k.is_empty() || !dir_eq(k, dir));
                     }
-                    if server_dir == Some(dir) {
+                    if server_dir.is_some_and(|s| dir_eq(s, dir)) {
                         state.schedule_slot("", now);
                         scheduled = true;
                     }
                     if scheduled {
-                        effects.push(AgentEffect::WakeAfter(Duration::from_secs_f64(SETTLE_SECS)));
+                        effects.push(CatalogEffect::WakeAfter(Duration::from_secs_f64(SETTLE_SECS)));
                     }
                 }
             }
         }
-        AgentEvent::Tick { now } => {
+        CatalogEvent::Tick { now } => {
             let mut due_keys = Vec::new();
             let mut next_due = None::<f64>;
             for (k, slot) in &state.slots {
-                if let AgentSlot::Debouncing { due, .. } = slot {
+                if let CatalogSlot::Debouncing { due, .. } = slot {
                     if *due <= now + 1e-9 {
                         due_keys.push(k.clone());
                     } else {
@@ -363,76 +339,73 @@ fn step_agents(state: &mut AgentLocations, event: AgentEvent<'_>) -> Effects<Age
                 effects.push(state.start_fetch(&key, PickerRead::Fresh));
             }
             if let Some(due) = next_due {
-                effects.push(AgentEffect::WakeAfter(Duration::from_secs_f64((due - now).max(0.0))));
+                effects.push(CatalogEffect::WakeAfter(Duration::from_secs_f64((due - now).max(0.0))));
             }
         }
-        AgentEvent::Reply { dir, attempt, read, value, client_error } => {
-            let matches = matches!(state.slots.get(dir), Some(AgentSlot::Loading { attempt: cur, .. }) if *cur == attempt);
+        CatalogEvent::Reply { dir, attempt, read, value, client_error } => {
+            let matches = matches!(state.slots.get(dir), Some(CatalogSlot::Loading { attempt: cur, .. }) if *cur == attempt);
             if !matches {
                 return effects;
             }
             if let Some(list) = extract_list(value.as_ref()).cloned() {
                 let canon = canonical_dir(value.as_ref()).map(str::to_owned);
                 state.store_loaded(dir, list, canon.as_deref());
-                effects.push(AgentEffect::Changed);
+                effects.push(CatalogEffect::Changed);
             } else {
-                let (list, rev) = state.slots.remove(dir).map_or((None, 0), AgentSlot::take_list);
+                let (list, rev) = state.slots.remove(dir).map_or((None, 0), CatalogSlot::take_list);
                 if !client_error
                     && let Some(next) = read.failed()
                 {
-                    state.slots.insert(dir.to_owned(), AgentSlot::Loading { attempt, list, rev });
-                    effects.push(AgentEffect::Fetch { dir: dir_opt(dir), attempt, read: next });
+                    state.slots.insert(dir.to_owned(), CatalogSlot::Loading { attempt, list, rev });
+                    effects.push(CatalogEffect::Fetch { dir: dir_opt(dir), attempt, read: next });
                 } else {
-                    state.slots.insert(dir.to_owned(), AgentSlot::Failed { list, rev });
+                    state.slots.insert(dir.to_owned(), CatalogSlot::Failed { list, rev });
                 }
             }
         }
-        AgentEvent::Seed { dir, reply } => {
+        CatalogEvent::Seed { dir, reply } => {
             let Some(list) = extract_list(Some(reply)).cloned() else {
                 return effects;
             };
             let canon = canonical_dir(Some(reply)).map(str::to_owned);
             let rev = state.next_rev();
             match state.slots.get_mut(dir) {
-                Some(AgentSlot::Debouncing { list: cur, rev: cur_rev, .. }) => {
+                Some(CatalogSlot::Debouncing { list: cur, rev: cur_rev, .. }) => {
                     *cur = Some(list.clone());
                     *cur_rev = rev;
                 }
                 _ => {
                     state.evict_if_full(dir);
-                    state.slots.insert(dir.to_owned(), AgentSlot::Loaded { list: list.clone(), rev });
+                    state.slots.insert(dir.to_owned(), CatalogSlot::Loaded { list: list.clone(), rev });
                 }
             }
             if let Some(canon) = canon.as_deref().filter(|c| !c.is_empty() && *c != dir)
-                && !matches!(state.slots.get(canon), Some(AgentSlot::Loading { .. } | AgentSlot::Debouncing { .. }))
+                && !matches!(state.slots.get(canon), Some(CatalogSlot::Loading { .. } | CatalogSlot::Debouncing { .. }))
             {
                 state.evict_if_full(canon);
-                state.slots.insert(canon.to_owned(), AgentSlot::Loaded { list, rev });
+                state.slots.insert(canon.to_owned(), CatalogSlot::Loaded { list, rev });
             }
-            effects.push(AgentEffect::Changed);
+            effects.push(CatalogEffect::Changed);
         }
     }
     effects
 }
 
-/// Per-list generation & coalescing state for picker catalog reads. Each global catalog has its own
-/// generation so refreshing one list never drops another list's in-flight reply, and `/api/agent`
-/// is tracked per workspace directory.
+/// Per-list, per-location generation & coalescing state for picker catalog reads. Each catalog
+/// (`Providers`, `Config`, `Models`, `Agents`) tracks workspace directories independently so
+/// refreshing one list or directory never drops another's in-flight reply.
 #[derive(Default)]
 pub struct PickerReads {
-    seq: [Seq; 3],
-    due: [Option<f64>; 3],
-    last_sent: [Option<f64>; 3],
-    agents: AgentLocations,
+    catalogs: [LocationCatalog; 4],
 }
 
 impl PickerReads {
-    fn next_global(&mut self, list: GlobalList) -> Attempt {
-        self.seq[list.idx()].next()
+    fn catalog(&self, list: PickerList) -> &LocationCatalog {
+        &self.catalogs[list.idx()]
     }
 
-    fn current_global(&self, list: GlobalList) -> Attempt {
-        self.seq[list.idx()].current()
+    fn catalog_mut(&mut self, list: PickerList) -> &mut LocationCatalog {
+        &mut self.catalogs[list.idx()]
     }
 }
 
@@ -460,40 +433,40 @@ impl PickerRead {
     }
 }
 
-/// Projects the active directory's resolved agent list (falling back to server default `""`) onto
-/// the host's picker state when it differs from what was last projected.
-fn project_agents(host: &mut dyn ConnectHost) -> bool {
+/// Projects the active directory's resolved list for `list` (falling back to server default `""`)
+/// onto the host's picker state when it differs from what was last projected.
+fn project_list(host: &mut dyn ConnectHost, list: PickerList) -> bool {
     let dir = host.agent_directory().unwrap_or_default();
     let next = {
-        let agents = &host.picker_reads().agents;
-        let Some((source, list, rev)) = agents.effective_list(&dir) else {
+        let cat = host.picker_reads().catalog(list);
+        let Some((source, value, rev)) = cat.effective_list(&dir) else {
             return false;
         };
-        if agents.projected.as_ref().is_some_and(|p| p.source == source && p.rev == rev) {
+        if cat.projected.as_ref().is_some_and(|p| p.source == source && p.rev == rev) {
             return false;
         }
-        (source.to_owned(), rev, list.clone())
+        (source.to_owned(), rev, value.clone())
     };
-    let (source, rev, list) = next;
-    host.load_agents(&list);
-    host.picker_reads_mut().agents.projected = Some(ProjectedAgents { source, rev });
+    let (source, rev, value) = next;
+    list.apply_list(host, &value);
+    host.picker_reads_mut().catalog_mut(list).projected = Some(ProjectedCatalog { source, rev });
     true
 }
 
-fn run_agent_effects(host: &mut dyn ConnectHost, effects: Effects<AgentEffect>, mut tx: Option<&mut Tx>) -> bool {
+fn run_effects(host: &mut dyn ConnectHost, list: PickerList, effects: Effects<CatalogEffect>, mut tx: Option<&mut Tx>) -> bool {
     let mut changed = false;
     for effect in effects {
         match effect {
-            AgentEffect::Fetch { dir, attempt, read } => {
-                request(host, attempt, PickerList::Agents, dir, read);
+            CatalogEffect::Fetch { dir, attempt, read } => {
+                request(host, attempt, list, dir, read);
             }
-            AgentEffect::WakeAfter(delay) => {
+            CatalogEffect::WakeAfter(delay) => {
                 if let Some(tx) = tx.as_deref_mut() {
                     tx.wake_after(delay);
                 }
             }
-            AgentEffect::Changed => {
-                changed |= project_agents(host);
+            CatalogEffect::Changed => {
+                changed |= project_list(host, list);
             }
         }
     }
@@ -504,149 +477,132 @@ fn run_agent_effects(host: &mut dyn ConnectHost, effects: Effects<AgentEffect>, 
     changed
 }
 
-/// Applies the launch read's `[providers, config, models, agents]` replies and schedules retries
-/// for any list that didn't arrive.
+/// Applies the launch read's `[providers, config, models, agents]` replies to each catalog's
+/// server-default (`""`) fallback slot and schedules retries for any list that didn't arrive.
 pub fn first(host: &mut dyn ConnectHost, replies: [Option<Value>; 4]) {
-    let [providers, config, models, agents] = replies;
-    for (list, reply) in GLOBAL_LISTS.into_iter().zip([providers, config, models]) {
-        let generation = {
-            let pr = host.picker_reads_mut();
-            pr.due[list.idx()] = None;
-            pr.next_global(list)
-        };
-        if !list.apply(host, reply.as_ref()) {
-            request(host, generation, list.picker_list(), None, PickerRead::Retry(0));
-        }
+    for (list, reply) in PickerList::ALL.into_iter().zip(replies) {
+        let effects = step_catalog(host.picker_reads_mut().catalog_mut(list), CatalogEvent::BootReply(reply));
+        run_effects(host, list, effects, None);
     }
-    let effects = step_agents(&mut host.picker_reads_mut().agents, AgentEvent::BootReply(agents));
-    run_agent_effects(host, effects, None);
 }
 
 /// Refreshes all picker catalogs against the active server immediately (reconnect / one-shot
-/// empty-model boot), including the active directory's agents.
+/// empty-model boot), including the active directory's location-scoped reads.
 pub fn refresh(host: &mut dyn ConnectHost) {
-    for list in GLOBAL_LISTS {
-        let generation = {
-            let pr = host.picker_reads_mut();
-            pr.due[list.idx()] = None;
-            pr.next_global(list)
-        };
-        request(host, generation, list.picker_list(), None, PickerRead::Fresh);
+    let active_dir = host.agent_directory();
+    for list in PickerList::ALL {
+        let effects = step_catalog(
+            host.picker_reads_mut().catalog_mut(list),
+            CatalogEvent::Refresh { active_dir: active_dir.as_deref() },
+        );
+        run_effects(host, list, effects, None);
     }
-    let active_dir = host.agent_directory();
-    let effects = step_agents(
-        &mut host.picker_reads_mut().agents,
-        AgentEvent::Refresh { active_dir: active_dir.as_deref() },
-    );
-    run_agent_effects(host, effects, None);
 }
 
-/// Coalesces an SSE `*.updated` notification for a single catalog list: multiple events within
-/// [`SETTLE_SECS`] (or within [`MIN_GAP_SECS`] of the prior SSE-triggered read) collapse into one
-/// HTTP GET without bumping generation mid-flight (`packages/client/src/solid/data.ts:346-356,1460-1528`).
-pub fn schedule(host: &mut dyn ConnectHost, list: PickerList, now: f64) {
-    let Some(global) = list.global() else {
-        on_agent_updated(host, None, None, now);
-        return;
-    };
-    let i = global.idx();
-    let pr = host.picker_reads_mut();
-    let min_at = pr.last_sent[i].map_or(0.0, |last| last + MIN_GAP_SECS);
-    pr.due[i] = Some((now + SETTLE_SECS).max(min_at));
-}
-
-/// Handles an SSE `agent.updated` event: invalidates cached directories affected by `loc` (`None`
-/// = locationless global update) and schedules a debounced refetch for the active or default
-/// location when affected. Returns `true` when a debounced refetch was armed.
-pub fn on_agent_updated(host: &mut dyn ConnectHost, loc: Option<&str>, server_dir: Option<&str>, now: f64) -> bool {
+/// Handles an SSE `provider.updated` / `model.updated` / `config.updated` / `agent.updated`
+/// event: invalidates cached directories affected by `loc` (`None` = locationless global update)
+/// and schedules a debounced refetch for the active or default location when affected
+/// (`packages/client/src/solid/data.ts:346-356,1460-1528`). Returns `true` when a debounced
+/// refetch was armed.
+pub fn on_updated(
+    host: &mut dyn ConnectHost,
+    list: PickerList,
+    loc: Option<&str>,
+    server_dir: Option<&str>,
+    now: f64,
+) -> bool {
     let active_dir = host.agent_directory();
-    let effects = step_agents(
-        &mut host.picker_reads_mut().agents,
-        AgentEvent::Updated { loc, active_dir: active_dir.as_deref(), server_dir, now },
+    let effects = step_catalog(
+        host.picker_reads_mut().catalog_mut(list),
+        CatalogEvent::Updated { loc, active_dir: active_dir.as_deref(), server_dir, now },
     );
     let mut armed = false;
     for effect in effects {
         match effect {
-            AgentEffect::WakeAfter(_) => armed = true,
-            AgentEffect::Fetch { dir, attempt, read } => request(host, attempt, PickerList::Agents, dir, read),
-            AgentEffect::Changed => {
-                let _ = project_agents(host);
+            CatalogEffect::WakeAfter(_) => armed = true,
+            CatalogEffect::Fetch { dir, attempt, read } => request(host, attempt, list, dir, read),
+            CatalogEffect::Changed => {
+                let _ = project_list(host, list);
             }
         }
     }
     armed
 }
 
-/// Ensures the active composer directory's `/api/agent?location[directory]=…` catalog is loaded
-/// and projected onto the host's picker state. Runs on the active server in `poll_jobs`.
+/// Convenience wrapper for `agent.updated` SSE events.
+pub fn on_agent_updated(host: &mut dyn ConnectHost, loc: Option<&str>, server_dir: Option<&str>, now: f64) -> bool {
+    on_updated(host, PickerList::Agents, loc, server_dir, now)
+}
+
+/// Ensures the active composer directory's location-scoped providers, config, models, and agents
+/// are loaded and projected onto the host's picker state. Runs on the active server in `poll_jobs`.
+pub fn sync_active(host: &mut dyn ConnectHost, tx: &mut Tx) -> bool {
+    ensure_active(host, &PickerList::ALL, false, tx)
+}
+
+/// Ensures only the active composer directory's agents are loaded and projected.
 pub fn sync_active_agents(host: &mut dyn ConnectHost, tx: &mut Tx) -> bool {
-    ensure_active_agents(host, false, tx)
+    ensure_active(host, &[PickerList::Agents], false, tx)
 }
 
 /// Like [`sync_active_agents`], optionally retrying a `Failed` location (used when opening the
 /// agent picker or cycling agents).
 pub fn ensure_active_agents(host: &mut dyn ConnectHost, force_retry: bool, tx: &mut Tx) -> bool {
+    ensure_active(host, &[PickerList::Agents], force_retry, tx)
+}
+
+/// Ensures each catalog in `lists` is loaded and projected for the active composer directory,
+/// optionally retrying `Failed` slots when `force_retry` is true.
+pub fn ensure_active(host: &mut dyn ConnectHost, lists: &[PickerList], force_retry: bool, tx: &mut Tx) -> bool {
     if !host.server_connected() {
         return false;
     }
     let dir = host.agent_directory().unwrap_or_default();
-    let (need_ensure, need_project) = {
-        let agents = &host.picker_reads().agents;
-        (agents.needs_ensure(&dir, force_retry), agents.needs_project(&dir))
-    };
-    if !need_ensure && !need_project {
-        return false;
-    }
-    if need_ensure {
-        let effects = step_agents(
-            &mut host.picker_reads_mut().agents,
-            AgentEvent::Ensure { dir: &dir, force_retry },
-        );
-        run_agent_effects(host, effects, Some(tx));
-    }
-    if project_agents(host) {
-        tx.instant();
-        host.on_models_changed(tx);
-        return true;
-    }
-    false
-}
-
-/// Records agents returned by a location-scoped catalog sync (`catalog::apply_read`) into `dir`'s
-/// slot and projects onto the picker only if `dir` is the active (or fallback) location.
-pub(crate) fn seed_agents(host: &mut dyn ConnectHost, dir: Option<&str>, reply: &Value) {
-    let slot = dir.unwrap_or_default();
-    let effects = step_agents(&mut host.picker_reads_mut().agents, AgentEvent::Seed { dir: slot, reply });
-    run_agent_effects(host, effects, None);
-}
-
-/// Dispatches any coalesced single-list catalog reads whose deadline has elapsed and schedules
-/// the next wake for pending deadlines.
-pub fn poll(host: &mut dyn ConnectHost, now: f64, tx: &mut Tx) {
-    let mut fire = Vec::new();
-    let mut next_due = None::<f64>;
-    {
-        let pr = host.picker_reads_mut();
-        for list in GLOBAL_LISTS {
-            let i = list.idx();
-            let Some(due) = pr.due[i] else { continue };
-            if due <= now + 1e-9 {
-                pr.due[i] = None;
-                pr.last_sent[i] = Some(now);
-                fire.push((list.picker_list(), pr.next_global(list)));
-            } else {
-                next_due = Some(next_due.map_or(due, |best| best.min(due)));
+    let mut changed = false;
+    for &list in lists {
+        let (need_ensure, need_project) = {
+            let cat = host.picker_reads().catalog(list);
+            (cat.needs_ensure(&dir, force_retry), cat.needs_project(&dir))
+        };
+        if !need_ensure && !need_project {
+            continue;
+        }
+        if need_ensure {
+            let effects = step_catalog(
+                host.picker_reads_mut().catalog_mut(list),
+                CatalogEvent::Ensure { dir: &dir, force_retry },
+            );
+            for effect in effects {
+                match effect {
+                    CatalogEffect::Fetch { dir, attempt, read } => request(host, attempt, list, dir, read),
+                    CatalogEffect::WakeAfter(delay) => tx.wake_after(delay),
+                    CatalogEffect::Changed => changed |= project_list(host, list),
+                }
             }
         }
+        changed |= project_list(host, list);
     }
-    for (list, generation) in fire {
-        request(host, generation, list, None, PickerRead::Fresh);
+    if changed {
+        tx.instant();
+        host.on_models_changed(tx);
     }
-    if let Some(due) = next_due {
-        tx.wake_after(Duration::from_secs_f64((due - now).max(0.0)));
+    changed
+}
+
+/// Records a catalog returned by a location-scoped catalog sync (`catalog::apply_read`) into
+/// `dir`'s slot and projects onto the picker only if `dir` is the active (or fallback) location.
+pub(crate) fn seed(host: &mut dyn ConnectHost, list: PickerList, dir: Option<&str>, reply: &Value) {
+    let slot = dir.unwrap_or_default();
+    let effects = step_catalog(host.picker_reads_mut().catalog_mut(list), CatalogEvent::Seed { dir: slot, reply });
+    run_effects(host, list, effects, None);
+}
+
+/// Dispatches any coalesced catalog reads whose deadline has elapsed and schedules the next wake.
+pub fn poll(host: &mut dyn ConnectHost, now: f64, tx: &mut Tx) {
+    for list in PickerList::ALL {
+        let effects = step_catalog(host.picker_reads_mut().catalog_mut(list), CatalogEvent::Tick { now });
+        run_effects(host, list, effects, Some(tx));
     }
-    let effects = step_agents(&mut host.picker_reads_mut().agents, AgentEvent::Tick { now });
-    run_agent_effects(host, effects, Some(tx));
 }
 
 fn request(host: &mut dyn ConnectHost, generation: Attempt, list: PickerList, dir: Option<String>, read: PickerRead) {
@@ -682,24 +638,10 @@ pub(crate) struct PickerReadReply {
 
 pub(crate) fn apply(host: &mut dyn ConnectHost, reply: PickerReadReply, tx: &mut Tx) {
     let PickerReadReply { generation, list, dir, read, value, client_error } = reply;
-    let Some(global) = list.global() else {
-        let slot = dir.as_deref().unwrap_or_default();
-        let effects = step_agents(
-            &mut host.picker_reads_mut().agents,
-            AgentEvent::Reply { dir: slot, attempt: generation, read, value, client_error },
-        );
-        run_agent_effects(host, effects, Some(tx));
-        return;
-    };
-    if host.picker_reads().current_global(global) != generation {
-        return;
-    }
-    if global.apply(host, value.as_ref()) {
-        tx.instant();
-        host.on_models_changed(tx);
-    } else if !client_error
-        && let Some(next) = read.failed()
-    {
-        request(host, generation, list, None, next);
-    }
+    let slot = dir.as_deref().unwrap_or_default();
+    let effects = step_catalog(
+        host.picker_reads_mut().catalog_mut(list),
+        CatalogEvent::Reply { dir: slot, attempt: generation, read, value, client_error },
+    );
+    run_effects(host, list, effects, Some(tx));
 }

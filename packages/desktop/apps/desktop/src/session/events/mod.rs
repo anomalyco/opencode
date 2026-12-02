@@ -634,20 +634,20 @@ impl App {
             "provider.updated" => Some(crate::connect::PickerList::Providers),
             "model.updated" => Some(crate::connect::PickerList::Models),
             "config.updated" => Some(crate::connect::PickerList::Config),
+            "agent.updated" => Some(crate::connect::PickerList::Agents),
             _ => None,
         } {
-            // Only react to global updates or updates for the active/default location, and
-            // coalesce bursts per single resource (`packages/app/src/runtime/server/sync.tsx:163`,
+            // Scope catalog invalidation and debounced refetches per directory
+            // (`packages/app/src/runtime/server/sync.tsx:163`,
             // `packages/client/src/solid/data.ts:346-356,1460-1528`).
             let loc = data["eventLocation"]["directory"].as_str();
-            let active_dir = match &*self.route {
-                Route::Session { id, .. } => self.session(id).map(|i| i.directory.as_str()),
-                Route::Draft(_) => Some(self.draft_dir()),
-                Route::Home | Route::Automations => None,
-            };
-            if loc.is_none() || loc == crate::start_location::server_directory(self) || loc == active_dir {
-                let now = *self.clock;
-                crate::connect::picker_reads::schedule(self, list, now);
+            let now = *self.clock;
+            let server_dir = crate::start_location::server_directory(self).map(str::to_owned);
+            if crate::connect::picker_reads::on_updated(self, list, loc, server_dir.as_deref(), now) {
+                changed = true;
+            }
+            if ty == "agent.updated" {
+                self.kernel.slots.get_mut(&crate::mentions::MENTIONS).invalidate_catalog(loc);
             }
         }
         if ty == "command.updated" {
@@ -663,15 +663,6 @@ impl App {
             crate::settings::pages::extensions::on_skill_updated(self);
             crate::settings::pages::project_extensions::on_updated(self, loc);
             changed = true;
-        }
-        if ty == "agent.updated" {
-            let loc = data["eventLocation"]["directory"].as_str();
-            let now = *self.clock;
-            let server_dir = crate::start_location::server_directory(self).map(str::to_owned);
-            if crate::connect::picker_reads::on_agent_updated(self, loc, server_dir.as_deref(), now) {
-                changed = true;
-            }
-            self.kernel.slots.get_mut(&crate::mentions::MENTIONS).invalidate_catalog(loc);
         }
         if ty == "config.updated" {
             let loc = data["eventLocation"]["directory"].as_str();

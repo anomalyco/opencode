@@ -57,6 +57,7 @@ pub enum Incoming {
     /// delayed snapshot never drops a request that arrived over SSE while the GET was in flight.
     Pending {
         session: String,
+        directory: Option<String>,
         epoch: u64,
         permissions: Result<Vec<Pending>, WireError>,
         forms: Result<Vec<Pending>, WireError>,
@@ -136,7 +137,7 @@ pub enum Request {
     /// [`Request::Info`] for a session named in a message, which may not exist: replied as
     /// `Incoming::Info`, or `Incoming::LookupMissing` when the server can't give it.
     Lookup(String),
-    Pending { session: String, epoch: u64 },
+    Pending { session: String, directory: Option<String>, epoch: u64 },
     /// A session's undelivered items (`Incoming::Inbox`).
     Inbox(String),
     /// Which sessions are running (`/api/session/active`).
@@ -158,8 +159,8 @@ pub enum Write {
     /// follows (also for `Form` and
     /// `CancelForm`, with the form's id); a failure reports `Incoming::Status`.
     Permission { session: String, request: String, decision: String },
-    Form { session: String, form: String, answer: Value },
-    CancelForm { session: String, form: String },
+    Form { session: String, form: String, answer: Value, directory: Option<String> },
+    CancelForm { session: String, form: String, directory: Option<String> },
     /// Stop: interrupts the session's run, which goes on with the steers waiting
     /// (`Server::stop`). `Incoming::InterruptAcknowledged` follows.
     Interrupt(String),

@@ -447,10 +447,30 @@ pub fn fetch_live_vcs(server: &Server, directory: &str) -> Option<FetchedVcs> {
         .as_str()
         .or_else(|| vcs_val["provider"].as_str());
     // Before the server's first read of the repository `/api/vcs` has neither: the project list
-    // says whether the folder has version control (Desktop's `!project.vcs`).
+    // or resolved `/api/location` `project.vcs` says whether the folder (including a cold Git
+    // worktree outside `project.canonical`) has version control
+    // (`packages/gui-plugins/src/review/model.ts:229-231`).
+    let known_vcs = opencode_kit::project::directory_vcs(directory).or_else(|| {
+        if provider.is_some() || branch_current.is_some() {
+            return Some(true);
+        }
+        let loc_val = server.get(&format!("/api/location?{loc}")).ok()?;
+        let data = loc_val.get("data").unwrap_or(&loc_val);
+        let project = &data["project"];
+        let has_vcs = project["vcs"].as_str().is_some_and(|v| !v.is_empty())
+            || project["canonical"]
+                .as_str()
+                .and_then(opencode_kit::project::directory_vcs)
+                .unwrap_or(false)
+            || project["id"]
+                .as_str()
+                .is_some_and(opencode_kit::project::project_git);
+        opencode_kit::project::record_directory_vcs(directory, has_vcs);
+        Some(has_vcs)
+    });
     let lacks_provider = provider.is_none()
         && branch_current.is_none()
-        && opencode_kit::project::directory_vcs(directory) != Some(true);
+        && known_vcs != Some(true);
     Some(FetchedVcs { branch_current, branch_default, lacks_provider })
 }
 

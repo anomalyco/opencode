@@ -75,6 +75,17 @@ impl PickerHost for App {
         if self.live() && (self.composer_ext.pickers.models.is_empty() || (!selected.id.is_empty()
             && !self.composer_ext.pickers.models.iter().any(|m| m.id == selected.id && m.provider == selected.provider))) {
             crate::connect::picker_reads::refresh(self);
+        } else {
+            crate::connect::picker_reads::ensure_active(
+                self,
+                &[
+                    crate::connect::PickerList::Providers,
+                    crate::connect::PickerList::Config,
+                    crate::connect::PickerList::Models,
+                ],
+                true,
+                tx,
+            );
         }
     }
     fn picker_agent_opening(&mut self, tx: &mut Tx) {

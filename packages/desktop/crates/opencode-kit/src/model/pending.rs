@@ -19,8 +19,10 @@ pub enum Pending {
         can_save: bool,
         required: bool,
     },
-    /// A form, such as the question tool's: one field per question.
-    Form { id: String, session: String, title: String, fields: Vec<Field> },
+    /// A form, such as the question tool's or a global MCP elicitation (`session == "global"`).
+    /// `directory` preserves `eventLocation.directory` (or the queried `GET /api/form` directory)
+    /// so replies to global forms send `x-opencode-directory` (`packages/client/src/solid/data.ts:2320-2352`).
+    Form { id: String, session: String, directory: Option<String>, title: String, fields: Vec<Field> },
 }
 
 impl Pending {
@@ -32,6 +34,12 @@ impl Pending {
     pub fn session(&self) -> &str {
         match self {
             Pending::Permission { session, .. } | Pending::Form { session, .. } => session,
+        }
+    }
+    pub fn directory(&self) -> Option<&str> {
+        match self {
+            Pending::Permission { .. } => None,
+            Pending::Form { directory, .. } => directory.as_deref(),
         }
     }
 }
@@ -87,13 +95,25 @@ pub fn parse_permission(v: &Value) -> Option<Pending> {
     })
 }
 
-/// `form.created`'s `form` or one entry of `GET /session/:id/form`.
+/// `form.created`'s `form` or one entry of `GET /session/:id/form` / `GET /api/form`.
 pub fn parse_form(v: &Value) -> Option<Pending> {
+    let event_dir = v["eventLocation"]["directory"]
+        .as_str()
+        .or_else(|| v["location"]["directory"].as_str())
+        .filter(|d| !d.is_empty())
+        .map(str::to_owned);
     let v = if v["form"].is_object() { &v["form"] } else { v };
     let id = s(&v["id"]);
     if id.is_empty() || v["state"]["status"].as_str().is_some_and(|st| st != "pending") {
         return None;
     }
+    let directory = event_dir.or_else(|| {
+        v["location"]["directory"]
+            .as_str()
+            .or_else(|| v["directory"].as_str())
+            .filter(|d| !d.is_empty())
+            .map(str::to_owned)
+    });
     let fields = v["fields"]
         .as_array()
         .into_iter()
@@ -119,5 +139,5 @@ pub fn parse_form(v: &Value) -> Option<Pending> {
             required: f["required"].as_bool().unwrap_or(false),
         })
         .collect();
-    Some(Pending::Form { id, session: s(&v["sessionID"]), title: s(&v["title"]), fields })
+    Some(Pending::Form { id, session: s(&v["sessionID"]), directory, title: s(&v["title"]), fields })
 }

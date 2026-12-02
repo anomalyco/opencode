@@ -92,7 +92,8 @@ fn open(lua: &Lua, a: MultiValue, done: Completer) -> mlua::Result<()> {
             opened(bytes);
             return;
         }
-        let url = format!("/api/fs/read/{}?location%5Bdirectory%5D={}", crate::review::data::encode_fs_path(&relative(&path, &directory)), crate::switcher::encode(&directory));
+        let (loc, rel) = scoped_read(&path, &directory);
+        let url = format!("/api/fs/read/{}?location%5Bdirectory%5D={}", crate::review::data::encode_fs_path(&rel), crate::switcher::encode(&loc));
         app.job(move |srv| {
             let bytes = srv.get_bytes_with_limit(&url, MAX_READ_BYTES).map_err(|e| {
                 let size = match e.kind {
@@ -116,8 +117,18 @@ fn answer(size: u64, signature: &str, error: Option<&str>) -> Data {
     ])
 }
 
-/// `path` under `directory` with forward slashes, as the server's file routes take it.
-fn relative(path: &str, directory: &str) -> String {
-    let (path, directory) = (path.replace('\\', "/"), directory.replace('\\', "/"));
-    path.strip_prefix(directory.trim_end_matches('/')).filter(|r| r.starts_with('/')).map_or(path.clone(), |r| r.trim_start_matches('/').to_owned())
+/// Resolves `(location_directory, relative_path)` for `/api/fs/read/*`, stripping `directory`
+/// case-insensitively on Windows paths and re-scoping outside-workspace absolute paths to their
+/// own parent folder (`packages/app/src/workspaces/files/model.tsx:169-175`,
+/// `features/files/src/data.rs:97-102`).
+fn scoped_read(path: &str, directory: &str) -> (String, String) {
+    if let Some(rel) = opencode_kit::path::strip_dir(path, directory) {
+        return (directory.to_owned(), rel.replace('\\', "/"));
+    }
+    if opencode_kit::path::is_absolute(path) {
+        let folder = opencode_kit::path::parent(path);
+        let loc = if folder.is_empty() { "/" } else { folder };
+        return (loc.to_owned(), opencode_kit::path::basename(path).to_owned());
+    }
+    (directory.to_owned(), path.replace('\\', "/"))
 }

@@ -86,6 +86,12 @@ pub trait PermissionHost: opencode_kernel::AppFeedback {
     /// Returns the session ID owning pending request `id`, if `id` is pending.
     fn pending_session(&self, id: &str) -> Option<String>;
 
+    /// Returns the location directory associated with pending request `id` (used for global
+    /// forms with `sessionID == "global"`, `packages/client/src/solid/data.ts:2320-2352`).
+    fn pending_directory(&self, _id: &str) -> Option<String> {
+        None
+    }
+
     /// Currently visible permission request (none when a question is open or auto-accept is on).
     fn permission_asked(&self) -> Option<Pending> {
         None
@@ -167,7 +173,8 @@ pub fn send_form(host: &mut dyn PermissionHost, id: &str, action: Action) {
     let Some(session) = host.pending_session(id) else { return };
     if !host.settles_form_at_once() && !host.writes_open() {
         // Says why nothing can be sent.
-        host.write(Write::CancelForm { session, form: id.to_owned() });
+        let directory = (session == "global").then(|| host.pending_directory(id)).flatten();
+        host.write(Write::CancelForm { session, form: id.to_owned(), directory });
         return;
     }
     let r = host
@@ -361,9 +368,10 @@ fn form_effects(host: &mut dyn PermissionHost, id: &str, session: &str, effects:
                     host.forget_request(id);
                     return;
                 }
+                let directory = (session == "global").then(|| host.pending_directory(id)).flatten();
                 let w = match action {
-                    Action::Reply(answer) => Write::Form { session: session.to_owned(), form: id.to_owned(), answer },
-                    Action::Dismiss => Write::CancelForm { session: session.to_owned(), form: id.to_owned() },
+                    Action::Reply(answer) => Write::Form { session: session.to_owned(), form: id.to_owned(), answer, directory },
+                    Action::Dismiss => Write::CancelForm { session: session.to_owned(), form: id.to_owned(), directory },
                 };
                 if !host.write(w) {
                     form_step(host, id, form::Event::Failed { attempt, error: opencode_i18n::t!("rune.send.disconnected") });

@@ -39,6 +39,7 @@ use crate::panels::{SessionPane, panel_key};
 pub(crate) struct PreviewTabBinding {
     pub server_key: ServerKey,
     pub server: opencode_kit::client::Server,
+    pub directory: Option<String>,
     pub generation: u64,
     pub alive: Arc<AtomicBool>,
     pub abort: PreviewAbort,
@@ -47,6 +48,7 @@ pub(crate) struct PreviewTabBinding {
 struct BoundFetch {
     server_id: String,
     server: opencode_kit::client::Server,
+    directory: Option<String>,
     generation: u64,
     alive: Arc<AtomicBool>,
     abort: PreviewAbort,
@@ -115,11 +117,25 @@ impl App {
             self.workspace_panes.browser.next_preview_gen =
                 self.workspace_panes.browser.next_preview_gen.wrapping_add(1).max(1);
             let generation = self.workspace_panes.browser.next_preview_gen;
+            let active = crate::servers::runtime::active(self);
+            let directory = sid.and_then(|id| {
+                self.tabs
+                    .iter()
+                    .find(|t| t.id == id && t.server == server_key)
+                    .map(|t| t.directory.clone())
+                    .filter(|d| !d.is_empty())
+                    .or_else(|| {
+                        (server_key == *active)
+                            .then(|| self.link_directory(id))
+                            .filter(|d| !d.is_empty())
+                    })
+            });
             self.workspace_panes.browser.preview_bindings.insert(
                 tab_id,
                 PreviewTabBinding {
                     server_key,
                     server,
+                    directory,
                     generation,
                     alive: Arc::new(AtomicBool::new(true)),
                     abort: PreviewAbort::new(),
@@ -559,6 +575,7 @@ impl App {
                 .map(|b| BoundFetch {
                     server_id: b.server_key.as_str().to_owned(),
                     server: b.server.clone(),
+                    directory: b.directory.clone(),
                     generation: b.generation,
                     alive: Arc::clone(&b.alive),
                     abort: b.abort.clone(),
@@ -641,8 +658,11 @@ fn dispatch_preview_fetch(
                 } else {
                     encode_rel_path(&entry_path)
                 };
+                // Match official `packages/gui-plugins/src/browser/artifact-preview.ts:14-16`:
+                // scope artifact view requests with `?location[directory]=…` for the owning session.
+                let query = opencode_kit::integration::location_query(bound.directory.as_deref());
                 (
-                    format!("{expected_prefix}{rebuilt_tail}"),
+                    format!("{expected_prefix}{rebuilt_tail}{query}"),
                     MAX_ARTIFACT_BYTES,
                     true,
                     rebuilt_tail.clone(),

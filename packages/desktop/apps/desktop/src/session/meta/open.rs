@@ -163,16 +163,23 @@ impl App {
         // Requests asked while the stream was down never arrive as events: read again what shows
         // them, as Desktop's store invalidates its syncs on a disconnect.
         self.forget_request_reads();
-        let mut asked: Vec<String> = self
+        let mut asked: Vec<(String, Option<String>)> = self
             .pending
             .iter()
-            .map(|p| p.session().to_owned())
-            .chain(self.requests.iter().map(|(s, _)| s.clone()))
+            .map(|p| {
+                let dir = (p.session() == "global").then(|| p.directory().map(str::to_owned)).flatten();
+                (p.session().to_owned(), dir)
+            })
+            .chain(self.requests.iter().filter(|(s, _)| s != "global").map(|(s, _)| (s.clone(), None)))
             .collect();
         asked.sort();
         asked.dedup();
-        for id in asked {
-            self.read_requests(&id);
+        for (id, dir) in asked {
+            if id == "global" {
+                self.read_global_forms(dir.as_deref());
+            } else {
+                self.read_requests(&id);
+            }
         }
     }
 

@@ -6,7 +6,7 @@ use std::time::Duration;
 use serde_json::Value;
 
 use crate::client::{Prompt, Server, encode_component, export_filename};
-use crate::model::{self, Delivery, ModelRef, SessionInfo};
+use crate::model::{self, Delivery, ModelRef, Pending, SessionInfo};
 use crate::wire_error::{WireError, WireKind};
 
 /// `REVERT_TIMEOUT_MS = 30_000` (`packages/app/src/session/revert.ts`).
@@ -204,6 +204,69 @@ impl Server {
         let v = self.write_within("POST", &path, Some(body), FORK_TIMEOUT)?;
         let info = model::parse_session(v.get("data").unwrap_or(&v));
         if info.id.is_empty() { Err(WireError::new("POST", &path, WireKind::Shape("no session in the reply".into()))) } else { Ok(info) }
+    }
+
+    /// Replies to structured form `form` in `session` (`POST /api/session/:id/form/:form/reply`).
+    /// For global MCP elicitations (`session == "global"`), attaches `x-opencode-directory`
+    /// with percent-encoded `directory` (`packages/client/src/solid/data.ts:2320-2352`).
+    pub fn reply_form_in(&self, session: &str, form: &str, answer: Value, directory: Option<&str>) -> Result<(), WireError> {
+        let path = format!("/api/session/{session}/form/{form}/reply");
+        let body = serde_json::json!({ "answer": answer }).to_string().into_bytes();
+        self.write_form("POST", &path, Some(&body), session, directory)
+    }
+
+    /// Cancels structured form `form` in `session` (`DELETE /api/session/:id/form/:form`).
+    /// For global MCP elicitations (`session == "global"`), attaches `x-opencode-directory`
+    /// (`packages/client/src/solid/data.ts:2320-2352`).
+    pub fn cancel_form_in(&self, session: &str, form: &str, directory: Option<&str>) -> Result<(), WireError> {
+        let path = format!("/api/session/{session}/form/{form}");
+        self.write_form("DELETE", &path, None, session, directory)
+    }
+
+    fn write_form(&self, method: &'static str, path: &str, body: Option<&[u8]>, session: &str, directory: Option<&str>) -> Result<(), WireError> {
+        let encoded_dir = (session == "global")
+            .then(|| directory.filter(|d| !d.is_empty()).map(crate::client::encode_component))
+            .flatten();
+        let header_buf;
+        let headers: &[(&str, &str)] = match encoded_dir.as_deref() {
+            Some(dir) => {
+                header_buf = [("x-opencode-directory", dir)];
+                &header_buf
+            }
+            None => &[],
+        };
+        let answer = self.exchange(method, path, body, Some(Duration::from_secs(15)), headers)?;
+        answer.json(method, path).map(|_| ())
+    }
+
+    /// Open global forms (such as MCP elicitations with `sessionID == "global"`) for `directory`
+    /// (`GET /api/form?location[directory]=…`, `packages/client/src/solid/data.ts:2320-2352`).
+    pub fn pending_global_forms(&self, directory: Option<&str>) -> Result<Vec<Pending>, WireError> {
+        let path = format!("/api/form{}", crate::integration::location_query(directory));
+        let v = self.get(&path)?;
+        let fallback_dir = v["location"]["directory"]
+            .as_str()
+            .filter(|d| !d.is_empty())
+            .or_else(|| directory.filter(|d| !d.is_empty()));
+        Ok(v["data"]
+            .as_array()
+            .or_else(|| v.as_array())
+            .into_iter()
+            .flatten()
+            .filter_map(|item| {
+                let mut parsed = model::parse_form(item)?;
+                if parsed.session() != "global" {
+                    return None;
+                }
+                if let Pending::Form { directory: dir, .. } = &mut parsed
+                    && dir.is_none()
+                    && let Some(d) = fallback_dir
+                {
+                    *dir = Some(d.to_owned());
+                }
+                Some(parsed)
+            })
+            .collect())
     }
 }
 

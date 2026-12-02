@@ -37,12 +37,23 @@ pub fn is_open_web_video(path: &str) -> bool {
 /// via `Authorization` HTTP headers (never `auth_token` query parameters).
 pub fn remote_read_request(directory: &str, path: &str) -> (String, String) {
     use opencode_search::query::{encode_fs_path, percent_encode};
+    // Outside-workspace absolute paths are read with their own parent folder as the Location
+    // (`packages/app/src/workspaces/files/model.tsx:169-175`, `features/files/src/data.rs:97-102`).
+    let (directory, rel) = if let Some(rel) = opencode_kit::path::strip_dir(path, directory) {
+        (directory, rel)
+    } else if opencode_kit::path::is_absolute(path) {
+        let folder = opencode_kit::path::parent(path);
+        (if folder.is_empty() { "/" } else { folder }, opencode_kit::path::basename(path))
+    } else {
+        (directory, path)
+    };
+    let normalized = rel.replace('\\', "/");
     let req = format!(
         "/api/fs/read/{}?location%5Bdirectory%5D={}",
-        encode_fs_path(path),
+        encode_fs_path(&normalized),
         percent_encode(directory)
     );
-    let ext = path.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
+    let ext = opencode_kit::path::basename(rel).rsplit('.').next().unwrap_or("").to_ascii_lowercase();
     (req, ext)
 }
 

@@ -404,8 +404,8 @@ pub(super) fn spawn_workers(server: &Server, inbox_tx: &Sender<Incoming>, wake: 
                     let result = match w {
                         Write::Prompt { session, text } => server.send_prompt(&session, &text),
                         Write::Permission { session, request, decision } => server.reply_permission(&session, &request, &decision),
-                        Write::Form { session, form, answer } => server.reply_form(&session, &form, answer),
-                        Write::CancelForm { session, form } => server.cancel_form(&session, &form),
+                        Write::Form { session, form, answer, directory } => server.reply_form_in(&session, &form, answer, directory.as_deref()),
+                        Write::CancelForm { session, form, directory } => server.cancel_form_in(&session, &form, directory.as_deref()),
                         Write::Interrupt(session) => server.stop(&session).map(|interrupted| {
                             if let Some(interrupted) = interrupted {
                                 inbox_tx.send(Incoming::InterruptAcknowledged { session, interrupted }).ok();
@@ -663,10 +663,13 @@ pub(super) fn spawn_workers(server: &Server, inbox_tx: &Sender<Incoming>, wake: 
                             }
                             Err(e) => send(Incoming::ActiveFailed(e)),
                         },
-                        Request::Pending { session, epoch } => {
-                            let permissions = server.pending_permissions(&session);
-                            let forms = server.pending_forms(&session);
-                            send(Incoming::Pending { session, epoch, permissions, forms })
+                        Request::Pending { session, directory, epoch } => {
+                            let (permissions, forms) = if session == "global" {
+                                (Ok(Vec::new()), server.pending_global_forms(directory.as_deref()))
+                            } else {
+                                (server.pending_permissions(&session), server.pending_forms(&session))
+                            };
+                            send(Incoming::Pending { session, directory, epoch, permissions, forms })
                         }
                         Request::Worktrees { project, root } => match server.get(&format!("/api/worktree?projectID={}", encode_component(&project))) {
                             Ok(v) => send(Incoming::Worktrees { project, directories: model::parse_worktrees(&v, &root), managed: model::parse_managed_worktrees(&v, &root) }),

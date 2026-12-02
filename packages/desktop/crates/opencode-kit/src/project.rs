@@ -51,15 +51,25 @@ pub fn set_project_sandboxes(id: &str, sandboxes: Vec<String>) {
     if id.is_empty() {
         return;
     }
-    let mut store = sandbox_store().lock().unwrap_or_else(PoisonError::into_inner);
-    let changed = if sandboxes.is_empty() {
-        store.remove(id).is_some()
-    } else if store.get(id).is_some_and(|old| old == &sandboxes) {
-        false
-    } else {
-        store.insert(id.to_owned(), sandboxes);
-        true
+    let dirs_for_vcs = sandboxes.clone();
+    let changed = {
+        let mut store = sandbox_store().lock().unwrap_or_else(PoisonError::into_inner);
+        if sandboxes.is_empty() {
+            store.remove(id).is_some()
+        } else if store.get(id).is_some_and(|old| old == &sandboxes) {
+            false
+        } else {
+            store.insert(id.to_owned(), sandboxes);
+            true
+        }
     };
+    if !dirs_for_vcs.is_empty() {
+        let has_vcs = project_vcs(id).unwrap_or(true);
+        let mut vcs = vcs_store().lock().unwrap_or_else(PoisonError::into_inner);
+        for dir in dirs_for_vcs {
+            vcs.insert(dir, has_vcs);
+        }
+    }
     if changed {
         SANDBOX_VERSION.fetch_add(1, Ordering::Release);
     }
@@ -76,13 +86,21 @@ pub fn add_project_sandbox(id: &str, sandbox: String) {
         if cfg!(windows) { d.to_lowercase() } else { d }
     };
     let needle = norm(&sandbox);
-    let mut store = sandbox_store().lock().unwrap_or_else(PoisonError::into_inner);
-    let entry = store.entry(id.to_owned()).or_default();
-    if entry.iter().any(|existing| norm(existing) == needle) {
-        return;
+    let added = {
+        let mut store = sandbox_store().lock().unwrap_or_else(PoisonError::into_inner);
+        let entry = store.entry(id.to_owned()).or_default();
+        if entry.iter().any(|existing| norm(existing) == needle) {
+            false
+        } else {
+            entry.push(sandbox.clone());
+            true
+        }
+    };
+    let has_vcs = project_vcs(id).unwrap_or(true);
+    record_directory_vcs(&sandbox, has_vcs);
+    if added {
+        SANDBOX_VERSION.fetch_add(1, Ordering::Release);
     }
-    entry.push(sandbox);
-    SANDBOX_VERSION.fetch_add(1, Ordering::Release);
 }
 
 fn git_store() -> &'static Mutex<HashMap<String, bool>> {
@@ -170,19 +188,58 @@ fn vcs_store() -> &'static Mutex<HashMap<String, bool>> {
     STORE.get_or_init(Default::default)
 }
 
-/// Whether the project the server lists at `directory`, or the nearest one holding it, is under
-/// version control (`vcs` set, any provider): how Desktop's Review decides "no-vcs"
-/// (`gui-plugins/src/review/model.ts:231`). `/api/vcs` can't tell: until the server's first read
-/// of the repository it answers `{ branch: {} }`, no provider and no branch. `None` when no listed
-/// project holds `directory`.
+fn project_vcs_store() -> &'static Mutex<HashMap<String, bool>> {
+    static STORE: OnceLock<Mutex<HashMap<String, bool>>> = OnceLock::new();
+    STORE.get_or_init(Default::default)
+}
+
+fn project_vcs(id: &str) -> Option<bool> {
+    project_vcs_store().lock().unwrap_or_else(PoisonError::into_inner).get(id).copied()
+}
+
+/// Records whether `directory` belongs to a version-controlled project.
+pub fn record_directory_vcs(directory: &str, has_vcs: bool) {
+    if directory.is_empty() {
+        return;
+    }
+    vcs_store().lock().unwrap_or_else(PoisonError::into_inner).insert(directory.to_owned(), has_vcs);
+}
+
+/// Whether the project or worktree the server lists at `directory`, or the nearest one holding it,
+/// is under version control (`vcs` set, any provider): how Desktop's Review decides "no-vcs"
+/// (`packages/gui-plugins/src/review/model.ts:229-231`). `/api/vcs` can't tell: until the server's
+/// first read of the repository it answers `{ branch: {} }`, no provider and no branch. `None`
+/// when no listed project or worktree holds `directory`.
 pub fn directory_vcs(directory: &str) -> Option<bool> {
-    vcs_store()
+    let mut best = vcs_store()
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .iter()
-        .filter(|(root, _)| crate::path::contains(root, directory))
+        .filter(|(root, vcs)| {
+            if **vcs {
+                crate::path::contains(root, directory)
+            } else {
+                // Only match non-VCS roots (such as "global" `/` or `$HOME`) exactly so
+                // they never shadow cold Git worktrees from hitting the `/api/location` fallback.
+                crate::path::same(crate::path::trim(root), crate::path::trim(directory))
+            }
+        })
         .max_by_key(|(root, _)| crate::path::trim(root).len())
-        .map(|(_, vcs)| *vcs)
+        .map(|(root, vcs)| (crate::path::trim(root).len(), *vcs));
+    let sandbox_match = sandbox_store()
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .iter()
+        .flat_map(|(id, dirs)| dirs.iter().map(move |d| (id, d)))
+        .filter(|(_, root)| crate::path::contains(root, directory))
+        .max_by_key(|(_, root)| crate::path::trim(root).len())
+        .map(|(id, root)| (crate::path::trim(root).len(), id.clone()));
+    if let Some((len, proj_id)) = sandbox_match
+        && best.is_none_or(|(best_len, _)| len > best_len)
+    {
+        best = Some((len, project_vcs(&proj_id).unwrap_or(true)));
+    }
+    best.map(|(_, vcs)| vcs)
 }
 
 /// Parses one `Project.Info` object from `/api/project` or a `project.updated` event.
@@ -191,11 +248,15 @@ pub fn parse_project(p: &Value) -> Option<Project> {
     if dir.is_empty() {
         return None;
     }
-    vcs_store()
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .insert(dir.clone(), p["vcs"].as_str().is_some_and(|v| !v.is_empty()));
+    let has_vcs = p["vcs"].as_str().is_some_and(|v| !v.is_empty());
+    record_directory_vcs(&dir, has_vcs);
     let id = str_of(&p["id"]);
+    if !id.is_empty() {
+        project_vcs_store().lock().unwrap_or_else(PoisonError::into_inner).insert(id.clone(), has_vcs);
+        git_store().lock().unwrap_or_else(PoisonError::into_inner).insert(id.clone(), p["vcs"].as_str() == Some("git"));
+        let meta = ProjectMeta { name: p["name"].as_str().map(str::trim).unwrap_or("").to_owned(), start: p["commands"]["start"].as_str().unwrap_or("").to_owned() };
+        meta_store().lock().unwrap_or_else(PoisonError::into_inner).insert(id.clone(), meta);
+    }
     let fallback = Some(crate::path::basename(&dir)).filter(|n| !n.is_empty()).unwrap_or(&dir);
     let name = p["name"].as_str().map(str::trim).filter(|n| !n.is_empty()).unwrap_or(fallback).to_owned();
     if let Some(items) = p["sandboxes"].as_array() {
@@ -211,11 +272,6 @@ pub fn parse_project(p: &Value) -> Option<Project> {
         if !sandboxes.is_empty() {
             set_project_sandboxes(&id, sandboxes);
         }
-    }
-    if !id.is_empty() {
-        git_store().lock().unwrap_or_else(PoisonError::into_inner).insert(id.clone(), p["vcs"].as_str() == Some("git"));
-        let meta = ProjectMeta { name: p["name"].as_str().map(str::trim).unwrap_or("").to_owned(), start: p["commands"]["start"].as_str().unwrap_or("").to_owned() };
-        meta_store().lock().unwrap_or_else(PoisonError::into_inner).insert(id.clone(), meta);
     }
     Some(Project {
         id,

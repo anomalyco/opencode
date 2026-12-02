@@ -724,7 +724,7 @@ pub fn file_viewer(app: &App, p: &Pal, session: &str, directory: &str, path: &st
     let found: Vec<_> = each::<(), _>(app, |c| take(&c.file_viewers, "render")).into_iter().filter(|(_, (_, s, _))| s.extensions.iter().any(|e| e.trim_start_matches('.').eq_ignore_ascii_case(&ext))).collect();
     want_asleep(app, &found, true);
     let (i, (key, spec, f)) = found.into_iter().find(|(i, _)| app.plugins.list[*i].running())?;
-    let abs = if std::path::Path::new(path).is_absolute() { path.to_owned() } else { format!("{}/{path}", directory.trim_end_matches(['/', '\\'])) };
+    let abs = if opencode_kit::path::is_absolute(path) { path.to_owned() } else { format!("{}/{path}", directory.trim_end_matches(['/', '\\'])) };
     let props = map([("path", Data::String(abs.clone())), ("sessionId", Data::String(session.to_owned())), ("directory", Data::String(directory.to_owned()))]);
     let body = render(app, p, i, &format!("file:{}:{abs}", spec.id), &f?, props);
     // `artifact-view.tsx:168`: a `flex min-h-0 flex-1 flex-col` container so the viewer owns its

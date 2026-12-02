@@ -52,23 +52,32 @@ enum SessionRead {
     Read,
 }
 
+type ReadKey = (String, Option<String>);
+
+fn read_key(session: &str, directory: Option<&str>) -> ReadKey {
+    let dir = (session == "global")
+        .then(|| directory.filter(|d| !d.is_empty()).map(str::to_owned))
+        .flatten();
+    (session.to_owned(), dir)
+}
+
 enum ReadEvent {
-    /// Request a session's pending permissions and forms immediately.
-    ReadNow(String),
+    /// Request a session's pending permissions and forms (or global forms for `directory`) immediately.
+    ReadNow { session: String, directory: Option<String> },
     /// Re-fetch a session's pending permissions and forms even when already read on this
     /// connection (e.g. after execution ends, since server interrupt drops pending permissions
     /// without emitting `permission.replied`).
-    Reread(String),
+    Reread { session: String, directory: Option<String> },
     /// Reconcile inactive busy tabs and advance scheduled/retry timers at `now`.
     SyncTabs { tabs: Vec<(usize, String)>, now: f64 },
     /// A `Request::Pending` reply arrived for `session` at `epoch`.
-    Settled { session: String, epoch: u64, failed: bool, now: f64 },
+    Settled { session: String, directory: Option<String>, epoch: u64, failed: bool, now: f64 },
     /// Connection dropped: forget all read marks and pending schedules.
     Reset,
 }
 
 enum ReadEffect {
-    Fetch { session: String, epoch: u64 },
+    Fetch { session: String, directory: Option<String>, epoch: u64 },
     WakeAfter(Duration),
 }
 
@@ -77,7 +86,7 @@ enum ReadEffect {
 /// snapshot never deletes a request that arrived over SSE while the GET was in flight.
 #[derive(Default)]
 pub struct RequestReads {
-    sessions: HashMap<String, SessionRead>,
+    sessions: HashMap<ReadKey, SessionRead>,
     /// Strictly monotonic across reconnects: bumped on every fetch dispatch, SSE request arrival,
     /// and connection reset.
     epoch: u64,
@@ -94,8 +103,16 @@ impl RequestReads {
         self.epoch
     }
 
+    fn is_key_read_or_active(&self, key: &ReadKey) -> bool {
+        matches!(self.sessions.get(key), Some(SessionRead::Read | SessionRead::InFlight { .. } | SessionRead::Retry { .. }))
+    }
+
     fn is_read_or_active(&self, id: &str) -> bool {
-        matches!(self.sessions.get(id), Some(SessionRead::Read | SessionRead::InFlight { .. } | SessionRead::Retry { .. }))
+        self.is_key_read_or_active(&(id.to_owned(), None))
+    }
+
+    fn is_global_read_or_active(&self, directory: Option<&str>) -> bool {
+        self.is_key_read_or_active(&read_key("global", directory))
     }
 
     fn has_timers(&self) -> bool {
@@ -118,83 +135,91 @@ impl RequestReads {
         self.sse_seen.get(request_id).is_some_and(|&ep| ep > fetch_epoch)
     }
 
-    /// True if `Incoming::Pending { session, epoch, .. }` predates a reconnect or a newer fetch.
-    pub(crate) fn is_stale(&self, session: &str, epoch: u64) -> bool {
+    /// True if `Incoming::Pending { session, directory, epoch, .. }` predates a reconnect or a newer fetch.
+    pub(crate) fn is_stale(&self, session: &str, directory: Option<&str>, epoch: u64) -> bool {
         if epoch <= self.reset_epoch {
             return true;
         }
-        matches!(self.sessions.get(session), Some(SessionRead::InFlight { epoch: cur, .. }) if *cur > epoch)
+        let key = read_key(session, directory);
+        matches!(self.sessions.get(&key), Some(SessionRead::InFlight { epoch: cur, .. }) if *cur > epoch)
     }
 
     fn step(&mut self, event: ReadEvent) -> Vec<ReadEffect> {
         match event {
-            ReadEvent::ReadNow(id) => {
-                let attempts = match self.sessions.get(&id) {
+            ReadEvent::ReadNow { session, directory } => {
+                let key = read_key(&session, directory.as_deref());
+                let attempts = match self.sessions.get(&key) {
                     Some(SessionRead::Read | SessionRead::InFlight { .. }) => return Vec::new(),
                     Some(SessionRead::Retry { attempts, .. }) => *attempts,
                     Some(SessionRead::Scheduled { .. }) | None => 0,
                 };
                 let epoch = self.next_epoch();
-                self.sessions.insert(id.clone(), SessionRead::InFlight { epoch, attempts });
-                vec![ReadEffect::Fetch { session: id, epoch }]
+                let (session, directory) = key.clone();
+                self.sessions.insert(key, SessionRead::InFlight { epoch, attempts });
+                vec![ReadEffect::Fetch { session, directory, epoch }]
             }
-            ReadEvent::Reread(id) => {
-                let attempts = match self.sessions.get(&id) {
+            ReadEvent::Reread { session, directory } => {
+                let key = read_key(&session, directory.as_deref());
+                let attempts = match self.sessions.get(&key) {
                     Some(SessionRead::Retry { attempts, .. }) => *attempts,
                     _ => 0,
                 };
                 let epoch = self.next_epoch();
-                self.sessions.insert(id.clone(), SessionRead::InFlight { epoch, attempts });
-                vec![ReadEffect::Fetch { session: id, epoch }]
+                let (session, directory) = key.clone();
+                self.sessions.insert(key, SessionRead::InFlight { epoch, attempts });
+                vec![ReadEffect::Fetch { session, directory, epoch }]
             }
             ReadEvent::SyncTabs { tabs, now } => {
-                self.sessions.retain(|id, state| {
-                    !matches!(state, SessionRead::Scheduled { .. }) || tabs.iter().any(|(_, t)| t == id)
+                self.sessions.retain(|(id, dir), state| {
+                    !matches!(state, SessionRead::Scheduled { .. })
+                        || (dir.is_none() && tabs.iter().any(|(_, t)| t == id))
                 });
                 for (index, id) in tabs {
                     self.sessions
-                        .entry(id)
+                        .entry((id, None))
                         .or_insert(SessionRead::Scheduled { at: now + TAB_DELAY + TAB_STEP * index as f64 });
                 }
                 let mut effects = Vec::new();
                 let mut next: Option<f64> = None;
-                let mut due: Vec<(String, u32)> = Vec::new();
-                for (id, state) in &self.sessions {
+                let mut due: Vec<(ReadKey, u32)> = Vec::new();
+                for (key, state) in &self.sessions {
                     match *state {
-                        SessionRead::Scheduled { at } if at <= now + 1e-9 => due.push((id.clone(), 0)),
-                        SessionRead::Retry { at, attempts } if at <= now + 1e-9 => due.push((id.clone(), attempts)),
+                        SessionRead::Scheduled { at } if at <= now + 1e-9 => due.push((key.clone(), 0)),
+                        SessionRead::Retry { at, attempts } if at <= now + 1e-9 => due.push((key.clone(), attempts)),
                         SessionRead::Scheduled { at } | SessionRead::Retry { at, .. } => {
                             next = Some(next.map_or(at, |m| m.min(at)));
                         }
                         SessionRead::InFlight { .. } | SessionRead::Read => {}
                     }
                 }
-                for (id, attempts) in due {
+                for (key, attempts) in due {
                     let epoch = self.next_epoch();
-                    self.sessions.insert(id.clone(), SessionRead::InFlight { epoch, attempts });
-                    effects.push(ReadEffect::Fetch { session: id, epoch });
+                    let (session, directory) = key.clone();
+                    self.sessions.insert(key, SessionRead::InFlight { epoch, attempts });
+                    effects.push(ReadEffect::Fetch { session, directory, epoch });
                 }
                 if let Some(at) = next {
                     effects.push(ReadEffect::WakeAfter(Duration::from_secs_f64((at - now).max(0.01))));
                 }
                 effects
             }
-            ReadEvent::Settled { session, epoch, failed, now } => {
-                if self.is_stale(&session, epoch) {
+            ReadEvent::Settled { session, directory, epoch, failed, now } => {
+                if self.is_stale(&session, directory.as_deref(), epoch) {
                     return Vec::new();
                 }
-                let attempts = match self.sessions.get(&session) {
+                let key = read_key(&session, directory.as_deref());
+                let attempts = match self.sessions.get(&key) {
                     Some(SessionRead::InFlight { epoch: cur, attempts }) if *cur == epoch => *attempts,
                     Some(SessionRead::InFlight { .. }) => return Vec::new(),
                     _ => 0,
                 };
                 if !failed {
-                    self.sessions.insert(session, SessionRead::Read);
+                    self.sessions.insert(key, SessionRead::Read);
                     return Vec::new();
                 }
                 let next_attempts = attempts.saturating_add(1);
                 let delay = (RETRY_BASE * f64::from(1u32 << next_attempts.saturating_sub(1).min(5))).min(RETRY_MAX);
-                self.sessions.insert(session, SessionRead::Retry { at: now + delay, attempts: next_attempts });
+                self.sessions.insert(key, SessionRead::Retry { at: now + delay, attempts: next_attempts });
                 vec![ReadEffect::WakeAfter(Duration::from_secs_f64(delay))]
             }
             ReadEvent::Reset => {
@@ -209,9 +234,9 @@ impl RequestReads {
 fn apply_effects(s: &mut App, effects: Vec<ReadEffect>, mut tx: Option<&mut Tx>) {
     for effect in effects {
         match effect {
-            ReadEffect::Fetch { session, epoch } => {
+            ReadEffect::Fetch { session, directory, epoch } => {
                 if let Source::Live { requests: Some(r), .. } = &*s.source {
-                    r.send(Request::Pending { session, epoch }).ok();
+                    r.send(Request::Pending { session, directory, epoch }).ok();
                 }
             }
             ReadEffect::WakeAfter(delay) => {
@@ -336,10 +361,31 @@ impl App {
 
     /// Reads `id`'s open permissions and forms, once per connection (retrying transient errors).
     pub(crate) fn read_requests(&mut self, id: &str) {
+        if id == "global" {
+            self.read_global_forms(None);
+            return;
+        }
         if !matches!(&*self.source, Source::Live { requests: Some(_), .. }) || self.request_reads.is_read_or_active(id) {
             return;
         }
-        let effects = self.request_reads.step(ReadEvent::ReadNow(id.to_owned()));
+        let effects = self.request_reads.step(ReadEvent::ReadNow { session: id.to_owned(), directory: None });
+        apply_effects(self, effects, None);
+    }
+
+    /// Reads open global forms (`GET /api/form?location[directory]=…`, `sessionID == "global"`)
+    /// for `directory` once per connection (retrying transient errors;
+    /// `packages/client/src/solid/data.ts:2320-2352`).
+    pub(crate) fn read_global_forms(&mut self, directory: Option<&str>) {
+        let dir = directory.filter(|d| !d.is_empty());
+        if !matches!(&*self.source, Source::Live { requests: Some(_), .. })
+            || self.request_reads.is_global_read_or_active(dir)
+        {
+            return;
+        }
+        let effects = self.request_reads.step(ReadEvent::ReadNow {
+            session: "global".to_owned(),
+            directory: dir.map(str::to_owned),
+        });
         apply_effects(self, effects, None);
     }
 
@@ -349,16 +395,17 @@ impl App {
         if !matches!(&*self.source, Source::Live { requests: Some(_), .. }) {
             return;
         }
-        let effects = self.request_reads.step(ReadEvent::Reread(id.to_owned()));
+        let effects = self.request_reads.step(ReadEvent::Reread { session: id.to_owned(), directory: None });
         apply_effects(self, effects, None);
     }
 
     /// Settles an in-flight `Request::Pending` reply: marks `Read` on success or schedules
     /// exponential-backoff retry on a transient error.
-    pub(crate) fn settle_pending(&mut self, session: &str, epoch: u64, failed: bool, tx: &mut Tx) {
+    pub(crate) fn settle_pending(&mut self, session: &str, directory: Option<&str>, epoch: u64, failed: bool, tx: &mut Tx) {
         let now = *self.clock;
         let effects = self.request_reads.step(ReadEvent::Settled {
             session: session.to_owned(),
+            directory: directory.filter(|d| !d.is_empty()).map(str::to_owned),
             epoch,
             failed,
             now,
@@ -403,6 +450,11 @@ pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
     };
     if let Some(open_id) = active_open.as_deref() {
         s.read_open_requests(open_id);
+        // Sync location-scoped global forms only for open sessions with a known directory
+        // (`packages/app/src/session/requests/model.ts:94-99`).
+        if let Some(dir) = s.session(open_id).map(|i| i.directory.clone()).filter(|d| !d.is_empty()) {
+            s.read_global_forms(Some(&dir));
+        }
     }
     let layout = s.tab_layout();
     // The tab strip (top or side tabs): every session in an inactive tab's family that is running

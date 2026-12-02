@@ -138,12 +138,14 @@ pub(crate) fn sync_catalogs_with(host: &mut dyn ConnectHost, dir: Option<String>
 }
 
 /// Executes the off-thread reads for one catalog sync against `server`.
+/// All four endpoints scope to `dir` via `?location[directory]=…`
+/// (`packages/client/src/solid/data.ts:1067`, `packages/protocol/src/groups/model.ts`).
 pub(crate) fn fetch_read(server: &Server, dir: Option<&str>) -> CatalogRead {
     let q = location_query(dir);
     CatalogRead {
         integrations: server.integrations(dir).ok(),
         providers: server.get(&format!("/api/provider{q}")).ok(),
-        models: server.get("/api/model").ok(),
+        models: server.get(&format!("/api/model{q}")).ok(),
         agents: server.get(&format!("/api/agent{q}")).ok(),
     }
 }
@@ -157,13 +159,13 @@ pub(crate) fn apply_read(host: &mut dyn ConnectHost, dir: Option<&str>, read: Ca
     }
     if let Some(p) = &read.providers {
         host.catalogs_mut().insert_providers(dir, parse_providers(p));
-        host.load_providers(p.get("data").unwrap_or(p));
+        crate::picker_reads::seed(host, crate::PickerList::Providers, dir, p);
     }
     if let Some(m) = &read.models {
-        host.load_models(m.get("data").unwrap_or(m));
+        crate::picker_reads::seed(host, crate::PickerList::Models, dir, m);
     }
     if let Some(agents) = &read.agents {
-        crate::picker_reads::seed_agents(host, dir, agents);
+        crate::picker_reads::seed(host, crate::PickerList::Agents, dir, agents);
     }
     tx.instant();
     crate::catalogs_changed(host, tx);

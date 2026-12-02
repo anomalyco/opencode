@@ -28,6 +28,19 @@ impl PermissionHost for App {
         self.pending.iter().find(|p| p.id() == id).map(|p| p.session().to_owned())
     }
 
+    fn pending_directory(&self, id: &str) -> Option<String> {
+        self.pending
+            .iter()
+            .find(|p| p.id() == id)
+            .and_then(|p| p.directory())
+            .map(str::to_owned)
+            .or_else(|| match &*self.route {
+                Route::Session { id, .. } => self.session(id).map(|s| s.directory.clone()).filter(|d| !d.is_empty()),
+                Route::Draft(_) => Some(self.draft_dir().to_owned()).filter(|d| !d.is_empty()),
+                _ => None,
+            })
+    }
+
     fn permission_asked(&self) -> Option<Pending> {
         session_view::dock::permission::asked(self)
     }

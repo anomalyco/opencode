@@ -92,6 +92,9 @@ pub struct Open {
     pub subtitle: String,
     /// The server's home folder, for `~` (`sync.data.path.home`).
     pub home: String,
+    /// Fixed server location resolved once via `GET /api/location` and reused for every
+    /// `/api/fs/list` call (`packages/app/src/workspaces/selection/dialog.tsx:131-139, 255-278`).
+    location: Option<String>,
     pub tree: Tree,
     pub input: TextEdit,
     pub suggest: Suggest,
@@ -217,6 +220,7 @@ pub fn pick_settling(host: &mut dyn ProjectsHost, server: &ServerKey, title: Str
         conn: conn.clone(),
         title,
         home: String::new(),
+        location: None,
         tree: Tree::Locating { attempt },
         input,
         suggest: Suggest::Closed,
@@ -265,6 +269,7 @@ pub fn open_preview(host: &mut dyn ProjectsHost) {
         title: opencode_i18n::t!("command.project.open").into(),
         subtitle: "Development server".into(),
         home: root.clone(),
+        location: Some(root.clone()),
         tree,
         recent,
         input: TextEdit::new(""),
@@ -294,6 +299,7 @@ pub(crate) fn apply_located(
         if o.tree != (Tree::Locating { attempt }) {
             return;
         }
+        o.location = location.as_deref().map(str::trim).filter(|l| !l.is_empty()).map(str::to_owned);
         let home = home.map(|h| canonical(&h)).unwrap_or_default();
         let start = if home.is_empty() { location.map(|l| canonical(&l)).unwrap_or_default() } else { home.clone() };
         o.home = home;
@@ -314,7 +320,7 @@ pub(crate) fn infer_home(dir: &str) -> String {
 
 /// The tree opens on `root`, which is selected (`navigate`).
 pub fn navigate(host: &mut dyn ProjectsHost, root: String, tx: &mut Tx) {
-    let (conn, root, attempt) = {
+    let (conn, location, root, attempt) = {
         let Some(o) = host.remote_picker_mut().open_mut() else { return };
         let attempt = o.seq.next();
         let root = canonical(&root);
@@ -326,10 +332,10 @@ pub fn navigate(host: &mut dyn ProjectsHost, root: String, tx: &mut Tx) {
             selected: None,
         };
         o.suggest = Suggest::Closed;
-        (o.conn.clone(), root, attempt)
+        (o.conn.clone(), o.location.clone(), root, attempt)
     };
     tx.instant();
-    host.spawn_job(ProjectsJob::Remote { server: conn, request: RemoteRequest::ListDirs { dir: root, attempt } });
+    host.spawn_job(ProjectsJob::Remote { server: conn, request: RemoteRequest::ListDirs { location, dir: root, attempt } });
 }
 
 /// A folder's row: it's selected, and opens or shuts; opening reads it once.
@@ -345,7 +351,7 @@ pub fn toggle(host: &mut dyn ProjectsHost, dir: &str, tx: &mut Tx) {
             if matches!(nodes.get(dir), None | Some(Node::Failed)) {
                 let attempt = o.seq.next();
                 nodes.insert(dir.to_owned(), Node::Loading { attempt });
-                Some((o.conn.clone(), dir.to_owned(), attempt))
+                Some((o.conn.clone(), o.location.clone(), dir.to_owned(), attempt))
             } else {
                 None
             }
@@ -353,20 +359,28 @@ pub fn toggle(host: &mut dyn ProjectsHost, dir: &str, tx: &mut Tx) {
             None
         }
     };
-    if let Some((conn, dir, attempt)) = job {
-        host.spawn_job(ProjectsJob::Remote { server: conn, request: RemoteRequest::ListDirs { dir, attempt } });
+    if let Some((conn, location, dir, attempt)) = job {
+        host.spawn_job(ProjectsJob::Remote { server: conn, request: RemoteRequest::ListDirs { location, dir, attempt } });
     }
 }
 
-pub(crate) fn read_dirs(conn: &Server, dir: &str) -> Option<Vec<Dir>> {
-    let v = conn.get(&format!("/api/fs/list?location%5Bdirectory%5D={}&path={}", percent_encode(dir), percent_encode(dir))).ok()?;
-    let location = v["location"]["directory"].as_str().unwrap_or(dir).to_owned();
+/// Lists subdirectories of `dir` under the fixed server `location` resolved on picker open,
+/// varying only `path` so browsing folders never boots a new Location per directory
+/// (`packages/app/src/workspaces/selection/dialog.tsx:131-139, 255-278`,
+/// `packages/protocol/src/groups/fs.ts:53-66`).
+pub(crate) fn read_dirs(conn: &Server, location: Option<&str>, dir: &str) -> Option<Vec<Dir>> {
+    let url = match location.filter(|l| !l.is_empty()) {
+        Some(loc) => format!("/api/fs/list?location%5Bdirectory%5D={}&path={}", percent_encode(loc), percent_encode(dir)),
+        None => format!("/api/fs/list?path={}", percent_encode(dir)),
+    };
+    let v = conn.get(&url).ok()?;
+    let base = v["location"]["directory"].as_str().or(location).unwrap_or(dir).to_owned();
     let mut dirs: Vec<Dir> = v["data"]
         .as_array()?
         .iter()
         .filter(|e| e["type"].as_str() == Some("directory"))
         .filter_map(|e| {
-            let absolute = absolute_path(e["path"].as_str()?, &location);
+            let absolute = absolute_path(e["path"].as_str()?, &base);
             Some(Dir { name: opencode_kit::path::basename(&absolute).to_owned(), absolute })
         })
         .collect();
@@ -424,9 +438,9 @@ pub fn typed(host: &mut dyn ProjectsHost, tx: &mut Tx) {
         };
         let attempt = o.seq.next();
         o.suggest = Suggest::Searching { attempt, query: absolute };
-        (o.conn.clone(), canonical(&parent), attempt)
+        (o.conn.clone(), o.location.clone(), canonical(&parent), attempt)
     };
-    host.spawn_job(ProjectsJob::Remote { server: job.0, request: RemoteRequest::ListDirs { dir: job.1, attempt: job.2 } });
+    host.spawn_job(ProjectsJob::Remote { server: job.0, request: RemoteRequest::ListDirs { location: job.1, dir: job.2, attempt: job.3 } });
 }
 
 /// `pickerAbsoluteInput`: `~` and `~/…` from home, a rooted path as it is, else from `base`.

@@ -31,9 +31,29 @@ impl ReviewHost for App {
         self.session(sid).map(|s| s.directory.as_str())
     }
 
-    fn session_project_root(&self, sid: &str) -> Option<&str> {
+    fn session_project_root(&self, sid: &str) -> Option<String> {
         let info = self.session(sid)?;
-        Some(self.project_for_session(info).map_or(info.directory.as_str(), |p| p.directory.as_str()))
+        let dir = info.directory.as_str();
+        if let Some(project) = self.project_for_session(info) {
+            if dir.is_empty() {
+                return Some(project.directory.clone());
+            }
+            // Resolve to the session's active worktree root (longest matching worktree containing
+            // `info.directory`), else `project.directory` if it contains `info.directory`, else
+            // `info.directory` (`packages/gui-plugins/src/review/folder-machine.ts`).
+            if let Some(worktree) = self
+                .project_worktrees(&project.id, &project.directory)
+                .into_iter()
+                .filter(|w| opencode_kit::path::contains(w, dir))
+                .max_by_key(|w| opencode_kit::path::trim(w).len())
+            {
+                return Some(worktree);
+            }
+            if opencode_kit::path::contains(&project.directory, dir) {
+                return Some(project.directory.clone());
+            }
+        }
+        Some(info.directory.clone())
     }
 
     fn live_server(&self) -> Option<&Server> {

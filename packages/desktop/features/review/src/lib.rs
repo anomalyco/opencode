@@ -516,10 +516,10 @@ pub trait ReviewHost: opencode_kernel::AppEnv {
 
     /// Working directory of session `sid`, if loaded.
     fn session_directory(&self, sid: &str) -> Option<&str>;
-    /// Project root directory for session `sid` used to resolve untracked folder paths.
-    /// Defaults to [`Self::session_directory`].
-    fn session_project_root(&self, sid: &str) -> Option<&str> {
-        self.session_directory(sid)
+    /// Active worktree or project root directory for session `sid` used to resolve untracked
+    /// folder paths. Defaults to [`Self::session_directory`].
+    fn session_project_root(&self, sid: &str) -> Option<String> {
+        self.session_directory(sid).map(str::to_owned)
     }
 
     /// Live OpenCode server handle when connected, or `None` in fixture mode.

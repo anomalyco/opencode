@@ -33,8 +33,8 @@ pub enum ProjectsJob {
 pub enum RemoteRequest {
     /// `GET /api/location` to infer the server's home and initial directory.
     Locate { attempt: Attempt },
-    /// `GET /api/fs/list` for subdirectories under `dir`.
-    ListDirs { dir: String, attempt: Attempt },
+    /// `GET /api/fs/list` for subdirectories under `dir`, scoped to the picker's fixed server `location`.
+    ListDirs { location: Option<String>, dir: String, attempt: Attempt },
 }
 
 /// Result of a [`ProjectsJob`], applied on the UI thread by [`apply_reply`].
@@ -80,8 +80,8 @@ pub fn execute_remote(srv: &Server, request: RemoteRequest) -> ProjectsReply {
             });
             ProjectsReply::RemoteLocated { attempt, home, location }
         }
-        RemoteRequest::ListDirs { dir, attempt } => {
-            let dirs = remote_picker::read_dirs(srv, &dir);
+        RemoteRequest::ListDirs { location, dir, attempt } => {
+            let dirs = remote_picker::read_dirs(srv, location.as_deref(), &dir);
             ProjectsReply::RemoteDirsListed { dir, attempt, dirs }
         }
     }

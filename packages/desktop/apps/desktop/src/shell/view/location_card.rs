@@ -274,13 +274,16 @@ fn move_menu(s: &App, project: &opencode_kit::model::Project, dir: &str, info: &
     menu
 }
 
-/// Moves session `sid` where `pick` says: the project's root, a new worktree made from `dir`,
-/// or an existing worktree. A failure says so in a toast, or for a worktree it made, in the
-/// recovery dialog.
+/// Moves session `sid` where `pick` says: the project's root, a new worktree made from
+/// `project.canonical` (resolving `dir` via `/api/location` when project metadata isn't loaded,
+/// matching `packages/gui-plugins/src/details/workspace-menu.tsx:343-349`), or an existing
+/// worktree. A failure says so in a toast, or for a worktree it made, in the recovery dialog.
 fn move_session(s: &mut App, sid: &str, dir: &str, project: Option<&str>, root: Option<&str>, pick: &str) {
-    let (sid, dir, project) = (sid.to_owned(), dir.to_owned(), project.unwrap_or_default().to_owned());
+    let (sid, dir) = (sid.to_owned(), dir.to_owned());
+    let project = project.filter(|p| !p.is_empty()).map(str::to_owned);
+    let root = root.filter(|r| !r.is_empty()).map(str::to_owned);
     let target = match pick {
-        "move-local" => root.map(str::to_owned),
+        "move-local" => root.clone(),
         "move-new" => None,
         other => other.strip_prefix("move-to:").map(str::to_owned),
     };
@@ -288,12 +291,28 @@ fn move_session(s: &mut App, sid: &str, dir: &str, project: Option<&str>, root: 
         return;
     }
     s.job(move |srv| {
-        let moved = match target {
-            Some(t) => srv.move_session(&sid, &t).map(|_| None),
-            None => srv.create_worktree(&project, &dir, None).map(Some),
+        let (project_id, moved) = match target {
+            Some(t) => (project.unwrap_or_default(), srv.move_session(&sid, &t).map(|_| None)),
+            None => {
+                let resolved = match (project, root) {
+                    (Some(pid), Some(canonical)) => Ok((pid, canonical)),
+                    (pid, canonical) => srv.resolve_location(&dir).map(|loc| {
+                        let pid = pid.unwrap_or(loc.project_id);
+                        let from = canonical.unwrap_or(loc.canonical);
+                        (pid, from)
+                    }),
+                };
+                match resolved {
+                    Ok((pid, from)) => {
+                        let res = srv.create_worktree(&pid, &from, None).map(Some);
+                        (pid, res)
+                    }
+                    Err(e) => (String::new(), Err(e)),
+                }
+            }
         };
         Box::new(move |s: &mut App, _tx: &mut Tx| match moved {
-            Ok(Some(created)) => super::move_recovery::move_into(s, sid, project, created),
+            Ok(Some(created)) => super::move_recovery::move_into(s, sid, project_id, created),
             Ok(None) => {}
             Err(e) => crate::status_toast::fail(s, t!("plugin.details.move.failed"), e),
         }) as Apply
