@@ -194,5 +194,5 @@
 "experimental.flag.get":{"location":{"directory":"s3"}},
 "config.get":{"location":{"directory":"s3"}},
 "config.shells":{},
-"experimental.config.update":{"shell":"s1"}
+"experimental.config.update":{"shell":"s1","agents":{"title":{"model":"s3"}}}
 }
