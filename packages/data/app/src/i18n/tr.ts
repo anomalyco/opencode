@@ -273,6 +273,8 @@ export const dict = {
     "Oturum maliyeti, OpenCode oturumu başına ortalama maliyettir. Token fiyatları, OpenCode model kataloğundaki liste fiyatlarıdır.",
   "methodology.retentionLabel": "Elde tutma",
   "methodology.retention": "Bir modelin bir haftadaki kullanıcılarından sonraki hafta onu yeniden kullananların payı.",
+  "methodology.benchmarksLabel": "Kıyaslamalar",
+  "methodology.benchmarks": "models.dev kataloğundan yayımlanan puanlar; her görünümde tek bir kıyaslama sürümüyle eşleştirilir.",
   "methodology.citeLabel": "Kaynak gösterme",
   "methodology.cite":
     "Kaynak olarak OpenCode Data (opencode.ai/data) ile sayfanın üst kısmında gösterilen güncelleme zamanını belirtin.",
@@ -367,9 +369,6 @@ export const dict = {
   "share.style.dark": "Koyu",
   "share.style.light": "Açık",
   "share.style.top": "Lider",
-  "share.data": "Veri",
-  "share.data.live": "Canlı veri",
-  "share.data.fixed": "Sabit veri",
   "share.music": "Müzik",
   "share.music.none": "Müzik yok",
   "share.music.mute": "Müziği kapat",

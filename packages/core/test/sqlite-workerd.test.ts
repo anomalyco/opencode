@@ -2,6 +2,8 @@ import { describe, expect, test } from "bun:test"
 import { Effect, Layer } from "effect"
 import { SqlClient } from "effect/sql"
 import { SqlError } from "effect/sql/SqlError"
+import { EffectDrizzleSqlite } from "@opencode/core/database/drizzle"
+import { DatabaseMigration } from "@opencode/core/database/migration"
 import { sqliteLayer } from "@opencode/core/database/sqlite.workerd"
 import type { DurableObjectStorage } from "@opencode/core/database/sqlite.workerd"
 import { makeDurableObjectStorage } from "./fixture/durable-object-storage"
@@ -28,17 +30,22 @@ describe("sqlite.workerd", () => {
   })
 
   test("normalizes ArrayBuffer blob values to Uint8Array", async () => {
-    const rows = await run(
+    const result = await run(
       makeDurableObjectStorage(),
       Effect.gen(function* () {
         const sql = yield* SqlClient.SqlClient
         yield* sql`CREATE TABLE blob (data BLOB NOT NULL)`
         yield* sql`INSERT INTO blob (data) VALUES (${new Uint8Array([1, 2, 3])})`
-        return yield* sql<{ data: Uint8Array }>`SELECT data FROM blob`
+        return {
+          rows: yield* sql<{ data: Uint8Array }>`SELECT data FROM blob`,
+          values: yield* sql`SELECT data FROM blob`.values,
+        }
       }),
     )
-    expect(rows[0].data).toBeInstanceOf(Uint8Array)
-    expect(Array.from(rows[0].data)).toEqual([1, 2, 3])
+    expect(result.rows[0].data).toBeInstanceOf(Uint8Array)
+    expect(Array.from(result.rows[0].data)).toEqual([1, 2, 3])
+    expect(result.values[0][0]).toBeInstanceOf(Uint8Array)
+    expect(Array.from(result.values[0][0] as Uint8Array)).toEqual([1, 2, 3])
   })
 
   test("withTransaction commits on success and rolls back on failure", async () => {
@@ -77,6 +84,58 @@ describe("sqlite.workerd", () => {
     expect(error).toBeInstanceOf(SqlError)
   })
 
+  test("withTransaction propagates COMMIT errors instead of silently succeeding", async () => {
+    const base = makeDurableObjectStorage()
+    const storage: DurableObjectStorage = {
+      ...base,
+      transaction<T>(closure: (txn: { rollback(): void }) => Promise<T>): Promise<T> {
+        return closure({ rollback: () => {} }).then(() => {
+          throw new Error("commit failed: disk full")
+        })
+      },
+    }
+    const error = await run(
+      storage,
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient
+        yield* sql`CREATE TABLE t (value TEXT NOT NULL)`
+        return yield* sql.withTransaction(sql`INSERT INTO t (value) VALUES (${"lost"})`).pipe(Effect.flip)
+      }),
+    )
+    expect(error).toBeInstanceOf(SqlError)
+    expect(String(error.reason.cause)).toContain("commit failed: disk full")
+  })
+
+  test("withTransaction releases its semaphore when txn.rollback() throws after an inner failure", async () => {
+    const base = makeDurableObjectStorage()
+    let failRollback = true
+    const storage: DurableObjectStorage = {
+      ...base,
+      transaction<T>(closure: (txn: { rollback(): void }) => Promise<T>): Promise<T> {
+        if (!failRollback) return base.transaction(closure)
+        return closure({
+          rollback: () => {
+            throw new Error("rollback threw")
+          },
+        })
+      },
+    }
+    const result = await run(
+      storage,
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient
+        yield* sql`CREATE TABLE t (value TEXT NOT NULL)`
+        const failed = yield* sql.withTransaction(Effect.fail("inner-boom")).pipe(Effect.flip)
+        expect(failed).toBe("inner-boom")
+        // A subsequent transaction must still acquire the 1-permit DB semaphore without deadlocking.
+        failRollback = false
+        yield* sql.withTransaction(sql`INSERT INTO t (value) VALUES (${"recovered"})`)
+        return yield* sql<{ value: string }>`SELECT value FROM t`
+      }),
+    )
+    expect(result).toEqual([{ value: "recovered" }])
+  })
+
   test("boots the full database layer with migrations over injected storage", async () => {
     const storage = makeDurableObjectStorage()
     const core = await import("@opencode/core/database/database")
@@ -107,5 +166,49 @@ describe("sqlite.workerd", () => {
         expect(yield* sql`SELECT * FROM _child`).toEqual([])
       }),
     )
+  })
+
+  test("applyOnly defers foreign key enforcement until commit when foreignKeys is false", async () => {
+    const result = await Effect.runPromise(
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient
+        const db = yield* EffectDrizzleSqlite.makeWithDefaults()
+        yield* sql`CREATE TABLE _parent (id TEXT PRIMARY KEY)`
+        yield* sql`CREATE TABLE _child (parent_id TEXT NOT NULL REFERENCES _parent(id))`
+
+        yield* DatabaseMigration.applyOnly(db, [
+          {
+            id: "deferred-ok",
+            foreignKeys: false,
+            statements: ["INSERT INTO _child (parent_id) VALUES ('p1')", "INSERT INTO _parent (id) VALUES ('p1')"],
+          },
+        ])
+
+        const children = yield* sql<{ parent_id: string }>`SELECT parent_id FROM _child`
+        const applied = yield* sql<{ id: string }>`SELECT id FROM migration`
+
+        const dangling = yield* DatabaseMigration.applyOnly(db, [
+          {
+            id: "deferred-dangling",
+            foreignKeys: false,
+            statements: ["INSERT INTO _child (parent_id) VALUES ('missing')"],
+          },
+        ]).pipe(Effect.flip)
+
+        return { children, applied, dangling }
+      }).pipe(
+        Effect.provide(sqliteLayer({ storage: makeDurableObjectStorage() })),
+        Effect.provide(tempGlobalLayer),
+        Effect.scoped,
+      ),
+    )
+
+    expect(result.dangling).toBeInstanceOf(SqlError)
+    if (result.dangling instanceof SqlError) {
+      expect(result.dangling.reason.operation).toBe("transaction")
+      expect(String(result.dangling.reason.cause)).toContain("FOREIGN KEY constraint failed")
+    }
+    expect(result.children).toEqual([{ parent_id: "p1" }])
+    expect(result.applied).toEqual([{ id: "deferred-ok" }])
   })
 })

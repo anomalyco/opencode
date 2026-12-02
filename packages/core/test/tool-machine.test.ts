@@ -15,6 +15,7 @@ import { AbsolutePath } from "@opencode/core/schema"
 import { Session } from "@opencode/core/session"
 import { Tool } from "@opencode/core/tool"
 import { MachineTools } from "@opencode/core/tool/plugin/machine"
+import { Workspace } from "@opencode/core/workspace"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { location } from "./fixture/location"
 import { permissionLayer } from "./lib/permission"
@@ -24,15 +25,21 @@ import { codeModeListings, executeTool, registerToolPlugin, toolIdentity, toolNo
 
 /** Every approval the tools asked for, in order. */
 const assertions: Permission.AssertInput[] = []
-const graph = AppNodeBuilder.build(
-  LayerNode.group([Tool.node, Machines.node, FileAccess.node, FileWrite.node, Permission.node]),
-  [
-    ...toolNodeReplacements(permissionLayer({ assert: (input) => Effect.sync(() => void assertions.push(input)) })),
-    Location.node.replace(
-      Layer.succeed(Location.Service, Location.Service.of(location({ directory: AbsolutePath.make(tmpdir()) }))),
-    ),
-  ],
-)
+const makeGraph = (options?: { readonly environment?: Environment.Interface }) =>
+  AppNodeBuilder.build(
+    LayerNode.group([Environment.node, Tool.node, Machines.node, FileAccess.node, FileWrite.node, Permission.node]),
+    [
+      ...toolNodeReplacements(permissionLayer({ assert: (input) => Effect.sync(() => void assertions.push(input)) })),
+      ...(options?.environment
+        ? [Environment.node.replace(Layer.succeed(Environment.Service, options.environment))]
+        : []),
+      Location.node.replace(
+        Layer.succeed(Location.Service, Location.Service.of(location({ directory: AbsolutePath.make(tmpdir()) }))),
+      ),
+    ],
+  )
+
+const graph = makeGraph()
 const it = testEffect(graph)
 // The file tools read machine paths only while the flag is on where they run.
 const on = testEffect(Layer.succeed(Flag.Overrides, "machines"))
@@ -203,5 +210,32 @@ describe("MachineTools", () => {
       ).toContain("Both paths must be on machines")
       expect(assertions).toEqual([])
     }).pipe(Effect.provide(graph)),
+  )
+
+  on.effect("registers no machine tools inside a workspace sandbox Location", () =>
+    Effect.gen(function* () {
+      const registry = yield* setup("machines")
+      expect(yield* registry.list()).toEqual([])
+      expect(yield* paths(registry)).toEqual([])
+    }).pipe(
+      Effect.provide(
+        makeGraph({
+          environment: Environment.workspace(Workspace.ID.make("wrk_sandbox"), Environment.makeMemoryDriver()),
+        }),
+      ),
+    ),
+  )
+
+  on.effect("still registers machine tools on a bare server Location", () =>
+    Effect.gen(function* () {
+      const registry = yield* setup("machines")
+      expect(yield* paths(registry)).toEqual([
+        "machine.copy",
+        "machine.forward",
+        "machine.list",
+        "machine.move",
+        "machine.unforward",
+      ])
+    }).pipe(Effect.provide(makeGraph({ environment: Environment.bare() }))),
   )
 })

@@ -86,7 +86,6 @@ const runTarget = (target: TargetInput) => {
         () =>
           Effect.gen(function* () {
             yield* runGoldenScenario(input.id, {
-              id: `recorded_${kebab(target.name).replaceAll("-", "_")}_${input.id.replaceAll("-", "_")}`,
               model: target.model,
               prompt: input.prompt,
               maxTokens: input.maxTokens,

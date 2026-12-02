@@ -1,7 +1,8 @@
 import { expect } from "bun:test"
 import { ConfigProvider, Effect } from "effect"
 import { Headers } from "effect/http"
-import { ai, Auth, LLMClient, Message, ReasoningPart, ToolDefinition } from "../../src/effect.js"
+import { ai, LLMClient, Message, ReasoningPart, ToolDefinition } from "../../src/effect.js"
+import { Auth } from "../../src/route.js"
 import { ZAI, ZAICodingPlan } from "../../src/providers.js"
 import { compileRequest } from "../../src/route/client.js"
 import { Endpoint } from "../../src/route/endpoint.js"
@@ -251,10 +252,8 @@ it.effect("ZAI preserves unsigned and signed Messages reasoning", () =>
         messages: [
           Message.user("Hello"),
           Message.assistant([
-            ReasoningPart.make({ type: "reasoning", text: "unsigned" }),
-            ReasoningPart.make({
-              type: "reasoning",
-              text: "signed",
+            ReasoningPart.make("unsigned"),
+            ReasoningPart.make("signed", {
               providerMetadata: { zai: { signature: "opaque" } },
             }),
           ]),

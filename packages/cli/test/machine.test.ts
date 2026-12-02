@@ -11,9 +11,22 @@ import {
   machineReach,
 } from "../src/commands/handlers/machine/common"
 import { Runtime } from "../src/framework/runtime"
-import { parseServerURL, serverURLs } from "../src/services/service-urls"
+import { isLoopback, parseServerURL, serverURLs } from "../src/services/service-urls"
 
 describe("machine reach", () => {
+  test.each([
+    { hostname: "localhost", loopback: true },
+    { hostname: "localhost.", loopback: true },
+    { hostname: "api.localhost.", loopback: true },
+    { hostname: "127.0.0.1", loopback: true },
+    { hostname: "127.example.com", loopback: false },
+    { hostname: "::1", loopback: true },
+    { hostname: "[::1]", loopback: true },
+    { hostname: "example.com", loopback: false },
+  ])("classifies $hostname as loopback: $loopback", ({ hostname, loopback }) => {
+    expect(isLoopback(hostname)).toBe(loopback)
+  })
+
   test("puts reachable addresses first and loopback addresses last, converting http(s) to ws(s)", () => {
     expect(
       machineReach([
@@ -121,11 +134,11 @@ describe("machine output formatting", () => {
   )
 
   test.each([
-    [{ kind: "websocket" }, "websocket"],
-    [{ kind: "iroh" }, "iroh"],
-    [{ kind: "iroh", path: "direct", rtt: 81.6 }, "iroh direct 82ms"],
-    [{ kind: "iroh", path: "relayed", rtt: 123 }, "iroh relayed 123ms"],
-    [{ kind: "iroh", path: "direct", rtt: 0 }, "iroh direct 0ms"],
+    [{ type: "websocket" }, "websocket"],
+    [{ type: "iroh" }, "iroh"],
+    [{ type: "iroh", route: { path: "direct", rtt: 81.6 } }, "iroh direct 82ms"],
+    [{ type: "iroh", route: { path: "relayed", rtt: 123 } }, "iroh relayed 123ms"],
+    [{ type: "iroh", route: { path: "direct", rtt: 0 } }, "iroh direct 0ms"],
   ] satisfies Array<[Extract<MachineStatus, { type: "online" }>["connection"], string]>)(
     "prints connection %j",
     (connection, label) => {

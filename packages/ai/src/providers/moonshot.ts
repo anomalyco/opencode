@@ -109,7 +109,7 @@ export const configure = (input: Config = {}) => {
         sanitizer: "moonshot",
         reasoningField: "reasoning_content",
       },
-      capabilities: { tools: { strict: false }, promptCacheKey: true },
+      capabilities: { tools: { strict: false }, cache: { affinity: true } },
     })
   const messages = (modelID: string | ModelID) =>
     messagesRoute.with(defaults).model<MessagesOptionsInput>({

@@ -1,7 +1,8 @@
 import { expect } from "bun:test"
 import { ConfigProvider, Effect } from "effect"
 import { Headers } from "effect/http"
-import { ai, Auth, LLMClient, Message, ReasoningPart, ToolDefinition } from "../../src/effect.js"
+import { ai, LLMClient, Message, ReasoningPart, ToolDefinition } from "../../src/effect.js"
+import { Auth } from "../../src/route.js"
 import { Moonshot } from "../../src/providers.js"
 import { AnthropicMessages } from "../../src/protocols/anthropic-messages.js"
 import { OpenResponses } from "../../src/protocols/open-responses.js"
@@ -153,10 +154,8 @@ it.effect("Moonshot retains unsigned and signed Messages reasoning and projects 
         messages: [
           Message.user("Hello"),
           Message.assistant([
-            ReasoningPart.make({ type: "reasoning", text: "Unsigned" }),
-            ReasoningPart.make({
-              type: "reasoning",
-              text: "Signed",
+            ReasoningPart.make("Unsigned"),
+            ReasoningPart.make("Signed", {
               providerMetadata: { moonshot: { signature: "opaque-signature" } },
             }),
           ]),

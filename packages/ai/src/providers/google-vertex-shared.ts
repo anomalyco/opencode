@@ -165,8 +165,7 @@ export const oauthSettings = <Options>(
   return {
     accessToken,
     baseURL,
-    headers,
-    http: body === undefined ? undefined : { body },
+    http: { headers, body },
     location,
     project,
     providerOptions,

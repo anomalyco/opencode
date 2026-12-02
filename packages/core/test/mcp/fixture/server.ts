@@ -18,6 +18,8 @@ export interface Spec {
   readonly events?: boolean
   /** Offers no resources. */
   readonly resources?: false
+  /** Sends no instructions. */
+  readonly instructions?: false
 }
 
 export type Era = "modern" | "legacy"
@@ -56,7 +58,7 @@ export function make(spec: Spec, state: State, changed: () => void) {
   const server = new McpServer(
     { name: "fixture", title: "Fixture", version: "1.0.0" },
     {
-      instructions: INSTRUCTIONS,
+      ...(spec.instructions === false ? {} : { instructions: INSTRUCTIONS }),
       capabilities: {
         prompts: {},
         ...(spec.events ? { extensions: { "io.modelcontextprotocol/events": {} } } : {}),

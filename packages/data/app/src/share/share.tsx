@@ -12,11 +12,10 @@ import {
   type ShareOptions,
   type ShareTiming,
 } from "./card"
-import { embedSnippet, embedUrl, packCard } from "./embed"
+import { embedSnippet, embedUrl } from "./embed"
 import { useI18n } from "../context/i18n"
 import { useLanguage } from "../context/language"
 import { translate } from "../i18n"
-import { dataFlag } from "../lib/flag"
 import { route, type Locale } from "../lib/language"
 import { cardLogos, loadShareLogos } from "./logos"
 import { cycleShareOption, designMode, designOnly, setShareOption, shareControls, shareOptions } from "./design"
@@ -59,7 +58,6 @@ function step(direction: 1 | -1) {
  * language.
  */
 export function ShareButton(props: { card: (locale: Locale) => ShareDraft | undefined; label: string }) {
-  if (!dataFlag("share")) return null
   const language = useLanguage()
   const i18n = useI18n()
   let element: HTMLButtonElement | undefined
@@ -126,8 +124,6 @@ export function ShareDialog(props: { updatedAt: string | null; url: string }) {
   let playhead: HTMLElement | undefined
   let audio: HTMLAudioElement | undefined
   const [format, setFormat] = createSignal<"image" | "video" | "embed">("video")
-  // An embed shows the latest data by default; a fixed one keeps today's numbers (share/embed.ts).
-  const [fixed, setFixed] = createSignal(false)
   const [snippet, setSnippet] = createSignal("")
   const [copied, setCopied] = createSignal(false)
   const [notice, setNotice] = createSignal<string>()
@@ -282,7 +278,7 @@ export function ShareDialog(props: { updatedAt: string | null; url: string }) {
     const sound = music()
     return sound ? barTiming(sound.bar, sound.verse, sound.length, sound.beat, spectrum()) : undefined
   })
-  // The code to paste for an embed, rebuilt as its options change; a fixed one packs the card into its fragment.
+  // The code to paste for an embed, rebuilt as its options change.
   createEffect(() => {
     const value = card()
     const opts = options()
@@ -293,15 +289,7 @@ export function ShareDialog(props: { updatedAt: string | null; url: string }) {
       value,
       opts,
     )
-    const done = (address: URL) => setSnippet(embedSnippet(address.toString(), value.title, opts.size))
-    if (!fixed()) return done(url)
-    let current = true
-    onCleanup(() => (current = false))
-    void packCard(value).then((packed) => {
-      if (!current) return
-      url.hash = `card=${packed}`
-      done(url)
-    })
+    setSnippet(embedSnippet(url.toString(), value.title, opts.size))
   })
   let video: { key: string; file: Promise<File> } | undefined
   // The video being rendered, to stop when Cancel is pressed or the editor closes.
@@ -468,7 +456,6 @@ export function ShareDialog(props: { updatedAt: string | null; url: string }) {
   // muted: the track still changes, ready for unmuting. Playing from the start again, as each opening does.
   const shuffle = () =>
     batch(() => {
-      setFixed(pick([false, true] as const))
       setShareOption("layout", pick(layouts).value)
       setShareOption("size", pick(sizes.filter((item) => item.value !== "16:9")).value)
       setShareOption("theme", pick(["dark", "light", "leader"] as const))
@@ -493,7 +480,6 @@ export function ShareDialog(props: { updatedAt: string | null; url: string }) {
       theme: options().theme,
       track: track(),
       muted: muted(),
-      fixed: fixed(),
     }),
     undefined,
     { equals: (a, b) => JSON.stringify(a) === JSON.stringify(b) },
@@ -537,7 +523,6 @@ export function ShareDialog(props: { updatedAt: string | null; url: string }) {
       setShareOption("theme", saved.theme)
       setTrack(saved.track)
       setMuted(saved.muted)
-      setFixed(saved.fixed)
     })
     return true
   }
@@ -557,7 +542,6 @@ export function ShareDialog(props: { updatedAt: string | null; url: string }) {
       setShareOption("theme", target.theme)
       setTrack(target.track)
       setMuted(target.muted)
-      setFixed(target.fixed)
     })
   }
 
@@ -862,30 +846,6 @@ export function ShareDialog(props: { updatedAt: string | null; url: string }) {
                   }))}
                   onSelect={(item) => setShareOption("theme", item)}
                 />
-                <Show when={format() === "embed"}>
-                  <Dropdown
-                    id="data"
-                    roll={rolls()}
-                    rollDelay={315}
-                    label={i18n.t("share.data")}
-                    open={menu()}
-                    onOpen={setMenu}
-                    value={fixed() ? "fixed" : "live"}
-                    options={[
-                      {
-                        value: "live" as const,
-                        label: i18n.t("share.data.live"),
-                        icon: <DataGlyph fixed={false} />,
-                      },
-                      {
-                        value: "fixed" as const,
-                        label: i18n.t("share.data.fixed"),
-                        icon: <DataGlyph fixed />,
-                      },
-                    ]}
-                    onSelect={(item) => setFixed(item === "fixed")}
-                  />
-                </Show>
                 <Show when={format() === "video"}>
                   <div data-slot="music-tool" role="group" aria-label={i18n.t("share.music")}>
                     <span data-slot="sheet-label">{i18n.t("share.music")}</span>
@@ -1264,7 +1224,7 @@ function parseSettings(raw: string | null) {
   const theme = one("theme", ["dark", "light", "leader"] as const)
   const track = one("track", ["none", ...shareTracks.map((entry) => entry.id)])
   if (!format || !lead || !chart || !layout || !size || !theme || !track) return undefined
-  return { format, lead, chart, layout, size, theme, track, muted: item.muted === true, fixed: item.fixed === true }
+  return { format, lead, chart, layout, size, theme, track, muted: item.muted === true }
 }
 
 function pick<T>(items: readonly T[]) {
@@ -1501,27 +1461,6 @@ function MusicCover(props: { cover?: string; state?: "playing" | "paused" }) {
         </i>
       )}
     </Show>
-  )
-}
-
-// The embed's data: a broadcast for live, a padlock for fixed.
-function DataGlyph(props: { fixed: boolean }) {
-  return (
-    <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
-      <g fill="none" stroke="currentColor" stroke-width="1.5">
-        <Show
-          when={props.fixed}
-          fallback={
-            <>
-              <circle cx="8" cy="8" r="1.5" fill="currentColor" stroke="none" />
-              <path d="M5.25 5a4 4 0 0 0 0 6M10.75 5a4 4 0 0 1 0 6M3.25 3a6.75 6.75 0 0 0 0 10M12.75 3a6.75 6.75 0 0 1 0 10" />
-            </>
-          }
-        >
-          <path d="M3.75 7.25h8.5v6.5h-8.5zM5.5 7.25V5a2.5 2.5 0 0 1 5 0v2.25" />
-        </Show>
-      </g>
-    </svg>
   )
 }
 

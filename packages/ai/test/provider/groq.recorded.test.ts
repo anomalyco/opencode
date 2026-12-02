@@ -1,10 +1,11 @@
 import { configure } from "@opencode/ai/providers/groq"
 import { describe, expect } from "bun:test"
 import { Effect } from "effect"
-import { ai, LLMEvent, LLMResponse, Message, ToolChoice, ToolDefinition } from "../../src/effect.js"
-import { LLMClient } from "../../src/route.js"
+import { ai, LLMEvent, Message, ToolDefinition } from "../../src/effect.js"
+import { LLMResponse } from "../../src/schema/index.js"
 import { compileRequest } from "../../src/route/client.js"
 import { recordedTests } from "../recorded-test.js"
+import { generateResponse } from "../lib/response.js"
 
 const apiKey = process.env.GROQ_API_KEY ?? "fixture"
 const recorded = recordedTests({
@@ -56,7 +57,7 @@ describe("Groq recorded", () => {
         expect(compiled.body.store).toBeUndefined()
         expect(compiled.body.reasoning_format).toBeUndefined()
 
-        const response = yield* LLMClient.generate(request)
+        const response = yield* generateResponse(request)
         expect(response.text.toLowerCase().trim()).toBe("hello")
         expect(response.reasoning).toBe("")
         expect(response.events.some(LLMEvent.is.textDelta)).toBe(true)
@@ -105,8 +106,8 @@ describe("Groq recorded", () => {
           expect(compiled.body.tools[0].function.strict).toBeUndefined()
           if (!item.reasoning) expect(compiled.body.parallel_tool_calls).toBe(true)
 
-          const first = yield* LLMClient.generate(request)
-          expect(first.finishReason.normalized).toBe("tool-calls")
+          const first = yield* generateResponse(request)
+          expect(first.finish.reason).toBe("tool-calls")
           expect(first.toolCalls).toHaveLength(item.cities.length)
           expect(new Set(first.toolCalls.map((call) => call.id)).size).toBe(item.cities.length)
           expect(first.toolCalls.map((call) => call.input)).toEqual(
@@ -121,7 +122,7 @@ describe("Groq recorded", () => {
 
           const followUp = {
             ...request,
-            toolChoice: ToolChoice.make("none"),
+            toolChoice: { type: "none" },
             messages: [
               ...request.messages,
               first.message,
@@ -138,8 +139,8 @@ describe("Groq recorded", () => {
           }
           expect(replay.body.reasoning_format).toBe(item.reasoning ? undefined : "parsed")
 
-          const second = yield* LLMClient.generate(followUp)
-          expect(second.finishReason.normalized).toBe("stop")
+          const second = yield* generateResponse(followUp)
+          expect(second.finish.reason).toBe("stop")
           expect(second.toolCalls).toHaveLength(0)
           expect(second.text.toLowerCase()).toContain("sunny")
           item.cities.forEach((city) => expect(second.text).toContain(city))
@@ -167,7 +168,7 @@ describe("Groq recorded", () => {
         expect(compiled.body).toMatchObject({ reasoning_format: "parsed", reasoning_effort: "default" })
         expect(compiled.body.include_reasoning).toBeUndefined()
 
-        const response = yield* LLMClient.generate(request)
+        const response = yield* generateResponse(request)
         expect(response.text.replaceAll(",", "").trim()).toBe("37887")
         expect(response.text).not.toContain("<think>")
         expect(response.reasoning.length).toBeGreaterThan(0)

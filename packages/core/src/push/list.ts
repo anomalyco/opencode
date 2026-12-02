@@ -80,18 +80,24 @@ const decodeStored = Schema.decodeUnknownOption(Stored)
 const decodeSettings = Schema.decodeUnknownOption(Push.Settings)
 const decodeBell = Schema.decodeUnknownOption(Push.Bell)
 
-/** The production and dev notification relays, the only origins a phone's callback URL may be on. */
+/** The production and dev notification relays, the origins a phone's callback URL may be on by default. */
 export const relays = ["https://opencode-notify-relay.anomalyco.workers.dev", "https://notify.dev.opencode.ai"]
+
+export const Options = Schema.Struct({
+  /** More relay origins to allow, for phone apps that run their own relay. Never read from project config. */
+  relays: Schema.optional(Schema.Array(Schema.String)),
+})
+export type Options = typeof Options.Type
 
 // The token is base64url, the only characters the relay routes.
 const notifyPath = /^\/v2\/notify\/[A-Za-z0-9_-]+$/
 
-const validURL = (callbackURL: string) => {
+const validURL = (callbackURL: string, allowed: ReadonlyArray<string>) => {
   const url = URL.parse(callbackURL)
   if (!url || url.href !== callbackURL) return false
   if (url.protocol !== "https:") return false
   if (url.username || url.password || url.search || url.hash) return false
-  if (!relays.includes(url.origin)) return false
+  if (!allowed.includes(url.origin)) return false
   return notifyPath.test(url.pathname)
 }
 
@@ -115,25 +121,17 @@ export const toDevice = (stored: Stored): Push.Device => ({
   time: { created: stored.createdAt, updated: stored.updatedAt },
 })
 
-const layer = Layer.effect(
-  Service,
+const make = (options?: Options) =>
   Effect.gen(function* () {
     const kv = yield* KV.Service
     const bus = yield* Bus.Service
     const lock = Semaphore.makeUnsafe(1)
+    // Compared as origins, so an entry written with a trailing slash still matches.
+    const allowed = [...relays, ...(options?.relays ?? []).flatMap((relay) => URL.parse(relay)?.origin ?? [])]
 
     const changed = bus.publish(Push.Event.Updated, {}, { global: true }).pipe(Effect.asVoid)
 
-    const scan = Effect.fn("PushList.scan")(function* (prefix: string) {
-      const entries: KV.Entry[] = []
-      let after: string | undefined
-      while (true) {
-        const page = yield* kv.scan({ prefix, after, limit: 1000 })
-        entries.push(...page.entries)
-        if (!page.next) return entries
-        after = page.next
-      }
-    })
+    const scan = Effect.fn("PushList.scan")((prefix: string) => KV.scanAll(kv, prefix, 1000))
 
     const readDevice = Effect.fn("PushList.readDevice")(function* (id: Push.DeviceID) {
       return decodeStored(yield* kv.get(deviceKey(id)))
@@ -182,7 +180,7 @@ const layer = Layer.effect(
 
     const register = Effect.fn("PushList.register")(function* (id: Push.DeviceID, input: Push.Register) {
       const now = yield* Clock.currentTimeMillis
-      if (!validURL(input.callbackURL))
+      if (!validURL(input.callbackURL, allowed))
         return yield* new InvalidError({ reason: "callbackURL must be a /v2/notify/ URL on a notification relay" })
       if (input.expiresAt <= now) return yield* new InvalidError({ reason: "expiresAt must be in the future" })
 
@@ -374,7 +372,10 @@ const layer = Layer.effect(
       info: () => lock.withPermit(info()),
       targets: () => lock.withPermit(targets()),
     })
-  }),
-)
+  })
 
-export const node = makeGlobalNode({ service: Service, layer, deps: [Bus.node, KV.node] })
+export function configured(options?: Options) {
+  return makeGlobalNode({ service: Service, layer: Layer.effect(Service, make(options)), deps: [Bus.node, KV.node] })
+}
+
+export const node = configured()

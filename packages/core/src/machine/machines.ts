@@ -1,5 +1,6 @@
 export * as Machines from "./machines.js"
 
+import { Info, type InviteReach, Status } from "@opencode/schema/machine"
 import { makeGlobalNode } from "@opencode/util/effect/app-node"
 import { createHash, randomBytes } from "node:crypto"
 import { eq } from "drizzle-orm"
@@ -23,26 +24,7 @@ export const Name = Schema.String.check(
   Schema.makeFilter((name) => name !== Environment.localID, { expected: "a name other than local" }),
 )
 
-export const Status = Schema.Union([
-  /** Added, and no worker has joined it yet. */
-  Schema.Struct({ type: Schema.Literal("unpaired") }),
-  /** Joined, and no worker is connected. */
-  Schema.Struct({ type: Schema.Literal("offline") }),
-  Schema.Struct({
-    type: Schema.Literal("online"),
-    os: Schema.String,
-    arch: Schema.String,
-    connection: Schema.optionalKey(Machine.ConnectionInfo),
-  }),
-  /** The worker's last connection was refused, and none has been served since. */
-  Schema.Struct({ type: Schema.Literal("incompatible"), reason: Machine.Refusal }),
-])
-export type Status = typeof Status.Type
-
-export class Info extends Schema.Class<Info>("Machines.Info")({
-  id: Environment.ID,
-  status: Status,
-}) {}
+export { Info, Status }
 
 export class NotFound extends Schema.TaggedError<NotFound>()("Machines.NotFound", {
   machine: Environment.ID,
@@ -90,7 +72,7 @@ export class UnknownKey extends Schema.TaggedError<UnknownKey>()("Machines.Unkno
 }
 
 export interface InviteOptions {
-  readonly reach: ReadonlyArray<Join.Reach>
+  readonly reach: ReadonlyArray<InviteReach>
   /** Pairs the machine again, replacing the key its current worker holds. */
   readonly replace?: boolean
 }
@@ -160,6 +142,8 @@ const SECRET_BYTES = 32
 const KEY_BYTES = 32
 /** How long a printed join string stays good. */
 const INVITE_TTL = 5 * 60 * 1000
+/** How long removing a machine waits for the machine that stays to close their link: the removal is already done. */
+const PEER_CLOSE_WAIT = "5 seconds"
 /** Where a pending join string waits in KV, one entry per machine: `machine.invite:<id>`. */
 const INVITE_PREFIX = "machine.invite:"
 const inviteKey = (id: Environment.ID) => `${INVITE_PREFIX}${id}`
@@ -321,7 +305,7 @@ const layer = Layer.effect(
         return id
       }),
       remove: Effect.fn("Machines.remove")(function* (id) {
-        return yield* locks.withLock(id)(
+        const removed = yield* locks.withLock(id)(
           Effect.gen(function* () {
             const machine = instances.get(id)
             if (!machine) return false
@@ -332,14 +316,33 @@ const layer = Layer.effect(
             instances.delete(id)
             machine.close(new NotFound({ machine: id }))
             yield* inviteLocks.withLock(id)(kv.remove(inviteKey(id)))
+            forwards.forEach((forward, key) => {
+              if (forward.from === machine || forward.to === machine) forwards.delete(key)
+            })
             return true
           }).pipe(Effect.uninterruptible),
         )
+        if (!removed) return false
+        // A peer link outlives the home's connection to either worker, so the machine that stays closes it: the removed
+        // worker keeps no way into it, and the forwards and transfers on the link end with it.
+        const closing = [...links].flatMap(([pair, link]) => {
+          const ends = pair.split(" ")
+          if (!ends.includes(id)) return []
+          links.delete(pair)
+          return ends.flatMap((end) => {
+            const other = end === id ? undefined : instances.get(Environment.ID.make(end))
+            return other
+              ? [other.peer({ type: "peer-close", link }).pipe(Effect.timeout(PEER_CLOSE_WAIT), Effect.ignore)]
+              : []
+          })
+        })
+        yield* Effect.all(closing, { concurrency: "unbounded", discard: true })
+        return true
       }),
       list: Effect.fn("Machines.list")(function* () {
         return [...instances]
           .sort(([left], [right]) => left.localeCompare(right))
-          .map(([id, machine]) => new Info({ id, status: status(id, machine.status()) }))
+          .map(([id, machine]) => ({ id, status: status(id, machine.status()) }))
       }),
       get: Effect.fn("Machines.get")(function* (id) {
         const machine = instances.get(id)

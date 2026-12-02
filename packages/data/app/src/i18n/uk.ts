@@ -272,6 +272,8 @@ export const dict = {
     "Вартість сеансу — це середня вартість за сеанс OpenCode. Ціни токенів — офіційні ціни з каталогу моделей OpenCode.",
   "methodology.retentionLabel": "Утримання",
   "methodology.retention": "Частка користувачів моделі за тиждень, які знову користуються нею наступного тижня.",
+  "methodology.benchmarksLabel": "Бенчмарки",
+  "methodology.benchmarks": "Опубліковані результати з каталогу models.dev, узгоджені з однією версією бенчмарку для кожного подання.",
   "methodology.citeLabel": "Цитування",
   "methodology.cite":
     "Під час цитування вказуйте OpenCode Data (opencode.ai/data) і час оновлення, показаний угорі сторінки.",
@@ -371,9 +373,6 @@ export const dict = {
   "share.style.dark": "Темний",
   "share.style.light": "Світлий",
   "share.style.top": "Лідер",
-  "share.data": "Дані",
-  "share.data.live": "Живі дані",
-  "share.data.fixed": "Фіксовані дані",
   "share.music": "Музика",
   "share.music.none": "Без музики",
   "share.music.mute": "Вимкнути музику",

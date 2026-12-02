@@ -96,9 +96,11 @@ export type ProviderCatalogSnapshot = {
   /** The Console workspace providers had not loaded when the wait ran out. */
   readonly pending: boolean
   readonly hasModels: boolean
+  /** The provider's model to select right after sign-in instead of opening the models step. */
+  readonly signInModel?: ModelChoice
 }
 
-export type ModelChoice = { readonly providerID: string; readonly modelID: string }
+export type ModelChoice = { readonly providerID: string; readonly modelID: string; readonly variant?: string }
 
 export type ProviderDialogEvent =
   | {
@@ -343,6 +345,9 @@ export type ProviderDialogBody =
   | { readonly kind: "claude"; readonly checking: boolean; readonly canCheck: boolean; readonly timedOut: boolean }
   | { readonly kind: "no-models"; readonly catalogPending: boolean; readonly refreshing: boolean }
   | { readonly kind: "console-sign-in"; readonly copy: "idle" | "copied" | "failed" }
+  /** OpenCode's first screen: the account sign-in, with its API key as the way out. Values are method indexes. */
+  | { readonly kind: "console-start"; readonly signIn: number; readonly apiKey: number | undefined }
+  | { readonly kind: "console-key"; readonly signIn: number | undefined }
   | { readonly kind: ProviderConnectScreen }
 
 export function selectProviderDialogView(state: ProviderDialogState) {
@@ -425,6 +430,15 @@ function selectBody(
 
   if (step.kind === "no-models")
     return { kind: "no-models", catalogPending: step.catalogPending, refreshing: connect.status === "refreshing" }
+
+  if (state.provider === CONSOLE_INTEGRATION && (connect.screen === "methods" || connect.screen === "key")) {
+    const signIn = connect.methods.findIndex((method) => method.type === "oauth")
+    const apiKey = connect.methods.findIndex((method) => method.type === "key")
+
+    if (connect.screen === "key") return { kind: "console-key", signIn: signIn < 0 ? undefined : signIn }
+
+    if (signIn >= 0) return { kind: "console-start", signIn, apiKey: apiKey < 0 ? undefined : apiKey }
+  }
 
   if (state.provider === CONSOLE_INTEGRATION && connect.screen === "browser") {
     const copy = step.copy?.attemptID === connect.authorization?.attemptID ? step.copy : undefined
@@ -739,6 +753,17 @@ function connectTransition(
     return {
       state: { ...notified, step: { kind: "no-models", returnTo, catalogPending: true, connect: result.state } },
       effects: reveal,
+    }
+
+  if (catalog?.signInModel)
+    return {
+      state: { ...notified, completed: true, closed: true },
+      effects: [
+        ...reveal,
+        { type: "toast.connected", provider: state.provider },
+        { type: "dialog.close" },
+        { type: "model.apply", selection: catalog.signInModel },
+      ],
     }
 
   const finished = finish(notified, !!catalog?.hasModels, result.state, returnTo)

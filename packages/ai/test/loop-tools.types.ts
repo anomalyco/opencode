@@ -24,7 +24,7 @@ const weather = tool({
   name: "weather",
   description: "Get weather.",
   input: Schema.Struct({ city: Schema.String }),
-  success: Schema.Struct({ forecast: Schema.String }),
+  output: Schema.Struct({ forecast: Schema.String }),
   execute: (input) => Effect.succeed({ forecast: input.city }),
 })
 
@@ -32,7 +32,7 @@ const shout = tool({
   name: "shout",
   description: "Shout text.",
   input: Schema.String,
-  success: Schema.String,
+  output: Schema.String,
   execute: (input) => Effect.succeed(input.toUpperCase()),
 })
 
@@ -40,7 +40,7 @@ const schemaOnly = tool({
   name: "schemaOnly",
   description: "Get weather.",
   input: Schema.Struct({ city: Schema.String }),
-  success: Schema.Struct({ forecast: Schema.String }),
+  output: Schema.Struct({ forecast: Schema.String }),
 })
 
 AI.ai.loop({ model, prompt: "Add 2 and 3.", tools: [add] })

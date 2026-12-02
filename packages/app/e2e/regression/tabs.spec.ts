@@ -2623,6 +2623,58 @@ test("the inbox lists archived sessions in a collapsed section and pins sessions
   await expect(recent).toHaveText([/Active inbox session/, /Older inbox session/])
 })
 
+test("opening an archived session peeks it under collapsed Archived instead of lifting it to the top", async ({
+  page,
+}) => {
+  await page.clock.install({ time: T0 + 41 * 60_000 })
+  await openSession(page, {
+    name: "ArchivedPeek",
+    sessions: [
+      {
+        id: "ses_peek_archived_selected",
+        title: "Selected archived session",
+        time: { created: T0 - 100, updated: T0 - 50, idle: T0 - 50, viewed: T0 - 50, archived: T0 + 10 },
+      },
+      { id: "ses_peek_active", title: "Active inbox session", time: { created: T0, updated: T0, idle: T0, viewed: T0 } },
+      {
+        id: "ses_peek_archived_other",
+        title: "Other archived session",
+        time: { created: T0 - 200, updated: T0 - 150, idle: T0 - 150, viewed: T0 - 150, archived: T0 + 20 },
+      },
+    ],
+    seed: {
+      settings: { appearance: { tabLayout: "inbox" } },
+      tabs: [],
+      storage: { "opencode.global.dat:sidebar.inbox": { workingExpanded: true, archivedExpanded: false } },
+    },
+  })
+
+  const inbox = page.locator('[data-slot="sidebar-inbox"]')
+  const rows = inbox.locator('[data-slot="sidebar-inbox-item"]')
+  const archivedGroup = inbox.getByRole("group", { name: "Archived", exact: true })
+  const archivedToggle = archivedGroup.getByRole("button", { name: "Archived", exact: true })
+  const archivedRows = archivedGroup.locator('[data-slot="sidebar-inbox-item"]')
+
+  await expect(archivedToggle).toHaveAttribute("aria-expanded", "false")
+  await expect(rows).toHaveText([/Active inbox session/, /Selected archived session/])
+  await expect(archivedRows).toHaveText([/Selected archived session/])
+  await expect(archivedRows.first()).toHaveAttribute("data-state", "active")
+
+  await archivedToggle.click()
+  await expect(archivedToggle).toHaveAttribute("aria-expanded", "true")
+  await expect(archivedRows).toHaveText([/Other archived session/, /Selected archived session/])
+  await expect(archivedRows.filter({ hasText: "Selected archived session" })).toHaveAttribute("data-state", "active")
+
+  await archivedToggle.click()
+  await expect(archivedToggle).toHaveAttribute("aria-expanded", "false")
+  await expect(archivedRows).toHaveText([/Selected archived session/])
+  await expect(archivedRows.first()).toHaveAttribute("data-state", "active")
+
+  await rows.filter({ hasText: "Active inbox session" }).click()
+  await expect(archivedRows).toHaveCount(0)
+  await expect(rows).toHaveText([/Active inbox session/])
+})
+
 test("an archived session that asks a question joins Needs attention and goes back to Archived once answered", async ({
   page,
 }) => {

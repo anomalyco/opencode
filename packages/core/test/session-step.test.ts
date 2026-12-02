@@ -88,7 +88,7 @@ for (const fixture of [
       yield* llm.push(
         TestLLM.complete(
           {
-            reason: { normalized: fixture.finish },
+            reason: fixture.finish,
             usage: {
               inputTokens: 15,
               outputTokens: 6,
@@ -199,7 +199,7 @@ it.effect("records the cost the endpoint reports instead of the catalog price", 
     )
     yield* llm.push(
       TestLLM.complete({
-        reason: { normalized: "stop" },
+        reason: "stop",
         usage: { inputTokens: 10, outputTokens: 4, nonCachedInputTokens: 10, cost: 0 },
       }),
     )
@@ -271,7 +271,7 @@ const stopTwoTools = (how: {
     )
     yield* llm.push(
       TestLLM.complete(
-        { reason: { normalized: "tool-calls" }, usage: { inputTokens: 1, outputTokens: 1 } },
+        { reason: "tool-calls", usage: { inputTokens: 1, outputTokens: 1 } },
         LLMEvent.toolCall({ id: "call-cooperative", name: "test", input: {} }),
         LLMEvent.toolCall({ id: "call-stuck", name: "test", input: {} }),
       ),

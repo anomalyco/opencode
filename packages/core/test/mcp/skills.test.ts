@@ -1,8 +1,10 @@
 import { describe, expect, test } from "bun:test"
 import { Mcp } from "@opencode/core/mcp/index"
 import type { McpClient } from "@opencode/core/mcp/client"
+import { PermissionPolicy } from "@opencode/core/permission/policy"
 import { McpSkillPlugin } from "@opencode/core/plugin/mcp-skill"
 import { Skill } from "@opencode/core/skill"
+import { Agent } from "@opencode/schema/agent"
 import { Effect, Layer } from "effect"
 import { testEffect } from "../lib/effect"
 import { serve } from "./fixture/http"
@@ -91,7 +93,7 @@ describe("MCP skills", () => {
       }),
     )
 
-  it.live("resolve a skill the server confirms by URI, ask once per version, and refuse files that changed", () =>
+  it.live("resolve a skill the server confirms by URI, allow it by default, and refuse files that changed", () =>
     Effect.gen(function* () {
       const server = yield* serve({ era: "modern", skills: true })
       const place = yield* (yield* world).open({ servers: { team: remote(server.url) } })
@@ -108,6 +110,20 @@ describe("MCP skills", () => {
 
       const approval = yield* place.skills.approval(deploy)
       expect(approval.resources).toEqual([deploy, expect.stringMatching(/^team:deploy@sha256:[0-9a-f]{64}$/)])
+      const defaults = Agent.Info.default(Agent.ID.make("build")).permissions
+      expect(PermissionPolicy.evaluateAll(PermissionPolicy.fromRules(defaults), "skill", approval.resources)).toBe(
+        "allow",
+      )
+      const askVersioned = PermissionPolicy.fromRules(defaults, [
+        { action: "skill", resource: "*@sha256:*", effect: "ask" },
+      ])
+      expect(PermissionPolicy.evaluateAll(askVersioned, "skill", approval.resources)).toBe("ask")
+      const saved = PermissionPolicy.fromRules(
+        approval.save.map((resource) => ({ action: "skill", resource, effect: "allow" as const })),
+      )
+      expect(
+        PermissionPolicy.evaluateAll(PermissionPolicy.fallback(askVersioned, saved), "skill", approval.resources),
+      ).toBe("allow")
 
       // Verified files are kept by digest, so loading again reads nothing.
       const reads = () => server.seen.methods.filter((method) => method === "resources/read").length

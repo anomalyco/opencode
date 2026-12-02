@@ -45,7 +45,7 @@ ai.compact(request, { mechanism: "other" })
 for (const selected of [
   model,
   OpenAI.model("fixture", {}),
-  model.route.with({ headers: { fixture: "test" } }).model({ id: "fixture" }),
+  model.route.with({ http: { headers: { fixture: "test" } } }).model({ id: "fixture" }),
   LanguageModel.make(LanguageModel.input(model)),
   LanguageModel.update(model, { options: { maxTokens: 100 } }),
 ]) {

@@ -536,7 +536,7 @@ test("binary failure emits no success event", async () => {
 test("step start waits for the pending start snapshot", async () => {
   const snapshot = Effect.runSync(Deferred.make<Snapshot.ID | undefined>())
   const { published, publisher } = capture("anthropic", { pendingSnapshot: Deferred.await(snapshot) })
-  const started = Effect.runFork(publisher.publish(LLMEvent.stepStart({ index: 0 })))
+  const started = Effect.runFork(publisher.startAssistant())
   await Effect.runPromise(Effect.yieldNow)
   expect(published).toEqual([])
 
@@ -547,10 +547,10 @@ test("step start waits for the pending start snapshot", async () => {
   ])
 })
 
-test("step finish records settlement without publishing step ended", async () => {
+test("finish records settlement without publishing step ended", async () => {
   const { published, publisher } = capture()
-  await Effect.runPromise(publisher.publish(LLMEvent.stepStart({ index: 0 })))
-  await Effect.runPromise(publisher.publish(LLMEvent.stepFinish({ index: 0, reason: { normalized: "stop" } })))
+  await Effect.runPromise(publisher.startAssistant())
+  await Effect.runPromise(publisher.publish(LLMEvent.finish({ reason: "stop" })))
 
   expect(published.map((event) => event.type)).toEqual(["session.step.started.1"])
   expect(publisher.record().finish).toMatchObject({ finish: "stop" })
@@ -558,12 +558,12 @@ test("step finish records settlement without publishing step ended", async () =>
 
 test("content-filter finish retains failure evidence until step closeout", async () => {
   const { published, publisher } = capture()
-  await Effect.runPromise(publisher.publish(LLMEvent.stepStart({ index: 0 })))
+  await Effect.runPromise(publisher.startAssistant())
   await Effect.runPromise(
     publisher.publish(
-      LLMEvent.stepFinish({
-        index: 0,
-        reason: { normalized: "content-filter", raw: "refusal" },
+      LLMEvent.finish({
+        reason: "content-filter",
+        raw: "refusal",
         providerMetadata: {
           anthropic: {
             stopDetails: { type: "refusal", category: "safety", explanation: "Blocked" },
@@ -617,10 +617,9 @@ test("content-filter finish preserves partial streamed text and never ends the s
   await Effect.runPromise(
     Effect.forEach(
       [
-        LLMEvent.stepStart({ index: 0 }),
         LLMEvent.textStart({ id: "text" }),
         LLMEvent.textDelta({ id: "text", text: "Partial" }),
-        LLMEvent.stepFinish({ index: 0, reason: { normalized: "content-filter" } }),
+        LLMEvent.finish({ reason: "content-filter" }),
       ],
       (event) => publisher.publish(event),
       { discard: true },
@@ -637,17 +636,13 @@ test("content-filter finish preserves partial streamed text and never ends the s
 
 test("content-filter failure explains the refusal when the provider gives a reason", async () => {
   const { published, publisher } = capture()
-  await Effect.runPromise(publisher.publish(LLMEvent.stepStart({ index: 0 })))
+  await Effect.runPromise(publisher.startAssistant())
   await Effect.runPromise(
     publisher.publish(
-      LLMEvent.stepFinish({
-        index: 0,
-        reason: {
-          normalized: "content-filter",
-          raw: "refusal",
-          category: "cyber",
-          explanation: "This request was declined because it could enable cyber harm.",
-        },
+      LLMEvent.finish({
+        reason: "content-filter",
+        raw: "refusal",
+        detail: "This request was declined because it could enable cyber harm.",
       }),
     ),
   )
@@ -656,7 +651,7 @@ test("content-filter failure explains the refusal when the provider gives a reas
   expect(published.at(-1)?.data).toMatchObject({
     error: {
       type: "provider.content-filter",
-      message: "Provider blocked the response (cyber): This request was declined because it could enable cyber harm.",
+      message: "Provider blocked the response: This request was declined because it could enable cyber harm.",
     },
   })
 })

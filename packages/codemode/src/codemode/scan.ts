@@ -1,6 +1,7 @@
 import type { AnyNode, BlockStatement, ModuleDeclaration, Pattern, Program, Statement } from "acorn"
 import { Result } from "effect"
 import type { Diagnostic } from "./codemode.js"
+import { diagnostic } from "./diagnostic.js"
 import { formatLocation, moduleName, parseProgram } from "psychoscript/effect"
 
 /**
@@ -33,8 +34,7 @@ export function scanProgram(
     return Result.fail({ kind: "ParseError", message: "Code cannot be empty." })
   }
   const parsed = parseProgram(code)
-  // A parse failure's kind is always ParseError.
-  if (!parsed.ok) return Result.fail(parsed.error as Diagnostic)
+  if (!parsed.ok) return Result.fail(diagnostic(parsed.error))
 
   const tools = new Set<string>()
   const referenced = new Map<string, GlobalUse[]>()
@@ -132,8 +132,8 @@ export function scanProgram(
     return error
   }
 
-  const diagnostic = visit(parsed.program)
-  if (diagnostic) return Result.fail(diagnostic)
+  const failure = visit(parsed.program)
+  if (failure) return Result.fail(failure)
   return Result.succeed({ tools: [...tools], globals: referenced, modules })
 }
 

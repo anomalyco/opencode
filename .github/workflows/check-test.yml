@@ -2,7 +2,8 @@ name: check-test
 
 # Pull requests run the fast tier: the affected unit tests on Linux. The full tier — unit tests on Windows, the
 # compiled builds, and the Playwright suites on both OSes — runs on pushes to dev and beta and on nightly and manual
-# runs. A stable release also runs it through release.yml's gate, with the browser suites on Linux only.
+# runs. A stable release also runs it through release.yml's gate, with the unit tests and browser suites on Linux
+# only.
 on:
   push:
     branches:
@@ -23,7 +24,7 @@ on:
         type: boolean
         default: false
       release_gate:
-        description: Run the browser suites on Linux only
+        description: Run the unit tests and browser suites on Linux only
         type: boolean
         default: false
 
@@ -83,8 +84,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Pull requests run Linux only; Windows runs the same tests on pushes, nightly runs and the release gate.
-        settings: ${{ fromJSON(github.event_name == 'pull_request' && '[{"name":"linux","host":"blacksmith-4vcpu-ubuntu-2404"}]' || '[{"name":"linux","host":"blacksmith-4vcpu-ubuntu-2404"},{"name":"windows","host":"blacksmith-4vcpu-windows-2025"}]') }}
+        # Pull requests and the release gate run Linux only; Windows runs the same tests on pushes and nightly runs.
+        # The release gate skips Windows while Bun crashes in the file watcher on Windows runners in about one run
+        # in five.
+        settings: ${{ fromJSON((github.event_name == 'pull_request' || inputs.release_gate) && '[{"name":"linux","host":"blacksmith-4vcpu-ubuntu-2404"}]' || '[{"name":"linux","host":"blacksmith-4vcpu-ubuntu-2404"},{"name":"windows","host":"blacksmith-4vcpu-windows-2025"}]') }}
     runs-on: ${{ matrix.settings.host }}
     defaults:
       run:

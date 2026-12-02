@@ -51,7 +51,7 @@ interface State {
   readonly registrations: unknown[]
   readonly tokens: URLSearchParams[]
   readonly paths: string[]
-  aborted: boolean
+  readonly aborted: PromiseWithResolvers<true>
 }
 
 const issue = (body: Record<string, unknown> = {}): Token => ({
@@ -72,7 +72,8 @@ const answerToken = (token: Token, request: Request, state: State): Response | P
     case "Issue":
       return Response.json(token.body)
     case "Hang":
-      request.signal.addEventListener("abort", () => void (state.aborted = true))
+      if (request.signal.aborted) state.aborted.resolve(true)
+      request.signal.addEventListener("abort", () => state.aborted.resolve(true), { once: true })
       return new Promise<Response>(() => {})
     case "Unavailable":
       return new Response("upstream unavailable", { status: 503 })
@@ -94,7 +95,7 @@ const authServer = (options: Options = {}) => {
     registrations: [],
     tokens: [],
     paths: [],
-    aborted: false,
+    aborted: Promise.withResolvers<true>(),
   }
   const server = Bun.serve({
     port: 0,
@@ -267,6 +268,29 @@ const signIns: ReadonlyArray<{
         yield* authorization.submit(` ${redirect("pasted").href}\n`)
         expect((yield* authorization.callback).access).toBe("a2")
         expect(server.state.tokens.map((body) => body.get("code"))).toEqual(["pasted"])
+      }),
+  },
+  {
+    // A denial replayed from an earlier attempt fails this sign-in but isn't shown as the user cancelling.
+    name: "shows a cancelled page only for a denial carrying this sign-in's state",
+    run: (server) =>
+      Effect.gen(function* () {
+        const deny = (state?: string) =>
+          Effect.gen(function* () {
+            const { authorization, redirect } = yield* signIn(server.url, { client_id: "client" })
+            const back = redirect()
+            back.searchParams.delete("code")
+            back.searchParams.set("error", "access_denied")
+            if (state !== undefined) back.searchParams.set("state", state)
+            const response = yield* Effect.promise(() => fetch(back))
+            expect(response.status).toBe(400)
+            expect((yield* Effect.flip(authorization.callback)).message).toBe("access_denied")
+            return yield* Effect.promise(() => response.text())
+          })
+        expect(yield* deny()).toContain("Authorization cancelled")
+        const stale = yield* deny("another-sign-in")
+        expect(stale).toContain("Authorization failed")
+        expect(stale).not.toContain("Authorization cancelled")
       }),
   },
   {
@@ -786,7 +810,7 @@ const refreshes: ReadonlyArray<{
       )
       expect(error instanceof OAuthError && error.code).toBe("temporarily_unavailable")
       expect((await saved.stored())?.access).toBe("a1")
-      expect(server.state.aborted).toBe(true)
+      expect(await server.state.aborted.promise).toBe(true)
     },
   },
   {

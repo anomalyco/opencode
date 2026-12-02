@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import { Effect, Ref, Schema } from "effect"
 import { HttpClientRequest, HttpClientResponse } from "effect/http"
-import { ai, Message, ToolCallPart, ToolDefinition, ToolNamespace } from "../src/effect.js"
+import { ai, Message, ToolCallPart, ToolDefinition, ToolNamespace, TextPart } from "../src/effect.js"
 import {
   AnthropicMessages,
   BedrockConverse,
@@ -209,7 +209,7 @@ describe("request option precedence", () => {
                   tools: [ToolDefinition.make({ name: "lookup", description: "Look up", inputSchema: {} })],
                 }),
               ],
-              toolChoice: "crm.lookup",
+              toolChoice: { type: "tool", name: "crm.lookup" },
             }),
           )
           const body = JSON.stringify(prepared.body)
@@ -235,7 +235,7 @@ describe("request option precedence", () => {
                 tools: [ToolDefinition.make({ name: "customer.lookup", description: "Look up", inputSchema: {} })],
               }),
             ],
-            toolChoice: name,
+            toolChoice: { type: "tool", name: name },
           }),
         ).pipe(Effect.map((prepared) => prepared.body.tool_choice))
       // A dotted leaf flattens as flattenTools names it.
@@ -243,8 +243,12 @@ describe("request option precedence", () => {
         type: "function",
         function: { name: "crm_customer.lookup" },
       })
-      // A dotted name that isn't a namespaced tool is left for the provider to reject, not matched to foo_bar.
-      expect(yield* choose("foo.bar")).toEqual({ type: "function", function: { name: "foo.bar" } })
+      // A dotted name that isn't a namespaced tool fails before sending, not matched to foo_bar.
+      const error = yield* choose("foo.bar").pipe(Effect.flip)
+      expect(error.reason).toMatchObject({
+        _tag: "InvalidRequest",
+        message: 'Tool choice names "foo.bar", which is not one of the request\'s tools',
+      })
     }),
   )
 
@@ -268,7 +272,7 @@ describe("request option precedence", () => {
             }),
             Message.user("Look up a customer"),
           ],
-          toolChoice: "crm.lookup",
+          toolChoice: { type: "tool", name: "crm.lookup" },
         }),
       )
       expect(prepared.body.tool_choice).toMatchObject({ type: "tool", name: "crm_lookup" })
@@ -291,7 +295,7 @@ describe("request option precedence", () => {
             Message.user("Look up a customer"),
             Message.assistant(ToolCallPart.make({ id: "call_1", name: "lookup", namespace: "crm", input: {} })),
           ],
-          toolChoice: "crm.lookup",
+          toolChoice: { type: "tool", name: "crm.lookup" },
         }),
       )
       const json = JSON.stringify(body)
@@ -331,8 +335,8 @@ describe("request option precedence", () => {
           .with({
             endpoint: { baseURL: "https://api.openai.test/v1/" },
             auth: Auth.bearer("fresh-key"),
-            headers: { "x-route": "route", "x-shared": "route" },
             http: {
+              headers: { "x-route": "route", "x-shared": "route" },
               body: { metadata: { route: true, shared: "route" }, value: "route" },
               query: { route: "1", shared: "route" },
             },
@@ -340,16 +344,19 @@ describe("request option precedence", () => {
           .model({
             id: "gpt-4o-mini",
             options: {
-              headers: { "x-model": "model", "x-shared": "model" },
               http: {
+                headers: { "x-model": "model", "x-shared": "model" },
                 body: { metadata: { model: true, shared: "model" }, value: "model" },
                 query: { model: "1", shared: "model" },
               },
             },
           }),
         prompt: "Say hello.",
-        headers: { "x-request": "request" },
-        http: { body: { metadata: { request: true }, value: null }, query: { request: "1" } },
+        http: {
+          headers: { "x-request": "request" },
+          body: { metadata: { request: true }, value: null },
+          query: { request: "1" },
+        },
       }),
     ).pipe(
       Effect.provide(
@@ -449,7 +456,7 @@ describe("request option precedence", () => {
         ),
       )
 
-      expect(response.text).toBe("hooked")
+      expect(Message.text(response.message)).toBe("hooked")
     }),
   )
 
@@ -486,7 +493,7 @@ describe("request option precedence", () => {
         ),
       )
 
-      expect(response.text).toBe("retried")
+      expect(Message.text(response.message)).toBe("retried")
       expect(yield* Ref.get(attempts)).toBe(2)
     }),
   )
@@ -525,7 +532,7 @@ describe("request option precedence", () => {
         messages: [
           Message.user("user \uDC00"),
           Message.assistant([
-            Message.text("assistant \uD800"),
+            TextPart.make("assistant \uD800"),
             ToolCallPart.make({ id: "call_1", name: "lookup", input: { query: "input \uDC00" } }),
           ]),
           Message.tool({ id: "call_1", name: "lookup", result: { output: "result \uD800" } }),
