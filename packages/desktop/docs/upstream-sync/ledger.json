@@ -5,7 +5,7 @@
   "upstream_head": "83fffc8b53deb490ee9f761190edef3965a4be71",
   "upstream_pre_window_base": "3751be8138ebcf33343eb3f3d011b32fc814103c",
   "rune_desktop_repo": "anomalyco/opencode-rune",
-  "rune_desktop_head": "31eb549499",
+  "rune_desktop_head": "e3b3a810f5",
   "post_1114_commit_count": 1088,
   "post_1114_in_ledger": 389,
   "post_1114_skipped": 699,
@@ -20,11 +20,11 @@
   "pre_1114_carryover_rows": 15,
   "total_ledger_rows": 410,
   "status_counts": {
-    "have it": 297,
+    "have it": 298,
     "not applicable": 109,
     "differs on purpose": 1,
     "partly": 1,
-    "missing": 2
+    "missing": 1
   },
   "rows": [
     {
@@ -10455,7 +10455,7 @@
       ],
       "summary": "Allows hiding any server when another visible server remains, adds dimmed Hidden badge and Hide/Show labels in Settings > Servers, hides its tabs/pins/groups/session-list entries/closed-tab restores, leaves active hidden routes immediately, and silences sounds and notifications.",
       "size": "L",
-      "status": "missing",
+      "status": "have it",
       "rune_files": [
         "apps/desktop/src/workspace/servers/registry.rs",
         "features/settings/src/pages/servers.rs",
@@ -10466,11 +10466,10 @@
         "apps/desktop/src/workspace/system/sounds.rs",
         "apps/desktop/src/workspace/system/notifications.rs"
       ],
-      "status_evidence": "Open PR #2117 ports hiding any server (own/HTTP/WSL/SSH), Hide/Show labels and dimmed Hidden badge, immediate route/preview leave, visible-tab filtering across strips/sidebars/pins/groups/closed-tabs/project-switcher, and notification/sound/speech suppression; awaiting CI and merge.",
+      "status_evidence": "PR #2117 (dev e3b3a810f5) ports hiding any server (own/HTTP/WSL/SSH) when another visible server remains, adds Hide/Show labels and dimmed Hidden badge in Settings > Servers, leaves active hidden routes/previews immediately, filters visible tabs/pins/groups/sections/drafts/session list/closed-tab restores/project switcher, and suppresses sounds, OS notifications, and speech for hidden servers.",
       "depends_on": "none",
       "risks": "none",
-      "workstream": "UPSTREAM",
-      "open_pr_note": "open PR #2117"
+      "workstream": "UPSTREAM"
     },
     {
       "id": "UP-389",
