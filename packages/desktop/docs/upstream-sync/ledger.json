@@ -2,25 +2,25 @@
   "generated_at": "2026-12-03",
   "upstream_repo": "anomalyco/opencode",
   "upstream_reference_base": "f6e0c2d0833ffe772035f221fed923e1cd5fb408",
-  "upstream_head": "a29a8102675217a409d779891014c3cf83bb6016",
+  "upstream_head": "eee4b519f1bb6d4efcd7bf85ed9b48ff1c9db0a6",
   "upstream_pre_window_base": "3751be8138ebcf33343eb3f3d011b32fc814103c",
   "rune_desktop_repo": "anomalyco/opencode-rune",
-  "rune_desktop_head": "7a6b6bed5a",
-  "post_1114_commit_count": 1116,
-  "post_1114_in_ledger": 406,
-  "post_1114_skipped": 710,
+  "rune_desktop_head": "ef8cc81fde",
+  "post_1114_commit_count": 1119,
+  "post_1114_in_ledger": 407,
+  "post_1114_skipped": 712,
   "post_1114_skipped_breakdown": {
     "test-only": 48,
     "ci-bench-deps": 40,
-    "docs-site-data": 120,
+    "docs-site-data": 121,
     "tui-only": 40,
     "cli-acp-only": 30,
-    "server-core-ai-codemode-internal": 432
+    "server-core-ai-codemode-internal": 433
   },
   "pre_1114_carryover_rows": 15,
-  "total_ledger_rows": 427,
+  "total_ledger_rows": 428,
   "status_counts": {
-    "have it": 313,
+    "have it": 314,
     "not applicable": 111,
     "differs on purpose": 1,
     "partly": 2,
@@ -10978,7 +10978,7 @@
         "apps/desktop/src/shell/view/{sidebar,titlebar}.rs",
         "crates/opencode-i18n/locales/official/en.json"
       ],
-      "status_evidence": "PR #2187 (dev 7a6b6bed5a, Part 1) adds the New navigation contract, settings.v3 navigation schema, first-enable seeding, Experimental toggle, Sidebar settings UI, Settings search entries, and all 95 navigation.* i18n keys. Part 2 (pure navigationView projection, Sessions list/rows, Customize menu, and Tabs/manual groups integration) remaining.",
+      "status_evidence": "PR #2187 (dev 7a6b6bed5a, Part 1) adds the New navigation contract, settings.v3 navigation schema, first-enable seeding, Experimental toggle, Sidebar settings UI, Settings search entries, and all 95 navigation.* i18n keys. Part 2 (pure navigationView projection, Sessions list/rows, Customize menu, Tabs/manual groups, and pr-* channel gate fix) is open in PR #2196.",
       "depends_on": "none",
       "risks": "XL experiment (+5667/-127 across 30 files); staged into clean reviewable PRs.",
       "workstream": "UPSTREAM"
@@ -11005,6 +11005,39 @@
         "features/files/src/viewer/toolbar.rs"
       ],
       "status_evidence": "PR #2189 (dev 73ec288bc1) computes the relative directory from the session root and displays it in faint ink with a trailing slash before the file name in artifact_toolbar.",
+      "depends_on": "none",
+      "risks": "none",
+      "workstream": "UPSTREAM"
+    },
+    {
+      "id": "UP-407",
+      "window": "post-1120",
+      "pr": 67779,
+      "sha": "f563c1f89a",
+      "title": "feat: navigate to sessions by ID from the command palette",
+      "merged": "2026-12-02",
+      "packages": [
+        "app",
+        "util"
+      ],
+      "main_files": [
+        "packages/util/src/session-mention.ts",
+        "packages/app/src/shell/commands/palette.ts",
+        "packages/app/src/shell/commands/dialog.tsx",
+        "packages/app/src/shell/commands/session-search.tsx",
+        "packages/app/src/session/search.ts"
+      ],
+      "summary": "Parses raw ses_... and @session:ses_... IDs in the command palette and session search with immediate lookup (no debounce), matches sessions by ID substring, surfaces exact archived/subagent IDs, and searches sessions across all visible healthy servers in the command palette.",
+      "size": "S",
+      "status": "have it",
+      "rune_files": [
+        "features/switcher/src/session_index.rs",
+        "features/switcher/src/lib.rs",
+        "features/switcher/src/poll.rs",
+        "features/switcher/src/servers.rs",
+        "features/switcher/src/entries.rs"
+      ],
+      "status_evidence": "PR #2197 (dev ef8cc81fde) adds parse_session_id (raw ses_... and @session:ses_...), skips debounce on exact session IDs, enables cross-server session search in SwitcherMode::All, matches sessions by ID substring, and surfaces exact archived/subagent IDs.",
       "depends_on": "none",
       "risks": "none",
       "workstream": "UPSTREAM"
