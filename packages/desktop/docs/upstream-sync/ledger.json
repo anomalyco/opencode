@@ -2,12 +2,12 @@
   "generated_at": "2026-12-03",
   "upstream_repo": "anomalyco/opencode",
   "upstream_reference_base": "f6e0c2d0833ffe772035f221fed923e1cd5fb408",
-  "upstream_head": "6eae2e79b3a773903a7f199d678a3c0849defe54",
+  "upstream_head": "85d9d7620e928131a94b6f6b6a8ad55f91f0e0c6",
   "upstream_pre_window_base": "3751be8138ebcf33343eb3f3d011b32fc814103c",
   "rune_desktop_repo": "anomalyco/opencode-rune",
-  "rune_desktop_head": "d4b6928615",
-  "post_1114_commit_count": 1113,
-  "post_1114_in_ledger": 404,
+  "rune_desktop_head": "ca58db95bf",
+  "post_1114_commit_count": 1114,
+  "post_1114_in_ledger": 405,
   "post_1114_skipped": 709,
   "post_1114_skipped_breakdown": {
     "test-only": 48,
@@ -18,13 +18,13 @@
     "server-core-ai-codemode-internal": 431
   },
   "pre_1114_carryover_rows": 15,
-  "total_ledger_rows": 425,
+  "total_ledger_rows": 426,
   "status_counts": {
     "have it": 310,
     "not applicable": 111,
     "differs on purpose": 1,
     "partly": 1,
-    "missing": 2
+    "missing": 3
   },
   "rows": [
     {
@@ -10950,6 +10950,40 @@
       "risks": "none",
       "workstream": "UPSTREAM",
       "open_pr_note": "open PR #2180"
+    },
+    {
+      "id": "UP-405",
+      "window": "post-1120",
+      "pr": 67793,
+      "sha": "85d9d7620e",
+      "title": "feat(app): add the New navigation experiment",
+      "merged": "2026-12-02",
+      "packages": [
+        "app"
+      ],
+      "main_files": [
+        "packages/app/src/shell/navigation/contract.ts",
+        "packages/app/src/shell/navigation/view.ts",
+        "packages/app/src/shell/navigation/list.tsx",
+        "packages/app/src/shell/navigation/row.tsx",
+        "packages/app/src/shell/navigation/tabs.tsx",
+        "packages/app/src/shell/navigation/settings-page.tsx",
+        "packages/app/src/shell/navigation/customize-menu.tsx",
+        "packages/app/src/settings/experimental/experimental.tsx",
+        "packages/app/src/settings/model.tsx"
+      ],
+      "summary": "Adds the New navigation experiment (local/dev builds): Tabs or customizable Sessions sidebar with status/project/server/manual grouping, row detail levels, row actions, running-at-bottom pin bar, customize menu, manual tab groups, and one-time seeding from legacy layout.",
+      "size": "XL",
+      "status": "missing",
+      "rune_files": [
+        "features/settings/src/{lib,prefs,pages/experimental,pages/general}.rs",
+        "apps/desktop/src/shell/view/{sidebar,titlebar}.rs",
+        "crates/opencode-i18n/locales/official/en.json"
+      ],
+      "status_evidence": "Claimed for staged port (PR 1: contract, settings.v3 navigation schema, seed, Experimental toggle, Sidebar settings page, i18n; PR 2: pure navigationView projection, Sessions list/rows, Customize menu, and Tabs/groups wiring).",
+      "depends_on": "none",
+      "risks": "XL experiment (+5667/-127 across 30 files); staged into clean reviewable PRs.",
+      "workstream": "UPSTREAM"
     }
   ],
   "browser_security_review": {
