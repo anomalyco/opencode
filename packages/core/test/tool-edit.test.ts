@@ -49,6 +49,7 @@ const makeEditFixture = () => {
     denyAction?: string
     readAllowed: boolean
     afterRead: () => Effect.Effect<void>
+    onAssert: (input: Permission.AssertInput) => Effect.Effect<void>
     formatFile: (target: string) => Effect.Effect<boolean>
   } = {
     assertions: [],
@@ -56,6 +57,7 @@ const makeEditFixture = () => {
     reads: 0,
     readAllowed: true,
     afterRead: () => Effect.void,
+    onAssert: () => Effect.void,
     formatFile: () => Effect.succeed(false),
   }
 
@@ -63,6 +65,7 @@ const makeEditFixture = () => {
     allows: (input) => Effect.succeed(input.action === "read" && fixture.readAllowed),
     assert: (input) =>
       Effect.sync(() => fixture.assertions.push(input)).pipe(
+        Effect.andThen(fixture.onAssert(input)),
         Effect.andThen(
           input.action === fixture.denyAction
             ? Effect.fail(
@@ -864,7 +867,7 @@ describe("EditTool", () => {
     }),
   )
 
-  it.live("applies the edit when content changes after matching", () =>
+  it.live("rejects editing when content changes after matching", () =>
     withTempDir((tmp) => {
       const edit = makeEditFixture()
       const target = path.join(tmp.path, "concurrent.txt")
@@ -877,9 +880,74 @@ describe("EditTool", () => {
         ),
         Effect.andThen((result) =>
           Effect.gen(function* () {
-            expect(result).toMatchObject({ status: "completed", output: "Edited concurrent.txt (1 replacement)" })
-            expect(yield* Effect.promise(() => fs.readFile(target, "utf8"))).toBe("after\n")
-            expect(edit.writes).toEqual([target])
+            expect(result).toEqual({
+              status: "error",
+              error: {
+                type: "tool.execution",
+                message: "File changed since it was read: concurrent.txt. Read it again before editing.",
+              },
+            })
+            expect(yield* Effect.promise(() => fs.readFile(target, "utf8"))).toBe("newer\n")
+            expect(edit.writes).toEqual([])
+          }),
+        ),
+      )
+    }),
+  )
+
+  it.live("rejects editing when the file changes externally while waiting for permission approval", () =>
+    withTempDir((tmp) => {
+      const edit = makeEditFixture()
+      const target = path.join(tmp.path, "notes.txt")
+      const external = "line one\nline two\nEXTERNAL CHANGE\n"
+      edit.onAssert = (input) =>
+        input.action === "edit" ? Effect.promise(() => fs.writeFile(target, external)) : Effect.void
+      return Effect.promise(() => fs.writeFile(target, "line one\nline two\n")).pipe(
+        Effect.andThen(
+          withTool(tmp.path, edit, (registry) =>
+            executeTool(registry, call({ path: "notes.txt", oldString: "line one", newString: "LINE ONE" })),
+          ),
+        ),
+        Effect.andThen((result) =>
+          Effect.gen(function* () {
+            expect(edit.assertions.some((assertion) => assertion.action === "edit")).toBe(true)
+            expect(result).toEqual({
+              status: "error",
+              error: {
+                type: "tool.execution",
+                message: "File changed since it was read: notes.txt. Read it again before editing.",
+              },
+            })
+            expect(yield* Effect.promise(() => fs.readFile(target, "utf8"))).toBe(external)
+            expect(edit.writes).toEqual([])
+          }),
+        ),
+      )
+    }),
+  )
+
+  it.live("rejects editing when the file is deleted externally while waiting for permission approval", () =>
+    withTempDir((tmp) => {
+      const edit = makeEditFixture()
+      const target = path.join(tmp.path, "notes.txt")
+      edit.onAssert = (input) => (input.action === "edit" ? Effect.promise(() => fs.unlink(target)) : Effect.void)
+      return Effect.promise(() => fs.writeFile(target, "line one\nline two\n")).pipe(
+        Effect.andThen(
+          withTool(tmp.path, edit, (registry) =>
+            executeTool(registry, call({ path: "notes.txt", oldString: "line one", newString: "LINE ONE" })),
+          ),
+        ),
+        Effect.andThen((result) =>
+          Effect.gen(function* () {
+            expect(edit.assertions.some((assertion) => assertion.action === "edit")).toBe(true)
+            expect(result).toEqual({
+              status: "error",
+              error: {
+                type: "tool.execution",
+                message: "File not found: notes.txt",
+              },
+            })
+            expect(edit.writes).toEqual([])
           }),
         ),
       )
