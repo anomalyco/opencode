@@ -2,12 +2,12 @@
   "generated_at": "2026-12-02",
   "upstream_repo": "anomalyco/opencode",
   "upstream_reference_base": "f6e0c2d0833ffe772035f221fed923e1cd5fb408",
-  "upstream_head": "b2847544614d652205a0fb3643ed7ecb41fb1f29",
+  "upstream_head": "9804b7f0adaaab023feb37f29236475faf5b9433",
   "upstream_pre_window_base": "3751be8138ebcf33343eb3f3d011b32fc814103c",
   "rune_desktop_repo": "anomalyco/opencode-rune",
-  "rune_desktop_head": "b54bc469b3",
-  "post_1114_commit_count": 1099,
-  "post_1114_in_ledger": 395,
+  "rune_desktop_head": "89a56296d7",
+  "post_1114_commit_count": 1100,
+  "post_1114_in_ledger": 396,
   "post_1114_skipped": 704,
   "post_1114_skipped_breakdown": {
     "test-only": 47,
@@ -18,9 +18,9 @@
     "server-core-ai-codemode-internal": 429
   },
   "pre_1114_carryover_rows": 15,
-  "total_ledger_rows": 416,
+  "total_ledger_rows": 417,
   "status_counts": {
-    "have it": 301,
+    "have it": 302,
     "not applicable": 111,
     "differs on purpose": 1,
     "partly": 1,
@@ -10636,18 +10636,17 @@
       ],
       "summary": "Shows quote/note previews (bar + quoted text or icon + note label + optional comment) instead of attachment counts when a queued prompt has no text, and counts extra quotes separately from file attachments.",
       "size": "S",
-      "status": "missing",
+      "status": "have it",
       "rune_files": [
         "crates/opencode-i18n/locales/official/en.json",
         "queue/view.rs",
         "queue/machine.rs",
         "queue/edit.rs"
       ],
-      "status_evidence": "Open PR #2151 adds session.queue.{quotes,moreQuotes} i18n keys, Preview/RowLabel quote and note previews, and separate quote vs file attachment counts in the prompt queue; awaiting CI and merge.",
+      "status_evidence": "PR #2151 (dev 89a56296d7) adds session.queue.{quotes,moreQuotes} i18n keys, Preview/RowLabel quote and note previews, and separate quote vs file attachment counts in the prompt queue.",
       "depends_on": "none",
       "risks": "none",
-      "workstream": "UPSTREAM",
-      "open_pr_note": "open PR #2151"
+      "workstream": "UPSTREAM"
     },
     {
       "id": "UP-395",
@@ -10676,6 +10675,37 @@
       "risks": "none",
       "workstream": "UPSTREAM",
       "open_pr_note": "open PR #2153"
+    },
+    {
+      "id": "UP-396",
+      "window": "post-1120",
+      "pr": 67765,
+      "sha": "9804b7f0ad",
+      "title": "fix(ui): remove hover pill on resize handles",
+      "merged": "2026-12-02",
+      "packages": [
+        "ui",
+        "session-ui",
+        "app"
+      ],
+      "main_files": [
+        "packages/ui/src/components/resize-handle.css",
+        "packages/session-ui/src/v2/components/session-review-v2.css",
+        "packages/app/src/shell/titlebar/tab-nav.css"
+      ],
+      "summary": "Removes the 4 x 40 / 40 x 4 hover and drag pill pseudo-element from all ResizeHandle edges (panels, bottom dock, review sidebar).",
+      "size": "XS",
+      "status": "missing",
+      "rune_files": [
+        "features/panels/src/view/mod.rs",
+        "features/panels/src/dock.rs",
+        "apps/desktop/src/plugin_host/native/sidebar.rs"
+      ],
+      "status_evidence": "Open PR #2157 removes resize_pill from side/split/bottom panel resize handles and removes the hover/drag pill from the native panel/review sidebar resize handle; awaiting CI and merge.",
+      "depends_on": "none",
+      "risks": "none",
+      "workstream": "UPSTREAM",
+      "open_pr_note": "open PR #2157"
     }
   ],
   "browser_security_review": {
