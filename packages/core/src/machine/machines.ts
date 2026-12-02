@@ -142,6 +142,8 @@ const SECRET_BYTES = 32
 const KEY_BYTES = 32
 /** How long a printed join string stays good. */
 const INVITE_TTL = 5 * 60 * 1000
+/** How long removing a machine waits for the machine that stays to close their link: the removal is already done. */
+const PEER_CLOSE_WAIT = "5 seconds"
 /** Where a pending join string waits in KV, one entry per machine: `machine.invite:<id>`. */
 const INVITE_PREFIX = "machine.invite:"
 const inviteKey = (id: Environment.ID) => `${INVITE_PREFIX}${id}`
@@ -303,7 +305,7 @@ const layer = Layer.effect(
         return id
       }),
       remove: Effect.fn("Machines.remove")(function* (id) {
-        return yield* locks.withLock(id)(
+        const removed = yield* locks.withLock(id)(
           Effect.gen(function* () {
             const machine = instances.get(id)
             if (!machine) return false
@@ -314,9 +316,28 @@ const layer = Layer.effect(
             instances.delete(id)
             machine.close(new NotFound({ machine: id }))
             yield* inviteLocks.withLock(id)(kv.remove(inviteKey(id)))
+            forwards.forEach((forward, key) => {
+              if (forward.from === machine || forward.to === machine) forwards.delete(key)
+            })
             return true
           }).pipe(Effect.uninterruptible),
         )
+        if (!removed) return false
+        // A peer link outlives the home's connection to either worker, so the machine that stays closes it: the removed
+        // worker keeps no way into it, and the forwards and transfers on the link end with it.
+        const closing = [...links].flatMap(([pair, link]) => {
+          const ends = pair.split(" ")
+          if (!ends.includes(id)) return []
+          links.delete(pair)
+          return ends.flatMap((end) => {
+            const other = end === id ? undefined : instances.get(Environment.ID.make(end))
+            return other
+              ? [other.peer({ type: "peer-close", link }).pipe(Effect.timeout(PEER_CLOSE_WAIT), Effect.ignore)]
+              : []
+          })
+        })
+        yield* Effect.all(closing, { concurrency: "unbounded", discard: true })
+        return true
       }),
       list: Effect.fn("Machines.list")(function* () {
         return [...instances]

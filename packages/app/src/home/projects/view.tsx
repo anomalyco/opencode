@@ -81,7 +81,7 @@ export type HomeProjectsViewProps = {
   onHideProject: (server: ServerConnection.Any, project: LocalProject) => void
   onOpenSettings: () => void
   onOpenHelp: () => void
-  /** Opens Automations; surfaces without it (stories) leave the entry out. */
+  /** Opens Automations; surfaces without it (pages) leave the entry out. */
   automations?: HomeAutomationsEntry
   /** With `dropdown`, opens the panel from a compact picker at the end of Home's search field. */
   scope?: boolean

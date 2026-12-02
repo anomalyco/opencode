@@ -2,12 +2,10 @@ export * as Generate from "./generate.js"
 
 import {
   ai,
+  AI,
   AIError,
-  DecisionClient,
-  ImageClient,
-  LLMClient,
   Media,
-  VideoClient,
+  Message,
   type VideoAspectRatio,
   type VideoModel,
   type VideoStatus,
@@ -24,7 +22,7 @@ import { SessionID } from "@opencode/schema/session-id"
 import { absurd, Context, Effect, Layer, Schema, Stream } from "effect"
 import { RequestExecutor } from "@opencode/ai/route"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
-import { llmClient, requestExecutor } from "./effect/app-node-platform.js"
+import { aiClient, requestExecutor } from "./effect/app-node-platform.js"
 import { Integration } from "./integration.js"
 import { ModelResolver } from "./model-resolver.js"
 import { Model } from "./model.js"
@@ -136,17 +134,13 @@ export interface Interface {
 
 export class Service extends Context.Service<Service, Interface>()("@opencode/Generate") {}
 
-// Image and decision clients are built here, on the shared request executor, so only Generate depends on them.
 export const layer = Layer.effect(
   Service,
   Effect.gen(function* () {
-    const llm = yield* LLMClient.Service
+    const llm = yield* AI.Service
     const resolver = yield* ModelResolver.Service
     const models = yield* Model.Service
     const executor = yield* RequestExecutor.Service
-    const images = yield* ImageClient.Service
-    const decisionClient = yield* DecisionClient.Service
-    const videos = yield* VideoClient.Service
 
     const runText = Effect.fn("Generate.text")(function* (input: TextInput) {
       const resolved = yield* resolver
@@ -161,14 +155,14 @@ export const layer = Layer.effect(
             model: resolved.model,
             prompt: input.prompt,
             // Gateways require session attribution even for a stateless call; no Session is stored.
-            headers: { "x-opencode-session": SessionID.create() },
+            http: { headers: { "x-opencode-session": SessionID.create() } },
           }),
         )
         .pipe(
           ModelRetry.retryOneShot,
           Effect.mapError((error) => providerError(resolved.ref, error)),
         )
-      return response.text
+      return Message.text(response.message)
     })
 
     // A ref no model of this type has: another type's model (422) or no model at all (404).
@@ -206,7 +200,7 @@ export const layer = Layer.effect(
           resolution: input.resolution,
         })
         .pipe(
-          Effect.provideService(ImageClient.Service, images),
+          Effect.provideService(AI.Service, llm),
           ModelRetry.retryOneShot,
           Effect.mapError((error) => providerError(input.model, error)),
         )
@@ -247,7 +241,7 @@ export const layer = Layer.effect(
           questions: input.questions,
         })
         .pipe(
-          Effect.provideService(DecisionClient.Service, decisionClient),
+          Effect.provideService(AI.Service, llm),
           ModelRetry.retryOneShot,
           Effect.mapError((error) => providerError(input.model, error)),
         )
@@ -271,7 +265,7 @@ export const layer = Layer.effect(
         .pipe(Effect.mapError((error) => resolutionError(ref, "video", error)))
       if (!model) return yield* missing(ref, "video")
       return yield* run(model).pipe(
-        Effect.provideService(VideoClient.Service, videos),
+        Effect.provideService(AI.Service, llm),
         Effect.mapError((error) => providerError(ref, error)),
       )
     })
@@ -327,7 +321,7 @@ export const layer = Layer.effect(
       },
     })
   }),
-).pipe(Layer.provide([ImageClient.layer, DecisionClient.layer, VideoClient.layer]))
+)
 
 // Provider metadata may hold undefined fields, which the JSON response schema rejects.
 function plainJson(value: Record<string, unknown>): Record<string, unknown> {
@@ -392,5 +386,5 @@ function providerError(ref: Model.Ref, error: AIError) {
 export const node = makeLocationNode({
   service: Service,
   layer,
-  deps: [ModelResolver.node, Model.node, llmClient, requestExecutor],
+  deps: [ModelResolver.node, Model.node, aiClient, requestExecutor],
 })

@@ -1,7 +1,6 @@
 import { describe, expect } from "bun:test"
 import { Effect } from "effect"
-import { ai } from "../../src/effect.js"
-import { LLMClient } from "../../src/route.js"
+import { AI, ai } from "../../src/effect.js"
 import * as Google from "../../src/providers/google.js"
 import { LARGE_CACHEABLE_SYSTEM } from "../recorded-scenarios.js"
 import { recordedTests } from "../recorded-test.js"
@@ -16,7 +15,6 @@ const model = Google.configure({
 // pin the usage-parsing path: `cachedContentTokenCount` should surface as
 // `cacheReadInputTokens` on the second identical call.
 const cacheRequest = ai.request({
-  id: "recorded_gemini_cache",
   model,
   system: LARGE_CACHEABLE_SYSTEM,
   prompt: "Say hi.",
@@ -36,10 +34,10 @@ const recorded = recordedTests({
 describe("Gemini cache recorded", () => {
   recorded.effect.with("reports cachedContentTokenCount on identical second call", { tags: ["cache"] }, () =>
     Effect.gen(function* () {
-      const first = yield* LLMClient.generate(cacheRequest)
+      const first = yield* AI.generate(cacheRequest)
       expect(first.usage?.cacheReadInputTokens ?? 0).toBeGreaterThanOrEqual(0)
 
-      const second = yield* LLMClient.generate(cacheRequest)
+      const second = yield* AI.generate(cacheRequest)
       // Implicit caching is best-effort on Gemini's side; we assert the field
       // is at least populated and non-negative. When re-recording, verify the
       // cassette shows > 0 in the second response's usage.

@@ -712,6 +712,7 @@ fn compact_rail_tooltip_follows_scroll() {
     h.wait_for("Write the docs");
     h.app.drag((41, 10), (3, 10));
     assert!(h.app.wait_until(WAIT, || h.tui.frame.rail_width(&h.tui) == 5), "no compact rail");
+    h.app.resize(120, 7);
     h.app.render();
 
     h.app.hover(2, 3);
@@ -742,4 +743,49 @@ fn compact_rail_tooltip_follows_scroll() {
         "tooltip left the tab when scroll clamped:\n{}",
         h.app.text()
     );
+}
+
+#[test]
+fn vertical_rail_scrolls_only_on_overflow() {
+    let memory = Memory::new(routes());
+    let config = support::config(support::decode(r#"{ "animations": false, "tabs": { "layout": "vertical" } }"#));
+    let h = support::mount(120, 30, Deps { config, ..support::deps(Arc::new(memory.clone())) });
+    let settle = |height: u16| {
+        h.app.resize(120, height);
+        assert!(h.app.wait_until(WAIT, || {
+            h.app.render();
+            memory.in_flight() == 0 && !h.app.needs_frame()
+        }));
+    };
+    h.wait_for("Fix the parser");
+    h.tui.navigate(support::session_route("ses_b"));
+    h.wait_for("Write the docs");
+
+    // Two tabs fit at height 8 wide (1 + 2*3 + 1) and height 9 compact (2 + 2*2 + 3).
+    for (compact, fit, short, marker) in [(false, 8, 6, "+ New session"), (true, 9, 7, "+")] {
+        if compact {
+            h.tui.navigate(support::session_route("ses_b"));
+            settle(30);
+            h.app.drag((41, 4), (3, 4));
+            assert!(h.app.wait_until(WAIT, || h.tui.frame.rail_width(&h.tui) == 5), "no compact rail");
+        }
+        let y = if compact { 3 } else { 1 };
+        for height in [30, fit] {
+            settle(height);
+            h.app.hover(2, y);
+            let before = h.app.render().text();
+            h.app.scroll(2, y, true);
+            assert!(!h.app.needs_frame() && h.app.render().text() == before, "compact={compact} height={height}");
+        }
+        h.tui.navigate(support::session_route("ses_a"));
+        settle(short);
+        assert!(!h.app.render().text().lines().nth(5).unwrap().trim_start().starts_with(marker));
+        h.app.scroll(2, 3, true);
+        h.app.scroll(2, 3, true);
+        let bottom = h.app.render().text();
+        assert!(bottom.lines().nth(5).unwrap().trim_start().starts_with(marker), "{bottom}");
+        assert!(!compact || bottom.lines().nth(1).unwrap().trim_start().starts_with('⌕'), "{bottom}");
+        h.app.scroll(2, 3, true);
+        assert!(!h.app.needs_frame() && h.app.render().text() == bottom, "compact={compact}: scrolled past end");
+    }
 }

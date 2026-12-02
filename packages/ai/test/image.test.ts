@@ -1,13 +1,13 @@
 import { describe, expect } from "bun:test"
 import { Effect, Layer, Stream } from "effect"
 import { HttpClientRequest } from "effect/http"
-import { ai, ImageClient, Media } from "../src/effect.js"
+import { AI, ai, Media } from "../src/effect.js"
 import { Google, OpenAI, OpenAICompatible, OpenRouter, VercelAIGateway, XAI, ZAI } from "../src/providers.js"
 import { it } from "./lib/effect.js"
 import { dynamicResponse, json } from "./lib/http.js"
 
 const layer = (handler: Parameters<typeof dynamicResponse>[0]) =>
-  ImageClient.layer.pipe(Layer.provideMerge(dynamicResponse(handler)))
+  AI.layer.pipe(Layer.provideMerge(dynamicResponse(handler)))
 
 describe("Image", () => {
   for (const provider of [OpenAI, Google, XAI, ZAI]) {
@@ -24,7 +24,7 @@ describe("Image", () => {
           expect(error.reason.cause).toBeInstanceOf(Error)
         }).pipe(
           Effect.provide(
-            ImageClient.layer.pipe(
+            AI.layer.pipe(
               Layer.provide(
                 dynamicResponse((input) =>
                   Effect.succeed(
@@ -48,8 +48,7 @@ describe("Image", () => {
           apiKey: "test",
           baseURL: "https://api.openai.test/v1",
           queryParams: { "api-version": "v1" },
-          headers: { "x-default": "yes" },
-          http: { body: { deployment: "test" } },
+          http: { headers: { "x-default": "yes" }, body: { deployment: "test" } },
         }).image("gpt-image-2"),
         prompt: "A robot tending a rooftop garden",
         n: 2,
@@ -65,8 +64,8 @@ describe("Image", () => {
           native_default: true,
           future_option: true,
         },
-        headers: { "x-request": "yes" },
         http: {
+          headers: { "x-request": "yes" },
           body: { output_format: "webp", output_compression: 50, future_option: "http", request_metadata: "value" },
           query: { trace: "1" },
         },
@@ -87,7 +86,7 @@ describe("Image", () => {
       })
     }).pipe(
       Effect.provide(
-        ImageClient.layer.pipe(
+        AI.layer.pipe(
           Layer.provideMerge(
             dynamicResponse((input) =>
               Effect.gen(function* () {
@@ -135,7 +134,7 @@ describe("Image", () => {
       expect(openai.image("gpt-image-2").route.id).toBe("openai-images")
       const response = yield* ai.image.generate({ model: openai.image("gpt-image-2"), prompt: "A lighthouse" }).pipe(
         Effect.provide(
-          ImageClient.layer.pipe(
+          AI.layer.pipe(
             Layer.provide(
               dynamicResponse((input) =>
                 Effect.gen(function* () {
@@ -453,7 +452,7 @@ describe("Image", () => {
           }),
         ),
         Effect.provide(
-          ImageClient.layer.pipe(
+          AI.layer.pipe(
             Layer.provide(
               dynamicResponse((input) => {
                 expect(JSON.parse(input.text)).toEqual({
@@ -494,7 +493,7 @@ describe("Image", () => {
       })
       .pipe(
         Effect.provide(
-          ImageClient.layer.pipe(
+          AI.layer.pipe(
             Layer.provide(
               dynamicResponse((input) =>
                 Effect.gen(function* () {
@@ -529,7 +528,7 @@ describe("Image", () => {
       })
       .pipe(
         Effect.provide(
-          ImageClient.layer.pipe(
+          AI.layer.pipe(
             Layer.provide(
               dynamicResponse((input) => {
                 expect(JSON.parse(input.text)).toEqual({
@@ -650,7 +649,7 @@ describe("Image", () => {
       })
       .pipe(
         Effect.provide(
-          ImageClient.layer.pipe(
+          AI.layer.pipe(
             Layer.provide(
               dynamicResponse((input) => {
                 expect(JSON.parse(input.text)).toEqual({
@@ -684,7 +683,7 @@ describe("Image", () => {
       })
       .pipe(
         Effect.provide(
-          ImageClient.layer.pipe(
+          AI.layer.pipe(
             Layer.provide(
               dynamicResponse((input) => {
                 expect(JSON.parse(input.text)).toEqual({
@@ -737,7 +736,7 @@ describe("Image", () => {
       })
       .pipe(
         Effect.provide(
-          ImageClient.layer.pipe(
+          AI.layer.pipe(
             Layer.provide(
               dynamicResponse((input) => {
                 expect(JSON.parse(input.text).contents[0].parts).toEqual([
@@ -790,9 +789,7 @@ describe("Image", () => {
       )
     }).pipe(
       Effect.provide(
-        ImageClient.layer.pipe(
-          Layer.provide(dynamicResponse(() => Effect.die("unsupported input reached the network"))),
-        ),
+        AI.layer.pipe(Layer.provide(dynamicResponse(() => Effect.die("unsupported input reached the network")))),
       ),
     ),
   )
@@ -803,8 +800,7 @@ describe("Image", () => {
         model: Google.configure({
           apiKey: "test",
           baseURL: "https://generativelanguage.test/v1beta/",
-          headers: { "x-default": "yes" },
-          http: { body: { labels: { deployment: "test" } }, query: { api: "v1" } },
+          http: { headers: { "x-default": "yes" }, body: { labels: { deployment: "test" } }, query: { api: "v1" } },
         }).image("any-model-id"),
         prompt: "A robot tending a rooftop garden",
         aspect: "16:9",
@@ -817,8 +813,8 @@ describe("Image", () => {
           imageConfig: { aspectRatio: "4:3", nativeImageOption: true },
           thinkingConfig: { thinkingLevel: "LOW", nativeThinkingOption: true },
         },
-        headers: { "x-request": "yes" },
         http: {
+          headers: { "x-request": "yes" },
           body: {
             safetySettings: [],
             generationConfig: {
@@ -906,7 +902,7 @@ describe("Image", () => {
       })
     }).pipe(
       Effect.provide(
-        ImageClient.layer.pipe(
+        AI.layer.pipe(
           Layer.provideMerge(
             dynamicResponse((input) =>
               Effect.gen(function* () {
@@ -1003,7 +999,7 @@ describe("Image", () => {
           }),
         ),
         Effect.provide(
-          ImageClient.layer.pipe(
+          AI.layer.pipe(
             Layer.provide(
               dynamicResponse((input) =>
                 Effect.succeed(
@@ -1063,7 +1059,7 @@ describe("Image", () => {
           }),
         ),
         Effect.provide(
-          ImageClient.layer.pipe(
+          AI.layer.pipe(
             Layer.provide(
               dynamicResponse((input) =>
                 Effect.succeed(

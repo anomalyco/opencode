@@ -157,13 +157,32 @@ export function createAutomationsController() {
       tabs.rememberSessionRoute(tab, sessionId)
       void startTransition(() => tabs.select(tab))
     },
-    openNewAutomation(prompt = "/automation ") {
+    openNewAutomation(prompt?: string) {
       const target = draftTarget()
 
-      if (target) void tabs.newDraft({ ...target, worktree: target.directory }, prompt)
+      if (!target) return
+      const prefix = "/automation "
+      const placeholder = prompt ?? language.t("automations.placeholder")
+      const text = placeholder.startsWith(prefix) ? placeholder : `${prefix}${placeholder}`
+      const start = prefix.length
+      const selection = text.length > start ? { start, end: text.length } : undefined
+      void tabs.newDraft({ ...target, worktree: target.directory }, text, undefined, { selection })
+    },
+    fixInSession(entry: AutomationEntry) {
+      const row = entry.row
+      const output = row.lastOutput?.trim()
+      const tail = output && output.length > MAX_FIX_OUTPUT ? output.slice(-MAX_FIX_OUTPUT) : output
+
+      const prompt = tail
+        ? language.t("automations.fixPromptWithError", { name: row.name, id: row.id, error: tail })
+        : language.t("automations.fixPrompt", { name: row.name, id: row.id })
+
+      void tabs.newDraft({ server: entry.server, directory: row.directory, worktree: row.directory }, prompt)
     },
   }
 }
+
+const MAX_FIX_OUTPUT = 2000
 
 const statuses: AutomationInfo["status"][] = ["active", "paused", "done"]
 

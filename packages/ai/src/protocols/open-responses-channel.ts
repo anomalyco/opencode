@@ -167,7 +167,6 @@ export const transport = <Body>(options: Options): Transport<Body, Prepared, str
         if (!executeOptions?.webSocket || !prepared.channel) return yield* http.execute(prepared.http, request, runtime)
         let fallbackHttp: HttpContext | undefined
         const exchange: WebSocketChannelExchange = {
-          id: request.id ?? "request",
           connect: {
             url: prepared.channel.url,
             headers: prepared.channel.headers,

@@ -1,7 +1,7 @@
 import { describe, expect } from "bun:test"
 import { Effect, Layer } from "effect"
 import { HttpClientRequest } from "effect/http"
-import { ai, DecisionClient, DecisionUsage, Media } from "../src/effect.js"
+import { AI, ai, DecisionUsage, Media } from "../src/effect.js"
 import {
   Baseten,
   CloudflareWorkersAI,
@@ -15,7 +15,7 @@ import {
 import { it } from "./lib/effect.js"
 import { dynamicResponse, json, type Handler } from "./lib/http.js"
 
-const client = (handler: Handler) => DecisionClient.layer.pipe(Layer.provide(dynamicResponse(handler)))
+const client = (handler: Handler) => AI.layer.pipe(Layer.provide(dynamicResponse(handler)))
 const offline = client(() => Effect.die("an invalid decision request reached the network"))
 
 const png = Media.bytes(new Uint8Array([1, 2, 3]), "image/png")
@@ -90,8 +90,7 @@ describe("Decision", () => {
         model: TypeSafeAI.configure({
           apiKey: "test",
           baseURL: "https://typesafe.test/v1/",
-          headers: { "x-default": "yes" },
-          http: { body: { deployment: "test" }, query: { api: "v1" } },
+          http: { headers: { "x-default": "yes" }, body: { deployment: "test" }, query: { api: "v1" } },
         }).decision("jev-latest"),
         input: [
           { type: "text", text: "Ticket:" },
@@ -100,8 +99,7 @@ describe("Decision", () => {
         ],
         questions,
         providerOptions: { trace: { enabled: true } },
-        headers: { "x-request": "yes" },
-        http: { body: { request_metadata: "value" }, query: { trace: "1" } },
+        http: { headers: { "x-request": "yes" }, body: { request_metadata: "value" }, query: { trace: "1" } },
       })
 
       expect(response.answers).toEqual(expectedAnswers)

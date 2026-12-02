@@ -1882,6 +1882,10 @@
   gap: 10px;
 }
 
+.settings-server-connection[data-server-hidden="true"] .settings-servers-lead {
+  opacity: 0.6;
+}
+
 .settings-servers-copy {
   display: flex;
   min-width: 0;

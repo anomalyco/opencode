@@ -4,7 +4,6 @@ import {
   CompactionCheckpointResponse,
   CompactionResponse,
   LanguageModel,
-  LLMClient,
   type LLMRequest,
 } from "../../src/effect.js"
 import {
@@ -16,6 +15,7 @@ import {
   OpenAICompatibleResponses,
   XAI,
 } from "../../src/providers.js"
+import { Service } from "../../src/ai.js"
 import { AI } from "../../src/index.js"
 import type { WebSocketChannelExecutor } from "../../src/route.js"
 import type { RoutePatch } from "../../src/route/client.js"
@@ -45,7 +45,7 @@ ai.compact(request, { mechanism: "other" })
 for (const selected of [
   model,
   OpenAI.model("fixture", {}),
-  model.route.with({ headers: { fixture: "test" } }).model({ id: "fixture" }),
+  model.route.with({ http: { headers: { fixture: "test" } } }).model({ id: "fixture" }),
   LanguageModel.make(LanguageModel.input(model)),
   LanguageModel.update(model, { options: { maxTokens: 100 } }),
 ]) {
@@ -123,7 +123,7 @@ ai.compact(ai.request({ model: model.route.with({ compact: undefined }).model({ 
 ai.compact(dynamic, { mechanism: "trigger" })
 if (ai.canCompact(dynamic, { mechanism: "trigger" })) {
   ai.compact(dynamic, { mechanism: "trigger" })
-  LLMClient.Service.use((client) => client.compact(dynamic, { mechanism: "trigger" }))
+  Service.use((client) => client.compact(dynamic, { mechanism: "trigger" }))
 }
 if (ai.canCompact(dynamic)) {
   ai.compact(dynamic)

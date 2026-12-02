@@ -59,7 +59,7 @@ export const Plugin = {
         editor.add({
           name,
           options: flags.current().full_codemode.enabled
-            ? { codemode: { pinned: true, description: description(true) } }
+            ? { codemode: { pinned: true, description: description(true), idempotent: true } }
             : { codemode: false },
           description: description(false),
           input: Input,

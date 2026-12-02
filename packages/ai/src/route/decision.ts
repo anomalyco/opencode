@@ -133,7 +133,7 @@ const transport = (route: Omit<Route, "with" | "model">) => {
   })
   return Effect.fnUntraced(function* (request: DecisionRequest, execute: Execute) {
     if (!route.protocol.inlineMedia) return yield* composed.generate(request, execute)
-    const timed = RequestExecutor.withTimeout(execute, mergeTransport(request.model.transport, request).timeout)
+    const timed = RequestExecutor.withTimeout(execute, mergeTransport(request.model.transport, request).http?.timeout)
     const input = yield* Effect.forEach(request.input, (part) => materialize(part, timed))
     return yield* composed.generate({ ...request, input }, execute)
   })
