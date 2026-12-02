@@ -446,6 +446,91 @@ fn strip_tiles_match_typescript() {
     }
 }
 
+/// Zoom and pan land where TypeScript's `zoom.ts` lands, step after step, over generated sources, stages and steps:
+/// the same view, crop and cells, with steps that multiply back to 1 landing on the fit.
+#[test]
+fn zoom_matches_typescript() {
+    use opencode_tui::media::zoom::{self, Geometry, Point, Size, View};
+    let mut rng = Rng::new(43);
+    let uniform =
+        |rng: &mut Rng, low: f64, high: f64| low + (high - low) * (rng.below(1 << 20) as f64 / f64::from(1 << 20));
+    let cases: Vec<(Geometry, View, f64, Vec<Value>)> = (0..400)
+        .map(|_| {
+            let source = Size { width: 1.0 + rng.below(3000) as f64, height: 1.0 + rng.below(2000) as f64 };
+            let stage = Size { width: 1.0 + rng.below(200) as f64, height: 1.0 + rng.below(60) as f64 };
+            let cell_aspect = *rng.pick(&[2.0, 2.1, 1.85, 2.5]);
+            let view = View {
+                zoom: uniform(&mut rng, 0.5, 40.0),
+                x: uniform(&mut rng, -100.0, source.width + 100.0),
+                y: uniform(&mut rng, -100.0, source.height + 100.0),
+            };
+            let steps = (0..1 + rng.below(8))
+                .map(|_| match rng.below(3) {
+                    0 => json!({ "dx": rng.below(101) as f64 - 50.0, "dy": rng.below(41) as f64 - 20.0 }),
+                    _ => {
+                        let factor = *rng.pick(&[1.5, 1.0 / 1.5, 1.25, 0.8, 2.0, 0.5]);
+                        let point = (rng.below(3) > 0).then(|| {
+                            json!({ "x": rng.below(stage.width as usize) as f64, "y": rng.below(stage.height as usize) as f64 })
+                        });
+                        json!({ "factor": factor, "point": point })
+                    }
+                })
+                .collect();
+            (Geometry { source, stage, cell_aspect }, view, *rng.pick(&[2.0, 8.0, 9.6, 10.0, 12.5]), steps)
+        })
+        .collect();
+    let values: Vec<Value> = cases
+        .iter()
+        .map(|(geometry, view, pixels, steps)| {
+            json!({
+                "geometry": {
+                    "source": { "width": geometry.source.width, "height": geometry.source.height },
+                    "stage": { "width": geometry.stage.width, "height": geometry.stage.height },
+                    "cellAspect": geometry.cell_aspect,
+                },
+                "view": { "zoom": view.zoom, "x": view.x, "y": view.y },
+                "cellPixels": pixels,
+                "steps": steps,
+            })
+        })
+        .collect();
+    let Some(expected) = typescript("zoom", &values) else { return };
+    // Floats compare within rounding of their JSON text; crops and cells are whole numbers and compare exactly.
+    let close =
+        |actual: f64, expected: &Value| (actual - expected.as_f64().unwrap()).abs() <= 1e-9 * actual.abs().max(1.0);
+    for ((geometry, view, pixels, steps), expected) in cases.iter().zip(expected) {
+        assert!(close(zoom::fill_zoom(*geometry), &expected["fill"]), "fill of {geometry:?}");
+        assert!(close(zoom::actual_zoom(*geometry, *pixels), &expected["actual"]), "actual of {geometry:?}");
+        let mut current = *view;
+        for (step, expected) in steps.iter().zip(expected["layouts"].as_array().unwrap()) {
+            current = match step["factor"].as_f64() {
+                Some(factor) => {
+                    let point = step["point"]
+                        .as_object()
+                        .map(|point| Point { x: point["x"].as_f64().unwrap(), y: point["y"].as_f64().unwrap() });
+                    zoom::zoom_at(*geometry, current, factor, point)
+                }
+                None => zoom::pan_by(*geometry, current, step["dx"].as_f64().unwrap(), step["dy"].as_f64().unwrap()),
+            };
+            let layout = zoom::layout_view(*geometry, current);
+            let context = format!("{geometry:?} from {view:?} after {step}");
+            for (actual, key) in [(layout.view.zoom, "zoom"), (layout.view.x, "x"), (layout.view.y, "y")] {
+                assert!(
+                    close(actual, &expected["view"][key]),
+                    "view {key} {actual} != {} for {context}",
+                    expected["view"][key]
+                );
+            }
+            assert!(close(layout.scale, &expected["scale"]), "scale for {context}");
+            for (region, name) in [(layout.crop, "crop"), (layout.rect, "rect")] {
+                let actual = [region.left, region.top, region.width, region.height];
+                let expected = ["left", "top", "width", "height"].map(|key| expected[name][key].as_f64().unwrap());
+                assert_eq!(actual, expected, "{name} for {context}");
+            }
+        }
+    }
+}
+
 /// Images draw with the protocol TypeScript picks for every environment: a forced one, Kitty or Sixel as the terminal
 /// supports them, blocks in tmux, and Sixel only with a known pixel size.
 #[test]

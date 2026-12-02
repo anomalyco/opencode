@@ -1,5 +1,6 @@
 // Rich media (RM): a user's image attachment shows as a media tile, and a click opens the media viewer over the
-// session's media, with its header, the Details panel, the Keys panel, and Escape closing each in turn.
+// session's media, with its header and the Details panel. `+` zooms the picture and an arrow pans it, which the details
+// report once the on-screen message has gone; then the Keys panel, and Escape closing each in turn.
 import { assistant, defineApp, session, user } from "../../lib/app"
 
 // packages/tui/test/fixture/media/image.png
@@ -29,9 +30,15 @@ export default defineApp({
     { checkpoint: "viewer", until: "1 of 1" },
     { keys: ["i"] },
     { checkpoint: "details", until: "Details" },
+    { type: "+" },
+    // The "Zoom" message stays on the picture for 1.2 s.
+    { wait: 1500 },
+    { checkpoint: "zoomed", until: "% ·" },
+    { keys: ["right"] },
+    { wait: 1500 },
+    { checkpoint: "panned", until: "% ·" },
     { keys: ["?"] },
-    // Rust leaves out the zoom keys, which need OpenTUI's crop, so its panel is narrower.
-    { checkpoint: "keys", until: "Keys", deviation: [{ file: "RM-viewer-zoom", cells: 536 }] },
+    { checkpoint: "keys", until: "Keys" },
     { keys: ["escape"] },
     { keys: ["escape"] },
     { checkpoint: "closed", until: "A photo." },

@@ -16,6 +16,7 @@
 //     persist     [{prompt, state, server}]        persistablePrompt, then the names under <state>/prompt-media
 //     keep        [{files, local, server?}]        which files isKeptAttachment marks
 //     strip       [{items, width, height}]         stripTiles
+//     zoom        [{geometry, view, cellPixels, steps}]  fillZoom, actualZoom, then layoutView after each zoomAt or panBy step
 //     protocol    [{configured, tmux, kitty, sixel, resolution}]  resolveImageRenderProtocol("auto", ...)
 //     oversized   [{text}]                         oversizedPastedVideo on this platform
 //     prompts     [{state}]                        prunePromptMedia, then the names left
@@ -23,6 +24,7 @@ const root = process.argv[2]
 const model = await import(`${root}/packages/tui/src/component/media/model.ts`)
 const tile = await import(`${root}/packages/tui/src/component/media/tile.tsx`)
 const file = await import(`${root}/packages/tui/src/component/media/file.ts`)
+const zoom = await import(`${root}/packages/tui/src/component/media/zoom.ts`)
 const core = await import("@opentui/core")
 const strip = await import(`${root}/packages/tui/src/component/media/strip.tsx`)
 const history = await import(`${root}/packages/tui/src/prompt/history.tsx`)
@@ -71,6 +73,18 @@ const run: Record<string, (value: any) => unknown> = {
   keep: (value) =>
     value.files.map((file: any) => attachment.isKeptAttachment(file, value.local, value.server ?? undefined)),
   strip: (value) => strip.stripTiles(value.items, value.width, value.height),
+  zoom: (value) => {
+    const geometry = value.geometry
+    let view = value.view
+    const layouts = value.steps.map((step: any) => {
+      view =
+        step.factor !== undefined
+          ? zoom.zoomAt(geometry, view, step.factor, step.point ?? undefined)
+          : zoom.panBy(geometry, view, step.dx, step.dy)
+      return zoom.layoutView(geometry, view)
+    })
+    return { fill: zoom.fillZoom(geometry), actual: zoom.actualZoom(geometry, value.cellPixels), layouts }
+  },
   protocol: (value) =>
     core.resolveImageRenderProtocol(
       "auto",

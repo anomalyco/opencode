@@ -7,6 +7,7 @@ pub mod pip;
 pub mod seek;
 pub mod tile;
 pub mod viewer;
+pub mod zoom;
 
 use std::collections::HashSet;
 use std::time::Instant;

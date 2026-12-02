@@ -12,6 +12,7 @@ use super::files;
 use super::model::{MediaItem, MediaKind, is_playable_video, media_name, media_path};
 use super::seek::{Control, Controls, Transport};
 use super::tile::{format_duration, on_click};
+use super::zoom::{self, Geometry, Layout};
 use crate::prelude::*;
 
 /// The viewer draws above the PiP (2000) and below toasts (2600) and dialogs (3000).
@@ -21,7 +22,7 @@ const CARD_HEIGHT: u16 = 4;
 const CARD_GAP: u16 = 2;
 /// How long a message such as "Volume 80%" stays on the picture.
 const OSD: Duration = Duration::from_millis(1200);
-/// The keys panel. Zoom and pan need OpenTUI's crop (RM-viewer-zoom), so their keys are left out.
+/// The keys panel.
 const KEYS: &[(&str, &[(&str, &str)])] = &[
     (
         "Playback",
@@ -45,7 +46,18 @@ const KEYS: &[(&str, &[(&str, &str)])] = &[
             ("esc", "Close"),
         ],
     ),
-    ("View", &[("i", "Details"), ("c", "Copy path"), ("?", "Keys")]),
+    (
+        "View",
+        &[
+            ("+ -", "Zoom"),
+            ("f", "Fit, fill, actual size"),
+            ("r", "Reset zoom"),
+            ("drag", "Pan a zoomed picture"),
+            ("i", "Details"),
+            ("c", "Copy path"),
+            ("?", "Keys"),
+        ],
+    ),
 ];
 
 /// `MediaPlayback`: where and how a video picks up, as the PiP hands it over.
@@ -66,6 +78,9 @@ impl Default for Playback {
 
 /// The transport row, with the mute and loop toggles.
 type Toggles = (Rc<Controls>, Rc<Control>, Rc<Control>);
+
+/// A press on the stage: where, the zoomed view it pans, and whether it moved.
+type Drag = (u16, u16, Option<zoom::View>, bool);
 
 pub struct Viewer {
     tui: Weak<Tui>,
@@ -89,6 +104,10 @@ pub struct Viewer {
     video: RefCell<Option<VideoView>>,
     transport: RefCell<Transport>,
     image_size: Cell<Option<(u32, u32)>>,
+    image: RefCell<Option<ImageView>>,
+    /// The zoom and the source pixel at the stage's center, or the fit before any zoom.
+    view: Cell<Option<zoom::View>>,
+    drag: Cell<Option<Drag>>,
     /// The transport row, the filmstrip, and what fills them.
     controls: View,
     transport_row: View,
@@ -221,6 +240,9 @@ impl Viewer {
             video: RefCell::default(),
             transport: RefCell::new(Transport::new(app)),
             image_size: Cell::new(None),
+            image: RefCell::default(),
+            view: Cell::new(None),
+            drag: Cell::new(None),
             controls,
             transport_row,
             toggles: RefCell::default(),
@@ -286,24 +308,18 @@ impl Viewer {
             layers.push(layer);
         }
         drop(layers);
-        // A click on the picture that does not drag plays or pauses.
+        // A drag pans a zoomed picture, the wheel zooms at the pointer, and a click that does not drag plays or pauses.
         let weak = self.this.clone();
-        let pressed = Cell::new(None);
-        self.stage.on_mouse(move |_, event| match event.kind {
-            MouseEventKind::Down(MouseButton::Left) => pressed.set(Some((event.x, event.y))),
-            MouseEventKind::Drag(_) => {
-                if pressed.get() != Some((event.x, event.y)) {
-                    pressed.set(None);
-                }
+        self.stage.on_mouse(move |cx, event| {
+            if let Some(viewer) = weak.upgrade() {
+                viewer.mouse(cx, event);
             }
-            MouseEventKind::Up(MouseButton::Left) => {
-                if pressed.take().is_some()
-                    && let Some(viewer) = weak.upgrade()
-                {
-                    viewer.toggle();
-                }
+        });
+        let weak = self.this.clone();
+        self.stage.on_resize(move |_, _| {
+            if let Some(viewer) = weak.upgrade() {
+                viewer.apply_crop();
             }
-            _ => {}
         });
         self.layout();
         self.load(tui);
@@ -345,6 +361,16 @@ impl Viewer {
                 let open = viewer.info.borrow().is_none();
                 viewer.show_info(tui, open);
             }),
+            command("+,=", "Zoom in", |viewer, _| {
+                viewer.zoom(|geometry, view| zoom::zoom_at(geometry, view, 1.5, None), None)
+            }),
+            command("-", "Zoom out", |viewer, _| {
+                viewer.zoom(|geometry, view| zoom::zoom_at(geometry, view, 1.0 / 1.5, None), None);
+            }),
+            command("r", "Reset zoom", |viewer, _| {
+                viewer.zoom(|geometry, _| zoom::initial_view(geometry.source), Some("Fit"))
+            }),
+            command("f", "Cycle fit, fill and actual size", |viewer, tui| viewer.cycle_fit(tui)),
             command("c", "Copy path", |viewer, tui| viewer.copy(tui)),
             command("p", "Picture-in-picture", |viewer, tui| viewer.pip(tui)),
             command("?,shift+?,shift+/", "Keys", |viewer, tui| {
@@ -518,11 +544,17 @@ impl Viewer {
         if self.keys.borrow().is_some() && dy != 0 {
             return self.scroll_keys(tui, dy);
         }
-        if self.current().kind == MediaKind::Image {
+        if self.current().kind == MediaKind::Image && !self.zoomed() {
             if dx != 0 {
                 self.go(tui, dx);
             }
             return;
+        }
+        if self.current().kind == MediaKind::Image {
+            let (Some(geometry), Some(layout)) = (self.geometry(), self.zoom_layout()) else { return };
+            let (columns, rows) = ((geometry.stage.width / 8.0).ceil(), (geometry.stage.height / 8.0).ceil());
+            let view = zoom::pan_by(geometry, layout.view, -(dx as f64) * columns, -(dy as f64) * rows);
+            return self.set_view(Some(view));
         }
         if dx != 0 {
             return self.seek_by(dx as f64 * 5.0, Some(if dx > 0 { "+5s" } else { "−5s" }));
@@ -579,6 +611,9 @@ impl Viewer {
         self.texts.borrow_mut().clear();
         self.osd.borrow_mut().take();
         self.info.borrow_mut().take();
+        self.image.borrow_mut().take();
+        self.view.set(None);
+        self.drag.set(None);
         self.transport_row.clear();
         self.transport_row.visible(false);
         self.toggles.borrow_mut().take();
@@ -613,6 +648,8 @@ impl Viewer {
                     Some((decoded, info)) => {
                         viewer.image_size.set(Some((info.width, info.height)));
                         viewer.stage.add(&image.image(Some(decoded)));
+                        *viewer.image.borrow_mut() = Some(image);
+                        viewer.apply_crop();
                         viewer.refresh_info();
                     }
                     None => viewer.fail(vec!["Couldn't load this image".into()]),
@@ -660,6 +697,7 @@ impl Viewer {
         *self.video.borrow_mut() = Some(video.clone());
         let transport = self.transport.borrow().clone();
         transport.attach(&video, path.to_path_buf(), info, self.start.get());
+        self.apply_crop();
         let controls = Controls::new(&tui, &transport, 2);
         let weak = self.this.clone();
         let mute = Control::new(&tui, "♪", false, move |_| {
@@ -786,12 +824,19 @@ impl Viewer {
             rows.push(("Size", size));
         }
         let protocol = match super::Media::protocol(tui) {
-            opentui::native::ImageProtocol::Kitty => "kitty",
-            opentui::native::ImageProtocol::Sixel => "sixel",
-            _ => "blocks",
+            opentui::native::ImageProtocol::Kitty => "kitty".to_owned(),
+            opentui::native::ImageProtocol::Sixel => "sixel".to_owned(),
+            _ => "blocks".to_owned(),
         };
-        rows.push(("Protocol", protocol.to_owned()));
-        rows.push(("Zoom", "fit".to_owned()));
+        rows.push(("Protocol", protocol));
+        let zoom = match self.zoom_layout().filter(|_| self.zoomed()) {
+            Some(layout) => {
+                let crop = layout.crop;
+                format!("{} · {}×{} at {},{}", self.percent(tui, &layout), crop.width, crop.height, crop.left, crop.top)
+            }
+            None => "fit".to_owned(),
+        };
+        rows.push(("Zoom", zoom));
         if let Some(path) = media_path(item) {
             rows.push(("Path", truncate_middle(&path, 40)));
         }
@@ -913,6 +958,123 @@ impl Viewer {
             let card = Card::new(tui, self, &self.items[index], index, card as u16, current);
             self.filmstrip.add(&card.root);
             self.cards.borrow_mut().push(card);
+        }
+    }
+
+    /// The source shown in the stage, once both have a size.
+    fn geometry(&self) -> Option<Geometry> {
+        let tui = self.tui.upgrade()?;
+        let source = self.transport.borrow().info().map(|info| (info.width, info.height)).or(self.image_size.get())?;
+        let rect = self.stage.element().rect();
+        let usable = source.0 > 0 && source.1 > 0 && rect.width >= 1.0 && rect.height >= 1.0;
+        usable.then(|| Geometry {
+            source: zoom::Size { width: f64::from(source.0), height: f64::from(source.1) },
+            stage: zoom::Size { width: f64::from(rect.width), height: f64::from(rect.height) },
+            cell_aspect: super::Media::cell_aspect(&tui),
+        })
+    }
+
+    fn zoom_layout(&self) -> Option<Layout> {
+        let geometry = self.geometry()?;
+        Some(zoom::layout_view(geometry, self.view.get().unwrap_or_else(|| zoom::initial_view(geometry.source))))
+    }
+
+    fn zoomed(&self) -> bool {
+        self.zoom_layout().is_some_and(|layout| layout.view.zoom > 1.0)
+    }
+
+    /// The zoom as terminal pixels per source pixel.
+    fn percent(&self, tui: &Tui, layout: &Layout) -> String {
+        format!("{}%", (layout.scale * super::Media::cell_pixels(tui) * 100.0 + 0.5).floor())
+    }
+
+    /// Shows the source pixels the view crops, or the whole source before the stage has a size.
+    fn apply_crop(&self) {
+        let crop = self.zoom_layout().map(|layout| opentui::native::Crop {
+            left: layout.crop.left as u32,
+            top: layout.crop.top as u32,
+            width: layout.crop.width as u32,
+            height: layout.crop.height as u32,
+        });
+        if let Some(image) = &*self.image.borrow() {
+            image.crop(crop);
+        }
+        if let Some(video) = &*self.video.borrow() {
+            video.crop(crop);
+        }
+    }
+
+    fn set_view(&self, view: Option<zoom::View>) {
+        self.view.set(view);
+        self.apply_crop();
+        self.refresh_info();
+    }
+
+    /// Moves to the view `next` gives, and says the zoom it lands on, or `label`.
+    fn zoom(&self, next: impl FnOnce(Geometry, zoom::View) -> zoom::View, label: Option<&str>) {
+        let (Some(geometry), Some(layout), Some(tui)) = (self.geometry(), self.zoom_layout(), self.tui.upgrade())
+        else {
+            return;
+        };
+        self.set_view(Some(next(geometry, layout.view)));
+        let message = match (label, self.zoom_layout().filter(|_| self.zoomed())) {
+            (Some(label), _) => label.to_owned(),
+            (None, Some(layout)) => format!("Zoom {}", self.percent(&tui, &layout)),
+            (None, None) => "Fit".to_owned(),
+        };
+        self.flash(message);
+    }
+
+    /// `f`: the next of fill and actual size past the current zoom, then the fit again.
+    fn cycle_fit(&self, tui: &Tui) {
+        let (Some(geometry), Some(layout)) = (self.geometry(), self.zoom_layout()) else { return };
+        let fill = zoom::fill_zoom(geometry);
+        let actual = zoom::actual_zoom(geometry, super::Media::cell_pixels(tui));
+        let mut targets = [fill, actual];
+        targets.sort_by(f64::total_cmp);
+        let target = targets.into_iter().find(|target| *target > layout.view.zoom + 1e-3).unwrap_or(1.0);
+        let label = if target == 1.0 {
+            "Fit"
+        } else if target == fill {
+            "Fill"
+        } else {
+            "Actual size"
+        };
+        self.zoom(|_, view| zoom::View { zoom: target, ..view }, Some(label));
+    }
+
+    fn mouse(&self, cx: &mut Cx<'_>, event: &MouseEvent) {
+        match event.kind {
+            MouseEventKind::Down(MouseButton::Left) => {
+                let view = self.zoom_layout().filter(|_| self.zoomed()).map(|layout| layout.view);
+                self.drag.set(Some((event.x, event.y, view, false)));
+            }
+            MouseEventKind::Drag(_) => {
+                let Some((x, y, view, moved)) = self.drag.get() else { return };
+                self.drag.set(Some((x, y, view, moved || event.x != x || event.y != y)));
+                if let (Some(view), Some(geometry)) = (view, self.geometry()) {
+                    let (dx, dy) = (f64::from(event.x) - f64::from(x), f64::from(event.y) - f64::from(y));
+                    self.set_view(Some(zoom::pan_by(geometry, view, dx, dy)));
+                }
+            }
+            MouseEventKind::Up(button) => {
+                let pressed = self.drag.take();
+                if button == MouseButton::Left && pressed.is_some_and(|(.., moved)| !moved) && self.playable() {
+                    self.toggle();
+                }
+            }
+            MouseEventKind::ScrollUp | MouseEventKind::ScrollDown => {
+                if self.geometry().is_none() {
+                    return;
+                }
+                cx.stop_propagation();
+                let rect = self.stage.element().rect();
+                let point =
+                    zoom::Point { x: f64::from(event.x) - rect.screen_x, y: f64::from(event.y) - rect.screen_y };
+                let factor = if event.kind == MouseEventKind::ScrollUp { 1.25 } else { 0.8 };
+                self.zoom(|geometry, view| zoom::zoom_at(geometry, view, factor, Some(point)), None);
+            }
+            _ => {}
         }
     }
 
