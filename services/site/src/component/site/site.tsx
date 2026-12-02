@@ -5,6 +5,7 @@ import "./locale-type.css"
 import "./github-link.css"
 import "./tap-targets.css"
 import "./asset-buttons.css"
+import "./site-banner.css"
 import { Link, Meta } from "@solidjs/meta"
 import { A, useLocation, useNavigate } from "@solidjs/router"
 import {
