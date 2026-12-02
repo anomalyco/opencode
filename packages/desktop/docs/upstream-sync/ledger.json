@@ -5,7 +5,7 @@
   "upstream_head": "9804b7f0adaaab023feb37f29236475faf5b9433",
   "upstream_pre_window_base": "3751be8138ebcf33343eb3f3d011b32fc814103c",
   "rune_desktop_repo": "anomalyco/opencode-rune",
-  "rune_desktop_head": "89a56296d7",
+  "rune_desktop_head": "8c2fd22bcf",
   "post_1114_commit_count": 1100,
   "post_1114_in_ledger": 396,
   "post_1114_skipped": 704,
@@ -20,11 +20,11 @@
   "pre_1114_carryover_rows": 15,
   "total_ledger_rows": 417,
   "status_counts": {
-    "have it": 302,
+    "have it": 303,
     "not applicable": 111,
     "differs on purpose": 1,
     "partly": 1,
-    "missing": 2
+    "missing": 1
   },
   "rows": [
     {
@@ -10664,17 +10664,16 @@
       ],
       "summary": "Keeps opened context-tool-group header and item row spacing at 16 px (--timeline-gap-s) in New timeline, removes py-1 on grouped notices, and changes notice inner row min-height from 20 px to 16 px.",
       "size": "XS",
-      "status": "missing",
+      "status": "have it",
       "rune_files": [
         "crates/session-view/src/turns/view.rs",
         "crates/session-view/src/turn_errors.rs",
         "crates/session-view/src/timeline/rhythm.rs"
       ],
-      "status_evidence": "Open PR #2153 sets GROUP_GAP to rhythm::S (16.0), removes py(4.0) on grouped Step::Notice, changes notice min_h to 16.0, and aligns notice edge insets to 0.0; awaiting CI and merge.",
+      "status_evidence": "PR #2153 (dev 8c2fd22bcf) sets GROUP_GAP to rhythm::S (16.0), removes py(4.0) on grouped Step::Notice, changes notice min_h to 16.0, and aligns notice edge insets to 0.0.",
       "depends_on": "none",
       "risks": "none",
-      "workstream": "UPSTREAM",
-      "open_pr_note": "open PR #2153"
+      "workstream": "UPSTREAM"
     },
     {
       "id": "UP-396",
