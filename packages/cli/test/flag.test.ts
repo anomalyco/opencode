@@ -2,6 +2,7 @@ import { expect, test } from "bun:test"
 import { NodeServices } from "@effect/platform-node"
 import { Effect, Exit, Option } from "effect"
 import { Argument, CliOutput, Command, Flag } from "effect/cli"
+import { Commands } from "../src/commands/commands"
 import { CliFlag } from "../src/framework/flag"
 
 const params = {
@@ -86,4 +87,38 @@ test("renders the value as optional in help", async () => {
     ),
   )
   expect(pages.join("\n")).toMatch(/--worktree, -w \[=name\]\s+Start in a new git worktree/)
+})
+
+test.each([
+  { args: ["--port", "0"], port: Option.some(0) },
+  { args: ["--port", "4096"], port: Option.some(4096) },
+  { args: ["--port", "65535"], port: Option.some(65535) },
+])("serve accepts valid --port: $args", async ({ args, port }) => {
+  const received: Option.Option<number>[] = []
+  const command = Commands.commands.serve.spec.pipe(
+    Command.withHandler((input) => Effect.sync(() => void received.push(input.port))),
+  )
+  const exit = await Effect.runPromise(
+    Command.runWith(command, { version: "test", renderErrors: false })(args).pipe(
+      Effect.exit,
+      Effect.provide(NodeServices.layer),
+    ),
+  )
+  expect(Exit.isSuccess(exit)).toBe(true)
+  expect(received).toEqual([port])
+})
+
+test.each([
+  { args: ["--port", "99999"] },
+  { args: ["--port=-1"] },
+  { args: ["--port", "65536"] },
+])("serve rejects out-of-range --port: $args", async ({ args }) => {
+  const command = Commands.commands.serve.spec.pipe(Command.withHandler(() => Effect.void))
+  const exit = await Effect.runPromise(
+    Command.runWith(command, { version: "test", renderErrors: false })(args).pipe(
+      Effect.exit,
+      Effect.provide(NodeServices.layer),
+    ),
+  )
+  expect(Exit.isFailure(exit)).toBe(true)
 })
