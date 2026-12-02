@@ -27295,6 +27295,9 @@
           "tokens": {
             "$ref": "#/components/schemas/TokenUsage.Info"
           },
+          "contextTokens": {
+            "type": "number"
+          },
           "error": {
             "$ref": "#/components/schemas/Session.StructuredError"
           },
@@ -33422,6 +33425,9 @@
               "tokens": {
                 "$ref": "#/components/schemas/TokenUsage.Info"
               },
+              "contextTokens": {
+                "type": "number"
+              },
               "snapshot": {
                 "$ref": "#/components/schemas/Snapshot.ID"
               },
@@ -33505,6 +33511,9 @@
               },
               "tokens": {
                 "$ref": "#/components/schemas/TokenUsage.Info"
+              },
+              "contextTokens": {
+                "type": "number"
               },
               "snapshot": {
                 "$ref": "#/components/schemas/Snapshot.ID"
