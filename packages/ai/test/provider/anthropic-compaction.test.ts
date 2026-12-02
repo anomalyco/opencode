@@ -37,6 +37,40 @@ for (const fixture of [
     usage: { iterations: [{ type: "message" }] },
     expected: { inputTokens: undefined, outputTokens: undefined, totalTokens: undefined, contextTokens: undefined },
   },
+  {
+    name: "server-side fallback keeps billed totals and reports answering attempt contextTokens",
+    usage: {
+      input_tokens: 150,
+      output_tokens: 220,
+      cache_read_input_tokens: 180_000,
+      cache_creation_input_tokens: 500,
+      iterations: [
+        {
+          type: "message",
+          input_tokens: 100,
+          cache_read_input_tokens: 90_000,
+          cache_creation_input_tokens: 500,
+          output_tokens: 20,
+        },
+        {
+          type: "fallback_message",
+          input_tokens: 50,
+          cache_read_input_tokens: 90_000,
+          cache_creation_input_tokens: 0,
+          output_tokens: 200,
+        },
+      ],
+    },
+    expected: {
+      inputTokens: 180_650,
+      nonCachedInputTokens: 150,
+      cacheReadInputTokens: 180_000,
+      cacheWriteInputTokens: 500,
+      outputTokens: 220,
+      totalTokens: 180_870,
+      contextTokens: 90_050,
+    },
+  },
 ]) {
   testEffect(
     fixedResponse(
@@ -58,6 +92,69 @@ for (const fixture of [
     }),
   )
 }
+
+testEffect(
+  fixedResponse(
+    sseEvents(
+      {
+        type: "message_start",
+        message: {
+          usage: {
+            input_tokens: 100,
+            cache_read_input_tokens: 90_000,
+            cache_creation_input_tokens: 500,
+            output_tokens: 0,
+          },
+        },
+      },
+      {
+        type: "message_delta",
+        delta: { stop_reason: "end_turn" },
+        usage: {
+          input_tokens: 150,
+          output_tokens: 220,
+          cache_read_input_tokens: 180_000,
+          cache_creation_input_tokens: 500,
+          iterations: [
+            {
+              type: "message",
+              input_tokens: 100,
+              cache_read_input_tokens: 90_000,
+              cache_creation_input_tokens: 500,
+              output_tokens: 20,
+            },
+            {
+              type: "fallback_message",
+              input_tokens: 50,
+              cache_read_input_tokens: 90_000,
+              cache_creation_input_tokens: 0,
+              output_tokens: 200,
+            },
+          ],
+        },
+      },
+      { type: "message_stop" },
+    ),
+  ),
+).effect("streaming server-side fallback merges message_start usage with message_delta iterations", () =>
+  Effect.gen(function* () {
+    const result = yield* AI.generate(
+      ai.request({
+        model: Anthropic.configure({ apiKey: "test" }).model("claude-opus-4-6"),
+        prompt: "hello",
+      }),
+    )
+    expect(result.usage).toMatchObject({
+      inputTokens: 180_650,
+      nonCachedInputTokens: 150,
+      cacheReadInputTokens: 180_000,
+      cacheWriteInputTokens: 500,
+      outputTokens: 220,
+      totalTokens: 180_870,
+      contextTokens: 90_050,
+    })
+  }),
+)
 
 for (const model of [
   Anthropic.configure({ apiKey: "test" }).model("claude-opus-4-6"),
