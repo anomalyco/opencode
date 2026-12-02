@@ -249,8 +249,10 @@ export function SidebarCustomized(props: {
       if (!ctx) return []
       const recent = recentQueries[index]?.data?.() ?? []
 
-      // `apply` drops sessions being deleted or already deleted, which the fetched lists still hold until they refetch.
-      const indexed = ctx.data.session.apply(mergeSidebarSessions(recent, ctx.data.session.known()))
+      // `apply` drops sessions being deleted or already deleted and projects live archive events onto cached indexes.
+      const indexed = ctx.data.session
+        .apply(mergeSidebarSessions(recent, ctx.data.session.known()))
+        .filter((session) => session.time.archived === undefined)
 
       const children = view.show.subagents
         ? ctx.data.session.list().filter((session) => !!session.parentID && session.time.archived === undefined)
