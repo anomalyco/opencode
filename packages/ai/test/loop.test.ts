@@ -5,10 +5,11 @@ import {
   AIError,
   LanguageModel,
   type LLM,
-  LLMEvent,
+  StreamEvent,
   ProviderInternalError,
   tool,
   ToolFailure,
+  Message,
 } from "../src/effect.js"
 import { AI } from "../src/index.js"
 import { OpenAIChat } from "../src/protocols/openai-chat.js"
@@ -22,7 +23,7 @@ const read_file = tool({
   name: "read_file",
   description: "Read a file.",
   input: Schema.Struct({ path: Schema.String }),
-  success: Schema.String,
+  output: Schema.String,
   execute: ({ path }) =>
     path === "missing.txt" ? new ToolFailure({ message: `No such file: ${path}` }) : Effect.succeed("hello"),
 })
@@ -39,10 +40,10 @@ describe("ai.loop", () => {
       const client = yield* TestLLM.Test
       yield* client.push(
         TestLLM.toolCalls(
-          LLMEvent.textStart({ id: "text-1" }),
-          LLMEvent.textDelta({ id: "text-1", text: "Reading." }),
-          LLMEvent.textEnd({ id: "text-1" }),
-          LLMEvent.toolCall({ id: "call-1", name: "read_file", input: { path: "a.txt" } }),
+          StreamEvent.textStart({ id: "text-1" }),
+          StreamEvent.textDelta({ id: "text-1", text: "Reading." }),
+          StreamEvent.textEnd({ id: "text-1" }),
+          StreamEvent.toolCall({ id: "call-1", name: "read_file", input: { path: "a.txt" } }),
         ),
         TestLLM.text("The file says hello.", "text-2"),
       )
@@ -59,12 +60,12 @@ describe("ai.loop", () => {
       expect(requests[1].messages[2].content).toEqual([
         expect.objectContaining({ type: "tool-result", id: "call-1", result: { type: "text", value: "hello" } }),
       ])
-      expect(events.filter(LLMEvent.is.toolResult)).toEqual([
+      expect(events.filter((event) => event.type === "tool-result")).toEqual([
         expect.objectContaining({ id: "call-1", result: { type: "text", value: "hello" } }),
       ])
-      expect(events.filter(LLMEvent.is.stepStart).map((event) => event.index)).toEqual([0, 1])
-      expect(events.filter(LLMEvent.is.stepFinish).map((event) => event.index)).toEqual([0, 1])
-      expect(events.filter(LLMEvent.is.finish)).toHaveLength(1)
+      expect(events.filter((event) => event.type === "step-start").map((event) => event.index)).toEqual([0, 1])
+      expect(events.filter((event) => event.type === "step-finish").map((event) => event.index)).toEqual([0, 1])
+      expect(events.filter((event) => event.type === "finish")).toHaveLength(1)
       expect(events.at(-1)?.type).toBe("finish")
     }),
   )
@@ -75,24 +76,26 @@ describe("ai.loop", () => {
       yield* client.push(
         TestLLM.complete(
           {
-            reason: { normalized: "tool-calls" },
+            reason: "tool-calls",
             usage: { inputTokens: 10, outputTokens: 4, contextTokens: 10, cost: 0.5 },
           },
-          LLMEvent.toolCall({ id: "call-1", name: "read_file", input: { path: "a.txt" } }),
+          StreamEvent.toolCall({ id: "call-1", name: "read_file", input: { path: "a.txt" } }),
         ),
         TestLLM.complete(
-          { reason: { normalized: "stop" }, usage: { inputTokens: 20, outputTokens: 6, contextTokens: 20 } },
-          LLMEvent.textDelta({ id: "text-1", text: "Done." }),
+          { reason: "stop", usage: { inputTokens: 20, outputTokens: 6, contextTokens: 20 } },
+          StreamEvent.textDelta({ id: "text-1", text: "Done." }),
         ),
       )
 
       const events = yield* collect()
 
-      expect(events.filter(LLMEvent.is.stepFinish).map((event) => event.usage?.inputTokens)).toEqual([10, 20])
-      const finishes = events.filter(LLMEvent.is.finish)
+      expect(events.filter((event) => event.type === "step-finish").map((event) => event.usage?.inputTokens)).toEqual([
+        10, 20,
+      ])
+      const finishes = events.filter((event) => event.type === "finish")
       expect(finishes).toHaveLength(1)
       expect(events.at(-1)).toBe(finishes[0])
-      expect(finishes[0].reason.normalized).toBe("stop")
+      expect(finishes[0].reason).toBe("stop")
       expect(finishes[0].usage).toMatchObject({ inputTokens: 30, outputTokens: 10, contextTokens: 20, cost: 0.5 })
     }),
   )
@@ -108,24 +111,26 @@ describe("ai.loop", () => {
       const events = yield* collect()
       const requests = yield* client.requests()
 
-      expect(events.filter(LLMEvent.is.toolResult)).toEqual([
+      expect(events.filter((event) => event.type === "tool-result")).toEqual([
         expect.objectContaining({ id: "call-1", result: { type: "error", value: "No such file: missing.txt" } }),
       ])
       expect(events.filter((event) => event.type.startsWith("tool-") && event.type !== "tool-call")).toHaveLength(1)
       expect(requests[1].messages[2].content).toEqual([
         expect.objectContaining({ result: { type: "error", value: "No such file: missing.txt" } }),
       ])
-      expect(events.filter(LLMEvent.is.textDelta).map((event) => event.text)).toEqual(["That file does not exist."])
+      expect(events.filter((event) => event.type === "text-delta").map((event) => event.text)).toEqual([
+        "That file does not exist.",
+      ])
     }),
   )
 
-  it.effect("runs Promise tools, validating success and projecting toModelOutput", () =>
+  it.effect("runs Promise tools, validating output and projecting toModelOutput", () =>
     Effect.gen(function* () {
       const client = yield* TestLLM.Test
       yield* client.push(
         TestLLM.toolCalls(
-          LLMEvent.toolCall({ id: "call-1", name: "add", input: { a: 2, b: 3 } }),
-          LLMEvent.toolCall({ id: "call-2", name: "add", input: { a: -1, b: 0 } }),
+          StreamEvent.toolCall({ id: "call-1", name: "add", input: { a: 2, b: 3 } }),
+          StreamEvent.toolCall({ id: "call-2", name: "add", input: { a: -1, b: 0 } }),
         ),
         TestLLM.text("Done.", "text-1"),
       )
@@ -133,17 +138,17 @@ describe("ai.loop", () => {
         name: "add",
         description: "Add two numbers.",
         input: Schema.Struct({ a: Schema.Number, b: Schema.Number }),
-        success: Schema.Number,
+        output: Schema.Number,
         execute: async ({ a, b }) => (a < 0 ? "negative" : a + b) as number,
         toModelOutput: ({ output }) => [{ type: "text", text: `sum=${output}` }],
       })
 
       const events = yield* ai.loop({ model, prompt: "Add.", tools: [add] }).pipe(Stream.runCollect)
 
-      expect(Array.from(events).filter(LLMEvent.is.toolResult)).toEqual([
+      expect(Array.from(events).filter((event) => event.type === "tool-result")).toEqual([
         expect.objectContaining({ id: "call-1", result: { type: "text", value: "sum=5" } }),
         expect.objectContaining({
-          result: { type: "error", value: expect.stringContaining("invalid value for its success schema") },
+          result: { type: "error", value: expect.stringContaining("invalid value for its output schema") },
         }),
       ])
     }),
@@ -157,13 +162,13 @@ describe("ai.loop", () => {
 
       const events = yield* collect(({ steps }) => {
         seen.push(steps.length)
-        expect(steps.at(-1)?.toolCalls.map((call) => call.id)).toEqual(["call-1"])
+        expect(Message.toolCalls(steps[steps.length - 1].message).map((call) => call.id)).toEqual(["call-1"])
         return steps.length >= 2
       })
 
       expect(seen).toEqual([1, 2])
       expect(yield* client.requests()).toHaveLength(2)
-      expect(events.filter(LLMEvent.is.toolResult)).toHaveLength(1)
+      expect(events.filter((event) => event.type === "tool-result")).toHaveLength(1)
       expect(events.at(-1)?.type).toBe("finish")
     }),
   )
@@ -171,7 +176,7 @@ describe("ai.loop", () => {
     Effect.gen(function* () {
       const client = yield* TestLLM.Test
       yield* client.push(
-        TestLLM.toolCalls(LLMEvent.toolInputError({ id: "call-1", name: "read_file", raw: '{"path": "a.txt"' })),
+        TestLLM.toolCalls(StreamEvent.toolInputError({ id: "call-1", name: "read_file", raw: '{"path": "a.txt"' })),
         TestLLM.toolCall("call-2", "read_file", { path: "a.txt" }),
         TestLLM.text("The file says hello.", "text-1"),
       )
@@ -190,7 +195,7 @@ describe("ai.loop", () => {
       expect(requests[1].messages[2].content).toEqual([
         expect.objectContaining({ type: "tool-result", id: "call-1", result: error }),
       ])
-      expect(events.filter(LLMEvent.is.toolResult).map((event) => event.result)).toEqual([
+      expect(events.filter((event) => event.type === "tool-result").map((event) => event.result)).toEqual([
         error,
         { type: "text", value: "hello" },
       ])
@@ -202,17 +207,17 @@ describe("ai.loop", () => {
       const client = yield* TestLLM.Test
       yield* client.push(
         TestLLM.complete(
-          { reason: { normalized: "length" } },
-          LLMEvent.toolCall({ id: "call-1", name: "read_file", input: { path: "a.txt" } }),
-          LLMEvent.toolInputError({ id: "call-2", name: "read_file", raw: '{"path": "b' }),
+          { reason: "length" },
+          StreamEvent.toolCall({ id: "call-1", name: "read_file", input: { path: "a.txt" } }),
+          StreamEvent.toolInputError({ id: "call-2", name: "read_file", raw: '{"path": "b' }),
         ),
       )
 
       const events = yield* collect()
 
       expect(yield* client.requests()).toHaveLength(1)
-      expect(events.filter(LLMEvent.is.toolResult)).toHaveLength(0)
-      expect(events.at(-1)).toEqual(expect.objectContaining({ type: "finish", reason: { normalized: "length" } }))
+      expect(events.filter((event) => event.type === "tool-result")).toHaveLength(0)
+      expect(events.at(-1)).toEqual(expect.objectContaining({ type: "finish", reason: "length" }))
     }),
   )
 
@@ -254,7 +259,7 @@ describe("ai.loop", () => {
           model,
           prompt: "Read the file.",
           tools: [read_file],
-          toolChoice: "read_file",
+          toolChoice: { type: "tool", name: "read_file" },
           schema: Schema.Struct({ text: Schema.String }),
         })
         .pipe(Stream.runDrain)
@@ -269,8 +274,8 @@ describe("ai.loop", () => {
       yield* client.push(
         TestLLM.failAfter(
           new AIError({ reason: new ProviderInternalError({ message: "Overloaded" }) }),
-          LLMEvent.stepStart({ index: 0 }),
-          LLMEvent.toolCall({ id: "call-1", name: "read_file", input: { path: "a.txt" } }),
+          StreamEvent.stepStart({ index: 0 }),
+          StreamEvent.toolCall({ id: "call-1", name: "read_file", input: { path: "a.txt" } }),
         ),
       )
 
@@ -278,7 +283,7 @@ describe("ai.loop", () => {
 
       expect(yield* client.requests()).toHaveLength(1)
       expect(error.reason.message).toBe("Overloaded")
-      expect(error.partial?.toolCalls.map((call) => call.id)).toEqual(["call-1"])
+      expect(error.partial && Message.toolCalls(error.partial.message).map((call) => call.id)).toEqual(["call-1"])
     }),
   )
 
@@ -338,18 +343,21 @@ describe("ai.collect", () => {
       yield* client.push(TestLLM.textWithUsage("Hello.", "text-1", 7))
 
       const events = Array.from(yield* ai.stream({ model, prompt: "Say hello." }).pipe(Stream.runCollect))
-      const finish = events.find(LLMEvent.is.finish)
+      const finish = events.find((event) => event.type === "finish")
       expect(finish?.message?.content).toEqual([expect.objectContaining({ type: "text", text: "Hello." })])
       expect(finish?.usage?.inputTokens).toBe(7)
 
       yield* client.push(TestLLM.textWithUsage("Hello.", "text-1", 7))
       const result = yield* ai.collect(ai.stream({ model, prompt: "Say hello." }))
-      expect(result.text).toBe("Hello.")
+      expect(Message.text(result.message)).toBe("Hello.")
       expect(result.steps).toHaveLength(1)
       expect(result.messages).toEqual([result.steps[0].message])
-      expect(finish?.message).toEqual(result.steps[0].message)
+      expect(result.message).toBe(result.steps[0].message)
+      expect(result.steps[0].usage?.inputTokens).toBe(7)
+      expect(result.steps[0].finish).toEqual({ reason: "stop" })
+      expect(finish?.message?.content).toEqual(result.steps[0].message.content)
       expect(result.usage?.inputTokens).toBe(7)
-      expect(result.finishReason.normalized).toBe("stop")
+      expect(result.finish.reason).toBe("stop")
     }),
   )
 
@@ -358,23 +366,23 @@ describe("ai.collect", () => {
       const client = yield* TestLLM.Test
       yield* client.push(
         TestLLM.complete(
-          { reason: { normalized: "tool-calls" }, usage: { inputTokens: 10 } },
-          LLMEvent.textStart({ id: "text-1" }),
-          LLMEvent.textDelta({ id: "text-1", text: "Reading." }),
-          LLMEvent.textEnd({ id: "text-1" }),
-          LLMEvent.toolCall({ id: "call-1", name: "read_file", input: { path: "a.txt" } }),
+          { reason: "tool-calls", usage: { inputTokens: 10 } },
+          StreamEvent.textStart({ id: "text-1" }),
+          StreamEvent.textDelta({ id: "text-1", text: "Reading." }),
+          StreamEvent.textEnd({ id: "text-1" }),
+          StreamEvent.toolCall({ id: "call-1", name: "read_file", input: { path: "a.txt" } }),
         ),
         TestLLM.complete(
-          { reason: { normalized: "stop" }, usage: { inputTokens: 20 } },
-          LLMEvent.textDelta({ id: "text-2", text: "The file says hello." }),
+          { reason: "stop", usage: { inputTokens: 20 } },
+          StreamEvent.textDelta({ id: "text-2", text: "The file says hello." }),
         ),
       )
 
       const result = yield* ai.collect(ai.loop({ model, prompt: "Read the file.", tools: [read_file] }))
       const requests = yield* client.requests()
 
-      expect(result.text).toBe("The file says hello.")
-      expect(result.steps.map((step) => step.text)).toEqual(["Reading.", "The file says hello."])
+      expect(Message.text(result.message)).toBe("The file says hello.")
+      expect(result.steps.map((step) => Message.text(step.message))).toEqual(["Reading.", "The file says hello."])
       expect(result.steps.map((step) => step.usage?.inputTokens)).toEqual([10, 20])
       expect(result.usage?.inputTokens).toBe(30)
       expect(result.messages.map((message) => message.role)).toEqual(["assistant", "tool", "assistant"])
@@ -387,7 +395,7 @@ describe("ai.collect", () => {
     Effect.gen(function* () {
       const client = yield* TestLLM.Test
       yield* client.push(
-        TestLLM.toolCalls(LLMEvent.toolInputError({ id: "call-1", name: "read_file", raw: '{"path": "a.txt"' })),
+        TestLLM.toolCalls(StreamEvent.toolInputError({ id: "call-1", name: "read_file", raw: '{"path": "a.txt"' })),
         TestLLM.text("Sorry.", "text-1"),
       )
 
@@ -418,7 +426,7 @@ describe("ai.collect", () => {
 
   it.effect("fails when the stream ends without a finish event", () =>
     Effect.gen(function* () {
-      const error = yield* ai.collect(Stream.make(LLMEvent.stepStart({ index: 0 }))).pipe(Effect.flip)
+      const error = yield* ai.collect(Stream.make(StreamEvent.stepStart({ index: 0 }))).pipe(Effect.flip)
       expect(error.reason).toMatchObject({ _tag: "InvalidProviderOutput", classification: "incomplete-stream" })
     }),
   )

@@ -1,5 +1,6 @@
 import { getDirectory, getFilename } from "@opencode/util/path"
 import { FileIcon } from "@opencode/ui/file-icon"
+import { Button } from "@opencode/ui/button"
 import { Dialog, DialogBody } from "@opencode/ui/dialog"
 import { Keybind } from "@opencode/ui/keybind"
 import { Tooltip } from "@opencode/ui/tooltip"
@@ -26,8 +27,9 @@ function groupKey(entry: CommandPaletteEntry) {
   return entry.type === "session" ? "session" : `${entry.type}:${entry.category}`
 }
 
-export function DialogCommandPalette(props: { onOpenFile?: (path: string) => void }) {
-  const palette = createCommandPaletteModel(props)
+export function DialogCommandPalette() {
+  const palette = createCommandPaletteModel()
+  const file = palette.file
 
   const items = (q: string) => {
     if (!q) return [...palette.preferredCommandEntries(), ...palette.recentFileEntries(), ...palette.sessions.items("")]
@@ -39,20 +41,23 @@ export function DialogCommandPalette(props: { onOpenFile?: (path: string) => voi
     ]
   }
 
-  return (
-    <CommandPaletteView
-      placeholder={palette.language.t("palette.search.placeholder")}
-      items={items}
-      sources={[
-        palette.sessions.search,
-        async (query, signal) => {
+  const fileSources = file
+    ? [
+        async (query: string, signal: AbortSignal) => {
           if (!query) return palette.recentFileEntries()
-          const files = await palette.file.searchFiles(query, { signal })
+          const files = await file.searchFiles(query, { signal })
           const category = palette.language.t("palette.group.files")
 
           return files.map((path) => createCommandPaletteFileEntry(path, category))
         },
-      ]}
+      ]
+    : []
+
+  return (
+    <CommandPaletteView
+      placeholder={palette.language.t(file ? "palette.search.placeholder" : "palette.search.placeholder.home")}
+      items={items}
+      sources={[...palette.sessions.sources, ...fileSources]}
       highlight={palette.highlight}
       select={palette.select}
       close={palette.close}
@@ -69,6 +74,9 @@ export function CommandPaletteView(props: {
   close: () => void
   /** The row whose selection is still in progress, such as an archived session being restored. */
   busyEntryID?: string
+  unhide?: (entry: CommandPaletteEntry) => (() => void) | undefined
+  /** Drops the heading of a list that only ever has one category. */
+  bare?: boolean
 }) {
   const language = useLanguage()
   const tabs = useTabs()
@@ -89,7 +97,12 @@ export function CommandPaletteView(props: {
   })
 
   return (
-    <Dialog class="command-palette command-palette-compact" size="large" fit>
+    <Dialog
+      class="command-palette command-palette-compact"
+      classList={{ "command-palette-bare": props.bare }}
+      size="large"
+      fit
+    >
       <DialogBody class="command-palette-body">
         <SearchList
           query={store.query}
@@ -110,15 +123,30 @@ export function CommandPaletteView(props: {
           onSelect={props.select}
           onClose={props.close}
         >
-          {(item, row) => (
-            <PaletteRow
-              row={row}
-              item={item()}
-              language={language}
-              sessionOpen={sessionOpen(item())}
-              busy={props.busyEntryID === item().id}
-            />
-          )}
+          {(item, row) => {
+            const entry = () => (
+              <PaletteRow
+                row={row}
+                item={item()}
+                language={language}
+                sessionOpen={sessionOpen(item())}
+                busy={props.busyEntryID === item().id}
+              />
+            )
+
+            return (
+              <Show when={props.unhide?.(item())} fallback={entry()}>
+                {(unhide) => (
+                  <div class="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-1">
+                    {entry()}
+                    <Button size="small" variant="ghost-muted" onClick={() => unhide()()}>
+                      {language.t("sidebar.recent.unhide")}
+                    </Button>
+                  </div>
+                )}
+              </Show>
+            )
+          }}
         </SearchList>
       </DialogBody>
     </Dialog>

@@ -2,9 +2,8 @@ import { describe, expect } from "bun:test"
 import { Deferred, Effect, Fiber, Layer, Ref, Stream } from "effect"
 import { Headers, HttpClientError, HttpClientRequest, HttpClientResponse } from "effect/http"
 import { Socket } from "effect/socket"
-import { ai, AIError, HttpContext, InvalidProviderOutputError, isRetryable, TransportError } from "../src/effect.js"
+import { AI, ai, AIError, HttpContext, InvalidProviderOutputError, isRetryable, TransportError } from "../src/effect.js"
 import {
-  LLMClient,
   RequestExecutor,
   WebSocketTransport,
   type HttpMiddleware,
@@ -16,6 +15,7 @@ import { dynamicResponse, fixedResponse, handlerLayer, systemError, truncatedStr
 import { deltaChunk } from "./lib/openai-chunks.js"
 import { sseEvents, sseRaw } from "./lib/sse.js"
 import { it } from "./lib/effect.js"
+import { generateResponse } from "./lib/response.js"
 
 const request = HttpClientRequest.post("https://provider.test/v1/chat?api_key=secret&key=secret&debug=1").pipe(
   HttpClientRequest.setHeaders(Headers.fromInput({ authorization: "Bearer secret", "x-safe": "visible" })),
@@ -305,6 +305,77 @@ describe("RequestExecutor", () => {
     )
   })
 
+  it.effect("runs scoped middleware between shared and per-call middleware, outer scopes first", () => {
+    const calls: Array<string> = []
+    const record =
+      (name: string): HttpMiddleware =>
+      (input, next) =>
+        Effect.sync(() => calls.push(name)).pipe(Effect.andThen(next(input)))
+    const base = RequestExecutor.layer.pipe(
+      Layer.provide(
+        handlerLayer((input) => Effect.sync(() => calls.push("handler")).pipe(Effect.as(input.respond("ok")))),
+      ),
+    )
+    return Effect.gen(function* () {
+      const executor = yield* RequestExecutor.Service
+      yield* executor
+        .execute(request, record("per-call"))
+        .pipe(RequestExecutor.withMiddleware(record("inner")), RequestExecutor.withMiddleware(record("outer")))
+      expect(calls).toEqual(["shared", "outer", "inner", "per-call", "handler"])
+      calls.length = 0
+      // Outside the scope, nothing scoped runs.
+      yield* executor.execute(request)
+      expect(calls).toEqual(["shared", "handler"])
+    }).pipe(Effect.provide(RequestExecutor.middleware(record("shared"), base)))
+  })
+
+  it.effect("applies scoped middleware to a stream and to requests sent through a per-request fetch", () => {
+    const seen: Array<string> = []
+    const scoped: HttpMiddleware = (input, next) =>
+      Effect.sync(() => seen.push(input.url)).pipe(Effect.andThen(next(input)))
+    const fetch: typeof globalThis.fetch = Object.assign(async () => new Response("from fetch"), {
+      preconnect: globalThis.fetch.preconnect,
+    })
+    return Effect.gen(function* () {
+      const executor = yield* RequestExecutor.Service
+      const body = yield* RequestExecutor.stream(executor, request).pipe(
+        Stream.decodeText(),
+        Stream.mkString,
+        RequestExecutor.withMiddleware(scoped),
+      )
+      expect(body).toBe("ok")
+      const fetched = yield* executor
+        .execute(sseRequest, RequestExecutor.withFetch(fetch))
+        .pipe(RequestExecutor.withMiddleware(scoped))
+      expect(yield* fetched.text).toBe("from fetch")
+      expect(seen).toEqual([request.url, sseRequest.url])
+    }).pipe(
+      Effect.provide(
+        RequestExecutor.layer.pipe(Layer.provide(handlerLayer((input) => Effect.succeed(input.respond("ok"))))),
+      ),
+    )
+  })
+
+  it.effect("doesn't wrap a request that scoped middleware sends itself", () => {
+    let wrapped = 0
+    return Effect.gen(function* () {
+      const executor = yield* RequestExecutor.Service
+      const scoped: HttpMiddleware = (input, next) =>
+        Effect.gen(function* () {
+          wrapped++
+          // Such as a token refresh made from inside an auth hook.
+          yield* executor.execute(sseRequest).pipe(Effect.orDie)
+          return yield* next(input)
+        })
+      yield* executor.execute(request).pipe(RequestExecutor.withMiddleware(scoped))
+      expect(wrapped).toBe(1)
+    }).pipe(
+      Effect.provide(
+        RequestExecutor.layer.pipe(Layer.provide(handlerLayer((input) => Effect.succeed(input.respond("ok"))))),
+      ),
+    )
+  })
+
   it.effect("classifies context overflow responses", () =>
     Effect.gen(function* () {
       const executor = yield* RequestExecutor.Service
@@ -403,12 +474,33 @@ describe("RequestExecutor", () => {
     }).pipe(Effect.provide(fixedResponse("x".repeat(5000), { status: 400 }))),
   )
 
+  it.effect("shows the request method and URL without its query for empty error bodies", () =>
+    Effect.gen(function* () {
+      const executor = yield* RequestExecutor.Service
+      const error = yield* executor
+        .execute(HttpClientRequest.post("https://host.test/path?key=secret#fragment"))
+        .pipe(Effect.flip)
+
+      expect(error.message).toBe("Provider request failed with HTTP 404 (POST https://host.test/path)")
+      expect(error.message).not.toContain("secret")
+    }).pipe(Effect.provide(fixedResponse("", { status: 404 }))),
+  )
+
+  it.effect("keeps provider error bodies without the request URL", () =>
+    Effect.gen(function* () {
+      const executor = yield* RequestExecutor.Service
+      const error = yield* executor.execute(request).pipe(Effect.flip)
+
+      expect(error.message).toBe('Provider request failed with HTTP 404: {"code":"not_found"}')
+    }).pipe(Effect.provide(fixedResponse('{"code":"not_found"}', { status: 404 }))),
+  )
+
   it.effect("does not show HTML error pages", () =>
     Effect.gen(function* () {
       const executor = yield* RequestExecutor.Service
       const error = yield* executor.execute(request).pipe(Effect.flip)
 
-      expect(error.message).toBe("Provider request failed with HTTP 502")
+      expect(error.message).toBe("Provider request failed with HTTP 502 (POST https://provider.test/v1/chat)")
       expect(error.reason.body).toContain("Bad Gateway")
     }).pipe(Effect.provide(fixedResponse("<!DOCTYPE html><html><body>Bad Gateway</body></html>", { status: 502 }))),
   )
@@ -697,7 +789,7 @@ describe("RequestExecutor", () => {
     Effect.gen(function* () {
       const attempts = yield* Ref.make(0)
       const model = route.with({ endpoint: { baseURL: "https://api.openai.test/v1" } }).model({ id: "gpt-4o-mini" })
-      const error = yield* LLMClient.generate(ai.request({ model, prompt: "Say hello." })).pipe(
+      const error = yield* AI.generate(ai.request({ model, prompt: "Say hello." })).pipe(
         Effect.provide(
           dynamicResponse((input) =>
             Ref.update(attempts, (value) => value + 1).pipe(
@@ -819,7 +911,6 @@ describe("WebSocket channel execution", () => {
           }),
       })
       const execution = yield* executor.execute({
-        id: "exchange_error",
         connect: { url: "wss://provider.test/responses", headers: Headers.empty },
         fallback: () => Stream.empty,
         driver: {
@@ -871,7 +962,6 @@ describe("WebSocket channel execution", () => {
           }),
       })
       const execution = yield* executor.execute({
-        id: "exchange_closed",
         connect: { url: "wss://provider.test/responses", headers: Headers.empty },
         fallback: () => Stream.empty,
         driver: {
@@ -905,7 +995,6 @@ describe("WebSocket channel execution", () => {
       const received = yield* Effect.scoped(
         Effect.gen(function* () {
           const execution = yield* webSocket.execute({
-            id: "exchange_1",
             connect: { url: "wss://api.openai.test/v1/responses", headers: Headers.empty },
             fallback: () => Stream.empty,
             driver: {
@@ -956,7 +1045,7 @@ describe("WebSocket channel execution", () => {
 
   it.effect("uses HTTP when no per-call WebSocket executor is provided", () =>
     Effect.gen(function* () {
-      const response = yield* LLMClient.generate(request).pipe(Effect.provide(fixedResponse(sseEvents(...frames))))
+      const response = yield* generateResponse(request).pipe(Effect.provide(fixedResponse(sseEvents(...frames))))
 
       expect(response.text).toBe("Hi")
     }),
@@ -973,19 +1062,19 @@ describe("WebSocket channel execution", () => {
           }),
       })
 
-      const response = yield* LLMClient.generate(request, {
+      const response = yield* generateResponse(request, {
         webSocket: executor(Stream.fromArray(frames)),
       }).pipe(Effect.provide(fixedResponse("")))
       expect(response.text).toBe("Hi")
       expect(yield* Ref.get(commits)).toBe(1)
 
-      yield* LLMClient.generate(request, { webSocket: executor(Stream.make("not-json")) }).pipe(
+      yield* AI.generate(request, { webSocket: executor(Stream.make("not-json")) }).pipe(
         Effect.provide(fixedResponse("")),
         Effect.flip,
       )
       expect(yield* Ref.get(commits)).toBe(1)
 
-      yield* LLMClient.stream(request, { webSocket: executor(Stream.fromArray(frames)) }).pipe(
+      yield* AI.stream(request, { webSocket: executor(Stream.fromArray(frames)) }).pipe(
         Stream.take(1),
         Stream.runDrain,
         Effect.provide(fixedResponse("")),
@@ -1009,7 +1098,7 @@ describe("WebSocket channel execution", () => {
             complete: Ref.update(commits, (value) => value + 1),
           }),
       }
-      const fiber = yield* LLMClient.stream(request, { webSocket: executor }).pipe(
+      const fiber = yield* AI.stream(request, { webSocket: executor }).pipe(
         Stream.runDrain,
         Effect.provide(fixedResponse("")),
         Effect.forkChild({ startImmediately: true }),

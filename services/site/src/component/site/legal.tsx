@@ -8,6 +8,7 @@ import { ShareMeta } from "~/component/share-meta"
 import { ogImage } from "~/lib/og"
 import { breadcrumbData, JsonLd } from "~/component/structured-data"
 import { useI18n } from "~/context/i18n"
+import { sentenceGap } from "~/i18n/rich"
 import type { MarkdownContext } from "~/lib/markdown"
 import { useLanguage } from "~/context/language"
 import {
@@ -21,7 +22,7 @@ import {
   type LegalNode,
 } from "~/lib/legal"
 import { legalSummaries } from "~/lib/legal/summaries"
-import { AnalyticsChoice } from "./analytics-choice"
+import { analyticsChoice } from "./analytics-choice"
 import { CheckIcon, Chevron, CopyIcon, DownloadIcon, ExternalArrow, NewTab } from "./icons"
 import { copySelection } from "~/lib/clipboard"
 import { architectLabelCases, architectRules, legalHistoryViews, legalPrintStyles, siteSettings } from "./settings"
@@ -245,7 +246,7 @@ export function LegalDocument(props: { document: LegalDocumentContent }) {
         </span>
       </nav>
       <Show when={language.locale() !== "en"}>
-        <p data-component="legal-notice">{`${i18n.t("legal.englishOnly")} ${i18n.t("legal.englishGoverns")}`}</p>
+        <p data-component="legal-notice">{`${i18n.t("legal.englishOnly")}${sentenceGap(i18n.t("legal.englishOnly"))}${i18n.t("legal.englishGoverns")}`}</p>
       </Show>
       <section ref={hero} data-component="hero" data-slot="legal-header" data-view={view()} lang="en" dir="ltr">
         <h1>{props.document.title}</h1>
@@ -683,12 +684,15 @@ function LegalBody(props: {
 }) {
   if (typeof props.node === "string") return props.node
   const node = props.node
-  // Shown in the browser only; a static page's script renders it into this host (src/client/islands/legal.ts).
+  // Shown in the browser only, rendered into this host (analytics-choice.ts); a static page's script
+  // renders it from src/client/islands/legal.ts.
   if (node[0] === "analytics-choice")
-    return staticRender() ? (
-      <div data-slot="analytics-choice-host" style={{ display: "contents" }} />
-    ) : (
-      <AnalyticsChoice />
+    return (
+      <div
+        data-slot="analytics-choice-host"
+        style={{ display: "contents" }}
+        ref={(host) => onMount(() => analyticsChoice(host))}
+      />
     )
   if (published(node)) return <LegalElement node={node} anchors={props.anchors} />
   // A note to the legal reviewers in a draft: shown only with Settings › Legal review notes.
@@ -741,7 +745,7 @@ function printHref(href: string | undefined, children: LegalNode[]) {
 
 /** The groups of the "grouped" legal list, by document path. */
 const legalGroups = [
-  { title: "Policies", paths: ["/legal/privacy-policy"] },
+  { title: "Policies", paths: ["/legal/privacy-policy", "/legal/refund-policy"] },
   { title: "Agreements", paths: ["/legal/terms-of-service"] },
 ]
 
@@ -831,7 +835,7 @@ export function LegalHub(props: {
         <p>The legal documents for the OpenCode website and hosted services.</p>
       </section>
       <Show when={language.locale() !== "en"}>
-        <p data-component="legal-notice">{`${i18n.t("legal.englishOnly")} ${i18n.t("legal.englishGoverns")}`}</p>
+        <p data-component="legal-notice">{`${i18n.t("legal.englishOnly")}${sentenceGap(i18n.t("legal.englishOnly"))}${i18n.t("legal.englishGoverns")}`}</p>
       </Show>
       {/* The list is the page: no section titles. In "grouped" the group names are its only headings. */}
       <div data-component="legal-hub" lang="en" dir="ltr">

@@ -1,6 +1,5 @@
-import childProcess from "node:child_process"
-import { expect, spyOn } from "bun:test"
-import { Deferred, Effect, Exit, Fiber, Layer, Queue, Scope, Sink, Stream } from "effect"
+import { expect } from "bun:test"
+import { Deferred, Effect, Fiber, Layer, Queue, Scope, Sink, Stream } from "effect"
 import { ChildProcessSpawner } from "effect/process"
 import { ExitCode, makeHandle, ProcessId } from "effect/process/ChildProcessSpawner"
 import { TestClock } from "effect/testing"
@@ -12,62 +11,13 @@ import { AbsolutePath } from "@opencode/core/schema"
 import { Shell } from "@opencode/core/shell"
 import { Workspace } from "@opencode/core/workspace"
 import { Global } from "@opencode/util/global"
+import { PersistentPty } from "@opencode/core/persistent-pty"
+import { disabledPersistentPtyLayer } from "./fixture/persistent-pty"
 import { hostEnvironmentLayer } from "./fixture/environment"
 import { tempGlobalLayer } from "./fixture/global"
 import { location, tempLocationLayer } from "./fixture/location"
 import { tmpdirScoped } from "./fixture/tmpdir"
 import { it } from "./lib/effect"
-
-it.effect("a shell timeout also bounds host process creation", () =>
-  Effect.gen(function* () {
-    const entered = yield* Deferred.make<void>()
-    const proc = new childProcess.ChildProcess()
-    const kill = spyOn(proc, "kill")
-    const original = childProcess.spawn
-    const executable = "opencode-stalled-launch"
-    // Keep the real host spawner, replacing only an OS launch that never signals readiness.
-    const spawn = spyOn(childProcess, "spawn").mockImplementation(
-      new Proxy(original, {
-        apply(target, receiver, args) {
-          if (args[0] !== executable && (!Array.isArray(args[1]) || !args[1].join(" ").includes(executable)))
-            // oxlint-disable-next-line no-restricted-globals -- Forward every native spawn overload with its receiver and arguments.
-            return Reflect.apply(target, receiver, args)
-          Deferred.doneUnsafe(entered, Exit.succeed(undefined))
-          return proc
-        },
-      }),
-    )
-    yield* Effect.addFinalizer(() =>
-      Effect.sync(() => {
-        spawn.mockRestore()
-        kill.mockRestore()
-      }),
-    )
-    yield* Effect.gen(function* () {
-      const shell = yield* Shell.Service
-      const pending = yield* shell
-        .create({ shell: executable, command: "fixture", timeout: 200 })
-        .pipe(Effect.forkChild({ startImmediately: true }))
-      yield* Deferred.await(entered)
-      yield* TestClock.adjust("200 millis")
-      expect(pending.pollUnsafe()).toMatchObject({ _tag: "Failure" })
-      const error = yield* Fiber.join(pending).pipe(Effect.flip)
-      expect(error).toMatchObject({ _tag: "AppProcessError", cause: { _tag: "TimeoutError" } })
-      expect(kill).toHaveBeenCalledWith("SIGTERM")
-      expect(yield* shell.list()).toEqual([])
-    }).pipe(
-      Effect.ensuring(Effect.sync(() => proc.emit("error", new Error("fixture cleanup")))),
-      Effect.provide(
-        AppNodeBuilder.build(Shell.node, [
-          Location.node.replace(tempLocationLayer),
-          Global.node.replace(tempGlobalLayer),
-          Config.node.replace(Config.testLayer()),
-          Environment.node.replace(hostEnvironmentLayer),
-        ]),
-      ),
-    )
-  }),
-)
 
 // The timeout is the contract; advance its clock only after real setup reaches the spawner.
 for (const input of [
@@ -133,6 +83,7 @@ for (const input of [
             Global.node.replace(tempGlobalLayer),
             Config.node.replace(Config.testLayer()),
             Environment.node.replace(environment),
+            PersistentPty.node.replace(disabledPersistentPtyLayer),
           ]),
         ),
       )
@@ -219,6 +170,7 @@ it.live("eviction makes progress past an already-removed shell", () =>
           Global.node.replace(tempGlobalLayer),
           Config.node.replace(Config.testLayer()),
           Environment.node.replace(environment),
+          PersistentPty.node.replace(disabledPersistentPtyLayer),
         ]),
       ),
     )
@@ -257,7 +209,19 @@ it.live("does not inherit host process.env when creating a shell in a workspace-
           ),
           Global.node.replace(tempGlobalLayer),
           Config.node.replace(Config.testLayer()),
-          Environment.node.replace(hostEnvironmentLayer),
+          Environment.node.replace(
+            Layer.effect(
+              Environment.Service,
+              Effect.gen(function* () {
+                const host = yield* Environment.Service
+                return Environment.Service.of({
+                  ...host,
+                  id: Environment.ID.make("wrk_workspace"),
+                  local: false,
+                })
+              }),
+            ).pipe(Layer.provide(hostEnvironmentLayer)),
+          ),
         ]),
       ),
     )

@@ -9,9 +9,11 @@ import { Button } from "@opencode/ui/button"
 import { Icon } from "@opencode/ui/icon"
 import { IconButton } from "@opencode/ui/icon-button"
 import { Loader } from "@opencode/ui/loader"
+import { Keybind } from "@opencode/ui/keybind"
 import { Tooltip } from "@opencode/ui/tooltip"
 import { prefersReducedMotion } from "@opencode/ui/motion"
 import { useLanguage } from "@/runtime/i18n/language"
+import { formatKeybind } from "@/shell/commands/command"
 import type { SessionQueueView } from "./queue"
 import type { QueueRow } from "./queue-machine"
 import {
@@ -127,6 +129,7 @@ export function SessionQueuePanel(props: { queue: SessionQueueView; hidden?: boo
           <div
             ref={listRef}
             data-slot="session-queue-list"
+            data-focus-scope
             class="flex flex-col"
             classList={{ "max-h-[148px] overflow-y-auto": count() > 4 }}
             style={{
@@ -174,6 +177,19 @@ function SessionQueueRow(props: { queue: SessionQueueView; id: string; row: Queu
   // parked queue resumes.
   const active = () => !props.queue.working() && props.index === 0
 
+  const quote = () => (props.row?.preview?.type === "quote" ? props.row.preview : undefined)
+
+  const note = () => (props.row?.preview?.type === "note" ? props.row.preview : undefined)
+
+  // Next to a previewed quote or note, the quote count is how many more there are.
+  const counts = (row: QueueRow) =>
+    new Intl.ListFormat(language.intl(), { style: "short", type: "unit" }).format([
+      ...(row.quotes
+        ? [language.plural(row.preview ? "session.queue.moreQuotes" : "session.queue.quotes", row.quotes)]
+        : []),
+      ...(row.attachments ? [language.plural("session.queue.attachments", row.attachments)] : []),
+    ])
+
   const sortable = useSortable({
     get id() {
       return props.id
@@ -213,13 +229,13 @@ function SessionQueueRow(props: { queue: SessionQueueView; id: string; row: Queu
                 {() => <span class="size-[2px] bg-v2-background-bg-layer-04" />}
               </For>
             </button>
-            <div class="flex min-w-0 items-center gap-4">
+            <div class="flex min-w-0 items-center gap-2">
               <button
                 type="button"
                 data-action="session-queue-edit"
                 dir="auto"
                 aria-disabled={entry().pending}
-                class="max-w-full min-w-0 self-start truncate rounded-sm text-start text-[13px] font-[440] leading-[var(--line-height-compact)]"
+                class="flex max-w-full min-w-0 items-center gap-2 self-start rounded-sm text-start text-[13px] font-[440] leading-[var(--line-height-compact)]"
                 classList={{
                   "text-v2-text-text-faint": editing() || entry().pending,
                   "cursor-progress": entry().pending,
@@ -228,12 +244,40 @@ function SessionQueueRow(props: { queue: SessionQueueView; id: string; row: Queu
                 }}
                 onClick={() => props.queue.edit(props.id)}
               >
-                {entry().text ||
-                  (entry().attachments ? language.plural("session.queue.attachments", entry().attachments) : "")}
+                <Show when={entry().text}>
+                  <span class="min-w-0 truncate">{entry().text}</span>
+                </Show>
+                <Show when={quote()}>
+                  {(quote) => (
+                    <span
+                      class="min-w-12 grow basis-0 truncate border-s-2 ps-2"
+                      classList={{
+                        "border-v2-border-border-base": editing() || entry().pending,
+                        "border-v2-border-border-strong text-v2-text-text-muted": !editing() && !entry().pending,
+                      }}
+                    >
+                      {quote().text}
+                    </span>
+                  )}
+                </Show>
+                <Show when={note()}>
+                  {(note) => (
+                    <span class="flex min-w-0 items-center gap-1.5">
+                      <Icon name={note().icon} size="small" class="shrink-0 text-v2-icon-icon-muted" />
+                      <span class="truncate">{note().label}</span>
+                    </span>
+                  )}
+                </Show>
+                <Show when={entry().preview?.comment}>
+                  {(comment) => <span class="min-w-0 truncate">{comment()}</span>}
+                </Show>
+                <Show when={!entry().text && !entry().preview}>
+                  <span class="min-w-0 truncate">{counts(entry())}</span>
+                </Show>
               </button>
-              <Show when={entry().attachments && entry().text}>
+              <Show when={(entry().text || entry().preview) && counts(entry())}>
                 <span class="shrink-0 whitespace-nowrap text-[13px] font-[440] leading-[var(--line-height-compact)] text-v2-text-text-muted">
-                  {language.plural("session.queue.attachments", entry().attachments)}
+                  {counts(entry())}
                 </span>
               </Show>
             </div>
@@ -254,7 +298,14 @@ function SessionQueueRow(props: { queue: SessionQueueView; id: string; row: Queu
               <Tooltip
                 placement="top"
                 inactive={!props.queue.working()}
-                value={language.t("session.queue.steerTooltip")}
+                value={
+                  <div class="flex items-center gap-4">
+                    <span>{language.t("session.queue.steerTooltip")}</span>
+                    <Show when={props.index === 0}>
+                      <Keybind keys={[formatKeybind("mod", language.t), "↵"]} variant="neutral" />
+                    </Show>
+                  </div>
+                }
               >
                 <Button
                   data-action="session-queue-steer"
@@ -275,7 +326,7 @@ function SessionQueueRow(props: { queue: SessionQueueView; id: string; row: Queu
                   type="button"
                   class="rounded-sm"
                   variant="ghost-muted"
-                  icon={<Icon name="outline-undo" />}
+                  icon={<Icon name="reset" />}
                   disabled={props.queue.busy()}
                   aria-label={language.t("session.queue.undo")}
                   onClick={() => props.queue.undo(props.id)}
@@ -289,7 +340,7 @@ function SessionQueueRow(props: { queue: SessionQueueView; id: string; row: Queu
                   type="button"
                   class="rounded-sm"
                   variant="ghost-muted"
-                  icon={<Icon name="outline-xmark" />}
+                  icon={<Icon name="close" />}
                   disabled={props.queue.busy()}
                   aria-label={language.t("session.queue.remove")}
                   onClick={() => void props.queue.remove(props.id)}

@@ -1,24 +1,26 @@
 # @opencode/ai
 
-Schema-first APIs for text, images, decisions, and embeddings, built with Effect. Video, speech, transcription, extraction, and
-realtime voice are [experimental](#experimental).
+Schema-first APIs for text, images, video, decisions, and embeddings, built with Effect. Speech, transcription,
+extraction, and realtime voice are [experimental](#experimental).
 
 `@opencode/ai` is the Promise API: one managed runtime behind the LLM and media methods, plus asset helpers. `ai.file`
 and `ai.write` load `node:fs/promises` on first use, so no Effect `FileSystem` is needed:
 
 ```ts
-import { ai } from "@opencode/ai"
+import { ai, Message } from "@opencode/ai"
 import { OpenAI } from "@opencode/ai/providers"
 
 const openai = OpenAI.configure({ apiKey: process.env.OPENAI_API_KEY })
 
 const input = { model: openai.responses("gpt-4o-mini"), prompt: "Say hello." }
-const response = await ai.generate(input)
-console.log(response.text)
+console.log(await ai.text(input)) // just the answer's text
+const response = await ai.generate(input) // { message, usage?, finish }
+console.log(Message.text(response.message), response.usage?.totalTokens, response.finish.reason)
+// also Message.reasoning(response.message), Message.toolCalls(response.message)
 const generated = await ai.image.generate({ model: openai.image("gpt-image-2"), prompt: "A lighthouse" })
 await ai.write(generated.images[0], "./lighthouse.png") // also ai.file(path), ai.bytes(asset), ai.base64(asset), ai.materialize(asset)
 for await (const event of ai.stream(ai.request(input))) {
-  // LLMEvent
+  // StreamEvent
 }
 ```
 
@@ -27,7 +29,7 @@ The Effect API lives at `@opencode/ai/effect`. Its `ai` has the same namespaces 
 
 ```ts
 import { Effect } from "effect"
-import { ai, AIClient } from "@opencode/ai/effect"
+import { ai, AI, Message } from "@opencode/ai/effect"
 import { OpenAI } from "@opencode/ai/providers"
 
 const openai = OpenAI.configure({ apiKey: process.env.OPENAI_API_KEY })
@@ -39,14 +41,14 @@ const program = Effect.gen(function* () {
     prompt: "Say hello in one short sentence.",
     maxTokens: 40,
   })
-  console.log(response.text)
+  console.log(Message.text(response.message))
 })
 
-// Every modality client plus the HTTP request executor; `AIClient.layerWith(executor)` swaps the executor.
-await Effect.runPromise(program.pipe(Effect.provide(AIClient.layer)))
+// Every client plus the HTTP request executor; `AI.layerWith(executor)` swaps the executor.
+await Effect.runPromise(program.pipe(Effect.provide(AI.fetchLayer)))
 ```
 
-Run `ai.stream(...)` instead of `generate` when you want incremental `LLMEvent`s. Both accept input or a prebuilt
+Run `ai.stream(...)` instead of `generate` when you want incremental `StreamEvent`s. Both accept input or a prebuilt
 `ai.request(...)`. Input takes either `prompt`, a single user message, or `messages`, the whole conversation, never
 both; `system` goes with either. The event stream is provider-neutral — same shape across OpenAI Chat, OpenAI Responses,
 Anthropic Messages, Gemini, Bedrock Converse, and any OpenAI-compatible deployment.
@@ -55,18 +57,24 @@ Anthropic Messages, Gemini, Bedrock Converse, and any OpenAI-compatible deployme
 
 `stream` runs one model call; `loop` runs the model's tool calls and calls the model again until it stops calling
 tools. Events from every step arrive on one stream, with a `tool-result` after each tool runs (an error result when
-it fails). Each step ends with its own `step-finish`; one `finish` ends the loop, carrying the final step's reason
+it fails). Only `loop` emits step events: each step starts with `step-start` and ends with `step-finish`, which
+carries that step's reason and usage; one `finish` ends the loop, carrying the final step's reason
 and the usage summed across steps. `until` is checked
-after each step that has tool calls, with every step's `LLMResponse`; returning `true` ends the loop without running
+after each step that has tool calls, with every step's response (`{ message, usage?, finish }`); returning `true` ends the loop without running
 them. Tools are an array, sent in the order given so the provider can reuse its cached prompt prefix. Each tool has a
 `name`, and two tools with the same name fail the request. Tool arguments that are not valid JSON go back to the model
 as an error result so it can retry. A step that hits the output token limit ends the loop without running its tool
-calls, which may be cut off. A forced `toolChoice` applies to the first step only; later steps use `auto`. `tool` takes
+calls, which may be cut off. `toolChoice` takes a mode (`"auto"`, `"none"` or `"required"`) or
+`{ type: "tool", name: "weather" }` to force one of the request's tools; a string is always a mode. With `tool(...)`
+values the name is checked at compile time, and a name that none of the request's tools has fails before sending. A
+forced `toolChoice` applies to the first step only; later steps use `auto`. `tool` takes
 a plain `async` execute; a throw or rejection goes back to the model as an error result, and `signal` aborts when the
 loop is interrupted.
-`input` is an Effect Schema that decodes and types the arguments, or a raw JSON Schema object, such as an MCP tool's,
-whose arguments arrive as `unknown` (pair it with an optional JSON Schema `outputSchema`). `tool` from
-`@opencode/ai/effect` takes the same options (including an optional `success` schema) with an Effect execute:
+`input` is an Effect Schema or a [Standard Schema](https://standardschema.dev) (Zod, Valibot, ArkType, ...) that
+validates and types the arguments, or a raw JSON Schema object, such as an MCP tool's, whose arguments arrive as
+`unknown`. An optional `output` describes the result: an Effect Schema or Standard Schema next to a typed `input`,
+which also validates it, or a JSON Schema next to a raw one. `tool` from `@opencode/ai/effect` takes the same options
+with an Effect execute:
 
 ```ts
 import { readFile } from "node:fs/promises"
@@ -91,15 +99,33 @@ for await (const event of events) {
 }
 ```
 
-The terminal `finish` carries the final assistant `message` and `usage`. To skip the events, `ai.collect` folds a
-stream from `stream` or `loop` into one result: `text` of the final step, `steps` (one `LLMResponse` per call),
+A Standard Schema must also implement [Standard JSON Schema](https://standardschema.dev/json-schema), which the tool
+sends to the model; `tool` throws when it doesn't. Zod 4.2+ and ArkType 2.1.28+ schemas implement it as is; wrap a
+Valibot schema with `toStandardJsonSchema` from `@valibot/to-json-schema`:
+
+```ts
+import { z } from "zod"
+
+const weather = tool({
+  name: "weather",
+  description: "Get current weather.",
+  input: z.object({ city: z.string() }),
+  output: z.object({ temperature: z.number() }),
+  execute: async ({ city }) => ({ temperature: await lookup(city) }),
+})
+```
+
+The terminal `finish` carries the final assistant `message`, `usage`, and why the model stopped: `reason` (`stop`,
+`length`, `tool-calls`, `content-filter`, `error` or `unknown`), an optional human-readable `detail` such as why a
+content filter blocked the response, and the provider's `raw` finish reason. To skip the events, `ai.collect` folds a
+stream from `stream` or `loop` into one result: the final step's `message`, `steps` (one `{ message, usage?, finish }` per call),
 `messages` (each step's assistant message and its tool results, ready to append to the next request), the total
-`usage`, `finishReason`, and `object` with `schema`.
+`usage`, `finish` (`{ reason, detail?, raw? }`), and `object` with `schema`.
 
 ```ts
 const result = await ai.collect(ai.loop({ model, prompt: "Summarize package.json.", tools: { read_file } }))
 // Effect: const result = yield* ai.collect(ai.loop({ ... }))
-console.log(result.text, result.usage?.totalTokens)
+console.log(Message.text(result.message), result.usage?.totalTokens)
 ```
 
 ### Freeform tools
@@ -126,11 +152,15 @@ history works with or without `freeform`.
 
 ### Structured output
 
-Pass `schema` to `generate`, `stream` or `loop`. The model must answer through a hidden tool call, decoded into
-`object` (typed from an Effect Schema, or an unvalidated `unknown` for a raw JSON Schema object):
+Pass `schema` to `object`, `generate`, `stream` or `loop`. The model must answer through a hidden tool call, decoded
+into `object` (typed from an Effect Schema, or an unvalidated `unknown` for a raw JSON Schema object). In the returned
+`message` the hidden call becomes a text part holding the answer's JSON, as a native JSON mode would have written it,
+so the message can go straight into the history and later turns can refer to the answer:
 
 ```ts
-const res = await ai.generate({ model, prompt: "Pick a city.", schema: Schema.Struct({ city: Schema.String }) })
+const City = Schema.Struct({ city: Schema.String })
+const city = await ai.object({ model, prompt: "Pick a city.", schema: City }) // just the value
+const res = await ai.generate({ model, prompt: "Pick a city.", schema: City }) // also message, usage and finish
 res.object.city
 ```
 
@@ -149,9 +179,18 @@ try {
   if (!(error instanceof AIError)) throw error
   error.status // HTTP status, when the failure came from a response
   error.code // provider error code such as "model_not_found", when known
-  error.isRetryable // whether sending the same request again may succeed
   error.retryAfterMs // delay the provider asked for, when known
 }
+```
+
+`isRetryable` and `isContextOverflow` take any failure and say whether it is an `AIError` worth sending again, or one the
+provider rejected because the request is longer than the model's context window:
+
+```ts
+import { isContextOverflow, isRetryable } from "@opencode/ai"
+
+isContextOverflow(error) // compact the conversation, then send it again
+isRetryable(error) // send the same request again, after error.retryAfterMs when set
 ```
 
 ### Raw provider events
@@ -211,7 +250,7 @@ Raw usage is preserved in `usage.providerMetadata.google`. `inputTokens` follows
 `contextTokens` uses its full `raw_prompt_token` count when supplied. These can differ substantially with server-side
 continuation. Explicit caches, hosted tools, and generated media are not supported by this initial protocol.
 
-The same configured facade names image models (and the experimental video, speech, and transcription models).
+The same configured facade names image and video models (and the experimental speech and transcription models).
 `ai.image.generate` resolves the provider's image route from the model and returns `Media.Asset`s with lazily decoded bytes:
 
 ```ts
@@ -230,10 +269,10 @@ const image = Effect.gen(function* () {
 })
 
 // `Media.file` / `Media.write` use the Effect `FileSystem` service; provide your platform's layer.
-await Effect.runPromise(image.pipe(Effect.provide(AIClient.layer), Effect.provide(NodeFileSystem.layer)))
+await Effect.runPromise(image.pipe(Effect.provide(AI.fetchLayer), Effect.provide(NodeFileSystem.layer)))
 ```
 
-Advanced: each client also has its own `layer`, which requires `RequestExecutor.Service`. Compose client layers with
+Advanced: `AI.layer` requires `RequestExecutor.Service`. Compose it with
 `Layer.provideMerge`, not `Layer.provide`: `asset.bytes()`, `Media.write`, and Gemini's `media` output parts need the
 executor too, and hiding it fails type-checking with `RequestExecutorService` left in the requirements.
 
@@ -246,7 +285,55 @@ const logged = RequestExecutor.middleware((request, next) =>
   Effect.log(`${request.method} ${request.url}`).pipe(Effect.andThen(next(request))),
 )
 
-const everything = AIClient.layerWith(logged) // or AI.make({ layer: logged })
+const everything = AI.layerWith(logged) // or, from `@opencode/ai`, AI.make({ layer: logged })
+```
+
+To hook only some calls, such as adding a per-user header, scope middleware to them. It runs on every provider request
+they make, whatever the modality: submits, polls, results and cancels. Executor-wide middleware wraps it.
+
+```ts
+// Effect: an Effect or a Stream
+const signed: HttpMiddleware = (request, next) => next(HttpClientRequest.setHeader(request, "x-user", "user-1"))
+
+const video =
+  yield *
+  Effect.gen(function* () {
+    const job = yield* ai.video.start({ model, prompt: "A red balloon floats up" })
+    return yield* ai.video.result(model, job.id)
+  }).pipe(RequestExecutor.withMiddleware(signed))
+```
+
+The Promise API takes the same hook with standard fetch types as `middleware` on any call's options; a handle the call
+returns keeps it. Response bodies stream through unread, and `request.signal` aborts when the call does.
+
+```ts
+import { ai, type FetchMiddleware } from "@opencode/ai"
+
+const signed: FetchMiddleware = async (request, next) => {
+  request.headers.set("x-user", "user-1")
+  const response = await next(request)
+  console.log(response.status, response.headers.get("x-request-id"))
+  return response
+}
+
+await ai.video.start({ model, prompt: "A red balloon floats up" }, { middleware: signed })
+```
+
+Downloading a `url` asset never uses the caller's scoped middleware, so hooks that add credentials can't reach another
+host such as a CDN or a presigned storage URL. A result URL on the provider's own origin carries the middleware of the
+call that returned it (`asset.middleware`), so it downloads the same way later. Set `middleware` yourself with
+`Media.url(url, { middleware })`: a `FetchMiddleware` from `@opencode/ai`, an `HttpMiddleware` from `@opencode/ai/effect`.
+
+```ts
+import { ai, Media } from "@opencode/ai"
+
+const asset = Media.url("https://files.example.com/report.pdf", {
+  middleware: (request, next) => {
+    request.headers.set("authorization", `Bearer ${token}`)
+    return next(request)
+  },
+})
+await ai.write(asset, "./report.pdf") // also ai.bytes(asset), ai.base64(asset), ai.materialize(asset)
 ```
 
 ## Venice AI
@@ -255,7 +342,7 @@ const everything = AIClient.layerWith(logged) // or AI.make({ layer: logged })
 select the same API, and `responses` selects its Responses API; credentials default to `VENICE_API_KEY`.
 
 ```ts
-import { ai } from "@opencode/ai/effect"
+import { ai, Message } from "@opencode/ai/effect"
 import { Venice } from "@opencode/ai/providers"
 import { Effect } from "effect"
 
@@ -268,7 +355,7 @@ const program = Effect.gen(function* () {
       veniceParameters: { includeVeniceSystemPrompt: false },
     },
   })
-  console.log(response.text)
+  console.log(Message.text(response.message))
 })
 ```
 
@@ -276,9 +363,9 @@ Effort lowers to `reasoning.effort`; `reasoning.enabled` and `reasoning.summary`
 Supported effort levels and toggles depend on the selected model. Omitted controls preserve its defaults.
 Venice's added system prompt is disabled by default, matching the previous OpenCode Venice SDK behavior.
 
-Replay complete `response.message` values to retain signed/encrypted reasoning and Gemini thought
+Replay complete assistant messages to retain signed/encrypted reasoning and Gemini thought
 signatures, including per-tool signatures. Venice's encrypted scalar trailers are excluded from visible
-reasoning but retained in provider metadata for replay. Cache affinity uses `promptCacheKey`, and cache-write
+reasoning but retained in provider metadata for replay. Cache affinity uses `affinity`, and cache-write
 usage reads Venice's `cache_creation_input_tokens` field.
 
 The native package entrypoints are `@opencode/ai/providers/venice` and `@opencode/ai/providers/venice/responses`.
@@ -291,7 +378,7 @@ values, or a `score` on ordered levels, each with the probability of every optio
 
 ```ts
 import { Effect } from "effect"
-import { ai, DecisionClient, Media } from "@opencode/ai/effect"
+import { ai, AI, Media } from "@opencode/ai/effect"
 import { OpenAI } from "@opencode/ai/providers"
 
 const program = ai.decision.generate({
@@ -317,7 +404,7 @@ const program = ai.decision.generate({
   ],
 })
 
-const response = await Effect.runPromise(program.pipe(Effect.provide(DecisionClient.fetchLayer)))
+const response = await Effect.runPromise(program.pipe(Effect.provide(AI.fetchLayer)))
 const [refund, department] = response.answers
 ```
 
@@ -497,7 +584,7 @@ shared host; the entry above follows the base URL table. Dedicated hosts can be 
 
 - **Chat:** `reasoningEffort` → `reasoning_effort`, `enableThinking` → `enable_thinking`,
   `thinkingBudget` → `thinking_budget`, and `preserveThinking` → `preserve_thinking`.
-  Replay complete `response.message` values to retain `reasoning_content` separately from answer text.
+  Replay complete assistant messages to retain `reasoning_content` separately from answer text.
   Qwen 3.8 defaults to preserving thinking; older models have different defaults.
   Additional options include `toolStream`, `parallelToolCalls`, `repetitionPenalty`, `responseFormat`,
   `enableSearch`, and native `searchOptions`. `topK` lowers to `top_k`.
@@ -572,7 +659,7 @@ Options retain the selected API's native semantics:
 - Chat `reasoningEffort` lowers to `reasoning_effort`; Responses lowers it to `reasoning.effort`.
   Messages `effort` lowers to `output_config.effort`. Omission preserves provider defaults.
 - Chat `thinking` passes `type` and `clear_thinking` through unchanged. Set
-  `clear_thinking: false` and replay complete `response.message` values to preserve reasoning
+  `clear_thinking: false` and replay complete assistant messages to preserve reasoning
   across user messages and tool loops. The standard API defaults to clearing historical thinking;
   Coding Plan documents preservation by default.
 - Messages accepts `thinking: { type: "enabled" | "adaptive" | "disabled" }` without requiring
@@ -642,7 +729,7 @@ Omitting options preserves the model's defaults. K3 uses effort rather than the 
 parameter. Known effort values have autocomplete while future strings remain accepted.
 For K2.6, `thinking.keep: "all"` enables preservation of reasoning across user messages.
 K3 and both K2.7 Code variants always preserve reasoning. Continue with the returned
-`response.message` and matching tool results so reasoning content and any Messages signatures are retained.
+assistant message and matching tool results so reasoning content and any Messages signatures are retained.
 Leave sampling options such as `temperature` unset to use these models' fixed defaults.
 
 The recorded suite covers all three K3 APIs, default and explicit efforts, K2.6 thinking modes,
@@ -661,7 +748,7 @@ MiniMax defaults to its Messages API and reads `MINIMAX_API_KEY` when `apiKey` i
 
 ```ts
 import { Effect } from "effect"
-import { ai, AIClient } from "@opencode/ai/effect"
+import { ai, AI, Message } from "@opencode/ai/effect"
 import { MiniMax } from "@opencode/ai/providers"
 
 const minimax = MiniMax.configure({ apiKey: process.env.MINIMAX_API_KEY })
@@ -672,8 +759,8 @@ const request = ai.request({
   maxTokens: 1536,
 })
 
-const response = await Effect.runPromise(ai.generate(request).pipe(Effect.provide(AIClient.layer)))
-console.log(response.text)
+const response = await Effect.runPromise(ai.generate(request).pipe(Effect.provide(AI.fetchLayer)))
+console.log(Message.text(response.message))
 ```
 
 Select `minimax.chat("MiniMax-M3")` or `minimax.responses("MiniMax-M3")` for MiniMax's native Chat Completions
@@ -688,7 +775,7 @@ and Responses APIs. The matching package entrypoints are `@opencode/ai/providers
   `"medium"`, and `"high"` enable reasoning without changing its depth.
 
 M2.x models always think, even when a disabling option is supplied. For tool continuations, retain the complete
-`response.message` in history before adding `Message.tool(...)` results; this preserves reasoning and any signatures.
+assistant message in history before adding `Message.tool(...)` results; this preserves reasoning and any signatures.
 
 The default API bases are `https://api.minimax.io/anthropic/v1` for Messages and `https://api.minimax.io/v1` for
 Chat, Responses and Images. `configure({ baseURL })` replaces the selected API's base, including its version prefix;
@@ -720,14 +807,14 @@ the Anthropic-compatible Messages API. All use `https://api.meta.ai/v1`. The pac
 default. Muse Spark always reasons and rejects `none`. The output-token budget includes private reasoning.
 
 Responses defaults to `store: false` and `include: ["reasoning.encrypted_content"]`. Preserve
-`response.message` along with matching `Message.tool(...)` results in subsequent requests to replay
+the assistant message along with matching `Message.tool(...)` results in subsequent requests to replay
 reasoning through tool loops. Optional `reasoningSummary: "auto"` requests a readable summary.
 For server-managed history, override `store: true, include: []` and send the response ID through
 `http: { body: { previous_response_id: responseID } }` with only the new input.
 Chat Completions redacts private reasoning and cannot carry it between calls.
 Responses and Chat support only `toolChoice: "auto"` (the default). Messages also accepts `"none"`;
 its documented forced `"any"` choice currently returns HTTP 400. Messages defaults to adaptive thinking
-with `display: "omitted"`, preserving encrypted `redacted_thinking` in `response.message`. Use
+with `display: "omitted"`, preserving encrypted `redacted_thinking` in the assistant message. Use
 `providerOptions: { effort: "low" }` for depth or `thinking: { type: "enabled", budgetTokens: 1024 }`
 for budget compatibility (with `maxTokens > 1024`).
 
@@ -735,7 +822,7 @@ Add `tools: [Meta.webSearch()]` to a Spark Responses or Messages request for hos
 Responses exposes hosted results and URL citations in text-part `providerMetadata.meta.annotations`.
 To include search result lists, set `include: ["reasoning.encrypted_content", "web_search_call.results"]`.
 Messages exposes hosted search calls; the recorded Messages API stream does not supply structured
-citations or separate result blocks. Retain `response.message` for either API's continuation.
+citations or separate result blocks. Retain the assistant message for either API's continuation.
 
 Use `ai.image.generate` for one-off generation or editing:
 
@@ -761,7 +848,7 @@ The default image format is WEBP; `outputFormat` also accepts PNG/JPEG and `resp
 returns a signed URL. `aspect` lowers to Meta's `size`, which is only an aspect-ratio hint: Meta renders about 2.5
 megapixels whatever you ask, so `resolution` is ignored. For conversational images, select
 `meta.responses("muse-image-1.0")` with `tools: [Meta.imageGeneration({ reasoningStrength: "low" })]`.
-Generated images are provider-executed tool results with file content. Retain `response.message` to
+Generated images are provider-executed tool results with file content. Retain the assistant message to
 replay the signed image handle on the next request. Muse Image accepts only the `image_generation` tool.
 
 Meta Responses is explicitly HTTP/SSE-only and does not use WebSockets, even when a caller supplies
@@ -997,7 +1084,6 @@ and emits `image-partial` events before each final `image`; `ai.image.generate` 
 
 ```ts
 import { Stream } from "effect"
-import { ImageEvent } from "@opencode/ai/effect"
 
 const previews = ai.image
   .stream({
@@ -1005,7 +1091,7 @@ const previews = ai.image
     prompt: "A lighthouse at dusk",
     providerOptions: { partialImages: 2 },
   })
-  .pipe(Stream.runForEach((event) => (ImageEvent.is.imagePartial(event) ? showPreview(event.image) : Effect.void)))
+  .pipe(Stream.runForEach((event) => (event.type === "image-partial" ? showPreview(event.image) : Effect.void)))
 ```
 
 The provider may send fewer previews than requested when the final image is ready first.
@@ -1029,131 +1115,172 @@ const program = Effect.gen(function* () {
 })
 ```
 
-The hosted result is represented as a provider-executed tool call and a tool result whose content carries the generated image as a file. Gemini image-capable models instead emit a first-class `media` `LLMEvent` for inline image output (`response.message` then carries a `media` part). Retaining `response.message` preserves the generated image for continuation on both routes.
+The hosted result is represented as a provider-executed tool call and a tool result whose content carries the generated image as a file. Gemini image-capable models instead emit a first-class `media` `StreamEvent` for inline image output (the assistant message then carries a `media` part). Retaining the assistant message preserves the generated image for continuation on both routes.
+
+### Image jobs
+
+`ai.image.generate` and `ai.image.stream` poll a queued image route for you. To manage the job yourself, use the same
+calls as video: `start` submits it and returns `{ id }` at once, the provider's job ID as a string you can store and
+read back from another process, and `status`, `result` and `cancel` take the model and that `id`. `status` is one read;
+`result` fails with an `InvalidRequest` reason while the job is still running; `cancel` fails with an
+`UnsupportedOperation` reason when the provider has no cancel endpoint. No shipped image route is queued yet, so on
+every image model today all four fail with an `UnsupportedOperation` reason before sending anything.
+
+```ts
+const program = Effect.gen(function* () {
+  const job = yield* ai.image.start({ model, prompt: "A lighthouse" })
+  const status = yield* ai.image.status(model, job.id) // { status, progress? }
+  if (status.status === "completed") return yield* ai.image.result(model, job.id)
+})
+```
+
+## Video generation
+
+Video generation is a job: `start` submits it and returns at once, and the caller decides when to read its `status`,
+fetch its `result`, or `cancel` it. Nothing polls for you. Every call after `start` takes the model and the job's
+`id`, the provider's job ID as a string you can store and read back from another process, so recovering after a restart
+is the same call as a normal status read. Models come from `.video(...)` selectors on the `XAI`, `OpenRouter`, `Volcengine`,
+`BytePlus`, `MiniMax` and `Google` facades.
+
+```ts
+import { Effect } from "effect"
+import { ai, Media } from "@opencode/ai/effect"
+import { XAI } from "@opencode/ai/providers"
+
+const model = XAI.configure({ apiKey: process.env.XAI_API_KEY }).video("grok-imagine-video-1.5")
+
+const program = Effect.gen(function* () {
+  const job = yield* ai.video.start({
+    model,
+    prompt: "Panning wide shot of a calico kitten sleeping in the sunshine",
+    start: "https://example.com/first-frame.png", // exact first frame; `end` pins the last one
+    references: [], // images, videos or audio that guide subject or style
+    duration: "8 seconds",
+    aspect: "16:9", // or "auto" to follow the start image
+    resolution: "720p", // 480p | 720p | 1080p | 4k, or any provider value
+    sound: false,
+  })
+  job.id // the provider's job ID: store it with the provider and model ID
+
+  const status = yield* ai.video.status(model, job.id)
+  status.status // "running" | "completed" | "error"
+  status.reason // "failed" | "cancelled" | "expired", only when status is "error"
+  status.progress // 0..1, only when the provider reports it
+
+  const response = yield* ai.video.result(model, job.id)
+  yield* Media.write(response.videos[0], "./kitten.mp4") // streams the download to disk
+})
+```
+
+The shared fields are `prompt`, `start`, `end`, `references`, `duration`, `aspect`, `resolution` and `sound`;
+everything else is provider-specific and goes under `providerOptions`, typed from the selected model. A request only
+fails before sending when its protocol has no way to express it, such as a reference video on xAI. `sound` is the
+exception: on models whose sound can't be switched (MiniMax H3 and Gemini Omni always have it, Hailuo never does) it
+isn't sent, and the model's own behavior applies. Values the provider
+may reject, like an unsupported duration or too many references, go to the provider, and its error comes back typed.
+
+`start` and `end` are images. They take a URL, data URL, base64 string or bytes, or an asset built with
+`Media.image(...)`, which rejects assets known to be video, audio or documents; URLs and provider file references
+whose type isn't stated are sent and checked by the provider. `references` take any kind.
+
+`status` is one read; `result` fails with an `InvalidRequest` reason when the job hasn't finished, and with the
+provider's reason (and terminal document on `reason.body`) when it failed, was cancelled or expired. Moderation
+outcomes (xAI `respect_moderation`) fail with a `ContentPolicy` reason when no video comes back. Status and result reads
+retry transient failures (rate limits, provider 5xx, network errors) with backoff that honors `retry-after`; `start`
+and `cancel` never retry. `cancel` fails with an `UnsupportedOperation` reason on providers without a cancel endpoint,
+such as xAI, where the job keeps running and billing. Finished videos are usually URLs that expire (`expiresAt` when the
+provider documents it): download them with `Media.write`, `asset.stream()` or `materialize()` before then.
+
+Provider notes:
+
+- **xAI** maps `start` to `image`, `end` to `last_frame`, image references to `reference_images`, audio references to
+  `reference_audios`, and `sound` to `generate_audio`, and leaves `aspect: "auto"` out when a start frame sets the
+  shape. It has no reference video input. `providerOptions.mode: "edit" | "extend"` sends a native `video: { url }`
+  source to `/videos/edits` or `/videos/extensions`.
+- **OpenRouter** (`OpenRouter.configure(...).video("google/veo-3.1")`) maps `start` and `end` to `frame_images`,
+  references to `input_references` by kind (`image_url`, `video_url`, `audio_url`), `sound` to `generate_audio`, and
+  `resolution` to its spelling (`4k` → `4K`), and leaves `aspect: "auto"` out so models that can follow the input image do.
+  Frames and references are both sent; when both are present OpenRouter keeps the frames and drops the references. It
+  rejects reference videos or audio that aren't http(s) URLs (inline images work). Routing and upstream parameters go under `providerOptions.provider` (`only`, `order`,
+  `options: { <slug>: {...} }`), and `providerOptions.previous_job_id` edits or extends a finished job. Results are
+  OpenRouter content URLs that download with the API key, which the asset carries; there is no cancel endpoint.
+- **Seedance** (`Volcengine.configure(...).video(...)` with `ARK_API_KEY`, `BytePlus.configure(...).video(...)` with
+  `BYTEPLUS_API_KEY`) builds Ark's `content[]`: the prompt as a `text` item, `start` and `end` as `image_url` items
+  with roles `first_frame` and `last_frame`, and references as `reference_image`, `reference_video` or
+  `reference_audio` by kind. Your own `Media.ref(...)` assets go as `asset://<id>`. `duration` goes to `duration`,
+  `aspect` to `ratio` (`auto` becomes `adaptive`), `resolution` to `resolution` and `sound` to `generate_audio`. Ark
+  doesn't allow frames and references in one task; that combination is sent and the provider's error comes back.
+  `providerOptions.draft_task: { id }` adds a `draft_task` item; `frames`, `seed`, `watermark`, `output_format`,
+  `omni_reference_task_type`, `return_last_frame` and the rest go into the body as-is. `cancel` sends `DELETE`, which
+  only cancels a queued task: Ark refuses it for a running one and deletes the record of a finished one. Video URLs
+  expire 24 hours after the task finished.
+- **MiniMax** (`MiniMax.configure(...).video(id)`, or `@opencode/ai/providers/minimax/videos`) serves two APIs and picks
+  one by model family: Hailuo and `*-01` models use v1, everything else (H3) uses v2. Video builds its `/v1` and `/v2`
+  paths on the API host, so a `baseURL` shared with images or chat (`https://api.minimax.cn/v1`) loses its trailing
+  `/v1`, and a bare host (`https://api.minimax.io`) works as is. On H3, `start`, `end` and `references` become `content[]` items with `first_frame`, `last_frame` and `reference_image` /
+  `reference_video` / `reference_audio` roles, MiniMax file refs become `mm_file://` URLs, `aspect: "auto"` becomes
+  `ratio: "adaptive"`, and `resolution` is uppercased (`480P`, `2K`). H3 requires `resolution` and `duration`, plus a
+  `ratio` for text-only prompts; nothing is filled in, so MiniMax rejects a request without them. H3 always has sound
+  and has no field for it, so `sound` isn't sent. On Hailuo, `start` and `end` map to `first_frame_image` and
+  `last_frame_image`, image references to `subject_reference`, and the result looks up the file's download URL, which
+  expires after one hour. Hailuo is always silent, so `sound` isn't sent; it has no aspect field, so an explicit
+  `aspect` and video or audio references fail before sending. Cancel works on H3 (only while queued); Hailuo has no cancel. Native fields
+  such as `extra.prompt_expansion_mode` (H3), `prompt_optimizer` (Hailuo) and `callback_url` go under `providerOptions`.
+- **Google** (`Google.video("gemini-omni-1.2-flash")`) starts a background Gemini Omni interaction. Omni has no
+  role field for media, so `start`, `end` and `references` go into `input` in that order (images, plus video
+  references), and `generation_config.video_config.task` is set to `image_to_video` for frames only or
+  `reference_to_video` for references only; with both, the prompt decides. `duration` becomes
+  `response_format.duration` (`"3s"`), and `aspect` and `resolution` go to `response_format` as is (resolution
+  lowercased); `aspect: "auto"` leaves the ratio out. It rejects `end` without `start` (a lone image reads as the
+  first frame). Omni always generates audio and has no field for it, so `sound` isn't sent. Videos come back as inline bytes. `cancel` posts to
+  `/interactions/{id}/cancel`. `providerOptions` takes native Interactions fields, such as `previous_interaction_id`
+  to edit or extend a generated video, `generation_config.video_config.task`, `service_tier` and `webhook_config`.
+
+The promise client has the same calls, each accepting `{ signal }`:
+
+```ts
+import { ai } from "@opencode/ai"
+
+const job = await ai.video.start({ model, prompt })
+const status = await ai.video.status(model, job.id)
+if (status.status === "completed") await ai.write((await ai.video.result(model, job.id)).videos[0], "./kite.mp4")
+```
 
 ## Public API
 
 Everything below is exported from `@opencode/ai/effect` unless noted.
 
 - **`ai.request({...})`** — build a provider-neutral `LLMRequest`, a plain object. Accepts ergonomic inputs (`system: string`, `prompt: string`) and normalizes them into `system`, `messages` and `tools` arrays. Edit it with a spread, or pass the edited object back to `ai.request`.
-- **`ai.generate` / `ai.stream`** — run direct input or an `LLMRequest` through `LLMClient` for one-import use.
+- **`ai.generate` / `ai.stream`** — run direct input or an `LLMRequest` through the `AI` service for one-import use.
 - **`ai.loop`** — stream model calls, running `tool(...)` tools between them until the model stops calling tools.
 - **`ai.collect`** — fold a stream from `ai.stream` or `ai.loop` into its final result (`text`, `steps`, `messages`, `usage`).
 - **`Message.user(...)` / `Message.assistant(...)` / `Message.tool(...)`** — message constructors from the canonical schema model.
 - **`LanguageModel.make(...)` / `ToolCallPart.make(...)` / `ToolResultPart.make(...)` / `ToolDefinition.make(...)`** — model and tool-related constructors from the canonical schema model.
-- **`LLMEvent.is.*`** — typed guards (`is.textDelta`, `is.toolCall`, `is.finish`, …) for filtering streams.
-- **`ai.image.request` / `generate` / `stream` / `start` / `resume`** — images over inline, streaming (partial previews), and queued routes through a provider-neutral request and response model.
-- **`ImageClient`** — Effect service and layer for image execution, parallel to `LLMClient`.
+- **`StreamEvent`** — the discriminated union of stream events; narrow with `event.type === "text-delta"` or a `switch` on `type`.
+- **`ai.image.request` / `generate` / `stream` / `start` / `status` / `result` / `cancel`** — images over inline, streaming (partial previews), and queued routes through a provider-neutral request and response model. `start`, `status`, `result` and `cancel` address a queued job by the provider's job ID, like video; see [Image jobs](#image-jobs).
+- **`ai.video.request` / `start` / `status` / `result` / `cancel`** — video generation as a job addressed by the provider's job ID; see [Video generation](#video-generation).
 - **`Media`** — the shared asset type (`Media.Asset`, `Media.Source`) and constructors used by messages, tool results, and media requests.
 - **`Generation`** — provider-neutral handle for an in-flight media generation (`await`, `refresh`, `cancel`, `events`) used by queued media routes.
-- **`ai.decision.request` / `ai.decision.generate`** — typed predicate, choice, and score questions over text, JSON, and media input; `DecisionClient` is its Effect service and layer.
-- **`ai.embedding.request` / `ai.embedding.generate`** — one vector per text or media value, with optional `dimensions` and `inputType`; `EmbeddingClient` is its Effect service and layer.
-- **`AIClient.layer` / `AIClient.layerWith(executor)`** — every modality client plus the request executor in one layer.
-- **`@opencode/ai`** (Promise root) — a default `ai` with the text calls (`request`, `generate`, `stream`, `loop`, `compact`, `canCompact`) at the top level plus `image`, `decision` and `embedding` (plus `experimental.video`, `experimental.speech`, and `experimental.transcription`) as Promise / `AsyncIterable` APIs, `run(effect)` for any package Effect, plus `file`, `write`, `bytes`, `base64`, and `materialize` for assets. `AI.make({ layer? })` builds a client over a custom executor. The same `ai` from `@opencode/ai/effect` returns `Effect` and `Stream`.
-- **`@opencode/ai/experimental`** — APIs that may change without compatibility guarantees: `Video`, `Speech`, `Transcription`, `Extraction`, and `Realtime`. See [Experimental](#experimental).
+- **`ai.decision.request` / `ai.decision.generate`** — typed predicate, choice, and score questions over text, JSON, and media input.
+- **`ai.embedding.request` / `ai.embedding.generate`** — one vector per text or media value, with optional `dimensions` and `inputType`.
+- **`AI`** — one Effect service for every operation: text as `stream`, `generate` and `compact`, and media grouped as `image`, `video`, `speech`, `transcription`, `decision` and `embedding`. `AI.stream` and `AI.generate` run a prepared `LLMRequest` through it. `AI.layer` requires `RequestExecutor.Service`; `AI.layerWith(executor)` and `AI.fetchLayer` provide `AI` and the executor in one layer.
+- **`@opencode/ai`** (Promise root) — a default `ai` with the text calls (`request`, `generate`, `stream`, `loop`, `compact`, `canCompact`) at the top level plus `image`, `decision`, `embedding` and `video` (plus `experimental.speech` and `experimental.transcription`) as Promise / `AsyncIterable` APIs, `run(effect)` for any package Effect, plus `file`, `write`, `bytes`, `base64`, and `materialize` for assets. `AI.make({ layer? })` builds a client over a custom executor. The same `ai` from `@opencode/ai/effect` returns `Effect` and `Stream`.
+- **`@opencode/ai/experimental`** — APIs that may change without compatibility guarantees: `Speech`, `Transcription`, `Extraction`, and `Realtime`. See [Experimental](#experimental).
 
 ## Experimental
 
 These APIs may change without compatibility guarantees. The Effect API is exported from `@opencode/ai/experimental`,
 and the Promise client exposes it under `ai.experimental`.
 
-- **`Video`**, **`Speech`**, and **`Transcription`** — media generation and speech-to-text, with `VideoClient`,
-  `SpeechClient`, and `TranscriptionClient` as their Effect services. Promise: `ai.experimental.video`, `.speech`, and
-  `.transcription`.
+- **`Speech`** and **`Transcription`** — speech generation and speech-to-text, run by the `AI` service's `speech` and
+  `transcription` groups. Promise: `ai.experimental.speech` and `.transcription`.
 - **`Extraction`** — typed values read out of text.
 - **`Realtime`** — `Realtime.connect` starts an OpenAI, xAI, or Gemini voice session and returns a WebRTC answer SDP or
   a short-lived WebSocket URL and token.
 
-The provider selectors for these modalities (`.video(...)`, `.speech(...)`, `.transcription(...)`,
+The provider selectors for these modalities (`.speech(...)`, `.transcription(...)`,
 `.experimental.extraction(...)`) and their protocol entrypoints (such as `@opencode/ai/protocols/openai-speech`) are
 part of the same experimental surface.
-
-### Video generation
-
-Video mirrors `Image` with one difference: every provider is asynchronous, so the route is a submit-then-poll
-`Generation`. Models come from `.video(...)` selectors on the `Google` (Veo), `XAI`, and `Runway` facades.
-Common fields (`frames`, `references`, `video`, `durationSeconds`, `aspect`, `resolution`, `audio`, `n`, `seed`,
-`negativePrompt`) lower natively or fail with a typed `AIError` before any network call; provider-native controls live
-under `providerOptions`, inferred from the selected model.
-
-```ts
-import { Video } from "@opencode/ai/experimental"
-import { Google, Runway } from "@opencode/ai/providers"
-
-const google = Google.configure({ apiKey: process.env.GOOGLE_GENERATIVE_AI_API_KEY })
-
-// Simple: submit and wait.
-const program = Effect.gen(function* () {
-  const response = yield* Video.generate(
-    {
-      model: google.video("veo-3.1-generate-preview"),
-      prompt: "Panning wide shot of a calico kitten sleeping in the sunshine",
-      aspect: "16:9",
-      resolution: "1080p",
-      durationSeconds: 8,
-      providerOptions: { personGeneration: "allow_adult" },
-    },
-    { poll: { interval: "10 seconds", timeout: "10 minutes" } },
-  )
-  // Veo serves files for two days behind the API key. The asset knows the deadline (`expiresAt`) and carries the
-  // download credentials only on the live instance (`asset.headers`), never in `source` or JSON: materialize
-  // before persisting, or the persisted URL cannot be fetched again.
-  return yield* response.video.materialize()
-})
-
-// Explicit control: keep the handle, persist the token, resume elsewhere.
-const controlled = Effect.gen(function* () {
-  const generation = yield* Video.start({ model: google.video("veo-3.1-generate-preview"), prompt })
-  generation.id // provider operation / task / request id
-  generation.status // "queued" | "running" | "completed" | "failed" | "cancelled" | "expired"
-  generation.token // route-owned JSON: `{ operation }`, `{ requestID }`, or `{ taskID }`
-  // The token carries no route identity: persist the provider and model ID alongside it, since `resume` needs the model.
-  const saved = JSON.stringify(generation.token)
-
-  const resumed = yield* Video.resume(google.video("veo-3.1-generate-preview"), JSON.parse(saved))
-  return yield* resumed.await({ poll: { interval: "10 seconds" } })
-})
-
-// Progress as a stream: generation-queued | generation-progress | video | finish.
-const events = Video.stream({ model: Runway.configure({ apiKey }).video("gen4.5"), prompt }, { poll })
-```
-
-Status polls, result fetches, cancels, and asset downloads all run through the same request executor with the route's
-auth. `Generation.await` and `Generation.events` fail with a
-`Timeout` reason when `poll.timeout` (default 10 minutes) elapses. Status polls and result fetches retry transient
-failures (rate limits, provider 5xx, network errors) with backoff that honors `retry-after`, always within
-`poll.timeout`; submits and cancels never retry. Interrupting a wait (or aborting its `signal`) does not cancel the
-provider job, which keeps running and billing: call `cancel()` to stop it. Failed,
-cancelled, and expired generations fail typed with the provider's terminal document on `reason.body`; moderation
-outcomes (Veo `raiMediaFilteredReasons`, xAI `respect_moderation`, Runway `SAFETY.*` codes) fail with a
-`ContentPolicy` reason when no video comes back; when one still does, Veo and xAI keep the raw outcome in
-`providerMetadata`.
-
-Provider notes:
-
-- **Google Veo** takes inline bytes only (materialize `url` assets first); `frames.last` requires `frames.first`;
-  audio is always on, so `audio: false` fails typed; one video per request. Output URLs need the API key to
-  download, which the returned asset holds transiently (see above).
-- **xAI** sends a `video` input to `/videos/edits`, or `/videos/extensions` with `providerOptions.mode: "extend"`.
-  `seed` and `negativePrompt` are not supported.
-- **Runway** expects pixel ratios in `aspect` for most models (`"1280:720"`), pins `X-Runway-Version`, reports
-  `usage: { type: "credits" }`, and its output URLs expire after 24–48 hours.
-
-The promise client exposes the same surface: `ai.experimental.video.start(...)` resolves to a handle with `await`, `events`,
-`result`, `refresh`, `cancel`, and `token`; `ai.experimental.video.generate`, `ai.experimental.video.resume(model, token)`, and
-`ai.experimental.video.stream` mirror the Effect API. The handle's `status` and `progress` are a snapshot from when it was
-created; `refresh()` resolves to a new handle. Every promise method and stream accepts `{ signal }`: like `fetch`,
-aborting rejects the Promise or throws from the `for await` loop with `signal.reason` (an `AbortError` `DOMException`
-unless `abort(reason)` passed one), while `break` stops a stream without throwing.
-
-```ts
-import { ai } from "@opencode/ai"
-
-const generation = await ai.experimental.video.start({ model, prompt })
-for await (const event of generation.events({ poll: { interval: 10_000 } })) console.log(event.type)
-const video = await generation.result({ signal })
-await ai.write(video.video, "./kite.mp4")
-```
 
 ### Speech generation
 
@@ -1165,7 +1292,7 @@ before any network call; provider-native controls live under `providerOptions`, 
 
 ```ts
 import { Media } from "@opencode/ai/effect"
-import { Speech, SpeechEvent } from "@opencode/ai/experimental"
+import { Speech } from "@opencode/ai/experimental"
 import { ElevenLabs, OpenAI } from "@opencode/ai/providers"
 
 const openai = OpenAI.configure({ apiKey: process.env.OPENAI_API_KEY })
@@ -1193,8 +1320,8 @@ const events = Speech.stream({
   timestamps: true,
 }).pipe(
   Stream.tap((event) => {
-    if (SpeechEvent.is.audioDelta(event)) return play(event.chunk)
-    if (SpeechEvent.is.timestamps(event)) return highlight(event.items) // { text, startSeconds, endSeconds }[]
+    if (event.type === "audio-delta") return play(event.chunk)
+    if (event.type === "timestamps") return highlight(event.items) // { text, startSeconds, endSeconds }[]
     return Effect.void
   }),
 )
@@ -1253,7 +1380,7 @@ any network call; a route may return more than asked.
 ```ts
 import { Console, Effect, Stream } from "effect"
 import { Media } from "@opencode/ai/effect"
-import { Transcription, TranscriptionEvent } from "@opencode/ai/experimental"
+import { Transcription } from "@opencode/ai/experimental"
 import { AssemblyAI, Deepgram, OpenAI } from "@opencode/ai/providers"
 
 const openai = OpenAI.configure({ apiKey: process.env.OPENAI_API_KEY })
@@ -1275,7 +1402,7 @@ const program = Effect.gen(function* () {
 
   // Text deltas as the model transcribes, then one finish carrying the whole transcript.
   yield* Transcription.stream({ model: openai.transcription("gpt-4o-mini-transcribe"), audio }).pipe(
-    Stream.tap((event) => (TranscriptionEvent.is.textDelta(event) ? Console.log(event.delta) : Effect.void)),
+    Stream.tap((event) => (event.type === "text-delta" ? Console.log(event.delta) : Effect.void)),
     Stream.runDrain,
   )
 
@@ -1287,8 +1414,8 @@ const program = Effect.gen(function* () {
 })
 ```
 
-Inline routes emit only `finish` from `stream` (no faked deltas); queued routes emit `generation-queued` /
-`generation-progress` before it.
+Inline routes emit only `finish` from `stream` (no faked deltas); queued routes emit `generation-progress`
+before it.
 
 Provider notes:
 
@@ -1341,7 +1468,7 @@ response.answers.total.value // 1080, or null when the input does not say
 
 Value answers carry `guess`, `nullProbability` and `confidence`; text answers carry a `span` into `input`. Estimates and
 forecasts return `median`, `p10` and `p90`. Field options other than `type`, `instructions` and `nullThreshold` go to
-Clairic as written. Effect users provide `RequestExecutor.fetchLayer` (or `AIClient.layer`). Images are not supported
+Clairic as written. Effect users provide `RequestExecutor.fetchLayer` (or `AI.fetchLayer`). Images are not supported
 yet.
 
 ## Testing
@@ -1362,8 +1489,9 @@ const programWithTestClient = Effect.gen(function* () {
 }).pipe(Effect.provide(TestLLM.testLayer()))
 ```
 
-`testLayer()` provides the same object under `LLMClient.Service` and `TestLLM.Test`. Production consumes the
-normal client; tests use the additional controls. Each layer build has fresh state.
+`testLayer()` provides its text operations under `AI.Service` and the full object under `TestLLM.Test`. Production
+consumes the normal service; tests use the additional controls. Each layer build has fresh state. The `AI` it provides
+implements text only; media calls fail as not implemented.
 
 - `test.push(...)` queues one-shot responses in execution order. Each argument is one response.
 - `test.always(response)` installs a repeatable fallback. The layer's `fallback` option sets its initial value.
@@ -1380,7 +1508,7 @@ Constructing `stream()` or `generate()` does not record a request, invoke a resp
 Each execution does. An exhausted queue without a fallback defects immediately rather than waiting for a
 future reply.
 
-Generation responses remain canonical event arrays or arbitrary `Stream<LLMEvent, AIError>` values. The client consumes
+Generation responses remain canonical event arrays or arbitrary `Stream<StreamEvent, AIError>` values. The client consumes
 supplied streams directly, preserving failure identity, finalizers, incomplete output, and post-finish tails;
 it does not repair or truncate them.
 
@@ -1396,7 +1524,23 @@ return streams that fail or never finish after the given events.
 `compileRequest`, also from `@opencode/ai/testing`, compiles an `LLMRequest` through its route without sending it, so
 tests can assert the provider payload.
 
-Other modalities and the Promise client have no test double. Test them over a custom executor layer, such as
+To stub individual operations instead, `TestAI.layer` builds a full `AI` service from the parts you pass, text
+operations or members of any media group. Anything else fails with an "AI.<operation> is not implemented in this test"
+defect when called:
+
+```ts
+import { Effect, Stream } from "effect"
+import { TestAI, TestLLM } from "@opencode/ai/testing"
+
+const layer = TestAI.layer({
+  stream: () => Stream.fromIterable(TestLLM.text("Hello", "text-1")),
+  image: { generate: () => Effect.succeed(fixtureImage) },
+})
+```
+
+`TestAI.make(implementation)` returns the same service value without a layer.
+
+Other modalities and the Promise client have no scripted test double. Test them over a custom executor layer, such as
 `AI.make({ layer })`, that answers the HTTP requests.
 
 ## Provider compaction
@@ -1419,7 +1563,7 @@ const compacted = Effect.gen(function* () {
 })
 ```
 
-From the Promise API, `await ai.compact(request)` takes the same request and options (plus `signal`) and returns the same result.
+From the Promise API, `await ai.compact(request)` takes the same request and options (with `signal`, and `middleware` in place of `http`) and returns the same result.
 
 `replacement` replaces the complete input window. Do not append it to the original transcript or extract only the encrypted item: the provider may retain additional messages in its output. Retained user and assistant messages remain ordinary messages with typed text, media, or reasoning parts, in their original order. Provider-specific message IDs, status, and phase use `providerMetadata`, not a raw output array hidden in an assistant message. Unsupported returned item types fail explicitly.
 
@@ -1474,7 +1618,7 @@ Enable OpenAI compaction with typed provider options:
 
 ```ts
 import { Effect } from "effect"
-import { ai, LLMClient, Message } from "@opencode/ai/effect"
+import { ai, AI, Message } from "@opencode/ai/effect"
 import { OpenAI } from "@opencode/ai/providers"
 
 const request = ai.request({
@@ -1485,12 +1629,12 @@ const request = ai.request({
   },
 })
 const continued = Effect.gen(function* () {
-  const response = yield* LLMClient.generate(request)
+  const response = yield* AI.generate(request)
   return { ...request, messages: [...request.messages, response.message, Message.user("Continue")] }
 })
 ```
 
-`store: false` remains the default. Keep the entire `response.message`, not just `response.text`. Compaction events become ordered `CompactionPart`s alongside text and reasoning. The conversation contains everything needed to continue; there is no separate replay object or hidden provider transcript.
+`store: false` remains the default. Keep the entire assistant message, not just its text. Compaction events become ordered `CompactionPart`s alongside text and reasoning. The conversation contains everything needed to continue; there is no separate replay object or hidden provider transcript.
 
 A compaction part has `provider` and exactly one representation: `encrypted` for Responses, or `text` for Anthropic. Responses also preserves the optional checkpoint `id`. These fields survive message serialization without becoming visible assistant text. Sending a checkpoint to another provider or an incompatible API fails rather than silently losing context.
 
@@ -1519,9 +1663,9 @@ providerOptions: {
 - The trigger is optional (provider default: 150,000 tokens), with a minimum of 50,000.
 - Custom instructions replace Anthropic's default summarization instructions.
 - The route adds `compact-2026-01-12` to existing beta headers, including when replaying a checkpoint without enabling new compactions.
-- A pause is exposed as `response.finishReason.raw === "compaction"`. It occurs only if the threshold triggers compaction: `pauseAfterCompaction` does not mean "compact now". The caller explicitly issues the next request; the package never automatically resumes.
+- A pause is exposed as `response.finish.raw === "compaction"`. It occurs only if the threshold triggers compaction: `pauseAfterCompaction` does not mean "compact now". The caller explicitly issues the next request; the package never automatically resumes.
 - Anthropic can return a compaction block with `content: null` when summarization fails. This becomes a compaction part with `text: null`, which is **not** a successful replacement for prior history. The package never prunes history automatically.
-- `Usage` totals include all reported Anthropic `usage.iterations`, including compaction. `contextTokens` separately reports the final message iteration's inclusive input size, when available. A compaction-only pause does not report a post-compaction context size. Raw iteration usage remains in `providerMetadata`.
+- `Usage` totals include all reported Anthropic `usage.iterations`, including compaction and server-side fallback. `contextTokens` separately reports the final `message` or `fallback_message` iteration's inclusive input size, when available. A compaction-only pause does not report a post-compaction context size. Raw iteration usage remains in `providerMetadata`.
 
 ### Recording tests
 
@@ -1712,10 +1856,10 @@ Additional provider entrypoints include:
 
 Request options in order of stability:
 
-1. **Portable knobs** — `maxTokens`, `temperature`, `topP`, `topK`, `frequencyPenalty`, `presencePenalty`, `seed` and `stop`, at the top level of a text request. `GENERATION_KEYS` lists them.
-2. **`promptCacheKey`** — stable cache affinity lowered by every protocol that supports it.
+1. **Portable knobs** — `maxTokens`, `temperature`, `topP`, `topK`, `frequencyPenalty`, `presencePenalty`, `seed` and `stop`, at the top level of a text request. The `GenerationOptions` schema, exported from `@opencode/ai` and `@opencode/ai/effect`, defines them.
+2. **`affinity`** — stable cache affinity, lowered by each protocol to its provider's field (OpenAI `prompt_cache_key`, xAI `x-grok-conv-id`, …).
 3. **`providerOptions: { ... }`** — flat options inferred from the selected model (OpenAI `store`, Anthropic `thinking`, Gemini `thinkingConfig`, OpenRouter routing).
-4. **`http: { body, headers, query }`** — last-resort serializable overlays merged into the final HTTP request. Reach for this only when a stable typed path doesn't yet exist.
+4. **`http: { headers, timeout, fetch, query, body, encoding, tls }`** — per-request HTTP settings. `headers` merge over the provider's, `timeout` is milliseconds, `false` or `{ total, headers, chunk }`, and `fetch` (requests only) sends the call through your own `fetch`. `query` and `body` are last-resort serializable overlays merged into the final HTTP request; reach for `body` only when a stable typed path doesn't yet exist. Models and routes take the same `http` under their options, without `fetch`.
 
 Route/provider defaults are overridden by request-level values for each axis.
 
@@ -1737,7 +1881,7 @@ Compose a route with `Route.make({ protocol, endpoint, auth, framing, ... })`. T
 
 ## Effect
 
-This package is built on Effect. Public methods in `@opencode/ai/effect` return `Effect` or `Stream`; provide `AIClient.layer` (or `AIClient.layerWith(executor)`) for every modality, then import the provider/protocol modules for the routes you use. The example at `example/tutorial.ts` is a runnable walkthrough.
+This package is built on Effect. Public methods in `@opencode/ai/effect` return `Effect` or `Stream`; provide `AI.fetchLayer` (or `AI.layerWith(executor)`) for every modality, then import the provider/protocol modules for the routes you use. The example at `example/tutorial.ts` is a runnable walkthrough.
 
 ## See also
 

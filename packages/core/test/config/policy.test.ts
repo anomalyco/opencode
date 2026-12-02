@@ -1,9 +1,13 @@
 import { describe, expect } from "bun:test"
+import path from "node:path"
 import { Document, Event, Info, type Entry } from "@opencode/schema/config"
 import { ConfigPolicy } from "@opencode/schema/config/policy"
 import { Permission } from "@opencode/schema/permission"
 import { Config } from "@opencode/core/config"
+import { Environment, makeMemoryDriver } from "@opencode/core/environment/index"
 import { Integration } from "@opencode/core/integration"
+import { Machines } from "@opencode/core/machine/machines"
+import { Workspace } from "@opencode/core/workspace"
 import { ConfigPolicyPlugin } from "@opencode/core/config/plugin/policy"
 import { Bus } from "@opencode/core/bus"
 import { Plugin } from "@opencode/core/plugin"
@@ -20,6 +24,7 @@ import { Effect, Schema } from "effect"
 import { FetchHttpClient } from "effect/http"
 import { waitUntil } from "../lib/eventually"
 import { testEffect } from "../lib/effect"
+import { makeWorker } from "../fixture/machine-worker"
 import { organizationPolicy } from "../fixture/policy"
 import { PluginTestLayer } from "../plugin/fixture"
 
@@ -94,10 +99,83 @@ describe("ConfigPolicyPlugin.Plugin", () => {
     }),
   )
 
-  it.effect("organization tool.use policy overrides authored policy", () =>
+  it.effect("matches tool.use file policies without case where file systems ignore it by default", () =>
     Effect.gen(function* () {
-      yield* addPlugin([organizationPolicy([tool("deny", "shell:*")], "Acme"), document(tool("allow", "shell:*"))])
-      expect(yield* evaluate("shell", ["ls"])).toEqual({ effect: "deny", message: "Blocked by Acme's policy" })
+      yield* addPlugin([organizationPolicy([tool("deny", "read:*.env"), tool("deny", "shell:git push*")], "Acme")])
+      const files = process.platform === "darwin" || process.platform === "win32"
+      expect((yield* evaluate("read", ["secrets.ENV"])).effect).toBe(files ? "deny" : "allow")
+      // Commands keep their case outside Windows.
+      expect((yield* evaluate("shell", ["GIT PUSH origin dev"])).effect).toBe(
+        process.platform === "win32" ? "deny" : "allow",
+      )
+    }),
+  )
+
+  it.effect("matches tool.use Windows machine file policies without case on any server", () =>
+    Effect.gen(function* () {
+      yield* addPlugin([organizationPolicy([tool("deny", "read:win:C:/Secrets/*")], "Acme")])
+      expect((yield* evaluate("read", ["win:c:/secrets/token.txt"])).effect).toBe("deny")
+      expect((yield* evaluate("read", ["win:C:/Public/readme.md"])).effect).toBe("allow")
+    }),
+  )
+
+  it.effect("follows Linux and Windows sandbox path case-sensitivity for unprefixed tool.use file policies", () =>
+    Effect.gen(function* () {
+      const linux = Environment.workspace(Workspace.ID.make("wrk_policy"), makeMemoryDriver())
+      yield* addPlugin([
+        organizationPolicy(
+          [
+            tool("deny", "read:src/*"),
+            tool("allow", "read:src/public/*"),
+            tool("deny", "read:docs:v2/*"),
+            tool("allow", "read:docs:v2/public/*"),
+          ],
+          "Acme",
+        ),
+      ]).pipe(Effect.provideService(Environment.Service, linux))
+      expect((yield* evaluate("read", ["src/public/readme.md"])).effect).toBe("allow")
+      expect((yield* evaluate("read", ["src/PUBLIC/secret.md"])).effect).toBe("deny")
+      expect((yield* evaluate("read", ["docs:v2/PUBLIC/secret.ts"])).effect).toBe("deny")
+
+      const win = Environment.workspace(Workspace.ID.make("wrk_win_policy"), {
+        ...makeMemoryDriver(),
+        options: { path: path.win32 },
+      })
+      yield* addPlugin([organizationPolicy([tool("deny", "read:src/secret.ts")], "Acme")]).pipe(
+        Effect.provideService(Environment.Service, win),
+      )
+      expect((yield* evaluate("read", ["src/SECRET.ts"])).effect).toBe("deny")
+    }),
+  )
+
+  it.effect("uses each paired machine's reported OS case-sensitivity for tool.use file policies", () =>
+    Effect.gen(function* () {
+      yield* addPlugin([
+        organizationPolicy(
+          [
+            tool("deny", "read:mac:/Users/x/.ssh/*"),
+            tool("deny", "read:box:/work/src/*"),
+            tool("allow", "read:box:/work/src/public/*"),
+          ],
+          "Acme",
+        ),
+      ]).pipe(Effect.provideService(Environment.Service, Environment.bare()))
+      const machines = yield* Machines.Service
+      const pair = (name: string, os: "darwin" | "linux", home: string) =>
+        Effect.gen(function* () {
+          const id = yield* machines.add(name)
+          const worker = yield* makeWorker({ connect: (c) => machines.connect(id, c) }, undefined, { os, home })
+          yield* worker.restore
+          return worker
+        })
+      const macWorker = yield* pair("mac", "darwin", "/Users/x")
+      yield* pair("box", "linux", "/home/x")
+
+      expect((yield* evaluate("read", ["mac:/Users/x/.SSH/id_rsa"])).effect).toBe("deny")
+      yield* macWorker.cut
+      expect((yield* evaluate("read", ["mac:/Users/x/.SSH/id_rsa"])).effect).toBe("deny")
+      expect((yield* evaluate("read", ["box:/work/src/public/readme.md"])).effect).toBe("allow")
+      expect((yield* evaluate("read", ["box:/work/src/PUBLIC/secret.md"])).effect).toBe("deny")
     }),
   )
 

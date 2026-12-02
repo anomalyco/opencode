@@ -40,7 +40,7 @@ export const ProviderOptions = Schema.Record(Schema.String, Schema.Unknown)
 export type ProviderOptions = Schema.Schema.Type<typeof ProviderOptions>
 
 export const ProviderMetadata = Schema.Record(Schema.String, Schema.Record(Schema.String, Schema.Unknown)).annotate({
-  identifier: "LLM.ProviderMetadata",
+  identifier: "AI.ProviderMetadata",
 })
 export type ProviderMetadata = Schema.Schema.Type<typeof ProviderMetadata>
 
@@ -65,13 +65,11 @@ export const DEFAULT_CHUNK_TIMEOUT_MS = 900_000
 export const RequestEncoding = Schema.Literals(["zstd", "gzip", "none"])
 export type RequestEncoding = Schema.Schema.Type<typeof RequestEncoding>
 
-/** Rare wire-level overrides. */
-export interface HttpOptions {
-  readonly query?: Record<string, string>
-  /** Deep-merged over the provider-native JSON body. */
-  readonly body?: Record<string, unknown>
-  /** Compression for JSON request bodies. Only set it for endpoints known to decode it. */
-  readonly encoding?: RequestEncoding
+/** PEM client certificate and private key, with the passphrase of an encrypted key. */
+export interface ClientTls {
+  readonly cert: string
+  readonly key: string
+  readonly passphrase?: string
 }
 
 /** Per-phase time limits in milliseconds. */
@@ -87,21 +85,37 @@ export interface TimeoutConfig {
 /** Milliseconds for the whole request, `false` to disable it, or per-phase limits. */
 export type RequestTimeout = HttpTimeout | TimeoutConfig
 
-/** Transport settings shared by requests, models and routes. */
-export interface TransportOptions {
+/** HTTP settings shared by requests, models and routes. */
+export interface HttpOptions {
   /** Merged over the provider's headers; these win. */
   readonly headers?: Record<string, string>
-  /** Applied to text requests; media requests do not apply it yet. */
+  /** Applied to every HTTP request. */
   readonly timeout?: RequestTimeout
+  readonly query?: Record<string, string>
+  /** Deep-merged over the provider-native JSON body. */
+  readonly body?: Record<string, unknown>
+  /** Compression for JSON request bodies. Only set it for endpoints known to decode it. */
+  readonly encoding?: RequestEncoding
+  /** Client certificate presented to HTTPS endpoints that request one (mutual TLS). */
+  readonly tls?: ClientTls
+}
+
+/** HTTP settings for one request. */
+export interface RequestHttpOptions extends HttpOptions {
+  /** Sends this call through `fetch` instead of the client's HTTP executor. */
+  readonly fetch?: typeof globalThis.fetch
+}
+
+/** Transport settings shared by requests, models and routes. */
+export interface TransportOptions {
   readonly http?: HttpOptions
 }
 
 /** The fields every request shares, whatever its modality. */
-export interface BaseRequest<Model, Options = ProviderOptions> extends TransportOptions {
+export interface BaseRequest<Model, Options = ProviderOptions> {
   readonly model: Model
   readonly providerOptions?: Options
-  /** Sends this call through `fetch` instead of the client's HTTP executor. */
-  readonly fetch?: typeof globalThis.fetch
+  readonly http?: RequestHttpOptions
 }
 
 export const timeoutConfig = (timeout: RequestTimeout | undefined): TimeoutConfig =>
@@ -114,51 +128,44 @@ const someDefined = <A extends object>(value: A) =>
 
 /** Merge transport settings; later items win, headers, query and body merge by key. */
 export const mergeTransport = (...items: ReadonlyArray<TransportOptions | undefined>): TransportOptions => {
-  const timeouts = items.map((item) => timeoutConfig(item?.timeout))
   const http = items.map((item) => item?.http)
+  const timeouts = http.map((item) => timeoutConfig(item?.timeout))
   return {
-    headers: mergeStringRecords(...items.map((item) => item?.headers)),
-    timeout: someDefined({
-      total: last(timeouts.map((item) => item.total)),
-      headers: last(timeouts.map((item) => item.headers)),
-      chunk: last(timeouts.map((item) => item.chunk)),
-    }),
     http: someDefined({
+      headers: mergeStringRecords(...http.map((item) => item?.headers)),
+      timeout: someDefined({
+        total: last(timeouts.map((item) => item.total)),
+        headers: last(timeouts.map((item) => item.headers)),
+        chunk: last(timeouts.map((item) => item.chunk)),
+      }),
       query: mergeStringRecords(...http.map((item) => item?.query)),
       body: mergeJsonRecords(...http.map((item) => item?.body)),
       encoding: last(http.map((item) => item?.encoding)),
+      tls: last(http.map((item) => item?.tls)),
     }),
   }
 }
 
 /** Portable sampling knobs, set at the top level of text requests, model defaults and route defaults. */
-export interface GenerationOptionsFields {
-  readonly maxTokens?: number
-  readonly temperature?: number
-  readonly topP?: number
-  readonly topK?: number
-  readonly frequencyPenalty?: number
-  readonly presencePenalty?: number
-  readonly seed?: number
-  readonly stop?: ReadonlyArray<string>
-}
-
-/** The keys of `GenerationOptionsFields`, for splitting a flat record into portable knobs and provider options. */
-export const GENERATION_KEYS: ReadonlySet<string> = new Set([
-  "maxTokens",
-  "temperature",
-  "topP",
-  "topK",
-  "frequencyPenalty",
-  "presencePenalty",
-  "seed",
-  "stop",
-] satisfies ReadonlyArray<keyof GenerationOptionsFields>)
+export const GenerationOptions = Schema.Struct({
+  maxTokens: Schema.optionalKey(Schema.Number),
+  temperature: Schema.optionalKey(Schema.Number),
+  topP: Schema.optionalKey(Schema.Number),
+  topK: Schema.optionalKey(Schema.Number),
+  frequencyPenalty: Schema.optionalKey(Schema.Number),
+  presencePenalty: Schema.optionalKey(Schema.Number),
+  seed: Schema.optionalKey(Schema.Number),
+  stop: Schema.optionalKey(Schema.Array(Schema.String)),
+})
+export interface GenerationOptionsFields extends Schema.Schema.Type<typeof GenerationOptions> {}
 
 /** Pick the generation knobs out of each item; later items win per knob. */
 export const mergeGeneration = (...items: ReadonlyArray<GenerationOptionsFields | undefined>) =>
   Object.fromEntries(
-    [...GENERATION_KEYS].map((key) => [key, last(items.map((item) => item?.[key as keyof GenerationOptionsFields]))]),
+    Object.keys(GenerationOptions.fields).map((key) => [
+      key,
+      last(items.map((item) => item?.[key as keyof GenerationOptionsFields])),
+    ]),
   ) as GenerationOptionsFields
 
 /** Request options a model applies under each request: the same keys as a request, and the request wins. */
@@ -201,7 +208,7 @@ export const LanguageModelCacheFormatCompatibility = Schema.Literals(["anthropic
 export type LanguageModelCacheFormatCompatibility = Schema.Schema.Type<typeof LanguageModelCacheFormatCompatibility>
 
 export class LanguageModelCompatibility extends Schema.Class<LanguageModelCompatibility>(
-  "LLM.LanguageModelCompatibility",
+  "AI.LanguageModelCompatibility",
 )({
   sanitizer: Schema.optional(LanguageModelSanitizerCompatibility),
   reasoningField: Schema.optional(Schema.String),
@@ -237,10 +244,18 @@ export interface Capabilities {
     readonly strict?: boolean
     readonly choice?: ReadonlyArray<"auto" | "none" | "required" | "tool">
     readonly search?: boolean
-    /** Input formats accepted by custom (free-form) tools. */
+    /** Input formats accepted by custom (free-form) tools. Unset or empty: freeform tools go out as JSON tools. */
     readonly freeform?: ReadonlyArray<"text" | "lark" | "regex">
-    /** Accepts a changed tool list mid-conversation. */
-    readonly updates?: boolean
+    /**
+     * Tool changes the model takes mid-conversation without changing the leading tool declaration, so the prompt
+     * cache holds. `add`: declares a tool not declared before. `remove`: withdraws a declared tool. `replace`:
+     * declares a tool under a name declared before (a redefinition, or re-adding a removed tool). Unset or empty:
+     * every change folds into the top-level tools. Anthropic Messages sends all three as native blocks. OpenAI
+     * Responses needs `add` for any of them: it declares every tool in `additional_tools` items with a short
+     * incremental-update hint before each later item, and announces a removal as developer text while the tool
+     * stays declared, so list `remove` only for models that follow that announcement.
+     */
+    readonly updates?: ReadonlyArray<"add" | "remove" | "replace">
   }
   readonly reasoning?: {
     readonly supported?: boolean
@@ -258,6 +273,11 @@ export interface Capabilities {
     | false
     | {
         readonly implicit?: true | { readonly ttl?: ReadonlyArray<CacheTTL>; readonly minTokens?: number }
+        /**
+         * Accepts the request's `affinity` in the body, such as `prompt_cache_key`. OpenAI Chat omits it unless
+         * this is true; other protocols omit it only when this is false. Session-affinity headers still flow regardless.
+         */
+        readonly affinity?: boolean
         readonly explicit?:
           | true
           | {
@@ -277,10 +297,6 @@ export interface Capabilities {
   readonly store?: boolean
   /** Accepts `stream_options.include_usage`. OpenAI Chat defaults to true. */
   readonly streamUsage?: boolean
-  // Accepts `prompt_cache_key` in the request body. Chat omits the key unless
-  // this is true; other protocols omit it only when this is false.
-  // Session-affinity headers still flow regardless.
-  readonly promptCacheKey?: boolean
   readonly serviceTier?: ReadonlyArray<OpenString<"flex" | "priority" | "fast" | "ultrafast" | "standby">>
 }
 
@@ -382,7 +398,7 @@ export type LanguageModelProviderOptions<SelectedModel> =
   SelectedModel extends LanguageModel<infer Options> ? Options : never
 
 export const LanguageModelSchema = Schema.declare((value): value is LanguageModel => value instanceof LanguageModel, {
-  expected: "LLM.LanguageModel",
+  expected: "AI.LanguageModel",
 })
 
 // Provider cache lifetime such as "5m", "30m", "1h" or "24h", in models.dev's duration format. It is sent as given;
@@ -392,7 +408,7 @@ export const CacheTTL = Schema.TemplateLiteral([Schema.Number, Schema.Literals([
 )
 export type CacheTTL = typeof CacheTTL.Type
 
-export class CacheHint extends Schema.Class<CacheHint>("LLM.CacheHint")({
+export class CacheHint extends Schema.Class<CacheHint>("AI.CacheHint")({
   type: Schema.Literals(["ephemeral", "persistent"]),
   ttl: Schema.optional(CacheTTL),
 }) {}

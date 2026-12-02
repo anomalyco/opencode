@@ -1,6 +1,6 @@
 import { Effect, Option, Schema } from "effect"
 import { Protocol } from "../../route/protocol.js"
-import { LLMEvent, mergeJsonRecords, type AIError, type LLMRequest } from "../../schema/index.js"
+import { StreamEvent, mergeJsonRecords, type AIError, type LLMRequest } from "../../schema/index.js"
 import { JsonObject, lenient } from "../shared.js"
 
 interface ParserState<Inner> {
@@ -30,12 +30,12 @@ const GatewayEvent = Schema.Struct({
 const decodeGatewayEvent = Schema.decodeUnknownOption(GatewayEvent)
 
 function attachGatewayMetadata(
-  events: ReadonlyArray<LLMEvent>,
+  events: ReadonlyArray<StreamEvent>,
   gateway: Record<string, unknown> | undefined,
-): ReadonlyArray<LLMEvent> {
-  if (!gateway || !events.some(LLMEvent.is.finish)) return events
+): ReadonlyArray<StreamEvent> {
+  if (!gateway || !events.some((event) => event.type === "finish")) return events
   return events.map((event) =>
-    LLMEvent.is.finish(event) ? { ...event, providerMetadata: { ...event.providerMetadata, gateway } } : event,
+    event.type === "finish" ? { ...event, providerMetadata: { ...event.providerMetadata, gateway } } : event,
   )
 }
 
@@ -64,6 +64,8 @@ export function gatewayProtocol<Body, Event, State>(
       }),
     },
     supportsEffortUpdates: protocol.supportsEffortUpdates,
+    toolUpdates: protocol.toolUpdates,
+    namespaces: protocol.namespaces,
     sanitizer: protocol.sanitizer,
     stream: {
       event: protocol.stream.event,

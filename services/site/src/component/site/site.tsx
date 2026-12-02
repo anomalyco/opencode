@@ -6,7 +6,7 @@ import "./github-link.css"
 import "./tap-targets.css"
 import "./asset-buttons.css"
 import { Link, Meta } from "@solidjs/meta"
-import { A, useLocation, useNavigate, usePreloadRoute } from "@solidjs/router"
+import { A, useLocation, useNavigate } from "@solidjs/router"
 import {
   createEffect,
   createMemo,
@@ -32,13 +32,13 @@ import { LanguageSheet } from "~/component/language-sheet"
 import { useI18n } from "~/context/i18n"
 import type { Key } from "~/i18n"
 import { useLanguage } from "~/context/language"
-import { strip } from "~/lib/language"
+import { LOCALES, strip } from "~/lib/language"
 import { brandAssets } from "~/lib/media"
 import { installConsoleStub } from "~/lib/console-stub"
 import { status, type ServiceStatus } from "~/lib/status"
 import { pageData } from "~/lib/page-data"
 import { staticRender } from "~/lib/static-render"
-import { staticPath, staticPaths } from "~/static/routes"
+import { staticPaths } from "~/static/routes"
 import { clientStrings } from "~/client/strings"
 import { useViewportCover } from "~/lib/viewport"
 import { markdownShortcut } from "./markdown-key"
@@ -71,7 +71,6 @@ import { bannerDismissScript, bannerThemeColorScript, bannerTopColor, bannerVisi
 import { Tooltips } from "./tooltip"
 import { SiteSearch } from "./search"
 import { navMenusOnIntent } from "./nav-intent"
-import { preloadTouchedLinks } from "./preload-touched"
 import { adoptVoice, dropVoice } from "./voice/host"
 // The shared nav menus in the site's colours.
 import "./nav-menus.css"
@@ -119,17 +118,16 @@ const SiteBanner =
 // A nav item as the nav renders it: a known one (links.ts) or a custom link (nav-order.tsx).
 type NavItemView = { id: string; label: string; href: string; arrow: boolean; external: boolean; company: boolean }
 
-// Pages of this site that render client-side; everything else keeps a full page load. The docs
-// (/docs) are served separately, /download redirects on the server, and the static pages
-// (static/routes.ts) never hydrate in production.
+// Pages of this site that render client-side on the development server (production hydrates none,
+// static/routes.ts); everything else keeps a full page load. The docs (/docs) are served separately,
+// and /download redirects on the server.
 const clientPages = /^\/(?:desktop|mobile|terminal|sdk|changelog(?:\/v\d[\w.+-]*)?|brand|press|legal(?:\/.*)?)?\/?$/
 function clientPage(pathname: string) {
-  const path = strip(pathname)
-  return clientPages.test(path) && (import.meta.env.DEV || !staticPath(path))
+  return clientPages.test(strip(pathname))
 }
-// The full page loads a link here can lead to on this domain (this site's other pages, in any
-// language, the static ones among them, the docs and Stats), fetched once the pointer rests on the
-// link so the page opens sooner.
+// The full page loads a link here can lead to on this domain (this site's pages, in any language,
+// the docs and Stats), fetched once the pointer rests on the link so the page opens sooner. The
+// development server prefetches none of the site's pages.
 // Only addresses that are safe to request ahead of time: never the Console or a download, and never a
 // language link (hreflang), whose page sets the language cookie. Browsers without Speculation Rules
 // ignore it.
@@ -142,10 +140,13 @@ const speculationRules = JSON.stringify({
         and: [
           {
             href_matches: [
-              "{/:locale}?/:page(product|ide|mini|font)",
-              "{/:locale}?/product/*",
               "{/:locale}?/extensions/*",
-              ...(import.meta.env.DEV ? [] : staticPaths.map((path) => `{/:locale}?${path}`)),
+              // The home page is "/" and "/ja", not "/ja/".
+              ...(import.meta.env.DEV
+                ? []
+                : staticPaths.flatMap((path) =>
+                    path === "/" ? ["/", `/:locale(${LOCALES.join("|")})`] : [`{/:locale}?${path}`],
+                  )),
               "/docs{/*}?",
               "/data{/*}?",
             ],
@@ -223,7 +224,6 @@ export function Site(props: {
   const enter = !isServer && navigated && !document.documentElement.hasAttribute("data-card-grow")
   const routed = !isServer && navigated
   onMount(() => (navigated = true))
-  const preloadRoute = usePreloadRoute()
   // The page runs under the notch and home indicator; edge elements pad by the safe-area insets.
   useViewportCover()
   // Read the saved theme before the first client render so hydration doesn't flip it back to
@@ -395,7 +395,7 @@ export function Site(props: {
   }
 
   // Follows the locale, so a client-side language switch relabels the nav and footer.
-  const links = createMemo(() => siteLinks(i18n.t, language.route))
+  const links = createMemo(() => siteLinks(i18n.t, language.route, language.consoleRoute))
   // Every known item renders, in the saved list's order (Design mode shows the hidden ones, dimmed);
   // the shown ones are numbered and take the number keys. The items stay the same objects while the
   // list changes, so a reorder moves them in place.
@@ -668,8 +668,7 @@ export function Site(props: {
     // The app's router only handles links marked with a `link` attribute (explicitLinks), so the
     // older console pages and proxied paths like /docs keep full page loads. Links between pages
     // of this site get the attribute as soon as a pointer, focus or click reaches them, so the
-    // router swaps the page in place and preloads it on intent: hover or focus, and on touch screens,
-    // which have no hover, a finger landing on the link.
+    // router swaps the page in place and preloads it on intent (hover or focus).
     const markLink = (event: Event) => {
       const anchor = (event.target as Element | null)?.closest?.("a[href]")
       if (!(anchor instanceof HTMLAnchorElement) || anchor.hasAttribute("link") || anchor.target) return
@@ -678,10 +677,6 @@ export function Site(props: {
     }
     for (const type of ["pointerover", "focusin", "touchstart", "click"])
       document.addEventListener(type, markLink, true)
-    const stopPreloads = preloadTouchedLinks(
-      (link) => link.hasAttribute("link") || clientPage(new URL(link.href).pathname),
-      (path) => preloadRoute(path, { preloadData: false }),
-    )
 
     const idle = window.requestIdleCallback ?? ((run: () => void) => setTimeout(run, 1500))
     // window.opencode and its hint for developers who open DevTools (Settings › Other › Console API).
@@ -775,7 +770,6 @@ export function Site(props: {
       navMenus = undefined
       document.removeEventListener("opencode-nav-menu-open", closeSiteMenus)
       stopMenuLinks()
-      stopPreloads()
       for (const type of ["pointerover", "focusin", "touchstart", "click"])
         document.removeEventListener(type, markLink, true)
       media.removeEventListener("change", syncDark)
@@ -1241,7 +1235,7 @@ export function Site(props: {
       }
       data-status-bars={siteSettings.statusBars}
       data-logo-menu-hover={siteSettings.logoMenuHover}
-      data-light-bg={siteSettings.lightBackground === "#ffffff" ? undefined : siteSettings.lightBackground.slice(1)}
+      data-light-bg={siteSettings.lightBackground === "#fbfbfb" ? undefined : siteSettings.lightBackground.slice(1)}
       data-sidebar={siteSettings.sidebar === "fifth column" ? "column" : undefined}
       data-layout={props.aside ? "docs" : undefined}
       data-bare={props.bare ? "" : undefined}
@@ -1260,8 +1254,8 @@ export function Site(props: {
           font-display: optional's short wait and reflowing the text (CLS). Only the Latin file:
           most pages need nothing else. */}
       <Link rel="preload" href={interLatin} as="font" type="font/woff2" crossorigin="anonymous" />
-      {/* OpenTUI Mono's regular Latin file, the monospace text above the fold (the nav, the hero title,
-          card titles): fetched with the page, so it paints in OpenTUI Mono instead of swapping to it
+      {/* OpenMono's regular Latin file, the monospace text above the fold (the nav, the hero title,
+          card titles): fetched with the page, so it paints in OpenMono instead of swapping to it
           (which, with the size-matched stand-ins, is a change of letter shapes only). The other files
           load when text needs them. */}
       <Link rel="preload" href={monoFontLatin} as="font" type="font/woff2" crossorigin="anonymous" />

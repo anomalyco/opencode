@@ -231,6 +231,7 @@ export function update(adapter: Adapter, event: SessionEvent.DurableEvent) {
                 draft.rawFinish = undefined
                 draft.native = undefined
                 draft.time.created = DateTime.makeUnsafe(event.data.started)
+                draft.time.firstToken = undefined
                 draft.time.streamed = undefined
                 draft.time.completed = undefined
                 if (event.data.snapshot) draft.snapshot = { ...draft.snapshot, start: event.data.snapshot }
@@ -260,6 +261,11 @@ export function update(adapter: Adapter, event: SessionEvent.DurableEvent) {
             }),
           )
         }),
+      "session.step.first-token": (event) => {
+        return updateOwnedAssistant(event.data.assistantMessageID, (draft) => {
+          draft.time.firstToken = created
+        })
+      },
       "session.step.streamed": (event) => {
         return updateOwnedAssistant(event.data.assistantMessageID, (draft) => {
           draft.time.streamed = created
@@ -273,6 +279,7 @@ export function update(adapter: Adapter, event: SessionEvent.DurableEvent) {
           draft.native = castDraft(event.data.native)
           draft.cost = event.data.cost
           draft.tokens = event.data.tokens
+          draft.contextTokens = event.data.contextTokens
           projectTerminalSnapshot(draft, event)
         })
       },
@@ -287,6 +294,7 @@ export function update(adapter: Adapter, event: SessionEvent.DurableEvent) {
           if (event.data.cost !== undefined && event.data.tokens !== undefined) {
             draft.cost = event.data.cost
             draft.tokens = castDraft(event.data.tokens)
+            draft.contextTokens = event.data.contextTokens
           }
           projectTerminalSnapshot(draft, event)
         })

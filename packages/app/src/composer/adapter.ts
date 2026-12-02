@@ -6,6 +6,7 @@ import type { ServerSDK } from "@/runtime/server/client"
 import type { SessionMessageHandoff } from "@/session/handoff"
 import type { ComposerStateTarget } from "./submission-state"
 import type { ComposerModelLabel } from "./model-label"
+import type { ModelBadge } from "@/usage/limits"
 
 export type ComposerControls = {
   agents: {
@@ -20,9 +21,18 @@ export type ComposerControls = {
     providerName?: string
     label?: ComposerModelLabel
     paid: boolean
+    /** What the model trigger says about the selected model's limits. */
+    badge?: ModelBadge
     loading: boolean
     /** While loading, the expected model's names from a catalog already loaded for another Location. */
-    preview?: { provider?: string; model: string; label?: ComposerModelLabel; variant: string; variants: string[] }
+    preview?: {
+      provider?: string
+      model: string
+      label?: ComposerModelLabel
+      badge?: ModelBadge
+      variant: string
+      variants: string[]
+    }
   }
 }
 
@@ -51,6 +61,10 @@ export type ComposerQueue = {
   cancelEdit: () => void
   // Loads the first queued prompt into the composer. Returns false when the queue is empty.
   editFirst: () => boolean
+  // Moves an admitted follow-up ahead of the queued prompts, using the queue's serialized reorder.
+  first: (inboxID: string) => void
+  // Steers the next prompt only while the queue is idle; never skips a busy first row.
+  steerFirst: () => void
 }
 
 export type ComposerSession = {
@@ -92,7 +106,11 @@ export type ComposerSession = {
     location: { command: Pick<Data["location"]["command"], "list"> }
     session: {
       prompt: (input: Parameters<Data["session"]["prompt"]>[0]) => ReturnType<Data["session"]["prompt"]>
+      // Runs a request in the session's send chain, after the sends made before it have settled.
+      sequence: Data["session"]["sequence"]
       setStatus: Data["session"]["setStatus"]
+      // Records an accepted user send so the desktop list promotes the session immediately.
+      acceptSend: (sessionID: string) => void
     }
   }
   current: Accessor<

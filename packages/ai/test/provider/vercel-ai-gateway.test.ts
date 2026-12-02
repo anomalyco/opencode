@@ -1,12 +1,13 @@
 import { expect } from "bun:test"
 import { ConfigProvider, Effect } from "effect"
-import { ai, CacheHint, LLMClient, LLMEvent, Message } from "../../src/effect.js"
+import { AI, ai, CacheHint, StreamEvent, Message } from "../../src/effect.js"
 import { VercelAIGateway } from "../../src/providers/vercel-ai-gateway.js"
 import { compileRequest } from "../../src/route/client.js"
 import { it } from "../lib/effect.js"
 import { dynamicResponse } from "../lib/http.js"
 import { sseEvents } from "../lib/sse.js"
 import { isRetryable } from "../../src/provider-error.js"
+import { generateResponse } from "../lib/response.js"
 
 it.effect("Gateway defaults preserve full model IDs and select the requested families", () =>
   Effect.gen(function* () {
@@ -118,7 +119,7 @@ it.effect("Gateway Responses keeps cache-key and cache controls out of upstream 
       ai.request({
         model: VercelAIGateway.configure({ apiKey: "fixture" }).responses("openai/gpt-6-luna"),
         prompt: "Hello",
-        promptCacheKey: "opaque-session",
+        affinity: "opaque-session",
         providerOptions: { cacheTTL: "1h", cacheAnchorItems: 1 },
       }),
     )
@@ -130,7 +131,7 @@ it.effect("Gateway Responses keeps cache-key and cache controls out of upstream 
 it.effect("Gateway Messages preserves signatures and billing metadata through tool continuation", () =>
   Effect.gen(function* () {
     const model = VercelAIGateway.configure({ apiKey: "fixture" }).messages("anthropic/claude-sonnet-5.5")
-    const response = yield* LLMClient.generate(ai.request({ model, prompt: "Hello" })).pipe(
+    const response = yield* generateResponse(ai.request({ model, prompt: "Hello" })).pipe(
       Effect.provide(
         dynamicResponse((input) =>
           Effect.sync(() => {
@@ -168,7 +169,7 @@ it.effect("Gateway Messages preserves signatures and billing metadata through to
         ),
       ),
     )
-    expect(response.events.find(LLMEvent.is.finish)?.providerMetadata?.gateway).toMatchObject({
+    expect(response.events.find((event) => event.type === "finish")?.providerMetadata?.gateway).toMatchObject({
       cost: "0.001",
       routing: { finalProvider: "bedrock" },
     })
@@ -196,7 +197,7 @@ it.effect("Gateway Messages preserves signatures and billing metadata through to
 it.effect("Gateway Responses replays encrypted reasoning alongside tool calls", () =>
   Effect.gen(function* () {
     const model = VercelAIGateway.configure({ apiKey: "fixture" }).responses("openai/gpt-6-luna")
-    const response = yield* LLMClient.generate(ai.request({ model, prompt: "Hello" })).pipe(
+    const response = yield* generateResponse(ai.request({ model, prompt: "Hello" })).pipe(
       Effect.provide(
         dynamicResponse((input) =>
           Effect.sync(() =>
@@ -248,7 +249,7 @@ it.effect("Gateway Responses replays encrypted reasoning alongside tool calls", 
 it.effect("Gateway 401 and 403 failures are terminal and retain HTTP context", () =>
   Effect.gen(function* () {
     for (const status of [401, 403]) {
-      const error = yield* LLMClient.generate(
+      const error = yield* AI.generate(
         ai.request({
           model: VercelAIGateway.configure({ apiKey: "fixture" }).chat("openai/gpt-6-luna"),
           prompt: "Hello",
@@ -275,11 +276,11 @@ it.effect("Gateway 401 and 403 failures are terminal and retain HTTP context", (
 it.effect("Gateway authentication supports OIDC fallback and affinity without reading session state", () =>
   Effect.gen(function* () {
     for (const api of ["messages", "responses", "chat"] as const) {
-      yield* LLMClient.generate(
+      yield* AI.generate(
         ai.request({
           model: VercelAIGateway.configure()[api]("openai/gpt-6-luna"),
           prompt: "Hello",
-          promptCacheKey: "opaque-session",
+          affinity: "opaque-session",
         }),
       ).pipe(
         Effect.result,
