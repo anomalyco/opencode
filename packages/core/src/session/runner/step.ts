@@ -1,6 +1,13 @@
 export * as SessionStep from "./step.js"
 
-import { AI, AIError, InvalidProviderOutputError, isContextOverflow, type ToolCall } from "@opencode/ai/effect"
+import {
+  AI,
+  AIError,
+  InvalidProviderOutputError,
+  isContextOverflow,
+  StreamEvent,
+  type ToolCall,
+} from "@opencode/ai/effect"
 import type { Agent } from "@opencode/schema/agent"
 import { Cause, Clock, Data, Deferred, Effect, Exit, Fiber, Option, Stream } from "effect"
 import { SessionError } from "@opencode/schema/session-error"
@@ -130,9 +137,15 @@ export const make = Effect.gen(function* () {
     // Read to the end, not just the finish event, so the next request can reuse this response.
     // The span covers only the provider stream, so model time separates from tools, which run in this consumer.
     const providerStream = llm.stream(input.prepared.request, input.prepared.options).pipe(
+      stopAtFakeNotice,
       Stream.withSpan("LLM.stream", { attributes: modelAttributes }),
       Stream.runForEach((event) =>
         Effect.gen(function* () {
+          if (event === FAKE_NOTICE_STOP)
+            yield* Effect.logWarning("model wrote its own background result; ending the step", {
+              sessionID: input.sessionID,
+              model: input.model.ref,
+            })
           if (publisher.record().providerFailed) return
           // Wait here, where cancellation still works, rather than inside the uninterruptible publish.
           if (!publisher.hasStarted()) yield* Fiber.join(pendingStartSnapshot)
@@ -335,6 +348,47 @@ export const make = Effect.gen(function* () {
 
   return { attempt }
 })
+
+const FAKE_NOTICE = /^ {0,3}<background-result/
+const FENCE = /^ {0,3}(```|~~~)/
+const FAKE_NOTICE_STOP = StreamEvent.finish({ reason: "stop" })
+
+/**
+ * Models sometimes imitate the harness's `<background-result>` notices and carry on as if a job had finished. Cut the
+ * text where such a line starts outside a code fence and end the step, so the model waits for the real notice.
+ */
+const stopAtFakeNotice = <E, R>(stream: Stream.Stream<StreamEvent, E, R>) =>
+  stream.pipe(
+    Stream.mapAccum(
+      (): Scan => ({ text: "", line: 0, fenced: false }),
+      (state, event: StreamEvent): readonly [Scan, ReadonlyArray<StreamEvent>] => {
+        if (event.type === "text-start") return [{ text: "", line: 0, fenced: false }, [event]]
+        if (event.type !== "text-delta" && (event.type !== "text-end" || event.text === undefined))
+          return [state, [event]]
+        const scan =
+          event.type === "text-delta"
+            ? findFakeNotice(state.text + event.text, state.line, state.fenced)
+            : findFakeNotice(event.text ?? "", 0, false)
+        if (scan.cut === undefined) return [scan, [event]]
+        return [
+          scan,
+          [StreamEvent.textEnd({ id: event.id, text: scan.text.slice(0, scan.cut).trimEnd() }), FAKE_NOTICE_STOP],
+        ]
+      },
+    ),
+    Stream.takeUntil((event) => event === FAKE_NOTICE_STOP),
+  )
+
+type Scan = { readonly text: string; readonly line: number; readonly fenced: boolean; readonly cut?: number }
+
+/** Scans the lines of `text` from `line`, the start of the first one not yet known to be complete. */
+const findFakeNotice = (text: string, line: number, fenced: boolean): Scan => {
+  const end = text.indexOf("\n", line)
+  const current = text.slice(line, end === -1 ? undefined : end)
+  if (!fenced && FAKE_NOTICE.test(current)) return { text, line, fenced, cut: line }
+  if (end === -1) return { text, line, fenced }
+  return findFakeNotice(text, end + 1, FENCE.test(current) ? !fenced : fenced)
+}
 
 const isInterruptedStream = (failure: AIError) => {
   if (failure.reason._tag === "InvalidProviderOutput") return failure.reason.classification === "incomplete-stream"
