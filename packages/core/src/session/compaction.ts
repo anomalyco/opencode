@@ -1146,11 +1146,22 @@ const flattenMessage = (message: Message, level: number) => {
 /** `value` cut to `TRANSCRIPT_CLIP` characters from its start and end, never splitting a surrogate pair. */
 const clip = (value: string) => {
   if (value.length <= TRANSCRIPT_CLIP) return value
-  const chars = Array.from(value)
-  if (chars.length <= TRANSCRIPT_CLIP) return value
   const half = TRANSCRIPT_CLIP / 2
-  const omitted = chars.length - TRANSCRIPT_CLIP
-  return `${chars.slice(0, half).join("")}\n[… ${omitted} characters omitted …]\n${chars.slice(-half).join("")}`
+  let count = 0
+  let head = 0
+  for (let offset = 0; offset < value.length; count++) {
+    const point = value.codePointAt(offset) ?? 0
+    offset += point > 0xffff ? 2 : 1
+    if (count < half) head = offset
+  }
+  if (count <= TRANSCRIPT_CLIP) return value
+
+  let tail = value.length
+  for (let kept = 0; kept < half; kept++) {
+    const pair = value.codePointAt(tail - 2) ?? 0
+    tail -= pair > 0xffff ? 2 : 1
+  }
+  return `${value.slice(0, head)}\n[… ${count - TRANSCRIPT_CLIP} characters omitted …]\n${value.slice(tail)}`
 }
 
 /** The newest whole, real user messages within `keep` tokens: no synthetic guidance, no half of an attachment. */

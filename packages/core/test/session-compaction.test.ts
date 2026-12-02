@@ -1154,15 +1154,20 @@ for (const background of [false, true]) {
 
 it.effect("summary cache prefix still flattens genuinely oversized measured input", () =>
   Effect.gen(function* () {
+    const head = "x".repeat(999) + "🚀"
+    const middle = tokenText(summaryCeiling)
+    const tail = "🌱" + "y".repeat(999)
     const fixture = yield* summaryFixture([
-      textUser(tokenText(summaryCeiling)),
+      textUser(head + middle + tail),
       measured("Latest answer", summaryWindow + summaryBuffer),
     ])
     expect(yield* fixture.run()).toEqual({ status: "completed" })
     expect(requests).toHaveLength(1)
     expect(requests[0].tools).toEqual([])
     expect(requests[0].messages).toHaveLength(2)
-    expect(JSON.stringify(requests[0].messages[0])).toContain("characters omitted")
+    expect(JSON.stringify(requests[0].messages[0])).toContain(
+      JSON.stringify(`${head}\n[… ${middle.length} characters omitted …]\n${tail}`).slice(1, -1),
+    )
   }),
 )
 
