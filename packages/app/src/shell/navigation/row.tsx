@@ -28,6 +28,7 @@ import type {
   SessionRow,
   Status,
 } from "./contract"
+import { layoutLines } from "./row-layout"
 
 /** What a row can do. The list passes its own props; every write goes back to the caller. */
 export type NavigationRowActions = {
@@ -127,7 +128,11 @@ export function NavigationSessionRow(props: { ctx: NavigationRowContext; row: Se
 
   const underProject = () => props.section.heading?.type === "project"
 
-  const iconLeads = () => props.ctx.layout?.line1[0] === "projectIcon"
+  const iconLeads = () => {
+    const layout = props.ctx.layout
+
+    return !!layout && layoutLines(layout)[0]?.[0] === "projectIcon"
+  }
 
   const nesting = () => {
     if (!props.ctx.layout) return "compact" as const
@@ -237,6 +242,8 @@ export function NavigationSessionRow(props: { ctx: NavigationRowContext; row: Se
               if (session().muted) return language.t("sidebar.recent.muted")
 
               if (props.row.surfaced && session().archived) return language.t("navigation.section.archived")
+
+              if (props.row.archived && !session().archived) return language.t("navigation.archived.hidden")
             })()}
             hideAvatar={hideIcon()}
             unread={props.row.status === "unread" || props.row.status === "failed"}
@@ -393,9 +400,10 @@ function RowLines(props: {
 
   const servers = () => props.ctx.servers.length > 1 && !props.underServer
 
-  const iconLeads = () => props.layout.line1[0] === "projectIcon"
+  const iconLeads = () => layoutLines(props.layout)[0]?.[0] === "projectIcon"
 
-  // Running subagents need the children's state, which the list does not have yet; the default layout hides them.
+  const running = () => props.row.runningChildren ?? 0
+
   const shows = (item: RowItem) => {
     if (item === "projectIcon") return !props.hideIcon || iconLeads()
 
@@ -407,13 +415,13 @@ function RowLines(props: {
 
     if (item === "server") return servers()
 
-    if (item === "subagents") return false
+    if (item === "subagents") return running() > 0
 
     return true
   }
 
   const lines = () =>
-    [props.layout.line1, props.layout.line2].flatMap((line) => {
+    layoutLines(props.layout).flatMap((line) => {
       const shown = line.filter(shows)
 
       return shown.length > 0 ? [shown] : []
@@ -512,6 +520,9 @@ function RowLines(props: {
     if (item === "worktree") return <Meta icon="outline-worktree" text={session().worktree ?? ""} form="name" />
 
     if (item === "server") return <Meta icon="server" text={serverName()} form={form("server")} keep />
+
+    if (item === "subagents")
+      return <Meta icon="fork" text={language.plural("navigation.running", running())} form="name" keep />
   }
 
   return (

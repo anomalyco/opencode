@@ -84,6 +84,8 @@ export const navigationView: NavigationView = (input, settings) => {
 
   const open = new Set(input.open)
 
+  const running = runningDescendants(input.sessions)
+
   const row = (session: NavSession, depth: number): SessionRow => ({
     kind: "session",
     key: session.key,
@@ -97,6 +99,7 @@ export const navigationView: NavigationView = (input, settings) => {
     group: input.groups.groups.find((group) => group.id === input.groups.membership[session.key]),
     surfaced: needsYou(session) && (session.archived || hidden(session)),
     archived: zones.get(session.key) === "archived",
+    runningChildren: running.get(session.key),
   })
 
   const flatten = (session: NavSession, depth: number): Entry[] => [
@@ -177,6 +180,33 @@ export const navigationView: NavigationView = (input, settings) => {
     empty: base.length === 0 && input.drafts.length === 0,
     filteredOut: (base.length > 0 || input.drafts.length > 0) && shown.length === 0 && drafts.length === 0,
   }
+}
+
+/** Running sessions below each session, at any depth. Sessions with none are left out. */
+export function runningDescendants(sessions: NavSession[]) {
+  const byKey = new Map(sessions.map((session) => [session.key, session]))
+
+  const counts = new Map<NavigationKey, number>()
+
+  const climb = (session: NavSession, seen: Set<NavigationKey>) => {
+    if (session.parentID === undefined) return
+
+    const parent = navigationKey(session.server, session.parentID)
+
+    if (seen.has(parent)) return
+    seen.add(parent)
+    counts.set(parent, (counts.get(parent) ?? 0) + 1)
+
+    const next = byKey.get(parent)
+
+    if (next) climb(next, seen)
+  }
+
+  sessions
+    .filter((session) => session.status === "working" && session.parentID !== undefined)
+    .forEach((session) => climb(session, new Set([session.key])))
+
+  return counts
 }
 
 /** How many rows Show more adds to a section: Rows per group for a headed group, Show's step for the rest. */

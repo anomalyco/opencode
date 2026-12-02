@@ -282,9 +282,32 @@ describe("New navigation settings", () => {
       mode: "tabs",
       show: "week",
       rowActions: ["archive", "pin"],
-      rowLayout: { line1: ["title"], line2: [], hidden: [], forms: { branch: "icon", server: "name" } },
+      rowLayout: {
+        line1: ["title"],
+        line2: [],
+        hidden: ["projectIcon", "time", "projectName", "branch", "worktree", "server", "subagents"],
+        forms: { branch: "icon", server: "name" },
+      },
     })
     expect(decode(encode(settings))).toEqual(settings)
+  })
+
+  test("normalizes a stored row layout", () => {
+    expect(
+      resolveNavigation({
+        rowLayout: {
+          line1: ["time", "time"],
+          line2: ["branch"],
+          hidden: ["title", "projectIcon", "projectName", "worktree", "server", "subagents"],
+          forms: { branch: "icon", server: "name" },
+        },
+      }).rowLayout,
+    ).toEqual({
+      line1: ["time", "title"],
+      line2: ["branch"],
+      hidden: ["projectIcon", "projectName", "worktree", "server", "subagents"],
+      forms: { branch: "icon", server: "name" },
+    })
   })
 
   test("keeps at most two row actions in their fixed order", () => {

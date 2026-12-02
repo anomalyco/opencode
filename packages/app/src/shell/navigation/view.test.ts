@@ -12,7 +12,7 @@ import {
   type Section,
   type ViewInput,
 } from "./contract"
-import { familyRequests, moreStep, navigationView } from "./view"
+import { familyRequests, moreStep, navigationView, runningDescendants } from "./view"
 
 const NOW = 1_800_000_000_000
 
@@ -382,5 +382,57 @@ describe("navigationView", () => {
 
     expect(section(result.sections, "pinned")?.rows[0]).toMatchObject({ pinned: true, selected: true, open: false })
     expect(section(result.sections, "main")?.rows[1]).toMatchObject({ key: key("app-1"), open: true, pinned: false })
+  })
+})
+
+describe("runningDescendants", () => {
+  test("counts running sessions below each ancestor, at any depth", () => {
+    const sessions = [
+      session("root"),
+      session("child", { parentID: "root", status: "working" }),
+      session("grandchild", { parentID: "child", status: "working" }),
+      session("idle-child", { parentID: "root" }),
+      session("other", { status: "working" }),
+      session("remote-child", { server: REMOTE, parentID: "root", status: "working" }),
+    ]
+
+    const counts = runningDescendants(sessions)
+
+    expect(counts.get(key("root"))).toBe(2)
+    expect(counts.get(key("child"))).toBe(1)
+    expect(counts.has(key("other"))).toBe(false)
+    expect(counts.get(key("root", REMOTE))).toBe(1)
+  })
+
+  test("survives a parent cycle", () => {
+    const counts = runningDescendants([
+      session("a", { parentID: "b", status: "working" }),
+      session("b", { parentID: "a", status: "working" }),
+    ])
+
+    expect(counts.get(key("a"))).toBe(1)
+    expect(counts.get(key("b"))).toBe(1)
+  })
+
+  test("rows carry their running subagents", () => {
+    const list = navigationView(
+      {
+        sessions: [session("root"), session("child", { parentID: "root", status: "working" })],
+        drafts: [],
+        pins: [],
+        groups: EMPTY_NAVIGATION_GROUPS,
+        selected: undefined,
+        open: [],
+        now: NOW,
+        servers: [{ key: LOCAL, name: "Local" }],
+        projects: [],
+        view: { filters: EMPTY_FILTERS, collapsed: {}, expanded: {} },
+      },
+      DEFAULT_NAVIGATION,
+    )
+
+    const row = list.sections.flatMap((section) => section.rows).find((item) => item.key === key("root"))
+
+    expect(row?.kind === "session" ? row.runningChildren : undefined).toBe(1)
   })
 })

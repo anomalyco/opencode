@@ -23,6 +23,7 @@ import {
   TAB_POSITIONS,
   type NavigationSettings,
 } from "@/shell/navigation/contract"
+import { normalizeLayout } from "@/shell/navigation/row-layout"
 
 export type Settings = typeof settingsSchema.Type
 
@@ -416,7 +417,7 @@ export function resolveNavigation(stored: Settings["navigation"]): NavigationSet
     tabPosition: stored?.tabPosition ?? DEFAULT_NAVIGATION.tabPosition,
     groupBy: stored?.groupBy ?? DEFAULT_NAVIGATION.groupBy,
     rowDetails: stored?.rowDetails ?? DEFAULT_NAVIGATION.rowDetails,
-    rowLayout: stored?.rowLayout,
+    rowLayout: stored?.rowLayout && normalizeLayout(stored.rowLayout),
     show: stored?.show ?? DEFAULT_NAVIGATION.show,
     rowsPerGroup: stored?.rowsPerGroup ?? DEFAULT_NAVIGATION.rowsPerGroup,
     rowActions: ROW_ACTIONS.filter((action) => rowActions.includes(action)).slice(0, MAX_ROW_ACTIONS),
@@ -446,7 +447,11 @@ export const { use: useSettings, provider: SettingsProvider } = createSimpleCont
   name: "Settings",
   gate: false,
   init: () => {
-    const [store, setStore, , ready] = persisted({ key: "settings.v3", sync: true }, settingsPersistence, defaultSettings)
+    const [store, setStore, , ready] = persisted(
+      { key: "settings.v3", sync: true },
+      settingsPersistence,
+      defaultSettings,
+    )
 
     const prototypes = recentSessionsAvailable(usePlatform().platform, import.meta.env.VITE_OPENCODE_CHANNEL)
 

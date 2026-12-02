@@ -113,7 +113,7 @@ function updateGroup(state: NavigationGroups, id: string, update: (group: Naviga
  */
 export function createNavigationGroups() {
   const [state, setState, , ready] = persisted(
-    Persist.global("navigation.groups"),
+    { ...Persist.global("navigation.groups"), sync: true },
     NavigationGroupsSchema,
     EMPTY_NAVIGATION_GROUPS,
   )

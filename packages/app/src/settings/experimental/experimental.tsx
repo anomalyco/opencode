@@ -5,11 +5,67 @@ import { useLanguage } from "@/runtime/i18n/language"
 import { SettingsList } from "@/settings/list"
 import { useSettings } from "@/settings/model"
 import { SettingsRow } from "@/settings/row"
+import { Schema } from "effect"
+import { Persistence } from "@/runtime/persistence/schema"
+import { Persist, persisted } from "@/runtime/persistence/storage"
+import { EMPTY_NAVIGATION_GROUPS } from "@/shell/navigation/contract"
+import { NavigationGroupsSchema } from "@/shell/navigation/groups"
+import { migratePins, migrateTabGroups } from "@/shell/navigation/migrate"
 import { seedNavigation } from "@/shell/navigation/seed"
+import { EMPTY_PINS, PinsStateSchema } from "@/shell/tabs/pins"
+import { useTabs } from "@/shell/tabs/tabs"
+import { DEFAULT_TAB_GROUPS_STATE, TabGroupsStateSchema } from "@/shell/titlebar/tab-groups"
 import { createCustomizedSubagents } from "@/shell/titlebar/sidebar-customized"
 import "@/settings/settings.css"
 
 export const experimentalSettingsAvailable = true
+
+const RecentPinsSchema = Persistence.struct({ pins: Persistence.array(Schema.String) })
+
+/**
+ * The first enable's store moves: this window's manual tab groups, the pin folders and Recent's pins into
+ * `navigation.groups` and `navigation.pins`. The folders stay; the Consolidated prototype still reads them.
+ */
+function createNavigationMigration() {
+  const tabs = useTabs()
+
+  const [tabGroups, , , tabGroupsReady] = persisted(
+    Persist.window("tabs.groups"),
+    TabGroupsStateSchema,
+    DEFAULT_TAB_GROUPS_STATE,
+  )
+
+  const [recent, , , recentReady] = persisted(Persist.global("sidebar.recent"), RecentPinsSchema, { pins: [] })
+
+  const [pins, setPins, , pinsReady] = persisted(
+    { ...Persist.global("navigation.pins"), sync: true },
+    PinsStateSchema,
+    EMPTY_PINS,
+  )
+
+  const [groups, setGroups, , groupsReady] = persisted(
+    { ...Persist.global("navigation.groups"), sync: true },
+    NavigationGroupsSchema,
+    EMPTY_NAVIGATION_GROUPS,
+  )
+
+  return {
+    run: () => {
+      // Writing before a store has loaded would replace what it holds.
+      if (!tabs.ready() || !tabGroupsReady() || !recentReady() || !pinsReady() || !groupsReady()) return
+
+      const currentPins = { items: pins.items, collapsed: pins.collapsed }
+
+      const currentGroups = { groups: groups.groups, membership: groups.membership, order: groups.order }
+
+      const moved = migratePins(recent.pins, currentPins, migrateTabGroups(tabGroups, tabs.store, currentGroups))
+
+      if (moved.pins !== currentPins) setPins(moved.pins)
+
+      if (moved.groups !== currentGroups) setGroups(moved.groups)
+    },
+  }
+}
 
 export const SettingsExperimental: Component = () => {
   const language = useLanguage()
@@ -17,14 +73,15 @@ export const SettingsExperimental: Component = () => {
 
   const customizedSubagents = createCustomizedSubagents()
 
+  const migration = createNavigationMigration()
+
   // The first enable seeds from the current layout, read before the switch hides it. It never runs again.
   const setNewNavigation = (enabled: boolean) => {
     const current = settings.navigation.get()
 
     if (!enabled || current.seeded) return settings.navigation.set({ enabled })
 
-    // TODO(new-navigation): move tab groups and recent pins into `navigation.groups` and `navigation.pins` per the
-    // plan's seeding table.
+    migration.run()
     settings.navigation.set(
       seedNavigation({
         tabLayout: settings.appearance.tabLayout(),

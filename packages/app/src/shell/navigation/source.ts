@@ -28,6 +28,7 @@ import {
   type RowKey,
   type Status,
 } from "./contract"
+import { createHideUntilReply } from "./hide"
 
 type Tabs = ReturnType<typeof useTabs>
 
@@ -172,6 +173,8 @@ export function createNavigationSource() {
     )
   })
 
+  const hiddenUntilReply = createHideUntilReply(sessions, selected)
+
   return {
     /** The Inbox index this source reads, for its loading state and session actions (open, archive, branches). */
     inbox,
@@ -188,6 +191,8 @@ export function createNavigationSource() {
     ),
     selected,
     open,
+    /** Hide until reply, already pruned of sessions that replied: pass it as `ViewInput.hiddenUntilReply`. */
+    hiddenUntilReply,
     /** A clock that ticks every minute, for Show's last 7 days. */
     now: () => inbox.now("ready"),
   }

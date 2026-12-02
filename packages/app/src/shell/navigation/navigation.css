@@ -63,6 +63,78 @@
   }
 }
 
+/*
+ * Inline row actions take the status mark's place while the pointer or focus is on the row. Behind them the row's own
+ * fill fades in, so the title fades out under the buttons instead of being cut. The fade widens with a second button.
+ */
+[data-slot="navigation-row"] {
+  --navigation-row-fill: transparent;
+  --navigation-row-fade: 16px;
+}
+
+[data-slot="navigation-row"]:has(> [data-slot="navigation-row-actions"][data-count="2"]) {
+  --navigation-row-fade: 24px;
+}
+
+[data-slot="navigation-row"]:is(:hover, :focus-within) {
+  --navigation-row-fill: var(--v2-overlay-simple-overlay-hover);
+}
+
+[data-slot="navigation-row"][data-selected] {
+  --navigation-row-fill: var(--v2-overlay-simple-overlay-pressed);
+}
+
+[data-slot="navigation-row-actions"] {
+  position: absolute;
+  inset-block: 0;
+  inset-inline-end: 0;
+  z-index: 10;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  height: 28px;
+  margin-block: auto;
+  padding-inline: var(--navigation-row-fade) 4px;
+  border-start-end-radius: 6px;
+  border-end-end-radius: 6px;
+  background:
+    linear-gradient(to right, transparent, var(--navigation-row-fill) var(--navigation-row-fade)),
+    linear-gradient(to right, transparent, var(--v2-background-bg-deep) var(--navigation-row-fade));
+  opacity: 0;
+  pointer-events: none;
+}
+
+[data-slot="navigation-row-actions"]:dir(rtl) {
+  background:
+    linear-gradient(to left, transparent, var(--navigation-row-fill) var(--navigation-row-fade)),
+    linear-gradient(to left, transparent, var(--v2-background-bg-deep) var(--navigation-row-fade));
+}
+
+/* On a two-line row they sit on the first line, over the time. */
+[data-slot="navigation-row"][data-details="detailed"] > [data-slot="navigation-row-actions"] {
+  inset-block: 0 auto;
+  height: 32px;
+  border-end-end-radius: 0;
+}
+
+[data-slot="navigation-row"]:is(:hover, :focus-within):not(:has([data-editing="true"], [data-slot="navigation-rename"]))
+  > [data-slot="navigation-row-actions"] {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+@media (hover: hover) {
+  [data-slot="navigation-row"]:has(> [data-slot="navigation-row-actions"]):is(:hover, :focus-within)
+    :is(
+      [data-slot="tab-status"],
+      [data-slot="tab-label"],
+      [data-slot="navigation-row-age"],
+      [data-slot="navigation-row-status"]
+    ) {
+    opacity: 0;
+  }
+}
+
 /* Group squares in menus line up with menu icons. */
 [data-component="menu-v2-item"] [data-slot="pinned-group-rect"] {
   margin: 3px;
