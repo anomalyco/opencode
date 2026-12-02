@@ -258,16 +258,28 @@ function indicator.menu(env: Env, view: View, _props: PopoverProps): ui.Node?
 end
 
 -- The Context tab's label: the ring in its indicator look, 8 from the title, which keeps the
--- trigger's muted ink.
+-- trigger's muted ink (`packages/gui-plugins/src/context/renderer.tsx:22-26`; `truncate` +
+-- `minW = 0` so the title shortens with an ellipsis in a narrow tab rather than overlapping
+-- the close button).
 function indicator.label(env: Env, view: View, props: PanelTabLabelProps): ui.Node?
     local session = env.Sessions:Get(props.sessionId)
     local percent = if session then indicator.usage(env, session).percent or 0 else 0
     return view:Memo("tab-label", `{percent}:{themeKey(env)}`, function()
-        return ui.row({ gap = 8, align = "center" }, {
+        return ui.row({ shrink = true, minW = 0, gap = 8, align = "center" }, {
             ring(percent, true),
             ui.text(
                 env.I18n:T("tab.title"),
-                { size = 13, weight = "regular", lineHeight = 16, tracking = -0.04, tabular = true, color = "text-muted", noWrap = true }
+                {
+                    size = 13,
+                    weight = "regular",
+                    lineHeight = 16,
+                    tracking = -0.04,
+                    tabular = true,
+                    color = "text-muted",
+                    truncate = true,
+                    shrink = true,
+                    minW = 0,
+                }
             ),
         })
     end)

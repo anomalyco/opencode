@@ -411,7 +411,19 @@ fn tab_trigger<H: PanelsHost + 'static>(
     });
 
     if let Some(label) = lead {
-        pill = pill.child(label.shrink().min_w(0.0));
+        // Match `[data-slot="tabs-trigger"]` (`packages/ui/src/navigation/tabs/tabs.css:62,202,522-527`):
+        // shrink the label with the tab and clip any excess to the trigger's full height so a
+        // custom tab label never paints over the close button.
+        pill = pill.child(
+            row()
+                .key("lead")
+                .h_full()
+                .center_y()
+                .shrink()
+                .min_w(0.0)
+                .clip_soft(0.0)
+                .child(label.shrink().min_w(0.0)),
+        );
     } else if entry.tab.file.is_some() {
         // `packages/gui-plugins/src/file/label.tsx:8-20`: `<div class="flex items-center gap-x-2 min-w-0">`
         // with 16 pt file icon (`tab-fileicon-color` / `-mono`) and `font-medium` `tracking-normal` label.
