@@ -145,7 +145,10 @@ describe("CodeMode", () => {
         })
       })
       // Input blocks are a full Code Mode feature, which needs the session's services; the program here uses none.
-      const full = yield* tools.snapshot(undefined, { services: Context.empty() as never })
+      const full = yield* tools.snapshot(undefined, {
+        mode: { full: true, agents: false },
+        services: Context.empty() as never,
+      })
       const run = (code: string, snapshot = full) =>
         snapshot
           .execute({

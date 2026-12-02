@@ -37,6 +37,7 @@ const it = testEffect(
 const tool = (full: boolean) =>
   CodeModeTool.create(
     { tools: new Map(), namespaces: new Map() },
+    { full, agents: false },
     () => Effect.die("unused"),
     {} as Permission.Interface,
     full ? (Context.empty() as never) : undefined,
@@ -158,7 +159,7 @@ describe("execute timeout and background", () => {
             messageID: SessionMessage.ID.create(),
             call: { type: "tool-call", id: "call-execute", name: "execute", input },
           },
-          { services: Context.empty() as never },
+          { mode: { full: true, agents: false }, services: Context.empty() as never },
         )
       for (const code of ["const x: string = 1", "return (", "   "]) {
         const foreground = yield* run({ code })
