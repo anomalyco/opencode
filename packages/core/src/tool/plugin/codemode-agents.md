@@ -21,8 +21,7 @@ Options (anything else is an error):
 
 - `schema`: return a value checked against this schema instead of text. See Schemas.
 - `agent`: the subagent type, default `"general"`. Use `"explore"` for read-only research.
-- `model`: `"providerID/modelID"`. Omit it to use the agent's or the session's model.
-- `effort`: `"none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max"`. Use `"low"` for fast mechanical workers; omit to inherit.
+- `model`: `"providerID/modelID"`, or `"providerID/modelID#variant"` to pick a variant (for example `#low` for fast mechanical workers). Look ids and variants up with `tools.opencode.models`. Omit it to use the agent's or the session's model.
 - `label`: a short title for the child session and the progress row.
 - `retries`: 0 to 3 extra attempts after a failure that is not a usage or rate limit. Default 0.
 
@@ -56,7 +55,7 @@ try {
 }
 ```
 
-Start options (anything else is an error): `agent`, `model`, `effort`, `label`.
+Start options (anything else is an error): `agent`, `model`, `label`.
 
 Handle properties and methods:
 
@@ -84,7 +83,7 @@ const label = await llm(`Is this a bug report or a feature request?\n\n${issue.b
 })
 ```
 
-Options: `schema`, `system`, `model`, `effort`, `label`, `retries`. Defaults to low reasoning effort when the model supports it; pass `effort: "high"` for harder steps. It sees only `system` and `prompt`, so include the text it should work on. Use it to classify, extract, summarize, deduplicate or judge text the script already has. If the step needs to read files or run commands, use `agent()` or `agent.start()`.
+Options: `schema`, `system`, `model`, `label`, `retries`. Without a `#variant` it uses the model's `low` variant when it has one; pass `model: "providerID/modelID#high"` for harder steps. It sees only `system` and `prompt`, so include the text it should work on. Use it to classify, extract, summarize, deduplicate or judge text the script already has. If the step needs to read files or run commands, use `agent()` or `agent.start()`.
 
 ## Schemas
 
