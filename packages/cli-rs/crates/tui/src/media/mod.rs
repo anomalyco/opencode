@@ -14,7 +14,7 @@ use std::time::Instant;
 
 use opencode_local::cli_config::Info;
 use opentui::app::TimerId;
-use opentui::native::{CapabilityFlags, ImageProtocol, Multiplexer};
+use opentui::native::{CapabilityFlags, ImageProtocol, KittyImageTransport, Multiplexer};
 use opentui::widget::WeakWidget;
 
 use opencode_api::generated::LocationRef;
@@ -51,6 +51,8 @@ pub struct Media {
     placed: RefCell<HashMap<u64, (f64, f64, bool)>>,
     /// A check of the tiles' places waits for the end of a frame whose layout changed.
     relaid: Cell<bool>,
+    /// The Kitty image transport asked for before rich media asked for files.
+    transport: Cell<Option<KittyImageTransport>>,
 }
 
 struct Tracked {
@@ -76,6 +78,7 @@ impl Media {
             pip: RefCell::default(),
             placed: RefCell::default(),
             relaid: Cell::new(false),
+            transport: Cell::new(None),
         }
     }
 
@@ -212,7 +215,8 @@ pub fn resolve_protocol(
     }
 }
 
-/// Starts following layout changes for the tiles. `app::mount` calls it once.
+/// Starts following layout changes for the tiles, and the Kitty image transport for the flag. `app::mount` calls it
+/// once.
 pub(crate) fn install(tui: &Rc<Tui>) {
     // Hiding or showing an ancestor resizes no tile and scrolls nothing, and nor does a tile moving in a scroll box whose
     // content keeps its size, as one shorter than the box does. So after a frame whose layout changed, once its geometry
@@ -228,6 +232,7 @@ pub(crate) fn install(tui: &Rc<Tui>) {
             }
         }));
     }));
+    sync_transport(tui);
 }
 
 /// Whether a tracked tile moved, hid or showed since the last placement.
@@ -237,6 +242,24 @@ fn moved(tui: &Tui) -> bool {
         let rect = tracked.view.element().rect();
         placed.get(key) != Some(&(rect.screen_x, rect.screen_y, tracked.view.is_shown()))
     })
+}
+
+/// Kitty frames pass through temporary files instead of base64 in the output while rich media is on, and the transport
+/// asked for before comes back when it turns off. OpenTUI keeps sending them inline until a probe shows the terminal
+/// reads the files, and always in a remote session, a multiplexer, or on Windows.
+pub(crate) fn sync_transport(tui: &Tui) {
+    let previous = match tui.media.transport.get() {
+        Some(previous) => previous,
+        None => {
+            let requested = tui.app.kitty_image_transport_status().requested;
+            tui.media.transport.set(Some(requested));
+            requested
+        }
+    };
+    let next = if tui.rich_media() { KittyImageTransport::File } else { previous };
+    if tui.app.kitty_image_transport_status().requested != next {
+        tui.app.set_kitty_image_transport(next);
+    }
 }
 
 /// Follows where an inline video tile is, until [`untrack`]. `refresh` runs when its poster state changes.

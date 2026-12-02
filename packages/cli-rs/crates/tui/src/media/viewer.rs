@@ -1,7 +1,7 @@
 //! The fullscreen media viewer (`packages/tui/src/component/media/viewer.tsx`), open while `Media::viewer` holds one.
 
 use opencode_ui::dialog::MODAL_MODE;
-use opentui::native::ImageFit;
+use opentui::native::{ImageFit, KittyFileState};
 use opentui::widget::{ImageView, VideoEvent, VideoView};
 
 use opencode_ui::select::truncate_middle;
@@ -108,6 +108,8 @@ pub struct Viewer {
     /// The zoom and the source pixel at the stage's center, or the fit before any zoom.
     view: Cell<Option<zoom::View>>,
     drag: Cell<Option<Drag>>,
+    /// Reads the Kitty transport's state again while the details show.
+    info_timer: Cell<Option<TimerId>>,
     /// The transport row, the filmstrip, and what fills them.
     controls: View,
     transport_row: View,
@@ -148,6 +150,9 @@ pub fn close(tui: &Tui) {
         tui.app.remove_handler(handler);
     }
     if let Some((_, _, timer)) = viewer.osd.borrow_mut().take() {
+        tui.app.cancel_timer(timer);
+    }
+    if let Some(timer) = viewer.info_timer.take() {
         tui.app.cancel_timer(timer);
     }
     if let Some(video) = viewer.video.borrow_mut().take() {
@@ -243,6 +248,7 @@ impl Viewer {
             image: RefCell::default(),
             view: Cell::new(None),
             drag: Cell::new(None),
+            info_timer: Cell::new(None),
             controls,
             transport_row,
             toggles: RefCell::default(),
@@ -610,7 +616,8 @@ impl Viewer {
         self.stage.clear();
         self.texts.borrow_mut().clear();
         self.osd.borrow_mut().take();
-        self.info.borrow_mut().take();
+        // The details stay open on the next item.
+        let details = self.info.borrow_mut().take().is_some();
         self.image.borrow_mut().take();
         self.view.set(None);
         self.drag.set(None);
@@ -620,6 +627,9 @@ impl Viewer {
         *self.transport.borrow_mut() = Transport::new(&tui.app);
         self.image_size.set(None);
         self.build_filmstrip(tui);
+        if details {
+            self.show_info(tui, true);
+        }
         *self.error.borrow_mut() = unsupported(&item);
         if self.error.borrow().is_some() {
             self.show_error(tui);
@@ -733,7 +743,21 @@ impl Viewer {
             view.detach();
         }
         if !open {
+            if let Some(timer) = self.info_timer.take() {
+                tui.app.cancel_timer(timer);
+            }
             return;
+        }
+        // OpenTUI reports the Kitty file transport's state without an event, and its probe or a fallback changes it, so
+        // the details read it again every second while they show.
+        if self.info_timer.get().is_none() {
+            let weak = self.this.clone();
+            let timer = tui.app.set_interval(Duration::from_secs(1), move |_| {
+                if let Some(viewer) = weak.upgrade() {
+                    viewer.refresh_info();
+                }
+            });
+            self.info_timer.set(Some(timer));
         }
         let theme = tui.page();
         let stage = self.stage.element().rect();
@@ -824,7 +848,14 @@ impl Viewer {
             rows.push(("Size", size));
         }
         let protocol = match super::Media::protocol(tui) {
-            opentui::native::ImageProtocol::Kitty => "kitty".to_owned(),
+            opentui::native::ImageProtocol::Kitty => {
+                let state = match tui.app.kitty_image_transport_status().file_state {
+                    KittyFileState::Ready => "file",
+                    KittyFileState::Probing => "probing",
+                    _ => "raw",
+                };
+                format!("kitty · {state}")
+            }
             opentui::native::ImageProtocol::Sixel => "sixel".to_owned(),
             _ => "blocks".to_owned(),
         };
