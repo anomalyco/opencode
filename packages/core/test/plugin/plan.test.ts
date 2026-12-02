@@ -118,6 +118,13 @@ describe("plan plugin mutations", () => {
     }),
   )
 
+  it.effect("asks before every shell command", () =>
+    Effect.gen(function* () {
+      const { planAgent } = yield* run()
+      expect(Permission.evaluate("shell", "ls", planAgent.permissions).effect).toBe("ask")
+    }),
+  )
+
   it.effect("allows external directories without asking", () =>
     Effect.gen(function* () {
       const { planAgent } = yield* run()

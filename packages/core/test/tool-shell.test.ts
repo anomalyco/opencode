@@ -55,6 +55,7 @@ import { Permission } from "@opencode/core/permission"
 import { PermissionSaved } from "@opencode/core/permission/saved"
 import { Plugin } from "@opencode/core/plugin"
 import { PluginSupervisor } from "@opencode/core/plugin/supervisor"
+import { PlanPlugin } from "@opencode/core/plugin/plan"
 import { RipgrepBinary } from "@opencode/core/ripgrep/binary"
 import { Shell } from "@opencode/core/shell"
 import { ShellSelect } from "@opencode/core/shell/select"
@@ -76,6 +77,7 @@ import { testEffect } from "./lib/effect"
 import { permissionLayer } from "./lib/permission"
 import { Expected } from "./lib/session-message"
 import { toolIdentity, executeTool, noToolCalls, registerToolPlugin, toolDefinitions } from "./lib/tool"
+import { agentHost } from "./plugin/host"
 
 const sessionID = Session.ID.make("ses_shell_tool_test")
 const sessionModel = Model.Ref.make({ id: Model.ID.make("test"), providerID: Provider.ID.make("test") })
@@ -264,9 +266,10 @@ const permissionIt = testEffect(
   ]).pipe(Layer.provide(noFlagOverrides)),
 )
 
-const call = (input: typeof ShellTool.Input.Type, id = "call-shell") => ({
+const call = (input: typeof ShellTool.Input.Type, id = "call-shell", agent = toolIdentity.agent) => ({
   sessionID,
   ...toolIdentity,
+  agent,
   call: { type: "tool-call" as const, id, name: "shell", input },
 })
 
@@ -414,6 +417,7 @@ const runPermissionCommand = (
   command: string,
   marker: string,
   replies: ReadonlyArray<Permission.Reply>,
+  agent?: Agent.ID,
 ) =>
   Effect.gen(function* () {
     const permission = yield* Permission.Service
@@ -423,7 +427,7 @@ const runPermissionCommand = (
       Stream.runForEach((event) => Queue.offer(queue, event.data)),
       Effect.forkScoped({ startImmediately: true }),
     )
-    const execution = yield* executeTool(registry, call({ command }, `call-${Permission.ID.create()}`)).pipe(
+    const execution = yield* executeTool(registry, call({ command }, `call-${Permission.ID.create()}`, agent)).pipe(
       Effect.forkScoped,
     )
     const requests = yield* Effect.forEach(replies, (reply) =>
@@ -747,6 +751,91 @@ describe("ShellTool scanner permissions", () => {
           },
         })
         expect(yield* Effect.promise(() => Bun.file(marker).exists())).toBe(false)
+      }),
+    ))
+})
+
+describe("ShellTool Plan agent permissions", () => {
+  const test = isWindows || !Bun.which("sh") ? permissionIt.live.skip : permissionIt.live
+  const plan = Agent.ID.make("plan")
+
+  const registerPlan = (configured: Permission.Ruleset = []) =>
+    Effect.gen(function* () {
+      const agents = yield* Agent.Service
+      yield* registerToolPlugin(PlanPlugin.Plugin, { agent: agentHost(agents) }, () =>
+        Effect.succeed({ dispose: Effect.void }),
+      )
+      yield* agents.transform((editor) =>
+        editor.update(plan, (agent) => {
+          agent.permissions.push(...configured)
+        }),
+      )
+    })
+
+  const declined = (exit: Exit.Exit<unknown>) =>
+    Exit.isFailure(exit) &&
+    exit.cause.reasons.some((reason) => Cause.isDieReason(reason) && reason.defect instanceof Permission.DeclinedError)
+
+  test("asks before a command and runs it only after approval", () =>
+    withScanner((registry, fixture) =>
+      Effect.gen(function* () {
+        yield* registerPlan()
+        const marker = path.join(fixture.active, "marker")
+        const rejected = yield* runPermissionCommand(registry, "touch marker", marker, ["reject"], plan)
+        expect(rejected.requests).toMatchObject([{ action: "shell", resources: ["touch marker"] }])
+        expect(declined(rejected.exit)).toBe(true)
+        expect(yield* Effect.promise(() => Bun.file(marker).exists())).toBe(false)
+
+        const approved = yield* runPermissionCommand(registry, "touch marker", marker, ["once"], plan)
+        expect(approved.requests).toMatchObject([{ action: "shell", resources: ["touch marker"] }])
+        expect(approved.exit).toMatchObject({ _tag: "Success", value: { status: "completed", metadata: { exit: 0 } } })
+        expect(yield* Effect.promise(() => Bun.file(marker).exists())).toBe(true)
+      }),
+    ))
+
+  test("ends a call the user stopped while it waited for approval, without running the command", () =>
+    withScanner((registry, fixture) =>
+      Effect.gen(function* () {
+        yield* registerPlan()
+        const permission = yield* Permission.Service
+        const bus = yield* Bus.Service
+        const asked = yield* Queue.unbounded<Permission.Request>()
+        yield* bus.subscribe(Permission.Event.Asked).pipe(
+          Stream.runForEach((event) => Queue.offer(asked, event.data)),
+          Effect.forkScoped({ startImmediately: true }),
+        )
+        const execution = yield* executeTool(registry, call({ command: "touch marker" }, "call-plan-stop", plan)).pipe(
+          Effect.forkScoped,
+        )
+        expect(yield* Queue.take(asked)).toMatchObject({ action: "shell", resources: ["touch marker"] })
+        // A stop interrupts a call still waiting for approval: the shell tool listens for `cancel` only later.
+        yield* Fiber.interrupt(execution)
+        expect(Exit.hasInterrupts(yield* Fiber.await(execution))).toBe(true)
+        expect(yield* permission.list()).toEqual([])
+        expect(yield* Effect.promise(() => Bun.file(path.join(fixture.active, "marker")).exists())).toBe(false)
+      }).pipe(Effect.scoped, Effect.timeout(Duration.seconds(15))),
+    ))
+
+  test("configured rules still allow or deny commands", () =>
+    withScanner((registry, fixture) =>
+      Effect.gen(function* () {
+        yield* registerPlan([
+          { action: "shell", resource: "printf *", effect: "allow" },
+          { action: "shell", resource: "touch *", effect: "deny" },
+        ])
+        const marker = path.join(fixture.active, "marker")
+        const denied = yield* runPermissionCommand(registry, "touch marker", marker, [], plan)
+        expect(denied.requests).toEqual([])
+        expect(denied.exit).toMatchObject({
+          _tag: "Success",
+          value: { status: "error", error: { message: expect.stringContaining("Permission denied: shell") } },
+        })
+        expect(yield* Effect.promise(() => Bun.file(marker).exists())).toBe(false)
+
+        const allowed = yield* runPermissionCommand(registry, "printf hello > marker", marker, [], plan)
+        expect(allowed.requests).toEqual([])
+        expect(allowed.exit).toMatchObject({ _tag: "Success", value: { status: "completed", metadata: { exit: 0 } } })
+        expect(yield* Effect.promise(() => Bun.file(marker).text())).toBe("hello")
       }),
     ))
 })
