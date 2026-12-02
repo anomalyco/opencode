@@ -191,6 +191,43 @@ const includeForm = (id: string) => ({
   ],
 })
 
+test("recovers requests missed by the event stream when the tab becomes visible", async ({ page }) => {
+  const forms: ReturnType<typeof includeForm>[] = []
+  const permissions: unknown[] = []
+  await mockServer(page, { forms, sessionPermissions: { [sessionID]: permissions } })
+
+  const loaded = ["form", "permission"].map((kind) =>
+    page.waitForResponse(
+      (response) => response.ok() && new URL(response.url()).pathname === `/api/session/${sessionID}/${kind}`,
+    ),
+  )
+
+  await page.goto(sessionHref(sessionID))
+  await Promise.all(loaded.map(async (response) => (await response).finished()))
+  await expectSessionTitle(page, title)
+  await expect(page.locator('[data-component="composer"]')).toBeVisible()
+
+  // Change the server snapshots without publishing the live events.
+  forms.push(includeForm("frm_missed_question"))
+  const question = page.getByText("Which supporting surfaces should remain visible?")
+  await expect(question).toBeHidden()
+  await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")))
+  await expect(question).toBeVisible()
+
+  forms.pop()
+  permissions.push({
+    id: "per_missed_permission",
+    sessionID,
+    action: "shell",
+    resources: ["git status --short"],
+    metadata: {},
+  })
+  await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")))
+  await expect(question).toBeHidden()
+  const permission = page.locator('[data-component="dock-prompt"][data-kind="permission"]')
+  await expect(permission.getByText("git status --short", { exact: true })).toBeVisible()
+})
+
 const waitForReply = (page: Page, id: string) =>
   page.waitForRequest(
     (request) =>
