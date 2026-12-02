@@ -2,29 +2,29 @@
   "generated_at": "2026-12-02",
   "upstream_repo": "anomalyco/opencode",
   "upstream_reference_base": "f6e0c2d0833ffe772035f221fed923e1cd5fb408",
-  "upstream_head": "43925d89a374d78ec43b695d84bd2e69b4cfdad4",
+  "upstream_head": "01537ea7f2aa99a5fbb4c0001577316a8545616b",
   "upstream_pre_window_base": "3751be8138ebcf33343eb3f3d011b32fc814103c",
   "rune_desktop_repo": "anomalyco/opencode-rune",
-  "rune_desktop_head": "2e1728f059",
-  "post_1114_commit_count": 1082,
-  "post_1114_in_ledger": 388,
-  "post_1114_skipped": 694,
+  "rune_desktop_head": "1533bee5d4",
+  "post_1114_commit_count": 1084,
+  "post_1114_in_ledger": 389,
+  "post_1114_skipped": 695,
   "post_1114_skipped_breakdown": {
     "test-only": 46,
     "ci-bench-deps": 38,
     "docs-site-data": 119,
     "tui-only": 39,
     "cli-acp-only": 28,
-    "server-core-ai-codemode-internal": 424
+    "server-core-ai-codemode-internal": 425
   },
   "pre_1114_carryover_rows": 15,
-  "total_ledger_rows": 409,
+  "total_ledger_rows": 410,
   "status_counts": {
     "have it": 297,
     "not applicable": 109,
     "differs on purpose": 1,
     "partly": 1,
-    "missing": 1
+    "missing": 2
   },
   "rows": [
     {
@@ -10471,6 +10471,38 @@
       "risks": "none",
       "workstream": "UPSTREAM",
       "open_pr_note": "open PR #2117"
+    },
+    {
+      "id": "UP-389",
+      "window": "post-1120",
+      "pr": 67674,
+      "sha": "aeaf2d0cb7",
+      "title": "fix(gui): drop /btw's client timeout so the provider's timeouts apply",
+      "merged": "2026-12-02",
+      "packages": [
+        "gui-plugins"
+      ],
+      "main_files": [
+        "packages/gui-plugins/src/btw/machine.ts",
+        "packages/gui-plugins/src/btw/model.ts",
+        "packages/gui-plugins/src/btw/panel.tsx",
+        "packages/gui-plugins/src/btw/i18n/en.ts"
+      ],
+      "summary": "Removes the 300 s client-side timeout, timeout failure reason, and timeout error copy from the /btw plugin so server and provider timeouts apply.",
+      "size": "XS",
+      "status": "missing",
+      "rune_files": [
+        "plugins/btw/machine.luau",
+        "plugins/btw/init.luau",
+        "plugins/btw/panel.luau",
+        "plugins/btw/locales/en.json",
+        "crates/opencode-kit/src/integration.rs"
+      ],
+      "status_evidence": "Open PR #2120 removes GENERATE_TIMEOUT, task.delay timer, timeout failure variant, and error.timeout copy from plugins/btw and drops the default 600 s HTTP client timeout on POST /api/session/:id/generate in opencode-kit; awaiting CI and merge.",
+      "depends_on": "none",
+      "risks": "none",
+      "workstream": "UPSTREAM",
+      "open_pr_note": "open PR #2120"
     }
   ],
   "browser_security_review": {
