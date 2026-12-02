@@ -5,7 +5,7 @@
   "upstream_head": "8b3bb7dda472f62f0d5f5feca9db6d4799eca669",
   "upstream_pre_window_base": "3751be8138ebcf33343eb3f3d011b32fc814103c",
   "rune_desktop_repo": "anomalyco/opencode-rune",
-  "rune_desktop_head": "fdb39376ba",
+  "rune_desktop_head": "966423861d",
   "post_1114_commit_count": 1094,
   "post_1114_in_ledger": 392,
   "post_1114_skipped": 702,
@@ -20,11 +20,11 @@
   "pre_1114_carryover_rows": 15,
   "total_ledger_rows": 413,
   "status_counts": {
-    "have it": 299,
+    "have it": 300,
     "not applicable": 111,
     "differs on purpose": 1,
     "partly": 1,
-    "missing": 1
+    "missing": 0
   },
   "rows": [
     {
@@ -10577,18 +10577,17 @@
       ],
       "summary": "Prepends a searchable Full session row above newest-first prompts in the /fork picker so bare Enter forks the entire session with an empty composer.",
       "size": "S",
-      "status": "missing",
+      "status": "have it",
       "rune_files": [
         "crates/opencode-i18n/locales/official/en.json",
         "crates/opencode-runtime/src/machines/fork.rs",
         "features/history/src/fork/machine.rs",
         "features/history/src/fork/mod.rs"
       ],
-      "status_evidence": "Open PR #2140 adds Target/Boundary (Full | Before) to the fork state machine, prepends Full session (dialog.fork.full) above prompts in the /fork picker, opens full forks with an empty composer, and supports full fixture forks; awaiting CI and merge.",
+      "status_evidence": "PR #2140 (dev 966423861d) adds Target/Boundary (Full | Before) to crates/opencode-runtime/src/machines/fork.rs and features/history/src/fork/machine.rs, prepends searchable Full session (dialog.fork.full) above prompts in features/history/src/fork/mod.rs, opens full forks with an empty composer, and supports full fixture forks.",
       "depends_on": "none",
       "risks": "none",
-      "workstream": "UPSTREAM",
-      "open_pr_note": "open PR #2140"
+      "workstream": "UPSTREAM"
     }
   ],
   "browser_security_review": {
