@@ -241,6 +241,18 @@ pub fn markdown_styled_wrap<S: TimelineHost, H: rune_kit::markdown::HighlightIte
         .wrap_anywhere(true)
         .wrap_code(wrap_default)
         .diagram_frame(move |card, d| crate::diagram::frame::<S>(&pal, card, d, &full))
+        .diagram_frame_key((pal.theme, pal.generation, pal.dark, pal.forced, opencode_i18n::locale().id(), crate::diagram::shown_id()))
+        .code_frame_key((
+            pal.theme,
+            pal.generation,
+            pal.dark,
+            pal.forced,
+            opencode_i18n::locale().id(),
+            &copied,
+            wrap_default,
+            &wrap_scope,
+            crate::scroller::device_scale().to_bits(),
+        ))
         .code_frame(move |card, c| code_card::<S>(&pal, card, c, &copied, wrap_default, &wrap_scope))
         .on_link_tx(move |s: &mut S, url: &str, tx: &mut Tx| match session_of_link(url) {
             // A session's chip is the app's own address: a middle click opens nothing (Desktop's
@@ -268,7 +280,14 @@ pub fn markdown_styled_wrap<S: TimelineHost, H: rune_kit::markdown::HighlightIte
         });
     if let Some(overrides) = code_wrap.overrides {
         let scope = code_wrap.scope;
-        md = md.code_wrap(move |index, _| overrides.get(&format!("{scope}:{index}")).copied().unwrap_or(wrap_default));
+        let mut scoped: Vec<(&str, bool)> = overrides
+            .iter()
+            .filter_map(|(k, &v)| k.strip_prefix(&*scope).filter(|r| r.starts_with(':')).map(|r| (r, v)))
+            .collect();
+        scoped.sort_unstable_by_key(|(k, _)| *k);
+        md = md
+            .code_wrap_key((wrap_default, &scoped))
+            .code_wrap(move |index, _| overrides.get(&format!("{scope}:{index}")).copied().unwrap_or(wrap_default));
     }
     if has_session_refs {
         md = md.link_style(move |url| crate::session_chips::look(&pal, url));

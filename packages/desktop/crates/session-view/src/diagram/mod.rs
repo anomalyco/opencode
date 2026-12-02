@@ -95,6 +95,11 @@ pub fn prepare<S: TimelineHost>(s: &S) {
     s.media_store().begin_frame();
 }
 
+/// The diagram currently open full size (for `Markdown::diagram_frame_key`).
+pub fn shown_id() -> Option<u64> {
+    SHOWN.get()
+}
+
 fn id_of(source: &str) -> u64 {
     let mut h = std::hash::DefaultHasher::new();
     source.hash(&mut h);
