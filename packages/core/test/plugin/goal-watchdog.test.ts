@@ -190,6 +190,12 @@ const run = Effect.fnUntraced(function* (
     fail: (message: string) => publish({ type: "session.execution.failed", data: { sessionID, error: { message } } }),
     step: (stepSessionID: Session.ID) => publish(step(stepSessionID)),
     deliver: () => Effect.forEach(admitted.splice(0), (id) => publish(delivered(id)), { discard: true }),
+    // Cancels the last admitted message that was not delivered yet, as the user does from the inbox.
+    cancel: () =>
+      publish({ type: "session.inbox.cancelled", data: { sessionID, inboxID: admitted.pop() } }).pipe(
+        Effect.andThen(Effect.forEach(Array.from({ length: 20 }), () => Effect.yieldNow, { discard: true })),
+      ),
+    stop: () => publish({ type: "session.execution.interrupted", data: { sessionID, reason: "user" } }),
   }
 })
 
@@ -346,7 +352,7 @@ describe("goal plugin waiting", () => {
   it.effect("describes the goal and its queue when /goal has no text", () =>
     Effect.gen(function* () {
       const plugin = yield* run()
-      expect(yield* plugin.attempt("")).toBe("Usage: /goal <objective> | pause | resume | clear")
+      expect(yield* plugin.attempt("")).toBe("Usage: /goal <objective> | pause | resume | skip [<n>...] | clear")
 
       yield* plugin.command("Ship the release")
       yield* plugin.command("Write the changelog")
@@ -397,6 +403,222 @@ describe("goal plugin waiting", () => {
       yield* plugin.command("Fourth goal")
       expect(plugin.goal()).toMatchObject({ objective: "Fourth goal", status: "active" })
       expect(plugin.goal()?.queue).toBeUndefined()
+    }),
+  )
+
+  it.effect("skips the current goal and starts the next queued objective", () =>
+    Effect.gen(function* () {
+      const plugin = yield* run()
+      yield* plugin.command("First goal")
+      yield* plugin.command("Second goal")
+      yield* plugin.command("Third goal")
+      const first = plugin.goal()
+
+      yield* plugin.command("skip")
+      expect(plugin.goal()).toMatchObject({
+        objective: "Second goal",
+        status: "active",
+        rounds: 0,
+        queue: ["Third goal"],
+      })
+      expect(plugin.goal()?.id).not.toBe(first?.id)
+      expect(plugin.descriptions.at(-1)).toBe("Goal: Second goal")
+      expect(plugin.synthetics.at(-1)).toContain("The user skipped the previous goal before it was met: First goal")
+
+      // A paused goal is skipped the same way, and the next objective runs.
+      yield* plugin.command("pause")
+      yield* plugin.command("SKIP")
+      expect(plugin.goal()).toMatchObject({ objective: "Third goal", status: "active" })
+      expect(plugin.goal()?.queue).toBeUndefined()
+
+      expect(yield* plugin.attempt("skip")).toBe("Nothing is queued after this goal. Use /goal clear to drop it.")
+      expect(plugin.goal()).toMatchObject({ objective: "Third goal", status: "active" })
+    }),
+  )
+
+  it.effect("drops queued objectives by their number and keeps the current goal", () =>
+    Effect.gen(function* () {
+      const plugin = yield* run()
+      yield* plugin.command("Current goal")
+      for (const objective of ["One", "Two", "Three", "Four", "Five", "Six"]) yield* plugin.command(objective)
+      const current = plugin.goal()
+      const kickoffs = plugin.synthetics.length
+
+      yield* plugin.command("skip 2")
+      expect(plugin.goal()?.queue).toEqual(["One", "Three", "Four", "Five", "Six"])
+      yield* plugin.command("skip 2, 4")
+      expect(plugin.goal()?.queue).toEqual(["One", "Four", "Six"])
+      yield* plugin.command("skip 1-2")
+      expect(plugin.goal()?.queue).toEqual(["Six"])
+      yield* plugin.command("skip 1")
+      expect(plugin.goal()?.queue).toBeUndefined()
+      expect(plugin.goal()).toMatchObject({ id: current?.id, objective: "Current goal", status: "active" })
+      expect(plugin.synthetics).toHaveLength(kickoffs)
+    }),
+  )
+
+  it.effect("rejects a skip of a number that is not in the queue and leaves the queue alone", () =>
+    Effect.gen(function* () {
+      const plugin = yield* run()
+      expect(yield* plugin.attempt("skip")).toBe("No active or paused goal to skip.")
+      yield* plugin.command("Current goal")
+      expect(yield* plugin.attempt("skip 1")).toBe("Nothing is queued.")
+      yield* plugin.command("One")
+      yield* plugin.command("Two")
+      expect(yield* plugin.attempt("skip 3")).toBe("The queue has 2 objectives, so there is no number 3.")
+      expect(yield* plugin.attempt("skip 1 5")).toBe("The queue has 2 objectives, so there is no number 5.")
+      expect(yield* plugin.attempt("skip 0")).toBe('"0" is not a queue number or a range such as 2-4.')
+      expect(yield* plugin.attempt("skip 2-1")).toBe('"2-1" is not a queue number or a range such as 2-4.')
+      expect(yield* plugin.attempt("skip 1--2")).toBe('"1--2" is not a queue number or a range such as 2-4.')
+      expect(yield* plugin.attempt("skip 1", [{ uri: "file:///tmp/file.txt" }])).toBe(
+        "Attachments are only allowed with a new goal objective.",
+      )
+      expect(plugin.goal()?.queue).toEqual(["One", "Two"])
+    }),
+  )
+
+  it.effect("keeps a pause or stop the user gave after a skip when the skip is undone", () =>
+    Effect.gen(function* () {
+      const paused = yield* run(undefined, undefined, { holdDelivery: true })
+      yield* paused.command("First goal")
+      yield* paused.deliver()
+      yield* paused.command("Second goal")
+      yield* paused.command("skip")
+      yield* paused.command("pause")
+      yield* paused.cancel()
+      expect(paused.goal()).toMatchObject({
+        objective: "First goal",
+        status: "paused",
+        reason: "Paused by the user",
+        queue: ["Second goal"],
+      })
+
+      const stopped = yield* run(undefined, undefined, { holdDelivery: true })
+      yield* stopped.command("First goal")
+      yield* stopped.deliver()
+      yield* stopped.command("Second goal")
+      yield* stopped.command("skip")
+      yield* stopped.stop()
+      yield* stopped.cancel()
+      expect(stopped.goal()).toMatchObject({
+        objective: "First goal",
+        status: "paused",
+        reason: "Stopped by the user",
+        queue: ["Second goal"],
+      })
+
+      const undone = yield* run(undefined, undefined, { holdDelivery: true })
+      yield* undone.command("First goal")
+      yield* undone.deliver()
+      yield* undone.command("Second goal")
+      yield* undone.command("skip")
+      yield* undone.cancel()
+      expect(undone.goal()).toMatchObject({ objective: "First goal", status: "active", queue: ["Second goal"] })
+    }),
+  )
+
+  it.effect("does not let an undone skip pause a goal its running execution keeps working on", () =>
+    Effect.gen(function* () {
+      const plugin = yield* run(undefined, undefined, { holdDelivery: true })
+      yield* plugin.command("First goal")
+      yield* plugin.deliver()
+      yield* plugin.emit("session.execution.started")
+      yield* plugin.command("Second goal")
+      yield* plugin.command("skip")
+      yield* plugin.cancel()
+      expect(plugin.goal()).toMatchObject({ objective: "First goal", status: "active" })
+
+      yield* TestClock.adjust(Duration.sum(GoalPlugin.WAIT_LIMIT, Duration.minutes(1)))
+      expect(plugin.goal()).toMatchObject({ objective: "First goal", status: "active" })
+
+      // Once the execution ends with nothing pending, the wait limit applies again.
+      yield* plugin.emit("session.execution.succeeded")
+      yield* TestClock.adjust(GoalPlugin.WAIT_LIMIT)
+      expect(plugin.goal()).toMatchObject({ objective: "First goal", status: "paused" })
+    }),
+  )
+
+  it.effect("watches a goal restored by an undone skip while the Session is idle", () =>
+    Effect.gen(function* () {
+      const plugin = yield* run(undefined, undefined, { holdDelivery: true })
+      yield* plugin.command("First goal")
+      yield* plugin.deliver()
+      yield* plugin.command("Second goal")
+      yield* plugin.command("skip")
+      yield* plugin.cancel()
+      yield* TestClock.adjust(GoalPlugin.WAIT_LIMIT)
+      expect(plugin.goal()).toMatchObject({ objective: "First goal", status: "paused" })
+    }),
+  )
+
+  it.effect("pauses the goal active when the wait limit ends, even if it changed while the Session idled", () =>
+    Effect.gen(function* () {
+      const plugin = yield* run(undefined, undefined, { holdDelivery: true })
+      yield* plugin.command("First goal")
+      yield* plugin.deliver()
+      yield* plugin.emit("session.execution.succeeded")
+      // A resume gives the goal a new id; its continuation waits and nothing runs.
+      yield* plugin.command("pause")
+      yield* plugin.command("resume")
+      yield* TestClock.adjust(GoalPlugin.WAIT_LIMIT)
+      expect(plugin.goal()).toMatchObject({
+        objective: "First goal",
+        status: "paused",
+        reason: "Nothing ran for 30 minutes while the goal waited on background work",
+      })
+    }),
+  )
+
+  for (const action of ["resume", "skip"] as const)
+    it.effect(`does not pause the goal a ${action} activates when the wait limit ends during the command`, () =>
+      Effect.gen(function* () {
+        const setup = yield* run()
+        yield* setup.command("First goal")
+        yield* setup.command(action === "skip" ? "Second goal" : "pause")
+        const seed = setup.goal()
+        if (!seed) throw new Error("the goal was not set")
+
+        const admit = yield* Deferred.make<void>()
+        const plugin = yield* run(seed, undefined, { admit })
+        // The goal was active when its execution ended, so the wait timer runs.
+        yield* plugin.put({ ...seed, status: "active" })
+        yield* plugin.emit("session.execution.started")
+        yield* plugin.emit("session.execution.succeeded")
+        yield* plugin.put(seed)
+        yield* TestClock.adjust(Duration.subtract(GoalPlugin.WAIT_LIMIT, Duration.minutes(1)))
+
+        const command = yield* plugin.command(action).pipe(Effect.forkChild({ startImmediately: true }))
+        const activated = plugin.goal()
+        expect(activated).toMatchObject({ status: "active" })
+        // The wait limit ends while the command admits the message that drives the goal.
+        yield* TestClock.adjust(Duration.minutes(1))
+        yield* Deferred.succeed(admit, undefined)
+        yield* Fiber.join(command)
+        for (let turn = 0; turn < 20; turn++) yield* Effect.yieldNow
+        yield* plugin.emit("session.execution.started")
+        expect(plugin.goal()).toMatchObject({ id: activated?.id, status: "active" })
+      }),
+    )
+
+  it.effect("rejects a skip with separators but no numbers", () =>
+    Effect.gen(function* () {
+      const plugin = yield* run()
+      yield* plugin.command("Current goal")
+      expect(yield* plugin.attempt("skip ,")).toBe('"," is not a queue number or a range such as 2-4.')
+      yield* plugin.command("One")
+      const writes = plugin.wrote.length
+      expect(yield* plugin.attempt("skip , ,")).toBe('", ," is not a queue number or a range such as 2-4.')
+      expect(plugin.wrote).toHaveLength(writes)
+    }),
+  )
+
+  it.effect("queues an objective that only starts with the word skip", () =>
+    Effect.gen(function* () {
+      const plugin = yield* run()
+      yield* plugin.command("Current goal")
+      yield* plugin.command("skip the flaky tests")
+      yield* plugin.command('"skip"')
+      expect(plugin.goal()?.queue).toEqual(["skip the flaky tests", "skip"])
     }),
   )
 

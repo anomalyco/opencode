@@ -104,7 +104,9 @@ test.each([
       expect(bottom).toContain("◎ Active")
       expect(bottom).toContain("Waiting on test run")
       expect(bottom).toContain("1 queued")
-      expect(bottom).toContain("Follow up after the long")
+      expect(bottom).toContain("1. Follow up after the long")
+      expect(bottom).toContain("/goal skip <n> drops number n")
+      expect(bottom).toContain("skip s")
       expect(bottom).toContain("pause p")
       expect(bottom).toContain("clear x")
       expect(bottom).not.toContain("Step 1:")
@@ -118,6 +120,13 @@ test.each([
       app.mockInput.pressKey("p")
       await app.renderOnce()
       expect(commands).toEqual([{ sessionID: "ses_1", name: "goal", text: "pause" }])
+
+      app.mockInput.pressKey("s")
+      await app.renderOnce()
+      expect(commands).toEqual([
+        { sessionID: "ses_1", name: "goal", text: "pause" },
+        { sessionID: "ses_1", name: "goal", text: "skip" },
+      ])
 
       app.mockInput.pressEscape()
       await app.renderOnce()

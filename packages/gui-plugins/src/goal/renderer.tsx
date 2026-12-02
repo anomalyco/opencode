@@ -253,7 +253,25 @@ const setup: Plugin.Setup<typeof GoalDefinition> = (ctx) => {
                 <div data-slot="goal-queue">
                   <span data-slot="goal-queue-title">{ctx.t("queued")}</span>
                   <ol data-scrollable>
-                    <For each={current().queue}>{(objective) => <li dir="auto">{objective}</li>}</For>
+                    <For each={current().queue}>
+                      {(objective, index) => (
+                        <li>
+                          <span dir="auto">{objective}</span>
+                          <Show when={current().status !== "complete"}>
+                            <button
+                              type="button"
+                              data-action="goal-remove"
+                              aria-label={`${ctx.t("remove")}: ${objective}`}
+                              title={ctx.t("remove")}
+                              disabled={busy()}
+                              onClick={() => run(`skip ${index() + 1}`)}
+                            >
+                              ×
+                            </button>
+                          </Show>
+                        </li>
+                      )}
+                    </For>
                   </ol>
                 </div>
               </Show>
@@ -270,6 +288,11 @@ const setup: Plugin.Setup<typeof GoalDefinition> = (ctx) => {
                     </Button>
                   </Match>
                 </Switch>
+                <Show when={current().status !== "complete" && current().queue?.length}>
+                  <Button data-action="goal-skip" size="small" disabled={busy()} onClick={() => run("skip")}>
+                    {ctx.t("skip")}
+                  </Button>
+                </Show>
                 <Show
                   when={current().status === "complete"}
                   fallback={

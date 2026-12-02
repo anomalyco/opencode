@@ -65,4 +65,30 @@
     letter-spacing: -0.04px;
     white-space: pre-wrap;
   }
+
+  li > span {
+    margin-inline-end: 4px;
+  }
+
+  [data-action="goal-remove"] {
+    padding: 0 4px;
+    border: none;
+    border-radius: 4px;
+    background: none;
+    color: inherit;
+    font: inherit;
+    line-height: inherit;
+    cursor: pointer;
+    vertical-align: baseline;
+
+    &:hover:not(:disabled) {
+      color: var(--v2-text-text-base);
+      background: var(--v2-overlay-simple-overlay-hover);
+    }
+
+    &:disabled {
+      cursor: default;
+      opacity: 0.5;
+    }
+  }
 }

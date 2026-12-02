@@ -128,7 +128,9 @@ export function GoalDialog(props: {
   const [scroll, setScroll] = createSignal<ScrollBoxRenderable>()
   const goal = props.goal
   const queued = createMemo(() => goal()?.queue ?? [])
-  const run = (text: "pause" | "resume" | "clear") => {
+  // Skipping moves on to the next queued objective, so it needs one.
+  const skippable = () => goal()?.status !== "complete" && queued().length > 0
+  const run = (text: "pause" | "resume" | "skip" | "clear") => {
     if (text === "clear") props.context.ui.dialog.clear()
     void props.context.client.session.command({ sessionID: props.sessionID, name: "goal", text }).catch((error) =>
       props.context.ui.toast.show({
@@ -144,6 +146,7 @@ export function GoalDialog(props: {
     return [
       ...(current.status === "active" ? [{ title: "pause", key: "p", onTrigger: () => run("pause") }] : []),
       ...(current.status === "paused" ? [{ title: "resume", key: "r", onTrigger: () => run("resume") }] : []),
+      ...(skippable() ? [{ title: "skip", key: "s", onTrigger: () => run("skip") }] : []),
       { title: "clear", key: "x", onTrigger: () => run("clear") },
     ]
   })
@@ -165,6 +168,7 @@ export function GoalDialog(props: {
         enabled: goal()?.status === "paused",
         run: () => run("resume"),
       },
+      { bind: "s", title: "Skip goal", group: "Dialog", enabled: skippable(), run: () => run("skip") },
       { bind: "x", title: "Clear goal", group: "Dialog", enabled: goal() !== undefined, run: () => run("clear") },
       ...["up", "k"].map((bind) => ({ bind, title: "Scroll up", group: "Dialog", run: () => scroll()?.scrollBy(-1) })),
       ...["down", "j"].map((bind) => ({
@@ -208,7 +212,17 @@ export function GoalDialog(props: {
                   <text fg={theme.text.muted} wrapMode="none">
                     {queued().length} queued
                   </text>
-                  <For each={queued()}>{(objective) => <text fg={theme.text.muted}>• {objective}</text>}</For>
+                  {/* Numbered as `/goal skip <n>` counts them. */}
+                  <For each={queued()}>
+                    {(objective, index) => (
+                      <text fg={theme.text.muted}>
+                        {index() + 1}. {objective}
+                      </text>
+                    )}
+                  </For>
+                  <Show when={current().status !== "complete"}>
+                    <text fg={theme.text.muted}>{"/goal skip <n> drops number n"}</text>
+                  </Show>
                 </box>
               </Show>
             </box>

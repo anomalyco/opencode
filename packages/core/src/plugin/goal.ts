@@ -39,7 +39,29 @@ const Verdict = Schema.Struct({
 type Verdict = typeof Verdict.Type
 const decodeVerdict = Schema.decodeUnknownOption(Schema.fromJsonString(Verdict))
 
-const USAGE = "Usage: /goal <objective> | pause | resume | clear"
+const USAGE = "Usage: /goal <objective> | pause | resume | skip [<n>...] | clear"
+
+// `skip` alone skips the current goal; `skip 2`, `skip 2 4` or `skip 2-4` drop those entries of the queue, numbered
+// from 1 as the goal panels list them. Anything else after `skip` is an objective, such as "skip the flaky tests".
+const SKIP = /^skip(?:\s+([\d\s,-]+))?$/i
+
+// The queue positions a `skip` names, or why they are not valid.
+export const skipped = (spec: string, length: number): ReadonlySet<number> | string => {
+  const positions = new Set<number>()
+  const parts = spec.split(/[\s,]+/).filter((part) => part !== "")
+  if (parts.length === 0) return `"${spec.trim()}" is not a queue number or a range such as 2-4.`
+  if (length === 0) return "Nothing is queued."
+  for (const part of parts) {
+    const range = /^(\d+)(?:-(\d+))?$/.exec(part)
+    const first = range ? Number(range[1]) : 0
+    const last = range?.[2] === undefined ? first : Number(range[2])
+    if (first < 1 || last < first) return `"${part}" is not a queue number or a range such as 2-4.`
+    if (last > length)
+      return `The queue has ${length} ${length === 1 ? "objective" : "objectives"}, so there is no number ${last}.`
+    for (let position = first; position <= last; position++) positions.add(position)
+  }
+  return positions
+}
 
 export const Plugin = define({
   id: "opencode.goal",
@@ -135,13 +157,18 @@ export const Plugin = define({
     })
 
     // Timelines show a described synthetic message as one notice row instead of the whole kickoff.
-    const kickoff = (goal: State, previous?: string) => {
-      const met = previous === undefined ? "" : truncate(previous.trim(), 500)
+    // `previous` is the goal this one follows: the reviewer's reason it was met, or the objective the user skipped.
+    const kickoff = (goal: State, previous?: { readonly met: string } | { readonly skipped: string }) => {
+      const note =
+        previous === undefined ? "" : truncate(("met" in previous ? previous.met : previous.skipped).trim(), 500)
+      const line =
+        previous === undefined || note === ""
+          ? ""
+          : "met" in previous
+            ? `The previous goal was met: ${escape(note)}\n`
+            : `The user skipped the previous goal before it was met: ${escape(note)}\n`
       return {
-        text: render(KICKOFF, {
-          objective: escape(goal.objective),
-          previous: met === "" ? "" : `The previous goal was met: ${escape(met)}\n`,
-        }),
+        text: render(KICKOFF, { objective: escape(goal.objective), previous: line }),
         description: `Goal: ${truncate(goal.objective, 120)}`,
         metadata: { source: "goal", goalID: goal.id },
       }
@@ -154,7 +181,7 @@ export const Plugin = define({
       const started = start(next, rest, yield* Clock.currentTimeMillis)
       // One write replaces the met goal, so no state is ever "complete" with objectives still queued behind it.
       if (!(yield* replace(sessionID, goal, started))) return
-      yield* ctx.session.synthetic({ sessionID, ...kickoff(started, reason) })
+      yield* ctx.session.synthetic({ sessionID, ...kickoff(started, { met: reason }) })
     })
 
     // One compaction per round when the reviewer's request is too large; a second overflow pauses instead. An entry
@@ -173,8 +200,14 @@ export const Plugin = define({
       readonly previous: State | undefined
       delivery: SessionInbox.Delivery | undefined
       stopped: boolean
+      // Set when the message starts the objective a `/goal skip` moved on to.
+      readonly skip?: true
     }
     const undelivered = new Map<Session.ID, Pending>()
+
+    // Sessions with an execution running. Its end arms the wait timer, so a goal restored mid-run must not arm it:
+    // nothing would disarm it while the same execution keeps going.
+    const running = new Set<Session.ID>()
 
     // A cancelled kickoff, including one a committed revert drops, never reaches the conversation, so the
     // `/goal` command that admitted it is undone, unless the goal has changed since. Objectives queued behind the
@@ -189,6 +222,25 @@ export const Plugin = define({
           const current = yield* read(sessionID)
           if (current?.id !== entry.goalID) return
           const queue = current.queue ?? []
+          // A discarded skip is undone: the skipped goal comes back, with the objective it moved on to at the front of
+          // the queue. Nothing drives a restored active goal until its Session next runs, so the wait limit watches it.
+          // A pause or stop the user gave since the skip carries over to the restored goal.
+          if (entry.skip && entry.previous) {
+            const pause =
+              current.status === "paused"
+                ? current.reason
+                : stopped || entry.stopped
+                  ? "Stopped by the user"
+                  : undefined
+            const restored: State = {
+              ...entry.previous,
+              queue: [current.objective, ...queue],
+              ...(pause !== undefined && entry.previous.status === "active" ? { status: "paused", reason: pause } : {}),
+            }
+            yield* write(sessionID, restored)
+            if (restored.status === "active") yield* watch(sessionID)
+            return
+          }
           // A discarded resume continuation: the goal goes back to paused, and its queue already holds what was
           // queued before the resume and since.
           if (entry.previous?.status === "paused")
@@ -437,21 +489,27 @@ export const Plugin = define({
     // run in the Session or below it for WAIT_LIMIT (a hung subagent, a shell that never exits, a missed wake), pause
     // instead of staying active.
     const timers = yield* FiberMap.make<string>()
+
+    // The timer stands for the Session being idle, so it is not armed while an execution runs, and when it fires it
+    // pauses whichever goal is active then: the goal can change while the Session idles, as when an undone skip puts
+    // the skipped goal back, and every execution start removes the timer.
     const watch = (sessionID: Session.ID) =>
       read(sessionID).pipe(
         Effect.flatMap((goal) =>
-          goal?.status !== "active"
+          goal?.status !== "active" || running.has(sessionID)
             ? Effect.void
             : FiberMap.run(
                 timers,
                 sessionID,
                 Effect.sleep(WAIT_LIMIT).pipe(
                   Effect.andThen(
-                    pauseGoal(
-                      sessionID,
-                      goal.id,
-                      `Nothing ran for ${Duration.toMinutes(WAIT_LIMIT)} minutes while the goal waited on background work`,
-                      () => true,
+                    Effect.suspend(() =>
+                      running.has(sessionID)
+                        ? Effect.void
+                        : pauseActive(
+                            sessionID,
+                            `Nothing ran for ${Duration.toMinutes(WAIT_LIMIT)} minutes while the goal waited on background work`,
+                          ),
                     ),
                   ),
                   Effect.catchCause((cause) =>
@@ -488,6 +546,14 @@ export const Plugin = define({
       .pipe(
         Stream.runForEach((event) => {
           const sessionID = event.data.sessionID
+          if (event.type === "session.execution.started") running.add(sessionID)
+          if (
+            event.type === "session.execution.succeeded" ||
+            event.type === "session.execution.failed" ||
+            event.type === "session.execution.interrupted" ||
+            event.type === "session.deleted"
+          )
+            running.delete(sessionID)
           if (event.type === "session.deleted")
             return Effect.sync(() => undelivered.delete(sessionID)).pipe(
               Effect.andThen(FiberMap.remove(timers, sessionID)),
@@ -596,12 +662,24 @@ export const Plugin = define({
       Effect.forkScoped({ startImmediately: true }),
     )
 
+    // A `/goal` command restarts the wait timer. It removes the timer under the lock first, which also stops one that
+    // fired and waits for the lock, so it can never pause a goal the command just set, resumed or skipped to; then the
+    // timer starts over, if the goal is active with nothing running.
+    const commanded = <A, E, R>(sessionID: Session.ID, effect: Effect.Effect<A, E, R>) =>
+      exclusive(sessionID, FiberMap.remove(timers, sessionID).pipe(Effect.andThen(effect))).pipe(
+        Effect.ensuring(
+          watch(sessionID).pipe(
+            Effect.catchCause((cause) => Effect.logWarning("failed to watch a waiting goal", { sessionID, cause })),
+          ),
+        ),
+      )
+
     yield* ctx.command.transform((editor) => {
       editor.add({
         name: "goal",
-        description: "keep working until an objective is met, then start the next [pause|resume|clear]",
+        description: "keep working until an objective is met, then start the next [pause|resume|skip|clear]",
         execute: (input) =>
-          exclusive(
+          commanded(
             input.sessionID,
             Effect.gen(function* () {
               const raw = input.prompt.text.trim()
@@ -613,7 +691,8 @@ export const Plugin = define({
               const attached = [input.prompt.files, input.prompt.agents, input.prompt.skills].some(
                 (items) => items !== undefined && items.length > 0,
               )
-              if (attached && (control === "pause" || control === "resume" || control === "clear"))
+              const skip = SKIP.exec(raw)
+              if (attached && (control === "pause" || control === "resume" || control === "clear" || skip))
                 return yield* Effect.fail(new Error("Attachments are only allowed with a new goal objective."))
 
               if (control === "pause") {
@@ -657,6 +736,47 @@ export const Plugin = define({
                     id,
                     text: continuation(resumed, ["The user resumed the goal."]),
                     metadata: { source: "goal", goalID: resumed.id },
+                    delivery: input.delivery,
+                  })
+                  .pipe(Effect.onError(() => restore(input.sessionID, goal, id)))
+              }
+              if (skip) {
+                if (!goal || goal.status === "complete")
+                  return yield* Effect.fail(new Error("No active or paused goal to skip."))
+                const queue = goal.queue ?? []
+                // Numbers drop those queued objectives and leave the current goal running.
+                if (skip[1] !== undefined) {
+                  const positions = skipped(skip[1], queue.length)
+                  if (typeof positions === "string") return yield* Effect.fail(new Error(positions))
+                  const rest = queue.filter((_, index) => !positions.has(index + 1))
+                  const { queue: _, ...kept } = goal
+                  return yield* write(input.sessionID, {
+                    ...kept,
+                    ...(rest.length > 0 ? { queue: rest } : {}),
+                    updatedAt: yield* Clock.currentTimeMillis,
+                  })
+                }
+                const [next, ...rest] = queue
+                if (next === undefined)
+                  return yield* Effect.fail(new Error("Nothing is queued after this goal. Use /goal clear to drop it."))
+                // The next objective starts at once, even behind a paused goal: skipping is the user moving on.
+                const started = start(next, rest, yield* Clock.currentTimeMillis)
+                const id = SessionMessage.ID.create()
+                undelivered.set(input.sessionID, {
+                  id,
+                  goalID: started.id,
+                  previous: goal,
+                  delivery: input.delivery,
+                  stopped: false,
+                  skip: true,
+                })
+                yield* write(input.sessionID, started)
+                // Without its kickoff nothing drives the next goal, so a failure puts the skipped goal back.
+                return yield* ctx.session
+                  .synthetic({
+                    sessionID: input.sessionID,
+                    id,
+                    ...kickoff(started, { skipped: goal.objective }),
                     delivery: input.delivery,
                   })
                   .pipe(Effect.onError(() => restore(input.sessionID, goal, id)))

@@ -3,13 +3,14 @@ import type { Goal } from "@opencode/schema/goal"
 /** How long `get` may take before the snapshot counts as failed. */
 export const GOAL_SNAPSHOT_TIMEOUT_MS = 15_000
 
-/** How long a pause, resume or clear may take before its button frees up again. */
+/** How long a pause, resume, skip or clear may take before its button frees up again. */
 export const GOAL_COMMAND_TIMEOUT_MS = 15_000
 
 // Waits before the 1st, 2nd and 3rd refetch of a snapshot that failed; then the session shows no goal.
 const RETRY_DELAYS = [1_000, 2_000, 4_000]
 
-export type GoalAction = "pause" | "resume" | "clear"
+// `skip <n>` drops the nth queued objective, counted from 1.
+export type GoalAction = "pause" | "resume" | "skip" | `skip ${number}` | "clear"
 
 /**
  * What the window knows of one session's goal, keyed by `session.key`. Only the routed session is fetched; another

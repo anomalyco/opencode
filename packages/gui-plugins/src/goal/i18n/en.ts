@@ -8,6 +8,8 @@ export default {
   pause: "Pause",
   resume: "Resume",
   clear: "Clear",
+  skip: "Skip to next",
+  remove: "Remove from queue",
   dismiss: "Dismiss",
   queued: "Queued next",
 }
