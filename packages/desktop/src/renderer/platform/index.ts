@@ -32,6 +32,9 @@ export function createDesktopPlatform(api: ElectronAPI, windowState: DesktopWind
     ...createDesktopNotify(api, os),
     onSystemResume: (callback) => api.onSystemResumed(callback),
     requestAttention: () => api.requestAttention(),
+    tearOffTab: (url, at) => api.tearOffTab(url, at),
+    prepareTearOffTab: (url) => api.prepareTearOffTab(url),
+    cancelTearOffTab: () => api.cancelTearOffTab(),
     fetch: (input, init) => {
       if (input instanceof Request) return fetch(input)
 

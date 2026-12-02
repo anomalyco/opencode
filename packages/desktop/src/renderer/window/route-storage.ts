@@ -8,6 +8,15 @@ export function getLastActiveUrl(windowID: string) {
   }
 }
 
+/** Whether this window stored where it was, so a reload stays there instead of reopening its first route. */
+export function hasLastActiveUrl(windowID: string) {
+  try {
+    return localStorage.getItem(windowLastActiveUrlKey(windowID)) !== null
+  } catch {
+    return false
+  }
+}
+
 export function setLastActiveUrl(windowID: string, value: string) {
   if (typeof localStorage !== "object") return
 

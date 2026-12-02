@@ -66,6 +66,12 @@ export type ElectronAPI = {
   showToast(toast: { tag: string; title: string; body: string }): Promise<void>
   dismissToast(tag: string): Promise<void>
   onToastActivated(cb: (tag: string) => void): () => void
+  /** Open a tab's route in a new window at a screen point (DIP), reporting whether the window opened. */
+  tearOffTab(url: string, at: { x: number; y: number }): Promise<boolean>
+  /** Build the torn-off tab's window while it is still dragged, so a drop shows it at once. */
+  prepareTearOffTab(url: string): Promise<boolean>
+  /** Drop the prepared window when the drag ends back inside the strip. */
+  cancelTearOffTab(): void
   relaunch(): void
   getZoomFactor(): Promise<number>
   setZoomFactor(factor: number): Promise<void>

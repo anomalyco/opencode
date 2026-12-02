@@ -65,6 +65,21 @@ export const WindowShowToast = Rpc.make("WindowShowToast", {
 
 export const WindowDismissToast = Rpc.make("WindowDismissToast", { payload: { tag: Schema.String } })
 
+/** Opens a torn-off tab's route in a new window at the screen point it was dropped on. */
+export const WindowTearOffTab = Rpc.make("WindowTearOffTab", {
+  payload: { url: Schema.String, x: Schema.Number, y: Schema.Number },
+  success: Schema.Boolean,
+})
+
+/** Builds a torn-off tab's window while the tab is still dragged, so the drop shows it at once. */
+export const WindowPrepareTearOffTab = Rpc.make("WindowPrepareTearOffTab", {
+  payload: { url: Schema.String },
+  success: Schema.Boolean,
+})
+
+/** Drops the prepared window when the drag ends back inside the strip. */
+export const WindowCancelTearOffTab = Rpc.make("WindowCancelTearOffTab")
+
 export const WindowRpcs = RpcGroup.make(
   WindowRequestAttention,
   WindowRequestMicrophone,
@@ -86,4 +101,7 @@ export const WindowRpcs = RpcGroup.make(
   WindowSetTaskbarProgress,
   WindowShowToast,
   WindowDismissToast,
+  WindowTearOffTab,
+  WindowPrepareTearOffTab,
+  WindowCancelTearOffTab,
 )
