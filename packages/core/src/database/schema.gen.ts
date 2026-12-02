@@ -67,6 +67,7 @@ const schema: Omit<DatabaseMigration.Imperative, "id"> = {
         CREATE TABLE \`blob_v2\` (
           \`id\` text PRIMARY KEY,
           \`session_id\` text,
+          \`hash\` text NOT NULL,
           \`mime\` text NOT NULL,
           \`bytes\` integer NOT NULL,
           \`name\` text,
@@ -345,6 +346,7 @@ const schema: Omit<DatabaseMigration.Imperative, "id"> = {
       yield* tx.run(
         `CREATE INDEX \`automation_active_idx\` ON \`automation\` (\`next_due_at\`) WHERE "automation"."status" = 'active';`,
       )
+      yield* tx.run(`CREATE INDEX \`blob_v2_hash_idx\` ON \`blob_v2\` (\`hash\`);`)
       yield* tx.run(
         `CREATE INDEX \`blob_v2_session_idx\` ON \`blob_v2\` (\`session_id\`,\`time_created\`) WHERE "blob_v2"."session_id" is not null;`,
       )
