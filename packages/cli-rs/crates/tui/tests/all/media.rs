@@ -445,6 +445,36 @@ fn strip_tiles_match_typescript() {
     }
 }
 
+/// Images draw with the protocol TypeScript picks for every environment: a forced one, Kitty or Sixel as the terminal
+/// supports them, blocks in tmux, and Sixel only with a known pixel size.
+#[test]
+fn image_protocols_match_typescript() {
+    use opencode_tui::media::resolve_protocol;
+    use opentui::native::ImageProtocol;
+    let protocols = [ImageProtocol::Auto, ImageProtocol::Kitty, ImageProtocol::Sixel, ImageProtocol::Blocks];
+    let name = |protocol: ImageProtocol| match protocol {
+        ImageProtocol::Auto => "auto",
+        ImageProtocol::Kitty => "kitty",
+        ImageProtocol::Sixel => "sixel",
+        _ => "blocks",
+    };
+    let cases: Vec<(ImageProtocol, [bool; 4])> = protocols
+        .iter()
+        .flat_map(|protocol| (0..16).map(move |bits| (*protocol, [0, 1, 2, 3].map(|bit| bits & (1 << bit) != 0))))
+        .collect();
+    let values: Vec<Value> = cases
+        .iter()
+        .map(|(protocol, [tmux, kitty, sixel, resolution])| {
+            json!({ "configured": name(*protocol), "tmux": tmux, "kitty": kitty, "sixel": sixel, "resolution": resolution })
+        })
+        .collect();
+    let Some(expected) = typescript("protocol", &values) else { return };
+    for ((protocol, [tmux, kitty, sixel, resolution]), expected) in cases.iter().zip(expected) {
+        let actual = resolve_protocol(*protocol, *tmux, *kitty, *sixel, *resolution);
+        assert_eq!(json!(name(actual)), expected, "{:?}", values[0]);
+    }
+}
+
 /// A click on any column seeks to a time whose playhead is that column, the ends are the start and the end, and
 /// later columns are later times.
 #[test]

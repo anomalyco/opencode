@@ -13,7 +13,7 @@ use std::time::Instant;
 
 use opencode_local::cli_config::Info;
 use opentui::app::TimerId;
-use opentui::native::ImageProtocol;
+use opentui::native::{CapabilityFlags, ImageProtocol, Multiplexer};
 use opentui::widget::WeakWidget;
 
 use opencode_api::generated::LocationRef;
@@ -132,23 +132,35 @@ impl Media {
     /// The protocol images draw with (`resolveImageRenderProtocol("auto", …)`).
     pub fn protocol(tui: &Tui) -> ImageProtocol {
         let Ok(capabilities) = tui.app.session().capabilities() else { return ImageProtocol::Blocks };
-        // OpenTUI has no public pixel resolution; a cell aspect other than its default of 2 means it knows one.
-        let resolution = tui.app.session().cell_aspect() != 2.0;
-        let sixel =
-            |protocol| if protocol == ImageProtocol::Sixel && !resolution { ImageProtocol::Blocks } else { protocol };
-        if capabilities.image_protocol != ImageProtocol::Auto {
-            return sixel(capabilities.image_protocol);
-        }
         let flags = capabilities.flags;
-        if capabilities.multiplexer == opentui::native::Multiplexer::Tmux {
-            ImageProtocol::Blocks
-        } else if flags.contains(opentui::native::CapabilityFlags::KITTY_GRAPHICS) {
-            ImageProtocol::Kitty
-        } else if flags.contains(opentui::native::CapabilityFlags::SIXEL) && resolution {
-            ImageProtocol::Sixel
-        } else {
-            ImageProtocol::Blocks
+        resolve_protocol(
+            capabilities.image_protocol,
+            capabilities.multiplexer == Multiplexer::Tmux,
+            flags.contains(CapabilityFlags::KITTY_GRAPHICS),
+            flags.contains(CapabilityFlags::SIXEL),
+            tui.app.session().resolution().is_some(),
+        )
+    }
+
+    /// Terminal pixels across a cell, once the terminal reported its pixel size.
+    fn cell_width(tui: &Tui) -> Option<f64> {
+        let (pixels, _) = tui.app.session().resolution().filter(|(width, height)| *width > 0 && *height > 0)?;
+        let columns = tui.app.size().0;
+        (columns > 0).then(|| f64::from(pixels) / f64::from(columns))
+    }
+
+    /// How many times taller than wide a cell is; twice as tall without a known pixel resolution.
+    pub fn cell_aspect(tui: &Tui) -> f64 {
+        let rows = f64::from(tui.app.size().1);
+        match (Self::cell_width(tui), tui.app.session().resolution()) {
+            (Some(width), Some((_, pixels))) if rows > 0.0 => f64::from(pixels) / rows / width,
+            _ => 2.0,
         }
+    }
+
+    /// Terminal pixels across a cell. Blocks draw two per cell; a pixel protocol without a resolution guesses 10.
+    pub fn cell_pixels(tui: &Tui) -> f64 {
+        if Self::protocol(tui) == ImageProtocol::Blocks { 2.0 } else { Self::cell_width(tui).unwrap_or(10.0) }
     }
 
     /// `THUMBNAIL_FPS`: each frame redraws every cell of a block thumbnail and re-encodes a Sixel one, so those play
@@ -159,6 +171,31 @@ impl Media {
             ImageProtocol::Sixel => 10,
             _ => 12,
         }
+    }
+}
+
+/// `resolveImageRenderProtocol("auto", …)`: a protocol the environment forces, else Kitty or Sixel as the terminal
+/// supports them, and blocks in tmux. Sixel needs the terminal's pixel size.
+pub fn resolve_protocol(
+    configured: ImageProtocol,
+    tmux: bool,
+    kitty: bool,
+    sixel: bool,
+    resolution: bool,
+) -> ImageProtocol {
+    let sized =
+        |protocol| if protocol == ImageProtocol::Sixel && !resolution { ImageProtocol::Blocks } else { protocol };
+    if configured != ImageProtocol::Auto {
+        return sized(configured);
+    }
+    if tmux {
+        ImageProtocol::Blocks
+    } else if kitty {
+        ImageProtocol::Kitty
+    } else if sixel && resolution {
+        ImageProtocol::Sixel
+    } else {
+        ImageProtocol::Blocks
     }
 }
 

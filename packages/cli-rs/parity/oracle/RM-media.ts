@@ -16,12 +16,14 @@
 //     persist     [{prompt, state, server}]        persistablePrompt, then the names under <state>/prompt-media
 //     keep        [{files, local, server?}]        which files isKeptAttachment marks
 //     strip       [{items, width, height}]         stripTiles
+//     protocol    [{configured, tmux, kitty, sixel, resolution}]  resolveImageRenderProtocol("auto", ...)
 //     oversized   [{text}]                         oversizedPastedVideo on this platform
 //     prompts     [{state}]                        prunePromptMedia, then the names left
 const root = process.argv[2]
 const model = await import(`${root}/packages/tui/src/component/media/model.ts`)
 const tile = await import(`${root}/packages/tui/src/component/media/tile.tsx`)
 const file = await import(`${root}/packages/tui/src/component/media/file.ts`)
+const core = await import("@opentui/core")
 const strip = await import(`${root}/packages/tui/src/component/media/strip.tsx`)
 const history = await import(`${root}/packages/tui/src/prompt/history.tsx`)
 const attachment = await import(`${root}/packages/tui/src/component/prompt/local-attachment.ts`)
@@ -69,6 +71,12 @@ const run: Record<string, (value: any) => unknown> = {
   keep: (value) =>
     value.files.map((file: any) => attachment.isKeptAttachment(file, value.local, value.server ?? undefined)),
   strip: (value) => strip.stripTiles(value.items, value.width, value.height),
+  protocol: (value) =>
+    core.resolveImageRenderProtocol(
+      "auto",
+      { image_protocol: value.configured, multiplexer: value.tmux ? "tmux" : "none", kitty_graphics: value.kitty, sixel: value.sixel },
+      value.resolution,
+    ),
   oversized: async (value) => (await attachment.oversizedPastedVideo(value.text, process.platform)) ?? null,
   prompts: async (value) => {
     await history.prunePromptMedia(value.state)

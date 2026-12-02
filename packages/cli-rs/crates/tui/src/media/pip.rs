@@ -277,7 +277,7 @@ impl Pip {
             .info()
             .filter(|info| info.height > 0)
             .map_or(16.0 / 9.0, |info| f64::from(info.width) / f64::from(info.height));
-        let (width, rows) = size(screen, aspect, tui.app.session().cell_aspect());
+        let (width, rows) = size(screen, aspect, super::Media::cell_aspect(&tui));
         let (left, top) = place(screen, (width, rows), self.moved.get());
         self.root.width(width).height(rows + 2).position(Edge::Left, left).position(Edge::Top, top);
         self.stage.height(rows);
