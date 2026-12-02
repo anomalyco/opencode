@@ -5,7 +5,8 @@
 
 use std::collections::HashSet;
 
-use rune::{Align, Color, El, Key, Side, TextEdit, TextStyle, Transition, Tx, col, el, icon, row, text};
+use opencode_ui::model_paint::{Event as PaintEvent, PaintTracker};
+use rune::{Align, Color, Cursor, Drag, El, Key, Phase, PointerButton, Side, TextEdit, TextStyle, Transition, Tx, col, el, icon, row, text};
 use rune_theme_opencode::icons as ic;
 
 use super::{Model, ModelAction, PickerHost, host, mark, search};
@@ -13,11 +14,13 @@ use crate::palette::{Elevate as _, Pal};
 use crate::popover::{self as pop, MENU, Opt};
 use crate::style::{UI, UI_MED};
 
-/// The open dialog: its query, the providers folded shut, and the open provider options menu.
+/// The open dialog: its query, the providers folded shut, the open provider options menu, and
+/// active drag-to-toggle paint state (`opencode#67754`).
 pub struct Manage {
     pub search: TextEdit,
     pub collapsed: HashSet<String>,
     pub menu: Option<String>,
+    pub paint: PaintTracker,
 }
 
 struct ManageSection<'a> {
@@ -39,7 +42,7 @@ impl super::Pickers {
     pub fn open_manage(&mut self) {
         let mut search = TextEdit::new("");
         search.focused = true;
-        self.manage = Some(Manage { search, collapsed: HashSet::new(), menu: None });
+        self.manage = Some(Manage { search, collapsed: HashSet::new(), menu: None, paint: PaintTracker::default() });
     }
 
     pub fn close_manage(&mut self) {
@@ -331,19 +334,100 @@ fn rows<S: PickerHost>(s: &S, p: &Pal, models: &[&Model]) -> El {
         let shown = pk.visible(m);
         let key = m.key.clone();
         let press = key.clone();
-        let r = row().key(format!("manage-{key}")).role("switch").label(m.name.clone()).w_full().h(36.0).px(8.0).gap(12.0).center_y().radius(6.0)
-            .hover(p.hover).press(p.pressed)
+        let layout_key = key.clone();
+        let drag_key = key.clone();
+        let r = row()
+            .key(format!("manage-{key}"))
+            .role("switch")
+            .label(m.name.clone())
+            .w_full()
+            .h(36.0)
+            .px(8.0)
+            .gap(12.0)
+            .center_y()
+            .radius(6.0)
+            .cursor(Cursor::Pointer)
+            .hover(p.hover)
+            .press(p.pressed)
+            .on_layout_tx(move |s: &mut S, rect, tx: &mut Tx| {
+                if let Some(m) = s.pickers().manage.as_ref() {
+                    m.paint.record_rect(&layout_key, rect);
+                }
+                tx.live_only();
+            })
+            .on_drag(move |s: &mut S, d: &mut Drag, tx: &mut Tx| {
+                manage_paint_drag(s, &drag_key, shown, d, tx);
+            })
             .on_press_tx(move |s: &mut S, tx: &mut Tx| {
                 tx.instant();
+                if consume_manage_paint_click(s) {
+                    return;
+                }
                 s.pickers_mut().set_shown(vec![press.clone()], !shown);
             })
             .child(text(m.name.clone()).font(UI_MED).color(p.text).grow(1.0).shrink().min_w(0.0).truncate())
-            .child(switch::<S>(p, "switch", shown, move |s: &mut S| s.pickers_mut().set_shown(vec![key.clone()], !shown)));
+            .child(switch::<S>(p, "switch", shown, move |s: &mut S| {
+                if consume_manage_paint_click(s) {
+                    return;
+                }
+                s.pickers_mut().set_shown(vec![key.clone()], !shown);
+            }));
         list = list.child(r);
     }
     col().key("models").w_full().px(8.0).pb(8.0)
         .child(rune::rule(0.5, p.border).key("rows-rule").w_full())
         .child(list)
+}
+
+fn consume_manage_paint_click<S: PickerHost>(s: &mut S) -> bool {
+    let Some(m) = s.pickers_mut().manage.as_mut() else { return false };
+    if !m.paint.suppresses_click() {
+        return false;
+    }
+    let _ = m.paint.step(PaintEvent::ClickConsumed);
+    true
+}
+
+fn manage_paint_drag<S: PickerHost>(s: &mut S, key: &str, shown: bool, d: &Drag, tx: &mut Tx) {
+    let effect = {
+        let Some(m) = s.pickers_mut().manage.as_mut() else { return tx.live_only() };
+        match d.phase {
+            Phase::Down => {
+                let mouse = tx.button() == PointerButton::Primary && !crate::style::touch_controls();
+                if !mouse {
+                    let _ = m.paint.step(PaintEvent::PointerIgnored);
+                    return tx.live_only();
+                }
+                m.paint.step(PaintEvent::RowPressed { key, visible: shown })
+            }
+            Phase::Move => {
+                if !m.paint.painting() {
+                    return tx.live_only();
+                }
+                let Some(hit) = m.paint.hit(d.window_point()) else { return tx.live_only() };
+                m.paint.step(PaintEvent::RowEntered { key: &hit })
+            }
+            Phase::Up => {
+                if !m.paint.painting() {
+                    return tx.live_only();
+                }
+                let ev = if d.cancelled() { PaintEvent::PointerCancelled } else { PaintEvent::PointerReleased };
+                let _ = m.paint.step(ev);
+                return tx.live_only();
+            }
+        }
+    };
+    if let Some(eff) = effect {
+        let cur = s.pickers().models.iter().find(|m| m.key == eff.key).map(|m| s.pickers().visible(m));
+        if cur != Some(eff.visible) {
+            tx.instant();
+            s.pickers_mut().set_shown(vec![eff.key], eff.visible);
+        } else {
+            tx.live_only();
+        }
+    } else {
+        tx.live_only();
+    }
 }
 
 /// Desktop's switch (`switch.css:20-152`): 24 × 16 with 4 pt corners, a 12 pt thumb with 2 pt

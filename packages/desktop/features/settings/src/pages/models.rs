@@ -9,7 +9,8 @@ use opencode_i18n::t;
 use opencode_ui::focus::FocusExt;
 use opencode_ui::popup::{self, Item, Menu, MenuButton as _, PopupHost};
 use opencode_ui::widgets::{self, badge};
-use rune::{Align, Color, El, Tx, col, el, icon, row, rule, text};
+use opencode_ui::model_paint::Event as PaintEvent;
+use rune::{Align, Color, Cursor, Drag, El, Phase, PointerButton, Tx, col, el, icon, row, rule, text};
 use rune_kit::Switch;
 use rune_theme_opencode::icons as ic;
 use serde_json::{Value, json};
@@ -224,8 +225,59 @@ fn toggle_provider_fold(s: &mut dyn SettingsHost, provider: &str, tx: &mut Tx) {
 }
 
 fn toggle_model_visibility(s: &mut dyn SettingsHost, key: &str, visible: bool, tx: &mut Tx) {
+    if consume_paint_click(s) {
+        return;
+    }
     tx.instant();
     s.set_model_visibility(key, visible);
+}
+
+fn consume_paint_click(s: &mut dyn SettingsHost) -> bool {
+    let paint = &mut s.settings_pages_mut().models_paint;
+    if !paint.suppresses_click() {
+        return false;
+    }
+    let _ = paint.step(PaintEvent::ClickConsumed);
+    true
+}
+
+fn paint_model_drag(s: &mut dyn SettingsHost, key: &str, shown: bool, d: &Drag, tx: &mut Tx) {
+    let effect = match d.phase {
+        Phase::Down => {
+            let mouse = tx.button() == PointerButton::Primary && !opencode_ui::style::touch_controls();
+            if !mouse {
+                let _ = s.settings_pages_mut().models_paint.step(PaintEvent::PointerIgnored);
+                return tx.live_only();
+            }
+            s.settings_pages_mut().models_paint.step(PaintEvent::RowPressed { key, visible: shown })
+        }
+        Phase::Move => {
+            if !s.settings_pages().models_paint.painting() {
+                return tx.live_only();
+            }
+            let Some(hit) = s.settings_pages().models_paint.hit(d.window_point()) else { return tx.live_only() };
+            s.settings_pages_mut().models_paint.step(PaintEvent::RowEntered { key: &hit })
+        }
+        Phase::Up => {
+            if !s.settings_pages().models_paint.painting() {
+                return tx.live_only();
+            }
+            let ev = if d.cancelled() { PaintEvent::PointerCancelled } else { PaintEvent::PointerReleased };
+            let _ = s.settings_pages_mut().models_paint.step(ev);
+            return tx.live_only();
+        }
+    };
+    if let Some(eff) = effect {
+        let cur = s.models().iter().find(|m| m.key == eff.key).map(|m| s.model_visible(m));
+        if cur != Some(eff.visible) {
+            tx.instant();
+            s.set_model_visibility(&eff.key, eff.visible);
+        } else {
+            tx.live_only();
+        }
+    } else {
+        tx.live_only();
+    }
 }
 
 fn set_provider_visibility(s: &mut dyn SettingsHost, provider: &str, visible: bool, free: bool, tx: &mut Tx) {
@@ -534,12 +586,22 @@ fn group<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal, category: &str, 
 fn model_row<H: SettingsHost + 'static>(s: &H, p: &Pal, m: &Model) -> El {
     let shown = s.model_visible(m);
     let key = m.key.clone();
+    let press_key = key.clone();
+    let layout_key = key.clone();
+    let drag_key = key.clone();
     row()
         .key(format!("settings-model-{}", m.key))
         .w_full()
         .py(16.0)
         .gap(16.0)
         .center_y()
+        .cursor(Cursor::Pointer)
+        .on_layout_tx(move |s: &mut H, rect, tx: &mut Tx| {
+            s.settings_pages().models_paint.record_rect(&layout_key, rect);
+            tx.live_only();
+        })
+        .on_drag(move |s: &mut H, d: &mut Drag, tx: &mut Tx| paint_model_drag(s, &drag_key, shown, d, tx))
+        .on_press_tx(move |s: &mut H, tx: &mut Tx| toggle_model_visibility(s, &press_key, !shown, tx))
         .child(text(m.name.clone()).font(NAME_REGULAR).color(p.text).grow(1.0).shrink().min_w(0.0).truncate().help_when_truncated(m.name.clone()).help_above())
         .child(
             Switch::new(shown)
