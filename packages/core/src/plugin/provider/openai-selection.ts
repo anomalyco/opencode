@@ -54,6 +54,7 @@ const project = (selected: Credential.Info | undefined): Snapshot => {
 export interface Interface {
   readonly current: () => Snapshot | undefined
   readonly refresh: Effect.Effect<void>
+  readonly changes: Stream.Stream<void>
 }
 
 export class Service extends Context.Service<Service, Interface>()("@opencode/OpenAISelection") {}
@@ -156,7 +157,11 @@ const layer = Layer.effect(
       ),
       Effect.forkScoped({ startImmediately: true }),
     )
-    return Service.of({ refresh: shared.sample.pipe(Effect.andThen(update)), current: () => current })
+    return Service.of({
+      refresh: shared.sample.pipe(Effect.andThen(update)),
+      current: () => current,
+      changes: shared.changes,
+    })
   }),
 )
 

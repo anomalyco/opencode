@@ -48,6 +48,7 @@ export const start = Effect.fnUntraced(function* <A>(input: {
   readonly integrationID: string
   readonly initial: A
   readonly interval?: Duration.Input
+  readonly changes?: Stream.Stream<unknown>
   readonly active: Effect.Effect<Connection>
   readonly load: (
     current: A,
@@ -87,7 +88,18 @@ export const start = Effect.fnUntraced(function* <A>(input: {
       )
       .pipe(Effect.uninterruptible)
   const refresh = load({}).pipe(Effect.flatMap(apply))
-  yield* onSwitch(input.integrationID, FiberHandle.run(loading, switched(load, apply)))
+  if (input.changes) {
+    let first = true
+    yield* input.changes.pipe(
+      Stream.runForEach(() => {
+        // The first wake may be a replay or a change during startup; reread without forcing the shared cache.
+        const effect = first ? refresh : switched(load, apply)
+        first = false
+        return FiberHandle.run(loading, effect)
+      }),
+      Effect.forkScoped({ startImmediately: true }),
+    )
+  } else yield* onSwitch(input.integrationID, FiberHandle.run(loading, switched(load, apply)))
   yield* FiberHandle.run(loading, refresh, { onlyIfMissing: true }).pipe(Effect.forkScoped)
   return {
     get current() {

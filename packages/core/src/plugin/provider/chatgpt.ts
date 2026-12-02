@@ -2,6 +2,7 @@ import type { IntegrationOAuthMethodRegistration } from "@opencode/plugin/effect
 import type { Context } from "@opencode/plugin/effect/plugin"
 import { define } from "@opencode/plugin/effect/plugin"
 import { Deferred, Effect, Exit, Option, Schema } from "effect"
+import { HttpClientRequest } from "effect/http"
 import type { Server, ServerResponse } from "node:http"
 import { App } from "../../app.js"
 import { Credential } from "../../credential.js"
@@ -144,7 +145,11 @@ const signIn = (app: App.Info, active: () => typeof Metadata.Type | undefined, s
             Deferred.doneUnsafe(received, Exit.fail(new Error(error)))
             response
               .writeHead(400, { "Content-Type": "text/html" })
-              .end(OauthCallbackPage.error(error, { provider: "ChatGPT" }))
+              .end(
+                url.searchParams.get("state") === state && url.searchParams.get("error") === "access_denied"
+                  ? OauthCallbackPage.cancelled({ provider: "ChatGPT" })
+                  : OauthCallbackPage.error(error, { provider: "ChatGPT" }),
+              )
             return
           }
           if (!authorizationCode || url.searchParams.get("state") !== state) {
@@ -285,6 +290,12 @@ export const ChatGPTPlugin = define({
     yield* selection.refresh
     // Temporary: the Sign in with ChatGPT list from models.dev, see openai-subscription-models.ts.
     const plan = yield* OpenAISubscriptionModels.track("openai-chatgpt", ctx.provider.reload())
+    const account = yield* OpenAISubscriptionModels.live(ctx, {
+      methods: new Set([methodID]),
+      changes: selection.changes,
+      request: (credential) =>
+        HttpClientRequest.get(`${resource}/models`).pipe(HttpClientRequest.bearerToken(credential.access)),
+    })
     yield* ctx.session.hook(
       "retry",
       (event) =>
@@ -316,6 +327,7 @@ export const ChatGPTPlugin = define({
       const item = providers.get(providerID)
       if (!item) return
       if (!active() || !source) return
+      const listed = account.currentFor(source)
       providers.update(providerID, (provider) => {
         provider.settings = Provider.mergeOverlay(provider.settings, {
           baseURL: resource,
@@ -329,7 +341,11 @@ export const ChatGPTPlugin = define({
       if (!updated) return
       providers.add({
         info: updated.provider,
-        models: Array.from(item.models.values()).filter((model) => (plan.current ?? fallbackModels).has(model.id)),
+        // The account's own list decides, like GitHub Copilot's; the models.dev list, then the built-in one, stand in
+        // until it loads.
+        models: Array.from(item.models.values()).filter((model) =>
+          listed ? OpenAISubscriptionModels.allowed(listed, model) : (plan.current ?? fallbackModels).has(model.id),
+        ),
         sourceConnection: source,
       })
     })

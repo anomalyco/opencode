@@ -386,7 +386,7 @@ const fromRequest = Effect.fn("GoogleInteractions.fromRequest")(function* (reque
   const choice =
     request.toolChoice === undefined
       ? undefined
-      : yield* ProviderShared.matchToolChoice(ADAPTER, request.toolChoice, {
+      : ProviderShared.matchToolChoice(request.toolChoice, {
           auto: () => "auto" as const,
           none: () => "none" as const,
           required: () => "any" as const,

@@ -1,6 +1,6 @@
 import { describe, expect } from "bun:test"
 import { Effect, Stream } from "effect"
-import { ai } from "../src/effect.js"
+import { ai, Message } from "../src/effect.js"
 import { Auth, LLMClient } from "../src/route.js"
 import { AnthropicMessages } from "../src/protocols/anthropic-messages.js"
 import { it } from "./lib/effect.js"
@@ -67,7 +67,7 @@ describe("raw provider events", () => {
       const plain = yield* LLMClient.generate(ai.request({ model, prompt: "Hi" })).pipe(Effect.provide(layer))
 
       expect(withRaw).toEqual(plain)
-      expect(withRaw.text).toBe("Hello")
+      expect(Message.text(withRaw.message)).toBe("Hello")
     }),
   )
 })

@@ -1,11 +1,9 @@
 // Embeds: a section's share card on someone else's page, in an iframe of /data/embed/<section> (routes/embed). The
-// URL carries the card's options. A live embed rebuilds the card from the latest data each time it loads; a fixed one
-// carries its card in the URL's fragment, compressed, so it keeps the numbers it was made with. The fragment never
-// reaches the server, so its length doesn't matter there.
+// URL carries the card's options, and the embed rebuilds the card from the latest data each time it loads.
 import { defaultShareOptions, shareSizes, type ShareCard, type ShareOptions } from "./card"
 import type { Period } from "../component/period-toggle"
 import { translate, type Key } from "../i18n"
-import { parseLocale, type Locale } from "../lib/language"
+import type { Locale } from "../lib/language"
 
 export const shareSections = [
   "top-models",
@@ -88,23 +86,4 @@ export function readEmbed(section: string, params: URLSearchParams) {
     leaderboard: pick(periods, params.get("leaderboard"), "weekly"),
   }
   return { section: shareSections.find((item) => item === section), options, view }
-}
-
-/** A card as a fixed embed's fragment: its JSON, deflated, in base64url. */
-export async function packCard(card: ShareCard) {
-  const stream = new Blob([JSON.stringify(card)]).stream().pipeThrough(new CompressionStream("deflate-raw"))
-  const bytes = new Uint8Array(await new Response(stream).arrayBuffer())
-  return btoa(String.fromCharCode(...bytes))
-    .replaceAll("+", "-")
-    .replaceAll("/", "_")
-    .replace(/=+$/, "")
-}
-
-export async function unpackCard(packed: string) {
-  const binary = atob(packed.replaceAll("-", "+").replaceAll("_", "/"))
-  const bytes = Uint8Array.from(binary, (char) => char.charCodeAt(0))
-  const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream("deflate-raw"))
-  const card = JSON.parse(await new Response(stream).text()) as ShareCard
-  // The card draws its own words in its language, so one it can't read is drawn in English.
-  return { ...card, locale: parseLocale(card.locale) ?? "en" } satisfies ShareCard
 }

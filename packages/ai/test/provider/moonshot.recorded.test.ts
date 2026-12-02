@@ -1,10 +1,11 @@
 import { expect } from "bun:test"
 import { Effect } from "effect"
-import { ai, LLMEvent, type LLMResponse, Message, ToolDefinition } from "../../src/effect.js"
+import { ai, LLMEvent, Message, ToolDefinition } from "../../src/effect.js"
+import { type LLMResponse } from "../../src/schema/index.js"
 import { Moonshot } from "../../src/providers.js"
-import { LLMClient } from "../../src/route.js"
 import { compileRequest } from "../../src/route/client.js"
 import { recordedTests } from "../recorded-test.js"
+import { generateResponse } from "../lib/response.js"
 
 const apiKey = process.env.MOONSHOT_API_KEY ?? process.env.MOONSHOTAI_API_KEY ?? "fixture"
 const requires = [process.env.MOONSHOT_API_KEY ? "MOONSHOT_API_KEY" : "MOONSHOTAI_API_KEY"]
@@ -37,7 +38,7 @@ for (const api of ["chat", "messages", "responses"] as const) {
                   : { reasoning: { effort } },
             )
           }
-          const response = yield* LLMClient.generate(request)
+          const response = yield* generateResponse(request)
           expect(response.text.replaceAll(",", "")).toContain("37887")
           expect(response.reasoning.length).toBeGreaterThan(0)
           expect(response.finish.reason).toBe("stop")
@@ -65,7 +66,7 @@ for (const item of [
     },
     () =>
       Effect.gen(function* () {
-        const response = yield* LLMClient.generate(
+        const response = yield* generateResponse(
           ai.request({
             model: Moonshot.configure({ apiKey, providerOptions: { thinking: item.thinking } }).chat(item.model),
             prompt: "What is 173 multiplied by 219? Reply with only the final integer.",
@@ -113,7 +114,7 @@ for (const item of [
           tools: [weather],
           maxTokens: 4096,
         })
-        const first = yield* LLMClient.generate(request)
+        const first = yield* generateResponse(request)
         expect(first.finish.reason).toBe("tool-calls")
         expect(first.toolCalls).toMatchObject([{ name: "get_weather", input: { city: "Paris" } }])
         expect(first.reasoning.length).toBeGreaterThan(0)
@@ -161,13 +162,13 @@ for (const item of [
               }),
             ]),
           )
-        const second = yield* LLMClient.generate(continuation)
+        const second = yield* generateResponse(continuation)
         expect(second.text).toContain("Paris")
         expect(second.text.toLowerCase()).toContain("sunny")
         expect(second.toolCalls).toHaveLength(0)
         expect(second.finish.reason).toBe("stop")
         expectUsage(second)
-        const third = yield* LLMClient.generate({
+        const third = yield* generateResponse({
           ...continuation,
           messages: [
             ...continuation.messages,

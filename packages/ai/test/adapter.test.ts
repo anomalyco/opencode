@@ -1,9 +1,9 @@
 import { describe, expect, test } from "bun:test"
 import { Effect, Schema, Stream } from "effect"
-import { ai, LLMResponse } from "../src/effect.js"
+import { ai } from "../src/effect.js"
 import { Route, Endpoint, LLMClient, Protocol, type Framing } from "../src/route.js"
 import { compileRequest } from "../src/route/client.js"
-import { LanguageModel } from "../src/schema/index.js"
+import { LanguageModel, LLMResponse } from "../src/schema/index.js"
 import { testEffect } from "./lib/effect.js"
 import { dynamicResponse } from "./lib/http.js"
 
@@ -120,8 +120,7 @@ describe("llm route", () => {
       expect(events.map((event) => event.type)).toEqual(["text-delta", "finish"])
       expect(reduced).toBeDefined()
       if (!reduced) throw new Error("stream reducer did not produce a completed response")
-      expect(response.events).toEqual(events)
-      expect(response.message).toEqual(reduced.message)
+      expect(response.message.content).toEqual(reduced.message.content)
       expect(response.usage).toEqual(reduced.usage)
       expect(response.finish).toEqual(reduced.finish)
       expect(response.message.content).toEqual([{ type: "text", text: 'echo:{"body":"hello"}' }])

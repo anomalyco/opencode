@@ -1,10 +1,11 @@
 import { expect } from "bun:test"
 import { Effect } from "effect"
-import { ai, LLMEvent, type LLMResponse, Message, ToolDefinition } from "../../src/effect.js"
+import { ai, LLMEvent, Message, ToolDefinition } from "../../src/effect.js"
+import { type LLMResponse } from "../../src/schema/index.js"
 import { ZAI } from "../../src/providers.js"
-import { LLMClient } from "../../src/route.js"
 import { compileRequest } from "../../src/route/client.js"
 import { recordedTests } from "../recorded-test.js"
+import { generateResponse } from "../lib/response.js"
 
 const apiKey = process.env.ZAI_API_KEY ?? "fixture"
 const recorded = recordedTests({ prefix: "zai-chat", provider: "zai", protocol: "zai-chat", requires: ["ZAI_API_KEY"] })
@@ -33,7 +34,7 @@ for (const effort of [undefined, "low", "high", "max"] as const) {
         const compiled = yield* compileRequest(request)
         expect(compiled.body.thinking).toBeUndefined()
         expect(compiled.body.reasoning_effort).toBe(effort)
-        const response = yield* LLMClient.generate(request)
+        const response = yield* generateResponse(request)
         expect(response.text.replaceAll(",", "")).toContain("37887")
         expect(response.reasoning.length).toBeGreaterThan(0)
         expect(response.finish.reason).toBe("stop")
@@ -58,7 +59,7 @@ recorded.effect.with(
         tools: [weather],
         maxTokens: 4096,
       })
-      const first = yield* LLMClient.generate(request)
+      const first = yield* generateResponse(request)
       expect(first.toolCalls).toMatchObject([{ name: "get_weather", input: { city: "Paris" } }])
       expect(first.finish.reason).toBe("tool-calls")
       expect(first.reasoning.length).toBeGreaterThan(0)
@@ -78,7 +79,7 @@ recorded.effect.with(
       expect(compiled.body.messages).toEqual(
         expect.arrayContaining([expect.objectContaining({ role: "assistant", reasoning_content: first.reasoning })]),
       )
-      const second = yield* LLMClient.generate(continuation)
+      const second = yield* generateResponse(continuation)
       expect(second.text.toLowerCase()).toContain("sunny")
       expect(second.toolCalls).toHaveLength(0)
       expect(second.finish.reason).toBe("stop")
@@ -99,7 +100,7 @@ recorded.effect.with(
           ),
         ),
       )
-      const third = yield* LLMClient.generate(followUp)
+      const third = yield* generateResponse(followUp)
       expect(third.text).toContain("18")
       expect(third.toolCalls).toHaveLength(0)
       expect(third.finish.reason).toBe("stop")

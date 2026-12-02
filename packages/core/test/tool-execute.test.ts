@@ -603,7 +603,7 @@ describe("execute output", () => {
 
   test("a program that only warns shows just its warnings", async () => {
     expect(await run('const rejected = Promise.reject(new Error("boom"))')).toBe(
-      "Warnings:\n- [ExecutionFailure] Unhandled rejection from an un-awaited promise: Error: boom",
+      "Warnings:\n- [ExecutionFailure] Unhandled rejection from an un-awaited promise: Error: boom\n    at <program>:1:33",
     )
   })
 

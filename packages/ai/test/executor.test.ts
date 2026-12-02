@@ -16,6 +16,7 @@ import { dynamicResponse, fixedResponse, handlerLayer, systemError, truncatedStr
 import { deltaChunk } from "./lib/openai-chunks.js"
 import { sseEvents, sseRaw } from "./lib/sse.js"
 import { it } from "./lib/effect.js"
+import { generateResponse } from "./lib/response.js"
 
 const request = HttpClientRequest.post("https://provider.test/v1/chat?api_key=secret&key=secret&debug=1").pipe(
   HttpClientRequest.setHeaders(Headers.fromInput({ authorization: "Bearer secret", "x-safe": "visible" })),
@@ -1045,7 +1046,7 @@ describe("WebSocket channel execution", () => {
 
   it.effect("uses HTTP when no per-call WebSocket executor is provided", () =>
     Effect.gen(function* () {
-      const response = yield* LLMClient.generate(request).pipe(Effect.provide(fixedResponse(sseEvents(...frames))))
+      const response = yield* generateResponse(request).pipe(Effect.provide(fixedResponse(sseEvents(...frames))))
 
       expect(response.text).toBe("Hi")
     }),
@@ -1062,7 +1063,7 @@ describe("WebSocket channel execution", () => {
           }),
       })
 
-      const response = yield* LLMClient.generate(request, {
+      const response = yield* generateResponse(request, {
         webSocket: executor(Stream.fromArray(frames)),
       }).pipe(Effect.provide(fixedResponse("")))
       expect(response.text).toBe("Hi")

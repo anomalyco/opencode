@@ -918,7 +918,9 @@ export function SessionCompactionMessage(props: { message: SessionMessageCompact
       }
     >
       <div data-component="session-compaction-message">
-        <CompactionDivider label={i18n.t("ui.messagePart.compaction.started")} />
+        <Show when={props.message.status !== "failed"}>
+          <CompactionDivider label={i18n.t("ui.messagePart.compaction.started")} />
+        </Show>
         <Show when={summary().trim()}>
           <div data-component="text-part" data-timeline-part-id={props.message.id}>
             <div data-slot="text-part-body">

@@ -1,13 +1,15 @@
 import { expect } from "bun:test"
 import { ConfigProvider, Effect } from "effect"
 import { Headers } from "effect/http"
-import { ai, Auth, LLMClient, Message } from "../../src/effect.js"
+import { ai, LLMClient, Message } from "../../src/effect.js"
+import { Auth } from "../../src/route.js"
 import { OpenAI, Venice } from "../../src/providers.js"
 import { compileRequest } from "../../src/route/client.js"
 import { Endpoint } from "../../src/route/endpoint.js"
 import { it } from "../lib/effect.js"
 import { fixedResponse } from "../lib/http.js"
 import { sseEvents } from "../lib/sse.js"
+import { generateResponse } from "../lib/response.js"
 
 const model = Venice.configure({ apiKey: "fixture" }).chat("fixture-model")
 const frame = (delta: Record<string, unknown>, finish_reason: string | null = null) => ({
@@ -115,7 +117,7 @@ it.effect("Venice hides encrypted trailers across every marker split while prese
     const marker = "__ENCRYPTED_REASONING__"
     for (const split of Array.from({ length: marker.length + 1 }, (_, index) => index)) {
       const raw = `Visible summary\n${marker}id=rs_123\nopaque-payload`
-      const response = yield* LLMClient.generate(ai.request({ model, prompt: "Hello" })).pipe(
+      const response = yield* generateResponse(ai.request({ model, prompt: "Hello" })).pipe(
         Effect.provide(
           fixedResponse(
             sseEvents(
@@ -169,7 +171,7 @@ it.effect("Venice hides encrypted trailers across every marker split while prese
 it.effect("Venice preserves opaque-only reasoning and does not eat an incomplete marker prefix", () =>
   Effect.gen(function* () {
     for (const scalar of ["__ENCRYPTED_REASONING__opaque", "normal _", "normal __ENCRYPTED_"]) {
-      const response = yield* LLMClient.generate(ai.request({ model, prompt: "Hello" })).pipe(
+      const response = yield* generateResponse(ai.request({ model, prompt: "Hello" })).pipe(
         Effect.provide(
           fixedResponse(sseEvents(frame({ reasoning_content: scalar }), frame({ content: "42" }, "stop"))),
         ),
@@ -193,13 +195,15 @@ it.effect("Venice encrypted trailers do not change the base OpenAI Chat protocol
         ),
       ),
     ),
-    Effect.tap((response) => Effect.sync(() => expect(response.reasoning).toBe("text __ENCRYPTED_REASONING__payload"))),
+    Effect.tap((response) =>
+      Effect.sync(() => expect(Message.reasoning(response.message)).toBe("text __ENCRYPTED_REASONING__payload")),
+    ),
   ),
 )
 
 it.effect("Venice keeps late Gemini signatures attached to the correct parallel call", () =>
   Effect.gen(function* () {
-    const response = yield* LLMClient.generate(ai.request({ model, prompt: "Lookup" })).pipe(
+    const response = yield* generateResponse(ai.request({ model, prompt: "Lookup" })).pipe(
       Effect.provide(
         fixedResponse(
           sseEvents(
@@ -234,7 +238,7 @@ it.effect("Venice keeps late Gemini signatures attached to the correct parallel 
 
 it.effect("Venice preserves message signatures even for identical answers and empty intervening messages", () =>
   Effect.gen(function* () {
-    const response = yield* LLMClient.generate(ai.request({ model, prompt: "Hello" })).pipe(
+    const response = yield* generateResponse(ai.request({ model, prompt: "Hello" })).pipe(
       Effect.provide(
         fixedResponse(
           sseEvents(frame({ content: "42" }), frame({ thought_signature: "second-signature" }), frame({}, "stop")),
@@ -260,7 +264,7 @@ it.effect("Venice preserves message signatures even for identical answers and em
 
 it.effect("Venice merges signed Claude reasoning without losing its final signature", () =>
   Effect.gen(function* () {
-    const response = yield* LLMClient.generate(ai.request({ model, prompt: "Hello" })).pipe(
+    const response = yield* generateResponse(ai.request({ model, prompt: "Hello" })).pipe(
       Effect.provide(
         fixedResponse(
           sseEvents(

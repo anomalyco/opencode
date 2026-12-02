@@ -1,9 +1,9 @@
 import { describe, expect } from "bun:test"
 import { Effect } from "effect"
 import { ai } from "../../src/effect.js"
-import { LLMClient } from "../../src/route.js"
 import { AmazonBedrock } from "../../src/providers.js"
 import { recordedTests } from "../recorded-test.js"
+import { generateResponse } from "../lib/response.js"
 
 const RECORDING_REGION = process.env.BEDROCK_RECORDING_REGION ?? "us-east-1"
 
@@ -28,7 +28,7 @@ describe("Bedrock Converse options recorded", () => {
     { tags: ["reasoning"] },
     () =>
       Effect.gen(function* () {
-        const response = yield* LLMClient.generate(
+        const response = yield* generateResponse(
           ai.request({
             model: bedrock("us.anthropic.claude-sonnet-4-6", {
               effort: "high",
@@ -50,7 +50,7 @@ describe("Bedrock Converse options recorded", () => {
 
   recorded.effect.with("sends gpt-oss reasoning effort with the priority tier", { tags: ["reasoning"] }, () =>
     Effect.gen(function* () {
-      const response = yield* LLMClient.generate(
+      const response = yield* generateResponse(
         ai.request({
           model: bedrock("openai.gpt-oss-120b-1:0", {
             effort: "low",
@@ -71,7 +71,7 @@ describe("Bedrock Converse options recorded", () => {
 
   recorded.effect.with("sends Nova 2 reasoning effort", { tags: ["reasoning"] }, () =>
     Effect.gen(function* () {
-      const response = yield* LLMClient.generate(
+      const response = yield* generateResponse(
         ai.request({
           model: bedrock("us.amazon.nova-2-lite-v1:0", { effort: "low" }),
           prompt: "What is 17*23? Reply with the number only.",
@@ -88,7 +88,7 @@ describe("Bedrock Converse options recorded", () => {
 
   recorded.effect("constrains Claude output to a JSON schema", () =>
     Effect.gen(function* () {
-      const response = yield* LLMClient.generate(
+      const response = yield* generateResponse(
         ai.request({
           model: bedrock("us.anthropic.claude-sonnet-4-6", {
             outputFormat: {

@@ -93,7 +93,7 @@ describe("TestLLM first-class client", () => {
       yield* gate.release
       expect(yield* Fiber.join(fiber)).toBe(compacted)
       const next = { ...request, messages: compacted.replacement }
-      expect((yield* LLMClient.generate(next)).text).toBe("continued")
+      expect(Message.text((yield* LLMClient.generate(next)).message)).toBe("continued")
       yield* client.serve((observed) => {
         expect(observed).toEqual(next)
         return compacted
@@ -116,7 +116,7 @@ describe("TestLLM first-class client", () => {
       client.stream(request)
       expect(yield* llm.requests()).toEqual([])
 
-      expect((yield* generate).text).toBe("hello")
+      expect(Message.text((yield* generate).message)).toBe("hello")
       expect(before).toEqual([])
       expect(yield* llm.requests()).toEqual([request])
       expect(yield* llm.requests()).not.toBe(yield* llm.requests())
@@ -134,19 +134,19 @@ describe("TestLLM first-class client", () => {
         return TestLLM.text(request.affinity ?? "default", "served")
       })
 
-      expect((yield* LLMClient.generate(request)).text).toBe("first")
-      expect((yield* LLMClient.generate(request)).text).toBe("second")
+      expect(Message.text((yield* LLMClient.generate(request)).message)).toBe("first")
+      expect(Message.text((yield* LLMClient.generate(request)).message)).toBe("second")
       expect(served).toEqual([])
       const selected = { ...request, affinity: "selected" }
-      expect((yield* LLMClient.generate(selected)).text).toBe("selected")
-      expect((yield* LLMClient.generate(request)).text).toBe("default")
+      expect(Message.text((yield* LLMClient.generate(selected)).message)).toBe("selected")
+      expect(Message.text((yield* LLMClient.generate(request)).message)).toBe("default")
       expect(served).toEqual([selected, request])
 
       yield* llm.push(TestLLM.text("queued again", "queued"))
       yield* llm.always(TestLLM.text("constant", "constant"))
-      expect((yield* LLMClient.generate(request)).text).toBe("queued again")
-      expect((yield* LLMClient.generate(request)).text).toBe("constant")
-      expect((yield* LLMClient.generate(request)).text).toBe("constant")
+      expect(Message.text((yield* LLMClient.generate(request)).message)).toBe("queued again")
+      expect(Message.text((yield* LLMClient.generate(request)).message)).toBe("constant")
+      expect(Message.text((yield* LLMClient.generate(request)).message)).toBe("constant")
       expect(served).toEqual([selected, request])
     }),
   )
@@ -164,7 +164,7 @@ describe("TestLLM first-class client", () => {
       })
       const generate = llm.generate(request)
       expect(yield* llm.requests()).toEqual([])
-      expect((yield* generate).text).toBe("original")
+      expect(Message.text((yield* generate).message)).toBe("original")
       expect(yield* llm.requests()).toEqual([{ ...request, affinity: "observation" }])
     }),
   )
@@ -195,8 +195,8 @@ describe("TestLLM first-class client", () => {
           .wait(1)
           .pipe(Effect.andThen(llm.generate(request)), Effect.forkChild({ startImmediately: true }))
 
-        expect((yield* llm.generate(request)).text).toBe("first")
-        expect((yield* Fiber.join(later)).text).toBe("second")
+        expect(Message.text((yield* llm.generate(request)).message)).toBe("first")
+        expect(Message.text((yield* Fiber.join(later)).message)).toBe("second")
         expect(yield* llm.requests()).toEqual([request, request])
       }),
     )
@@ -221,7 +221,7 @@ describe("TestLLM first-class client", () => {
       const llm = yield* TestLLM.Test
       expect(yield* llm.requests()).toEqual([])
       yield* llm.push(TestLLM.text("one", "answer"))
-      expect((yield* LLMClient.generate(request)).text).toBe("one")
+      expect(Message.text((yield* LLMClient.generate(request)).message)).toBe("one")
       return yield* llm.requests()
     }).pipe(Effect.provide(layer))
     return Effect.gen(function* () {
@@ -243,8 +243,8 @@ describe("TestLLM first-class client", () => {
       expect(first.pollUnsafe()).toBeUndefined()
       expect(second.pollUnsafe()).toBeUndefined()
       yield* gate.release
-      expect((yield* Fiber.join(first)).text).toBe("first")
-      expect((yield* Fiber.join(second)).text).toBe("second")
+      expect(Message.text((yield* Fiber.join(first)).message)).toBe("first")
+      expect(Message.text((yield* Fiber.join(second)).message)).toBe("second")
     }),
   )
 
@@ -295,7 +295,7 @@ describe("TestLLM first-class client", () => {
       yield* gate.started
       yield* Fiber.interrupt(run)
       yield* gate.release
-      expect((yield* llm.generate(request)).text).toBe("next")
+      expect(Message.text((yield* llm.generate(request)).message)).toBe("next")
       expect(yield* llm.requests()).toHaveLength(2)
     }),
   )
@@ -320,7 +320,7 @@ describe("TestLLM first-class client", () => {
       yield* tail.await
       expect(run.pollUnsafe()).toBeUndefined()
       yield* release.open
-      expect((yield* Fiber.join(run)).text).toBe("complete")
+      expect(Message.text((yield* Fiber.join(run)).message)).toBe("complete")
       yield* finalized.await
     }),
   )
@@ -345,7 +345,7 @@ describe("TestLLM first-class client", () => {
       expect(observed).toEqual(events)
       const generated = yield* llm.generate(request).pipe(Effect.flip)
       expect(generated.reason).toBe(failure.reason)
-      expect(generated.partial?.text).toBe("partial")
+      expect(generated.partial && Message.text(generated.partial.message)).toBe("partial")
 
       const defect = new Error("Broken fixture responder")
       yield* llm.serve(() => {
@@ -353,7 +353,7 @@ describe("TestLLM first-class client", () => {
       })
       expect(yield* llm.generate(request).pipe(Effect.catchDefect(Effect.succeed))).toBe(defect)
       yield* llm.push(TestLLM.text("recovered", "answer"))
-      expect((yield* llm.generate(request)).text).toBe("recovered")
+      expect(Message.text((yield* llm.generate(request)).message)).toBe("recovered")
     }),
   )
 

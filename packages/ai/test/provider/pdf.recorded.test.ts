@@ -1,11 +1,12 @@
 import { describe, expect } from "bun:test"
 import { Effect, Schema, Stream } from "effect"
-import { ai, type LanguageModel, LLMResponse, Media, Message, ToolDefinition } from "../../src/effect.js"
+import { ai, type LanguageModel, Media, Message, ToolDefinition } from "../../src/effect.js"
+import { LLMResponse } from "../../src/schema/index.js"
 import { AmazonBedrock, Anthropic, Google, OpenAI, XAI } from "../../src/providers.js"
-import { LLMClient } from "../../src/route.js"
 import { tool } from "../../src/tool.js"
 import { runTools } from "../lib/tool-runtime.js"
 import { recordedTests } from "../recorded-test.js"
+import { generateResponse } from "../lib/response.js"
 
 const CODE = "ORCHID-7391"
 const PDF =
@@ -124,7 +125,7 @@ describe("PDF recorded", () => {
       },
       Effect.gen(function* () {
         expectCode(
-          yield* LLMClient.generate(
+          yield* generateResponse(
             ai.request({
               model: target.model,
               cache: "none",
@@ -173,7 +174,7 @@ describe("PDF recorded", () => {
         }
 
         expectCode(
-          yield* LLMClient.generate(
+          yield* generateResponse(
             ai.request({
               model: target.model,
               system: "Read the PDF returned by the tool and follow the user's response format exactly.",

@@ -1,9 +1,10 @@
 import { expect } from "bun:test"
+import { LLMClient } from "../../src/route.js"
 import { Effect } from "effect"
 import { ai, LLMEvent, Media, Message, ToolDefinition } from "../../src/effect.js"
 import { ZAI } from "../../src/providers.js"
-import { LLMClient } from "../../src/route.js"
 import { recordedTests } from "../recorded-test.js"
+import { generateResponse } from "../lib/response.js"
 
 const apiKey = process.env.ZAI_API_KEY ?? "fixture"
 const recorded = recordedTests({ prefix: "zai-chat", provider: "zai", protocol: "zai-chat", requires: ["ZAI_API_KEY"] })
@@ -34,7 +35,7 @@ for (const modelID of ["glm-4.7", "glm-5.2"]) {
       { tags: ["text", "thinking", "usage"] },
       () =>
         Effect.gen(function* () {
-          const response = yield* LLMClient.generate(
+          const response = yield* generateResponse(
             ai.request({
               model: ZAI.configure({ apiKey, providerOptions: { thinking: { type, clear_thinking: true } } }).chat(
                 modelID,
@@ -60,7 +61,7 @@ for (const effort of ["none", "minimal", "low", "medium", "high", "xhigh", "max"
     { tags: ["text", "effort", "usage"] },
     () =>
       Effect.gen(function* () {
-        const response = yield* LLMClient.generate(
+        const response = yield* generateResponse(
           ai.request({
             model: ZAI.configure({ apiKey, providerOptions: { reasoningEffort: effort } }).chat("glm-5.2"),
             prompt: "What is 173 multiplied by 219? Reply with only the final integer.",
@@ -86,7 +87,7 @@ recorded.effect.with(
       const bytes = yield* Effect.promise(() =>
         Bun.file(new URL("../fixtures/media/restroom.png", import.meta.url)).bytes(),
       )
-      const response = yield* LLMClient.generate(
+      const response = yield* generateResponse(
         ai.request({
           model: ZAI.configure({ apiKey, providerOptions: { reasoningEffort: "low" } }).chat("glm-5.3-flash"),
           messages: [
@@ -110,7 +111,7 @@ recorded.effect.with(
   { tags: ["structured-output"] },
   () =>
     Effect.gen(function* () {
-      const response = yield* LLMClient.generate(
+      const response = yield* generateResponse(
         ai.request({
           model: ZAI.configure({
             apiKey,
@@ -131,7 +132,7 @@ recorded.effect.with(
   { tags: ["tool", "legacy"] },
   () =>
     Effect.gen(function* () {
-      const response = yield* LLMClient.generate(
+      const response = yield* generateResponse(
         ai.request({
           model: ZAI.configure({ apiKey }).chat("glm-4.5"),
           prompt: "Use get_weather to look up the current weather in Paris.",

@@ -291,7 +291,7 @@ describe("native OpenAI-compatible providers", () => {
             ),
           ),
           Effect.provide(ConfigProvider.layer(ConfigProvider.fromEnv({ env: scenario.env }))),
-          Effect.tap((response) => Effect.sync(() => expect(response.text).toBe("Hello"))),
+          Effect.tap((response) => Effect.sync(() => expect(Message.text(response.message)).toBe("Hello"))),
         ),
       )
     }),

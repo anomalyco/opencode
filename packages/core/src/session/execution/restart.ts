@@ -2,9 +2,9 @@ export * as SessionRestart from "./restart.js"
 
 import { Cause, Context, Effect, Layer, Option, Schema } from "effect"
 import { isReadonlyArrayNonEmpty } from "effect/Array"
+import { eq } from "drizzle-orm"
 import { makeGlobalNode } from "@opencode/util/effect/app-node"
 import { ID } from "@opencode/schema/shell"
-import { FSUtil } from "@opencode/util/fs-util"
 import { BlobStore } from "../../blob-store.js"
 import { Bus } from "../../bus.js"
 import { Database } from "../../database/database.js"
@@ -24,6 +24,7 @@ import { SessionExecution } from "../execution.js"
 import { SessionHistory } from "../history.js"
 import { SessionSchema } from "../schema.js"
 import { SessionStore } from "../store.js"
+import { SessionInboxTable } from "../sql.js"
 import { ShellResult } from "../../shell/result.js"
 import { SubagentCompletion } from "../subagent-completion.js"
 import { SubagentJob } from "../subagent-job.js"
@@ -110,7 +111,7 @@ export const layer = (options?: Options) =>
           yield* bus.publish(
             SessionEvent.Execution.Failed,
             { sessionID, error: RESUME_EXHAUSTED },
-            { commit: () => store.release(sessionID) },
+            { commit: (seq) => store.release(sessionID, seq) },
           )
           return false
         }
@@ -235,7 +236,6 @@ export const layer = (options?: Options) =>
           ? yield* Effect.all([
               Effect.serviceOption(VideoGeneration.Service),
               Effect.serviceOption(BlobStore.Service),
-              Effect.serviceOption(FSUtil.Service),
               Effect.serviceOption(Environment.Service),
             ]).pipe(
               Effect.map((found) => Option.all(found)),
@@ -244,13 +244,12 @@ export const layer = (options?: Options) =>
             )
           : Option.none()
         if (Option.isNone(services)) return yield* recoverToolJob(background, recovery)
-        const [videos, blobs, fs, environment] = services.value
+        const [videos, blobs, environment] = services.value
         yield* VideoGenerateTool.track({
           jobs,
           sessions: notices,
           videos,
           blobs,
-          fs,
           files: environment.files,
           scope,
           notificationID: background.notificationID,
@@ -451,7 +450,13 @@ export const layer = (options?: Options) =>
             [...(yield* store.listSuspended()), ...children].filter((sessionID) => !active.has(sessionID)),
           )
           const state = { defer: true }
-          const wakes = new Set<SessionSchema.ID>()
+          const marked = yield* db
+            .selectDistinct({ sessionID: SessionInboxTable.session_id })
+            .from(SessionInboxTable)
+            .where(eq(SessionInboxTable.wake_on_restart, true))
+            .all()
+            .pipe(Effect.orDie)
+          const wakes = new Set(marked.map((row) => row.sessionID).filter((id) => !suspended.has(id)))
           yield* Effect.addFinalizer(() =>
             Effect.gen(function* () {
               state.defer = false

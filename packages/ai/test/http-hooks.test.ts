@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import { Effect, Layer } from "effect"
 import { HttpClientRequest, HttpClientResponse } from "effect/http"
-import { AI, AIError, LLMEvent, Media, type FetchMiddleware } from "../src/index.js"
+import { AI, AIError, LLMEvent, Media, Message, type FetchMiddleware } from "../src/index.js"
 import { RequestExecutor } from "../src/route.js"
 import { AssemblyAI, OpenAI, XAI } from "../src/providers.js"
 import { handlerLayer } from "./lib/http.js"
@@ -26,6 +26,8 @@ type Call = (ai: Client, middleware: FetchMiddleware) => Promise<unknown> | Asyn
 
 const providerCalls: Record<string, Call> = {
   generate: (ai, middleware) => ai.generate(chat, { middleware }),
+  text: (ai, middleware) => ai.text(chat, { middleware }),
+  object: (ai, middleware) => ai.object({ ...chat, schema: { type: "object" } }, { middleware }),
   stream: (ai, middleware) => ai.stream(chat, { middleware }),
   loop: (ai, middleware) => ai.loop(chat, { middleware }),
   compact: (ai, middleware) =>
@@ -156,7 +158,7 @@ describe("fetch middleware", () => {
     await ai.dispose()
     expect(headers).toEqual(["user-1"])
     expect(seen).toEqual(["200 req_1"])
-    expect(response.text).toBe("Hello world")
+    expect(Message.text(response.message)).toBe("Hello world")
   })
 
   test("streams the response body through without buffering it", async () => {

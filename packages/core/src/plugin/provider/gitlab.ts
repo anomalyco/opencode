@@ -223,7 +223,11 @@ export const GitLabPlugin = define({
                 if (error) {
                   response
                     .writeHead(400, { "Content-Type": "text/html" })
-                    .end(OauthCallbackPage.error(error, { provider: "GitLab" }))
+                    .end(
+                      url.searchParams.get("state") === state && url.searchParams.get("error") === "access_denied"
+                        ? OauthCallbackPage.cancelled({ provider: "GitLab" })
+                        : OauthCallbackPage.error(error, { provider: "GitLab" }),
+                    )
                   Deferred.doneUnsafe(callback, Exit.fail(new Error(error)))
                   return
                 }

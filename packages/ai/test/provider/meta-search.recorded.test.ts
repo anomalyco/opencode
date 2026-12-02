@@ -2,9 +2,9 @@ import { expect } from "bun:test"
 import { Effect } from "effect"
 import { ai, LLMEvent, Message } from "../../src/effect.js"
 import { Meta } from "../../src/providers/meta.js"
-import { LLMClient } from "../../src/route.js"
 import { compileRequest } from "../../src/route/client.js"
 import { recordedTests } from "../recorded-test.js"
+import { generateResponse } from "../lib/response.js"
 
 const meta = Meta.configure({ apiKey: process.env.META_API_KEY ?? "fixture" })
 const recorded = recordedTests({
@@ -36,7 +36,7 @@ for (const api of ["responses", "messages"] as const) {
         expect(compiled.body.tools).toEqual([
           api === "responses" ? { type: "web_search" } : { type: "web_search", name: "web_search" },
         ])
-        const first = yield* LLMClient.generate(request)
+        const first = yield* generateResponse(request)
         expect(first.text.toLowerCase()).toContain("armstrong")
         expect(
           first.events.some(
@@ -88,7 +88,7 @@ for (const api of ["responses", "messages"] as const) {
           expect(replay.body.messages[1].content).toEqual(
             expect.arrayContaining([expect.objectContaining({ type: "server_tool_use", name: "web_search" })]),
           )
-        const second = yield* LLMClient.generate(next)
+        const second = yield* generateResponse(next)
         expect(second.text.toLowerCase()).toContain("armstrong")
         expect(second.finish.reason).toBe("stop")
       }),

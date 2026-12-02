@@ -7,14 +7,16 @@ extraction, and realtime voice are [experimental](#experimental).
 and `ai.write` load `node:fs/promises` on first use, so no Effect `FileSystem` is needed:
 
 ```ts
-import { ai } from "@opencode/ai"
+import { ai, Message } from "@opencode/ai"
 import { OpenAI } from "@opencode/ai/providers"
 
 const openai = OpenAI.configure({ apiKey: process.env.OPENAI_API_KEY })
 
 const input = { model: openai.responses("gpt-4o-mini"), prompt: "Say hello." }
-const response = await ai.generate(input)
-console.log(response.text)
+console.log(await ai.text(input)) // just the answer's text
+const response = await ai.generate(input) // { message, usage?, finish }
+console.log(Message.text(response.message), response.usage?.totalTokens, response.finish.reason)
+// also Message.reasoning(response.message), Message.toolCalls(response.message)
 const generated = await ai.image.generate({ model: openai.image("gpt-image-2"), prompt: "A lighthouse" })
 await ai.write(generated.images[0], "./lighthouse.png") // also ai.file(path), ai.bytes(asset), ai.base64(asset), ai.materialize(asset)
 for await (const event of ai.stream(ai.request(input))) {
@@ -27,7 +29,7 @@ The Effect API lives at `@opencode/ai/effect`. Its `ai` has the same namespaces 
 
 ```ts
 import { Effect } from "effect"
-import { ai, AI } from "@opencode/ai/effect"
+import { ai, AI, Message } from "@opencode/ai/effect"
 import { OpenAI } from "@opencode/ai/providers"
 
 const openai = OpenAI.configure({ apiKey: process.env.OPENAI_API_KEY })
@@ -39,7 +41,7 @@ const program = Effect.gen(function* () {
     prompt: "Say hello in one short sentence.",
     maxTokens: 40,
   })
-  console.log(response.text)
+  console.log(Message.text(response.message))
 })
 
 // Every client plus the HTTP request executor; `AI.layerWith(executor)` swaps the executor.
@@ -58,11 +60,14 @@ tools. Events from every step arrive on one stream, with a `tool-result` after e
 it fails). Only `loop` emits step events: each step starts with `step-start` and ends with `step-finish`, which
 carries that step's reason and usage; one `finish` ends the loop, carrying the final step's reason
 and the usage summed across steps. `until` is checked
-after each step that has tool calls, with every step's `LLMResponse`; returning `true` ends the loop without running
+after each step that has tool calls, with every step's response (`{ message, usage?, finish }`); returning `true` ends the loop without running
 them. Tools are an array, sent in the order given so the provider can reuse its cached prompt prefix. Each tool has a
 `name`, and two tools with the same name fail the request. Tool arguments that are not valid JSON go back to the model
 as an error result so it can retry. A step that hits the output token limit ends the loop without running its tool
-calls, which may be cut off. A forced `toolChoice` applies to the first step only; later steps use `auto`. `tool` takes
+calls, which may be cut off. `toolChoice` takes a mode (`"auto"`, `"none"` or `"required"`) or
+`{ type: "tool", name: "weather" }` to force one of the request's tools; a string is always a mode. With `tool(...)`
+values the name is checked at compile time, and a name that none of the request's tools has fails before sending. A
+forced `toolChoice` applies to the first step only; later steps use `auto`. `tool` takes
 a plain `async` execute; a throw or rejection goes back to the model as an error result, and `signal` aborts when the
 loop is interrupted.
 `input` is an Effect Schema or a [Standard Schema](https://standardschema.dev) (Zod, Valibot, ArkType, ...) that
@@ -113,14 +118,14 @@ const weather = tool({
 The terminal `finish` carries the final assistant `message`, `usage`, and why the model stopped: `reason` (`stop`,
 `length`, `tool-calls`, `content-filter`, `error` or `unknown`), an optional human-readable `detail` such as why a
 content filter blocked the response, and the provider's `raw` finish reason. To skip the events, `ai.collect` folds a
-stream from `stream` or `loop` into one result: `text` of the final step, `steps` (one `LLMResponse` per call),
+stream from `stream` or `loop` into one result: the final step's `message`, `steps` (one `{ message, usage?, finish }` per call),
 `messages` (each step's assistant message and its tool results, ready to append to the next request), the total
 `usage`, `finish` (`{ reason, detail?, raw? }`), and `object` with `schema`.
 
 ```ts
 const result = await ai.collect(ai.loop({ model, prompt: "Summarize package.json.", tools: { read_file } }))
 // Effect: const result = yield* ai.collect(ai.loop({ ... }))
-console.log(result.text, result.usage?.totalTokens)
+console.log(Message.text(result.message), result.usage?.totalTokens)
 ```
 
 ### Freeform tools
@@ -147,11 +152,15 @@ history works with or without `freeform`.
 
 ### Structured output
 
-Pass `schema` to `generate`, `stream` or `loop`. The model must answer through a hidden tool call, decoded into
-`object` (typed from an Effect Schema, or an unvalidated `unknown` for a raw JSON Schema object):
+Pass `schema` to `object`, `generate`, `stream` or `loop`. The model must answer through a hidden tool call, decoded
+into `object` (typed from an Effect Schema, or an unvalidated `unknown` for a raw JSON Schema object). In the returned
+`message` the hidden call becomes a text part holding the answer's JSON, as a native JSON mode would have written it,
+so the message can go straight into the history and later turns can refer to the answer:
 
 ```ts
-const res = await ai.generate({ model, prompt: "Pick a city.", schema: Schema.Struct({ city: Schema.String }) })
+const City = Schema.Struct({ city: Schema.String })
+const city = await ai.object({ model, prompt: "Pick a city.", schema: City }) // just the value
+const res = await ai.generate({ model, prompt: "Pick a city.", schema: City }) // also message, usage and finish
 res.object.city
 ```
 
@@ -170,9 +179,18 @@ try {
   if (!(error instanceof AIError)) throw error
   error.status // HTTP status, when the failure came from a response
   error.code // provider error code such as "model_not_found", when known
-  error.isRetryable // whether sending the same request again may succeed
   error.retryAfterMs // delay the provider asked for, when known
 }
+```
+
+`isRetryable` and `isContextOverflow` take any failure and say whether it is an `AIError` worth sending again, or one the
+provider rejected because the request is longer than the model's context window:
+
+```ts
+import { isContextOverflow, isRetryable } from "@opencode/ai"
+
+isContextOverflow(error) // compact the conversation, then send it again
+isRetryable(error) // send the same request again, after error.retryAfterMs when set
 ```
 
 ### Raw provider events
@@ -312,7 +330,7 @@ call that returned it (`asset.middleware`), so it downloads the same way later. 
 select the same API, and `responses` selects its Responses API; credentials default to `VENICE_API_KEY`.
 
 ```ts
-import { ai } from "@opencode/ai/effect"
+import { ai, Message } from "@opencode/ai/effect"
 import { Venice } from "@opencode/ai/providers"
 import { Effect } from "effect"
 
@@ -325,7 +343,7 @@ const program = Effect.gen(function* () {
       veniceParameters: { includeVeniceSystemPrompt: false },
     },
   })
-  console.log(response.text)
+  console.log(Message.text(response.message))
 })
 ```
 
@@ -333,7 +351,7 @@ Effort lowers to `reasoning.effort`; `reasoning.enabled` and `reasoning.summary`
 Supported effort levels and toggles depend on the selected model. Omitted controls preserve its defaults.
 Venice's added system prompt is disabled by default, matching the previous OpenCode Venice SDK behavior.
 
-Replay complete `response.message` values to retain signed/encrypted reasoning and Gemini thought
+Replay complete assistant messages to retain signed/encrypted reasoning and Gemini thought
 signatures, including per-tool signatures. Venice's encrypted scalar trailers are excluded from visible
 reasoning but retained in provider metadata for replay. Cache affinity uses `affinity`, and cache-write
 usage reads Venice's `cache_creation_input_tokens` field.
@@ -554,7 +572,7 @@ shared host; the entry above follows the base URL table. Dedicated hosts can be 
 
 - **Chat:** `reasoningEffort` → `reasoning_effort`, `enableThinking` → `enable_thinking`,
   `thinkingBudget` → `thinking_budget`, and `preserveThinking` → `preserve_thinking`.
-  Replay complete `response.message` values to retain `reasoning_content` separately from answer text.
+  Replay complete assistant messages to retain `reasoning_content` separately from answer text.
   Qwen 3.8 defaults to preserving thinking; older models have different defaults.
   Additional options include `toolStream`, `parallelToolCalls`, `repetitionPenalty`, `responseFormat`,
   `enableSearch`, and native `searchOptions`. `topK` lowers to `top_k`.
@@ -629,7 +647,7 @@ Options retain the selected API's native semantics:
 - Chat `reasoningEffort` lowers to `reasoning_effort`; Responses lowers it to `reasoning.effort`.
   Messages `effort` lowers to `output_config.effort`. Omission preserves provider defaults.
 - Chat `thinking` passes `type` and `clear_thinking` through unchanged. Set
-  `clear_thinking: false` and replay complete `response.message` values to preserve reasoning
+  `clear_thinking: false` and replay complete assistant messages to preserve reasoning
   across user messages and tool loops. The standard API defaults to clearing historical thinking;
   Coding Plan documents preservation by default.
 - Messages accepts `thinking: { type: "enabled" | "adaptive" | "disabled" }` without requiring
@@ -699,7 +717,7 @@ Omitting options preserves the model's defaults. K3 uses effort rather than the 
 parameter. Known effort values have autocomplete while future strings remain accepted.
 For K2.6, `thinking.keep: "all"` enables preservation of reasoning across user messages.
 K3 and both K2.7 Code variants always preserve reasoning. Continue with the returned
-`response.message` and matching tool results so reasoning content and any Messages signatures are retained.
+assistant message and matching tool results so reasoning content and any Messages signatures are retained.
 Leave sampling options such as `temperature` unset to use these models' fixed defaults.
 
 The recorded suite covers all three K3 APIs, default and explicit efforts, K2.6 thinking modes,
@@ -718,7 +736,7 @@ MiniMax defaults to its Messages API and reads `MINIMAX_API_KEY` when `apiKey` i
 
 ```ts
 import { Effect } from "effect"
-import { ai, AI } from "@opencode/ai/effect"
+import { ai, AI, Message } from "@opencode/ai/effect"
 import { MiniMax } from "@opencode/ai/providers"
 
 const minimax = MiniMax.configure({ apiKey: process.env.MINIMAX_API_KEY })
@@ -730,7 +748,7 @@ const request = ai.request({
 })
 
 const response = await Effect.runPromise(ai.generate(request).pipe(Effect.provide(AI.fetchLayer)))
-console.log(response.text)
+console.log(Message.text(response.message))
 ```
 
 Select `minimax.chat("MiniMax-M3")` or `minimax.responses("MiniMax-M3")` for MiniMax's native Chat Completions
@@ -745,7 +763,7 @@ and Responses APIs. The matching package entrypoints are `@opencode/ai/providers
   `"medium"`, and `"high"` enable reasoning without changing its depth.
 
 M2.x models always think, even when a disabling option is supplied. For tool continuations, retain the complete
-`response.message` in history before adding `Message.tool(...)` results; this preserves reasoning and any signatures.
+assistant message in history before adding `Message.tool(...)` results; this preserves reasoning and any signatures.
 
 The default API bases are `https://api.minimax.io/anthropic/v1` for Messages and `https://api.minimax.io/v1` for
 Chat, Responses and Images. `configure({ baseURL })` replaces the selected API's base, including its version prefix;
@@ -777,14 +795,14 @@ the Anthropic-compatible Messages API. All use `https://api.meta.ai/v1`. The pac
 default. Muse Spark always reasons and rejects `none`. The output-token budget includes private reasoning.
 
 Responses defaults to `store: false` and `include: ["reasoning.encrypted_content"]`. Preserve
-`response.message` along with matching `Message.tool(...)` results in subsequent requests to replay
+the assistant message along with matching `Message.tool(...)` results in subsequent requests to replay
 reasoning through tool loops. Optional `reasoningSummary: "auto"` requests a readable summary.
 For server-managed history, override `store: true, include: []` and send the response ID through
 `http: { body: { previous_response_id: responseID } }` with only the new input.
 Chat Completions redacts private reasoning and cannot carry it between calls.
 Responses and Chat support only `toolChoice: "auto"` (the default). Messages also accepts `"none"`;
 its documented forced `"any"` choice currently returns HTTP 400. Messages defaults to adaptive thinking
-with `display: "omitted"`, preserving encrypted `redacted_thinking` in `response.message`. Use
+with `display: "omitted"`, preserving encrypted `redacted_thinking` in the assistant message. Use
 `providerOptions: { effort: "low" }` for depth or `thinking: { type: "enabled", budgetTokens: 1024 }`
 for budget compatibility (with `maxTokens > 1024`).
 
@@ -792,7 +810,7 @@ Add `tools: [Meta.webSearch()]` to a Spark Responses or Messages request for hos
 Responses exposes hosted results and URL citations in text-part `providerMetadata.meta.annotations`.
 To include search result lists, set `include: ["reasoning.encrypted_content", "web_search_call.results"]`.
 Messages exposes hosted search calls; the recorded Messages API stream does not supply structured
-citations or separate result blocks. Retain `response.message` for either API's continuation.
+citations or separate result blocks. Retain the assistant message for either API's continuation.
 
 Use `ai.image.generate` for one-off generation or editing:
 
@@ -818,7 +836,7 @@ The default image format is WEBP; `outputFormat` also accepts PNG/JPEG and `resp
 returns a signed URL. `aspect` lowers to Meta's `size`, which is only an aspect-ratio hint: Meta renders about 2.5
 megapixels whatever you ask, so `resolution` is ignored. For conversational images, select
 `meta.responses("muse-image-1.0")` with `tools: [Meta.imageGeneration({ reasoningStrength: "low" })]`.
-Generated images are provider-executed tool results with file content. Retain `response.message` to
+Generated images are provider-executed tool results with file content. Retain the assistant message to
 replay the signed image handle on the next request. Muse Image accepts only the `image_generation` tool.
 
 Meta Responses is explicitly HTTP/SSE-only and does not use WebSockets, even when a caller supplies
@@ -1086,7 +1104,7 @@ const program = Effect.gen(function* () {
 })
 ```
 
-The hosted result is represented as a provider-executed tool call and a tool result whose content carries the generated image as a file. Gemini image-capable models instead emit a first-class `media` `LLMEvent` for inline image output (`response.message` then carries a `media` part). Retaining `response.message` preserves the generated image for continuation on both routes.
+The hosted result is represented as a provider-executed tool call and a tool result whose content carries the generated image as a file. Gemini image-capable models instead emit a first-class `media` `LLMEvent` for inline image output (the assistant message then carries a `media` part). Retaining the assistant message preserves the generated image for continuation on both routes.
 
 ### Image jobs
 
@@ -1139,7 +1157,7 @@ const program = Effect.gen(function* () {
   status.progress // 0..1, only when the provider reports it
 
   const response = yield* ai.video.result(model, job.id)
-  yield* Media.write(response.video, "./kitten.mp4") // streams the download to disk
+  yield* Media.write(response.videos[0], "./kitten.mp4") // streams the download to disk
 })
 ```
 
@@ -1214,7 +1232,7 @@ import { ai } from "@opencode/ai"
 
 const job = await ai.video.start({ model, prompt })
 const status = await ai.video.status(model, job.id)
-if (status.status === "completed") await ai.write((await ai.video.result(model, job.id)).video, "./kite.mp4")
+if (status.status === "completed") await ai.write((await ai.video.result(model, job.id)).videos[0], "./kite.mp4")
 ```
 
 ## Public API
@@ -1588,7 +1606,7 @@ const continued = Effect.gen(function* () {
 })
 ```
 
-`store: false` remains the default. Keep the entire `response.message`, not just `response.text`. Compaction events become ordered `CompactionPart`s alongside text and reasoning. The conversation contains everything needed to continue; there is no separate replay object or hidden provider transcript.
+`store: false` remains the default. Keep the entire assistant message, not just its text. Compaction events become ordered `CompactionPart`s alongside text and reasoning. The conversation contains everything needed to continue; there is no separate replay object or hidden provider transcript.
 
 A compaction part has `provider` and exactly one representation: `encrypted` for Responses, or `text` for Anthropic. Responses also preserves the optional checkpoint `id`. These fields survive message serialization without becoming visible assistant text. Sending a checkpoint to another provider or an incompatible API fails rather than silently losing context.
 
@@ -1810,7 +1828,7 @@ Additional provider entrypoints include:
 
 Request options in order of stability:
 
-1. **Portable knobs** — `maxTokens`, `temperature`, `topP`, `topK`, `frequencyPenalty`, `presencePenalty`, `seed` and `stop`, at the top level of a text request. `GENERATION_KEYS` lists them.
+1. **Portable knobs** — `maxTokens`, `temperature`, `topP`, `topK`, `frequencyPenalty`, `presencePenalty`, `seed` and `stop`, at the top level of a text request. `GENERATION_KEYS` from `@opencode/ai/route` lists them.
 2. **`affinity`** — stable cache affinity, lowered by each protocol to its provider's field (OpenAI `prompt_cache_key`, xAI `x-grok-conv-id`, …).
 3. **`providerOptions: { ... }`** — flat options inferred from the selected model (OpenAI `store`, Anthropic `thinking`, Gemini `thinkingConfig`, OpenRouter routing).
 4. **`http: { headers, timeout, fetch, query, body, encoding, tls }`** — per-request HTTP settings. `headers` merge over the provider's, `timeout` is milliseconds, `false` or `{ total, headers, chunk }`, and `fetch` (requests only) sends the call through your own `fetch`. `query` and `body` are last-resort serializable overlays merged into the final HTTP request; reach for `body` only when a stable typed path doesn't yet exist. Models and routes take the same `http` under their options, without `fetch`.

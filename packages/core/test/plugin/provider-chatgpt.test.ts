@@ -6,11 +6,16 @@ import { classifyProviderFailure } from "@opencode/ai/route"
 import { compileRequest } from "@opencode/ai/testing"
 import { describe, expect } from "bun:test"
 // import { DateTime, Deferred, Effect, Schedule } from "effect"
-import { Effect, Schedule } from "effect"
+import path from "path"
+import { Context, Deferred, Effect, Layer, Schedule } from "effect"
 import { HttpClient, HttpClientResponse } from "effect/http"
+import { TestClock } from "effect/testing"
 import { exportJWK, generateKeyPair, SignJWT } from "jose"
 import { App } from "@opencode/core/app"
 import { Credential } from "@opencode/core/credential"
+import { Database } from "@opencode/core/database/database"
+import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
+import { Bus } from "@opencode/core/bus"
 import { Integration } from "@opencode/core/integration"
 import { KV } from "@opencode/core/kv"
 import { Location } from "@opencode/core/location"
@@ -23,15 +28,19 @@ import { PluginHooks } from "@opencode/core/plugin/hooks"
 import { ChatGPTPlugin, refresh, revoke, verifyIDToken } from "@opencode/core/plugin/provider/chatgpt"
 import { OpenAIPlugin } from "@opencode/core/plugin/provider/openai"
 import { Provider } from "@opencode/core/provider"
+import { SharedCache } from "@opencode/core/shared-cache"
 import { SessionRunnerRetry } from "@opencode/core/session/runner/retry"
 import { toSessionError } from "@opencode/core/session/to-session-error"
 import { testEffect } from "../lib/effect"
-import { PluginTestLayer } from "./fixture"
+import { drain } from "../lib/clock"
+import { tmpdirScoped } from "../fixture/tmpdir"
+import { makePluginTestLayer, PluginTestLayer } from "./fixture"
 
 const it = testEffect(PluginTestLayer)
 
+// The account's live model list is unavailable, so the models.dev list decides.
 const unavailableModels = HttpClient.make((request) =>
-  Effect.succeed(HttpClientResponse.fromWeb(request, Response.json({}, { status: 503 }))),
+  Effect.succeed(HttpClientResponse.fromWeb(request, Response.json({}, { status: 404 }))),
 )
 
 const addPlugin = Effect.fn(function* (http = unavailableModels) {
@@ -921,6 +930,191 @@ describe("ChatGPTPlugin", () => {
           .sort(),
       ).toEqual([Model.ID.make("gpt-6-sol"), Model.ID.make("gpt-7")])
     }),
+  )
+
+  it.effect("lets the account's own list replace the models.dev list once it loads", () =>
+    Effect.gen(function* () {
+      const catalog = yield* Provider.Service
+      const models = yield* Model.Service
+      const credentials = yield* Credential.Service
+      yield* catalog.transform((catalog) => {
+        catalog.update(Provider.ID.openai, (draft) => {
+          draft.package = "@opencode/ai/providers/openai"
+        })
+        for (const id of ["gpt-6-sol", "gpt-6.2-sol"])
+          catalog.models.update(Provider.ID.openai, Model.ID.make(id), () => {})
+        catalog.models.update(Provider.ID.openai, Model.ID.make("gpt-6.2-sol-fast"), (model) => {
+          model.modelID = Model.ID.make("gpt-6.2-sol")
+        })
+      })
+      yield* credentials.create({
+        integrationID: Integration.ID.make("openai"),
+        value: Credential.OAuth.make({
+          type: "oauth",
+          methodID: Integration.MethodID.make("chatgpt-token-sharing"),
+          access: "chatgpt-token",
+          refresh: "refresh",
+          expires: Date.now() + 60 * 60_000,
+          metadata: { clientID: "oaiapp_issued" },
+        }),
+      })
+      const requests: string[] = []
+      yield* addPlugin(
+        HttpClient.make((request) => {
+          requests.push(`${request.url} ${request.headers.authorization}`)
+          return Effect.succeed(
+            HttpClientResponse.fromWeb(
+              request,
+              Response.json({
+                models: [
+                  {
+                    slug: "gpt-6.2-sol",
+                    visibility: "list",
+                    supported_in_api: true,
+                    service_tiers: [{ id: "priority" }],
+                  },
+                ],
+              }),
+            ),
+          )
+        }),
+      ).pipe(
+        Effect.provideService(ModelsDev.Service, subscriptionCatalog({ current: { "openai-chatgpt": ["gpt-6-sol"] } })),
+      )
+      const available = models.available().pipe(
+        Effect.map((all) =>
+          all
+            .filter((model) => model.providerID === Provider.ID.openai)
+            .map((model) => String(model.id))
+            .sort()
+            .join(),
+        ),
+      )
+      const deadline = performance.now() + 15_000
+      while ((yield* available) !== "gpt-6.2-sol,gpt-6.2-sol-fast") {
+        if (performance.now() > deadline) throw new Error(`still ${yield* available}`)
+        yield* TestClock.withLive(Effect.sleep("1 millis"))
+      }
+      expect(requests[0]).toBe("https://api.openai.com/v1/models Bearer chatgpt-token")
+    }),
+  )
+
+  it.effect("refreshes externally selected ChatGPT account model lists without mixing accounts", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const tmp = yield* tmpdirScoped()
+        const file = path.join(tmp.path, "chatgpt.db")
+        const graph = () =>
+          makePluginTestLayer(undefined, undefined, [Database.node.replace(Database.configured({ path: file }))])
+        const warm = yield* Layer.build(Layer.fresh(graph()))
+        const local = Context.get(warm, Credential.Service)
+        yield* local.create({
+          integrationID: Integration.ID.make("openai"),
+          value: Credential.Key.make({ type: "key", key: "fake-key" }),
+        })
+        const setup = Effect.gen(function* () {
+          const provider = yield* Provider.Service
+          yield* provider.transform((editor) => {
+            editor.update(Provider.ID.openai, (item) => {
+              item.package = "@opencode/ai/providers/openai"
+            })
+            for (const id of ["gpt-6-sol", "gpt-6.1-sol", "gpt-6.2-sol"])
+              editor.models.update(Provider.ID.openai, Model.ID.make(id), () => {})
+          })
+        })
+        yield* setup.pipe(Effect.provide(warm))
+        const releaseB = yield* Deferred.make<void>()
+        yield* Effect.addFinalizer(() => Deferred.succeed(releaseB, undefined).pipe(Effect.asVoid))
+        const requests: string[] = []
+        const http = HttpClient.make((request) =>
+          Effect.gen(function* () {
+            expect(request.url).toBe("https://api.openai.com/v1/models")
+            const token = request.headers.authorization
+            requests.push(token ?? "")
+            if (token === "Bearer fake-b") yield* Deferred.await(releaseB)
+            const slug = token === "Bearer fake-a" ? "gpt-6.1-sol" : "gpt-6.2-sol"
+            return HttpClientResponse.fromWeb(
+              request,
+              Response.json({
+                models: [{ slug, visibility: "list", supported_in_api: true }],
+              }),
+            )
+          }),
+        )
+        const activate = addPlugin(http).pipe(
+          Effect.provideService(
+            ModelsDev.Service,
+            subscriptionCatalog({ current: { "openai-chatgpt": ["gpt-6-sol"] } }),
+          ),
+        )
+        yield* activate.pipe(Effect.provide(warm))
+        const bus = Context.get(warm, Bus.Service)
+        const switches = { count: 0 }
+        yield* Effect.acquireRelease(
+          bus.listen((event) =>
+            Effect.sync(() => {
+              if (event.type === Credential.Event.Switched.type) switches.count++
+            }),
+          ),
+          (unsubscribe) => unsubscribe,
+        )
+        yield* drain
+        expect(requests).toEqual([])
+        const external = Context.get(
+          yield* Layer.build(
+            Layer.fresh(
+              AppNodeBuilder.build(Credential.node, [Database.node.replace(Database.configured({ path: file }))]),
+            ),
+          ),
+          Credential.Service,
+        )
+        const sharing = (account: string) =>
+          Credential.OAuth.make({
+            type: "oauth",
+            methodID: Integration.MethodID.make("chatgpt-token-sharing"),
+            access: `fake-${account}`,
+            refresh: "fake-refresh",
+            expires: 4_000_000_000_000,
+            metadata: { clientID: `fake-client-${account}` },
+          })
+        const available = (models: Model.Interface) =>
+          models.available().pipe(
+            Effect.map((all) =>
+              all
+                .filter((model) => model.providerID === Provider.ID.openai)
+                .map((model) => String(model.id))
+                .sort(),
+            ),
+          )
+        const models = Context.get(warm, Model.Service)
+        yield* external.create({ integrationID: Integration.ID.make("openai"), value: sharing("a") })
+        yield* TestClock.adjust("2 seconds")
+        yield* drain
+        const warmA = yield* available(models)
+        expect(switches.count).toBe(0)
+        const beforeCold = requests.length
+        const cold = yield* Layer.build(Layer.fresh(graph()))
+        yield* setup.pipe(Effect.provide(cold))
+        yield* activate.pipe(
+          Effect.provideService(SharedCache.Service, Context.get(warm, SharedCache.Service)),
+          Effect.provide(cold),
+        )
+        yield* drain
+        expect(requests.length).toBe(beforeCold)
+        expect(yield* available(Context.get(cold, Model.Service))).toEqual(["gpt-6.1-sol"])
+        expect(warmA).toEqual(["gpt-6.1-sol"])
+
+        yield* external.create({ integrationID: Integration.ID.make("openai"), value: sharing("b") })
+        yield* TestClock.adjust("2 seconds")
+        yield* drain
+        expect(requests).toContain("Bearer fake-b")
+        expect(yield* available(models)).toEqual(["gpt-6-sol"])
+        expect(switches.count).toBe(0)
+        yield* Deferred.succeed(releaseB, undefined)
+        yield* drain
+        expect(yield* available(models)).toEqual(["gpt-6.2-sol"])
+      }),
+    ),
   )
 
   it.effect("keeps the token-sharing safeguards when the token cannot be refreshed at load", () =>

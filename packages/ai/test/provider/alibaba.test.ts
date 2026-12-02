@@ -1,13 +1,15 @@
 import { expect, test } from "bun:test"
 import { ConfigProvider, Effect } from "effect"
 import { Headers } from "effect/http"
-import { ai, Auth, LLMClient, Message, ReasoningPart, ToolDefinition } from "../../src/effect.js"
+import { ai, LLMClient, Message, ReasoningPart, ToolDefinition } from "../../src/effect.js"
+import { Auth } from "../../src/route.js"
 import { Alibaba } from "../../src/providers.js"
 import { compileRequest } from "../../src/route/client.js"
 import { Endpoint } from "../../src/route/endpoint.js"
 import { it } from "../lib/effect.js"
 import { dynamicResponse } from "../lib/http.js"
 import { sseEvents } from "../lib/sse.js"
+import { generateResponse } from "../lib/response.js"
 
 const tool = ToolDefinition.make({
   name: "lookup",
@@ -278,10 +280,8 @@ it.effect("Alibaba preserves unsigned and signed Messages thinking without a bud
         messages: [
           Message.user("Hello"),
           Message.assistant([
-            ReasoningPart.make({ type: "reasoning", text: "unsigned" }),
-            ReasoningPart.make({
-              type: "reasoning",
-              text: "signed",
+            ReasoningPart.make("unsigned"),
+            ReasoningPart.make("signed", {
               providerMetadata: { alibaba: { signature: "opaque" } },
             }),
           ]),
@@ -364,7 +364,7 @@ it.effect("Alibaba Responses lowers hosted tools and named selection using HTTP 
       mode: "required",
       tools: [{ type: "function", name: "lookup" }],
     })
-    const response = yield* LLMClient.generate(request, {
+    const response = yield* generateResponse(request, {
       webSocket: { execute: () => Effect.die("Unexpected WebSocket") },
     })
     expect(response.toolCalls).toMatchObject([

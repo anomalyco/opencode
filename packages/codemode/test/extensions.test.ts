@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test"
 import { Context, Effect, Schema } from "effect"
-import { CodeMode, Extension, Tool } from "../src/index.js"
+import { CodeMode, Extension, Host, Tool } from "../src/index.js"
 
 const held: Array<unknown> = []
 const config = { retries: 3, nested: { deep: true } }
@@ -104,11 +104,13 @@ describe("extension functions", () => {
               files.set(text, name)
               return { name, text }
             },
-            copy: async (dest: string, source: { text: () => Promise<string> }) => [
-              dest,
-              files.get(source.text),
-              await source.text(),
-            ],
+            copy: Host.fn(
+              (args) => {
+                const [dest, source] = args as [string, { text: () => Promise<string> }]
+                return Promise.all([dest, files.get(source.text), source.text()])
+              },
+              { type: "async", takesFunctions: true },
+            ),
           },
         }),
       ],
@@ -144,7 +146,9 @@ describe("extension functions", () => {
         Extension.make({
           name: "glob",
           globals: {
-            Glob: Extension.constructible((pattern: string) => ({ match: (name: string) => name.endsWith(pattern) })),
+            Glob: Host.fn((args) => ({ match: (name: string) => name.endsWith(args[0] as string) }), {
+              constructible: true,
+            }),
           },
         }),
       ],
@@ -164,8 +168,9 @@ describe("extension functions", () => {
         Extension.make({
           name: "sum",
           globals: {
-            Sum: Extension.constructible((...values: Array<number>) =>
-              Effect.succeed({ total: values.reduce((total, value) => total + value, 0) }),
+            Sum: Host.fn(
+              (args) => Effect.succeed({ total: args.reduce<number>((total, value) => total + (value as number), 0) }),
+              { constructible: true },
             ),
           },
         }),
@@ -175,6 +180,39 @@ describe("extension functions", () => {
     expect(await value(`return new Sum(...[1, 2]).total + 1`, target)).toBe(4)
     // An argument that is still a promise is awaited first, as in a plain call.
     expect(await value(`return new Sum((async () => { await null; return 1 })(), 2).total + 1`, target)).toBe(4)
+  })
+
+  test("a Host.namespace resolves host functions through the extension hooks", async () => {
+    const calls: Array<string> = []
+    const target = CodeMode.make({
+      extensions: [
+        Extension.make({
+          name: "lazy",
+          globals: {
+            ns: Host.namespace({
+              keys: () => ["read", "nested"],
+              resolve: (path) => {
+                const found = path.join(".")
+                if (found === "read") return Host.fn((args) => `read ${args[0]}`)
+                if (found === "nested.work") return Host.fn(() => 1)
+                return Host.missing(`no ${found}`)
+              },
+            }),
+          },
+        }),
+      ],
+      hooks: {
+        "extension.before": (call) => Effect.sync(() => void calls.push(call.name)),
+        "extension.after": (call, result) => Effect.sync(() => void calls.push(`${call.name} ${result.status}`)),
+      },
+    })
+    expect(await value(`return [await ns.read("a"), ns.nested.work(), Object.keys(ns)]`, target)).toEqual([
+      "read a",
+      1,
+      ["read", "nested"],
+    ])
+    expect(calls).toEqual(["ns.read", "ns.read success", "ns.nested.work", "ns.nested.work success"])
+    expect((await failure(`ns.missing()`, target)).message).toContain("no missing")
   })
 
   test("a class global is only a function; calling it throws the host TypeError", async () => {
@@ -503,14 +541,16 @@ describe("Effect globals", () => {
   const web = Extension.make({
     name: "web",
     globals: {
-      fetch: Extension.async((url: string) =>
-        Effect.gen(function* () {
-          const session = yield* Session
-          sent.push(url)
-          return { url, session: session.id }
-        }),
+      fetch: Host.fn(
+        (args) =>
+          Effect.gen(function* () {
+            const session = yield* Session
+            sent.push(args[0] as string)
+            return { url: args[0], session: session.id }
+          }),
+        { type: "async" },
       ),
-      fail: Extension.async(() => Effect.fail(new RangeError("denied"))),
+      fail: Host.fn(() => Effect.fail(new RangeError("denied")), { type: "async" }),
       fs: {
         readSync: (path: string) => Session.use((session) => Effect.succeed(`${session.id}:${path}`)),
         failSync: () => Effect.fail(new RangeError("missing")),
@@ -527,6 +567,29 @@ describe("Effect globals", () => {
     // An explicit tools type argument must name the extensions too, so their requirements are never dropped.
     // @ts-expect-error web is not in the default empty extensions list
     expect(CodeMode.make<{}>({ extensions: [web] })).toBeDefined()
+  })
+
+  test("Host.DurableFn and Host.Namespace requirements join the runtime", () => {
+    const durable = Extension.make({
+      name: "durable",
+      globals: {
+        job: Host.durableFn({
+          start: () => Session.use((session) => Effect.succeed({ id: session.id })),
+          wait: (data: { readonly id: string }) =>
+            Session.use((session) => Effect.succeed({ id: `${session.id}:${data.id}` })),
+          cancel: () => Effect.void,
+        }),
+        lazy: Host.namespace({
+          keys: () => ["id"],
+          resolve: () => Host.fn(() => Session.use((session) => Effect.succeed(session.id))),
+        }),
+      },
+    })
+    const runtime = CodeMode.make({ extensions: [durable] })
+    const provided: CodeMode.Runtime<Session> = runtime
+    // @ts-expect-error Session must be provided
+    const missing: CodeMode.Runtime<never> = runtime
+    expect([provided, missing]).toEqual([runtime, runtime])
   })
 
   test("an Effect global is a promise that runs with the execution's services", async () => {
@@ -710,7 +773,7 @@ describe("host errors", () => {
       { retried: true },
       ["code", "errno", "path", "detail"],
       "Error: ENOENT: no such file or directory, open 'x'",
-      "Error: open failed",
+      "Error: open failed\n    at <program>:1:7",
     ])
   })
 
@@ -745,7 +808,7 @@ describe("host errors", () => {
     })
     expect(await value(`try { boom() } catch (e) { return e.status }`, target)).toBe(404)
     expect(reason.status).toBe(404)
-    expect((await failure(`await get()`, target)).message).toBe('Uncaught: {"status":404,"nested":{"a":1}}')
+    expect((await failure(`await get()`, target)).message).toBe('Uncaught {"status":404,"nested":{"a":1}}\n    at <program>:1:7')
   })
 })
 
@@ -802,10 +865,11 @@ describe("configuration", () => {
     ).toThrow(`Extension "other" isn't one this runtime was made with.`)
   })
 
-  test("a global must be a function or an object", () => {
-    expect(() => Extension.make({ name: "bad", globals: { n: 1 as never } })).toThrow(
-      'Extension "bad" global "n" must be a function or an object.',
-    )
+  test("a global may be plain data, such as a path separator", async () => {
+    const target = CodeMode.make({
+      extensions: [Extension.make({ name: "path", globals: { sep: "/", nested: { delimiter: ":" } } })],
+    })
+    expect(await value(`return [sep, nested.delimiter]`, target)).toEqual(["/", ":"])
   })
 
   test("a global may not shadow a built-in or another extension", () => {
