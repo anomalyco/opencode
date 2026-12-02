@@ -40,6 +40,7 @@ import { Job } from "@opencode/core/job"
 import { AbsolutePath } from "@opencode/core/schema"
 import { Session } from "@opencode/core/session"
 import { Snapshot } from "@opencode/core/snapshot"
+import { StepFailedError } from "@opencode/core/session/error"
 import { SessionEvent } from "@opencode/core/session/event"
 import { SessionCompaction } from "@opencode/core/session/compaction"
 import { SessionInbox } from "@opencode/core/session/inbox"
@@ -6355,6 +6356,265 @@ describe("SessionRunnerLLM", () => {
     expect(
       events.filter((event) => event.type.startsWith("session.step.") && event.type !== "session.step.started.1"),
     ).toHaveLength(1)
+  })
+
+  scenario("lets a retry hook retry a content-filter finish before output", function* (s) {
+    const hooks = yield* PluginHooks.Service
+    const retries: PluginHooks.Domains["session"]["retry"][] = []
+    yield* hooks.register("session", "retry", (event) =>
+      Effect.sync(() => {
+        retries.push({ ...event, decision: { ...event.decision } })
+        event.decision = { retry: true, delay: 0 }
+      }),
+    )
+    yield* s.llm.push(
+      TestLLM.complete({
+        reason: "content-filter",
+        raw: "refusal",
+        detail: "Output flagged by safety filter.",
+      }),
+      TestLLM.text("Recovered", "content-filter-retry-before-output"),
+    )
+
+    yield* s.runPrompt("Blocked before output")
+
+    expect(retries).toEqual([
+      expect.objectContaining({
+        sessionID,
+        agent: "build",
+        attempt: 2,
+        decision: { retry: false },
+        error: {
+          type: "provider.content-filter",
+          message: "Provider blocked the response: Output flagged by safety filter.",
+        },
+      }),
+    ])
+    expect(s.requests).toHaveLength(2)
+    expect(s.requests[1]?.messages).toEqual(s.requests[0]?.messages)
+    const eventTypes = yield* recordedEventTypes(sessionID)
+    expect(eventTypes).toContain("session.retry.scheduled.1")
+    expect(eventTypes).not.toContain("session.step.failed.1")
+    const context = yield* s.context
+    expect(context).toMatchObject([
+      Expected.user("Blocked before output"),
+      Expected.assistant({ finish: "stop" }, [Expected.text("Recovered")]),
+    ])
+    yield* replaySessionProjection(sessionID)
+    expect((yield* s.context).filter((message) => message.type === "assistant")).toHaveLength(1)
+  })
+
+  scenario("lets a retry hook retry a content-filter finish after partial output", function* (s) {
+    const hooks = yield* PluginHooks.Service
+    const retries: PluginHooks.Domains["session"]["retry"][] = []
+    yield* hooks.register("session", "retry", (event) =>
+      Effect.sync(() => {
+        retries.push({ ...event, decision: { ...event.decision } })
+        event.decision = { retry: true, delay: 0 }
+      }),
+    )
+    yield* s.llm.push(
+      TestLLM.complete(
+        {
+          reason: "content-filter",
+          raw: "SAFETY",
+          detail: "Output flagged by safety filter.",
+        },
+        StreamEvent.textStart({ id: "partial" }),
+        StreamEvent.textDelta({ id: "partial", text: "Partial" }),
+      ),
+      TestLLM.text("Recovered", "content-filter-retry-after-output"),
+    )
+
+    yield* s.runPrompt("Blocked after partial output")
+
+    expect(retries).toEqual([
+      expect.objectContaining({
+        sessionID,
+        agent: "build",
+        attempt: 2,
+        decision: { retry: false },
+        error: {
+          type: "provider.content-filter",
+          message: "Provider blocked the response: Output flagged by safety filter.",
+        },
+      }),
+    ])
+    expect(s.requests).toHaveLength(2)
+    expect(s.requests[1]?.messages).toMatchObject([
+      { role: "user", content: [{ type: "text", text: "Blocked after partial output" }] },
+    ])
+    const context = yield* s.context
+    expect(context).toMatchObject([
+      Expected.user("Blocked after partial output"),
+      Expected.assistant(
+        {
+          finish: "content-filter",
+          rawFinish: "SAFETY",
+          error: {
+            type: "provider.content-filter",
+            message: "Provider blocked the response: Output flagged by safety filter.",
+          },
+        },
+        [Expected.text("Partial")],
+      ),
+      Expected.assistant({ finish: "stop" }, [Expected.text("Recovered")]),
+    ])
+    const assistants = context.filter((message) => message.type === "assistant")
+    expect(new Set(assistants.map((message) => message.id)).size).toBe(2)
+    const eventTypes = yield* recordedEventTypes(sessionID)
+    expect(eventTypes).toContain("session.step.failed.1")
+    expect(eventTypes).toContain("session.retry.scheduled.1")
+    yield* replaySessionProjection(sessionID)
+    expect(yield* s.context).toMatchObject(context)
+  })
+
+  scenario("preserves a settled local tool when a retry hook retries a content-filter finish", function* (s) {
+    const hooks = yield* PluginHooks.Service
+    const retries: PluginHooks.Domains["session"]["retry"][] = []
+    yield* hooks.register("session", "retry", (event) =>
+      Effect.sync(() => {
+        retries.push({ ...event, decision: { ...event.decision } })
+        event.decision = { retry: true, delay: 0 }
+      }),
+    )
+    yield* s.llm.push(
+      TestLLM.complete(
+        { reason: "content-filter" },
+        StreamEvent.toolCall({ id: "call-before-filter-retry", name: "echo", input: { text: "settled" } }),
+        StreamEvent.textStart({ id: "refused-tail" }),
+        StreamEvent.textDelta({ id: "refused-tail", text: "Refused tail" }),
+      ),
+      TestLLM.text("Recovered after tool", "content-filter-retry-after-tool"),
+    )
+
+    yield* s.runPrompt("Tool then content-filter")
+
+    expect(retries).toEqual([
+      expect.objectContaining({
+        sessionID,
+        decision: { retry: false },
+        error: { type: "provider.content-filter", message: "Provider blocked the response" },
+      }),
+    ])
+    expect(s.executions).toEqual(["settled"])
+    expect(s.requests).toHaveLength(2)
+    expect(s.requests[1]?.messages.slice(-2)).toMatchObject([
+      {
+        role: "assistant",
+        content: [{ type: "tool-call", id: "call-before-filter-retry", name: "echo", input: { text: "settled" } }],
+      },
+      { role: "tool", content: [{ type: "tool-result", id: "call-before-filter-retry" }] },
+    ])
+    expect(JSON.stringify(s.requests[1]?.messages)).not.toContain("Refused tail")
+    expect(yield* s.context).toMatchObject([
+      Expected.user("Tool then content-filter"),
+      Expected.assistant({ finish: "content-filter", error: { type: "provider.content-filter" } }, [
+        Expected.completedTool(
+          { id: "call-before-filter-retry", name: "echo" },
+          { content: [Expected.text("settled")] },
+        ),
+        Expected.text("Refused tail"),
+      ]),
+      Expected.assistant({ finish: "stop" }, [Expected.text("Recovered after tool")]),
+    ])
+  })
+
+  scenario("fails with StepFailedError when a retry hook leaves content-filter unretried", function* (s) {
+    const hooks = yield* PluginHooks.Service
+    const retries: PluginHooks.Domains["session"]["retry"][] = []
+    yield* hooks.register("session", "retry", (event) =>
+      Effect.sync(() => {
+        retries.push({ ...event, decision: { ...event.decision } })
+      }),
+    )
+    yield* s.llm.push(
+      TestLLM.complete({
+        reason: "content-filter",
+        detail: "Output flagged by safety filter.",
+      }),
+    )
+
+    const failure = yield* s.runPrompt("Blocked and unretried").pipe(Effect.flip)
+
+    expect(failure).toBeInstanceOf(StepFailedError)
+    expect(failure).toMatchObject({
+      error: {
+        type: "provider.content-filter",
+        message: "Provider blocked the response: Output flagged by safety filter.",
+      },
+    })
+    expect(retries).toEqual([
+      expect.objectContaining({
+        sessionID,
+        attempt: 2,
+        decision: { retry: false },
+        error: {
+          type: "provider.content-filter",
+          message: "Provider blocked the response: Output flagged by safety filter.",
+        },
+      }),
+    ])
+    expect(s.requests).toHaveLength(1)
+    const eventTypes = yield* recordedEventTypes(sessionID)
+    expect(eventTypes).toContain("session.step.failed.1")
+    expect(eventTypes).not.toContain("session.retry.scheduled.1")
+  })
+
+  scenario("does not retry a content-filter finish when a tool call was declined", function* (s) {
+    const registry = yield* Tool.Service
+    yield* transformTools(
+      registry,
+      {
+        declined: {
+          name: "declined",
+          description: "Fail because the user declined approval",
+          input: Schema.Struct({}),
+          output: Schema.Struct({}),
+          execute: () => Effect.die(new Permission.DeclinedError()),
+        },
+      },
+      { codemode: false },
+    )
+    const hooks = yield* PluginHooks.Service
+    const retries: PluginHooks.Domains["session"]["retry"][] = []
+    yield* hooks.register("session", "retry", (event) =>
+      Effect.sync(() => {
+        retries.push({ ...event, decision: { ...event.decision } })
+        event.decision = { retry: true, delay: 0 }
+      }),
+    )
+    yield* s.llm.push(
+      TestLLM.complete(
+        { reason: "content-filter" },
+        StreamEvent.toolCall({ id: "call-declined-filter", name: "declined", input: {} }),
+      ),
+      TestLLM.text("Must not run", "unused-after-decline"),
+    )
+
+    const exit = yield* s.runPrompt("Declined before content-filter").pipe(Effect.exit)
+
+    expect(Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause)).toBe(true)
+    expect(retries).toEqual([
+      expect.objectContaining({
+        sessionID,
+        decision: { retry: false },
+        error: { type: "provider.content-filter", message: "Provider blocked the response" },
+      }),
+    ])
+    expect(s.requests).toHaveLength(1)
+    const eventTypes = yield* recordedEventTypes(sessionID)
+    expect(eventTypes).toContain("session.step.failed.1")
+    expect(eventTypes).not.toContain("session.retry.scheduled.1")
+    expect(yield* s.context).toMatchObject([
+      Expected.user("Declined before content-filter"),
+      Expected.assistant({ finish: "content-filter", error: { type: "provider.content-filter" } }, [
+        Expected.failedTool(
+          { id: "call-declined-filter" },
+          { error: { type: "aborted", message: "The user declined this tool call" } },
+        ),
+      ]),
+    ])
   })
 
   scenario("does not recover context overflow after durable assistant output", function* (s) {

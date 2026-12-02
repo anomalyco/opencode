@@ -16,6 +16,7 @@ import { Persist, persisted } from "@/runtime/persistence/storage"
 import { ServerConnection, useServers } from "@/runtime/server/registry"
 import { useGlobal, type ServerCtx } from "@/runtime/server/runtime"
 import { createSessionExporter } from "@/session/commands/export-session"
+import { useSessionTitleRegenerator } from "@/session/commands/regenerate-title"
 import { sessionTreeIDs } from "@/session/requests/session-request-tree"
 import { SessionCopyMenu } from "@/session/session-copy-menu"
 import { SessionReadMenuItem } from "@/session/session-read-menu-item"
@@ -338,6 +339,8 @@ export function PinnedSessionRow(props: {
 
   const exporter = createSessionExporter()
 
+  const titleRegenerator = useSessionTitleRegenerator()
+
   const sortable = useSortable({
     get id() {
       return props.item.key
@@ -407,7 +410,15 @@ export function PinnedSessionRow(props: {
 
   const menu = (rename: () => void) => (
     <>
-      <Menu.Item onSelect={rename}>{language.t("common.rename")}</Menu.Item>
+      <Menu.Item disabled={titleRegenerator.regenerating(exportTarget())} onSelect={rename}>
+        {language.t("common.rename")}
+      </Menu.Item>
+      <Menu.Item
+        disabled={!!props.item.session.parentID || titleRegenerator.regenerating(exportTarget())}
+        onSelect={() => titleRegenerator.regenerate({ ...exportTarget(), previousTitle: props.item.session.title })}
+      >
+        {language.t("common.regenerateTitle")}
+      </Menu.Item>
       <Menu.Item onSelect={() => props.pins.unpin(props.item.server, props.item.session.id)}>
         {language.t("sidebar.recent.unpin")}
       </Menu.Item>

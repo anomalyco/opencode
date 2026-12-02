@@ -15,6 +15,7 @@ import { Persist, persisted } from "@/runtime/persistence/storage"
 import { ServerConnection, useServers } from "@/runtime/server/registry"
 import { useGlobal, type ServerCtx } from "@/runtime/server/runtime"
 import { createSessionExporter } from "@/session/commands/export-session"
+import { useSessionTitleRegenerator } from "@/session/commands/regenerate-title"
 import { SessionCopyMenu } from "@/session/session-copy-menu"
 import { SessionReadMenuItem } from "@/session/session-read-menu-item"
 import { sessionStatus, useSessionTabAvatarState } from "@/shell/layout/project-avatar-state"
@@ -90,7 +91,7 @@ export const { use: usePins, provider: PinsProvider } = createSimpleContext({
 
     // Pins outside the loaded sessions load one at a time; a pin whose session is gone is dropped.
     createEffect(() => {
-      if (!ready() || !settings.appearance.navigationPrototype()) return
+      if (!ready() || !(settings.appearance.navigationPrototype() || settings.general.newNavigation())) return
       const missing = (ref: PinRef) => !!ctxOf(ref)?.data.session.missing(ref.sessionId)
 
       apply((current) => prunePins(current, missing))
@@ -554,11 +555,21 @@ export function PinnedSession(props: { pin: PinRef; orientation: Orientation; gr
 
   const exporter = createSessionExporter()
 
+  const titleRegenerator = useSessionTitleRegenerator()
+
   const exportTarget = () => ({ server: server(), sessionID: props.pin.sessionId })
 
   const menu = (rename: () => void): JSX.Element => (
     <>
-      <Menu.Item onSelect={rename}>{language.t("common.rename")}</Menu.Item>
+      <Menu.Item disabled={titleRegenerator.regenerating(exportTarget())} onSelect={rename}>
+        {language.t("common.rename")}
+      </Menu.Item>
+      <Menu.Item
+        disabled={!session() || !!session()?.parentID || titleRegenerator.regenerating(exportTarget())}
+        onSelect={() => titleRegenerator.regenerate({ ...exportTarget(), previousTitle: session()?.title })}
+      >
+        {language.t("common.regenerateTitle")}
+      </Menu.Item>
       <PinMenuItems pin={props.pin} />
       <SessionReadMenuItem server={server()} session={session()} />
       <Menu.Separator />
@@ -607,6 +618,7 @@ export function PinnedSession(props: { pin: PinRef; orientation: Orientation; gr
 export function PinMenuItems(props: { pin: PinRef }) {
   const pins = usePins()
   const language = useLanguage()
+  const settings = useSettings()
   const group = () => pins.groupOf(props.pin)
 
   return (
@@ -614,46 +626,49 @@ export function PinMenuItems(props: { pin: PinRef }) {
       <Menu.Item onSelect={() => (pins.pinned(props.pin) ? pins.unpin(props.pin) : pins.pin(props.pin))}>
         {language.t(pins.pinned(props.pin) ? "sidebar.recent.unpin" : "sidebar.recent.pin")}
       </Menu.Item>
-      <Menu.Sub gutter={4} overflowPadding={16} overlap>
-        <Menu.SubTrigger class="[&_[data-slot=menu-v2-item-chevron]]:text-v2-icon-icon-muted">
-          <span>{language.t("tabs.groups.addToGroup")}</span>
-        </Menu.SubTrigger>
-        <Menu.Portal>
-          <Menu.SubContent class="min-w-[164px]">
-            <Menu.Item onSelect={() => pins.newGroup(props.pin)}>
-              <Icon name="plus" />
-              <span>{language.t("tabs.groups.new")}</span>
-            </Menu.Item>
-            <Show when={pins.groups().length > 0}>
-              <Menu.Separator />
-            </Show>
-            <For each={pins.groups()}>
-              {(item) => (
-                <Menu.CheckboxItem
-                  closeOnSelect
-                  checked={group()?.id === item.id}
-                  onChange={(checked) =>
-                    checked ? pins.moveToGroup(props.pin, item.id) : pins.removeFromGroup(props.pin)
-                  }
-                >
-                  <span data-group-color={item.color} class="inline-flex items-center">
-                    <span data-group-swatch class="size-2.5 shrink-0 rounded-full" />
-                  </span>
-                  <span class="min-w-0 truncate" dir="auto">
-                    {item.name}
-                  </span>
-                </Menu.CheckboxItem>
-              )}
-            </For>
-            <Show when={group()}>
-              <Menu.Separator />
-              <Menu.Item onSelect={() => pins.removeFromGroup(props.pin)}>
-                <span>{language.t("tabs.groups.removeFromGroup")}</span>
+      {/* New navigation groups sessions in `navigation.groups`, not in pin folders. */}
+      <Show when={!settings.general.newNavigation()}>
+        <Menu.Sub gutter={4} overflowPadding={16} overlap>
+          <Menu.SubTrigger class="[&_[data-slot=menu-v2-item-chevron]]:text-v2-icon-icon-muted">
+            <span>{language.t("tabs.groups.addToGroup")}</span>
+          </Menu.SubTrigger>
+          <Menu.Portal>
+            <Menu.SubContent class="min-w-[164px]">
+              <Menu.Item onSelect={() => pins.newGroup(props.pin)}>
+                <Icon name="plus" />
+                <span>{language.t("tabs.groups.new")}</span>
               </Menu.Item>
-            </Show>
-          </Menu.SubContent>
-        </Menu.Portal>
-      </Menu.Sub>
+              <Show when={pins.groups().length > 0}>
+                <Menu.Separator />
+              </Show>
+              <For each={pins.groups()}>
+                {(item) => (
+                  <Menu.CheckboxItem
+                    closeOnSelect
+                    checked={group()?.id === item.id}
+                    onChange={(checked) =>
+                      checked ? pins.moveToGroup(props.pin, item.id) : pins.removeFromGroup(props.pin)
+                    }
+                  >
+                    <span data-group-color={item.color} class="inline-flex items-center">
+                      <span data-group-swatch class="size-2.5 shrink-0 rounded-full" />
+                    </span>
+                    <span class="min-w-0 truncate" dir="auto">
+                      {item.name}
+                    </span>
+                  </Menu.CheckboxItem>
+                )}
+              </For>
+              <Show when={group()}>
+                <Menu.Separator />
+                <Menu.Item onSelect={() => pins.removeFromGroup(props.pin)}>
+                  <span>{language.t("tabs.groups.removeFromGroup")}</span>
+                </Menu.Item>
+              </Show>
+            </Menu.SubContent>
+          </Menu.Portal>
+        </Menu.Sub>
+      </Show>
     </>
   )
 }

@@ -136,7 +136,7 @@ for (const direction of ["ltr", "rtl"] as const) {
 
     await options.click()
     const actions = page.getByRole("menu").filter({ has: page.getByRole("menuitem", { name: "Rename", exact: true }) })
-    await expect(actions.getByRole("menuitem")).toHaveText(["Rename", "Export…", "Delete…"])
+    await expect(actions.getByRole("menuitem")).toHaveText(["Rename", "Regenerate title", "Export…", "Delete…"])
     await expect(actions.locator("svg")).toHaveCount(0)
     await actions.getByRole("menuitem", { name: "Rename", exact: true }).click()
     await expect(header.getByRole("textbox")).toBeFocused()

@@ -19426,8 +19426,7 @@
           "model": {
             "anyOf": [
               {
-                "type": "string",
-                "pattern": "^[^/#]+\\/[^#]+(?:#[^#]+)?$"
+                "$ref": "#/components/schemas/Config.ModelShort"
               },
               {
                 "type": "object",
@@ -19511,8 +19510,7 @@
           "model": {
             "anyOf": [
               {
-                "type": "string",
-                "pattern": "^[^/#]+\\/[^#]+(?:#[^#]+)?$"
+                "$ref": "#/components/schemas/Config.ModelShort"
               },
               {
                 "type": "object",
@@ -19630,8 +19628,7 @@
           "model": {
             "anyOf": [
               {
-                "type": "string",
-                "pattern": "^[^/#]+\\/[^#]+(?:#[^#]+)?$"
+                "$ref": "#/components/schemas/Config.ModelShort"
               },
               {
                 "type": "object",
@@ -20050,8 +20047,7 @@
                       "model": {
                         "anyOf": [
                           {
-                            "type": "string",
-                            "pattern": "^[^/#]+\\/[^#]+(?:#[^#]+)?$"
+                            "$ref": "#/components/schemas/Config.ModelShort"
                           },
                           {
                             "type": "object",
@@ -20093,8 +20089,7 @@
                       "model": {
                         "anyOf": [
                           {
-                            "type": "string",
-                            "pattern": "^[^/#]+\\/[^#]+(?:#[^#]+)?$"
+                            "$ref": "#/components/schemas/Config.ModelShort"
                           },
                           {
                             "type": "object",
@@ -20487,6 +20482,10 @@
         },
         "additionalProperties": false
       },
+      "Config.ModelShort": {
+        "type": "string",
+        "pattern": "^[^/#]+\\/[^#]+(?:#[^#]+)?$"
+      },
       "Config.Patch": {
         "type": "object",
         "properties": {
@@ -20499,9 +20498,30 @@
                 "type": "null"
               }
             ]
+          },
+          "agents": {
+            "type": "object",
+            "properties": {
+              "title": {
+                "type": "object",
+                "properties": {
+                  "model": {
+                    "anyOf": [
+                      {
+                        "$ref": "#/components/schemas/Config.ModelShort"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  }
+                },
+                "additionalProperties": false
+              }
+            },
+            "additionalProperties": false
           }
         },
-        "required": ["shell"],
         "additionalProperties": false
       },
       "Config.Plugin.EntryEncoded": {
@@ -27295,6 +27315,9 @@
           "tokens": {
             "$ref": "#/components/schemas/TokenUsage.Info"
           },
+          "contextTokens": {
+            "type": "number"
+          },
           "error": {
             "$ref": "#/components/schemas/Session.StructuredError"
           },
@@ -33422,6 +33445,9 @@
               "tokens": {
                 "$ref": "#/components/schemas/TokenUsage.Info"
               },
+              "contextTokens": {
+                "type": "number"
+              },
               "snapshot": {
                 "$ref": "#/components/schemas/Snapshot.ID"
               },
@@ -33505,6 +33531,9 @@
               },
               "tokens": {
                 "$ref": "#/components/schemas/TokenUsage.Info"
+              },
+              "contextTokens": {
+                "type": "number"
               },
               "snapshot": {
                 "$ref": "#/components/schemas/Snapshot.ID"
