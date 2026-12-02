@@ -121,7 +121,7 @@ export function useWindowTabActivity(): Accessor<WindowTabActivity> {
   const settings = useSettings()
 
   return createMemo(() =>
-    tabs.store
+    tabs.visible
       .filter((tab) => tab.type === "session")
       .reduce<WindowTabActivity>(
         (summary, tab) => {

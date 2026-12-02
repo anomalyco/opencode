@@ -167,7 +167,12 @@ impl Client {
     endpoint!(" `DELETE /api/experimental/persistent-pty/:ptyID` (`persistentPty.remove`)", experimental_persistent_pty_remove, experimental_persistent_pty_remove_call, empty, (), input: ExperimentalPersistentPtyRemoveInput);
     endpoint!(" `POST /api/experimental/persistent-pty/:ptyID/connect-token` (`persistentPty.connectToken`)", experimental_persistent_pty_connect_token, experimental_persistent_pty_connect_token_call, data, ExperimentalPersistentPtyConnectTokenOutput, input: ExperimentalPersistentPtyConnectTokenInput);
     endpoint!(" `GET /api/experimental/media/:hash` (`media.get`)", experimental_media_get, experimental_media_get_call, binary, bytes::Bytes, input: ExperimentalMediaGetInput);
-    endpoint!(" `GET /api/experimental/blob/:id` (`blob.get`)", experimental_blob_get, experimental_blob_get_call, binary, bytes::Bytes, input: ExperimentalBlobGetInput);
+    endpoint!(" `GET /api/experimental/blob` (`blob.list`)", experimental_blob_list, experimental_blob_list_call, json, ExperimentalBlobListOutput, input: ExperimentalBlobListInput);
+    endpoint!(" `POST /api/experimental/blob` (`blob.create`)", experimental_blob_create, experimental_blob_create_call, data, ExperimentalBlobCreateOutput, input: ExperimentalBlobCreateInput);
+    endpoint!(" `GET /api/experimental/blob/:blobID` (`blob.get`)", experimental_blob_get, experimental_blob_get_call, data, ExperimentalBlobGetOutput, input: ExperimentalBlobGetInput);
+    endpoint!(" `GET /api/experimental/blob/:blobID/content` (`blob.content`)", experimental_blob_content, experimental_blob_content_call, binary, bytes::Bytes, input: ExperimentalBlobContentInput);
+    endpoint!(" `PATCH /api/experimental/blob/:blobID` (`blob.update`)", experimental_blob_update, experimental_blob_update_call, data, ExperimentalBlobUpdateOutput, input: ExperimentalBlobUpdateInput);
+    endpoint!(" `DELETE /api/experimental/blob/:blobID` (`blob.remove`)", experimental_blob_remove, experimental_blob_remove_call, empty, (), input: ExperimentalBlobRemoveInput);
     endpoint!(
         " `GET /api/experimental/browser/tunnel` (`browser.tunnel`)",
         experimental_browser_tunnel,
@@ -199,6 +204,7 @@ impl Client {
     );
     endpoint!(" `POST /api/experimental/machine` (`machine.add`)", experimental_machine_add, experimental_machine_add_call, data, ExperimentalMachineAddOutput, input: ExperimentalMachineAddInput);
     endpoint!(" `DELETE /api/experimental/machine/:name` (`machine.remove`)", experimental_machine_remove, experimental_machine_remove_call, empty, (), input: ExperimentalMachineRemoveInput);
+    endpoint!(" `POST /api/experimental/machine/:name/update` (`machine.update`)", experimental_machine_update, experimental_machine_update_call, data, ExperimentalMachineUpdateOutput, input: ExperimentalMachineUpdateInput);
     endpoint!(
         " `GET /api/experimental/push` (`push.get`)",
         experimental_push_get,
@@ -214,8 +220,8 @@ impl Client {
     endpoint!(" `PUT /api/experimental/push/session/:sessionID` (`push.session.set`)", experimental_push_session_set, experimental_push_session_set_call, data, ExperimentalPushSessionSetOutput, input: ExperimentalPushSessionSetInput);
     endpoint!(" `DELETE /api/experimental/push/session/:sessionID` (`push.session.remove`)", experimental_push_session_remove, experimental_push_session_remove_call, empty, (), input: ExperimentalPushSessionRemoveInput);
     endpoint!(" `PUT /api/experimental/push/settings` (`push.settings.set`)", experimental_push_settings_set, experimental_push_settings_set_call, data, ExperimentalPushSettingsSetOutput, input: ExperimentalPushSettingsSetInput);
-    endpoint!(" `POST /api/experimental/space/:space/write` (`space.write`)", experimental_space_write, experimental_space_write_call, json, ExperimentalSpaceWriteOutput, input: ExperimentalSpaceWriteInput);
-    endpoint!(" `GET /api/experimental/space/:space` (`space.sync`)", experimental_space_sync, experimental_space_sync_call, json, ExperimentalSpaceSyncOutput, input: ExperimentalSpaceSyncInput);
+    endpoint!(" `POST /api/experimental/space/write` (`space.write`)", experimental_space_write, experimental_space_write_call, json, ExperimentalSpaceWriteOutput, input: ExperimentalSpaceWriteInput);
+    endpoint!(" `POST /api/experimental/space/sync` (`space.sync`)", experimental_space_sync, experimental_space_sync_call, json, ExperimentalSpaceSyncOutput, input: ExperimentalSpaceSyncInput);
     endpoint!(" `POST /api/experimental/space/subscribe` (`space.subscribe`)", experimental_space_subscribe, experimental_space_subscribe_call, empty, (), input: ExperimentalSpaceSubscribeInput);
     endpoint!(" `POST /api/experimental/space/unsubscribe` (`space.unsubscribe`)", experimental_space_unsubscribe, experimental_space_unsubscribe_call, empty, (), input: ExperimentalSpaceUnsubscribeInput);
     endpoint!(

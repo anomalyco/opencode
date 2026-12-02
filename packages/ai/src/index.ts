@@ -1,11 +1,12 @@
 import { Effect, Layer, ManagedRuntime, Schema, Stream } from "effect"
-import { AIClient } from "./ai-client.js"
+import { AI } from "./ai.js"
 import { Decision, type DecisionModel, type DecisionQuestions, type DecisionRequestInput } from "./decision.js"
 import { Embedding, type EmbeddingModel, type EmbeddingRequestInput } from "./embedding.js"
+import { type FetchMiddleware, fromFetch } from "./fetch-middleware.js"
 import type { AwaitOptions, Event, Generation, Snapshot } from "./generation.js"
 import { Image, type ImageModel, type ImageRequest, type ImageRequestInput } from "./image.js"
 import { LLM } from "./llm.js"
-import { Media } from "./media.js"
+import { Media } from "./promise-media.js"
 import {
   type CheckpointRequest,
   type CompactionRequest,
@@ -13,15 +14,16 @@ import {
   type StreamOptions,
   type TriggerCompactOptions,
 } from "./route/client.js"
-import { RequestExecutor, type HttpMiddleware } from "./route/executor.js"
+import { RequestExecutor } from "./route/executor.js"
 import {
   AIError,
   InvalidRequestError,
   LanguageModel,
+  type TextResponse,
   type CompactionCheckpointResponse,
   type CompactionResponse,
-  type LLMEvent,
-  type LLMResponse,
+  type StreamEvent,
+  type ToolChoice,
 } from "./schema/index.js"
 import type {
   LoopObjectEvent,
@@ -31,6 +33,7 @@ import type {
   OutputType,
   LLMLoopInput,
   LLMRequestInput,
+  RequestTools,
 } from "./llm.js"
 import { Speech, type SpeechModel, type SpeechRequest, type SpeechRequestInput } from "./speech.js"
 import {
@@ -40,7 +43,16 @@ import {
   type TranscriptionRequestInput,
 } from "./transcription.js"
 import { ToolFailure, build } from "./tool.js"
-import type { NoExecute, ToolExecuteContext, ToolInput, ToolInputType, ToolOptions, ToolSchema } from "./tool.js"
+import type {
+  ExecutableTool,
+  NoExecute,
+  ToolExecuteContext,
+  ToolInput,
+  ToolInputType,
+  ToolOptions,
+  ToolOutputSchema,
+  ToolOutputValue,
+} from "./tool.js"
 import { fileMediaType } from "./utils/media-type.js"
 import { Video, type VideoModel, type VideoRequest, type VideoRequestInput } from "./video.js"
 
@@ -60,13 +72,16 @@ export interface RunOptions {
    * Runs on every provider request the call makes, like `RequestExecutor.withMiddleware`: submits, polls, results and
    * cancels included. A handle the call returns keeps it for its own calls.
    */
-  readonly http?: HttpMiddleware
+  readonly middleware?: FetchMiddleware
 }
 
-/** Options for reading or writing an asset. Downloads use the asset's own `middleware`, never a caller's `http`. */
-export type AssetRunOptions = Omit<RunOptions, "http">
+/** Options for reading or writing an asset. Downloads use the asset's own `middleware`, never a caller's. */
+export type AssetRunOptions = Omit<RunOptions, "middleware">
 
-export type Services = AIClient.Services
+/** Options of an Effect API call, with its Effect-typed `http` middleware replaced by `RunOptions.middleware`. */
+type PromiseOptions<Options> = Options extends unknown ? Omit<Options, "http"> & RunOptions : never
+
+export type Services = AI.Services
 
 /**
  * Promise view of a `Generation`. Its fields are a snapshot taken when the handle was created; `refresh()` resolves to a
@@ -101,11 +116,11 @@ const abortEffect = (signal: AbortSignal | undefined) =>
       })
 
 export const make = (options: Options = {}) => {
-  const runtime = ManagedRuntime.make(AIClient.layerWith(options.layer ?? RequestExecutor.fetchLayer))
+  const runtime = ManagedRuntime.make(AI.layerWith(options.layer ?? RequestExecutor.fetchLayer))
 
   /** Run any package Effect (for example `ai.compact(...)` from `@opencode/ai/effect`) inside this runtime. */
   const run = <A, E>(effect: Effect.Effect<A, E, Services>, options?: RunOptions) =>
-    runtime.runPromise(Effect.raceFirst(scoped(effect, options?.http), abortEffect(options?.signal)))
+    runtime.runPromise(Effect.raceFirst(scoped(effect, options?.middleware), abortEffect(options?.signal)))
 
   const iterate = <A, E>(stream: Stream.Stream<A, E, Services>, options?: RunOptions): AsyncIterable<A> =>
     Stream.toAsyncIterable(
@@ -113,7 +128,7 @@ export const make = (options: Options = {}) => {
         runtime.contextEffect.pipe(
           Effect.map(
             (context): Stream.Stream<A, unknown> =>
-              scoped(stream, options?.http).pipe(
+              scoped(stream, options?.middleware).pipe(
                 Stream.interruptWhen(abortEffect(options?.signal)),
                 Stream.provideContext(context),
               ),
@@ -122,59 +137,83 @@ export const make = (options: Options = {}) => {
       ),
     )
 
-  function generate<const Model extends LanguageModel, S extends OutputSchema>(
-    input: LLMRequestInput<Model> & { readonly schema: S },
-    options?: StreamOptions & RunOptions,
+  function generate<
+    const Model extends LanguageModel,
+    S extends OutputSchema,
+    Tools extends RequestTools = RequestTools,
+    const Choice extends ToolChoice.Input = ToolChoice.Input,
+  >(
+    input: LLMRequestInput<Model, Tools, Choice> & { readonly schema: S },
+    options?: PromiseOptions<StreamOptions>,
   ): Promise<ObjectResponse<OutputType<S>>>
-  function generate<const Model extends LanguageModel>(
-    input: LLMRequestInput<Model>,
-    options?: StreamOptions & RunOptions,
-  ): Promise<LLMResponse>
-  // `run` and `iterate` apply `http` around the whole call, so the LLM call gets none of its own.
-  function generate(input: LLMRequestInput & { readonly schema?: OutputSchema }, options?: StreamOptions & RunOptions) {
+  function generate<
+    const Model extends LanguageModel,
+    Tools extends RequestTools = RequestTools,
+    const Choice extends ToolChoice.Input = ToolChoice.Input,
+  >(input: LLMRequestInput<Model, Tools, Choice>, options?: PromiseOptions<StreamOptions>): Promise<TextResponse>
+  // `run` and `iterate` apply `middleware` around the whole call, so the LLM call gets none of its own.
+  function generate(
+    input: LLMRequestInput & { readonly schema?: OutputSchema },
+    options?: PromiseOptions<StreamOptions>,
+  ) {
     return run(LLM.generate(input, { ...options, http: undefined }), options)
   }
 
-  function stream<const Model extends LanguageModel, S extends OutputSchema>(
-    input: LLMRequestInput<Model> & { readonly schema: S },
-    options?: StreamOptions & RunOptions,
+  function stream<
+    const Model extends LanguageModel,
+    S extends OutputSchema,
+    Tools extends RequestTools = RequestTools,
+    const Choice extends ToolChoice.Input = ToolChoice.Input,
+  >(
+    input: LLMRequestInput<Model, Tools, Choice> & { readonly schema: S },
+    options?: PromiseOptions<StreamOptions>,
   ): AsyncIterable<ObjectEvent<OutputType<S>>>
-  function stream<const Model extends LanguageModel>(
-    input: LLMRequestInput<Model>,
-    options?: StreamOptions & RunOptions,
-  ): AsyncIterable<LLMEvent>
-  function stream(input: LLMRequestInput & { readonly schema?: OutputSchema }, options?: StreamOptions & RunOptions) {
+  function stream<
+    const Model extends LanguageModel,
+    Tools extends RequestTools = RequestTools,
+    const Choice extends ToolChoice.Input = ToolChoice.Input,
+  >(input: LLMRequestInput<Model, Tools, Choice>, options?: PromiseOptions<StreamOptions>): AsyncIterable<StreamEvent>
+  function stream(
+    input: LLMRequestInput & { readonly schema?: OutputSchema },
+    options?: PromiseOptions<StreamOptions>,
+  ) {
     return iterate(LLM.stream(input, { ...options, http: undefined }), options)
   }
 
-  function loop<const Model extends LanguageModel, S extends OutputSchema>(
-    input: LLMLoopInput<Model> & { readonly schema: S },
-    options?: StreamOptions & RunOptions,
+  function loop<
+    const Model extends LanguageModel,
+    S extends OutputSchema,
+    Tools extends ReadonlyArray<ExecutableTool> = ReadonlyArray<ExecutableTool>,
+    const Choice extends ToolChoice.Input = ToolChoice.Input,
+  >(
+    input: LLMLoopInput<Model, Tools, Choice> & { readonly schema: S },
+    options?: PromiseOptions<StreamOptions>,
   ): AsyncIterable<LoopObjectEvent<OutputType<S>>>
-  function loop<const Model extends LanguageModel>(
-    input: LLMLoopInput<Model>,
-    options?: StreamOptions & RunOptions,
-  ): AsyncIterable<LLMEvent>
-  function loop(input: LLMLoopInput & { readonly schema?: OutputSchema }, options?: StreamOptions & RunOptions) {
+  function loop<
+    const Model extends LanguageModel,
+    Tools extends ReadonlyArray<ExecutableTool> = ReadonlyArray<ExecutableTool>,
+    const Choice extends ToolChoice.Input = ToolChoice.Input,
+  >(input: LLMLoopInput<Model, Tools, Choice>, options?: PromiseOptions<StreamOptions>): AsyncIterable<StreamEvent>
+  function loop(input: LLMLoopInput & { readonly schema?: OutputSchema }, options?: PromiseOptions<StreamOptions>) {
     return iterate(LLM.loop(input, { ...options, http: undefined }), options)
   }
 
   /** Read `events` from `stream` or `loop` to the end and fold them into the final result. */
-  const collect = <Event extends LLMEvent>(events: AsyncIterable<Event>, options?: RunOptions) =>
+  const collect = <Event extends StreamEvent>(events: AsyncIterable<Event>, options?: RunOptions) =>
     run(LLM.collect(Stream.fromAsyncIterable(events, (error) => error)), options)
 
   function compact(
     request: CheckpointRequest,
-    options: TriggerCompactOptions & RunOptions,
+    options: PromiseOptions<TriggerCompactOptions>,
   ): Promise<CompactionCheckpointResponse>
   function compact(
     request: CompactionRequest,
-    options?: EndpointCompactOptions & RunOptions,
+    options?: PromiseOptions<EndpointCompactOptions>,
   ): Promise<CompactionResponse>
   // The overloads pair each request type with its mechanism; `LLM.compact` checks the route's capability at runtime.
   function compact(
     request: CheckpointRequest | CompactionRequest,
-    options?: (TriggerCompactOptions | EndpointCompactOptions) & RunOptions,
+    options?: PromiseOptions<TriggerCompactOptions | EndpointCompactOptions>,
   ) {
     return options?.mechanism === "trigger"
       ? run(LLM.compact(request as CheckpointRequest, { ...options, http: undefined }), options)
@@ -182,17 +221,18 @@ export const make = (options: Options = {}) => {
   }
 
   const handle =
-    (http: HttpMiddleware | undefined) =>
+    (middleware: FetchMiddleware | undefined) =>
     <Response>(generation: Generation<Response>): GenerationHandle<Response> => ({
       ...generation.snapshot,
       snapshot: generation.snapshot,
       terminal: generation.terminal,
       token: generation.token,
-      await: (options) => run(generation.await(options), { http, ...options }),
-      events: (options) => iterate(generation.events(options), { http, ...options }),
-      result: (options) => run(generation.result(), { http, ...options }),
-      refresh: (options) => run(generation.refresh(), { http, ...options }).then(handle(options?.http ?? http)),
-      cancel: (options) => run(generation.cancel(), { http, ...options }),
+      await: (options) => run(generation.await(options), { middleware, ...options }),
+      events: (options) => iterate(generation.events(options), { middleware, ...options }),
+      result: (options) => run(generation.result(), { middleware, ...options }),
+      refresh: (options) =>
+        run(generation.refresh(), { middleware, ...options }).then(handle(options?.middleware ?? middleware)),
+      cancel: (options) => run(generation.cancel(), { middleware, ...options }),
     })
 
   return {
@@ -215,7 +255,7 @@ export const make = (options: Options = {}) => {
             return Media.bytes(data, fileMediaType(data, path), options)
           }),
         ),
-        options,
+        { signal: options?.signal },
       )
     },
     /** Write an asset's bytes like `Media.write`: streamed through a temporary file that replaces `path` on success. */
@@ -238,6 +278,25 @@ export const make = (options: Options = {}) => {
     },
     request: LLM.request,
     generate,
+    /** Run one model call and return the text of its answer. */
+    text: <
+      const Model extends LanguageModel,
+      Tools extends RequestTools = RequestTools,
+      const Choice extends ToolChoice.Input = ToolChoice.Input,
+    >(
+      input: LLMRequestInput<Model, Tools, Choice>,
+      options?: PromiseOptions<StreamOptions>,
+    ) => run(LLM.text(input, { ...options, http: undefined }), options),
+    /** Run one model call that must answer with `schema`, and return the decoded value. */
+    object: <
+      const Model extends LanguageModel,
+      S extends OutputSchema,
+      Tools extends RequestTools = RequestTools,
+      const Choice extends ToolChoice.Input = ToolChoice.Input,
+    >(
+      input: LLMRequestInput<Model, Tools, Choice> & { readonly schema: S },
+      options?: PromiseOptions<StreamOptions>,
+    ): Promise<OutputType<S>> => run(LLM.object(input, { ...options, http: undefined }), options),
     stream,
     /** Stream model calls, running their tool calls, until the model stops calling tools or `until` is true. */
     loop,
@@ -313,9 +372,9 @@ export const make = (options: Options = {}) => {
         start: <const Model extends TranscriptionModel>(
           input: TranscriptionRequestInput<Model> | TranscriptionRequest,
           options?: RunOptions,
-        ) => run(Transcription.start(input), options).then(handle(options?.http)),
+        ) => run(Transcription.start(input), options).then(handle(options?.middleware)),
         resume: (model: TranscriptionModel, token: unknown, options?: RunOptions) =>
-          run(Transcription.resume(model, token), options).then(handle(options?.http)),
+          run(Transcription.resume(model, token), options).then(handle(options?.middleware)),
       },
     },
     dispose: () => runtime.dispose(),
@@ -326,8 +385,8 @@ export type Client = ReturnType<typeof make>
 
 const scoped = <Self extends Effect.Effect<unknown, unknown, unknown> | Stream.Stream<unknown, unknown, unknown>>(
   self: Self,
-  http: HttpMiddleware | undefined,
-) => (http === undefined ? self : RequestExecutor.withMiddleware(http)(self))
+  middleware: FetchMiddleware | undefined,
+) => (middleware === undefined ? self : RequestExecutor.withMiddleware(fromFetch(middleware))(self))
 
 const fileError = (message: string, cause: unknown) =>
   new AIError({ reason: new InvalidRequestError({ message, cause }) })
@@ -335,13 +394,15 @@ const fileError = (message: string, cause: unknown) =>
 /** `tool` from `@opencode/ai/effect`, with an `execute` that returns a value or a Promise and throws to fail. */
 export const tool = <
   Input extends ToolInput = typeof Schema.Unknown,
-  Success extends ToolSchema<any> = typeof Schema.Unknown,
-  Result extends Schema.Schema.Type<Success> | PromiseLike<Schema.Schema.Type<Success>> | NoExecute = NoExecute,
+  Success extends ToolOutputSchema = typeof Schema.Unknown,
+  Result extends ToolOutputValue<Success> | PromiseLike<ToolOutputValue<Success>> | NoExecute = NoExecute,
+  const Name extends string = string,
 >(
   config: ToolOptions<
     Input,
     Success,
-    (input: ToolInputType<Input>, context: Partial<ToolExecuteContext> & { signal: AbortSignal }) => Result
+    (input: ToolInputType<Input>, context: Partial<ToolExecuteContext> & { signal: AbortSignal }) => Result,
+    Name
   >,
 ) => {
   const execute = config.execute
@@ -359,5 +420,7 @@ export const tool = <
 /** Default client over `RequestExecutor.fetchLayer`; the runtime builds its layer on first use and holds nothing to dispose. */
 export const ai: Omit<Client, "dispose"> = make()
 
+export type { FetchMiddleware } from "./fetch-middleware.js"
+export { Media }
 export * as AI from "./index.js"
 export * from "./public.js"

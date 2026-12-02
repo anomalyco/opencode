@@ -1,12 +1,15 @@
 import { Effect, Schema, Stream } from "effect"
 import {
   ai,
+  type AssistantMessage,
+  Message,
   type Finish,
   type LanguageModel,
   type LanguageModelProviderOptions,
-  type LLMClientService,
   type ProviderOptions,
+  type RequestOptions,
 } from "../src/effect.js"
+import type { Service } from "../src/ai.js"
 import { AI } from "../src/index.js"
 import { OpenAIChat } from "../src/protocols.js"
 
@@ -32,13 +35,13 @@ ai.request({ model, prompt: "Hello", providerOptions: { mode: "fast" } })
 ai.request({ model, prompt: "Hello", providerOptions: { future: { option: true } } })
 
 const generated = ai.generate(ai.request({ model, prompt: "Hello" }))
-type GenerateRequirements = Assert<Equal<Requirements<typeof generated>, LLMClientService>>
+type GenerateRequirements = Assert<Equal<Requirements<typeof generated>, Service>>
 const streamed = ai.stream(ai.request({ model, prompt: "Hello" }))
-type StreamClientRequirements = Assert<Equal<StreamRequirements<typeof streamed>, LLMClientService>>
+type StreamClientRequirements = Assert<Equal<StreamRequirements<typeof streamed>, Service>>
 const generatedFromInput = ai.generate({ model, prompt: "Hello", providerOptions: { mode: "fast" } })
-type InputGenerateRequirements = Assert<Equal<Requirements<typeof generatedFromInput>, LLMClientService>>
+type InputGenerateRequirements = Assert<Equal<Requirements<typeof generatedFromInput>, Service>>
 const streamedFromInput = ai.stream({ model, prompt: "Hello", providerOptions: { mode: "thorough" } })
-type InputStreamRequirements = Assert<Equal<StreamRequirements<typeof streamedFromInput>, LLMClientService>>
+type InputStreamRequirements = Assert<Equal<StreamRequirements<typeof streamedFromInput>, Service>>
 
 ai.request({
   model,
@@ -58,16 +61,16 @@ const generatedObject = ai.generate({
   schema: Schema.Struct({ answer: Schema.String }),
   providerOptions: { mode: "thorough" },
 })
-type StructuredOutputRequirements = Assert<Equal<Requirements<typeof generatedObject>, LLMClientService>>
+type StructuredOutputRequirements = Assert<Equal<Requirements<typeof generatedObject>, Service>>
 type StructuredOutputValue = Assert<Equal<Success<typeof generatedObject>["object"], { readonly answer: string }>>
-type StructuredOutputText = Assert<Equal<Success<typeof generatedObject>["text"], string>>
+type StructuredOutputMessage = Assert<Equal<Success<typeof generatedObject>["message"], AssistantMessage>>
 
 const generatedDynamicObject = ai.generate({
   model,
   prompt: "Hello",
   schema: { type: "object" },
 })
-type GenerateDynamicObjectRequirements = Assert<Equal<Requirements<typeof generatedDynamicObject>, LLMClientService>>
+type GenerateDynamicObjectRequirements = Assert<Equal<Requirements<typeof generatedDynamicObject>, Service>>
 type GenerateDynamicObjectValue = Assert<Equal<Success<typeof generatedDynamicObject>["object"], unknown>>
 
 // @ts-expect-error Structured output keeps the selected model's provider options.
@@ -99,7 +102,7 @@ void (true satisfies InputStreamRequirements)
 void (true satisfies StructuredOutputRequirements)
 void (true satisfies GenerateDynamicObjectRequirements)
 void (true satisfies StructuredOutputValue)
-void (true satisfies StructuredOutputText)
+void (true satisfies StructuredOutputMessage)
 void (true satisfies GenerateDynamicObjectValue)
 void (true satisfies StreamObjectValue)
 void (true satisfies LoopObjectValue)
@@ -137,17 +140,26 @@ AI.ai.stream({ model, prompt: "Hello", messages: [] })
 // @ts-expect-error Promise loop takes `prompt` or `messages`, not both.
 AI.ai.loop({ model, prompt: "Hello", messages: [], tools: [] })
 AI.ai.loop({ model, messages: [], tools: [] })
-// Transport fields sit at the top level; `http` keeps only the rare wire overrides.
-ai.request({ model, prompt: "Hello", headers: { "x-trace": "1" }, timeout: 30_000, fetch: globalThis.fetch })
-ai.request({ model, prompt: "Hello", timeout: { total: false, headers: 1_000, chunk: 2_000 } })
+// Per-request HTTP settings sit under `http`.
+ai.request({ model, prompt: "Hello", http: { headers: { "x-trace": "1" }, timeout: 30_000, fetch: globalThis.fetch } })
+ai.request({ model, prompt: "Hello", http: { timeout: { total: false, headers: 1_000, chunk: 2_000 } } })
 ai.request({ model, prompt: "Hello", http: { query: { trace: "1" }, body: { extra: true }, encoding: "gzip" } })
-// @ts-expect-error Headers moved out of `http`.
-ai.request({ model, prompt: "Hello", http: { headers: { "x-trace": "1" } } })
-// @ts-expect-error Timeouts moved out of `http`.
-ai.request({ model, prompt: "Hello", http: { headerTimeout: 1_000 } })
+// @ts-expect-error Headers moved into `http`.
+ai.request({ model, prompt: "Hello", headers: { "x-trace": "1" } })
+// @ts-expect-error Timeouts moved into `http`.
+ai.request({ model, prompt: "Hello", timeout: 1_000 })
+// @ts-expect-error `fetch` is per request, not a model option.
+const modelOptions: RequestOptions = { http: { fetch: globalThis.fetch } }
 
 // Portable knobs sit at the top level; editing one is a flat spread.
 const knobs = ai.request({ model, prompt: "Hello", maxTokens: 256, temperature: 0, stop: ["END"] })
 ai.generate({ ...knobs, maxTokens: 512 })
 // @ts-expect-error The nested `generation` object was removed.
 ai.request({ model, prompt: "Hello", generation: { maxTokens: 256 } })
+
+// Text exists on any message; reasoning and tool calls only on an assistant message.
+Message.text(Message.user("Hi"))
+// @ts-expect-error Only assistant messages have tool calls.
+Message.toolCalls(Message.user("Hi"))
+// @ts-expect-error Only assistant messages have reasoning.
+Message.reasoning(Message.system("Be brief"))

@@ -110,6 +110,7 @@ export class OpenCodeDO {
     this.opencode = state.blockConcurrencyWhile(() => OpenCodeWorkerd.create({
       storage: state.storage,
       app: { version: "packed-workerd" },
+      password: "packed-secret",
       models: { fetch: false },
       instances: {
         key: session => String(session.metadata.thread),
@@ -151,6 +152,9 @@ export class OpenCodeDO {
       throw new Error("Packed instance configuration did not share or prepare prompts correctly")
     }
     await opencode.alarm()
+    // Outside requests need the password; the in-process client below carries it itself.
+    const served = await opencode.fetch(new Request("http://opencode.local/api/info"))
+    if (served.status !== 401) throw new Error("Packed workerd fetch without a password returned " + served.status)
     return Response.json(await opencode.server.info())
   }
 
@@ -225,8 +229,12 @@ for (const module of modules) {
 
   const transpiler = new Bun.Transpiler({ loader: "js" })
   const bundled = await Bun.file(join(consumer, "dist/worker.js")).text()
-  // Quoted strings are skipped: an error message naming `Bun.write` isn't a reference to the global.
-  const code = bundled.replace(/"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'/g, '""')
+  // Quoted strings are skipped: an error message naming `Bun.write` isn't a reference to the global. One line at a
+  // time, because over the whole ~28 MB bundle the regex stops matching partway and leaves later strings in place.
+  const code = bundled
+    .split("\n")
+    .map((line) => line.replace(/"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'/g, '""'))
+    .join("\n")
   const bunGlobals = Array.from(new Set(code.match(/\bBun\.[A-Za-z_$][\w$]*/g) ?? []))
   if (bunGlobals.length > 0) throw new Error(`Packed workerd bundle references Bun globals: ${bunGlobals.join(", ")}`)
   const leaked = [

@@ -1,12 +1,11 @@
 import { describe, expect, test } from "bun:test"
 import { Effect } from "effect"
-import { ai, CacheHint } from "../../src/effect.js"
+import { AI, ai, CacheHint } from "../../src/effect.js"
 import { compileRequest } from "../../src/route/client.js"
 import { DigitalOcean } from "../../src/providers/digitalocean.js"
 import { it } from "../lib/effect.js"
 import { fixedResponse } from "../lib/http.js"
 import { sseEvents } from "../lib/sse.js"
-import { LLMClient } from "../../src/route.js"
 
 describe("DigitalOcean", () => {
   test("preserves package entrypoint headers and body overrides", () => {
@@ -16,8 +15,7 @@ describe("DigitalOcean", () => {
       body: { temperature: 0 },
     })
     expect(model.options).toMatchObject({
-      headers: { "X-Test": "fixture" },
-      http: { body: { temperature: 0 } },
+      http: { headers: { "X-Test": "fixture" }, body: { temperature: 0 } },
     })
   })
 
@@ -80,7 +78,7 @@ describe("DigitalOcean", () => {
   it.effect("parses DigitalOcean cache usage fields into AI.Usage", () =>
     Effect.gen(function* () {
       const model = DigitalOcean.configure({ apiKey: "test-key" }).model("anthropic-claude-fable-5.1")
-      const response = yield* LLMClient.generate(ai.request({ model, prompt: "Say OK" })).pipe(
+      const response = yield* AI.generate(ai.request({ model, prompt: "Say OK" })).pipe(
         Effect.provide(
           fixedResponse(
             sseEvents(

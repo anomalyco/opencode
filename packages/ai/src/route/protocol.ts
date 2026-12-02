@@ -1,5 +1,11 @@
 import { Schema, type Effect } from "effect"
-import type { AIError, LanguageModelSanitizerCompatibility, LLMEvent, LLMRequest, ProtocolID } from "../schema/index.js"
+import type {
+  AIError,
+  LanguageModelSanitizerCompatibility,
+  StreamEvent,
+  LLMRequest,
+  ProtocolID,
+} from "../schema/index.js"
 import { flattenRequest } from "../protocols/shared.js"
 import type { ToolUpdateEncoding } from "../tool-updates.js"
 
@@ -9,7 +15,7 @@ import type { ToolUpdateEncoding } from "../tool-updates.js"
  * A `Protocol` owns the parts of a route that are intrinsic to "what does
  * this API look like": how a common `LLMRequest` becomes a provider-native
  * body, what schema that body must satisfy before it is JSON-encoded, and
- * how the streaming response decodes back into common `LLMEvent`s.
+ * how the streaming response decodes back into common `StreamEvent`s.
  *
  * Examples:
  *
@@ -34,7 +40,7 @@ import type { ToolUpdateEncoding } from "../tool-updates.js"
  *   string. AWS event stream: a parsed binary frame.
  * - `Event` — schema-decoded provider event produced from one frame.
  * - `State` — accumulator threaded through `stream.step` to translate event
- *   sequences into `LLMEvent` sequences.
+ *   sequences into `StreamEvent` sequences.
  */
 export interface Protocol<Body, Frame, Event, State> {
   /** Stable id for the wire protocol implementation. */
@@ -65,12 +71,12 @@ export interface ProtocolStream<Frame, Event, State> {
   readonly event: Schema.Codec<Event, Frame>
   /** Initial parser state. Called once per response with the resolved request. */
   readonly initial: (request: LLMRequest) => State
-  /** Translate one event into emitted `LLMEvent`s plus the next state. */
-  readonly step: (state: State, event: Event) => Effect.Effect<readonly [State, ReadonlyArray<LLMEvent>], AIError>
+  /** Translate one event into emitted `StreamEvent`s plus the next state. */
+  readonly step: (state: State, event: Event) => Effect.Effect<readonly [State, ReadonlyArray<StreamEvent>], AIError>
   /** Optional request-completion signal for transports that do not end naturally. */
   readonly terminal?: (event: Event) => boolean
   /** Optional effectful flush emitted when the framed stream ends. */
-  readonly onHalt?: (state: State) => Effect.Effect<ReadonlyArray<LLMEvent>, AIError>
+  readonly onHalt?: (state: State) => Effect.Effect<ReadonlyArray<StreamEvent>, AIError>
 }
 
 /**

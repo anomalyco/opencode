@@ -1,7 +1,8 @@
 import { describe, expect } from "bun:test"
 import { Effect, Layer, Stream } from "effect"
 import { Base64 } from "effect/encoding"
-import { Speech, SpeechClient, SpeechEvent } from "../src/experimental.js"
+import { AI } from "../src/effect.js"
+import { Speech, SpeechEvent } from "../src/experimental.js"
 import { Cartesia, Deepgram, ElevenLabs, Google, OpenAI } from "../src/providers.js"
 import { it } from "./lib/effect.js"
 import { dynamicResponse } from "./lib/http.js"
@@ -10,7 +11,7 @@ import { sseEvents } from "./lib/sse.js"
 // Recorded tests in test/provider cover lowering and decoding; these cover what recordings cannot.
 
 const layer = (handler: Parameters<typeof dynamicResponse>[0]) =>
-  SpeechClient.layer.pipe(Layer.provideMerge(dynamicResponse(handler)))
+  AI.layer.pipe(Layer.provideMerge(dynamicResponse(handler)))
 
 const respond = (body: string | ReadableStream<Uint8Array>, contentType: string) =>
   layer((input) => Effect.succeed(input.respond(body, { headers: { "content-type": contentType } })))
@@ -286,11 +287,11 @@ describe("Speech", () => {
         "timestamps",
         "finish",
       ])
-      expect(events.filter(SpeechEvent.is.timestamps).flatMap((event) => event.items)).toEqual([
+      expect(events.filter((event) => event.type === "timestamps").flatMap((event) => event.items)).toEqual([
         { text: "H", startSeconds: 0, endSeconds: 0.1 },
         { text: "i", startSeconds: 0.1, endSeconds: 0.2 },
       ])
-      const finish = events.find(SpeechEvent.is.finish)
+      const finish = events.find((event) => event.type === "finish")
       expect(yield* finish!.audio.bytes()).toEqual(Uint8Array.from([1, 2, 3]))
     }),
   )

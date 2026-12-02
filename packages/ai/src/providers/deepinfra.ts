@@ -58,7 +58,7 @@ export const configure = (input: Config = {}) => {
           maxTokensField: "max_tokens",
           reasoningField: "reasoning_content",
         },
-        capabilities: { promptCacheKey: true },
+        capabilities: { cache: { affinity: true } },
       }),
     embedding: (modelID: string | ModelID, providerOptions?: ProviderOptions) =>
       embeddingRoute.model({ id: modelID, providerOptions }),

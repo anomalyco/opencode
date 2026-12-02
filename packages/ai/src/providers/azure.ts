@@ -141,7 +141,7 @@ export const configure = (input: Config) => {
   const chat = (modelID: string | ModelID) =>
     configuredRoute(chatRoute, input, modelID)
       .with(withOpenAIOptions(modelID, modelDefaults))
-      .model<OpenAIProviderOptionsInput>({ id: modelID, capabilities: { promptCacheKey: true } })
+      .model<OpenAIProviderOptionsInput>({ id: modelID, capabilities: { cache: { affinity: true } } })
 
   const messages = (modelID: string | ModelID) =>
     messagesRoute
@@ -205,8 +205,7 @@ const config = ({
   const common = {
     apiKey,
     apiVersion,
-    headers,
-    http: body === undefined ? undefined : { body },
+    http: { headers, body },
     providerOptions,
     queryParams,
     useDeploymentBasedUrls,

@@ -46,7 +46,7 @@ export const configure = (input: Config = {}) => {
   return {
     id,
     model: (modelID: string | ModelID) =>
-      configured.model<OpenAIProviderOptionsInput>({ id: modelID, capabilities: { promptCacheKey: true } }),
+      configured.model<OpenAIProviderOptionsInput>({ id: modelID, capabilities: { cache: { affinity: true } } }),
     embedding: (modelID: string | ModelID, providerOptions?: ProviderOptions) =>
       embeddingRoute.model({ id: modelID, providerOptions }),
     configure,

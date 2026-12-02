@@ -14,7 +14,6 @@ const bedrock = (id: string, settings: Parameters<typeof AmazonBedrock.model>[1]
 const fields = (model: LanguageModel, generation?: GenerationOptionsFields) =>
   compileRequest(
     ai.request({
-      id: "req_1",
       model,
       system: "You are concise.",
       prompt: "Say hello.",

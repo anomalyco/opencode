@@ -2,12 +2,16 @@ import { describe, expect, test } from "bun:test"
 import { Schema } from "effect"
 import { timelinePresets } from "@opencode/session-ui/timeline/detail"
 import { Persistence } from "@/runtime/persistence/schema"
+import { DEFAULT_NAVIGATION } from "@/shell/navigation/contract"
 import {
   settingsSchema,
   settingsPersistence,
   defaultSettings,
+  questionComposerAvailable,
   recentSessionsAvailable,
   resolveSidebarOrganize,
+  newNavigationAvailable,
+  resolveNavigation,
   monoDefault,
   monoFontFamily,
   sansDefault,
@@ -101,7 +105,6 @@ describe("settings schema", () => {
         timelineWidth: "comfortable",
         foldUserMessages: false,
         wrapCodeBlocks: false,
-        newQuestionUI: false,
         sidebarOrganize: "list",
         mobileTitlebarPosition: "top",
         followUpBehavior: "steer",
@@ -161,7 +164,7 @@ describe("settings schema", () => {
         questionSubmitKey: "invalid",
         backgroundActivity: "invalid",
         timelineWidth: "invalid",
-        newQuestionUI: "invalid",
+        questionComposer: "invalid",
         sidebarOrganize: "off",
       },
       appearance: { fontSize: "large", mono: "Custom Mono", tabLayout: "vertical", showProjectName: true },
@@ -180,7 +183,6 @@ describe("settings schema", () => {
       questionSubmitKey: "enter",
       backgroundActivity: "left",
       timelineWidth: "comfortable",
-      newQuestionUI: false,
       sidebarOrganize: "list",
     })
     expect(settings.appearance).toEqual({
@@ -227,6 +229,10 @@ describe("settings schema", () => {
   })
 })
 
+test.each(["local", "dev", "beta", "prod", undefined] as const)("question composer availability in %s", (channel) => {
+  expect(questionComposerAvailable(channel)).toBe(channel === "local" || channel === "dev")
+})
+
 test.each(["local", "dev", "beta", "prod", undefined] as const)("Recent availability in %s", (channel) => {
   expect(recentSessionsAvailable("desktop", channel)).toBe(channel === "local" || channel === "dev")
   expect(recentSessionsAvailable("web", channel)).toBe(false)
@@ -249,4 +255,51 @@ test.each([
   { name: "terminal", family: terminalFontFamily, font: undefined, prefix: '"OpenMono", ' },
 ])("$name font family for $font starts with $prefix", ({ family, font, prefix }) => {
   expect(family(font)).toStartWith(prefix)
+})
+
+describe("New navigation settings", () => {
+  test("reads as the defaults until something is stored", () => {
+    expect(decode({}).navigation).toBeUndefined()
+    expect(resolveNavigation(undefined)).toEqual(DEFAULT_NAVIGATION)
+  })
+
+  test("drops invalid fields and keeps valid siblings", () => {
+    const settings = decode({
+      navigation: {
+        enabled: true,
+        seeded: "yes",
+        mode: "tabs",
+        groupBy: "date",
+        show: "week",
+        rowActions: ["pin", "bogus", "archive"],
+        rowLayout: { line1: ["title", "bogus"], line2: [], hidden: [], forms: { branch: "icon", server: "name" } },
+      },
+    })
+
+    expect(resolveNavigation(settings.navigation)).toEqual({
+      ...DEFAULT_NAVIGATION,
+      enabled: true,
+      mode: "tabs",
+      show: "week",
+      rowActions: ["archive", "pin"],
+      rowLayout: { line1: ["title"], line2: [], hidden: [], forms: { branch: "icon", server: "name" } },
+    })
+    expect(decode(encode(settings))).toEqual(settings)
+  })
+
+  test("keeps at most two row actions in their fixed order", () => {
+    expect(resolveNavigation({ rowActions: ["hideUntilReply", "markRead", "pin", "archive"] }).rowActions).toEqual([
+      "archive",
+      "pin",
+    ])
+  })
+
+  test("is offered on local and dev builds and on any dev server", () => {
+    expect(newNavigationAvailable("local")).toBe(true)
+    expect(newNavigationAvailable("dev")).toBe(true)
+    expect(newNavigationAvailable("beta")).toBe(false)
+    expect(newNavigationAvailable("prod")).toBe(false)
+    expect(newNavigationAvailable(undefined, true)).toBe(true)
+    expect(newNavigationAvailable(undefined)).toBe(false)
+  })
 })
