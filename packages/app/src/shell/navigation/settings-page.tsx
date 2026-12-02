@@ -8,9 +8,7 @@ import { Switch } from "@opencode/ui/switch"
 import { useLanguage } from "@/runtime/i18n/language"
 import { Persistence } from "@/runtime/persistence/schema"
 import { Persist, persisted } from "@/runtime/persistence/storage"
-import { formatKeybind, useCommand } from "@/shell/commands/command"
 import { ModeCheck, ModeSketch } from "@/settings/general/interface-mode"
-import { createKeybindSettingsController } from "@/settings/keybinds/keybinds"
 import { SettingsList } from "@/settings/list"
 import { useSettings } from "@/settings/model"
 import { SettingsRow } from "@/settings/row"
@@ -21,7 +19,6 @@ import {
   GROUP_BYS,
   MAX_ROW_ACTIONS,
   NAVIGATION_MODES,
-  NEXT_ATTENTION_COMMAND,
   ROW_ACTIONS,
   ROW_DETAILS,
   ROWS_PER_GROUP,
@@ -173,14 +170,7 @@ const AdvancedState = Persistence.struct({ open: Schema.Boolean })
 
 const TOGGLES = ["subagents", "archived", "runningAtBottom"] as const
 
-/** The default keybinds of the commands Shortcuts edits, for when a command is not registered right now. */
-const SHORTCUTS = [
-  { id: "session.archive", keybind: "mod+shift+s", title: "command.session.archive" },
-  { ...NEXT_ATTENTION_COMMAND, title: "command.session.next.attention" },
-  { id: "session.next.unseen", keybind: "shift+alt+arrowdown", title: "command.session.next.unseen" },
-] as const
-
-/** Show, Rows per group, Row actions and the list toggles (Sessions), Auto-archive and Shortcuts, behind a disclosure. */
+/** Show, Rows per group, Row actions and the list toggles (Sessions), and Auto-archive, behind a disclosure. */
 function AdvancedSection() {
   const language = useLanguage()
 
@@ -285,7 +275,6 @@ function AdvancedSection() {
               />
             </SettingsRow>
           </SettingsList>
-          <ShortcutRows />
         </div>
       </Show>
     </section>
@@ -352,77 +341,5 @@ function RowActionsPicker() {
         </Menu.Content>
       </Menu.Portal>
     </Menu>
-  )
-}
-
-/**
- * The sidebar's shortcuts, recorded and saved the way Settings → Shortcuts does (`settings.keybinds`, with its
- * conflict check). Clicking one records the next key; Escape cancels and Backspace unbinds.
- */
-function ShortcutRows() {
-  const language = useLanguage()
-
-  const settings = useSettings()
-
-  const controller = createKeybindSettingsController({ command: useCommand(), settings })
-
-  // A command that is not registered right now shows its default until it has a saved one.
-  const binding = (shortcut: (typeof SHORTCUTS)[number]) => {
-    const shown = controller.catalog.keybind(shortcut.id)
-
-    if (shown || settings.keybinds.get(shortcut.id) !== undefined) return shown
-
-    return formatKeybind(shortcut.keybind, language.t)
-  }
-
-  return (
-    <div class="flex flex-col gap-2 pt-4">
-      <div class="flex flex-col gap-0.5">
-        <h3 class="settings-section-title">{language.t("navigation.setting.shortcuts.title")}</h3>
-        <span class="text-12-regular text-v2-text-text-muted">
-          {language.t("navigation.setting.shortcuts.description")}
-        </span>
-      </div>
-      <SettingsList>
-        <For each={SHORTCUTS}>
-          {(shortcut) => {
-            const recording = () => controller.capture.active() === shortcut.id
-
-            return (
-              <SettingsRow title={language.t(shortcut.title)} description="">
-                <div class="flex items-center gap-1">
-                  <Show when={recording() && binding(shortcut)}>
-                    <Button
-                      type="button"
-                      size="small"
-                      variant="ghost-danger"
-                      onClick={() => controller.capture.unbind(shortcut.id)}
-                    >
-                      {language.t("settings.shortcuts.unbind")}
-                    </Button>
-                  </Show>
-                  <Button
-                    type="button"
-                    size="small"
-                    variant={binding(shortcut) ? "ghost" : "ghost-muted"}
-                    data-action={`settings-navigation-shortcut-${shortcut.id}`}
-                    data-expanded={recording() ? "" : undefined}
-                    aria-pressed={recording()}
-                    onClick={() => controller.capture.toggle(shortcut.id)}
-                  >
-                    <Show
-                      when={recording()}
-                      fallback={binding(shortcut) || language.t("settings.shortcuts.unassigned")}
-                    >
-                      {language.t("navigation.setting.shortcuts.record")}
-                    </Show>
-                  </Button>
-                </div>
-              </SettingsRow>
-            )
-          }}
-        </For>
-      </SettingsList>
-    </div>
   )
 }
