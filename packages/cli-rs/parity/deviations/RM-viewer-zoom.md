@@ -20,6 +20,3 @@ Reason: the pinned `opentui` crate (0.9.9) lacks what this needs, and the brief 
   (`ready`, `probing`, `failed`), as Core's `renderer.kittyImageTransport` and `kittyImageTransportStatus`.
 - A zoom port then follows `zoom.ts` as it is now: `zoomAt` lands on the fit when steps multiply back to within 1e-9
   of 1, and keeps the pixel under the pointer as far from the stage's center as the pointer.
-- The terminal's pixel size, as Core's `renderer.resolution`, for actual size and the pixels a cell holds;
-  `Session::cell_aspect` alone cannot tell a known 2:1 cell from an unknown one, so the client takes an aspect of exactly
-  2 as unknown when it picks Sixel.
