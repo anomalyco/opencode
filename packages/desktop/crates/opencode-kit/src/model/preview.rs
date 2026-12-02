@@ -18,7 +18,7 @@ use crate::prompt::PathAttachment;
 use crate::quote::PromptComment;
 
 /// Bumped with every change to the layout.
-pub const VERSION: u8 = 3;
+pub const VERSION: u8 = 4;
 /// An inline file larger than this keeps its name and kind but not its bytes (the server's
 /// copy fills it in once it answers): a preview stays a few pages of the database.
 const INLINE_MAX: usize = 32 * 1024;
@@ -457,7 +457,6 @@ fn assistant(w: &mut W, a: &Assistant) {
     }
     w.f(a.cost);
     tokens(w, a.tokens.as_ref());
-    w.oi(a.context_tokens.and_then(|v| i64::try_from(v).ok()));
     w.os(a.error.as_deref());
     w.b(a.failure.is_some());
     if let Some(e) = &a.failure {
@@ -490,7 +489,6 @@ fn read_assistant(r: &mut R<'_>) -> Option<Assistant> {
     let parts = (0..r.n()?).map(|_| read_part(r)).collect::<Option<Vec<_>>>()?;
     let cost = r.f()?;
     let tokens = read_tokens(r)?;
-    let context_tokens = r.oi()?.and_then(|v| u64::try_from(v).ok());
     let error = r.os()?;
     let failure = if r.b()? {
         Some(StepError { kind: r.s()?, message: r.s()?, status: r.oi()?.and_then(|s| u16::try_from(s).ok()), retry_after_ms: r.oi()?, body: r.os()? })
@@ -498,7 +496,7 @@ fn read_assistant(r: &mut R<'_>) -> Option<Assistant> {
         None
     };
     let retry = if r.b()? { Some(Retry { attempt: u32::try_from(r.n()?).ok()?, at: r.i()?, message: r.s()? }) } else { None };
-    Some(Assistant { id, completed, parts, text_phases: Vec::new(), cost, tokens, context_tokens, error, failure, retry, created: r.i()?, first_token: r.oi()?, streamed: r.oi()?, model: read_model(r)?, agent: r.os()?, changed: (0..r.n()?).map(|_| r.s()).collect::<Option<Vec<_>>>()? })
+    Some(Assistant { id, completed, parts, text_phases: Vec::new(), cost, tokens, error, failure, retry, created: r.i()?, first_token: r.oi()?, streamed: r.oi()?, model: read_model(r)?, agent: r.os()?, changed: (0..r.n()?).map(|_| r.s()).collect::<Option<Vec<_>>>()? })
 }
 
 fn part(w: &mut W, p: &Part) {
