@@ -346,7 +346,7 @@ fn history_step(state: &mut Popover, up: bool, len: usize, caret: usize, entries
             _ => draft,
         };
         *state = Popover::Browsing { index, saved };
-        return took(Effects::one(Effect::Apply { index, caret: Some(0) }));
+        return took(Effects::one(Effect::Apply { index, caret: None }));
     }
     let Some(index) = browsing else { return Step::default() };
     if index == 0 {

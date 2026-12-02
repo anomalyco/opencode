@@ -4,7 +4,7 @@
 //! - Up to 200 prompts newest-first, kept apart for normal vs shell mode (`MAX_HISTORY`).
 //! - ↑ starts only on an empty composer with the caret at 0. Once a recalled prompt is showing,
 //!   ↑ and ↓ step while the caret sits at 0 or at the end; anywhere else the arrow moves the caret.
-//! - ↑ places the caret at 0, ↓ at the end, and ↓ past the newest restores the earlier draft.
+//! - Both ↑ and ↓ place the caret at the end, and ↓ past the newest restores the earlier draft.
 //! - Editing recalled text, switching scope/session, or toggling shell mode ends the walk.
 
 use std::ops::Range;
@@ -192,7 +192,7 @@ impl<Scope: Clone + PartialEq> PromptHistory<Scope> {
                 Recall::Browsing { draft, caret, .. } => (draft, caret),
                 Recall::Idle => (Entry::of(composer), at),
             };
-            entry.put(composer, 0);
+            entry.put(composer, entry.text.len());
             self.recall = Recall::Browsing { index, draft, caret, shown: composer.text.clone(), scope: scope.clone(), shell };
             return true;
         }
