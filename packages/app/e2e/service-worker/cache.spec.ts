@@ -442,7 +442,7 @@ fixture("upgrades the legacy shared precache only after old tabs close", async (
   await expect(observer.getByRole("status")).toHaveText("new nested lazy loaded")
 })
 
-fixture("does not substitute cached HTML for API or missing asset navigations", async ({ page, site }) => {
+fixture("does not substitute cached HTML for API, auth proxy or missing asset navigations", async ({ page, site }) => {
   await install(page, site.url)
   const api = await page.goto(`${site.url}/api/info`)
   expect(await api?.json()).toEqual({
@@ -452,6 +452,12 @@ fixture("does not substitute cached HTML for API or missing asset navigations", 
     paths: { tmp: "/tmp/opencode" },
   })
   expect(api?.fromServiceWorker()).toBe(false)
+
+  for (const path of ["/oauth2/callback?code=abc", "/cdn-cgi/access/authorized"]) {
+    const callback = await page.goto(`${site.url}${path}`)
+    expect(callback?.fromServiceWorker()).toBe(false)
+  }
+
   const asset = await page.goto(`${site.url}/_assets/missing.js`)
   expect(asset?.status()).toBe(404)
   expect(await asset?.text()).toBe("Not found")
