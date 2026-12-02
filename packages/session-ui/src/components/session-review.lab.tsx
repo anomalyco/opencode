@@ -210,6 +210,21 @@ export const InlineChanges = {
   ),
 }
 
+// Over the changed-line limit, so the review shows the line counts instead of the diff.
+export const LargeDiff = {
+  render: () => (
+    <CurrentSessionProviders document={editThenTestDocument}>
+      <div class="mx-auto h-screen min-h-[620px] w-full max-w-[1100px] overflow-hidden bg-background-base">
+        <SessionReview
+          title="Changes in this Session"
+          diffs={[{ ...commentDiffs[0], additions: 1234, deletions: 0 }]}
+          open={[commentFile]}
+        />
+      </div>
+    </CurrentSessionProviders>
+  ),
+}
+
 export const LargeFile = {
   args: { split: false, source: "files" },
   argTypes: { source: { control: "select", options: ["files", "metadata"] } },
