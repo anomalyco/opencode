@@ -134,7 +134,8 @@ export const make = Effect.gen(function* () {
 
     // Provider and tool fibers retain per-source order without a shared writer queue.
     // A local execution starts only after its Tool.Called publication completes.
-    // Read to the end, not just the finish event, so the next request can reuse this response.
+    // Read to the end, not just the finish event, so the next request can reuse this response. A fake notice cut is the
+    // exception: it drops the stream early, so a session WebSocket reconnects and resends the full history.
     // The span covers only the provider stream, so model time separates from tools, which run in this consumer.
     const providerStream = llm.stream(input.prepared.request, input.prepared.options).pipe(
       stopAtFakeNotice,
