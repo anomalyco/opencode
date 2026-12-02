@@ -1800,6 +1800,24 @@
   white-space: nowrap;
 }
 
+.settings-models-preferences {
+  margin-bottom: 12px;
+}
+
+.settings-models .settings-models-preferences [data-slot="settings-row-copy"] {
+  gap: 8px;
+}
+
+.settings-models .settings-models-preferences [data-slot="settings-row-title"] {
+  font-weight: var(--font-weight-medium);
+}
+
+.settings-models-title-control {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
 .settings-models-status {
   display: flex;
   flex-direction: column;

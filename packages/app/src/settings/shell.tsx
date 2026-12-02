@@ -310,6 +310,7 @@ function RootSettings() {
             <SettingsPanel value="models">
               <SettingsModels
                 active={surface.view().tab === "models"}
+                directory={activeDirectory()}
                 provider={state.modelProvider}
                 headerAction={<SettingsServerSwitcher />}
                 onConsumeTarget={() => setState("modelProvider", undefined)}
