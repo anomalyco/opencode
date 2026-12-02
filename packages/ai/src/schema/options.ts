@@ -219,6 +219,8 @@ export class LanguageModelCompatibility extends Schema.Class<LanguageModelCompat
   requireAssistantAfterTool: Schema.optional(Schema.Boolean),
   /** Prompt-cache marker syntax the endpoint accepts. Overrides the route default; both send `cache_control`, and `alibaba` skips tool definitions. */
   cacheFormat: Schema.optional(LanguageModelCacheFormatCompatibility),
+  /** OpenAI Chat: put a tool result's cache marker on the tool message instead of its text content. */
+  cacheControlAtMessageLevel: Schema.optional(Schema.Boolean),
   zaiToolStream: Schema.optional(Schema.Boolean),
   requireSignature: Schema.optional(Schema.Boolean),
   /** Supports Anthropic's thinking-prefix mismatch controls. Overrides model-ID detection. */
