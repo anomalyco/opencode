@@ -2,12 +2,12 @@
   "generated_at": "2026-12-02",
   "upstream_repo": "anomalyco/opencode",
   "upstream_reference_base": "f6e0c2d0833ffe772035f221fed923e1cd5fb408",
-  "upstream_head": "db1d557fec68c525f3f5dc04f1b0db29cea62f1b",
+  "upstream_head": "db0e9d8e4f87823ad73cb387be0de953add96220",
   "upstream_pre_window_base": "3751be8138ebcf33343eb3f3d011b32fc814103c",
   "rune_desktop_repo": "anomalyco/opencode-rune",
-  "rune_desktop_head": "e09117cbe3",
-  "post_1114_commit_count": 1096,
-  "post_1114_in_ledger": 393,
+  "rune_desktop_head": "ccad84d0c0",
+  "post_1114_commit_count": 1097,
+  "post_1114_in_ledger": 394,
   "post_1114_skipped": 703,
   "post_1114_skipped_breakdown": {
     "test-only": 46,
@@ -18,13 +18,13 @@
     "server-core-ai-codemode-internal": 429
   },
   "pre_1114_carryover_rows": 15,
-  "total_ledger_rows": 414,
+  "total_ledger_rows": 415,
   "status_counts": {
     "have it": 301,
     "not applicable": 111,
     "differs on purpose": 1,
     "partly": 1,
-    "missing": 0
+    "missing": 1
   },
   "rows": [
     {
@@ -10618,6 +10618,36 @@
       "depends_on": "none",
       "risks": "none",
       "workstream": "UPSTREAM"
+    },
+    {
+      "id": "UP-394",
+      "window": "post-1120",
+      "pr": 67544,
+      "sha": "db0e9d8e4f",
+      "title": "fix(app): show quotes instead of attachment counts in the prompt queue",
+      "merged": "2026-12-02",
+      "packages": [
+        "app"
+      ],
+      "main_files": [
+        "packages/app/src/runtime/i18n/en.ts",
+        "packages/app/src/session/composer/queue-machine.ts",
+        "packages/app/src/session/composer/queue-panel.tsx"
+      ],
+      "summary": "Shows quote/note previews (bar + quoted text or icon + note label + optional comment) instead of attachment counts when a queued prompt has no text, and counts extra quotes separately from file attachments.",
+      "size": "S",
+      "status": "missing",
+      "rune_files": [
+        "crates/opencode-i18n/locales/official/en.json",
+        "queue/view.rs",
+        "queue/machine.rs",
+        "queue/edit.rs"
+      ],
+      "status_evidence": "Open PR #2151 adds session.queue.{quotes,moreQuotes} i18n keys, Preview/RowLabel quote and note previews, and separate quote vs file attachment counts in the prompt queue; awaiting CI and merge.",
+      "depends_on": "none",
+      "risks": "none",
+      "workstream": "UPSTREAM",
+      "open_pr_note": "open PR #2151"
     }
   ],
   "browser_security_review": {

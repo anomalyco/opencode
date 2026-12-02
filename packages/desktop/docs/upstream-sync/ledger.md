@@ -1,9 +1,9 @@
 # Upstream Sync Ledger: `anomalyco/opencode` -> `anomalyco/opencode-rune`
 
 - **Updated:** 2026-12-01
-- **Upstream `origin/dev` audited:** `f6e0c2d083` -> `db1d557fec` (**1096** post-14 Nov commits: **393** in ledger + **703** skipped) plus **15** pre-14 Nov carry-over rows (`3751be8138..f6e0c2d083`) and 6 owner-split sub-rows of `UP-095`.
-- **`opencode-rune` `origin/dev` checked:** `e09117cbe3`.
-- **Total ledger rows:** **414** - **301** have it, **111** not applicable, **1** differs on purpose, **1** partly, **0** missing.
+- **Upstream `origin/dev` audited:** `f6e0c2d083` -> `db0e9d8e4f` (**1097** post-14 Nov commits: **394** in ledger + **703** skipped) plus **15** pre-14 Nov carry-over rows (`3751be8138..f6e0c2d083`) and 6 owner-split sub-rows of `UP-095`.
+- **`opencode-rune` `origin/dev` checked:** `ccad84d0c0`.
+- **Total ledger rows:** **415** - **301** have it, **111** not applicable, **1** differs on purpose, **1** partly, **1** missing.
 - **Machine-readable twin:** `docs/upstream-sync/ledger.json` (generated together; identical rows).
 - **Status vs. Reviewed:** a row is **have it** only when its code is merged on `dev`; security-review tracking for browser rows lives in the separate **Reviewed** column.
 - **Open PR note column:** informational only (lists unmerged open PRs on `anomalyco/opencode-rune` that touch the same upstream PR; does not change row status).
@@ -27,8 +27,8 @@
 | **SCREENS-A** | 0 | 0 | 0 | _done_ |
 | **SCREENS-B** | 0 | 0 | 0 | _done_ |
 | **UPDATER** | 0 | 0 | 0 | _done_ |
-| **UPSTREAM** | 0 | 0 | 0 | _done_ |
-| **Total** | **0** | **1** | **1** | |
+| **UPSTREAM** | 1 | 0 | 1 | `UP-394` |
+| **Total** | **1** | **1** | **2** | |
 
 ## Browser Security Review Status (Tracked Separately in `Reviewed` Column)
 
@@ -460,3 +460,4 @@
 | UP-391 | #67315 (`ecb1894e28`)<br>feat(server,cli): add machine update endpoint and opencode machine update command | 2026-12-02 | **server, cli, cli-rs, protocol, schema, client**<br>`packages/server/src/handlers/machine.ts`, `packages/cli/src/commands/handlers/machine/update.ts`, `packages/client/src/promise/generated/client.ts` | Adds server machine-update endpoint, `opencode machine update` CLI command, and generated TS client/protocol bindings. | XS | **not applicable** | - | Server and CLI command plus generated TS client/OpenAPI bindings only; zero app/desktop/ui changes. | none | none | N/A | |
 | UP-392 | #67731 (`8b3bb7dda4`)<br>feat(app): add a Full session row to the /fork picker | 2026-12-02 | **app**<br>`packages/app/src/session/{commands/fork-dialog.tsx,fork-machine.ts,fork.ts}` | Prepends a searchable `Full session` row above prompts in the `/fork` picker so bare Enter forks the whole session with an empty composer. | S | **have it** | `crates/opencode-runtime/src/machines/fork.rs`, `features/history/src/fork/{machine,mod}.rs` | PR #2140 (`966423861d`) adds `Target`/`Boundary` (`Full` | `Before`) and prepends `Full session` (`dialog.fork.full`) in `/fork`. | none | none | UPSTREAM | |
 | UP-393 | #67546 (`3f8d69a055`)<br>fix(app): sync external session archive events across session lists | 2026-12-02 | **app**<br>`packages/app/src/{runtime/server/data.ts,home/*,shell/titlebar/*}` | Syncs external `session.archived`/`session.unarchived` SSE events across active/archived caches, loads uncached unarchived sessions, ignores subagents, and filters archived sessions in Home/Project Browser/Recent/Customized. | M | **have it** | `crates/opencode-kit/src/client.rs`, `apps/desktop/src/session/events/mod.rs`, `apps/desktop/src/shell/view/home/browse.rs` | PR #2144 (`e09117cbe3`) fixes `apply_archive`, root-only archive filing, `fetch_info` fallback, and live Project Browser filtering. | none | none | UPSTREAM | |
+| UP-394 | #67544 (`db0e9d8e4f`)<br>fix(app): show quotes instead of attachment counts in the prompt queue | 2026-12-02 | **app**<br>`packages/app/src/session/composer/{queue-machine.ts,queue-panel.tsx}` | Shows quote/note previews in place of missing prompt text and counts extra quotes separately from file attachments in the prompt queue. | S | **missing** | `crates/opencode-i18n/locales/official/en.json`, `queue/{view,machine,edit}.rs` | Open PR #2151 adds quote/note previews, separate quote vs attachment counts, and `session.queue.{quotes,moreQuotes}` strings; awaiting CI and merge. | none | none | UPSTREAM | open PR #2151 |
