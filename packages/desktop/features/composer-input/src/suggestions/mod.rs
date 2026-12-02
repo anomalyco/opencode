@@ -294,7 +294,7 @@ pub fn suggest_input(host: &mut dyn SuggestionsHost, tx: &mut Tx) {
 /// (`onKeyDown`); then PageUp and PageDown, which the lists don't page, stay with them.
 pub fn suggest_key(host: &mut dyn SuggestionsHost, ev: &KeyEvent, tx: &mut Tx) -> bool {
     let open = host.suggest().state.is_open();
-    let key = keys(ev);
+    let key = keys(ev, tx);
     if !open && !matches!(key, machine::Key::Escape | machine::Key::Backspace | machine::Key::Cancel) {
         return false;
     }
@@ -421,13 +421,13 @@ pub fn poll_suggestions(host: &mut dyn SuggestionsHost, tx: &mut Tx) -> bool {
 }
 
 /// How the machine tells a key apart (`key.down`): Ctrl+N and Ctrl+P step as the arrows do.
-fn keys(ev: &KeyEvent) -> machine::Key {
+fn keys(ev: &KeyEvent, tx: &Tx) -> machine::Key {
     use machine::Key as K;
-    if let Some(step) = session_view::popover::nav_step(ev, true) {
+    if let Some(step) = session_view::popover::nav_step_tx(ev, true, tx) {
         return K::Step(step);
     }
     // `prompt.stop`'s other keys (^G) cancel the list; its Escape stays Escape.
-    if ev.key != Key::Escape && opencode_ui::keymap::Bind::Stop.matches(ev) {
+    if ev.key != Key::Escape && opencode_ui::keymap::Bind::Stop.matches_tx(ev, tx) {
         return K::Cancel;
     }
     match &ev.key {

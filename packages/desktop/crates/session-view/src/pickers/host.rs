@@ -8,7 +8,7 @@ use super::{ADD_PROJECT_KEY, Choice, Effort, FAVORITES, FREE, Item, Kind, Model,
 use super::hover::ModelHover;
 use crate::composer::ComposerHost;
 use crate::palette::Pal;
-use crate::popover::{self as pop, Nav, cycle, nav};
+use crate::popover::{self as pop, Nav, cycle, nav_tx};
 
 /// Host hooks for the agent, model and effort pickers. The provided methods are the pickers'
 /// behaviour; a host overrides only the hooks above them.
@@ -630,7 +630,7 @@ fn picker_keys<S: PickerHost>(s: &mut S, ev: &KeyEvent, tx: &mut Tx) -> bool {
         if open == Kind::Model && super::workspace::header_menu_key(s, ev, tx) { return true; }
         if open == Kind::Model && flyout_key(s, ev, tx) { return true; }
         let is_space = matches!(&ev.key, Key::Text(t) if t == " ") && ev.mods == Default::default();
-        match nav(ev) {
+        match nav_tx(ev, tx) {
             Some(Nav::Close) => s.close_picker_with(menu::CloseReason::Escape, tx),
             // In the model dialog Tab moves on to Connect and Manage, as Desktop's does.
             Some(Nav::Leave) if open == Kind::Model => return false,
@@ -665,7 +665,7 @@ fn picker_keys<S: PickerHost>(s: &mut S, ev: &KeyEvent, tx: &mut Tx) -> bool {
                 let eff = menu::step(&mut s.pickers_mut().menu, menu::Event::Jump { last: ev.key == Key::End, items: &keys });
                 s.apply_menu_effect(eff, tx);
             }
-            None if crate::keymap::Bind::Favorite.matches(ev) && open == Kind::Model => {
+            None if crate::keymap::Bind::Favorite.matches_tx(ev, tx) && open == Kind::Model => {
                 if let Some(key) = s.picker_active() { s.toggle_favorite(&key, false); }
                 s.model_list_keyed();
             }

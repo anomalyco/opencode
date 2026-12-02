@@ -76,7 +76,7 @@ pub trait DictationHost: opencode_kernel::AppEnv {
     /// Mutable access to the composer text editor for inserting dictated words at the caret.
     fn composer_mut(&mut self) -> &mut TextEdit;
     /// Whether `ev` matches the host's configured Dictate shortcut (default ⇧⌘M).
-    fn is_dictate_bind(&self, ev: &KeyEvent) -> bool;
+    fn is_dictate_bind(&self, ev: &KeyEvent, tx: &Tx) -> bool;
     /// Keycap labels for the Dictate shortcut tooltip (e.g. `["⇧", "⌘", "M"]`).
     fn dictate_keycaps(&self) -> Vec<String> {
         Vec::new()
@@ -334,7 +334,7 @@ pub fn submit(host: &mut dyn DictationHost, kind: SubmitKind) -> bool {
 
 /// ⇧⌘M starts or finishes; while a recording is on, Esc throws it away.
 pub fn key(host: &mut dyn DictationHost, ev: &KeyEvent, tx: &mut Tx) -> bool {
-    if host.is_dictate_bind(ev) {
+    if host.is_dictate_bind(ev, tx) {
         if !tx.key_repeat() {
             tx.instant();
             let now = tx.clock();
@@ -353,7 +353,11 @@ pub fn key(host: &mut dyn DictationHost, ev: &KeyEvent, tx: &mut Tx) -> bool {
 /// The shortcut's M coming up (with ⌘ still down, or after it): a hold past `HOLD` was
 /// push-to-talk, so the recording finishes.
 pub fn key_up(host: &mut dyn DictationHost, ev: &KeyEvent, tx: &mut Tx) -> bool {
-    let m = matches!(&ev.key, Key::Command('m')) || matches!(&ev.key, Key::Text(t) if t.eq_ignore_ascii_case("m"));
+    let non_ascii = matches!(&ev.key, Key::Command(c) if !c.is_ascii())
+        || matches!(&ev.key, Key::Text(t) if !t.is_ascii());
+    let m = matches!(&ev.key, Key::Command('m'))
+        || matches!(&ev.key, Key::Text(t) if t.eq_ignore_ascii_case("m"))
+        || (non_ascii && tx.physical_key() == Some(rune::PhysicalKeyCode::KeyM));
     let held = matches!(
         host.dictation().phase,
         Phase::Starting { hold: Some(_), .. } | Phase::Listening { hold: Some(_), .. }

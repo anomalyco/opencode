@@ -1,7 +1,7 @@
 //! A popover's keys: the highlight that follows a query, arrow-key stepping, and what each key
 //! asks for.
 
-use rune::{Key, KeyEvent};
+use rune::{Key, KeyEvent, Tx};
 
 /// The lit row of a list under a search field, as Desktop's typeahead keeps it
 /// (`ui/src/forms/typeahead/controller.ts:14-22`, `ui/src/hooks/list-machine.ts:20-21`): until
@@ -74,8 +74,18 @@ impl Highlight {
 
 /// Up, Down, and on macOS Ctrl-N and Ctrl-P, as a step of ±1. `ctrl_alt` lets Ctrl-N/P through with Alt held.
 pub fn nav_step(ev: &KeyEvent, ctrl_alt: bool) -> Option<i64> {
+    nav_step_with(ev, ctrl_alt, |b| b.matches(ev))
+}
+
+/// `nav_step`, following keyboard layout and physical-key fallback on non-Latin layouts
+/// (`packages/app/src/shell/commands/keymap.ts`, `opencode#66179`).
+pub fn nav_step_tx(ev: &KeyEvent, ctrl_alt: bool, tx: &Tx) -> Option<i64> {
+    nav_step_with(ev, ctrl_alt, |b| b.matches_tx(ev, tx))
+}
+
+fn nav_step_with(ev: &KeyEvent, ctrl_alt: bool, matches: impl Fn(crate::keymap::base::Bind) -> bool) -> Option<i64> {
     use crate::keymap::base::Bind;
-    let hit = |b: Bind, alt: Bind| b.matches(ev) || (ctrl_alt && alt.matches(ev));
+    let hit = |b: Bind, alt: Bind| matches(b) || (ctrl_alt && matches(alt));
     let plain = !ev.mods.alt && !ev.mods.cmd && !ev.mods.shift;
     match &ev.key {
         Key::Down if plain => Some(1),
@@ -104,7 +114,16 @@ pub enum Nav {
 /// The popover's keys, the same in every menu: ↑ ↓ (and Ctrl-N/P) move, Return picks, Escape
 /// closes, Tab leaves.
 pub fn nav(ev: &KeyEvent) -> Option<Nav> {
-    if let Some(step) = nav_step(ev, false) {
+    nav_with(ev, nav_step(ev, false))
+}
+
+/// `nav`, following keyboard layout and physical-key fallback on non-Latin layouts.
+pub fn nav_tx(ev: &KeyEvent, tx: &Tx) -> Option<Nav> {
+    nav_with(ev, nav_step_tx(ev, false, tx))
+}
+
+fn nav_with(ev: &KeyEvent, step: Option<i64>) -> Option<Nav> {
+    if let Some(step) = step {
         return Some(Nav::Step(step));
     }
     match ev.key {

@@ -507,6 +507,12 @@ impl PluginBind {
     pub fn matches(self, ev: &KeyEvent) -> bool {
         sequence::fired_is(self.id).unwrap_or_else(|| self.keybind().matches(ev))
     }
+
+    /// `matches`, following the keyboard layout (`Keybind::matches_tx`, including physical-key
+    /// fallback on non-Latin layouts, `packages/app/src/shell/commands/keymap.ts`, `opencode#66179`).
+    pub fn matches_tx(self, ev: &KeyEvent, tx: &Tx) -> bool {
+        sequence::fired_is(self.id).unwrap_or_else(|| self.keybind().matches_tx(ev, tx))
+    }
 }
 
 /// The chord published command `id` answers to here: the user's own override, else the host's

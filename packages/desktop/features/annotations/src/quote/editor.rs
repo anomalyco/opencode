@@ -320,7 +320,7 @@ pub fn poll(host: &mut dyn QuoteHost, tx: &mut Tx) -> bool {
 }
 
 pub fn key_of(ev: &KeyEvent, tx: &Tx) -> FieldKey {
-    if let Some(step) = session_view::popover::nav_step(ev, true) {
+    if let Some(step) = session_view::popover::nav_step_tx(ev, true, tx) {
         return FieldKey::Step(step as i32);
     }
     let m = ev.mods;

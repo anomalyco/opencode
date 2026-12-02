@@ -88,7 +88,7 @@ impl DictationHost for App {
         }
     }
 
-    fn is_dictate_bind(&self, ev: &KeyEvent) -> bool {
+    fn is_dictate_bind(&self, ev: &KeyEvent, tx: &Tx) -> bool {
         // The browser's device toolbar takes the chord in the channels its plugin offers it in
         // (`App.Channel` dev or local, which every unnamed channel such as `pr-625` maps to).
         if !self.dictation().active() && !matches!(crate::updater::build_channel(), "stable" | "prod" | "latest" | "beta") {
@@ -97,7 +97,7 @@ impl DictationHost for App {
                 return false;
             }
         }
-        crate::keymap::Bind::Dictate.matches(ev)
+        crate::keymap::Bind::Dictate.matches_tx(ev, tx)
     }
 
     fn dictate_keycaps(&self) -> Vec<String> {

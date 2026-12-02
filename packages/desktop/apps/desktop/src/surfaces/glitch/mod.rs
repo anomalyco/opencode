@@ -144,14 +144,14 @@ pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
     redraw
 }
 
-fn is_chord(ev: &KeyEvent) -> bool {
-    crate::keymap::Bind::Rewind.matches(ev)
+fn is_chord(ev: &KeyEvent, tx: &Tx) -> bool {
+    crate::keymap::Bind::Rewind.matches_tx(ev, tx)
 }
 
 /// ⌘⇧⌥R freezes the window (and closes the scrubber again); while it's open, it takes every key.
 pub fn key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if s.diag.glitch.is_scrubbing() {
-        if is_chord(ev) {
+        if is_chord(ev, tx) {
             s.diag.glitch.close_scrubber();
             return true;
         }
@@ -166,7 +166,7 @@ pub fn key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
         }
         return true;
     }
-    if !is_chord(ev) {
+    if !is_chord(ev, tx) {
         return false;
     }
     if !s.diag.glitch.is_attached() {

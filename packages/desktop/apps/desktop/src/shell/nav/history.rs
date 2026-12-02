@@ -6,7 +6,7 @@
 //! with `replace`), so going back into Settings reopens the page it was left on.
 
 use crate::pickers::PickerHost as _;
-use rune::{Key, KeyEvent, MenuItem, PhysicalKeyCode, Tx};
+use rune::{KeyEvent, MenuItem, Tx};
 
 use crate::keymap::Bind;
 use crate::settings::pages::Page;
@@ -120,21 +120,18 @@ impl History {
 }
 
 /// `forward` for ⌘], `false` for ⌘[. Desktop reads `{` and `}` as the brackets, and a layout
-/// that types no ASCII there falls back to the physical key, so it works on any layout.
-pub fn bracket(ev: &KeyEvent, physical: Option<PhysicalKeyCode>) -> Option<bool> {
-    let Key::Command(c) = ev.key else { return None };
+/// that types no ASCII there falls back to the physical key via `Bind::matches_tx`
+/// (`packages/app/src/shell/commands/keymap.ts`, `opencode#66179`).
+pub fn bracket(ev: &KeyEvent, tx: &Tx) -> Option<bool> {
     // Desktop's mod+[ has no Shift, and ⇧⌘[ is the side panel's previous tab: the keybind's
     // match lets Shift through on punctuation, so Back must say no to it itself.
     if ev.mods.shift {
         return None;
     }
-    let key = match (c.is_ascii(), physical) {
-        (false, Some(PhysicalKeyCode::BracketLeft)) => '[',
-        (false, Some(PhysicalKeyCode::BracketRight)) => ']',
-        _ => c,
-    };
-    let ev = KeyEvent { key: Key::Command(key), mods: ev.mods };
-    [(Bind::GoBack, false), (Bind::GoForward, true)].into_iter().find(|(b, _)| b.matches(&ev)).map(|(_, forward)| forward)
+    [(Bind::GoBack, false), (Bind::GoForward, true)]
+        .into_iter()
+        .find(|(b, _)| b.matches_tx(ev, tx))
+        .map(|(_, forward)| forward)
 }
 
 impl App {

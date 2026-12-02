@@ -12,7 +12,7 @@ use rune_knobs::Knobs;
 
 use crate::composer::attachments::push_unique;
 use crate::composer::history::{Entry, PromptHistory, arrow_up};
-use crate::composer::{ComposerHost, dock, is_stop_shortcut, land};
+use crate::composer::{ComposerHost, dock, is_stop_shortcut_tx, land};
 use crate::arrivals::{Arrivals, Seen};
 use crate::fixture::{SESSION_ID, transcript};
 use crate::palette::{Pal, pal};
@@ -177,7 +177,7 @@ impl ComposerHost for Host {
         true
     }
     fn composer_on_key(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool {
-        if self.busy && is_stop_shortcut(ev) {
+        if self.busy && is_stop_shortcut_tx(ev, tx) {
             self.composer_stop(tx);
             return true;
         }

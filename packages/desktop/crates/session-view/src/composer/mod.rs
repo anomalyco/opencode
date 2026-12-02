@@ -102,6 +102,12 @@ pub fn is_stop_shortcut(ev: &KeyEvent) -> bool {
     crate::keymap::Bind::Stop.matches(ev)
 }
 
+/// `is_stop_shortcut`, following keyboard layout and physical-key fallback on non-Latin layouts
+/// (`packages/app/src/shell/commands/keymap.ts`, `opencode#66179`).
+pub fn is_stop_shortcut_tx(ev: &KeyEvent, tx: &Tx) -> bool {
+    crate::keymap::Bind::Stop.matches_tx(ev, tx)
+}
+
 /// Ghost toolbar button shared by Desktop's agent/model/effort pickers.
 pub fn ghost(p: &Pal, key: &str, label: &str, chevron: bool, color: Color) -> El {
     ghost_with(p, key, text(label.to_owned()).font(UI).color(color).truncate_fade(), chevron, false)

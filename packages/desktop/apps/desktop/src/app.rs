@@ -497,7 +497,7 @@ impl App {
             tx.request_paste();
             return true;
         }
-        if let Some(forward) = history::bracket(ev, tx.physical_key()) {
+        if let Some(forward) = history::bracket(ev, tx) {
             self.navigate(forward, tx);
             return true;
         }

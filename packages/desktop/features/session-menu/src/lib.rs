@@ -603,7 +603,7 @@ pub fn key(host: &mut dyn SessionMenuHost, ev: &KeyEvent, tx: &mut Tx) -> bool {
     }
     // Off macOS ⌃R is Ctrl+R, the Browser's reload; a focused pane keeps it, as Desktop's
     // `session.rename` skips plugin panes.
-    let pane_owns = host.side_focused() && BROWSER_RELOAD_PAGE.matches(ev);
+    let pane_owns = host.side_focused() && BROWSER_RELOAD_PAGE.matches_tx(ev, tx);
     if !Bind::Rename.matches_tx(ev, tx) || pane_owns || host.stage_active() {
         return false;
     }

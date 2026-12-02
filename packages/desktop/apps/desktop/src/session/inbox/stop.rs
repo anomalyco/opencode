@@ -222,7 +222,7 @@ pub fn escape_stops(s: &App) -> bool {
 /// more (Esc doesn't fall through and leave the composer).
 pub fn key(s: &mut App, ev: &rune::KeyEvent, tx: &mut rune::Tx) -> bool {
     let Route::Session { id, .. } = (*s.route).clone() else { return false };
-    if s.dock_shown() || !session_view::composer::is_stop_shortcut(ev) {
+    if s.dock_shown() || !session_view::composer::is_stop_shortcut_tx(ev, tx) {
         return false;
     }
     if s.queue.starts.has(&id) {

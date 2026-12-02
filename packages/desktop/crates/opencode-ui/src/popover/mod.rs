@@ -27,7 +27,7 @@ use rune_theme_opencode::icons as ic;
 use crate::palette::{Elevate as _, Pal};
 use crate::style::{UI, UI_MED};
 
-pub use nav::{Highlight, HighlightEvent, Lit, Nav, cycle, nav, nav_step};
+pub use nav::{Highlight, HighlightEvent, Lit, Nav, cycle, nav, nav_step, nav_step_tx, nav_tx};
 pub use slide::jump as jump_highlight;
 
 /// A popover's metrics.
