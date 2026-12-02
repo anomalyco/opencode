@@ -49,7 +49,7 @@ test("failed steps only override the assistant finish for content filters", () =
   expect(() => decode({ ...input, finish: "stop" })).toThrow()
 })
 
-test("step events and assistant messages omit undefined contextTokens and round trip finite values", () => {
+test("step events and assistant messages omit undefined tokens.context and round trip finite values", () => {
   const decodeAssistant = Schema.decodeUnknownSync(SessionMessage.Assistant)
   const encodeAssistant = Schema.encodeSync(SessionMessage.Assistant)
   const decodeEnded = Schema.decodeUnknownSync(SessionEvent.Step.Ended.data)
@@ -57,14 +57,16 @@ test("step events and assistant messages omit undefined contextTokens and round 
   const decodeFailed = Schema.decodeUnknownSync(SessionEvent.Step.Failed.data)
   const encodeFailed = Schema.encodeSync(SessionEvent.Step.Failed.data)
 
-  expect(encodeAssistant({ ...decodeAssistant(assistant), contextTokens: undefined })).not.toHaveProperty(
-    "contextTokens",
-  )
-  expect(encodeAssistant(decodeAssistant({ ...assistant, contextTokens: 90_050 }))).toMatchObject({
-    contextTokens: 90_050,
+  const tokens = { input: 150, output: 220, reasoning: 0, cache: { read: 180_000, write: 500 } }
+  const tokensWithContext = { ...tokens, context: 90_050 }
+
+  expect(
+    encodeAssistant({ ...decodeAssistant(assistant), tokens: { ...tokens, context: undefined } }).tokens,
+  ).not.toHaveProperty("context")
+  expect(encodeAssistant(decodeAssistant({ ...assistant, tokens: tokensWithContext }))).toMatchObject({
+    tokens: tokensWithContext,
   })
 
-  const tokens = { input: 150, output: 220, reasoning: 0, cache: { read: 180_000, write: 500 } }
   const ended = {
     sessionID: "ses_terminal",
     assistantMessageID: "msg_terminal",
@@ -72,8 +74,12 @@ test("step events and assistant messages omit undefined contextTokens and round 
     cost: 0.1,
     tokens,
   }
-  expect(encodeEnded({ ...decodeEnded(ended), contextTokens: undefined })).not.toHaveProperty("contextTokens")
-  expect(encodeEnded(decodeEnded({ ...ended, contextTokens: 90_050 }))).toMatchObject({ contextTokens: 90_050 })
+  expect(encodeEnded({ ...decodeEnded(ended), tokens: { ...tokens, context: undefined } }).tokens).not.toHaveProperty(
+    "context",
+  )
+  expect(encodeEnded(decodeEnded({ ...ended, tokens: tokensWithContext }))).toMatchObject({
+    tokens: tokensWithContext,
+  })
 
   const failed = {
     sessionID: "ses_terminal",
@@ -82,6 +88,10 @@ test("step events and assistant messages omit undefined contextTokens and round 
     cost: 0.1,
     tokens,
   }
-  expect(encodeFailed({ ...decodeFailed(failed), contextTokens: undefined })).not.toHaveProperty("contextTokens")
-  expect(encodeFailed(decodeFailed({ ...failed, contextTokens: 90_050 }))).toMatchObject({ contextTokens: 90_050 })
+  expect(encodeFailed({ ...decodeFailed(failed), tokens: { ...tokens, context: undefined } }).tokens).not.toHaveProperty(
+    "context",
+  )
+  expect(encodeFailed(decodeFailed({ ...failed, tokens: tokensWithContext }))).toMatchObject({
+    tokens: tokensWithContext,
+  })
 })

@@ -62,6 +62,7 @@ export type TokenUsageInfo = {
   output: number
   reasoning: number
   cache: { read: number; write: number }
+  context?: number
 }
 
 export type RelativePath = string
@@ -1628,7 +1629,6 @@ export type SessionStepEnded = {
     native?: SessionMessageNative1
     cost: MoneyUSD
     tokens: TokenUsageInfo
-    contextTokens?: number
     snapshot?: SnapshotID
     files?: Array<RelativePath>
   }
@@ -1650,7 +1650,6 @@ export type SessionStepFailed = {
     native?: SessionMessageNative1
     cost?: MoneyUSD
     tokens?: TokenUsageInfo
-    contextTokens?: number
     snapshot?: SnapshotID
     files?: Array<RelativePath>
   }
@@ -3034,7 +3033,6 @@ export type SessionMessageAssistant = {
   native?: SessionMessageNative
   cost?: MoneyUSD
   tokens?: TokenUsageInfo
-  contextTokens?: number
   error?: SessionStructuredError
   retry?: SessionMessageAssistantRetry
 }
@@ -4199,6 +4197,7 @@ export type ExperimentalSessionImportInput = {
       readonly output: number
       readonly reasoning: number
       readonly cache: { readonly read: number; readonly write: number }
+      readonly context?: number
     }
     readonly outcome?: "succeeded" | "failed" | "interrupted"
     readonly time: {

@@ -435,7 +435,7 @@ it.live("leaves an interrupted step as a crash would while the server hands its 
 )
 
 for (const finish of ["stop", "content-filter"] as const) {
-  it.effect(`persists contextTokens onto the assistant message when a step settles with ${finish}`, () =>
+  it.effect(`persists tokens.context onto the assistant message when a step settles with ${finish}`, () =>
     Effect.gen(function* () {
       const db = (yield* Database.Service).db
       const llm = yield* TestLLM.Test
@@ -508,8 +508,7 @@ for (const finish of ["stop", "content-filter"] as const) {
         yield* db.select().from(SessionMessageTable).where(eq(SessionMessageTable.id, assistantMessageID)).all(),
       )
       expect(message?.data).toMatchObject({
-        tokens: { input: 150, output: 220, reasoning: 0, cache: { read: 180_000, write: 500 } },
-        contextTokens: 90_050,
+        tokens: { input: 150, output: 220, reasoning: 0, cache: { read: 180_000, write: 500 }, context: 90_050 },
       })
     }),
   )

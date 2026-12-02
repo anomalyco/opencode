@@ -22,10 +22,10 @@ test("keeps a reported zero cost, as for a request a subscription covered", () =
     tokens: { input: 1_000_000, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
     cost: Money.USD.zero,
   })
-  expect(recorded).not.toHaveProperty("contextTokens")
+  expect(recorded.tokens).not.toHaveProperty("context")
 })
 
-test("keeps billed token breakdown separate from contextTokens and avoids tripping long-context tiers on fallback", () => {
+test("keeps billed token breakdown separate from tokens.context and avoids tripping long-context tiers on fallback", () => {
   const tiered = [
     {
       input: Money.USDPerMillionTokens.make(3),
@@ -61,8 +61,8 @@ test("keeps billed token breakdown separate from contextTokens and avoids trippi
     output: 1_000,
     reasoning: 0,
     cache: { read: 200_000, write: 0 },
+    context: 120_000,
   })
-  expect(fallback.contextTokens).toBe(120_000)
   // Billed at standard tier: (40k * 3 + 1k * 15 + 200k * 0.3) / 1M = 0.195
   expect(fallback.cost).toBeCloseTo(0.195, 10)
 
@@ -75,12 +75,12 @@ test("keeps billed token breakdown separate from contextTokens and avoids trippi
     }),
     tiered,
   )
-  expect(longContext).not.toHaveProperty("contextTokens")
+  expect(longContext.tokens).not.toHaveProperty("context")
   expect(longContext.cost).toBeCloseTo(0.3825, 10)
 
-  // Combining billed totals does not carry or sum a single-step contextTokens count.
+  // Combining billed totals does not carry or sum a single-step context count.
   const combined = SessionUsage.add(fallback, longContext)
-  expect(combined).not.toHaveProperty("contextTokens")
+  expect(combined.tokens).not.toHaveProperty("context")
   expect(combined.tokens.input).toBe(80_000)
   expect(combined.tokens.cache.read).toBe(400_000)
 })

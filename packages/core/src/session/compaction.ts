@@ -930,12 +930,7 @@ export const layer = Layer.effect(
       Effect.gen(function* () {
         if (!usage) return
         record(usage)
-        yield* bus.publish(SessionEvent.UsageRecorded, {
-          sessionID,
-          source: "compaction",
-          cost: usage.cost,
-          tokens: usage.tokens,
-        })
+        yield* bus.publish(SessionEvent.UsageRecorded, { sessionID, source: "compaction", ...usage })
       })
 
     const publish = Effect.fnUntraced(function* (
@@ -946,7 +941,6 @@ export const layer = Layer.effect(
       const sessionID = context.session.id
       const reason = trigger.reason === "manual" ? "manual" : "auto"
       const usage = spent.get(sessionID)
-      const billed = usage ? { cost: usage.cost, tokens: usage.tokens } : undefined
 
       if ("error" in outcome) {
         yield* bus.publish(SessionEvent.Compaction.Failed, {
@@ -954,7 +948,7 @@ export const layer = Layer.effect(
           reason,
           inputID: trigger.reason === "manual" ? trigger.inputID : undefined,
           error: outcome.error,
-          ...billed,
+          ...usage,
         })
         return { status: "failed", error: outcome.error }
       }
@@ -977,7 +971,7 @@ export const layer = Layer.effect(
           model: context.model.ref,
           native: outcome.native,
           text: outcome.text,
-          ...billed,
+          ...usage,
         },
         { metadata },
       )
@@ -1038,7 +1032,7 @@ const promptTokens = (tokens: { input: number; cache: { read: number; write: num
   tokens.input + tokens.cache.read + tokens.cache.write
 
 const measuredPromptTokens = (message: SessionMessage.Assistant) =>
-  message.contextTokens ?? (message.tokens ? promptTokens(message.tokens) : 0)
+  message.tokens?.context ?? (message.tokens ? promptTokens(message.tokens) : 0)
 
 const DURATION_UNITS = { ms: 1, s: 1_000, m: 60_000, h: 3_600_000, d: 86_400_000 }
 

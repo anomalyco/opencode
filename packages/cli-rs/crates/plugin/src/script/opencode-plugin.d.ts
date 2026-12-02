@@ -3379,7 +3379,6 @@ declare module "opencode:plugin" {
     native?: SessionMessageNative
     cost?: MoneyUSD
     tokens?: TokenUsageInfo
-    contextTokens?: number
     error?: SessionStructuredError
     retry?: SessionMessageAssistantRetry
   }
@@ -3784,7 +3783,6 @@ declare module "opencode:plugin" {
     native?: SessionMessageNative
     cost: MoneyUSD
     tokens: TokenUsageInfo
-    contextTokens?: number
     snapshot?: SnapshotID
     files?: RelativePath[]
   }>
@@ -3798,7 +3796,6 @@ declare module "opencode:plugin" {
     native?: SessionMessageNative
     cost?: MoneyUSD
     tokens?: TokenUsageInfo
-    contextTokens?: number
     snapshot?: SnapshotID
     files?: RelativePath[]
   }>
@@ -4060,6 +4057,7 @@ declare module "opencode:plugin" {
       read: number
       write: number
     }
+    context?: number
   }
 
   export type ToolContent = ToolTextContent | ToolFileContent

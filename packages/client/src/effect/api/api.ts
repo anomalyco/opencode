@@ -331,6 +331,7 @@ export type SessionGenerateOutput = {
     readonly output: number
     readonly reasoning: number
     readonly cache: { readonly read: number; readonly write: number }
+    readonly context?: number | undefined
   }
   readonly cost: Money.USD
 }
@@ -505,6 +506,7 @@ export type ExperimentalSessionStatsOutput = {
     readonly output: number
     readonly reasoning: number
     readonly cache: { readonly read: number; readonly write: number }
+    readonly context?: number | undefined
   }
   readonly cost: Money.USD
   readonly tools:
@@ -546,6 +548,7 @@ export type ExperimentalSessionStatsOutput = {
       readonly output: number
       readonly reasoning: number
       readonly cache: { readonly read: number; readonly write: number }
+      readonly context?: number | undefined
     }
     readonly cost: Money.USD
   }>
@@ -1032,8 +1035,8 @@ export type ExperimentalSessionLogOutput =
               readonly output: number
               readonly reasoning: number
               readonly cache: { readonly read: number; readonly write: number }
+              readonly context?: number | undefined
             }
-            readonly contextTokens?: number | undefined
             readonly snapshot?: Snapshot.ID | undefined
             readonly files?: ReadonlyArray<RelativePath> | undefined
           }
@@ -1067,9 +1070,9 @@ export type ExperimentalSessionLogOutput =
                   readonly output: number
                   readonly reasoning: number
                   readonly cache: { readonly read: number; readonly write: number }
+                  readonly context?: number | undefined
                 }
               | undefined
-            readonly contextTokens?: number | undefined
             readonly snapshot?: Snapshot.ID | undefined
             readonly files?: ReadonlyArray<RelativePath> | undefined
           }
@@ -1334,6 +1337,7 @@ export type ExperimentalSessionLogOutput =
                   readonly output: number
                   readonly reasoning: number
                   readonly cache: { readonly read: number; readonly write: number }
+                  readonly context?: number | undefined
                 }
               | undefined
           }
@@ -1365,6 +1369,7 @@ export type ExperimentalSessionLogOutput =
                   readonly output: number
                   readonly reasoning: number
                   readonly cache: { readonly read: number; readonly write: number }
+                  readonly context?: number | undefined
                 }
               | undefined
           }
@@ -1420,6 +1425,7 @@ export type ExperimentalSessionLogOutput =
               readonly output: number
               readonly reasoning: number
               readonly cache: { readonly read: number; readonly write: number }
+              readonly context?: number | undefined
             }
           }
         }

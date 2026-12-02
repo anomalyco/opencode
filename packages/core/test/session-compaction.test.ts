@@ -522,19 +522,21 @@ it.effect("auto compaction estimates current content against the buffered prompt
       expect(SessionCompaction.estimateContext({ ...selected, messages: [user] })).toBe(fallback + 20)
     }
 
-    // When the provider reports contextTokens (e.g. after Anthropic server-side fallback or compaction),
-    // prompt sizing uses contextTokens rather than the summed billed token breakdown.
+    // When the provider reports tokens.context (e.g. after Anthropic server-side fallback or compaction),
+    // prompt sizing uses tokens.context rather than the summed billed token breakdown.
+    const answeredBase = input(160_000, contextLimited).messages[0]
     const answered = {
-      ...input(160_000, contextLimited).messages[0],
-      contextTokens: 60_000,
+      ...answeredBase,
+      tokens: { ...answeredBase.tokens!, context: 60_000 },
     }
     expect(SessionCompaction.estimateContext({ ...grown, messages: [answered] })).toBe(60_000)
     expect(yield* due({ ...grown, messages: [answered] })).toBe(false)
 
-    // A non-zero contextTokens measurement counts as measured even when incremental billed input is zero.
+    // A non-zero tokens.context measurement counts as measured even when incremental billed input is zero.
+    const continuationBase = input(0, contextLimited).messages[0]
     const continuation = {
-      ...input(0, contextLimited).messages[0],
-      contextTokens: 70_000,
+      ...continuationBase,
+      tokens: { ...continuationBase.tokens!, context: 70_000 },
     }
     expect(SessionCompaction.estimateContext({ ...grown, messages: [continuation] })).toBe(70_000)
 
@@ -1651,18 +1653,19 @@ it.effect("a background summary starts on a window whose threshold is under 64k"
   }),
 )
 
-it.effect("background precompute derives cycleStart from contextTokens when billed input is doubled", () =>
+it.effect("background precompute derives cycleStart from tokens.context when billed input is doubled", () =>
   Effect.gen(function* () {
     requests = []
     const compaction = yield* SessionCompaction.Service
     const session = yield* insertSession(Session.ID.make("ses_precompute_fallback_cycle"))
-    // A 64k window compacts at 48k. If the first response had doubled billed input (40k) with contextTokens 20k,
+    // A 64k window compacts at 48k. If the first response had doubled billed input (40k) with tokens.context 20k,
     // half the real room is 14k (trigger at 34k) instead of 4k (trigger at 44k).
     const small = (messages: readonly SessionMessage.Info[]) => ({
       ...loaded(session, messages),
       model: { ...resolved, limit: { context: 64_000, output: 16_000 } },
     })
-    const first = { ...measured("First answer", 40_000), contextTokens: 20_000 }
+    const firstBase = measured("First answer", 40_000)
+    const first = { ...firstBase, tokens: { ...firstBase.tokens!, context: 20_000 } }
     const within = [textUser("First question"), first, textUser("Second question"), measured("Second answer", 36_000)]
     const due = [...within, textUser("Third question"), measured("Third answer", 50_000)]
 
