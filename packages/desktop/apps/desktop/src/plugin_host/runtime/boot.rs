@@ -517,6 +517,7 @@ fn adopt_one(app: &mut App, found: sources::Found, record: Option<dormant::Recor
     };
     let i = match replaces {
         Some(i) => {
+            dormant::forget(app, &id);
             drive(app, i, LifeEvent::Disable);
             app_half::stop(&id);
             app.plugins.list[i] = plugin;

@@ -302,12 +302,13 @@ pub fn wake(app: &mut App, id: &str, why: Why) -> bool {
     running
 }
 
-/// Plugin `id` was turned off while dormant: its recorded contributions go with it.
+/// Plugin `id` was turned off or replaced while dormant: its recorded contributions go with it.
 pub fn forget(app: &mut App, id: &str) {
-    if app.plugins.dormant.asleep.remove(id).is_some()
-        && let Some(half) = app.plugins.half(id)
-    {
-        *half.contribs.borrow_mut() = Contribs::default();
+    app.plugins.dormant.catch_up.remove(id);
+    if app.plugins.dormant.asleep.remove(id).is_some() {
+        if let Some(half) = app.plugins.half(id) {
+            *half.contribs.borrow_mut() = Contribs::default();
+        }
         release_app_half(id);
     }
 }
