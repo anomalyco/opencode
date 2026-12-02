@@ -2,7 +2,7 @@ import { batch, createSignal, onCleanup, untrack } from "solid-js"
 import { createStore } from "solid-js/store"
 import { showToast } from "@opencode/ui/toast"
 import { uuid } from "@opencode/util/uuid"
-import type { MountedSession, SetupContext } from "@opencode/plugin/gui"
+import type { SessionRef, SetupContext } from "@opencode/plugin/gui"
 import type Btw from "./index"
 import { btwChatView, btwTabView, createBtwState, transitionBtw, type BtwEffect, type BtwEvent } from "./machine"
 
@@ -20,14 +20,14 @@ export function createBtw(ctx: SetupContext<typeof Btw>) {
   // Tabs whose answer or failure arrived while they were open but not shown, by `${session key}\n${tab id}`.
   const [unread, setUnread] = createStore<Record<string, boolean | undefined>>({})
 
-  const saved = (session: MountedSession) => {
+  const saved = (session: SessionRef) => {
     const store = ctx.stores.chats(session)
 
     return store.ready() ? (store.value?.chats ?? []) : undefined
   }
 
   // Effects act on `session`, the session of the action or request that caused the event.
-  const dispatch = (event: BtwEvent, session?: MountedSession) => {
+  const dispatch = (event: BtwEvent, session?: SessionRef) => {
     const previous = untrack(state)
     const result = transitionBtw(previous, event)
 
@@ -37,7 +37,7 @@ export function createBtw(ctx: SetupContext<typeof Btw>) {
     })
   }
 
-  const run = (effect: BtwEffect, session: MountedSession | undefined) => {
+  const run = (effect: BtwEffect, session: SessionRef | undefined) => {
     if (effect.type === "abort") {
       const controller = inFlight.get(effect.attempt)
       inFlight.delete(effect.attempt)
@@ -102,7 +102,7 @@ export function createBtw(ctx: SetupContext<typeof Btw>) {
 
   // In-flight questions keep running when the user leaves their session and answer into its store; only a reload,
   // closing the question's tab or session, or disposing the plugin abandons one, which leaves it retryable.
-  const generate = (session: MountedSession, effect: Extract<BtwEffect, { type: "generate" }>) => {
+  const generate = (session: SessionRef, effect: Extract<BtwEffect, { type: "generate" }>) => {
     const key = session.key
     const result = { sessionKey: key, id: effect.id, attempt: effect.attempt }
     const controller = new AbortController()
@@ -139,7 +139,7 @@ export function createBtw(ctx: SetupContext<typeof Btw>) {
 
   onCleanup(() => dispatch({ type: "disposed" }))
 
-  const selection = (session: MountedSession) => {
+  const selection = (session: SessionRef) => {
     const info = session.id ? session.server.data.session.get(session.id) : undefined
     const messages = session.id ? session.server.data.session.message.list(session.id) : []
 
@@ -181,9 +181,9 @@ export function createBtw(ctx: SetupContext<typeof Btw>) {
 
   return {
     ask,
-    tab: (session: MountedSession, id: string) => btwTabView(state(), saved(session), session.key, id),
-    view: (session: MountedSession, id: string) => btwChatView(state(), saved(session), session.key, id),
-    retry: (session: MountedSession, id: string) => {
+    tab: (session: SessionRef, id: string) => btwTabView(state(), saved(session), session.key, id),
+    view: (session: SessionRef, id: string) => btwChatView(state(), saved(session), session.key, id),
+    retry: (session: SessionRef, id: string) => {
       dispatch(
         {
           type: "chat.retried",
@@ -197,10 +197,10 @@ export function createBtw(ctx: SetupContext<typeof Btw>) {
       )
     },
     /** The tab got its answer or failure while hidden and has not been shown since. */
-    unread: (session: MountedSession, id: string) => !!unread[`${session.key}\n${id}`],
-    seen: (session: MountedSession, id: string) => setUnread(`${session.key}\n${id}`, undefined),
+    unread: (session: SessionRef, id: string) => !!unread[`${session.key}\n${id}`],
+    seen: (session: SessionRef, id: string) => setUnread(`${session.key}\n${id}`, undefined),
     /** Closing a tab forgets its question and answer. */
-    remove: (session: MountedSession, id: string) => {
+    remove: (session: SessionRef, id: string) => {
       setUnread(`${session.key}\n${id}`, undefined)
       dispatch({ type: "chat.removed", sessionKey: session.key, id }, session)
     },
