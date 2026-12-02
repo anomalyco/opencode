@@ -88,7 +88,10 @@ export const layer = Layer.effect(
     // offers the realtime models its config leaves on, at the URL config gives them; one without lists models.dev's,
     // unavailable. models.dev says which voice API each model speaks.
     const offered = Effect.fnUntraced(function* () {
-      const catalog = yield* modelsDev.get(Option.isSome(flags) && flags.value.current().model_speeds.enabled)
+      const speeds = Option.isSome(flags) && flags.value.current().model_speeds.enabled
+      const catalog = yield* (Object.hasOwn(modelsDev, "headers") && modelsDev.headers
+        ? modelsDev.headers(speeds)
+        : modelsDev.get(speeds))
       const realtime = yield* modelService.available(["realtime"])
       const lists = yield* Effect.forEach(Realtime.engines, (engine) =>
         source(engine).pipe(

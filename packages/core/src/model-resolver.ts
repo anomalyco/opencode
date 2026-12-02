@@ -518,6 +518,14 @@ export const layer = Layer.effect(
     const integrations = yield* Integration.Service
     const npm = yield* Npm.Service
     const aisdk = yield* AISDK.Service
+    const lookupOrRefresh = <A>(providerID: Provider.ID, find: () => Effect.Effect<A | undefined>) =>
+      Effect.gen(function* () {
+        const hit = yield* find()
+        if (hit !== undefined) return hit
+        if (!Object.hasOwn(providers, "refresh") || !providers.refresh || !(yield* providers.refresh(providerID)))
+          return undefined
+        return yield* find()
+      })
     const dependencies: Dependencies = {
       loadPackage: (specifier) => Provider.loadPackage(specifier, npm),
       loadAISDK: (model) => aisdk.model(model),
@@ -567,8 +575,10 @@ export const layer = Layer.effect(
       type: Model.Type,
       is: (value: unknown) => value is Runtime,
     ) {
-      const info = (yield* models.available([type])).find(
-        (model) => model.providerID === ref.providerID && model.id === ref.id,
+      const info = yield* lookupOrRefresh(ref.providerID, () =>
+        models
+          .available([type])
+          .pipe(Effect.map((list) => list.find((model) => model.providerID === ref.providerID && model.id === ref.id))),
       )
       if (!info) return undefined
       const { provider, credential, runtimeInfo } = yield* prepare(info, ref.variant)
@@ -593,7 +603,9 @@ export const layer = Layer.effect(
     })
     return Service.of({
       resolve: Effect.fn("ModelResolver.resolve")(function* (requested) {
-        const selected = requested ? yield* models.get(requested.providerID, requested.id) : yield* fallback()
+        const selected = requested
+          ? yield* lookupOrRefresh(requested.providerID, () => models.get(requested.providerID, requested.id))
+          : yield* fallback()
         if (!selected) return undefined
         return yield* load(selected, requested?.variant)
       }),

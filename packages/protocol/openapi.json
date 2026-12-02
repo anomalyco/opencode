@@ -19931,6 +19931,9 @@
               "browser_stream_tunnel": {
                 "type": "boolean"
               },
+              "models_dev_sparse": {
+                "type": "boolean"
+              },
               "video_generate": {
                 "anyOf": [
                   {

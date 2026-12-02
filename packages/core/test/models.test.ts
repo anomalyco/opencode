@@ -183,6 +183,40 @@ const makeMockClient = (state: Ref.Ref<MockState>) =>
         ],
       }))
       const s = yield* Ref.get(state)
+      const url = new URL(request.url)
+      if (url.pathname === "/experimental/v2.0/index.json" && s.status === 200) {
+        const raw = JSON.parse(s.body) as Record<string, { id?: string; name?: string; env?: string[]; models?: Record<string, { type?: string }> }>
+        const providers = Object.fromEntries(
+          Object.entries(raw).map(([id, provider]) => {
+            const json = JSON.stringify(provider)
+            return [
+              provider.id ?? id,
+              {
+                id: provider.id ?? id,
+                name: provider.name ?? id,
+                env: provider.env ?? [],
+                hash: bodyDigest(json).slice(0, 16),
+                types: [...new Set(Object.values(provider.models ?? {}).map((m) => m.type ?? "chat"))].sort(),
+              },
+            ]
+          }),
+        )
+        return HttpClientResponse.fromWeb(
+          request,
+          new Response(JSON.stringify({ version: 1, providers }), { status: 200, headers: s.etag ? { etag: s.etag } : {} }),
+        )
+      }
+      const match = url.pathname.match(/^\/experimental\/v2\.0\/providers\/(.+)\.json$/)
+      if (match) {
+        const provider = (JSON.parse(s.body) as Record<string, unknown>)[decodeURIComponent(match[1]!)]
+        if (!provider) return HttpClientResponse.fromWeb(request, new Response(null, { status: 404 }))
+        const body = JSON.stringify(provider)
+        const etag = `W/"${bodyDigest(body).slice(0, 16)}"`
+        if (request.headers["if-none-match"] === etag) {
+          return HttpClientResponse.fromWeb(request, new Response(null, { status: 304, headers: { etag } }))
+        }
+        return HttpClientResponse.fromWeb(request, new Response(body, { status: 200, headers: { etag } }))
+      }
       return HttpClientResponse.fromWeb(
         request,
         new Response(s.status === 304 ? null : s.body, {
@@ -1463,37 +1497,50 @@ describe("ModelsDev Service", () => {
     }),
   )
 
-  it.effect("refresh() hands its parsed catalog to get() without rereading KV and drops retired slots", () =>
+  it.effect("sparse refresh fetches active shards only, refreshProvider() refreshes 1 shard, and eager get() stays live", () =>
     Effect.gen(function* () {
       const cache = makeCache()
-      const state = yield* Ref.make<MockState>({ ...initialState, body: JSON.stringify(fixture), etag: 'W/"v1"' })
+      const two = {
+        anthropic: { id: "anthropic", name: "Anthropic", env: ["ANTHROPIC_API_KEY"], models: { "claude-live": sourceModel("claude-live") } },
+        deepinfra: { id: "deepinfra", name: "DeepInfra", env: ["DEEPINFRA_API_KEY"], models: { "di-live": sourceModel("di-live") } },
+      }
+      const state = yield* Ref.make<MockState>({ ...initialState, body: JSON.stringify(two), etag: 'W/"idx-1"' })
+      const anthropicID = Provider.ID.make("anthropic")
+      const deepinfraID = Provider.ID.make("deepinfra")
+
+      // Upgraded install starts with a leftover v4 row; sparse headers()/models()/refresh() must still migrate to v5 and drop v4.
+      writeCache(cache, fixture)
+      yield* Effect.gen(function* () {
+        const svc = yield* ModelsDev.Service
+        yield* svc.headers!(false)
+        yield* svc.models!(new Set([anthropicID]), false)
+        yield* svc.refresh(true)
+        expect((yield* Ref.get(state)).calls.map((c) => new URL(c.url).pathname)).toEqual([
+          "/experimental/v2.0/index.json",
+          "/experimental/v2.0/providers/anthropic.json",
+        ])
+        expect(cache.values.has(cacheKey)).toBe(false)
+        expect(cache.values.has("models-dev:v5:provider:deepinfra")).toBe(false)
+
+        yield* Ref.update(state, (s) => ({ ...s, calls: [] }))
+        expect((yield* svc.models!(new Set([deepinfraID]), false)).get(deepinfraID)?.map((m) => m.id)).toEqual([Model.ID.make("di-live")])
+
+        // Single-provider refresh on miss + cooldown.
+        const updated = { ...two, anthropic: { ...two.anthropic, models: { "claude-new": sourceModel("claude-new") } } }
+        yield* Ref.update(state, (s) => ({ ...s, calls: [], body: JSON.stringify(updated) }))
+        expect(yield* svc.refreshProvider!(anthropicID)).toBe(true)
+        expect((yield* svc.models!(new Set([anthropicID]), false)).get(anthropicID)?.map((m) => m.id)).toEqual([Model.ID.make("claude-new")])
+        expect(yield* svc.refreshProvider!(anthropicID)).toBe(false)
+      }).pipe(Effect.provide(buildLayer(state, cache, { fetch: true, poll: false })))
+
+      // Eager get() path (models_dev_sparse off) still refreshes existing bundled providers via monolith.
+      yield* Ref.update(state, (s) => ({ ...s, calls: [], body: JSON.stringify(two) }))
       yield* Effect.gen(function* () {
         const svc = yield* ModelsDev.Service
         yield* svc.get(false)
-        yield* svc.get(true)
-        // First refresh keeps only speeds=true active; speeds=false retires.
         yield* svc.refresh(true)
-        yield* svc.get(true)
-
-        yield* Ref.update(state, (s) => ({ ...s, body: JSON.stringify(fixture2), etag: 'W/"v2"' }))
-        yield* svc.refresh(true)
-        cache.reads.length = 0
-        expect(yield* svc.get(true)).toEqual(fixture2Snapshot)
-        expect(cache.reads.filter((key) => key === cacheKey)).toHaveLength(0)
-        // Pending was released, so a cold read of the retired slot falls through to KV.
-        expect(yield* svc.get(false)).toEqual(fixture2Snapshot)
-        expect(cache.reads.filter((key) => key === cacheKey)).toHaveLength(1)
-
-        // An unchanged 304 poll also clears any unconsumed pending catalog.
-        yield* Ref.update(state, (s) => ({ ...s, body: JSON.stringify(fixture), etag: 'W/"v3"' }))
-        yield* svc.refresh(true)
-        yield* TestClock.adjust("6 minutes")
-        yield* Ref.update(state, (s) => ({ ...s, status: 304 }))
-        yield* svc.refresh(false)
-        cache.reads.length = 0
-        expect(yield* svc.get(true)).toEqual(fixtureSnapshot)
-        expect(cache.reads.filter((key) => key === cacheKey)).toHaveLength(1)
-      }).pipe(Effect.provide(buildLayer(state, cache)))
+        expect((yield* svc.get(false)).find((p) => p.info.id === anthropicID)?.models.map((m) => m.id)).toEqual([Model.ID.make("claude-live")])
+      }).pipe(Effect.provide(buildLayer(state, makeCache(), { fetch: false })))
     }),
   )
 
@@ -1535,6 +1582,15 @@ describe("ModelsDev Service", () => {
       ])
       expect(actualBase).toEqual(expectedBase)
       expect(actualSpeeds).toEqual(expectedSpeeds)
+
+      const headers = yield* ModelsDev.decodeCompiledHeaders(compiled)
+      expect(headers.map((header) => header.info.id)).toEqual(expectedBase.map((snapshot) => snapshot.info.id))
+      expect(Object.keys(compiled.base).length).toBe(expectedBase.length)
+      expect(Object.keys(compiled.speeds).length).toBeLessThan(expectedBase.length)
+      const opencodeID = Provider.ID.make("opencode")
+      expect(yield* ModelsDev.decodeCompiledProviderModels(compiled, opencodeID, true)).toEqual(
+        expectedSpeeds.find((snapshot) => snapshot.info.id === opencodeID)?.models,
+      )
     }),
   )
 
