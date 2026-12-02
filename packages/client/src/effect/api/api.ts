@@ -2632,6 +2632,7 @@ export type ExperimentalMachineListOutput = ReadonlyArray<{
         readonly type: "online"
         readonly os: string
         readonly arch: string
+        readonly version?: string
         readonly connection?:
           | { readonly type: "websocket" }
           | { readonly type: "iroh"; readonly route?: { readonly path: "direct" | "relayed"; readonly rtt: number } }

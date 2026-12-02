@@ -23857,6 +23857,9 @@
               "arch": {
                 "type": "string"
               },
+              "version": {
+                "type": "string"
+              },
               "connection": {
                 "$ref": "#/components/schemas/Machine.Transport"
               }
