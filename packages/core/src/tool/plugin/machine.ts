@@ -93,7 +93,7 @@ export const Plugin = {
             "List the machines: each one's name (`id`) and `status`: `online` with its system and chip (`os`, `arch`), `offline`, `unpaired` while it is still waiting to join, or `incompatible` with the `reason` its worker was refused.",
           input: Schema.Struct({}),
           output: ListOutput,
-          options: { namespace: "machine", codemode: true },
+          options: { namespace: "machine", codemode: { idempotent: true } },
           execute: () => Effect.map(machines.list(), (list) => ({ output: { machines: list } })),
         })
         editor.add({

@@ -73,7 +73,7 @@ type Tools = {
 }
 
 // Per-execution parts of a runtime shared by every execution against the same inventory.
-class Run extends Context.Service<
+export class Run extends Context.Service<
   Run,
   {
     readonly executeTool: (name: string, tool: Info, input: unknown) => Effect.Effect<unknown, unknown>
@@ -471,7 +471,7 @@ export const check = (
     )
 }
 
-function inventoryTools(inventory: Inventory) {
+export function inventoryTools(inventory: Inventory) {
   // A path may carry namespace metadata, a callable tool, child tools, or all three.
   const root: ToolNode = { children: new Map() }
   for (const namespace of inventory.namespaces?.values() ?? []) getNode(root, namespace.name).namespace = namespace
@@ -481,6 +481,8 @@ function inventoryTools(inventory: Inventory) {
     const child =
       (typeof codemode === "object" && codemode !== null ? undefined : inventory.definitions?.get(name)) ??
       definition(registration, true)
+    const execute = (input: unknown) => Run.use((run) => run.executeTool(name, registration, input))
+    const idempotent = typeof codemode === "object" && codemode !== null && codemode.idempotent === true
     getNode(root, qualifiedName(registration)).tool = Tool.make({
       description: child.description,
       input: child.inputSchema,
@@ -488,7 +490,8 @@ function inventoryTools(inventory: Inventory) {
       // JSON Schema, which Code Mode renders but does not check: Core has validated the result of the tool that ran,
       // and a plugin may have renamed the call to a tool with another output.
       output: child.outputSchema ?? { type: ["string", "null"] },
-      execute: (input) => Run.use((run) => run.executeTool(name, registration, input)),
+      // An idempotent call may be interrupted at a suspend and run again on resume with the same key.
+      execute: idempotent ? Tool.idempotent(execute) : execute,
     })
   }
   return renderTools(root)
