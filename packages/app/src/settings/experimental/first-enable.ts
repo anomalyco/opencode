@@ -2,10 +2,9 @@
 export type StoreReady = (() => boolean) & { promise: Promise<unknown> | undefined }
 
 /**
- * The first enable of New navigation: switches it on at once, waits for every store the migration reads, then migrates
- * and seeds. Seeding marks the first enable done, so it only happens after a migration that ran: when a store failed to
- * load, or New navigation was switched off or seeded meanwhile, nothing is migrated or seeded and the next enable tries
- * again. Resolves whether it migrated and seeded.
+ * Switches New navigation on at once, then migrates and seeds once every store the migration reads has loaded. Seeding
+ * marks the first enable done, so when a store failed to load, or it was switched off or seeded meanwhile, nothing
+ * happens and the next enable tries again.
  */
 export async function firstEnable(input: {
   stores: StoreReady[]

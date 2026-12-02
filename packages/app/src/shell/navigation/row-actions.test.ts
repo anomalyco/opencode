@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import type { RowAction } from "./contract"
+import type { RowAction } from "./model"
 import { toggleRowAction } from "./row-actions"
 
 describe("toggleRowAction", () => {

@@ -4,7 +4,7 @@ import { reconcile } from "solid-js/store"
 import { Persistence } from "@/runtime/persistence/schema"
 import { Persist, persisted } from "@/runtime/persistence/storage"
 import { useServers } from "@/runtime/server/registry"
-import type { HiddenUntilReply, HiddenUntilReplyPreferences } from "@/shell/navigation/contract"
+import type { HiddenUntilReply } from "@/shell/navigation/model"
 import {
   recentSessionEndpoints,
   recentSessionKey,
@@ -15,7 +15,7 @@ import {
 const Preferences = Persistence.struct({
   hidden: Persistence.array(Schema.String),
   muted: Persistence.array(Schema.String),
-  /** Hide until reply: `recentSessionKey(server, id)` → the session's activity when hidden (server time, ms). See `HiddenUntilReply`. */
+  // Hide until reply: `recentSessionKey(server, id)` → the session's activity when hidden (server time, ms).
   hiddenUntilReply: Persistence.optional(Persistence.record(Schema.Number)),
 })
 
@@ -65,13 +65,13 @@ export function createSessionPreferences() {
       Object.entries(state.hiddenUntilReply ?? {}).filter((entry) => identity(entry[0]) !== key(server, id)),
     )
 
-  const hideUntilReply: HiddenUntilReplyPreferences["hideUntilReply"] = (server, id, activity) =>
+  const hideUntilReply = (server: string, id: string, activity: number) =>
     whenReady(() => {
       if (hiddenUntilReply()[key(server, id)] === activity) return
       set("hiddenUntilReply", reconcile({ ...without(server, id), [recentSessionKey(server, id)]: activity }))
     })
 
-  const showAgain: HiddenUntilReplyPreferences["showAgain"] = (server, id) =>
+  const showAgain = (server: string, id: string) =>
     whenReady(() => {
       if (hiddenUntilReply()[key(server, id)] === undefined) return
       set("hiddenUntilReply", reconcile(without(server, id)))

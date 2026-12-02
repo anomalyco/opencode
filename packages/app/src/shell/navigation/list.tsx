@@ -38,7 +38,7 @@ import {
   type RowKey,
   type Section,
   type SectionHeading,
-} from "./contract"
+} from "./model"
 import {
   NARROW_WIDTH,
   NavigationDraftRow,
@@ -553,7 +553,7 @@ function headingLabel(heading: SectionHeading | undefined, t: (key: HeadingKey) 
   return t("navigation.section.archived")
 }
 
-/** The production Recent heading (`GroupHeader`) with a leading project avatar, group square or server icon. */
+/** The Recent heading (`GroupHeader`) with a leading project avatar, group square or server icon. */
 function SectionHeader(props: {
   id: string
   label: string

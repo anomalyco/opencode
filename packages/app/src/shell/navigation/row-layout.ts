@@ -3,16 +3,18 @@ import {
   FORM_ITEMS,
   LANES,
   ROW_ITEMS,
+  type FormItem,
+  type ItemForm,
+  type Lane,
+  type NavigationSettings,
   type RowItem,
   type RowLayout,
-  type RowLayoutOps,
-} from "./contract"
+} from "./model"
 
-/**
- * The row layout editor's moves, as pure functions over `RowLayout`, ported from the v4 prototype. Every item sits in
- * exactly one lane; Title never goes to Hidden. Detailed rows always use the default layout, so any edit saves as Custom.
- */
-export const moveItem: RowLayoutOps["moveItem"] = (layout, item, lane, index) => {
+type RowLayoutSettings = Pick<NavigationSettings, "rowDetails" | "rowLayout">
+
+/** Moves `item` into `lane` at `index` (clamped), or at its end. Title never goes to Hidden. */
+export function moveItem(layout: RowLayout, item: RowItem, lane: Lane, index?: number) {
   if (item === "title" && lane === "hidden") return layout
 
   const strip = (list: RowItem[]) => list.filter((entry) => entry !== item)
@@ -33,7 +35,7 @@ export const moveItem: RowLayoutOps["moveItem"] = (layout, item, lane, index) =>
   return sameLayout(next, layout) ? layout : next
 }
 
-export const moveBefore: RowLayoutOps["moveBefore"] = (layout, item, lane, before) => {
+export function moveBefore(layout: RowLayout, item: RowItem, lane: Lane, before: RowItem | undefined) {
   if (before === item) return layout
 
   const index = before === undefined ? -1 : layout[lane].filter((entry) => entry !== item).indexOf(before)
@@ -41,7 +43,7 @@ export const moveBefore: RowLayoutOps["moveBefore"] = (layout, item, lane, befor
   return moveItem(layout, item, lane, index === -1 ? undefined : index)
 }
 
-export const nudgeItem: RowLayoutOps["nudgeItem"] = (layout, item, offset) => {
+export function nudgeItem(layout: RowLayout, item: RowItem, offset: -1 | 1) {
   const lane = laneOf(layout, item)
 
   const to = layout[lane].indexOf(item) + offset
@@ -51,20 +53,26 @@ export const nudgeItem: RowLayoutOps["nudgeItem"] = (layout, item, offset) => {
   return moveItem(layout, item, lane, to)
 }
 
-export const hideItem: RowLayoutOps["hideItem"] = (layout, item) => moveItem(layout, item, "hidden")
+export function hideItem(layout: RowLayout, item: RowItem) {
+  return moveItem(layout, item, "hidden")
+}
 
-export const laneOf: RowLayoutOps["laneOf"] = (layout, item) =>
-  LANES.find((lane) => layout[lane].includes(item)) ?? "hidden"
+export function laneOf(layout: RowLayout, item: RowItem): Lane {
+  return LANES.find((lane) => layout[lane].includes(item)) ?? "hidden"
+}
 
-export const setForm: RowLayoutOps["setForm"] = (layout, item, form) => {
+export function setForm(layout: RowLayout, item: FormItem, form: ItemForm): RowLayout {
   if (layout.forms[item] === form) return layout
 
   return { ...layout, forms: { ...layout.forms, [item]: form } }
 }
 
-export const resetLayout: RowLayoutOps["resetLayout"] = () => structuredClone(DEFAULT_ROW_LAYOUT)
+export function resetLayout() {
+  return structuredClone(DEFAULT_ROW_LAYOUT)
+}
 
-export const normalizeLayout: RowLayoutOps["normalizeLayout"] = (layout) => {
+/** Drops repeated items (first wins), appends missing ones to Hidden and moves a hidden Title to the end of Line 1. */
+export function normalizeLayout(layout: RowLayout | undefined) {
   if (!layout) return resetLayout()
 
   // The settings schema already dropped values outside `ROW_ITEMS` and `ITEM_FORMS`; repeats and gaps remain.
@@ -96,10 +104,11 @@ export const normalizeLayout: RowLayoutOps["normalizeLayout"] = (layout) => {
   return sameLayout(next, layout) ? layout : next
 }
 
-export const layoutLines: RowLayoutOps["layoutLines"] = (layout) =>
-  [layout.line1, layout.line2].filter((line) => line.length > 0)
+export function layoutLines(layout: RowLayout) {
+  return [layout.line1, layout.line2].filter((line) => line.length > 0)
+}
 
-export const shownLayout: RowLayoutOps["shownLayout"] = (settings) => {
+export function shownLayout(settings: RowLayoutSettings): RowLayout | undefined {
   if (settings.rowDetails === "compact") return undefined
 
   if (settings.rowDetails === "detailed") return DEFAULT_ROW_LAYOUT
@@ -108,7 +117,7 @@ export const shownLayout: RowLayoutOps["shownLayout"] = (settings) => {
 }
 
 // A stored layout is a store proxy, which `structuredClone` rejects.
-export const editLayout: RowLayoutOps["editLayout"] = (settings, change) => {
+export function editLayout(settings: RowLayoutSettings, change: (layout: RowLayout) => RowLayout) {
   const layout = shownLayout(settings) ?? DEFAULT_ROW_LAYOUT
 
   return {
@@ -119,9 +128,13 @@ export const editLayout: RowLayoutOps["editLayout"] = (settings, change) => {
       hidden: [...layout.hidden],
       forms: { ...layout.forms },
     }),
-  }
+  } satisfies Partial<NavigationSettings>
 }
 
-export const sameLayout: RowLayoutOps["sameLayout"] = (a, b) =>
-  LANES.every((lane) => a[lane].length === b[lane].length && a[lane].every((item, index) => b[lane][index] === item)) &&
-  FORM_ITEMS.every((item) => a.forms[item] === b.forms[item])
+export function sameLayout(a: RowLayout, b: RowLayout) {
+  return (
+    LANES.every(
+      (lane) => a[lane].length === b[lane].length && a[lane].every((item, index) => b[lane][index] === item),
+    ) && FORM_ITEMS.every((item) => a.forms[item] === b.forms[item])
+  )
+}

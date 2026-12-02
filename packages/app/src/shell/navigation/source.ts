@@ -27,7 +27,7 @@ import {
   type NavSession,
   type RowKey,
   type Status,
-} from "./contract"
+} from "./model"
 import { createHideUntilReply } from "./hide"
 
 type Tabs = ReturnType<typeof useTabs>

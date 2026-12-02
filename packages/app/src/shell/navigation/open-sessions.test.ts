@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test"
 import { ServerConnection } from "@/runtime/server/registry"
-import { navigationKey, type NavSession } from "./contract"
+import { navigationKey, type NavSession } from "./model"
 import { autoArchiveCandidates } from "./archive"
 import { OPEN_SESSIONS_REFRESH, OPEN_SESSIONS_STALE, openElsewhere, publishOpen, withoutWindow } from "./open-sessions"
 

@@ -27,7 +27,7 @@ import {
   ROWS_PER_GROUP,
   SHOW_COUNTS,
   TAB_POSITIONS,
-} from "./contract"
+} from "./model"
 import { NavigationLayoutEditor } from "./layout-editor"
 import { toggleRowAction } from "./row-actions"
 
@@ -125,7 +125,7 @@ export function NavigationSettingsSection() {
   )
 }
 
-/** The production Navigation cards (Settings → General), with Sessions in place of List. */
+/** The Navigation cards (Settings → General), with Sessions in place of List. */
 function NavigationModeRow() {
   const language = useLanguage()
 
@@ -173,7 +173,7 @@ const AdvancedState = Persistence.struct({ open: Schema.Boolean })
 
 const TOGGLES = ["subagents", "archived", "runningAtBottom"] as const
 
-/** The production defaults of the commands Shortcuts edits, for when a command is not registered right now. */
+/** The default keybinds of the commands Shortcuts edits, for when a command is not registered right now. */
 const SHORTCUTS = [
   { id: "session.archive", keybind: "mod+shift+s", title: "command.session.archive" },
   { ...NEXT_ATTENTION_COMMAND, title: "command.session.next.attention" },

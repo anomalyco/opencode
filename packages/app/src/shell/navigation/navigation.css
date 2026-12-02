@@ -1,4 +1,4 @@
-/* New navigation Sessions list. Rows are production session rows (tab-nav.css); only what the list adds is styled here. */
+/* New navigation Sessions list. Rows are the tab rows (tab-nav.css); only what the list adds is styled here. */
 
 /* The Customize button sits at the end of the Search row, so the label stops short of it. */
 [data-slot="navigation-search-row"] > [data-titlebar-tab-action] {
@@ -23,7 +23,7 @@
   pointer-events: none;
 }
 
-/* Detailed rows number their project icon while ⌘ is held, as the production rows do. */
+/* Detailed rows number their project icon while ⌘ is held, as tab rows do. */
 [data-slot="navigation-row-icon"] :is([data-slot="project-avatar-initial"], [data-slot="project-avatar-label"]) {
   transition:
     opacity 160ms ease-out,

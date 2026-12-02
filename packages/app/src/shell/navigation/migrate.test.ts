@@ -3,7 +3,7 @@ import { ServerConnection } from "@/runtime/server/registry"
 import { EMPTY_PINS, type PinsState } from "@/shell/tabs/pins"
 import { tabKey, type Tab } from "@/shell/tabs/tabs"
 import { DEFAULT_TAB_GROUPS_STATE, type TabGroupsState } from "@/shell/titlebar/tab-groups"
-import { EMPTY_NAVIGATION_GROUPS, navigationKey, type NavigationGroups } from "./contract"
+import { EMPTY_NAVIGATION_GROUPS, navigationKey, type NavigationGroups } from "./model"
 import { migratePins, migrateTabGroups } from "./migrate"
 
 const local = ServerConnection.Key.make("local")

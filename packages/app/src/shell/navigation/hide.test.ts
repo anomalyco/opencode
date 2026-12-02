@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, setSystemTime, test } from "bun:test"
 import { createRoot, createSignal } from "solid-js"
 import { ServerConnection } from "@/runtime/server/registry"
-import { navigationKey, type HiddenUntilReply, type NavSession, type RowKey } from "./contract"
+import { navigationKey, type HiddenUntilReply, type NavSession, type RowKey } from "./model"
 import { navigationArchive } from "./archive"
 import { hide, isHiddenUntilReply, pruneReplied, repliedSince, trackHideUntilReply, unhide } from "./hide"
 

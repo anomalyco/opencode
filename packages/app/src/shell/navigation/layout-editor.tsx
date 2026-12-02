@@ -23,7 +23,7 @@ import {
   type Section,
   type SessionRow,
   type Status,
-} from "./contract"
+} from "./model"
 import { NavigationSessionRow, type NavigationRowContext } from "./row"
 import {
   editLayout,

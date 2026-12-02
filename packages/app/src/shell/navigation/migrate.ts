@@ -1,18 +1,14 @@
 import { ServerKey } from "@/runtime/server/persistence"
-import { pinKey, pinnedRefs, type PinItem } from "@/shell/tabs/pins"
-import { tabKey } from "@/shell/tabs/tabs"
+import { pinKey, pinnedRefs, type PinItem, type PinsState } from "@/shell/tabs/pins"
+import { tabKey, type Tab } from "@/shell/tabs/tabs"
 import { splitRecentSessionKey } from "@/shell/titlebar/recent-sessions-model"
-import {
-  navigationKey,
-  type NavigationGroup,
-  type NavigationGroups,
-  type NavigationKey,
-  type NavigationMigrations,
-} from "./contract"
+import type { TabGroupsState } from "@/shell/titlebar/tab-groups"
+import { navigationKey, type NavigationGroup, type NavigationGroups, type NavigationKey } from "./model"
 
 type Member = { key: NavigationKey; group: string }
 
-export const migrateTabGroups: NavigationMigrations["migrateTabGroups"] = (old, tabs, current) => {
+/** The window's manual tab groups into `navigation.groups`. Groups and memberships already there win. */
+export function migrateTabGroups(old: TabGroupsState, tabs: Tab[], current: NavigationGroups) {
   const ids = new Set(old.manualGroups.map((group) => group.id))
 
   const members = tabs.flatMap((tab): Member[] => {
@@ -31,10 +27,10 @@ export const migrateTabGroups: NavigationMigrations["migrateTabGroups"] = (old, 
 }
 
 /**
- * The lead's call: the Consolidated prototype still reads `navigation.pins` folders, so they stay as they are. Each
- * folder is copied into a manual group with its sessions, and Recent's pins are appended as plain pins.
+ * The Consolidated prototype still reads `navigation.pins` folders, so they stay as they are. Each folder is copied
+ * into a manual group with its sessions, and Recent's pins are appended as plain pins.
  */
-export const migratePins: NavigationMigrations["migratePins"] = (oldRecent, pins, groups) => {
+export function migratePins(oldRecent: readonly string[], pins: PinsState, groups: NavigationGroups) {
   const folders = pins.items.filter((item) => item.type === "group")
 
   const members = folders.flatMap((folder) =>

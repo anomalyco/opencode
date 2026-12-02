@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { DEFAULT_NAVIGATION, type NavigationSettings, type SeedInput } from "./contract"
+import { DEFAULT_NAVIGATION, type NavigationSettings, type SeedInput } from "./model"
 import { seedNavigation } from "./seed"
 
 // Values no row of the table seeds, so a test can tell what seeding changed from what it kept.

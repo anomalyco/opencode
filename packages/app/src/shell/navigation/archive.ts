@@ -7,22 +7,28 @@ import {
   AUTO_ARCHIVE_INTERVAL,
   autoArchiveDays,
   navigationKey,
-  type ArchiveOps,
+  type ArchiveKeep,
   type ListView,
+  type NavigationSettings,
   type NavigationKey,
   type NavSession,
   type RowKey,
-} from "./contract"
+} from "./model"
 import { createOpenSessions } from "./open-sessions"
 import type { NavigationSource } from "./source"
 
 const DAY = 24 * 60 * 60 * 1000
 
 /**
- * A root and everything below it is one unit: it stays while any of it needs you, runs, or is pinned, open or
- * selected, and its latest activity anywhere counts as the root's.
+ * Roots inactive for longer than the Auto-archive setting. A root and everything below it is one unit: it stays while
+ * any of it needs you, runs, or is pinned, open or selected, and its latest activity anywhere counts as the root's.
  */
-export const autoArchiveCandidates: ArchiveOps["autoArchiveCandidates"] = (sessions, settings, now, keep) => {
+export function autoArchiveCandidates(
+  sessions: NavSession[],
+  settings: Pick<NavigationSettings, "autoArchive">,
+  now: number,
+  keep: ArchiveKeep,
+) {
   const days = autoArchiveDays(settings.autoArchive)
 
   if (days === undefined) return []
@@ -36,23 +42,24 @@ export const autoArchiveCandidates: ArchiveOps["autoArchiveCandidates"] = (sessi
     (session) => navigationKey(session.server, session.parentID ?? ""),
   )
 
-  return sessions
-    .filter((session) => session.parentID === undefined && !session.archived)
-    .filter((root) =>
-      family(root, children).every(
-        (session) =>
-          session.activity < cutoff &&
-          session.status !== "approval" &&
-          session.status !== "question" &&
-          session.status !== "working" &&
-          !kept.has(session.key),
-      ),
+  return sessions.flatMap((root) => {
+    if (root.parentID !== undefined || root.archived) return []
+
+    const idle = family(root, children).every(
+      (session) =>
+        session.activity < cutoff &&
+        session.status !== "approval" &&
+        session.status !== "question" &&
+        session.status !== "working" &&
+        !kept.has(session.key),
     )
-    .map((root) => root.key)
+
+    return idle ? [root.key] : []
+  })
 }
 
-/** Skips the rows nested under `key` too, since they leave with it. */
-export const nextAfterRemoval: ArchiveOps["nextAfterRemoval"] = (view, key) => {
+/** What to select when `key` leaves the list: the next row not nested under it, else the one before. */
+export function nextAfterRemoval(view: ListView, key: RowKey): RowKey | undefined {
   const index = view.order.indexOf(key)
 
   if (index === -1) return undefined
@@ -87,7 +94,7 @@ type ArchiveAnnouncement =
   | "navigation.announce.hidden"
 
 /**
- * Archive, Restore and Hide until reply for New navigation over the production paths (`SessionInbox.archive` and
+ * Archive, Restore and Hide until reply for New navigation over the Inbox's paths (`SessionInbox.archive` and
  * `unarchive`, the same request as `session.archive`, and the session preferences). Removing the selected session, or
  * one holding the selected subagent, selects the next row first, so the view never falls back to tab order. Restore
  * also shows a hidden session again. Each success is announced.
@@ -196,7 +203,7 @@ export function navigationArchive<Entry>(input: {
 
 /**
  * Auto-archive while New navigation is on: once the Inbox index has loaded, again every `AUTO_ARCHIVE_INTERVAL`, and
- * at once when the setting changes. Takes `autoArchiveCandidates` through the production archive path, keeping what is
+ * at once when the setting changes. Takes `autoArchiveCandidates` through the Inbox's archive path, keeping what is
  * open in any window or browser tab, and announces how many it took.
  */
 export function createAutoArchive(input: {

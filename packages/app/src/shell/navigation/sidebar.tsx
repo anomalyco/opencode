@@ -22,7 +22,7 @@ import {
   type NavigationKey,
   type RowKey,
   type SessionRow,
-} from "./contract"
+} from "./model"
 import { createAutoArchive, createNavigationArchive } from "./archive"
 import { NavigationCustomizeMenu } from "./customize-menu"
 import type { NavigationGroupsStore } from "./groups"
@@ -89,8 +89,8 @@ export function NavigationAnnouncer(props: { navigation: NavigationWindow }) {
 }
 
 /**
- * New navigation's Sessions mode over real sessions: the source and view feed the list, and its actions go to the
- * production paths (tabs, pins, the shared manual groups, the Inbox's rename and delete). Collapsed sections and Show
+ * New navigation's Sessions mode: the source and view feed the list, and its actions go to the
+ * existing paths (tabs, pins, the shared manual groups, the Inbox's rename and delete). Collapsed sections and Show
  * more are kept per window; filters reset on reload. Runs under the Pins provider.
  */
 export function NavigationSessions(props: {

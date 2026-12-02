@@ -11,7 +11,7 @@ import {
   type NavSession,
   type Section,
   type ViewInput,
-} from "./contract"
+} from "./model"
 import { familyRequests, moreStep, navigationView, runningDescendants } from "./view"
 
 const NOW = 1_800_000_000_000

@@ -14,9 +14,9 @@ import {
   type NavigationFilters,
   type NavProject,
   type NavServer,
-} from "./contract"
+} from "./model"
 
-// Custom comes with the row layout editor (PR 2); a stored Custom shows as Detailed until then.
+// Custom is made in the layout editor in Settings; here it shows as Detailed.
 const ROW_DETAIL_CHOICES = ["compact", "detailed"] as const
 
 /**
@@ -96,7 +96,9 @@ export function NavigationCustomizeMenu(props: {
                   >
                     <For each={GROUP_BYS}>
                       {(value) => (
-                        <Menu.RadioItem value={value}>{language.t(`navigation.setting.groupBy.${value}`)}</Menu.RadioItem>
+                        <Menu.RadioItem value={value}>
+                          {language.t(`navigation.setting.groupBy.${value}`)}
+                        </Menu.RadioItem>
                       )}
                     </For>
                   </Menu.RadioGroup>

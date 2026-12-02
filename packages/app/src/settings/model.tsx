@@ -22,7 +22,7 @@ import {
   SHOW_COUNTS,
   TAB_POSITIONS,
   type NavigationSettings,
-} from "@/shell/navigation/contract"
+} from "@/shell/navigation/model"
 import { normalizeLayout } from "@/shell/navigation/row-layout"
 
 export type Settings = typeof settingsSchema.Type

@@ -1,24 +1,31 @@
 import { createEffect, createMemo, untrack, type Accessor } from "solid-js"
 import { useGlobal } from "@/runtime/server/runtime"
-import type { HiddenUntilReply, HideOps, NavSession, RowKey } from "./contract"
+import type { HiddenUntilReply, NavigationKey, NavSession, RowKey } from "./model"
 
-export const repliedSince: HideOps["repliedSince"] = (session, hiddenAt) =>
-  (session.requestSince !== undefined && session.requestSince > hiddenAt) ||
-  (session.activity > hiddenAt && session.status !== "working")
+/** The agent replied after `hiddenAt`: a request arrived, or its activity moved on and it is no longer running. */
+export function repliedSince(session: NavSession, hiddenAt: number) {
+  return (
+    (session.requestSince !== undefined && session.requestSince > hiddenAt) ||
+    (session.activity > hiddenAt && session.status !== "working")
+  )
+}
 
-export const isHiddenUntilReply: HideOps["isHiddenUntilReply"] = (session, hiddenAt) =>
-  hiddenAt !== undefined && !repliedSince(session, hiddenAt)
+export function isHiddenUntilReply(session: NavSession, hiddenAt: number | undefined) {
+  return hiddenAt !== undefined && !repliedSince(session, hiddenAt)
+}
 
-export const hide: HideOps["hide"] = (state, key, activity) =>
-  state[key] === activity ? state : { ...state, [key]: activity }
+export function hide(state: HiddenUntilReply, key: NavigationKey, activity: number): HiddenUntilReply {
+  return state[key] === activity ? state : { ...state, [key]: activity }
+}
 
-export const unhide: HideOps["unhide"] = (state, key) => {
+export function unhide(state: HiddenUntilReply, key: NavigationKey): HiddenUntilReply {
   if (!(key in state)) return state
 
   return Object.fromEntries(Object.entries(state).filter((entry) => entry[0] !== key))
 }
 
-export const pruneReplied: HideOps["pruneReplied"] = (state, sessions) => {
+/** Drops entries whose session replied. Keys with no session in `sessions` stay: not loaded is not deleted. */
+export function pruneReplied(state: HiddenUntilReply, sessions: NavSession[]): HiddenUntilReply {
   const byKey = new Map(sessions.map((session) => [session.key, session]))
 
   const kept = Object.entries(state).filter((entry) => {

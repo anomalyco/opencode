@@ -27,7 +27,7 @@ import type {
   Section,
   SessionRow,
   Status,
-} from "./contract"
+} from "./model"
 import { layoutLines } from "./row-layout"
 
 /** What a row can do. The list passes its own props; every write goes back to the caller. */
@@ -38,14 +38,14 @@ export type NavigationRowActions = {
   onAssignGroup: (key: NavigationKey, group: string | undefined) => void
   /** New group… from the row menu: a new manual group holding this session. */
   onNewGroup: (key: NavigationKey) => void
-  /** Detailed rows rename through this; Compact rows save through the production row (`TabNavItem`). */
+  /** Detailed rows rename through this; Compact rows save through the row (`TabNavItem`). */
   onRename: (key: NavigationKey, title: string) => void
-  /** After the production confirmation dialog. */
+  /** After the confirmation dialog. */
   onDelete: (key: NavigationKey) => void
   onCloseDraft: (key: DraftKey) => void
-  /** Extra row menu items above Rename, such as Archive and Hide until reply (PR 2). */
+  /** Extra row menu items above Rename, such as Archive and Hide until reply. */
   rowMenu?: (row: SessionRow) => JSX.Element
-  /** Inline row buttons at the row's end (PR 2). */
+  /** Inline row buttons at the row's end. */
   rowActions?: (row: SessionRow) => JSX.Element
 }
 
@@ -85,7 +85,7 @@ const GUIDE = { compact: 14, layout: 16, iconless: 8 }
 const SLOT_STATUSES: Status[] = ["working", "approval", "question", "failed"]
 
 /**
- * One session. Compact is the production one-line row (`TabNavItem`); Detailed draws `ctx.layout`, the production Inbox
+ * One session. Compact is the one-line row (`TabNavItem`); Detailed draws `ctx.layout`, the Inbox
  * card's two lines by default. Status is a mark only. Subagent rows and rows under a project header show no icon.
  */
 export function NavigationSessionRow(props: { ctx: NavigationRowContext; row: SessionRow; section: Section }) {
@@ -276,7 +276,7 @@ export function NavigationSessionRow(props: { ctx: NavigationRowContext; row: Se
   )
 }
 
-/** A draft: the production draft row with its pencil icon, on top of the list. */
+/** A draft: the draft row with its pencil icon, on top of the list. */
 export function NavigationDraftRow(props: { ctx: NavigationRowContext; row: DraftRow }) {
   const language = useLanguage()
 
@@ -304,7 +304,7 @@ export function NavigationDraftRow(props: { ctx: NavigationRowContext; row: Draf
   )
 }
 
-/** The production Inbox card's markup (`InboxSessionCard`), one line per non-empty lane of the layout. */
+/** The Inbox card's markup (`InboxSessionCard`), one line per non-empty lane of the layout. */
 function DetailedRow(props: {
   ctx: NavigationRowContext
   row: SessionRow

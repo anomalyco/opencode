@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test"
 import { createStore } from "solid-js/store"
-import { DEFAULT_ROW_LAYOUT, ROW_ITEMS, type RowLayout } from "./contract"
+import { DEFAULT_ROW_LAYOUT, ROW_ITEMS, type RowLayout } from "./model"
 import {
   editLayout,
   hideItem,

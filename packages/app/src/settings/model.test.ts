@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test"
 import { Schema } from "effect"
 import { timelinePresets } from "@opencode/session-ui/timeline/detail"
 import { Persistence } from "@/runtime/persistence/schema"
-import { DEFAULT_NAVIGATION } from "@/shell/navigation/contract"
+import { DEFAULT_NAVIGATION } from "@/shell/navigation/model"
 import {
   settingsSchema,
   settingsPersistence,

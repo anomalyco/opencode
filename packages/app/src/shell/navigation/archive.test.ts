@@ -11,7 +11,7 @@ import {
   type NavigationSettings,
   type NavSession,
   type RowKey,
-} from "./contract"
+} from "./model"
 import { autoArchiveCandidates, navigationArchive, nextAfterRemoval, transitionAutoArchive } from "./archive"
 import { navigationView } from "./view"
 

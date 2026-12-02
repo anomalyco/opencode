@@ -2,16 +2,10 @@ import { For, Show } from "solid-js"
 import { Icon } from "@opencode/ui/icon"
 import { IconButton } from "@opencode/ui/icon-button"
 import { useLanguage } from "@/runtime/i18n/language"
-import {
-  MAX_ROW_ACTIONS,
-  ROW_ACTIONS,
-  type NavigationKey,
-  type RowAction,
-  type SessionRow,
-  type ToggleRowAction,
-} from "./contract"
+import { MAX_ROW_ACTIONS, ROW_ACTIONS, type NavigationKey, type RowAction, type SessionRow } from "./model"
 
-export const toggleRowAction: ToggleRowAction = (list, action, on) => {
+/** At most `MAX_ROW_ACTIONS`, in `ROW_ACTIONS` order: turning one more on leaves `list` as it is. */
+export function toggleRowAction(list: RowAction[], action: RowAction, on: boolean) {
   if (list.includes(action) === on) return list
 
   if (!on) return list.filter((item) => item !== action)

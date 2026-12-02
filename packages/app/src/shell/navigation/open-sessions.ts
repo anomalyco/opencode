@@ -7,7 +7,7 @@ import { flushPersisted } from "@/runtime/persistence/persist"
 import { Persistence } from "@/runtime/persistence/schema"
 import { Persist, persisted } from "@/runtime/persistence/storage"
 import { usePlatform } from "@/runtime/platform/platform"
-import { AUTO_ARCHIVE_INTERVAL, type RowKey } from "./contract"
+import { AUTO_ARCHIVE_INTERVAL, type RowKey } from "./model"
 
 /** A window rewrites its entry at least this often while it runs. */
 export const OPEN_SESSIONS_REFRESH = AUTO_ARCHIVE_INTERVAL / 2

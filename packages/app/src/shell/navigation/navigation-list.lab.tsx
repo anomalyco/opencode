@@ -23,7 +23,7 @@ import {
   type SectionHeading,
   type SessionRow,
   type Status,
-} from "./contract"
+} from "./model"
 import { NavigationList } from "./list"
 
 type Preset = "compact" | "detailed" | "status" | "project" | "subagents" | "shelf" | "empty" | "noMatch"

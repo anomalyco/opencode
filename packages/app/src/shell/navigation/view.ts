@@ -2,12 +2,12 @@ import {
   navigationKey,
   type DraftRow,
   type FamilyRequest,
+  type ListView,
   type NavDraft,
   type NavigationFilters,
   type NavigationGroup,
   type NavigationKey,
   type NavigationSettings,
-  type NavigationView,
   type NavSession,
   type Row,
   type Section,
@@ -18,7 +18,7 @@ import {
   type RowsPerGroup,
   type Status,
   type ViewInput,
-} from "./contract"
+} from "./model"
 
 /**
  * Where every session appears: drafts first, then Pinned, the grouped list, the Running shelf and Archived. Always last
@@ -26,7 +26,7 @@ import {
  * their root carries their requests; with it on, they nest under it. Show limits the ungrouped list, Rows per group
  * each headed group; rows that need you, the selected row and the parents they nest under always show.
  */
-export const navigationView: NavigationView = (input, settings) => {
+export function navigationView(input: ViewInput, settings: NavigationSettings): ListView {
   const sessions = new Map(input.sessions.map((session) => [session.key, session]))
 
   const request = familyRequests(input.sessions, settings.subagents)
@@ -218,7 +218,7 @@ export function moreStep(kind: SectionKind, settings: Pick<NavigationSettings, "
 
 /**
  * The request each session's row shows. A session's own request always counts; with Subagents off, a root also takes
- * the oldest request waiting anywhere below it, as production puts a family's requests on its root.
+ * the oldest request waiting anywhere below it, as the Inbox puts a family's requests on its root.
  */
 export function familyRequests(sessions: NavSession[], subagents: boolean) {
   const own = (session: NavSession): FamilyRequest[] =>
