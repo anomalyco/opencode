@@ -16,6 +16,7 @@ import { Framing } from "../route/framing.js"
 import { MediaRoute } from "../route/media.js"
 import type { Protocol } from "../route/protocol.js"
 import {
+  mergeTransport,
   type LLMRequest,
   ModelID,
   ProviderID,
@@ -186,7 +187,7 @@ const route = <Body, Event, State>(input: {
     endpoint: Endpoint.path(input.path, { baseURL }),
     framing: input.framing,
     headers: ({ request }): Record<string, string> =>
-      request.promptCacheKey ? { "x-session-affinity": request.promptCacheKey } : {},
+      request.affinity ? { "x-session-affinity": request.affinity } : {},
     options: input.options,
   })
 
@@ -196,7 +197,7 @@ const messagesRoute = route({
   api: "messages",
   path: "/messages",
   framing: AnthropicMessages.framing,
-  options: { headers: { "anthropic-version": "2023-06-01" } },
+  options: { http: { headers: { "anthropic-version": "2023-06-01" } } },
 })
 const responsesRoute = route({
   id: "vercel-ai-gateway-responses",
@@ -251,8 +252,7 @@ export const configure = (input: Config = {}) => {
     provider: id,
     endpoint: { baseURL: configured.endpoint.baseURL },
     auth: configured.auth,
-    headers: input.headers,
-    http: input.http,
+    ...mergeTransport(input),
   })
   const decision = (modelID: string | ModelID, providerOptions?: ProviderOptions) =>
     decisionRoute.model({ id: modelID, providerOptions })
@@ -260,8 +260,7 @@ export const configure = (input: Config = {}) => {
     provider: id,
     endpoint: { baseURL: configured.endpoint.baseURL },
     auth: configured.auth,
-    headers: input.headers,
-    http: input.http,
+    ...mergeTransport(input),
   })
   const embedding = (modelID: string | ModelID, providerOptions?: ProviderOptions) =>
     embeddingRoute.model({ id: modelID, providerOptions })

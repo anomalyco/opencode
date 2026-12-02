@@ -134,9 +134,7 @@ const stop = Effect.fn(function* (
     ),
     Effect.provide(AppNodeBuilder.build(ToolOutput.node)),
   )
-  yield* llm.push(
-    TestLLM.complete({ reason: { normalized: "tool-calls" }, usage: { inputTokens: 1, outputTokens: 1 } }, call),
-  )
+  yield* llm.push(TestLLM.complete({ reason: "tool-calls", usage: { inputTokens: 1, outputTokens: 1 } }, call))
   const snapshot = yield* tools.snapshot()
   const location = yield* Location.Service
   const session = yield* sessions.create({

@@ -33,7 +33,7 @@ describe("OpenRouter Video recorded", () => {
           Effect.tap((status) => Effect.sync(() => observed.push(status))),
           Effect.repeat({
             schedule: Schedule.spaced(queuedPoll.interval ?? "10 millis"),
-            until: (status) => status.status !== "queued" && status.status !== "running",
+            until: (status) => status.status !== "running",
           }),
         )
         // OpenRouter reports no progress, only queued, running and the terminal status.
@@ -42,10 +42,10 @@ describe("OpenRouter Video recorded", () => {
 
         const response = yield* ai.video.result(model, job.id)
         expect(response.videos).toHaveLength(1)
-        expect(response.video.source.type).toBe("url")
-        expect(response.video.expiresAt).toBeGreaterThan(Date.parse("2026-01-01"))
+        expect(response.videos[0].source.type).toBe("url")
+        expect(response.videos[0].expiresAt).toBeGreaterThan(Date.parse("2026-01-01"))
         // The content URL only downloads with the API key, which the result attaches to the asset.
-        const bytes = yield* response.video.bytes()
+        const bytes = yield* response.videos[0].bytes()
         expect(Media.detectMediaType(bytes)).toBe("video/mp4")
       }),
     { timeout: 15 * 60 * 1000 },

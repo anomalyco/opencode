@@ -1,5 +1,5 @@
 import { Duration, Effect, Schema } from "effect"
-import type { Status } from "./generation.js"
+import type { Reason, Status } from "./generation.js"
 import { Media } from "./media.js"
 import { MediaModel, composeQueuedRoute, tryRequest } from "./media-model.js"
 import { MediaRoute } from "./route/media.js"
@@ -11,7 +11,7 @@ import {
   type OpenString,
   type BaseRequest,
 } from "./schema/index.js"
-import { VideoClient, Service } from "./video-client.js"
+import { AI } from "./ai.js"
 
 // ---------------------------------------------------------------------------
 // Model
@@ -33,7 +33,7 @@ export class VideoModel<Options extends VideoOptions = VideoOptions> extends Med
     return new VideoModel<Options>({
       id: input.id,
       provider: route.protocol.provider,
-      http: input.http,
+      transport: input.transport,
       providerOptions: input.providerOptions,
       route: composeQueuedRoute(route, input) as VideoRoute,
     })
@@ -115,6 +115,8 @@ export interface VideoJob {
 
 export interface VideoStatus {
   readonly status: Status
+  /** Set when `status` is `error`. */
+  readonly reason?: Reason
   /** 0..1, only when the provider reports progress. */
   readonly progress?: number
 }
@@ -123,11 +125,7 @@ export class VideoResponse extends Schema.Class<VideoResponse>("Video.Response")
   videos: Schema.Array(Media.AssetSchema),
   usage: Schema.optional(MediaUsage),
   providerMetadata: Schema.optional(ProviderMetadata),
-}) {
-  get video() {
-    return this.videos[0]
-  }
-}
+}) {}
 
 // ---------------------------------------------------------------------------
 // Call API
@@ -153,22 +151,22 @@ const requestEffect = (input: VideoRequestInput) =>
 /** Submit a generation and return at once; nothing polls. */
 export function start<const Model extends VideoModel>(
   input: VideoRequestInput<Model>,
-): Effect.Effect<VideoJob, AIError, Service>
+): Effect.Effect<VideoJob, AIError, AI.Service>
 export function start(input: VideoRequestInput) {
-  return requestEffect(input).pipe(Effect.flatMap((request) => VideoClient.start(request)))
+  return requestEffect(input).pipe(Effect.flatMap((request) => AI.Service.use((ai) => ai.video.start(request))))
 }
 
 /** One status read for a job ID. */
-export const status = (model: VideoModel, id: string): Effect.Effect<VideoStatus, AIError, Service> =>
-  VideoClient.status(model, id)
+export const status = (model: VideoModel, id: string): Effect.Effect<VideoStatus, AIError, AI.Service> =>
+  AI.Service.use((ai) => ai.video.status(model, id))
 
 /** The finished videos; fails while the job is still running, or with the provider's reason when it failed. */
-export const result = (model: VideoModel, id: string): Effect.Effect<VideoResponse, AIError, Service> =>
-  VideoClient.result(model, id)
+export const result = (model: VideoModel, id: string): Effect.Effect<VideoResponse, AIError, AI.Service> =>
+  AI.Service.use((ai) => ai.video.result(model, id))
 
 /** Ask the provider to stop the job; fails with `UnsupportedOperation` when the provider has no cancel call. */
-export const cancel = (model: VideoModel, id: string): Effect.Effect<void, AIError, Service> =>
-  VideoClient.cancel(model, id)
+export const cancel = (model: VideoModel, id: string): Effect.Effect<void, AIError, AI.Service> =>
+  AI.Service.use((ai) => ai.video.cancel(model, id))
 
 export const Video = {
   request,

@@ -35,17 +35,17 @@ describe("Seedance Video recorded", () => {
           Effect.tap((status) => Effect.sync(() => observed.push(status))),
           Effect.repeat({
             schedule: Schedule.spaced(queuedPoll.interval ?? "10 millis"),
-            until: (status) => status.status !== "queued" && status.status !== "running",
+            until: (status) => status.status !== "running",
           }),
         )
         expect(observed.at(-1)?.status).toBe("completed")
 
         const response = yield* ai.video.result(model, job.id)
         expect(response.videos).toHaveLength(1)
-        expect(response.video.source.type).toBe("url")
-        expect(response.video.expiresAt).toBeGreaterThan(0)
+        expect(response.videos[0].source.type).toBe("url")
+        expect(response.videos[0].expiresAt).toBeGreaterThan(0)
         expect(response.usage?.type).toBe("tokens")
-        expect((yield* response.video.bytes()).length).toBeGreaterThan(0)
+        expect((yield* response.videos[0].bytes()).length).toBeGreaterThan(0)
       }),
     { timeout: 15 * 60 * 1000 },
   )

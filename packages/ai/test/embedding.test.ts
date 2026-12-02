@@ -1,12 +1,12 @@
 import { describe, expect, test } from "bun:test"
 import { Effect, Layer } from "effect"
-import { ai, EmbeddingClient, EmbeddingUsage, Media } from "../src/effect.js"
+import { AI, ai, EmbeddingUsage, Media } from "../src/effect.js"
 import { Google, GoogleVertex, OpenAI, OpenAICompatible } from "../src/providers.js"
 import { embeddingModel as googleEmbeddingModel } from "../src/providers/google.js"
 import { it } from "./lib/effect.js"
 import { dynamicResponse, json, type Handler } from "./lib/http.js"
 
-const client = (handler: Handler) => EmbeddingClient.layer.pipe(Layer.provide(dynamicResponse(handler)))
+const client = (handler: Handler) => AI.layer.pipe(Layer.provide(dynamicResponse(handler)))
 const offline = client(() => Effect.die("an invalid embedding request reached the network"))
 
 const openai = OpenAI.configure({ apiKey: "openai-key" })

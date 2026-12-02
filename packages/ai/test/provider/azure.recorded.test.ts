@@ -2,8 +2,8 @@ import { describe, expect } from "bun:test"
 import { Effect } from "effect"
 import { ai, Message, ToolCallPart, ToolDefinition } from "../../src/effect.js"
 import { Azure } from "../../src/providers.js"
-import { LLMClient } from "../../src/route.js"
 import { recordedTests } from "../recorded-test.js"
+import { generateResponse } from "../lib/response.js"
 
 const resourceName = process.env.AZURE_OPENAI_RESOURCE_NAME ?? "aiden-azury-group"
 
@@ -42,7 +42,7 @@ const recorded = recordedTests({
 describe("Azure OpenAI recorded", () => {
   recorded.effect("chat streams text", () =>
     Effect.gen(function* () {
-      const response = yield* LLMClient.generate(
+      const response = yield* generateResponse(
         ai.request({ model: chatModel, prompt: "Reply with exactly one word: hello" }),
       )
 
@@ -52,7 +52,7 @@ describe("Azure OpenAI recorded", () => {
 
   recorded.effect("chat streams text from a Foundry models URL", () =>
     Effect.gen(function* () {
-      const response = yield* LLMClient.generate(
+      const response = yield* generateResponse(
         ai.request({ model: foundryChatModel, prompt: "Reply with exactly one word: hello" }),
       )
 
@@ -62,7 +62,7 @@ describe("Azure OpenAI recorded", () => {
 
   recorded.effect("messages streams text", () =>
     Effect.gen(function* () {
-      const response = yield* LLMClient.generate(
+      const response = yield* generateResponse(
         ai.request({ model: messagesModel, prompt: "Reply with exactly one word: hola" }),
       )
 
@@ -72,7 +72,7 @@ describe("Azure OpenAI recorded", () => {
 
   recorded.effect("messages calls a tool", () =>
     Effect.gen(function* () {
-      const response = yield* LLMClient.generate(
+      const response = yield* generateResponse(
         ai.request({
           model: messagesModel,
           prompt: "What is the weather in Paris? Use the lookup_weather tool.",
@@ -88,7 +88,7 @@ describe("Azure OpenAI recorded", () => {
 
   recorded.effect("responses streams text", () =>
     Effect.gen(function* () {
-      const response = yield* LLMClient.generate(
+      const response = yield* generateResponse(
         ai.request({ model: responsesModel, prompt: "Reply with exactly one word: bonjour" }),
       )
 
@@ -98,7 +98,7 @@ describe("Azure OpenAI recorded", () => {
 
   recorded.effect("responses calls a tool", () =>
     Effect.gen(function* () {
-      const response = yield* LLMClient.generate(
+      const response = yield* generateResponse(
         ai.request({
           model: responsesModel,
           prompt: "What is the weather in Paris? Use the lookup_weather tool.",
@@ -114,7 +114,7 @@ describe("Azure OpenAI recorded", () => {
 
   recorded.effect("responses continues after a tool result", () =>
     Effect.gen(function* () {
-      const response = yield* LLMClient.generate(
+      const response = yield* generateResponse(
         ai.request({
           model: responsesModel,
           messages: [

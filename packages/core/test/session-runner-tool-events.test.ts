@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { Cause, Deferred, Effect, Exit, Fiber, Schema } from "effect"
+import { Cause, Deferred, Effect, Exit, Fiber } from "effect"
 import { eq } from "drizzle-orm"
 import { LLMEvent } from "@opencode/ai/effect"
 import { Money } from "@opencode/schema/money"
@@ -14,6 +14,7 @@ import { SessionMessage } from "@opencode/core/session/message"
 import { Session } from "@opencode/core/session"
 import { SessionProjector } from "@opencode/core/session/projector"
 import { SessionMessageTable, SessionTable } from "@opencode/core/session/sql"
+import { SessionHistory } from "@opencode/core/session/history"
 import { Project } from "@opencode/core/project"
 import { ProjectTable } from "@opencode/core/project/sql"
 import { Model } from "@opencode/core/model"
@@ -209,11 +210,10 @@ testEffect(
       .all()
     expect(events.filter((event) => event.type === "session.tool.success.2")).toHaveLength(1)
     expect(events.some((event) => event.type === "session.tool.failed.2")).toBe(false)
-    const message = yield* database.db
-      .select()
-      .from(SessionMessageTable)
-      .where(eq(SessionMessageTable.id, assistantMessageID))
-      .get()
+    const [message] = yield* SessionHistory.withParts(
+      database.db,
+      yield* database.db.select().from(SessionMessageTable).where(eq(SessionMessageTable.id, assistantMessageID)).all(),
+    )
     expect(message?.data).toMatchObject({
       content: [{ type: "tool", id: call.id, executed: true, state: { status: "completed" } }],
     })
@@ -294,19 +294,6 @@ test("failure before progress omits partial output fields", async () => {
   const failed = published.find((event) => event.type === "session.tool.failed.2")?.data
   expect(failed).not.toHaveProperty("content")
   expect(failed).not.toHaveProperty("metadata")
-})
-
-test("provider metadata is flattened using the route key", async () => {
-  const { published, publisher } = capture()
-  await Effect.runPromise(
-    publisher.publish(
-      LLMEvent.reasoningStart({ id: "reasoning", providerMetadata: { anthropic: { signature: "signed" } } }),
-    ),
-  )
-
-  expect(published.find((event) => event.type === "session.reasoning.started.1")?.data).toMatchObject({
-    native: { signature: "signed" },
-  })
 })
 
 test("reasoning state from start, empty delta, and end is merged", async () => {
@@ -461,31 +448,6 @@ it.effect("retains new chunks and orders text-end behind an in-flight timer publ
   }),
 )
 
-it.effect("batches reasoning deltas and flushes pending reasoning before the terminal event", () =>
-  Effect.gen(function* () {
-    const { published, publisher } = capture()
-    yield* Effect.forEach(
-      [
-        LLMEvent.reasoningStart({ id: "reasoning" }),
-        LLMEvent.reasoningDelta({ id: "reasoning", text: "one" }),
-        LLMEvent.reasoningDelta({ id: "reasoning", text: " two" }),
-        LLMEvent.reasoningDelta({ id: "reasoning", text: " three" }),
-        LLMEvent.reasoningEnd({ id: "reasoning" }),
-      ],
-      publisher.publish,
-      { discard: true },
-    )
-
-    expect(
-      published.filter((event) => event.type === "session.reasoning.delta").map((event) => event.data),
-    ).toMatchObject([{ delta: "one two three" }])
-    expect(published.slice(-2).map((event) => event.type)).toEqual([
-      "session.reasoning.delta",
-      "session.reasoning.ended.1",
-    ])
-  }),
-)
-
 test("authoritative end values replace accumulated deltas in the durable ended events", async () => {
   const { published, publisher } = capture()
   await Effect.runPromise(
@@ -571,27 +533,10 @@ test("binary failure emits no success event", async () => {
   expect(published.some((event) => event.type === "session.tool.failed.2")).toBe(true)
 })
 
-test("success event data can carry provider-executed native data", () => {
-  const decoded = Schema.decodeUnknownSync(SessionEvent.Tool.Success.data)({
-    sessionID,
-    assistantMessageID: SessionMessage.ID.create(),
-    id: "call-old",
-    content: [{ type: "file", uri: `data:image/png;base64,${base64}`, mime: "image/png" }],
-    executed: true,
-    native: {
-      result: {
-        type: "content",
-        value: [{ type: "file", uri: `data:image/png;base64,${base64}`, mime: "image/png" }],
-      },
-    },
-  })
-  expect(decoded.native).toMatchObject({ result: { type: "content" } })
-})
-
 test("step start waits for the pending start snapshot", async () => {
   const snapshot = Effect.runSync(Deferred.make<Snapshot.ID | undefined>())
   const { published, publisher } = capture("anthropic", { pendingSnapshot: Deferred.await(snapshot) })
-  const started = Effect.runFork(publisher.publish(LLMEvent.stepStart({ index: 0 })))
+  const started = Effect.runFork(publisher.startAssistant())
   await Effect.runPromise(Effect.yieldNow)
   expect(published).toEqual([])
 
@@ -602,10 +547,10 @@ test("step start waits for the pending start snapshot", async () => {
   ])
 })
 
-test("step finish records settlement without publishing step ended", async () => {
+test("finish records settlement without publishing step ended", async () => {
   const { published, publisher } = capture()
-  await Effect.runPromise(publisher.publish(LLMEvent.stepStart({ index: 0 })))
-  await Effect.runPromise(publisher.publish(LLMEvent.stepFinish({ index: 0, reason: { normalized: "stop" } })))
+  await Effect.runPromise(publisher.startAssistant())
+  await Effect.runPromise(publisher.publish(LLMEvent.finish({ reason: "stop" })))
 
   expect(published.map((event) => event.type)).toEqual(["session.step.started.1"])
   expect(publisher.record().finish).toMatchObject({ finish: "stop" })
@@ -613,12 +558,12 @@ test("step finish records settlement without publishing step ended", async () =>
 
 test("content-filter finish retains failure evidence until step closeout", async () => {
   const { published, publisher } = capture()
-  await Effect.runPromise(publisher.publish(LLMEvent.stepStart({ index: 0 })))
+  await Effect.runPromise(publisher.startAssistant())
   await Effect.runPromise(
     publisher.publish(
-      LLMEvent.stepFinish({
-        index: 0,
-        reason: { normalized: "content-filter", raw: "refusal" },
+      LLMEvent.finish({
+        reason: "content-filter",
+        raw: "refusal",
         providerMetadata: {
           anthropic: {
             stopDetails: { type: "refusal", category: "safety", explanation: "Blocked" },
@@ -672,10 +617,9 @@ test("content-filter finish preserves partial streamed text and never ends the s
   await Effect.runPromise(
     Effect.forEach(
       [
-        LLMEvent.stepStart({ index: 0 }),
         LLMEvent.textStart({ id: "text" }),
         LLMEvent.textDelta({ id: "text", text: "Partial" }),
-        LLMEvent.stepFinish({ index: 0, reason: { normalized: "content-filter" } }),
+        LLMEvent.finish({ reason: "content-filter" }),
       ],
       (event) => publisher.publish(event),
       { discard: true },
@@ -692,17 +636,13 @@ test("content-filter finish preserves partial streamed text and never ends the s
 
 test("content-filter failure explains the refusal when the provider gives a reason", async () => {
   const { published, publisher } = capture()
-  await Effect.runPromise(publisher.publish(LLMEvent.stepStart({ index: 0 })))
+  await Effect.runPromise(publisher.startAssistant())
   await Effect.runPromise(
     publisher.publish(
-      LLMEvent.stepFinish({
-        index: 0,
-        reason: {
-          normalized: "content-filter",
-          raw: "refusal",
-          category: "cyber",
-          explanation: "This request was declined because it could enable cyber harm.",
-        },
+      LLMEvent.finish({
+        reason: "content-filter",
+        raw: "refusal",
+        detail: "This request was declined because it could enable cyber harm.",
       }),
     ),
   )
@@ -711,7 +651,7 @@ test("content-filter failure explains the refusal when the provider gives a reas
   expect(published.at(-1)?.data).toMatchObject({
     error: {
       type: "provider.content-filter",
-      message: "Provider blocked the response (cyber): This request was declined because it could enable cyber harm.",
+      message: "Provider blocked the response: This request was declined because it could enable cyber harm.",
     },
   })
 })

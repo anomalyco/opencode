@@ -71,6 +71,13 @@ describe("inference stat normalization", () => {
     ])
   })
 
+  test("ignores Object.prototype keys when resolving model aliases", () => {
+    ;["__proto__", "constructor", "toString", "valueOf", "hasOwnProperty"].forEach((key) => {
+      expect(statModel(key, undefined)).toBe(key.toLowerCase())
+      expect(statProvider(key, undefined, key)).toBe(key)
+    })
+  })
+
   test("maps oversized model ids to unknown before aggregation", () => {
     expect(statModel("x".repeat(256), "")).toBe("x".repeat(256))
     expect(statModel("x".repeat(257), "")).toBe("unknown")
@@ -120,6 +127,47 @@ describe("inference stat normalization", () => {
     })
   })
 
+  test("rolls HungerG traffic up under Step 5 and StepFun", () => {
+    ;[
+      "hungerg",
+      "hungerg-free",
+      "opencode/hungerg-free",
+      "opencode-go/hungerg-free",
+      "OPENCODE-GO/HungerG-free:global",
+    ].forEach((model) => {
+      expect(statModel(model, "")).toBe("step-5")
+      expect(statProvider(model, "hidden-route-model", "hidden-provider")).toBe("stepfun")
+
+      const row = { ...aggregate(model, "hidden-provider"), provider_model: "hidden-route-model" }
+      expect(toModelAggregate(row)).toMatchObject([{ model: "step-5", provider: "stepfun", requests: 1 }])
+      expect(toProviderAggregate(row)).toMatchObject([{ provider: "stepfun", requests: 1 }])
+    })
+    expect(modelAuthor("step-5")).toBe("stepfun")
+    expect(statModel("step-5-preview", "")).toBe("step-5-preview")
+    expect(statModel("step-5-preview-free", "")).toBe("step-5-preview")
+    expect(statProvider("step-5-preview", "", "unknown")).toBe("stepfun")
+    expect(RETIRED_STAT_MODELS).toContain("hungerg")
+    expect(RETIRED_STAT_MODELS).not.toContain("step-5-preview")
+  })
+
+  test("rolls Hy4 flash Free traffic up under Hy4 flash and Tencent", () => {
+    ;[
+      "hy4-flash-free",
+      "opencode/hy4-flash-free",
+      "opencode-go/hy4-flash-free",
+      "OPENCODE-GO/HY4-FLASH-FREE:global",
+    ].forEach((model) => {
+      expect(statModel(model, "")).toBe("hy4-flash")
+      expect(statProvider(model, "", "unknown")).toBe("tencent")
+
+      const row = { ...aggregate(model, "unknown"), provider_model: "tencent/hy4-flash" }
+      expect(toModelAggregate(row)).toMatchObject([{ model: "hy4-flash", provider: "tencent", requests: 1 }])
+      expect(toProviderAggregate(row)).toMatchObject([{ provider: "tencent", requests: 1 }])
+    })
+    expect(modelAuthor("hy4-flash")).toBe("tencent")
+    expect(modelAuthor("step-5")).toBe("stepfun")
+  })
+
   test("merges renamed models under their current name", () => {
     expect(statModel("deepseek-v4-flash-0731", "")).toBe("deepseek-v4-flash")
     expect(statModel("deepseek-v4-flash-0731-free", "")).toBe("deepseek-v4-flash")
@@ -130,11 +178,14 @@ describe("inference stat normalization", () => {
     expect(statModel("ox-alpha-free", "")).toBe("glm-5.3-flash")
     expect(statModel("cat-jam-free", "")).toBe("beam-1.0-501b-a23b")
     expect(statModel("beam-free", "")).toBe("beam-1.0-501b-a23b")
+    expect(statModel("beam-contributor", "")).toBe("beam-1.0-501b-a23b")
     expect(statModel("beam-1.0-501b-a23b", "")).toBe("beam-1.0-501b-a23b")
     expect(RETIRED_STAT_MODELS).toContain("cat-jam")
     expect(RETIRED_STAT_MODELS).toContain("beam")
+    expect(RETIRED_STAT_MODELS).toContain("beam-contributor")
     expect(statProvider("cat-jam-free", "", "unknown")).toBe("reflection")
     expect(statProvider("beam-free", "", "unknown")).toBe("reflection")
+    expect(statProvider("beam-contributor", "", "unknown")).toBe("reflection")
     expect(statModel("ll-alpha-free", "")).toBe("flint-40b")
     expect(statModel("flint-40b-free", "")).toBe("flint-40b")
     expect(RETIRED_STAT_MODELS).toContain("ll-alpha")
@@ -311,10 +362,11 @@ describe("inference stat normalization", () => {
     queries.forEach((query) => {
       expect(query).toContain("WHERE lower(model) NOT IN ('alpha-gpt-next')")
       expect(query).toContain(
-        "CASE\n      WHEN lower(model) IN ('exo', 'frantic-ferret', 'iceman', 'iceman-contributor', 'omen-alpha', 'pulse-alpha', 'union-alpha') THEN 'unknown'\n",
+        "CASE\n      WHEN lower(model) IN ('exo', 'frantic-ferret', 'iceman', 'iceman-contributor', 'omen-alpha', 'pulse-alpha', 'seaglass-alpha', 'tidepool-alpha', 'union-alpha') THEN 'unknown'\n",
       )
       expect(query).toContain("= 'opencode-go/union-alpha' THEN 'union-alpha'")
       expect(query).toContain("= 'opencode/union-alpha' THEN 'union-alpha'")
+      expect(query).toContain("= 'hungerg' THEN 'step-5'")
       expect(query).toContain("= 'deepseek-flash' THEN 'deepseek-v4.1-flash'")
     })
     expect(queries[0]).toContain("'week' AS grain")
@@ -324,7 +376,7 @@ describe("inference stat normalization", () => {
     expect(queries[0]).toContain('FROM "inference"."generation"')
     expect(queries[0]).toContain("event_type = 'generation.completed'")
     expect(queries[0]).toContain(
-      "AND (product IN ('go', 'go-plus', 'go-teams') OR (lower(COALESCE(model_tier, '')) = 'free'",
+      "AND (product IN ('go', 'go-plus', 'go-teams') OR (COALESCE(product, '') <> 'custom' AND (lower(COALESCE(model_tier, '')) = 'free'",
     )
     expect(queries[0]).toContain("COALESCE(NULLIF(lower(model_tier), ''), '') AS raw_tier")
     expect(queries[0]).toContain("WHEN lower(COALESCE(raw_tier, '')) = 'free'")
@@ -401,7 +453,7 @@ describe("inference stat normalization", () => {
     expect(queries[0]?.query).toContain("AND product IN ('go', 'go-plus', 'go-teams')")
     expect(queries[0]?.query).toContain("AND lower(model) NOT IN ('alpha-gpt-next')")
     expect(queries[0]?.query).toContain(
-      "CASE\n      WHEN lower(model) IN ('exo', 'frantic-ferret', 'iceman', 'iceman-contributor', 'omen-alpha', 'pulse-alpha', 'union-alpha') THEN 'unknown'\n",
+      "CASE\n      WHEN lower(model) IN ('exo', 'frantic-ferret', 'iceman', 'iceman-contributor', 'omen-alpha', 'pulse-alpha', 'seaglass-alpha', 'tidepool-alpha', 'union-alpha') THEN 'unknown'\n",
     )
     expect(queries[0]?.query).toContain("= 'opencode-go/union-alpha' THEN 'union-alpha'")
     expect(queries[0]?.query).toContain("= 'opencode/union-alpha' THEN 'union-alpha'")

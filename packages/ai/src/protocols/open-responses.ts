@@ -14,6 +14,7 @@ import {
   type ReasoningPart,
   type TextPart,
   type ToolCallPart,
+  type ToolChanges,
   type ToolDefinition,
   type ToolResultPart,
   type UserMessage,
@@ -29,7 +30,8 @@ import {
   withUntypedFrames,
 } from "./shared.js"
 import { classifyProviderFailure } from "../provider-error.js"
-import { effortUpdate } from "../effort-updates.js"
+import { effortUpdate, resolveEffortUpdates } from "../effort-updates.js"
+import { toolsUpdate } from "../tool-updates.js"
 import { OpenResponsesOptions } from "./utils/open-responses-options.js"
 import { Lifecycle } from "./utils/lifecycle.js"
 import { ToolStream } from "./utils/tool-stream.js"
@@ -189,9 +191,49 @@ export const HostedToolReplay = Schema.StructWithRest(
 )
 export type HostedToolReplayItem = Schema.Schema.Type<typeof HostedToolReplay>
 
+export const Tool = Schema.Struct({
+  type: Schema.tag("function"),
+  name: Schema.String,
+  description: Schema.String,
+  parameters: JsonObject,
+  strict: Schema.optional(Schema.Boolean),
+})
+
+export const CustomTool = Schema.Struct({
+  type: Schema.tag("custom"),
+  name: Schema.String,
+  description: Schema.String,
+  format: Schema.Union([
+    Schema.Struct({ type: Schema.tag("text") }),
+    Schema.Struct({
+      type: Schema.tag("grammar"),
+      syntax: Schema.Literals(["lark", "regex"]),
+      definition: Schema.String,
+    }),
+  ]),
+})
+
+export const HostedTool = Schema.StructWithRest(
+  Schema.Struct({
+    type: Schema.String,
+  }),
+  [JsonObject],
+)
+export type HostedTool = Schema.Schema.Type<typeof HostedTool>
+
+const NamedTool = Schema.Struct({ type: Schema.Literals(["function", "custom"]), name: Schema.String })
+
+// Tools added mid-conversation. Only the OpenAI extension lowers it; other hosts fold tool updates.
+export const AdditionalTools = Schema.Struct({
+  type: Schema.Literal("additional_tools"),
+  role: Schema.Literal("developer"),
+  tools: Schema.Array(Schema.Union([Tool, CustomTool, HostedTool])),
+})
+
 export const InputItem = Schema.Union([
   CompactionItem,
   ConfigurationUpdate,
+  AdditionalTools,
   Schema.Struct({ type: Schema.tag("message"), role: Schema.tag("system"), content: Schema.String }),
   Schema.Struct({ type: Schema.tag("message"), role: Schema.tag("developer"), content: Schema.String }),
   Schema.Struct({
@@ -243,38 +285,6 @@ type OpenResponsesReasoningInput = {
   summary: Array<{ type: "summary_text"; text: string }>
   encrypted_content?: string | null
 }
-export const Tool = Schema.Struct({
-  type: Schema.tag("function"),
-  name: Schema.String,
-  description: Schema.String,
-  parameters: JsonObject,
-  strict: Schema.optional(Schema.Boolean),
-})
-
-export const CustomTool = Schema.Struct({
-  type: Schema.tag("custom"),
-  name: Schema.String,
-  description: Schema.String,
-  format: Schema.Union([
-    Schema.Struct({ type: Schema.tag("text") }),
-    Schema.Struct({
-      type: Schema.tag("grammar"),
-      syntax: Schema.Literals(["lark", "regex"]),
-      definition: Schema.String,
-    }),
-  ]),
-})
-
-export const HostedTool = Schema.StructWithRest(
-  Schema.Struct({
-    type: Schema.String,
-  }),
-  [JsonObject],
-)
-export type HostedTool = Schema.Schema.Type<typeof HostedTool>
-
-const NamedTool = Schema.Struct({ type: Schema.Literals(["function", "custom"]), name: Schema.String })
-
 export const ToolChoice = Schema.Union([
   Schema.Literals(["auto", "none", "required"]),
   NamedTool,
@@ -434,6 +444,8 @@ export interface ProviderAdapter {
     readonly request: LLMRequest
   }) => MediaInput | undefined
   readonly restoreHostedToolItem?: (item: unknown) => HostedToolReplayItem | undefined
+  /** Lowers a `Message.tools(...)` marker sent in place; routes without it must fold tool updates. */
+  readonly lowerToolChanges?: (changes: ToolChanges) => Effect.Effect<ReadonlyArray<OpenResponsesInputItem>, AIError>
 }
 
 const BASE_ADAPTER: ProviderAdapter = { id: ADAPTER, name: NAME }
@@ -484,11 +496,11 @@ export const lowerTool = Effect.fnUntraced(function* (protocolName: string, tool
 })
 
 export const lowerCustomTool = (tool: ToolDefinition, custom: OpenAIFreeform.Custom) => {
-  const grammar = OpenAIFreeform.grammar(custom.format)
+  const grammar = OpenAIFreeform.grammar(custom)
   return {
     type: "custom" as const,
     name: tool.name,
-    description: tool.description,
+    description: OpenAIFreeform.description(tool, custom),
     format: grammar ? { type: "grammar" as const, ...grammar } : { type: "text" as const },
   }
 }
@@ -513,11 +525,10 @@ export const namedTool = (name: string, custom: ReadonlyMap<string, OpenAIFreefo
 })
 
 export const lowerToolChoice = (
-  protocolName: string,
   toolChoice: NonNullable<LLMRequest["toolChoice"]>,
   custom: ReadonlyMap<string, OpenAIFreeform.Custom>,
 ) =>
-  ProviderShared.matchToolChoice(protocolName, toolChoice, {
+  ProviderShared.matchToolChoice(toolChoice, {
     auto: () => "auto" as const,
     none: () => "none" as const,
     required: () => "required" as const,
@@ -548,7 +559,7 @@ const lowerToolCall = (
       ...(id === undefined ? {} : { id }),
       call_id: part.id,
       name: part.name,
-      input: OpenAIFreeform.toRaw(custom, part.input),
+      input: OpenAIFreeform.toRaw(custom, part.input, part.providerMetadata?.[providerMetadataKey]?.header),
     }
   return {
     type: "function_call",
@@ -641,10 +652,17 @@ const lowerToolResultOutput = Effect.fnUntraced(function* (
 
 const DEFAULT_EFFORT = "medium"
 
-const lowerMessages = Effect.fnUntraced(function* (request: LLMRequest, adapter: ProviderAdapter) {
+// A call's output only follows the whole assistant turn, and Meta's Muse models, directly or through a gateway,
+// reject a commentary message replayed while a call is waiting for it. Text after a call keeps its place without
+// the phase there; other providers accept it and keep the phase.
+const rejectsPendingCommentary = (request: LLMRequest) =>
+  request.model.provider === "meta" || /(?:^|\/)muse-/i.test(request.model.id)
+
+export const lowerMessages = Effect.fnUntraced(function* (request: LLMRequest, adapter: ProviderAdapter) {
   const input: OpenResponsesInputItem[] = []
   const providerMetadataKey = metadataKey(request.model)
   const custom = OpenAIFreeform.tools(request)
+  const pendingCommentaryRejected = rejectsPendingCommentary(request)
   const customTool = (part: ToolCallPart | ToolResultPart) =>
     part.namespace === undefined ? custom.get(part.name) : undefined
 
@@ -662,6 +680,13 @@ const lowerMessages = Effect.fnUntraced(function* (request: LLMRequest, adapter:
         if (last !== undefined && "type" in last && last.type === "configuration_update") input.pop()
         input.push({ type: "configuration_update", reasoning: { effort: update.effort ?? DEFAULT_EFFORT } })
         continue
+      }
+      // Planning folds every marker on routes whose protocol has no `toolUpdates`, so only adapters with
+      // `lowerToolChanges` see one.
+      const tools = toolsUpdate(message)
+      if (tools && adapter.lowerToolChanges) {
+        input.push(...(yield* adapter.lowerToolChanges(tools)))
+        if (message.content.length === 0) continue
       }
       input.push({
         type: "message",
@@ -682,6 +707,7 @@ const lowerMessages = Effect.fnUntraced(function* (request: LLMRequest, adapter:
       const content: TextPart[] = []
       const reasoningItems: Record<string, OpenResponsesReasoningInput> = {}
       const hostedToolItems = new Set<string>()
+      let calledTool = false
       const flushText = () => {
         if (content.length === 0) return
         const groups = content.reduce<
@@ -690,7 +716,8 @@ const lowerMessages = Effect.fnUntraced(function* (request: LLMRequest, adapter:
           const partMetadata = part.providerMetadata?.[providerMetadataKey]
           const id = itemID(part.providerMetadata, providerMetadataKey) ?? metadata?.itemId
           const partPhase = messagePhase(partMetadata?.phase)
-          const phase = partPhase === undefined ? metadata?.phase : partPhase
+          const declared = partPhase === undefined ? metadata?.phase : partPhase
+          const phase = calledTool && declared === "commentary" && pendingCommentaryRejected ? undefined : declared
           const group = groups.at(-1)
           if (group && group.id === id && group.phase === phase) group.parts.push(part)
           else groups.push({ id, phase, parts: [part] })
@@ -742,6 +769,7 @@ const lowerMessages = Effect.fnUntraced(function* (request: LLMRequest, adapter:
           flushText()
           if (part.providerExecuted === true) continue
           input.push(lowerToolCall(part, providerMetadataKey, customTool(part)))
+          calledTool = true
           continue
         }
         if (part.type === "tool-result" && part.providerExecuted === true) {
@@ -805,12 +833,15 @@ const lowerMessages = Effect.fnUntraced(function* (request: LLMRequest, adapter:
   return input
 })
 
+// The system prompt leads `input` as a developer message: GPT-6.2 models never cache top-level `instructions`.
 export const lowerConversation = Effect.fnUntraced(function* (request: LLMRequest, adapter: ProviderAdapter) {
-  const instructions = ProviderShared.joinText(request.system)
+  const system = ProviderShared.joinText(request.system)
   return {
     model: request.model.id,
-    input: yield* lowerMessages(request, adapter),
-    ...(instructions ? { instructions } : {}),
+    input: [
+      ...(system ? [{ type: "message" as const, role: "developer" as const, content: system }] : []),
+      ...(yield* lowerMessages(request, adapter)),
+    ],
   }
 })
 
@@ -864,23 +895,26 @@ export const allowedToolChoice = (
   }
 }
 
+/** Expects tool namespaces already flattened, as `protocol.body.from` passes it; otherwise run `ProviderShared.flattenRequest` first. */
 export const fromRequestWithAdapter = Effect.fn("OpenResponses.fromRequestWithAdapter")(function* (
   request: LLMRequest,
   adapter: ProviderAdapter,
 ) {
-  const projected = ProviderShared.flattenToolRequest(request)
+  const definitions = ProviderShared.flattenTools(request.tools)
   const options = OpenResponsesOptions.resolve(request)
   const custom = OpenAIFreeform.tools(request)
+  const updates = resolveEffortUpdates(request, options.reasoningEffort)
   return {
-    ...(yield* lowerConversation(projected.request, adapter)),
-    ...lowerGeneration(request, options),
-    tools: projected.tools.length === 0 ? undefined : yield* lowerTools(projected.tools, adapter, custom),
+    ...(yield* lowerConversation(updates.request, adapter)),
+    ...lowerGeneration(request, { ...options, reasoningEffort: updates.effort }),
+    tools: definitions.length === 0 ? undefined : yield* lowerTools(definitions, adapter, custom),
     tool_choice:
       allowedToolChoice(options, custom) ??
-      (request.toolChoice ? yield* lowerToolChoice(adapter.name, request.toolChoice, custom) : undefined),
+      (request.toolChoice ? lowerToolChoice(request.toolChoice, custom) : undefined),
   }
 })
 
+/** Expects tool namespaces already flattened, as `protocol.body.from` passes it; otherwise run `ProviderShared.flattenRequest` first. */
 export const fromRequest = (request: LLMRequest) => fromRequestWithAdapter(request, BASE_ADAPTER)
 
 // =============================================================================
@@ -1178,7 +1212,7 @@ const onOutputItemAdded = (state: ParserState, event: NormalizedEvent): StepResu
   const custom = item.type === "custom_tool_call"
   const metadata = providerMetadata(state, OpenAIFreeform.metadata(item.id, custom))
   const events: LLMEvent[] = []
-  const lifecycle = Lifecycle.stepStart(state.lifecycle, events)
+  const lifecycle = Lifecycle.start(state.lifecycle)
   const tools = ToolStream.start(state.tools, item.id, {
     id: item.call_id,
     name: item.name ?? "",
@@ -1257,7 +1291,7 @@ const onFunctionCallArgumentsDelta = Effect.fnUntraced(function* (state: ParserS
   )
   if (ToolStream.isError(result)) return yield* result
   const events: LLMEvent[] = []
-  const lifecycle = result.events.length ? Lifecycle.stepStart(state.lifecycle, events) : state.lifecycle
+  const lifecycle = result.events.length ? Lifecycle.start(state.lifecycle) : state.lifecycle
   events.push(...result.events)
   return [{ ...state, lifecycle, tools: result.tools }, events] satisfies StepResult
 })
@@ -1270,7 +1304,7 @@ const onOutputItemDone = Effect.fnUntraced(function* (state: ParserState, item: 
       return yield* ProviderShared.eventError(state.id, "Compaction output is missing its encrypted content")
     if (state.completedCompactions.has(item.id)) return [state, NO_EVENTS] satisfies StepResult
     const events: LLMEvent[] = []
-    const lifecycle = Lifecycle.stepStart(state.lifecycle, events)
+    const lifecycle = Lifecycle.start(state.lifecycle)
     events.push(
       LLMEvent.compaction({
         provider: state.provider,
@@ -1313,19 +1347,25 @@ const onOutputItemDone = Effect.fnUntraced(function* (state: ParserState, item: 
     if (!item.call_id || !item.name) return [state, NO_EVENTS] satisfies StepResult
     const custom = item.type === "custom_tool_call"
     const metadata = providerMetadata(state, OpenAIFreeform.metadata(item.id, custom))
-    const final = { custom: state.custom.get(item.name), raw: rawInput(item) }
-    const input = custom ? OpenAIFreeform.fromRaw(final.custom, final.raw) : item.arguments
     const registered = state.tools[item.id] !== undefined
-    const closed = custom ? OpenAIFreeform.close(state.tools, [item.id], final) : undefined
-    const tools = registered
-      ? (closed?.tools ?? state.tools)
+    const started = registered
+      ? state.tools
       : ToolStream.start(state.tools, item.id, {
           id: item.call_id,
           name: item.name,
           namespace: item.namespace,
           providerMetadata: metadata,
         })
-    const result = yield* ToolStream.finish(state.id, tools, item.id, input)
+    // A custom call's final raw text sets its input, so it finishes without an override.
+    const closed = custom
+      ? OpenAIFreeform.close(started, [item.id], state.custom, state.providerMetadataKey, rawInput(item))
+      : undefined
+    const result = yield* ToolStream.finish(
+      state.id,
+      closed?.tools ?? started,
+      item.id,
+      custom ? undefined : item.arguments,
+    )
     const events: LLMEvent[] = []
     const finished = [...(closed?.events ?? []), ...(result.events ?? [])]
     // A done-only call never streamed a start event, so open its lifecycle here.
@@ -1341,7 +1381,7 @@ const onOutputItemDone = Effect.fnUntraced(function* (state: ParserState, item: 
             }),
             ...finished,
           ]
-    const lifecycle = resultEvents.length ? Lifecycle.stepStart(state.lifecycle, events) : state.lifecycle
+    const lifecycle = resultEvents.length ? Lifecycle.start(state.lifecycle) : state.lifecycle
     events.push(...resultEvents)
     return [
       {
@@ -1387,7 +1427,7 @@ const onOutputItemDone = Effect.fnUntraced(function* (state: ParserState, item: 
       delete reasoningItems[item.id]
       return [{ ...state, lifecycle, reasoningItems }, events] satisfies StepResult
     }
-    const lifecycle = Lifecycle.stepStart(state.lifecycle, events)
+    const lifecycle = Lifecycle.start(state.lifecycle)
     events.push(LLMEvent.reasoningStart({ id: item.id, providerMetadata: metadata }))
     events.push(LLMEvent.reasoningEnd({ id: item.id, providerMetadata: metadata, text: itemText }))
     return [{ ...state, lifecycle }, events] satisfies StepResult
@@ -1403,7 +1443,7 @@ const onResponseFinish = Effect.fnUntraced(function* (state: ParserState, event:
     // An output item's array position is its output index.
     for (const item of (event.response?.output ?? []).map((item, index) => resolveItem(state, item, index))) {
       // Terminal recovery cannot insert a checkpoint before already-emitted content.
-      if (item.type === "compaction" && state.lifecycle.stepStarted && !state.completedCompactions.has(item.id))
+      if (item.type === "compaction" && state.lifecycle.started && !state.completedCompactions.has(item.id))
         return yield* ProviderShared.eventError(
           state.id,
           "Cannot recover a compaction checkpoint after output has been emitted",
@@ -1417,7 +1457,16 @@ const onResponseFinish = Effect.fnUntraced(function* (state: ParserState, event:
       events.push(...emitted)
     }
     // Some compatible providers omit output_item.done even after completing the response.
-    const pending = yield* ToolStream.finishAll(current.id, current.tools)
+    const open = OpenAIFreeform.close(
+      current.tools,
+      Object.keys(current.tools).filter(
+        (key) => current.tools[key]?.providerMetadata?.[current.providerMetadataKey]?.custom === true,
+      ),
+      current.custom,
+      current.providerMetadataKey,
+    )
+    events.push(...open.events)
+    const pending = yield* ToolStream.finishAll(current.id, open.tools)
     current = {
       ...current,
       tools: pending.tools,
@@ -1427,13 +1476,11 @@ const onResponseFinish = Effect.fnUntraced(function* (state: ParserState, event:
     }
     events.push(...pending.events)
   }
-  const normalized = mapFinishReason(event, current.hasFunctionCall)
+  const reason = mapFinishReason(event, current.hasFunctionCall)
   const lifecycle = Lifecycle.finish(current.lifecycle, events, {
-    reason: {
-      normalized,
-      raw: event.response?.incomplete_details?.reason,
-      ...(normalized === "content-filter" ? { category: contentFilterCategory(event.response?.content_filters) } : {}),
-    },
+    reason,
+    raw: event.response?.incomplete_details?.reason,
+    ...(reason === "content-filter" ? { detail: contentFilterCategory(event.response?.content_filters) } : {}),
     // Copilot reports its billing on the terminal event, beside `response`.
     usage: mapUsage(event.response?.usage, current.providerMetadataKey, event, event.response),
     providerMetadata:
@@ -1590,6 +1637,8 @@ export const protocol = Protocol.make({
     step: (state: ParserState, event: Event) => step(state, normalize(state, event)),
     terminal,
   },
+  // Not every Open Responses server accepts `configuration_update`, so only models that opt in get it.
+  supportsEffortUpdates: (request) => request.model.capabilities?.reasoning?.updates === true,
 })
 
 export const httpTransport = HttpTransport.sseJson.with<OpenResponsesBody>()

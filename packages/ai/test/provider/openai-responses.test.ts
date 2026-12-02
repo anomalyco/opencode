@@ -38,6 +38,7 @@ import { continuationRequest, nativeOpenAIResponsesContinuation } from "../conti
 import { it } from "../lib/effect.js"
 import { dynamicResponse, fixedResponse } from "../lib/http.js"
 import { sseEvents } from "../lib/sse.js"
+import { generateResponse } from "../lib/response.js"
 
 const model = OpenAIResponses.route
   .with({ endpoint: { baseURL: "https://api.openai.test/v1/" }, auth: Auth.bearer("test") })
@@ -98,7 +99,6 @@ const checkpoint = (observation: ChannelObservation) => {
 }
 
 const request = ai.request({
-  id: "req_1",
   model,
   system: "You are concise.",
   prompt: "Say hello.",
@@ -128,8 +128,10 @@ describe("OpenAI Responses route", () => {
 
       expect(prepared.body).toEqual({
         model: "gpt-4.1-mini",
-        input: [{ type: "message", role: "user", content: [{ type: "input_text", text: "Say hello." }] }],
-        instructions: "You are concise.",
+        input: [
+          { type: "message", role: "developer", content: "You are concise." },
+          { type: "message", role: "user", content: [{ type: "input_text", text: "Say hello." }] },
+        ],
         store: false,
         include: ["reasoning.encrypted_content"],
         stream: true,
@@ -146,7 +148,7 @@ describe("OpenAI Responses route", () => {
           model,
           prompt: "Show me a rooftop garden.",
           tools: [OpenAI.imageGeneration({ action: "generate", quality: "high", size: "1024x1024" })],
-          toolChoice: "image_generation",
+          toolChoice: { type: "tool", name: "image_generation" },
         }),
       )
 
@@ -488,12 +490,12 @@ describe("OpenAI Responses route", () => {
             }),
           }),
       })
-      const response = yield* LLMClient.generate(
+      const response = yield* generateResponse(
         ai.request({
           model: OpenAI.configure({
             baseURL: "https://api.openai.test/v1/",
             apiKey: "test",
-            headers: { "openai-beta": "custom-protocol" },
+            http: { headers: { "openai-beta": "custom-protocol" } },
           }).responses("gpt-4.1-mini"),
           prompt: "Say hello.",
         }),
@@ -590,13 +592,13 @@ describe("OpenAI Responses route", () => {
       const response = yield* LLMClient.generate(ai.request({ model, prompt: "hi" }), { webSocket }).pipe(
         Effect.provide(LLMClient.layer.pipe(Layer.provide(deps))),
       )
-      expect(response.finishReason?.normalized).toBe("stop")
+      expect(response.finish?.reason).toBe("stop")
     }),
   )
 
   it.effect("ignores untyped SSE frames", () =>
     Effect.gen(function* () {
-      const response = yield* LLMClient.generate(request).pipe(
+      const response = yield* generateResponse(request).pipe(
         Effect.provide(
           fixedResponse(
             sseEvents(
@@ -614,7 +616,7 @@ describe("OpenAI Responses route", () => {
       )
 
       expect(response.text).toBe("PONG")
-      expect(response.finishReason?.normalized).toBe("stop")
+      expect(response.finish?.reason).toBe("stop")
     }),
   )
 
@@ -715,6 +717,56 @@ describe("OpenAI Responses route", () => {
       expect(ProviderShared.decodeJson(create.message)).toMatchObject({
         previous_response_id: "resp_1",
         input: [{ type: "function_call_output", call_id: "call_1", output: '{"temperature":22}' }],
+      })
+    }),
+  )
+
+  it.effect("continues a custom tool call from completed response output", () =>
+    Effect.gen(function* () {
+      const firstRequest = {
+        type: "response.create",
+        model: "gpt-6-astra",
+        store: false,
+        input: [{ type: "message", role: "user", content: [{ type: "input_text", text: "Run it." }] }],
+      }
+      const first = continuationDriver(firstRequest)
+      const firstCreate = yield* first.create(undefined)
+      const saved = checkpoint(
+        yield* first.observe(
+          firstCreate,
+          ProviderShared.encodeJson({
+            type: "response.completed",
+            response: {
+              id: "resp_1",
+              output: [
+                {
+                  type: "custom_tool_call",
+                  id: "ctc_1",
+                  status: "completed",
+                  call_id: "call_1",
+                  name: "run",
+                  input: "ls",
+                },
+              ],
+            },
+          }),
+        ),
+      )
+      const second = continuationDriver({
+        ...firstRequest,
+        input: [
+          ...firstRequest.input,
+          { type: "custom_tool_call", call_id: "call_1", name: "run", input: "ls" },
+          { type: "custom_tool_call_output", call_id: "call_1", output: "a.txt" },
+        ],
+      })
+
+      const create = yield* second.create(saved)
+
+      expect(create.mode).toBe("incremental")
+      expect(ProviderShared.decodeJson(create.message)).toMatchObject({
+        previous_response_id: "resp_1",
+        input: [{ type: "custom_tool_call_output", call_id: "call_1", output: "a.txt" }],
       })
     }),
   )
@@ -1039,8 +1091,8 @@ describe("OpenAI Responses route", () => {
         ai.request({
           model: OpenAI.configure({ baseURL: "https://api.openai.test/v1/", apiKey: "test" }).responses("gpt-4.1-mini"),
           prompt: "Say hello.",
-          headers: { "x-request": "request" },
           http: {
+            headers: { "x-request": "request" },
             body: {
               model: "overlaid-model",
               metadata: { source: "overlay" },
@@ -1083,7 +1135,7 @@ describe("OpenAI Responses route", () => {
 
       const httpBody = JSON.parse(yield* Ref.get(body))
       const { stream: _stream, stream_options: _streamOptions, background: _background, ...shared } = httpBody
-      expect(response.finishReason?.normalized).toBe("stop")
+      expect(response.finish?.reason).toBe("stop")
       expect(yield* Ref.get(attempts)).toBe(1)
       expect(JSON.parse(yield* Ref.get(message))).toEqual({ type: "response.create", ...shared })
       expect(httpBody).toMatchObject({
@@ -1147,7 +1199,7 @@ describe("OpenAI Responses route", () => {
         RequestExecutor.Service,
         RequestExecutor.Service.of({ execute: () => Effect.die("unexpected HTTP request") }),
       )
-      const response = yield* LLMClient.generate(ai.request({ model: xaiModel, prompt: "Say hello." }), {
+      const response = yield* generateResponse(ai.request({ model: xaiModel, prompt: "Say hello." }), {
         webSocket: {
           execute: (exchange) =>
             Effect.gen(function* () {
@@ -1171,7 +1223,7 @@ describe("OpenAI Responses route", () => {
         },
       }).pipe(Effect.provide(LLMClient.layer.pipe(Layer.provide(deps))))
 
-      expect(response.finishReason.normalized).toBe("stop")
+      expect(response.finish.reason).toBe("stop")
     }),
   )
 
@@ -1511,7 +1563,7 @@ describe("OpenAI Responses route", () => {
         model: Azure.configure({
           baseURL: "https://opencode-test.openai.azure.com/openai/",
           apiKey: "azure-key",
-          headers: { authorization: "Bearer stale" },
+          http: { headers: { authorization: "Bearer stale" } },
         }).responses("gpt-4.1-mini"),
       }).pipe(
         Effect.provide(
@@ -1577,7 +1629,6 @@ describe("OpenAI Responses route", () => {
     Effect.gen(function* () {
       const prepared = yield* compileRequest(
         ai.request({
-          id: "req_tool_result",
           model,
           messages: [
             Message.user("What is the weather?"),
@@ -1670,7 +1721,6 @@ describe("OpenAI Responses route", () => {
     Effect.gen(function* () {
       const prepared = yield* compileRequest(
         ai.request({
-          id: "req_tool_result_image",
           model,
           messages: [
             Message.user("Show me the screenshot."),
@@ -1699,7 +1749,6 @@ describe("OpenAI Responses route", () => {
     Effect.gen(function* () {
       const prepared = yield* compileRequest(
         ai.request({
-          id: "req_tool_result_image_only",
           model,
           messages: [
             Message.assistant([ToolCallPart.make({ id: "call_1", name: "screenshot", input: {} })]),
@@ -1723,7 +1772,6 @@ describe("OpenAI Responses route", () => {
     Effect.gen(function* () {
       const prepared = yield* compileRequest(
         ai.request({
-          id: "req_tool_result_pdf",
           model,
           messages: [
             Message.assistant([ToolCallPart.make({ id: "call_1", name: "read", input: {} })]),
@@ -1760,7 +1808,6 @@ describe("OpenAI Responses route", () => {
       const dataUrl = `data:application/pdf;base64,${base64}`
       const prepared = yield* compileRequest(
         ai.request({
-          id: "req_tool_result_large_pdf",
           model,
           messages: [
             Message.assistant([ToolCallPart.make({ id: "call_1", name: "read", input: {} })]),
@@ -1818,7 +1865,6 @@ describe("OpenAI Responses route", () => {
     Effect.gen(function* () {
       const prepared = yield* compileRequest(
         ai.request({
-          id: "req_tool_result_unsupported_media",
           model,
           messages: [
             Message.assistant([ToolCallPart.make({ id: "call_1", name: "fetch", input: {} })]),
@@ -1961,15 +2007,15 @@ describe("OpenAI Responses route", () => {
     Effect.gen(function* () {
       const prepared = yield* compileRequest(
         continuationRequest({
-          id: "req_native_continuation_openai",
           model,
           features: nativeOpenAIResponsesContinuation,
         }),
       )
 
+      expect(prepared.body).not.toHaveProperty("instructions")
       expect(prepared.body).toMatchObject({
-        instructions: "You are concise. Continue from the provided history.",
         input: [
+          { type: "message", role: "developer", content: "You are concise. Continue from the provided history." },
           {
             type: "message",
             role: "user",
@@ -2031,7 +2077,7 @@ describe("OpenAI Responses route", () => {
         ai.request({
           model: OpenAI.configure({ baseURL: "https://api.openai.test/v1/", apiKey: "test" }).model("gpt-5.2"),
           prompt: "think",
-          promptCacheKey: "session_123",
+          affinity: "session_123",
           presencePenalty: 0.25,
           frequencyPenalty: -0.25,
           tools: [
@@ -2206,7 +2252,7 @@ describe("OpenAI Responses route", () => {
             apiKey: "test",
           }).model("gpt-4.1-mini"),
           prompt: "no cache",
-          promptCacheKey: "request_cache",
+          affinity: "request_cache",
         }),
       )
 
@@ -2220,7 +2266,7 @@ describe("OpenAI Responses route", () => {
         ai.request({
           model,
           prompt: "Hello",
-          promptCacheKey: "request_cache",
+          affinity: "request_cache",
           cache: "none",
         }),
       )
@@ -2233,16 +2279,16 @@ describe("OpenAI Responses route", () => {
     Effect.gen(function* () {
       const prepared = yield* compileRequest(
         ai.request({
-          model: LanguageModel.update(model, { capabilities: { promptCacheKey: false } }),
+          model: LanguageModel.update(model, { capabilities: { cache: { affinity: false } } }),
           prompt: "Hello",
-          promptCacheKey: "request_cache",
+          affinity: "request_cache",
         }),
       )
 
       expect(prepared.body).not.toHaveProperty("prompt_cache_key")
-      expect(model.capabilities?.promptCacheKey).toBeUndefined()
+      expect(ProviderShared.acceptsAffinity(model)).toBeUndefined()
       expect(
-        (yield* compileRequest(ai.request({ model, prompt: "Hello", promptCacheKey: "request_cache" }))).body,
+        (yield* compileRequest(ai.request({ model, prompt: "Hello", affinity: "request_cache" }))).body,
       ).toHaveProperty("prompt_cache_key", "request_cache")
     }),
   )
@@ -2268,7 +2314,7 @@ describe("OpenAI Responses route", () => {
           },
         },
       )
-      const response = yield* LLMClient.generate(request).pipe(Effect.provide(fixedResponse(body)))
+      const response = yield* generateResponse(request).pipe(Effect.provide(fixedResponse(body)))
       const usage = new Usage({
         inputTokens: 5,
         outputTokens: 2,
@@ -2290,21 +2336,14 @@ describe("OpenAI Responses route", () => {
 
       expect(response.text).toBe("Hello!")
       expect(response.events).toEqual([
-        { type: "step-start", index: 0 },
         { type: "text-start", id: "msg_1", providerMetadata: { openai: { itemId: "msg_1" } } },
         { type: "text-delta", id: "msg_1", text: "Hello" },
         { type: "text-delta", id: "msg_1", text: "!" },
         { type: "text-end", id: "msg_1" },
         {
-          type: "step-finish",
-          index: 0,
-          reason: { normalized: "stop", raw: undefined },
-          providerMetadata: { openai: { responseId: "resp_1", serviceTier: "default" } },
-          usage,
-        },
-        {
           type: "finish",
-          reason: { normalized: "stop", raw: undefined },
+          reason: "stop",
+          raw: undefined,
           providerMetadata: { openai: { responseId: "resp_1", serviceTier: "default" } },
           usage,
         },
@@ -2333,7 +2372,7 @@ describe("OpenAI Responses route", () => {
 
   it.effect("preserves standard refusal content as ordinary assistant text", () =>
     Effect.gen(function* () {
-      const response = yield* LLMClient.generate(request).pipe(
+      const response = yield* generateResponse(request).pipe(
         Effect.provide(
           fixedResponse(
             sseEvents(
@@ -2394,7 +2433,7 @@ describe("OpenAI Responses route", () => {
       )
 
       expect(response.text).toBe("I can't help with that.")
-      expect(response.finishReason).toEqual({ normalized: "stop", raw: undefined })
+      expect(response.finish).toEqual({ reason: "stop", raw: undefined })
       expect(response.message.content).toEqual([
         {
           type: "text",
@@ -2436,7 +2475,7 @@ describe("OpenAI Responses route", () => {
 
   it.effect("preserves and replays assistant message phases", () =>
     Effect.gen(function* () {
-      const response = yield* LLMClient.generate(request).pipe(
+      const response = yield* generateResponse(request).pipe(
         Effect.provide(
           fixedResponse(
             sseEvents(
@@ -2518,7 +2557,7 @@ describe("OpenAI Responses route", () => {
 
   it.effect("routes assistant text by output index when its item id disagrees", () =>
     Effect.gen(function* () {
-      const response = yield* LLMClient.generate(request).pipe(
+      const response = yield* generateResponse(request).pipe(
         Effect.provide(
           fixedResponse(
             sseEvents(
@@ -2542,7 +2581,7 @@ describe("OpenAI Responses route", () => {
     Effect.gen(function* () {
       const first = { type: "function_call", id: "fc_1", call_id: "call_1", name: "first", arguments: "" }
       const second = { type: "function_call", id: "fc_2", call_id: "call_2", name: "second", arguments: "" }
-      const response = yield* LLMClient.generate(request).pipe(
+      const response = yield* generateResponse(request).pipe(
         Effect.provide(
           fixedResponse(
             sseEvents(
@@ -2593,7 +2632,7 @@ describe("OpenAI Responses route", () => {
         name: "lookup",
         arguments: "",
       }
-      const response = yield* LLMClient.generate(request).pipe(
+      const response = yield* generateResponse(request).pipe(
         Effect.provide(
           fixedResponse(
             sseEvents(
@@ -2650,7 +2689,7 @@ describe("OpenAI Responses route", () => {
   )
   it.effect("routes reasoning summary events by output index", () =>
     Effect.gen(function* () {
-      const response = yield* LLMClient.generate(request).pipe(
+      const response = yield* generateResponse(request).pipe(
         Effect.provide(
           fixedResponse(
             sseEvents(
@@ -2702,7 +2741,7 @@ describe("OpenAI Responses route", () => {
 
   it.effect("routes native reasoning text deltas by output index", () =>
     Effect.gen(function* () {
-      const response = yield* LLMClient.generate(request).pipe(
+      const response = yield* generateResponse(request).pipe(
         Effect.provide(
           fixedResponse(
             sseEvents(
@@ -2721,7 +2760,7 @@ describe("OpenAI Responses route", () => {
 
   it.effect("accepts empty IDs for native reasoning text deltas", () =>
     Effect.gen(function* () {
-      const response = yield* LLMClient.generate(request).pipe(
+      const response = yield* generateResponse(request).pipe(
         Effect.provide(
           fixedResponse(
             sseEvents(
@@ -2750,7 +2789,7 @@ describe("OpenAI Responses route", () => {
 
   it.effect("falls back to item ids when an output index was not registered", () =>
     Effect.gen(function* () {
-      const response = yield* LLMClient.generate(request).pipe(
+      const response = yield* generateResponse(request).pipe(
         Effect.provide(
           fixedResponse(
             sseEvents(
@@ -2807,7 +2846,7 @@ describe("OpenAI Responses route", () => {
 
   it.effect("ignores deltas without a matching output item", () =>
     Effect.gen(function* () {
-      const response = yield* LLMClient.generate(request).pipe(
+      const response = yield* generateResponse(request).pipe(
         Effect.provide(
           fixedResponse(
             sseEvents(
@@ -2921,11 +2960,11 @@ describe("OpenAI Responses route", () => {
       const unknown = yield* generate({})
       const custom = yield* generate({ reason: "provider_limit" })
 
-      expect([length.finishReason, contentFilter.finishReason, unknown.finishReason, custom.finishReason]).toEqual([
-        { normalized: "length", raw: "max_output_tokens" },
-        { normalized: "content-filter", raw: "content_filter" },
-        { normalized: "unknown", raw: undefined },
-        { normalized: "unknown", raw: "provider_limit" },
+      expect([length.finish, contentFilter.finish, unknown.finish, custom.finish]).toEqual([
+        { reason: "length", raw: "max_output_tokens" },
+        { reason: "content-filter", raw: "content_filter" },
+        { reason: "unknown", raw: undefined },
+        { reason: "unknown", raw: "provider_limit" },
       ])
     }),
   )
@@ -2934,7 +2973,7 @@ describe("OpenAI Responses route", () => {
   // provider-valid same-kind overlap is evidenced, so done boundaries close it.
   it.effect("closes sequential output messages before starting the next", () =>
     Effect.gen(function* () {
-      const response = yield* LLMClient.generate(request).pipe(
+      const response = yield* generateResponse(request).pipe(
         Effect.provide(
           fixedResponse(
             sseEvents(
@@ -2972,20 +3011,18 @@ describe("OpenAI Responses route", () => {
         { type: "response.completed", response: { id: "resp_1" } },
       )
 
-      const response = yield* LLMClient.generate(request).pipe(Effect.provide(fixedResponse(body)))
+      const response = yield* generateResponse(request).pipe(Effect.provide(fixedResponse(body)))
 
       expect(response.reasoning).toBe("thinking")
       expect(response.text).toBe("Hello")
       expect(response.events).toMatchObject([
-        { type: "step-start", index: 0 },
         { type: "reasoning-start", id: "rs_1:0" },
         { type: "reasoning-delta", id: "rs_1:0", text: "thinking" },
         { type: "text-start", id: "msg_1" },
         { type: "text-delta", id: "msg_1", text: "Hello" },
         { type: "reasoning-end", id: "rs_1:0" },
         { type: "text-end", id: "msg_1" },
-        { type: "step-finish", index: 0, reason: { normalized: "stop", raw: undefined } },
-        { type: "finish", reason: { normalized: "stop", raw: undefined } },
+        { type: "finish", reason: "stop", raw: undefined },
       ])
       expect(response.events.filter((event) => event.type === "finish")).toHaveLength(1)
       expect(response.message.content).toEqual([
@@ -3001,7 +3038,7 @@ describe("OpenAI Responses route", () => {
 
   it.effect("preserves encrypted reasoning metadata for continuation", () =>
     Effect.gen(function* () {
-      const response = yield* LLMClient.generate(request).pipe(
+      const response = yield* generateResponse(request).pipe(
         Effect.provide(
           fixedResponse(
             sseEvents(
@@ -3034,7 +3071,7 @@ describe("OpenAI Responses route", () => {
 
   it.effect("ignores terminal reasoning output when item completion is missing", () =>
     Effect.gen(function* () {
-      const response = yield* LLMClient.generate({ ...request, providerOptions: { store: false } }).pipe(
+      const response = yield* generateResponse({ ...request, providerOptions: { store: false } }).pipe(
         Effect.provide(
           fixedResponse(
             sseEvents(
@@ -3084,7 +3121,7 @@ describe("OpenAI Responses route", () => {
   it.effect("does not repeat reasoning already finalized by an output item", () =>
     Effect.gen(function* () {
       const item = { type: "reasoning", id: "rs_1", encrypted_content: "encrypted-state" }
-      const response = yield* LLMClient.generate(request).pipe(
+      const response = yield* generateResponse(request).pipe(
         Effect.provide(
           fixedResponse(
             sseEvents(
@@ -3106,7 +3143,7 @@ describe("OpenAI Responses route", () => {
 
   it.effect("recovers pending function calls without reconciling terminal reasoning", () =>
     Effect.gen(function* () {
-      const response = yield* LLMClient.generate({ ...request, providerOptions: { store: false } }).pipe(
+      const response = yield* generateResponse({ ...request, providerOptions: { store: false } }).pipe(
         Effect.provide(
           fixedResponse(
             sseEvents(
@@ -3150,13 +3187,13 @@ describe("OpenAI Responses route", () => {
       expect(response.events.findIndex(LLMEvent.is.toolCall)).toBeLessThan(
         response.events.findIndex((event) => event.type === "reasoning-end"),
       )
-      expect(response.finishReason.normalized).toBe("tool-calls")
+      expect(response.finish.reason).toBe("tool-calls")
     }),
   )
 
   it.effect("streams each reasoning summary part as a separate block", () =>
     Effect.gen(function* () {
-      const response = yield* LLMClient.generate({ ...request, providerOptions: { store: false } }).pipe(
+      const response = yield* generateResponse({ ...request, providerOptions: { store: false } }).pipe(
         Effect.provide(
           fixedResponse(
             sseEvents(
@@ -3182,7 +3219,6 @@ describe("OpenAI Responses route", () => {
 
       expect(response.reasoning).toBe("FirstSecond")
       expect(response.events).toMatchObject([
-        { type: "step-start", index: 0 },
         {
           type: "reasoning-start",
           id: "rs_1:0",
@@ -3201,15 +3237,14 @@ describe("OpenAI Responses route", () => {
           id: "rs_1:1",
           providerMetadata: { openai: { itemId: "rs_1", reasoningEncryptedContent: "encrypted-state" } },
         },
-        { type: "step-finish", index: 0, reason: { normalized: "stop", raw: undefined } },
-        { type: "finish", reason: { normalized: "stop", raw: undefined } },
+        { type: "finish", reason: "stop", raw: undefined },
       ])
     }),
   )
 
   it.effect("concludes reasoning at implicit summary boundaries", () =>
     Effect.gen(function* () {
-      const response = yield* LLMClient.generate({ ...request, providerOptions: { store: false } }).pipe(
+      const response = yield* generateResponse({ ...request, providerOptions: { store: false } }).pipe(
         Effect.provide(
           fixedResponse(
             sseEvents(
@@ -3294,7 +3329,7 @@ describe("OpenAI Responses route", () => {
 
   it.effect("concludes text at implicit message boundaries", () =>
     Effect.gen(function* () {
-      const response = yield* LLMClient.generate(request).pipe(
+      const response = yield* generateResponse(request).pipe(
         Effect.provide(
           fixedResponse(
             sseEvents(
@@ -3330,7 +3365,7 @@ describe("OpenAI Responses route", () => {
 
   it.effect("opens the tool lifecycle for a done-only function call", () =>
     Effect.gen(function* () {
-      const response = yield* LLMClient.generate(request).pipe(
+      const response = yield* generateResponse(request).pipe(
         Effect.provide(
           fixedResponse(
             sseEvents(
@@ -3356,13 +3391,13 @@ describe("OpenAI Responses route", () => {
         { type: "tool-input-end", id: "call_1", name: "lookup" },
         { type: "tool-call", id: "call_1", name: "lookup", input: { query: "weather" } },
       ])
-      expect(response.finishReason.normalized).toBe("tool-calls")
+      expect(response.finish.reason).toBe("tool-calls")
     }),
   )
 
   it.effect("ignores duplicate item start events", () =>
     Effect.gen(function* () {
-      const response = yield* LLMClient.generate(request).pipe(
+      const response = yield* generateResponse(request).pipe(
         Effect.provide(
           fixedResponse(
             sseEvents(
@@ -3408,7 +3443,7 @@ describe("OpenAI Responses route", () => {
 
   it.effect("reconciles reasoning summaries that arrive only as finals", () =>
     Effect.gen(function* () {
-      const response = yield* LLMClient.generate({ ...request, providerOptions: { store: false } }).pipe(
+      const response = yield* generateResponse({ ...request, providerOptions: { store: false } }).pipe(
         Effect.provide(
           fixedResponse(
             sseEvents(
@@ -3477,7 +3512,7 @@ describe("OpenAI Responses route", () => {
 
   it.effect("does not duplicate reasoning finals after streamed deltas", () =>
     Effect.gen(function* () {
-      const response = yield* LLMClient.generate(request).pipe(
+      const response = yield* generateResponse(request).pipe(
         Effect.provide(
           fixedResponse(
             sseEvents(
@@ -3506,7 +3541,7 @@ describe("OpenAI Responses route", () => {
 
   it.effect("preserves final reasoning metadata when storage is enabled", () =>
     Effect.gen(function* () {
-      const response = yield* LLMClient.generate({ ...request, providerOptions: { store: true } }).pipe(
+      const response = yield* generateResponse({ ...request, providerOptions: { store: true } }).pipe(
         Effect.provide(
           fixedResponse(
             sseEvents(
@@ -3543,9 +3578,8 @@ describe("OpenAI Responses route", () => {
 
   it.effect("continues a stateless reasoning conversation", () =>
     Effect.gen(function* () {
-      const response = yield* LLMClient.generate(
+      const response = yield* generateResponse(
         ai.request({
-          id: "req_reasoning_continue",
           model,
           messages: [
             Message.user("What changed?"),
@@ -3606,7 +3640,6 @@ describe("OpenAI Responses route", () => {
     Effect.gen(function* () {
       const prepared = yield* compileRequest(
         ai.request({
-          id: "req_reasoning_order",
           model,
           messages: [
             Message.assistant([
@@ -4074,7 +4107,6 @@ describe("OpenAI Responses route", () => {
     Effect.gen(function* () {
       const prepared = yield* compileRequest(
         ai.request({
-          id: "req_multi_summary_continuation",
           model,
           messages: [
             Message.assistant([
@@ -4112,7 +4144,6 @@ describe("OpenAI Responses route", () => {
     Effect.gen(function* () {
       const prepared = yield* compileRequest(
         ai.request({
-          id: "req_reasoning_without_encrypted_state",
           model,
           messages: [
             Message.user("What changed?"),
@@ -4156,7 +4187,6 @@ describe("OpenAI Responses route", () => {
     Effect.gen(function* () {
       const prepared = yield* compileRequest(
         ai.request({
-          id: "req_reasoning_empty_shell",
           model,
           messages: [
             Message.user("What changed?"),
@@ -4213,7 +4243,7 @@ describe("OpenAI Responses route", () => {
         },
         { type: "response.completed", response: { usage: { input_tokens: 5, output_tokens: 1 } } },
       )
-      const response = yield* LLMClient.generate({
+      const response = yield* generateResponse({
         ...request,
         tools: [ToolDefinition.make({ name: "lookup", description: "Lookup data", inputSchema: { type: "object" } })],
       }).pipe(Effect.provide(fixedResponse(body)))
@@ -4228,7 +4258,6 @@ describe("OpenAI Responses route", () => {
       })
 
       expect(response.events).toEqual([
-        { type: "step-start", index: 0 },
         {
           type: "tool-input-start",
           id: "call_1",
@@ -4264,15 +4293,9 @@ describe("OpenAI Responses route", () => {
           providerMetadata: { openai: { itemId: "fc_item_1" } },
         },
         {
-          type: "step-finish",
-          index: 0,
-          reason: { normalized: "tool-calls", raw: undefined },
-          usage,
-          providerMetadata: undefined,
-        },
-        {
           type: "finish",
-          reason: { normalized: "tool-calls", raw: undefined },
+          reason: "tool-calls",
+          raw: undefined,
           providerMetadata: undefined,
           usage,
         },
@@ -4314,7 +4337,7 @@ describe("OpenAI Responses route", () => {
         },
         { type: "response.completed", response: { id: "resp_1" } },
       )
-      const response = yield* LLMClient.generate(request).pipe(Effect.provide(fixedResponse(body)))
+      const response = yield* generateResponse(request).pipe(Effect.provide(fixedResponse(body)))
 
       expect(response.events.filter((event) => event.type === "tool-input-delta")).toEqual([
         { type: "tool-input-delta", id: "call_1", name: "lookup", text: '{"query"', input: {} },
@@ -4348,7 +4371,7 @@ describe("OpenAI Responses route", () => {
         },
         { type: "response.completed", response: { id: "resp_1" } },
       )
-      const response = yield* LLMClient.generate(request).pipe(Effect.provide(fixedResponse(body)))
+      const response = yield* generateResponse(request).pipe(Effect.provide(fixedResponse(body)))
 
       expect(response.events.filter((event) => event.type === "tool-input-delta")).toEqual([
         {
@@ -4360,7 +4383,7 @@ describe("OpenAI Responses route", () => {
         },
       ])
       expect(response.events.find(LLMEvent.is.toolCall)).toMatchObject({ input: { query: "weather" } })
-      expect(response.finishReason.normalized).toBe("tool-calls")
+      expect(response.finish.reason).toBe("tool-calls")
     }),
   )
 
@@ -4383,7 +4406,7 @@ describe("OpenAI Responses route", () => {
         },
         { type: "response.completed", response: { id: "resp_1" } },
       )
-      const response = yield* LLMClient.generate(request).pipe(Effect.provide(fixedResponse(body)))
+      const response = yield* generateResponse(request).pipe(Effect.provide(fixedResponse(body)))
 
       expect(response.events.filter((event) => event.type === "tool-input-delta")).toHaveLength(1)
       expect(response.events.find(LLMEvent.is.toolCall)).toMatchObject({ input: { query: "weather" } })
@@ -4409,7 +4432,7 @@ describe("OpenAI Responses route", () => {
         },
         { type: "response.completed", response: { id: "resp_1" } },
       )
-      const response = yield* LLMClient.generate(request).pipe(Effect.provide(fixedResponse(body)))
+      const response = yield* generateResponse(request).pipe(Effect.provide(fixedResponse(body)))
 
       expect(response.events.filter((event) => event.type === "tool-input-delta")).toEqual([
         {
@@ -4448,7 +4471,7 @@ describe("OpenAI Responses route", () => {
         },
         { type: "response.completed", response: { id: "resp_1" } },
       )
-      const response = yield* LLMClient.generate(request).pipe(Effect.provide(fixedResponse(body)))
+      const response = yield* generateResponse(request).pipe(Effect.provide(fixedResponse(body)))
 
       expect(response.events.find(LLMEvent.is.toolCall)).toMatchObject({ input: { query: "output-item-done" } })
       expect(response.events.filter(LLMEvent.is.toolCall)).toHaveLength(1)
@@ -4469,7 +4492,7 @@ describe("OpenAI Responses route", () => {
         },
         { type: "response.completed", response: { id: "resp_1" } },
       )
-      const response = yield* LLMClient.generate(request).pipe(Effect.provide(fixedResponse(body)))
+      const response = yield* generateResponse(request).pipe(Effect.provide(fixedResponse(body)))
 
       expect(response.events.find(LLMEvent.is.toolCall)).toMatchObject({ input: {} })
       expect(response.events.filter(LLMEvent.is.toolCall)).toHaveLength(1)
@@ -4500,7 +4523,7 @@ describe("OpenAI Responses route", () => {
           },
         },
       )
-      const response = yield* LLMClient.generate(request).pipe(Effect.provide(fixedResponse(body)))
+      const response = yield* generateResponse(request).pipe(Effect.provide(fixedResponse(body)))
 
       expect(response.events.find(LLMEvent.is.toolCall)).toMatchObject({
         id: "call_1",
@@ -4509,7 +4532,7 @@ describe("OpenAI Responses route", () => {
       })
       expect(response.events.filter(LLMEvent.is.toolInputEnd)).toHaveLength(1)
       expect(response.events.filter(LLMEvent.is.toolCall)).toHaveLength(1)
-      expect(response.finishReason.normalized).toBe("tool-calls")
+      expect(response.finish.reason).toBe("tool-calls")
     }),
   )
 
@@ -4540,7 +4563,7 @@ describe("OpenAI Responses route", () => {
           },
         },
       )
-      const response = yield* LLMClient.generate(request).pipe(Effect.provide(fixedResponse(body)))
+      const response = yield* generateResponse(request).pipe(Effect.provide(fixedResponse(body)))
 
       expect(response.events.find(LLMEvent.is.toolCall)).toMatchObject({ input: { query: "completed" } })
     }),
@@ -4561,7 +4584,7 @@ describe("OpenAI Responses route", () => {
           },
         },
       )
-      const response = yield* LLMClient.generate(request).pipe(Effect.provide(fixedResponse(body)))
+      const response = yield* generateResponse(request).pipe(Effect.provide(fixedResponse(body)))
 
       expect(response.events.find(LLMEvent.is.toolCall)).toMatchObject({ input: {} })
     }),
@@ -4581,7 +4604,7 @@ describe("OpenAI Responses route", () => {
         { type: "response.output_item.done", item },
         { type: "response.completed", response: { output: [item] } },
       )
-      const response = yield* LLMClient.generate(request).pipe(Effect.provide(fixedResponse(body)))
+      const response = yield* generateResponse(request).pipe(Effect.provide(fixedResponse(body)))
 
       expect(response.events.filter(LLMEvent.is.toolInputEnd)).toHaveLength(1)
       expect(response.events.filter(LLMEvent.is.toolCall)).toHaveLength(1)
@@ -4605,10 +4628,10 @@ describe("OpenAI Responses route", () => {
           response: { incomplete_details: { reason: "max_output_tokens" }, output: [item] },
         },
       )
-      const response = yield* LLMClient.generate(request).pipe(Effect.provide(fixedResponse(body)))
+      const response = yield* generateResponse(request).pipe(Effect.provide(fixedResponse(body)))
 
       expect(response.events.some(LLMEvent.is.toolCall)).toBeFalse()
-      expect(response.finishReason.normalized).toBe("length")
+      expect(response.finish.reason).toBe("length")
     }),
   )
 
@@ -4621,7 +4644,7 @@ describe("OpenAI Responses route", () => {
         },
         { type: "response.completed", response: { usage: { input_tokens: 5, output_tokens: 1 } } },
       )
-      const response = yield* LLMClient.generate(request).pipe(Effect.provide(fixedResponse(body)))
+      const response = yield* generateResponse(request).pipe(Effect.provide(fixedResponse(body)))
 
       expect(response.events.filter((event) => LLMEvent.is.toolInputEnd(event) || LLMEvent.is.toolCall(event))).toEqual(
         [
@@ -4641,7 +4664,7 @@ describe("OpenAI Responses route", () => {
           },
         ],
       )
-      expect(response.finishReason.normalized).toBe("tool-calls")
+      expect(response.finish.reason).toBe("tool-calls")
     }),
   )
 
@@ -4665,7 +4688,7 @@ describe("OpenAI Responses route", () => {
         },
         { type: "response.completed", response: { usage: { input_tokens: 5, output_tokens: 1 } } },
       )
-      const response = yield* LLMClient.generate({
+      const response = yield* generateResponse({
         ...request,
         tools: [ToolDefinition.make({ name: "lookup", description: "Lookup data", inputSchema: { type: "object" } })],
       }).pipe(Effect.provide(fixedResponse(body)))
@@ -4676,7 +4699,7 @@ describe("OpenAI Responses route", () => {
         name: "lookup",
         raw: '{"query":"partial',
       })
-      expect(response.finishReason.normalized).toBe("tool-calls")
+      expect(response.finish.reason).toBe("tool-calls")
     }),
   )
 
@@ -4695,7 +4718,7 @@ describe("OpenAI Responses route", () => {
         },
         { type: "response.completed", response: { usage: { input_tokens: 5, output_tokens: 1 } } },
       )
-      const response = yield* LLMClient.generate(request).pipe(Effect.provide(fixedResponse(body)))
+      const response = yield* generateResponse(request).pipe(Effect.provide(fixedResponse(body)))
 
       expect(response.toolCalls).toEqual([])
       expect(response.events.find(LLMEvent.is.toolInputError)).toMatchObject({
@@ -4703,13 +4726,13 @@ describe("OpenAI Responses route", () => {
         name: "lookup",
         raw: '{"query":"partial',
       })
-      expect(response.finishReason.normalized).toBe("tool-calls")
+      expect(response.finish.reason).toBe("tool-calls")
     }),
   )
 
   it.effect("retains function call item metadata when output_item.added is absent", () =>
     Effect.gen(function* () {
-      const response = yield* LLMClient.generate(request).pipe(
+      const response = yield* generateResponse(request).pipe(
         Effect.provide(
           fixedResponse(
             sseEvents(
@@ -4749,7 +4772,7 @@ describe("OpenAI Responses route", () => {
         { type: "response.output_item.done", item },
         { type: "response.completed", response: { usage: { input_tokens: 5, output_tokens: 1 } } },
       )
-      const response = yield* LLMClient.generate(request).pipe(Effect.provide(fixedResponse(body)))
+      const response = yield* generateResponse(request).pipe(Effect.provide(fixedResponse(body)))
 
       const callsAndResults = response.events.filter(
         (event) => event.type === "tool-call" || event.type === "tool-result",
@@ -4784,7 +4807,7 @@ describe("OpenAI Responses route", () => {
         status: "completed",
         action: { type: "click", x: 100, y: 200 },
       }
-      const response = yield* LLMClient.generate(request).pipe(
+      const response = yield* generateResponse(request).pipe(
         Effect.provide(
           fixedResponse(
             sseEvents(
@@ -4850,7 +4873,7 @@ describe("OpenAI Responses route", () => {
         action: "generate",
         output_format: "png",
       }
-      const response = yield* LLMClient.generate(request).pipe(
+      const response = yield* generateResponse(request).pipe(
         Effect.provide(
           fixedResponse(
             sseEvents(
@@ -4905,7 +4928,7 @@ describe("OpenAI Responses route", () => {
         status: "failed",
         error: { code: "search_failed", message: "Search unavailable" },
       }
-      const response = yield* LLMClient.generate(request).pipe(
+      const response = yield* generateResponse(request).pipe(
         Effect.provide(
           fixedResponse(
             sseEvents(
@@ -4970,7 +4993,7 @@ describe("OpenAI Responses route", () => {
         { type: "response.output_item.done", item },
         { type: "response.completed", response: { usage: { input_tokens: 5, output_tokens: 1 } } },
       )
-      const response = yield* LLMClient.generate(request).pipe(Effect.provide(fixedResponse(body)))
+      const response = yield* generateResponse(request).pipe(Effect.provide(fixedResponse(body)))
 
       const toolCall = response.events.find((event) => event.type === "tool-call")
       expect(toolCall).toEqual({
@@ -4997,7 +5020,6 @@ describe("OpenAI Responses route", () => {
     Effect.gen(function* () {
       const prepared = yield* compileRequest(
         ai.request({
-          id: "req_media",
           model,
           messages: [
             Message.user([
@@ -5060,7 +5082,6 @@ describe("OpenAI Responses route", () => {
     Effect.gen(function* () {
       const prepared = yield* compileRequest(
         ai.request({
-          id: "req_media",
           model,
           messages: [Message.user({ type: "media", media: Media.base64("AAECAw==", "application/x-tar") })],
         }),
