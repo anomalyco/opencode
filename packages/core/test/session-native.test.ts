@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test"
 import { CompactionPart, LanguageModel, Message, ToolCallPart, Media, TextPart } from "@opencode/ai/effect"
-import { OpenAIResponses } from "@opencode/ai/protocols"
+import { OpenAIResponses } from "@opencode/ai/internal/protocols"
 import { Bus } from "@opencode/core/bus"
 import { Event } from "@opencode/schema/event"
 import { Database } from "@opencode/core/database/database"
