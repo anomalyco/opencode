@@ -125,9 +125,10 @@ export function pickerRelativePath(base: string | undefined, path: string) {
 
 export type PickerPolicy = ReturnType<typeof pickerMode>
 
-// The folder a typed or chosen path opens, or undefined when the mode does not allow it.
+// The folder a typed or chosen path opens, or undefined when the mode does not allow it. Typed input is cleaned as it
+// is entered; a chosen path is not, since a trailing space can be part of a folder's name.
 export function resolvePickerTarget(policy: PickerPolicy, path: string, home: string, base: string) {
-  return policy.navigation(pickerAbsoluteInput(cleanPickerInput(path), home, base))
+  return policy.navigation(pickerAbsoluteInput(path, home, base))
 }
 
 export function displayInputDirectory(path: string, home: string) {
@@ -215,6 +216,8 @@ export function createPriorityTaskQueue<T>(concurrency: number) {
 
 export function nextSuggestionIndex(current: number, delta: -1 | 1, count: number) {
   if (count === 0) return -1
+
+  if (current < 0) return delta === 1 ? 0 : count - 1
 
   return (current + delta + count) % count
 }

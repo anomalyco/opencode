@@ -180,6 +180,50 @@ test("Tab completes a folder and searches inside it, and chooses a file", () => 
   }
 })
 
+test("ArrowUp from a folder input highlights the last suggestion", () => {
+  const state = opened("~/", [directory("/home/luke/a"), directory("/home/luke/b"), directory("/home/luke/c")])
+
+  expect(pickerComboboxView(run([key("ArrowUp")], state).state).active).toBe(2)
+})
+
+const windows = {
+  ...context,
+  home: "C:/Users/luke",
+  root: "C:/Users/luke",
+  fallback: "C:/Users/luke",
+  locationDirectory: "C:/Users/luke",
+}
+
+test("Tab completes a Windows folder with a backslash", () => {
+  const typed = run([{ type: "input.changed", value: "C:\\Users\\luke\\op" }], createPickerComboboxState(), windows)
+
+  const listed = run(
+    [{ type: "search.resolved", attempt: attempt(typed.state), items: [directory("C:/Users/luke/opencode")] }],
+    typed.state,
+    windows,
+  )
+
+  expect(run([key("Tab")], listed.state, windows).state).toMatchObject({
+    status: "loading",
+    input: "C:\\Users\\luke\\opencode\\",
+  })
+})
+
+test("a Windows input naming the open root with a trailing backslash does not search", () => {
+  const typed = run([{ type: "input.changed", value: "C:\\Users\\luke\\" }], createPickerComboboxState(), windows)
+
+  expect(typed.state).toMatchObject({ status: "open", items: [] })
+  expect(typed.effects).toEqual([])
+})
+
+test("clicking a folder suggestion keeps a trailing space in its name", () => {
+  const state = opened("/projects/fo", [directory("/projects/foo ")])
+  const clicked = run([{ type: "item.clicked", index: 0 }], state)
+
+  expect(clicked.state).toMatchObject({ status: "closed", input: "/projects/foo /" })
+  expect(clicked.effects).toEqual([{ type: "choose.directory", path: "/projects/foo " }])
+})
+
 test("clicking a folder suggestion chooses it and shows it as the input", () => {
   const state = opened("~/op", [directory("/home/luke/opencode")])
   const clicked = run([{ type: "item.clicked", index: 0 }], state)

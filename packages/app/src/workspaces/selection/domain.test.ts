@@ -16,6 +16,7 @@ import {
   pickerParent,
   pickerRoot,
   pickerAbsoluteInput,
+  resolvePickerTarget,
 } from "./domain"
 
 type Sdk = Parameters<typeof listPickerDirectory>[0]
@@ -600,4 +601,15 @@ test("wraps autocomplete keyboard navigation", () => {
   expect(nextSuggestionIndex(3, 1, 4)).toBe(0)
   expect(nextSuggestionIndex(0, -1, 4)).toBe(3)
   expect(nextSuggestionIndex(0, 1, 0)).toBe(-1)
+})
+
+test("ArrowUp with no active suggestion selects the last one", () => {
+  expect(nextSuggestionIndex(-1, -1, 4)).toBe(3)
+  expect(nextSuggestionIndex(-1, -1, 1)).toBe(0)
+})
+
+test("resolves a chosen absolute path without trimming its trailing space", () => {
+  expect(resolvePickerTarget(pickerMode("directory"), "/tmp/example/foo ", "/home/luke", "/tmp/example")).toBe(
+    "/tmp/example/foo ",
+  )
 })
