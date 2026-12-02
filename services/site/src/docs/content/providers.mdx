@@ -288,6 +288,30 @@ You can also use an npm package such as `@acme/opencode-provider` or an absolute
 }
 ```
 
+For an AI SDK v6 provider, prefix the npm package name with `aisdk:`, for example `aisdk:@acme/ai-provider`.
+OpenCode uses its built-in implementation for recognized packages such as `@ai-sdk/openai`.
+
+To try a local build on one model, set that model's `package` to `aisdk:` followed by the module's absolute file URL.
+The module must export a factory whose name starts with `create`, such as `createAcme`. Set `package` on the provider
+to use it as the default for its models.
+
+```jsonc title="opencode.jsonc"
+{
+  "providers": {
+    "acme": {
+      "models": {
+        "local-coder": {
+          "package": "aisdk:file:///absolute/path/to/provider/dist/index.mjs",
+        },
+      },
+    },
+  },
+}
+```
+
+Use `settings` for options the provider factory accepts, such as `baseURL`. For additional HTTP headers or request
+body fields, see [Requests](#requests).
+
 ## Models
 
 Add or override models in a provider's `models` map. The map key is the model ID used by OpenCode; `modelID` changes the
