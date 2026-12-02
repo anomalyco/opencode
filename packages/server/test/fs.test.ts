@@ -295,6 +295,25 @@ it.live(
   15_000,
 )
 
+// Windows does not enforce POSIX directory modes, and root bypasses them.
+const unreadable = process.platform === "win32" || process.getuid?.() === 0 ? it.live.skip : it.live
+unreadable("answers 403 when listing a directory the server cannot read", () =>
+  Effect.gen(function* () {
+    const tmp = yield* tmpdirScoped()
+    const current = path.join(tmp.path, "current")
+    yield* Effect.promise(() => fs.mkdir(path.join(current, "secret"), { recursive: true, mode: 0o755 }))
+    yield* Effect.promise(() => fs.chmod(path.join(current, "secret"), 0o000))
+    yield* Effect.addFinalizer(() => Effect.promise(() => fs.chmod(path.join(current, "secret"), 0o755)))
+    const server = yield* startServer(path.join(tmp.path, "config"))
+    const url = new URL("/api/fs/list", server.base)
+    url.searchParams.set("location[directory]", current)
+    url.searchParams.set("path", "secret")
+    const response = yield* Effect.promise(() => fetch(url, { headers: server.headers }))
+    expect(response.status).toBe(403)
+    expect(yield* Effect.promise(() => response.json())).toMatchObject({ _tag: "ForbiddenError" })
+  }),
+)
+
 it.live("serves file reads as downloads with explicit content headers", () =>
   Effect.gen(function* () {
     const tmp = yield* tmpdirScoped()
