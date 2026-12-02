@@ -49,6 +49,7 @@ pub const PROVIDER_REMOVAL_OVERLAY_ID: &str = "dialog.settings.provider_removal"
 pub const WORKTREE_DELETE_OVERLAY_ID: &str = "dialog.settings.worktree_delete";
 /// Overlay stack identifier for Settings › About's third-party notices dialog.
 pub const ABOUT_NOTICES_OVERLAY_ID: &str = "dialog.settings.about_notices";
+pub use pages::theme_picker::OVERLAY_ID as THEME_PICKER_OVERLAY_ID;
 
 /// Whether the Settings screen is open in this window (separate from persisted [`Settings`]).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -540,6 +541,7 @@ pub fn close_settings(host: &mut dyn SettingsHost) {
     host.settings_pages_mut().shortcuts.capture = pages::shortcuts::Capture::Idle;
     host.settings_pages_mut().models_reveal = pages::models::Reveal::Idle;
     host.settings_pages_mut().console_expanded = false;
+    pages::theme_picker::dispose(host);
     host.settings_pages_mut().blur_fields();
     if was_open { host.on_overlay_closed(OVERLAY_ID); }
 }

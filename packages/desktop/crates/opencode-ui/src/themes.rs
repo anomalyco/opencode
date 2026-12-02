@@ -34,6 +34,11 @@ enum Tokens {
 }
 
 impl Info {
+    /// Looks up raw hex token `key` for `dark` mode (used for plugin theme swatches).
+    pub fn token(&self, dark: bool, key: &str) -> Option<&str> {
+        self.tokens()[usize::from(dark)].get(key).and_then(Value::as_str)
+    }
+
     fn tokens(&self) -> &[Map<String, Value>; 2] {
         match &self.tokens {
             Tokens::Given(tokens) => tokens,

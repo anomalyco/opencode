@@ -116,9 +116,7 @@ fn pick_scheme(s: &mut dyn SettingsHost, id: &str, tx: &mut Tx) {
     s.set_scheme(Scheme::parse(id), tx);
 }
 
-fn pick_theme(s: &mut dyn SettingsHost, id: &str, tx: &mut Tx) {
-    s.set_theme(id, tx);
-}
+
 
 fn pick_zoom(s: &mut dyn SettingsHost, id: &str, tx: &mut Tx) {
     tx.instant();
@@ -159,9 +157,9 @@ pub fn view<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> El {
         levels.push((zoom_pct.clone(), opencode_i18n::percent(f64::from(current_zoom))));
         levels.sort_by_key(|(id, _)| id.parse::<i32>().unwrap_or(0));
     }
-    let current_theme = themes
+    let (current_theme, current_theme_name) = themes
         .get(opencode_ui::themes::index(&st.theme))
-        .map_or(opencode_ui::themes::DEFAULT, |t| t.id.as_str());
+        .map_or((opencode_ui::themes::DEFAULT, "OpenCode"), |t| (t.id.as_str(), t.name.as_str()));
     let face = |family: Family| {
         let mut t = TextStyle::new(13.0, 440.0).lh(16.0).tracking(-0.04);
         t.family = family;
@@ -193,15 +191,7 @@ pub fn view<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> El {
                 "settings-theme",
                 t!("settings.general.row.theme.title"),
                 theme_about,
-                select(
-                    s,
-                    p,
-                    "settings-theme-select",
-                    t!("settings.general.row.theme.title"),
-                    themes.iter().map(|t| (t.id.clone(), t.name.clone())).collect(),
-                    current_theme,
-                    pick_theme,
-                ),
+                super::theme_picker::trigger(s, p, current_theme, current_theme_name),
                 true,
             ),
         ),

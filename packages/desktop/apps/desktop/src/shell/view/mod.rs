@@ -68,7 +68,7 @@ pub fn app(s: &App, cx: &mut Cx<App>) -> El {
     // A system contrast theme paints the app in its colours alone, whatever theme is picked.
     match cx.system_contrast() {
         Some(c) => crate::themes::set_active(crate::themes::contrast(&c)),
-        None => crate::themes::set_active(&s.settings.theme),
+        None => crate::themes::set_active(s.effective_theme_id()),
     }
     // macOS's Increase Contrast keeps the theme and draws its highlights as edges.
     crate::themes::set_raised_contrast(cx.system_increased_contrast());

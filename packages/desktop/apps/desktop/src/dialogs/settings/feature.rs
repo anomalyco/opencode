@@ -4,7 +4,7 @@
 use super::{SETTINGS_PAGES, SETTINGS_SCREEN};
 use opencode_feature_settings::{
     ABOUT_NOTICES_OVERLAY_ID, OVERLAY_ID, PROVIDER_REMOVAL_OVERLAY_ID, Scheme, Settings,
-    WORKTREE_DELETE_OVERLAY_ID, back_to_app, change_settings, close_settings, open_settings,
+    THEME_PICKER_OVERLAY_ID, WORKTREE_DELETE_OVERLAY_ID, back_to_app, change_settings, close_settings, open_settings,
     open_settings_at, pages, search, set_fold_user, set_scheme, set_show_agent, settings_key,
     toggle_settings,
 };
@@ -22,6 +22,16 @@ impl App {
 
     pub fn set_settings_open(&mut self, open: bool) {
         self.kernel.slots.get_mut(&SETTINGS_SCREEN).set_open(open);
+    }
+
+    /// Effective theme id painted this frame: active theme-picker live preview when open, else saved theme.
+    pub fn effective_theme_id(&self) -> &str {
+        if self.settings_open()
+            && let Some(id) = self.kernel.slots.try_get(&SETTINGS_PAGES).and_then(|p| p.theme_picker.preview_id())
+        {
+            return id;
+        }
+        self.settings.theme.as_str()
     }
 
     pub fn dark(&self, cx: &rune::Cx<App>) -> bool {
@@ -240,6 +250,18 @@ impl Feature<App> for SettingsFeature {
                 .with_dismiss(|s, tx| back_to_app(s, tx)),
         );
         builder.register_overlay(
+            OverlayRegistration::<App>::new(THEME_PICKER_OVERLAY_ID)
+                .with_render(crate::overlays::layer::CHROME_POPUP, |s, cx| {
+                    let p = crate::palette::pal(s.dark(cx));
+                    pages::theme_picker::overlay(s, p, cx)
+                })
+                .with_key_in(crate::overlays::key_band::POPUP, |s, ev, tx| pages::theme_picker::key(s, ev, tx))
+                .with_dismiss(|s, tx| {
+                    tx.instant();
+                    pages::theme_picker::dispatch(s, pages::theme_picker::Event::Closed { restore_focus: true }, tx);
+                }),
+        );
+        builder.register_overlay(
             OverlayRegistration::<App>::new(PROVIDER_REMOVAL_OVERLAY_ID)
                 .with_render(crate::overlays::layer::ELEVATED_DIALOG, |s, cx| {
                     if s.settings_open() {
@@ -263,6 +285,7 @@ impl Feature<App> for SettingsFeature {
         builder.schedule(stage::DERIVE_TIMELINE, "settings.worktrees", |s, _, tx| pages::worktrees::poll(s, tx));
         builder.schedule(stage::REACT_STATUS, "settings.project", |s, _, tx| pages::project::poll(s, tx));
         builder.schedule(stage::REACT_STATUS, "settings.about", |s, now, tx| pages::about::poll(s, now, tx));
+        builder.schedule(stage::REACT_STATUS, "settings.theme_picker", |s, now, tx| pages::theme_picker::poll(s, now, tx));
         // Precaution: shares `SETTINGS_PAGES.project` with `settings.project`.
         builder.schedule(stage::REACT_STATUS, "settings.projects", |s, _, _| pages::projects::poll(s)).after("settings.project");
     }

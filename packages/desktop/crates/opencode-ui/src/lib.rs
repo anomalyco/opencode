@@ -23,6 +23,7 @@ pub mod scroller;
 pub mod sheet;
 pub mod style;
 pub mod tab;
+pub mod theme_swatch;
 pub mod themes;
 pub mod toast;
 pub mod tooltip;

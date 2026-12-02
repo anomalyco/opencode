@@ -1649,6 +1649,8 @@
   "settings.appearance.row.tabs.vertical": "Vertical",
   "settings.appearance.row.zoom.description": "Make text and controls larger across the app",
   "settings.appearance.row.zoom.title": "Zoom",
+  "settings.appearance.theme.clear": "Clear filter",
+  "settings.appearance.theme.search": "Search themes",
   "settings.backToApp": "Back to app",
   "settings.backToProjects": "Back to projects",
   "settings.backToSettings": "Back to settings",
