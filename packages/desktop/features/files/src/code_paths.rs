@@ -437,7 +437,11 @@ pub fn open_file_picker(host: &mut dyn FilesHost, query: &str, tx: &mut Tx) {
         let pane = host.files_mut();
         pane.filter = rune::TextEdit::new(query);
         pane.filter.focused = true;
+        let ws = pane.sessions.entry(sid.clone()).or_default();
+        ws.highlighted_filter_path = None;
+        ws.narrow = ws.narrow.step(crate::narrow::NarrowFilesEvent::AllFiles);
     }
     host.open_side_tab(&sid, super::data::OPEN_TAB_KEY, true, true, false, tx);
-    crate::ops::request_sidebar_file_search(host);
+    host.set_file_filter(query, true);
+    crate::ops::request_file_search(host, &sid, query);
 }

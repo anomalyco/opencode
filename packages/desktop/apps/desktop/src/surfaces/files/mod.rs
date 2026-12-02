@@ -314,6 +314,10 @@ impl FilesHost for App {
         App::close_side_tab(self, tab_key, tx);
     }
 
+    fn set_file_filter(&mut self, query: &str, focus: bool) {
+        crate::plugin_host::native::files::sync_picker_filter(self, query, focus);
+    }
+
     fn side_quiet_clear(&mut self) {
         if self.kernel.slots.get(&crate::panels::SIDE).focus.is_quiet() {
             self.kernel.slots.get_mut(&crate::panels::SIDE).focus.wake();

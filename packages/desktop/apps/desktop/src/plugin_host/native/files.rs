@@ -14,6 +14,42 @@ use super::super::services::{method, with_app};
 use super::{handle_field, object, p};
 use crate::App;
 
+/// Built-in file plugin id and its filter editor index (`env.filter = ctx:CreateEditor("")` in
+/// `plugins/file/init.luau`).
+const PLUGIN: &str = "file";
+const FILTER_EDITOR: usize = 0;
+
+/// Prefills and optionally focuses the built-in `file` plugin's sidebar filter editor so Rust's
+/// `open_file_picker` lands in the visible Luau field (`plugins/file/panel.luau`).
+pub fn sync_picker_filter(app: &mut App, query: &str, focus: bool) {
+    if focus {
+        app.composer.focused = false;
+        super::super::blur_fields(app);
+    }
+    let edit = super::super::editors::get_mut(app, PLUGIN, FILTER_EDITOR);
+    edit.replace_text(query);
+    edit.focused = focus;
+    super::super::bump();
+}
+
+/// Keeps `FilesPane.filter`, narrow browse state, and keyboard focus aligned when the built-in
+/// `file` plugin opens its `file:open` launcher (`browse`).
+pub fn on_open_picker(app: &mut App, sid: &str, background: bool) {
+    let query = super::super::editors::text_in(app, PLUGIN, FILTER_EDITOR);
+    let focused = !background && super::super::editors::focused_in(app, PLUGIN, FILTER_EDITOR);
+    if focused {
+        app.composer.focused = false;
+        super::super::blur_fields(app);
+        super::super::editors::get_mut(app, PLUGIN, FILTER_EDITOR).focused = true;
+    }
+    let pane = app.kernel.slots.get_mut(&crate::files::FILES);
+    pane.filter = rune::TextEdit::new(query);
+    pane.filter.focused = focused;
+    let ws = pane.sessions.entry(sid.to_owned()).or_default();
+    ws.highlighted_filter_path = None;
+    ws.narrow = ws.narrow.step(crate::files::narrow::NarrowFilesEvent::AllFiles);
+}
+
 /// `Workspace:OpenTree` and `Workspace:OpenDocument`.
 pub fn build(lua: &Lua, t: &Table) -> mlua::Result<()> {
     method(lua, t, "OpenTree", |lua, directory: String| {

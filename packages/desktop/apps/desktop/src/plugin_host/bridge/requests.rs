@@ -85,6 +85,8 @@ fn apply(app: &mut App, plugin: &std::rc::Rc<str>, request: Request, tx: &mut Tx
             }
             if key == "review:changes" {
                 crate::plugin_host::native::diff::open_review(app, &sid);
+            } else if key == crate::files::data::OPEN_TAB_KEY {
+                crate::plugin_host::native::files::on_open_picker(app, &sid, background);
             }
         }
         Request::TogglePanel { panel, session, instance, instant } => {

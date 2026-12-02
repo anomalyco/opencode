@@ -23,16 +23,18 @@ return plugin.defineWindow(function(ctx)
         Layout = Layout,
         Workspace = Workspace,
         changes = Contracts:Use("review.changes"),
+        -- Editor 0 of the built-in `file` plugin: synced by host `open_file_picker` prefills.
         filter = ctx:CreateEditor(""),
     }
 
-    -- Opens the Open file launcher in the routed session's side region and focuses its filter
-    -- (`openPicker`): the one tab Desktop's narrow screens keep.
+    -- Opens the Open file launcher in the routed session's side region with a clean filter and
+    -- focuses it (`openPicker`): the one tab Desktop's narrow screens keep.
     local function browse(sid: string?)
         local session = if sid then Sessions:Get(sid) else Sessions:Routed()
         if session == nil then
             return
         end
+        env.filter:SetText("")
         Layout:OpenPanel(PANEL, { sessionId = session.id, instance = panel.OPEN })
         env.filter:Focus()
     end
