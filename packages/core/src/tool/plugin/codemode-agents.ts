@@ -320,9 +320,11 @@ export const Plugin = {
           const recorded = yield* recordedOutput(childID, output)
           if (recorded !== undefined) return recorded.value
           // One reminder per attempt: a model that answered in text usually calls the tool when told. A resumed wait
-          // finds that reminder as the latest user turn already, and resume above waited for its answer to settle.
-          const [lastUser] = yield* sessions.messages({ sessionID: childID, limit: 1, order: "desc", type: "user" })
-          if (tagOf(lastUser) === "reminder") return yield* schemaMiss()
+          // finds that reminder as the latest tagged prompt already, and resume above waited for its answer to settle.
+          const lastTagged = (yield* sessions.messages({ sessionID: childID, order: "desc", type: "user" })).find(
+            (message) => tagOf(message) !== undefined,
+          )
+          if (tagOf(lastTagged) === "reminder") return yield* schemaMiss()
           yield* sessions.prompt({ sessionID: childID, text: REMINDER, metadata: REMINDER_TAG })
           const reminder = yield* Effect.result(sessions.resume(childID))
           const reminded = yield* recordedOutput(childID, output)
