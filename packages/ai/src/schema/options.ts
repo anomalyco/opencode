@@ -147,33 +147,25 @@ export const mergeTransport = (...items: ReadonlyArray<TransportOptions | undefi
 }
 
 /** Portable sampling knobs, set at the top level of text requests, model defaults and route defaults. */
-export interface GenerationOptionsFields {
-  readonly maxTokens?: number
-  readonly temperature?: number
-  readonly topP?: number
-  readonly topK?: number
-  readonly frequencyPenalty?: number
-  readonly presencePenalty?: number
-  readonly seed?: number
-  readonly stop?: ReadonlyArray<string>
-}
-
-/** The keys of `GenerationOptionsFields`, for splitting a flat record into portable knobs and provider options. */
-export const GENERATION_KEYS: ReadonlySet<string> = new Set([
-  "maxTokens",
-  "temperature",
-  "topP",
-  "topK",
-  "frequencyPenalty",
-  "presencePenalty",
-  "seed",
-  "stop",
-] satisfies ReadonlyArray<keyof GenerationOptionsFields>)
+export const GenerationOptions = Schema.Struct({
+  maxTokens: Schema.optionalKey(Schema.Number),
+  temperature: Schema.optionalKey(Schema.Number),
+  topP: Schema.optionalKey(Schema.Number),
+  topK: Schema.optionalKey(Schema.Number),
+  frequencyPenalty: Schema.optionalKey(Schema.Number),
+  presencePenalty: Schema.optionalKey(Schema.Number),
+  seed: Schema.optionalKey(Schema.Number),
+  stop: Schema.optionalKey(Schema.Array(Schema.String)),
+})
+export interface GenerationOptionsFields extends Schema.Schema.Type<typeof GenerationOptions> {}
 
 /** Pick the generation knobs out of each item; later items win per knob. */
 export const mergeGeneration = (...items: ReadonlyArray<GenerationOptionsFields | undefined>) =>
   Object.fromEntries(
-    [...GENERATION_KEYS].map((key) => [key, last(items.map((item) => item?.[key as keyof GenerationOptionsFields]))]),
+    Object.keys(GenerationOptions.fields).map((key) => [
+      key,
+      last(items.map((item) => item?.[key as keyof GenerationOptionsFields])),
+    ]),
   ) as GenerationOptionsFields
 
 /** Request options a model applies under each request: the same keys as a request, and the request wins. */

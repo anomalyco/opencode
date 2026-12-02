@@ -8,6 +8,7 @@ export {
   JsonSchema,
   ProviderOptions,
   ProviderMetadata,
+  GenerationOptions,
   HttpTimeout,
   RequestEncoding,
   ReasoningEfforts,
