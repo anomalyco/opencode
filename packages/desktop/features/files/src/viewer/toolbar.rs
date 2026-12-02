@@ -236,10 +236,27 @@ fn open_artifact_menu(
 /// actions 8 apart: for a previewable file (`text`) its source / preview toggle and Copy
 /// content, then the `...` menu (Download, the toggle, Reveal in the file manager, Copy path and
 /// Open in).
+/// Folder prefix of `path` relative to `root` (without trailing separator), matching
+/// `packages/gui-plugins/src/file/artifact-toolbar.tsx:31-36` (`opencode#67800`).
+fn artifact_directory<'a>(root: &str, path: &'a str) -> Option<&'a str> {
+    let trimmed_root = root.trim_end_matches(['/', '\\']);
+    let relative = if !trimmed_root.is_empty() {
+        path.strip_prefix(trimmed_root)
+            .and_then(|rest| rest.strip_prefix('/').or_else(|| rest.strip_prefix('\\')))
+            .unwrap_or(path)
+    } else {
+        path
+    };
+    let idx = relative.rfind(['/', '\\'])?;
+    let dir = &relative[..idx];
+    (!dir.is_empty()).then_some(dir)
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn artifact_toolbar<H: FilesHost + PopupHost + 'static>(
     p: &Pal,
     session_id: &str,
+    root: &str,
     path: &str,
     rendered: bool,
     previewable: bool,
@@ -249,6 +266,7 @@ pub(super) fn artifact_toolbar<H: FilesHost + PopupHost + 'static>(
 ) -> El {
     const NAME: TextStyle = TextStyle::new(13.0, 530.0).lh(16.0);
     let name = opencode_kit::path::basename(path).to_owned();
+    let dir = artifact_directory(root, path).map(str::to_owned);
     let mode_label = if rendered {
         opencode_i18n::t!("plugin.file.view.viewSource")
     } else {
@@ -307,7 +325,27 @@ pub(super) fn artifact_toolbar<H: FilesHost + PopupHost + 'static>(
         .fill(if source && !previewable { p.code_bg } else { p.layer1 })
         .hover_group_focus()
         .hover_motion(INSTANT, INSTANT)
-        .child(text(name).font(NAME).color(p.text).grow(1.0).shrink().min_w(0.0).truncate())
+        .child(
+            row()
+                .key("files-artifact-filename")
+                .grow(1.0)
+                .shrink()
+                .min_w(0.0)
+                .center_y()
+                .help(path.to_owned())
+                .children(dir.map(|d| {
+                    // Folder prefix truncates with faint ink while keeping its trailing slash
+                    // (`artifact-view.css:41-55`, `opencode#67800`).
+                    row()
+                        .key("files-artifact-dir")
+                        .shrink()
+                        .min_w(0.0)
+                        .center_y()
+                        .child(text(d).font(NAME).color(p.faint).shrink().min_w(0.0).truncate())
+                        .child(text("/").font(NAME).color(p.faint))
+                }))
+                .child(text(name).key("files-artifact-name").font(NAME).color(p.text).shrink().min_w(0.0).truncate()),
+        )
         .child(trailing)
 }
 

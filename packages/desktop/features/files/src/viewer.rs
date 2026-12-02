@@ -265,6 +265,7 @@ pub fn code_area<H: FilesHost + PopupHost + 'static>(
             .filter(|_| s.files().stage_size.get()[0] > META_MIN_W)
             .map(|img| img.meta());
         let menu_open = s.popup().open_at("files-artifact-menu");
+        let root = s.session_directory(session_id).unwrap_or("");
         let tb_hash = {
             use std::hash::{Hash, Hasher};
             let mut h = std::hash::DefaultHasher::new();
@@ -272,6 +273,7 @@ pub fn code_area<H: FilesHost + PopupHost + 'static>(
                 (p.theme, p.generation, p.dark),
                 opencode_i18n::locale().id(),
                 session_id,
+                root,
                 path,
                 rendered,
                 previewable,
@@ -283,7 +285,7 @@ pub fn code_area<H: FilesHost + PopupHost + 'static>(
             h.finish()
         };
         out = out.child(rune::memo("files-artifact-toolbar", tb_hash, || {
-            artifact_toolbar::<H>(p, session_id, path, rendered, previewable, source, menu_open, meta)
+            artifact_toolbar::<H>(p, session_id, root, path, rendered, previewable, source, menu_open, meta)
         }));
     }
     // Pierre's bar floats over the view it searches, rendered or source.
