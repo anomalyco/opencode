@@ -13,9 +13,10 @@ use crate::palette::Pal;
 use crate::style::{HOVER_FADE, ThoughtPart, UI, arrow, reasoning_at};
 
 /// Between an open group's label and its first step, and between items inside an open group:
-/// 12 from text to text (`--tool-content-gap: 12px`, `context-tool-group-list { gap: 12px }`,
-/// `timeline-next.css:416,475,516`, `opencode#67515`).
-const GROUP_GAP: f32 = 12.0;
+/// 16 from text to text (`--tool-content-gap: var(--timeline-gap-s)`,
+/// `context-tool-group-list { gap: var(--timeline-gap-s) }`, `timeline-next.css:416,426-427,475-486`,
+/// `opencode#67760`).
+const GROUP_GAP: f32 = crate::timeline::rhythm::S;
 /// Between a script and its own file changes inside an open group: 16 (`--timeline-gap-s`).
 const SCRIPT_CHANGE_GAP: f32 = crate::timeline::rhythm::S;
 /// A 28 pt trigger's empty vertical overhang on each side of its 16 pt line
@@ -410,7 +411,8 @@ fn step_head(steps: &[Step]) -> f32 {
     let Some(first) = steps.first() else { return TRIGGER_INSET };
     match first {
         st if is_work(st) => TRIGGER_INSET,
-        Step::Thought { .. } | Step::Notice(_) => TRIGGER_INSET,
+        Step::Thought { .. } => TRIGGER_INSET,
+        Step::Notice(_) => 0.0,
         Step::Text { body } => crate::timeline::rhythm::prose_top_inset(body),
         st if grouped_read(st) || named_skill(st) => TRIGGER_INSET,
         _ if file_like(first) => if file_run_head_is_card(steps) { 0.0 } else { TRIGGER_INSET },
@@ -435,7 +437,7 @@ fn step_foot<S: TimelineHost>(
     match first {
         st if is_work(st) => TRIGGER_INSET,
         Step::Thought { .. } => thought_foot(s, live, false, steps),
-        Step::Notice(_) => TRIGGER_INSET,
+        Step::Notice(_) => 0.0,
         Step::Text { body } => crate::timeline::rhythm::prose_bottom_trim(body),
         st if grouped_read(st) || named_skill(st) => TRIGGER_INSET,
         _ if file_like(first) => if file_run_foot_is_flush(steps, output_after) { 0.0 } else { TRIGGER_INSET },
@@ -506,8 +508,8 @@ fn step_item<S: TimelineHost>(
         // subtracting it aligns the stuck trigger with its resting spot `GROUP_GAP` under the group
         // header with zero jump.
         Step::Thought { .. } => thoughts_at(s, p, steps, live, false, fade, (cx.sticky - TRIGGER_INSET).max(0.0)),
-        // 28 high like the steps around it (`py-1`).
-        Step::Notice(n) => col().key(format!("notice-{}", n.id)).w_full().py(4.0).child(crate::turn_errors::notice(s, p, n, crate::compaction::Run::default())),
+        // No vertical padding on grouped notices (`timeline-next/row.tsx:1066`, `opencode#67760`).
+        Step::Notice(n) => col().key(format!("notice-{}", n.id)).w_full().child(crate::turn_errors::notice(s, p, n, crate::compaction::Run::default())),
         // Commentary is keyed by its place among the group's steps, as it has no id.
         Step::Text { body } => col().w_full().child(crate::timeline::markdown_view::<S>(p, body, fade, false)),
         st if grouped_read(st) => {

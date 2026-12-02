@@ -195,7 +195,7 @@ fn edges_of(t: &Transcript, row: &RowContent) -> Option<Edges> {
             Message::Notice(n) if crate::turn_errors::is_divider(n) => return None,
             Message::Notice(n) if matches!(n.kind, opencode_kit::model::NoticeKind::Finished(ref f) if f.subagent) => Edges { assistant_part: true, ..edges(Who::Agent, Item::Line, LINE_INSET) },
             Message::Notice(n) if matches!(n.kind, opencode_kit::model::NoticeKind::Finished(_)) => Edges { reports: true, assistant_part: true, ..edges(Who::Agent, Item::Line, LINE_INSET) },
-            _ => edges(Who::Event, Item::Line, 2.0),
+            _ => edges(Who::Event, Item::Line, 0.0),
         },
         RowContent::PendingNotice(_, subagent, _) => {
             if *subagent {

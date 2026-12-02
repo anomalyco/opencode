@@ -279,7 +279,8 @@ pub fn notice_with<S: TimelineHost>(
     // A notice that only tells leads with a faint bare mark, as the timeline's events do (t1582);
     // its words stay its name.
     let line = |m: crate::activity::event_row::Mark, words: &str, kids: Vec<El>| {
-        row().key("notice").w_full().gap(8.0).center_y().min_h(20.0).role("status").label(words.to_owned())
+        // `min-h-4` (`timeline-next/row.tsx:1098`, `opencode#67760`): 16 pt line height with 0 overhang.
+        row().key("notice").w_full().gap(8.0).center_y().min_h(16.0).role("status").label(words.to_owned())
             .child(crate::activity::event_row::mark(p, m, words)).children(kids)
     };
     use crate::activity::event_row::Mark;
