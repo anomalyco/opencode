@@ -1,6 +1,7 @@
+import { AI } from "@opencode/ai/effect"
 import { HttpRecorder } from "@opencode/http-recorder"
 import { OpenAIChat } from "@opencode/ai/protocols/openai-chat"
-import { Auth, LLMClient, type LLMClientService, RequestExecutor } from "@opencode/ai/route"
+import { Auth, RequestExecutor } from "@opencode/ai/route"
 import { Model } from "@opencode/core/model"
 import { Database } from "@opencode/core/database/database"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
@@ -55,16 +56,18 @@ if (process.env.RECORD === "true") {
 }
 const cassette = HttpRecorder.layerFetch(cassetteName, { directory: cassetteDirectory })
 const executor = RequestExecutor.layer.pipe(Layer.provide(cassette))
-const client = LLMClient.layer.pipe(Layer.provide(executor))
+const client = AI.layer.pipe(Layer.provide(executor))
 const permission = permissionLayer()
 const model = OpenAIChat.route
   .with({
     endpoint: { baseURL: "https://api.openai.com/v1" },
     auth: Auth.bearer(process.env.OPENAI_API_KEY ?? "fixture"),
-    generation: { maxTokens: 20, temperature: 0 },
+    maxTokens: 20,
+    temperature: 0,
   })
-  .model({ id: "gpt-4o-mini", compatibility: { supportsPromptCacheKey: true } })
+  .model({ id: "gpt-4o-mini", capabilities: { cache: { affinity: true } } })
 const models = Layer.mock(SessionRunnerModel.Service)({
+  select: (session) => Effect.fail(new SessionRunnerModel.ModelNotSelectedError({ sessionID: session.id })),
   resolve: () =>
     Effect.succeed(
       SessionRunnerModel.resolved(model, {
@@ -78,6 +81,7 @@ const systemContext = Layer.mock(InstructionBuiltIns.Service, { load: () => Effe
 const instructionContext = Layer.mock(InstructionDiscovery.Service, {
   project: true,
   global: true,
+  claude: true,
   load: () => Effect.succeed(Instructions.empty),
 })
 const skillInstructions = Layer.mock(SkillInstructions.Service, { load: () => Effect.succeed(Instructions.empty) })
@@ -93,10 +97,10 @@ const promptModels = Layer.mock(Model.Service, {
   default: () => Effect.undefined,
   small: () => Effect.undefined,
 })
-const runnerLayer = (llmClient: Layer.Layer<LLMClientService>) =>
+const runnerLayer = (aiClient: Layer.Layer<AI.Service>) =>
   AppNodeBuilder.build(SessionRunnerLLM.node, [
     Snapshot.node.replace(Snapshot.noopLayer),
-    LayerNodePlatform.llmClient.replace(llmClient),
+    LayerNodePlatform.aiClient.replace(aiClient),
     SessionRunnerModel.node.replace(models),
     InstructionBuiltIns.node.replace(systemContext),
     InstructionDiscovery.node.replace(instructionContext),
@@ -109,13 +113,14 @@ const runnerLayer = (llmClient: Layer.Layer<LLMClientService>) =>
     PluginSupervisor.node.replace(Layer.empty),
     Plugin.node.replace(Layer.mock(Plugin.Service, { awaitActivation: Effect.void })),
   ])
-const execution = (llmClient: Layer.Layer<LLMClientService>) =>
+const execution = (aiClient: Layer.Layer<AI.Service>) =>
   Layer.effect(
     SessionExecution.Service,
     Effect.gen(function* () {
       const sessionRunner = yield* SessionRunner.Service
       const coordinator = yield* SessionRunCoordinator.make<Session.ID, SessionRunner.RunError>({
-        drain: (sessionID, force) => sessionRunner.drain({ sessionID, force }).pipe(Effect.asVoid),
+        drain: (sessionID, force) =>
+          sessionRunner.drain({ sessionID, at: { _tag: "Fresh", forced: force } }).pipe(Effect.asVoid),
       })
       return SessionExecution.Service.of({
         active: coordinator.active,
@@ -126,8 +131,8 @@ const execution = (llmClient: Layer.Layer<LLMClientService>) =>
         awaitIdle: coordinator.awaitIdle,
       })
     }),
-  ).pipe(Layer.provide(runnerLayer(llmClient)), Layer.orDie)
-const testLayer = (llmClient: Layer.Layer<LLMClientService>) =>
+  ).pipe(Layer.provide(runnerLayer(aiClient)), Layer.orDie)
+const testLayer = (aiClient: Layer.Layer<AI.Service>) =>
   AppNodeBuilder.build(
     LayerNode.group([
       Database.node,
@@ -151,7 +156,7 @@ const testLayer = (llmClient: Layer.Layer<LLMClientService>) =>
     [
       Bus.node.replace(Bus.configured({ persist: true })),
       LocationServiceMap.node.replace(promptLocationNode),
-      LayerNodePlatform.llmClient.replace(llmClient),
+      LayerNodePlatform.aiClient.replace(aiClient),
       Permission.node.replace(permission),
       Model.node.replace(promptModels),
       SessionRunnerModel.node.replace(models),
@@ -164,7 +169,7 @@ const testLayer = (llmClient: Layer.Layer<LLMClientService>) =>
       Snapshot.node.replace(Snapshot.noopLayer),
       PluginSupervisor.node.replace(Layer.empty),
       Plugin.node.replace(Layer.mock(Plugin.Service, { awaitActivation: Effect.void })),
-      SessionExecution.node.replace(execution(llmClient)),
+      SessionExecution.node.replace(execution(aiClient)),
     ],
   )
 const spans: Tracer.NativeSpan[] = []
@@ -246,6 +251,7 @@ describe("SessionRunnerLLM recorded", () => {
         "session.instructions.updated.2",
         "session.inbox.delivered.1",
         "session.step.started.1",
+        "session.step.first-token.1",
         "session.text.started.1",
         "session.text.ended.1",
         "session.step.streamed.1",
@@ -262,13 +268,23 @@ describe("SessionRunnerLLM recorded", () => {
       )
       const attempt = turn.find((span) => span.name === "SessionStep.attempt")
       expect(Object.fromEntries(attempt?.attributes ?? [])).toMatchObject({
+        "gen_ai.agent.name": "build",
         "gen_ai.provider.name": "openai",
         "gen_ai.request.model": "gpt-4o-mini",
         "gen_ai.response.finish_reasons": ["stop"],
         "gen_ai.usage.input_tokens": 465,
         "gen_ai.usage.output_tokens": 2,
+        "opencode.usage.cost_usd": 0,
       })
       expect(attempt?.attributes.get("opencode.llm.first_output_ms")).toBeNumber()
+      // The provider stream has its own span under the attempt, so model time splits from tool time.
+      const stream = turn.find((span) => span.name === "LLM.stream")
+      expect(Option.getOrUndefined(stream!.parent)?.spanId).toBe(attempt!.spanId)
+      expect(Object.fromEntries(stream!.attributes)).toMatchObject({
+        "gen_ai.provider.name": "openai",
+        "gen_ai.request.model": "gpt-4o-mini",
+      })
+      expect(stream!.status._tag).toBe("Ended")
     }).pipe(Effect.withSpan("fixture.request")),
   )
 })

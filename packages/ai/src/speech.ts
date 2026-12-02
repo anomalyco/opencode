@@ -1,10 +1,17 @@
 import { Effect, Schema, Stream } from "effect"
-import { ProgressEvent, QueuedEvent } from "./generation.js"
+import { ProgressEvent } from "./generation.js"
 import { Media } from "./media.js"
 import { MediaModel, composeRoute, tryRequest } from "./media-model.js"
 import { MediaRoute } from "./route/media.js"
-import { AIError, HttpOptions, MediaUsage, ProviderMetadata, ProviderOptions, type OpenString } from "./schema/index.js"
-import { SpeechClient, Service } from "./speech-client.js"
+import {
+  AIError,
+  MediaUsage,
+  ProviderMetadata,
+  ProviderOptions,
+  type OpenString,
+  type BaseRequest,
+} from "./schema/index.js"
+import { AI } from "./ai.js"
 
 // ---------------------------------------------------------------------------
 // Model
@@ -44,7 +51,7 @@ export class SpeechModel<Options extends SpeechOptions = SpeechOptions> extends 
     return new SpeechModel<Options>({
       id: input.id,
       provider: route.protocol.provider,
-      http: input.http,
+      transport: input.transport,
       providerOptions: input.providerOptions,
       route: composeRoute(route, input, collectResponse) as SpeechRoute,
     })
@@ -85,28 +92,23 @@ const SpeechRequestSchema = Schema.Struct({
   instructions: Schema.optional(Schema.String),
   timestamps: Schema.optional(Schema.Boolean),
   providerOptions: Schema.optional(ProviderOptions),
-  http: Schema.optional(HttpOptions),
 })
 
 /** A normalized speech request, the plain object `Speech.request(...)` returns. */
 export type SpeechRequest<Model extends SpeechModel = SpeechModel> = Omit<
   typeof SpeechRequestSchema.Type,
   "model" | "providerOptions" | "format"
-> & {
-  readonly model: Model
-  readonly format?: SpeechFormat
-  readonly providerOptions?: SpeechModelOptions<Model>
-}
+> &
+  BaseRequest<Model, SpeechModelOptions<Model>> & { readonly format?: SpeechFormat }
 
 export type SpeechModelOptions<Model> = Model extends SpeechModel<infer Options> ? Options : never
 
 /** Input accepted by `Speech.request` and the calls; a `SpeechRequest` is also a valid input. */
 export type SpeechRequestInput<Model extends SpeechModel = SpeechModel> = Omit<
   SpeechRequest<Model>,
-  "providerOptions" | "http"
+  "providerOptions"
 > & {
   readonly providerOptions?: NoInfer<SpeechModelOptions<Model>>
-  readonly http?: HttpOptions.Input
 }
 
 // ---------------------------------------------------------------------------
@@ -139,29 +141,19 @@ export const SpeechFinishEvent = Schema.Struct({
   providerMetadata: Schema.optional(ProviderMetadata),
 }).annotate({ identifier: "Speech.Event.Finish" })
 
-const speechEventTagged = Schema.Union([
-  QueuedEvent,
+export const SpeechEvent = Schema.Union([
   ProgressEvent,
   SpeechAudioDeltaEvent,
   SpeechTimestampsEvent,
   SpeechFinishEvent,
 ]).pipe(Schema.toTaggedUnion("type"))
-export const SpeechEvent = Object.assign(speechEventTagged, {
-  is: {
-    generationQueued: speechEventTagged.guards["generation-queued"],
-    generationProgress: speechEventTagged.guards["generation-progress"],
-    audioDelta: speechEventTagged.guards["audio-delta"],
-    timestamps: speechEventTagged.guards.timestamps,
-    finish: speechEventTagged.guards.finish,
-  },
-})
-export type SpeechEvent = Schema.Schema.Type<typeof speechEventTagged>
+export type SpeechEvent = Schema.Schema.Type<typeof SpeechEvent>
 
 const collectResponse = (events: ReadonlyArray<SpeechEvent>): Effect.Effect<SpeechResponse> => {
-  const finish = events.find(SpeechEvent.is.finish)
+  const finish = events.find((event) => event.type === "finish")
   // Every speech protocol's `finish` emits the terminal event or fails, so a completed stream always has one.
   if (finish === undefined) return Effect.die(new Error("The speech stream completed without a finish event"))
-  const timestamps = events.filter(SpeechEvent.is.timestamps).flatMap((event) => event.items)
+  const timestamps = events.filter((event) => event.type === "timestamps").flatMap((event) => event.items)
   return Effect.succeed(
     new SpeechResponse({
       audio: finish.audio,
@@ -179,7 +171,6 @@ const collectResponse = (events: ReadonlyArray<SpeechEvent>): Effect.Effect<Spee
 /** Normalize speech request input into a plain `SpeechRequest`. */
 export const request = <const Model extends SpeechModel>(input: SpeechRequestInput<Model>): SpeechRequest<Model> => ({
   ...input,
-  http: HttpOptions.make(input.http),
 })
 
 const validate = Schema.decodeUnknownSync(SpeechRequestSchema)
@@ -193,16 +184,18 @@ const requestEffect = (input: SpeechRequestInput) =>
 
 export function generate<const Model extends SpeechModel>(
   input: SpeechRequestInput<Model>,
-): Effect.Effect<SpeechResponse, AIError, Service>
+): Effect.Effect<SpeechResponse, AIError, AI.Service>
 export function generate(input: SpeechRequestInput) {
-  return requestEffect(input).pipe(Effect.flatMap((request) => SpeechClient.generate(request)))
+  return requestEffect(input).pipe(Effect.flatMap((request) => AI.Service.use((ai) => ai.speech.generate(request))))
 }
 
 export function stream<const Model extends SpeechModel>(
   input: SpeechRequestInput<Model>,
-): Stream.Stream<SpeechEvent, AIError, Service>
+): Stream.Stream<SpeechEvent, AIError, AI.Service>
 export function stream(input: SpeechRequestInput) {
-  return Stream.unwrap(requestEffect(input).pipe(Effect.map((request) => SpeechClient.stream(request))))
+  return Stream.unwrap(
+    requestEffect(input).pipe(Effect.flatMap((request) => AI.Service.useSync((ai) => ai.speech.stream(request)))),
+  )
 }
 
 export const Speech = {

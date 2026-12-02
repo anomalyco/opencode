@@ -1,4 +1,4 @@
-import { Cause, Context, Effect, Layer, Option, Schema, Stream } from "effect"
+import { Cause, Effect, Option, Schema, Stream } from "effect"
 import { Auth } from "./auth.js"
 import { Endpoint, type EndpointPatch } from "./endpoint.js"
 import { RequestExecutor } from "./executor.js"
@@ -8,6 +8,7 @@ import type { HttpMiddleware, Transport, TransportRuntime, WebSocketChannelExecu
 import type { Protocol } from "./protocol.js"
 import { applyCachePolicy } from "../cache-policy.js"
 import { applyEffortUpdates } from "../effort-updates.js"
+import { mapToolUpdates, planToolUpdates, type ToolUpdateEncoding } from "../tool-updates.js"
 import { normalizeToolHistory } from "../tool-history.js"
 import { sanitizeSurrogates } from "../utils/sanitize.js"
 import * as ProviderShared from "../protocols/shared.js"
@@ -19,22 +20,21 @@ import {
   CompactionResponse,
   CompactionCheckpointResponse,
   AIErrorReason,
-  GenerationOptions,
-  HttpOptions,
-  LLMResponse,
+  type TextResponse,
   ResponseFold,
   LanguageModel,
   Message,
-  LLMEvent,
+  StreamEvent,
   InvalidProviderOutputError,
   ProviderConfigurationError,
   ProviderID,
-  ToolChoice,
   ToolEntry,
   type LLMRequest,
-  mergeGenerationOptions,
-  mergeHttpOptions,
+  mergeGeneration,
+  mergeRequestOptions,
   mergeProviderOptions,
+  mergeTransport,
+  type RequestOptions,
   withPartial,
 } from "../schema/index.js"
 
@@ -61,9 +61,11 @@ export interface Route<
   /** Deployment headers resolved once for every operation, before transport authentication. */
   readonly headers?: (input: { readonly request: LLMRequest }) => Record<string, string>
   readonly transport: Transport<Body, Prepared, unknown>
-  readonly defaults: RouteDefaults
+  /** Options every model built on this route starts from. */
+  readonly options?: RequestOptions
   readonly body: RouteBody<Body>
   readonly supportsEffortUpdates?: (request: LLMRequest) => boolean
+  readonly toolUpdates?: ToolUpdateEncoding
   readonly sanitizer?: LanguageModelSanitizerCompatibility
   readonly with: {
     <Next extends CompactionOperations | undefined>(
@@ -87,7 +89,7 @@ export interface Route<
     request: LLMRequest,
     runtime: TransportRuntime,
     options?: StreamOptions,
-  ) => Stream.Stream<LLMEvent, AIError>
+  ) => Stream.Stream<StreamEvent, AIError>
 }
 
 // Route registries intentionally erase body generics after construction.
@@ -104,21 +106,7 @@ export type RouteLanguageModelInput = Omit<LanguageModel.Input, "provider" | "ro
 
 export type RouteRoutedLanguageModelInput = Omit<LanguageModel.Input, "route">
 
-export interface RouteDefaults {
-  readonly headers?: Record<string, string>
-  readonly generation?: GenerationOptions
-  readonly providerOptions?: ProviderOptions
-  readonly http?: HttpOptions
-}
-
-export interface RouteDefaultsInput {
-  readonly headers?: Record<string, string>
-  readonly generation?: GenerationOptions.Input
-  readonly providerOptions?: ProviderOptions
-  readonly http?: HttpOptions.Input
-}
-
-export interface RoutePatch<Body, Prepared> extends RouteDefaultsInput {
+export interface RoutePatch<Body, Prepared> extends RequestOptions {
   readonly compact?: CompactionOperations
   readonly id?: string
   readonly provider?: string | ProviderID
@@ -148,31 +136,8 @@ const makeRouteLanguageModel = <Options extends ProviderOptions, Compact extends
   })
 }
 
-const mergeRouteDefaults = (base: RouteDefaults | undefined, patch: RouteDefaultsInput): RouteDefaults => {
-  const headers = mergeHeaders(base?.headers, patch.headers)
-  return {
-    ...base,
-    ...patch,
-    headers,
-    generation: mergeGenerationOptions(base?.generation, patch.generation),
-    providerOptions: mergeProviderOptions(base?.providerOptions, patch.providerOptions),
-    http: mergeHttpOptions(
-      base?.http,
-      HttpOptions.make(patch.http),
-      headers === undefined ? undefined : new HttpOptions({ headers }),
-    ),
-  }
-}
-
-const mergeHeaders = (...items: ReadonlyArray<Record<string, string> | undefined>) => {
-  const entries = items.flatMap((item) =>
-    item === undefined ? [] : Object.entries(item).filter((entry): entry is [string, string] => entry[1] !== undefined),
-  )
-  if (entries.length === 0) return undefined
-  return Object.fromEntries(entries)
-}
-
-export interface Interface {
+/** Text operations over a request executor; the `AI` service exposes them beside its media groups. */
+export interface TextOperations {
   readonly compact: CompactMethod
   readonly stream: StreamMethod
   readonly generate: GenerateMethod
@@ -184,11 +149,11 @@ export interface StreamOptions {
 }
 
 export interface StreamMethod {
-  (request: LLMRequest, options?: StreamOptions): Stream.Stream<LLMEvent, AIError>
+  (request: LLMRequest, options?: StreamOptions): Stream.Stream<StreamEvent, AIError>
 }
 
 export interface GenerateMethod {
-  (request: LLMRequest, options?: StreamOptions): Effect.Effect<LLMResponse, AIError>
+  (request: LLMRequest, options?: StreamOptions): Effect.Effect<TextResponse, AIError>
 }
 
 export type CompactOperation = (
@@ -264,7 +229,7 @@ export function canCompact(
   return model.route.compact?.endpoint !== undefined
 }
 
-const unsupportedCompaction = (model: LanguageModel, mechanism: string | undefined) => {
+export const unsupportedCompaction = (model: LanguageModel, mechanism: string | undefined) => {
   if (mechanism !== undefined && mechanism !== "endpoint" && mechanism !== "trigger")
     return ProviderShared.invalidRequest(`Unknown compaction mechanism: ${mechanism}`)
   return ProviderShared.unsupportedOperation({
@@ -275,25 +240,17 @@ const unsupportedCompaction = (model: LanguageModel, mechanism: string | undefin
   })
 }
 
-export class LLMClientService extends Context.Service<LLMClientService, Interface>()("@opencode/LLMClient") {}
-export const Service = LLMClientService
-export type Service = LLMClientService
-
 const resolveRequestOptions = (request: LLMRequest): LLMRequest => {
   const messages = normalizeToolHistory(request.messages)
   const normalized = messages === request.messages ? request : { ...request, messages }
-  const routeDefaults = normalized.model.route.defaults
-  const modelDefaults = normalized.model.defaults
-  const generation = mergeGenerationOptions(routeDefaults.generation, modelDefaults?.generation, normalized.generation)
+  const options = normalized.model.options
+  const http = mergeTransport(options, normalized).http
   return {
     ...normalized,
-    generation: generation ?? new GenerationOptions({}),
-    providerOptions: mergeProviderOptions(
-      routeDefaults.providerOptions,
-      modelDefaults?.providerOptions,
-      normalized.providerOptions,
-    ),
-    http: mergeHttpOptions(routeDefaults.http, modelDefaults?.http, normalized.http),
+    ...mergeGeneration(options, normalized),
+    providerOptions: mergeProviderOptions(options?.providerOptions, normalized.providerOptions),
+    // Only a request carries `fetch`; the merge keeps the settings models and routes share.
+    http: normalized.http?.fetch === undefined ? http : { ...http, fetch: normalized.http.fetch },
   }
 }
 
@@ -315,8 +272,8 @@ export interface MakeInput<Body, Frame, Event, State> {
   readonly framing: Framing.Definition<Frame>
   /** Static / per-request headers added before `auth` runs. */
   readonly headers?: (input: { readonly request: LLMRequest }) => Record<string, string>
-  /** Route/request defaults used when compiling requests for this route. */
-  readonly defaults?: RouteDefaultsInput
+  /** Options every model built on this route starts from. */
+  readonly options?: RequestOptions
 }
 
 export interface MakeTransportInput<Body, Prepared, Frame, Event, State> {
@@ -337,8 +294,8 @@ export interface MakeTransportInput<Body, Prepared, Frame, Event, State> {
   readonly headers?: (input: { readonly request: LLMRequest }) => Record<string, string>
   /** Runnable transport route. */
   readonly transport: Transport<Body, Prepared, Frame>
-  /** Route/request defaults used when compiling requests for this route. */
-  readonly defaults?: RouteDefaultsInput
+  /** Options every model built on this route starts from. */
+  readonly options?: RequestOptions
 }
 
 const streamError = (route: string, message: string, cause: Cause.Cause<unknown>) => {
@@ -356,17 +313,17 @@ const incompleteStreamError = (route: string) =>
     }),
   })
 
-const requireTerminalEvent = (route: string) => (events: Stream.Stream<LLMEvent, AIError>) =>
+const requireTerminalEvent = (route: string) => (events: Stream.Stream<StreamEvent, AIError>) =>
   Stream.suspend(() => {
     let terminal = false
     return events.pipe(
       Stream.mapEffect((event) => {
         // Raw events carry provider frames that may trail the terminal event.
-        if (terminal && !LLMEvent.is.raw(event))
+        if (terminal && event.type !== "raw")
           return Effect.fail(
             ProviderShared.eventError(route, `Provider emitted ${event.type} after the terminal event`),
           )
-        if (LLMEvent.is.finish(event)) terminal = true
+        if (event.type === "finish") terminal = true
         return Effect.succeed(event)
       }),
       Stream.onEnd(Effect.suspend(() => (terminal ? Effect.void : Effect.fail(incompleteStreamError(route))))),
@@ -403,9 +360,7 @@ function makeFromTransport<Body, Prepared, Frame, Event, State>(
       ),
     )
 
-  type BuiltRouteInput = Omit<MakeTransportInput<Body, Prepared, Frame, Event, State>, "defaults"> & {
-    readonly defaults?: RouteDefaults
-  }
+  type BuiltRouteInput = MakeTransportInput<Body, Prepared, Frame, Event, State>
 
   const build = (routeInput: BuiltRouteInput): Route<Body, Prepared> => {
     const route: Route<Body, Prepared> = {
@@ -418,12 +373,13 @@ function makeFromTransport<Body, Prepared, Frame, Event, State>(
       auth: routeInput.auth ?? Auth.none,
       headers: routeInput.headers,
       transport: routeInput.transport,
-      defaults: routeInput.defaults ?? {},
+      options: routeInput.options,
       body: protocol.body,
       supportsEffortUpdates: protocol.supportsEffortUpdates,
+      toolUpdates: protocol.toolUpdates,
       sanitizer: protocol.sanitizer,
       with: (patch: RoutePatch<Body, Prepared>) => {
-        const { compact, id, provider, providerMetadataKey, auth, transport, endpoint, ...defaults } = patch
+        const { compact, id, provider, providerMetadataKey, auth, transport, endpoint, ...options } = patch
         return build({
           ...routeInput,
           compact: "compact" in patch ? compact : routeInput.compact,
@@ -435,7 +391,7 @@ function makeFromTransport<Body, Prepared, Frame, Event, State>(
           auth: auth ?? routeInput.auth,
           endpoint: endpoint ? Endpoint.merge(routeInput.endpoint, endpoint) : routeInput.endpoint,
           transport: (transport as Transport<Body, Prepared, Frame> | undefined) ?? routeInput.transport,
-          defaults: mergeRouteDefaults(route.defaults, defaults),
+          options: mergeRequestOptions(route.options, options),
         })
       },
       model: <Options extends ProviderOptions = ProviderOptions>(input: RouteMappedLanguageModelInput) =>
@@ -447,7 +403,7 @@ function makeFromTransport<Body, Prepared, Frame, Event, State>(
           endpoint: routeInput.endpoint,
           auth: routeInput.auth ?? Auth.none,
           encodeBody: ProviderShared.encodeJson,
-          middleware: options?.http,
+          middleware: RequestExecutor.withFetch(request.http?.fetch, options?.http),
           webSocket: options?.webSocket,
         }),
       streamPrepared: (prepared: Prepared, request: LLMRequest, runtime: TransportRuntime, options?: StreamOptions) => {
@@ -495,7 +451,7 @@ function makeFromTransport<Body, Prepared, Frame, Event, State>(
                       Effect.map(([next, output]) => {
                         state = next
                         return request.includeRaw && isProviderFrame(frame)
-                          ? [LLMEvent.raw({ data: execution.raw?.(frame) ?? rawFrame(frame) }), ...output]
+                          ? [StreamEvent.raw({ data: execution.raw?.(frame) ?? rawFrame(frame) }), ...output]
                           : output
                       }),
                       Effect.mapError(frameError(frame, event)),
@@ -535,7 +491,7 @@ function makeFromTransport<Body, Prepared, Frame, Event, State>(
     return route
   }
 
-  return build({ ...input, defaults: mergeRouteDefaults(undefined, input.defaults ?? {}) })
+  return build({ ...input, options: mergeRequestOptions(input.options) })
 }
 
 export function make<Body, Prepared, Frame, Event, State, Compact extends CompactionOperations>(
@@ -580,7 +536,7 @@ export function make<Body, Prepared, Frame, Event, State>(
     auth: input.auth,
     headers: input.headers,
     transport: HttpTransport.httpJson({ framing: input.framing }),
-    defaults: input.defaults,
+    options: input.options,
   })
 }
 
@@ -592,13 +548,15 @@ const prepareRequest = (request: LLMRequest): LLMRequest => {
     [...new Map(tools.map((tool) => [`${tool.type}:${tool.name}`, tool])).values()].map((tool) =>
       tool.type === "tool" ? tool : { ...tool, tools: dedupe(tool.tools) },
     )
+  const project = (tools: LLMRequest["tools"]) => ToolSchemaProjection.tools(dedupe(tools), sanitized.model)
+  const updated = planToolUpdates(sanitized)
   const resolved = applyCachePolicy(
-    applyEffortUpdates({ ...sanitized, tools: ToolSchemaProjection.tools(dedupe(sanitized.tools), sanitized.model) }),
+    applyEffortUpdates(mapToolUpdates({ ...updated, tools: project(updated.tools) }, project)),
   )
   const headers = resolved.model.route.headers?.({ request: resolved })
   return headers === undefined
     ? resolved
-    : { ...resolved, http: mergeHttpOptions(new HttpOptions({ headers }), resolved.http) }
+    : { ...resolved, http: { ...resolved.http, headers: { ...headers, ...resolved.http?.headers } } }
 }
 
 // Sanitizing copies changed class instances into plain records; rebuild them so protocols see the canonical classes.
@@ -606,9 +564,6 @@ const restoreClasses = (request: LLMRequest): LLMRequest => ({
   ...request,
   messages: request.messages.map(Message.make),
   tools: request.tools.map(ToolEntry.make),
-  toolChoice: request.toolChoice === undefined ? undefined : ToolChoice.make(request.toolChoice),
-  generation: request.generation === undefined ? undefined : GenerationOptions.make(request.generation),
-  http: HttpOptions.make(request.http),
 })
 
 const compile = Effect.fn("LLM.compile")(function* (request: LLMRequest, options?: StreamOptions) {
@@ -626,6 +581,11 @@ const compile = Effect.fn("LLM.compile")(function* (request: LLMRequest, options
     return yield* ProviderShared.invalidRequest(
       "Local file references must be read with Media.file(path) before sending",
     )
+  const forced = request.toolChoice?.type === "tool" ? request.toolChoice.name : undefined
+  if (forced !== undefined && !forceableNames(request).has(forced))
+    return yield* ProviderShared.invalidRequest(
+      `Tool choice names "${forced}", which is not one of the request's tools`,
+    )
   const resolved = prepareRequest(request)
   const route = resolved.model.route
 
@@ -640,11 +600,25 @@ const compile = Effect.fn("LLM.compile")(function* (request: LLMRequest, options
   }
 })
 
+// A forced choice may name a top-level tool, a tool a system message adds, or a namespaced tool by its path
+// (`crm.lookup`) or flattened name (`crm_lookup`).
+const forceableNames = (request: LLMRequest) => {
+  const names = (tools: ReadonlyArray<ToolEntry>, path: ReadonlyArray<string>): ReadonlyArray<string> =>
+    tools.flatMap((tool) =>
+      tool.type === "namespace"
+        ? names(tool.tools, [...path, tool.name])
+        : [[...path, tool.name].join("."), [...path, tool.name].join("_")],
+    )
+  const added = request.messages.flatMap((message) =>
+    message.role === "system" && message.tools !== undefined ? message.tools.add : [],
+  )
+  return new Set(names([...request.tools, ...added], []))
+}
+
 /** Test-only projection of the execution compiler; exported from `@opencode/ai/testing`. */
 export const compileRequest = Effect.fn("LLM.compileRequest")(function* (request: LLMRequest) {
   const compiled = yield* compile(request)
   return {
-    id: compiled.request.id ?? "request",
     route: compiled.route.id,
     protocol: compiled.route.protocol,
     model: compiled.request.model,
@@ -661,84 +635,44 @@ const streamRequestWith = (runtime: TransportRuntime) => (request: LLMRequest, o
     }),
   )
 
-export const generateWith = (stream: Interface["stream"]) =>
+export const generateWith = (stream: TextOperations["stream"]) =>
   Effect.fn("LLM.generate")(function* (request: LLMRequest, options?: StreamOptions) {
     let state = ResponseFold.empty()
     yield* stream(request, options).pipe(
       Stream.runForEach((event) => Effect.sync(() => (state = ResponseFold.reduce(state, event)))),
       Effect.mapError((error) => withPartial(error, ResponseFold.partial(state))),
     )
-    const response = ResponseFold.complete(state)
-    if (response) return response
+    if (state.finish) return ResponseFold.result(state.message, state.usage, state.finish)
     return yield* withPartial(
       incompleteStreamError(`${request.model.provider}/${request.model.route.id}`),
       ResponseFold.partial(state),
     )
   })
 
-export function stream(request: LLMRequest, options?: StreamOptions): Stream.Stream<LLMEvent, AIError, Service> {
-  return Stream.unwrap(
-    Effect.gen(function* () {
-      return (yield* Service).stream(request, options)
-    }),
-  )
-}
-
-export function generate(request: LLMRequest, options?: StreamOptions): Effect.Effect<LLMResponse, AIError, Service> {
-  return Effect.gen(function* () {
-    return yield* (yield* Service).generate(request, options)
-  })
-}
-
-/** Compact through the client for `options.mechanism`, failing typed when the request's route does not support it. */
-export function compactRequest(
-  request: LLMRequest,
-  options?: EndpointCompactOptions | TriggerCompactOptions,
-): Effect.Effect<CompactionResponse | CompactionCheckpointResponse, AIError, Service> {
-  return Effect.gen(function* () {
-    const client = yield* Service
-    if (options?.mechanism === "trigger" && canCompact(request, options)) return yield* client.compact(request, options)
-    if ((options?.mechanism === undefined || options.mechanism === "endpoint") && canCompact(request))
-      return yield* client.compact(request, options)
-    return yield* unsupportedCompaction(request.model, options?.mechanism)
-  })
-}
-
-export const layer: Layer.Layer<Service, never, RequestExecutor.Service> = Layer.effect(
-  Service,
-  Effect.gen(function* () {
-    const executor = yield* RequestExecutor.Service
-    const stream = streamRequestWith({ http: executor })
-    function compact(
-      request: LLMRequest & { readonly model: TriggerModel },
-      options: TriggerCompactOptions,
-    ): Effect.Effect<CompactionCheckpointResponse, AIError>
-    function compact(
-      request: LLMRequest & { readonly model: EndpointModel },
-      options?: EndpointCompactOptions,
-    ): Effect.Effect<CompactionResponse, AIError>
-    function compact(request: LLMRequest, options?: EndpointCompactOptions | TriggerCompactOptions) {
-      return Effect.suspend((): Effect.Effect<CompactionResponse | CompactionCheckpointResponse, AIError> => {
-        if (options?.mechanism === "trigger" && canCompact(request, options))
-          return request.model.route.compact.trigger(prepareRequest(request), executor, options)
-        if ((options?.mechanism === undefined || options.mechanism === "endpoint") && canCompact(request))
-          return request.model.route.compact.endpoint(prepareRequest(request), executor, options)
-        return unsupportedCompaction(request.model, options?.mechanism)
-      })
-    }
-    return Service.of({
-      stream,
-      generate: generateWith(stream),
-      compact,
+export const textOperations = (executor: RequestExecutor.Interface): TextOperations => {
+  const stream = streamRequestWith({ http: executor })
+  function compact(
+    request: LLMRequest & { readonly model: TriggerModel },
+    options: TriggerCompactOptions,
+  ): Effect.Effect<CompactionCheckpointResponse, AIError>
+  function compact(
+    request: LLMRequest & { readonly model: EndpointModel },
+    options?: EndpointCompactOptions,
+  ): Effect.Effect<CompactionResponse, AIError>
+  function compact(request: LLMRequest, options?: EndpointCompactOptions | TriggerCompactOptions) {
+    return Effect.suspend((): Effect.Effect<CompactionResponse | CompactionCheckpointResponse, AIError> => {
+      if (options?.mechanism === "trigger" && canCompact(request, options))
+        return request.model.route.compact.trigger(prepareRequest(request), executor, options)
+      if ((options?.mechanism === undefined || options.mechanism === "endpoint") && canCompact(request))
+        return request.model.route.compact.endpoint(prepareRequest(request), executor, options)
+      return unsupportedCompaction(request.model, options?.mechanism)
     })
-  }),
-)
+  }
+  return {
+    stream,
+    generate: generateWith(stream),
+    compact,
+  }
+}
 
 export const Route = { make } as const
-
-export const LLMClient = {
-  Service,
-  layer,
-  stream,
-  generate,
-} as const

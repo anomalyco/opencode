@@ -1,20 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import { Effect, Layer } from "effect"
-import {
-  ai,
-  AIClient,
-  AIError,
-  DecisionClient,
-  Generation,
-  ImageClient,
-  LanguageModel,
-  LLMClient,
-  LLMEvent,
-  Media,
-  RawEvent,
-} from "@opencode/ai/effect"
-import { AI } from "@opencode/ai"
-import { Speech, SpeechClient, SpeechEvent, TranscriptionClient, Video, VideoClient } from "@opencode/ai/experimental"
+import { ai, AI, AIError, Generation, LanguageModel, StreamEvent, Media, RawEvent } from "@opencode/ai/effect"
+import { Speech, SpeechEvent } from "@opencode/ai/experimental"
 import { Route, Protocol, RequestExecutor, WebSocketTransport } from "@opencode/ai/route"
 import {
   Alibaba,
@@ -35,7 +22,6 @@ import {
   OpenAI,
   OpenAICompatible,
   OpenRouter,
-  Runway,
   TypeSafeAI,
   VercelAIGateway,
   XAI,
@@ -66,37 +52,42 @@ describe("public exports", () => {
     expect(results.filter((result) => result.exitCode !== 0)).toEqual([])
   })
 
-  test("root exposes app-facing runtime APIs", () => {
+  test("root exposes app-facing runtime APIs", async () => {
+    const promise = await import("@opencode/ai")
     expect(ai.request).toBeFunction()
-    expect(LLMClient.Service).toBeFunction()
-    expect(LLMClient.layer).toBeDefined()
+    expect(AI.Service).toBeFunction()
+    expect(AI.layer).toBeDefined()
     expect(AIError).toBeFunction()
     expect(LanguageModel.make).toBeFunction()
     expect(Media.bytes).toBeFunction()
     expect(ai.image.generate).toBeFunction()
-    expect(Video.start).toBeFunction()
-    expect(Video.resume).toBeFunction()
-    expect(VideoClient.layer).toBeDefined()
+    expect(ai.video.start).toBeFunction()
+    expect(ai.video.status).toBeFunction()
+    expect(ai.video.result).toBeFunction()
+    expect(ai.video.cancel).toBeFunction()
+    expect(AI.Service).toBeFunction()
+    expect(AI.layer).toBeDefined()
+    expect(AI.fetchLayer).toBeDefined()
+    expect(promise.ai.video.start).toBeFunction()
     expect(Speech.generate).toBeFunction()
     expect(Speech.stream).toBeFunction()
-    expect(SpeechClient.layer).toBeDefined()
-    expect(SpeechEvent.is.audioDelta).toBeFunction()
     expect(Generation).toBeFunction()
     expect(TestLLM.testLayer).toBeFunction()
     expect(TestLLM.Test.of).toBeFunction()
     expect(ai.decision.generate).toBeFunction()
-    expect(DecisionClient.layer).toBeDefined()
-    expect(DecisionClient.fetchLayer).toBeDefined()
+    expect(ai.embedding.generate).toBeFunction()
+    expect(promise.ai.embedding.generate).toBeFunction()
   })
 
-  test("both entry points export the raw event type", () => {
-    const event: RawEvent = LLMEvent.raw({ data: { type: "ping" } })
-    const promiseEvent: AI.RawEvent = event
-    expect(RawEvent).toBe(AI.RawEvent)
-    expect(LLMEvent.is.raw(promiseEvent)).toBe(true)
+  test("both entry points export the raw event type", async () => {
+    const promise = await import("@opencode/ai")
+    const event: RawEvent = StreamEvent.raw({ data: { type: "ping" } })
+    const promiseEvent: InstanceType<typeof promise.RawEvent> = event
+    expect(RawEvent).toBe(promise.RawEvent)
+    expect(promiseEvent.type).toBe("raw")
   })
 
-  test("AIClient.layerWith shares one executor across every client", async () => {
+  test("AI.layerWith shares one executor across every client", async () => {
     let built = 0
     const counting = Layer.effect(
       RequestExecutor.Service,
@@ -107,13 +98,9 @@ describe("public exports", () => {
     )
     await Effect.runPromise(
       Effect.gen(function* () {
-        yield* LLMClient.Service
-        yield* ImageClient.Service
-        yield* VideoClient.Service
-        yield* SpeechClient.Service
-        yield* TranscriptionClient.Service
+        yield* AI.Service
         yield* RequestExecutor.Service
-      }).pipe(Effect.provide(AIClient.layerWith(counting))),
+      }).pipe(Effect.provide(AI.layerWith(counting))),
     )
     expect(built).toBe(1)
   })
@@ -128,6 +115,7 @@ describe("public exports", () => {
     const { OpenAICompatibleResponses } = await import("@opencode/ai/providers")
 
     expect(OpenAI.model).toBeFunction()
+    expect(OpenAI.embedding).toBeFunction()
     expect(OpenAI.provider.responses).toBe(OpenAI.responses)
     expect(OpenAI.configure({ apiKey: "fixture" }).responses).toBeFunction()
     for (const provider of [Baseten, DeepSeek, Fireworks]) {
@@ -181,10 +169,6 @@ describe("public exports", () => {
     ).toBe("cloudflare-workers-ai-images")
     expect(XAI.configure({ apiKey: "fixture" }).video("grok-imagine-video-1.5").route.id).toBe("xai-video")
     expect(XAI.provider.video).toBe(XAI.video)
-    expect(Google.configure({ apiKey: "fixture" }).video("veo-3.1-generate-preview").route.id).toBe("google-video")
-    expect(Google.provider.video).toBe(Google.video)
-    expect(Runway.configure({ apiKey: "fixture" }).video("gen4.5").route.id).toBe("runway-video")
-    expect(Runway.provider.video).toBe(Runway.video)
     expect(OpenAI.configure({ apiKey: "fixture" }).speech("gpt-4o-mini-tts").route.id).toBe("openai-speech")
     expect(Google.configure({ apiKey: "fixture" }).speech("gemini-2.5-flash-preview-tts").route.id).toBe(
       "google-speech",

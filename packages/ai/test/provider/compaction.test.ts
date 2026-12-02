@@ -1,11 +1,12 @@
 import { expect } from "bun:test"
 import { Effect, Schema } from "effect"
-import { ai, Message } from "../../src/effect.js"
-import { LLMClient } from "../../src/route/client.js"
+import { AI, ai, Message, ToolCallPart, ToolDefinition, ToolNamespace } from "../../src/effect.js"
+import { compileRequest } from "../../src/route/client.js"
 import { OpenAI, Azure, XAI } from "../../src/providers/index.js"
 import { testEffect } from "../lib/effect.js"
 import { dynamicResponse, fixedResponse } from "../lib/http.js"
 import { sseEvents } from "../lib/sse.js"
+import { generateResponse } from "../lib/response.js"
 
 const checkpoint = { type: "compaction", id: "cmp_1", encrypted_content: "opaque" }
 const response = sseEvents(
@@ -37,14 +38,14 @@ for (const model of [
         prompt: "hello",
         providerOptions: { contextManagement: [{ type: "compaction", compactThreshold: 100000 }] },
       })
-      const first = yield* LLMClient.generate(request)
+      const first = yield* generateResponse(request)
       expect(first.message.content).toHaveLength(1)
       expect(first.message.content[0]?.type).toBe("compaction")
       expect(first.text).toBe("")
       const codec = Schema.fromJsonString(Message)
       const message = Schema.decodeSync(codec)(Schema.encodeSync(codec)(first.message))
-      yield* LLMClient.generate({ ...request, messages: [...request.messages, message, Message.user("continue")] })
-      const rejected = yield* LLMClient.generate({
+      yield* AI.generate({ ...request, messages: [...request.messages, message, Message.user("continue")] })
+      const rejected = yield* AI.generate({
         ...request,
         model: XAI.configure({ apiKey: "test" }).responses("grok-4.6"),
         providerOptions: {},
@@ -59,7 +60,7 @@ testEffect(fixedResponse(sseEvents({ type: "response.completed", response: { out
   "recovers compaction from the terminal output when item completion is absent",
   () =>
     Effect.gen(function* () {
-      const result = yield* LLMClient.generate(
+      const result = yield* generateResponse(
         ai.request({ model: OpenAI.configure({ apiKey: "test" }).responses("gpt-5.3-codex"), prompt: "hello" }),
       )
       expect(result.message.content).toHaveLength(1)
@@ -71,7 +72,7 @@ testEffect(
   fixedResponse(sseEvents({ type: "response.output_item.done", item: { type: "compaction", id: "cmp_bad" } })),
 ).effect("rejects incomplete compaction payloads without publishing a checkpoint", () =>
   Effect.gen(function* () {
-    const error = yield* LLMClient.generate(
+    const error = yield* AI.generate(
       ai.request({ model: OpenAI.configure({ apiKey: "test" }).responses("gpt-5.3-codex"), prompt: "hello" }),
     ).pipe(Effect.flip)
     expect(error.reason._tag).toBe("InvalidProviderOutput")
@@ -105,11 +106,11 @@ for (const completed of [false, true]) {
         prompt: "hello",
       })
       if (completed) {
-        const response = yield* LLMClient.generate(request)
+        const response = yield* generateResponse(request)
         expect(response.message.content.map((part) => part.type)).toEqual(["compaction", "text"])
         return
       }
-      const error = yield* LLMClient.generate(request).pipe(Effect.flip)
+      const error = yield* AI.generate(request).pipe(Effect.flip)
       expect(error.reason._tag).toBe("InvalidProviderOutput")
       expect(error.message).toContain("Cannot recover a compaction checkpoint")
       expect(error.reason.body).toContain("response.completed")
@@ -127,7 +128,7 @@ testEffect(
   ),
 ).effect("mints an id for terminal checkpoints that omit one", () =>
   Effect.gen(function* () {
-    const response = yield* LLMClient.generate(
+    const response = yield* generateResponse(
       ai.request({ model: OpenAI.configure({ apiKey: "test" }).responses("fixture"), prompt: "hello" }),
     )
     const part = response.message.content[0]
@@ -135,5 +136,46 @@ testEffect(
     if (part?.type !== "compaction") return
     expect(part.id).toMatch(/^cmp_[0-9a-f]{32}$/)
     expect(part.encrypted).toBe("opaque")
+  }),
+)
+
+// /compact must send the same history and tools as the steps before it, so it reads the prefix they cached.
+const flatRequest = ai.request({
+  model: XAI.configure({ apiKey: "test" }).responses("grok-4.6"),
+  tools: [
+    ToolNamespace.make({
+      name: "crm",
+      description: "CRM tools",
+      tools: [ToolDefinition.make({ name: "lookup", description: "Look up", inputSchema: {} })],
+    }),
+  ],
+  messages: [
+    Message.user("Look up Ada"),
+    Message.assistant(ToolCallPart.make({ id: "call_1", name: "lookup", namespace: "crm", input: {} })),
+    Message.tool({ id: "call_1", name: "lookup", namespace: "crm", result: { output: "found" } }),
+  ],
+})
+const names = (body: {
+  input: ReadonlyArray<Record<string, unknown>>
+  tools?: ReadonlyArray<Record<string, unknown>>
+}) => ({
+  calls: body.input.flatMap((item) => (item.type === "function_call" ? [item.name] : [])),
+  tools: (body.tools ?? []).map((tool) => tool.name),
+})
+const compactBodies: Array<{ input: ReadonlyArray<Record<string, unknown>> }> = []
+
+testEffect(
+  dynamicResponse(({ text, respond }) =>
+    Effect.sync(() => {
+      compactBodies.push(JSON.parse(text))
+      return respond(JSON.stringify({ object: "response.compaction", output: [checkpoint] }))
+    }),
+  ),
+).effect("xAI compaction sends namespaced tools and past calls under the names every step uses", () =>
+  Effect.gen(function* () {
+    const step = names((yield* compileRequest(flatRequest)).body as Parameters<typeof names>[0])
+    expect(step).toEqual({ calls: ["crm_lookup"], tools: ["crm_lookup"] })
+    yield* ai.compact(flatRequest, { mechanism: "endpoint" })
+    expect(names(compactBodies[0] as Parameters<typeof names>[0])).toEqual(step)
   }),
 )

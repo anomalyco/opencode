@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto"
-import { app, BrowserWindow, screen } from "electron"
+import { app, BrowserWindow, nativeTheme, screen } from "electron"
 import { Effect, FileSystem, Path } from "effect"
 import { openExternalURL } from "../files"
 import { scoped } from "../native/logging"
@@ -7,8 +7,13 @@ import { DesktopPaths } from "../paths"
 import { DesktopStorage } from "../storage"
 import { getStore } from "../storage/store"
 import { WINDOW_IDS_KEY } from "../storage/keys"
+import { WindowNavigate } from "../../shared/ipc-rpc/events"
 import { windowDataFile } from "../../shared/ipc-transport"
+import { normalizeSettingsUrl } from "../../shared/window-bootstrap"
+import { emitIpcEvent } from "../ipc-events"
+import { isQuitting, type State } from "../lifecycle/machine"
 import { windowArguments } from "./bootstrap"
+import { focusWindow } from "./focus"
 import {
   getBackgroundColor,
   getPinchZoomEnabled,
@@ -28,11 +33,14 @@ import { registerRendererProtocol, setProtocolReporter } from "./protocol"
 import { loadWindow } from "./scheme"
 import { createWindowRegistry } from "./registry"
 import { windowRecovery } from "./recovery"
-import { takeEarlyWindow, type EarlyWindow } from "./early"
+import { createRevealDriver } from "./reveal-machine"
+import { restoreEarlyWindow, type EarlyWindow } from "./early"
 import { manageWindowState, readWindowState, resolveWindowState, windowStateFile } from "./window-state"
+import { refreshTaskbarBadge, setTaskbarBadge } from "./taskbar-badge"
+import { setTaskbarProgress } from "./taskbar-progress"
 import { allowRendererPermissions, wireNavigationPolicy, wireRendererHeaders } from "./security"
 
-const themeReady = new WeakMap<BrowserWindow, () => void>()
+const revealDrivers = new WeakMap<BrowserWindow, ReturnType<typeof createRevealDriver>>()
 
 const displays = {
   all: () => screen.getAllDisplays().map((display) => display.bounds),
@@ -45,13 +53,13 @@ const registry = createWindowRegistry<BrowserWindow>({
   write: (ids) => getStore().set(WINDOW_IDS_KEY, ids),
 })
 
-const opened = new Set<(win: BrowserWindow) => void>()
+const SETTINGS_WINDOW_ID = "settings"
 
-let relaunchHandler = () => {
-  setAppQuitting()
-  app.relaunch()
-  app.exit(0)
-}
+const opened = new Set<(win: BrowserWindow, id: string) => void>()
+
+const rendererOpened = new Set<(win: BrowserWindow, id: string) => void>()
+
+let settingsWin: BrowserWindow | undefined
 
 export {
   getBackgroundColor,
@@ -61,32 +69,21 @@ export {
   setBackgroundColor,
   setDockIcon,
   setPinchZoomEnabled,
+  setTaskbarBadge,
+  setTaskbarProgress,
   setTitlebar,
   setTrafficLightsPosition,
   setZoomLevel,
   updateTitlebar,
 }
 
-export function setRelaunchHandler(handler: () => void) {
-  const previous = relaunchHandler
-  relaunchHandler = handler
-
-  return () => {
-    if (relaunchHandler === handler) relaunchHandler = previous
-  }
-}
-
-export function setAppQuitting(quitting = true) {
-  registry.setQuitting(quitting)
-}
-
 export function getLastFocusedWindow() {
   const focused = BrowserWindow.getFocusedWindow()
 
-  if (focused) return focused
+  if (focused && focused !== settingsWin) return focused
   const win = registry.lastFocused()
 
-  if (!win || win.isDestroyed()) return null
+  if (!win || win.isDestroyed()) return focused && !focused.isDestroyed() ? focused : null
 
   return win
 }
@@ -99,13 +96,28 @@ export function getWindowByID(id: string) {
   return win
 }
 
+/** The persistent id of an app window, or undefined for popups and other native windows. */
+export function getWindowID(win: BrowserWindow) {
+  // An open window's id stays in the persisted list until it closes.
+  return registry.persisted().find((id) => registry.get(id) === win)
+}
+
 /** App windows that host the renderer, excluding popups and other native windows. */
 export function getMainWindows() {
   return registry.list().filter((win) => !win.isDestroyed())
 }
 
+/** Main windows plus the popped-out Settings window when open. */
+export function getRendererWindows() {
+  const main = getMainWindows()
+
+  if (!settingsWin || settingsWin.isDestroyed()) return main
+
+  return [...main, settingsWin]
+}
+
 /** Runs for each app window as it registers, before its renderer loads. */
-export function onMainWindow(listener: (win: BrowserWindow) => void) {
+export function onMainWindow(listener: (win: BrowserWindow, id: string) => void) {
   opened.add(listener)
 
   return () => {
@@ -113,11 +125,25 @@ export function onMainWindow(listener: (win: BrowserWindow) => void) {
   }
 }
 
-export function setWindowThemeReady(win: BrowserWindow) {
-  themeReady.get(win)?.()
+/** Runs for each renderer window (main or settings) as it registers, before its renderer loads. */
+export function onRendererWindow(listener: (win: BrowserWindow, id: string) => void) {
+  rendererOpened.add(listener)
+
+  return () => {
+    rendererOpened.delete(listener)
+  }
 }
 
-export const mainWindows = Effect.fn("Window.make")(function* () {
+export function setWindowThemeReady(win: BrowserWindow) {
+  revealDrivers.get(win)?.dispatch({ type: "theme.ready" })
+}
+
+export const mainWindows = Effect.fn("Window.make")(function* (input: {
+  readonly appState: () => State
+  readonly relaunch: () => void
+  /** Windows logoff or shutdown. */
+  readonly sessionEnding: () => void
+}) {
   const fs = yield* FileSystem.FileSystem
   const path = yield* Path.Path
   const paths = yield* DesktopPaths.resolve
@@ -125,18 +151,21 @@ export const mainWindows = Effect.fn("Window.make")(function* () {
   const runFork = Effect.runForkWith(yield* Effect.context())
   const wireWindowRecovery = yield* windowRecovery
 
-  const restore = () => {
-    // The entry module created and showed the first restored window on ready; it is adopted here,
-    // before any renderer loads, so the user never waited for the layers to see a window.
-    const early = takeEarlyWindow()
-    const usable = early && !early.win.isDestroyed() ? early : undefined
-    const ids = registry.persisted()
-    const list = ids.length ? ids : [usable?.id ?? randomUUID()]
-
-    if (usable && !list.includes(usable.id)) usable.win.destroy()
-
-    return list.map((id) => create(id, usable?.id === id ? usable : undefined))
+  // Turning a Windows contrast theme on or off changes the caption buttons' colour (`titlebarOverlay`).
+  if (process.platform === "win32") {
+    const contrastChanged = () => getMainWindows().forEach(updateTitlebar)
+    nativeTheme.on("updated", contrastChanged)
+    yield* Effect.addFinalizer(() => Effect.sync(() => nativeTheme.off("updated", contrastChanged)))
   }
+
+  // The entry module created and showed the first restored window on ready; it is adopted here,
+  // before any renderer loads, so the user never waited for the layers to see a window.
+  const restore = () =>
+    restoreEarlyWindow({
+      ids: registry.persisted(),
+      fallbackId: randomUUID(),
+      openExternal: (url) => runFork(openExternalURL(url)),
+    }).map((step) => create(step.id, step.kind === "adopt" ? step.entry : undefined))
 
   const create = (id: string = randomUUID(), early?: EarlyWindow) => {
     const stateFile = path.join(app.getPath("userData"), windowStateFile(id))
@@ -159,27 +188,13 @@ export const mainWindows = Effect.fn("Window.make")(function* () {
         },
       })
 
-    // The early window was secured and loaded when it was created; only its external-URL policy is
-    // upgraded to the logged one.
-    if (early) early.openExternal = (url) => runFork(openExternalURL(url))
-
+    // The early window was secured and loaded when it was created.
     if (!early) {
       allowRendererPermissions(win)
       wireNavigationPolicy(win, (url) => runFork(openExternalURL(url)))
       wireRendererHeaders(win)
       manageWindowState(win, stateFile, state, displays)
     }
-
-    wireWindowRecovery(win, id, () => relaunchHandler())
-    register(win, id)
-    wireFullscreen(win)
-    wireFocus(win)
-
-    if (!early) loadWindow(win, "index.html")
-    wireZoom(win)
-    let contentReady = false
-    let appliedTheme = false
-    let revealed = !!early
 
     const focusForTests = () => {
       if (app.isPackaged || process.env.OPENCODE_TEST_ONBOARDING !== "1") return
@@ -188,32 +203,46 @@ export const mainWindows = Effect.fn("Window.make")(function* () {
       win.focus()
     }
 
+    const reveal = createRevealDriver({
+      early: !!early,
+      show: (reason) => {
+        if (win.isDestroyed()) return
+        win.show()
+        focusForTests()
+        runFork(Effect.logInfo("main window visible", reason === "ready" ? { window: id } : { window: id, reason }))
+      },
+    })
+
+    revealDrivers.set(win, reveal)
+
+    wireWindowRecovery(win, id, {
+      relaunch: input.relaunch,
+      reveal: () => reveal.dispatch({ type: "recovery.requested" }),
+    })
+    register(win, id)
+    wireFullscreen(win)
+    wireFocus(win)
+
+    if (!early) loadWindow(win, "index.html")
+    wireZoom(win)
+
     if (early) {
       focusForTests()
       runFork(Effect.logInfo("main window visible", { window: id, shownAt: early.shownAt }))
     }
 
-    const reveal = () => {
-      if (!contentReady || !appliedTheme || revealed || win.isDestroyed()) return
-      revealed = true
-      win.show()
-      focusForTests()
-      runFork(Effect.logInfo("main window visible", { window: id }))
-    }
+    const contentReady = () => reveal.dispatch({ type: "content.ready" })
 
-    const ready = () => {
-      contentReady = true
-      reveal()
-    }
+    win.once("ready-to-show", contentReady)
 
-    themeReady.set(win, () => {
-      appliedTheme = true
-      reveal()
+    if (process.platform === "linux") win.webContents.once("did-finish-load", contentReady)
+
+    // A window moved to a display with another scale draws its badge again at that scale.
+    if (process.platform === "win32") win.on("moved", () => refreshTaskbarBadge(win))
+    win.once("closed", () => {
+      reveal.dispatch({ type: "window.closed" })
+      revealDrivers.delete(win)
     })
-    win.once("ready-to-show", ready)
-
-    if (process.platform === "linux") win.webContents.once("did-finish-load", ready)
-    win.once("closed", () => themeReady.delete(win))
 
     return win
   }
@@ -221,10 +250,18 @@ export const mainWindows = Effect.fn("Window.make")(function* () {
   const register = (win: BrowserWindow, id: string) => {
     registry.register(id, win)
     win.on("focus", () => registry.focused(id))
+
+    // The first window is created and shown focused before it is registered, so its focus event has already passed.
+    if (win.isFocused()) registry.focused(id)
+
     // Windows emits session-end, but not before-quit, during shutdown and logoff.
-    win.on("session-end", () => registry.setQuitting())
+    win.on("session-end", input.sessionEnding)
     win.on("closed", () => {
-      if (!registry.closed(id)) return
+      const removed = registry.closed(id, isQuitting(input.appState()))
+
+      if (getMainWindows().length === 0 && settingsWin && !settingsWin.isDestroyed()) settingsWin.close()
+
+      if (!removed) return
       runFork(
         Effect.gen(function* () {
           yield* Effect.try(() => storage.state.clear(windowDataFile(id)))
@@ -234,10 +271,86 @@ export const mainWindows = Effect.fn("Window.make")(function* () {
         ),
       )
     })
-    opened.forEach((listener) => listener(win))
+    opened.forEach((listener) => listener(win, id))
+    rendererOpened.forEach((listener) => listener(win, id))
   }
 
-  return { create, restore }
+  const openSettings = (url = "/settings") => {
+    const target = normalizeSettingsUrl(url)
+
+    if (settingsWin && !settingsWin.isDestroyed()) {
+      emitIpcEvent(settingsWin.webContents, new WindowNavigate({ url: target }))
+      focusWindow(settingsWin, app)
+
+      return settingsWin
+    }
+
+    const stateFile = path.join(app.getPath("userData"), windowStateFile(SETTINGS_WINDOW_ID))
+    const state = resolveWindowState(readWindowState(stateFile), { width: 980, height: 720 }, displays)
+    const appearance = windowAppearance(path, paths)
+
+    const win = new BrowserWindow({
+      x: state.x,
+      y: state.y,
+      width: state.width,
+      height: state.height,
+      minWidth: 420,
+      minHeight: 360,
+      show: false,
+      autoHideMenuBar: true,
+      ...appearance,
+      webPreferences: {
+        ...appearance.webPreferences,
+        additionalArguments: windowArguments(SETTINGS_WINDOW_ID, { kind: "settings", initialUrl: target }),
+      },
+    })
+
+    allowRendererPermissions(win)
+    wireNavigationPolicy(win, (external) => runFork(openExternalURL(external)))
+    wireRendererHeaders(win)
+    manageWindowState(win, stateFile, state, displays)
+
+    const reveal = createRevealDriver({
+      early: false,
+      show: (reason) => {
+        if (win.isDestroyed()) return
+        win.show()
+        runFork(
+          Effect.logInfo(
+            "settings window visible",
+            reason === "ready" ? { window: SETTINGS_WINDOW_ID } : { window: SETTINGS_WINDOW_ID, reason },
+          ),
+        )
+      },
+    })
+
+    revealDrivers.set(win, reveal)
+    settingsWin = win
+
+    wireWindowRecovery(win, SETTINGS_WINDOW_ID, {
+      relaunch: input.relaunch,
+      reveal: () => reveal.dispatch({ type: "recovery.requested" }),
+    })
+    win.on("session-end", input.sessionEnding)
+    rendererOpened.forEach((listener) => listener(win, SETTINGS_WINDOW_ID))
+    wireFullscreen(win)
+    wireFocus(win)
+    loadWindow(win, "index.html")
+    wireZoom(win)
+
+    const contentReady = () => reveal.dispatch({ type: "content.ready" })
+
+    win.once("ready-to-show", contentReady)
+
+    if (process.platform === "linux") win.webContents.once("did-finish-load", contentReady)
+    win.once("closed", () => {
+      if (settingsWin === win) settingsWin = undefined
+      reveal.dispatch({ type: "window.closed" })
+      revealDrivers.delete(win)
+    })
+
+    return win
+  }
+
+  return { create, restore, openSettings }
 })
-
-

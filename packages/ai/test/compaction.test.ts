@@ -1,6 +1,13 @@
 import { expect, test } from "bun:test"
 import { Effect, Schema } from "effect"
-import { CompactionPart, CompactionResponse, LLMEvent, LLMResponse, Message, ProviderID } from "../src/schema/index.js"
+import {
+  CompactionPart,
+  CompactionResponse,
+  StreamEvent,
+  LLMResponse,
+  Message,
+  ProviderID,
+} from "../src/schema/index.js"
 import { ai, LanguageModel } from "../src/effect.js"
 import { OpenAI, Anthropic } from "../src/providers.js"
 import { testEffect } from "./lib/effect.js"
@@ -47,19 +54,19 @@ test("compaction survives event assembly and message serialization without becom
     encrypted: "opaque",
   })
   const response = LLMResponse.fromEvents([
-    LLMEvent.textStart({ id: "before" }),
-    LLMEvent.textDelta({ id: "before", text: "Before" }),
-    LLMEvent.textEnd({ id: "before" }),
+    StreamEvent.textStart({ id: "before" }),
+    StreamEvent.textDelta({ id: "before", text: "Before" }),
+    StreamEvent.textEnd({ id: "before" }),
     part,
-    LLMEvent.textStart({ id: "after" }),
-    LLMEvent.textDelta({ id: "after", text: "After" }),
-    LLMEvent.textEnd({ id: "after" }),
-    LLMEvent.finish({ reason: { normalized: "stop" } }),
+    StreamEvent.textStart({ id: "after" }),
+    StreamEvent.textDelta({ id: "after", text: "After" }),
+    StreamEvent.textEnd({ id: "after" }),
+    StreamEvent.finish({ reason: "stop" }),
   ])!
   expect(response.message.content.map((part) => part.type)).toEqual(["text", "compaction", "text"])
   expect(response.text).toBe("BeforeAfter")
   expect(response.reasoning).toBe("")
-  expect(response.events.filter(LLMEvent.is.compaction)).toEqual([part])
+  expect(response.events.filter((event) => event.type === "compaction")).toEqual([part])
   const codec = Schema.fromJsonString(Message)
   expect(Schema.decodeSync(codec)(Schema.encodeSync(codec)(response.message))).toEqual(response.message)
 })
@@ -78,8 +85,7 @@ test("tagged content and event guards accept both checkpoint representations", (
     CompactionPart.make({ provider: ProviderID.make("anthropic"), text: "summary" }),
     CompactionPart.make({ provider: ProviderID.make("anthropic"), text: null }),
   ]) {
-    expect(LLMEvent.is.compaction(part)).toBe(true)
-    expect(LLMEvent.guards.compaction(part)).toBe(true)
+    expect(StreamEvent.guards.compaction(part)).toBe(true)
     const codec = Schema.fromJsonString(Message)
     const message = Message.assistant(part)
     expect(Schema.decodeSync(codec)(Schema.encodeSync(codec)(message))).toEqual(message)

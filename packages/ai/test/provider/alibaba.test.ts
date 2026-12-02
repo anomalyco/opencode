@@ -1,13 +1,15 @@
 import { expect, test } from "bun:test"
 import { ConfigProvider, Effect } from "effect"
 import { Headers } from "effect/http"
-import { ai, Auth, LLMClient, Message, ReasoningPart, ToolDefinition } from "../../src/effect.js"
+import { AI, ai, Message, ReasoningPart, ToolDefinition } from "../../src/effect.js"
+import { Auth } from "../../src/route.js"
 import { Alibaba } from "../../src/providers.js"
 import { compileRequest } from "../../src/route/client.js"
 import { Endpoint } from "../../src/route/endpoint.js"
 import { it } from "../lib/effect.js"
 import { dynamicResponse } from "../lib/http.js"
 import { sseEvents } from "../lib/sse.js"
+import { generateResponse } from "../lib/response.js"
 
 const tool = ToolDefinition.make({
   name: "lookup",
@@ -163,7 +165,8 @@ it.effect("Alibaba keeps native reasoning controls and future efforts on their s
           model: provider.chat("qwen3.7-plus"),
           prompt: "Hello",
           tools: [tool],
-          generation: { maxTokens: 1234, topK: 20 },
+          maxTokens: 1234,
+          topK: 20,
           providerOptions: {
             enableThinking,
             thinkingBudget: 512,
@@ -234,7 +237,7 @@ it.effect("Alibaba fits explicit thinking budgets to half the output limit", () 
         ai.request({
           model: provider.chat("qwen3.7-plus"),
           prompt: "hi",
-          ...(maxTokens === undefined ? {} : { generation: { maxTokens } }),
+          ...(maxTokens === undefined ? {} : { maxTokens }),
           providerOptions: { enableThinking: true, thinkingBudget: 131_071 },
         }),
       ).pipe(Effect.map((prepared) => prepared.body.thinking_budget))
@@ -242,7 +245,7 @@ it.effect("Alibaba fits explicit thinking budgets to half the output limit", () 
       ai.request({
         model: provider.messages("qwen3.7-plus"),
         prompt: "hi",
-        generation: { maxTokens: 32_000 },
+        maxTokens: 32_000,
         providerOptions: { thinking: { type: "enabled", budgetTokens: 131_071 } },
       }),
     )
@@ -277,10 +280,8 @@ it.effect("Alibaba preserves unsigned and signed Messages thinking without a bud
         messages: [
           Message.user("Hello"),
           Message.assistant([
-            ReasoningPart.make({ type: "reasoning", text: "unsigned" }),
-            ReasoningPart.make({
-              type: "reasoning",
-              text: "signed",
+            ReasoningPart.make("unsigned"),
+            ReasoningPart.make("signed", {
               providerMetadata: { alibaba: { signature: "opaque" } },
             }),
           ]),
@@ -303,7 +304,7 @@ it.effect("Alibaba preserves unsigned and signed Messages thinking without a bud
 )
 
 it.effect("Alibaba serializes Messages configuration, per-request controls, and final HTTP overlays", () =>
-  LLMClient.generate(
+  AI.generate(
     ai.request({
       model: Alibaba.configure({
         baseURL: "https://gateway.example/v1",
@@ -363,7 +364,7 @@ it.effect("Alibaba Responses lowers hosted tools and named selection using HTTP 
       mode: "required",
       tools: [{ type: "function", name: "lookup" }],
     })
-    const response = yield* LLMClient.generate(request, {
+    const response = yield* generateResponse(request, {
       webSocket: { execute: () => Effect.die("Unexpected WebSocket") },
     })
     expect(response.toolCalls).toMatchObject([

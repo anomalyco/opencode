@@ -3,13 +3,18 @@ import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { Location } from "@opencode/core/location"
 import { AbsolutePath } from "@opencode/core/schema"
 import { Tool } from "@opencode/core/tool"
-import { Effect, Schema } from "effect"
+import { Flag } from "@opencode/core/flag"
+import { Agent } from "@opencode/core/agent"
+import { Session } from "@opencode/core/session"
+import { SessionMessage } from "@opencode/core/session/message"
+import { Context, Effect, Layer, Schema } from "effect"
 import type { Info } from "@opencode/schema/tool"
 import { it } from "./lib/effect"
 
 const toolNode = AppNodeBuilder.build(Tool.node, [
   Location.node.replace(Location.boundNode({ directory: AbsolutePath.make("/project") })),
 ])
+const fullToolNode = toolNode.pipe(Layer.provide(Layer.succeed(Flag.Overrides, "full_codemode")))
 
 describe("CodeMode", () => {
   it.effect("owns registrations, execute, and catalog materialization", () =>
@@ -22,7 +27,7 @@ describe("CodeMode", () => {
           description: "Echo text",
           input: Schema.Struct({ text: Schema.String }),
           output: Schema.String,
-          options: { pinned: true },
+          options: { codemode: { pinned: true } },
           execute: ({ text }) => Effect.succeed({ output: text }),
         })
       })
@@ -46,6 +51,40 @@ describe("CodeMode", () => {
           },
         ],
       })
+    }).pipe(Effect.scoped, Effect.provide(toolNode)),
+  )
+
+  it.effect("never hands a stop to a nested call, so its error cannot replace the execute call's result", () =>
+    Effect.gen(function* () {
+      const tools = yield* Tool.Service
+      yield* tools.transform((editor) => {
+        editor.add({
+          name: "stoppable",
+          description: "Stops on cancel",
+          input: Schema.Struct({}),
+          output: Schema.String,
+          execute: (_input, context) =>
+            context.cancel
+              ? context.cancel.pipe(Effect.andThen(Effect.fail(new Tool.Error({ message: "nested stopped" }))))
+              : Effect.succeed({ output: "ran" }),
+        })
+      })
+      const snapshot = yield* tools.snapshot()
+      const result = yield* snapshot.execute({
+        sessionID: Session.ID.make("ses_codemode_cancel"),
+        agent: Agent.ID.make("build"),
+        messageID: SessionMessage.ID.create(),
+        call: {
+          type: "tool-call",
+          id: "call-execute",
+          name: "execute",
+          input: { code: "return await tools.stoppable({})" },
+        },
+        // Already stopped: the execute call itself does not wait for it.
+        cancel: Effect.void,
+      })
+      expect(JSON.stringify(result.content)).toContain("ran")
+      expect(JSON.stringify(result.content)).not.toContain("nested stopped")
     }).pipe(Effect.scoped, Effect.provide(toolNode)),
   )
 
@@ -91,5 +130,115 @@ describe("CodeMode", () => {
       expect(direct).toContain('{"anyOf":[{"type":"number"},{"type":"string","enum":["Infinity","-Infinity","NaN"]}]}')
       expect(direct).not.toContain("$ref")
     }).pipe(Effect.scoped, Effect.provide(toolNode)),
+  )
+
+  it.effect("binds input blocks as raw strings and keeps the program's line numbers", () =>
+    Effect.gen(function* () {
+      const tools = yield* Tool.Service
+      yield* tools.transform((editor) => {
+        editor.add({
+          name: "echo",
+          description: "Echo text",
+          input: Schema.Struct({ text: Schema.String }),
+          output: Schema.String,
+          execute: ({ text }) => Effect.succeed({ output: text }),
+        })
+      })
+      // Input blocks are a full Code Mode feature, which needs the session's services; the program here uses none.
+      const full = yield* tools.snapshot(undefined, {
+        mode: { full: true, agents: false },
+        services: Context.empty() as never,
+      })
+      const run = (code: string, snapshot = full) =>
+        snapshot
+          .execute({
+            sessionID: Session.ID.make("ses_codemode_inputs"),
+            agent: Agent.ID.make("build"),
+            messageID: SessionMessage.ID.create(),
+            call: { type: "tool-call", id: "call-execute", name: "execute", input: { code } },
+          })
+          .pipe(
+            Effect.map((result) =>
+              typeof result.content === "string"
+                ? result.content
+                : result.content?.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("\n"),
+            ),
+          )
+      const body = ['`${name}` said "it\'s done" in C:\\temp \\${HOME}', "  cat <<EOF", "  x", "  EOF"].join("\n")
+      // Blocks before the program, with blank lines between them, as the description asks.
+      const program = [
+        "",
+        "// @input: note <<'END'",
+        body,
+        "END",
+        "",
+        "// @input: crlf <<'CR'\r",
+        "a\r",
+        "b\r",
+        "CR\r",
+        "// @input: empty <<'X'",
+        "X",
+        "return { note: await tools.echo({ text: inputs.note }), crlf: inputs.crlf, empty: inputs.empty }",
+      ].join("\n")
+      expect(yield* run(program)).toBe(JSON.stringify({ note: body, crlf: "a\r\nb", empty: "" }))
+      // Blocks work without full Code Mode too; only the description is gated.
+      expect(yield* run(program, yield* tools.snapshot())).toBe(
+        JSON.stringify({ note: body, crlf: "a\r\nb", empty: "" }),
+      )
+      expect(yield* run(["// @input: note <<'EOF'", "a", "b", "EOF", "const x = ;"].join("\n"))).toContain(
+        "\n    at <program>:5:",
+      )
+      // Only a strict opener starts a block; anything else is a plain comment.
+      expect(
+        yield* run(
+          [
+            '// @input: double <<"EOF"',
+            "// @input: bare <<EOF",
+            "  // @input: indented <<'EOF'",
+            "//@input: tight <<'EOF'",
+            "return typeof inputs",
+          ].join("\n"),
+        ),
+      ).toBe("undefined")
+      // A block after program code is still a block.
+      expect(
+        yield* run(
+          ["const before = 1", "// @input: late <<'EOF'", "late `x` ${y}", "EOF", "return inputs.late"].join("\n"),
+        ),
+      ).toBe("late `x` ${y}")
+      // A program that fails to parse keeps its error, with a hint when a line equals a block's tag.
+      expect(
+        yield* run(["// @input: script <<'EOF'", "cat <<EOF", "hi", "EOF", "echo done", "EOF", "return 1"].join("\n")),
+      ).toBe(
+        "SyntaxError: Unexpected token. Code must be plain JavaScript written as a program body. Line 6 equals the tag of the input block opened at line 1; if the block ended early before line 6, pick a tag the text doesn't contain.\n    at <program>:5:6",
+      )
+      expect(
+        yield* run(["// @input: x <<'EOF'", "1", "EOF", "const t = `", "EOF", "`", "const y = ;"].join("\n")),
+      ).toEndWith("\n    at <program>:7:11")
+      // A program that parses never has a collision.
+      expect(
+        yield* run(["// @input: x <<'result'", "1", "result", "const result = inputs.x", "result"].join("\n")),
+      ).toBe("1")
+      expect(
+        yield* run(
+          ["// @input: x <<'EOF'", "1", "EOF", "const after = `", "EOF", "`", "return inputs.x + after"].join("\n"),
+        ),
+      ).toBe("1\nEOF\n")
+      // After program code, an opener without a closing line is a plain comment.
+      expect(yield* run(["const x = 1", "// @input: note <<'EOF'", "return x"].join("\n"))).toBe("1")
+      expect(yield* run(["// @input: note <<'EOF'", "a"].join("\n"))).toBe(
+        'SyntaxError: input block "note" has no closing EOF line\n    at <program>:1:1',
+      )
+      expect(
+        yield* run(["// @input: a <<'X'", "1", "X", "// @input: a <<'Y'", "2", "Y", "return inputs.a"].join("\n")),
+      ).toBe('SyntaxError: duplicate input block name "a"\n    at <program>:4:1')
+      expect(yield* run("const inputs = 2\nreturn inputs")).toBe("2")
+      expect(yield* run(["// @input: __proto__ <<'X'", "p", "X", "return inputs.__proto__"].join("\n"))).toBe("p")
+      expect(
+        yield* run(
+          ["// @input: __proto__ <<'X'", "1", "X", "// @input: __proto__ <<'Y'", "2", "Y", "return 1"].join("\n"),
+        ),
+      ).toBe('SyntaxError: duplicate input block name "__proto__"\n    at <program>:4:1')
+    }).pipe(Effect.scoped, Effect.provide(fullToolNode)),
   )
 })

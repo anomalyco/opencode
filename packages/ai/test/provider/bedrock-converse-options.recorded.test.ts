@@ -1,9 +1,9 @@
 import { describe, expect } from "bun:test"
 import { Effect } from "effect"
 import { ai } from "../../src/effect.js"
-import { LLMClient } from "../../src/route.js"
 import { AmazonBedrock } from "../../src/providers.js"
 import { recordedTests } from "../recorded-test.js"
+import { generateResponse } from "../lib/response.js"
 
 const RECORDING_REGION = process.env.BEDROCK_RECORDING_REGION ?? "us-east-1"
 
@@ -28,9 +28,8 @@ describe("Bedrock Converse options recorded", () => {
     { tags: ["reasoning"] },
     () =>
       Effect.gen(function* () {
-        const response = yield* LLMClient.generate(
+        const response = yield* generateResponse(
           ai.request({
-            id: "recorded_bedrock_options_claude",
             model: bedrock("us.anthropic.claude-sonnet-4-6", {
               effort: "high",
               thinking: { type: "adaptive", display: "summarized" },
@@ -39,11 +38,11 @@ describe("Bedrock Converse options recorded", () => {
             }),
             prompt: "How many primes are below 60? Reply with the number only.",
             cache: "none",
-            generation: { maxTokens: 4_000 },
+            maxTokens: 4_000,
           }),
         )
 
-        expect(response.finishReason?.normalized).toBe("stop")
+        expect(response.finish?.reason).toBe("stop")
         expect(response.reasoning.length).toBeGreaterThan(0)
         expect(response.text).toContain("17")
       }),
@@ -51,9 +50,8 @@ describe("Bedrock Converse options recorded", () => {
 
   recorded.effect.with("sends gpt-oss reasoning effort with the priority tier", { tags: ["reasoning"] }, () =>
     Effect.gen(function* () {
-      const response = yield* LLMClient.generate(
+      const response = yield* generateResponse(
         ai.request({
-          id: "recorded_bedrock_options_gpt_oss",
           model: bedrock("openai.gpt-oss-120b-1:0", {
             effort: "low",
             serviceTier: "priority",
@@ -61,11 +59,11 @@ describe("Bedrock Converse options recorded", () => {
           }),
           prompt: "What is 17*23? Reply with the number only.",
           cache: "none",
-          generation: { maxTokens: 1_000 },
+          maxTokens: 1_000,
         }),
       )
 
-      expect(response.finishReason?.normalized).toBe("stop")
+      expect(response.finish?.reason).toBe("stop")
       expect(response.reasoning.length).toBeGreaterThan(0)
       expect(response.text).toContain("391")
     }),
@@ -73,17 +71,16 @@ describe("Bedrock Converse options recorded", () => {
 
   recorded.effect.with("sends Nova 2 reasoning effort", { tags: ["reasoning"] }, () =>
     Effect.gen(function* () {
-      const response = yield* LLMClient.generate(
+      const response = yield* generateResponse(
         ai.request({
-          id: "recorded_bedrock_options_nova",
           model: bedrock("us.amazon.nova-2-lite-v1:0", { effort: "low" }),
           prompt: "What is 17*23? Reply with the number only.",
           cache: "none",
-          generation: { maxTokens: 1_000 },
+          maxTokens: 1_000,
         }),
       )
 
-      expect(response.finishReason?.normalized).toBe("stop")
+      expect(response.finish?.reason).toBe("stop")
       expect(response.reasoning.length).toBeGreaterThan(0)
       expect(response.text).toContain("391")
     }),
@@ -91,9 +88,8 @@ describe("Bedrock Converse options recorded", () => {
 
   recorded.effect("constrains Claude output to a JSON schema", () =>
     Effect.gen(function* () {
-      const response = yield* LLMClient.generate(
+      const response = yield* generateResponse(
         ai.request({
-          id: "recorded_bedrock_options_output_format",
           model: bedrock("us.anthropic.claude-sonnet-4-6", {
             outputFormat: {
               type: "json_schema",
@@ -108,11 +104,11 @@ describe("Bedrock Converse options recorded", () => {
           }),
           prompt: "What is 17*23?",
           cache: "none",
-          generation: { maxTokens: 200 },
+          maxTokens: 200,
         }),
       )
 
-      expect(response.finishReason?.normalized).toBe("stop")
+      expect(response.finish?.reason).toBe("stop")
       expect(JSON.parse(response.text)).toEqual({ product: 391 })
     }),
   )

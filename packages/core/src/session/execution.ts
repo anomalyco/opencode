@@ -2,17 +2,20 @@ export * as SessionExecution from "./execution.js"
 
 import { Cause, Context, Effect, Exit, Layer } from "effect"
 import { Bus } from "../bus.js"
+import { CodeModeJob } from "../codemode/job.js"
 import { Database } from "../database/database.js"
 import { Job } from "../job.js"
 import { Instance } from "../instance/service.js"
 import { makeGlobalNode } from "@opencode/util/effect/app-node"
 import { SessionEvent } from "./event.js"
+import { SessionInbox } from "./inbox.js"
+import { SubagentReport } from "./execution/subagent-report.js"
 import { SessionRunCoordinator } from "./run-coordinator.js"
 import { SessionRunner } from "./runner/index.js"
 import { SessionSchema } from "./schema.js"
 import { SessionStore } from "./store.js"
+import { SessionSynthetic } from "./synthetic.js"
 import { toSessionError } from "./to-session-error.js"
-import { SessionInbox } from "./inbox.js"
 
 export interface Interface {
   /** Snapshots active execution owned by this process. */
@@ -58,6 +61,8 @@ export const layer = Layer.effect(
     const instances = yield* Instance.Service
     const bus = yield* Bus.Service
     const jobs = yield* Job.Service
+    const inbox = yield* SessionInbox.Service
+    const scope = yield* Effect.scope
     const db = (yield* Database.Service).db
     const reportLifecycle = <A>(sessionID: SessionSchema.ID, effect: Effect.Effect<A>) =>
       effect.pipe(
@@ -78,21 +83,41 @@ export const layer = Layer.effect(
     const claimOnCommit = (sessionID: SessionSchema.ID) => ({
       commit: () => store.claim(sessionID),
     })
-    const releaseOnCommit = (sessionID: SessionSchema.ID) => ({
-      commit: () => store.release(sessionID),
+    // The report coordinator is built first so the run coordinator's hooks can use it, while its
+    // wake and draining dependencies bind late to the coordinator the hooks belong to.
+    const holder: {
+      coordinator?: SessionRunCoordinator.Coordinator<SessionSchema.ID, SessionRunner.RunError, InterruptReason>
+    } = {}
+    const wake = (sessionID: SessionSchema.ID) =>
+      Effect.suspend(() => (holder.coordinator ? holder.coordinator.wake(sessionID) : Effect.void))
+    const background = CodeModeJob.make(jobs, SessionSynthetic.make(store, inbox, wake), scope)
+    const subagentReport = SubagentReport.make({
+      store,
+      jobs,
+      inbox,
+      wake,
+      draining: Effect.suspend<ReadonlySet<SessionSchema.ID>, never, never>(() =>
+        holder.coordinator ? holder.coordinator.draining : Effect.succeed(new Set<SessionSchema.ID>()),
+      ),
     })
+    // Why a Session's execution is being interrupted, read from the coordinator once it exists.
+    let interruption: (sessionID: SessionSchema.ID) => InterruptReason | undefined = () => undefined
     const drain = Effect.fnUntraced(function* (
       sessionID: SessionSchema.ID,
-      force: boolean,
-      continuation?: SessionRunner.Continuation,
-      promotable: SessionInbox.Promotable = "input",
-      stepped = false,
+      at: SessionRunner.Position,
+      promotable: SessionInbox.Promotable,
     ): Effect.fn.Return<void, SessionRunner.RunError> {
       const session = yield* store.get(sessionID)
       if (!session) return yield* Effect.die(new Error(`Session not found: ${sessionID}`))
       const result = yield* SessionRunner.Service.use((runner) =>
-        runner.drain({ sessionID, force, continuation, promotable, stepped }),
+        runner.drain({
+          sessionID,
+          at,
+          promotable,
+          interruption: () => interruption(sessionID),
+        }),
       ).pipe(
+        Effect.provideServiceEffect(CodeModeJob.Current, background),
         instances.provide(session),
         Effect.tapCause((cause) =>
           Cause.hasInterruptsOnly(cause)
@@ -102,55 +127,70 @@ export const layer = Layer.effect(
       )
       return yield* SessionRunner.DrainResult.$match(result, {
         Complete: () => Effect.void,
-        Moved: (result) => drain(sessionID, false, result.continuation, promotable, result.stepped),
-        Reloaded: (result) => drain(sessionID, result.force, result.continuation, promotable, result.stepped),
+        Moved: (result) => drain(sessionID, result.at, promotable),
+        Reloaded: (result) => drain(sessionID, result.at, promotable),
       })
     })
     const coordinator = yield* SessionRunCoordinator.make<SessionSchema.ID, SessionRunner.RunError, InterruptReason>({
       started: (sessionID) =>
         reportLifecycle(
           sessionID,
-          bus.publish(SessionEvent.Execution.Started, { sessionID }, claimOnCommit(sessionID)),
+          Effect.gen(function* () {
+            // Bind before the started publication yields to SQLite so a cancel arriving during
+            // that window still matches this generation.
+            const before = yield* jobs.currentGeneration(sessionID)
+            const event = yield* bus.publish(SessionEvent.Execution.Started, { sessionID }, claimOnCommit(sessionID))
+            const bound = before?.running ? before : yield* jobs.currentGeneration(sessionID)
+            subagentReport.started(sessionID, {
+              startedSeq: event.durable.seq,
+              boundGeneration: bound?.running ? bound.generation : undefined,
+            })
+          }),
         ),
-      drain: (sessionID, force, promotable) => drain(sessionID, force, undefined, promotable),
+      drain: (sessionID, force, promotable) => drain(sessionID, { _tag: "Fresh", forced: force }, promotable),
       // One terminal observation per busy period, covering every coalesced drain.
       settled: (sessionID, exit, reason) =>
         reportLifecycle(
           sessionID,
           Effect.gen(function* () {
             const outcome = terminal(exit, reason)
-            if (outcome.type === "succeeded") {
-              yield* bus.publish(SessionEvent.Execution.Succeeded, { sessionID }, releaseOnCommit(sessionID))
+            if (outcome.type === "interrupted" && outcome.reason === "shutdown") {
+              subagentReport.clear(sessionID)
+              // Shutdown keeps the claim and the running Job row for restart continuity.
+              yield* bus.publish(SessionEvent.Execution.Interrupted, { sessionID, reason: "shutdown" })
               return
             }
-            if (outcome.type === "interrupted") {
-              // Deliberate stops release the claim; shutdown keeps it for restart continuity.
-              if (outcome.reason !== "shutdown") yield* jobs.cancel(sessionID)
-              yield* bus.publish(
-                SessionEvent.Execution.Interrupted,
-                { sessionID, reason: outcome.reason },
-                outcome.reason === "shutdown" ? undefined : releaseOnCommit(sessionID),
-              )
-              return
-            }
-            yield* bus.publish(
-              SessionEvent.Execution.Failed,
-              {
-                sessionID,
-                error: outcome.error,
-              },
-              releaseOnCommit(sessionID),
+            // Claim the Job generation before cancelling it so the settlement commit owns its outbox row.
+            const settlement = yield* subagentReport.prepare(sessionID, outcome)
+            if (outcome.type === "interrupted") yield* jobs.cancel(sessionID)
+            yield* publishTerminal(bus, sessionID, outcome, settlement.commit)
+            // Post-commit delivery is best effort: a retained outbox marker is recovered on the
+            // next restart, and a delivery defect must not fail the settled hook.
+            yield* settlement.deliver.pipe(
+              Effect.ignoreCause({ log: "Error", message: "Subagent report delivery failed" }),
             )
           }),
         ),
     })
+    holder.coordinator = coordinator
 
+    interruption = coordinator.interruption
     return Service.of({
       active: coordinator.active,
       isActive: coordinator.isActive,
       interrupt: (sessionID, options) =>
         Effect.gen(function* () {
-          const interrupted = yield* coordinator.interrupt(sessionID, "user")
+          // The user stops pending doorbells along with the current execution. Serialize
+          // their retirement with report acknowledgement; later notices get fresh wakes.
+          const interrupted = yield* db
+            .transaction(() =>
+              Effect.gen(function* () {
+                if (!(yield* coordinator.isActive(sessionID)) || coordinator.interruption(sessionID)) return false
+                yield* SessionInbox.retireWakes(db, sessionID)
+                return yield* coordinator.interrupt(sessionID, "user")
+              }),
+            )
+            .pipe(Effect.orDie)
           if (!options?.resume) return interrupted
           // Resume steering input and between-turn control work from the interrupted
           // intent. Queued next-turn prompts stay parked: a steer-scoped drain never
@@ -160,10 +200,8 @@ export const layer = Layer.effect(
           // Reading the inbox concurrently with the dying drain is safe: delivery consumes
           // rows inside uninterruptible publications, so a steer row is either still
           // promotable here or was fully delivered and needs no resumption.
-          const next = yield* SessionInbox.nextPromotable(db, sessionID, "input")
-          if (next === undefined) return interrupted
-          if (next.delivery === "steer" || next.type === "compaction" || next.type === "move")
-            yield* coordinator.wake(sessionID, "steer")
+          const next = yield* SessionInbox.boundary(db, sessionID, "control")
+          if (next._tag === "Control" || next._tag === "Promote") yield* coordinator.wake(sessionID, "steer")
           return interrupted
         }),
       resume: coordinator.run,
@@ -173,10 +211,24 @@ export const layer = Layer.effect(
   }),
 )
 
+/** Publishes the terminal event with the settlement's atomic commit. */
+function publishTerminal(
+  bus: Bus.Interface,
+  sessionID: SessionSchema.ID,
+  outcome: ReturnType<typeof terminal>,
+  commit: (seq: number) => Effect.Effect<void>,
+) {
+  if (outcome.type === "succeeded") return bus.publish(SessionEvent.Execution.Succeeded, { sessionID }, { commit })
+  if (outcome.type === "interrupted") {
+    return bus.publish(SessionEvent.Execution.Interrupted, { sessionID, reason: outcome.reason }, { commit })
+  }
+  return bus.publish(SessionEvent.Execution.Failed, { sessionID, error: outcome.error }, { commit })
+}
+
 export const node = makeGlobalNode({
   service: Service,
   layer,
-  deps: [SessionStore.node, Instance.node, Bus.node, Database.node, Job.node],
+  deps: [SessionStore.node, Instance.node, Bus.node, Database.node, Job.node, SessionInbox.node],
 })
 
 /** Low-level compatibility layer for callers that only need durable Session recording. */

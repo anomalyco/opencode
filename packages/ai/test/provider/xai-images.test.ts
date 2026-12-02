@@ -1,7 +1,7 @@
 import { describe, expect } from "bun:test"
 import { Effect, Layer } from "effect"
 import { Headers, HttpClientRequest } from "effect/http"
-import { ai, ImageClient } from "../../src/effect.js"
+import { AI, ai } from "../../src/effect.js"
 import { XAI } from "../../src/providers.js"
 import { Auth } from "../../src/route.js"
 import { it } from "../lib/effect.js"
@@ -14,7 +14,7 @@ describe("xAI Images", () => {
         model: XAI.configure({
           apiKey: "test",
           baseURL: "https://api.xai.test/v1",
-          http: { body: { configured: true }, headers: { "x-default": "yes" } },
+          http: { headers: { "x-default": "yes" }, body: { configured: true } },
         }).image("grok-imagine-image"),
         prompt: "A robot tending a rooftop garden",
         n: 2,
@@ -26,23 +26,19 @@ describe("xAI Images", () => {
           response_format: "b64_json",
           future_option: true,
         },
-        http: {
-          body: { future_option: "http" },
-          headers: { "x-request": "yes" },
-          query: { trace: "1" },
-        },
+        http: { headers: { "x-request": "yes" }, body: { future_option: "http" }, query: { trace: "1" } },
       })
 
       expect(response.images).toHaveLength(2)
-      expect(response.image.mediaType).toBe("image/jpeg")
-      expect(yield* response.image.bytes()).toEqual(Uint8Array.from([1, 2, 3]))
+      expect(response.images[0].mediaType).toBe("image/jpeg")
+      expect(yield* response.images[0].bytes()).toEqual(Uint8Array.from([1, 2, 3]))
       expect(response.images[1].mediaType).toBe("application/octet-stream")
       expect(response.images[1].source).toEqual({ type: "url", url: "https://api.xai.test/image.jpg" })
       expect(response.usage).toBeUndefined()
       expect(response.providerMetadata).toEqual({ xai: { usage: { num_images: 2 } } })
     }).pipe(
       Effect.provide(
-        ImageClient.layer.pipe(
+        AI.layer.pipe(
           Layer.provideMerge(
             dynamicResponse((input) =>
               Effect.gen(function* () {
@@ -92,7 +88,7 @@ describe("xAI Images", () => {
       })
       .pipe(
         Effect.provide(
-          ImageClient.layer.pipe(
+          AI.layer.pipe(
             Layer.provide(
               dynamicResponse((input) =>
                 Effect.gen(function* () {

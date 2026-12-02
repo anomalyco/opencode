@@ -8,15 +8,17 @@ import { HttpTransport } from "../route/transport/index.js"
 import {
   AIError,
   InvalidProviderOutputError,
-  LLMEvent,
+  StreamEvent,
   ProviderInternalError,
   UnknownProviderError,
   Usage,
-  type FinishReasonDetails,
+  type FinishDetails,
   type LLMRequest,
   type MediaPart,
   type ToolCallPart,
   type ToolDefinition,
+  type ToolMessage,
+  type UserMessage,
 } from "../schema/index.js"
 import { classifyProviderFailure } from "../provider-error.js"
 import { JsonObject, optionalArray, optionalNull, ProviderShared } from "./shared.js"
@@ -227,7 +229,7 @@ const lowerMedia = Effect.fnUntraced(function* (part: MediaPart) {
   return yield* ProviderShared.invalidRequest(`Mistral Chat does not support media type ${part.media.mediaType}`)
 })
 
-const lowerUser = Effect.fnUntraced(function* (message: LLMRequest["messages"][number]) {
+const lowerUser = Effect.fnUntraced(function* (message: UserMessage) {
   const content: MistralUserContent[] = []
   for (const part of message.content) {
     if (part.type === "text") {
@@ -238,7 +240,6 @@ const lowerUser = Effect.fnUntraced(function* (message: LLMRequest["messages"][n
       content.push(yield* lowerMedia(part))
       continue
     }
-    return yield* ProviderShared.unsupportedContent("Mistral Chat", "user", ["text", "media"])
   }
   if (content.every((part) => part.type === "text"))
     return { role: "user" as const, content: content.map((part) => part.text).join("") }
@@ -285,14 +286,9 @@ const lowerAssistant = Effect.fnUntraced(function* (
   }
 })
 
-const lowerToolResults = Effect.fnUntraced(function* (
-  message: LLMRequest["messages"][number],
-  normalizeID: (id: string) => string,
-) {
+const lowerToolResults = Effect.fnUntraced(function* (message: ToolMessage, normalizeID: (id: string) => string) {
   const output: MistralMessage[] = []
   for (const part of message.content) {
-    if (part.type !== "tool-result")
-      return yield* ProviderShared.unsupportedContent("Mistral Chat", "tool", ["tool-result"])
     if (part.result.type !== "content") {
       output.push({
         role: "tool",
@@ -373,6 +369,7 @@ const lowerTool = (tool: ToolDefinition): MistralTool => ({
   function: { name: tool.name, description: tool.description, parameters: tool.inputSchema, strict: false },
 })
 
+/** Expects tool namespaces already flattened, as `protocol.body.from` passes it; otherwise run `ProviderShared.flattenRequest` first. */
 export const fromRequest = Effect.fn("MistralChat.fromRequest")(function* (request: LLMRequest) {
   const options = yield* ProviderShared.validateWith(Schema.decodeUnknownEffect(MistralOptions))(
     request.providerOptions ?? {},
@@ -382,29 +379,28 @@ export const fromRequest = Effect.fn("MistralChat.fromRequest")(function* (reque
       "Mistral Chat reasoningEffort and promptMode provider options are mutually exclusive",
     )
   const toolChoice = request.toolChoice
-    ? yield* ProviderShared.matchToolChoice("Mistral Chat", request.toolChoice, {
+    ? ProviderShared.matchToolChoice(request.toolChoice, {
         auto: () => "auto" as const,
         none: () => "none" as const,
         required: () => "any" as const,
         tool: (name) => ({ type: "function" as const, function: { name } }),
       })
     : undefined
-  const flattened = ProviderShared.flattenToolRequest(request)
   return {
     model: request.model.id,
-    messages: yield* lowerMessages(flattened.request),
-    tools: flattened.tools.length > 0 ? flattened.tools.map(lowerTool) : undefined,
+    messages: yield* lowerMessages(request),
+    tools: request.tools.length > 0 ? ProviderShared.flattenTools(request.tools).map(lowerTool) : undefined,
     tool_choice: toolChoice,
     stream: true as const,
-    max_tokens: request.generation?.maxTokens,
-    random_seed: request.generation?.seed,
-    temperature: request.generation?.temperature,
-    top_p: request.generation?.topP,
-    frequency_penalty: request.generation?.frequencyPenalty,
-    presence_penalty: request.generation?.presencePenalty,
-    stop: request.generation?.stop,
+    max_tokens: request.maxTokens,
+    random_seed: request.seed,
+    temperature: request.temperature,
+    top_p: request.topP,
+    frequency_penalty: request.frequencyPenalty,
+    presence_penalty: request.presencePenalty,
+    stop: request.stop,
     prompt_cache_key: ProviderShared.sendsPromptCacheKey(request)
-      ? (options.promptCacheKey ?? request.promptCacheKey)
+      ? (options.promptCacheKey ?? request.affinity)
       : undefined,
     safe_prompt: options.safePrompt,
     document_image_limit: options.documentImageLimit,
@@ -435,14 +431,14 @@ export interface ParserState {
   readonly pendingTools: Partial<Record<ToolKey, PendingTool>>
   readonly toolIDs: ReadonlyMap<string, string>
   readonly usedToolIDs: ReadonlySet<string>
-  readonly completedTools: ReadonlyArray<LLMEvent>
+  readonly completedTools: ReadonlyArray<StreamEvent>
   readonly latestToolKey?: ToolKey
   readonly generatedTools: number
   readonly lifecycle: Lifecycle.State
   readonly active?: ActiveContent
   readonly nextContent: number
   readonly usage?: Usage
-  readonly finishReason?: FinishReasonDetails
+  readonly finish?: FinishDetails
 }
 
 const mapUsage = (usage: MistralEvent["usage"]): Usage | undefined => {
@@ -495,7 +491,7 @@ const thinkingText = (thinking: ReadonlyArray<MistralThinkingUnit>) =>
 
 const thinkingMetadata = (thinking: MistralThinkingContent) => ({ mistral: { thinking } })
 
-const closeActive = (state: ParserState, events: LLMEvent[]) => {
+const closeActive = (state: ParserState, events: StreamEvent[]) => {
   if (!state.active) return state
   const lifecycle =
     state.active.type === "text"
@@ -510,7 +506,7 @@ const closeActive = (state: ParserState, events: LLMEvent[]) => {
   return { ...state, lifecycle, active: undefined }
 }
 
-const appendText = (state: ParserState, events: LLMEvent[], text: string) => {
+const appendText = (state: ParserState, events: StreamEvent[], text: string) => {
   if (text.length === 0) return state
   const current = state.active?.type === "text" ? state : closeActive(state, events)
   const active = current.active ?? { type: "text" as const, id: `text-${current.nextContent}` }
@@ -522,7 +518,7 @@ const appendText = (state: ParserState, events: LLMEvent[], text: string) => {
   }
 }
 
-const appendThinking = (state: ParserState, events: LLMEvent[], part: MistralOutputContent) => {
+const appendThinking = (state: ParserState, events: StreamEvent[], part: MistralOutputContent) => {
   const current = state.active?.type === "reasoning" ? state : closeActive(state, events)
   const units = thinkingUnits(part.thinking)
   const active = current.active ?? { type: "reasoning" as const, id: `reasoning-${current.nextContent}` }
@@ -549,7 +545,7 @@ const appendThinking = (state: ParserState, events: LLMEvent[], part: MistralOut
 
 const appendContent = (
   state: ParserState,
-  events: LLMEvent[],
+  events: StreamEvent[],
   content: string | ReadonlyArray<MistralOutputContent>,
 ) => {
   if (typeof content === "string") return appendText(state, events, content)
@@ -586,7 +582,7 @@ const toolText = (tool: MistralToolDelta) => {
 
 const appendTools = Effect.fnUntraced(function* (
   initial: ParserState,
-  events: LLMEvent[],
+  events: StreamEvent[],
   deltas: ReadonlyArray<MistralToolDelta>,
 ) {
   if (deltas.length === 0) return initial
@@ -626,7 +622,7 @@ const appendTools = Effect.fnUntraced(function* (
       "Mistral Chat tool call delta is missing a name",
     )
     if (ToolStream.isError(result)) return yield* result
-    if (result.events.length > 0) state = { ...state, lifecycle: Lifecycle.stepStart(state.lifecycle, events) }
+    if (result.events.length > 0) state = { ...state, lifecycle: Lifecycle.start(state.lifecycle) }
     events.push(...result.events)
     const pendingTools = { ...state.pendingTools }
     delete pendingTools[key]
@@ -661,9 +657,9 @@ const step = Effect.fnUntraced(function* (state: ParserState, event: MistralEven
       }),
     })
   }
-  const events: LLMEvent[] = []
+  const events: StreamEvent[] = []
   const usage = mapUsage(event.usage) ?? state.usage
-  if (state.finishReason) {
+  if (state.finish) {
     if (hasLateContent(event))
       return yield* ProviderShared.eventError(
         ADAPTER,
@@ -677,21 +673,20 @@ const step = Effect.fnUntraced(function* (state: ParserState, event: MistralEven
   const withTools = yield* appendTools(withContent, events, choice?.delta?.tool_calls ?? [])
   if (!choice?.finish_reason) return [{ ...withTools, usage }, events] as const
 
-  const finishReason = {
-    normalized: mapFinishReason(choice.finish_reason),
+  const finish = {
+    reason: mapFinishReason(choice.finish_reason),
     raw: choice.finish_reason,
   }
-  if (finishReason.normalized === "error") {
+  if (finish.reason === "error") {
     const details = {
-      message: `Mistral Chat stopped with ${finishReason.raw}`,
+      message: `Mistral Chat stopped with ${finish.raw}`,
       body: ProviderShared.encodeJson(event),
     }
     return yield* new AIError({
-      reason:
-        finishReason.raw === "network_error" ? new ProviderInternalError(details) : new UnknownProviderError(details),
+      reason: finish.raw === "network_error" ? new ProviderInternalError(details) : new UnknownProviderError(details),
     })
   }
-  const incomplete = finishReason.normalized === "length" || finishReason.normalized === "content-filter"
+  const incomplete = finish.reason === "length" || finish.reason === "content-filter"
   if (!incomplete && Object.keys(withTools.pendingTools).length > 0)
     return yield* ProviderShared.eventError(
       ADAPTER,
@@ -708,14 +703,14 @@ const step = Effect.fnUntraced(function* (state: ParserState, event: MistralEven
       tools: finished?.tools ?? withTools.tools,
       completedTools: finished?.events ?? withTools.completedTools,
       usage,
-      finishReason,
+      finish,
     },
     events,
   ] as const
 })
 
 const finishEvents = Effect.fnUntraced(function* (state: ParserState) {
-  if (!state.finishReason)
+  if (!state.finish)
     return yield* new AIError({
       reason: new InvalidProviderOutputError({
         message: "Mistral Chat stream ended without finish_reason",
@@ -723,15 +718,15 @@ const finishEvents = Effect.fnUntraced(function* (state: ParserState) {
         route: ADAPTER,
       }),
     })
-  const events: LLMEvent[] = []
+  const events: StreamEvent[] = []
   const closed = closeActive(state, events)
-  const lifecycle = closed.completedTools.length > 0 ? Lifecycle.stepStart(closed.lifecycle, events) : closed.lifecycle
+  const lifecycle = closed.completedTools.length > 0 ? Lifecycle.start(closed.lifecycle) : closed.lifecycle
   events.push(...closed.completedTools)
   const reason =
-    state.finishReason.normalized === "stop" && closed.completedTools.some(LLMEvent.is.toolCall)
-      ? { ...state.finishReason, normalized: "tool-calls" as const }
-      : state.finishReason
-  Lifecycle.finish(lifecycle, events, { reason, usage: closed.usage })
+    state.finish.reason === "stop" && closed.completedTools.some((event) => event.type === "tool-call")
+      ? "tool-calls"
+      : state.finish.reason
+  Lifecycle.finish(lifecycle, events, { ...state.finish, reason, usage: closed.usage })
   return events
 })
 

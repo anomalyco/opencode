@@ -1,7 +1,9 @@
 export * as AISDK from "./aisdk.js"
 
 import { makeLocationNode } from "@opencode/util/effect/app-node"
+import { httpFetch } from "@opencode/util/effect/app-node-platform"
 import { APICallError } from "@ai-sdk/provider"
+import { ClientTls } from "#client-tls"
 import type {
   JSONSchema7,
   JSONValue,
@@ -17,7 +19,7 @@ import type {
 } from "@ai-sdk/provider"
 import {
   FinishReason,
-  LLMEvent,
+  StreamEvent,
   AIError,
   LanguageModel,
   ProviderID,
@@ -28,13 +30,14 @@ import {
   type LLMRequest,
   type Media,
   type ToolDefinition,
+  type ToolMessage,
   type UsageInput,
 } from "@opencode/ai/effect"
 import { Auth, Endpoint, ProviderShared, RequestExecutor, type AnyRoute, type HttpMiddleware } from "@opencode/ai/route"
 import { isRecord } from "@opencode/util/record"
 import { Cause, Context, Effect, Layer, Option, Schema, Scope, Stream, Struct } from "effect"
 import { makeParser } from "effect/encoding/Sse"
-import { HttpClientRequest, HttpClientResponse } from "effect/http"
+import { FetchHttpClient, HttpClientRequest, HttpClientResponse } from "effect/http"
 import { AsyncLocalStorage } from "node:async_hooks"
 import type { ID, RuntimeInfo } from "./model.js"
 import { Provider } from "./provider.js"
@@ -119,7 +122,8 @@ function wrapSSE(res: Response, ms: number, ctl: AbortController) {
   })
 }
 
-function prepareOptions(model: RuntimeInfo, pkg: string) {
+// `outbound` sends requests for providers whose settings name no `fetch` of their own.
+function prepareOptions(model: RuntimeInfo, pkg: string, outbound: Fetch) {
   const projected = mapBodyToProviderOptions(model, pkg)
   const settings = model.settings ?? {}
   const options: Record<string, unknown> = {
@@ -130,7 +134,8 @@ function prepareOptions(model: RuntimeInfo, pkg: string) {
   }
 
   const customFetch = settings.fetch
-  const timeouts = Provider.timeouts(settings)
+  const timeouts = Provider.timeouts(settings, model.family)
+  const tls = Provider.tls(settings)
   options.fetch = async (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
     const opts = { ...(init ?? {}) }
     // A plain AbortSignal.timeout would keep running into the body stream, so the header limit uses
@@ -157,7 +162,12 @@ function prepareOptions(model: RuntimeInfo, pkg: string) {
       }
     }
 
-    const send: Fetch = isFetch(customFetch) ? customFetch : fetch
+    const https = String(input instanceof Request ? input.url : input).startsWith("https:")
+    const certified = tls && https ? ClientTls.sender(tls) : undefined
+    if (tls && https && !certified) throw new Error("Client certificates aren't supported on this runtime")
+    // A followed redirect keeps the TLS options, so it would present the client certificate to another host.
+    if (certified) Object.assign(opts, certified.init, { redirect: "error" })
+    const send: Fetch = certified ? certified.fetch : isFetch(customFetch) ? customFetch : outbound
     const middleware = httpMiddleware.getStore()
     const res = await (
       middleware
@@ -254,6 +264,7 @@ export class Service extends Context.Service<Service, Interface>()("@opencode/AI
 export const locationLayer = Layer.effect(
   Service,
   Effect.gen(function* () {
+    const outbound = yield* FetchHttpClient.Fetch
     let sdkHooks: ((event: SDKEvent) => Effect.Effect<void> | void)[] = []
     let languageHooks: ((event: LanguageEvent) => Effect.Effect<void> | void)[] = []
     const languages = new Map<string, LanguageModelV3>()
@@ -332,7 +343,7 @@ export const locationLayer = Layer.effect(
           })
 
         const packageName = Provider.packageName(model.package)
-        const options = prepareOptions(model, packageName)
+        const options = prepareOptions(model, packageName, outbound)
         const sdkKey = cacheKey({
           providerID: model.providerID,
           canonical: model.canonical,
@@ -385,15 +396,8 @@ function modelFromLanguage(info: RuntimeInfo, language: LanguageModelV3) {
       prepare: (input) => Effect.succeed(input.body),
       execute: () => Effect.succeed({ frames: Stream.empty }),
     },
-    defaults: {
-      headers: info.headers,
-      http:
-        projected.body === undefined && info.headers === undefined
-          ? undefined
-          : {
-              body: projected.body === undefined ? undefined : { ...projected.body },
-              headers: info.headers,
-            },
+    options: {
+      http: { headers: info.headers, body: projected.body === undefined ? undefined : { ...projected.body } },
       providerOptions: projected.settings,
     },
     body: {
@@ -440,7 +444,6 @@ function providerOptionKey(packageName: string | undefined, providerID: Provider
   if (packageName === "@ai-sdk/amazon-bedrock") return "bedrock"
   if (packageName === "@ai-sdk/amazon-bedrock/mantle") return "openai"
   if (packageName === "@ai-sdk/azure") return "azure"
-  if (packageName === "@ai-sdk/github-copilot") return "copilot"
   if (packageName === "@jerome-benoit/sap-ai-provider-v2") return "sap-ai"
   if (packageName === "@ai-sdk/openai-compatible") return providerID.split(".")[0]
   if (packageName === "@openrouter/ai-sdk-provider") return "openrouter"
@@ -484,19 +487,19 @@ function callOptions(
   modelID: ID,
   optionKey: string,
 ): LanguageModelV3CallOptions {
-  const flattened = ProviderShared.flattenToolRequest(request)
+  const flat = ProviderShared.flattenRequest(request)
   return {
-    prompt: prompt(flattened.request),
-    maxOutputTokens: request.generation?.maxTokens,
-    temperature: request.generation?.temperature,
-    stopSequences: request.generation?.stop === undefined ? undefined : [...request.generation.stop],
-    topP: request.generation?.topP,
-    topK: request.generation?.topK,
-    presencePenalty: request.generation?.presencePenalty,
-    frequencyPenalty: request.generation?.frequencyPenalty,
-    seed: request.generation?.seed,
-    tools: flattened.tools.map(tool),
-    toolChoice: toolChoice(request.toolChoice),
+    prompt: prompt(flat),
+    maxOutputTokens: request.maxTokens,
+    temperature: request.temperature,
+    stopSequences: request.stop === undefined ? undefined : [...request.stop],
+    topP: request.topP,
+    topK: request.topK,
+    presencePenalty: request.presencePenalty,
+    frequencyPenalty: request.frequencyPenalty,
+    seed: request.seed,
+    tools: ProviderShared.flattenTools(flat.tools).map(tool),
+    toolChoice: toolChoice(flat.toolChoice),
     headers: request.http?.headers,
     providerOptions: requestProviderOptions(request.providerOptions, packageName, modelID, optionKey),
   }
@@ -509,7 +512,7 @@ function prompt(request: LLMRequest): LanguageModelV3Prompt {
     .join("\n\n")
   const pending: UserContent = []
   const messages = request.messages.flatMap((input, index) => {
-    if (input.role !== "tool") return message(input.role, input.content)
+    if (input.role !== "tool") return message(input)
     const lowered = toolMessage(input)
     pending.push(...lowered.media)
     if (request.messages[index + 1]?.role === "tool" || pending.length === 0) return lowered.messages
@@ -527,11 +530,8 @@ function prompt(request: LLMRequest): LanguageModelV3Prompt {
   return [{ role: "system", content: system }, ...messages]
 }
 
-function message(
-  role: Exclude<LLMRequest["messages"][number]["role"], "tool">,
-  content: LLMRequest["messages"][number]["content"],
-): LanguageModelV3Message[] {
-  switch (role) {
+function message(input: Exclude<LLMRequest["messages"][number], ToolMessage>): LanguageModelV3Message[] {
+  switch (input.role) {
     case "system":
       // The initial privileged prompt lives in `request.system` and is prepended above. A system message here is a
       // chronological instruction update, but opaque AI SDK providers do not uniformly allow the system role after
@@ -542,19 +542,19 @@ function message(
           content: [
             {
               type: "text",
-              text: ProviderShared.wrapSystemUpdate(content.filter((part) => part.type === "text")),
+              text: ProviderShared.wrapSystemUpdate(input.content.filter((part) => part.type === "text")),
             },
           ],
         },
       ]
     case "user":
-      return [{ role: "user", content: content.flatMap(userPart) }]
+      return [{ role: "user", content: input.content.flatMap(userPart) }]
     case "assistant":
-      return [{ role: "assistant", content: content.flatMap(assistantPart) }]
+      return [{ role: "assistant", content: input.content.flatMap(assistantPart) }]
   }
 }
 
-function toolMessage(input: LLMRequest["messages"][number]) {
+function toolMessage(input: ToolMessage) {
   const media: UserContent = []
   const content = input.content.flatMap((part) => {
     if (part.type !== "tool-result" || part.result.type !== "content") return toolResultPart(part)
@@ -687,7 +687,7 @@ function tool(input: ToolDefinition): LanguageModelV3FunctionTool {
 
 function toolChoice(input: LLMRequest["toolChoice"]): LanguageModelV3ToolChoice | undefined {
   if (!input) return undefined
-  if (input.type === "tool") return input.name === undefined ? undefined : { type: "tool", toolName: input.name }
+  if (input.type === "tool") return { type: "tool", toolName: input.name }
   return { type: input.type }
 }
 
@@ -710,26 +710,23 @@ function metadataProviderOptions(input: ProviderMetadata | undefined): SharedV3P
 }
 
 function streamLanguage(language: LanguageModelV3, options: LanguageModelV3CallOptions, http?: HttpMiddleware) {
-  const state: StreamState = { step: 0, toolNames: {}, open: {} }
-  return Stream.concat(
-    Stream.make(LLMEvent.stepStart({ index: state.step })),
-    Stream.unwrap(
-      Effect.gen(function* () {
-        const context = yield* Effect.context<never>()
-        return yield* Effect.tryPromise({
-          try: () =>
-            http ? httpMiddleware.run({ http, context }, () => language.doStream(options)) : language.doStream(options),
-          catch: (error) => llmError(error, "request"),
-        })
-      }).pipe(
-        Effect.map((result) =>
-          Stream.fromReadableStream({
-            evaluate: () => result.stream,
-            onError: (error) => llmError(error, "read"),
-          }).pipe(
-            Stream.mapEffect((event) => streamPartEvents(state, event)),
-            Stream.flatMap((events) => Stream.fromIterable(events)),
-          ),
+  const state: StreamState = { toolNames: {}, open: {} }
+  return Stream.unwrap(
+    Effect.gen(function* () {
+      const context = yield* Effect.context<never>()
+      return yield* Effect.tryPromise({
+        try: () =>
+          http ? httpMiddleware.run({ http, context }, () => language.doStream(options)) : language.doStream(options),
+        catch: (error) => llmError(error, "request"),
+      })
+    }).pipe(
+      Effect.map((result) =>
+        Stream.fromReadableStream({
+          evaluate: () => result.stream,
+          onError: (error) => llmError(error, "read"),
+        }).pipe(
+          Stream.mapEffect((event) => streamPartEvents(state, event)),
+          Stream.flatMap((events) => Stream.fromIterable(events)),
         ),
       ),
     ),
@@ -739,7 +736,6 @@ function streamLanguage(language: LanguageModelV3, options: LanguageModelV3CallO
 type Fragment = "text" | "reasoning"
 
 type StreamState = {
-  step: number
   toolNames: Record<string, string>
   open: Partial<Record<Fragment, string>>
 }
@@ -747,7 +743,7 @@ type StreamState = {
 function streamPartEvents(
   state: StreamState,
   event: LanguageModelV3StreamPart,
-): Effect.Effect<ReadonlyArray<LLMEvent>, AIError> {
+): Effect.Effect<ReadonlyArray<StreamEvent>, AIError> {
   switch (event.type) {
     case "stream-start":
     case "response-metadata":
@@ -761,7 +757,7 @@ function streamPartEvents(
     case "text-delta":
       return Effect.succeed([
         ...openFragment(state, "text", event.id),
-        LLMEvent.textDelta({
+        StreamEvent.textDelta({
           id: event.id,
           text: event.delta,
           providerMetadata: providerMetadata(event.providerMetadata),
@@ -774,7 +770,7 @@ function streamPartEvents(
     case "reasoning-delta":
       return Effect.succeed([
         ...openFragment(state, "reasoning", event.id),
-        LLMEvent.reasoningDelta({
+        StreamEvent.reasoningDelta({
           id: event.id,
           text: event.delta,
           providerMetadata: providerMetadata(event.providerMetadata),
@@ -785,7 +781,7 @@ function streamPartEvents(
     case "tool-input-start":
       state.toolNames[event.id] = event.toolName
       return Effect.succeed([
-        LLMEvent.toolInputStart({
+        StreamEvent.toolInputStart({
           id: event.id,
           name: event.toolName,
           providerExecuted: event.providerExecuted,
@@ -794,11 +790,11 @@ function streamPartEvents(
       ])
     case "tool-input-delta":
       return Effect.succeed([
-        LLMEvent.toolInputDelta({ id: event.id, name: state.toolNames[event.id] ?? "unknown", text: event.delta }),
+        StreamEvent.toolInputDelta({ id: event.id, name: state.toolNames[event.id] ?? "unknown", text: event.delta }),
       ])
     case "tool-input-end":
       return Effect.succeed([
-        LLMEvent.toolInputEnd({
+        StreamEvent.toolInputEnd({
           id: event.id,
           name: state.toolNames[event.id] ?? "unknown",
           providerMetadata: providerMetadata(event.providerMetadata),
@@ -808,7 +804,7 @@ function streamPartEvents(
       state.toolNames[event.toolCallId] = event.toolName
       return ProviderShared.parseToolInput("aisdk", event.toolName, event.input).pipe(
         Effect.map((input) => [
-          LLMEvent.toolCall({
+          StreamEvent.toolCall({
             id: event.toolCallId,
             name: event.toolName,
             input,
@@ -820,7 +816,7 @@ function streamPartEvents(
           event.providerExecuted
             ? Effect.fail(error)
             : Effect.succeed([
-                LLMEvent.toolInputError({
+                StreamEvent.toolInputError({
                   id: event.toolCallId,
                   name: event.toolName,
                   raw: event.input,
@@ -831,7 +827,7 @@ function streamPartEvents(
     case "tool-result":
       delete state.toolNames[event.toolCallId]
       return Effect.succeed([
-        LLMEvent.toolResult({
+        StreamEvent.toolResult({
           id: event.toolCallId,
           name: event.toolName,
           result: ToolResultValue.make(event.result, event.isError ? "error" : "json"),
@@ -839,14 +835,15 @@ function streamPartEvents(
           providerMetadata: providerMetadata(event.providerMetadata),
         }),
       ])
-    case "finish": {
-      const finish = {
-        reason: { normalized: finishReason(event.finishReason), raw: event.finishReason.raw },
-        usage: usage(event.usage),
-        providerMetadata: providerMetadata(event.providerMetadata),
-      }
-      return Effect.succeed([LLMEvent.stepFinish({ index: state.step++, ...finish }), LLMEvent.finish(finish)])
-    }
+    case "finish":
+      return Effect.succeed([
+        StreamEvent.finish({
+          reason: finishReason(event.finishReason),
+          raw: event.finishReason.raw,
+          usage: usage(event.usage),
+          providerMetadata: providerMetadata(event.providerMetadata),
+        }),
+      ])
     case "error":
       return Effect.fail(llmError(event.error, "read"))
   }
@@ -860,7 +857,9 @@ function openFragment(state: StreamState, kind: Fragment, id: string, providerMe
   if (open === id) return []
   state.open[kind] = id
   const start =
-    kind === "text" ? LLMEvent.textStart({ id, providerMetadata }) : LLMEvent.reasoningStart({ id, providerMetadata })
+    kind === "text"
+      ? StreamEvent.textStart({ id, providerMetadata })
+      : StreamEvent.reasoningStart({ id, providerMetadata })
   if (open === undefined) return [start]
   return [fragmentEnd(kind, open), start]
 }
@@ -872,7 +871,9 @@ function closeFragment(state: StreamState, kind: Fragment, id: string, providerM
 }
 
 function fragmentEnd(kind: Fragment, id: string, providerMetadata?: ProviderMetadata) {
-  return kind === "text" ? LLMEvent.textEnd({ id, providerMetadata }) : LLMEvent.reasoningEnd({ id, providerMetadata })
+  return kind === "text"
+    ? StreamEvent.textEnd({ id, providerMetadata })
+    : StreamEvent.reasoningEnd({ id, providerMetadata })
 }
 
 function usage(input: Extract<LanguageModelV3StreamPart, { type: "finish" }>["usage"]): UsageInput | undefined {
@@ -906,7 +907,9 @@ function jsonObject(input: Record<string, unknown>) {
 function jsonValue(input: unknown): JSONValue {
   try {
     const encoded = JSON.stringify(input)
-    return encoded === undefined ? null : (JSON.parse(encoded) as JSONValue)
+    return encoded === undefined
+      ? null
+      : (Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Json))(encoded) as JSONValue)
   } catch {
     return stringify(input)
   }
@@ -939,7 +942,8 @@ function llmError(error: unknown, operation: "request" | "read") {
 const errorValue = (error: unknown) => (isRecord(error) ? error.value : undefined)
 
 // Runtime-generated network failure shapes. The codes mirror the AI SDK's own
-// Bun network error list in handleFetchError; the messages are undici's fetch
+// Bun network error list in handleFetchError, plus the unreachable-host codes that list leaves out and
+// ModelRetry gives a longer budget; the messages are undici's fetch
 // TypeError and stream termination strings plus our header and chunk timeout errors.
 // Unrecognized shapes still retry via the UnknownProvider default; this match
 // only adds transport semantics (continuation eligibility, display).
@@ -948,6 +952,11 @@ const NETWORK_ERROR_CODES = new Set([
   "ECONNREFUSED",
   "ETIMEDOUT",
   "EPIPE",
+  "ENOTFOUND",
+  "EAI_AGAIN",
+  "ENETUNREACH",
+  "EHOSTUNREACH",
+  "ENETDOWN",
   "ConnectionRefused",
   "ConnectionClosed",
   "FailedToOpenSocket",
@@ -994,6 +1003,8 @@ function apiCallError(error: APICallError) {
     cause: error,
   })
   if (error.statusCode !== undefined || !error.isRetryable) return failure
+  // "Cannot connect to API" wraps the runtime's error; keep its code so retry and display can tell why.
+  const code = networkFailure(error.cause)?.code
   return new AIError({
     reason: new TransportError({
       message: failure.message,
@@ -1003,6 +1014,7 @@ function apiCallError(error: APICallError) {
       transport: "http",
       operation: "request",
       url: error.url,
+      ...(code === undefined ? {} : { code }),
     }),
   })
 }
@@ -1050,4 +1062,4 @@ function providerErrorMessage(error: APICallError) {
   return error.message.trim() !== "" ? error.message : (message ?? (code === undefined ? prefix : `${prefix}: ${code}`))
 }
 
-export const node = makeLocationNode({ service: Service, layer: locationLayer, deps: [] })
+export const node = makeLocationNode({ service: Service, layer: locationLayer, deps: [httpFetch] })

@@ -1,4 +1,4 @@
-import { expect, sourceURL, story } from "../../stories/playwright/story"
+import { expect, sourceURL, test } from "../../lab/playwright/test"
 
 const modules = {
   fixture: sourceURL(new URL("./plugin-host.fixture.tsx", import.meta.url)),
@@ -6,12 +6,12 @@ const modules = {
   renderer: sourceURL(new URL("../../gui-plugins/src/debug/renderer.tsx", import.meta.url)),
 }
 
-story.beforeEach(async ({ mount }) => {
+test.beforeEach(async ({ mount }) => {
   await mount("ui-line-comment--editor")
 })
 
 // Reloads and updates are fresh mounts over the same storage, so a mount seeded with what the last one wrote is one.
-story("the debug bar stays open across a remount until its close button hides it", async ({ page }) => {
+test("the debug bar stays open across a remount until its close button hides it", async ({ page }) => {
   const result = await page.evaluate(async (modules) => {
     const { mountPlugins, until } = await import(modules.fixture)
     const debug = await import(modules.debug)
@@ -52,7 +52,38 @@ story("the debug bar stays open across a remount until its close button hides it
   expect(result).toEqual({ opened: true, saved: { visible: false, motion: false }, reopened: false })
 })
 
-story("a feature page's Enabled switch turns that feature on after another feature's page", async ({ page }) => {
+test("running memory diagnostics pin the bar without a close button, and its Knobs still open", async ({ page }) => {
+  const result = await page.evaluate(async (modules) => {
+    const { mountPlugins, until } = await import(modules.fixture)
+    const debug = await import(modules.debug)
+    const definition = { ...debug.default, id: "debug", windowEntry: () => import(modules.renderer) }
+    const memory = { state: () => ({ on: true, env: false }), set: async () => undefined, on: () => () => {} }
+
+    // The user hid the bar and left the Knobs open before turning diagnostics on.
+    const host = mountPlugins({
+      definitions: [definition],
+      stored: { "plugin.debug.bar": { visible: false, motion: true } },
+      ipc: (token: { readonly id: string }) => (token.id === "debug.memory" ? memory : undefined),
+    })
+
+    host.release()
+    await until(() => host.container.querySelector("aside") !== null)
+    await until(() => document.querySelector('button[aria-label="Close Knobs"]') !== null)
+
+    const view = {
+      close: host.container.querySelector('button[aria-label="Hide debug bar"]') !== null,
+      knobs: document.querySelector('button[aria-label="Close Knobs"]') !== null,
+    }
+
+    host.unmount()
+
+    return view
+  }, modules)
+
+  expect(result).toEqual({ close: false, knobs: true })
+})
+
+test("a feature page's Enabled switch turns that feature on after another feature's page", async ({ page }) => {
   const result = await page.evaluate(
     async (modules) => {
       localStorage.setItem("opencode.motion.panel", JSON.stringify({ x: 0, y: 0, width: 680 }))
@@ -98,7 +129,7 @@ story("a feature page's Enabled switch turns that feature on after another featu
   expect(result).toEqual({ first: false, second: true })
 })
 
-story("a feature page's preset chips go through the feature model, modes included", async ({ page }) => {
+test("a feature page's preset chips go through the feature model, modes included", async ({ page }) => {
   const result = page.evaluate(
     async (modules) => {
       localStorage.setItem("opencode.motion.panel", JSON.stringify({ x: 0, y: 0, width: 680 }))

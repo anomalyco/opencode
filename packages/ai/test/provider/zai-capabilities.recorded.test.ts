@@ -1,9 +1,9 @@
 import { expect } from "bun:test"
 import { Effect } from "effect"
-import { ai, LLMEvent, Media, Message, ToolDefinition } from "../../src/effect.js"
+import { AI, ai, StreamEvent, Media, Message, ToolDefinition } from "../../src/effect.js"
 import { ZAI } from "../../src/providers.js"
-import { LLMClient } from "../../src/route.js"
 import { recordedTests } from "../recorded-test.js"
+import { generateResponse } from "../lib/response.js"
 
 const apiKey = process.env.ZAI_API_KEY ?? "fixture"
 const recorded = recordedTests({ prefix: "zai-chat", provider: "zai", protocol: "zai-chat", requires: ["ZAI_API_KEY"] })
@@ -13,11 +13,11 @@ recorded.effect.with(
   { tags: ["thinking", "model-specific", "error"] },
   () =>
     Effect.gen(function* () {
-      const error = yield* LLMClient.generate(
+      const error = yield* AI.generate(
         ai.request({
           model: ZAI.configure({ apiKey, providerOptions: { thinking: { type: "disabled" } } }).chat("glm-5.3"),
           prompt: "What is 173 multiplied by 219? Reply with only the final integer.",
-          generation: { maxTokens: 4096 },
+          maxTokens: 4096,
         }),
       ).pipe(Effect.flip)
       expect(error.reason._tag).toBe("InvalidRequest")
@@ -34,18 +34,18 @@ for (const modelID of ["glm-4.7", "glm-5.2"]) {
       { tags: ["text", "thinking", "usage"] },
       () =>
         Effect.gen(function* () {
-          const response = yield* LLMClient.generate(
+          const response = yield* generateResponse(
             ai.request({
               model: ZAI.configure({ apiKey, providerOptions: { thinking: { type, clear_thinking: true } } }).chat(
                 modelID,
               ),
               prompt: "What is 173 multiplied by 219? Reply with only the final integer.",
-              generation: { maxTokens: 4096 },
+              maxTokens: 4096,
             }),
           )
           expect(response.text.replaceAll(",", "")).toContain("37887")
           expect(response.reasoning.length > 0).toBe(type === "enabled")
-          expect(response.finishReason.normalized).toBe("stop")
+          expect(response.finish.reason).toBe("stop")
           expect(response.usage?.inputTokens).toBeGreaterThan(0)
           expect(response.usage?.outputTokens).toBeGreaterThan(0)
         }),
@@ -60,17 +60,17 @@ for (const effort of ["none", "minimal", "low", "medium", "high", "xhigh", "max"
     { tags: ["text", "effort", "usage"] },
     () =>
       Effect.gen(function* () {
-        const response = yield* LLMClient.generate(
+        const response = yield* generateResponse(
           ai.request({
             model: ZAI.configure({ apiKey, providerOptions: { reasoningEffort: effort } }).chat("glm-5.2"),
             prompt: "What is 173 multiplied by 219? Reply with only the final integer.",
-            generation: { maxTokens: 4096 },
+            maxTokens: 4096,
           }),
         )
         expect(response.text.replaceAll(",", "")).toContain("37887")
         // The direct API still returned reasoning for none/minimal in these recordings.
         expect(response.reasoning.length).toBeGreaterThan(0)
-        expect(response.finishReason.normalized).toBe("stop")
+        expect(response.finish.reason).toBe("stop")
         expect(response.usage?.inputTokens).toBeGreaterThan(0)
         expect(response.usage?.outputTokens).toBeGreaterThan(0)
       }),
@@ -86,7 +86,7 @@ recorded.effect.with(
       const bytes = yield* Effect.promise(() =>
         Bun.file(new URL("../fixtures/media/restroom.png", import.meta.url)).bytes(),
       )
-      const response = yield* LLMClient.generate(
+      const response = yield* generateResponse(
         ai.request({
           model: ZAI.configure({ apiKey, providerOptions: { reasoningEffort: "low" } }).chat("glm-5.3-flash"),
           messages: [
@@ -95,12 +95,12 @@ recorded.effect.with(
               { type: "media", media: Media.bytes(bytes, "image/png") },
             ]),
           ],
-          generation: { maxTokens: 4096 },
+          maxTokens: 4096,
         }),
       )
       expect(response.text.toLowerCase()).toContain("jiggling restroom prison")
-      expect(response.finishReason.normalized).toBe("stop")
-      expect(response.events.filter(LLMEvent.is.finish)).toHaveLength(1)
+      expect(response.finish.reason).toBe("stop")
+      expect(response.events.filter((event) => event.type === "finish")).toHaveLength(1)
     }),
   120_000,
 )
@@ -110,18 +110,18 @@ recorded.effect.with(
   { tags: ["structured-output"] },
   () =>
     Effect.gen(function* () {
-      const response = yield* LLMClient.generate(
+      const response = yield* generateResponse(
         ai.request({
           model: ZAI.configure({
             apiKey,
             providerOptions: { reasoningEffort: "low", responseFormat: { type: "json_object" } },
           }).chat("glm-5.3"),
           prompt: 'Return a JSON object with one key "city" set to the capital city of France.',
-          generation: { maxTokens: 4096 },
+          maxTokens: 4096,
         }),
       )
       expect(JSON.parse(response.text)).toEqual({ city: "Paris" })
-      expect(response.finishReason.normalized).toBe("stop")
+      expect(response.finish.reason).toBe("stop")
     }),
   120_000,
 )
@@ -131,7 +131,7 @@ recorded.effect.with(
   { tags: ["tool", "legacy"] },
   () =>
     Effect.gen(function* () {
-      const response = yield* LLMClient.generate(
+      const response = yield* generateResponse(
         ai.request({
           model: ZAI.configure({ apiKey }).chat("glm-4.5"),
           prompt: "Use get_weather to look up the current weather in Paris.",
@@ -146,11 +146,11 @@ recorded.effect.with(
               },
             }),
           ],
-          generation: { maxTokens: 4096 },
+          maxTokens: 4096,
         }),
       )
       expect(response.toolCalls).toMatchObject([{ name: "get_weather", input: { city: "Paris" } }])
-      expect(response.finishReason.normalized).toBe("tool-calls")
+      expect(response.finish.reason).toBe("tool-calls")
     }),
   120_000,
 )

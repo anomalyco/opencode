@@ -27,9 +27,9 @@ describe("OpenAI Images recorded", () => {
       })
 
       expect(response.images).toHaveLength(1)
-      expect(response.image.mediaType).toBe("image/jpeg")
-      expect(response.image.info).toEqual({ format: "jpeg", width: 1024, height: 1024 })
-      expect((yield* response.image.bytes()).length).toBeGreaterThan(0)
+      expect(response.images[0].mediaType).toBe("image/jpeg")
+      expect(response.images[0].info).toEqual({ format: "jpeg", width: 1024, height: 1024 })
+      expect((yield* response.images[0].bytes()).length).toBeGreaterThan(0)
       expect(response.providerMetadata).toEqual({
         openai: { outputFormat: "jpeg", size: "1024x1024", quality: "low", background: "opaque" },
       })
@@ -57,8 +57,8 @@ describe("OpenAI Images recorded", () => {
           providerOptions: { size: "1024x1024", outputFormat: "jpeg", quality: "low", outputCompression: 10 },
         })
 
-        expect(response.image.mediaType).toBe("image/jpeg")
-        expect(dimensions(yield* response.image.bytes())).toEqual({ width: 1024, height: 1024 })
+        expect(response.images[0].mediaType).toBe("image/jpeg")
+        expect(dimensions(yield* response.images[0].bytes())).toEqual({ width: 1024, height: 1024 })
       }),
   )
 
@@ -77,11 +77,11 @@ describe("OpenAI Images recorded", () => {
       )
 
       expect(events.map((event) => event.type)).toEqual(["image-partial", "image", "finish"])
-      const image = events.find(ImageEvent.is.image)
+      const image = events.find((event) => event.type === "image")
       expect(image?.image.mediaType).toBe("image/jpeg")
       expect(image?.image.info).toEqual({ format: "jpeg", width: 1024, height: 1024 })
       expect(dimensions(yield* image!.image.bytes())).toEqual({ width: 1024, height: 1024 })
-      const finish = events.find(ImageEvent.is.finish)
+      const finish = events.find((event) => event.type === "finish")
       expect(finish?.usage).toMatchObject({ type: "tokens" })
       expect(finish?.providerMetadata).toEqual({
         openai: { outputFormat: "jpeg", size: "1024x1024", quality: "low", background: "opaque" },
