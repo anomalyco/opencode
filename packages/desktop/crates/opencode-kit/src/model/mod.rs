@@ -119,6 +119,11 @@ impl Tokens {
     pub fn context(&self) -> u64 {
         self.input + self.cache_read + self.cache_write + self.output
     }
+
+    /// Parses an optional finite non-negative `contextTokens` count from JSON (`opencode#67758`).
+    pub(super) fn parse_context_tokens(v: &Value) -> Option<u64> {
+        v.as_u64().or_else(|| v.as_f64().filter(|n| n.is_finite() && *n >= 0.0).map(|n| n as u64))
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -355,6 +360,9 @@ pub struct Assistant {
     /// What the step reported as it finished (`tokens`); none while it streams, or when it
     /// ended without them.
     pub tokens: Option<Tokens>,
+    /// Inclusive prompt size of the final attempt, when the provider reports it (`contextTokens`,
+    /// `opencode#67758`).
+    pub context_tokens: Option<u64>,
     pub error: Option<String>,
     /// The error's details, beside its message in `error`.
     pub failure: Option<StepError>,

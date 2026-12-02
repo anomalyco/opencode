@@ -137,6 +137,7 @@ pub fn parse_message(m: &Value) -> Option<Message> {
                 text_phases,
                 cost: m["cost"].as_f64().unwrap_or(0.0),
                 tokens: m["tokens"].is_object().then(|| Tokens::parse(&m["tokens"])),
+                context_tokens: Tokens::parse_context_tokens(&m["contextTokens"]),
                 error: m["error"]["message"].as_str().map(str::to_owned),
                 failure: StepError::parse(&m["error"]),
                 retry: Retry::parse(&m["retry"]),

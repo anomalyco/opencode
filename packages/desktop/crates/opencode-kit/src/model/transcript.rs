@@ -341,6 +341,7 @@ impl Transcript {
                 a.cost = d["cost"].as_f64().unwrap_or(a.cost);
                 if d["tokens"].is_object() {
                     a.tokens = Some(Tokens::parse(&d["tokens"]));
+                    a.context_tokens = Tokens::parse_context_tokens(&d["contextTokens"]);
                 }
                 a.retry = None;
                 if d["files"].is_array() {
