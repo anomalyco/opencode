@@ -25,7 +25,8 @@ use crate::{
 pub fn execute_job(server: &Server, job: ReviewJob) -> ReviewReply {
     match job {
         ReviewJob::ReadFolder { session_id, path, mode, generation, url } => {
-            let result = server.get(&url).map_err(|e| e.to_string());
+            // Matches `REVIEW_DIFF_TIMEOUT_MS = 30_000` (`packages/gui-plugins/src/review/model.ts`).
+            let result = server.get_within(&url, std::time::Duration::from_secs(30)).map_err(|e| e.to_string());
             ReviewReply::FolderLoaded { session_id, path, mode, generation, result }
         }
     }

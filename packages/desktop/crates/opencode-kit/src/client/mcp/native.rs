@@ -58,7 +58,19 @@ fn dial(server: &Server, url: &str) -> ConnectOutcome {
         Err(tungstenite::HandshakeError::Failure(tungstenite::Error::Http(resp)))
             if matches!(resp.status().as_u16(), 404 | 405 | 501) =>
         {
-            ConnectOutcome::Unsupported
+            // A 404 tagged `LocationNotFoundError` means the route exists but the location is
+            // missing, not that the server lacks the client-MCP endpoint.
+            if resp.status().as_u16() == 404
+                && resp
+                    .body()
+                    .as_deref()
+                    .and_then(|b| serde_json::from_slice::<Value>(b).ok())
+                    .is_some_and(|v| v["_tag"].as_str() == Some("LocationNotFoundError"))
+            {
+                ConnectOutcome::Failed
+            } else {
+                ConnectOutcome::Unsupported
+            }
         }
         Err(_) => ConnectOutcome::Failed,
     }

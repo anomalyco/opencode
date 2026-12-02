@@ -44,12 +44,14 @@ impl<T> PluginEndpoint<T> {
 
 /// Whether `err` means the server does not expose this plugin/extension route.
 ///
-/// A `404` tagged `PluginNotFoundError` comes from a server that DOES support the plugin API, so
-/// it stays a typed error rather than disabling controls. Captive portals, `401` sign-outs, and
-/// transport errors also remain typed errors.
+/// A `404` tagged `PluginNotFoundError` or `LocationNotFoundError` comes from a server that DOES
+/// support the plugin API, so it stays a typed error rather than disabling controls. Captive
+/// portals, `401` sign-outs, and transport errors also remain typed errors.
 pub fn is_plugin_endpoint_unsupported(err: &WireError) -> bool {
     match &err.kind {
-        WireKind::Status { status: 404, tag, .. } => tag.as_deref() != Some("PluginNotFoundError"),
+        WireKind::Status { status: 404, tag, .. } => {
+            !matches!(tag.as_deref(), Some("PluginNotFoundError" | "LocationNotFoundError"))
+        }
         WireKind::Status { status: 405 | 501, .. } => true,
         _ => false,
     }

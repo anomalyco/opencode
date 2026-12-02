@@ -92,8 +92,10 @@ return plugin.defineWindow(function(ctx)
         local key = cacheKey(directory)
         syncedKeys[key] = true
         task.spawn(function()
+            -- Pass explicit timeout to bypass `get_text_ready`'s 503 retry loop and fail fast on
+            -- declared `503 ServiceUnavailableError` (`packages/app/src/usage/dialog.tsx:93-106`).
             local path = `/api/experimental/usage/limits?location%5Bdirectory%5D={Server:EncodeUri(directory)}`
-            local res = Server:RequestAsync("GET", path)
+            local res = Server:RequestAsync("GET", path, nil, { timeout = machine.TIMEOUT_S })
             if not res.ok then
                 return
             end
@@ -182,8 +184,10 @@ return plugin.defineWindow(function(ctx)
 
         local key = cacheKey(directory)
         task.spawn(function()
+            -- Pass explicit timeout to bypass `get_text_ready`'s 503 retry loop and fail fast on
+            -- declared `503 ServiceUnavailableError` (`packages/app/src/usage/dialog.tsx:93-106`).
             local path = `/api/experimental/usage/limits?location%5Bdirectory%5D={Server:EncodeUri(directory)}`
-            local res = Server:RequestAsync("GET", path)
+            local res = Server:RequestAsync("GET", path, nil, { timeout = machine.TIMEOUT_S })
             local parsed: limits.Info? = if res.ok then limits.parseInfo(res.json) else nil
             if parsed ~= nil then
                 cache[key] = parsed

@@ -319,8 +319,9 @@ local function startExport(env: Env, sid: string)
                 if err and err ~= "" then err else I18n:T("export.failed.description")
             )
         end
-        local res = env.Server:RequestAsync("GET", `/api/session/{sid}`)
-        if not res.ok then
+        -- Matches `packages/app/src/session/export.ts:11` (60 s export timeout).
+        local res = env.Server:RequestAsync("GET", `/api/session/{sid}`, nil, { timeout = 60 })
+        if not res.ok or type(res.json) ~= "table" then
             return failed(res.error)
         end
         local info = json.member(res.text, "data") or res.text
@@ -331,8 +332,8 @@ local function startExport(env: Env, sid: string)
             local path = if cursor
                 then `/api/session/{sid}/message?limit=200&cursor={env.Server:EncodeUri(cursor)}`
                 else messagesPath(sid)
-            local page = env.Server:RequestAsync("GET", path)
-            if not page.ok then
+            local page = env.Server:RequestAsync("GET", path, nil, { timeout = 60 })
+            if not page.ok or type(page.json) ~= "table" then
                 return failed(page.error)
             end
             for _, item in json.items(json.member(page.text, "data") or "[]") do

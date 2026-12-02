@@ -480,9 +480,11 @@ impl Server {
         self.call("GET", &format!("/api/mcp{}", location_query(dir)), None).map(|v| parse_mcp(&v))
     }
 
-    /// Connects (`enabled`) or disconnects an MCP server of a location.
+    /// Connects (`enabled`) or disconnects an MCP server of a location
+    /// (`MCP_TOGGLE_TIMEOUT_MS = 60_000`, `packages/app/src/providers/connect/mcp-machine.ts:2`).
     pub fn mcp_toggle(&self, name: &str, dir: Option<&str>, enabled: bool) -> Result<(), String> {
         let verb = if enabled { "connect" } else { "disconnect" };
-        self.call("POST", &format!("/api/experimental/mcp/{}/{verb}{}", encode_component(name), location_query(dir)), None).map(|_| ())
+        let path = format!("/api/experimental/mcp/{}/{verb}{}", encode_component(name), location_query(dir));
+        self.call_within("POST", &path, None, Duration::from_secs(60)).map(|_| ())
     }
 }

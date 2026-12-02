@@ -272,7 +272,16 @@ async fn ticket(server: &Server, options: &ClientMcpOptions) -> Ticket {
     let Ok(request) = web_sys::Request::new_with_str_and_init(&url, &init) else { return Ticket::Failed };
     let Ok(response) = JsFuture::from(window.fetch_with_request(&request)).await else { return Ticket::Failed };
     let Ok(response) = response.dyn_into::<web_sys::Response>() else { return Ticket::Failed };
-    if matches!(response.status(), 404 | 405 | 501) {
+    let status = response.status();
+    if matches!(status, 404 | 405 | 501) {
+        if status == 404
+            && let Ok(text) = response.text()
+            && let Ok(text) = JsFuture::from(text).await
+            && let Some(body) = text.as_string().and_then(|t| serde_json::from_str::<Value>(&t).ok())
+            && body["_tag"].as_str() == Some("LocationNotFoundError")
+        {
+            return Ticket::Failed;
+        }
         return Ticket::Unsupported;
     }
     if !response.ok() {

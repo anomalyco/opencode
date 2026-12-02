@@ -232,19 +232,25 @@ pub fn reply_answered(host: &mut dyn PermissionHost, id: &str, result: Result<()
 /// `packages/client/src/solid/data.ts:569`). Checked on the typed `WireError` rather than the
 /// formatted toast text, which omits the HTTP status code when the server includes a message.
 fn is_permission_not_found(e: &WireError) -> bool {
-    e.status() == Some(404)
-        || matches!(&e.kind, WireKind::Status { tag: Some(tag), .. } if tag == "PermissionNotFoundError")
+    match &e.kind {
+        WireKind::Status { tag: Some(tag), .. } => tag == "PermissionNotFoundError",
+        // Untagged 404 from a legacy server; never swallow `LocationNotFoundError` / `SessionNotFoundError`.
+        WireKind::Status { status: 404, tag: None, .. } => true,
+        _ => false,
+    }
 }
 
 /// Whether `e` means the server already removed or settled this form
 /// (`isFormNotFoundError` / `isFormAlreadySettledError`, `packages/client/src/solid/data.ts:492`).
 fn is_form_already_gone(e: &WireError) -> bool {
-    e.status() == Some(404)
-        || matches!(
-            &e.kind,
-            WireKind::Status { tag: Some(tag), .. }
-                if matches!(tag.as_str(), "FormNotFoundError" | "FormAlreadySettledError")
-        )
+    match &e.kind {
+        WireKind::Status { tag: Some(tag), .. } => {
+            matches!(tag.as_str(), "FormNotFoundError" | "FormAlreadySettledError")
+        }
+        // Untagged 404 from a legacy server; never swallow `LocationNotFoundError` / `SessionNotFoundError`.
+        WireKind::Status { status: 404, tag: None, .. } => true,
+        _ => false,
+    }
 }
 
 /// Extracts the permission/form request id from a failed reply or cancel wire error path.

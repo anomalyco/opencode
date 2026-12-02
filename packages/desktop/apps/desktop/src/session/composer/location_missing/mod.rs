@@ -192,7 +192,11 @@ fn run_sync(s: &mut App, effects: Effects<sync::Effect>, tx: &mut Tx) {
             sync::Effect::WakeAt(at) => wake(s, at, tx),
             // Off this thread: the server looks at its disk, which a dead network drive can hold.
             sync::Effect::Ask { attempt, location } => s.job(move |srv| {
-                let answer = match srv.get(&format!("/api/location?location%5Bdirectory%5D={}", crate::switcher::encode(&location.directory))) {
+                // `LOCATION_SYNC_TIMEOUT = 30_000` (`packages/app/src/session/composer/location-missing-machine.ts`).
+                let answer = match srv.get_within(
+                    &format!("/api/location?location%5Bdirectory%5D={}", crate::switcher::encode(&location.directory)),
+                    Duration::from_secs(30),
+                ) {
                     Ok(_) => Answer::Found,
                     Err(WireError { kind: WireKind::Status { tag: Some(tag), .. }, .. }) if tag == "LocationNotFoundError" => Answer::Missing,
                     Err(_) => Answer::Failed,

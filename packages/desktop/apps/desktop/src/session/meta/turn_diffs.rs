@@ -75,7 +75,7 @@ impl App {
             self.turn_diffs.states.insert(key.clone(), State::Loading);
             let path = format!("/api/session/{}/diff?from={}", crate::switcher::encode(&key.0), crate::switcher::encode(&key.1));
             self.job(move |server| {
-                let state = match server.get(&path) {
+                let state = match server.get_within(&path, std::time::Duration::from_secs(30)) {
                     Ok(v) => match v["data"].as_array().or(v.as_array()) {
                         Some(list) => State::Ready(list.clone()),
                         None => State::Failed,

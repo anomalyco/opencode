@@ -2,6 +2,7 @@
 //! depth-first directory-first path sorting (`review/kinds.ts`), and file filtering.
 
 use std::collections::{HashMap, HashSet};
+use std::time::Duration;
 
 use opencode_kit::client::Server;
 use opencode_kit::wire_error::WireError;
@@ -453,14 +454,17 @@ pub fn fetch_live_vcs(server: &Server, directory: &str) -> Option<FetchedVcs> {
     Some(FetchedVcs { branch_current, branch_default, lacks_provider })
 }
 
+/// Matches `REVIEW_DIFF_TIMEOUT_MS = 30_000` (`packages/gui-plugins/src/review/model.ts`).
+const REVIEW_DIFF_TIMEOUT: Duration = Duration::from_secs(30);
+
 /// Fetches and prepares only the diff list (`/api/vcs/diff` or `/api/session/:id/diff`),
 /// without blocking on `/api/vcs`.
 pub fn fetch_live_diff_only(server: &Server, spec: ReviewFetchSpec) -> FetchedDiffs {
     let loc = format!("location%5Bdirectory%5D={}", encode_uri_component(&spec.directory));
     let raw_diff = match spec.mode {
-        ChangeMode::Turn => server.get(&format!("/api/session/{}/diff", encode_uri_component(&spec.session_id))),
-        ChangeMode::Branch => server.get(&format!("/api/vcs/diff?{loc}&mode=branch&untracked=folders")),
-        ChangeMode::Git => server.get(&format!("/api/vcs/diff?{loc}&mode=working&untracked=folders")),
+        ChangeMode::Turn => server.get_within(&format!("/api/session/{}/diff", encode_uri_component(&spec.session_id)), REVIEW_DIFF_TIMEOUT),
+        ChangeMode::Branch => server.get_within(&format!("/api/vcs/diff?{loc}&mode=branch&untracked=folders"), REVIEW_DIFF_TIMEOUT),
+        ChangeMode::Git => server.get_within(&format!("/api/vcs/diff?{loc}&mode=working&untracked=folders"), REVIEW_DIFF_TIMEOUT),
     };
 
     let changes = raw_diff.map(|v| {

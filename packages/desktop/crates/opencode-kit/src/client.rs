@@ -354,7 +354,10 @@ impl Server {
     /// `expect` names. Anything else is an error, so the prompt's outbox row stays.
     pub(crate) fn write_bytes(&self, path: &str, body: Vec<u8>, expect: Expect) -> Result<Value, WireError> {
         rune::marks::mark("net.sending");
-        let answer = self.exchange("POST", path, Some(&body), Some(Duration::from_secs(15)), &[])?;
+        // `POST /api/session/:id/command` runs until completion (`packages/app/src/composer/submit.ts`);
+        // only prompt admission carries the 15 s cap.
+        let timeout = matches!(expect, Expect::Prompt(_)).then_some(Duration::from_secs(15));
+        let answer = self.exchange("POST", path, Some(&body), timeout, &[])?;
         let status = answer.status;
         let (v, _, _) = answer.json("POST", path)?;
         let what = match (expect, v["data"]["id"].as_str()) {
@@ -368,13 +371,13 @@ impl Server {
 
     /// `write`, waiting up to `timeout` for the reply.
     pub(crate) fn write_within(&self, method: &'static str, path: &str, body: Option<Value>, timeout: Duration) -> Result<Value, WireError> {
-        self.write_raw(method, path, body.map(|b| b.to_string().into_bytes()), timeout)
+        self.write_raw(method, path, body.map(|b| b.to_string().into_bytes()), Some(timeout))
     }
 
     /// A write that counts only when OpenCode answers it: never a redirect followed to a sign-in
     /// page, never a 200 that isn't OpenCode's JSON (`http::Answer::json`).
-    fn write_raw(&self, method: &'static str, path: &str, body: Option<Vec<u8>>, timeout: Duration) -> Result<Value, WireError> {
-        let answer = self.exchange(method, path, body.as_deref(), Some(timeout), &[])?;
+    pub(crate) fn write_raw(&self, method: &'static str, path: &str, body: Option<Vec<u8>>, timeout: Option<Duration>) -> Result<Value, WireError> {
+        let answer = self.exchange(method, path, body.as_deref(), timeout, &[])?;
         Ok(answer.json(method, path)?.0)
     }
 
@@ -405,6 +408,11 @@ impl Server {
     /// Sends what [`Server::prepare`] made: the agent and model switches, then the prompt.
     pub fn send_prepared(&self, session: &str, prompt: &Prompt, request: Prepared) -> Result<Option<String>, WireError> {
         self.apply_choice(session, prompt)?;
+        self.post_prepared(session, prompt, request)
+    }
+
+    /// Posts the already-prepared command or prompt body after [`Self::apply_choice`].
+    pub(crate) fn post_prepared(&self, session: &str, prompt: &Prompt, request: Prepared) -> Result<Option<String>, WireError> {
         match request {
             Prepared::Command(body) => self.write_bytes(&format!("/api/session/{session}/command"), body, Expect::Command).map(|_| None),
             Prepared::Prompt(body) => {
@@ -414,10 +422,11 @@ impl Server {
             }
         }
     }
+
     /// Desktop's `applySelection`: a prompt that runs now (a steer, or any prompt to an idle
     /// session) switches the session's agent, then its model, before it's admitted. A queued one
     /// mustn't reconfigure the turn it waits behind, so it only records its choice.
-    fn apply_choice(&self, session: &str, prompt: &Prompt) -> Result<(), WireError> {
+    pub(crate) fn apply_choice(&self, session: &str, prompt: &Prompt) -> Result<(), WireError> {
         if prompt.delivery == Some(Delivery::Queue) {
             return Ok(());
         }
@@ -443,15 +452,6 @@ impl Server {
             v["variant"] = m.variant.clone().into();
         }
         self.write("POST", &format!("/api/session/{session}/model"), Some(serde_json::json!({ "model": v }))).map(|_| ())
-    }
-
-    /// Runs `command` in the session's directory; the server reports it as `shell.*` events.
-    pub fn shell(&self, session: &str, id: Option<&str>, command: &str) -> Result<(), WireError> {
-        let mut body = serde_json::json!({ "command": command });
-        if let Some(id) = id {
-            body["id"] = id.into();
-        }
-        self.write("POST", &format!("/api/session/{session}/shell"), Some(body)).map(|_| ())
     }
 
     /// `decision`: `once`, `always` or `reject`.
@@ -559,8 +559,7 @@ impl Server {
     /// `worktree.remove`, forced: deletes the worktree `directory` of `project` and every file in
     /// it, waiting up to two minutes (Desktop's `WORKSPACE_REMOVE_TIMEOUT_MS`).
     pub fn remove_worktree(&self, project: &str, directory: &str) -> Result<(), WireError> {
-        let body = serde_json::json!({ "projectID": project, "directory": directory, "force": true });
-        self.write_within("DELETE", "/api/worktree", Some(body), Duration::from_secs(120)).map(|_| ())
+        self.remove_worktree_force(project, directory, true)
     }
 
     /// `StartInNewWorktree`: the worktree, then `start_as` in it.
@@ -615,11 +614,6 @@ impl Server {
         let location = self.resolve_location(directory)?;
         let projects = self.projects()?;
         Ok((location, projects))
-    }
-
-    /// `session.update` with a title: the body is `{"title": …}` and nothing else.
-    pub fn rename_session(&self, session: &str, title: &str) -> Result<(), WireError> {
-        self.write("PATCH", &format!("/api/session/{session}"), Some(serde_json::json!({ "title": title }))).map(|_| ())
     }
 
     pub fn delete_session(&self, session: &str) -> Result<(), WireError> {

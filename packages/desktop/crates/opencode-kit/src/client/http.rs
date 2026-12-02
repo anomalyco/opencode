@@ -168,13 +168,27 @@ impl Server {
         Ok((value, crate::client::ReadTiming { first_byte, bytes, parsing }))
     }
 
+    /// `GET path` of OpenCode's JSON within `timeout`.
+    pub fn get_within(&self, path: &str, timeout: Duration) -> Result<Value, WireError> {
+        self.get_json(path, None, timeout).map(|(v, _)| v)
+    }
+
+    /// Like [`Server::read`], waiting up to `timeout` for the answer.
+    pub fn read_within(&self, path: &str, timeout: Duration) -> Result<Value, WireError> {
+        self.get_json(path, self.media_refs.then_some(crate::client::MEDIA_CAPABILITY), timeout).map(|(v, _)| v)
+    }
+
     /// Non-speculative message/inbox read for an explicitly opened session: always attaches
     /// `X-OpenCode-Capabilities: experimental-media-uri` so the server may return `media:<hash>`
     /// refs instead of multi-megabyte inline payloads (`packages/client/src/solid/data.ts`,
     /// matching `read_message_page(..., explicit_open = true, ...)`).
     pub fn read_media_refs(&self, path: &str) -> Result<Value, WireError> {
-        self.get_json(path, Some(crate::client::MEDIA_CAPABILITY), Duration::from_secs(15))
-            .map(|(v, _)| v)
+        self.read_media_refs_within(path, Duration::from_secs(15))
+    }
+
+    /// Like [`Server::read_media_refs`], waiting up to `timeout` for the answer.
+    pub fn read_media_refs_within(&self, path: &str, timeout: Duration) -> Result<Value, WireError> {
+        self.get_json(path, Some(crate::client::MEDIA_CAPABILITY), timeout).map(|(v, _)| v)
     }
 
     /// Reads a session message page with inline payloads (no `media:` ref capability header) for

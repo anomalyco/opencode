@@ -348,7 +348,11 @@ pub fn history(server: &Server, sid: &str, attachment: &str) -> Result<Vec<Promp
     let mut cursor: Option<String> = None;
     loop {
         let after = cursor.as_deref().map(|c| format!("&cursor={}", percent_encode(c))).unwrap_or_default();
-        let page = server.read_media_refs(&format!("/api/session/{sid}/message?type=user&limit=200{after}")).map_err(|e| e.to_string())?;
+        // Matches `packages/app/src/session/dialog-jump-to-message.tsx:121` (30 s per page,
+        // with `experimental-media-uri` so large attachments stay refs).
+        let page = server
+            .read_media_refs_within(&format!("/api/session/{sid}/message?type=user&limit=200{after}"), Duration::from_secs(30))
+            .map_err(|e| e.to_string())?;
         for m in page["data"].as_array().into_iter().flatten().filter(|m| m["type"] == "user") {
             out.push(Prompt {
                 id: m["id"].as_str().unwrap_or_default().to_owned(),

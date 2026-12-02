@@ -107,10 +107,9 @@ pub fn rpc_path(method: &str, location: &LocationRef) -> String {
 
 /// Classifies a non-2xx HTTP RPC response (`packages/server/src/handlers/rpc.ts`,
 /// `packages/gui-plugins/src/browser/pane-machine.ts:184-193`).
+/// Parses structured `_tag` / `type` before falling back to untagged `404 | 405 | 501`
+/// `Unsupported` so domain 404s (`SessionNotFoundError`, `LocationNotFoundError`) are preserved.
 pub fn classify_error(method: &str, path: &str, status: u16, body: &[u8]) -> RpcCallError {
-    if matches!(status, 404 | 405 | 501) {
-        return RpcCallError::Unsupported(format!("Server returned HTTP {status} for {method}."));
-    }
     let parsed: Option<Value> = serde_json::from_slice(body).ok();
     let tag = parsed.as_ref().and_then(|v| v.get("_tag")).and_then(Value::as_str);
     let err_type = parsed.as_ref().and_then(|v| v.get("type")).and_then(Value::as_str);
@@ -123,32 +122,40 @@ pub fn classify_error(method: &str, path: &str, status: u16, body: &[u8]) -> Rpc
     if tag == Some("SessionNotFoundError") {
         return RpcCallError::Missing(msg);
     }
-    match err_type {
-        Some("rpc.unavailable") => RpcCallError::Unavailable(msg),
-        Some("rpc.not_found" | "rpc.method_not_found") => RpcCallError::Unsupported(msg),
-        Some("rpc.invalid_input") => RpcCallError::InvalidInput(msg),
-        Some("unavailable") if msg == "Session not found." => RpcCallError::Missing(msg),
-        Some("unavailable") => RpcCallError::Unavailable(msg),
-        Some("rpc.internal" | "rpc.invalid_output") => RpcCallError::Internal(msg),
-        _ => RpcCallError::Transport(WireError::new(
+    if tag == Some("LocationNotFoundError") {
+        return RpcCallError::Transport(WireError::new(
             "POST",
             path,
-            WireKind::Status {
-                status,
-                tag: tag.map(str::to_owned),
-                message: Some(msg),
-            },
-        )),
+            WireKind::Status { status, tag: tag.map(str::to_owned), message: Some(msg) },
+        ));
     }
+    match err_type {
+        Some("rpc.unavailable") => return RpcCallError::Unavailable(msg),
+        Some("rpc.not_found" | "rpc.method_not_found") => return RpcCallError::Unsupported(msg),
+        Some("rpc.invalid_input") => return RpcCallError::InvalidInput(msg),
+        Some("unavailable") if msg == "Session not found." => return RpcCallError::Missing(msg),
+        Some("unavailable") => return RpcCallError::Unavailable(msg),
+        Some("rpc.internal" | "rpc.invalid_output") => return RpcCallError::Internal(msg),
+        _ => {}
+    }
+    if matches!(status, 404 | 405 | 501) {
+        return RpcCallError::Unsupported(format!("Server returned HTTP {status} for {method}."));
+    }
+    RpcCallError::Transport(WireError::new(
+        "POST",
+        path,
+        WireKind::Status {
+            status,
+            tag: tag.map(str::to_owned),
+            message: Some(msg),
+        },
+    ))
 }
 
 /// Maps an `attach` HTTP error body into [`AttachOutcome`], distinguishing `rpc.unavailable`
 /// (browser plugin not registered yet -> `PRE-08` retry) from handler-level `"unavailable"`
-/// (missing session -> `Missing`; other -> backoff).
+/// (missing session -> `Missing`; other -> backoff) and domain 404 `_tag` errors.
 pub fn classify_attach_error(status: u16, body: &[u8]) -> AttachOutcome {
-    if matches!(status, 404 | 405 | 501) {
-        return AttachOutcome::Unsupported;
-    }
     if matches!(status, 401 | 403) {
         // Stop infinite 30 s retries on auth/permission failure; wake on reconnect/user action.
         return AttachOutcome::Unavailable;
@@ -160,13 +167,20 @@ pub fn classify_attach_error(status: u16, body: &[u8]) -> AttachOutcome {
     if tag == Some("SessionNotFoundError") {
         return AttachOutcome::Missing;
     }
-    match err_type {
-        Some("rpc.unavailable") => AttachOutcome::Unavailable,
-        Some("rpc.not_found" | "rpc.method_not_found" | "rpc.invalid_input") => AttachOutcome::Unsupported,
-        Some("unavailable") if msg == Some("Session not found.") => AttachOutcome::Missing,
-        Some("unavailable") => AttachOutcome::Closed,
-        _ => AttachOutcome::Transport(format!("HTTP {status}")),
+    if tag == Some("LocationNotFoundError") {
+        return AttachOutcome::Closed;
     }
+    match err_type {
+        Some("rpc.unavailable") => return AttachOutcome::Unavailable,
+        Some("rpc.not_found" | "rpc.method_not_found" | "rpc.invalid_input") => return AttachOutcome::Unsupported,
+        Some("unavailable") if msg == Some("Session not found.") => return AttachOutcome::Missing,
+        Some("unavailable") => return AttachOutcome::Closed,
+        _ => {}
+    }
+    if matches!(status, 404 | 405 | 501) {
+        return AttachOutcome::Unsupported;
+    }
+    AttachOutcome::Transport(format!("HTTP {status}"))
 }
 
 impl Server {

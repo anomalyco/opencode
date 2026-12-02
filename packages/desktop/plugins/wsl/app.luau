@@ -419,6 +419,9 @@ return plugin.defineApp(function(ctx)
         process.Exited:Connect(function(exit)
             onExit(attempt, exit)
         end)
+        -- Start the 30 s `/api/info` health budget after `DISCOVER_SCRIPT` and process spawn so
+        -- WSL cold-boot discovery does not eat into the server startup deadline.
+        side.started = System:Now()
         healthCheck(attempt)
     end
 
