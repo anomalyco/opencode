@@ -113,6 +113,8 @@ export const dict = {
   "home.noMarketDescription": "この期間に一致するモデル行はありません。",
   "home.marketChart": "モデル作者別マーケットシェア",
   "home.noData": "データなし",
+  "home.showAll": "すべて表示（{{count}}件）",
+  "home.showTop": "上位{{count}}件を表示",
   "home.geoTitle": "地域別内訳",
   "home.noGeoTitle": "地域データがありません",
   "home.noGeoDescription": "この期間に一致する地域行はありません。",

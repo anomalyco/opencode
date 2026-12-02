@@ -112,6 +112,8 @@ export const dict = {
   "home.noMarketDescription": "Ninguna fila de modelo coincidió con este rango.",
   "home.marketChart": "Cuota de mercado por autor del modelo",
   "home.noData": "Sin datos",
+  "home.showAll": "Mostrar los {{count}}",
+  "home.showTop": "Mostrar los {{count}} primeros",
   "home.geoTitle": "Desglose geográfico",
   "home.noGeoTitle": "Sin datos geográficos",
   "home.noGeoDescription": "Ninguna fila geográfica coincidió con este rango.",

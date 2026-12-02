@@ -112,6 +112,8 @@ export const dict = {
   "home.noMarketDescription": "没有符合该时间范围的模型行。",
   "home.marketChart": "按模型作者显示的市场份额",
   "home.noData": "无数据",
+  "home.showAll": "显示全部 {{count}} 个",
+  "home.showTop": "显示前 {{count}} 个",
   "home.geoTitle": "地理分布",
   "home.noGeoTitle": "无地理数据",
   "home.noGeoDescription": "没有符合该时间范围的地理行。",

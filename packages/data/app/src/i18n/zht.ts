@@ -112,6 +112,8 @@ export const dict = {
   "home.noMarketDescription": "沒有符合該時間範圍的模型列。",
   "home.marketChart": "按模型作者顯示的市場佔有率",
   "home.noData": "無數據",
+  "home.showAll": "顯示全部 {{count}} 個",
+  "home.showTop": "顯示前 {{count}} 名",
   "home.geoTitle": "地理分布",
   "home.noGeoTitle": "無地理數據",
   "home.noGeoDescription": "沒有符合該時間範圍的地理列。",

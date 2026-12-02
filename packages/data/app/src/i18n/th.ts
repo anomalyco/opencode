@@ -112,6 +112,8 @@ export const dict = {
   "home.noMarketDescription": "ไม่มีแถวโมเดลที่ตรงกับช่วงเวลานี้",
   "home.marketChart": "ส่วนแบ่งตลาดตามผู้สร้างโมเดล",
   "home.noData": "ไม่มีข้อมูล",
+  "home.showAll": "แสดงทั้งหมด {{count}} รายการ",
+  "home.showTop": "แสดง {{count}} อันดับแรก",
   "home.geoTitle": "แยกตามภูมิศาสตร์",
   "home.noGeoTitle": "ไม่มีข้อมูลภูมิศาสตร์",
   "home.noGeoDescription": "ไม่มีแถวภูมิศาสตร์ที่ตรงกับช่วงเวลานี้",

@@ -131,6 +131,8 @@ const en = {
   "home.noMarketDescription": "No model rows matched this range.",
   "home.marketChart": "Market share by model author",
   "home.noData": "No data",
+  "home.showAll": "Show all {{count}}",
+  "home.showTop": "Show top {{count}}",
   "home.geoTitle": "Geographic Breakdown",
   "home.noGeoTitle": "No geo data",
   "home.noGeoDescription": "No geo rows matched this range.",

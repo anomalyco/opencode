@@ -112,6 +112,8 @@ export const dict = {
   "home.noMarketDescription": "لم تطابق أي صفوف نماذج هذا النطاق.",
   "home.marketChart": "حصة السوق حسب مؤلف النموذج",
   "home.noData": "لا توجد بيانات",
+  "home.showAll": "عرض الكل ({{count}})",
+  "home.showTop": "عرض أفضل {{count}}",
   "home.geoTitle": "التوزيع الجغرافي",
   "home.noGeoTitle": "لا توجد بيانات جغرافية",
   "home.noGeoDescription": "لم تطابق أي صفوف جغرافية هذا النطاق.",

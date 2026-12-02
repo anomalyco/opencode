@@ -113,6 +113,8 @@ export const dict = {
   "home.noMarketDescription": "Bu aralıkla eşleşen model satırı yok.",
   "home.marketChart": "Model yazarına göre pazar payı",
   "home.noData": "Veri yok",
+  "home.showAll": "Tümünü göster ({{count}})",
+  "home.showTop": "İlk {{count}} modeli göster",
   "home.geoTitle": "Coğrafi Dağılım",
   "home.noGeoTitle": "Coğrafi veri yok",
   "home.noGeoDescription": "Bu aralıkla eşleşen coğrafi satır yok.",

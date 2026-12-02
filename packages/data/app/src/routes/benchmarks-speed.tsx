@@ -64,17 +64,20 @@ function RankFooter(props: {
   expanded: boolean
   onExpand: (value: boolean) => void
 }) {
+  const i18n = useI18n()
   return (
-    <div data-slot="rank-footer">
+    <div data-slot="list-footer">
       <WeightToggle value={props.weight} onChange={props.onWeight} label={props.label} />
       <Show when={props.total > rankLimit}>
         <button
           type="button"
-          data-slot="rank-more"
+          data-slot="show-all"
           aria-expanded={props.expanded}
           onClick={() => props.onExpand(!props.expanded)}
         >
-          {props.expanded ? `Show top ${rankLimit}` : `Show all ${props.total}`}
+          {props.expanded
+            ? i18n.t("home.showTop", { count: rankLimit })
+            : i18n.t("home.showAll", { count: props.total })}
         </button>
       </Show>
     </div>

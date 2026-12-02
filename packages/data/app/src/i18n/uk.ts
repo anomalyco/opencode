@@ -113,6 +113,8 @@ export const dict = {
   "home.noMarketDescription": "Жодні рядки моделей не відповідали цьому діапазону.",
   "home.marketChart": "Частка ринку за автором моделі",
   "home.noData": "Немає даних",
+  "home.showAll": "Показати всі ({{count}})",
+  "home.showTop": "Показати топ-{{count}}",
   "home.geoTitle": "Географічний розріз",
   "home.noGeoTitle": "Немає геоданих",
   "home.noGeoDescription": "Жодні географічні рядки не відповідали цьому діапазону.",

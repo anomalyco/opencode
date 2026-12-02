@@ -113,6 +113,8 @@ export const dict = {
   "home.noMarketDescription": "Ingen modellrader matchet dette intervallet.",
   "home.marketChart": "Markedsandel etter modellforfatter",
   "home.noData": "Ingen data",
+  "home.showAll": "Vis alle {{count}}",
+  "home.showTop": "Vis topp {{count}}",
   "home.geoTitle": "Geografisk fordeling",
   "home.noGeoTitle": "Ingen geodata",
   "home.noGeoDescription": "Ingen georader matchet dette intervallet.",

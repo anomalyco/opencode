@@ -113,6 +113,8 @@ export const dict = {
   "home.noMarketDescription": "Нет строк моделей для этого диапазона.",
   "home.marketChart": "Доля рынка по автору модели",
   "home.noData": "Нет данных",
+  "home.showAll": "Показать все ({{count}})",
+  "home.showTop": "Показать топ-{{count}}",
   "home.geoTitle": "Географический разрез",
   "home.noGeoTitle": "Нет геоданных",
   "home.noGeoDescription": "Нет географических строк для этого диапазона.",

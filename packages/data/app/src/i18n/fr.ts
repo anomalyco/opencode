@@ -113,6 +113,8 @@ export const dict = {
   "home.noMarketDescription": "Aucune ligne de modèle ne correspondait à cette période.",
   "home.marketChart": "Part de marché par auteur de modèle",
   "home.noData": "Aucune donnée",
+  "home.showAll": "Afficher les {{count}}",
+  "home.showTop": "Afficher le top {{count}}",
   "home.geoTitle": "Répartition géographique",
   "home.noGeoTitle": "Aucune donnée géographique",
   "home.noGeoDescription": "Aucune ligne géographique ne correspondait à cette période.",

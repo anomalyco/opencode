@@ -112,6 +112,8 @@ export const dict = {
   "home.noMarketDescription": "Żadne wiersze modeli nie pasowały do tego zakresu.",
   "home.marketChart": "Udział w rynku według autora modelu",
   "home.noData": "Brak danych",
+  "home.showAll": "Pokaż wszystkie ({{count}})",
+  "home.showTop": "Pokaż top {{count}}",
   "home.geoTitle": "Podział geograficzny",
   "home.noGeoTitle": "Brak danych geograficznych",
   "home.noGeoDescription": "Żadne wiersze geograficzne nie pasowały do tego zakresu.",
