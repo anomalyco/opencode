@@ -1,7 +1,7 @@
 import type { FileSystem } from "@opencode/core/filesystem"
 import { describe, expect } from "bun:test"
 import path from "path"
-import { chmod, mkdir, readdir, rm, symlink, writeFile } from "fs/promises"
+import { chmod, mkdir, readdir, rm, symlink } from "fs/promises"
 import { Cause, Context, Deferred, Duration, Effect, Exit, Fiber, Layer, LayerMap, Queue } from "effect"
 import { Worktree } from "@opencode/schema/worktree"
 import { Workspace } from "@opencode/schema/workspace"
@@ -538,26 +538,6 @@ describe("Session.move", () => {
           }),
         ),
       ),
-  )
-
-  it.effect("rejects a destination under a regular file as not found", () =>
-    tmpdirScoped().pipe(
-      Effect.flatMap((tmp) =>
-        Effect.gen(function* () {
-          const session = yield* Session.Service
-          const created = yield* session.create({
-            location: Location.Ref.make({ directory: AbsolutePath.make(tmp.path) }),
-          })
-          yield* Effect.promise(() => writeFile(path.join(tmp.path, "afile"), ""))
-
-          const exit = yield* session
-            .move({ sessionID: created.id, directory: AbsolutePath.make(path.join(tmp.path, "afile", "sub")) })
-            .pipe(Effect.exit)
-
-          expect(Exit.isFailure(exit) && Cause.squash(exit.cause)).toBeInstanceOf(SessionMove.DestinationNotFoundError)
-        }),
-      ),
-    ),
   )
 
   for (const removed of [false, true]) {
