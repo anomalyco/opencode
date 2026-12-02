@@ -3,9 +3,11 @@ export * as SubagentTool from "./subagent.js"
 import { ToolFailure } from "@opencode/ai/effect"
 import type { Context } from "@opencode/plugin/effect/plugin"
 import type { SessionHooks } from "@opencode/plugin/effect/session"
-import { Effect, Predicate, Schema } from "effect"
+import { Effect, Option, Predicate, Schema } from "effect"
 import { Agent } from "../../agent.js"
 import { Config } from "../../config.js"
+import { HiveQueue } from "../../hive/queue.js"
+import { HiveService } from "../../hive/service.js"
 import { Job } from "../../job.js"
 import { Model } from "../../model.js"
 import { Permission } from "../../permission.js"
@@ -66,6 +68,9 @@ export const Plugin = {
     const permission = yield* Permission.Service
     const models = yield* Model.Service
     const subagents = yield* SubagentJob.Service
+    // Optional so the tool still works where Hive is not part of the graph.
+    const hive = yield* Effect.serviceOption(HiveService.Service)
+    const queue = yield* Effect.serviceOption(HiveQueue.Service)
 
     const resolveModel = (input: string) => resolveModelRef(models, input)
 
@@ -184,7 +189,16 @@ export const Plugin = {
                 agent: agent.name,
                 description: input.description,
               }
-              yield* subagents.start(recovery)
+              // Only hive children are queued: at most maxParallel of the dispatching orchestrator's swarm run per root session.
+              const size =
+                agent.id.startsWith("hive/") && Option.isSome(hive) && Option.isSome(queue)
+                  ? yield* hive.value.maxParallel(parent.agent ?? agent.id)
+                  : undefined
+              const gate =
+                size === undefined || Option.isNone(queue)
+                  ? undefined
+                  : queue.value.gate(yield* rootOf(sessions, parent), size)
+              yield* subagents.start(recovery, gate)
               return backgroundResult(child.id)
             }).pipe(
               Effect.map((output) => ({
@@ -270,4 +284,15 @@ export const resolveModelRef = Effect.fn("SubagentTool.resolveModel")(function* 
           : `Variant "${ref.variant}" is not available for "${ref.providerID}/${ref.id}". Available: ${model.variants.map((variant) => variant.id).join(", ")}.`,
     })
   return ref
+})
+
+const rootOf = Effect.fnUntraced(function* (sessions: Session.Interface, session: SessionSchema.Info) {
+  const walk = (current: SessionSchema.Info): Effect.Effect<SessionSchema.ID> =>
+    current.parentID === undefined
+      ? Effect.succeed(current.id)
+      : sessions.get(current.parentID).pipe(
+          Effect.flatMap(walk),
+          Effect.orElseSucceed(() => current.id),
+        )
+  return yield* walk(session)
 })

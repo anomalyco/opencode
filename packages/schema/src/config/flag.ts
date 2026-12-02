@@ -33,6 +33,7 @@ export const registry = {
     "Build an SQLite full-text index of session titles and message text in the background, and enable the opencode.session.search and opencode.session.read tools. The index covers every session in the database and starts while any loaded location enables it; SQLite keeps it current from then on, also after this is turned off.",
   browser_stream_tunnel:
     "Stream remote desktop browser TCP traffic over one prewarmed, ticket-authenticated binary WebSocket per live browser attachment instead of per-chunk RPC.",
+  hive: "Enable Hive: swarm profiles whose orchestrators and subagents are routed by cost tier through provider stacks (including ACP harnesses such as Claude Code and Antigravity), managed with /hive, with project memory in .hive/.",
 } as const satisfies Record<string, string>
 export type Key = keyof typeof registry
 

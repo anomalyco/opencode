@@ -18,6 +18,8 @@ import { Formatter } from "./formatter.js"
 import { FileSystem } from "./filesystem.js"
 import { FileSystemSearch } from "./filesystem/search.js"
 import { Generate } from "./generate.js"
+import { HiveHarness } from "./hive/harness.js"
+import { HiveService } from "./hive/service.js"
 import { Voice } from "./voice.js"
 import { UsageLimits } from "./usage-limits.js"
 import { Form } from "./form.js"
@@ -117,6 +119,8 @@ const nodes = [
   Snapshot.node,
   SessionRunnerLLM.node,
   Vcs.node,
+  HiveHarness.node,
+  HiveService.node,
   // Start repository watches only after boot-critical filesystem and Git work.
   LocationWatcher.node,
 ] as const satisfies readonly Node.LocationGraph<never, unknown>[]

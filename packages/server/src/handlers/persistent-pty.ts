@@ -20,6 +20,7 @@ import { CorsConfig, isAllowedRequestOrigin } from "../cors"
 import { makeArtifact } from "./artifact"
 import { makeBlobGet } from "./blob"
 import { makeBrowserTunnel } from "./experimental/browser-tunnel"
+import { makeHive } from "./hive"
 import { makeAutomation } from "./automation"
 import { makeJob } from "./job"
 import { makeMachine, makeMachineLink } from "./machine"
@@ -43,6 +44,7 @@ export const PersistentPtyHandler = HttpApiBuilder.group(Api, "server.experiment
     const machineLink = yield* makeMachineLink
     const browserTunnel = yield* makeBrowserTunnel
     const push = yield* makePush
+    const hive = yield* makeHive
 
     return handlers
       .handleRaw("media.get", (ctx) => mediaGet(ctx.params.hash, ctx.request))
@@ -54,6 +56,18 @@ export const PersistentPtyHandler = HttpApiBuilder.group(Api, "server.experiment
       .handle("machine.list", () => machine.list())
       .handle("machine.add", (ctx) => machine.add(ctx.payload))
       .handle("machine.remove", (ctx) => machine.remove(ctx.params.name))
+      .handle("hive.status", () => hive.status())
+      .handle("hive.swarm", (ctx) => hive.swarm(ctx.payload))
+      .handle("hive.stack", (ctx) => hive.stack(ctx.payload))
+      .handle("hive.routeKind", (ctx) => hive.routeKind(ctx.payload))
+      .handle("hive.pin", (ctx) => hive.pin(ctx.payload))
+      .handle("hive.swarmAdd", (ctx) => hive.swarmAdd(ctx.payload))
+      .handle("hive.stackAdd", (ctx) => hive.stackAdd(ctx.payload))
+      .handle("hive.remove", (ctx) => hive.remove(ctx.payload))
+      .handle("hive.files", (ctx) => hive.files(ctx.query))
+      .handle("hive.reroute", (ctx) => hive.reroute(ctx.payload))
+      .handle("hive.pending", () => hive.pending())
+      .handle("hive.usage", (ctx) => hive.usage(ctx.query))
       .handle("push.get", () => push.get())
       .handle("push.device.register", (ctx) => push.register(ctx.params.deviceID, ctx.payload))
       .handle("push.device.remove", (ctx) => push.remove(ctx.params.deviceID))

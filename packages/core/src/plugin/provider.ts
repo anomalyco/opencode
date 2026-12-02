@@ -1,3 +1,4 @@
+import { AcpPlugin } from "./provider/acp/index.js"
 import { AmazonBedrockPlugin } from "./provider/amazon-bedrock.js"
 import {
   CerebrasPlugin,
@@ -63,4 +64,5 @@ export const ProviderPlugins: PluginInternal.InternalPlugin[] = [
   XAIPlugin,
   ZenmuxPlugin,
   ClaudeAgentPlugin,
+  AcpPlugin,
 ]

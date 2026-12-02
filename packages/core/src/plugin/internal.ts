@@ -43,6 +43,10 @@ import { FileSystem } from "../filesystem.js"
 import { LocationWatcherPolicy } from "../filesystem/location-watcher-policy.js"
 import { FSUtil } from "@opencode/util/fs-util"
 import { Global } from "@opencode/util/global"
+import { HiveHarness } from "../hive/harness.js"
+import { HivePlugin } from "../hive/plugin.js"
+import { HiveQueue } from "../hive/queue.js"
+import { HiveService } from "../hive/service.js"
 import { Image } from "../image.js"
 import { InstructionDiscovery } from "../instruction-discovery.js"
 import { Integration } from "../integration.js"
@@ -152,6 +156,9 @@ const nodes = [
   FileSystem.node,
   FSUtil.node,
   Global.node,
+  HiveHarness.node,
+  HiveQueue.node,
+  HiveService.node,
   httpClient,
   httpFetch,
   Image.node,
@@ -252,6 +259,9 @@ const post = [
   ConfigInstructionPlugin.Plugin,
   ConfigReferencePlugin.Plugin,
   ConfigAgentPlugin.Plugin,
+  // After the config agent plugin: Hive edits the agents it loads from agent/hive/.
+  HivePlugin.Plugin,
+  HivePlugin.MemoryPlugin,
   BrowserPlugin,
   ConfigCommandPlugin.Plugin,
   ConfigObservers.compaction,

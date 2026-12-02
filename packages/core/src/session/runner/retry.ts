@@ -32,9 +32,14 @@ export interface Decision {
 export const policy = (sessionID: SessionSchema.ID) =>
   Effect.gen(function* () {
     const decide = yield* ModelRetry.policy
+    const calls = { count: 0 }
     return (input: Input) =>
       Effect.gen(function* () {
-        const next = yield* decide(input)
+        calls.count++
+        const scheduled = yield* decide(input)
+        // Hive agents never fail silently: when the allowance is exhausted the hook still runs so the user can
+        // reroute (the hook only ever turns this into a retry after an explicit answer).
+        const next = scheduled ?? (input.agent.startsWith("hive/") ? { attempt: calls.count + 1, delay: 0, retry: false } : undefined)
         if (!next) return { retry: false as const }
         const event: PluginHooks.Domains["session"]["retry"] = {
           sessionID,
