@@ -28,7 +28,7 @@ import automationMigration from "@opencode/core/database/migration/2026111604320
 import automationEventPosition from "@opencode/core/database/migration/20261116181958_automation_event_position"
 import automationActiveIndex from "@opencode/core/database/migration/20261116213417_automation_active_index"
 import inboxWakeOnRestartMigration from "@opencode/core/database/migration/20261201211559_inbox_wake_on_restart"
-import sessionDoorbellMigration from "@opencode/core/database/migration/20261202002027_session_doorbell"
+import sessionDoorbellMigration from "@opencode/core/database/migration/20261202195633_session_doorbell"
 import { Global } from "@opencode/util/global"
 
 const run = <A, E>(
