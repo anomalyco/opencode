@@ -5,7 +5,7 @@ import { createEffect, on } from "solid-js"
 import { createStore } from "solid-js/store"
 import { createSimpleContext } from "./helper"
 import { useClient } from "./client"
-import { useTranscriptMedia } from "../config"
+import { useTranscriptMedia } from "../config/flag"
 
 export { locationKey } from "@opencode/client/solid"
 export type { FormWithLocation } from "@opencode/client/solid"

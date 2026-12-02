@@ -12,7 +12,7 @@ import { createMediaFiles } from "../component/media/file"
 import { mediaFileKey, type MediaItem } from "../component/media/model"
 import { MediaPip } from "../component/media/pip"
 import { MediaViewer } from "../component/media/viewer"
-import { useRichMedia } from "../config"
+import { useRichMedia } from "../config/flag"
 
 type MediaSound = Readonly<{ muted?: boolean; volume?: number; loop?: boolean }>
 export type MediaPlayback = Readonly<{ time?: number; playing?: boolean }> & MediaSound
