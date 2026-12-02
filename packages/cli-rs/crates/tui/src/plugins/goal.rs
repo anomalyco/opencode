@@ -228,12 +228,12 @@ fn color(goal: &Goal) -> &'static str {
 }
 
 fn label(goal: &Goal) -> String {
-    let label = match goal.status {
+    let text = match goal.status {
         Status::Paused => "goal paused",
         Status::Complete => "goal met",
         Status::Active => "goal",
     };
-    if goal.queue.is_empty() { label.to_owned() } else { format!("{label} +{}", goal.queue.len()) }
+    if goal.queue.is_empty() { text.to_owned() } else { format!("{text} +{}", goal.queue.len()) }
 }
 
 pub fn status(session: &str, goal: &Goal) -> abi::v2::Node {

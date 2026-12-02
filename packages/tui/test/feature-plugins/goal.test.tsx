@@ -34,6 +34,7 @@ test.each([
       maxRounds: 10,
       boot: "boot",
       updatedAt: 0,
+      queue: ["Follow up after the long objective."],
     })
 
     function Open() {
@@ -102,6 +103,8 @@ test.each([
       expect(bottom).toContain("ENDMARKER")
       expect(bottom).toContain("◎ Active")
       expect(bottom).toContain("Waiting on test run")
+      expect(bottom).toContain("1 queued")
+      expect(bottom).toContain("Follow up after the long")
       expect(bottom).toContain("pause p")
       expect(bottom).toContain("clear x")
       expect(bottom).not.toContain("Step 1:")

@@ -233,10 +233,10 @@ const setup: Plugin.Setup<typeof GoalDefinition> = (ctx) => {
                 {current().objective}
               </p>
               <Show when={current().queue?.length}>
-                <div data-slot="goal-queue">
+                <div data-slot="goal-queue" data-scrollable>
                   <span data-slot="goal-queue-title">{ctx.t("queued")}</span>
                   <ol>
-                    <For each={current().queue}>{(objective) => <li>{objective}</li>}</For>
+                    <For each={current().queue}>{(objective) => <li dir="auto">{objective}</li>}</For>
                   </ol>
                 </div>
               </Show>

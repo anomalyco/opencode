@@ -46,6 +46,8 @@
   display: flex;
   flex-direction: column;
   gap: 2px;
+  max-height: 160px;
+  overflow-y: auto;
 
   [data-slot="goal-queue-title"] {
     font-size: 12px;
@@ -58,6 +60,8 @@
     padding-inline-start: 18px;
     color: var(--v2-text-text-muted);
     font-size: 13px;
+    line-height: var(--line-height-base);
+    letter-spacing: -0.04px;
     white-space: pre-wrap;
   }
 }

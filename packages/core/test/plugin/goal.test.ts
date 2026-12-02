@@ -537,31 +537,40 @@ describe("goal plugin", () => {
         '{"verdict":"continue","reason":"The first goal is not done."}',
         '{"verdict":"done","reason":"The first goal is done."}',
         '{"verdict":"done","reason":"The second goal is done."}',
+        '{"verdict":"done","reason":"The third goal is done."}',
       )
       yield* serve(verdicts.respond)
 
       yield* sessions.command({ sessionID: session.id, command: "goal", text: "First goal" })
       yield* sessions.command({ sessionID: session.id, command: "goal", text: "Second goal" })
+      yield* sessions.command({ sessionID: session.id, command: "goal", text: "Third goal" })
       yield* sessions.wait(session.id)
 
-      expect(verdicts.asked()).toBe(3)
+      expect(verdicts.asked()).toBe(4)
       expect(yield* goal(session.id)).toMatchObject({
-        objective: "Second goal",
+        objective: "Third goal",
         status: "complete",
-        reason: "The second goal is done.",
+        reason: "The third goal is done.",
         rounds: 0,
       })
       const notices = (yield* sessions.messages({ sessionID: session.id, order: "asc" })).filter(
         (message) => message.type === "synthetic",
       )
-      // The queued objective gets its own kickoff notice once the first one is met.
+      // Each queued objective gets its own kickoff notice once the one before it is met.
       expect(notices.map((message) => message.type === "synthetic" && message.description)).toEqual([
         "Goal: First goal",
         undefined,
         "Goal: Second goal",
+        "Goal: Third goal",
       ])
-      const second = notices.at(-1)
-      expect(second?.type === "synthetic" && second.text).toContain("The previous goal was met: The first goal is done.")
+      const second = notices.at(-2)
+      const third = notices.at(-1)
+      expect(second?.type === "synthetic" && second.text).toContain(
+        "The previous goal was met: The first goal is done.",
+      )
+      expect(third?.type === "synthetic" && third.text).toContain(
+        "The previous goal was met: The second goal is done.",
+      )
     }),
   )
 
@@ -592,6 +601,48 @@ describe("goal plugin", () => {
         status: "complete",
         reason: "The second goal is done.",
       })
+    }),
+  )
+
+  it.live("clears the queued goals together with the current one", () =>
+    Effect.gen(function* () {
+      const session = yield* project()
+      const sessions = yield* Session.Service
+      const verdicts = reviewer('{"verdict":"paused","reason":"The user asked to stop for now."}')
+      yield* serve(verdicts.respond)
+
+      yield* sessions.command({ sessionID: session.id, command: "goal", text: "First goal" })
+      yield* sessions.wait(session.id)
+      yield* sessions.command({ sessionID: session.id, command: "goal", text: "Second goal" })
+      expect(yield* goal(session.id)).toMatchObject({ status: "paused", queue: ["Second goal"] })
+
+      yield* sessions.command({ sessionID: session.id, command: "goal", text: "clear" })
+      expect(yield* goal(session.id)).toBeUndefined()
+    }),
+  )
+
+  it.live("rejects a queued goal that carries attachments", () =>
+    Effect.gen(function* () {
+      const session = yield* project()
+      const sessions = yield* Session.Service
+      const verdicts = reviewer('{"verdict":"paused","reason":"The user asked to stop for now."}')
+      yield* serve(verdicts.respond)
+
+      yield* sessions.command({ sessionID: session.id, command: "goal", text: "First goal" })
+      yield* sessions.wait(session.id)
+      const rejected = yield* sessions
+        .command({
+          sessionID: session.id,
+          command: "goal",
+          text: "Second goal",
+          files: [{ uri: "file:///tmp/second.ts" }],
+        })
+        .pipe(Effect.exit)
+
+      expect(rejected._tag).toBe("Failure")
+      const state = yield* goal(session.id)
+      expect(state).toMatchObject({ objective: "First goal", status: "paused" })
+      expect(state?.queue).toBeUndefined()
     }),
   )
 })

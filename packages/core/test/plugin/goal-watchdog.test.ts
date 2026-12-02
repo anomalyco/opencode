@@ -191,6 +191,25 @@ describe("goal plugin waiting", () => {
     }),
   )
 
+  it.effect("pauses a waiting goal after a queued objective is added", () =>
+    Effect.gen(function* () {
+      const plugin = yield* run()
+      yield* plugin.command("Ship the release")
+      yield* plugin.emit("session.execution.succeeded")
+      yield* TestClock.adjust(Duration.minutes(10))
+      yield* plugin.command("Then write the changelog")
+      expect(plugin.goal()).toMatchObject({ status: "active", queue: ["Then write the changelog"] })
+
+      // The queue append moved `updatedAt`; the timer must pause the state as it is now, not the stale snapshot.
+      yield* TestClock.adjust(GoalPlugin.WAIT_LIMIT)
+      expect(plugin.goal()).toMatchObject({
+        status: "paused",
+        queue: ["Then write the changelog"],
+        reason: "Nothing ran for 30 minutes while the goal waited on background work",
+      })
+    }),
+  )
+
   it.effect("serves the goal over RPC and publishes every change", () =>
     Effect.gen(function* () {
       const plugin = yield* run()
