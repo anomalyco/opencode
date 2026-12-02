@@ -13,7 +13,7 @@ import { summarizeActivity } from "./activity-summary"
 import { InlineToolRow, ReasoningBody, reasoningContent, toolDisplay } from "./message-parts"
 import { use } from "./render-context"
 import { resolvePart } from "./rows"
-import { useRichMedia } from "../../config"
+import { useRichMedia } from "../../config/flag"
 
 export type ToolRef = { messageID: string; part: SessionMessageAssistantTool }
 

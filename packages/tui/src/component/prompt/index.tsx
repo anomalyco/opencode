@@ -65,7 +65,8 @@ import { useConnected } from "../use-connected"
 import { useToast } from "../../ui/toast"
 import { createFadeIn } from "../../util/signal"
 import { DialogSkill } from "../dialog-skill"
-import { useConfig, useCursorStyle, useNewDesigns, useRichMedia } from "../../config"
+import { useConfig, useCursorStyle, useNewDesigns } from "../../config"
+import { useRichMedia } from "../../config/flag"
 import { usePromptMove } from "./move"
 import {
   oversizedPastedVideo,
