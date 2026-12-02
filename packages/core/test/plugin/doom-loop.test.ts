@@ -1074,7 +1074,7 @@ describe("doom loop plugin", () => {
       DoomLoopFold.fold(state, [foldedCall("fold_tn_1", "shell", { command: "flood" }, flood)])
       expect(state.lines.order.length).toBe(1000)
       expect(state.lines.set.size).toBe(1000)
-      expect(state.lines.order[0]).toBe(lineTag(100))
+      expect(state.lines.order[0]).toBe(DoomLoopDetector.fnv64(lineTag(100)))
     }),
   )
 

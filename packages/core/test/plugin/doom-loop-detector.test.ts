@@ -316,16 +316,144 @@ describe("doom loop detector", () => {
       expect(state.signatures.get(sig)?.streak).toBe(1)
     })
 
-    it("caps stored lines at 1KB", () => {
+    it("stores fixed 16-char hashes and detects middle-only differences on long lines without false circuit", () => {
       const state = DoomLoopDetector.state()
-      const pad = (i: number) => `pad${i}a\npad${i}b`
-      emit(state, "shell", { c: 1 }, "cap_1", { text: `${"x".repeat(2000)}\n${pad(1)}` })
-      emit(state, "shell", { c: 1 }, "cap_2", { text: `${"x".repeat(1500)}\n${pad(1)}` })
-      const r3 = emit(state, "shell", { c: 1 }, "cap_3", { text: `${"x".repeat(1024)}DIFFERENT\n${pad(1)}` })
-      // Every long line truncates to the same 1024 characters, so even the call whose
-      // difference lives past the cap is judged unproductive.
-      expect(state.bStreak).toBe(2)
-      expect(r3.warning).toBeUndefined()
+      const middles = [
+        "alpha_change",
+        "bravo_change",
+        "charlie_change",
+        "delta_change",
+        "golf_change",
+        "hotel_change",
+        "india_change",
+        "juliet_change",
+        "kilo_change",
+        "lima_change",
+        "mike_change",
+        "november_change",
+        "oscar_change",
+      ]
+      // Exact reproduction: 13 distinct 3-line outputs whose lines share identical 1KB head/tail
+      // and differ only in non-volatile middle text must never accumulate zero-gain or trigger circuit.
+      for (let i = 0; i < 13; i++) {
+        const mid = middles[i]!
+        const text = [0, 1, 2]
+          .map((row) => `${"x".repeat(1024)}_${row}_${mid}_${"z".repeat(800)}_${"y".repeat(1024)}`)
+          .join("\n")
+        const r = emit(state, "shell", { step: i }, `mid_${i}`, { text })
+        expect(r.before.kind).toBe("pass")
+        expect(state.bStreak).toBe(0)
+        expect(r.warning).toBeUndefined()
+      }
+      // Next emission must still pass (no circuit breaker).
+      expect(
+        DoomLoopDetector.beforeCall(state, {
+          tool: "shell",
+          sigHash: DoomLoopDetector.signature("shell", { step: 13 }),
+          messageID: "mid_13",
+        }),
+      ).toEqual({ kind: "pass" })
+
+      // Same invariant for >64KB lines (regex-free full-line 64-bit raw hash).
+      const rawState = DoomLoopDetector.state()
+      for (let i = 0; i < 13; i++) {
+        const mid = middles[i]!
+        const text = [0, 1, 2]
+          .map((row) => `${"x".repeat(33_000)}_${row}_${mid}_${"z".repeat(4000)}_${"y".repeat(33_000)}`)
+          .join("\n")
+        const r = emit(rawState, "shell", { rawStep: i }, `raw_mid_${i}`, { text })
+        expect(r.before.kind).toBe("pass")
+        expect(rawState.bStreak).toBe(0)
+      }
+      expect(
+        DoomLoopDetector.beforeCall(rawState, {
+          tool: "shell",
+          sigHash: DoomLoopDetector.signature("shell", { rawStep: 13 }),
+          messageID: "raw_mid_13",
+        }),
+      ).toEqual({ kind: "pass" })
+
+      // Stored entries are always fixed 16-char hashes, and volatile normalization covers the
+      // full <=64KB line including middle tokens without dropping any content.
+      for (const entry of state.lines.set) expect(entry).toMatch(/^[0-9a-f]{16}$/)
+      for (const entry of rawState.lines.set) expect(entry).toMatch(/^[0-9a-f]{16}$/)
+
+      const normState = DoomLoopDetector.state()
+      const pad = "padA\npadB"
+      emit(normState, "shell", { c: 1 }, "norm_1", {
+        text: `t=9ms ${"a".repeat(6000)} mid=12ms ${"b".repeat(6000)}Z end 1s\n${pad}`,
+      })
+      const sizeAfterSeed = normState.lines.set.size
+      emit(normState, "shell", { c: 1 }, "norm_2", {
+        text: `t=12345ms ${"a".repeat(6000)} mid=98765ms ${"b".repeat(6000)}Z end 99999s\n${pad}`,
+      })
+      expect(normState.lines.set.size).toBe(sizeAfterSeed)
+      expect(normState.bStreak).toBe(1)
+    })
+
+    it("still accumulates zero-gain and trips circuit for genuinely identical long outputs", () => {
+      // Normalized long lines (~12KB each, <=64KB cap, with volatile duration noise in middle and tail).
+      const normState = DoomLoopDetector.state()
+      for (let i = 0; i < 13; i++) {
+        const text = [0, 1, 2]
+          .map(
+            (row) =>
+              `${"x".repeat(4096)}_${row}_same ${i + 1}ms ${"z".repeat(4096)}_${"y".repeat(4096)} in ${i + 1}ms`,
+          )
+          .join("\n")
+        const r = emit(normState, "shell", { sameNorm: i }, `same_norm_${i}`, { text })
+        expect(r.before.kind).toBe("pass")
+      }
+      expect(normState.bStreak).toBe(12)
+      expect(
+        DoomLoopDetector.beforeCall(normState, {
+          tool: "shell",
+          sigHash: DoomLoopDetector.signature("shell", { sameNorm: 13 }),
+          messageID: "same_norm_13",
+        }),
+      ).toMatchObject({ kind: "circuit", sticky: false, count: 12 })
+
+      // Raw-hashed huge lines (~70KB each, >64KB cap, byte-identical with rotating signatures).
+      const rawState = DoomLoopDetector.state()
+      const longIdentical = [0, 1, 2]
+        .map((row) => `${"x".repeat(33_000)}_${row}_same_${"z".repeat(4000)}_${"y".repeat(33_000)}`)
+        .join("\n")
+      for (let i = 0; i < 13; i++) {
+        const r = emit(rawState, "shell", { sameRaw: i }, `same_raw_${i}`, { text: longIdentical })
+        expect(r.before.kind).toBe("pass")
+      }
+      expect(rawState.bStreak).toBe(12)
+      expect(
+        DoomLoopDetector.beforeCall(rawState, {
+          tool: "shell",
+          sigHash: DoomLoopDetector.signature("shell", { sameRaw: 13 }),
+          messageID: "same_raw_13",
+        }),
+      ).toMatchObject({ kind: "circuit", sticky: false, count: 12 })
+    })
+
+    it("skips regex normalization above 64KB while preserving exact full-line raw hashing", () => {
+      // Deterministic boundary check: >64KB lines skip regex so changing volatile text in a >64KB
+      // line hashes as distinct (conservative false-negative direction, never false circuit), while
+      // identical >64KB lines still hash identically with fixed 16-char entries.
+      const state = DoomLoopDetector.state()
+      const makeHuge = (ms: number) =>
+        [0, 1, 2]
+          .map((row) => `${"x".repeat(33_000)}_${row}_t=${ms}ms_${"y".repeat(33_000)}`)
+          .join("\n")
+      for (let i = 0; i < 13; i++) {
+        const r = emit(state, "shell", { hugeVolatile: i }, `huge_vol_${i}`, { text: makeHuge(i + 1) })
+        expect(r.before.kind).toBe("pass")
+        expect(state.bStreak).toBe(0)
+      }
+      for (const entry of state.lines.set) expect(entry).toMatch(/^[0-9a-f]{16}$/)
+      expect(
+        DoomLoopDetector.beforeCall(state, {
+          tool: "shell",
+          sigHash: DoomLoopDetector.signature("shell", { hugeVolatile: 13 }),
+          messageID: "huge_vol_13",
+        }),
+      ).toEqual({ kind: "pass" })
     })
 
     it("bounds the line store at 10k lines with FIFO half-eviction", () => {
@@ -346,8 +474,8 @@ describe("doom loop detector", () => {
       })
       // Crossing the cap evicts the oldest half in one sweep.
       expect(state.lines.order).toHaveLength(5002)
-      expect(state.lines.set.has("line0a")).toBe(false)
-      expect(state.lines.set.has("line3333a")).toBe(true)
+      expect(state.lines.set.has(DoomLoopDetector.fnv64("line0a"))).toBe(false)
+      expect(state.lines.set.has(DoomLoopDetector.fnv64("line3333a"))).toBe(true)
     })
 
     it("tighten keeps the newest 1000 lines and preserves A and C", () => {
@@ -364,8 +492,8 @@ describe("doom loop detector", () => {
       state.failures.set("sig-c", { lastFailureHash: "h", streak: 4 })
       DoomLoopDetector.tighten(state)
       expect(state.lines.order).toHaveLength(1000)
-      expect(state.lines.set.has("tight0a")).toBe(false)
-      expect(state.lines.set.has("tight666c")).toBe(true)
+      expect(state.lines.set.has(DoomLoopDetector.fnv64("tight0a"))).toBe(false)
+      expect(state.lines.set.has(DoomLoopDetector.fnv64("tight666c"))).toBe(true)
       // The execution-end sweep must not delete A/C counters.
       expect(state.signatures.get("sig-a")).toEqual({ lastOutputHash: "h", streak: 5 })
       expect(state.failures.get("sig-c")).toEqual({ lastFailureHash: "h", streak: 4 })
@@ -767,7 +895,9 @@ describe("doom loop detector", () => {
       expect(state.bStreak).toBe(1)
       DoomLoopDetector.recordCompleted(state, { tool: "read", sigHash: sig, text: out("file://a2", "file://b2") })
       expect(state.bStreak).toBe(0)
-      expect([...state.lines.set].filter((line) => line.startsWith("[file:"))).toHaveLength(4)
+      // 4 distinct attachment markers + 1 "rendered" text line = 5 hashed entries.
+      expect(state.lines.set.size).toBe(5)
+      expect(state.lines.set.has(DoomLoopDetector.fnv64("rendered"))).toBe(true)
     })
   })
 
@@ -807,6 +937,18 @@ describe("doom loop detector", () => {
       expect(state.signatures.get(DoomLoopDetector.signature("shell", first))?.streak).toBe(3)
       emit(state, "shell", { ...second, command: "git diff" }, "description_4", { text: "clean" })
       expect(state.signatures.get(DoomLoopDetector.signature("shell", { command: "git diff" }))?.streak).toBe(1)
+    })
+
+    it("keeps multiline and cosmetic shell variants distinct to preserve exact-input semantics", () => {
+      const multiline = DoomLoopDetector.signature("shell", { command: "git status\ngit diff --stat" })
+      const singleLine = DoomLoopDetector.signature("shell", { command: "git status git diff --stat" })
+      expect(multiline).not.toBe(singleLine)
+      expect(DoomLoopDetector.signature("shell", { command: 'git status "--short"' })).not.toBe(
+        DoomLoopDetector.signature("shell", { command: "git status --short" }),
+      )
+      expect(DoomLoopDetector.signature("shell", { command: "git  status" })).not.toBe(
+        DoomLoopDetector.signature("shell", { command: "git status" }),
+      )
     })
 
     it("falls back to stringified output so output-only tools still hash meaningfully", () => {

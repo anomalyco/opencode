@@ -30,7 +30,11 @@ const C_BLOCK = 6
 const GUARD_TRIGGER = 3
 const UNOBSERVED_PROMPT = 6
 const LINE_LIMIT = 10_000
-const LINE_CAP = 1024
+// Lines up to LINE_NORMALIZE_CAP (64KB) run full volatile-token regex normalization and full fnv64
+// hashing (linear regex work bounded per line, zero dropped middle). Lines above LINE_NORMALIZE_CAP
+// skip regex completely to avoid multi-MB intermediate string allocations and use a BigInt-free
+// 64-bit full-line hash over raw text, keeping middle changes observable and fixed 16-char storage.
+const LINE_NORMALIZE_CAP = 65_536
 const TIGHTENED_LINE_KEEP = 1_000
 // Per-session cap for the signature (A) and unobserved maps, each bounded independently. An
 // entry is ~100 bytes, so a session worst-cases at ~400KB per map.
@@ -50,8 +54,10 @@ export function fnv64(text: string): string {
 }
 
 // Canonical JSON with recursively sorted keys so semantically identical inputs hash identically
-// regardless of key order. Bash AST normalization is deliberately omitted (decided): `ls` vs
-// `ls -la` are distinct signatures and escape A, which signal B covers instead.
+// regardless of key order. Shell command text normalization is deliberately omitted: guessing
+// equivalence across bash/PowerShell/cmd risks merging distinct commands (e.g. multiline scripts)
+// and weakens Signal A's exact-input proof contract. Only shell's non-semantic top-level
+// `description` field is ignored; command variants are covered by Signal B on the output side.
 export function canonical(value: unknown): string {
   if (value === null || typeof value !== "object") {
     const primitive = JSON.stringify(value === undefined ? null : value)
@@ -85,13 +91,39 @@ const normalizeVolatile = (line: string): string =>
 
 const SEPARATOR = /^[-=_*~ ]{3,}$/
 
-// Lines enter the global novelty store normalized and capped at 1KB each (memory bound).
+const FNV32_PRIME = 0x01000193
+const FNV32_ALT_PRIME = 0x85ebca6b
+
+function hashField(hash: number, text: string, prime: number): number {
+  let next = hash ^ text.length
+  next = Math.imul(next, prime)
+  for (let index = 0; index < text.length; index++) {
+    next ^= text.charCodeAt(index)
+    next = Math.imul(next, prime)
+  }
+  return next
+}
+
+// BigInt-free 64-bit hash over the full raw line (used above LINE_NORMALIZE_CAP to avoid multi-MB
+// regex intermediate allocations while still inspecting every middle character). Distinct seeds
+// domain-separate raw-hashed huge lines from fileHash and fnv64.
+function rawLineHash(line: string): string {
+  const lane = (seed: number, prime: number) => (hashField(seed, line, prime) >>> 0).toString(16).padStart(8, "0")
+  return lane(0x6c62272e, FNV32_PRIME) + lane(0x27d4eb2f, FNV32_ALT_PRIME)
+}
+
+// Hash each non-separator line to a fixed 16-char identity without ever dropping the middle:
+// - <= LINE_NORMALIZE_CAP (64KB): full volatile-token normalization + full fnv64 hash.
+// - > LINE_NORMALIZE_CAP: no regex; BigInt-free full-line 64-bit hash over raw text.
+const hashLine = (line: string): string =>
+  line.length <= LINE_NORMALIZE_CAP ? fnv64(normalizeVolatile(line)) : rawLineHash(line)
+
 const contentLines = (text: string): string[] =>
   text
     .split("\n")
     .map((line) => line.trim())
     .filter((line) => line.length > 0 && !SEPARATOR.test(line))
-    .map((line) => normalizeVolatile(line).slice(0, LINE_CAP))
+    .map(hashLine)
 
 const stringify = (value: unknown): string => {
   if (typeof value === "string") return value
@@ -108,19 +140,6 @@ const stringify = (value: unknown): string => {
 // head/tail sampling — sampling would collide for same-length URIs that differ only in the middle
 // and produce a false A block. Two lanes with different seeds/primes form a 64-bit identity; as
 // with any hash, collisions remain theoretically possible.
-const FNV32_PRIME = 0x01000193
-const FNV32_ALT_PRIME = 0x85ebca6b
-
-function hashField(hash: number, text: string, prime: number): number {
-  let next = hash ^ text.length
-  next = Math.imul(next, prime)
-  for (let index = 0; index < text.length; index++) {
-    next ^= text.charCodeAt(index)
-    next = Math.imul(next, prime)
-  }
-  return next
-}
-
 function fileHash(uri: string, mime: string | undefined): string {
   const lane = (seed: number, prime: number) => {
     let hash = hashField(seed, uri, prime)
@@ -235,11 +254,13 @@ export const hasBlockedMetadata = (metadata: Record<string, unknown> | undefined
 
 export type Verdict =
   | { readonly kind: "pass" }
-  | { readonly kind: "circuit"; readonly message: string; readonly sticky: boolean }
+  | { readonly kind: "circuit"; readonly message: string; readonly sticky: boolean; readonly count: number }
   | {
       readonly kind: "assert"
       readonly signal: keyof typeof resourceSuffix
       readonly message: string
+      readonly count: number
+      readonly aStreak?: number
     }
 
 export interface SignatureEntry {
@@ -292,8 +313,10 @@ export interface Call {
 // The first hit is the only action for this call. A circuit hit is a permission ask like every
 // other signal: allow resets B and lets the run continue; a denial makes it sticky (hard stop).
 export function beforeCall(current: SessionState, call: Call): Verdict {
-  if (current.circuitBroken) return { kind: "circuit", message: copy.circuit, sticky: true }
-  if (current.bStreak >= B_CIRCUIT) return { kind: "circuit", message: copy.circuit, sticky: false }
+  if (current.circuitBroken)
+    return { kind: "circuit", message: copy.circuit, sticky: true, count: Math.max(current.bStreak, B_CIRCUIT) }
+  if (current.bStreak >= B_CIRCUIT)
+    return { kind: "circuit", message: copy.circuit, sticky: false, count: current.bStreak }
   if (current.emitted.messageID !== call.messageID) {
     current.emitted = { messageID: call.messageID, counts: new Map() }
   }
@@ -301,27 +324,31 @@ export function beforeCall(current: SessionState, call: Call): Verdict {
   current.emitted.counts.set(call.sigHash, emitted)
   if (emitted === GUARD_TRIGGER) {
     const entry = current.signatures.get(call.sigHash)
-    const message =
-      entry !== undefined && entry.streak >= A_CORROBORATION
-        ? copy.guardMerged(emitted, call.tool, entry.streak)
-        : copy.guard(emitted, call.tool)
-    return { kind: "assert", signal: "guard", message }
+    const corroborated = entry !== undefined && entry.streak >= A_CORROBORATION
+    const message = corroborated ? copy.guardMerged(emitted, call.tool, entry.streak) : copy.guard(emitted, call.tool)
+    return {
+      kind: "assert",
+      signal: "guard",
+      message,
+      count: emitted,
+      ...(corroborated ? { aStreak: entry.streak } : {}),
+    }
   }
   const unobserved = current.unobserved.get(call.sigHash) ?? 0
   if (unobserved >= UNOBSERVED_PROMPT && !current.highTierPrompted) {
     current.highTierPrompted = true
-    return { kind: "assert", signal: "unobserved", message: copy.unobserved }
+    return { kind: "assert", signal: "unobserved", message: copy.unobserved, count: unobserved }
   }
   const entry = current.signatures.get(call.sigHash)
   if (entry !== undefined && entry.streak >= A_BLOCK) {
-    return { kind: "assert", signal: "a", message: copy.blockA(call.tool, entry.streak) }
+    return { kind: "assert", signal: "a", message: copy.blockA(call.tool, entry.streak), count: entry.streak }
   }
   if (current.bStreak >= B_BLOCK && entry !== undefined && entry.streak >= A_CORROBORATION) {
-    return { kind: "assert", signal: "b", message: copy.blockB }
+    return { kind: "assert", signal: "b", message: copy.blockB, count: current.bStreak, aStreak: entry.streak }
   }
   const failure = current.failures.get(call.sigHash)
   if (failure !== undefined && failure.streak >= C_BLOCK) {
-    return { kind: "assert", signal: "c", message: copy.blockC(call.tool, failure.streak) }
+    return { kind: "assert", signal: "c", message: copy.blockC(call.tool, failure.streak), count: failure.streak }
   }
   return { kind: "pass" }
 }
@@ -406,8 +433,8 @@ export function recordCompleted(current: SessionState, call: Completed): string 
   // denominator — "1 new line out of 4" is a decorator variant, not productivity.
   const distinct = [...new Set(lines)]
   let novel = 0
-  for (const line of distinct) {
-    if (!current.lines.set.has(line)) novel++
+  for (const hash of distinct) {
+    if (!current.lines.set.has(hash)) novel++
   }
   const productive = novel >= 2 || novel / lines.length >= 0.5
   if (productive) {
@@ -417,7 +444,7 @@ export function recordCompleted(current: SessionState, call: Completed): string 
     if (current.bStreak === B_WARN_LOW) warnings.push(copy.warnB3)
     if (current.bStreak === B_WARN_HIGH) warnings.push(copy.warnB5)
   }
-  for (const line of distinct) addLine(current, line)
+  for (const hash of distinct) addLine(current, hash)
   return warnings.length === 0 ? undefined : warnings.join("\n\n")
 }
 
