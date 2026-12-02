@@ -910,7 +910,7 @@ const generateV2 = (finishReason: LanguageModelV2FinishReason, usage: LanguageMo
       event.sdk = { languageModel: () => streamModelV2(finishReason, usage) }
     })
     const resolved = yield* aisdk.model(model("@jerome-benoit/sap-ai-provider-v2"))
-    return yield* LLMClient.generate(ai.request({ model: resolved, prompt: "Ping" })).pipe(Effect.provide(client))
+    return yield* AI.generate(ai.request({ model: resolved, prompt: "Ping" })).pipe(Effect.provide(client))
   })
 
 Object.entries({
@@ -929,12 +929,11 @@ Object.entries({
         outputTokens: 1,
         totalTokens: 4,
       })
-      expect(response.events.find(LLMEvent.is.textDelta)).toMatchObject({ text: "PONG" })
-      expect(response.finishReason).toEqual({ normalized, raw: undefined })
+      expect(response.message.content).toEqual([{ type: "text", text: "PONG" }])
+      expect(response.finish).toEqual({ reason: normalized })
     }),
   ),
 )
-
 ;["model_length", undefined, null].forEach((reason) =>
   it.effect(`normalizes the AI SDK V2 finish reason ${JSON.stringify(reason)} outside the enum to unknown`, () =>
     Effect.gen(function* () {
@@ -943,7 +942,7 @@ Object.entries({
         outputTokens: 1,
         totalTokens: 4,
       })
-      expect(response.finishReason).toEqual({ normalized: "unknown", raw: undefined })
+      expect(response.finish).toEqual({ reason: "unknown" })
     }),
   ),
 )
