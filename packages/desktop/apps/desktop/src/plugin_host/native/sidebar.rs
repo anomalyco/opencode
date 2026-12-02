@@ -313,9 +313,8 @@ pub fn view(a: &mut NodeArgs) -> Result<El, String> {
             };
             // The resize handle lies over the edge, above the content beside it.
             if opened {
-                let dragging = st.resize != Resize::Idle;
-                let resize_inputs = ((pal.theme, pal.generation, pal.dark), w.to_bits(), min.to_bits(), max.to_bits(), dragging, at);
-                body = body.child(rune::memo(format!("{id}-sidebar-resize"), resize_inputs, || handle(&pal, w, min, max, dragging, at)));
+                let resize_inputs = (w.to_bits(), min.to_bits(), max.to_bits(), at);
+                body = body.child(rune::memo(format!("{id}-sidebar-resize"), resize_inputs, || handle(w, min, max, at)));
             }
         }
         let toggle_key = crate::plugin_host::icons::intern(&format!("{id}-tree-toggle"));
@@ -342,22 +341,16 @@ pub fn view(a: &mut NodeArgs) -> Result<El, String> {
     .ok_or_else(|| "ui.panelSidebar draws only in a render".into())
 }
 
-/// Desktop's `ResizeHandle` over the sidebar's inner edge (the one facing away from the panel's
-/// edge it sits on): 8 pt wide, centred on the edge, its 4 × 40 pill (`border-muted`, as the
-/// review sidebar colours it) showing under the pointer and while dragging.
-fn handle(p: &crate::palette::Pal, width: f32, min: f32, max: f32, dragging: bool, at: Side) -> El {
-    let pill = el().key("pill").size(4.0, 40.0).radius(2.0).fill(p.border_muted);
-    let pill = if dragging { pill } else { pill.group_opacity(0.0, 1.0) };
+/// Desktop's `ResizeHandle` over the sidebar's inner edge (`resize-handle.css`,
+/// `session-review-v2.css`, `opencode#67765`): 8 pt wide, centred on the edge, with no hover pill.
+fn handle(width: f32, min: f32, max: f32, at: Side) -> El {
     let pinned = match at {
         Side::Start => el().pin(Some(width - 4.0), Some(0.0), None, Some(0.0)),
         Side::End => el().pin(None, Some(0.0), Some(width - 4.0), Some(0.0)),
     };
     pinned
         .w(8.0)
-        .center()
         .cursor(Cursor::ResizeColumn)
-        .hover_group()
-        .hover_motion(rune::Anim::INSTANT, rune::Anim::INSTANT)
         .on_double_press_tx(|s: &mut App, tx: &mut Tx| {
             tx.instant();
             s.workspace_panes.panel_sidebar.step(ResizeEvent::Reset);
@@ -375,5 +368,4 @@ fn handle(p: &crate::palette::Pal, width: f32, min: f32, max: f32, dragging: boo
             };
             s.workspace_panes.panel_sidebar.step(event);
         })
-        .child(pill)
 }

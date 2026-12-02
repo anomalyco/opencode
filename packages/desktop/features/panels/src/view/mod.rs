@@ -5,7 +5,7 @@ mod pane;
 mod strip;
 
 use opencode_ui::keymap::Bind;
-use rune::{Anim, AnimExt, Curve, Cursor, Cx, Drag, Easing, El, Icon, Phase, Spring, Tx, col, el, icon};
+use rune::{Anim, Curve, Cursor, Cx, Drag, Easing, El, Icon, Phase, Spring, Tx, col, el, icon};
 use opencode_ui::palette::{Elevate as _, Pal};
 
 use crate::SessionPane;
@@ -267,7 +267,7 @@ fn region_body<H: PanelsHost + 'static>(
         body = body.child(sized);
     }
     if panes.len() > 1 {
-        body = body.child(split_handle(host, p, col_h, split_h));
+        body = body.child(split_handle::<H>(col_h, split_h));
     }
 
     if flying { body } else { body.instant_changes() }
@@ -295,33 +295,16 @@ fn visible_side_panes(host: &dyn PanelsHost, reg: &ResolvedRegion) -> &'static [
     }
 }
 
-/// The split's `ResizeHandle` (`direction="vertical" edge="start"`): 8 tall across the lower
-/// pane's top edge, sizing it between `SPLIT_MIN_H` and the column less `SPLIT_MIN_H`.
-fn split_handle<H: PanelsHost + 'static>(host: &H, p: &Pal, col_h: f32, split_h: f32) -> El {
-    resize_pill(p, host.side().split_resize.dragging(), false)
-        .key("side-split-resize")
+/// The split's `ResizeHandle` (`direction="vertical" edge="start"`, `resize-handle.css`,
+/// `opencode#67765`): 8 tall across the lower pane's top edge, sizing it between `SPLIT_MIN_H`
+/// and the column less `SPLIT_MIN_H`.
+fn split_handle<H: PanelsHost + 'static>(col_h: f32, split_h: f32) -> El {
+    el().key("side-split-resize")
         .absolute(0.0, col_h - split_h - 4.0)
         .w_full()
         .h(8.0)
         .cursor(Cursor::ResizeRow)
         .on_drag(move |s: &mut H, d: &mut Drag, tx: &mut Tx| on_split_resize_drag(s, col_h, split_h, d, tx))
-}
-
-/// A `ResizeHandle`'s hit area with its pill centred (4 by 40 across its length): `icon-muted`
-/// after a 200 ms hover, `icon-base` while it drags.
-pub(crate) fn resize_pill(p: &Pal, dragging: bool, horizontal: bool) -> El {
-    let enter = Curve::tween(0.15, Easing::cubic(0.2, 0.8, 0.2, 1.0)).delay(0.2);
-    let exit = Curve::tween(0.11, Easing::cubic(0.4, 0.0, 1.0, 1.0));
-    let (w, h) = if horizontal { (4.0, 40.0) } else { (40.0, 4.0) };
-    el().center()
-        .hover_group()
-        .hover_motion(enter, exit)
-        .child(
-            el().size(w, h)
-                .radius(2.0)
-                .fill(if dragging { p.icon } else { p.icon_muted })
-                .group_opacity(if dragging { 1.0 } else { 0.0 }, 1.0),
-        )
 }
 
 /// Floating top-right toggle button (`SessionReviewToggle` in `screen.tsx:408`), kept outside panel motion.
@@ -394,7 +377,7 @@ fn side_toggle_shell(host: &dyn PanelsHost, p: &Pal, pinned: bool) -> Option<El>
 /// A drag sets the session's chat width, 1:1 with the pointer, between `SESSION_MIN_W` and what
 /// leaves the side region `SIDE_PANE_MIN_W`; the side region takes the rest. A double press
 /// does nothing, as Desktop's handle ignores one.
-pub fn resize_handle<H: PanelsHost + 'static>(host: &H, p: &Pal, zoomed_w: f32) -> Option<El> {
+pub fn resize_handle<H: PanelsHost + 'static>(host: &H, _p: &Pal, zoomed_w: f32) -> Option<El> {
     if host.active_session_id().is_none() || host.settings_open() || !side_open(host) || zoomed_w <= 0.0 {
         return None;
     }
@@ -402,8 +385,7 @@ pub fn resize_handle<H: PanelsHost + 'static>(host: &H, p: &Pal, zoomed_w: f32) 
     let chat = chat_width(host, zoomed_w);
     let max = chat_width_max(host, zoomed_w);
     Some(
-        resize_pill(p, host.side().chat_resize.dragging(), true)
-            .key("side-resize")
+        el().key("side-resize")
             .pin(Some(x), Some(host.panel_chrome().top), None, Some(8.0))
             .w(8.0)
             .cursor(Cursor::ResizeColumn)

@@ -8,7 +8,7 @@ use crate::host::PanelsHost;
 use crate::resize::{ResizeEffect, ResizeEvent};
 use crate::state::{BOTTOM_MIN_H, ResolvedRegion, bottom_open, session_side_mut};
 use crate::tabs::session_tab_pane;
-use crate::view::{SIDE_SPRING, pane_box, resize_pill};
+use crate::view::{SIDE_SPRING, pane_box};
 use crate::width::bottom_height;
 
 /// Pinned tabs always live at the side (`resolve_side_region_now`). A bottom tab must
@@ -75,7 +75,7 @@ pub fn bottom_dock<H: PanelsHost + 'static>(
 
     let h = bottom_height(host);
     let max_h = bottom_pane_max(host, cx);
-    let handle = resize_pill(p, host.side().bottom_resize.dragging(), false)
+    let handle = rune::el()
         .key("bottom-resize")
         .w_full()
         .h(8.0)
