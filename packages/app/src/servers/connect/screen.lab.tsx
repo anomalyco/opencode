@@ -1,5 +1,8 @@
 import { address, field, link, password, screenLab, submit } from "./connect.fixture"
 
+const header = (index: number, part: "name" | "value", value: string) =>
+  ({ type: "header.changed", index, part, value }) as const
+
 export default {
   title: "App/Servers/Connect to Server",
   id: "app-connect-to-server",
@@ -14,6 +17,20 @@ export const ReadyToPair = screenLab({ events: [field("link", link)] })
 export const PairAgain = screenLab({ url: "https://saved.example.test", events: [field("link", link)] })
 
 export const Password = screenLab({ events: [password] })
+
+export const Headers = screenLab({
+  events: [
+    password,
+    { type: "header.added" },
+    header(0, "name", "X-Api-Key"),
+    header(0, "value", "secret"),
+    { type: "header.added" },
+  ],
+})
+
+export const HeadersInvalid = screenLab({
+  events: [password, { type: "header.added" }, header(0, "name", "Cookie"), header(0, "value", "secret")],
+})
 
 export const BareServerAddress = screenLab({ events: [field("link", address), submit] })
 
