@@ -137,6 +137,8 @@ export interface Result<Output extends ValueSchema<any> | undefined = ValueSchem
   readonly output?: OutputValue<Output>
   readonly content?: string | ReadonlyArray<Content>
   readonly metadata?: Metadata
+  /** Ends the model's turn once the call succeeds: the runner starts no further step for it. */
+  readonly endsTurn?: boolean
 }
 
 export type Info<

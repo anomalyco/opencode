@@ -1,6 +1,7 @@
 export * as CodeModeAgents from "./agents.js"
 
 import { Extension, Host } from "@opencode/codemode"
+import { Tool } from "@opencode/schema/tool"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
 import { isRecord } from "@opencode/util/record"
 import {
@@ -47,6 +48,44 @@ export function sessionMarker(
     ...(typeof entry.wrapped === "boolean" ? { wrapped: entry.wrapped } : {}),
     ...(typeof entry.closed === "boolean" ? { closed: entry.closed } : {}),
   }
+}
+
+/**
+ * The `OUTPUT_TOOL` a child gets while its marker carries a schema. An agent() child keeps one schema for its whole
+ * life, so the tool never changes between its steps.
+ */
+export function outputTools(sessionID: string, metadata: Readonly<Record<string, unknown>> | undefined): Tool.Info[] {
+  const marker = sessionMarker(sessionID, metadata)
+  if (!marker?.structured || marker.closed === true || marker.schema === undefined) return []
+  const schema = marker.schema
+  const wrapped = marker.wrapped === true
+  return [
+    {
+      name: OUTPUT_TOOL,
+      description:
+        "Return your final result to the script that started you. Call it once when your work is done; your turn ends immediately once the result is accepted.",
+      // Shows the model the script's schema without checking it: execute checks with the script's codec, which skips
+      // regex patterns.
+      input: {
+        "~standard": {
+          version: 1,
+          vendor: "opencode",
+          validate: (value) => ({ value }),
+          jsonSchema: { input: () => schema, output: () => schema },
+        },
+      },
+      execute: (input) => {
+        const checked = Result.flatMap(compile(schema, wrapped), (output) => check(output, input))
+        if (Result.isSuccess(checked))
+          return Effect.succeed({ content: "Result recorded and returned to the script.", endsTurn: true })
+        return Effect.fail(
+          new Tool.Error({
+            message: `The result does not match the required schema:\n${checked.failure}\n\nCall ${OUTPUT_TOOL} again with a corrected result.`,
+          }),
+        )
+      },
+    },
+  ]
 }
 
 // Process-local registries for live worker handles in this process and sessions currently being torn down.

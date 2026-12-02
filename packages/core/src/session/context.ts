@@ -192,6 +192,7 @@ const layer = Layer.effect(
         agents: Context.make(CodeModeAgents.Service, agentRunner),
         // An agent that can't run `execute` (such as explore) keeps every tool direct, so give it the flag-off policy.
         tools: modelTools({ model: policyModel, websearch: hasWebSearch, fullCodeMode: mode.full }),
+        extra: codeModeAgents ? CodeModeAgents.outputTools(session.id, session.metadata) : undefined,
       })
       const cwd = yield* sessionCwd.current(session.id)
       const loaded = yield* Effect.all(

@@ -231,6 +231,8 @@ describe("agent()", () => {
       })
       expect(text(child[0]!)).toContain("Find bugs in src")
       expect(text(child[1]!)).toContain("does not match the required schema")
+      // The tool list stays the same between the child's steps, so its prompt cache holds.
+      expect(child[1]?.tools).toEqual(child[0]?.tools)
       // Only children with a schema see the tool.
       expect(requests.filter((request) => request.model.id === "build").flatMap(toolNames)).not.toContain(
         "structured_output",
@@ -256,6 +258,9 @@ describe("agent()", () => {
       expect(JSON.parse(result)).toEqual({ ok: true })
       const child = (yield* h.llm.requests()).filter((request) => request.model.id === "readonly")
       expect(child).toHaveLength(1)
+      // The child gets the tool directly, without a permission grant.
+      const [session] = (yield* h.sessions.list({ parentID: h.parent.id })).data
+      expect(session?.permissions?.map((rule) => rule.action)).not.toContain("structured_output")
     }),
   )
 
@@ -334,17 +339,16 @@ describe("agent()", () => {
       yield* h.llm.push(TestLLM.text("I forgot", "miss-1"), TestLLM.text("Still forgot", "miss-2"))
       const data = yield* implementation.agent.start(input, execution)
       const childID = Session.ID.make(data.childSessionID)
-      const reminder = `You ended without calling ${CodeModeAgents.OUTPUT_TOOL}. Call it now with your result, and do nothing else.`
 
       // The task and its one reminder both answer in text, so this attempt ends with the schema miss.
       const first = yield* Effect.flip(implementation.agent.wait(data, input, execution))
       expect(first.message).toContain("finished without returning a result")
 
-      // A resumed wait re-enters attempt() with the reminder already the latest user turn. It must not send it again.
+      // A resumed wait re-enters with the reminder already the latest tagged prompt. It must not send it again.
       const second = yield* Effect.flip(implementation.agent.wait(data, input, execution))
       expect(second.message).toContain("finished without returning a result")
       const reminders = (yield* h.sessions.messages({ sessionID: childID, type: "user" })).filter(
-        (message) => message.type === "user" && message.text === reminder,
+        (message) => message.type === "user" && message.metadata?.[CodeModeAgents.METADATA_KEY] === "reminder",
       )
       expect(reminders).toHaveLength(1)
     }),
