@@ -768,6 +768,11 @@ export function createPluginAttachment(apis: HostApis) {
 
   createComputed(() => {
     const opened = new Set(tabs.store.flatMap((tab) => (tabs.region(tabKey(tab), "side") ? tabSessions(tab) : [])))
+    const current = route()
+
+    // A tabless session is not in the tab store, but the region it opened lives under the key its tab would have.
+    if (current.type === "session" && tabs.region(sessionRegionKey(current.server, current.sessionId), "side"))
+      opened.add(`${current.server}\n${current.sessionId}`)
 
     untrack(() => dispatchSide({ type: "sync", opened }))
   })

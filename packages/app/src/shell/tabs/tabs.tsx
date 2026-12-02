@@ -355,6 +355,7 @@ export const { use: useTabs, provider: TabsProvider } = createSimpleContext({
       if (previewTab) keys.add(tabKey(previewTab))
 
       // A routed session without a shell tab (Inbox) keeps its side region state under the key its tab would have.
+      // Leaving the session drops that state: there is no tab to hold it, and it reads as closed when the session returns.
       const route = currentRoute()
 
       if (route.type === "session") keys.add(sessionRegionKey(route.server, route.sessionId))
