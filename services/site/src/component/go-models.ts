@@ -23,6 +23,7 @@ export const goModels: GoModel[] = [
   { id: "qwen3.8-max", name: "Qwen3.8 Max", requests: 160, allowance: 15 },
   { id: "qwen4-max", name: "Qwen4 Max", requests: 460, allowance: 15, fresh: true },
   { id: "grok-4.7", name: "Grok 4.7", requests: 169, allowance: 15 },
+  { id: "glm-5.4", name: "GLM-5.4", requests: 198, allowance: 15, featured: true, fresh: true },
   { id: "glm-5.3", name: "GLM-5.3", requests: 1467, allowance: 100, featured: true },
   { id: "step-5", name: "Step 5", requests: 426, allowance: 15, featured: true, fresh: true },
   {
@@ -100,6 +101,7 @@ const plusLimits: Record<string, [number, number]> = {
   "qwen3.8-max": [640, 60],
   "qwen4-max": [1840, 60],
   "grok-4.7": [676, 60],
+  "glm-5.4": [792, 60],
   "glm-5.3": [2933, 200],
   "step-5": [1700, 60],
   "gemini-4-argon": [880, 60],
@@ -133,6 +135,7 @@ const teamsLimits: Record<string, [number, number]> = {
   "qwen3.8-max": [213, 20],
   "qwen4-max": [613, 20],
   "grok-4.7": [225, 20],
+  "glm-5.4": [264, 20],
   "glm-5.3": [1540, 105],
   "step-5": [568, 20],
   "gemini-4-argon": [293, 20],
