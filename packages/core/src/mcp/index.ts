@@ -771,8 +771,15 @@ export const layer = (options?: Options) =>
         return entry.config.type === "local" ? [key(cwd), key()] : [key()]
       })
 
+      // A runtime disconnect is saved so it survives Location eviction until the server is connected again.
+      const toggleKey = (name: ServerName) =>
+        "mcp/disabled/" + Hash.sha256(JSON.stringify([location.workspaceID, location.directory, name]))
+      const switchedOff = Effect.fnUntraced(function* (name: ServerName, entry: ServerEntry) {
+        return entry.config.disabled === true || (yield* kv.get(toggleKey(name))) === true
+      })
+
       const load = Effect.fnUntraced(function* (name: ServerName, entry: ServerEntry) {
-        if (entry.config.disabled || !resilient) return
+        if (!resilient || (yield* switchedOff(name, entry))) return
         const credential = yield* selectCredential(entry)
         for (const key of yield* savedKeys(entry, credential?.id)) {
           const saved = Option.getOrUndefined(McpResilience.decodeSaved(yield* kv.get(key)))
@@ -1106,7 +1113,7 @@ export const layer = (options?: Options) =>
         yield* Effect.gen(function* () {
           yield* register(name, entry)
           yield* load(name, entry)
-          if (serverConfig.disabled) {
+          if (yield* switchedOff(name, entry)) {
             advance(entry, { _tag: "Disabled" })
             yield* bus.publish(McpEvent.StatusChanged, { server: name })
             return
@@ -1246,7 +1253,7 @@ export const layer = (options?: Options) =>
 
           // Initial connections stay asynchronous so one slow server does not block Location startup.
           for (const [name, entry] of entries) {
-            if (entry.config.disabled) {
+            if (yield* switchedOff(name, entry)) {
               advance(entry, { _tag: "Disabled" })
               entry.startup.openUnsafe()
               yield* bus.publish(McpEvent.StatusChanged, { server: name })
@@ -1348,6 +1355,7 @@ export const layer = (options?: Options) =>
           yield* transition(
             Effect.gen(function* () {
               const entry = yield* requireServer(name)
+              yield* kv.remove(toggleKey(name))
               yield* restart(entry)
             }).pipe(locks.withLock(name)),
           )
@@ -1357,6 +1365,7 @@ export const layer = (options?: Options) =>
           yield* transition(
             Effect.gen(function* () {
               const entry = yield* requireServer(name)
+              yield* kv.set(toggleKey(name), true)
               yield* entry.connection.stop
               advance(entry, { _tag: "Disabled" })
               yield* bus.publish(McpEvent.StatusChanged, { server: name })
@@ -1367,6 +1376,7 @@ export const layer = (options?: Options) =>
         remove: Effect.fn("MCP.remove")(function* (server) {
           const name = ServerName.make(server)
           yield* requireServer(name)
+          yield* kv.remove(toggleKey(name))
           overrides.set(name, false)
           yield* state.reload()
         }),
