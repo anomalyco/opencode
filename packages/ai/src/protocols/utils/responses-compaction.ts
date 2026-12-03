@@ -10,7 +10,8 @@ import {
   type TextPart,
   mergeJsonRecords,
 } from "../../schema/index.js"
-import type { CompactOperation } from "../../route/client.js"
+import { endpoint, type CompactOperation } from "../../route/client.js"
+import { Auth } from "../../route/auth.js"
 import { stripEffortUpdates } from "../../effort-updates.js"
 import { foldToolUpdates } from "../../tool-updates.js"
 import { Endpoint } from "../../route/endpoint.js"
@@ -88,7 +89,7 @@ export const make = (
   lowerTools: (request: LLMRequest) => Effect.Effect<ReadonlyArray<Record<string, unknown>>, AIError>,
 ): CompactOperation =>
   Effect.fn("ResponsesCompaction.execute")(function* (request, executor, options) {
-    const route = request.model.route
+    const api = request.model.api
     // The standalone compaction endpoint rejects effort updates (`configuration_update`). Every tool goes in
     // top-level `tools`: after compacting a history whose tools were only in `additional_tools`, small models lost
     // track of them more often.
@@ -113,7 +114,7 @@ export const make = (
         request.http?.body,
       ),
     )
-    const url = Endpoint.render(route.endpoint, { request, body: native })
+    const url = Endpoint.render(endpoint(api), { request, body: native })
     url.pathname = `${url.pathname.replace(/\/$/, "")}/compact`
     const parts = yield* HttpTransport.jsonRequestParts({
       request: {
@@ -122,7 +123,7 @@ export const make = (
       },
       body,
       endpoint: Endpoint.path(url.toString()),
-      auth: route.auth,
+      auth: Auth.fromAuthentication(api.auth),
       encodeBody: Schema.encodeSync(Schema.fromJsonString(Body)),
     })
     const post = yield* ProviderShared.jsonPostEffect({
@@ -139,7 +140,7 @@ export const make = (
     const invalid = (message: string, cause?: unknown) =>
       new AIError({
         reason: new InvalidProviderOutputError({
-          route: route.id,
+          route: api.name,
           message,
           body: text,
           cause,

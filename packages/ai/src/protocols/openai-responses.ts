@@ -2,9 +2,6 @@ import { Effect, Schema } from "effect"
 import { Base64 } from "effect/encoding"
 import { Headers } from "effect/http"
 import { Api } from "../api.js"
-import { Route } from "../route/client.js"
-import { Auth } from "../route/auth.js"
-import { Endpoint } from "../route/endpoint.js"
 import { Protocol } from "../route/protocol.js"
 import { HttpTransport } from "../route/transport/index.js"
 import type { LLMRequest, ToolChanges, ToolDefinition, ToolEntry } from "../schema/index.js"
@@ -413,9 +410,6 @@ export const protocol = Protocol.make({
   namespaces: true,
 })
 
-const endpoint = Endpoint.path<OpenAIResponsesBody>(PATH, { baseURL: DEFAULT_BASE_URL })
-const auth = Auth.none
-
 export const httpTransport = HttpTransport.sseJson.with<OpenAIResponsesBody>()
 export const channelTransport = OpenResponsesChannel.transport<OpenAIResponsesBody>
 export const transport = channelTransport({
@@ -432,18 +426,6 @@ const compact = {
   }),
   trigger: ResponsesCheckpoint.make(checkpointBody),
 }
-
-export const route = Route.make({
-  compact,
-  id: ADAPTER,
-  provider: "openai",
-  providerMetadataKey: "openai",
-  protocol,
-  endpoint,
-  auth,
-  transport,
-  options: { providerOptions: { store: false, include: ["reasoning.encrypted_content"] } },
-})
 
 /** OpenAI Responses over the reusable WebSocket channel, with `/responses/compact` and in-band compaction. */
 export const api = Api.http({

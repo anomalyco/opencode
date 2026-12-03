@@ -1,8 +1,5 @@
 import { Effect, Option, Schema, SchemaGetter, Stream } from "effect"
 import { Api } from "../api.js"
-import { Route } from "../route/client.js"
-import { Auth } from "../route/auth.js"
-import { Endpoint } from "../route/endpoint.js"
 import { Protocol } from "../route/protocol.js"
 import {
   HttpTransport,
@@ -306,7 +303,7 @@ const signature = (metadata: ProviderMetadata | undefined, key: string) => {
 
 const lowerMessages = Effect.fnUntraced(function* (request: LLMRequest) {
   const steps: InputStep[] = []
-  const key = request.model.route.providerMetadataKey ?? request.model.provider
+  const key = request.model.api.metadataKey ?? request.model.provider
   const native = supportsSystemUpdates(request)
   // Updates since the last model step go out as one `system_input`, since Google accepts only one per turn.
   const held: SystemMessage[] = []
@@ -814,7 +811,7 @@ export const transport: Transport<Body, Prepared, Event | NextRequest> = {
   prepare: (input) => sse.prepare(input).pipe(Effect.map((http) => ({ http, input }))),
   execute: (prepared, request, runtime) =>
     Effect.gen(function* () {
-      const label = `${request.model.provider}/${request.model.route.id}`
+      const label = `${request.model.provider}/${request.model.api.name}`
       const raw = new WeakMap<object, string>()
       const respond = (
         execution: TransportExecution<string>,
@@ -971,8 +968,8 @@ export const protocol = Protocol.make({
   stream: {
     event: Schema.Union([Schema.instanceOf(NextRequest), Schema.toType(Event), WireEvent]),
     initial: (request): ParserState => ({
-      route: `${request.model.provider}/${request.model.route.id}`,
-      metadataKey: request.model.route.providerMetadataKey ?? request.model.provider,
+      route: `${request.model.provider}/${request.model.api.name}`,
+      metadataKey: request.model.api.metadataKey ?? request.model.provider,
       lifecycle: Lifecycle.initial(),
       hop: 0,
       hasToolCalls: false,
@@ -986,16 +983,6 @@ export const protocol = Protocol.make({
       event.event_type === "interaction.completed" &&
       event.interaction.status !== CONTINUATION,
   },
-})
-
-export const route = Route.make({
-  id: ADAPTER,
-  provider: "google",
-  providerMetadataKey: "google",
-  protocol,
-  endpoint: Endpoint.path("/interactions", { baseURL: DEFAULT_BASE_URL }),
-  auth: Auth.none,
-  transport,
 })
 
 /** The Google Interactions API, which any host binds with its own base URL and auth. */

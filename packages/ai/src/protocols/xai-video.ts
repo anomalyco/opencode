@@ -3,7 +3,6 @@ import type { HttpClientResponse } from "effect/http"
 import { Api } from "../api.js"
 import { Media } from "../media.js"
 import { MediaProtocol } from "../route/media-protocol.js"
-import { MediaRoute } from "../route/media.js"
 import { mergeJsonRecords } from "../schema/index.js"
 import { VideoModel, VideoResponse, seconds, type VideoRequest } from "../video.js"
 import { ProviderShared, optionalNull } from "./shared.js"
@@ -217,16 +216,6 @@ const startPath = (request: Request) => {
   return PATH
 }
 
-export const model = (input: MediaRoute.ModelInput) =>
-  VideoModel.fromRoute<XAIVideoOptions>(
-    {
-      protocol,
-      baseURL: DEFAULT_BASE_URL,
-      path: ({ request }) => startPath(request),
-    },
-    input,
-  )
-
 /** The API any host of this format binds with its own base URL and auth. */
 export const api = Api.http({
   name: "xai-video",
@@ -237,6 +226,5 @@ export const api = Api.http({
 
 export const XAIVideo = {
   protocol,
-  model,
   api,
 } as const

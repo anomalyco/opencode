@@ -3,7 +3,6 @@ import type { HttpClientResponse } from "effect/http"
 import { Api } from "../api.js"
 import { Media } from "../media.js"
 import { MediaProtocol } from "../route/media-protocol.js"
-import { MediaRoute } from "../route/media.js"
 import { mergeJsonRecords, ProviderID } from "../schema/index.js"
 import { VideoModel, VideoResponse, seconds, type VideoRequest } from "../video.js"
 import { ProviderShared, optionalNull } from "./shared.js"
@@ -285,22 +284,10 @@ export const protocol = MediaProtocol.queued<Request, VideoResponse, Token>(rout
   cancel: { method: "DELETE", path: taskPath },
 })
 
-/** A model on the provider's own host; it attributes models, asset refs and metadata to `provider`. */
-export const model = (input: MediaRoute.ModelInput & { readonly provider: Provider }) =>
-  VideoModel.fromRoute<SeedanceVideoOptions>(
-    {
-      protocol: { ...protocol, provider: ProviderID.make(input.provider) },
-      baseURL: input.provider === "volcengine" ? VOLCENGINE_BASE_URL : BYTEPLUS_BASE_URL,
-      path: PATH,
-    },
-    input,
-  )
-
 /** The API any host of this format binds with its own base URL and auth. */
 export const api = Api.http({ name: "seedance-video", kind: "video", protocol, path: PATH })
 
 export const SeedanceVideo = {
   protocol,
-  model,
   api,
 } as const

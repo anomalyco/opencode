@@ -12,7 +12,6 @@ import { Media } from "../media.js"
 import { classifyProviderFailure } from "../provider-error.js"
 import { Framing } from "../route/framing.js"
 import { MediaProtocol } from "../route/media-protocol.js"
-import { MediaRoute } from "../route/media.js"
 import { AIError, mergeJsonRecords, ProviderID, tokenUsage, type MediaUsage, type OpenString } from "../schema/index.js"
 import { optionalNull, ProviderShared } from "./shared.js"
 import { ImageSizing } from "./utils/image-sizing.js"
@@ -410,32 +409,6 @@ const makeProtocol = (options: Options) =>
 
 export const protocol = makeProtocol({ sizing: pixelSize, imageInput: "edits" })
 
-/**
- * `provider` attributes models, refs, and metadata to an OpenAI-compatible host; it defaults to `openai`. `sizing`
- * replaces the `size` that `aspect` and `resolution` lower to, and `imageInput` how input images are sent.
- */
-export const model = (
-  input: MediaRoute.ModelInput & {
-    readonly provider?: string
-    readonly sizing?: OpenAIImageSizing
-    readonly imageInput?: OpenAIImageInput
-  },
-) => {
-  const imageInput = input.imageInput ?? "edits"
-  const base =
-    input.sizing === undefined && imageInput === "edits"
-      ? protocol
-      : makeProtocol({ sizing: input.sizing ?? pixelSize, imageInput })
-  return ImageModel.fromRoute<OpenAIImageOptions, Frame, State>(
-    {
-      protocol: input.provider === undefined ? base : { ...base, provider: ProviderID.make(input.provider) },
-      baseURL: DEFAULT_BASE_URL,
-      path: ({ request }) => (imageInput !== "references" && isEdit(request) ? EDIT_PATH : PATH),
-    },
-    input,
-  )
-}
-
 /** The API any host of this format binds with its own base URL and auth. */
 export const api = Api.http({
   name: "openai-images",
@@ -444,9 +417,26 @@ export const api = Api.http({
   path: ({ request }) => (isEdit(request) ? EDIT_PATH : PATH),
 })
 
+/**
+ * OpenAI Images as a host that differs from OpenAI serves it: `sizing` replaces the `size` that `aspect` and
+ * `resolution` lower to, and `imageInput` how input images are sent.
+ */
+export const variant = (input: {
+  readonly sizing?: OpenAIImageSizing
+  readonly imageInput?: OpenAIImageInput
+}): typeof api => {
+  const imageInput = input.imageInput ?? "edits"
+  return {
+    ...api,
+    protocol: makeProtocol({ sizing: input.sizing ?? pixelSize, imageInput }),
+    path: ({ request }: { readonly request: Request }) =>
+      imageInput !== "references" && isEdit(request) ? EDIT_PATH : PATH,
+  }
+}
+
 export const OpenAIImages = {
   protocol,
-  model,
   pixelSize,
   api,
+  variant,
 } as const

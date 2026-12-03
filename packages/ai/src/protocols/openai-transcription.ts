@@ -3,7 +3,6 @@ import { Api } from "../api.js"
 import { classifyProviderFailure } from "../provider-error.js"
 import { Framing } from "../route/framing.js"
 import { MediaProtocol } from "../route/media-protocol.js"
-import { MediaRoute } from "../route/media.js"
 import { AIError, mergeJsonRecords, tokenUsage, type MediaUsage } from "../schema/index.js"
 import {
   TranscriptionFinishEvent,
@@ -284,12 +283,6 @@ export const protocol = MediaProtocol.stream<Request, TranscriptionEvent, Frame,
   finish,
 })
 
-export const model = (input: MediaRoute.ModelInput) =>
-  TranscriptionModel.fromRoute<OpenAITranscriptionOptions, Frame, State>(
-    { protocol, baseURL: DEFAULT_BASE_URL, path: PATH },
-    input,
-  )
-
 /** The API any host of this format binds with its own base URL and auth. */
 export const api = Api.http({
   name: "openai-transcription",
@@ -300,6 +293,5 @@ export const api = Api.http({
 
 export const OpenAITranscription = {
   protocol,
-  model,
   api,
 } as const

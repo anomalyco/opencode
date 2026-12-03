@@ -1,7 +1,6 @@
 import { Effect, Schema } from "effect"
 import { Api } from "../api.js"
 import { MediaProtocol } from "../route/media-protocol.js"
-import { MediaRoute } from "../route/media.js"
 import { mergeJsonRecords } from "../schema/index.js"
 import { SpeechModel, type SpeechEvent, type SpeechRequest } from "../speech.js"
 import { GeminiGenerateContent } from "./utils/gemini-generate-content.js"
@@ -141,17 +140,6 @@ export const protocol = MediaProtocol.stream<Request, SpeechEvent, string, State
   finish,
 })
 
-export const model = (input: MediaRoute.ModelInput) =>
-  SpeechModel.fromRoute<GoogleSpeechOptions, string, State>(
-    {
-      protocol,
-      baseURL: DEFAULT_BASE_URL,
-      // Only `gemini-3.1-flash-tts-preview` and later stream; earlier TTS models reject `streamGenerateContent`.
-      path: ({ request }) => GeminiGenerateContent.path(request.model.id, request.mode),
-    },
-    input,
-  )
-
 /** The API any host of this format binds with its own base URL and auth. */
 export const api = Api.http({
   name: "google-speech",
@@ -162,6 +150,5 @@ export const api = Api.http({
 
 export const GoogleSpeech = {
   protocol,
-  model,
   api,
 } as const

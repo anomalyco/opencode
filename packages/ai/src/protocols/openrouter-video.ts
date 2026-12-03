@@ -3,7 +3,6 @@ import type { HttpClientResponse } from "effect/http"
 import { Api } from "../api.js"
 import { Media } from "../media.js"
 import { MediaProtocol } from "../route/media-protocol.js"
-import { MediaRoute } from "../route/media.js"
 import { mergeJsonRecords } from "../schema/index.js"
 import { VideoModel, VideoResponse, seconds, type VideoRequest } from "../video.js"
 import { ProviderShared, optionalNull } from "./shared.js"
@@ -207,9 +206,6 @@ export const protocol = MediaProtocol.queued<Request, VideoResponse, Token>(rout
   result: { path: jobPath, decode: decodeResult },
 })
 
-export const model = (input: MediaRoute.ModelInput) =>
-  VideoModel.fromRoute<OpenRouterVideoOptions>({ protocol, baseURL: DEFAULT_BASE_URL, path: PATH }, input)
-
 /** The API any host of this format binds with its own base URL and auth. */
 export const api = Api.http({
   name: "openrouter-video",
@@ -220,6 +216,5 @@ export const api = Api.http({
 
 export const OpenRouterVideo = {
   protocol,
-  model,
   api,
 } as const

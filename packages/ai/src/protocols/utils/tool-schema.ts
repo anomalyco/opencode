@@ -87,7 +87,7 @@ const modelCompatibility = (schema: JsonSchema, model: LanguageModel): JsonSchem
   const root = objectRoot(schema)
   switch (
     model.compatibility?.sanitizer ??
-    model.route.sanitizer ??
+    model.api.protocol.sanitizer ??
     MODEL_NAMES.find(([name]) => name.test(model.id))?.[1]
   ) {
     case "gemini":
