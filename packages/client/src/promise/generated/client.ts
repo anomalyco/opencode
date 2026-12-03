@@ -371,6 +371,30 @@ import type {
   ExperimentalUsageLimitsOutput,
   ExperimentalFlagGetInput,
   ExperimentalFlagGetOutput,
+  ExperimentalHiveStatusInput,
+  ExperimentalHiveStatusOutput,
+  ExperimentalHiveSwarmInput,
+  ExperimentalHiveSwarmOutput,
+  ExperimentalHiveStackInput,
+  ExperimentalHiveStackOutput,
+  ExperimentalHiveRouteKindInput,
+  ExperimentalHiveRouteKindOutput,
+  ExperimentalHivePinInput,
+  ExperimentalHivePinOutput,
+  ExperimentalHiveSwarmAddInput,
+  ExperimentalHiveSwarmAddOutput,
+  ExperimentalHiveStackAddInput,
+  ExperimentalHiveStackAddOutput,
+  ExperimentalHiveRemoveInput,
+  ExperimentalHiveRemoveOutput,
+  ExperimentalHiveFilesInput,
+  ExperimentalHiveFilesOutput,
+  ExperimentalHiveRerouteInput,
+  ExperimentalHiveRerouteOutput,
+  ExperimentalHivePendingInput,
+  ExperimentalHivePendingOutput,
+  ExperimentalHiveUsageInput,
+  ExperimentalHiveUsageOutput,
   ConfigGetInput,
   ConfigGetOutput,
   ConfigShellsOutput,
@@ -2171,6 +2195,160 @@ export function make(options: ClientOptions) {
               method: "GET",
               path: `/api/experimental/flag`,
               query: { location: input?.["location"] },
+              successStatus: 200,
+              declaredStatuses: [400, 401, 404],
+              empty: false,
+            },
+            requestOptions,
+          ),
+      },
+      hive: {
+        status: (input?: ExperimentalHiveStatusInput, requestOptions?: RequestOptions) =>
+          request<ExperimentalHiveStatusOutput>(
+            {
+              method: "GET",
+              path: `/api/experimental/hive`,
+              query: { location: input?.["location"] },
+              successStatus: 200,
+              declaredStatuses: [400, 401, 404],
+              empty: false,
+            },
+            requestOptions,
+          ),
+        swarm: (input?: ExperimentalHiveSwarmInput, requestOptions?: RequestOptions) =>
+          request<ExperimentalHiveSwarmOutput>(
+            {
+              method: "POST",
+              path: `/api/experimental/hive/swarm`,
+              query: { location: input?.["location"] },
+              body: { name: input?.["name"] },
+              successStatus: 200,
+              declaredStatuses: [400, 401, 404],
+              empty: false,
+            },
+            requestOptions,
+          ),
+        stack: (input: ExperimentalHiveStackInput, requestOptions?: RequestOptions) =>
+          request<ExperimentalHiveStackOutput>(
+            {
+              method: "POST",
+              path: `/api/experimental/hive/stack`,
+              query: { location: input["location"] },
+              body: { name: input["name"] },
+              successStatus: 200,
+              declaredStatuses: [400, 401, 404],
+              empty: false,
+            },
+            requestOptions,
+          ),
+        routeKind: (input: ExperimentalHiveRouteKindInput, requestOptions?: RequestOptions) =>
+          request<ExperimentalHiveRouteKindOutput>(
+            {
+              method: "POST",
+              path: `/api/experimental/hive/route-kind`,
+              query: { location: input["location"] },
+              body: { stack: input["stack"], kind: input["kind"] },
+              successStatus: 200,
+              declaredStatuses: [400, 401, 404],
+              empty: false,
+            },
+            requestOptions,
+          ),
+        pin: (input: ExperimentalHivePinInput, requestOptions?: RequestOptions) =>
+          request<ExperimentalHivePinOutput>(
+            {
+              method: "POST",
+              path: `/api/experimental/hive/pin`,
+              query: { location: input["location"] },
+              body: { agent: input["agent"], route: input["route"] },
+              successStatus: 200,
+              declaredStatuses: [400, 401, 404],
+              empty: false,
+            },
+            requestOptions,
+          ),
+        swarmAdd: (input: ExperimentalHiveSwarmAddInput, requestOptions?: RequestOptions) =>
+          request<ExperimentalHiveSwarmAddOutput>(
+            {
+              method: "POST",
+              path: `/api/experimental/hive/swarm/add`,
+              query: { location: input["location"] },
+              body: { path: input["path"], replace: input["replace"] },
+              successStatus: 200,
+              declaredStatuses: [400, 401, 404],
+              empty: false,
+            },
+            requestOptions,
+          ),
+        stackAdd: (input: ExperimentalHiveStackAddInput, requestOptions?: RequestOptions) =>
+          request<ExperimentalHiveStackAddOutput>(
+            {
+              method: "POST",
+              path: `/api/experimental/hive/stack/add`,
+              query: { location: input["location"] },
+              body: { path: input["path"], replace: input["replace"] },
+              successStatus: 200,
+              declaredStatuses: [400, 401, 404],
+              empty: false,
+            },
+            requestOptions,
+          ),
+        remove: (input: ExperimentalHiveRemoveInput, requestOptions?: RequestOptions) =>
+          request<ExperimentalHiveRemoveOutput>(
+            {
+              method: "POST",
+              path: `/api/experimental/hive/remove`,
+              query: { location: input["location"] },
+              body: { kind: input["kind"], name: input["name"] },
+              successStatus: 200,
+              declaredStatuses: [400, 401, 404],
+              empty: false,
+            },
+            requestOptions,
+          ),
+        files: (input?: ExperimentalHiveFilesInput, requestOptions?: RequestOptions) =>
+          request<ExperimentalHiveFilesOutput>(
+            {
+              method: "GET",
+              path: `/api/experimental/hive/files`,
+              query: { location: input?.["location"], directory: input?.["directory"] },
+              successStatus: 200,
+              declaredStatuses: [400, 401, 404],
+              empty: false,
+            },
+            requestOptions,
+          ),
+        reroute: (input: ExperimentalHiveRerouteInput, requestOptions?: RequestOptions) =>
+          request<ExperimentalHiveRerouteOutput>(
+            {
+              method: "POST",
+              path: `/api/experimental/hive/reroute`,
+              query: { location: input["location"] },
+              body: { id: input["id"], route: input["route"], scope: input["scope"] },
+              successStatus: 200,
+              declaredStatuses: [400, 401, 404],
+              empty: false,
+            },
+            requestOptions,
+          ),
+        pending: (input?: ExperimentalHivePendingInput, requestOptions?: RequestOptions) =>
+          request<ExperimentalHivePendingOutput>(
+            {
+              method: "GET",
+              path: `/api/experimental/hive/pending`,
+              query: { location: input?.["location"] },
+              successStatus: 200,
+              declaredStatuses: [400, 401, 404],
+              empty: false,
+            },
+            requestOptions,
+          ),
+        usage: (input: ExperimentalHiveUsageInput, requestOptions?: RequestOptions) =>
+          request<ExperimentalHiveUsageOutput>(
+            {
+              method: "GET",
+              path: `/api/experimental/hive/usage`,
+              query: { location: input["location"], sessionID: input["sessionID"] },
               successStatus: 200,
               declaredStatuses: [400, 401, 404],
               empty: false,

@@ -134,7 +134,14 @@ function expandHome(resource: string, home: string) {
 function discover(fs: FSUtil.Interface, directory: string) {
   return Effect.forEach(legacySources, (source) =>
     fs
-      .scan(source.pattern, { cwd: directory, absolute: true, dot: true, symlink: true, ignore: FSUtil.ignoreGlobs })
+      .scan(source.pattern, {
+        cwd: directory,
+        absolute: true,
+        dot: true,
+        symlink: true,
+        // Hive writes a human-readable AGENTS.md next to each swarm's compiled agents; it is not an agent.
+        ignore: [...FSUtil.ignoreGlobs, "{agent,agents}/hive/**/AGENTS.md"],
+      })
       .pipe(
         Effect.map((files) => files.toSorted().map((filepath) => ({ directory, filepath, primary: source.primary }))),
       ),

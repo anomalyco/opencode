@@ -1,7 +1,7 @@
 import { createStore } from "solid-js/store"
 import { dedupeWith } from "effect/Array"
 import { createSimpleContext } from "./helper"
-import { batch, createMemo, onCleanup } from "solid-js"
+import { batch, createEffect, createMemo, on, onCleanup } from "solid-js"
 import { useEvent } from "./event"
 import path from "path"
 import { useTuiPaths } from "./runtime"
@@ -26,6 +26,7 @@ import { useRoute } from "./route"
 import { useData } from "./data"
 import { usePermission } from "./permission"
 import { useLocation } from "./location"
+import { useHiveOptional } from "./hive"
 import { parse } from "../util/model"
 
 export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
@@ -41,6 +42,7 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
     const event = useEvent()
     const permission = usePermission()
     const location = useLocation()
+    const hive = useHiveOptional()
 
     const models = () => data.location.model.list(location.ref)
     const providers = () => data.location.provider.list(location.ref)
@@ -141,10 +143,14 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
           batch(() => {
             const current = this.current()
             if (!current) return
-            let next = agents().findIndex((agent) => agent.id === current.id) + direction
-            if (next < 0) next = agents().length - 1
-            if (next >= agents().length) next = 0
-            const value = agents()[next]
+            // While a swarm is active, cycling visits only that swarm's orchestrators.
+            const swarm = hive?.swarm()
+            const cycle = swarm ? agents().filter((agent) => agent.id.startsWith(`hive/${swarm}/`)) : []
+            const list = cycle.length > 0 ? cycle : agents()
+            let next = list.findIndex((agent) => agent.id === current.id) + direction
+            if (next < 0) next = list.length - 1
+            if (next >= list.length) next = 0
+            const value = list[next]
             this.set(value.id)
           })
         },
@@ -245,10 +251,30 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
         }
       })
 
+      // A hive agent whose configured model is not in the catalog yet (ACP catalogs load late) waits for it
+      // instead of running on another model.
+      const pendingHiveModel = createMemo(() => {
+        const a = agent.current()
+        if (!a?.id.startsWith("hive/")) return
+        if (!a.model) return `${a.name} has no route — open /hive to choose a stack or model`
+        if (isModelValid({ providerID: a.model.providerID, modelID: a.model.id })) return
+        return `${a.name}: model ${a.model.providerID}/${a.model.id} is not available yet`
+      })
+      const warnedHiveModels = new Set<string>()
+      createEffect(
+        on(pendingHiveModel, (message) => {
+          if (!message || warnedHiveModels.has(message)) return
+          warnedHiveModels.add(message)
+          toast.show({ variant: "warning", message })
+        }),
+      )
+
       const newSessionModel = createMemo(() => {
         const a = agent.current()
+        const selected = () => a && selectionState.newSessionModelByLocationAgent[locationAgentKey(a.id)]
+        if (pendingHiveModel()) return getFirstValidModel(selected)
         return getFirstValidModel(
-          () => a && selectionState.newSessionModelByLocationAgent[locationAgentKey(a.id)],
+          selected,
           () => a?.model && { providerID: a.model.providerID, modelID: a.model.id },
           fallbackModel,
         )

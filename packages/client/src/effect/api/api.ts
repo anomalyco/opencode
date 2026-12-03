@@ -47,6 +47,7 @@ import type { Worktree } from "@opencode/schema/worktree"
 import type { Vcs } from "@opencode/schema/vcs"
 import type { WebSearch } from "@opencode/schema/websearch"
 import type { UsageLimits } from "@opencode/schema/usage-limits"
+import type { Hive } from "@opencode/schema/hive"
 import type { Config } from "@opencode/schema/config"
 
 export type ServerInfoOutput = {
@@ -2185,6 +2186,10 @@ export type EventSubscribeInput = {
         | "form.cancelled"
         | "websearch.updated"
         | "experimental.push.updated"
+        | "hive.updated"
+        | "hive.reroute.requested"
+        | "hive.reroute.resolved"
+        | "hive.notice"
         | "artifact.updated"
         | "session.status"
         | "session.idle"
@@ -3130,6 +3135,172 @@ export interface ExperimentalFlagApi<E = never> {
   readonly get: ExperimentalFlagGetOperation<E>
 }
 
+export type ExperimentalHiveStatusInput = {
+  readonly location?: { readonly directory?: string | undefined } | undefined
+}
+export type ExperimentalHiveStatusOutput = { readonly location: Location.PublicRef; readonly data: Hive.Status }
+export type ExperimentalHiveStatusOperation<E = never> = (
+  input?: ExperimentalHiveStatusInput,
+) => Effect.Effect<ExperimentalHiveStatusOutput, E>
+
+export type ExperimentalHiveSwarmInput = {
+  readonly location?: { readonly directory?: string | undefined } | undefined
+  readonly name?: Hive.Name | undefined
+}
+export type ExperimentalHiveSwarmOutput = { readonly location: Location.PublicRef; readonly data: {} }
+export type ExperimentalHiveSwarmOperation<E = never> = (
+  input?: ExperimentalHiveSwarmInput,
+) => Effect.Effect<ExperimentalHiveSwarmOutput, E>
+
+export type ExperimentalHiveStackInput = {
+  readonly location?: { readonly directory?: string | undefined } | undefined
+  readonly name: string
+}
+export type ExperimentalHiveStackOutput = { readonly location: Location.PublicRef; readonly data: {} }
+export type ExperimentalHiveStackOperation<E = never> = (
+  input: ExperimentalHiveStackInput,
+) => Effect.Effect<ExperimentalHiveStackOutput, E>
+
+export type ExperimentalHiveRouteKindInput = {
+  readonly location?: { readonly directory?: string | undefined } | undefined
+  readonly stack: string
+  readonly kind: Hive.RouteKind
+}
+export type ExperimentalHiveRouteKindOutput = { readonly location: Location.PublicRef; readonly data: {} }
+export type ExperimentalHiveRouteKindOperation<E = never> = (
+  input: ExperimentalHiveRouteKindInput,
+) => Effect.Effect<ExperimentalHiveRouteKindOutput, E>
+
+export type ExperimentalHivePinInput = {
+  readonly location?: { readonly directory?: string | undefined } | undefined
+  readonly agent: Hive.Name
+  readonly route: Hive.Route
+}
+export type ExperimentalHivePinOutput = { readonly location: Location.PublicRef; readonly data: {} }
+export type ExperimentalHivePinOperation<E = never> = (
+  input: ExperimentalHivePinInput,
+) => Effect.Effect<ExperimentalHivePinOutput, E>
+
+export type ExperimentalHiveSwarmAddInput = {
+  readonly location?: { readonly directory?: string | undefined } | undefined
+  readonly path: string
+  readonly replace: boolean
+}
+export type ExperimentalHiveSwarmAddOutput = {
+  readonly location: Location.PublicRef
+  readonly data: { readonly name: string; readonly exists: boolean }
+}
+export type ExperimentalHiveSwarmAddOperation<E = never> = (
+  input: ExperimentalHiveSwarmAddInput,
+) => Effect.Effect<ExperimentalHiveSwarmAddOutput, E>
+
+export type ExperimentalHiveStackAddInput = {
+  readonly location?: { readonly directory?: string | undefined } | undefined
+  readonly path: string
+  readonly replace: boolean
+}
+export type ExperimentalHiveStackAddOutput = {
+  readonly location: Location.PublicRef
+  readonly data: { readonly name: string; readonly exists: boolean }
+}
+export type ExperimentalHiveStackAddOperation<E = never> = (
+  input: ExperimentalHiveStackAddInput,
+) => Effect.Effect<ExperimentalHiveStackAddOutput, E>
+
+export type ExperimentalHiveRemoveInput = {
+  readonly location?: { readonly directory?: string | undefined } | undefined
+  readonly kind: "swarm" | "stack"
+  readonly name: Hive.Name
+}
+export type ExperimentalHiveRemoveOutput = { readonly location: Location.PublicRef; readonly data: {} }
+export type ExperimentalHiveRemoveOperation<E = never> = (
+  input: ExperimentalHiveRemoveInput,
+) => Effect.Effect<ExperimentalHiveRemoveOutput, E>
+
+export type ExperimentalHiveFilesInput = {
+  readonly location?: { readonly directory?: string | undefined } | undefined
+  readonly directory?: string | undefined
+}
+export type ExperimentalHiveFilesOutput = {
+  readonly location: Location.PublicRef
+  readonly data: {
+    readonly directory: string
+    readonly parent?: string | undefined
+    readonly entries: ReadonlyArray<{
+      readonly name: string
+      readonly path: string
+      readonly type: "directory" | "file"
+    }>
+  }
+}
+export type ExperimentalHiveFilesOperation<E = never> = (
+  input?: ExperimentalHiveFilesInput,
+) => Effect.Effect<ExperimentalHiveFilesOutput, E>
+
+export type ExperimentalHiveRerouteInput = {
+  readonly location?: { readonly directory?: string | undefined } | undefined
+  readonly id: string
+  readonly route?: Hive.Route | undefined
+  readonly scope: "agent" | "provider"
+}
+export type ExperimentalHiveRerouteOutput = { readonly location: Location.PublicRef; readonly data: {} }
+export type ExperimentalHiveRerouteOperation<E = never> = (
+  input: ExperimentalHiveRerouteInput,
+) => Effect.Effect<ExperimentalHiveRerouteOutput, E>
+
+export type ExperimentalHivePendingInput = {
+  readonly location?: { readonly directory?: string | undefined } | undefined
+}
+export type ExperimentalHivePendingOutput = {
+  readonly location: Location.PublicRef
+  readonly data: {
+    readonly requests: ReadonlyArray<{
+      readonly id: string
+      readonly sessionID: Session.ID
+      readonly agentID: string
+      readonly route: Hive.Route
+      readonly error: string
+    }>
+  }
+}
+export type ExperimentalHivePendingOperation<E = never> = (
+  input?: ExperimentalHivePendingInput,
+) => Effect.Effect<ExperimentalHivePendingOutput, E>
+
+export type ExperimentalHiveUsageInput = {
+  readonly location?: { readonly directory?: string | undefined } | undefined
+  readonly sessionID: Session.ID
+}
+export type ExperimentalHiveUsageOutput = {
+  readonly location: Location.PublicRef
+  readonly data: {
+    readonly agents: ReadonlyArray<{
+      readonly agentID: string
+      readonly sessionID: Session.ID
+      readonly tokens: number
+      readonly cost: number
+    }>
+  }
+}
+export type ExperimentalHiveUsageOperation<E = never> = (
+  input: ExperimentalHiveUsageInput,
+) => Effect.Effect<ExperimentalHiveUsageOutput, E>
+
+export interface ExperimentalHiveApi<E = never> {
+  readonly status: ExperimentalHiveStatusOperation<E>
+  readonly swarm: ExperimentalHiveSwarmOperation<E>
+  readonly stack: ExperimentalHiveStackOperation<E>
+  readonly routeKind: ExperimentalHiveRouteKindOperation<E>
+  readonly pin: ExperimentalHivePinOperation<E>
+  readonly swarmAdd: ExperimentalHiveSwarmAddOperation<E>
+  readonly stackAdd: ExperimentalHiveStackAddOperation<E>
+  readonly remove: ExperimentalHiveRemoveOperation<E>
+  readonly files: ExperimentalHiveFilesOperation<E>
+  readonly reroute: ExperimentalHiveRerouteOperation<E>
+  readonly pending: ExperimentalHivePendingOperation<E>
+  readonly usage: ExperimentalHiveUsageOperation<E>
+}
+
 export type ConfigGetInput = { readonly location?: { readonly directory?: string | undefined } | undefined }
 export type ConfigGetOutput = ReadonlyArray<Config.Entry>
 export type ConfigGetOperation<E = never> = (input?: ConfigGetInput) => Effect.Effect<ConfigGetOutput, E>
@@ -3409,6 +3580,7 @@ export interface AppApi<E = never> {
     readonly migration: ExperimentalMigrationApi<E>
     readonly usage: ExperimentalUsageApi<E>
     readonly flag: ExperimentalFlagApi<E>
+    readonly hive: ExperimentalHiveApi<E>
     readonly config: ExperimentalConfigApi<E>
   }
   readonly message: MessageApi<E>

@@ -377,6 +377,8 @@ function init() {
       element: () => JSX.Element
       onClose?: () => void
       key?: unknown
+      /** Size of the dialog below this entry, restored when a pushed entry is popped. */
+      restoreSize?: DialogSize
     }[],
     size: "medium" as DialogSize,
     centered: false,
@@ -410,6 +412,16 @@ function init() {
     }, 1)
   }
 
+  function pop() {
+    const current = store.stack.at(-1)
+    current?.onClose?.()
+    batch(() => {
+      if (current?.restoreSize) setStore("size", current.restoreSize)
+      setStore("stack", store.stack.slice(0, -1))
+    })
+    refocus()
+  }
+
   Keymap.createLayer(() => ({
     mode: "modal",
     enabled: store.stack.length > 0,
@@ -423,10 +435,7 @@ function init() {
             renderer.clearSelection()
             return
           }
-          const current = store.stack.at(-1)
-          current?.onClose?.()
-          setStore("stack", store.stack.slice(0, -1))
-          refocus()
+          pop()
         },
       },
       {
@@ -444,10 +453,7 @@ function init() {
             else editor.setText("")
             return
           }
-          const current = store.stack.at(-1)
-          current?.onClose?.()
-          setStore("stack", store.stack.slice(0, -1))
-          refocus()
+          pop()
         },
       },
     ],
@@ -484,6 +490,33 @@ function init() {
           },
         ])
       })
+    },
+    /** Opens a dialog above the current one. Escape (or `pop`) returns to the one below. */
+    push(input: () => JSX.Element, onClose?: () => void, options?: { key?: unknown; size?: DialogSize }) {
+      if (store.stack.length === 0) {
+        focus = renderer.currentFocusedRenderable
+        focus?.blur()
+      }
+      batch(() => {
+        const restoreSize = store.stack.length > 0 ? store.size : undefined
+        if (options?.size) setStore("size", options.size)
+        setStore("stack", [...store.stack, { element: input, onClose, key: options?.key, restoreSize }])
+      })
+    },
+    /** Closes the top dialog only. */
+    pop,
+    /** Closes every dialog opened with this key, wherever it is in the stack. */
+    dismiss(key: unknown) {
+      const closing = store.stack.filter((item) => item.key === key)
+      if (closing.length === 0) return
+      for (const item of closing) item.onClose?.()
+      const top = store.stack.at(-1)
+      batch(() => {
+        const restoreSize = closing[0]?.restoreSize
+        if (top?.key === key && restoreSize) setStore("size", restoreSize)
+        setStore("stack", store.stack.filter((item) => item.key !== key))
+      })
+      refocus()
     },
     get stack() {
       return store.stack

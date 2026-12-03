@@ -332,6 +332,8 @@ export type FormWhen1 = { key: string; op: "eq" | "neq"; value: string | number 
 
 export type FormValue1 = string | number | boolean | Array<string>
 
+export type HiveRoute = string
+
 export type SessionStatus =
   | { type: "idle" }
   | {
@@ -426,6 +428,11 @@ export type WebSearchResult = { url: string; title?: string; content?: string; t
 
 export type UsageLimitsMeter = { percent: number; limited: boolean; resetsAt: number }
 
+export type HiveName = string
+
+export type HiveRouteKind = "api" | "acp"
+
+export type HiveTier = "$" | "$$" | "$$$" | "$$$$"
 export type ConfigModelShort = string
 
 export type McpProtocol = "legacy" | "auto" | "2026-07-28"
@@ -1109,6 +1116,8 @@ export type FormMultiselectField1 = {
 
 export type FormAnswer1 = { [x: string]: FormValue1 }
 
+export type HiveStackModel = { name: string; api: Array<HiveRoute>; acp: Array<HiveRoute> }
+
 export type SpaceEntry = { key: SpaceKey; value: SpaceValue }
 
 export type AutomationTriggerEvery = { type: "every"; every: AutomationDuration; tz?: string }
@@ -1155,6 +1164,38 @@ export type VcsInfo = { provider?: string; branch: VcsBranch }
 export type WebSearchProvider = { id: WebSearchID; name: string }
 
 export type UsageLimitsGo = { rolling: UsageLimitsMeter; weekly: UsageLimitsMeter; monthly: UsageLimitsMeter }
+
+export type HiveHarness = {
+  id: HiveName
+  providerID: string
+  command: string
+  args: Array<string>
+  found: boolean
+  signedIn?: boolean
+  models: Array<{ id: string; name: string }>
+  mcpHttp?: boolean
+  problem?: string
+}
+
+export type HiveState = {
+  swarm?: HiveName
+  stack?: string
+  routeKind: { [x: string]: HiveRouteKind }
+  pins: { [x: string]: { [x: string]: HiveRoute } }
+}
+
+export type HiveAgentView = {
+  id: string
+  name: HiveName
+  tier: HiveTier
+  role: string
+  description?: string
+  orchestrator: boolean
+  default: boolean
+  route?: HiveRoute
+  pinned: boolean
+  problem?: string
+}
 
 export type ConfigModelCapabilities = {
   tools?: boolean
@@ -2169,6 +2210,42 @@ export type ExperimentalPushUpdated = {
   data: {}
 }
 
+export type HiveUpdated = {
+  id: EventID
+  created: number
+  metadata?: { [x: string]: any }
+  type: "hive.updated"
+  location?: LocationRef
+  data: {}
+}
+
+export type HiveRerouteRequested = {
+  id: EventID
+  created: number
+  metadata?: { [x: string]: any }
+  type: "hive.reroute.requested"
+  location?: LocationRef
+  data: { id: string; sessionID: SessionID; agentID: string; route: HiveRoute; error: string }
+}
+
+export type HiveRerouteResolved = {
+  id: EventID
+  created: number
+  metadata?: { [x: string]: any }
+  type: "hive.reroute.resolved"
+  location?: LocationRef
+  data: { id: string }
+}
+
+export type HiveNotice = {
+  id: EventID
+  created: number
+  metadata?: { [x: string]: any }
+  type: "hive.notice"
+  location?: LocationRef
+  data: { variant: "info" | "warning" | "error"; message: string }
+}
+
 export type ArtifactUpdated = {
   id: EventID
   created: number
@@ -2476,6 +2553,14 @@ export type FormReplied = {
   type: "form.replied"
   location?: LocationRef
   data: { id: FormID; sessionID: string; answer: FormAnswer1 }
+}
+
+export type HiveStack = {
+  name: string
+  description?: string
+  source: "auto" | "custom"
+  tiers: { $?: HiveStackModel; $$?: HiveStackModel; $$$?: HiveStackModel; $$$$?: HiveStackModel }
+  problems: Array<string>
 }
 
 export type SpaceSnapshot = {
@@ -2859,6 +2944,7 @@ export type ConfigEntry =
           sqlite_fts?: boolean
           google_ai_plan?: boolean
           browser_stream_tunnel?: boolean
+          hive?: boolean
           video_generate?:
             | boolean
             | { model?: ConfigModelShort | { providerID: string; model: string; variant?: string } }
@@ -2975,6 +3061,15 @@ export type ExperimentalJobUpdated = {
 }
 
 export type FormFields1 = [FormField1, ...Array<FormField1>]
+
+export type HiveStatus = {
+  state: HiveState
+  swarms: Array<{ name: HiveName; description?: string; builtin: boolean }>
+  stacks: Array<HiveStack>
+  harnesses: Array<HiveHarness>
+  agents: Array<HiveAgentView>
+  maxParallel?: number
+}
 
 export type SpacePage = SpaceSnapshot | SpaceDelta
 
@@ -3272,6 +3367,10 @@ export type V2Event =
   | FormCancelled
   | WebsearchUpdated
   | ExperimentalPushUpdated
+  | HiveUpdated
+  | HiveRerouteRequested
+  | HiveRerouteResolved
+  | HiveNotice
   | ArtifactUpdated
   | SessionStatusUpdated
   | SessionIdle
@@ -3644,6 +3743,22 @@ export type VcsInitNotSupportedError = {
 }
 export const isVcsInitNotSupportedError = (value: unknown): value is VcsInitNotSupportedError =>
   typeof value === "object" && value !== null && "_tag" in value && value["_tag"] === "VcsInitNotSupportedError"
+
+export type HiveInvalidFileError = {
+  readonly _tag: "HiveInvalidFileError"
+  readonly path: string
+  readonly message: string
+}
+export const isHiveInvalidFileError = (value: unknown): value is HiveInvalidFileError =>
+  typeof value === "object" && value !== null && "_tag" in value && value["_tag"] === "HiveInvalidFileError"
+
+export type HiveRerouteNotFoundError = {
+  readonly _tag: "HiveRerouteNotFoundError"
+  readonly id: string
+  readonly message: string
+}
+export const isHiveRerouteNotFoundError = (value: unknown): value is HiveRerouteNotFoundError =>
+  typeof value === "object" && value !== null && "_tag" in value && value["_tag"] === "HiveRerouteNotFoundError"
 
 export type ServerInfoOutput = ServerInfo
 
@@ -4844,6 +4959,10 @@ export type EventSubscribeInput = {
         | "form.cancelled"
         | "websearch.updated"
         | "experimental.push.updated"
+        | "hive.updated"
+        | "hive.reroute.requested"
+        | "hive.reroute.resolved"
+        | "hive.notice"
         | "artifact.updated"
         | "session.status"
         | "session.idle"
@@ -5377,6 +5496,108 @@ export type ExperimentalUsageLimitsOutput = { location: LocationPublicRef; data:
 export type ExperimentalFlagGetInput = { readonly location?: { readonly directory?: string | undefined } | undefined }
 
 export type ExperimentalFlagGetOutput = { location: LocationPublicRef; data: { [x: string]: boolean } }
+
+export type ExperimentalHiveStatusInput = {
+  readonly location?: { readonly directory?: string | undefined } | undefined
+}
+
+export type ExperimentalHiveStatusOutput = { location: LocationPublicRef; data: HiveStatus }
+
+export type ExperimentalHiveSwarmInput = {
+  readonly location?: { readonly directory?: string | undefined } | undefined
+  readonly name?: string | undefined
+}
+
+export type ExperimentalHiveSwarmOutput = { location: LocationPublicRef; data: {} }
+
+export type ExperimentalHiveStackInput = {
+  readonly location?: { readonly directory?: string | undefined } | undefined
+  readonly name: string
+}
+
+export type ExperimentalHiveStackOutput = { location: LocationPublicRef; data: {} }
+
+export type ExperimentalHiveRouteKindInput = {
+  readonly location?: { readonly directory?: string | undefined } | undefined
+  readonly stack: string
+  readonly kind: "api" | "acp"
+}
+
+export type ExperimentalHiveRouteKindOutput = { location: LocationPublicRef; data: {} }
+
+export type ExperimentalHivePinInput = {
+  readonly location?: { readonly directory?: string | undefined } | undefined
+  readonly agent: string
+  readonly route: string
+}
+
+export type ExperimentalHivePinOutput = { location: LocationPublicRef; data: {} }
+
+export type ExperimentalHiveSwarmAddInput = {
+  readonly location?: { readonly directory?: string | undefined } | undefined
+  readonly path: string
+  readonly replace: boolean
+}
+
+export type ExperimentalHiveSwarmAddOutput = { location: LocationPublicRef; data: { name: string; exists: boolean } }
+
+export type ExperimentalHiveStackAddInput = {
+  readonly location?: { readonly directory?: string | undefined } | undefined
+  readonly path: string
+  readonly replace: boolean
+}
+
+export type ExperimentalHiveStackAddOutput = { location: LocationPublicRef; data: { name: string; exists: boolean } }
+
+export type ExperimentalHiveRemoveInput = {
+  readonly location?: { readonly directory?: string | undefined } | undefined
+  readonly kind: "swarm" | "stack"
+  readonly name: string
+}
+
+export type ExperimentalHiveRemoveOutput = { location: LocationPublicRef; data: {} }
+
+export type ExperimentalHiveFilesInput = {
+  readonly location?: { readonly directory?: string | undefined } | undefined
+  readonly directory?: string | undefined
+}
+
+export type ExperimentalHiveFilesOutput = {
+  location: LocationPublicRef
+  data: {
+    directory: string
+    parent?: string | undefined
+    entries: Array<{ name: string; path: string; type: "directory" | "file" }>
+  }
+}
+
+export type ExperimentalHiveRerouteInput = {
+  readonly location?: { readonly directory?: string | undefined } | undefined
+  readonly id: string
+  readonly route?: string | undefined
+  readonly scope: "agent" | "provider"
+}
+
+export type ExperimentalHiveRerouteOutput = { location: LocationPublicRef; data: {} }
+
+export type ExperimentalHivePendingInput = {
+  readonly location?: { readonly directory?: string | undefined } | undefined
+}
+
+export type ExperimentalHivePendingOutput = {
+  location: LocationPublicRef
+  data: { requests: Array<{ id: string; sessionID: SessionID; agentID: string; route: HiveRoute; error: string }> }
+}
+
+export type ExperimentalHiveUsageInput = {
+  readonly location?: { readonly directory?: string | undefined } | undefined
+  readonly sessionID: string
+}
+
+export type ExperimentalHiveUsageOutput = {
+  location: LocationPublicRef
+  data: { agents: Array<{ agentID: string; sessionID: SessionID; tokens: number; cost: number }> }
+}
 
 export type ConfigGetInput = { readonly location?: { readonly directory?: string | undefined } | undefined }
 

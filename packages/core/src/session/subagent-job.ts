@@ -8,8 +8,14 @@ import { SessionExecution } from "./execution.js"
 
 type Recovery = Extract<Job.Recovery, { kind: "subagent" }>
 
+/**
+ * Wraps the child's run, for example to wait for a Hive queue permit before the child resumes. It is not part of the
+ * persisted Recovery, so a job recovered after a restart runs ungated.
+ */
+export type Gate = <A, E, R>(run: Effect.Effect<A, E, R>) => Effect.Effect<A, E, R>
+
 export interface Interface {
-  readonly start: (recovery: Recovery) => Effect.Effect<Job.Info>
+  readonly start: (recovery: Recovery, gate?: Gate) => Effect.Effect<Job.Info>
 }
 
 export class Service extends Context.Service<Service, Interface>()("@opencode/SubagentJob") {}
@@ -19,6 +25,7 @@ export function start(
   execution: SessionExecution.Interface,
   recovery: Recovery,
   notificationID?: Job.Background["notificationID"],
+  gate?: Gate,
 ) {
   const id = recovery.childSessionID
   return jobs.start({
@@ -29,7 +36,7 @@ export function start(
     recovery,
     notificationID,
     background: true,
-    run: execution.resume(id).pipe(
+    run: (gate ?? ((run) => run))(execution.resume(id)).pipe(
       // Only an explicit caller cancel releases the child's claim. A server shutdown
       // interrupts this job but must leave the child resumable on the next start.
       Effect.onInterrupt(() =>
@@ -48,7 +55,7 @@ const make = Effect.gen(function* () {
   const context = yield* Effect.context<never>()
 
   return Service.of({
-    start: (recovery) => start(jobs, execution, recovery).pipe(Effect.setContext(context)),
+    start: (recovery, gate) => start(jobs, execution, recovery, undefined, gate).pipe(Effect.setContext(context)),
   })
 })
 
