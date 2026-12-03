@@ -36,11 +36,15 @@ export function SecretRequestTool(props: ToolProps & { id?: string }) {
   const secretName = createMemo(() => parsedMeta()?.name ?? parsedInput()?.name ?? "SECRET")
   const reason = createMemo(() => parsedInput()?.reason)
 
-  const pending = createMemo(() => {
-    if (props.status === "completed" || props.status === "error") return undefined
+  const pending = createMemo(
+    () => {
+      if (props.status === "completed" || props.status === "error") return undefined
 
-    return data.secretRequest?.pending({ callID: props.id, name: secretName() })
-  })
+      return data.secretRequest?.pending({ callID: props.id, name: secretName() })
+    },
+    undefined,
+    { equals: (a, b) => a?.formID === b?.formID && a?.name === b?.name && a?.projectID === b?.projectID },
+  )
 
   const settledScope = createMemo(() => parsedMeta()?.scope ?? parsedInput()?.scope)
   const alreadySet = createMemo(() => parsedMeta()?.status === "already_set")

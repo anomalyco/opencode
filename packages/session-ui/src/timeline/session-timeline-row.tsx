@@ -310,10 +310,21 @@ export function createSessionTimelineRowRenderer(input: {
   const copyContentID = (messageID: string) => {
     if (phase(messageID).hideCopy) return null
 
-    const message = input.projection
-      .assistantMessagesByParent()
-      .get(messageID)
-      ?.findLast((message) => message.content.some((content) => content.type === "text" && !!content.text.trim()))
+    const messages = input.projection.assistantMessagesByParent().get(messageID)
+
+    if (
+      messages?.some((message) =>
+        message.content.some(
+          (content) =>
+            content.type === "tool" && (content.state.status === "streaming" || content.state.status === "running"),
+        ),
+      )
+    )
+      return null
+
+    const message = messages?.findLast((message) =>
+      message.content.some((content) => content.type === "text" && !!content.text.trim()),
+    )
 
     return message
       ? Timeline.contentEntries(message).findLast(
