@@ -184,7 +184,7 @@ describe("MCP reconnect", () => {
     }),
   )
 
-  it.effect("does not resurrect instructions superseded by skills", () =>
+  it.effect("retains instructions alongside skills after a drop", () =>
     Effect.gen(function* () {
       const denied = { value: false }
       const server = yield* serve({ era: "legacy", skills: true })
@@ -199,13 +199,14 @@ describe("MCP reconnect", () => {
       })
       yield* place.settled("fixture")
       yield* until("the skills listing", place.skills.list(), (skills) => skills.length > 0)
-      expect(yield* place.mcp.instructions()).toEqual([])
+      const instructions = yield* place.mcp.instructions()
+      expect(instructions.length).toBeGreaterThan(0)
 
       denied.value = true
       yield* server.restart()
       yield* echo(place).pipe(Effect.flip)
       expect((yield* place.status("fixture"))?.status).toBe("failed")
-      expect(yield* place.mcp.instructions()).toEqual([])
+      expect(yield* place.mcp.instructions()).toEqual(instructions)
     }),
   )
 

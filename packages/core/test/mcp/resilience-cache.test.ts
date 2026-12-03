@@ -4,9 +4,7 @@ import BunSqlite from "bun:sqlite"
 import { ConfigMCP } from "@opencode/schema/config/mcp"
 import { Database } from "@opencode/core/database/database"
 import { McpResilience } from "@opencode/core/mcp/resilience"
-import { McpPool } from "@opencode/core/mcp/pool"
 import { Integration } from "@opencode/core/integration"
-import { Hash } from "@opencode/util/hash"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { KV } from "@opencode/core/kv"
 import { KVTable } from "@opencode/core/kv/sql"
@@ -97,6 +95,45 @@ describe("saved MCP tools", () => {
     }),
   )
 
+  it.effect("keeps saved tools across an app upgrade and timeout changes", () =>
+    Effect.gen(function* () {
+      const fake = fakeStdio()
+      const cache = yield* tmpdirScoped()
+      const database = path.join(cache.path, "opencode.db")
+      const config = new ConfigMCP.Local({ type: "local", command: ["fake-mcp"], protocol: "legacy" })
+      const first = yield* (yield* worldWith({ database })).open({
+        servers: { fixture: config },
+        environment: fake.environment,
+        flags: "mcp_resilience",
+        clientInfo: { name: "opencode", version: "1.0.0" },
+      })
+      yield* first.settled("fixture")
+      const listed = yield* first.mcp.tools()
+      expect(listed.length).toBeGreaterThan(0)
+      yield* first.close
+
+      const gate = yield* Deferred.make<void>()
+      yield* Effect.addFinalizer(() => Deferred.succeed(gate, undefined))
+      fake.state.gate = gate
+      const upgraded = yield* (yield* worldWith({ database })).open({
+        servers: {
+          fixture: new ConfigMCP.Local({
+            type: "local",
+            command: ["fake-mcp"],
+            protocol: "legacy",
+            timeout: { startup: 45_000 },
+          }),
+        },
+        environment: fake.environment,
+        flags: "mcp_resilience",
+        clientInfo: { name: "opencode", version: "2.0.0" },
+      })
+      expect(yield* upgraded.mcp.tools()).toEqual(listed)
+      yield* Deferred.succeed(gate, undefined)
+      yield* upgraded.settled("fixture")
+    }),
+  )
+
   it.effect("prunes expired and malformed saved entries", () =>
     Effect.gen(function* () {
       const cache = yield* tmpdirScoped()
@@ -127,45 +164,6 @@ describe("saved MCP tools", () => {
       yield* until("the pruning", Effect.sync(keys), (current) => !current.includes("mcp/tools/expired"))
       expect(new Set(keys())).toEqual(new Set(["mcp/tools/recent", "unrelated"]))
       sqlite.close()
-    }),
-  )
-
-  it.effect("serializes saves so a later skills change cannot overtake them", () =>
-    Effect.gen(function* () {
-      const server = yield* serve({ era: "modern", skills: true })
-      const gate = yield* Deferred.make<void>()
-      yield* Effect.addFinalizer(() => Deferred.succeed(gate, undefined))
-      const seen: KV.Value[] = []
-      const delayed = (real: KV.Interface) =>
-        KV.Service.of({
-          ...real,
-          set: (key, value) => {
-            seen.push(value)
-            const write = real.set(key, value)
-            return seen.length === 1 ? Deferred.await(gate).pipe(Effect.andThen(write)) : write
-          },
-        })
-      const place = yield* (yield* worldWith()).open({
-        servers: { fixture: remote(server.url) },
-        flags: "mcp_skills,mcp_resilience",
-        kv: delayed,
-      })
-
-      yield* until(
-        "the first save",
-        Effect.sync(() => seen.length),
-        (length) => length === 1,
-      )
-      expect(JSON.stringify(seen[0])).toContain("instructions")
-      expect(seen.length).toBe(1)
-      yield* Deferred.succeed(gate, undefined)
-      yield* until(
-        "the skills save",
-        Effect.sync(() => seen.length),
-        (length) => length >= 2,
-      )
-      expect(JSON.stringify(seen.at(-1))).toContain('"instructions":null')
-      yield* place.settled("fixture")
     }),
   )
 
@@ -264,11 +262,7 @@ describe("saved MCP tools", () => {
       yield* Deferred.succeed(gate, undefined)
       yield* until("account B to connect", place.status("fixture"), (status) => status?.status === "connected")
 
-      const savedKey = (credential: string) =>
-        McpResilience.SAVED_PREFIX +
-        Hash.sha256(
-          JSON.stringify([undefined, McpPool.catalogKey({ config, credential, clientInfo: undefined, skills: false })]),
-        )
+      const savedKey = (credential: string) => McpResilience.savedKey({ config, credential })
       expect(JSON.stringify(yield* place.kv.get(savedKey(accountA.id)))).toContain("tool_a")
       expect(JSON.stringify(yield* place.kv.get(savedKey(accountB.id)))).toContain("tool_b")
       expect(JSON.stringify(yield* place.kv.get(savedKey(accountB.id)))).not.toContain("tool_a")
