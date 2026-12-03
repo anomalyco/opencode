@@ -110,7 +110,11 @@ const fake = () => {
     starts,
     waits,
     cancels,
-    register: (services: Context.Context<never>, scope: Scope.Scope, gate: Deferred.Deferred<void>) =>
+    register: (
+      services: ReturnType<LocationServiceMap.Interface["get"]>,
+      scope: Scope.Scope,
+      gate: Deferred.Deferred<void>,
+    ) =>
       Tool.Service.use((tools) =>
         tools.transform((editor) =>
           editor.add({
@@ -118,7 +122,7 @@ const fake = () => {
             description: "Runs long work that survives a restart.",
             input: Schema.Struct({}),
             options: { codemode: false },
-            execute: durable({
+            execute: durable<{}, undefined, { token: string }>({
               start: () => Effect.sync(() => (starts.push("work-1"), { token: "work-1" })),
               wait: (data) =>
                 Effect.sync(() => waits.push(data)).pipe(
@@ -169,8 +173,8 @@ describe("durable tool calls across a graceful restart", () => {
         agent: Agent.ID.make("build"),
         model: Model.Ref.make({ id: Model.ID.make("restart"), providerID: Provider.ID.make("test") }),
       })
-      const located = (app: Context.Context<never>) =>
-        Context.get(app, LocationServiceMap.Service).get(session.location) as unknown as Context.Context<never>
+      const located = (app: Context.Context<LocationServiceMap.Service>) =>
+        Context.get(app, LocationServiceMap.Service).get(session.location)
       yield* Plugin.Service.use((plugins) => plugins.awaitActivation).pipe(Effect.provide(located(one)))
       yield* tool.register(located(one), first, yield* Deferred.make<void>())
       yield* sessions.prompt({ sessionID: session.id, text: "run it" })
