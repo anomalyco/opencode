@@ -641,6 +641,13 @@ impl App {
             let active_server = crate::servers::runtime::active(self).clone();
             crate::surfaces::browser::rpc::on_session_lifecycle(self, &active_server, ty, &sid);
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        if ty == "location.shutdown"
+            && let Some(dir) = data["eventLocation"]["directory"].as_str().filter(|d| !d.is_empty())
+        {
+            let active_server = crate::servers::runtime::active(self).clone();
+            crate::surfaces::browser::rpc::on_location_shutdown(self, &active_server, dir);
+        }
         changed |= self.invalidate_catalogs_on_event(ty, data, tx);
         changed |= crate::session::meta::flags::on_sse_event(self, ty, data);
         if done.project { self.list_unlisted_worktrees(); }

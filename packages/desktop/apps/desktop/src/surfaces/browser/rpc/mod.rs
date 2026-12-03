@@ -29,7 +29,7 @@ use opencode_kit::servers::ServerKey;
 use rune::{Tx, Waker, time::Instant};
 use serde_json::Value;
 
-pub use self::comes_back::person_came;
+pub use self::comes_back::{on_location_shutdown, person_came};
 pub use self::exec::wake::{is_tab_or_session_busy, on_tab_hibernated};
 use self::session::SessionAttachment;
 pub use self::tunnel::grant_remote_navigation;

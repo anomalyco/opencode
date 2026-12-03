@@ -93,3 +93,56 @@ pub fn person_came(app: &mut App, session_id: &str) {
         apply_batch_effects(app, batch, None);
     }
 }
+
+/// The server evicted `directory` (`location.shutdown`): drop idle, off-screen attachments in
+/// that folder so their backoff timers do not immediately re-boot the evicted location. Returning
+/// to the tab or waking it in the background re-attaches via `reconcile_sessions`.
+pub fn on_location_shutdown(app: &mut App, server_key: &ServerKey, directory: &str) {
+    if directory.is_empty() {
+        return;
+    }
+    let dir_key = opencode_servers::home::same_directory_key(directory);
+    let routed = match &*app.route {
+        crate::Route::Session { server, id } if server == server_key => Some(id.as_str()),
+        _ => None,
+    };
+    let active_on_server = crate::servers::runtime::active(app) == server_key;
+    let drop_keys: Vec<Key> = app
+        .kernel
+        .slots
+        .untracked(&BROWSER_RPC)
+        .sessions
+        .iter()
+        .filter(|((k, sid), att)| {
+            k == server_key
+                && opencode_servers::home::same_directory_key(&att.location.directory) == dir_key
+                && routed != Some(sid.as_str())
+                && !(active_on_server && app.family_busy(sid))
+                && att.active_commands.is_empty()
+        })
+        .map(|(k, _)| k.clone())
+        .collect();
+    if drop_keys.is_empty() {
+        return;
+    }
+    let now = Instant::now();
+    let mut disposed = Vec::new();
+    {
+        let st = app.kernel.slots.get_mut(&BROWSER_RPC);
+        for key in drop_keys {
+            st.routed_sessions.remove(&key);
+            if let Some(mut old) = st.sessions.remove(&key) {
+                let _ = old.attach.step(AttachEvent::Dispose, now);
+                disposed.push(old);
+            }
+        }
+    }
+    if disposed.is_empty() {
+        return;
+    }
+    for mut old in disposed {
+        old.dispose_cleanup(app);
+    }
+    super::suppression::sync_mcp_suppression(app);
+    super::tunnel::sync_remote_tunnels(app);
+}

@@ -47,10 +47,14 @@ impl Server {
         self.write("DELETE", &path, None).map(|_| ())
     }
 
-    /// Whether `GET /api/command?location[directory]=…` lists a command named `name`
-    /// (used by Automations to check whether `/automation` is enabled in `directory`).
+    /// Whether `GET /api/command` (scoped to `directory` when non-empty) lists a command named
+    /// `name` (used by Automations to check whether `/automation` is enabled without booting cold
+    /// project locations when `directory` is empty).
     pub fn has_slash_command(&self, directory: &str, name: &str) -> Result<bool, WireError> {
-        let path = format!("/api/command?location%5Bdirectory%5D={}", encode_component(directory));
+        let path = format!(
+            "/api/command{}",
+            crate::integration::location_query((!directory.is_empty()).then_some(directory))
+        );
         let v = self.get(&path)?;
         let items = v.get("data").and_then(serde_json::Value::as_array).or_else(|| v.as_array());
         Ok(items.is_some_and(|arr| {

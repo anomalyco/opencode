@@ -1,9 +1,10 @@
 //! Per-folder `rune` client MCP lifecycle, multi-window connection sharing, and session routing.
 //!
-//! OpenCode (Rune) attaches one WebSocket per folder that has an open tab, active session, or
-//! active draft on the connected server (`name=rune`). Unopened sidebar projects are intentionally
-//! excluded because opening a client MCP WebSocket for a directory boots its server location
-//! (plugins, file watchers, and configured stdio MCP servers). Multiple windows open on the same
+//! OpenCode (Rune) attaches one WebSocket per folder that has the active routed session/draft or
+//! an actively busy open tab on the connected server (`name=rune`). Unopened sidebar projects and
+//! idle background tabs are intentionally excluded because holding a client MCP WebSocket for a
+//! directory boots its server location (plugins, file watchers, and configured stdio MCP servers)
+//! and its reconnect loop re-boots evicted idle locations. Multiple windows open on the same
 //! folder share one [`ClientMcp`] connection through [`RuneMcpHub`], and every incoming
 //! `tools/call` is routed by `_meta["ai.opencode/sessionID"]` (and its parent chain) to the
 //! window and session tab showing it.
@@ -98,6 +99,8 @@ pub struct McpTab<'a> {
     pub id: &'a str,
     pub directory: &'a str,
     pub server: &'a ServerKey,
+    /// True while this tab's session family is actively running, queued, or awaiting permission.
+    pub busy: bool,
 }
 
 /// Object-safe host boundary for per-window `rune` client MCP registration, polling, and tool dispatch.
@@ -675,6 +678,7 @@ fn sync_stamp(host: &dyn RuneMcpHost, server: &Server) -> u64 {
             t.id.hash(&mut h);
             t.directory.hash(&mut h);
             t.server.hash(&mut h);
+            t.busy.hash(&mut h);
         }
     }
     host.sessions_version().hash(&mut h);
@@ -713,9 +717,14 @@ fn sync_window(host: &mut dyn RuneMcpHost) {
         McpRoute::Session { .. } | McpRoute::Home => {}
     }
     let tab_count = host.tab_count();
+    // Attach only to actively busy background tabs (in addition to the routed session/draft
+    // above): idle background tabs do not invoke MCP tools, and holding a persistent WebSocket
+    // per idle tab boots every restored tab's server location (and its stdio MCP servers) at
+    // launch and re-boots evicted locations on reconnect.
     for i in 0..tab_count {
         if let Some(t) = host.tab_at(i)
             && t.server == &active
+            && t.busy
         {
             add(host.session(t.id).map_or(t.directory, |info| info.directory.as_str()));
         }

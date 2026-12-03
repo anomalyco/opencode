@@ -226,23 +226,61 @@ pub fn is_failed(s: &App) -> bool {
     })
 }
 
+fn return_tab_dir(s: &App, server: &ServerKey) -> Option<String> {
+    let uid = s.gestures.home_return_tab.as_deref()?;
+    let tab = s.tab(uid).filter(|t| t.server == *server)?;
+    let dir = s
+        .session(&tab.id)
+        .map(|i| i.directory.as_str())
+        .filter(|d| !d.is_empty())
+        .unwrap_or(tab.directory.as_str());
+    (!dir.is_empty()).then(|| dir.to_owned())
+}
+
+fn default_draft_dir(s: &App, server: &ServerKey) -> Option<String> {
+    if let Some(dir) = return_tab_dir(s, server) {
+        return Some(dir);
+    }
+    if server == crate::servers::runtime::active(s) {
+        if let Some(dir) = s.last_used_project().map(|p| p.directory.as_str()).filter(|d| !d.is_empty()) {
+            return Some(dir.to_owned());
+        }
+        if let Some(dir) = crate::start_location::server_directory(s).filter(|d| !d.is_empty()) {
+            return Some(dir.to_owned());
+        }
+        return (!s.default_dir.is_empty()).then(|| (*s.default_dir).clone());
+    }
+    s.tabs
+        .iter()
+        .find(|t| t.server == *server && !t.directory.is_empty())
+        .map(|t| t.directory.clone())
+}
+
 pub fn draft_target(s: &App, selected: Option<&Entry>) -> Option<(ServerKey, String)> {
     let st = s.kernel.slots.get(&AUTOMATIONS);
     if let Some(entry) = selected {
         let srv = st.servers.get(&entry.server)?;
-        if srv.commands.get(&entry.row.directory) == Some(&CmdOffer::Offered) {
+        if srv.commands.get(&entry.row.directory) == Some(&CmdOffer::Offered)
+            || srv.commands.get("") == Some(&CmdOffer::Offered)
+        {
             return Some((entry.server.clone(), entry.row.directory.clone()));
         }
         return None;
     }
     let active = crate::servers::runtime::active(s);
-    let pick = |srv: &ServerState| -> Option<String> {
-        srv.commands.iter().find(|(_, c)| **c == CmdOffer::Offered).map(|(d, _)| d.clone())
+    let pick = |key: &ServerKey, srv: &ServerState| -> Option<String> {
+        if let Some((d, _)) = srv.commands.iter().find(|(d, c)| !d.is_empty() && **c == CmdOffer::Offered) {
+            return Some(d.clone());
+        }
+        if srv.commands.get("") == Some(&CmdOffer::Offered) {
+            return default_draft_dir(s, key);
+        }
+        None
     };
-    if let Some(dir) = st.servers.get(active).and_then(pick) {
+    if let Some(dir) = st.servers.get(active).and_then(|srv| pick(active, srv)) {
         return Some((active.clone(), dir));
     }
-    st.servers.iter().find_map(|(k, srv)| pick(srv).map(|d| (k.clone(), d)))
+    st.servers.iter().find_map(|(k, srv)| pick(k, srv).map(|d| (k.clone(), d)))
 }
 
 pub fn mutate(s: &mut App, entry: &Entry, op: Operation, tx: &mut Tx) {
@@ -422,21 +460,26 @@ pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
         Route::Draft(_) => Some(s.draft_dir().to_owned()),
         Route::Home | Route::Automations => None,
     };
-    let tab_dirs: Vec<(ServerKey, String)> = if open {
-        s.tabs
-            .iter()
-            .filter(|t| !t.directory.is_empty())
-            .map(|t| (t.server.clone(), t.directory.clone()))
-            .collect()
-    } else {
-        Vec::new()
-    };
-    let proj_dirs: Vec<String> = if open {
-        s.used_projects().iter().map(|p| p.directory.clone()).collect()
-    } else {
-        Vec::new()
-    };
     let active_srv = crate::servers::runtime::active(s).clone();
+    // Probe at most one already-warm location per server when Automations opens (return tab or
+    // server default `""`), plus the single currently selected automation's directory — never
+    // every `used_projects()`, tab, or row directory, which would boot every cold project
+    // location (and its stdio MCP servers) in parallel.
+    let warm_active_dir = open.then(|| return_tab_dir(s, &active_srv)).flatten();
+    let selected_dir: Option<(ServerKey, String)> = if open {
+        let st = s.kernel.slots.untracked(&AUTOMATIONS);
+        st.selected.as_deref().and_then(|sel_key| {
+            st.servers.iter().find_map(|(k, srv)| {
+                srv.rows
+                    .iter()
+                    .find(|r| entry_key(k, &r.id) == sel_key)
+                    .filter(|r| !r.directory.is_empty())
+                    .map(|r| (k.clone(), r.directory.clone()))
+            })
+        })
+    } else {
+        None
+    };
 
     let is_due = |srv: &ServerState| -> bool {
         let offered = srv.commands.values().any(|c| *c == CmdOffer::Offered);
@@ -446,6 +489,36 @@ pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
             FetchPhase::Failed { last_at } if offered && now - last_at >= interval => true,
             _ => false,
         }
+    };
+
+    let probe_dir_for = |key: &ServerKey, srv: &ServerState| -> Option<String> {
+        if *key == active_srv
+            && let Some(d) = active_dir.as_deref().filter(|d| !d.is_empty())
+            && !srv.commands.contains_key(d)
+        {
+            return Some(d.to_owned());
+        }
+        if !open {
+            return None;
+        }
+        if let Some((sk, sd)) = &selected_dir
+            && sk == key
+            && !srv.commands.contains_key(sd)
+            && srv.commands.get("") != Some(&CmdOffer::Offered)
+        {
+            return Some(sd.clone());
+        }
+        if !srv.commands.values().any(|c| matches!(c, CmdOffer::Offered | CmdOffer::Pending)) {
+            let fallback = if *key == active_srv {
+                warm_active_dir.as_deref().unwrap_or("")
+            } else {
+                ""
+            };
+            if !srv.commands.contains_key(fallback) {
+                return Some(fallback.to_owned());
+            }
+        }
+        None
     };
 
     // Inspect untracked first so idle polls never bump the Tracked slot or allocate collections.
@@ -463,27 +536,7 @@ pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
                 {
                     return true;
                 }
-                if is_due(srv) {
-                    return true;
-                }
-                if item.key == active_srv {
-                    if let Some(d) = &active_dir
-                        && !d.is_empty()
-                        && !srv.commands.contains_key(d)
-                    {
-                        return true;
-                    }
-                    if proj_dirs.iter().any(|d| !d.is_empty() && !srv.commands.contains_key(d)) {
-                        return true;
-                    }
-                }
-                if open
-                    && (tab_dirs.iter().any(|(tk, td)| *tk == item.key && !td.is_empty() && !srv.commands.contains_key(td))
-                        || srv.rows.iter().any(|r| !r.directory.is_empty() && !srv.commands.contains_key(&r.directory)))
-                {
-                    return true;
-                }
-                false
+                is_due(srv) || probe_dir_for(&item.key, srv).is_some()
             })
     };
 
@@ -506,30 +559,9 @@ pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
                 to_fetch.push((item.key.clone(), item.server.clone()));
             }
 
-            let mut dirs = Vec::new();
-            if item.key == active_srv {
-                if let Some(d) = &active_dir {
-                    dirs.push(d.clone());
-                }
-                dirs.extend(proj_dirs.iter().cloned());
-            }
-            if open {
-                for (tk, td) in &tab_dirs {
-                    if *tk == item.key {
-                        dirs.push(td.clone());
-                    }
-                }
-                for row in &srv.rows {
-                    if !row.directory.is_empty() {
-                        dirs.push(row.directory.clone());
-                    }
-                }
-            }
-            for d in dirs {
-                if !d.is_empty() && !srv.commands.contains_key(&d) {
-                    srv.commands.insert(d.clone(), CmdOffer::Pending);
-                    to_check_cmd.push((item.key.clone(), item.server.clone(), d));
-                }
+            if let Some(d) = probe_dir_for(&item.key, srv) {
+                srv.commands.insert(d.clone(), CmdOffer::Pending);
+                to_check_cmd.push((item.key.clone(), item.server.clone(), d));
             }
         }
     }

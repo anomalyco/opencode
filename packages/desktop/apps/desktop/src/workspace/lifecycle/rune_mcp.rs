@@ -66,10 +66,12 @@ impl RuneMcpHost for App {
     }
 
     fn tab_at(&self, index: usize) -> Option<McpTab<'_>> {
+        let active = crate::servers::runtime::active(self);
         self.tabs.get(index).map(|t| McpTab {
             id: t.id.as_str(),
             directory: t.directory.as_str(),
             server: &t.server,
+            busy: !t.is_draft() && t.server == *active && self.family_busy(&t.id),
         })
     }
 

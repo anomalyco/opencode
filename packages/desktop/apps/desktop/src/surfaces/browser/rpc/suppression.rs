@@ -79,11 +79,14 @@ pub(super) fn maybe_start_capability_probe(app: &mut App) {
     if !(active_server.is_sidecar() && server.is_local()) {
         return;
     }
-    let probe_dir = app
-        .projects
-        .first()
-        .map(|p| p.directory.as_str())
+    // Probe the server's already-booted default directory (or active draft directory), never
+    // `app.projects.first()`, so a server-wide capability check never boots an unopened project.
+    let draft = matches!(*app.route, crate::Route::Draft(_))
+        .then(|| app.draft_dir())
+        .filter(|d| !d.is_empty());
+    let probe_dir = crate::start_location::server_directory(app)
         .filter(|d| !d.is_empty())
+        .or(draft)
         .unwrap_or(&app.default_dir)
         .to_owned();
     let (worker_tx, waker, generation) = {

@@ -69,11 +69,18 @@ pub fn forget_session(host: &mut dyn FilesHost, sid: &str) {
     }
 }
 
-/// The stream connected or came back: re-arm open file watches, retry/refresh the visible
+/// The stream connected or came back: re-arm open file watches for the active session only (so
+/// inactive restored sessions never boot cold server locations at launch or on reconnect; off-
+/// screen sessions re-arm their watches in `shown` when revisited), retry/refresh the visible
 /// workspace tree immediately, and mark off-screen sessions stale so they refresh when shown.
 pub fn connected(host: &mut dyn FilesHost) {
-    for (sid, path) in open_tabs(host) {
-        watch(host, &sid, &path);
+    host.files_mut().watches.clear();
+    if let Some(active_sid) = host.active_session_id().map(str::to_owned) {
+        for (sid, path) in open_tabs(host) {
+            if sid == active_sid {
+                watch(host, &sid, &path);
+            }
+        }
     }
     let primary = host
         .files_tree_shown_session()
@@ -260,9 +267,28 @@ pub fn reload(host: &mut dyn FilesHost, sid: &str, path: &str) {
     crate::ops::read_file(host, sid, path, true);
 }
 
-/// Session `sid` came on screen: its files that changed while it was off read again, silently,
-/// the shown tab first, and a stale visible workspace tree refreshes.
+/// Session `sid` came on screen: re-arm any open file watches deferred while it was off screen,
+/// read files that changed while it was off silently (the shown tab first), and refresh a stale
+/// visible workspace tree.
 pub fn shown(host: &mut dyn FilesHost, sid: &str) {
+    let need_watch: Vec<String> = host
+        .all_open_file_tabs()
+        .into_iter()
+        .filter(|(s, path)| {
+            s == sid
+                && directory(host, sid, path).is_some_and(|dir| {
+                    !host
+                        .files()
+                        .watches
+                        .get(&(dir, path.clone()))
+                        .is_some_and(|holders| holders.contains(sid))
+                })
+        })
+        .map(|(_, path)| path)
+        .collect();
+    for path in need_watch {
+        watch(host, sid, &path);
+    }
     if host.files_tree_shown_session().as_deref() == Some(sid)
         && host
             .files()
