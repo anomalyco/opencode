@@ -411,6 +411,11 @@ export interface BuiltinContext extends Context {
   readonly layout: BuiltinLayout
   /** Stores whose older homes may be parts of shared app keys. */
   readonly storage: BuiltinStorage
+  /**
+   * Whether the app reports its serving backend unreachable. False before the interface mounts, when no backend is
+   * configured, or while the server is signed out.
+   */
+  servingServerUnreachable(): boolean
 }
 
 /**

@@ -404,6 +404,8 @@ when the agent uses the tab. `close` returns true only for a tab closed now; a p
 
 Each registry token has the same id as the public one, so the host reads every item through it. The host builds every context with the built-in members; `builtinContext` and `builtinMainContext` only type them. A plugin bundle's catalog holds every locale inline, and the host rejects a bundle whose catalog has a loader.
 
+The Web updater reads the serving backend's connection failure through `builtinContext(ctx).servingServerUnreachable()`.
+
 ```ts
 i18n: builtinCatalog({ en, de: () => import("./i18n/de") }),
 ```
