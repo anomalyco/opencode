@@ -283,15 +283,9 @@ export const create = (
         // The files the program changes, shown under the call as it runs and when it ends in the foreground. A failed
         // or stopped one keeps them too, since they really changed.
         const diffs = CodeModeDiffs.make(record(() => {}))
-        // Durable phases run as nested calls of the execute call; the registry gives each call its own ID, so
-        // start, wait and cancel all report the same one.
-        const durableContext = {
-          ...context,
-          codemode: true,
-          // Progress belongs to the execute call's rows, and a stop is its to handle.
-          progress: () => Effect.void,
-          cancel: undefined,
-        }
+        // Durable phases run as nested calls of the execute call. The registry's runner sets their ID, progress and
+        // cancel itself, so only the execute call's context is passed on.
+        const durableContext = { ...context, codemode: true }
         const executed = yield* runtime(inventory)
           .execute(program.script, program.inputs && { inputs: program.inputs }, {
             extensions: runExtensions(mode),
