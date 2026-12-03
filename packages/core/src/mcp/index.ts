@@ -1331,6 +1331,7 @@ export const layer = (options?: Options) =>
           const server = ServerName.make(input.server)
           const call = (connection: McpClient.Connection) =>
             connection.callTool({ name: input.name, args: input.args, sessionID: input.sessionID })
+          // A lost reply is final: the call had been sent and may have run, so it is not sent again.
           const failed = (owner: string) =>
             Effect.mapError((error: Error) =>
               error instanceof ToolCallError
@@ -1338,7 +1339,10 @@ export const layer = (options?: Options) =>
                 : new ToolCallError({
                     server,
                     tool: input.name,
-                    message: `MCP tool "${input.name}" on ${owner} "${server}" failed: ${error.message}`,
+                    message:
+                      error instanceof McpError.ReplyLostError
+                        ? `MCP tool "${input.name}" on ${owner} "${server}" lost its reply before it finished. It may already have run, and OpenCode did not repeat it. Check before calling it again.`
+                        : `MCP tool "${input.name}" on ${owner} "${server}" failed: ${error.message}`,
                   }),
             )
           // An attached client owns the tools it lists, even when a configured server shares its name, and
