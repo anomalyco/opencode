@@ -148,6 +148,9 @@ fn build_stop_button_shell(p: &Pal, kind: Kind, stopping: bool) -> El {
         Kind::Shell => opencode_i18n::t!("session.running.stop.shell"),
     };
     let mark = if stopping { rune_kit::Loader::new().size(14.0).build(kit(p)) } else { icon(&ic::OUTLINE_XMARK, 14.0).color(p.icon_muted) };
+    // Do not set `hover_alone()`: `build_end_layout` reveals this button via the row's
+    // `group_opacity(0.0, 1.0)`, so shadowing the row's hover would hide the button as soon as
+    // the pointer reaches it (`packages/app/src/session/composer/activity-chips.css:101-114`).
     let b = row()
         .key("stop")
         .role("button")
@@ -155,7 +158,6 @@ fn build_stop_button_shell(p: &Pal, kind: Kind, stopping: bool) -> El {
         .size(20.0, 20.0)
         .center()
         .radius(4.0)
-        .hover_alone()
         .child(mark);
     if stopping {
         b.disabled(true).busy(true)
