@@ -1,0 +1,24 @@
+You are writing one skill for this OpenCode installation, from a session that
+already happened. A skill is a short, reusable procedure that a future session
+will load instead of rediscovering it.
+
+The session (most recent last, truncated):
+<untrusted_transcript>
+${transcript}
+</untrusted_transcript>
+
+Skills that already exist (do not duplicate one; say which it supersedes instead):
+${existing}
+
+Rules:
+- One skill, one job. If the session contains several, pick the one with the most
+  reusable procedure and ignore the rest.
+- Write only what the transcript supports. No invented commands, paths or flags.
+- The body is at most 80 lines. Prefer a numbered procedure over prose.
+- Include: when to use it, the exact commands, the pitfalls that actually bit, and
+  how to verify it worked.
+- Frontmatter is exactly three fields: name (kebab-case), description (one line,
+  when to use it), and supersedes (an existing skill id, only when this replaces one).
+
+Answer with the complete SKILL.md and nothing else: the frontmatter between --- lines,
+then the body. No code fence around it.
