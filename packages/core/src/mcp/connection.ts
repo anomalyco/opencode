@@ -118,8 +118,8 @@ export interface Connection {
   readonly start: Effect.Effect<void>
   readonly stop: Effect.Effect<void>
   /**
-   * Runs a request against `client` and, if that request observed a session expiry, reconnects and
-   * runs it once more against the replacement. Any other failure passes through.
+   * Runs a request against `client` and, if that request observed a session expiry or was cut off by the
+   * reconnect after one, reconnects and runs it once more against the replacement. Any other failure passes through.
    */
   readonly recovering: <A, E extends Error>(
     client: McpClient.Connection,
@@ -235,7 +235,7 @@ export function make(input: Input): Connection {
       )
     return attempt(client).pipe(
       Effect.catchIf(
-        (error) => error instanceof McpError.SessionExpiredError,
+        (error) => error instanceof McpError.SessionExpiredError || error instanceof McpError.RequestInterruptedError,
         (error) =>
           recover(client).pipe(
             Effect.flatMap(() => {

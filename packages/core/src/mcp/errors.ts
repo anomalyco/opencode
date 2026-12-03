@@ -31,6 +31,19 @@ export class SessionExpiredError extends Schema.TaggedError<SessionExpiredError>
   }
 }
 
+/**
+ * A request still in flight when the reconnect after a session expiry closed its client. It had been sent, so unlike an
+ * expiry the server may have acted on it.
+ */
+export class RequestInterruptedError extends Schema.TaggedError<RequestInterruptedError>()(
+  "MCP.RequestInterruptedError",
+  { server: Schema.String },
+) {
+  override get message() {
+    return `MCP request to ${this.server} was interrupted when the connection was replaced`
+  }
+}
+
 /** A skill file the server served doesn't match its entry: not listed, or a different size, digest or frontmatter. */
 export class SkillMismatchError extends Schema.TaggedError<SkillMismatchError>()("McpClient.SkillMismatchError", {
   uri: Schema.String,
