@@ -3,11 +3,18 @@ import { Media } from "../media.js"
 import { isRecord } from "./record.js"
 
 /**
- * Replace lone UTF-16 surrogates in every string, key and nested value. Unchanged
- * subtrees are returned by reference so requests with large histories are not copied.
+ * Replace lone UTF-16 surrogates and remove NUL bytes in every string, key and nested value.
+ * A NUL is well-formed UTF-16, so `isWellFormed` keeps it, and some providers reject the
+ * request with "String must not contain null bytes". Tool output can contain one
+ * legitimately, and the next turn replays it from history. Unchanged subtrees are
+ * returned by reference so requests with large histories are not copied.
  */
 export const sanitizeSurrogates = <T>(value: T): T => {
-  if (typeof value === "string") return (value.isWellFormed() ? value : value.toWellFormed()) as T
+  if (typeof value === "string") {
+    const wellFormed = value.isWellFormed() ? value : value.toWellFormed()
+    if (!wellFormed.includes("\0")) return wellFormed as T
+    return wellFormed.replaceAll("\0", "") as T
+  }
   if (Array.isArray(value)) {
     const items = value.map(sanitizeSurrogates)
     return (
