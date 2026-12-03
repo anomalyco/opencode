@@ -980,7 +980,6 @@ export const dict = {
   "settings.backToApp": "Back to app",
   "settings.backToSettings": "Back to settings",
   "settings.backToProjects": "Back to projects",
-  "settings.openInNewWindow": "Open in new window",
   "settings.search.placeholder": "Search",
   "settings.search.results": "Settings results",
   "settings.search.group.pages": "Pages",

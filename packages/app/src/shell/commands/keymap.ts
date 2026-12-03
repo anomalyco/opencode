@@ -221,9 +221,12 @@ const PHYSICAL_KEYS = new Map([
   ["Equal", "="],
 ])
 
-// ⇧[ types { and ⌥. types ≥ on US layouts. Keep ASCII layout mappings; non-ASCII falls back to the physical key.
+// ⇧[ types {, ⇧, types < and ⌥. types ≥ on US layouts. Keep ASCII layout mappings; non-ASCII falls back to the
+// physical key.
 function physicalKey(event: Pick<KeyboardEvent, "key" | "code">) {
   if (event.key === "{" || event.key === "}") return event.key === "{" ? "[" : "]"
+
+  if (event.key === "<" && event.code === "Comma") return ","
 
   if (!/^[^\x00-\x7f]$/u.test(event.key)) return event.key
 
