@@ -48,6 +48,8 @@ export type ExtensionInvocation = {
   readonly extension: string
   readonly name: string
   readonly args: ReadonlyArray<unknown>
+  /** The call's key, `<runId>:<callId>`: the same at both hooks, and across a suspended run's resumes. */
+  readonly key: string
 }
 
 /** How a call ended; `after` hooks observe it and cannot change it. */

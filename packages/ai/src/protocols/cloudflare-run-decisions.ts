@@ -1,4 +1,5 @@
 import { Effect, Schema } from "effect"
+import { Api } from "../api.js"
 import { DecisionRoute } from "../route/decision.js"
 import { Endpoint } from "../route/endpoint.js"
 import { MediaProtocol } from "../route/media-protocol.js"
@@ -52,4 +53,12 @@ export const route = DecisionRoute.make({
   endpoint: Endpoint.path(""),
 })
 
-export const CloudflareRunDecisions = { protocol, route } as const
+/** The API any host of this format binds with its own base URL and auth. */
+export const api = Api.http({
+  name: "cloudflare-run-decisions",
+  kind: "decision",
+  protocol,
+  path: "",
+})
+
+export const CloudflareRunDecisions = { protocol, route, api } as const

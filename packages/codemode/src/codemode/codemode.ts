@@ -374,11 +374,12 @@ const observeHooks = <R>(
   const invocation = (call: Host.ObservedCall): ToolRuntime.ExtensionInvocation => {
     const found = invocations.get(call)
     if (found !== undefined) return found
-    const made: ToolRuntime.ExtensionInvocation = {
-      extension: extension.name,
-      name: [label, ...call.path].join("."),
-      args: call.args,
-    }
+    // The key is not enumerable, so a hook that logs the call as JSON sees only what the program passed.
+    const made = Object.defineProperty(
+      { extension: extension.name, name: [label, ...call.path].join("."), args: call.args },
+      "key",
+      { value: call.key },
+    ) as ToolRuntime.ExtensionInvocation
     invocations.set(call, made)
     return made
   }
