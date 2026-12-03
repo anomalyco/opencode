@@ -7,7 +7,6 @@ import { Clock, Effect, Schema } from "effect"
 import { Database } from "../database/database.js"
 import { KV } from "../kv.js"
 import { KVTable } from "../kv/sql.js"
-import { SharedCache } from "../shared-cache.js"
 import { canonicalJson } from "../util/canonical-json.js"
 import type { McpClient } from "./client.js"
 
@@ -35,10 +34,8 @@ export const nextRetry = (previous: Retry | undefined, now: number): Retry => {
 export const SAVED_PREFIX = "mcp/tools/"
 export const SAVED_TTL_MS = 30 * 24 * 60 * 60 * 1000
 
-function fingerprint(secret: Readonly<Record<string, string>> | undefined) {
-  if (secret === undefined || Object.keys(secret).length === 0) return null
-  return SharedCache.fingerprint(canonicalJson(secret))
-}
+const nonEmpty = (map: Readonly<Record<string, string>> | undefined) =>
+  map && Object.keys(map).length > 0 ? map : null
 
 /**
  * Cache key for a server's saved tool listing: hashes only fields that can change which tools or instructions
@@ -59,7 +56,7 @@ export const savedKey = (input: {
             type: input.config.type,
             url: input.config.url,
             credential: input.credential ?? null,
-            headers: fingerprint(input.config.headers),
+            headers: nonEmpty(input.config.headers),
             codemode: input.config.codemode !== false,
             // Transport and enablement settings do not change which tools a server lists.
             timeout: null,
@@ -73,7 +70,7 @@ export const savedKey = (input: {
             type: input.config.type,
             command: input.config.command,
             cwd: input.cwd ?? null,
-            environment: fingerprint(input.config.environment),
+            environment: nonEmpty(input.config.environment),
             timeout: null,
             protocol: null,
             disabled: null,
