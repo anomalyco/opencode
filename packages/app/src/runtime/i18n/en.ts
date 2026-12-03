@@ -1164,11 +1164,9 @@ export const dict = {
   "navigation.running.other": "{{count}} running",
   "navigation.setting.rowDetails.edit": "Edit layout",
   "navigation.layout.title": "Row layout",
-  "navigation.layout.description": "Drag items between lines. Status takes the time slot.",
-  "navigation.layout.hint":
-    "Drag items between lines, or use each item's menu. Below 200 px, branch and server show as icons.",
+  "navigation.layout.description": "Drag items between lines, or use an item's menu",
   "navigation.layout.preview": "Preview",
-  "navigation.layout.reset": "Reset layout",
+  "navigation.layout.reset": "Reset to default",
   "navigation.layout.done": "Done",
   "navigation.layout.emptyLane": "Drop items here",
   "navigation.layout.emptyLine": "Empty lines don't show",

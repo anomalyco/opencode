@@ -37,7 +37,6 @@ const SAMPLES = [
   { id: "working", status: "working", minutes: 0, branch: "dev", running: 2 },
   { id: "approval", status: "approval", minutes: 2, branch: "sidebar-tests", worktree: "opencode-sidebar" },
   { id: "unread", status: "unread", minutes: 14, branch: "dev", server: REMOTE },
-  { id: "done", status: "idle", minutes: 60 },
   { id: "failed", status: "failed", minutes: 180, branch: "redirects" },
   { id: "pinned", status: "idle", minutes: 1440, branch: "dev", pinned: true },
 ] satisfies {
@@ -174,7 +173,7 @@ export function NavigationLayoutDialog(props: { layout: RowLayout; onSave: (layo
   })
 
   return (
-    <Dialog size="x-large" fit>
+    <Dialog size="x-large" fit containerClass="!w-[min(calc(100vw-32px),720px)]">
       <DialogHeader>
         <DialogTitleGroup
           title={language.t("navigation.layout.title")}
@@ -188,7 +187,7 @@ export function NavigationLayoutDialog(props: { layout: RowLayout; onSave: (layo
             role="group"
             aria-label={language.t("navigation.layout.preview")}
             inert
-            class="flex w-[280px] flex-col self-center rounded-[8px] border border-v2-border-border-muted bg-v2-background-bg-deep px-[3px] py-1"
+            class="flex w-[280px] flex-col self-center border-x border-v2-border-border-muted bg-v2-background-bg-deep px-[3px] py-4 [mask-image:linear-gradient(to_bottom,transparent,black_24px,black_calc(100%-24px),transparent)]"
           >
             <For each={rows}>{(row) => <NavigationSessionRow ctx={ctx()} row={row} section={SECTION} />}</For>
           </div>
@@ -250,22 +249,24 @@ export function NavigationLayoutDialog(props: { layout: RowLayout; onSave: (layo
               </For>
             </div>
           </DragDropProvider>
-          <span class="text-12-regular text-v2-text-text-faint">{language.t("navigation.layout.hint")}</span>
+          <Show when={!sameLayout(layout(), DEFAULT_ROW_LAYOUT)}>
+            <Button
+              variant="ghost"
+              size="small"
+              icon="outline-reset"
+              class="ms-[68px] self-start"
+              data-action="navigation-layout-reset"
+              onClick={() => update(() => resetLayout())}
+            >
+              {language.t("navigation.layout.reset")}
+            </Button>
+          </Show>
           <span class="sr-only" aria-live="polite">
             {announcement()}
           </span>
         </div>
       </DialogBody>
       <DialogFooter>
-        <Button
-          variant="ghost"
-          class="me-auto"
-          data-action="navigation-layout-reset"
-          disabled={sameLayout(layout(), DEFAULT_ROW_LAYOUT)}
-          onClick={() => update(() => resetLayout())}
-        >
-          {language.t("navigation.layout.reset")}
-        </Button>
         <Button variant="ghost" onClick={() => dialog.close()}>
           {language.t("common.cancel")}
         </Button>
@@ -378,7 +379,7 @@ function Chip(
       data-item={props.item}
       data-dragging={draggable.isDragSource() ? "" : undefined}
       data-drop-target={droppable.isDropTarget() ? "" : undefined}
-      class="relative flex h-6 shrink-0 touch-none items-center gap-1 rounded-[6px] border border-v2-border-border-base bg-v2-background-bg-raised ps-2 pe-0.5 text-[12px] leading-4 font-medium text-v2-text-text-base shadow-xs select-none data-[dragging]:z-20 data-[dragging]:shadow-md"
+      class="relative flex h-6 shrink-0 touch-none items-center gap-1 rounded-[6px] border border-v2-border-border-base bg-v2-background-bg-raised ps-1 pe-0.5 text-[12px] leading-4 font-medium text-v2-text-text-base shadow-xs select-none data-[dragging]:z-20 data-[dragging]:shadow-md"
     >
       <Show when={droppable.isDropTarget()}>
         <span
@@ -386,6 +387,9 @@ function Chip(
           class="absolute -start-[5px] inset-y-0.5 w-0.5 rounded-full bg-v2-background-bg-accent"
         />
       </Show>
+      <span aria-hidden="true" class="grid shrink-0 grid-cols-2 gap-x-[2px] gap-y-[2.25px] px-0.5">
+        <For each={Array.from({ length: 6 })}>{() => <span class="size-[2px] bg-v2-background-bg-layer-04" />}</For>
+      </span>
       <span>{label()}</span>
       <Show when={props.form}>
         {(form) => <span class="text-v2-text-text-faint">· {language.t(`navigation.layout.form.${form()}`)}</span>}
