@@ -68,7 +68,7 @@ test("mention a session by title, send its stable token, and open its own tab", 
   await view.editor.fill("Compare with @Auth")
   await expect(suggestions.locator('[data-suggestion-id^="session:"]')).toHaveCount(5)
   await view.editor.pressSequentially(" mid")
-  await suggestions.getByRole("button", { name: /Auth middleware/ }).click()
+  await suggestions.getByRole("option", { name: /Auth middleware/ }).click()
   await expect(view.editor.locator('[data-mention="session"]')).toHaveText("@Auth middleware")
   // The mention's context menu copies the ID it stands for; the rest of the editor keeps the native menu.
   await view.editor.locator('[data-mention="session"]').click({ button: "right" })
@@ -117,9 +117,9 @@ test("a bare @ lists sessions, and a multi-word title matches while file search 
 
   // A bare @ offers only this project's sessions.
   await view.editor.pressSequentially("Compare with @")
-  await expect(suggestions.getByRole("button", { name: /HOME/ })).toBeVisible()
-  await expect(suggestions.getByRole("button", { name: /OPENCODE CONSOLE/ })).toBeVisible()
-  await expect(suggestions.getByRole("button", { name: /HOME elsewhere/ })).toHaveCount(0)
+  await expect(suggestions.getByRole("option", { name: /HOME/ })).toBeVisible()
+  await expect(suggestions.getByRole("option", { name: /OPENCODE CONSOLE/ })).toBeVisible()
+  await expect(suggestions.getByRole("option", { name: /HOME elsewhere/ })).toHaveCount(0)
 
   // Typed matches rank this project first, then the exact title, a title start and a later word, ahead of recency.
   await view.editor.pressSequentially("home")
@@ -136,7 +136,7 @@ test("a bare @ lists sessions, and a multi-word title matches while file search 
   await view.editor.pressSequentially("open")
   await files.arrived
   await view.editor.pressSequentially(" con")
-  await expect(suggestions.getByRole("button", { name: /HOME/ })).toHaveCount(0)
+  await expect(suggestions.getByRole("option", { name: /HOME/ })).toHaveCount(0)
   await expect(suggestions.locator("[data-suggestion-id][data-active]")).toContainText("OPENCODE CONSOLE")
   await view.editor.press("Enter")
   await expect(view.editor.locator('[data-mention="session"]')).toHaveText("@OPENCODE CONSOLE")
@@ -151,7 +151,7 @@ test("a bare @ lists sessions, and a multi-word title matches while file search 
 
   // A space after a full title ends a typed mention, so the rest stays prose.
   await view.editor.pressSequentially("@home")
-  await expect(suggestions.getByRole("button", { name: /^HOME SessionMentionSearch$/ })).toBeVisible()
+  await expect(suggestions.getByRole("option", { name: /^HOME SessionMentionSearch$/ })).toBeVisible()
   await view.editor.pressSequentially(" now")
   await expect(suggestions).toBeHidden()
   await view.editor.press("Enter")
@@ -1071,7 +1071,7 @@ test.describe("touch keyboard", () => {
     await slash.tap()
     await expect(suggestions).toBeVisible()
     // Focusing the editor programmatically leaves the caret wherever the browser puts it, so move it to the end first.
-    await expect(suggestions.getByRole("textbox", { name: "Commands", exact: true })).toBeFocused()
+    await expect(suggestions.getByRole("combobox", { name: "Commands", exact: true })).toBeFocused()
     await view.editor.focus()
     await page.keyboard.press("End")
     await page.keyboard.type(" now")
