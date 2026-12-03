@@ -1,5 +1,5 @@
 import type { AsyncStorage, PersistenceSyncAPI, SyncStorage } from "@solid-primitives/storage"
-import { batch, createMemo, createSignal, getOwner, onCleanup, untrack } from "solid-js"
+import { batch, createMemo, createSignal, getOwner, onCleanup, untrack, useTransition } from "solid-js"
 import { reconcile, type SetStoreFunction, type Store } from "solid-js/store"
 import {
   createPersistStoreState,
@@ -13,6 +13,9 @@ import {
 const persistSaveDelay = 100
 
 const pending = new Set<() => void>()
+
+// True while a transition waits on pending work; its signal and tracked store writes stay hidden until it commits.
+const [transitionPending] = useTransition()
 
 const EDITED: PersistStoreEvent = Object.freeze({ type: "edited", baseline: undefined })
 
@@ -50,6 +53,10 @@ export function persistStore<T extends object>(input: {
   const delay = input.delay ?? persistSaveDelay
   const init = input.storage.getItem(input.name)
   const initial = createPersistStoreState(init instanceof Promise ? { async: true } : { raw: init })
+  // The machine reads and advances this plain value. A signal set inside a Solid transition stays forked until the
+  // transition commits, so a save timer reading it outside would see a stale state and never write the edit.
+  let current = initial.state
+  // Mirrors `current` for reactive readers only.
   const [persistState, setPersistState] = createSignal(initial.state)
   let timer: ReturnType<typeof setTimeout> | undefined
 
@@ -60,10 +67,11 @@ export function persistStore<T extends object>(input: {
   }
 
   const dispatch = (event: PersistStoreEvent) => {
-    const prev = untrack(persistState)
+    const prev = current
     const next = transitionPersistStore(prev, event)
 
     if (next.state === prev && next.effects.length === 0) return
+    current = next.state
 
     // The state is set before effects run so a write that fails synchronously transitions from it.
     batch(() => {
@@ -77,7 +85,7 @@ export function persistStore<T extends object>(input: {
 
     if (effect.type === "schedule-save") {
       pending.add(flush)
-      timer ??= setTimeout(flush, delay)
+      timer ??= setTimeout(save, delay)
 
       return
     }
@@ -100,10 +108,22 @@ export function persistStore<T extends object>(input: {
     }
   }
 
+  // A save while a transition is pending would serialize the store as it was before that transition's edits, so the
+  // scheduled save waits for the commit. Forced flushes (page hide, disposal) still write what is committed.
+  const save = () => {
+    if (untrack(transitionPending)) {
+      timer = setTimeout(save, delay)
+
+      return
+    }
+
+    flush()
+  }
+
   const flush = () => {
     stopSave()
 
-    if (!needsPersistFlush(untrack(persistState))) return
+    if (!needsPersistFlush(current)) return
     dispatch({ type: "flushed", serialized: untrack(() => input.serialize(input.store)) })
   }
 
@@ -114,8 +134,6 @@ export function persistStore<T extends object>(input: {
   // SAFETY: forwards every argument to the setter typed above, so it accepts exactly what `SetStoreFunction` does.
   // oxlint-disable-next-line anti-slop/no-chained-type-assertions -- see SAFETY above
   const setStore = ((...values: unknown[]) => {
-    const current = untrack(persistState)
-
     // The first edit while loading records what the store held, so a save can tell a no-op edit apart.
     const baseline =
       current.status === "hydrating" && !current.edit ? untrack(() => input.serialize(input.store)) : undefined
@@ -143,9 +161,7 @@ export function persistStore<T extends object>(input: {
 
   if (getOwner()) {
     onCleanup(() => {
-      const serialized = needsPersistFlush(untrack(persistState))
-        ? untrack(() => input.serialize(input.store))
-        : undefined
+      const serialized = needsPersistFlush(current) ? untrack(() => input.serialize(input.store)) : undefined
 
       stopSave()
       dispatch({ type: "disposed", serialized })
@@ -155,7 +171,7 @@ export function persistStore<T extends object>(input: {
   // A memo, so readers rerun only when readiness changes, not on every edit and save.
   const ready = createMemo(() => isPersistReady(persistState()))
 
-  return { setStore, init, flush, state: persistState, ready }
+  return { setStore, init, flush, state: () => current, ready }
 }
 
 function sameOrigin(url: string | undefined) {

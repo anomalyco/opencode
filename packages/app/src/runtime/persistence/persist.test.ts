@@ -1,7 +1,8 @@
 import { describe, expect, test } from "bun:test"
 import type { PersistenceSyncAPI, PersistenceSyncCallback, SyncStorage } from "@solid-primitives/storage"
-import { createRoot } from "solid-js"
-import { createStore } from "solid-js/store"
+import { createComponent, createResource, createRoot, createSignal, startTransition, Suspense } from "solid-js"
+import { createStore, type SetStoreFunction } from "solid-js/store"
+import { render } from "solid-js/web"
 import { flushPersisted, persistStore } from "./persist"
 import { isPersistReady } from "./persist-machine"
 
@@ -37,6 +38,54 @@ function setup(input: { initial?: string | null; delay?: number; sync?: Persiste
 }
 
 describe("persistStore", () => {
+  // A transition held open by a pending resource forks signal writes until it commits.
+  test("saves an edit made inside a transition that suspends", async () => {
+    const writes: string[] = []
+    const [store, setStore] = createStore({ count: 0 })
+    const [key, setKey] = createSignal(0)
+    let set!: SetStoreFunction<{ count: number }>
+
+    const dispose = render(() => {
+      set = persistStore({
+        store,
+        setStore,
+        name: "state",
+        storage: {
+          getItem: () => null,
+          setItem: (_key: string, value: string) => {
+            writes.push(value)
+          },
+          removeItem: () => {},
+        } satisfies SyncStorage,
+        serialize: JSON.stringify,
+        deserialize: JSON.parse,
+        delay: 10,
+      }).setStore
+      const [resource] = createResource(key, (value) => (value === 0 ? "ready" : wait(60).then(() => "next")))
+
+      return createComponent(Suspense, {
+        fallback: "",
+        get children() {
+          return resource()
+        },
+      })
+    }, document.createElement("div"))
+
+    await wait(20)
+    void startTransition(() => {
+      setKey(1)
+      set("count", 1)
+    })
+    await wait(30)
+    expect(writes).toEqual([])
+    await wait(80)
+    expect(writes).toEqual([JSON.stringify({ count: 1 })])
+    set("count", 2)
+    await wait(30)
+    expect(writes.at(-1)).toBe(JSON.stringify({ count: 2 }))
+    dispose()
+  })
+
   test("marks the store dirty on set and writes once after the delay", async () => {
     const value = setup({})
     value.set("count", 1)
