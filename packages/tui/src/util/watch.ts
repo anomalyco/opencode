@@ -25,44 +25,48 @@ export function safeWatch(target: string, listener: WatchListener<string>) {
 }
 
 /**
- * Directories to watch so edits to a file are seen even when the file is a symlink. The symlink's own
- * directory is watched for replaced links; the target's directory is watched because that is where
- * writes to the target land.
+ * Directories to watch so edits to a file are seen even when the file is a symlink: the file's own directory, and the
+ * directory its target lives in, because writes to the target land there. A dangling link still points at the
+ * directory its target will come back to.
  */
 export function fileWatchDirs(file: string) {
   const dirs = [path.dirname(file)]
+  const add = (dir: string) => {
+    if (!dirs.includes(dir)) dirs.push(dir)
+  }
   try {
-    const real = path.dirname(realpathSync(file))
-    if (!dirs.includes(real)) dirs.push(real)
+    add(path.dirname(realpathSync(file)))
   } catch {
-    // The target is missing (or the file does not exist). For a dangling symlink keep watching the directory the
-    // link points into, so the target coming back is still seen.
     try {
-      const dir = path.dirname(path.resolve(path.dirname(file), readlinkSync(file)))
-      if (!dirs.includes(dir)) dirs.push(dir)
+      add(path.dirname(path.resolve(path.dirname(file), readlinkSync(file))))
     } catch {
-      // Not a symlink: only the file's own directory is watched.
+      // Not a symlink, or the file does not exist yet: only its own directory is watched.
     }
   }
   return dirs
 }
 
+function targetName(file: string) {
+  try {
+    return path.basename(realpathSync(file))
+  } catch {
+    try {
+      return path.basename(readlinkSync(file))
+    } catch {
+      return path.basename(file)
+    }
+  }
+}
+
 /**
- * Watch a file for changes, following it if it is a symlink. The symlink's directory is always watched.
- * Whenever either directory reports an event the target is resolved again, so a link created or repointed
- * while running moves the second watcher to the new target's directory.
+ * Watch a file for changes, following it when it is a symlink. Whenever a watched directory reports an event the
+ * target is resolved again, so a link that is created or repointed while running moves the second watcher to the new
+ * target's directory. Events in the target's directory only count when they name the target file.
  */
 export function watchFile(file: string, listener: () => void) {
   const watchers = new Map<string, ReturnType<typeof safeWatch>>()
   let closed = false
   let timer: ReturnType<typeof setTimeout> | undefined
-  const settle = {
-    refresh: () => {
-      clearTimeout(timer)
-      timer = setTimeout(() => sync(), 100)
-      timer.unref?.()
-    },
-  }
   const sync = () => {
     if (closed) return
     const wanted = new Set(fileWatchDirs(file))
@@ -75,12 +79,14 @@ export function watchFile(file: string, listener: () => void) {
       if (watchers.has(dir)) continue
       watchers.set(
         dir,
-        safeWatch(dir, () => {
+        safeWatch(dir, (_event, filename) => {
           sync()
-          listener()
           // Replacing a link is a remove plus a create and can be reported once, before the new link exists.
           // Resolve again shortly after so the new target is still picked up.
-          settle.refresh()
+          clearTimeout(timer)
+          timer = setTimeout(sync, 100)
+          timer.unref?.()
+          if (dir === path.dirname(file) || filename === null || filename === targetName(file)) listener()
         }),
       )
     }
