@@ -1,4 +1,6 @@
 import type { ExperimentalHiveFilesOutput } from "@opencode/client"
+import os from "node:os"
+import path from "node:path"
 import { createMemo, createSignal, onMount } from "solid-js"
 import { useClient } from "../context/client"
 import { useHive } from "../context/hive"
@@ -89,8 +91,8 @@ export function DialogHiveFiles(props: { kind: "swarm" | "stack" }) {
                 title={`Path of the ${label()} file`}
                 placeholder="/path/to/file.json"
                 onConfirm={(value) => {
-                  const path = value.trim()
-                  if (path) void submit(path)
+                  const picked = hivePathFromInput(value)
+                  if (picked) void submit(picked)
                 }}
               />
             )),
@@ -98,4 +100,15 @@ export function DialogHiveFiles(props: { kind: "swarm" | "stack" }) {
       ]}
     />
   )
+}
+
+/**
+ * Turns a typed path into a file path: Windows Explorer's "Copy as path" adds surrounding quotes, and `~` stands
+ * for the home directory of the machine running the TUI.
+ */
+export function hivePathFromInput(input: string) {
+  const unquoted = input.trim().replace(/^(["'])(.*)\1$/, "$2").trim()
+  const home = unquoted.match(/^~(?:[\\/](.*))?$/)
+  if (!home) return unquoted
+  return path.join(os.homedir(), (home[1] ?? "").replace(/\\/g, "/"))
 }

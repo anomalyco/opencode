@@ -14,7 +14,11 @@ export const tiers = ["$", "$$", "$$$", "$$$$"] as const
 export const Tier = Schema.Literals(tiers).annotate({ identifier: "Hive.Tier" })
 export type Tier = typeof Tier.Type
 
-export const Name = Schema.String.check(Schema.isPattern(/^[a-z0-9][a-z0-9-]*$/u)).annotate({
+// Lowercase so names are safe file names everywhere; Windows device names (con, nul, com1, ...) are rejected
+// because `<name>.json` and `<name>/` cannot be created with them.
+export const Name = Schema.String.check(
+  Schema.isPattern(/^(?!(?:con|prn|aux|nul|com[0-9]|lpt[0-9])$)[a-z0-9][a-z0-9-]*$/u),
+).annotate({
   identifier: "Hive.Name",
 })
 export type Name = typeof Name.Type
@@ -144,6 +148,8 @@ export const Harness = Schema.Struct({
   /** `undefined` until the harness has answered `initialize`. */
   signedIn: Schema.Boolean.pipe(optional),
   models: Schema.Array(Schema.Struct({ id: Schema.String, name: Schema.String })),
+  /** Whether the harness accepts HTTP MCP servers, which orchestrators routed to it need to dispatch subagents. */
+  mcpHttp: Schema.Boolean.pipe(optional),
   problem: Schema.String.pipe(optional),
 }).annotate({ identifier: "Hive.Harness" })
 export interface Harness extends Schema.Schema.Type<typeof Harness> {}
@@ -208,9 +214,16 @@ const RerouteRequested = ephemeral({
 
 const RerouteResolved = ephemeral({ type: "hive.reroute.resolved", schema: { id: Schema.String } })
 
+/** Something the user should know about, shown once as a toast; never written to a session transcript. */
+const Notice = ephemeral({
+  type: "hive.notice",
+  schema: { variant: Schema.Literals(["info", "warning", "error"]), message: Schema.String },
+})
+
 export const Event = {
   Updated,
   RerouteRequested,
   RerouteResolved,
-  Definitions: inventory(Updated, RerouteRequested, RerouteResolved),
+  Notice,
+  Definitions: inventory(Updated, RerouteRequested, RerouteResolved, Notice),
 }

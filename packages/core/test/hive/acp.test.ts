@@ -186,7 +186,7 @@ describe("ACP provider", () => {
     const { model } = await setup({ id: "claude" })
     const reply = report(await collect(model, prompt("hello")))
     expect(reply.blocks).toEqual(["hello"])
-    expect(reply.meta).toEqual({
+    expect(reply.meta).toMatchObject({
       claudeCode: { options: { systemPrompt: { type: "preset", preset: "claude_code", append: "SYS" } } },
     })
   })
@@ -386,7 +386,7 @@ describe("ACP provider", () => {
     const second = await reports(registry, directory.path, { target, system: "OTHER" })
     expect(second.prompts).toBe(1)
     expect(second.blocks).toEqual(["hello"])
-    expect(second.meta).toEqual({
+    expect(second.meta).toMatchObject({
       claudeCode: { options: { systemPrompt: { type: "preset", preset: "claude_code", append: "OTHER" } } },
     })
     // The restarted session is the live one.

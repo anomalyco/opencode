@@ -1,6 +1,7 @@
 export * as AcpConvert from "./convert.js"
 
 import type { LanguageModelV3FinishReason, LanguageModelV3StreamPart, LanguageModelV3Usage } from "@ai-sdk/provider"
+import path from "path"
 import type { SessionUpdate, StopReason, Usage } from "@agentclientprotocol/sdk"
 
 const FINISH: Record<StopReason, LanguageModelV3FinishReason["unified"]> = {
@@ -11,10 +12,14 @@ const FINISH: Record<StopReason, LanguageModelV3FinishReason["unified"]> = {
   cancelled: "other",
 }
 
+/** Tool kinds that touch files. */
+const TOUCH = new Set(["read", "edit", "delete", "move"])
+
 /** Turns one prompt turn's `session/update` notifications into AI SDK stream parts. */
 export function make() {
   const open = { kind: undefined as "text" | "reasoning" | undefined, id: "", count: 0 }
   const titles = new Map<string, string>()
+  const kinds = new Map<string, string>()
   const context = { used: undefined as number | undefined }
 
   const close = (): LanguageModelV3StreamPart[] => {
@@ -54,6 +59,17 @@ export function make() {
         default:
           return []
       }
+    },
+    /**
+     * Absolute paths a tool call reads or changes, from its `locations`. A call announces its kind and a later update
+     * may add locations without repeating it, so kinds are remembered by call. Relative paths are not guessable here
+     * and the protocol requires absolute ones, so they are dropped.
+     */
+    touched(update: SessionUpdate): string[] {
+      if (update.sessionUpdate !== "tool_call" && update.sessionUpdate !== "tool_call_update") return []
+      if (update.kind) kinds.set(update.toolCallId, update.kind)
+      if (!TOUCH.has(kinds.get(update.toolCallId) ?? "")) return []
+      return (update.locations ?? []).map((location) => location.path).filter((file) => path.isAbsolute(file))
     },
     finish(stopReason: StopReason, usage?: Usage | null): LanguageModelV3StreamPart[] {
       return [

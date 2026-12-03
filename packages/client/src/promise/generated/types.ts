@@ -1108,6 +1108,7 @@ export type HiveHarness = {
   found: boolean
   signedIn?: boolean
   models: Array<{ id: string; name: string }>
+  mcpHttp?: boolean
   problem?: string
 }
 
@@ -2169,6 +2170,15 @@ export type HiveRerouteResolved = {
   type: "hive.reroute.resolved"
   location?: LocationRef
   data: { id: string }
+}
+
+export type HiveNotice = {
+  id: EventID
+  created: number
+  metadata?: { [x: string]: any }
+  type: "hive.notice"
+  location?: LocationRef
+  data: { variant: "info" | "warning" | "error"; message: string }
 }
 
 export type ArtifactUpdated = {
@@ -3278,6 +3288,7 @@ export type V2Event =
   | HiveUpdated
   | HiveRerouteRequested
   | HiveRerouteResolved
+  | HiveNotice
   | ArtifactUpdated
   | SessionStatusUpdated
   | SessionIdle
@@ -4869,6 +4880,7 @@ export type EventSubscribeInput = {
         | "hive.updated"
         | "hive.reroute.requested"
         | "hive.reroute.resolved"
+        | "hive.notice"
         | "artifact.updated"
         | "session.status"
         | "session.idle"

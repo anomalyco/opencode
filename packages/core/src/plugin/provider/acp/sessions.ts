@@ -10,6 +10,7 @@ import type {
 } from "@agentclientprotocol/sdk"
 import { AcpConnection } from "./connection.js"
 import type { AcpMcp } from "./mcp.js"
+import { AcpPermission } from "./permission.js"
 import { AcpProbe } from "./probe.js"
 
 export const IDLE_MS = 5 * 60 * 1000
@@ -33,6 +34,14 @@ export interface Request {
   readonly system: string
   /** The newest user message: the harness keeps the rest of the history itself. */
   readonly text: string
+  /**
+   * The conversation so far, for a harness session that never saw it: sent once, as a block of its own, when a new ACP
+   * session is opened for an opencode session that already has history and `session/load` cannot restore it. Absent
+   * for a session without history.
+   */
+  readonly carryover?: string
+  /** The agent's permission ruleset: Claude Code is started without the tools it denies. */
+  readonly permissions?: AcpPermission.Ruleset
   /** Starts the `subagent` bridge, for a hive orchestrator. Used when the ACP session is created. */
   readonly bridge?: () => AcpMcp.Bridge
   readonly decide: (request: RequestPermissionRequest) => Promise<RequestPermissionResponse>
@@ -51,6 +60,11 @@ export interface Options {
 
 export interface Interface {
   readonly run: (request: Request, signal: AbortSignal) => Promise<Result>
+  /**
+   * Keeps the ACP sessions of an opencode session alive past the idle timeout while it has running child sessions or
+   * background work, because a harness that stops loses what it holds. Release when none is left.
+   */
+  readonly hold: (sessionID: string, held: boolean) => void
   /** Ends the ACP session of an opencode session, if it has one. */
   readonly remove: (sessionID: string) => void
   /** Kills every harness process. */
@@ -67,13 +81,22 @@ interface Live {
   readonly acpSessionID: string
   readonly modelConfigID: string
   readonly bridge: AcpMcp.Bridge | undefined
+  /** The harness restored the conversation itself with `session/load`, so no carry-over is needed. */
+  readonly resumed: boolean
   model: string
   /** Hash of the system prompt the harness has: set once it was delivered and the prompt that carried it resolved. */
   delivered: string | undefined
 }
 
+/** What a stopped ACP session leaves behind, so a replacement can try `session/load` before falling back to a carry-over. */
+interface Known {
+  readonly acpSessionID: string
+  readonly delivered: string | undefined
+}
+
 interface Entry {
   readonly key: string
+  readonly sessionID: string | undefined
   readonly turn: { current: Turn | undefined }
   readonly timer: { current: ReturnType<typeof setTimeout> | undefined }
   live: Promise<Live> | undefined
@@ -85,6 +108,18 @@ export function make(options: Options = {}): Interface {
   const idleMs = options.idleMs ?? IDLE_MS
   const graceMs = options.cancelGraceMs ?? CANCEL_GRACE_MS
   const entries = new Map<string, Entry>()
+  const known = new Map<string, Known>()
+  const held = new Set<string>()
+
+  const arm = (entry: Entry) => {
+    clearTimeout(entry.timer.current)
+    entry.timer.current = setTimeout(() => {
+      // Child sessions or a queued prompt still need what the harness holds.
+      if (entry.pending > 0 || (entry.sessionID !== undefined && held.has(entry.sessionID))) return arm(entry)
+      stop(entry)
+    }, idleMs)
+    entry.timer.current.unref()
+  }
 
   const stop = (entry: Entry) => {
     clearTimeout(entry.timer.current)
@@ -98,7 +133,12 @@ export function make(options: Options = {}): Interface {
     )
   }
 
-  const create = async (request: Request, turn: { current: Turn | undefined }, onExit: () => void): Promise<Live> => {
+  const create = async (
+    request: Request,
+    turn: { current: Turn | undefined },
+    onExit: () => void,
+    previous: Known | undefined,
+  ): Promise<Live> => {
     const connection = await AcpConnection.open(
       { command: request.target.command, args: request.target.args, cwd: request.directory },
       {
@@ -112,50 +152,54 @@ export function make(options: Options = {}): Interface {
     const http = connection.initialized.agentCapabilities?.mcpCapabilities?.http === true
     const bridge = request.bridge && http ? request.bridge() : undefined
     const mcpServers: McpServer[] = bridge ? [bridge.server] : []
-    const created = await connection
-      .guard(
-        connection.rpc.newSession({
-          cwd: request.directory,
-          mcpServers,
-          // Claude Code keeps its own prompt and gets opencode's as an addition.
-          ...(claude
-            ? {
-                _meta: {
-                  claudeCode: {
-                    options: { systemPrompt: { type: "preset", preset: "claude_code", append: request.system } },
-                  },
-                },
-              }
-            : {}),
-        }),
-      )
-      .catch((error: unknown) => {
+    const meta = claude ? claudeMeta(request) : undefined
+    const base = { cwd: request.directory, mcpServers, ...(meta ? { _meta: meta } : {}) }
+    // A harness that kept the conversation restores it itself; anything that goes wrong falls back to a carry-over.
+    const loaded =
+      previous && connection.initialized.agentCapabilities?.loadSession === true
+        ? await connection
+            .guard(connection.rpc.loadSession({ ...base, sessionId: previous.acpSessionID }))
+            .then((response) => ({ ...response, sessionId: previous.acpSessionID }))
+            .catch(() => undefined)
+        : undefined
+    const created =
+      loaded ??
+      (await connection.guard(connection.rpc.newSession(base)).catch((error: unknown) => {
         bridge?.close()
         connection.close()
         if (AcpConnection.isAuthError(error)) throw new AcpConnection.AuthRequired(signedOut(request.target))
         throw error
-      })
+      }))
     const option = AcpProbe.modelOption(created.configOptions)
     return {
       connection,
       acpSessionID: created.sessionId,
       modelConfigID: option?.id ?? "model",
       bridge,
+      resumed: loaded !== undefined,
       model: option?.currentValue ?? "",
-      // Claude Code got the system prompt with the session itself.
-      delivered: claude ? hash(request.system) : undefined,
+      // Claude Code got the system prompt with the session itself. A restored session already has the one it was given.
+      delivered: claude ? hash(request.system) : loaded ? previous?.delivered : undefined,
     }
   }
 
   const spawn = (entry: Entry, request: Request) => {
-    const attempt: Promise<Live> = create(request, entry.turn, () => {
-      // A replaced session's process ending must not stop its successor.
-      if (entry.live === attempt) stop(entry)
-    })
+    const attempt: Promise<Live> = create(
+      request,
+      entry.turn,
+      () => {
+        // A replaced session's process ending must not stop its successor.
+        if (entry.live === attempt) stop(entry)
+      },
+      known.get(entry.key),
+    )
     entry.live = attempt
-    attempt.catch(() => {
-      if (entry.live === attempt) stop(entry)
-    })
+    attempt.then(
+      (live) => known.set(entry.key, { acpSessionID: live.acpSessionID, delivered: live.delivered }),
+      () => {
+        if (entry.live === attempt) stop(entry)
+      },
+    )
     return attempt
   }
 
@@ -173,7 +217,8 @@ export function make(options: Options = {}): Interface {
     // needs a new ACP session.
     const restart = current !== undefined && request.target.id === "claude" && current.delivered !== system
     if (restart) release(current)
-    const live = await (entry.live === undefined || restart ? spawn(entry, request) : entry.live)
+    const spawned = entry.live === undefined || restart
+    const live = await (spawned ? spawn(entry, request) : entry.live!)
     if (signal.aborted) return { stopReason: "cancelled" }
     const rpc = live.connection.rpc
     const guard = live.connection.guard
@@ -184,13 +229,13 @@ export function make(options: Options = {}): Interface {
       live.model = request.model
     }
     // The harness has no way to tell the system prompt from the user's words, so for it this is a block of its own.
-    const prompt =
-      live.delivered === system
-        ? [{ type: "text" as const, text: request.text }]
-        : [
-            { type: "text" as const, text: request.system },
-            { type: "text" as const, text: request.text },
-          ]
+    // A session that was just opened without its history gets it once, between the system prompt and the message.
+    const carry = spawned && !live.resumed && request.carryover !== undefined
+    const prompt = [
+      ...(live.delivered === system ? [] : [{ type: "text" as const, text: request.system }]),
+      ...(carry ? [{ type: "text" as const, text: request.carryover! }] : []),
+      { type: "text" as const, text: request.text },
+    ]
     entry.turn.current = { emit: request.emit, decide: request.decide }
     const grace = { timer: undefined as ReturnType<typeof setTimeout> | undefined, stop: () => {} }
     // A harness that ignores session/cancel must not hold the turn forever: after the grace period it is killed.
@@ -218,6 +263,7 @@ export function make(options: Options = {}): Interface {
         throw error
       })
       .finally(() => {
+        known.set(entry.key, { acpSessionID: live.acpSessionID, delivered: live.delivered })
         clearTimeout(grace.timer)
         grace.stop()
         entry.turn.current = undefined
@@ -230,6 +276,7 @@ export function make(options: Options = {}): Interface {
       const existing = key === undefined ? undefined : entries.get(key)
       const entry: Entry = existing ?? {
         key: key ?? crypto.randomUUID(),
+        sessionID: request.sessionID,
         turn: { current: undefined },
         timer: { current: undefined },
         live: undefined,
@@ -246,14 +293,25 @@ export function make(options: Options = {}): Interface {
         // One-shot sessions end with their request.
         if (key === undefined) return stop(entry)
         if (entries.get(key) !== entry || entry.pending > 0) return
-        entry.timer.current = setTimeout(() => stop(entry), idleMs)
-        entry.timer.current.unref()
+        arm(entry)
       })
     },
+    hold: (sessionID, value) => {
+      if (value) return void held.add(sessionID)
+      held.delete(sessionID)
+      // Whatever sat past its timeout only because it was held stops now.
+      for (const entry of entries.values()) if (entry.sessionID === sessionID && entry.pending === 0) arm(entry)
+    },
     remove: (sessionID) => {
-      for (const entry of [...entries.values()]) if (entry.key.endsWith(`:${sessionID}`)) stop(entry)
+      held.delete(sessionID)
+      for (const entry of [...entries.values()]) {
+        if (entry.sessionID !== sessionID) continue
+        stop(entry)
+        known.delete(entry.key)
+      }
     },
     dispose: () => {
+      held.clear()
       for (const entry of [...entries.values()]) stop(entry)
     },
   }
@@ -262,3 +320,25 @@ export function make(options: Options = {}): Interface {
 const hash = (text: string) => new Bun.CryptoHasher("sha256").update(text).digest("hex")
 
 const signedOut = (target: AcpProbe.Target) => `Not signed in: run \`${AcpProbe.loginHint(target)}\` once`
+
+/**
+ * `_meta.claudeCode.options` for `session/new` (and `session/load`) on the claude harness. opencode's rules decide what
+ * the agent may do, so Claude Code's own are kept out of it: `permissionMode: "default"` makes it ask for anything
+ * not allowed (the ask comes back as `session/request_permission`, answered from the ruleset), `disallowedTools`
+ * removes what the agent denies outright, and `settingSources: []` stops `~/.claude/settings.json` and project
+ * settings from adding allow rules or bypass modes. The adapter spreads these options over its own defaults, which is
+ * how it takes `systemPrompt` too; an adapter that ignored `settingSources` would still ask opencode before any tool
+ * it does not allow in settings, but could not be narrowed beyond `disallowedTools`.
+ */
+function claudeMeta(request: Request) {
+  return {
+    claudeCode: {
+      options: {
+        systemPrompt: { type: "preset", preset: "claude_code", append: request.system },
+        permissionMode: "default",
+        disallowedTools: AcpPermission.disallowedTools(request.permissions ?? []),
+        settingSources: [],
+      },
+    },
+  }
+}

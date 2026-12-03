@@ -398,3 +398,26 @@ describe("openspec", () => {
     )
   })
 })
+
+describe("HiveMemoryOpenSpec.command", () => {
+  const entry = "/pkg/bin/openspec.js"
+
+  test("a compiled opencode binary runs the entry as a plain bun, without a node lookup", () => {
+    expect(HiveMemoryOpenSpec.command({ execPath: "/usr/bin/opencode", node: "/usr/bin/node", entry })).toEqual({
+      argv: ["/usr/bin/opencode", entry],
+      env: { BUN_BE_BUN: "1" },
+    })
+    expect(HiveMemoryOpenSpec.command({ execPath: "C:\\bin\\opencode.exe", node: null, entry }).env).toEqual({ BUN_BE_BUN: "1" })
+  })
+
+  test("under node or bun, node is preferred and nothing is set", () => {
+    expect(HiveMemoryOpenSpec.command({ execPath: "/usr/bin/bun", node: "/usr/bin/node", entry })).toEqual({
+      argv: ["/usr/bin/node", entry],
+      env: {},
+    })
+    expect(HiveMemoryOpenSpec.command({ execPath: "/usr/bin/bun", node: null, entry })).toEqual({
+      argv: ["/usr/bin/bun", entry],
+      env: {},
+    })
+  })
+})

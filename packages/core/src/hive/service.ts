@@ -5,7 +5,7 @@ import { Model as ModelSchema } from "@opencode/schema/model"
 import type { SessionID } from "@opencode/schema/session-id"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
 import { Global } from "@opencode/util/global"
-import { Context, Deferred, Effect, Layer, PubSub, Result, Schema, Semaphore, Stream } from "effect"
+import { Context, Deferred, Duration, Effect, Layer, Option, PubSub, Result, Schema, Semaphore, Stream } from "effect"
 import os from "os"
 import path from "path"
 import { Bus } from "../bus.js"
@@ -72,9 +72,16 @@ export interface Interface {
   readonly rerouteReply: (id: string, reply: RerouteReply) => Effect.Effect<boolean>
   /** Requests that still wait for an answer. */
   readonly pending: () => Effect.Effect<ReadonlyArray<RerouteRequest>>
+  /** Publishes a global `Hive.Event.Notice`, which the TUI shows as a toast. */
+  readonly notice: (variant: "info" | "warning" | "error", message: string) => Effect.Effect<void>
 }
 
 export class Service extends Context.Service<Service, Interface>()("@opencode/Hive") {}
+
+/** How long a parked reroute waits for an answer before it counts as a cancel (nobody is watching a headless run). */
+export const RerouteTimeout = Context.Reference<Duration.Input>("@opencode/Hive/RerouteTimeout", {
+  defaultValue: () => Duration.minutes(10),
+})
 
 const disabled = (message = "Hive is not enabled.") => new Hive.InvalidFile({ path: "", message })
 
@@ -144,7 +151,66 @@ const layer = Layer.effect(
       Stream.runForEach(() => announce),
       Effect.forkScoped({ startImmediately: true }),
     )
-    yield* harnesses.changes.pipe(Stream.runForEach(() => announce), Effect.forkScoped({ startImmediately: true }))
+
+    const notice = (variant: "info" | "warning" | "error", message: string) =>
+      bus.publish(Hive.Event.Notice, { variant, message }, { global: true })
+
+    // Each key is announced once while its condition holds; `settle` forgets keys whose condition cleared.
+    const announced = new Set<string>()
+    const noticeOnce = (key: string, variant: "info" | "warning" | "error", message: string) =>
+      Effect.suspend(() => {
+        if (announced.has(key)) return Effect.void
+        announced.add(key)
+        return notice(variant, message)
+      })
+    const settle = (prefix: string, active: ReadonlySet<string>) =>
+      announced.forEach((key) => {
+        if (key.startsWith(prefix) && !active.has(key)) announced.delete(key)
+      })
+
+    const harnessNotices = Effect.gen(function* () {
+      if (!(yield* flags.enabled("hive"))) return
+      const found = yield* harnesses.list()
+      yield* Effect.forEach(
+        found.filter((harness) => harness.found && harness.signedIn === false),
+        (harness) =>
+          noticeOnce(
+            `harness:${harness.id}`,
+            "warning",
+            harness.problem ?? `${harness.id} is not signed in. Run \`${harness.command} --login\` once.`,
+          ),
+      )
+    })
+
+    yield* harnesses.changes.pipe(
+      Stream.runForEach(() => Effect.andThen(announce, harnessNotices.pipe(Effect.ignore))),
+      Effect.forkScoped({ startImmediately: true }),
+    )
+    // Probing can be slow: the first look at the harnesses never blocks startup.
+    yield* harnessNotices.pipe(Effect.ignore, Effect.forkScoped)
+
+    const selecting = Semaphore.makeUnsafe(1)
+
+    // Never a silent fallback: with a swarm active and no usable stack, the first auto stack without problems is used.
+    const ensureStack = (data: {
+      readonly state: Hive.State
+      readonly swarms: ReadonlyArray<Hive.Swarm>
+      readonly stacks: ReadonlyArray<Hive.Stack>
+    }) =>
+      selecting.withPermit(
+        Effect.gen(function* () {
+          const state = cache.state
+          if (activeOf({ state, swarms: data.swarms }) === undefined) return state
+          if (state.stack !== undefined && data.stacks.some((item) => item.name === state.stack)) return state
+          const first = data.stacks.find((item) => item.source === "auto" && item.problems.length === 0)
+          if (first === undefined) return state
+          // A stack that vanished takes its pins with it; an unset stack leaves them alone.
+          yield* persist({ ...state, stack: first.name, ...(state.stack === undefined ? {} : { pins: {} }) }).pipe(
+            Effect.catch((error) => Effect.logWarning("hive stack was not selected", { error })),
+          )
+          return cache.state
+        }),
+      )
 
     const snapshot = Effect.gen(function* () {
       const [files, stackFiles, available, found] = yield* Effect.all([
@@ -175,7 +241,8 @@ const layer = Layer.effect(
         ),
         ...stackFiles.stacks.map((file) => HiveStack.customStack(file, reachable)),
       ]
-      return { state: cache.state, swarms, stacks, harnesses: found, reachable, invalid: [...files.invalid, ...stackFiles.invalid] }
+      const state = yield* ensureStack({ state: cache.state, swarms, stacks })
+      return { state, swarms, stacks, harnesses: found, reachable, invalid: [...files.invalid, ...stackFiles.invalid] }
     })
 
     const activeOf = (data: { state: Hive.State; swarms: ReadonlyArray<Hive.Swarm> }) =>
@@ -226,7 +293,14 @@ const layer = Layer.effect(
               agent: { name: item.agent.name, tier: item.agent.tier },
             })
             const pinned = data.state.pins[active.name]?.[item.agent.name] !== undefined
-            const problem = problemOf({ stack, route, harnesses: data.harnesses, reachable: route === undefined ? false : isReachable(route, data), tier: item.agent.tier })
+            const problem = problemOf({
+              stack,
+              route,
+              harnesses: data.harnesses,
+              reachable: route === undefined ? false : isReachable(route, data),
+              tier: item.agent.tier,
+              orchestrator: item.orchestrator,
+            })
             return {
               id: HivePaths.agentID(active.name, item.agent.name),
               name: item.agent.name,
@@ -241,6 +315,7 @@ const layer = Layer.effect(
             }
           })
         : []
+      yield* orchestratorNotices(agents)
       return {
         state: data.state,
         swarms: data.swarms.map((swarm) => ({
@@ -254,6 +329,29 @@ const layer = Layer.effect(
         ...(active === undefined ? {} : { maxParallel: active.maxParallel }),
       } satisfies Hive.Status
     })
+
+    // An orchestrator that cannot run (no route, or on a harness that cannot host the subagent bridge) is announced once.
+    const orchestratorNotices = (agents: ReadonlyArray<Hive.AgentView>) =>
+      Effect.gen(function* () {
+        const active = new Set<string>()
+        yield* Effect.forEach(
+          agents.filter(
+            (agent) => agent.orchestrator && (agent.route === undefined || agent.problem?.includes(bridgeSuffix) === true),
+          ),
+          (agent) => {
+            const key = `orchestrator:${agent.id}:${agent.route ?? ""}`
+            active.add(key)
+            return noticeOnce(
+              key,
+              "warning",
+              agent.route === undefined
+                ? `${agent.name} has no route${agent.problem ? ` (${agent.problem})` : ""}. Open /hive to choose a stack.`
+                : `${agent.name}: ${agent.problem}`,
+            )
+          },
+        )
+        settle("orchestrator:", active)
+      })
 
     const find = Effect.fn("Hive.find")(function* (agentID: string) {
       const parsed = HivePaths.parseAgentID(agentID)
@@ -454,8 +552,11 @@ const layer = Layer.effect(
           parked.set(request.id, { request, reply })
           yield* bus.publish(Hive.Event.RerouteRequested, request, { global: true })
           // Interruption while parked resolves the request too, and drops its pending entry.
+          const timeout = yield* RerouteTimeout
           yield* Effect.gen(function* () {
-            yield* act(yield* Deferred.await(reply))
+            // Nobody answered (headless run): the same as a cancel, so the step fails with its original error.
+            const answer = yield* Deferred.await(reply).pipe(Effect.timeoutOption(timeout))
+            yield* act(Option.getOrElse(answer, (): RerouteReply => ({ scope: "agent" })))
           }).pipe(
             Effect.ensuring(
               Effect.suspend(() => {
@@ -473,6 +574,7 @@ const layer = Layer.effect(
           parked.delete(id)
           return yield* Deferred.succeed(entry.reply, reply)
         }),
+      notice,
       pending: () =>
         Effect.gen(function* () {
           if (!(yield* enabled)) return []
@@ -488,6 +590,7 @@ function problemOf(input: {
   readonly harnesses: ReadonlyArray<Hive.Harness>
   readonly reachable: boolean
   readonly tier: Hive.Tier
+  readonly orchestrator: boolean
 }) {
   if (input.stack === undefined) return "No stack is selected."
   if (input.stack.problems.length > 0) return `Stack ${input.stack.name}: ${input.stack.problems.join("; ")}`
@@ -495,8 +598,12 @@ function problemOf(input: {
   if (!input.reachable) return `Route ${input.route} is not reachable.`
   const harness = input.harnesses.find((item) => HivePaths.isAcp(input.route ?? "") && input.route?.startsWith(`${item.providerID}/`))
   if (harness?.signedIn === false) return harness.problem ?? `Run \`${harness.command} --login\` once.`
+  if (input.orchestrator && harness?.mcpHttp === false) return bridgeProblem(harness.id)
   return undefined
 }
+
+const bridgeSuffix = "cannot host the subagent bridge; orchestrators routed to it cannot dispatch"
+const bridgeProblem = (harness: string) => `${harness} ${bridgeSuffix}`
 
 export const node = makeLocationNode({
   service: Service,

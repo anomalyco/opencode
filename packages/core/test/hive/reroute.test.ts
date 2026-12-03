@@ -2,7 +2,9 @@ import { describe, expect } from "bun:test"
 import { Hive } from "@opencode/schema/hive"
 import { TestLLM } from "@opencode/ai/testing"
 import { Agent } from "@opencode/core/agent"
-import { Effect, Layer, Stream } from "effect"
+import { HiveReroute } from "@opencode/core/hive/reroute"
+import { RerouteTimeout } from "@opencode/core/hive/service"
+import { Duration, Effect, Layer, Stream } from "effect"
 import { testEffect } from "../lib/effect"
 import { boot, eventually, invalidRequest, swarm, toolCalls } from "./support"
 
@@ -43,7 +45,53 @@ const run = Effect.fnUntraced(function* () {
   return { h, events, request, workerRequests }
 })
 
+const failed = (type: string, retry: boolean, delay = 0) =>
+  ({ error: { type, message: "x" }, decision: retry ? { retry: true, delay } : { retry: false } }) as Parameters<typeof HiveReroute.needsReroute>[0]
+
+describe("HiveReroute.needsReroute", () => {
+  it.live("offers a reroute only for plan or quota limits, non-retryable errors and long waits", () =>
+    Effect.sync(() => {
+      for (const type of [
+        "provider.quota",
+        "provider.budget-limit",
+        "provider.model-budget-limit",
+        "provider.chatgpt-limit",
+        "provider.chatgpt-workspace-limit",
+        "provider.free-limit",
+        "provider.go-limit",
+      ])
+        expect(HiveReroute.needsReroute(failed(type, true, 1_000))).toBe(true)
+      expect(HiveReroute.needsReroute(failed("provider.invalid-request", false))).toBe(true)
+      expect(HiveReroute.needsReroute(failed("provider.rate-limit", true, 61_000))).toBe(true)
+      // A plain rate limit with a short wait retries silently, and so does anything else retryable.
+      expect(HiveReroute.needsReroute(failed("provider.rate-limit", true, 5_000))).toBe(false)
+      expect(HiveReroute.needsReroute(failed("provider.transport", true, 1_000))).toBe(false)
+    }),
+  )
+})
+
 describe("Hive reroute", () => {
+  it.live("a request nobody answers times out as a cancel and resolves", () =>
+    Effect.gen(function* () {
+      const h = yield* boot({ swarms: [swarm("r", 2)], active: "r" })
+      const resolved: string[] = []
+      yield* h.bus.subscribe(Hive.Event.RerouteResolved).pipe(
+        Stream.runForEach((event) => Effect.sync(() => void resolved.push(event.data.id))),
+        Effect.forkScoped({ startImmediately: true }),
+      )
+      const replies: Array<{ route?: string; scope: string }> = []
+      yield* h.hive
+        .rerouteRequest(
+          { sessionID: "ses_x" as never, agentID: "hive/r/worker", route: "anthropic/claude-haiku-5", error: "limit" },
+          (reply) => Effect.sync(() => void replies.push(reply)),
+        )
+        .pipe(Effect.provideService(RerouteTimeout, Duration.millis(50)))
+      expect(replies).toEqual([{ scope: "agent" }])
+      yield* eventually(Effect.sync(() => (resolved.length === 1 ? true : undefined)))
+      expect(yield* h.hive.pending()).toEqual([])
+    }),
+  )
+
   it.live("parks a failing hive step, then retries it on the route the user picks", () =>
     Effect.gen(function* () {
       const { h, events, request, workerRequests } = yield* run()

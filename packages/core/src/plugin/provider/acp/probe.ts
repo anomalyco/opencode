@@ -12,6 +12,8 @@ export interface Result {
   /** Undefined when the harness never answered. */
   readonly signedIn?: boolean
   readonly models: ReadonlyArray<Model>
+  /** Whether the harness said in `initialize` that it accepts HTTP MCP servers. */
+  readonly mcpHttp?: boolean
   readonly problem?: string
 }
 
@@ -51,13 +53,14 @@ export async function run(target: Target, cwd: string, timeoutMs = 30_000): Prom
       { sessionUpdate: () => undefined, requestPermission: async () => ({ outcome: { outcome: "cancelled" } }) },
     )
     connection.current = opened
+    const mcpHttp = opened.initialized.agentCapabilities?.mcpCapabilities?.http === true
     const created = await opened.guard(opened.rpc.newSession({ cwd, mcpServers: [] })).catch((error: unknown) => {
       if (AcpConnection.isAuthError(error) || opened.initialized.authMethods?.length) return undefined
       throw error
     })
-    if (!created) return { signedIn: false, models: [], problem: `Not signed in: run \`${loginHint(target)}\` once` }
+    if (!created) return { signedIn: false, mcpHttp, models: [], problem: `Not signed in: run \`${loginHint(target)}\` once` }
     const option = modelOption(created.configOptions)
-    return { signedIn: true, models: option ? modelsOf(option) : [] }
+    return { signedIn: true, mcpHttp, models: option ? modelsOf(option) : [] }
   }
   return Promise.race([work(), timeout])
     .catch(

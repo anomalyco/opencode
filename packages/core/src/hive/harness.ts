@@ -6,6 +6,7 @@ import { Global } from "@opencode/util/global"
 import { Context, Effect, Layer, Option, PubSub, Schema, Semaphore, Stream } from "effect"
 import path from "path"
 import { Location } from "../location.js"
+import { which } from "../util/which.js"
 import { AcpProbe } from "../plugin/provider/acp/probe.js"
 
 export interface Interface {
@@ -37,8 +38,11 @@ export const builtins: ReadonlyArray<Entry> = [
   { id: "gemini", name: "Gemini", command: "gemini", args: ["--acp"] },
 ]
 
-/** Provider name shown to the user, such as "Claude Code (ACP)". */
-export const displayName = (id: string) => `${builtins.find((entry) => entry.id === id)?.name ?? id} (ACP)`
+/** The marker every ACP provider carries, so any model picker shows which models run through a harness. */
+export const marker = "⇄"
+
+/** Provider name shown to the user, such as "Claude Code ⇄". */
+export const displayName = (id: string) => `${builtins.find((entry) => entry.id === id)?.name ?? id} ${marker}`
 
 const decodeSettings = Schema.decodeUnknownOption(Schema.fromJsonString(Hive.Settings))
 const isName = Schema.is(Hive.Name)
@@ -64,10 +68,13 @@ export async function readSettings(config: string): Promise<Hive.Settings> {
   return Option.getOrElse(decodeSettings(await file.text()), (): Hive.Settings => ({}))
 }
 
-/** The executable to run: an absolute command must exist, any other is looked up on PATH. */
+/**
+ * The executable to run: an absolute command must exist, any other is looked up on PATH with the repo's `which`,
+ * which honours PATHEXT, so npm `.cmd` shims (claude-agent-acp, gemini) are found on Windows.
+ */
 export async function locate(command: string): Promise<string | undefined> {
   if (path.isAbsolute(command)) return (await Bun.file(command).exists()) ? command : undefined
-  return Bun.which(command) ?? undefined
+  return which(command) ?? undefined
 }
 
 export async function inspect(entry: Entry, cwd: string): Promise<Hive.Harness> {
@@ -79,6 +86,7 @@ export async function inspect(entry: Entry, cwd: string): Promise<Hive.Harness> 
     ...base,
     found: true,
     models: result.models,
+    ...(result.mcpHttp === undefined ? {} : { mcpHttp: result.mcpHttp }),
     ...(result.signedIn === undefined ? {} : { signedIn: result.signedIn }),
     ...(result.problem === undefined ? {} : { problem: result.problem }),
   }

@@ -5,6 +5,7 @@ import type { Model } from "@opencode/schema/model"
 import type { Session } from "@opencode/schema/session"
 import { Clock, Effect, Semaphore, Stream } from "effect"
 import { Flag } from "../../flag.js"
+import { HiveTouch } from "../touch.js"
 import { HiveMemoryDigest } from "./digest.js"
 import { HiveMemoryNotes } from "./notes.js"
 import { HiveMemoryOpenSpec } from "./openspec.js"
@@ -16,8 +17,15 @@ import { HiveMemoryVault } from "./vault.js"
 const ARCHIVE_TIMEOUT = "120 seconds"
 
 export interface Options {
-  /** Model of the `$` tier of the active stack for the OpenSpec conversion. Without one, the default small model runs it. */
+  /**
+   * Model of the `$` tier of the active stack for the OpenSpec conversion. When given and it yields nothing, the
+   * archive is skipped (and announced) rather than run on the default small model. Without it, the default small model runs.
+   */
   readonly model?: () => Effect.Effect<Model.Ref | undefined>
+  /** Runs the openspec CLI; tests replace it. */
+  readonly runner?: HiveMemoryOpenSpec.Runner
+  /** Tells the user something once, as a toast. */
+  readonly notice?: (variant: "info" | "warning" | "error", message: string) => Effect.Effect<void>
 }
 
 export const make = (options: Options = {}) =>
@@ -37,12 +45,37 @@ export const make = (options: Options = {}) =>
         return Effect.void
       })
 
+      // ACP harnesses run their own tools, so their touches arrive through HiveTouch instead of tool hooks.
+      const lookups = new Set<Promise<void>>()
+      yield* Effect.acquireRelease(
+        Effect.sync(() =>
+          HiveTouch.listen((sessionID, paths) => {
+            const lookup: Promise<void> = Effect.runPromise(
+              ctx.session.get({ sessionID: sessionID as Session.ID }).pipe(
+                Effect.map((session) => {
+                  if (HiveMemoryTouched.isHiveAgent(session.agent)) paths.forEach((item) => pending.add(item))
+                }),
+                Effect.ignore,
+              ),
+            ).finally(() => lookups.delete(lookup))
+            lookups.add(lookup)
+          }),
+        ),
+        (unlisten) => Effect.sync(unlisten),
+      )
+
+      const notice = (variant: "info" | "warning" | "error", message: string) =>
+        options.notice ? options.notice(variant, message) : Effect.void
+      const unrouted = new Set<string>()
+
       const generator: HiveMemoryOpenSpec.Generator = {
         // Runs inside the archive's fiber: its signal interrupts the generation with the archive.
         generate: (input, signal) =>
           Effect.runPromise(
             Effect.gen(function* () {
               const model = options.model ? yield* options.model() : undefined
+              // `archive` checked the route first; it can only vanish in the instant between.
+              if (options.model && model === undefined) return yield* Effect.fail(new Error("The $ tier has no route"))
               const result = yield* ctx.experimental.generate.text({
                 prompt: HiveMemoryOpenSpec.prompt(input),
                 ...(model ? { model } : {}),
@@ -82,6 +115,7 @@ export const make = (options: Options = {}) =>
           })
         }
 
+        yield* Effect.promise(() => Promise.all(lookups))
         const changed = yield* Effect.promise(async () => {
           const touched = new Set<string>()
           for (const item of pending) {
@@ -110,8 +144,16 @@ export const make = (options: Options = {}) =>
         const digest = HiveMemoryOpenSpec.hash(spec)
         const state = yield* Effect.promise(() => HiveMemoryVault.readState(root))
         if (state.archivedHash === digest || state.failedHash === digest) return false
+        // The conversion runs on the stack's `$` route and nothing else: no route, nothing archived, and nothing recorded.
+        if (options.model && (yield* options.model()) === undefined) {
+          if (!unrouted.has(digest)) {
+            unrouted.add(digest)
+            yield* notice("warning", "OpenSpec archive skipped: the active stack has no $ tier route. Open /hive to choose a stack.")
+          }
+          return false
+        }
         const result = yield* Effect.tryPromise((signal) =>
-          HiveMemoryOpenSpec.archive({ root, spec, generator, signal }),
+          HiveMemoryOpenSpec.archive({ root, spec, generator, signal, runner: options.runner }),
         ).pipe(
           Effect.timeout(ARCHIVE_TIMEOUT),
           Effect.catch((error) =>
@@ -120,11 +162,15 @@ export const make = (options: Options = {}) =>
         )
         if (result.status === "failed" || result.archived === undefined) {
           yield* Effect.logWarning("hive memory: OpenSpec archive failed", { message: result.message })
+          yield* notice("warning", `OpenSpec archive failed: ${result.message ?? "unknown error"}`)
           yield* Effect.promise(() => HiveMemoryVault.writeState(root, { ...state, failedHash: digest }))
           return false
         }
         if (result.status === "archived-without-specs")
-          yield* Effect.logWarning("hive memory: OpenSpec specs were skipped", { message: result.message })
+          {
+            yield* Effect.logWarning("hive memory: OpenSpec specs were skipped", { message: result.message })
+            yield* notice("warning", `OpenSpec archived without applying spec changes: ${result.message ?? "validation failed twice"}`)
+          }
         yield* Effect.promise(async () => {
           await HiveMemoryVault.writeState(root, { ...state, archivedHash: digest, failedHash: undefined })
           await HiveMemoryVault.appendHistory(root, {

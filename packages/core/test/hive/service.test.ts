@@ -1,10 +1,10 @@
 import { describe, expect } from "bun:test"
 import { Hive } from "@opencode/schema/hive"
 import { HivePaths } from "@opencode/core/hive/paths"
-import { Effect, Layer } from "effect"
+import { Effect, Layer, Stream } from "effect"
 import path from "path"
 import { testEffect } from "../lib/effect"
-import { boot, swarm } from "./support"
+import { boot, eventually, swarm } from "./support"
 
 const it = testEffect(Layer.empty)
 
@@ -65,9 +65,9 @@ describe("HiveService", () => {
       expect(status.stacks.map((stack) => stack.name)).toContain("Anthropic")
       expect(status.agents).toEqual([])
 
+      // No silent fallback: an active swarm with no stack gets the first usable auto stack.
       yield* h.hive.selectSwarm("mine")
-      const noStack = yield* h.hive.status()
-      expect(noStack.agents.every((agent) => agent.route === undefined && agent.problem !== undefined)).toBe(true)
+      expect((yield* h.hive.status()).state.stack).toBe("Anthropic")
 
       yield* h.hive.selectStack("Anthropic")
       const ready = yield* h.hive.status()
@@ -161,8 +161,76 @@ describe("HiveService", () => {
     Effect.gen(function* () {
       const h = yield* boot()
       const dirs = HivePaths.dirs(h.config)
-      expect(yield* exists(path.join(dirs.agents, "hivemind", "brainstorm.md"))).toBe(true)
+      // The first read is forked off startup.
+      yield* eventually(exists(path.join(dirs.agents, "hivemind", "brainstorm.md")).pipe(Effect.map((found) => (found ? true : undefined))))
       expect(yield* exists(path.join(dirs.agents, "hivemind", "scout.md"))).toBe(true)
+    }),
+  )
+
+  it.live("selects the first usable auto stack when the stack is unset or no longer exists", () =>
+    Effect.gen(function* () {
+      const h = yield* boot({
+        swarms: [swarm("mine", 2)],
+        state: { stack: "Vanished", routeKind: {}, pins: { mine: { worker: "alt/rescue" } } },
+      })
+      const updates: number[] = []
+      yield* h.bus.subscribe(Hive.Event.Updated).pipe(
+        Stream.runForEach(() => Effect.sync(() => void updates.push(updates.length))),
+        Effect.forkScoped({ startImmediately: true }),
+      )
+      // Nothing is active yet, so nothing is chosen.
+      expect((yield* h.hive.status()).state.stack).toBe("Vanished")
+      yield* h.hive.selectSwarm("mine")
+      const status = yield* h.hive.status()
+      expect(status.state).toMatchObject({ swarm: "mine", stack: "Anthropic", pins: {} })
+      expect(status.agents.map((agent) => agent.route)).toEqual(["anthropic/claude-opus-5", "anthropic/claude-haiku-5"])
+      expect((yield* readJson(HivePaths.dirs(h.config).state)).stack).toBe("Anthropic")
+      expect(updates.length).toBeGreaterThan(0)
+    }),
+  )
+
+  it.live("announces a signed-out harness once, and an orchestrator on a harness without the subagent bridge", () =>
+    Effect.gen(function* () {
+      const harness = (id: string, extra: Partial<Hive.Harness>): Hive.Harness => ({
+        id,
+        providerID: `acp-${id}`,
+        command: id,
+        args: [],
+        found: true,
+        models: [{ id: "m", name: "M" }],
+        ...extra,
+      })
+      const h = yield* boot({
+        swarms: [swarm("mine", 2)],
+        active: "mine",
+        harnesses: [
+          harness("out", { signedIn: false, problem: "Run `out --login` once." }),
+          harness("nobridge", { signedIn: true, mcpHttp: false }),
+        ],
+      })
+      yield* eventually(Effect.sync(() => (h.notices.length > 0 ? true : undefined)))
+      yield* h.hive.status()
+      yield* h.hive.status()
+      expect(h.notices.filter((notice) => notice.message.includes("out --login"))).toHaveLength(1)
+
+      yield* h.hive.pin("lead", "acp-nobridge/m")
+      const lead = (yield* h.hive.status()).agents.find((agent) => agent.name === "lead")
+      expect(lead?.problem).toBe("nobridge cannot host the subagent bridge; orchestrators routed to it cannot dispatch")
+      yield* h.hive.status()
+      expect(h.notices.filter((notice) => notice.message.includes("subagent bridge"))).toHaveLength(1)
+      // Subagents are not affected by the bridge.
+      yield* h.hive.pin("worker", "acp-nobridge/m")
+      expect((yield* h.hive.status()).agents.find((agent) => agent.name === "worker")?.problem).toBeUndefined()
+    }),
+  )
+
+  it.live("warns once when an orchestrator has no route", () =>
+    Effect.gen(function* () {
+      const h = yield* boot({ swarms: [swarm("mine", 2)], models: [], state: { swarm: "mine", stack: "Ghost", routeKind: {}, pins: {} } })
+      yield* h.hive.status()
+      yield* h.hive.status()
+      expect(h.notices.filter((notice) => notice.variant === "warning" && notice.message.includes("lead has no route"))).toHaveLength(1)
+      expect((yield* h.hive.status()).agents.every((agent) => agent.route === undefined)).toBe(true)
     }),
   )
 

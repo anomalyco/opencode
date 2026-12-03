@@ -66,11 +66,26 @@ export function binary() {
   return path.join(path.dirname(manifest), entry)
 }
 
+/**
+ * How to start the CLI. A compiled opencode binary becomes a plain `bun` when `BUN_BE_BUN=1` is set, so it runs the
+ * package's JS entry itself and no `node` lookup is needed. Under node or bun, `node` is preferred when it exists.
+ * The entry must exist on disk; a path inside the compiled bundle (`/$bunfs`, `B:/~BUN`) cannot be started by another process.
+ */
+export function command(input: { execPath: string; node: string | null; entry: string }) {
+  const name = path.basename(input.execPath).toLowerCase().replace(/\.exe$/, "")
+  if (name !== "node" && name !== "bun") return { argv: [input.execPath, input.entry], env: { BUN_BE_BUN: "1" } }
+  return { argv: [input.node ?? input.execPath, input.entry], env: {} }
+}
+
 /** Runs the `openspec` CLI with telemetry off. */
 export const run: Runner = async (args, cwd, signal) => {
-  const process_ = Bun.spawn([Bun.which("node") ?? process.execPath, binary(), ...args], {
+  const entry = binary()
+  if (/^(?:\/\$bunfs\/|[a-z]:[\\/]~BUN)/i.test(entry))
+    throw new Error("The openspec CLI is bundled inside this opencode binary and cannot be started; install it next to opencode")
+  const launch = command({ execPath: process.execPath, node: Bun.which("node"), entry })
+  const process_ = Bun.spawn([...launch.argv, ...args], {
     cwd,
-    env: { ...process.env, OPENSPEC_TELEMETRY: "0", DO_NOT_TRACK: "1", NO_COLOR: "1" },
+    env: { ...process.env, ...launch.env, OPENSPEC_TELEMETRY: "0", DO_NOT_TRACK: "1", NO_COLOR: "1" },
     stdout: "pipe",
     stderr: "pipe",
     // Kills the process on timeout and when the caller is interrupted.

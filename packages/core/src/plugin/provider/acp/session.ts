@@ -30,6 +30,8 @@ export const register = Effect.fn("AcpSessionHooks.register")(function* (ctx: Co
   // A finished subagent is rarely messaged again, so its harness stops without waiting for the idle timeout.
   yield* ctx.session.hook("experimental.idle", (event) =>
     Effect.gen(function* () {
+      // Running children report back to this session, and the harness holds what it needs to answer them.
+      sessions.hold(event.sessionID, event.background.length > 0)
       if (event.background.length > 0) return
       const session = yield* ctx.session.get({ sessionID: event.sessionID }).pipe(Effect.option)
       if (Option.isSome(session) && session.value.parentID) sessions.remove(event.sessionID)

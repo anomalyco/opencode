@@ -8,6 +8,8 @@ import type {
   LanguageModelV3StreamPart,
   LanguageModelV3StreamResult,
 } from "@ai-sdk/provider"
+import { HiveTouch } from "../../../hive/touch.js"
+import { AcpCarryover } from "./carryover.js"
 import { AcpConvert } from "./convert.js"
 import type { AcpSessions } from "./sessions.js"
 
@@ -22,6 +24,8 @@ export interface Call {
   readonly agentID: string | undefined
   readonly system: string
   readonly text: string
+  /** The history before `text`, when the opencode session has any: see `AcpSessions.Request.carryover`. */
+  readonly carryover?: string
   readonly emit: (update: SessionUpdate) => void
 }
 
@@ -49,6 +53,7 @@ export class Model implements LanguageModelV3 {
     const headers = options.headers ?? {}
     const primary = headers[KIND_HEADER] === "primary"
     const convert = AcpConvert.make()
+    const sessionID = primary ? headers[SESSION_HEADER] : undefined
     const state = { cancelled: false, task: undefined as Promise<void> | undefined }
     const stream = new ReadableStream<LanguageModelV3StreamPart>({
       start: (controller) => {
@@ -57,11 +62,13 @@ export class Model implements LanguageModelV3 {
           .run(
             {
               modelID: this.modelId,
-              sessionID: primary ? headers[SESSION_HEADER] : undefined,
+              sessionID,
               agentID: headers[AGENT_HEADER],
               system: system(options.prompt),
               text: primary ? newest(options.prompt) : everything(options.prompt),
+              carryover: primary && sessionID ? AcpCarryover.build(options.prompt) : undefined,
               emit: (update) => {
+                if (sessionID) HiveTouch.record(sessionID, convert.touched(update))
                 if (state.cancelled) return
                 convert.update(update).forEach((part) => controller.enqueue(part))
               },
@@ -91,11 +98,7 @@ export class Model implements LanguageModelV3 {
   }
 }
 
-/** Text parts of one message. The harness has its own tools and files, so nothing else is sent. */
-const textOf = (message: LanguageModelV3Prompt[number]) =>
-  typeof message.content === "string"
-    ? message.content
-    : message.content.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("\n")
+const textOf = AcpCarryover.textOf
 
 const system = (prompt: LanguageModelV3Prompt) =>
   prompt

@@ -3,10 +3,11 @@ export * as SubagentTool from "./subagent.js"
 import { ToolFailure } from "@opencode/ai/effect"
 import type { Context } from "@opencode/plugin/effect/plugin"
 import type { SessionHooks } from "@opencode/plugin/effect/session"
-import { Effect, Option, Predicate, Schema } from "effect"
+import { Effect, Option, Predicate, Schema, Scope } from "effect"
 import { Agent } from "../../agent.js"
 import { Config } from "../../config.js"
 import { HiveQueue } from "../../hive/queue.js"
+import { HiveReroute } from "../../hive/reroute.js"
 import { HiveService } from "../../hive/service.js"
 import { Job } from "../../job.js"
 import { Model } from "../../model.js"
@@ -73,6 +74,21 @@ export const Plugin = {
     const queue = yield* Effect.serviceOption(HiveQueue.Service)
 
     const resolveModel = (input: string) => resolveModelRef(models, input)
+    const scope = yield* Effect.scope
+
+    // The dispatch fails, and the user is asked for a route so the orchestrator can try again.
+    const unrouted = Effect.fnUntraced(function* (agentID: string, sessionID: SessionSchema.ID) {
+      if (Option.isNone(hive)) return yield* new ToolFailure({ message: `No route for ${agentID}.` })
+      const view = (yield* hive.value.status()).agents.find((item) => item.id === agentID)
+      // The route exists but the agent list has not picked it up yet; asking the user would be wrong.
+      if (view?.route !== undefined)
+        return yield* new ToolFailure({ message: `${agentID} is still being routed to ${view.route}. Try again in a moment.` })
+      const tier = view?.tier ?? "?"
+      yield* HiveReroute.requestMissing(hive.value, { sessionID, agentID, tier }).pipe(Effect.provideService(Scope.Scope, scope))
+      return yield* new ToolFailure({
+        message: `${agentID} (tier ${tier}): no route for tier ${tier} — open /hive to choose a stack`,
+      })
+    })
 
     yield* ctx.tool
       .transform((editor) =>
@@ -129,6 +145,9 @@ export const Plugin = {
                   message: `Session ${existing.id} is not a child of the current session`,
                 })
               const override = input.model === undefined ? undefined : yield* resolveModel(input.model)
+              // Never a silent fallback: a hive agent without a route must not inherit the parent's model.
+              if (agent.id.startsWith("hive/") && override === undefined && agent.model === undefined)
+                return yield* unrouted(agent.id, context.sessionID)
               // Continuing with a different agent switches the child, mirroring create semantics
               // where an explicit model wins over the agent's configured model, which wins over the inherited one.
               if (existing !== undefined) {
@@ -144,7 +163,7 @@ export const Plugin = {
                 )
               }
 
-              const model = override ?? agent.model ?? parent.model
+              const model = override ?? agent.model ?? (agent.id.startsWith("hive/") ? undefined : parent.model)
               const child =
                 existing ??
                 (yield* sessions

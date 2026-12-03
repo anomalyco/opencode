@@ -13,6 +13,7 @@ import { ConfigAgentPlugin } from "@opencode/core/config/plugin/agent"
 import { Database } from "@opencode/core/database/database"
 import { Flag } from "@opencode/core/flag"
 import { HiveHarness } from "@opencode/core/hive/harness"
+import { HivePaths } from "@opencode/core/hive/paths"
 import { HivePlugin } from "@opencode/core/hive/plugin"
 import { HiveQueue } from "@opencode/core/hive/queue"
 import { HiveService } from "@opencode/core/hive/service"
@@ -179,7 +180,23 @@ export interface Options {
   readonly responder?: TestLLM.Responder
   /** Select this swarm and the `Anthropic` stack before plugins load. */
   readonly active?: string
+  /** Replaces the default fake models. */
+  readonly models?: ReadonlyArray<(typeof models)[number]>
+  /** Written to `state.json` before anything reads it. */
+  readonly state?: Hive.State
+  /** Fake harness list; `"hang"` never answers, like a harness probe that is stuck. */
+  readonly harnesses?: ReadonlyArray<Hive.Harness> | "hang"
 }
+
+const harnessLayer = (harnesses: ReadonlyArray<Hive.Harness> | "hang") =>
+  Layer.succeed(
+    HiveHarness.Service,
+    HiveHarness.Service.of({
+      list: () => (harnesses === "hang" ? Effect.never : Effect.succeed(harnesses)),
+      refresh: () => (harnesses === "hang" ? Effect.never : Effect.succeed(harnesses)),
+      changes: Stream.empty,
+    }),
+  )
 
 /** A full app graph with a fake provider, the real config agent loader, Hive plugin and subagent tool. */
 export const boot = Effect.fnUntraced(function* (options: Options = {}) {
@@ -199,6 +216,7 @@ export const boot = Effect.fnUntraced(function* (options: Options = {}) {
       Global.node.replace(Layer.succeedContext(global)),
       offlineModels,
       PluginSupervisor.node.replace(captureNode(captured)),
+      ...(options.harnesses ? [HiveHarness.node.replace(harnessLayer(options.harnesses))] : []),
       LayerNodePlatform.llmClient.replace(Layer.succeedContext(llmContext as Context.Context<LLMClientService>)),
       SessionRunnerModel.node.replace(modelLayer),
     ]),
@@ -208,6 +226,19 @@ export const boot = Effect.fnUntraced(function* (options: Options = {}) {
   const inLocation = <A, E, R>(effect: Effect.Effect<A, E, R>) => effect.pipe(Effect.provide(locations.get(location)))
   const config = Context.get(global, Global.Service).config
   const llm = Context.get(llmContext, TestLLM.Test)
+  if (options.state) {
+    yield* Effect.promise(async () => {
+      await Bun.write(HivePaths.dirs(config).state, JSON.stringify(options.state))
+    })
+  }
+  // Every toast the core asked for, from the first moment on.
+  const notices: Array<{ variant: string; message: string }> = []
+  yield* Context.get(context, Bus.Service)
+    .subscribe(Hive.Event.Notice)
+    .pipe(
+      Stream.runForEach((event) => Effect.sync(() => void notices.push(event.data))),
+      Effect.forkScoped({ startImmediately: true }),
+    )
   if (options.responder) yield* llm.serve(options.responder)
 
   yield* inLocation(Effect.void)
@@ -217,7 +248,7 @@ export const boot = Effect.fnUntraced(function* (options: Options = {}) {
     Effect.gen(function* () {
       const providers = services.providers
       yield* providers.transform((editor) =>
-        models.forEach((entry) =>
+        (options.models ?? models).forEach((entry) =>
           editor.models.update(Provider.ID.make(entry.providerID), Model.ID.make(entry.id), (model) => {
             model.name = entry.name
             model.family = Model.Family.make(entry.family)
@@ -297,6 +328,7 @@ export const boot = Effect.fnUntraced(function* (options: Options = {}) {
     sessions: Context.get(context, Session.Service),
     bus: Context.get(context, Bus.Service),
     hive: services.hive,
+    notices,
     agents: services.agents,
     harness: services.harness,
   }

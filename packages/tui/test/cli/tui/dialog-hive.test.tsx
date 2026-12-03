@@ -1,5 +1,7 @@
 /** @jsxImportSource @opentui/solid */
 import { expect, test } from "bun:test"
+import os from "node:os"
+import path from "node:path"
 import { DialogHive } from "../../../src/component/dialog-hive"
 import { HiveRerouteWatcher } from "../../../src/component/dialog-hive-reroute"
 import { renderHive, status, waitForText } from "../../fixture/hive"
@@ -246,6 +248,91 @@ test("an invalid file is reported in a toast and nothing else happens", async ()
     app.mockInput.pressEnter()
     await waitForText(app, (frame) => frame.includes("tiers.$: not a route"))
     expect(app.captureCharFrame()).toContain("Add stack: /home/me")
+  } finally {
+    app.renderer.destroy()
+  }
+})
+
+test("a hive notice is shown as a toast of its variant", async () => {
+  const { app, events, requests } = await renderHive({ children: () => null })
+  try {
+    // The notice is handled only while the flag is on; the status request follows the flag sync.
+    await app.waitFor(() => requests.some((entry) => entry.path === "/api/experimental/hive"))
+    events.emit({
+      id: "evt_notice",
+      type: "hive.notice",
+      data: { variant: "warning", message: "Harness antigravity is slow to answer" },
+    } as never)
+    await app.waitForFrame((frame) => frame.includes("Harness antigravity is slow to answer"))
+  } finally {
+    app.renderer.destroy()
+  }
+})
+
+test("the header lists harnesses that are not signed in or have a problem", async () => {
+  const harnesses = {
+    ...status,
+    harnesses: [
+      {
+        id: "antigravity",
+        providerID: "acp-antigravity",
+        command: "agy",
+        args: ["acp"],
+        found: true,
+        signedIn: false,
+        models: [],
+      },
+      { id: "signed", providerID: "acp-signed", command: "signed", args: [], found: true, signedIn: true, models: [] },
+      {
+        id: "missing",
+        providerID: "acp-missing",
+        command: "missing",
+        args: [],
+        found: false,
+        models: [],
+        problem: "not installed",
+      },
+    ],
+  }
+  const { app } = await renderHive({
+    status: harnesses,
+    children: () => null,
+    onReady: async ({ dialog, hive }) => {
+      await hive.refresh()
+      dialog.replace(() => <DialogHive />, undefined, { size: "large" })
+    },
+  })
+  try {
+    await app.waitForFrame((frame) => frame.includes("Subagents (max 3 parallel)"))
+    const frame = app.captureCharFrame()
+    expect(frame).toContain("⚠ antigravity: Not signed in: run `agy --login` once")
+    expect(frame).toContain("⚠ missing: not installed")
+    expect(frame).not.toContain("⚠ signed")
+  } finally {
+    app.renderer.destroy()
+  }
+})
+
+test("a typed path may be quoted and start with ~", async () => {
+  const { app, requests } = await openHive((request) => {
+    if (request.path.endsWith("/files")) return listing(request)
+    if (request.path.endsWith("/swarm/add")) return { name: "crew", exists: false }
+    return undefined
+  })
+  try {
+    await app.waitForFrame((frame) => frame.includes("Subagents (max 3 parallel)"))
+    app.mockInput.pressKey("a")
+    await waitForText(app, (frame) => frame.includes("Add profile: /home/me"))
+    app.mockInput.pressKey("p")
+    await waitForText(app, (frame) => frame.includes("Path of the profile file"))
+    // Windows Explorer's "Copy as path" form.
+    app.mockInput.typeText('"~/crew.json"')
+    app.mockInput.pressEnter()
+    await waitForText(app, (frame) => frame.includes("Added profile crew"))
+    expect(requests.find((request) => request.path.endsWith("/swarm/add"))?.body).toEqual({
+      path: path.join(os.homedir(), "crew.json"),
+      replace: false,
+    })
   } finally {
     app.renderer.destroy()
   }

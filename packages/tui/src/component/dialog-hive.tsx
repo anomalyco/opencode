@@ -1,5 +1,6 @@
 import type { HiveAgentView, HiveStack } from "@opencode/client"
-import { createMemo } from "solid-js"
+import { TextAttributes } from "@opentui/core"
+import { createMemo, For } from "solid-js"
 import { useClient } from "../context/client"
 import { useData } from "../context/data"
 import { useHive } from "../context/hive"
@@ -220,6 +221,7 @@ export function DialogHive() {
   const theme = useTheme().surface("dialog")
   const status = () => hive.status()
   const agents = () => status()?.agents ?? []
+  const feedback = useTheme().text.feedback
 
   const title = () => {
     const current = status()
@@ -227,6 +229,16 @@ export function DialogHive() {
     const kind = current && stack ? ` (${stackRouteKind(current, stack).toUpperCase()})` : ""
     return `Hive  swarm: ${current?.state.swarm ?? "None"} ▾  stack: ${stack ?? "none"} ▾${kind}`
   }
+
+  // Harnesses that are installed but cannot be used yet, so an ACP route to them would fail.
+  const harnessProblems = () =>
+    (status()?.harnesses ?? []).flatMap((harness) => {
+      const message =
+        harness.found && harness.signedIn === false
+          ? `Not signed in: run \`${harness.command} --login\` once`
+          : harness.problem
+      return message ? [`⚠ ${harness.id}: ${message}`] : []
+    })
 
   const options = createMemo(() =>
     agents().map((agent) => ({
@@ -256,6 +268,14 @@ export function DialogHive() {
   return (
     <DialogSelect
       title={title()}
+      titleView={
+        <box flexDirection="column">
+          <text attributes={TextAttributes.BOLD} fg={theme.text.base}>
+            {title()}
+          </text>
+          <For each={harnessProblems()}>{(line) => <text fg={feedback.warning.base}>{line}</text>}</For>
+        </box>
+      }
       renderFilter={false}
       wrapDetails
       options={options()}

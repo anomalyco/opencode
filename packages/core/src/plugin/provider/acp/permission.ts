@@ -1,6 +1,10 @@
 export * as AcpPermission from "./permission.js"
 
+import type { Permission } from "@opencode/schema/permission"
+import { PermissionPolicy } from "../../../permission/policy.js"
 import type { PermissionOption, RequestPermissionRequest, RequestPermissionResponse } from "@agentclientprotocol/sdk"
+
+export type Ruleset = Permission.Ruleset
 
 export interface Mapped {
   readonly action: string
@@ -53,3 +57,18 @@ const pick = (options: ReadonlyArray<PermissionOption>, kind: PermissionOption["
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null
 
 const text = (value: unknown) => (typeof value === "string" ? value : undefined)
+
+/**
+ * Claude Code tools that stay off for an agent. `Task` is always off: Claude's own subagents would bypass hive's queue,
+ * isolation and depth rule (an orchestrator dispatches through the `subagent` MCP tool instead).
+ */
+export function disallowedTools(rules: Ruleset): string[] {
+  const policy = PermissionPolicy.fromRules(rules)
+  const denied = (action: string) => PermissionPolicy.isActionDenied(policy, action)
+  return [
+    ...(denied("edit") ? ["Edit", "Write", "MultiEdit", "NotebookEdit"] : []),
+    ...(denied("shell") ? ["Bash"] : []),
+    ...(denied("webfetch") ? ["WebFetch", "WebSearch"] : []),
+    "Task",
+  ]
+}

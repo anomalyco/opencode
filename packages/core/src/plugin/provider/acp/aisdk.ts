@@ -44,7 +44,7 @@ export const register = Effect.fn("AcpAISDK.register")(function* (
     if (!command) return yield* Effect.die(new Error(`${harness.command} is no longer installed`))
     const agent = call.agentID === undefined ? undefined : yield* agents.resolve(call.agentID)
     const orchestrator = agent !== undefined && agent.id.startsWith("hive/") && agent.mode === "primary"
-    return { target: { id: harness.id, command, args: harness.args }, orchestrator }
+    return { target: { id: harness.id, command, args: harness.args }, orchestrator, permissions: agent?.permissions }
   })
 
   yield* ctx.aisdk.hook("sdk", (evt) =>
@@ -53,7 +53,7 @@ export const register = Effect.fn("AcpAISDK.register")(function* (
       const providerID: string = evt.model.providerID
       const dependencies: AcpLanguageModel.Dependencies = {
         run: async (call, signal) => {
-          const { target, orchestrator } = await run(prepare(providerID, call), { signal })
+          const { target, orchestrator, permissions } = await run(prepare(providerID, call), { signal })
           const sessionID = call.sessionID
           return sessions
             .run(
@@ -64,6 +64,8 @@ export const register = Effect.fn("AcpAISDK.register")(function* (
               model: call.modelID,
               system: call.system,
               text: call.text,
+              carryover: call.carryover,
+              permissions,
               bridge: orchestrator && sessionID ? () => AcpMcp.serve(sessionID, subagent) : undefined,
               emit: call.emit,
               decide: (request) =>

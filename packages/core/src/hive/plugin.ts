@@ -9,6 +9,7 @@ import { HivePaths } from "./paths.js"
 import { HivePermissions } from "./permissions.js"
 import { HiveReroute } from "./reroute.js"
 import { HiveService } from "./service.js"
+import { HiveStack } from "./stack.js"
 
 interface Snapshot {
   readonly enabled: boolean
@@ -45,7 +46,9 @@ export const Plugin = define({
       } satisfies Snapshot
     })
 
-    current.value = yield* read
+    // Reading the routes may probe harnesses, so startup never waits for it: until the first read lands, no swarm is
+    // active (its agents are hidden and the others carry the isolation rules), and the reload below applies the routes.
+    current.value = { enabled: yield* flags.enabled("hive"), swarm: undefined, routes: new Map(), orchestrator: undefined }
 
     yield* ctx.agent.transform((editor) => {
       const snapshot = current.value
@@ -78,6 +81,11 @@ export const Plugin = define({
       Effect.forkScoped({ startImmediately: true }),
     )
 
+    yield* refresh.pipe(
+      Effect.catchCause((cause) => Effect.logWarning("hive first read failed", { cause })),
+      Effect.forkScoped,
+    )
+
     yield* HiveReroute.hook(ctx)
   }),
 })
@@ -90,14 +98,16 @@ export const MemoryPlugin = define({
   id: HiveMemoryPlugin.Plugin.id,
   effect: Effect.fn("HiveMemoryPlugin.wrapped")(function* (ctx) {
     const hive = yield* HiveService.Service
+    // The `$` tier route of the active stack, chosen like any agent's route. No route means no archive.
     const model = () =>
       hive.status().pipe(
         Effect.map((status) => {
           const stack = status.stacks.find((item) => item.name === status.state.stack)
-          const route = stack?.tiers.$?.api[0] ?? stack?.tiers.$?.acp[0]
+          const tier = stack === undefined ? undefined : HiveStack.tierModel(stack, "$")
+          const route = stack === undefined || tier === undefined ? undefined : HiveStack.pickRoute(tier, status.state.routeKind[stack.name])
           return route === undefined ? undefined : Model.Ref.parse(route)
         }),
       )
-    yield* HiveMemoryPlugin.make({ model }).effect(ctx)
+    yield* HiveMemoryPlugin.make({ model, notice: hive.notice }).effect(ctx)
   }),
 })

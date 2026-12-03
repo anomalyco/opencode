@@ -10,7 +10,11 @@ import {
   type RequestPermissionResponse,
   type SessionNotification,
 } from "@agentclientprotocol/sdk"
-import { Effect } from "effect"
+import { CrossSpawnSpawner } from "@opencode/util/cross-spawn-spawner"
+import { LayerNode } from "@opencode/util/effect/layer-node"
+import { Cause, Effect, Exit, ManagedRuntime, Queue, Scope, Stream } from "effect"
+import { ChildProcess } from "effect/process"
+import { ChildProcessSpawner } from "effect/process/ChildProcessSpawner"
 
 export interface Spec {
   readonly command: string
@@ -58,50 +62,55 @@ export const isAuthError = (error: unknown) => error instanceof AuthRequired || 
 
 const STDERR_TAIL = 2_000
 
-// Each harness runs in its own process group, which would outlive opencode, so they are killed on exit.
-const running = new Set<number>()
-const watching = { exit: false }
+// The repo's cross-platform spawner (cross-spawn underneath): it finds npm `.cmd` shims on Windows, runs the harness
+// in its own process group elsewhere and kills the whole tree (`taskkill /T /F` on Windows) when asked.
+const runtime = { current: undefined as ManagedRuntime.ManagedRuntime<ChildProcessSpawner, never> | undefined }
+const services = () => (runtime.current ??= ManagedRuntime.make(LayerNode.compile(CrossSpawnSpawner.node)))
 
 export async function open(spec: Spec, handlers: Handlers): Promise<Interface> {
-  const proc = Bun.spawn([spec.command, ...spec.args], {
-    cwd: spec.cwd,
-    env: { ...process.env, ...spec.env },
-    stdin: "pipe",
-    stdout: "pipe",
-    stderr: "pipe",
-    // Own process group, so closing can kill the whole tree.
-    detached: process.platform !== "win32",
-  })
-  running.add(proc.pid)
-  if (!watching.exit) {
-    watching.exit = true
-    process.once("exit", () => running.forEach(kill))
-  }
+  const scope = Scope.makeUnsafe()
+  const outgoing = Effect.runSync(Queue.unbounded<Uint8Array, Cause.Done>())
+  const handle = await services().runPromise(
+    Effect.gen(function* () {
+      const spawner = yield* ChildProcessSpawner
+      return yield* spawner.spawn(
+        ChildProcess.make(spec.command, [...spec.args], {
+          cwd: spec.cwd,
+          env: spec.env,
+          extendEnv: true,
+          stdin: { stream: Stream.fromQueue(outgoing), endOnDone: true },
+          stdout: "pipe",
+          stderr: "pipe",
+        }),
+      )
+    }).pipe(Scope.provide(scope)),
+  )
   const stderr = { text: "" }
-  void proc.stderr
-    .pipeTo(
-      new WritableStream<Uint8Array>({
-        write: (chunk) => {
-          stderr.text = (stderr.text + new TextDecoder().decode(chunk)).slice(-STDERR_TAIL)
-        },
-      }),
+  void services()
+    .runPromise(
+      handle.stderr.pipe(
+        Stream.decodeText(),
+        Stream.runForEach((text) => Effect.sync(() => void (stderr.text = (stderr.text + text).slice(-STDERR_TAIL)))),
+      ),
     )
     .catch(() => undefined)
-  const exited = proc.exited.then((code) => {
-    running.delete(proc.pid)
-    const tail = stderr.text.trim()
-    return `${spec.command} exited with code ${code}${tail ? `: ${tail}` : ""}`
-  })
+  const exited = services()
+    .runPromise(handle.exitCode)
+    .then(
+      (code) => {
+        const tail = stderr.text.trim()
+        return `${spec.command} exited with code ${code}${tail ? `: ${tail}` : ""}`
+      },
+      (error: unknown) => `${spec.command} failed: ${error instanceof Error ? error.message : String(error)}`,
+    )
   const stdin = new WritableStream<Uint8Array>({
-    write: (chunk) => {
-      proc.stdin.write(chunk)
-      proc.stdin.flush()
-    },
-    close: () => {
-      proc.stdin.end()
-    },
+    write: (chunk) => void Queue.offerUnsafe(outgoing, chunk),
+    close: () => void Queue.endUnsafe(outgoing),
   })
-  const close = () => kill(proc.pid)
+  const close = () =>
+    void services()
+      .runPromise(handle.kill({ killSignal: "SIGKILL" }).pipe(Effect.ignore, Effect.andThen(Scope.close(scope, Exit.void))))
+      .catch(() => undefined)
   // A dying process closes the stream just before `exited` settles, so a closed stream waits briefly for the reason.
   const explain = async (error: unknown): Promise<never> => {
     if (error instanceof RequestError) throw error
@@ -115,7 +124,7 @@ export async function open(spec: Spec, handlers: Handlers): Promise<Interface> {
       sessionUpdate: (notification) => handlers.sessionUpdate(notification),
       requestPermission: (request) => handlers.requestPermission(request),
     }),
-    ndJsonStream(stdin, proc.stdout),
+    ndJsonStream(stdin, Stream.toReadableStream(handle.stdout)),
   )
   const initialized = await guard(
     rpc.initialize({
@@ -128,14 +137,5 @@ export async function open(spec: Spec, handlers: Handlers): Promise<Interface> {
     close()
     throw error
   })
-  return { rpc, initialized, exited, guard, pid: proc.pid, close }
-}
-
-export function kill(pid: number) {
-  if (process.platform === "win32") {
-    Bun.spawn(["taskkill", "/PID", String(pid), "/T", "/F"], { stdout: "ignore", stderr: "ignore" })
-    return
-  }
-  // A failure means the group is already gone.
-  Effect.runSync(Effect.try(() => process.kill(-pid, "SIGKILL")).pipe(Effect.ignore))
+  return { rpc, initialized, exited, guard, pid: Number(handle.pid), close }
 }

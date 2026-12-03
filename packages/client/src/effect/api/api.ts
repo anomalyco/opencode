@@ -2188,6 +2188,7 @@ export type EventSubscribeInput = {
         | "hive.updated"
         | "hive.reroute.requested"
         | "hive.reroute.resolved"
+        | "hive.notice"
         | "artifact.updated"
         | "session.status"
         | "session.idle"

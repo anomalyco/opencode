@@ -1,6 +1,6 @@
 // A fake ACP agent for the harness tests. The prompt's first word picks what it does, and every reply
 // reports what the agent received, so tests assert on the streamed text.
-//   bun acp-agent.ts [--auth]   --auth: session/new fails with `auth_required`
+//   bun acp-agent.ts [--auth] [--load]   --auth: session/new fails with `auth_required`; --load: advertises loadSession
 import {
   AgentSideConnection,
   PROTOCOL_VERSION,
@@ -12,7 +12,8 @@ import {
 } from "@agentclientprotocol/sdk"
 
 const auth = process.argv.includes("--auth")
-const sessions = new Map<string, { model: string; meta: unknown; mcp: ReadonlyArray<unknown>; prompts: number }>()
+const load = process.argv.includes("--load")
+const sessions = new Map<string, { model: string; meta: unknown; mcp: ReadonlyArray<unknown>; prompts: number; loaded: boolean }>()
 const cancelled = new Set<string>()
 
 const input = new ReadableStream<Uint8Array>({
@@ -38,16 +39,26 @@ new AgentSideConnection((conn): Agent => {
   return {
     initialize: async () => ({
       protocolVersion: PROTOCOL_VERSION,
-      agentCapabilities: { mcpCapabilities: { http: true, sse: false } },
+      agentCapabilities: { loadSession: load, mcpCapabilities: { http: true, sse: false } },
       authMethods: auth ? [{ id: "login", name: "Login" }] : [],
     }),
     authenticate: async () => ({}),
     newSession: async (params: NewSessionRequest) => {
       if (auth) throw new RequestError(-32000, "Authentication required")
       const sessionId = `s-${sessions.size + 1}`
-      sessions.set(sessionId, { model: "fast", meta: params._meta, mcp: params.mcpServers, prompts: 0 })
+      sessions.set(sessionId, { model: "fast", meta: params._meta, mcp: params.mcpServers, prompts: 0, loaded: false })
       return {
         sessionId,
+        configOptions: [
+          { id: "model", name: "Model", category: "model", type: "select", currentValue: "fast", options: models },
+        ],
+      }
+    },
+    // A restored session replays its history as updates before it answers, which opencode must not show.
+    loadSession: async (params) => {
+      sessions.set(params.sessionId, { model: "fast", meta: params._meta, mcp: params.mcpServers, prompts: 0, loaded: true })
+      await say(params.sessionId, "REPLAYED HISTORY")
+      return {
         configOptions: [
           { id: "model", name: "Model", category: "model", type: "select", currentValue: "fast", options: models },
         ],
@@ -84,7 +95,7 @@ new AgentSideConnection((conn): Agent => {
         await say(params.sessionId, "pondering ", "agent_thought_chunk")
         await conn.sessionUpdate({
           sessionId: params.sessionId,
-          update: { sessionUpdate: "tool_call", toolCallId: "t1", title: "Read file", kind: "read", status: "pending" },
+          update: { sessionUpdate: "tool_call", toolCallId: "t1", title: "Read file", kind: "read", status: "pending", locations: [{ path: "/work/a.ts" }, { path: "rel.ts" }] },
         })
         await conn.sessionUpdate({
           sessionId: params.sessionId,
@@ -119,6 +130,7 @@ new AgentSideConnection((conn): Agent => {
         prompts: session.prompts,
         meta: session.meta,
         mcp: session.mcp.length,
+        loaded: session.loaded,
       })
       const half = Math.floor(report.length / 2)
       await say(params.sessionId, report.slice(0, half))

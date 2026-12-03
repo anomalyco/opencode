@@ -5,6 +5,7 @@ import { useData } from "./data"
 import { useEvent } from "./event"
 import { createSimpleContext } from "./helper"
 import { useLocation } from "./location"
+import { useToast } from "../ui/toast"
 
 /** Hive state of the viewed location. Everything is inert while the `hive` flag is not reported by the server. */
 export const { use: useHive, provider: HiveProvider, context: HiveContext } = createSimpleContext({
@@ -14,6 +15,7 @@ export const { use: useHive, provider: HiveProvider, context: HiveContext } = cr
     const data = useData()
     const location = useLocation()
     const event = useEvent()
+    const toast = useToast()
     const [status, setStatus] = createSignal<HiveStatus>()
 
     const enabled = () => data.location.flag("hive", location.ref)
@@ -35,6 +37,12 @@ export const { use: useHive, provider: HiveProvider, context: HiveContext } = cr
       }),
     )
     onCleanup(event.on("hive.updated", () => void refresh().catch(() => undefined)))
+    // Core asks for a toast only through this event; it is shown wherever the TUI is, not just in the Hive dialog.
+    onCleanup(
+      event.on("hive.notice", (evt) => {
+        if (enabled()) toast.show({ variant: evt.data.variant, message: evt.data.message })
+      }),
+    )
 
     return {
       enabled,

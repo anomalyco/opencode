@@ -1,7 +1,7 @@
 import { createStore } from "solid-js/store"
 import { dedupeWith } from "effect/Array"
 import { createSimpleContext } from "./helper"
-import { batch, createMemo, onCleanup } from "solid-js"
+import { batch, createEffect, createMemo, on, onCleanup } from "solid-js"
 import { useEvent } from "./event"
 import path from "path"
 import { useTuiPaths } from "./runtime"
@@ -251,10 +251,29 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
         }
       })
 
+      // A hive agent whose configured model is not in the catalog yet (ACP catalogs load late) waits for it
+      // instead of running on another model.
+      const pendingHiveModel = createMemo(() => {
+        const a = agent.current()
+        if (!a?.id.startsWith("hive/") || !a.model) return
+        if (isModelValid({ providerID: a.model.providerID, modelID: a.model.id })) return
+        return `${a.name}: model ${a.model.providerID}/${a.model.id} is not available yet`
+      })
+      const warnedHiveModels = new Set<string>()
+      createEffect(
+        on(pendingHiveModel, (message) => {
+          if (!message || warnedHiveModels.has(message)) return
+          warnedHiveModels.add(message)
+          toast.show({ variant: "warning", message })
+        }),
+      )
+
       const newSessionModel = createMemo(() => {
         const a = agent.current()
+        const selected = () => a && selectionState.newSessionModelByLocationAgent[locationAgentKey(a.id)]
+        if (pendingHiveModel()) return getFirstValidModel(selected)
         return getFirstValidModel(
-          () => a && selectionState.newSessionModelByLocationAgent[locationAgentKey(a.id)],
+          selected,
           () => a?.model && { providerID: a.model.providerID, modelID: a.model.id },
           fallbackModel,
         )
