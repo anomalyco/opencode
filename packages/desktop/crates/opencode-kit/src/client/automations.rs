@@ -1,6 +1,6 @@
 //! Experimental automation endpoints (`packages/app/src/automations/source.ts`,
 //! `packages/app/e2e/utils/mock-api.ts`):
-//! `GET /api/experimental/automation`, `POST /api/experimental/automation/:id/{pause,resume}`,
+//! `GET /api/experimental/automation`, `POST /api/experimental/automation/:id/{pause,resume,run}`,
 //! `DELETE /api/experimental/automation/:id`, and `GET /api/command?location[directory]=…`.
 
 use super::{Server, encode_component};
@@ -38,6 +38,13 @@ impl Server {
     /// `POST /api/experimental/automation/:id/resume` (`experimental.automation.resume`).
     pub fn resume_automation(&self, id: &str) -> Result<Option<AutomationInfo>, WireError> {
         let path = format!("/api/experimental/automation/{}/resume", encode_component(id));
+        self.write("POST", &path, None).map(|v| model::parse_automation(&v))
+    }
+
+    /// `POST /api/experimental/automation/:id/run` (`experimental.automation.run`): runs an active
+    /// automation once now without moving its schedule.
+    pub fn run_automation(&self, id: &str) -> Result<Option<AutomationInfo>, WireError> {
+        let path = format!("/api/experimental/automation/{}/run", encode_component(id));
         self.write("POST", &path, None).map(|v| model::parse_automation(&v))
     }
 

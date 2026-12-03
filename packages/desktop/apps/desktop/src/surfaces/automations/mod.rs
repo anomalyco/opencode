@@ -1,7 +1,7 @@
 //! Automations screen (packages/app/src/automations/, opencode#66393 + #66635 + #66899).
 //!
 //! Shows where automations run (folder, project) and which session they wake, with
-//! pause/resume/delete controls, session links, and New automation draft creation.
+//! run now/pause/resume/delete controls, session links, and New automation draft creation.
 
 #![forbid(unsafe_code)]
 

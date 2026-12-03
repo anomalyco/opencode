@@ -50,6 +50,7 @@ fn step_wake(state: &mut PollWake, event: WakeEvent) -> Option<f64> {
 pub enum Operation {
     Pause,
     Resume,
+    Run,
     Delete,
 }
 
@@ -305,6 +306,7 @@ pub fn mutate(s: &mut App, entry: &Entry, op: Operation, tx: &mut Tx) {
         let res = match op {
             Operation::Pause => server.pause_automation(&id).map(|o| o.map(Box::new)).map_err(|e| e.to_string()),
             Operation::Resume => server.resume_automation(&id).map(|o| o.map(Box::new)).map_err(|e| e.to_string()),
+            Operation::Run => server.run_automation(&id).map(|o| o.map(Box::new)).map_err(|e| e.to_string()),
             Operation::Delete => server.delete_automation(&id).map(|()| None).map_err(|e| e.to_string()),
         };
         if let Ok(mut q) = results.lock() {
@@ -334,6 +336,13 @@ fn apply_fixture_mutation(s: &mut App, server: &ServerKey, id: &str, op: Operati
         Operation::Resume => {
             if let Some(r) = srv.rows.iter_mut().find(|r| r.id == id) {
                 r.status = AutomationStatus::Active;
+                r.time.updated = now_ms;
+            }
+        }
+        Operation::Run => {
+            if let Some(r) = srv.rows.iter_mut().find(|r| r.id == id) {
+                r.run_count += 1;
+                r.last_run_at = Some(now_ms);
                 r.time.updated = now_ms;
             }
         }
@@ -406,6 +415,13 @@ pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
                         if let Some(srv) = st.servers.get_mut(&server) {
                             match op {
                                 Operation::Delete => srv.rows.retain(|r| r.id != id),
+                                Operation::Run => {
+                                    if let Some(row) = updated
+                                        && let Some(slot) = srv.rows.iter_mut().find(|r| r.id == id)
+                                    {
+                                        *slot = *row;
+                                    }
+                                }
                                 Operation::Pause | Operation::Resume => {
                                     if let Some(row) = updated {
                                         if let Some(slot) = srv.rows.iter_mut().find(|r| r.id == id) {

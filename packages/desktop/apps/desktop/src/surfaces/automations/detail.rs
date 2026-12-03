@@ -1,5 +1,5 @@
 //! The inspector beside the list (`packages/app/src/automations/view.tsx:AutomationInspector`,
-//! `opencode#67373`): 15 px title with inline status/schedule/context subtitle and Pause/Delete
+//! `opencode#67373`): 15 px title with inline status/schedule/context subtitle and Run now/Pause/Delete
 //! actions, calm neutral failure card with Fix in session, stacked Action/Arguments/Last output
 //! sections, and quiet footer metadata.
 
@@ -144,6 +144,18 @@ fn header(p: &Pal, entry: &Entry, context: &[String], failed: bool, busy: bool) 
     }
 
     let mut actions = row().key("auto-detail-actions").gap(8.0).center_y();
+    // Event watches run only when their event arrives (`packages/app/src/automations/view.tsx`).
+    if info.status == AutomationStatus::Active && !matches!(info.trigger, AutomationTrigger::Event { .. }) {
+        let target = entry.clone();
+        actions = actions.child(
+            button(t!("automations.action.runNow"), ButtonVariant::Neutral)
+                .control_size(ControlSize::Small)
+                .disabled(busy)
+                .on_press_tx(move |s: &mut App, tx: &mut Tx| source::mutate(s, &target, Operation::Run, tx))
+                .build(kit(p))
+                .key("auto-run-now"),
+        );
+    }
     if info.status != AutomationStatus::Done {
         let paused = info.status == AutomationStatus::Paused;
         let label = if paused { t!("automations.action.resume") } else { t!("automations.action.pause") };

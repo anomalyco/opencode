@@ -3,6 +3,7 @@
   "automations.action.fixInSession": "Fix in session",
   "automations.action.pause": "Pause",
   "automations.action.resume": "Resume",
+  "automations.action.runNow": "Run now",
   "automations.args": "Arguments",
   "automations.argsHint": "Passed to the script as input.args",
   "automations.copied": "Copied",

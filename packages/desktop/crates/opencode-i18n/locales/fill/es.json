@@ -1,6 +1,7 @@
 {
   "automations.action.pause": "Pausar",
   "automations.action.resume": "Reanudar",
+  "automations.action.runNow": "Ejecutar ahora",
   "automations.creator": "Creada por",
   "automations.delete.button": "Eliminar",
   "automations.delete.confirm": "¿Eliminar «{{name}}»? No volverá a ejecutarse.",
