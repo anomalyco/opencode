@@ -2308,6 +2308,22 @@ describe("SessionRunnerLLM", () => {
     ])
   })
 
+  scenario("sends the agent's configured request body and headers", function* (s) {
+    const agent = yield* Agent.Service
+    yield* agent.transform((editor) =>
+      editor.update(Agent.ID.make("build"), (item) => {
+        item.request.body.temperature = 0.1
+        item.request.headers["x-agent"] = "build"
+      }),
+    )
+    yield* s.admit("First")
+    yield* s.llm.push(TestLLM.text("Done", "text-agent-request"))
+    yield* s.resume
+
+    expect(s.requests.at(-1)?.http?.body).toEqual({ temperature: 0.1 })
+    expect(s.requests.at(-1)?.http?.headers?.["x-agent"]).toBe("build")
+  })
+
   scenario("includes the effective default agent system before durable context", function* (s) {
     const agent = yield* Agent.Service
     yield* agent.transform((editor) =>

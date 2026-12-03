@@ -272,6 +272,7 @@ const layer = Layer.effect(
           .primary({
             session: loaded.session,
             agent: loaded.agent.id,
+            agentRequest: loaded.agent.info.request,
             model: loaded.model,
             tools: loaded.tools,
             system: transcript.system,

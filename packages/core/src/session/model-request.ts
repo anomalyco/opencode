@@ -82,6 +82,8 @@ export interface Prepared<Event = SessionRequest> {
 export interface Input {
   readonly session: SessionSchema.Info
   readonly agent: Agent.ID
+  /** The agent's configured `request`. Its body and headers go on the wire like a model's `body` and `headers`. */
+  readonly agentRequest?: Agent.Info["request"]
   readonly model: SessionRunnerModel.Resolved
   readonly tools?: Tool.Snapshot
   readonly system: Array<SystemPart>
@@ -320,20 +322,33 @@ export const layer = Layer.effect(
       ) as GenerationOptionsFields
       const providerOptions = Object.fromEntries(entries.filter(([k]) => !Object.hasOwn(GenerationOptions.fields, k)))
       const affinity = SessionAffinity.get(session)
+      const runtimeHeaders: Record<string, string> = {
+        "x-opencode-session-id": session.id,
+        ...(session.parentID ? { "x-opencode-parent-session-id": session.parentID } : {}),
+        "x-session-affinity": affinity,
+        "X-Session-Id": affinity,
+        ...(session.parentID ? { "x-parent-session-id": session.parentID } : {}),
+        "User-Agent": App.useragent(app),
+        "x-opencode-project": session.projectID,
+        "x-opencode-session": affinity,
+        "x-opencode-client": app.name,
+      }
+      // Session identity headers belong to the runtime, so agent config can't replace them in any casing.
+      const runtimeNames = new Set(Object.keys(runtimeHeaders).map((name) => name.toLowerCase()))
+      const agentBody = input.agentRequest?.body ?? {}
       const base = ai.request({
         model: model.model,
         http: {
           headers: {
-            "x-opencode-session-id": session.id,
-            ...(session.parentID ? { "x-opencode-parent-session-id": session.parentID } : {}),
-            "x-session-affinity": affinity,
-            "X-Session-Id": affinity,
-            ...(session.parentID ? { "x-parent-session-id": session.parentID } : {}),
-            "User-Agent": App.useragent(app),
-            "x-opencode-project": session.projectID,
-            "x-opencode-session": affinity,
-            "x-opencode-client": app.name,
+            ...Object.fromEntries(
+              Object.entries(input.agentRequest?.headers ?? {}).filter(
+                ([name]) => !runtimeNames.has(name.toLowerCase()),
+              ),
+            ),
+            ...runtimeHeaders,
           },
+          // Merged over the model's body like a variant's, so the same keys work on an agent and on a model.
+          body: Object.keys(agentBody).length === 0 ? undefined : agentBody,
         },
         // TODO: Persist cache lineage so nested forks reuse the root session's cache key.
         affinity: /^ses_[0-9a-f]{64}$/.test(affinity) ? affinity.slice(4) : affinity,

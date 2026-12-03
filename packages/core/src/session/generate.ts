@@ -72,9 +72,11 @@ export const generate = Effect.fn("SessionGenerate.generate")(function* (input: 
             input.model === undefined ? input.session : { ...input.session, model: input.model },
             { kind: "generate", agent },
           )
+          const agents = yield* Agent.Service
           const req = yield* context.request.generate({
             session: input.session,
             agent,
+            agentRequest: (yield* agents.get(agent))?.request,
             model,
             tools: input.output === undefined ? undefined : outputTools(input.output),
             system: input.system === undefined ? [] : [SystemPart.make(input.system)],
@@ -105,6 +107,7 @@ export const generate = Effect.fn("SessionGenerate.generate")(function* (input: 
           const req = yield* context.request.generate({
             session: selection.session,
             agent: selection.agent.id,
+            agentRequest: selection.agent.info.request,
             model,
             tools: input.output === undefined ? selection.tools : outputTools(input.output),
             system: [...transcript.system, ...(input.system === undefined ? [] : [SystemPart.make(input.system)])],
