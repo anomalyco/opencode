@@ -104,6 +104,20 @@ const assistantRow = (
   return { id, session_id: sessionID, type, seq, time_created: DateTime.toEpochMillis(time.created), data }
 }
 
+const idleRow = (
+  id: SessionMessage.ID,
+  seq: number,
+  outcome: SessionMessage.Idle["outcome"],
+  time: DateTime.Utc = created,
+) => {
+  const {
+    id: _,
+    type,
+    ...data
+  } = encodeMessage(SessionMessage.Idle.make({ id, type: "idle", outcome, time: { created: time } }))
+  return { id, session_id: sessionID, type, seq, time_created: DateTime.toEpochMillis(time), data }
+}
+
 const seedSession = (overrides?: Partial<typeof SessionTable.$inferInsert>) =>
   Effect.gen(function* () {
     const db = (yield* Database.Service).db
@@ -245,6 +259,105 @@ describe("SessionProjector", () => {
       })
       // No instruction update followed the boundary, so the fold survives.
       expect(yield* db.select().from(InstructionStateTable).get().pipe(Effect.orDie)).toMatchObject({ through_seq: 0 })
+    }),
+  )
+
+  it.effect("drops the summary a committed revert removed every terminal message for", () =>
+    Effect.gen(function* () {
+      const db = yield* seedSession({ time_busy: 15 })
+      const bus = yield* Bus.Service
+      const boundary = SessionMessage.ID.make("msg_boundary")
+      yield* db
+        .insert(SessionMessageTable)
+        .values([assistantRow(boundary, 0)])
+        .run()
+        .pipe(Effect.orDie)
+      // The projector appends the terminal message at the event's durable sequence, so the
+      // boundary has to own seq 0 before the interrupt is projected.
+      yield* Bus.reserveSequence(db, sessionID, 0)
+
+      yield* TestClock.setTime(20)
+      yield* bus.publish(SessionEvent.Execution.Interrupted, { sessionID, reason: "user" })
+      const summary = () =>
+        db.select().from(SessionTable).where(eq(SessionTable.id, sessionID)).get().pipe(Effect.orDie)
+      const before = yield* summary()
+      if (!before) return yield* Effect.die("Session row missing")
+      expect(fromRow(before).outcome).toBe("interrupted")
+      expect(fromRow(before).time.idle).toEqual(DateTime.makeUnsafe(20))
+
+      yield* bus.publish(SessionEvent.RevertEvent.Staged, {
+        sessionID,
+        revert: { messageID: boundary, files: [] },
+      })
+      yield* bus.publish(SessionEvent.RevertEvent.Committed, { sessionID, to: boundary })
+
+      expect(yield* db.select({ id: SessionMessageTable.id }).from(SessionMessageTable).all()).toEqual([])
+      const after = yield* summary()
+      if (!after) return yield* Effect.die("Session row missing")
+      expect(fromRow(after).outcome).toBeUndefined()
+      expect(fromRow(after).time.idle).toBeUndefined()
+      // A busy time with no terminal message left would keep reporting the session as running.
+      expect(fromRow(after).time.busy).toBeUndefined()
+    }),
+  )
+
+  it.effect("restores the summary of the newest terminal message a committed revert keeps", () =>
+    Effect.gen(function* () {
+      const db = yield* seedSession({ idle_outcome: "interrupted", time_idle: 20, time_busy: 15 })
+      const bus = yield* Bus.Service
+      const boundary = SessionMessage.ID.make("msg_second_turn")
+      yield* db
+        .insert(SessionMessageTable)
+        .values([
+          idleRow(SessionMessage.ID.make("msg_idle_succeeded"), 0, "succeeded", DateTime.makeUnsafe(10)),
+          assistantRow(boundary, 1000),
+          idleRow(SessionMessage.ID.make("msg_idle_interrupted"), 1001, "interrupted", DateTime.makeUnsafe(20)),
+        ])
+        .run()
+        .pipe(Effect.orDie)
+
+      yield* bus.publish(SessionEvent.RevertEvent.Staged, {
+        sessionID,
+        revert: { messageID: boundary, files: [] },
+      })
+      yield* bus.publish(SessionEvent.RevertEvent.Committed, { sessionID, to: boundary })
+
+      const after = yield* db.select().from(SessionTable).where(eq(SessionTable.id, sessionID)).get().pipe(Effect.orDie)
+      if (!after) return yield* Effect.die("Session row missing")
+      expect(fromRow(after).outcome).toBe("succeeded")
+      expect(fromRow(after).time.idle).toEqual(DateTime.makeUnsafe(10))
+      // The busy time belonged to the reverted turn and cannot outlive the terminal it followed.
+      expect(fromRow(after).time.busy).toEqual(DateTime.makeUnsafe(10))
+    }),
+  )
+
+  it.effect("keeps a running execution's busy time when a revert commits during it", () =>
+    Effect.gen(function* () {
+      // Started at 30, after the newest terminal at 20, and not ended yet.
+      const db = yield* seedSession({ idle_outcome: "interrupted", time_idle: 20, time_busy: 30 })
+      const bus = yield* Bus.Service
+      const boundary = SessionMessage.ID.make("msg_second_turn")
+      yield* db
+        .insert(SessionMessageTable)
+        .values([
+          idleRow(SessionMessage.ID.make("msg_idle_succeeded"), 0, "succeeded", DateTime.makeUnsafe(10)),
+          assistantRow(boundary, 1000),
+          idleRow(SessionMessage.ID.make("msg_idle_interrupted"), 1001, "interrupted", DateTime.makeUnsafe(20)),
+        ])
+        .run()
+        .pipe(Effect.orDie)
+
+      yield* bus.publish(SessionEvent.RevertEvent.Staged, {
+        sessionID,
+        revert: { messageID: boundary, files: [] },
+      })
+      yield* bus.publish(SessionEvent.RevertEvent.Committed, { sessionID, to: boundary })
+
+      const after = yield* db.select().from(SessionTable).where(eq(SessionTable.id, sessionID)).get().pipe(Effect.orDie)
+      if (!after) return yield* Effect.die("Session row missing")
+      expect(fromRow(after).outcome).toBe("succeeded")
+      expect(fromRow(after).time.idle).toEqual(DateTime.makeUnsafe(10))
+      expect(fromRow(after).time.busy).toEqual(DateTime.makeUnsafe(30))
     }),
   )
 
