@@ -112,9 +112,7 @@ See [MCP servers, skills, and plugins](/policies#mcp-servers-skills-and-plugins)
 
 ## Hardening template
 
-This template stops agents from using the desktop app's built-in browser and loads only the MCP servers you approve.
-It also stops plugins from npm packages and local paths from loading. Put it in the system configuration file (see
-[Deploy](#deploy)).
+Put this template in the system configuration file (see [Deploy](#deploy)).
 
 ```jsonc title="/etc/opencode/opencode.json"
 {
@@ -128,13 +126,12 @@ It also stops plugins from npm packages and local paths from loading. Put it in 
 }
 ```
 
-| Statement                               | Effect                                                                                                     |
-| --------------------------------------- | ---------------------------------------------------------------------------------------------------------- |
-| `tool.use` `browser:*`                  | Every browser call an agent makes fails. People can still use the browser pane themselves.                 |
-| `mcp.use` deny `*`, then allow `github` | Only the MCP servers you allow load. Replace `github` with your approved server names.                     |
-| `plugin.use` `*`                        | Plugins from npm packages and local paths don't load. Add an `allow` after it for each plugin you approve. |
+- `tool.use` on `browser:*` blocks agents from the desktop app's built-in browser. People can still use the browser
+  themselves.
+- `mcp.use` allows only the MCP servers you name. Replace `github` with your approved server names.
+- `plugin.use` blocks plugins from npm packages and local paths. Add an `allow` after it for each plugin you approve.
 
-To also require a person's approval for every shell command, add these statements:
+To also require a person's approval for every shell command, add these statements.
 
 ```jsonc
 {
@@ -145,17 +142,17 @@ To also require a person's approval for every shell command, add these statement
 }
 ```
 
-- `experimental.permission.save` turns off **Allow always** and ignores approvals people saved before.
+- `experimental.permission.save` turns off **Allow always** and ignores saved approvals.
 - `experimental.tool.auto` makes every shell command ask, even where an agent's rules allow it.
 
 ### Remote access
 
 The background service listens on `127.0.0.1` and requires a password it generates on first start. Remote access is
-off until someone runs `opencode pair --remote` or `opencode service set remote true`, which serves OpenCode on the
-internet through an OpenTunnel address under `opentunnel.xyz`.
+off until someone runs `opencode pair --remote` or `opencode service set remote true`. Either command serves OpenCode on
+the internet through an OpenTunnel address under `opentunnel.xyz`.
 
-No policy turns remote access off. Service settings live in each user's own configuration directory, so users can
-change them. On managed machines:
+No policy turns remote access off. Service settings live in each user's configuration directory, so users can change
+them. On managed machines, run these as each user and block the tunnel domains.
 
 1. Run `opencode service get remote`. If it prints `true`, run `opencode service set remote false`.
 2. Run `opencode service get hostname`. If it prints an address other than `127.0.0.1`, run
@@ -169,14 +166,14 @@ including OpenCode's.
 ### Console workspace
 
 A [Console workspace](/console#policies) can block the browser too. On the workspace's Policies page, add a Tools rule
-for `browser`. Members then see `Blocked by <workspace>'s policy`.
+for `browser`.
 
 Keep the system file as the baseline. Disconnecting a workspace clears its policies (see [Console](/policies#console)),
-while the system file stays in place. To stop people from disconnecting, also deploy
+while the system file stays in place. To allow only your workspace, also deploy
 [Require your Console workspace](#require-your-console-workspace).
 
-The Console rule that limits members to approved MCP servers covers the servers the workspace provides. It doesn't
-reach servers configured on the machine, so keep `mcp.use` in the system file.
+The Console rule that limits members to approved MCP servers covers only the servers the workspace provides. Keep
+`mcp.use` in the system file for servers configured on the machine.
 
 ## Check it works
 
@@ -185,7 +182,6 @@ reach servers configured on the machine, so keep `mcp.use` in the system file.
 - A blocked tool call fails with `Blocked by configuration policy`, or `Blocked by <workspace>'s policy` when the rule
   comes from a Console workspace. To check the browser block, ask an agent in the desktop app to open a web page.
 - Run `opencode debug config` to print every configuration source OpenCode loaded, with its `policies`.
-- Run `opencode service get remote` and confirm it prints `false`.
 
 ## Versions
 
@@ -196,4 +192,4 @@ reach servers configured on the machine, so keep `mcp.use` in the system file.
 | `tool.use` for the built-in browser                                            | 2.4.0    |
 | `experimental.tool.auto`, `experimental.permission.save`                       | 2.4.4    |
 
-Clients older than the listed version don't enforce these statements.
+Older clients ignore these statements.
