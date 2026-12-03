@@ -448,6 +448,14 @@ export const SessionQuestionDockClassic: Component<{
       return
     }
 
+    // Typing starts the custom answer, as typing anywhere starts the chat draft. Numbers and Space still pick.
+    if (event.key.length === 1 && !/^[1-9 ]$/.test(event.key) && customInput) {
+      customInput.focus({ preventScroll: true })
+      customInput.setSelectionRange(customInput.value.length, customInput.value.length)
+
+      return
+    }
+
     const index =
       event.key === " " || enter === "select" ? active : /^[1-9]$/.test(event.key) ? Number(event.key) - 1 : undefined
 
