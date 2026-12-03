@@ -563,11 +563,7 @@ export const { use: useSettings, provider: SettingsProvider } = createSimpleCont
         setSharedSidePanel(value: boolean) {
           setStore("general", "sharedSidePanel", value)
         },
-        // Test fixtures keep the classic dock unless a test opts in.
-        questionComposer: withFallback(
-          () => store.general?.questionComposer,
-          import.meta.env.VITE_OPENCODE_TEST_FIXTURES !== "1",
-        ),
+        questionComposer: withFallback(() => store.general?.questionComposer, true),
         setQuestionComposer(value: boolean) {
           setStore("general", "questionComposer", value)
         },
