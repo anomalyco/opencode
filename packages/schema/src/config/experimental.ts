@@ -5,6 +5,7 @@ import { NonNegativeInt, optional } from "../schema.js"
 import { ConfigFlag } from "./flag.js"
 import { ConfigModel } from "./model.js"
 import { ConfigPolicy } from "./policy.js"
+import { ConfigSandbox } from "./sandbox.js"
 
 export class Info extends Schema.Class<Info>("ConfigExperimental.Info")({
   portable_shell_scanner: Schema.Boolean.pipe(optional).annotate({
@@ -59,6 +60,10 @@ export class Info extends Schema.Class<Info>("ConfigExperimental.Info")({
     }),
   subagent_depth: NonNegativeInt.pipe(optional).annotate({
     description: "Maximum subagent nesting depth. Defaults to 1.",
+  }),
+  sandbox: ConfigSandbox.Info.pipe(optional).annotate({
+    description:
+      "Run shell tool and user shell commands in a disposable MXC sandbox instead of on the host. Defaults to false.",
   }),
   location_idle_timeout: Schema.Union([Schema.DurationFromString, Schema.Literal(false)])
     .pipe(optional)

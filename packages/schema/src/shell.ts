@@ -4,6 +4,7 @@ import { Schema } from "effect"
 import { optional } from "./schema.js"
 import { ephemeral, inventory } from "./event.js"
 import { ascending } from "./identifier.js"
+import { Sandbox } from "./sandbox.js"
 import { NonNegativeInt, statics } from "./schema.js"
 
 const IDSchema = Schema.String.check(Schema.isStartingWith("sh_")).pipe(
@@ -51,6 +52,8 @@ export const Info = Schema.Struct({
   signal: optional(Schema.String),
   // Always present; defaults to an empty object when the creator supplies no metadata.
   metadata: Metadata,
+  // Sandbox backend that ran the command. Absent when it ran on the host.
+  sandbox: optional(Sandbox.Backend),
   time: Time,
 }).annotate({ identifier: "Shell.Info" })
 export interface Info extends Schema.Schema.Type<typeof Info> {}

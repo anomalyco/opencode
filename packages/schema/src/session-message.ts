@@ -10,6 +10,7 @@ import { Attachment, Prompt } from "./prompt.js"
 import { DateTimeUtcFromMillis, PositiveInt, RelativePath, statics } from "./schema.js"
 import { ascending } from "./identifier.js"
 import { Shell as ShellSchema } from "./shell.js"
+import { Sandbox } from "./sandbox.js"
 import { FinishReason } from "./llm.js"
 import { SessionError } from "./session-error.js"
 import { Agent } from "./agent.js"
@@ -127,6 +128,7 @@ export const Shell = Schema.Struct({
   status: ShellSchema.Status,
   exit: Schema.Number.pipe(optional),
   output: ShellSchema.Output.pipe(optional),
+  sandbox: Sandbox.Backend.pipe(optional),
   time: Schema.Struct({
     created: DateTimeUtcFromMillis,
     completed: DateTimeUtcFromMillis.pipe(optional),

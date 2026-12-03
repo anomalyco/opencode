@@ -85,6 +85,46 @@ describe("Config.Entry", () => {
     expect(() => decode({ worktree: { directory: " " } })).toThrow()
     expect(() => decode({ worktree: { directory: false } })).toThrow()
   })
+  test("accepts a disabled sandbox or an MXC sandbox under experimental and rejects unknown backends", () => {
+    const decode = Schema.decodeUnknownSync(Config.Info)
+    const encode = Schema.encodeSync(Config.Info)
+    const microvm = {
+      experimental: {
+        sandbox: {
+          backend: "mxc",
+          enabled: false,
+          containment: "microvm",
+          image: "mcr.microsoft.com/azurelinux/base/core:3.0",
+          mount: "..",
+          shell: "/bin/bash",
+          readonly_paths: ["/etc/resolv.conf"],
+          denied_paths: ["/root"],
+          pass_env: ["PATH"],
+          environment: { CI: "true" },
+          network: {
+            egress: { default: "deny", allow: [{ to: [{ cidr: "10.0.0.0/8" }], ports: [{ port: 443 }] }] },
+            ingress: { default: "deny", host_loopback: "deny" },
+          },
+        },
+      },
+    } as const
+    const processContainer = {
+      experimental: {
+        sandbox: {
+          backend: "mxc",
+          containment: "processcontainer",
+          shell: "C:\\Windows\\System32\\cmd.exe",
+          ui: { disable: false, clipboard: "read", injection: false },
+        },
+      },
+    } as const
+    expect(decode({ experimental: { sandbox: false } }).experimental?.sandbox).toBe(false)
+    expect(encode(decode(microvm))).toEqual(microvm)
+    expect(encode(decode(processContainer))).toEqual(processContainer)
+    expect(() => decode({ experimental: { sandbox: { backend: "other" } } })).toThrow()
+    expect(() => decode({ experimental: { sandbox: { backend: "mxc", containment: "aci" } } })).toThrow()
+    expect(() => decode({ experimental: { sandbox: { backend: "mxc", ui: { clipboard: "some" } } } })).toThrow()
+  })
   test("round-trips canonical provider IDs without changing config keys", () => {
     const input = { providers: { "console-anthropic": { canonical: "anthropic" } } }
     const decoded = Schema.decodeUnknownSync(Config.Info)(input)

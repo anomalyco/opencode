@@ -93,6 +93,8 @@
     "@ai-sdk/openai-compatible": "2.0.41",
     "@anthropic-ai/claude-agent-sdk": "0.3.301",
     "@hona/strobe": "catalog:",
+    "@microsoft/mxc-sdk": "1.1.0",
+    "@microsoft/mxc-sdk-nvx-runtime-win32-x64": "1.1.0",
     "@number0/iroh-darwin-arm64": "1.2.0",
     "@number0/iroh-linux-arm64-gnu": "1.2.0",
     "@number0/iroh-linux-arm64-musl": "1.2.0",
@@ -161,10 +163,18 @@
     "@number0/iroh": "1.2.0"
   },
   "peerDependencies": {
-    "@anthropic-ai/claude-agent-sdk": "0.3.301"
+    "@anthropic-ai/claude-agent-sdk": "0.3.301",
+    "@microsoft/mxc-sdk": "1.1.0",
+    "@microsoft/mxc-sdk-nvx-runtime-win32-x64": "1.1.0"
   },
   "peerDependenciesMeta": {
     "@anthropic-ai/claude-agent-sdk": {
+      "optional": true
+    },
+    "@microsoft/mxc-sdk": {
+      "optional": true
+    },
+    "@microsoft/mxc-sdk-nvx-runtime-win32-x64": {
       "optional": true
     }
   }

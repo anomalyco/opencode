@@ -20211,6 +20211,17 @@
                 "minimum": 0,
                 "maximum": 9007199254740991
               },
+              "sandbox": {
+                "anyOf": [
+                  {
+                    "type": "boolean",
+                    "enum": [false]
+                  },
+                  {
+                    "$ref": "#/components/schemas/Config.Sandbox.MxcEncoded"
+                  }
+                ]
+              },
               "location_idle_timeout": {
                 "anyOf": [
                   {
@@ -20769,6 +20780,171 @@
           }
         },
         "required": ["path"],
+        "additionalProperties": false
+      },
+      "Config.Sandbox.MxcEncoded": {
+        "type": "object",
+        "properties": {
+          "backend": {
+            "type": "string",
+            "enum": ["mxc"],
+            "description": "Sandbox backend. Only MXC is supported"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "containment": {
+            "type": "string",
+            "enum": ["microvm", "processcontainer"]
+          },
+          "shell": {
+            "type": "string"
+          },
+          "pass_env": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "environment": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            }
+          },
+          "image": {
+            "type": "string"
+          },
+          "mount": {
+            "type": "string"
+          },
+          "readonly_paths": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "denied_paths": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "network": {
+            "type": "object",
+            "properties": {
+              "egress": {
+                "type": "object",
+                "properties": {
+                  "default": {
+                    "type": "string",
+                    "enum": ["allow", "deny"]
+                  },
+                  "allow": {
+                    "type": "array",
+                    "items": {
+                      "$ref": "#/components/schemas/Config.Sandbox.NetworkRuleEncoded"
+                    }
+                  },
+                  "deny": {
+                    "type": "array",
+                    "items": {
+                      "$ref": "#/components/schemas/Config.Sandbox.NetworkRuleEncoded"
+                    }
+                  }
+                },
+                "additionalProperties": false
+              },
+              "ingress": {
+                "type": "object",
+                "properties": {
+                  "default": {
+                    "type": "string",
+                    "enum": ["allow", "deny"]
+                  },
+                  "host_loopback": {
+                    "type": "string",
+                    "enum": ["allow", "deny"]
+                  }
+                },
+                "additionalProperties": false
+              }
+            },
+            "additionalProperties": false
+          },
+          "ui": {
+            "type": "object",
+            "properties": {
+              "disable": {
+                "type": "boolean"
+              },
+              "clipboard": {
+                "type": "string",
+                "enum": ["none", "read", "write", "all"]
+              },
+              "injection": {
+                "type": "boolean"
+              }
+            },
+            "additionalProperties": false
+          }
+        },
+        "required": ["backend"],
+        "additionalProperties": false
+      },
+      "Config.Sandbox.NetworkPeerEncoded": {
+        "type": "object",
+        "properties": {
+          "cidr": {
+            "type": "string",
+            "description": "CIDR block of the peer, for example 10.0.0.0/8"
+          },
+          "except": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "required": ["cidr"],
+        "additionalProperties": false
+      },
+      "Config.Sandbox.NetworkPortEncoded": {
+        "type": "object",
+        "properties": {
+          "port": {
+            "type": "integer",
+            "maximum": 9007199254740991,
+            "exclusiveMinimum": 0
+          },
+          "end_port": {
+            "type": "integer",
+            "maximum": 9007199254740991,
+            "exclusiveMinimum": 0
+          },
+          "protocol": {
+            "type": "string",
+            "enum": ["tcp", "udp", "icmp", "any"]
+          }
+        },
+        "additionalProperties": false
+      },
+      "Config.Sandbox.NetworkRuleEncoded": {
+        "type": "object",
+        "properties": {
+          "to": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Config.Sandbox.NetworkPeerEncoded"
+            }
+          },
+          "ports": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Config.Sandbox.NetworkPortEncoded"
+            }
+          }
+        },
         "additionalProperties": false
       },
       "Config.WarmingEncoded": {
@@ -26622,6 +26798,10 @@
         "required": ["_tag", "type", "message"],
         "additionalProperties": false
       },
+      "Sandbox.Backend": {
+        "type": "string",
+        "enum": ["mxc"]
+      },
       "ServerInfo": {
         "type": "object",
         "properties": {
@@ -27942,6 +28122,9 @@
             },
             "required": ["output", "cursor", "size", "truncated"],
             "additionalProperties": false
+          },
+          "sandbox": {
+            "$ref": "#/components/schemas/Sandbox.Backend"
           }
         },
         "required": ["id", "time", "type", "shellID", "command", "status"],
@@ -28821,6 +29004,9 @@
           },
           "metadata": {
             "type": "object"
+          },
+          "sandbox": {
+            "$ref": "#/components/schemas/Sandbox.Backend"
           },
           "time": {
             "type": "object",
