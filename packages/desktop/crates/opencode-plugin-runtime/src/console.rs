@@ -27,8 +27,27 @@ thread_local! {
     static VERSION: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
+const MAX_MESSAGE_BYTES: usize = 16 * 1024;
+const TRUNCATED_SUFFIX: &str = "
+… (truncated)";
+
+fn cap_message(message: &str) -> std::borrow::Cow<'_, str> {
+    if message.len() <= MAX_MESSAGE_BYTES {
+        return std::borrow::Cow::Borrowed(message);
+    }
+    let mut end = MAX_MESSAGE_BYTES;
+    while end > 0 && !message.is_char_boundary(end) {
+        end -= 1;
+    }
+    let mut capped = String::with_capacity(end + TRUNCATED_SUFFIX.len());
+    capped.push_str(&message[..end]);
+    capped.push_str(TRUNCATED_SUFFIX);
+    std::borrow::Cow::Owned(capped)
+}
+
 /// Adds a line from plugin `plugin`; a repeat of the last line counts up.
 pub fn push(plugin: &str, level: LogLevel, message: &str) {
+    let message = cap_message(message);
     if level != LogLevel::Info {
         crate::tasks::log(format!("plugin {plugin}: {message}"));
     }
@@ -36,7 +55,7 @@ pub fn push(plugin: &str, level: LogLevel, message: &str) {
         if let Some(last) = lines.back_mut()
             && last.plugin == plugin
             && last.level == level
-            && last.message == message
+            && last.message == message.as_ref()
         {
             last.count += 1;
             return;
@@ -44,11 +63,12 @@ pub fn push(plugin: &str, level: LogLevel, message: &str) {
         if lines.len() == 500 {
             lines.pop_front();
         }
+        let at = location(&message);
         lines.push_back(Line {
             plugin: plugin.to_owned(),
             level,
-            message: message.to_owned(),
-            at: location(message),
+            message: message.into_owned(),
+            at,
             count: 1,
         });
     });
@@ -82,6 +102,29 @@ pub fn version() -> u64 {
 pub fn clear() {
     LINES.with_borrow_mut(VecDeque::clear);
     VERSION.set(VERSION.get() + 1);
+}
+
+/// Returns all buffered lines emitted by `plugin`, oldest first.
+pub fn lines_for(plugin: &str) -> Vec<Line> {
+    LINES.with_borrow(|lines| {
+        lines
+            .iter()
+            .filter(|l| l.plugin == plugin)
+            .cloned()
+            .collect()
+    })
+}
+
+/// Removes all buffered lines emitted by `plugin`.
+pub fn clear_for(plugin: &str) {
+    let removed = LINES.with_borrow_mut(|lines| {
+        let before = lines.len();
+        lines.retain(|l| l.plugin != plugin);
+        lines.len() != before
+    });
+    if removed {
+        VERSION.set(VERSION.get() + 1);
+    }
 }
 
 /// The first `name.js:line` or `name.ts:line` in a message.

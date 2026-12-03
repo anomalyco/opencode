@@ -140,15 +140,21 @@ impl Plugin {
         self.life.script()
     }
 
-    /// Live VM heap usage in bytes across this plugin's window half and app half (`0` when neither
-    /// half has a running script).
-    pub fn memory_bytes(&self) -> usize {
+    /// Live VM heap usage in bytes split as `(window_half, app_half)`.
+    pub fn memory_bytes_split(&self) -> (usize, usize) {
         let window = self.script().map_or(0, Script::memory);
         let app: usize = runtime::app_half::each(|a| {
             (&*a.half.id == self.manifest.id.as_str()).then(|| a.script.memory())
         })
         .into_iter()
         .sum();
+        (window, app)
+    }
+
+    /// Live VM heap usage in bytes across this plugin's window half and app half (`0` when neither
+    /// half has a running script).
+    pub fn memory_bytes(&self) -> usize {
+        let (window, app) = self.memory_bytes_split();
         window + app
     }
 

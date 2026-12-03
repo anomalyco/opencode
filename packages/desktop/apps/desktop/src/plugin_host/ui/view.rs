@@ -52,11 +52,31 @@ fn controls(p: &Pal, lp: &Plugin) -> El {
         let id = id.clone();
         crate::settings::switch(p, &format!("plugin-switch-{id}"), lp.life.listed()).on_press_tx(move |app: &mut App, tx: &mut Tx| toggle(app, &id, tx))
     });
+    let inspect = {
+        let id = id.clone();
+        let label = opencode_i18n::t!("rune.plugins.inspect");
+        row()
+            .key(format!("plugin-inspect-{id}"))
+            .role("button")
+            .label(label)
+            .h(28.0)
+            .px(10.0)
+            .center()
+            .radius(6.0)
+            .border(0.5, p.border)
+            .hover(p.hover)
+            .press(p.pressed)
+            .on_press_tx(move |app: &mut App, tx: &mut Tx| {
+                super::inspector::open(app, id.clone(), tx);
+            })
+            .child(text(label).font(UI_MED).color(p.text))
+    };
     let reload = matches!(lp.life, Life::Running(_) | Life::Errored { .. } | Life::Dormant).then(|| {
+        let label = opencode_i18n::t!("rune.plugins.reload");
         row()
             .key(format!("plugin-reload-{id}"))
             .role("button")
-            .label("Reload")
+            .label(label)
             .h(28.0)
             .px(10.0)
             .center()
@@ -74,9 +94,9 @@ fn controls(p: &Pal, lp: &Plugin) -> El {
                     reload(app, i, None);
                 }
             })
-            .child(text("Reload").font(UI_MED).color(p.text))
+            .child(text(label).font(UI_MED).color(p.text))
     });
-    row().gap(12.0).center_y().children(reload).children(toggle)
+    row().gap(8.0).center_y().child(inspect).children(reload).children(toggle)
 }
 
 /// The settings rows plugin `i` registered, under its name.

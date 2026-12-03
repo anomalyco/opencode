@@ -1,6 +1,6 @@
 //! Desktop Studio console adapter over `opencode_plugin_runtime::console`.
 
-pub use opencode_plugin_runtime::console::{clear, eval_here, push, reloaded, version};
+pub use opencode_plugin_runtime::console::{Line, clear, clear_for, eval_here, lines_for, push, reloaded, version};
 
 use rune_psychoscript::Data;
 
