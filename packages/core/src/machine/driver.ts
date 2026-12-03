@@ -755,7 +755,16 @@ export const make = (id: Environment.ID): Interface => {
   const call = <A, E extends NotFound | WrongKind = never>(path: string, request: Call) =>
     Effect.suspend(() => {
       const current = link()
-      if (!current) return Effect.fail(new Failed({ path, cause: notSent() }))
+      if (!current) {
+        const cause = notSent()
+        return Effect.fail(
+          new Failed({
+            path,
+            cause,
+            ...(cause.offline._tag === "Disconnected" ? { transient: true } : {}),
+          }),
+        )
+      }
       if (
         request.call === "read" &&
         request.range !== undefined &&
@@ -781,7 +790,7 @@ export const make = (id: Environment.ID): Interface => {
       current.send({ type: "fs", req: callID, ...request })
       return Deferred.await(reply).pipe(
         Effect.ensuring(Effect.sync(() => current.calls.delete(callID))),
-        Effect.mapError((cause) => new Failed({ path, cause })),
+        Effect.mapError((cause) => new Failed({ path, cause, transient: true })),
       )
     }).pipe(
       Effect.flatMap((reply): Effect.Effect<A, E | Failed> => {

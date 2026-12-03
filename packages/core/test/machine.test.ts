@@ -129,13 +129,19 @@ describe("machine driver", () => {
 
   it.effect("fails at once with NotSent when there is no connection", () =>
     Effect.gen(function* () {
-      const environment = Machine.make(Environment.ID.make("gpu")).environment
+      const machine = Machine.make(Environment.ID.make("gpu"))
+      const environment = machine.environment
       const spawn = yield* environment.spawner.spawn(command).pipe(Effect.flip)
       expect(cause(spawn)).toBeInstanceOf(Machine.NotSent)
       expect(spawn.message).toContain("gpu is offline, command not sent")
       const read = yield* environment.files.read("/work/file").pipe(Effect.flip)
       expect(read).toBeInstanceOf(Environment.Failed)
       expect(read._tag === "Environment.Failed" && read.cause).toBeInstanceOf(Machine.NotSent)
+      expect(read._tag === "Environment.Failed" && read.transient).toBe(true)
+
+      machine.refuse({ type: "protocol-error" })
+      const refused = yield* environment.files.read("/work/file").pipe(Effect.flip)
+      expect(refused._tag === "Environment.Failed" && refused.transient).toBeUndefined()
     }),
   )
 
@@ -542,6 +548,7 @@ describe("machine driver", () => {
       const error = yield* Fiber.join(read).pipe(Effect.flip)
       expect(error).toBeInstanceOf(Environment.Failed)
       expect(error._tag === "Environment.Failed" && error.cause).toBeInstanceOf(Machine.Unknown)
+      expect(error._tag === "Environment.Failed" && error.transient).toBe(true)
     }),
   )
 

@@ -1649,4 +1649,57 @@ describe("Shell worker-owned remote output files", () => {
       }).pipe(Effect.provide(shellLayer()))
     }),
   )
+
+  it.live("preserves un-flushed knownSize on local file stores and binds local capture to localFiles", () =>
+    Effect.gen(function* () {
+      const memory = Environment.makeFiles(makeMemoryDriver())
+      yield* memory.write("/partial.out", new TextEncoder().encode("0123"))
+
+      const localStore = ShellCapture.createFileStore({
+        files: memory,
+        storagePath: "/partial.out",
+        retry: false,
+        knownSize: () => 10,
+        newlines: () => undefined,
+        writeError: () => undefined,
+      })
+      const localSlice = yield* localStore.slice(0, 10)
+      expect(localSlice.bytes.toString("utf8")).toBe("0123")
+      expect(localSlice.size).toBe(10)
+
+      const remoteStore = ShellCapture.createFileStore({
+        files: memory,
+        storagePath: "/partial.out",
+        retry: true,
+        knownSize: () => 10,
+        newlines: () => undefined,
+        writeError: () => undefined,
+      })
+      const remoteSlice = yield* remoteStore.slice(0, 10)
+      expect(remoteSlice.bytes.toString("utf8")).toBe("0123")
+      expect(remoteSlice.size).toBe(4)
+
+      const tmp = yield* tmpdirScoped()
+      const storagePath = path.join(tmp.path, "sh_local.out")
+      const mismatchedLocal = Environment.make(Environment.localID, makeMemoryDriver(), { local: true })
+      const context = yield* Effect.context()
+      const capture = yield* ShellCapture.createCapture(
+        mismatchedLocal,
+        storagePath,
+        (eff) => Effect.runForkWith(context)(eff),
+        () => {},
+      )
+      yield* capture.write(new TextEncoder().encode("host-disk\n"))
+      yield* capture.finish()
+      yield* capture.dispose()
+
+      const sliced = yield* capture.slice(0, 64)
+      expect(sliced.bytes.toString("utf8")).toBe("host-disk\n")
+      expect(sliced.size).toBe(10)
+      expect((yield* mismatchedLocal.files.stat(storagePath).pipe(Effect.flip))._tag).toBe("Environment.NotFound")
+
+      yield* capture.removeFile()
+      expect((yield* Environment.localFiles.stat(storagePath).pipe(Effect.flip))._tag).toBe("Environment.NotFound")
+    }),
+  )
 })
