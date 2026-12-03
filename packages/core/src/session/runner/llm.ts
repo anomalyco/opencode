@@ -219,7 +219,7 @@ const layer = Layer.effect(
       while (true) {
         const next = yield* advanceToStep()
         if (next._tag !== "Ready") return next
-        const continuing = yield* runStep(next.context, step, input.interruption)
+        const continuing = yield* runStep(next.context, step, input.interruption, input.stopReason)
         step++
         at = continuing ? { _tag: "Continue", step } : { _tag: "BetweenTurns" }
         entering = false
@@ -240,6 +240,7 @@ const layer = Layer.effect(
       first: SessionContext.Loaded,
       step: number,
       interruption: DrainInput["interruption"],
+      stopReason: DrainInput["stopReason"],
     ) {
       const sessionID = first.session.id
       let assistantMessageID = SessionMessage.ID.create()
@@ -304,6 +305,7 @@ const layer = Layer.effect(
           .attempt({
             isLocationClosed: lifecycle.isClosed,
             interruption,
+            stopReason,
             handoffPrepared: pty.handoffPrepared,
             sessionID,
             assistantMessageID,

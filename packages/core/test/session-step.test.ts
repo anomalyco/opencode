@@ -414,6 +414,84 @@ for (const reason of ["shutdown", undefined] as const)
       }),
   )
 
+// A decline the step raises on its own, with nothing interrupting it, must settle as the user's stop rather than teardown.
+const declineOneTool = (how: { locationClosed: boolean }) =>
+  Effect.gen(function* () {
+    const db = (yield* Database.Service).db
+    const llm = yield* TestLLM.Test
+    const sessionID = Session.ID.create()
+    const assistantMessageID = SessionMessage.ID.create()
+    const steps = yield* SessionStep.make.pipe(
+      Effect.provide(
+        Layer.mock(Snapshot.Service)({
+          capture: () => Effect.succeed(undefined),
+          files: () => Effect.succeed([]),
+        }),
+      ),
+    )
+    yield* db
+      .insert(ProjectTable)
+      .values({ id: Project.ID.global, worktree: AbsolutePath.make("/project"), sandboxes: [] })
+      .onConflictDoNothing()
+      .run()
+    yield* db
+      .insert(SessionTable)
+      .values({ id: sessionID, project_id: Project.ID.global, slug: "step", directory: "/project", version: "test" })
+      .run()
+    const model = SessionRunnerModel.resolved(
+      LanguageModel.make({ id: "test-model", provider: "test", route: OpenAIChat.route }),
+      {
+        capabilities: { tools: true, input: ["text"], output: ["text"] },
+        limit: { context: 100_000, output: 1_000 },
+        cost: [],
+      },
+    )
+    yield* llm.push(
+      TestLLM.complete(
+        { reason: "tool-calls", usage: { inputTokens: 1, outputTokens: 1 } },
+        StreamEvent.toolCall({ id: "call-declined", name: "test", input: {} }),
+      ),
+    )
+    const stops: string[] = []
+    const exit = yield* steps
+      .attempt({
+        isLocationClosed: () => how.locationClosed,
+        interruption: () => undefined,
+        stopReason: (reason) => Effect.sync(() => void stops.push(reason)),
+        sessionID,
+        assistantMessageID,
+        agent: Agent.defaultID,
+        model,
+        prepared: {
+          retry: () => Effect.void,
+          request: ai.request({ model: model.model, prompt: "Run a tool" }),
+          options: {},
+          executeTool: () => Effect.fail(new Permission.DeclinedError()),
+        },
+        retry: () => Effect.succeed({ retry: false }),
+        recoverContinuation: true,
+        recoverOverflow: Effect.succeed(false),
+      })
+      .pipe(Effect.exit)
+    return { exit, stops }
+  })
+
+it.live("records a decline as the user's stop before interrupting the step", () =>
+  Effect.gen(function* () {
+    const { exit, stops } = yield* declineOneTool({ locationClosed: false })
+    expect(Exit.hasInterrupts(exit)).toBe(true)
+    expect(stops).toEqual(["user"])
+  }),
+)
+
+it.live("does not record a user stop for a decline caused by a Location shutting down", () =>
+  Effect.gen(function* () {
+    const { exit, stops } = yield* declineOneTool({ locationClosed: true })
+    expect(Exit.isSuccess(exit)).toBe(true)
+    expect(stops).toEqual([])
+  }),
+)
+
 it.live("leaves an interrupted step as a crash would while the server hands its daemon over", () =>
   Effect.gen(function* () {
     const { exit, data, requests } = yield* stopTwoTools({
