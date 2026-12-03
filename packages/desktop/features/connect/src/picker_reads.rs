@@ -700,7 +700,12 @@ pub(crate) fn apply(host: &mut dyn ConnectHost, reply: PickerReadReply, tx: &mut
         host.picker_reads_mut().catalog_mut(list),
         CatalogEvent::Reply { dir: slot, attempt: generation, read, value, client_error },
     );
-    let landed = effects.iter().any(|e| matches!(e, CatalogEffect::Changed));
+    let landed = match &effects {
+        Effects::None => false,
+        Effects::One(e) => matches!(e, CatalogEffect::Changed),
+        Effects::Two(a, b) => matches!(a, CatalogEffect::Changed) || matches!(b, CatalogEffect::Changed),
+        Effects::Many(v) => v.iter().any(|e| matches!(e, CatalogEffect::Changed)),
+    };
     let mut catalog_updated = false;
     if landed && let Some((list_val, canon)) = catalog_sync {
         sync_catalogs_slot(host, list, slot, &list_val);
