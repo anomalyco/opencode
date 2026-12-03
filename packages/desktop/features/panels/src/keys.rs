@@ -250,11 +250,13 @@ pub fn panels_key(host: &mut dyn PanelsHost, ev: &KeyEvent, tx: &mut Tx) -> bool
             reg.pane_active(pane, stored)
         });
         if let Some(nt) = shown_new_tab(host, &sid, pane, pane_act.as_deref()).cloned() {
-            tx.instant();
             release_pane_width_hold(host, pane);
             dismiss_side_new_tab(host, &nt.id);
             if !side_open(host) {
+                tx.animated();
                 host.side_mut().close_guard.step(CloseTabGuardEvent::Emptied);
+            } else {
+                tx.instant();
             }
             return true;
         }

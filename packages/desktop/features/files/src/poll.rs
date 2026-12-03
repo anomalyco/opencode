@@ -41,7 +41,6 @@ pub fn poll_files(host: &mut dyn FilesHost, tx: &mut Tx) -> bool {
         && let Some(ws) = host.files_mut().sessions.get_mut(&session_id)
         && ws.search.answered(&query, found)
     {
-        tx.instant();
         changed = true;
     }
     // A picture's size is known once it decodes: its stage lays out again.
@@ -359,7 +358,6 @@ fn land_read(host: &mut dyn FilesHost, landed: content::Landed, tx: &mut Tx) -> 
         );
         return false;
     }
-    tx.instant();
     let swap = rune::time::Instant::now();
     let failed_msg = match &body {
         content::Body::Failed(wire) => {

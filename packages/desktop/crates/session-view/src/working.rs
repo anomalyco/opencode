@@ -457,6 +457,8 @@ pub const H: f32 = 24.0;
 pub const LANE: f32 = LANE_PAD + H;
 /// The status line's height (`--line-height-compact`).
 pub const LINE: f32 = 16.0;
+/// Room remaining below the 16 pt status line inside `LANE` (36 - 11 - 16 = 9 pt).
+pub const LANE_TEXT_BOTTOM: f32 = LANE - LANE_TEXT_TOP - LINE;
 /// The lane's row (`timeline-status-lane`: flex, centred, 8 apart): the status line and what
 /// sits beside it, the background hint's 24 pt button centred on the line and reaching 4 past it.
 pub const ROW_TOP: f32 = LANE_TEXT_TOP - (H - LINE) / 2.0;

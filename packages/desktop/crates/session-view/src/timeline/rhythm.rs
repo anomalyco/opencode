@@ -296,7 +296,10 @@ pub(super) fn space_at(t: &Transcript, out: &mut [RowSpec], at: std::ops::Range<
         let prompt = matches!(out[i].content, RowContent::User { .. } | RowContent::Pending { .. } | RowContent::UserImages { .. });
         let after_active_tail = matches!(out[up].content, RowContent::TurnTail { .. });
         match top_of(&mut out[i].content) {
-            Some(room) if prompt && after_active_tail => *room = 0.0,
+            // Keep TurnTail's own height untouched when a Pending steer lands under it, while
+            // giving the steer full `L` (32 pt) clearance below the status text (matching `Used N
+            // tools` -> steer so replacing Thinking with a tool row causes 0 pt vertical shift).
+            Some(room) if prompt && after_active_tail => *room = (L - crate::working::LANE_TEXT_BOTTOM).max(0.0).round(),
             Some(room) if prompt => out[up].under = std::mem::take(room).round(),
             Some(room) => *room = room.round(),
             None => {}
@@ -316,9 +319,11 @@ pub(super) fn top_of(row: &mut RowContent) -> Option<&mut f32> {
     }
 }
 
-/// Extra bottom tail room past the 36 pt Working lane: constant `0.0` everywhere so the
-/// active tail lane never shrinks backwards by `L - S` when the first assistant line arrives
-/// (the prompt bubble's own `meta-room` already gives `Working` full `L` clearance below it).
-pub(super) fn tail_extra(_t: &Transcript, _rows: &[RowSpec]) -> f32 {
-    0.0
+/// Extra top room inside the active `TurnTail` lane so `Working` / `Thinking` / `Waiting`
+/// follows the same vertical rhythm as every other assistant activity row (`L` 32 pt below a
+/// user prompt, `M` 20 pt below prose or activity) instead of crowding at `LANE_TEXT_TOP` (11 pt).
+pub(super) fn tail_extra(t: &Transcript, rows: &[RowSpec]) -> f32 {
+    let Some(prev) = rows.iter().rev().find_map(|r| edges_of(t, &r.content)) else { return 0.0 };
+    let tail = Edges { assistant_part: true, ..edges(Who::Agent, Item::Line, crate::working::LANE_TEXT_TOP) };
+    (gap(prev, tail) - prev.bottom - tail.top).max(0.0).round()
 }

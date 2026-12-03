@@ -598,8 +598,9 @@ pub fn close_side_tab(host: &mut dyn PanelsHost, key: &str, tx: &mut Tx) {
         side.focus.blur();
     }
     if strip_empty && !side_new && side_stored_open(host) {
-        // The side region slides shut on its spring; a side tab it closed stays on screen
-        // until it lands.
+        // The side region slides shut on its spring; restore animation in case the closing tab's
+        // provider requested `tx.instant()`, and keep the closed tab on screen until it lands.
+        tx.animated();
         let at = host.clock();
         let shared = host.shared_side_panel();
         let effects = {
