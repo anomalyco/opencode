@@ -2,7 +2,8 @@ import { describe, expect, test } from "bun:test"
 import { Effect, Layer } from "effect"
 import { ai, AI, AIError, Generation, LanguageModel, StreamEvent, Media, RawEvent } from "@opencode/ai/effect"
 import { Speech, SpeechEvent } from "@opencode/ai/experimental"
-import { ModelHost, Route, Protocol, RequestExecutor, WebSocketTransport } from "@opencode/ai/route"
+import { Route, Protocol, RequestExecutor, WebSocketTransport } from "@opencode/ai/route"
+import { ModelHost } from "@opencode/ai/internal"
 import {
   Alibaba,
   AssemblyAI,
@@ -41,13 +42,15 @@ import { TestLLM } from "@opencode/ai/testing"
 describe("public exports", () => {
   test("modality, provider, and protocol entrypoints load first in a fresh process", async () => {
     const results = await Promise.all(
-      ["image", "video", "speech", "transcription", "providers", "protocols", "internal", "internal/protocols"].map(async (entry) => {
-        const child = Bun.spawn(
-          [process.execPath, "-e", `await import(${JSON.stringify(`${import.meta.dir}/../src/${entry}.ts`)})`],
-          { stderr: "pipe" },
-        )
-        return { entry, exitCode: await child.exited, stderr: await new Response(child.stderr).text() }
-      }),
+      ["image", "video", "speech", "transcription", "providers", "protocols", "internal", "internal/protocols"].map(
+        async (entry) => {
+          const child = Bun.spawn(
+            [process.execPath, "-e", `await import(${JSON.stringify(`${import.meta.dir}/../src/${entry}.ts`)})`],
+            { stderr: "pipe" },
+          )
+          return { entry, exitCode: await child.exited, stderr: await new Response(child.stderr).text() }
+        },
+      ),
     )
     expect(results.filter((result) => result.exitCode !== 0)).toEqual([])
   })
@@ -109,7 +112,6 @@ describe("public exports", () => {
     expect(Route.make).toBeFunction()
     expect(Protocol.make).toBeFunction()
     expect(WebSocketTransport.makeDirect).toBeFunction()
-    expect(ModelHost.diagnosticID).toBeFunction()
   })
 
   test("internal entrypoints expose what other workspace packages use", async () => {
@@ -117,6 +119,7 @@ describe("public exports", () => {
     const protocols = await import("@opencode/ai/internal/protocols")
     expect(internal.RequestExecutor).toBe(RequestExecutor)
     expect(internal.WebSocketTransport).toBe(WebSocketTransport)
+    expect(internal.ModelHost.diagnosticID).toBeFunction()
     expect(protocols.OpenAIChat).toBe(OpenAIChat)
     expect(protocols.OpenAIResponses).toBe(OpenAIResponses)
     expect(protocols.AnthropicMessages).toBe(AnthropicMessages)

@@ -9,6 +9,7 @@ export {
   emptyInputJsonSchema,
   mergeTransport,
 } from "./route/index.js"
+export { ModelHost } from "./model-host.js"
 export type {
   AnyRoute,
   ChannelCheckpoint,
