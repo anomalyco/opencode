@@ -1665,6 +1665,14 @@
     align-items: center;
   }
 
+  /* The resource list scrolls within 240px, or less when the header and footer leave less room, so every resource can be reviewed. */
+  [data-slot="permission-row"][data-variant="patterns"] {
+    grid-template-rows: minmax(0, 1fr);
+    align-items: stretch;
+    flex: 0 1 auto;
+    min-height: 0;
+  }
+
   [data-slot="permission-icon"] {
     display: inline-flex;
     align-items: center;
@@ -1737,6 +1745,7 @@
     padding: 1px 0 8px;
     flex: 1;
     min-height: 0;
+    max-height: 240px;
     overflow-y: auto;
     scrollbar-width: none;
     -ms-overflow-style: none;
