@@ -206,6 +206,31 @@ describe("SessionExecution lifecycle", () => {
     }),
   )
 
+  it.effect("a drain that stops itself for the user (a declined tool call) releases the claim", () =>
+    Effect.gen(function* () {
+      const database = yield* Database.Service
+      const sessionID = Session.ID.make("ses_claim_declined")
+      yield* seedSessions(database, [sessionID])
+
+      const drained: Session.ID[] = []
+      const context = yield* buildExecution(yield* Scope.fork(yield* Effect.scope), (input) =>
+        Effect.sync(() => void drained.push(input.sessionID)).pipe(
+          Effect.andThen(input.stopReason?.("user") ?? Effect.void),
+          Effect.andThen(Effect.interrupt),
+        ),
+      )
+      const execution = Context.get(context, SessionExecution.Service)
+      yield* execution.resume(sessionID).pipe(Effect.exit)
+      yield* execution.awaitIdle(sessionID)
+      expect((yield* claims(database))[sessionID]).toBe(false)
+
+      // Nothing is left for the next server start to resume.
+      yield* Context.get(context, SessionRestart.Service).resumeSuspendedSessions
+      yield* execution.awaitIdle(sessionID)
+      expect(drained).toEqual([sessionID])
+    }),
+  )
+
   it.effect("tells the drain once the user stopped it", () =>
     Effect.gen(function* () {
       const database = yield* Database.Service

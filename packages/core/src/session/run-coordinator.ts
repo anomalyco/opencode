@@ -28,6 +28,11 @@ export interface Coordinator<Key, E, Reason = never> {
   readonly interrupt: (key: Key, reason?: Reason) => Effect.Effect<boolean>
   /** Why the key's execution is being stopped, once `interrupt` stopped it; undefined for teardown or when running. */
   readonly interruption: (key: Key) => Reason | undefined
+  /**
+   * Records why the running execution is about to stop itself (e.g. the user declined a tool call), so its
+   * settled hook sees that reason instead of treating the self-interruption as teardown. Keeps an earlier reason.
+   */
+  readonly stopReason: (key: Key, reason: Reason) => Effect.Effect<void>
   /** Resolves once no execution is active for the key. Returns immediately when already idle and never starts work. */
   readonly awaitIdle: (key: Key) => Effect.Effect<void>
 }
@@ -185,6 +190,13 @@ export const make = <Key, E, Reason = never>(options: {
 
     const interruption = (key: Key) => executions.get(key)?.interruptionReason
 
+    const stopReason = (key: Key, reason: Reason) =>
+      Effect.sync(() => {
+        const execution = executions.get(key)
+        if (execution?.owner === undefined || execution.interruptionReason !== undefined) return
+        execution.interruptionReason = reason
+      })
+
     const draining = Effect.sync(
       () =>
         new Set(
@@ -202,6 +214,7 @@ export const make = <Key, E, Reason = never>(options: {
       wake,
       interrupt,
       interruption,
+      stopReason,
       awaitIdle,
     }
   })

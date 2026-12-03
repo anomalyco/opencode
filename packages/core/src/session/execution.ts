@@ -108,6 +108,7 @@ export const layer = Layer.effect(
     })
     // Why a Session's execution is being interrupted, read from the coordinator once it exists.
     let interruption: (sessionID: SessionSchema.ID) => InterruptReason | undefined = () => undefined
+    let stopReason: (sessionID: SessionSchema.ID, reason: InterruptReason) => Effect.Effect<void> = () => Effect.void
     const drain = Effect.fnUntraced(function* (
       sessionID: SessionSchema.ID,
       at: SessionRunner.Position,
@@ -121,6 +122,7 @@ export const layer = Layer.effect(
           at,
           promotable,
           interruption: () => interruption(sessionID),
+          stopReason: (reason) => stopReason(sessionID, reason),
         }),
       ).pipe(
         Effect.provideServiceEffect(CodeModeJob.Current, background),
@@ -182,6 +184,7 @@ export const layer = Layer.effect(
     holder.coordinator = coordinator
 
     interruption = coordinator.interruption
+    stopReason = coordinator.stopReason
     return Service.of({
       active: coordinator.active,
       isActive: coordinator.isActive,
