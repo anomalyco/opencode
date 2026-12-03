@@ -596,6 +596,34 @@ describe("SessionProjector", () => {
     }),
   )
 
+  it.effect("completes an assistant left open by a stop during a retry backoff", () =>
+    Effect.gen(function* () {
+      const db = yield* seedSession()
+      const bus = yield* Bus.Service
+      const assistantMessageID = SessionMessage.ID.make("msg_retry_stopped")
+      yield* bus.publish(SessionEvent.Step.Started, { sessionID, assistantMessageID, agent: build, model, started: 0 })
+      yield* bus.publish(SessionEvent.RetryScheduled, {
+        sessionID,
+        assistantMessageID,
+        attempt: 2,
+        at: 2_000,
+        error: { type: "provider.transport", message: "Disconnected" },
+      })
+      yield* bus.publish(SessionEvent.Execution.Interrupted, { sessionID, reason: "user" })
+
+      const row = yield* db
+        .select()
+        .from(SessionMessageTable)
+        .where(eq(SessionMessageTable.id, assistantMessageID))
+        .get()
+        .pipe(Effect.orDie)
+      const message = Schema.decodeUnknownSync(SessionMessage.Info)({ ...row?.data, id: row?.id, type: row?.type })
+      expect(message).toMatchObject({ finish: "error", error: { type: "aborted" } })
+      expect(message).not.toHaveProperty("retry")
+      expect(message.type === "assistant" && message.time.completed).toBeTruthy()
+    }),
+  )
+
   it.effect("does not infer restart continuation from lifecycle history", () =>
     Effect.gen(function* () {
       const db = yield* seedSession()

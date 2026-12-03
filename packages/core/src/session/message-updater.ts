@@ -67,8 +67,24 @@ export function update(adapter: Adapter, event: SessionEvent.DurableEvent) {
     )
   })
 
+  // A terminal without a step terminal, such as a stop during a retry backoff or before a resumed step starts,
+  // would otherwise leave the current assistant open in an idle session.
+  const completeCurrentAssistant = Effect.gen(function* () {
+    const assistant = yield* adapter.getCurrentAssistant()
+    if (!assistant) return
+    yield* adapter.updateAssistant(
+      produce(assistant, (draft) => {
+        draft.retry = undefined
+        draft.time.completed = created
+        if (draft.finish !== undefined) return
+        draft.finish = "error"
+        draft.error ??= { type: "aborted", message: "Step interrupted" }
+      }),
+    )
+  })
+
   const idle = (outcome: SessionMessage.Idle["outcome"], error?: SessionMessage.Idle["error"]) =>
-    clearCurrentRetry.pipe(
+    completeCurrentAssistant.pipe(
       Effect.andThen(
         adapter.appendMessage(
           SessionMessage.Idle.make({
