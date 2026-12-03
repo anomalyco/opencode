@@ -364,6 +364,9 @@ export const create = (
       const calls: Array<ExecuteCall> = restored?.toolCalls.slice() ?? []
       const keys = new Map(Object.entries(restored?.rows ?? {}))
       const durableCalls = new Map(Object.entries(restored?.durable ?? {}))
+      // Durable calls whose wait settled, until the program takes the result. A suspend drops it, and the resumed
+      // run waits again, so a result is recorded only then.
+      const settledCalls = new Map<string, { name: string; input: unknown; index: number; result: Result }>()
       const lock = Semaphore.makeUnsafe(1)
       // Each update replaces the last, so send at most one per 100 ms; a trailing one carries the latest rows.
       // A success drops a pending one when the scope closes, since the result carries the final rows.
@@ -445,8 +448,9 @@ export const create = (
                     start: (name, tool, input, key) =>
                       Effect.gen(function* () {
                         const index = yield* Ref.getAndUpdate(callIndex, (index) => index + 1)
-                        durableCalls.set(key, { index, input: JSON.parse(JSON.stringify(input ?? null)) })
+                        durableCalls.set(key, { index, input: jsonClone(input) })
                         return yield* durable.start(name, tool, input, durableContext).pipe(
+                          Effect.tapError(() => Effect.sync(() => durableCalls.delete(key))),
                           Effect.provideService(Parent, context.id),
                           Effect.mapError(
                             (error) => new ToolFailure({ message: toSessionError(error).message, error }),
@@ -457,24 +461,30 @@ export const create = (
                       Effect.gen(function* () {
                         const started = durableCalls.get(key)
                         const index = started?.index ?? (yield* Ref.getAndUpdate(callIndex, (index) => index + 1))
-                        const waited = yield* CodeModeDiffs.around(
-                          diffs,
-                          name,
-                          started?.input,
-                          durable.wait(name, tool, data, durableContext).pipe(
-                            Effect.provideService(Parent, context.id),
-                            Effect.mapError(
-                              (error) => new ToolFailure({ message: toSessionError(error).message, error }),
-                            ),
+                        const waited = yield* durable.wait(name, tool, data, durableContext).pipe(
+                          Effect.provideService(Parent, context.id),
+                          Effect.mapError(
+                            (error) => new ToolFailure({ message: toSessionError(error).message, error }),
                           ),
                         )
-                        yield* collect(index, waited)
+                        settledCalls.set(key, { name, input: started?.input, index, result: waited })
                         return resultValue(waited)
                       }),
                     cancel: (name, tool, data) =>
                       durable.cancel(name, tool, data, durableContext).pipe(Effect.provideService(Parent, context.id)),
                   },
-            hooks: progressHooks(record, keys),
+            hooks: durableHooks(progressHooks(record, keys), (call, result) =>
+              Effect.gen(function* () {
+                const settled = settledCalls.get(call.key)
+                settledCalls.delete(call.key)
+                // A suspend interrupts the wait, and the saved run still needs the call's entry.
+                if (result.status !== "interrupted") durableCalls.delete(call.key)
+                if (settled === undefined || result.status !== "success") return
+                // The name the program called, so a namespaced tool that happens to be named edit or write records nothing.
+                yield* CodeModeDiffs.around(diffs, settled.name, settled.input, Effect.succeed(settled.result))
+                yield* collect(settled.index, settled.result)
+              }),
+            ),
           }),
           // A failed or interrupted call keeps its last progress, so send pending rows before it settles.
           Effect.onError(() =>
@@ -654,6 +664,27 @@ export const create = (
   } satisfies Info
 }
 
+// A durable call's input is saved with a suspended run, so a value that isn't JSON is saved as null.
+export function jsonClone(value: unknown): Schema.Json {
+  try {
+    return JSON.parse(JSON.stringify(value ?? null)) ?? null
+  } catch {
+    return null
+  }
+}
+
+// Runs `settle` when a call really ends: psychoscript skips `tool.after` for a call a suspend detached.
+function durableHooks(
+  hooks: CodeMode.Hooks,
+  settle: (call: { readonly key: string }, result: CodeMode.CallResult) => Effect.Effect<void>,
+): CodeMode.Hooks {
+  const after = hooks["tool.after"]
+  return {
+    ...hooks,
+    "tool.after": (call, result) => Effect.andThen(settle(call, result), after?.(call, result) ?? Effect.void),
+  }
+}
+
 // Rows appear in start order; the same call object arrives at both hooks, so a call finds its row again.
 // A call resumed after a suspend arrives as another object with the same key, and finds its row by the key.
 function progressHooks(
@@ -665,7 +696,7 @@ function progressHooks(
   const start = (call: { readonly key: string }, entry: ExecuteCall) =>
     record((items) => {
       const known = keys.get(call.key)
-      if (known !== undefined) {
+      if (known !== undefined && known < items.length) {
         rows.set(call, known)
         items[known] = { ...items[known], status: "running" }
         return
@@ -678,6 +709,7 @@ function progressHooks(
     const index = rows.get(call) ?? keys.get(call.key)
     if (index === undefined) return Effect.void
     return record((items) => {
+      if (index >= items.length) return
       items[index] = { ...items[index], status: result.status === "success" ? "completed" : "error" }
     })
   }

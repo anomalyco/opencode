@@ -44,8 +44,10 @@ export const make = (changed: Effect.Effect<unknown> = Effect.void, restored?: S
   const entries: File[] = restored ? restored.files.slice() : []
   let budget = restored ? restored.budget : MAX_PATCH_BYTES
   return {
-    record: (change: File) => {
+    record: (recorded: File) => {
       if (entries.length >= MAX_FILES) return
+      // The saved state's optional keys can be absent but not undefined.
+      const change = Object.fromEntries(Object.entries(recorded).filter(([, value]) => value !== undefined)) as File
       const { patch, ...counts } = change
       const size = patch === undefined ? 0 : Buffer.byteLength(patch)
       if (patch === undefined || size > budget) return void entries.push(counts)
