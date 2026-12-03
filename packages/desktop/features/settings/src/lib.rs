@@ -166,6 +166,8 @@ pub struct Settings {
     pub background_activity: BackgroundActivity,
     pub turn_diffs: bool,
     pub wrap_code_blocks: bool,
+    /// Preferences › Timeline › Scroll to bottom on submit (Rune's own `scrollToBottomOnSubmit`).
+    pub scroll_to_bottom_on_submit: bool,
     /// Preferences › Timeline › Open file links in (Rune's own `fileLinks`).
     pub file_links: FileLinks,
     /// Experimental › New navigation (`settings.v3` -> `navigation`, `opencode#67793`).
@@ -230,6 +232,7 @@ impl Default for Settings {
             background_activity: BackgroundActivity::default(),
             turn_diffs: false,
             wrap_code_blocks: false,
+            scroll_to_bottom_on_submit: true,
             file_links: FileLinks::default(),
             new_navigation: new_navigation::NavigationSettings::default(),
         }
@@ -306,6 +309,7 @@ impl Settings {
             "backgroundActivity": self.background_activity.name(),
             "showTurnDiffs": self.turn_diffs,
             "wrapCodeBlocks": self.wrap_code_blocks,
+            "scrollToBottomOnSubmit": self.scroll_to_bottom_on_submit,
             "fileLinks": self.file_links.name(),
             "navigation": self.new_navigation.to_json(),
         })
@@ -405,6 +409,7 @@ impl Settings {
             background_activity: BackgroundActivity::parse(v["backgroundActivity"].as_str()),
             turn_diffs: v["showTurnDiffs"].as_bool().unwrap_or(false),
             wrap_code_blocks: v["wrapCodeBlocks"].as_bool().unwrap_or(false),
+            scroll_to_bottom_on_submit: v["scrollToBottomOnSubmit"].as_bool().unwrap_or(d.scroll_to_bottom_on_submit),
             file_links: FileLinks::parse(v["fileLinks"].as_str()),
             new_navigation: new_navigation::NavigationSettings::from_json(&v["navigation"]),
         }

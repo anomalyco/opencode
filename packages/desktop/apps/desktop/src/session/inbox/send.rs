@@ -163,6 +163,7 @@ impl App {
             return self.send_command(prompt, alternate, tx);
         }
         let quotes = prompt.comments.clone();
+        let stay_in_place = mode == SubmitMode::InPlace || !self.settings.scroll_to_bottom_on_submit;
         if let Route::Session { id, .. } = (*self.route).clone()
             && (self.busy(&id) || self.steers_waiting(&id))
         {
@@ -180,12 +181,12 @@ impl App {
             self.admit_with(&id, prompt, if queue { Delivery::Queue } else { Delivery::Steer }, queue_first);
             if queue {
                 // Sent in place, the reader stays where they are.
-                if session_view::TimelineHost::smooth_timeline(self) && mode != SubmitMode::InPlace {
+                if session_view::TimelineHost::smooth_timeline(self) && !stay_in_place {
                     tx.follow_edge();
                 }
                 tx.motion(opencode_ui::roll::SLIDE);
                 tx.launch(from.as_str(), format!("queued-{local}"));
-            } else if mode == SubmitMode::InPlace {
+            } else if stay_in_place {
                 session_view::composer::land_in_place(self, &id, &local, &from, tx);
             } else {
                 session_view::composer::land(self, &id, &local, &from, tx);
@@ -286,7 +287,7 @@ impl App {
         self.kernel.slots.get_mut(&crate::quote::QUOTE).take();
         // Like the TUI, sent comments go with the prompt (`submit.ts:413-417`).
         self.clear_line_comments(&id);
-        if mode == SubmitMode::InPlace {
+        if stay_in_place {
             session_view::composer::land_in_place(self, &id, &local, &from, tx);
         } else {
             session_view::composer::land(self, &id, &local, &from, tx);

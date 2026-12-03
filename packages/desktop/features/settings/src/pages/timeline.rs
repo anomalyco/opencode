@@ -76,6 +76,10 @@ fn toggle_wrap_code_blocks(s: &mut dyn SettingsHost) {
     change_settings(s, |x| x.wrap_code_blocks = !x.wrap_code_blocks);
 }
 
+fn toggle_scroll_to_bottom_on_submit(s: &mut dyn SettingsHost) {
+    change_settings(s, |x| x.scroll_to_bottom_on_submit = !x.scroll_to_bottom_on_submit);
+}
+
 fn drag_scale(s: &mut dyn SettingsHost, g: &Drag, tx: &mut Tx) {
     if !matches!(g.phase, Phase::Down | Phase::Move) {
         return;
@@ -186,6 +190,18 @@ pub fn section<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> El {
                 switch(p, "wrap-code-blocks-switch", st.wrap_code_blocks)
                     .label_static(t!("settings.timeline.row.wrapCodeBlocks.title"))
                     .on_press(|s: &mut H| toggle_wrap_code_blocks(s)),
+            ),
+        ),
+        (
+            "settings-scroll-to-bottom-on-submit",
+            setting(
+                p,
+                "settings-scroll-to-bottom-on-submit",
+                t!("rune.settings.timeline.row.scrollToBottomOnSubmit.title"),
+                t!("rune.settings.timeline.row.scrollToBottomOnSubmit.description"),
+                switch(p, "scroll-to-bottom-on-submit-switch", st.scroll_to_bottom_on_submit)
+                    .label_static(t!("rune.settings.timeline.row.scrollToBottomOnSubmit.title"))
+                    .on_press(|s: &mut H| toggle_scroll_to_bottom_on_submit(s)),
             ),
         ),
     ];
