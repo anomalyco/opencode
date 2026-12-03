@@ -19,6 +19,7 @@ import { SessionEvent } from "./event.js"
 import { SessionExecution } from "./execution.js"
 import { SessionInbox } from "./inbox.js"
 import { SessionMessage } from "./message.js"
+import { SessionModelTransport } from "./model-transport.js"
 import { SessionProjector } from "./projector.js"
 import { SessionRunner } from "./runner/index.js"
 import { SessionStore } from "./store.js"
@@ -63,6 +64,7 @@ const layer = Layer.effect(
     const execution = yield* SessionExecution.Service
     const instances = yield* Instance.Service
     const admission = yield* SessionInbox.Service
+    const modelTransport = yield* SessionModelTransport.Service
     const database = yield* Database.Service
     const bus = yield* Bus.Service
 
@@ -141,6 +143,9 @@ const layer = Layer.effect(
               latest.location.workspaceID === session.location.workspaceID &&
               !(yield* execution.isActive(input.sessionID))
             ) {
+              // Close the warm connection so the first turn in the destination reconnects
+              // with its provider configuration.
+              yield* modelTransport.close(input.sessionID)
               const cancellations = (yield* SessionInbox.moveIDs(database.db, input.sessionID)).map(
                 (item) => [SessionEvent.InboxCancelled, { sessionID: input.sessionID, inboxID: item.id }] as const,
               )
@@ -197,6 +202,7 @@ export const node = makeGlobalNode({
     SessionExecution.node,
     Instance.node,
     SessionInbox.node,
+    SessionModelTransport.node,
     Database.node,
     Bus.node,
     SessionProjector.node,
