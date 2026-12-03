@@ -1,0 +1,289 @@
+import { describe, expect, test } from "bun:test"
+import { App } from "@opencode/core/app"
+import { CodeModeSnapshots } from "@opencode/core/codemode/snapshots"
+import { CodeModeTool } from "@opencode/core/codemode/tool"
+import { Agent } from "@opencode/schema/agent"
+import { Session } from "@opencode/schema/session"
+import { SessionMessage } from "@opencode/schema/session-message"
+import {
+  CallID,
+  durable as durableExecute,
+  durablePhases,
+  idempotent,
+  type Info,
+  type Result,
+} from "@opencode/schema/tool"
+import { Effect, Exit, Option, Schema } from "effect"
+import { permissionService } from "../lib/permission"
+import { noToolCalls } from "../lib/tool"
+
+// An execute call is a durable tool: a suspended run is saved to the snapshot store and resumed by a later wait in a
+// fresh runtime.
+
+const Value = Schema.Struct({ value: Schema.Number })
+
+const unreached: Info["execute"] = () => Effect.die("The runtime runs tool calls through Run.")
+
+const registration = (name: string, execute: Info["execute"]): Info => ({
+  name,
+  description: `The ${name} tool`,
+  input: Value,
+  options: { codemode: true },
+  execute,
+})
+
+const durableTool = durableExecute({
+  start: ({ value }: { value: number }) => Effect.succeed({ value }),
+  wait: (data) => Effect.succeed({ output: { value: data.value } }),
+  cancel: () => Effect.void,
+})
+
+const allowAll = permissionService({ assert: () => Effect.void })
+
+const context = {
+  sessionID: Session.ID.make("ses_execute_durable"),
+  agent: Agent.ID.make("build"),
+  messageID: SessionMessage.ID.make("msg_execute_durable"),
+  id: CallID.make("call_execute_durable"),
+  progress: () => Effect.void,
+  tool: noToolCalls,
+}
+
+type Runner = {
+  readonly executeTool?: (name: string, input: unknown) => Effect.Effect<Result>
+  readonly durable?: CodeModeTool.Durable
+}
+
+// A fresh inventory each time, so each execute tool runs its own runtime, as in a fresh process.
+const executeTool = (tool: Info, runner: Runner) => {
+  const created = CodeModeTool.create(
+    { tools: new Map([[tool.name, tool]]) },
+    CodeModeTool.plain,
+    (name, _tool, input) => runner.executeTool?.(name, input) ?? Effect.die("no tool runner"),
+    allowAll,
+    undefined,
+    undefined,
+    undefined,
+    runner.durable,
+  )
+  const phases = durablePhases(created.execute)
+  if (phases === undefined) throw new Error("execute is not durable")
+  return { created, phases }
+}
+
+const run = <A, E>(
+  effect: Effect.Effect<A, E, CodeModeSnapshots.Service | App.Service>,
+  store: CodeModeSnapshots.Interface,
+  version = "1.0.0",
+) =>
+  Effect.runPromise(
+    effect.pipe(
+      Effect.provideService(CodeModeSnapshots.Service, store),
+      Effect.provideService(App.Service, App.make({ version })),
+    ),
+  )
+
+const runExit = <A, E>(
+  effect: Effect.Effect<A, E, CodeModeSnapshots.Service | App.Service>,
+  store: CodeModeSnapshots.Interface,
+  version?: string,
+) => run(Effect.exit(effect), store, version)
+
+const startData = (data: unknown) => Schema.decodeUnknownSync(Schema.Struct({ runID: Schema.String }))(data)
+
+// A slow idempotent tool: its first call waits for good, and a call run again on resume answers.
+const slow = () => {
+  const called = Promise.withResolvers<void>()
+  let attempts = 0
+  return {
+    called: called.promise,
+    runner: {
+      executeTool: (_name: string, input: unknown) =>
+        Effect.suspend(() => {
+          attempts++
+          called.resolve()
+          if (attempts === 1) return Effect.never
+          const { value } = Schema.decodeUnknownSync(Value)(input)
+          return Effect.succeed({ output: { value: value * 2 } })
+        }),
+    } satisfies Runner,
+  }
+}
+
+// Shell-like durable work, kept outside any runtime and reconnected to through its data.
+const shellWork = () => {
+  const work = new Map<number, PromiseWithResolvers<number>>()
+  const waits: Array<number> = []
+  const cancelled: Array<Schema.Json> = []
+  let waited = Promise.withResolvers<void>()
+  const durable: CodeModeTool.Durable = {
+    start: (_name, _tool, input) =>
+      Effect.sync(() => {
+        const { value } = Schema.decodeUnknownSync(Value)(input)
+        work.set(value, Promise.withResolvers<number>())
+        return { id: value }
+      }),
+    wait: (_name, _tool, data) =>
+      Effect.gen(function* () {
+        const { id } = Schema.decodeUnknownSync(Schema.Struct({ id: Schema.Number }))(data)
+        waits.push(id)
+        waited.resolve()
+        const value = yield* Effect.promise(() => work.get(id)!.promise)
+        return {
+          output: { value },
+          content: [
+            {
+              type: "file" as const,
+              uri: `data:text/plain;base64,${btoa(String(value))}`,
+              mime: "text/plain",
+              name: `f${id}`,
+            },
+          ],
+        }
+      }),
+    cancel: (_name, _tool, data) => Effect.sync(() => void cancelled.push(data)),
+  }
+  return {
+    durable,
+    work,
+    waits,
+    cancelled,
+    waited: () => waited.promise,
+    reset: () => {
+      waited = Promise.withResolvers<void>()
+    },
+  }
+}
+
+describe("execute as a durable tool", () => {
+  test("a run suspended during a slow call resumes in a fresh runtime with the same result and rows", async () => {
+    const store = CodeModeSnapshots.memory()
+    const tool = registration("slow", idempotent(unreached))
+    const first = slow()
+    const { phases } = executeTool(tool, first.runner)
+    const data = startData(
+      await run(phases.start({ code: "const a = await tools.slow({ value: 1 }); return a.value + 1" }, context), store),
+    )
+    await first.called
+    expect(await run(CodeModeTool.suspend(data.runID), store)).toBe(true)
+    const saved = await run(store.read(data.runID), store)
+    expect(Option.isSome(saved)).toBe(true)
+    expect(Option.getOrThrow(saved).header).toMatchObject({
+      fingerprint: "1.0.0",
+      runID: data.runID,
+      sessionID: context.sessionID,
+      state: { toolCalls: [{ tool: "slow", status: "running", input: { value: 1 } }] },
+    })
+
+    const resumed = executeTool(tool, first.runner)
+    const result = await run(resumed.phases.wait(data, context), store)
+    expect(result.output).toMatchObject({
+      output: "3",
+      toolCalls: [{ tool: "slow", status: "completed", input: { value: 1 } }],
+    })
+    expect(Option.isNone(await run(store.read(data.runID), store))).toBe(true)
+  })
+
+  test("a run suspended during a durable call reconnects to its work on resume", async () => {
+    const store = CodeModeSnapshots.memory()
+    const shell = shellWork()
+    const tool = registration("sh", durableTool)
+    const { phases } = executeTool(tool, { durable: shell.durable })
+    const data = startData(
+      await run(phases.start({ code: "return (await tools.sh({ value: 2 })).value" }, context), store),
+    )
+    await shell.waited()
+    expect(await run(CodeModeTool.suspend(data.runID), store)).toBe(true)
+    shell.reset()
+
+    const resumed = executeTool(tool, { durable: shell.durable })
+    const result = run(resumed.phases.wait(data, context), store)
+    await shell.waited()
+    shell.work.get(2)!.resolve(2)
+    expect((await result).output).toMatchObject({
+      output: "2",
+      toolCalls: [{ tool: "sh", status: "completed", input: { value: 2 } }],
+      files: [{ name: "f2" }],
+    })
+    expect(shell.waits).toEqual([2, 2])
+    expect(shell.cancelled).toEqual([])
+  })
+
+  test("cancel removes a suspended run's snapshot, and a wait then finds it lost", async () => {
+    const store = CodeModeSnapshots.memory()
+    const shell = shellWork()
+    const tool = registration("sh", durableTool)
+    const { phases } = executeTool(tool, { durable: shell.durable })
+    const data = startData(await run(phases.start({ code: "return await tools.sh({ value: 3 })" }, context), store))
+    await shell.waited()
+    await run(CodeModeTool.suspend(data.runID), store)
+    await run(phases.cancel(data), store)
+    expect(Option.isNone(await run(store.read(data.runID), store))).toBe(true)
+    const exit = await runExit(phases.wait(data, context), store)
+    expect(Exit.isFailure(exit) && String(Exit.findErrorOption(exit).pipe(Option.getOrUndefined)?.message)).toContain(
+      "was lost",
+    )
+  })
+
+  test("a missing snapshot or one from another build is lost", async () => {
+    const store = CodeModeSnapshots.memory()
+    const shell = shellWork()
+    const tool = registration("sh", durableTool)
+    const { phases } = executeTool(tool, { durable: shell.durable })
+    const missing = await runExit(phases.wait({ runID: "cmr_missing" }, context), store)
+    expect(Exit.isFailure(missing)).toBe(true)
+
+    const data = startData(await run(phases.start({ code: "return await tools.sh({ value: 4 })" }, context), store))
+    await shell.waited()
+    await run(CodeModeTool.suspend(data.runID), store, "1.0.0")
+    const other = await runExit(
+      executeTool(tool, { durable: shell.durable }).phases.wait(data, context),
+      store,
+      "2.0.0",
+    )
+    expect(Exit.isFailure(other) && Option.getOrUndefined(Exit.findErrorOption(other))?.message).toContain("was lost")
+  })
+
+  test("concurrent durable calls keep their output files in start order", async () => {
+    const store = CodeModeSnapshots.memory()
+    const shell = shellWork()
+    const tool = registration("sh", durableTool)
+    const { created } = executeTool(tool, { durable: shell.durable })
+    const result = run(
+      created.execute(
+        { code: "await Promise.all([tools.sh({ value: 1 }), tools.sh({ value: 2 })]); return 'done'" },
+        context,
+      ),
+      store,
+    )
+    while (shell.waits.length < 2) {
+      shell.reset()
+      await shell.waited()
+    }
+    shell.work.get(2)!.resolve(2)
+    await Bun.sleep(10)
+    shell.work.get(1)!.resolve(1)
+    expect((await result).output.files.map((file) => file.name)).toEqual(["f1", "f2"])
+  })
+
+  test("a durable edit-like call records the changes its result reports", async () => {
+    const store = CodeModeSnapshots.memory()
+    const tool = registration("edit", durableTool)
+    const durable: CodeModeTool.Durable = {
+      start: () => Effect.succeed({}),
+      wait: () =>
+        Effect.succeed({
+          output: "Edited",
+          metadata: { files: [{ file: "a.txt", status: "modified", additions: 1, deletions: 0, patch: "+a" }] },
+        }),
+      cancel: () => Effect.void,
+    }
+    const result = await run(
+      executeTool(tool, { durable }).created.execute({ code: "return await tools.edit({ value: 1 })" }, context),
+      store,
+    )
+    expect(result.metadata.files).toEqual([
+      { file: "a.txt", status: "modified", additions: 1, deletions: 0, patch: "+a" },
+    ])
+  })
+})
