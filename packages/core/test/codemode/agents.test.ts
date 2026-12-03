@@ -38,7 +38,7 @@ const provide = <A, E>(
 const executeWith = (implementation: CodeModeAgents.Implementation | undefined, code: string) =>
   Effect.runPromise(provide(implementation, runtime.execute(code)))
 
-// No session: the arguments are checked before agent(), agents.start() or llm() look for one.
+// No session: the arguments are checked before agent(), agent.start() or llm() look for one.
 const execute = (code: string) => executeWith(undefined, code)
 
 const output = (schema: unknown) => {
@@ -102,6 +102,16 @@ describe("output and check", () => {
     expect(CodeModeAgents.check(schema, { value: [{ file: "a.ts" }] })).toEqual(Result.succeed([{ file: "a.ts" }]))
   })
 
+  test("moves $defs to the wrapper so refs in a wrapped schema still resolve", () => {
+    const schema = output({
+      type: "array",
+      items: { $ref: "#/$defs/finding" },
+      $defs: { finding: { type: "object", properties: { file: { type: "string" } }, required: ["file"] } },
+    })
+    expect(CodeModeAgents.check(schema, { value: [{ file: "a.ts" }] })).toEqual(Result.succeed([{ file: "a.ts" }]))
+    expect(Result.isFailure(CodeModeAgents.check(schema, { value: [{ file: 1 }] }))).toBe(true)
+  })
+
   test("keeps pattern in JSON Schema for the model without failing compilation", () => {
     const schema = output({
       type: "object",
@@ -121,7 +131,7 @@ describe("output and check", () => {
   })
 })
 
-describe("agent(), agents.start() and llm() arguments", () => {
+describe("agent(), agent.start() and llm() arguments", () => {
   const failure = async (code: string) => {
     const result = await execute(code)
     if (result.ok) throw new Error("expected failure")
@@ -132,13 +142,22 @@ describe("agent(), agents.start() and llm() arguments", () => {
     expect(await failure(`await agent("x")`)).toContain("not available in this session")
     expect(await failure(`await agent("")`)).toContain("non-empty prompt")
     expect(await failure(`await agent("x", { shema: {} })`)).toContain(
-      "valid options: agent, model, effort, label, schema, retries",
+      "valid options: agent, model, label, schema, retries",
     )
-    expect(await failure(`await agents.start({ unknown: true })`)).toContain(
-      "valid options: agent, model, effort, label",
-    )
+    const startInvalid = await failure(`await agent.start({ unknown: true })`)
+    expect(startInvalid).toContain("agent.start() options are invalid")
+    expect(startInvalid).toContain("valid options: agent, model, label")
     expect(await failure(`await llm("x", { schema: "string" })`)).toContain("schema must be a JSON Schema object")
-    expect(await failure(`await llm("x", { effort: "turbo" })`)).toContain("valid options:")
+    expect(await failure(`await llm("x", { effort: "low" })`)).toContain("valid options:")
+  })
+
+  test("exposes agent.start on agent and removes the separate agents global", async () => {
+    const result = await execute(`return [typeof agent, typeof agent.start, typeof agents]`)
+    expect(result).toMatchObject({ ok: true, value: ["function", "function", "undefined"] })
+    expect(CodeModeAgents.display("agent.start", [{ label: "worker", agent: "explore" }])).toEqual({
+      label: "worker",
+      agent: "explore",
+    })
   })
 
   test("handle.ask() validates prompt, options, retries, and schema", async () => {
@@ -152,7 +171,7 @@ describe("agent(), agents.start() and llm() arguments", () => {
       llm: () => Effect.succeed("done"),
     }
     const checkFail = async (code: string) => {
-      const result = await executeWith(impl, `const w = await agents.start()\n${code}`)
+      const result = await executeWith(impl, `const w = await agent.start()\n${code}`)
       if (result.ok) throw new Error("expected failure")
       return result.error.message
     }
@@ -163,7 +182,7 @@ describe("agent(), agents.start() and llm() arguments", () => {
   })
 })
 
-describe("agent(), agents.start() and llm() runs", () => {
+describe("agent(), agent.start() and llm() runs", () => {
   const barrier = (size: number) => {
     let entered = 0
     const release = Promise.withResolvers<void>()
@@ -188,6 +207,36 @@ describe("agent(), agents.start() and llm() runs", () => {
     start: (input) => Effect.succeed(makeWorker("w1", {}, input.gate)),
     llm: () => Effect.succeed("done"),
     ...overrides,
+  })
+
+  test("passes model#variant through to agent(), agent.start() and llm()", async () => {
+    const models: Array<string | undefined> = []
+    const result = await executeWith(
+      implementation({
+        agent: agent({
+          start: (input) =>
+            Effect.sync(() => {
+              models.push(input.model)
+              return { childSessionID: "ses_child" }
+            }),
+        }),
+        start: (input) =>
+          Effect.sync(() => {
+            models.push(input.model)
+            return makeWorker("w1")
+          }),
+        llm: (input) =>
+          Effect.sync(() => {
+            models.push(input.model)
+            return "done"
+          }),
+      }),
+      `await agent("x", { model: "openai/gpt-5#low" })
+await agent.start({ model: "openai/gpt-5#thinking" })
+await llm("x", { model: "openai/gpt-5#high" })`,
+    )
+    expect(result.ok).toBe(true)
+    expect(models).toEqual(["openai/gpt-5#low", "openai/gpt-5#thinking", "openai/gpt-5#high"])
   })
 
   test("runs more than 16 agents at once", async () => {
@@ -220,7 +269,7 @@ describe("agent(), agents.start() and llm() runs", () => {
     expect(result).toMatchObject({ ok: true, value: 101 })
   })
 
-  test("stops starting calls after a usage or rate limit across agent(), w.ask(), agents.start() and llm()", async () => {
+  test("stops starting calls after a usage or rate limit across agent(), w.ask(), agent.start() and llm()", async () => {
     let calls = 0
     const result = await executeWith(
       implementation({
@@ -250,12 +299,12 @@ describe("agent(), agents.start() and llm() runs", () => {
         },
       }),
       [
-        `const w = await agents.start()`,
+        `const w = await agent.start()`,
         `try { await w.ask("first", { retries: 3 }) } catch {}`,
         `const errors = []`,
         `try { await agent("blocked") } catch (e) { errors.push(e.message) }`,
         `try { await w.ask("second") } catch (e) { errors.push(e.message) }`,
-        `try { await agents.start() } catch (e) { errors.push(e.message) }`,
+        `try { await agent.start() } catch (e) { errors.push(e.message) }`,
         `try { await llm("third") } catch (e) { errors.push(e.message) }`,
         `return errors`,
       ].join("\n"),
@@ -300,7 +349,7 @@ describe("agent(), agents.start() and llm() runs", () => {
             return Effect.succeed("llm-ok")
           }),
       }),
-      `const w = await agents.start()\nreturn [await w.ask("go", { retries: 2 }), await llm("task", { retries: 2 })]`,
+      `const w = await agent.start()\nreturn [await w.ask("go", { retries: 2 }), await llm("task", { retries: 2 })]`,
     )
     expect(askCalls).toBe(2)
     expect(llmCalls).toBe(3)
@@ -333,11 +382,12 @@ describe("agent(), agents.start() and llm() runs", () => {
     const ok = await executeWith(
       impl,
       [
-        `const w = await agents.start({ label: "worker" })`,
+        `const w = await agent.start({ label: "worker" })`,
         `const reply = await w.ask("hello")`,
         `const running = await w.jobs()`,
         `await w.stop()`,
-        `return { id: w.id, reply, running }`,
+        `const oneShot = await agent("quick check")`,
+        `return { id: w.id, reply, running, oneShot }`,
       ].join("\n"),
     )
     expect(ok).toMatchObject({
@@ -349,22 +399,23 @@ describe("agent(), agents.start() and llm() runs", () => {
           { id: "sh_1", kind: "shell", title: "sleep 1", command: "sleep 1", status: "running", startedAt: 10 },
           { id: "cm_1", kind: "codemode", title: "Code Mode script", status: "running", startedAt: 20 },
         ],
+        oneShot: "done",
       },
     })
-    const failed = await executeWith(impl, `await agents.start()\nthrow new Error("boom")`)
+    const failed = await executeWith(impl, `await agent.start()\nthrow new Error("boom")`)
     expect(failed.ok).toBe(false)
     expect(events).toEqual(["stop:w_1", "close:w_1", "close:w_2"])
   })
 })
 
 describe("instructions", () => {
-  test("hides agent() and agents.start() when subagent spawning is denied", async () => {
+  test("hides agent() and agent.start() when subagent spawning is denied", async () => {
     const full = await Effect.runPromise(CodeModeAgents.instructions(true, true)[0]!.read)
     const llmOnly = await Effect.runPromise(CodeModeAgents.instructions(true, false)[0]!.read)
-    expect(typeof full === "string" && full).toContain("agents.start(")
+    expect(typeof full === "string" && full).toContain("agent.start(")
     expect(typeof full === "string" && full).toContain("Handles close automatically when `execute` returns")
     expect(typeof llmOnly === "string" && llmOnly).toContain("llm(")
-    expect(typeof llmOnly === "string" && llmOnly).not.toContain("agents.start(")
+    expect(typeof llmOnly === "string" && llmOnly).not.toContain("agent.start(")
     expect(typeof llmOnly === "string" && llmOnly).not.toContain("await agent(")
   })
 })
@@ -519,10 +570,15 @@ describe("durable agent() and idempotent llm()", () => {
     expect(events).toEqual(["before llm", "before llm", "after llm success"])
   })
 
-  test("suspends while agent() waits, leaves the child running, and reconnects on resume", async () => {
+  test("suspends while agent() waits, leaves the child running, and reconnects on resume with agent.start() still working", async () => {
     const starts: Array<CodeModeAgents.AgentInput> = []
     const cancels: Array<CodeModeAgents.AgentData> = []
+    const events: Array<string> = []
     const waits = manualWait()
+    const hooks: CodeMode.Hooks = {
+      "extension.before": (call) => Effect.sync(() => void events.push(`before:${call.name}`)),
+      "extension.after": (call, result) => Effect.sync(() => void events.push(`after:${call.name}:${result.status}`)),
+    }
     const implementation = implementationWith({
       agent: agent({
         start: (input) =>
@@ -533,10 +589,18 @@ describe("durable agent() and idempotent llm()", () => {
         wait: waits.wait,
         cancel: (data) => Effect.sync(() => void cancels.push(data)),
       }),
+      start: (input) =>
+        Effect.succeed(
+          makeWorker("w_after", { ask: (askInput) => Effect.succeed(`worker:${askInput.message}`) }, input.gate),
+        ),
     })
     const run = background(
       implementation,
-      runtime.program(`return await agent("task")`, undefined, { runId: "agent-resume" }),
+      CodeMode.make({ tools: {}, extensions: [CodeModeAgents.extension], hooks }).program(
+        `const first = await agent("task")\nconst w = await agent.start({ label: "after" })\nreturn [first, await w.ask("follow-up")]`,
+        undefined,
+        { runId: "agent-resume" },
+      ),
     )
     await waits.waiting()
     const suspended = suspendedOf(await Effect.runPromise(run.suspend))
@@ -545,14 +609,18 @@ describe("durable agent() and idempotent llm()", () => {
     expect(waits.attempts[0]!.interrupted).toBe(true)
 
     waits.reset()
-    const resumed = resumeWith(implementation, suspended.state)
+    const resumed = resumeWith(implementation, suspended.state, hooks)
     await waits.waiting()
     expect(starts).toHaveLength(1)
     expect(starts[0]!.prompt).toBe("task")
     expect(waits.attempts[1]!.data).toEqual({ childSessionID: "ses_child" })
     expect(cancels).toEqual([])
     waits.attempts[1]!.answer("hello")
-    expect(await Effect.runPromise(resumed.result)).toMatchObject({ ok: true, value: "hello" })
+    expect(await Effect.runPromise(resumed.result)).toMatchObject({
+      ok: true,
+      value: ["hello", "worker:follow-up"],
+    })
+    expect(events).toEqual(["before:agent", "after:agent:success", "before:agent.start", "after:agent.start:success"])
   })
 
   test("re-reads the schema from the call's arguments on resume and returns the checked value", async () => {

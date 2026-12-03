@@ -31,10 +31,11 @@ const document = (experimental?: ConstructorParameters<typeof ConfigExperimental
   })
 
 // todo is opt-in only, so the build defaults and both wildcards leave it off.
-const every = (state: Flag.State, opencode_api: Flag.State = { enabled: false, source: "default" }): Record<Flag.Key, Flag.State> => ({
+const every = (state: Flag.State, local: Flag.State = { enabled: false, source: "default" }): Record<Flag.Key, Flag.State> => ({
   ...Record.map(ConfigFlag.registry, () => state),
   todo: { enabled: false, source: "default" },
-  opencode_api,
+  opencode_api: local,
+  google_ai_plan: local,
 })
 
 describe("Flag.resolve", () => {

@@ -1,6 +1,13 @@
 export * as SessionStep from "./step.js"
 
-import { AI, AIError, InvalidProviderOutputError, isContextOverflow, type ToolCall } from "@opencode/ai/effect"
+import {
+  AI,
+  AIError,
+  ContentPolicyError,
+  InvalidProviderOutputError,
+  isContextOverflow,
+  type ToolCall,
+} from "@opencode/ai/effect"
 import type { Agent } from "@opencode/schema/agent"
 import { Cause, Clock, Data, Deferred, Effect, Exit, Fiber, Option, Stream } from "effect"
 import { SessionError } from "@opencode/schema/session-error"
@@ -209,6 +216,8 @@ export const make = Effect.gen(function* () {
         }
 
         const recorded = publisher.record()
+        const contentFiltered =
+          Exit.isSuccess(stream) && recorded.finish?.finish === "content-filter" ? recorded.failure : undefined
         const unknownFinish =
           Exit.isSuccess(stream) && recorded.finish?.finish === "unknown"
             ? new AIError({
@@ -218,8 +227,13 @@ export const make = Effect.gen(function* () {
                 }),
               })
             : undefined
-        const llmFailure = streamFailure instanceof AIError ? streamFailure : unknownFinish
-        const llmError = llmFailure && !recorded.providerFailed ? toSessionError(llmFailure) : undefined
+        const contentFilterFailure = contentFiltered
+          ? new AIError({ reason: new ContentPolicyError({ message: contentFiltered.message }) })
+          : undefined
+        const llmFailure =
+          (streamFailure instanceof AIError ? streamFailure : undefined) ?? unknownFinish ?? contentFilterFailure
+        const llmError =
+          contentFiltered ?? (llmFailure && !recorded.providerFailed ? toSessionError(llmFailure) : undefined)
         const tokens = recorded.finish?.usage
         yield* Effect.annotateCurrentSpan({
           ...(firstOutputAt === undefined ? {} : { "opencode.llm.first_output_ms": firstOutputAt - started }),
@@ -279,8 +293,9 @@ export const make = Effect.gen(function* () {
         if (toolFailure) yield* publisher.failUnsettledTools(toolFailure)
         if (interrupted) yield* publisher.failAssistant(STEP_INTERRUPTED)
 
-        // Parsers may leave unfinished calls without an execution event.
-        if (llmError || (Exit.isSuccess(stream) && !recorded.providerFailed)) {
+        // Parsers may leave unfinished calls without an execution event. Skip when the provider already
+        // failed the step (e.g. content-filter, which also sets llmError), since tools were settled above.
+        if (!recorded.providerFailed && (llmError || Exit.isSuccess(stream))) {
           const missing = yield* publisher.failUnsettledTools(RESULT_MISSING, "hosted")
           if (missing && !llmError && !recorded.finish) yield* publisher.failAssistant(RESULT_MISSING)
           yield* publisher.failIncompleteTools()

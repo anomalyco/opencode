@@ -6,6 +6,7 @@ import { Environment } from "@opencode/core/environment/index"
 import { Flag } from "@opencode/core/flag"
 import { Location } from "@opencode/core/location"
 import { LocationServiceMap } from "@opencode/core/location-services"
+import { describeRefusal } from "@opencode/core/machine/driver"
 import { Frames } from "@opencode/core/machine/frames"
 import { Identity } from "@opencode/core/machine/identity"
 import { Iroh } from "@opencode/core/machine/iroh"
@@ -13,12 +14,18 @@ import { Join } from "@opencode/core/machine/join"
 import { Link } from "@opencode/core/machine/link"
 import { Machines } from "@opencode/core/machine/machines"
 import { AbsolutePath } from "@opencode/core/schema"
-import { ConflictError, ForbiddenError, InvalidRequestError, MachineNotFoundError } from "@opencode/protocol/errors"
+import {
+  ConflictError,
+  ForbiddenError,
+  InvalidRequestError,
+  MachineNotFoundError,
+  ServiceUnavailableError,
+} from "@opencode/protocol/errors"
 import { isWebSocketUpgrade } from "@opencode/protocol/groups/machine"
 import type { Machine } from "@opencode/schema/machine"
 import { makeGlobalNode } from "@opencode/util/effect/app-node"
 import { Global } from "@opencode/util/global"
-import { Context, Effect, Latch, Layer, Option, Scope, Semaphore } from "effect"
+import { Clock, Context, Effect, Latch, Layer, Option, Schema, Scope, Semaphore } from "effect"
 import { HttpMiddleware, type HttpServerRequest, HttpServerResponse } from "effect/http"
 import { HttpApiSchema } from "effect/http-api"
 import { Socket } from "effect/socket"
@@ -295,9 +302,19 @@ export const makeMachineLink = Effect.gen(function* () {
           // The request ended as a WebSocket: the HTTP server would otherwise log every link the home closes as aborted.
           yield* HttpMiddleware.withLoggerDisabled(Effect.void)
           const socket = yield* Socket.fromWebSocket(Effect.succeed(transport))
-          const link = yield* Link.serve(carrier(yield* socket.reader, transport)).pipe(
-            // A stranger gives up its place with its connection: the time to answer a close is for machines.
-            Effect.onError(() => Effect.sync(() => drop(transport))),
+          const state = { helloRefused: false }
+          const link = yield* Link.serve(
+            carrier(yield* socket.reader, transport),
+            {},
+            {
+              helloRefused: () => {
+                state.helloRefused = true
+              },
+            },
+          ).pipe(
+            // A stranger gives up its place with its connection: the time to answer a close is for machines, and for a
+            // paired worker reading `hello-refused`.
+            Effect.onError(() => (state.helloRefused ? Effect.void : Effect.sync(() => drop(transport)))),
           )
           return { transport, link }
         }),
@@ -357,18 +374,41 @@ export const makeMachine = Effect.gen(function* () {
     }),
     add: Effect.fn("MachineHandler.add")(function* (payload: Machine.AddPayload) {
       yield* requireEnabled
+      // Validate name and payload reach before `iroh` imports the native binding and binds a listener.
+      if (!Schema.is(Machines.Name)(payload.name))
+        return yield* new InvalidRequestError({
+          message: new Machines.InvalidName({ name: payload.name }).message,
+          kind: "invalid_name",
+          field: "name",
+        })
+      const expires = (yield* Clock.currentTimeMillis) + Machines.INVITE_TTL
+      const ensureJoinFits = (candidate: ReadonlyArray<Machine.InviteReach>) => {
+        const length = Join.encodedLength(candidate, expires)
+        if (length <= Join.MAX_LENGTH) return Effect.void
+        return Effect.fail(
+          new InvalidRequestError({
+            message: new Machines.JoinTooLong({ length }).message,
+            kind: "join_too_long",
+            field: "reach",
+          }),
+        )
+      }
+      yield* ensureJoinFits(payload.reach)
+      // Prefer Iroh first so laptops moving off a home LAN don't wait for a stale LAN URL timeout; URLs remain as fallback.
+      const reach = Option.isSome(yield* iroh) ? [{ type: "iroh" as const }, ...payload.reach] : payload.reach
+      if (reach !== payload.reach) yield* ensureJoinFits(reach)
       const id = yield* machines.add(payload.name).pipe(
         Effect.catchTag("Machines.AlreadyExists", (error) => Effect.succeed(error.machine)),
         Effect.catchTag("Machines.InvalidName", (error) =>
           Effect.fail(new InvalidRequestError({ message: error.message, kind: "invalid_name", field: "name" })),
         ),
       )
-      // Prefer Iroh first so laptops moving off a home LAN don't wait for a stale LAN URL timeout; URLs remain as fallback.
-      const reach = Option.isSome(yield* iroh) ? [{ type: "iroh" as const }, ...payload.reach] : payload.reach
       const join = yield* machines.invite(id, { reach, replace: payload.replace }).pipe(
         Effect.catchTags({
           "Machines.AlreadyPaired": (error) =>
             Effect.fail(new ConflictError({ message: error.message, resource: error.machine })),
+          "Machines.JoinTooLong": (error) =>
+            Effect.fail(new InvalidRequestError({ message: error.message, kind: "join_too_long", field: "reach" })),
           "Machines.NotFound": (error) =>
             Effect.fail(new MachineNotFoundError({ machine: error.machine, message: error.message })),
           "Identity.InvalidKey": (error) => Effect.die(error),
@@ -383,6 +423,38 @@ export const makeMachine = Effect.gen(function* () {
       if (!(yield* machines.remove(Environment.ID.make(name))))
         return yield* new MachineNotFoundError({ machine: name, message: `No machine named ${JSON.stringify(name)}.` })
       return HttpApiSchema.NoContent.make()
+    }),
+    update: Effect.fn("MachineHandler.update")(function* (name: string, payload: Machine.UpdatePayload) {
+      yield* requireEnabled
+      const result = yield* machines.update(Environment.ID.make(name), payload).pipe(
+        Effect.catchTags({
+          "Machines.NotFound": (error) =>
+            Effect.fail(new MachineNotFoundError({ machine: error.machine, message: error.message })),
+          "Machine.InvalidVersion": (error) =>
+            Effect.fail(new InvalidRequestError({ message: error.message, kind: "invalid_version", field: "version" })),
+          "Machine.NotSent": (error) =>
+            Effect.fail(
+              new ServiceUnavailableError({
+                message:
+                  error.offline._tag === "Refused"
+                    ? `${name} is offline: ${describeRefusal(error.offline.reason)}`
+                    : `${name} is offline; its worker updates once it reconnects and is asked again.`,
+                service: name,
+              }),
+            ),
+          "Machine.Unknown": () =>
+            Effect.fail(
+              new ServiceUnavailableError({
+                message: `Lost connection to ${name}; the update may or may not have started.`,
+                service: name,
+              }),
+            ),
+          "Machine.UpdateTimeout": (error) =>
+            Effect.fail(new ServiceUnavailableError({ message: error.message, service: name })),
+          "Machine.UpdateFailed": (error) => Effect.fail(new ConflictError({ message: error.message, resource: name })),
+        }),
+      )
+      return { data: { machine: name, ...result } }
     }),
   }
 })

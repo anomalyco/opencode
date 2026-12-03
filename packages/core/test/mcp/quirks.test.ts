@@ -57,6 +57,25 @@ const quirks: ReadonlyArray<{
         expect([server.seen.initializations, server.seen.sessions.size]).toEqual([1, 1])
       }),
   },
+  ...(
+    [
+      ["JSON-RPC", (id: unknown) => rpcError(id, -32000, "Bad Request: No valid session ID provided", 400)],
+      ["plain text", () => new Response("Bad Request: No valid session ID provided", { status: 400 })],
+    ] as const
+  ).map(([kind, refuse]) => ({
+    name: `a legacy server that refuses a forgotten session with a ${kind} 400 reconnects (#66073)`,
+    server: { era: "legacy" as const },
+    config: {},
+    intercept: (server: Fixture) => (request: Request, body: Record<string, unknown> | undefined) =>
+      body?.method === "tools/call" && request.headers.get("mcp-session-id") === [...server.seen.sessions][0]
+        ? refuse(body.id)
+        : undefined,
+    check: (place: Place, server: Fixture) =>
+      Effect.gen(function* () {
+        expect((yield* place.mcp.callTool({ server: "fixture", name: "echo" })).isError).toBe(false)
+        expect(server.seen.initializations).toBe(2)
+      }),
+  })),
   {
     name: "a modern tool call whose mirrored header went stale relists and retries once",
     server: { era: "modern" },

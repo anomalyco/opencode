@@ -8,6 +8,10 @@ export type Effect = typeof Effect.Type
 /**
  * - `provider.use`: resource is a provider ID.
  * - `tool.use`: resource is `<tool>:<input>`, such as `shell:git *`.
+ * - `experimental.tool.auto`: resource as for `tool.use`; `deny` requires a fresh decision every time (no Allow
+ *   always, not auto-approved).
+ * - `experimental.permission.save`: resource as for `tool.use`; `deny` turns off Allow always and ignores saved
+ *   approvals without turning already-allowed calls into prompts.
  * - `integration.connect`: resource is an integration ID; controls which integrations can be listed and connected.
  * - `integration.use`: resource is `<integration>#<account>`, or the bare integration ID when the providers, models,
  *   web search, MCP servers, or config an integration supplies come from no account (env keys, local config, the
@@ -18,6 +22,8 @@ export type Effect = typeof Effect.Type
 export const Action = Schema.Literals([
   "provider.use",
   "tool.use",
+  "experimental.tool.auto",
+  "experimental.permission.save",
   "integration.connect",
   "integration.use",
   "mcp.use",

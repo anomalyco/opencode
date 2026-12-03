@@ -893,6 +893,69 @@ it.effect("gives a machine five seconds to answer the close, and a stranger none
   }),
 )
 
+it.effect(
+  "closes gracefully after hello-refused so a slow worker reads the hint without holding a handshake slot",
+  () =>
+    Effect.gen(function* () {
+      const server = yield* home()
+      const id = yield* server.machines.add("gpu")
+      const printed = yield* invite(server.machines, id)
+      const identity = Identity.fromSeed(randomBytes(32))
+
+      // Pause the client before sending its incompatible hello so the home finishes Link.serve before the client reads.
+      const client = new NodeWS.WebSocket(server.url)
+      const socket = yield* dial(server.url, () => client)
+      const dialed = yield* Link.dial(socket, { home: printed.home, identity, secret: printed.secret })
+      client.pause()
+      yield* Frames.write(socket, dialed.send, new TextEncoder().encode(JSON.stringify({ type: "hello", protocol: 2 })))
+
+      // The home sent hello-refused and began a graceful close rather than dropping the TCP socket at once.
+      yield* until(
+        Effect.sync(() => {
+          const [linked] = [...server.sockets.clients]
+          return linked !== undefined && linked.readyState === linked.CLOSING
+        }),
+      )
+
+      client.resume()
+      const hint = JSON.parse(new TextDecoder().decode(yield* Frames.read(socket, dialed.receive)))
+      expect(hint).toEqual({
+        type: "hello-refused",
+        reason: "protocol-mismatch",
+        minProtocol: 3,
+        maxProtocol: 3,
+        recommendedVersion: "0.2.0",
+      })
+      expect(yield* socket.closed).toEqual(CLOSED)
+      yield* until(Effect.sync(() => server.sockets.clients.size === 0))
+
+      // A refused worker that never answers the close frees its handshake slot at once and is dropped after five seconds.
+      const stalledClient = new NodeWS.WebSocket(server.url)
+      const stalledSocket = yield* dial(server.url, () => stalledClient)
+      const stalledDialed = yield* Link.dial(stalledSocket, { home: printed.home, identity })
+      stalledClient.pause()
+      yield* Frames.write(
+        stalledSocket,
+        stalledDialed.send,
+        new TextEncoder().encode(JSON.stringify({ type: "hello", protocol: 2 })),
+      )
+      yield* until(
+        Effect.sync(() => {
+          const [linked] = [...server.sockets.clients]
+          return linked !== undefined && linked.readyState === linked.CLOSING
+        }),
+      )
+      expect(yield* room(server.url)).toBe(MAX_HANDSHAKES)
+      yield* until(Effect.sync(() => server.sockets.clients.size === 1))
+      yield* TestClock.adjust("4999 millis")
+      expect(server.sockets.clients.size).toBe(1)
+      yield* TestClock.adjust("1 millis")
+      yield* until(Effect.sync(() => server.sockets.clients.size === 0))
+      stalledClient.resume()
+      expect(yield* stalledSocket.closed).toEqual(CLOSED)
+    }),
+)
+
 it.effect("closes every link as the server begins to stop, without waiting out what it gives open connections", () =>
   Effect.gen(function* () {
     // The whole server, with a peer that has only connected. Nothing here moves the clock, so neither its ten seconds

@@ -517,12 +517,16 @@ export const connect = Effect.fnUntraced(function* (options: ConnectOptions) {
       (error instanceof SdkHttpError && error.code === SdkErrorCode.ClientHttpAuthentication)
     )
       return new NeedsAuthError({ server, message: describe(error) })
+    // Reconnecting after an expiry closes this client, aborting any other calls still in flight on it.
+    if (session.reported && error instanceof SdkError && error.code === SdkErrorCode.ConnectionClosed)
+      return new SessionExpiredError({ server })
     if (!(error instanceof SdkHttpError) || session.transport?.sessionId === undefined) return new Error(explain(error))
     const body = typeof error.data.text === "string" ? error.data.text : ""
     // Some servers answer a method they don't implement with a 404 that carries a JSON-RPC method-not-found error.
     const expired =
       (error.status === 404 && !missingMethod(error)) ||
-      (error.status === 400 && body.includes("Bad Request: Server not initialized"))
+      (error.status === 400 &&
+        (body.includes("Bad Request: Server not initialized") || body.includes("No valid session ID provided")))
     if (!expired) return new Error(explain(error))
     if (!session.reported) {
       session.reported = true
@@ -1038,14 +1042,20 @@ export const connect = Effect.fnUntraced(function* (options: ConnectOptions) {
   }
 
   const error = Cause.squash(exit.cause)
-  if (error instanceof UnauthorizedError || error instanceof InsufficientScopeError)
-    return yield* new NeedsAuthError({ server, message: error.message })
+  const cause = negotiated(error)
+  // A server that refuses a token it just saw refreshed needs a new login; connecting again would refresh in a loop.
+  if (
+    cause instanceof UnauthorizedError ||
+    cause instanceof InsufficientScopeError ||
+    (cause instanceof SdkHttpError && cause.code === SdkErrorCode.ClientHttpAuthentication)
+  )
+    return yield* new NeedsAuthError({ server, message: cause.message })
   if (error instanceof UnsupportedProtocolVersionError)
     return yield* new ConnectError({
       server,
       message: `${error.message}; the server supports ${error.supported.join(", ")}. Set "protocol" for this server to one of those or to "legacy".`,
     })
-  return yield* new ConnectError({ server, message: explain(error), answered: !repeats(error) })
+  return yield* new ConnectError({ server, message: explain(error), answered: !repeats(cause) })
 })
 
 const decodeMethodNotFound = Schema.decodeUnknownOption(
@@ -1062,11 +1072,16 @@ function missingMethod(error: unknown): boolean {
   )
 }
 
-// Connecting again would fail the same way: the server could not be spawned or reached, did not answer in
-// time, is overloaded or down for now, or refused this client's access. A failed auto probe wraps the error it hit.
-function repeats(error: unknown): boolean {
+// A failed auto probe wraps the error it hit.
+function negotiated(error: unknown): unknown {
   if (error instanceof SdkError && error.code === SdkErrorCode.EraNegotiationFailed && error.cause !== undefined)
-    return repeats(error.cause)
+    return negotiated(error.cause)
+  return error
+}
+
+// Connecting again would fail the same way: the server could not be spawned or reached, did not answer in
+// time, is overloaded or down for now, or refused this client's access.
+function repeats(error: unknown): boolean {
   return (
     (error instanceof SdkError && error.code === SdkErrorCode.RequestTimeout) ||
     // Refused credentials, even without OAuth: any connection with them would be refused the same way.

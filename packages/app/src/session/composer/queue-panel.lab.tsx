@@ -2,6 +2,7 @@ import { createEffect, on } from "solid-js"
 import { createStore } from "solid-js/store"
 import { SessionQueuePanel } from "./queue-panel"
 import type { SessionQueueView } from "./queue"
+import type { QueueRow } from "./queue-machine"
 
 const prompts = [
   "Compare the Alpha and Beta fixtures",
@@ -12,21 +13,35 @@ const prompts = [
   "Remove the unused Alpha helper",
 ]
 
-const plainRows = prompts.map((text, index) => ({ id: `queued_${index}`, text, attachments: 0 }))
+const plainRows: QueueRow[] = prompts.map((text, index) => ({
+  id: `queued_${index}`,
+  text,
+  quotes: 0,
+  attachments: 0,
+}))
 
-const contextRows = [
-  { id: "quote", text: "Update the queue context", attachments: 1 },
-  { id: "notes", text: "Compare the reference notes", attachments: 2 },
-  { id: "file", text: "Keep the queue compact", attachments: 1 },
-  { id: "context-only", text: "", attachments: 2 },
-  ...plainRows.slice(4),
+const quote = { type: "quote" as const, text: "A failed send restores the draft, unless the user typed something new." }
+
+const contextRows: QueueRow[] = [
+  { id: "quote", text: "Update the queue context", quotes: 1, attachments: 2 },
+  { id: "quote-only", text: "", preview: quote, quotes: 2, attachments: 0 },
+  { id: "quote-comment", text: "", preview: { ...quote, comment: "Is this still true?" }, quotes: 0, attachments: 1 },
+  {
+    id: "note-only",
+    text: "",
+    preview: { type: "note", label: "Save button", icon: "select-element" },
+    quotes: 0,
+    attachments: 0,
+  },
+  { id: "context-only", text: "", quotes: 0, attachments: 2 },
+  ...plainRows.slice(5),
 ]
 
 type QueueArgs = { count: number; context: boolean; working: boolean; pending: boolean }
 
 function QueuePreview(props: QueueArgs) {
   const rows = () => (props.context ? contextRows : plainRows).slice(0, props.count)
-  const [state, setState] = createStore<{ rows: typeof plainRows; editing?: string }>({ rows: rows() })
+  const [state, setState] = createStore<{ rows: QueueRow[]; editing?: string }>({ rows: rows() })
   const remove = (id: string) => setState("rows", (rows) => rows.filter((row) => row.id !== id))
 
   createEffect(on(rows, (rows) => setState({ rows, editing: undefined }), { defer: true }))
@@ -79,7 +94,7 @@ export const Short = { args: { count: 3 } }
 
 export const Scrolling = { args: { count: 6 } }
 
-export const WithContext = { args: { count: 4, context: true } }
+export const WithContext = { args: { count: 6, context: true } }
 
 export const Parked = { args: { working: false } }
 

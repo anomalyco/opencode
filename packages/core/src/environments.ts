@@ -4,10 +4,10 @@ import { CrossSpawnSpawner } from "@opencode/util/cross-spawn-spawner"
 import { makeGlobalNode } from "@opencode/util/effect/app-node"
 import { Context, Effect, Layer } from "effect"
 import { ChildProcessSpawner } from "effect/process/ChildProcessSpawner"
-import { Machines } from "../machine/machines.js"
-import { Workspace } from "../workspace.js"
-import { EnvironmentHost } from "./host.js"
-import { Environment } from "./index.js"
+import { EnvironmentHost } from "./environment/host.js"
+import { Environment } from "./environment/index.js"
+import { Machines } from "./machine/machines.js"
+import { Workspace } from "./workspace.js"
 
 export interface Interface {
   /**

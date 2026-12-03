@@ -205,7 +205,7 @@ describe("Claude accounts", () => {
       const refused = yield* TestSessions.reply(test.model, TestSessions.followup("Use the capped model"))
       const errors = refused.filter((part) => part.type === "error")
       expect(errors).toHaveLength(1)
-      expect(String(errors[0]?.error)).toContain(new Date(resetsAt * 1000).toISOString())
+      expect(String(errors[0]?.error)).toContain(new Date(resetsAt * 1000).toLocaleTimeString())
       expect(test.storage.data.get("accounts/session-a")).toBe(a)
       expect(test.storage.data.get("last-account")).toBe(a)
       // Like switching to a model that still has room: it starts on the chat's own account and works.

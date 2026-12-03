@@ -19,8 +19,8 @@ export const tokens = (usage: Usage | undefined): TokenUsage.Info => ({
 })
 
 // Catalog pricing is the fallback for endpoints that don't report what they charged (`Usage.cost`).
-export function calculateCost(costs: Model.Info["cost"], usage: TokenUsage.Info) {
-  const context = usage.input + usage.cache.read + usage.cache.write
+export function calculateCost(costs: Model.Info["cost"], usage: TokenUsage.Info, contextTokens?: number) {
+  const context = contextTokens === undefined ? usage.input + usage.cache.read + usage.cache.write : safe(contextTokens)
   const tier = costs
     .filter((cost) => cost.tier?.type === "context" && context > cost.tier.size)
     .toSorted((a, b) => (b.tier?.size ?? 0) - (a.tier?.size ?? 0))[0]
@@ -40,13 +40,28 @@ export type Recorded = {
   readonly cost: Money.USD
 }
 
-export const record = (usage: Usage | undefined, costs: Model.Info["cost"]): Recorded => {
-  const normalized = tokens(usage)
+const contextSizedTokens = (billed: TokenUsage.Info, contextTokens: number | undefined): TokenUsage.Info => {
+  const prompt = billed.input + billed.cache.read + billed.cache.write
+  if (contextTokens === undefined || contextTokens === prompt) return billed
+  if (contextTokens > prompt) return { ...billed, input: billed.input + (contextTokens - prompt) }
+  const ratio = contextTokens / prompt
+  const read = Math.round(billed.cache.read * ratio)
+  const write = Math.min(contextTokens - read, Math.round(billed.cache.write * ratio))
   return {
-    tokens: normalized,
+    ...billed,
+    input: Math.max(0, contextTokens - read - write),
+    cache: { read, write },
+  }
+}
+
+export const record = (usage: Usage | undefined, costs: Model.Info["cost"]): Recorded => {
+  const billed = tokens(usage)
+  const contextTokens = usage?.contextTokens === undefined ? undefined : safe(usage.contextTokens)
+  return {
+    tokens: contextSizedTokens(billed, contextTokens),
     // What an endpoint says it charged beats the catalog, which can't see its peak pricing, subscriptions or routing.
     // A reported zero is authoritative.
-    cost: usage?.cost === undefined ? calculateCost(costs, normalized) : Money.USD.make(usage.cost),
+    cost: usage?.cost === undefined ? calculateCost(costs, billed, contextTokens) : Money.USD.make(usage.cost),
   }
 }
 
