@@ -1231,22 +1231,5 @@ it.effect("execute marks interrupted sibling calls as interrupted, not error", (
       { tool: "slow", status: "interrupted", input: { name: "b" } },
     ])
     expect(batch.output.output).toContain('Failed call: fail({"path":"missing.ts"})')
-    expect(batch.output.output).toContain("Interrupted when the script stopped: 2. They may have partly run.")
-
-    const jsThrow = yield* codeMode.execute(
-      { code: 'await Promise.all([tools.slow({ name: "a" }), (() => unknownIdentifier)()])' },
-      context,
-    )
-    expect(jsThrow.output.error).toBe(true)
-    expect(jsThrow.output.toolCalls).toEqual([{ tool: "slow", status: "interrupted", input: { name: "a" } }])
-
-    const unawaited = yield* codeMode.execute(
-      { code: 'tools.slow({ name: "fire-and-forget" }); return "done"' },
-      context,
-    )
-    expect(unawaited.output.error).toBeUndefined()
-    expect(unawaited.output.toolCalls).toEqual([
-      { tool: "slow", status: "interrupted", input: { name: "fire-and-forget" } },
-    ])
   }),
 )

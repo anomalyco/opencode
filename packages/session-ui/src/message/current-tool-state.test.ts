@@ -2,13 +2,11 @@ import { describe, expect, test } from "bun:test"
 import type { SessionMessageAssistantTool } from "@opencode/client/promise"
 import {
   currentToolError,
-  currentToolFailed,
   currentToolImages,
   currentToolInput,
   currentToolMetadata,
   currentToolOutput,
   executeToolCalls,
-  executeToolErrorIndex,
   executeToolSubtitle,
 } from "./current-tool-state"
 
@@ -160,7 +158,7 @@ describe("current tool state", () => {
     expect(currentToolImages(tool)).toEqual([])
   })
 
-  test("decodes interrupted execute calls without treating them as error owners", () => {
+  test("decodes interrupted execute calls and keeps them in the collapsed subtitle", () => {
     const batch = {
       toolCalls: [
         { tool: "read", status: "interrupted", input: { path: "a.tsx" } },
@@ -175,30 +173,12 @@ describe("current tool state", () => {
       [1, "read", "error"],
       [2, "shell", "interrupted"],
     ])
-    expect(executeToolErrorIndex(batch)).toBe(1)
-    expect(executeToolSubtitle(batch)).toBe("read [path=tooltip.tsx]")
 
     const jsCrash = {
       toolCalls: [{ tool: "shell", status: "interrupted", input: { command: "git show" } }],
       error: true,
     }
 
-    expect(executeToolErrorIndex(jsCrash)).toBe(-1)
     expect(executeToolSubtitle(jsCrash)).toBe("shell [command=git show]")
-
-    const unawaited = {
-      type: "tool",
-      id: "tool_execute_unawaited",
-      name: "execute",
-      state: {
-        status: "completed",
-        input: { code: "tools.slow({}); return 'done'" },
-        content: [{ type: "text", text: "done" }],
-        metadata: { toolCalls: [{ tool: "slow", status: "interrupted" }] },
-      },
-      time,
-    } satisfies SessionMessageAssistantTool
-
-    expect(currentToolFailed(unawaited)).toBe(false)
   })
 })

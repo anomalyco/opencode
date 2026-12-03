@@ -657,12 +657,10 @@ function failedCall(calls: ReadonlyArray<ExecuteCall>) {
   const [call] = failed
   const input = JSON.stringify(call.input ?? {})
   const completed = calls.filter((call) => call.status === "completed").length
-  const interrupted = calls.filter((call) => call.status === "interrupted").length
   return [
     "",
     `Failed call: ${call.tool}(${input.length > 300 ? `${TextBoundary.head(input, 300)}…` : input})`,
     ...(completed > 0 ? [`Other calls completed: ${completed}. A failed script doesn't undo them.`] : []),
-    ...(interrupted > 0 ? [`Interrupted when the script stopped: ${interrupted}. They may have partly run.`] : []),
   ]
 }
 

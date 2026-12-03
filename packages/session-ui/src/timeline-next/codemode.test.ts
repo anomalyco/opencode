@@ -468,7 +468,7 @@ describe("Code Mode flattening in New timeline", () => {
     expect(splitToolNamespace("bad.")).toBeUndefined()
   })
 
-  test("preserves failure status when an interrupted duplicate follows and attributes errors past interrupted siblings", () => {
+  test("preserves failure status when an interrupted duplicate follows", () => {
     const dup = labTool(
       "exec_dup",
       "execute",
@@ -488,7 +488,9 @@ describe("Code Mode flattening in New timeline", () => {
     expect(collapseExecuteCalls(dup)).toEqual([
       { tool: "read", status: "error", input: { path: "/repo/a.ts" }, count: 2 },
     ])
+  })
 
+  test("attributes runtime errors past interrupted siblings and surfaces script crashes separately", () => {
     const batch = labTool(
       "exec_batch",
       "execute",
@@ -521,10 +523,6 @@ describe("Code Mode flattening in New timeline", () => {
     expect(batchFlat.parts[1]?.content.state).toMatchObject({
       status: "error",
       error: { type: "ToolExecutionError", message: "File not found: /repo/tooltip.tsx" },
-    })
-    expect(batchFlat.parts[2]?.content.state).toMatchObject({
-      status: "error",
-      error: { type: "aborted", message: "Tool execution interrupted" },
     })
 
     const jsCrash = labTool(

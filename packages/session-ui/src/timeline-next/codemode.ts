@@ -117,8 +117,8 @@ export function flattenExecuteParts(tool: Tool, scriptDiffs = true, executeBlock
 
   const hasScriptFiles = scriptDiffs && scriptChangePaths(tool).length > 0
   const errorText = scriptRuntimeError(tool)
-  const lastSettled = collapsed.findLastIndex((call) => call.status !== "interrupted")
-  const errorOwner = lastSettled >= 0 && collapsed[lastSettled]?.status === "error" ? lastSettled : -1
+  const last = collapsed.findLastIndex((call) => call.status !== "interrupted")
+  const errorOwner = last >= 0 && collapsed[last]?.status === "error" ? last : -1
   const images = toolImageParts(tool)
   const parts: FlattenedExecutePart[] = []
 

@@ -124,7 +124,7 @@ export function executeToolCallArgs(call: ExecuteToolCall) {
 // Collapsed rows name the failed call, or else the latest one.
 export function executeToolSubtitle(metadata: ToolProps["metadata"]) {
   const calls = executeToolCallList(metadata)
-  const failed = executeToolErrorIndex(metadata)
+  const failed = calls.findIndex(callFailed)
   const call = Option.getOrUndefined(decodeExecuteCall(calls[failed >= 0 ? failed : calls.length - 1]))
 
   if (!call) return undefined
