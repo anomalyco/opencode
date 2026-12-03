@@ -18,6 +18,13 @@ export const State = Schema.Struct({
   rounds: Schema.Number,
   /** A backstop for loops that stall detection misses. */
   maxRounds: Schema.Number,
+  /**
+   * A command that must exit 0 before the reviewer's "done" is accepted: the
+   * difference between the model saying the work is finished and the work
+   * passing its own check. Runs in the session's directory, with its output
+   * cut to the last lines in the reason it gives when it fails.
+   */
+  gate: optional(Schema.String),
   /** Rounds in a row without progress: no tool calls, or the same reason as the round before. */
   stalls: optional(Schema.Number),
   /** The server process that armed the goal. */

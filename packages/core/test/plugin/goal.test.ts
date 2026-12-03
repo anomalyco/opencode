@@ -101,6 +101,52 @@ describe("goal plugin", () => {
     }),
   )
 
+  it.live("accepts a done only after the gate passes", () =>
+    Effect.gen(function* () {
+      const session = yield* project()
+      const sessions = yield* Session.Service
+      const verdicts = reviewer('{"verdict":"done","reason":"All tests pass."}')
+      yield* serve(verdicts.respond)
+
+      yield* sessions.command({ sessionID: session.id, command: "goal", text: '--gate "true" Make the suite pass' })
+      yield* sessions.wait(session.id)
+
+      expect(yield* goal(session.id)).toMatchObject({
+        objective: "Make the suite pass",
+        gate: "true",
+        status: "complete",
+      })
+      expect(verdicts.asked()).toBe(1)
+    }),
+  )
+
+  it.live("turns a done into another round when the gate fails", () =>
+    Effect.gen(function* () {
+      const session = yield* project()
+      const sessions = yield* Session.Service
+      const verdicts = reviewer(
+        '{"verdict":"done","reason":"It looks finished."}',
+        '{"verdict":"done","reason":"Now it is finished."}',
+      )
+      yield* serve(verdicts.respond)
+
+      // Fails once, writes the marker, passes afterwards: the second done is
+      // the first one the gate accepts.
+      yield* sessions.command({
+        sessionID: session.id,
+        command: "goal",
+        text: `--gate "test -f gate-ok || (touch gate-ok; echo building; exit 1)" Finish the task`,
+      })
+      yield* sessions.wait(session.id)
+
+      const state = yield* goal(session.id)
+      expect(state).toMatchObject({ objective: "Finish the task", status: "complete", rounds: 1 })
+      const messages = yield* sessions.messages({ sessionID: session.id, order: "asc" })
+      const texts = messages.flatMap((message) => (message.type === "synthetic" ? [message.text] : []))
+      expect(texts.some((text) => text.includes("The gate failed (exit 1): building"))).toBe(true)
+    }),
+  )
+
   for (const scenario of [
     {
       // The first round with this reason made progress; the three repeats after it did not.
