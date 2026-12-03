@@ -434,4 +434,100 @@ describe("execute as a durable tool", () => {
       expect(Option.isNone(await run(store.read(data.runID), store))).toBe(true)
     }
   })
+
+  test("a suspended run saves only its unsettled durable calls", async () => {
+    const store = CodeModeSnapshots.memory()
+    const shell = shellWork()
+    const tool = registration("sh", durableTool)
+    const { phases } = executeTool(tool, { durable: shell.durable })
+    const data = startData(
+      await run(
+        phases.start(
+          {
+            code: "await tools.sh({ value: 1 }); return await tools.sh({ value: 2 })",
+          },
+          context,
+        ),
+        store,
+      ),
+    )
+    await shell.waited()
+    shell.reset()
+    shell.work.get(1)!.resolve(1)
+    await shell.waited()
+    expect(await run(CodeModeTool.suspend(data.runID), store)).toBe(true)
+    const saved = Option.getOrThrow(await run(store.read(data.runID), store))
+    expect(
+      Object.values(
+        Schema.decodeUnknownSync(
+          Schema.Struct({ state: Schema.Struct({ durable: Schema.Record(Schema.String, Schema.Unknown) }) }),
+        )(saved.header).state.durable,
+      ),
+    ).toEqual([{ index: 1, input: { value: 2 } }])
+  })
+
+  test("a suspend saves an edit's change whose result left optional fields undefined", async () => {
+    const store = CodeModeSnapshots.memory()
+    const tool = registration("edit", durableTool)
+    const durable: CodeModeTool.Durable = {
+      start: () => Effect.succeed({}),
+      wait: (_name, _tool, data) =>
+        data === "first"
+          ? Effect.succeed({
+              output: "Edited",
+              metadata: { files: [{ file: "a.txt", status: "modified", additions: undefined, patch: undefined }] },
+            })
+          : Effect.never,
+      cancel: () => Effect.void,
+    }
+    let starts = 0
+    const started = Promise.withResolvers<void>()
+    const counting: CodeModeTool.Durable = {
+      ...durable,
+      start: () => Effect.sync(() => (++starts === 1 ? "first" : (started.resolve(), "second"))),
+    }
+    const { phases } = executeTool(tool, { durable: counting })
+    const data = startData(
+      await run(
+        phases.start({ code: "await tools.edit({ value: 1 }); return await tools.edit({ value: 2 })" }, context),
+        store,
+      ),
+    )
+    await started.promise
+    await Bun.sleep(10)
+    expect(await run(CodeModeTool.suspend(data.runID), store)).toBe(true)
+  })
+
+  test("a durable call's saved input is null when it isn't JSON", () => {
+    const cyclic: Record<string, unknown> = { value: 1 }
+    cyclic.self = cyclic
+    expect(CodeModeTool.jsonClone(cyclic)).toBeNull()
+    expect(CodeModeTool.jsonClone(10n)).toBeNull()
+    expect(CodeModeTool.jsonClone(undefined)).toBeNull()
+    expect(CodeModeTool.jsonClone({ value: 1 })).toEqual({ value: 1 })
+  })
+
+  test("a resumed run whose saved rows point past its calls still gives every call a row", async () => {
+    const store = CodeModeSnapshots.memory()
+    const shell = shellWork()
+    const tool = registration("sh", durableTool)
+    const { phases } = executeTool(tool, { durable: shell.durable })
+    const data = startData(
+      await run(phases.start({ code: "return (await tools.sh({ value: 5 })).value" }, context), store),
+    )
+    await shell.waited()
+    await run(CodeModeTool.suspend(data.runID), store)
+    const saved = Option.getOrThrow(await run(store.read(data.runID), store))
+    const state = saved.header.state as { rows: Record<string, number> }
+    const rows = Object.fromEntries(Object.keys(state.rows).map((key) => [key, 5]))
+    await run(store.write(data.runID, { ...saved.header, state: { ...state, rows } }, saved.bytes), store)
+    shell.reset()
+
+    const result = run(executeTool(tool, { durable: shell.durable }).phases.wait(data, context), store)
+    await shell.waited()
+    shell.work.get(5)!.resolve(5)
+    const calls = (await result).output.toolCalls
+    expect(calls.length).toBeLessThanOrEqual(2)
+    expect(calls.every((call) => call !== undefined)).toBe(true)
+  })
 })

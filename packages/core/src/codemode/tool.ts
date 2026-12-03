@@ -442,8 +442,9 @@ export const create = (
                     start: (name, tool, input, key) =>
                       Effect.gen(function* () {
                         const index = yield* Ref.getAndUpdate(callIndex, (index) => index + 1)
-                        durableCalls.set(key, { index, input: JSON.parse(JSON.stringify(input ?? null)) })
+                        durableCalls.set(key, { index, input: jsonClone(input) })
                         return yield* durable.start(name, tool, input, durableContext).pipe(
+                          Effect.tapError(() => Effect.sync(() => durableCalls.delete(key))),
                           Effect.provideService(Parent, context.id),
                           Effect.mapError(
                             (error) => new ToolFailure({ message: toSessionError(error).message, error }),
@@ -463,6 +464,11 @@ export const create = (
                             Effect.mapError(
                               (error) => new ToolFailure({ message: toSessionError(error).message, error }),
                             ),
+                          ),
+                        ).pipe(
+                          // A suspend interrupts the wait, and the saved run still needs the call's entry.
+                          Effect.onExit((exit) =>
+                            Exit.hasInterrupts(exit) ? Effect.void : Effect.sync(() => durableCalls.delete(key)),
                           ),
                         )
                         yield* collect(index, waited)
@@ -651,6 +657,15 @@ export const create = (
   } satisfies Info
 }
 
+// A durable call's input is saved with a suspended run, so a value that isn't JSON is saved as null.
+export function jsonClone(value: unknown): Schema.Json {
+  try {
+    return JSON.parse(JSON.stringify(value ?? null)) ?? null
+  } catch {
+    return null
+  }
+}
+
 // Rows appear in start order; the same call object arrives at both hooks, so a call finds its row again.
 // A call resumed after a suspend arrives as another object with the same key, and finds its row by the key.
 function progressHooks(
@@ -662,7 +677,7 @@ function progressHooks(
   const start = (call: { readonly key: string }, entry: ExecuteCall) =>
     record((items) => {
       const known = keys.get(call.key)
-      if (known !== undefined) {
+      if (known !== undefined && known < items.length) {
         rows.set(call, known)
         items[known] = { ...items[known], status: "running" }
         return
@@ -675,6 +690,7 @@ function progressHooks(
     const index = rows.get(call) ?? keys.get(call.key)
     if (index === undefined) return Effect.void
     return record((items) => {
+      if (index >= items.length) return
       items[index] = { ...items[index], status: result.status === "success" ? "completed" : "error" }
     })
   }
