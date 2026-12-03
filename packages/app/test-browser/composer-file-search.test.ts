@@ -176,6 +176,39 @@ test("ranks attached media first, selects it immediately on Enter, and matches s
   }
 })
 
+test("mentionAttachment inserts a linked @mention at the caret and closes an open popover", async () => {
+  const first = { type: "path" as const, id: "att_1", filename: "shot.png", mime: "image/png", path: "/a/shot.png" }
+  const second = { type: "path" as const, id: "att_2", filename: "shot.png", mime: "image/png", path: "/b/shot.png" }
+  const value = setup({})
+
+  try {
+    value.editor.onInput(
+      "Look at",
+      [{ type: "text", content: "Look at", start: 0, end: 7 }, first, second],
+      7,
+    )
+    value.editor.mentionAttachment(second)
+
+    expect(unwrap(value.editor.parts())).toEqual([
+      { type: "text", content: "Look at ", start: 0, end: 8 },
+      {
+        type: "attachment",
+        attachmentID: "att_2",
+        filename: "shot.png",
+        mime: "image/png",
+        content: "@shot-2.png",
+        start: 8,
+        end: 19,
+      },
+      { type: "text", content: " ", start: 19, end: 20 },
+      first,
+      second,
+    ])
+  } finally {
+    value.dispose()
+  }
+})
+
 function setup(
   results: Record<string, string[]>,
   options?: {

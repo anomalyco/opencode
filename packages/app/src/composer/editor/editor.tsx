@@ -319,6 +319,7 @@ export function ComposerEditor(props: ComposerEditorProps) {
               activeCommentID={state.activeContextID}
               removeLabel={i18n.t("ui.promptInput.removeAttachment")}
               onAttachmentClick={props.controller.openAttachment}
+              onAttachmentMention={props.controller.mentionAttachment}
               preview={props.controller.previewAttachment}
               onAttachmentRemove={(attachment) => props.controller.removeAttachment(attachment.id)}
               onUploadCancel={(upload) => props.controller.cancelUpload(upload.id)}
@@ -833,6 +834,7 @@ function ComposerAttachments(props: {
   activeCommentID?: string
   removeLabel: string
   onAttachmentClick?: (attachment: ComposerAttachment, origin: HTMLElement) => void
+  onAttachmentMention?: (attachment: ComposerAttachment) => void
   preview: (attachment: ComposerAttachment) => Promise<string | undefined>
   onAttachmentRemove: (attachment: ComposerAttachment) => void
   onUploadCancel?: (upload: Upload) => void
@@ -981,9 +983,20 @@ function ComposerAttachments(props: {
                     <Show
                       when={image && !missing()}
                       fallback={
-                        <AttachmentCard title={attachment.filename} active={active()}>
-                          {typeLabel(attachment.filename, attachment.mime, i18n.t("ui.common.file"))}
-                        </AttachmentCard>
+                        <div
+                          onMouseDown={(event) => {
+                            if (event.altKey) event.preventDefault()
+                          }}
+                          onClick={(event) => {
+                            if (!event.altKey || event.metaKey || event.ctrlKey || event.shiftKey) return
+                            event.preventDefault()
+                            props.onAttachmentMention?.(attachment)
+                          }}
+                        >
+                          <AttachmentCard title={attachment.filename} active={active()}>
+                            {typeLabel(attachment.filename, attachment.mime, i18n.t("ui.common.file"))}
+                          </AttachmentCard>
+                        </div>
                       }
                     >
                       <Show when={src()} fallback={<div class="w-[78px] h-[52px]" />}>
@@ -992,7 +1005,19 @@ function ComposerAttachments(props: {
                             src={value()}
                             alt={attachment.filename}
                             class="w-[78px] h-[52px] rounded-[6px] object-cover"
-                            onClick={(event) => props.onAttachmentClick?.(attachment, event.currentTarget)}
+                            onMouseDown={(event) => {
+                              if (event.altKey) event.preventDefault()
+                            }}
+                            onClick={(event) => {
+                              if (event.altKey && !event.metaKey && !event.ctrlKey && !event.shiftKey) {
+                                event.preventDefault()
+                                props.onAttachmentMention?.(attachment)
+
+                                return
+                              }
+
+                              props.onAttachmentClick?.(attachment, event.currentTarget)
+                            }}
                           />
                         )}
                       </Show>

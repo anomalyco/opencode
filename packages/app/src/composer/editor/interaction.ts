@@ -28,7 +28,7 @@ import {
   type ComposerSavedDraft,
 } from "../suggestions/machine"
 import { getCursorPosition, setCursorPosition, setSelectionRange } from "./dom"
-import { clonePrompt, isAttachment, promptLength } from "../prompt-parts"
+import { clonePrompt, insertAttachmentMention, isAttachment, promptLength } from "../prompt-parts"
 import type { ComposerDelivery, ComposerQueue } from "../adapter"
 import { isCommentItem } from "../state"
 import { createQuoteCommentController, type QuoteCommentController } from "../quote-comment-machine"
@@ -686,6 +686,15 @@ export function createComposerEditor(input: {
     },
     openAttachment(attachment: ComposerAttachment, origin?: HTMLElement) {
       input.openAttachment?.(attachment, origin)
+    },
+    mentionAttachment(attachment: ComposerAttachment) {
+      const current = draft.state.prompt
+      const cursor = draft.state.cursor ?? promptLength(current)
+      const inserted = insertAttachmentMention(current, cursor, attachment)
+      draft.setPrompt(inserted.prompt, inserted.cursor)
+      dispatch({ type: "popover.close" })
+      dispatch(DRAFT_EDITED)
+      restoreFocus(inserted.cursor)
     },
     /** The image an attachment shows, whether its bytes are in the draft store or in a file at its path. */
     previewAttachment(attachment: ComposerAttachment): Promise<string | undefined> {
