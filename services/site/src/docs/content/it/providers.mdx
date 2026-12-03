@@ -57,6 +57,26 @@ abilitati.
 }
 ```
 
+## Claude Agent
+
+Usa il tuo piano Claude o un altro accesso Claude Code. Claude Agent esegue Claude Code sulla tua macchina, quindi installa Claude Code
+2.1.248 o successivo e accedi prima.
+
+```bash
+claude auth login
+```
+
+Poi collega **Claude Agent** e scegli un modello. L'elenco dei modelli viene da Claude Code. I livelli di intensità del ragionamento corrispondono a varianti, ad
+esempio `claude-agent/opus#high`.
+
+```text
+/connect
+# Select Claude Agent.
+/models
+```
+
+Vedi [Claude Agent](/claude-agent) per i dettagli.
+
 ## Personalizzati
 
 Aggiungi un provider quando la sua API non è già nel catalogo. Questo esempio compatibile con OpenAI definisce insieme credenziale,
@@ -640,6 +660,9 @@ del modello prima di cambiare pacchetti.
 | Bedrock non compare | Fornisci un profilo o un altro input supportato della catena di credenziali AWS. `AWS_REGION` da solo seleziona solo una regione. |
 | Ollama non ha modelli | Conferma che il server esponga `/api/tags` e `/api/show` al percorso derivato da `baseURL`, e che `/api/show` riporti la capacità `completion`. |
 | Copilot non ha modelli | Conferma che l'account OAuth attivo abbia accesso a Copilot Chat. Una sincronizzazione dei modelli fallita viene registrata come `failed to sync GitHub Copilot models`. |
+| `Claude Code is not installed` | Installa Claude Code, o imposta `OPENCODE_CLAUDE_PATH` sul suo percorso. |
+| `Claude Code is not logged in` | Esegui `claude auth login`, poi collega di nuovo Claude Agent. Con `configDir`, esegui il comando che l'errore mostra per quella cartella. |
+| `Claude Code ... is too old` | Esegui `claude update`. |
 
 V2 non accetta più gli ID dei provider dismessi. Usa `azure/<model>` invece di
 `azure-cognitive-services/<model>`, e `google-vertex/<model>` invece di `google-vertex-anthropic/<model>`.

@@ -10,9 +10,10 @@ import type { ToWorker } from "./wire.js"
 
 const HELLO_DEADLINE = "10 seconds"
 const HEADER_BYTES = 4
-const MAX_FRAME = 65_535
 /** Cap unread inbound WebSocket bytes well below Cloudflare workerd's 128 MB isolate limit. */
 const MAX_WEBSOCKET_WAITING = 8 * 1024 * 1024
+const OPEN = 1
+const CLOSING = 2
 const NORMAL_CLOSE = 1000
 /** Custom WHATWG-valid close code (3000–4999) so standard WebSocket implementations (Node, Bun, workerd) accept it. */
 const POLICY_CLOSE = 4008
@@ -87,16 +88,39 @@ export const fromConnection = Effect.fn("WorkerClient.fromConnection")(function*
 ) {
   const machine = existing ?? Machine.make(id)
   if (!existing) {
-    yield* Effect.addFinalizer(() => Effect.sync(() => machine.close(new Machine.NotSent({ machine: id }))))
+    yield* Effect.addFinalizer(() =>
+      Effect.sync(() => machine.close(new Machine.NotSent({ machine: id, offline: { _tag: "Disconnected" } }))),
+    )
   }
   yield* Effect.forkScoped(machine.connect(connection), { startImmediately: true })
   return {
     spawner: machine.environment.spawner,
+    ...(machine.environment.spawnToFile ? { spawnToFile: machine.environment.spawnToFile } : {}),
     overrides: machine.environment.files,
     // The machine this connection's hello describes. Home follows the machine's newest connection, failing offline.
     options: { ...Machine.rules(connection.hello), home: machine.environment.home },
   } satisfies Environment.Driver
 })
+
+/** Minimal send/close surface shared by standard WebSockets and Cloudflare Durable Object sockets. */
+export interface WebSocketSender {
+  readonly readyState: number
+  send(data: Uint8Array<ArrayBuffer>): void
+  close(code: number): void
+}
+
+export interface WebSocketInboxOptions {
+  /** Close code used for normal/drop termination, and as the default policy-violation code when set. */
+  readonly closeCode?: number
+  readonly tooBigCode?: number
+  readonly onEnd?: () => void
+}
+
+export interface WebSocketInbox {
+  readonly message: (data: unknown) => void
+  readonly end: (code?: number) => void
+  readonly carrier: Link.Carrier
+}
 
 /**
  * Structural subset of standard WebSocket (DOM, Bun, Node, and Cloudflare Workers `workerd`, including
@@ -119,6 +143,68 @@ const toBytes = (data: unknown): Uint8Array | undefined => {
   return undefined
 }
 
+const toSendable = (bytes: Uint8Array): Uint8Array<ArrayBuffer> =>
+  bytes.buffer instanceof ArrayBuffer
+    ? new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+    : new Uint8Array(bytes)
+
+/**
+ * Bounded WebSocket frame inbox and `Link.Carrier` shared by `WorkerClient.fromWebSocket` and `WorkerdMachineLink`.
+ * Rejects non-binary, undersized, or oversized frames, caps unread buffered bytes, and guards `send`/`close` throws.
+ */
+export const createWebSocketInbox = (
+  socket: WebSocketSender,
+  options?: WebSocketInboxOptions,
+): Effect.Effect<WebSocketInbox> =>
+  Effect.gen(function* () {
+    const closeCode = options?.closeCode ?? NORMAL_CLOSE
+    const policyCode = options?.closeCode ?? POLICY_CLOSE
+    const tooBigCode = options?.tooBigCode ?? policyCode
+    const inbound = yield* Queue.unbounded<Uint8Array, Cause.Done>()
+    const state = { queuedBytes: 0, ended: false }
+
+    const end = (code = closeCode) => {
+      if (state.ended) return
+      state.ended = true
+      options?.onEnd?.()
+      // Close the socket before ending the queue: ending the queue resumes any blocked reader at once.
+      if (socket.readyState < CLOSING) {
+        try {
+          socket.close(code)
+        } catch {}
+      }
+      Queue.endUnsafe(inbound)
+    }
+
+    const message = (data: unknown) => {
+      if (state.ended) return
+      const bytes = toBytes(data)
+      if (!bytes) return end(policyCode)
+      if (bytes.byteLength > Frames.MAX_FRAME) return end(tooBigCode)
+      if (bytes.byteLength < Frames.MIN_FRAME || state.queuedBytes + bytes.byteLength > MAX_WEBSOCKET_WAITING)
+        return end(policyCode)
+      if (Queue.offerUnsafe(inbound, bytes)) state.queuedBytes += bytes.byteLength
+    }
+
+    const carrier: Link.Carrier = {
+      describe: () => ({ type: "websocket" }),
+      send: (bytes) =>
+        // `send` can throw if the peer dropped before the runtime delivered the queued close event.
+        Effect.try(() => {
+          if (socket.readyState === OPEN) socket.send(toSendable(bytes))
+        }).pipe(Effect.catch(() => Effect.sync(() => end()))),
+      receive: Queue.take(inbound).pipe(
+        Effect.map((bytes) => {
+          state.queuedBytes -= bytes.byteLength
+          return bytes
+        }),
+        Effect.mapError(() => new Link.Closed()),
+      ),
+    }
+
+    return { message, end, carrier }
+  })
+
 /**
  * Adapts a standard or Cloudflare Workers WebSocket into a scoped binary `Link.Carrier` for `WorkerClient.dial`.
  *
@@ -128,69 +214,47 @@ const toBytes = (data: unknown): Uint8Array | undefined => {
  * socket when the owning scope exits.
  */
 export const fromWebSocket = Effect.fn("WorkerClient.fromWebSocket")(function* (socket: WebSocketLike) {
-  if (socket.readyState >= 2) return yield* new Link.Closed()
-  const inbound = yield* Queue.unbounded<Uint8Array, Cause.Done>()
+  if (socket.readyState >= CLOSING) return yield* new Link.Closed()
   const opened = yield* Deferred.make<void, Link.Closed>()
-  let queuedBytes = 0
 
   const onOpen = () => {
     Deferred.doneUnsafe(opened, Effect.void)
   }
 
   const onMessage = (event: { readonly data: unknown }) => {
-    const bytes = toBytes(event.data)
-    if (!bytes || bytes.byteLength > MAX_FRAME || queuedBytes + bytes.byteLength > MAX_WEBSOCKET_WAITING) {
-      close(POLICY_CLOSE)
-      return
-    }
-    queuedBytes += bytes.byteLength
-    Queue.offerUnsafe(inbound, bytes)
+    held.message(event.data)
   }
 
   const onClose = () => {
-    close()
+    held.end()
   }
 
-  const close = (code?: number) => {
-    socket.removeEventListener?.("open", onOpen)
-    socket.removeEventListener?.("message", onMessage)
-    socket.removeEventListener?.("error", onClose)
-    socket.removeEventListener?.("close", onClose)
-    Queue.endUnsafe(inbound)
-    Deferred.doneUnsafe(opened, Effect.fail(new Link.Closed()))
-    if (socket.readyState < 2) socket.close(code)
-  }
+  const held = yield* createWebSocketInbox(socket, {
+    onEnd: () => {
+      socket.removeEventListener?.("open", onOpen)
+      socket.removeEventListener?.("message", onMessage)
+      socket.removeEventListener?.("error", onClose)
+      socket.removeEventListener?.("close", onClose)
+      Deferred.doneUnsafe(opened, Effect.fail(new Link.Closed()))
+    },
+  })
 
   yield* Effect.acquireRelease(
     Effect.sync(() => {
-      if (socket.readyState >= 2) return close()
+      if (socket.readyState >= CLOSING) return held.end()
       if ("binaryType" in socket) socket.binaryType = "arraybuffer"
       socket.addEventListener("message", onMessage)
       socket.addEventListener("error", onClose)
       socket.addEventListener("close", onClose)
-      if (socket.readyState === 1) return onOpen()
+      if (socket.readyState === OPEN) return onOpen()
       socket.addEventListener("open", onOpen)
     }),
-    () => Effect.sync(() => close(NORMAL_CLOSE)),
+    () => Effect.sync(() => held.end()),
   )
 
-  yield* Deferred.await(opened).pipe(Effect.onError(() => Effect.sync(() => close(NORMAL_CLOSE))))
+  yield* Deferred.await(opened).pipe(Effect.onError(() => Effect.sync(() => held.end())))
 
-  return {
-    describe: () => ({ kind: "websocket" }),
-    send: (message) =>
-      Effect.sync(() => {
-        if (socket.readyState !== 1) return
-        socket.send(new Uint8Array(message))
-      }),
-    receive: Queue.take(inbound).pipe(
-      Effect.map((bytes) => {
-        queuedBytes -= bytes.byteLength
-        return bytes
-      }),
-      Effect.mapError(() => new Link.Closed()),
-    ),
-  } satisfies Link.Carrier
+  return held.carrier
 })
 
 /**
@@ -224,9 +288,11 @@ export const stdio = Effect.fn("WorkerClient.stdio")(function* (
   const environmentID = Environment.ID.make(id)
   const pull = yield* Stream.toPull(decodeStdioFrames(io.stdout))
   const first = yield* pull.pipe(
-    Effect.flatMap((batch) =>
-      Effect.map(Link.decodeHello(environmentID, batch[0]), (hello) => ({ hello, rest: batch.slice(1) })),
-    ),
+    Effect.flatMap((batch) => {
+      const parsed = Link.parseHello(batch[0])
+      if (parsed._tag === "Accepted") return Effect.succeed({ hello: parsed.hello, rest: batch.slice(1) })
+      return Link.logRefusal(environmentID, parsed.reason).pipe(Effect.andThen(Effect.fail(new Link.Refused())))
+    }),
     Effect.timeout(HELLO_DEADLINE),
     Effect.catchCause(() => Effect.fail(new Link.Refused())),
   )

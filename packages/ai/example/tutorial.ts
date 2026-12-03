@@ -1,7 +1,7 @@
 import { Config, Effect, Formatter, Schema, Stream } from "effect"
 import { HttpClientResponse } from "effect/http"
 import { NodeFileSystem } from "@effect/platform-node"
-import { ai, AIClient, Media, Message, ProviderID, ToolRuntime } from "@opencode/ai/effect"
+import { AI, ai, Media, Message, ProviderID, ToolRuntime } from "@opencode/ai/effect"
 import { tool } from "@opencode/ai/effect"
 import { Route, Auth, Endpoint, Framing, Protocol, RequestExecutor } from "@opencode/ai/route"
 import { OpenAI } from "@opencode/ai/providers"
@@ -42,7 +42,7 @@ const model = openai.responses("gpt-4o-mini")
 //
 //   - `maxTokens`, `temperature`, `topP`, `topK`, penalties, `seed` and `stop`:
 //     common controls set at the top level.
-//   - `promptCacheKey`: stable cache affinity for protocols that support it.
+//   - `affinity`: stable cache affinity for protocols that support it.
 //   - `providerOptions`: model-typed provider-native behavior. For example,
 //     OpenAI store behavior, Anthropic thinking, Gemini thinking config, or
 //     OpenRouter routing/reasoning.
@@ -56,29 +56,27 @@ const request = ai.request({
   prompt: "Tell me a joke",
   maxTokens: 80,
   temperature: 0.7,
-  promptCacheKey: "tutorial-joke",
+  affinity: "tutorial-joke",
 })
 
-// 3. `generate` sends the request and collects the event stream into one
-// response object. `response.text` is the collected text output.
+// 3. `generate` sends the request and folds the event stream into one result:
+// the assistant `message`, `usage` and `finish`. `ai.text` returns just the text.
 const generateOnce = Effect.gen(function* () {
   const response = yield* ai.generate(request)
 
   console.log("\n== generate ==")
-  console.log("generated text:", response.text)
+  console.log("generated text:", Message.text(response.message))
   console.log("usage", Formatter.formatJson(response.usage, { space: 2 }))
 })
 
-// 4. `stream` exposes provider output as common `LLMEvent`s for UIs that want
+// 4. `stream` exposes provider output as common `StreamEvent`s for UIs that want
 // incremental text, reasoning, tool input, usage, or finish events.
 const streamText = ai.stream(request).pipe(
   Stream.tap((event) =>
     Effect.sync(() => {
       if (event.type === "text-delta") process.stdout.write(`\ntext: ${event.text}`)
       if (event.type === "finish")
-        process.stdout.write(
-          `\nfinish: ${event.reason.normalized}${event.reason.raw ? ` (${event.reason.raw})` : ""}\n`,
-        )
+        process.stdout.write(`\nfinish: ${event.reason}${event.raw ? ` (${event.raw})` : ""}\n`)
     }),
   ),
   Stream.runDrain,
@@ -92,7 +90,7 @@ const tools = [
     name: "get_weather",
     description: "Get current weather for a city.",
     input: Schema.Struct({ city: Schema.String }),
-    success: Schema.Struct({ forecast: Schema.String }),
+    output: Schema.Struct({ forecast: Schema.String }),
     execute: (input) => Effect.succeed({ forecast: `${input.city}: sunny, 72F` }),
   }),
 ]
@@ -197,7 +195,7 @@ const FakeProtocol = Protocol.make<FakeBody, string, string, void>({
     event: Schema.String,
     initial: () => undefined,
     step: (_, frame) => Effect.succeed([undefined, [{ type: "text-delta", id: "text-0", text: frame }]] as const),
-    onHalt: () => Effect.succeed([{ type: "finish", reason: { normalized: "stop" } }]),
+    onHalt: () => Effect.succeed([{ type: "finish", reason: "stop" }]),
   },
 })
 
@@ -237,7 +235,7 @@ const fakeExecutor = RequestExecutor.middleware((request) =>
 const generateFake = Effect.gen(function* () {
   const response = yield* ai.generate({ model: FakeEcho.configure().model("echo-1"), prompt: "Say hello." })
   console.log("\n== fake provider ==")
-  console.log("generated text:", response.text)
+  console.log("generated text:", Message.text(response.message))
 })
 
 // 8. Image generation uses the same facade and the same request/generate shape.
@@ -260,10 +258,10 @@ const generateImage = Effect.gen(function* () {
 })
 
 // Provide every modality client and the HTTP request executor once with
-// `AIClient.layer`; `AIClient.layerWith(executor)` swaps the executor, as the
+// `AI.fetchLayer`; `AI.layerWith(executor)` swaps the executor, as the
 // fake example does. One example runs at a time so the tutorial does not spend
 // tokens on every path.
-const examples: Record<string, Effect.Effect<void, unknown, AIClient.Services>> = {
+const examples: Record<string, Effect.Effect<void, unknown, AI.Services>> = {
   generate: generateOnce,
   stream: streamText,
   tools: streamWithTools,
@@ -279,6 +277,4 @@ const name = process.argv[2] ?? "tools"
 if (!Object.hasOwn(examples, name))
   throw new Error(`Unknown example ${name}; pick one of ${Object.keys(examples).join(", ")}`)
 
-Effect.runPromise(
-  examples[name].pipe(Effect.provide(name === "fake" ? AIClient.layerWith(fakeExecutor) : AIClient.layer)),
-)
+Effect.runPromise(examples[name].pipe(Effect.provide(name === "fake" ? AI.layerWith(fakeExecutor) : AI.fetchLayer)))

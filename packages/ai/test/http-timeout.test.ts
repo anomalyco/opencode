@@ -1,9 +1,9 @@
 import { describe, expect } from "bun:test"
 import { Deferred, Effect, Fiber, Layer, Redacted, Stream } from "effect"
 import * as TestClock from "effect/testing/TestClock"
-import { ai, AIClient, type AIError, Media } from "../src/effect.js"
+import { AI, ai, type AIError, Media, Message } from "../src/effect.js"
 import { Realtime } from "../src/experimental.js"
-import { LLMClient, mergeTransport, RequestExecutor } from "../src/route.js"
+import { mergeTransport, RequestExecutor } from "../src/route.js"
 import { AssemblyAI, BytePlus, OpenAI } from "../src/providers.js"
 import { dynamicResponse, handlerLayer } from "./lib/http.js"
 import { deltaChunk, finishChunk } from "./lib/openai-chunks.js"
@@ -16,7 +16,7 @@ const video = BytePlus.configure({ baseURL: "https://api.byteplus.test/v3", apiK
 const SSE = { headers: { "content-type": "text/event-stream" } }
 
 const silentServer = dynamicResponse(() => Effect.never)
-const silentClients = AIClient.layerWith(RequestExecutor.layer.pipe(Layer.provide(handlerLayer(() => Effect.never))))
+const silentClients = AI.layerWith(RequestExecutor.layer.pipe(Layer.provide(handlerLayer(() => Effect.never))))
 
 const slowHeadersServer = dynamicResponse((input) =>
   Effect.sleep("10 minutes").pipe(
@@ -56,7 +56,7 @@ const stalledServer = Effect.gen(function* () {
 describe("HTTP transport timeouts", () => {
   it.effect("fails when response headers take longer than five minutes", () =>
     Effect.gen(function* () {
-      const fiber = yield* LLMClient.generate(ai.request({ model, prompt: "Hello" })).pipe(
+      const fiber = yield* AI.generate(ai.request({ model, prompt: "Hello" })).pipe(
         Effect.provide(silentServer),
         Effect.flip,
         Effect.forkChild({ startImmediately: true }),
@@ -76,7 +76,7 @@ describe("HTTP transport timeouts", () => {
   it.effect("fails when the response body stalls for fifteen minutes", () =>
     Effect.gen(function* () {
       const server = yield* stalledServer
-      const fiber = yield* LLMClient.generate(ai.request({ model, prompt: "Hello" })).pipe(
+      const fiber = yield* AI.generate(ai.request({ model, prompt: "Hello" })).pipe(
         Effect.provide(server.layer),
         Effect.flip,
         Effect.forkChild({ startImmediately: true }),
@@ -93,11 +93,9 @@ describe("HTTP transport timeouts", () => {
 
   it.effect("applies a configured header timeout", () =>
     Effect.gen(function* () {
-      const fiber = yield* LLMClient.generate(ai.request({ model, prompt: "Hello", timeout: { headers: 1_000 } })).pipe(
-        Effect.provide(silentServer),
-        Effect.flip,
-        Effect.forkChild({ startImmediately: true }),
-      )
+      const fiber = yield* AI.generate(
+        ai.request({ model, prompt: "Hello", http: { timeout: { headers: 1_000 } } }),
+      ).pipe(Effect.provide(silentServer), Effect.flip, Effect.forkChild({ startImmediately: true }))
       yield* TestClock.adjust("1 second")
       const error = yield* Fiber.join(fiber)
 
@@ -107,39 +105,37 @@ describe("HTTP transport timeouts", () => {
 
   it.effect("disables the header timeout with false", () =>
     Effect.gen(function* () {
-      const fiber = yield* LLMClient.generate(ai.request({ model, prompt: "Hello", timeout: { headers: false } })).pipe(
-        Effect.provide(slowHeadersServer),
-        Effect.forkChild({ startImmediately: true }),
-      )
+      const fiber = yield* AI.generate(
+        ai.request({ model, prompt: "Hello", http: { timeout: { headers: false } } }),
+      ).pipe(Effect.provide(slowHeadersServer), Effect.forkChild({ startImmediately: true }))
       yield* TestClock.adjust("10 minutes")
       const response = yield* Fiber.join(fiber)
 
-      expect(response.text).toBe("Hi")
+      expect(Message.text(response.message)).toBe("Hi")
     }),
   )
 
   it.effect("disables the chunk timeout with false", () =>
     Effect.gen(function* () {
       const server = yield* stalledServer
-      const fiber = yield* LLMClient.generate(ai.request({ model, prompt: "Hello", timeout: { chunk: false } })).pipe(
-        Effect.provide(server.layer),
-        Effect.forkChild({ startImmediately: true }),
-      )
+      const fiber = yield* AI.generate(
+        ai.request({ model, prompt: "Hello", http: { timeout: { chunk: false } } }),
+      ).pipe(Effect.provide(server.layer), Effect.forkChild({ startImmediately: true }))
       yield* Deferred.await(server.stalled)
       yield* Effect.yieldNow
       yield* TestClock.adjust("10 minutes")
       server.resume()
       const response = yield* Fiber.join(fiber)
 
-      expect(response.text).toBe("Hi")
+      expect(Message.text(response.message)).toBe("Hi")
     }),
   )
 
   it.effect("applies a whole-request timeout while the body is still streaming", () =>
     Effect.gen(function* () {
       const server = yield* stalledServer
-      const fiber = yield* LLMClient.generate(
-        ai.request({ model, prompt: "Hello", timeout: { total: 60_000, chunk: false } }),
+      const fiber = yield* AI.generate(
+        ai.request({ model, prompt: "Hello", http: { timeout: { total: 60_000, chunk: false } } }),
       ).pipe(Effect.provide(server.layer), Effect.flip, Effect.forkChild({ startImmediately: true }))
       yield* Deferred.await(server.stalled)
       yield* Effect.yieldNow
@@ -152,8 +148,8 @@ describe("HTTP transport timeouts", () => {
 
   it.effect("bounds the header wait by a shorter whole-request timeout", () =>
     Effect.gen(function* () {
-      const fiber = yield* LLMClient.generate(
-        ai.request({ model, prompt: "Hello", timeout: { total: 1_000, headers: false } }),
+      const fiber = yield* AI.generate(
+        ai.request({ model, prompt: "Hello", http: { timeout: { total: 1_000, headers: false } } }),
       ).pipe(Effect.provide(silentServer), Effect.flip, Effect.forkChild({ startImmediately: true }))
       yield* TestClock.adjust("1 second")
       const error = yield* Fiber.join(fiber)
@@ -165,13 +161,15 @@ describe("HTTP transport timeouts", () => {
   it.effect("merges timeouts with later values winning", () =>
     Effect.sync(() => {
       const merged = mergeTransport(
-        { timeout: { total: 5_000, headers: 1_000, chunk: 2_000 } },
-        { headers: { a: "b" } },
-        { timeout: { chunk: false } },
-        { timeout: 3_000 },
+        { http: { timeout: { total: 5_000, headers: 1_000, chunk: 2_000 } } },
+        { http: { headers: { a: "b" } } },
+        { http: { timeout: { chunk: false } } },
+        { http: { timeout: 3_000 } },
       )
 
-      expect(merged).toMatchObject({ headers: { a: "b" }, timeout: { total: 3_000, headers: 1_000, chunk: false } })
+      expect(merged).toMatchObject({
+        http: { headers: { a: "b" }, timeout: { total: 3_000, headers: 1_000, chunk: false } },
+      })
       expect(mergeTransport({}, undefined)).toEqual({})
     }),
   )
@@ -179,14 +177,20 @@ describe("HTTP transport timeouts", () => {
   it.effect("applies provider-configured timeouts to every API method", () =>
     Effect.gen(function* () {
       const timeout = { headers: 1_000 }
-      const timedOpenAI = OpenAI.configure({ baseURL: "https://api.openai.test/v1/", apiKey: "test", timeout })
-      const timedVideo = BytePlus.configure({ baseURL: "https://api.byteplus.test/v3", apiKey: "test", timeout }).video(
-        "seedance-1-5",
-      )
+      const timedOpenAI = OpenAI.configure({
+        baseURL: "https://api.openai.test/v1/",
+        apiKey: "test",
+        http: { timeout },
+      })
+      const timedVideo = BytePlus.configure({
+        baseURL: "https://api.byteplus.test/v3",
+        apiKey: "test",
+        http: { timeout },
+      }).video("seedance-1-5")
       const timedTranscription = AssemblyAI.configure({
         baseURL: "https://assemblyai.test",
         apiKey: "test",
-        timeout,
+        http: { timeout },
       }).transcription("universal-2")
       const audio = Media.bytes(Uint8Array.from([0x49, 0x44, 0x33, 1, 2, 3]), "audio/mpeg")
       const image = timedOpenAI.image("gpt-image-2")
@@ -195,8 +199,10 @@ describe("HTTP transport timeouts", () => {
 
       // Every callable method on `ai` must be listed here (as a provider call or a local helper), so a new method
       // cannot ship without timeout coverage.
-      const calls: Record<string, Effect.Effect<unknown, AIError, AIClient.Services>> = {
+      const calls: Record<string, Effect.Effect<unknown, AIError, AI.Services>> = {
         generate: ai.generate(chat),
+        text: ai.text(chat),
+        object: ai.object({ ...chat, schema: { type: "object" } }),
         stream: drain(ai.stream(chat)),
         loop: drain(ai.loop(chat)),
         compact: ai.compact(ai.request({ model: timedOpenAI.responses("gpt-5"), prompt: "Hello" })),
@@ -257,7 +263,7 @@ describe("HTTP transport timeouts", () => {
         })
       expect(listMethods(ai).toSorted()).toEqual([...Object.keys(calls), ...local].toSorted())
 
-      const check = (effect: Effect.Effect<unknown, AIError, AIClient.Services>) =>
+      const check = (effect: Effect.Effect<unknown, AIError, AI.Services>) =>
         Effect.gen(function* () {
           const fiber = yield* effect.pipe(
             Effect.provide(silentClients),

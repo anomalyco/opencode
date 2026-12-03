@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test"
 import { Schema } from "effect"
 import { timelinePresets } from "@opencode/session-ui/timeline/detail"
 import { Persistence } from "@/runtime/persistence/schema"
+import { DEFAULT_NAVIGATION } from "@/shell/navigation/contract"
 import {
   settingsSchema,
   settingsPersistence,
@@ -9,6 +10,8 @@ import {
   questionComposerAvailable,
   recentSessionsAvailable,
   resolveSidebarOrganize,
+  newNavigationAvailable,
+  resolveNavigation,
   monoDefault,
   monoFontFamily,
   sansDefault,
@@ -252,4 +255,51 @@ test.each([
   { name: "terminal", family: terminalFontFamily, font: undefined, prefix: '"OpenMono", ' },
 ])("$name font family for $font starts with $prefix", ({ family, font, prefix }) => {
   expect(family(font)).toStartWith(prefix)
+})
+
+describe("New navigation settings", () => {
+  test("reads as the defaults until something is stored", () => {
+    expect(decode({}).navigation).toBeUndefined()
+    expect(resolveNavigation(undefined)).toEqual(DEFAULT_NAVIGATION)
+  })
+
+  test("drops invalid fields and keeps valid siblings", () => {
+    const settings = decode({
+      navigation: {
+        enabled: true,
+        seeded: "yes",
+        mode: "tabs",
+        groupBy: "date",
+        show: "week",
+        rowActions: ["pin", "bogus", "archive"],
+        rowLayout: { line1: ["title", "bogus"], line2: [], hidden: [], forms: { branch: "icon", server: "name" } },
+      },
+    })
+
+    expect(resolveNavigation(settings.navigation)).toEqual({
+      ...DEFAULT_NAVIGATION,
+      enabled: true,
+      mode: "tabs",
+      show: "week",
+      rowActions: ["archive", "pin"],
+      rowLayout: { line1: ["title"], line2: [], hidden: [], forms: { branch: "icon", server: "name" } },
+    })
+    expect(decode(encode(settings))).toEqual(settings)
+  })
+
+  test("keeps at most two row actions in their fixed order", () => {
+    expect(resolveNavigation({ rowActions: ["hideUntilReply", "markRead", "pin", "archive"] }).rowActions).toEqual([
+      "archive",
+      "pin",
+    ])
+  })
+
+  test("is offered on local and dev builds and on any dev server", () => {
+    expect(newNavigationAvailable("local")).toBe(true)
+    expect(newNavigationAvailable("dev")).toBe(true)
+    expect(newNavigationAvailable("beta")).toBe(false)
+    expect(newNavigationAvailable("prod")).toBe(false)
+    expect(newNavigationAvailable(undefined, true)).toBe(true)
+    expect(newNavigationAvailable(undefined)).toBe(false)
+  })
 })

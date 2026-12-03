@@ -466,7 +466,14 @@ const makeSearchTool = (searchIndex: ReadonlyArray<SearchEntry>): Tool => ({
           : [lookup.paths.get(pathQuery), lookup.expressions.get(trimmed)]
               .filter((entry): entry is SearchEntry => entry !== undefined && inScope(entry))
               .toSorted((left, right) => left.position - right.position)[0]
-      const ranked = exact !== undefined ? [exact] : rank(scoped, pathQuery, searchIndex)
+      if (exact !== undefined) {
+        return {
+          items: [{ ...exact.description, path: toolExpression(exact.description.path) }],
+          remaining: 0,
+          next: null,
+        }
+      }
+      const ranked = rank(scoped, pathQuery, searchIndex)
       const items = ranked.slice(offset, offset + (request.limit ?? defaultSearchLimit)).map(({ description }) => ({
         ...description,
         path: toolExpression(description.path),

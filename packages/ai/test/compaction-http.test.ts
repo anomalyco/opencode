@@ -2,11 +2,11 @@ import { expect } from "bun:test"
 import { Effect } from "effect"
 import { FetchHttpClient } from "effect/http"
 import { ai, Message } from "../src/effect.js"
-import { LLMClient } from "../src/route/client.js"
 import { OpenAI } from "../src/providers.js"
 import { testEffect } from "./lib/effect.js"
 import { runtimeLayer } from "./lib/http.js"
 import { sseEvents } from "./lib/sse.js"
+import { generateResponse } from "./lib/response.js"
 
 testEffect(runtimeLayer(FetchHttpClient.layer)).live("compaction and a tool loop work end to end over HTTP", () =>
   Effect.gen(function* () {
@@ -79,10 +79,10 @@ testEffect(runtimeLayer(FetchHttpClient.layer)).live("compaction and a tool loop
     })
     const compacted = yield* ai.compact(request)
     const messages = [...compacted.replacement, Message.user("Look up the answer")]
-    const first = yield* LLMClient.generate({ ...request, messages })
+    const first = yield* generateResponse({ ...request, messages })
     expect(first.toolCalls).toHaveLength(1)
     const call = first.toolCalls[0]!
-    const last = yield* LLMClient.generate({
+    const last = yield* generateResponse({
       ...request,
       messages: [
         ...messages,

@@ -1,7 +1,7 @@
 export * as SessionGenerate from "./generate.js"
 
 import type { FileSystem } from "../filesystem.js"
-import { AIError, LLMClient, Message, SystemPart, ToolChoice } from "@opencode/ai/effect"
+import { AI, AIError, Message, SystemPart } from "@opencode/ai/effect"
 import { Effect, type JsonSchema } from "effect"
 import { Agent } from "../agent.js"
 import { Bus } from "../bus.js"
@@ -57,7 +57,7 @@ export interface Input {
 export const generate = Effect.fn("SessionGenerate.generate")(function* (input: Input) {
   const instances = yield* Instance.Service
   const database = yield* Database.Service
-  const llm = yield* LLMClient.Service
+  const llm = yield* AI.Service
   const bus = yield* Bus.Service
 
   return yield* Effect.gen(function* () {
@@ -79,7 +79,7 @@ export const generate = Effect.fn("SessionGenerate.generate")(function* (input: 
             tools: input.output === undefined ? undefined : outputTools(input.output),
             system: input.system === undefined ? [] : [SystemPart.make(input.system)],
             messages: [Message.user(input.prompt)],
-            ...(input.output === undefined ? {} : { toolChoice: OUTPUT_TOOL }),
+            ...(input.output === undefined ? {} : { toolChoice: { type: "tool", name: OUTPUT_TOOL } }),
           })
           return { session: input.session, model, prepared: req }
         })
@@ -113,7 +113,7 @@ export const generate = Effect.fn("SessionGenerate.generate")(function* (input: 
               ...(history.instructionUpdate ? [Message.system(history.instructionUpdate)] : []),
               Message.user(input.prompt),
             ],
-            ...(input.output === undefined ? {} : { toolChoice: OUTPUT_TOOL }),
+            ...(input.output === undefined ? {} : { toolChoice: { type: "tool", name: OUTPUT_TOOL } }),
           })
           return { session: selection.session, model, prepared: req }
         })
@@ -133,7 +133,7 @@ export const generate = Effect.fn("SessionGenerate.generate")(function* (input: 
               .generate(
                 {
                   ...prepared.prepared.request,
-                  toolChoice: new ToolChoice({ type: "auto" }),
+                  toolChoice: { type: "auto" },
                   system: [
                     ...prepared.prepared.request.system,
                     SystemPart.make(`Return your answer by calling the \`${OUTPUT_TOOL}\` tool.`),
@@ -146,8 +146,11 @@ export const generate = Effect.fn("SessionGenerate.generate")(function* (input: 
         )
     const usage = SessionUsage.record(response.usage, prepared.model.cost)
     yield* bus.publish(SessionEvent.UsageRecorded, { sessionID: prepared.session.id, source: "generate", ...usage })
-    const call = input.output === undefined ? undefined : response.toolCalls.find((item) => item.name === OUTPUT_TOOL)
-    return { text: response.text, ...(call === undefined ? {} : { output: call.input }), ...usage }
+    const call =
+      input.output === undefined
+        ? undefined
+        : Message.toolCalls(response.message).find((item) => item.name === OUTPUT_TOOL)
+    return { text: Message.text(response.message), ...(call === undefined ? {} : { output: call.input }), ...usage }
   }).pipe(instances.provide(input.session))
 })
 

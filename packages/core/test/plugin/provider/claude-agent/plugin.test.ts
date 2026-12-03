@@ -13,7 +13,6 @@ import { ClaudeProvider } from "@opencode/core/plugin/provider/claude-agent/prov
 import { Credential } from "@opencode/core/credential"
 import { Database } from "@opencode/core/database/database"
 import { Environment } from "@opencode/core/environment/index"
-import { EnvironmentUnavailable } from "@opencode/core/environment/unavailable"
 import { Integration } from "@opencode/core/integration"
 import { KV } from "@opencode/core/kv"
 import { Location } from "@opencode/core/location"
@@ -122,9 +121,7 @@ describe("ClaudeAgentPlugin", () => {
   it.live("skips where opencode cannot start local processes", () =>
     Effect.gen(function* () {
       const claude = FakeClaude.make([])
-      yield* addPlugin(FakeIO.make({ claude })).pipe(
-        Effect.provideService(Environment.Service, Environment.local(EnvironmentUnavailable.spawner)),
-      )
+      yield* addPlugin(FakeIO.make({ claude })).pipe(Effect.provideService(Environment.Service, Environment.bare()))
       const providers = yield* Provider.Service
       const integrations = yield* Integration.Service
       expect(yield* providers.get(ClaudeProvider.ID)).toBeUndefined()

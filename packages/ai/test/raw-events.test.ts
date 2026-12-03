@@ -1,7 +1,7 @@
 import { describe, expect } from "bun:test"
 import { Effect, Stream } from "effect"
-import { ai } from "../src/effect.js"
-import { Auth, LLMClient } from "../src/route.js"
+import { AI, ai, Message } from "../src/effect.js"
+import { Auth } from "../src/route.js"
 import { AnthropicMessages } from "../src/protocols/anthropic-messages.js"
 import { it } from "./lib/effect.js"
 import { fixedResponse } from "./lib/http.js"
@@ -28,13 +28,13 @@ describe("raw provider events", () => {
   it.effect("stream emits every frame before its own events only when requested", () =>
     Effect.gen(function* () {
       const raw = Array.from(
-        yield* LLMClient.stream(ai.request({ model, prompt: "Hi", includeRaw: true })).pipe(
+        yield* AI.stream(ai.request({ model, prompt: "Hi", includeRaw: true })).pipe(
           Stream.runCollect,
           Effect.provide(layer),
         ),
       )
       const plain = Array.from(
-        yield* LLMClient.stream(ai.request({ model, prompt: "Hi" })).pipe(Stream.runCollect, Effect.provide(layer)),
+        yield* AI.stream(ai.request({ model, prompt: "Hi" })).pipe(Stream.runCollect, Effect.provide(layer)),
       )
 
       expect(raw.filter((event) => event.type === "raw").map((event) => event.data)).toEqual(frames)
@@ -43,7 +43,6 @@ describe("raw provider events", () => {
       ).toEqual([
         "raw:message_start",
         "raw:content_block_start",
-        "step-start",
         "text-start",
         "raw:future_event",
         "raw:content_block_delta",
@@ -52,7 +51,6 @@ describe("raw provider events", () => {
         "text-end",
         "raw:message_delta",
         "raw:message_stop",
-        "step-finish",
         "finish",
         "raw:ping",
       ])
@@ -63,13 +61,13 @@ describe("raw provider events", () => {
 
   it.effect("generate ignores raw events", () =>
     Effect.gen(function* () {
-      const withRaw = yield* LLMClient.generate(ai.request({ model, prompt: "Hi", includeRaw: true })).pipe(
+      const withRaw = yield* AI.generate(ai.request({ model, prompt: "Hi", includeRaw: true })).pipe(
         Effect.provide(layer),
       )
-      const plain = yield* LLMClient.generate(ai.request({ model, prompt: "Hi" })).pipe(Effect.provide(layer))
+      const plain = yield* AI.generate(ai.request({ model, prompt: "Hi" })).pipe(Effect.provide(layer))
 
       expect(withRaw).toEqual(plain)
-      expect(withRaw.text).toBe("Hello")
+      expect(Message.text(withRaw.message)).toBe("Hello")
     }),
   )
 })

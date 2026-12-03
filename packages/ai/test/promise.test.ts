@@ -4,9 +4,9 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { Effect, Layer, Schema } from "effect"
 import { HttpClientRequest } from "effect/http"
-import { AIError, LLMEvent, Media } from "../src/effect.js"
-import { SpeechEvent, TranscriptionEvent } from "../src/experimental.js"
-import { RequestExecutor, type StreamOptions } from "../src/route.js"
+import { AIError, Media, Message } from "../src/effect.js"
+import { SpeechEvent } from "../src/experimental.js"
+import { RequestExecutor } from "../src/route.js"
 import { AI } from "../src/index.js"
 import { AssemblyAI, OpenAI, XAI } from "../src/providers.js"
 import { handlerLayer, json } from "./lib/http.js"
@@ -140,8 +140,10 @@ describe("AI promise client", () => {
 
     const request = ai.request({ model: openai.chat("gpt-4o-mini"), prompt: "Say hello." })
     const text = await ai.generate(request)
-    expect(text.text).toBe("Hello world")
-    expect((await ai.generate({ model: openai.chat("gpt-4o-mini"), prompt: "Say hello." })).text).toBe("Hello world")
+    expect(Message.text(text.message)).toBe("Hello world")
+    expect(Message.text((await ai.generate({ model: openai.chat("gpt-4o-mini"), prompt: "Say hello." })).message)).toBe(
+      "Hello world",
+    )
 
     const image = await ai.image.generate({ model: openai.image("gpt-image-2"), prompt: "A lighthouse" })
     expect(image.images[0]).toBeInstanceOf(Media.Asset)
@@ -154,12 +156,12 @@ describe("AI promise client", () => {
 
     const deltas: Array<string> = []
     for await (const event of ai.stream(request)) {
-      if (LLMEvent.is.textDelta(event)) deltas.push(event.text)
+      if (event.type === "text-delta") deltas.push(event.text)
     }
     expect(deltas).toEqual(["Hello", " world"])
     const directDeltas: Array<string> = []
     for await (const event of ai.stream({ model: openai.chat("gpt-4o-mini"), prompt: "Say hello." })) {
-      if (LLMEvent.is.textDelta(event)) directDeltas.push(event.text)
+      if (event.type === "text-delta") directDeltas.push(event.text)
     }
     expect(directDeltas).toEqual(deltas)
 
@@ -195,8 +197,8 @@ describe("AI promise client", () => {
     expect(await ai.video.status(model, id)).toEqual({ status: "running", progress: 0.5 })
     expect(await ai.video.status(model, id)).toEqual({ status: "completed" })
     const response = await ai.video.result(model, id)
-    expect(response.video).toBeInstanceOf(Media.Asset)
-    expect(response.video.source).toMatchObject({ type: "url", url: "https://vidgen.x.ai/out.mp4" })
+    expect(response.videos[0]).toBeInstanceOf(Media.Asset)
+    expect(response.videos[0].source).toMatchObject({ type: "url", url: "https://vidgen.x.ai/out.mp4" })
     expect(await ai.video.cancel(model, id).catch((error: unknown) => error)).toMatchObject({
       reason: { _tag: "UnsupportedOperation" },
     })
@@ -236,15 +238,15 @@ describe("AI promise client", () => {
   test("forwards per-call options to generate, stream, and loop, and checks compaction support", async () => {
     const seen: Array<string> = []
     const ai = AI.make({ layer: executor([]) })
-    const options: StreamOptions = {
-      http: (request, handler) => {
+    const options: AI.RunOptions = {
+      middleware: async (request, next) => {
         seen.push(request.url)
-        return handler(request)
+        return next(request)
       },
     }
     const request = { model: openai.chat("gpt-4o-mini"), prompt: "Say hello." }
 
-    expect((await ai.generate(request, options)).text).toBe("Hello world")
+    expect(Message.text((await ai.generate(request, options)).message)).toBe("Hello world")
     await Array.fromAsync(ai.stream(request, options))
     await Array.fromAsync(ai.loop({ ...request, tools: [] }, options))
     expect(seen).toEqual(Array(3).fill("https://openai.test/v1/chat/completions"))
@@ -323,7 +325,7 @@ describe("AI promise client", () => {
       model: openai.transcription("gpt-4o-mini-transcribe"),
       audio: bytes,
     }))
-      if (TranscriptionEvent.is.textDelta(event)) deltas.push(event.delta)
+      if (event.type === "text-delta") deltas.push(event.delta)
     expect(deltas).toEqual(["Hello", " there."])
 
     const model = AssemblyAI.configure({ apiKey: "test", baseURL: "https://assemblyai.test" }).transcription(
@@ -346,7 +348,7 @@ describe("AI promise client", () => {
     for await (const event of ai.experimental.speech.stream({ model, text: "Hello", voice: "coral" }))
       events.push(event)
     expect(events.map((event) => event.type)).toEqual(["audio-delta", "audio-delta", "finish"])
-    const finish = events.find(SpeechEvent.is.finish)
+    const finish = events.find((event) => event.type === "finish")
     expect(await ai.run(finish!.audio.bytes())).toEqual(Uint8Array.from([1, 2, 3]))
     await ai.dispose()
   })
@@ -414,7 +416,7 @@ describe("AI promise client", () => {
     const midStreamFailure = await Array.fromAsync(
       ai.stream({ model: slow, prompt: "Hello" }, { signal: midStream.signal }),
       (event) => {
-        if (!LLMEvent.is.textDelta(event)) return
+        if (event.type !== "text-delta") return
         deltas.push(event.text)
         midStream.abort()
       },
@@ -445,7 +447,7 @@ describe("AI promise client", () => {
     const controller = new AbortController()
     const deltas: Array<string> = []
     for await (const event of ai.stream({ model: slow, prompt: "Hello" }, { signal: controller.signal })) {
-      if (!LLMEvent.is.textDelta(event)) continue
+      if (event.type !== "text-delta") continue
       deltas.push(event.text)
       break
     }
@@ -493,7 +495,7 @@ describe("AI promise client", () => {
       ai.loop({ model: openai.chat("gpt-4o-mini"), prompt: "Read the files.", tools: [read_file] }),
     )
 
-    expect(events.filter(LLMEvent.is.toolResult).map((event) => event.result)).toEqual([
+    expect(events.filter((event) => event.type === "tool-result").map((event) => event.result)).toEqual([
       { type: "text", value: "hello" },
       { type: "error", value: "No such file: missing.txt" },
       { type: "json", value: null },
@@ -503,7 +505,10 @@ describe("AI promise client", () => {
       expect.objectContaining({ tool_call_id: "call-2", content: "No such file: missing.txt" }),
       expect.objectContaining({ tool_call_id: "call-3", content: "null" }),
     ])
-    expect(events.filter(LLMEvent.is.textDelta).map((event) => event.text)).toEqual(["Hello", " world"])
+    expect(events.filter((event) => event.type === "text-delta").map((event) => event.text)).toEqual([
+      "Hello",
+      " world",
+    ])
     await ai.dispose()
   })
 
@@ -536,15 +541,15 @@ describe("AI promise client", () => {
     const model = openai.chat("gpt-4o-mini")
 
     const looped = await ai.collect(ai.loop({ model, prompt: "Read the file.", tools: [read_file] }))
-    expect(looped.text).toBe("Hello world")
+    expect(Message.text(looped.message)).toBe("Hello world")
     expect(looped.steps).toHaveLength(2)
     expect(looped.messages.map((message) => message.role)).toEqual(["assistant", "tool", "assistant"])
-    expect(looped.finishReason.normalized).toBe("stop")
+    expect(looped.finish.reason).toBe("stop")
 
     const streamed = await ai.collect(ai.stream({ model, prompt: "Read the file." }))
     expect(streamed.steps).toHaveLength(1)
     expect(streamed.messages).toEqual([streamed.steps[0].message])
-    expect(streamed.finishReason.normalized).toBe("tool-calls")
+    expect(streamed.finish.reason).toBe("tool-calls")
     await ai.dispose()
   })
 

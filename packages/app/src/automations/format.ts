@@ -4,6 +4,27 @@ import type { useLanguage } from "@/runtime/i18n/language"
 
 type Language = ReturnType<typeof useLanguage>
 
+/**
+ * Splits a schedule label into before / time / after so the wall-clock time can show the timezone in a tooltip.
+ * Intervals like "Every hour" or event triggers don't carry a wall-clock time and return undefined.
+ */
+export function triggerTimeSpan(row: AutomationInfo, label: string): { before: string; time: string; after: string } | undefined {
+  if (row.trigger.type === "event" || row.trigger.type === "every") return
+
+  if (row.trigger.type === "at") return { before: "", time: label, after: "" }
+
+  // Match wall-clock time such as "10:00 AM", "9:00 AM", "14:30", or ":05".
+  const match = label.match(/(\d{1,2}:\d{2}(?:\s?[AP]M)?|:\d{2})/i)
+
+  if (!match || match.index === undefined) return { before: "", time: label, after: "" }
+
+  return {
+    before: label.slice(0, match.index),
+    time: match[0],
+    after: label.slice(match.index + match[0].length),
+  }
+}
+
 export function triggerLabel(row: AutomationInfo, language: Language) {
   const trigger = row.trigger
 

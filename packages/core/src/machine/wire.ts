@@ -1,3 +1,4 @@
+import { UpdateMode, UpdateState, Version } from "@opencode/schema/machine"
 import { Schema } from "effect"
 import { FileType } from "../environment/files.js"
 
@@ -18,15 +19,29 @@ export type Instance = typeof Instance.Type
 export const Signal = Schema.Literals(["SIGTERM", "SIGKILL", "SIGINT"])
 export type Signal = typeof Signal.Type
 
-const FileInfo = Schema.Struct({ type: FileType, size: Schema.Number, mtimeMs: Schema.Number })
+const NonNegativeInt = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))
 
-const exit = { type: Schema.Literal("exit"), id: ProcessID, bytes: Schema.Number }
+/** The worker version this home recommends to a worker it refuses, and updates a machine to when none is named. */
+export const WORKER_VERSION = "0.2.0"
+
+export { UpdateMode, UpdateState, Version }
+
+const FileInfo = Schema.Struct({ type: FileType, size: NonNegativeInt, mtimeMs: Schema.Finite })
+
+const exit = { type: Schema.Literal("exit"), id: ProcessID, bytes: NonNegativeInt }
+const exitOutput = {
+  lines: Schema.optionalKey(NonNegativeInt),
+  outputError: Schema.optionalKey(Schema.String),
+}
 /** A file call and its reply carry the same `req`. */
-const fs = { type: Schema.Literal("fs"), req: Schema.Number }
+const fs = { type: Schema.Literal("fs"), req: NonNegativeInt }
 
 /** A peer link between two workers, named by the home. */
 export const PeerLink = Schema.String.pipe(Schema.brand("Machine.PeerLink"))
 export type PeerLink = typeof PeerLink.Type
+
+/** A process the worker still holds, as its hello lists it. */
+const listed = { id: ProcessID, pid: NonNegativeInt, bytes: NonNegativeInt }
 
 /**
  * The first message of every connection, reconnects included. It names no machine: which machine sent it is the link's
@@ -49,28 +64,29 @@ export const Hello = Schema.Struct({
   /** Made once per worker process start: a new value means every process the worker held is gone. */
   instance: Instance,
   processes: Schema.Array(
-    Schema.Struct({
-      id: ProcessID,
-      pid: Schema.Number,
-      state: Schema.Literals(["running", "exited"]),
-      bytes: Schema.Number,
-      code: Schema.optionalKey(Schema.NullOr(Schema.Number)),
-      signal: Schema.optionalKey(Schema.String),
-    }),
+    Schema.Union([
+      Schema.Struct({ ...listed, state: Schema.Literal("running") }),
+      Schema.Struct({ ...listed, state: Schema.Literal("exited"), code: Schema.Int }),
+      Schema.Struct({ ...listed, state: Schema.Literal("exited"), code: Schema.Null, signal: Schema.String }),
+    ]),
   ),
   /** The peer links that are up: they outlive the worker's connection to the home. */
   links: Schema.optionalKey(Schema.Array(PeerLink)),
+  /** The worker's own version, so the home can tell it which one to run. */
+  version: Schema.optionalKey(Schema.String),
+  /** Optional protocol features this worker supports, such as `"output-file"`. */
+  capabilities: Schema.optionalKey(Schema.Array(Schema.String)),
 })
 export type Hello = typeof Hello.Type
 
 /** The home's grant for one file or one forward on a peer link. */
 const Token = Schema.String
 const Port = Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 65_535 }))
-const peer = { req: Schema.Number }
+const peer = { req: NonNegativeInt }
 
 export const FromWorker = Schema.Union([
   Hello,
-  Schema.Struct({ type: Schema.Literal("started"), id: ProcessID, pid: Schema.Number }),
+  Schema.Struct({ type: Schema.Literal("started"), id: ProcessID, pid: NonNegativeInt }),
   /** A start, attach or kill that could not be done. */
   Schema.Struct({
     type: Schema.Literal("failed"),
@@ -82,20 +98,20 @@ export const FromWorker = Schema.Union([
   Schema.Struct({
     type: Schema.Literal("output"),
     id: ProcessID,
-    offset: Schema.Number,
+    offset: NonNegativeInt,
     stream: Schema.Literals(["stdout", "stderr"]),
     data: Bytes,
   }),
-  Schema.Struct({ type: Schema.Literal("stdin"), id: ProcessID, req: Schema.Number, ok: Schema.Literal(true) }),
+  Schema.Struct({ type: Schema.Literal("stdin"), id: ProcessID, req: NonNegativeInt, ok: Schema.Literal(true) }),
   Schema.Struct({
     type: Schema.Literal("stdin"),
     id: ProcessID,
-    req: Schema.Number,
+    req: NonNegativeInt,
     ok: Schema.Literal(false),
     message: Schema.String,
   }),
-  Schema.Struct({ ...exit, code: Schema.Number }),
-  Schema.Struct({ ...exit, code: Schema.Null, signal: Schema.String }),
+  Schema.Struct({ ...exit, code: Schema.Int, ...exitOutput }),
+  Schema.Struct({ ...exit, code: Schema.Null, signal: Schema.String, ...exitOutput }),
   Schema.Struct({
     ...fs,
     ok: Schema.Literal(true),
@@ -109,17 +125,30 @@ export const FromWorker = Schema.Union([
   Schema.Struct({
     ...fs,
     ok: Schema.Literal(false),
-    error: Schema.Struct({
-      kind: Schema.Literals(["not_found", "wrong_kind", "failed"]),
-      message: Schema.String,
-      actual: Schema.optionalKey(FileType),
-    }),
+    error: Schema.Union([
+      Schema.Struct({ kind: Schema.Literals(["not_found", "failed"]), message: Schema.String }),
+      Schema.Struct({ kind: Schema.Literal("wrong_kind"), message: Schema.String, actual: FileType }),
+    ]),
   }),
   /** The one answer to each peer request, with its `req`. */
   Schema.Struct({ type: Schema.Literal("peer"), ...peer, ok: Schema.Literal(true) }),
   Schema.Struct({ type: Schema.Literal("peer"), ...peer, ok: Schema.Literal(false), message: Schema.String }),
   /** A link that was up ended, on either side. */
   Schema.Struct({ type: Schema.Literal("peer-closed"), link: PeerLink }),
+  /**
+   * The answer to `update`, with its `req`, then the later progress of the same update with that `req` again:
+   * `ok: false` with a `reason` when it will not happen.
+   */
+  Schema.Struct({
+    type: Schema.Literal("update"),
+    req: Schema.optionalKey(NonNegativeInt),
+    ok: Schema.Boolean,
+    state: Schema.optionalKey(UpdateState),
+    runningProcesses: Schema.optionalKey(NonNegativeInt),
+    activeForwards: Schema.optionalKey(NonNegativeInt),
+    reason: Schema.optionalKey(Schema.String),
+    message: Schema.optionalKey(Schema.String),
+  }),
 ])
 export type FromWorker = typeof FromWorker.Type
 
@@ -130,7 +159,7 @@ export const FileCall = Schema.Union([
     ...fs,
     call: Schema.Literal("read"),
     path: Schema.String,
-    range: Schema.optional(Schema.Struct({ offset: Schema.Number, length: Schema.Number })),
+    range: Schema.optional(Schema.Struct({ offset: NonNegativeInt, length: NonNegativeInt })),
   }),
   Schema.Struct({ ...fs, call: Schema.Literals(["write", "append"]), path: Schema.String, bytes: Bytes }),
   Schema.Struct({ ...fs, call: Schema.Literal("move"), from: Schema.String, to: Schema.String }),
@@ -161,7 +190,7 @@ export const PeerCall = Schema.Union([
 export type PeerCall = typeof PeerCall.Type
 
 export const ToWorker = Schema.Union([
-  /** Starts the process and attaches to its output from byte 0. */
+  /** Starts the process and attaches to its output from byte 0, or writes merged output directly to `outputFile`. */
   Schema.Struct({
     type: Schema.Literal("start"),
     id: ProcessID,
@@ -170,16 +199,35 @@ export const ToWorker = Schema.Union([
     /** Set over the worker's own environment. */
     env: Schema.Record(Schema.String, Schema.String),
     stdin: Schema.Boolean,
+    outputFile: Schema.optionalKey(Schema.String),
   }),
   /** Acknowledged after writing to the OS pipe. Null closes it; never replayed. */
-  Schema.Struct({ type: Schema.Literal("stdin"), id: ProcessID, req: Schema.Number, data: Schema.NullOr(Bytes) }),
+  Schema.Struct({ type: Schema.Literal("stdin"), id: ProcessID, req: NonNegativeInt, data: Schema.NullOr(Bytes) }),
   /** Sends output from byte `from` on, then the exit once every byte is sent. Replaces an earlier attach. */
-  Schema.Struct({ type: Schema.Literal("attach"), id: ProcessID, from: Schema.Number }),
+  Schema.Struct({ type: Schema.Literal("attach"), id: ProcessID, from: NonNegativeInt }),
   Schema.Struct({ type: Schema.Literal("kill"), id: ProcessID, signal: Signal }),
   /** Sent once the home has the process's exit: the worker may forget the process and its output. */
   Schema.Struct({ type: Schema.Literal("release"), id: ProcessID }),
   FileCall,
   PeerCall,
+  /** Updates to `version` from the machine's own update source, never one the home names. */
+  Schema.Struct({
+    type: Schema.Literal("update"),
+    req: Schema.optionalKey(NonNegativeInt),
+    version: Version,
+    mode: Schema.optionalKey(UpdateMode),
+  }),
+  /**
+   * The home will not serve this hello, sent just before it closes the connection: it speaks protocols `minProtocol`
+   * to `maxProtocol`, and `recommendedVersion` is a worker version it would serve.
+   */
+  Schema.Struct({
+    type: Schema.Literal("hello-refused"),
+    reason: Schema.String,
+    minProtocol: Schema.optionalKey(NonNegativeInt),
+    maxProtocol: Schema.optionalKey(NonNegativeInt),
+    recommendedVersion: Schema.optionalKey(Version),
+  }),
 ])
 export type ToWorker = typeof ToWorker.Type
 

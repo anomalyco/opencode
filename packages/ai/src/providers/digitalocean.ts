@@ -71,7 +71,7 @@ export const configure = (input: Config = {}) => {
     endpoint: options.endpoint,
     auth: options.auth,
     // DigitalOcean serves TypeSafe's Jev, which needs this header for images.
-    ...mergeTransport({ headers: { "TypeSafe-Danger-Zone-Images": "true" } }, input),
+    ...mergeTransport({ http: { headers: { "TypeSafe-Danger-Zone-Images": "true" } } }, input),
   })
   const decision = (modelID: string | ModelID, providerOptions?: ProviderOptions) =>
     decisionRoute.model({ id: modelID, providerOptions })
@@ -89,7 +89,7 @@ export const configure = (input: Config = {}) => {
   const chat = (modelID: string | ModelID) =>
     configured.model<OpenAIProviderOptionsInput>({
       id: modelID,
-      capabilities: { promptCacheKey: true },
+      capabilities: { cache: { affinity: true } },
     })
   return {
     id,
@@ -135,8 +135,7 @@ function config({ apiKey, baseURL, body, headers, ...providerOptions }: Settings
   return {
     apiKey,
     baseURL,
-    headers,
-    http: { body },
+    http: { headers, body },
     providerOptions,
   }
 }
