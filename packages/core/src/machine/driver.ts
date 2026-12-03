@@ -151,10 +151,11 @@ export interface UpdateOptions {
   readonly mode?: UpdateMode
 }
 
-/** The path rules and shell of the machine that sent `hello`: Node names Windows `win32`. None is a POSIX `sh`. */
+/** The path rules, shell, and default path case-sensitivity of the machine that sent `hello`: Node names Windows `win32`. None is a POSIX `sh`. */
 export const rules = (hello: Partial<Pick<Hello, "os" | "shell">>) => ({
   path: hello.os === "win32" ? win32 : posix,
   shell: hello.shell ?? "sh",
+  caseInsensitive: hello.os === "darwin" || hello.os === "win32",
 })
 
 /** A peer request as the home asks for it, before it is given a `req`. */
@@ -200,8 +201,6 @@ export interface Interface {
   readonly refuse: (reason: Refusal) => void
   /** The hello of the connection being served, or `NotSent` saying why there is none. */
   readonly connected: Effect.Effect<Hello, NotSent>
-  /** The hello of the connection being served, if there is one. */
-  readonly hello: () => Hello | undefined
   /** Whether file paths on this machine ignore case by default (`darwin` or `win32`), from its newest hello; `undefined` before any hello. */
   readonly caseInsensitive: () => boolean | undefined
   readonly status: () => Status
@@ -871,8 +870,7 @@ export const make = (id: Environment.ID): Interface => {
     },
     connected,
     links: () => link()?.links ?? new Set(),
-    hello: () => link()?.hello,
-    caseInsensitive: () => (reported ? reported.os === "darwin" || reported.os === "win32" : undefined),
+    caseInsensitive: () => (reported ? rules(reported).caseInsensitive : undefined),
     status: () => {
       if (state._tag !== "Connected") return state
       const connection = state.link.describe?.()
@@ -908,6 +906,9 @@ export const make = (id: Environment.ID): Interface => {
       },
       get shell() {
         return rules(reported ?? {}).shell
+      },
+      get caseInsensitive() {
+        return reported ? rules(reported).caseInsensitive : undefined
       },
     },
   }

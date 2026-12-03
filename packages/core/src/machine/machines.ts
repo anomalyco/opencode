@@ -1,6 +1,6 @@
 export * as Machines from "./machines.js"
 
-import { Info, type InviteReach, Status } from "@opencode/schema/machine"
+import { Info, type InviteReach, Name, Status } from "@opencode/schema/machine"
 import { makeGlobalNode } from "@opencode/util/effect/app-node"
 import { createHash, randomBytes } from "node:crypto"
 import { eq } from "drizzle-orm"
@@ -8,31 +8,14 @@ import { Clock, Context, Effect, Layer, Option, Schema } from "effect"
 import { Database } from "../database/database.js"
 import { KeyedMutex } from "../effect/keyed-mutex.js"
 import { Environment } from "../environment/index.js"
+import { NotFound } from "../environment/path.js"
 import { KV } from "../kv.js"
 import { Identity } from "./identity.js"
 import { Machine } from "./index.js"
 import { Join } from "./join.js"
 import { MachineTable } from "./sql.js"
 
-/**
- * A machine's name, as a path will use it: `gpu:/work`. Two characters or more, so a Windows drive such as `C:` is
- * never a machine, and never `local`, which is the server's own machine. At most 63, like a DNS label, so the link's
- * welcome, which carries the name, always fits in one Noise message.
- */
-export const Name = Schema.String.check(
-  Schema.isPattern(/^[a-z][a-z0-9-]{1,62}$/),
-  Schema.makeFilter((name) => name !== Environment.localID, { expected: "a name other than local" }),
-)
-
-export { Info, Status }
-
-export class NotFound extends Schema.TaggedError<NotFound>()("Machines.NotFound", {
-  machine: Environment.ID,
-}) {
-  override get message() {
-    return `No machine named ${JSON.stringify(this.machine)}.`
-  }
-}
+export { Info, Name, NotFound, Status }
 
 export class InvalidName extends Schema.TaggedError<InvalidName>()("Machines.InvalidName", {
   name: Schema.String,
@@ -118,8 +101,6 @@ export interface Interface {
   readonly list: () => Effect.Effect<ReadonlyArray<Info>>
   /** The machine's environment, connected or not: calls on an offline machine fail with `NotSent`. */
   readonly get: (id: Environment.ID) => Effect.Effect<Environment.Interface, NotFound>
-  /** The home directory in the hello of the machine's connection, failing with `NotSent` while it is offline. */
-  readonly home: (id: Environment.ID) => Effect.Effect<string, NotFound | Machine.NotSent>
   /** Whether file paths on `id` ignore case by default, from its newest hello; `undefined` when unknown or before any hello. */
   readonly caseInsensitive: (id: Environment.ID) => boolean | undefined
   /**
@@ -379,11 +360,6 @@ const layer = Layer.effect(
         const machine = instances.get(id)
         if (!machine) return yield* new NotFound({ machine: id })
         return machine.environment
-      }),
-      home: Effect.fn("Machines.home")(function* (id) {
-        const machine = instances.get(id)
-        if (!machine) return yield* new NotFound({ machine: id })
-        return (yield* machine.connected).home
       }),
       caseInsensitive: (id) => instances.get(id)?.caseInsensitive(),
       connect: Effect.fn("Machines.connect")(function* (id, connection) {

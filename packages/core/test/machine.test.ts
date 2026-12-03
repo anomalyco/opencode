@@ -350,7 +350,7 @@ describe("machine driver", () => {
       ])
       yield* worker.cut
       yield* worker.restore
-      expect(machine.hello()?.processes).toEqual([])
+      expect((yield* machine.connected).processes).toEqual([])
     }),
   )
 
@@ -1083,10 +1083,13 @@ describe("machine wire", () => {
       const windows = Machine.rules(decode({ ...hello(), os: "win32", home: "C:\\Users\\worker", shell: "pwsh" }))
       expect(windows.path).toBe(win32)
       expect(windows.shell).toBe("pwsh")
+      expect(windows.caseInsensitive).toBe(true)
+      expect(Machine.rules({ os: "darwin" }).caseInsensitive).toBe(true)
       const v3 = decode(hello())
       expect(Object.hasOwn(v3, "shell")).toBe(false)
       expect(Machine.rules(v3).path).toBe(posix)
       expect(Machine.rules(v3).shell).toBe("sh")
+      expect(Machine.rules(v3).caseInsensitive).toBe(false)
     }),
   )
 
@@ -1095,21 +1098,25 @@ describe("machine wire", () => {
       const machine = Machine.make(Environment.ID.make("win"))
       // Taken before the worker first connects, as a session's working directory may hold it.
       const environment = machine.environment
-      expect([environment.path === posix, environment.shell]).toEqual([true, "sh"])
+      expect([environment.path === posix, environment.shell, environment.caseInsensitive]).toEqual([
+        true,
+        "sh",
+        undefined,
+      ])
       const serve = (served: Machine.Hello) =>
         Effect.forkChild(machine.connect({ hello: served, send: () => {}, messages: Stream.never }), {
           startImmediately: true,
         })
 
       const windows = yield* serve({ ...hello(), os: "win32", home: "C:\\Users\\worker", shell: "pwsh" })
-      expect([environment.path === win32, environment.shell]).toEqual([true, "pwsh"])
+      expect([environment.path === win32, environment.shell, environment.caseInsensitive]).toEqual([true, "pwsh", true])
       expect(yield* environment.home!).toBe("C:\\Users\\worker")
       yield* Fiber.interrupt(windows)
-      expect([environment.path === win32, environment.shell]).toEqual([true, "pwsh"])
+      expect([environment.path === win32, environment.shell, environment.caseInsensitive]).toEqual([true, "pwsh", true])
       expect(yield* environment.home!.pipe(Effect.flip)).toBeInstanceOf(Machine.NotSent)
 
       const linux = yield* serve(hello())
-      expect([environment.path === posix, environment.shell]).toEqual([true, "sh"])
+      expect([environment.path === posix, environment.shell, environment.caseInsensitive]).toEqual([true, "sh", false])
       yield* Fiber.interrupt(linux)
     }),
   )
