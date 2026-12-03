@@ -528,6 +528,6 @@ describe("execute as a durable tool", () => {
     shell.work.get(5)!.resolve(5)
     const calls = (await result).output.toolCalls
     expect(calls.length).toBeLessThanOrEqual(2)
-    expect(calls.every((call) => call !== undefined)).toBe(true)
+    expect(calls.every((call: unknown) => call !== undefined)).toBe(true)
   })
 })
