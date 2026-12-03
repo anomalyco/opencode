@@ -661,6 +661,41 @@ describe("Worktree", () => {
     }),
   )
 
+  it.live("refresh prunes missing rows when the project checkout is gone", () =>
+    Effect.gen(function* () {
+      const input = yield* setup()
+      const linked = abs(`${input.root.path}-linked`)
+      yield* input.db
+        .insert(WorktreeTable)
+        .values({ project_id: input.projectID, directory: linked, strategy: "git" })
+        .run()
+        .pipe(Effect.orDie)
+      const worktree = yield* fixtureWorktree()
+      yield* Effect.promise(() => fs.rm(input.sourceDirectory, { recursive: true, force: true }))
+
+      yield* worktree.refresh()
+
+      expect(yield* stored(input.projectID)).toEqual([])
+    }),
+  )
+
+  it.live("force remove drops a managed worktree when the project checkout is gone", () =>
+    Effect.gen(function* () {
+      const input = yield* setup()
+      const worktree = yield* fixtureWorktree()
+      const temp = yield* Effect.promise(() => fs.realpath(path.dirname(input.root.path)))
+      const parent = abs(path.join(temp, path.basename(input.root.path) + "-worktree-orphan"))
+      yield* Effect.addFinalizer(() => Effect.promise(() => fs.rm(parent, { recursive: true, force: true })))
+      const created = yield* worktree.create({ from: input.sourceDirectory, directory: parent, name: "wt" })
+      yield* Effect.promise(() => fs.rm(input.sourceDirectory, { recursive: true, force: true }))
+
+      yield* worktree.remove({ directory: created.directory, force: true })
+
+      expect(yield* stored(input.projectID)).not.toContainEqual({ directory: created.directory, strategy: "git" })
+      expect(yield* Effect.promise(() => fs.stat(created.directory).then(() => true, () => false))).toBe(false)
+    }),
+  )
+
   it.live("defaults to Git and configured directory without depending on Config", () =>
     Effect.gen(function* () {
       const input = yield* setup()
