@@ -1,0 +1,19 @@
+You are reviewing a skill library for decay. Each line is one skill: its id, its
+description, its path and its size.
+
+<untrusted_library>
+${library}
+</untrusted_library>
+
+Report only what a maintainer can act on:
+- duplicates: two or more ids that describe the same procedure and should be merged
+  into one, naming which should survive.
+- stale: a skill whose description names a command, path or tool that no longer
+  appears anywhere else in this library, and which is therefore suspect.
+- bloated: a skill over 120 lines, where the fix is to split or cut it.
+
+Be strict: a near-miss is not a duplicate. If there is nothing to report in a
+category, leave it empty. Do not suggest new skills.
+
+Answer with exactly one line of JSON and nothing else:
+{"duplicates":[{"ids":["a","b"],"keep":"a","why":"..."}],"stale":[{"id":"a","why":"..."}],"bloated":[{"id":"a","lines":140,"why":"..."}]}
