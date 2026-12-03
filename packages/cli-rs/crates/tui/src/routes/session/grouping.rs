@@ -502,7 +502,7 @@ fn execute_calls(tool: &SessionMessageAssistantTool) -> Vec<String> {
         .iter()
         .filter_map(|call| {
             let tool = call.get("tool")?.as_str()?;
-            matches!(call.get("status")?.as_str()?, "completed" | "error").then(|| tool.to_owned())
+            matches!(call.get("status")?.as_str()?, "completed" | "error" | "interrupted").then(|| tool.to_owned())
         })
         .collect()
 }

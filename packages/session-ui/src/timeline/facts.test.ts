@@ -212,4 +212,33 @@ describe("timeline facts", () => {
     expect(summarize(factsOf([script, edit], false)).files).toEqual(["/repo/b.ts"])
     expect(placeFactOf(script, script.id, false).changes).toBe(0)
   })
+
+  test("treats interrupted script steps as stopped rather than failed", () => {
+    const script = labTool(
+      "x_int",
+      "execute",
+      "completed",
+      {},
+      {
+        metadata: {
+          error: true,
+          toolCalls: [
+            { tool: "read", status: "interrupted", input: { path: "/repo/a.ts" } },
+            { tool: "read", status: "error", input: { path: "/repo/missing.ts" } },
+            { tool: "shell", status: "interrupted", input: { command: "rg foo" } },
+          ],
+        },
+      },
+    )
+
+    const facts = factsOf([script], true, true)
+    expect(
+      facts.flatMap((fact) => (fact.kind === "call" ? [[fact.tool, fact.status, fact.failed, fact.stopped]] : [])),
+    ).toEqual([
+      ["read", "error", false, true],
+      ["read", "error", true, false],
+      ["shell", "error", false, true],
+    ])
+    expect(summarize(facts)).toMatchObject({ calls: 3, failed: 1, reads: 2, commands: 1 })
+  })
 })

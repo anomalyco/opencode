@@ -28,7 +28,7 @@ export const CODEMODE_LLM_TOOL = "codemode_llm"
 
 export type CollapsedExecuteCall = {
   tool: string
-  status: "running" | "completed" | "error"
+  status: "running" | "completed" | "error" | "interrupted"
   input: Record<string, JsonValue>
   count: number
 }
@@ -82,7 +82,12 @@ export function collapseExecuteCallsFromMetadata(metadata: ExecuteCallsMetadata)
 
     if (previous && key === previousKey) {
       previous.count += 1
-      previous.status = previous.status === "running" || normalized.status === "running" ? "running" : normalized.status
+      previous.status =
+        previous.status === "running" || normalized.status === "running"
+          ? "running"
+          : normalized.status === "interrupted"
+            ? previous.status
+            : normalized.status
       continue
     }
 
@@ -112,7 +117,8 @@ export function flattenExecuteParts(tool: Tool, scriptDiffs = true, executeBlock
 
   const hasScriptFiles = scriptDiffs && scriptChangePaths(tool).length > 0
   const errorText = scriptRuntimeError(tool)
-  const lastCallFailed = collapsed.at(-1)?.status === "error"
+  const lastSettled = collapsed.findLastIndex((call) => call.status !== "interrupted")
+  const errorOwner = lastSettled >= 0 && collapsed[lastSettled]?.status === "error" ? lastSettled : -1
   const images = toolImageParts(tool)
   const parts: FlattenedExecutePart[] = []
 
@@ -123,11 +129,7 @@ export function flattenExecuteParts(tool: Tool, scriptDiffs = true, executeBlock
     const partID = `${tool.id}:call:${index}`
 
     const callError =
-      call.status === "error"
-        ? index === collapsed.length - 1 && errorText
-          ? errorText
-          : `${call.tool} failed`
-        : undefined
+      call.status === "error" ? (index === errorOwner && errorText ? errorText : `${call.tool} failed`) : undefined
 
     parts.push({
       partID,
@@ -151,7 +153,7 @@ export function flattenExecuteParts(tool: Tool, scriptDiffs = true, executeBlock
   }
 
   // If the script failed outside any call (or threw after a caught error), surface a script error card.
-  if (errorText && !lastCallFailed) {
+  if (errorText && errorOwner < 0) {
     const partID = `${tool.id}:error`
 
     parts.push({
@@ -262,6 +264,12 @@ function syntheticTool(parent: Tool, partID: string, call: CollapsedExecuteCall,
       error: { type: "ToolExecutionError", message: errorText ?? `${call.tool} failed` },
       metadata,
     })),
+    Match.when("interrupted", (): Tool["state"] => ({
+      status: "error",
+      input: call.input,
+      error: { type: "aborted", message: "Tool execution interrupted" },
+      metadata,
+    })),
     Match.when("completed", (): Tool["state"] => ({
       status: "completed",
       input: call.input,
@@ -285,7 +293,7 @@ function normalizeExecuteCall(raw: JsonValue): Omit<CollapsedExecuteCall, "count
 
   const status = raw.status
 
-  if (status !== "running" && status !== "completed" && status !== "error") return undefined
+  if (status !== "running" && status !== "completed" && status !== "error" && status !== "interrupted") return undefined
 
   const input = isJsonObject(raw.input) ? raw.input : {}
 
