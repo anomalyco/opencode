@@ -464,6 +464,83 @@ describe("SessionRunCoordinator", () => {
     }),
   )
 
+  it.effect("close stops the execution and refuses wakes and runs during cleanup", () =>
+    Effect.gen(function* () {
+      const started = yield* Deferred.make<void>()
+      const cleanupStarted = yield* Deferred.make<void>()
+      const cleanupGate = yield* Deferred.make<void>()
+      const scopes: SessionInbox.Promotable[] = []
+      const reasons: Array<string | undefined> = []
+      const coordinator = yield* SessionRunCoordinator.make<string, never, string>({
+        drain: (_key, _force, scope) =>
+          Effect.gen(function* () {
+            scopes.push(scope)
+            if (scopes.length !== 1) return
+            yield* Deferred.succeed(started, undefined)
+            yield* Effect.never.pipe(
+              Effect.onInterrupt(() =>
+                Deferred.succeed(cleanupStarted, undefined).pipe(Effect.andThen(Deferred.await(cleanupGate))),
+              ),
+            )
+          }),
+        settled: (_key, _exit, reason) => Effect.sync(() => void reasons.push(reason)),
+      })
+
+      yield* coordinator.wake("session", "input")
+      yield* Deferred.await(started)
+      const closing = yield* coordinator.close("session", "user").pipe(Effect.forkChild)
+      yield* Deferred.await(cleanupStarted)
+      // A wake or run admitted during cleanup must not start a successor.
+      yield* coordinator.wake("session", "input")
+      yield* coordinator.run("session")
+      yield* Deferred.succeed(cleanupGate, undefined)
+      expect(yield* Fiber.join(closing)).toBeTrue()
+      yield* coordinator.awaitIdle("session")
+
+      expect(scopes).toEqual(["input"])
+      expect(reasons).toEqual(["user"])
+      expect(Array.from(yield* coordinator.active)).toEqual([])
+    }),
+  )
+
+  it.effect("close on an idle key refuses later wakes and runs", () =>
+    Effect.gen(function* () {
+      let runs = 0
+      const coordinator = yield* SessionRunCoordinator.make({ drain: () => Effect.sync(() => void runs++) })
+
+      expect(yield* coordinator.close("session")).toBeFalse()
+      yield* coordinator.wake("session")
+      yield* coordinator.run("session")
+
+      expect(runs).toBe(0)
+      expect(Array.from(yield* coordinator.active)).toEqual([])
+    }),
+  )
+
+  it.effect("a close during terminal settlement claims the recorded wake", () =>
+    Effect.gen(function* () {
+      const settling = yield* Deferred.make<void>()
+      const release = yield* Deferred.make<void>()
+      let drains = 0
+      const coordinator = yield* SessionRunCoordinator.make({
+        drain: () => Effect.sync(() => void drains++),
+        settled: () => Deferred.succeed(settling, undefined).pipe(Effect.andThen(Deferred.await(release))),
+      })
+
+      yield* coordinator.wake("session")
+      yield* Deferred.await(settling)
+      // The owner has exited; this wake lands on the settling execution's doorbell.
+      yield* coordinator.wake("session")
+      // Closing claims it: settle must not start a successor for the closed key.
+      expect(yield* coordinator.close("session")).toBeFalse()
+      yield* Deferred.succeed(release, undefined)
+      yield* coordinator.awaitIdle("session")
+
+      expect(drains).toBe(1)
+      expect(Array.from(yield* coordinator.active)).toEqual([])
+    }),
+  )
+
   it.effect("starts a resume registered during interruption cleanup", () =>
     Effect.gen(function* () {
       const firstStarted = yield* Deferred.make<void>()

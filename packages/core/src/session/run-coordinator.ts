@@ -26,6 +26,12 @@ export interface Coordinator<Key, E, Reason = never> {
    * interrupted.
    */
   readonly interrupt: (key: Key, reason?: Reason) => Effect.Effect<boolean>
+  /**
+   * Closes the key permanently: stops the active execution like `interrupt`, clears its
+   * doorbell, and refuses every later wake or run. Settlement cannot start a successor.
+   * Returns whether an active execution was interrupted.
+   */
+  readonly close: (key: Key, reason?: Reason) => Effect.Effect<boolean>
   /** Why the key's execution is being stopped, once `interrupt` stopped it; undefined for teardown or when running. */
   readonly interruption: (key: Key) => Reason | undefined
   /** Resolves once no execution is active for the key. Returns immediately when already idle and never starts work. */
@@ -72,6 +78,9 @@ export const make = <Key, E, Reason = never>(options: {
 }): Effect.Effect<Coordinator<Key, E, Reason>, never, Scope.Scope> =>
   Effect.gen(function* () {
     const executions = new Map<Key, Execution<E, Reason>>()
+    // Closed keys are terminal: Session IDs are never reused, so this process-local set is
+    // never cleared.
+    const closed = new Set<Key>()
     const fork = yield* FiberSet.makeRuntime<never, void, never>().pipe(withoutParentSpan)
 
     const loop = (
@@ -122,7 +131,7 @@ export const make = <Key, E, Reason = never>(options: {
     // A doorbell that survives the execution loop (rung after the loop decided to end, or
     // during failure or interruption cleanup) starts a fresh execution for the remaining work.
     const settle = (key: Key, execution: Execution<E, Reason>, exit: Exit.Exit<void, E>) => {
-      if (execution.pendingWake) start(key, false, execution.pendingWake)
+      if (!closed.has(key) && execution.pendingWake) start(key, false, execution.pendingWake)
       else executions.delete(key)
       Deferred.doneUnsafe(execution.done, exit)
     }
@@ -131,6 +140,7 @@ export const make = <Key, E, Reason = never>(options: {
 
     const run = (key: Key, runOptions?: { readonly continued?: boolean }): Effect.Effect<void, E> =>
       Effect.suspend(() => {
+        if (closed.has(key)) return Effect.void
         const execution = executions.get(key)
         if (execution !== undefined) {
           // A stopping execution refuses joiners: wait out its cleanup, then run fresh.
@@ -143,6 +153,7 @@ export const make = <Key, E, Reason = never>(options: {
 
     const wake = (key: Key, scope: Promotable = "input") =>
       Effect.sync(() => {
+        if (closed.has(key)) return
         const execution = executions.get(key)
         if (execution !== undefined) {
           // Coalesced wakes keep the widest scope: "input" subsumes "steer".
@@ -174,6 +185,23 @@ export const make = <Key, E, Reason = never>(options: {
         return true
       })
 
+    const close = (key: Key, reason?: Reason): Effect.Effect<boolean> =>
+      Effect.sync(() => {
+        closed.add(key)
+        const execution = executions.get(key)
+        if (execution === undefined) return false
+        // A wake recorded before the close belongs to the closed intent; settlement must not
+        // turn it into a successor.
+        execution.pendingWake = undefined
+        // Settlement already decided the terminal outcome, and a stopping execution already
+        // has its reason; closing still prevents a successor either way.
+        if (execution.stopping || execution.owner === undefined) return false
+        execution.stopping = true
+        execution.interruptionReason = reason
+        fork(Fiber.interrupt(execution.owner))
+        return true
+      })
+
     // One execution's `done` already spans coalesced continuations; re-check after it
     // settles to cover a successor execution started by a late doorbell.
     const awaitIdle = (key: Key): Effect.Effect<void> =>
@@ -201,6 +229,7 @@ export const make = <Key, E, Reason = never>(options: {
       run,
       wake,
       interrupt,
+      close,
       interruption,
       awaitIdle,
     }

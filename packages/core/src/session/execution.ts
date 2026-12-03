@@ -36,12 +36,14 @@ export interface Interface {
    * Interrupt active work owned by this process. Idle interruption is a no-op. Resolves once
    * the interruption is accepted; cleanup settles asynchronously in the execution fiber.
    * Returns whether an active execution was interrupted. Compose with `awaitIdle` when
-   * settlement matters.
+   * settlement matters. `final` closes the Session permanently: pending input is retired
+   * and later wakes or runs are refused, so deletion cannot race a new turn.
    */
   readonly interrupt: (
     sessionID: SessionSchema.ID,
     options?: {
       readonly resume?: boolean
+      readonly final?: boolean
     },
   ) => Effect.Effect<boolean>
   /** Resolves once this process owns no active execution for the Session. Returns immediately when idle and never starts work. */
@@ -187,18 +189,23 @@ export const layer = Layer.effect(
       isActive: coordinator.isActive,
       interrupt: (sessionID, options) =>
         Effect.gen(function* () {
-          // The user stops pending doorbells along with the current execution. Serialize
+          // Stopping retires pending doorbells along with the current execution. Serialize
           // their retirement with report acknowledgement; later notices get fresh wakes.
+          // A final stop closes the Session so those notices can never start a successor.
           const interrupted = yield* db
             .transaction(() =>
               Effect.gen(function* () {
+                if (options?.final) {
+                  yield* SessionInbox.retireWakes(db, sessionID)
+                  return yield* coordinator.close(sessionID, "user")
+                }
                 if (!(yield* coordinator.isActive(sessionID)) || coordinator.interruption(sessionID)) return false
                 yield* SessionInbox.retireWakes(db, sessionID)
                 return yield* coordinator.interrupt(sessionID, "user")
               }),
             )
             .pipe(Effect.orDie)
-          if (!options?.resume) return interrupted
+          if (!options?.resume || options.final) return interrupted
           // Resume steering input and between-turn control work from the interrupted
           // intent. Queued next-turn prompts stay parked: a steer-scoped drain never
           // promotes them, and a control item behind a queued prompt waits its turn.

@@ -57,8 +57,13 @@ export const make = Effect.fn("Session.make")(function* () {
     if (!session) return yield* new NotFoundError({ sessionID })
     return session
   })
+  // A Session being deleted is terminal for admission: a prompt that arrives while remove
+  // waits out cleanup gets a conflict instead of ringing the stopping execution's doorbell.
+  const deleting = new Set<SessionSchema.ID>()
   const requireOpen = (session: SessionSchema.Info) =>
-    CodeModeAgents.isClosedWorker(session.id, session.metadata) || CodeModeAgents.isStopping(session.id)
+    deleting.has(session.id) ||
+    CodeModeAgents.isClosedWorker(session.id, session.metadata) ||
+    CodeModeAgents.isStopping(session.id)
       ? Effect.fail(new ClosedError({ sessionID: session.id }))
       : Effect.void
   const message = Effect.fn("Session.message")(function* (sessionID: SessionSchema.ID, messageID: SessionMessage.ID) {
@@ -420,7 +425,10 @@ export const make = Effect.fn("Session.make")(function* () {
       revert,
     }
   }
-  return { forSession }
+  return {
+    forSession,
+    beginDelete: (sessionID: SessionSchema.ID) => Effect.sync(() => void deleting.add(sessionID)),
+  }
 })
 
 export type Handle = ReturnType<Effect.Success<ReturnType<typeof make>>["forSession"]>

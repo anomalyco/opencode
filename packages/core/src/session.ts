@@ -2,7 +2,7 @@ export * as Session from "./session.js"
 export * from "./session/schema.js"
 
 import { AI } from "@opencode/ai/effect"
-import { DateTime, Effect, Layer, Context, Option, Stream } from "effect"
+import { DateTime, Effect, Fiber, Layer, Context, Option, Scope, Stream } from "effect"
 import { ListAnchor, ListCursor, ListFilter } from "@opencode/schema/session"
 import { and, desc, eq } from "drizzle-orm"
 import { Project } from "./project.js"
@@ -299,6 +299,7 @@ const layer = Layer.effect(
     const jobs = yield* Job.Service
     const environments = yield* SessionEnvironment.Service
     const locations = yield* LocationServiceMap.Service
+    const scope = yield* Scope.Scope
     const sessions = yield* Session.make()
     const mediaBlob = (session: SessionSchema.Info) => SessionBlob.enabledFor(instances, session)
     const isDurableSessionEvent = (item: Bus.LogItem): item is SessionEvent.DurableEvent =>
@@ -423,18 +424,32 @@ const layer = Layer.effect(
       view: (input) => sessions.forSession(input.sessionID).view(input),
       remove: Effect.fn("Session.remove")(function* (sessionID) {
         yield* result.get(sessionID)
-        yield* execution.interrupt(sessionID)
-        yield* execution.awaitIdle(sessionID)
-        yield* jobs.cancelSession(sessionID)
-        yield* transport.close(sessionID)
-        const children = yield* store.list({ parentID: sessionID })
-        // Delete the parent before its children: an interrupted child settles through the report
-        // path, and a report admitted just before the parent's deletion wakes an execution whose
-        // lifecycle write then fails on the deleted row.
-        yield* environments.clear(sessionID)
-        yield* bus.publish(SessionEvent.Deleted, { sessionID })
-        yield* bus.remove(sessionID)
-        yield* Effect.forEach(children, (child) => result.remove(child.id), { concurrency: 1, discard: true })
+        // Deletion closes the Session one way, so mark and stop it without interruption, then
+        // run the slow cleanup in the service scope. A cancelled request still finishes deleting,
+        // while a stuck cleanup cannot pin the request or shutdown.
+        const deletion = yield* Effect.uninterruptible(
+          Effect.gen(function* () {
+            // Mark the Session deleting before stopping execution: a prompt admitted from here
+            // on gets a conflict, and closing the coordinator keeps its wake from starting a
+            // successor.
+            yield* sessions.beginDelete(sessionID)
+            yield* execution.interrupt(sessionID, { final: true })
+            return yield* Effect.gen(function* () {
+              yield* execution.awaitIdle(sessionID)
+              yield* jobs.cancelSession(sessionID)
+              yield* transport.close(sessionID)
+              const children = yield* store.list({ parentID: sessionID })
+              // Delete the parent before its children: an interrupted child settles through the report
+              // path, and a report admitted just before the parent's deletion wakes an execution whose
+              // lifecycle write then fails on the deleted row.
+              yield* environments.clear(sessionID)
+              yield* bus.publish(SessionEvent.Deleted, { sessionID })
+              yield* bus.remove(sessionID)
+              yield* Effect.forEach(children, (child) => result.remove(child.id), { concurrency: 1, discard: true })
+            }).pipe(Effect.forkIn(scope))
+          }),
+        )
+        yield* Fiber.join(deletion)
       }),
       list: Effect.fn("Session.list")(function* (input = {}) {
         const filter =

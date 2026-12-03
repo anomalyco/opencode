@@ -206,6 +206,40 @@ describe("SessionExecution lifecycle", () => {
     }),
   )
 
+  it.effect("a final interrupt closes the session so later wakes do not run", () =>
+    Effect.gen(function* () {
+      const database = yield* Database.Service
+      const sessionID = Session.ID.make("ses_final_interrupt")
+      yield* seedSessions(database, [sessionID])
+
+      const draining = yield* Deferred.make<void>()
+      let runs = 0
+      const scope = yield* Scope.make()
+      yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void))
+      const context = yield* buildExecution(scope, () =>
+        Effect.sync(() => ++runs).pipe(
+          // A successor drain completes right away so a missing close fails on the count
+          // instead of hanging the second awaitIdle.
+          Effect.flatMap((run) =>
+            run === 1 ? Deferred.succeed(draining, undefined).pipe(Effect.andThen(Effect.never)) : Effect.void,
+          ),
+        ),
+      )
+      const execution = Context.get(context, SessionExecution.Service)
+      yield* execution.resume(sessionID).pipe(Effect.forkScoped)
+      yield* Deferred.await(draining)
+
+      expect(yield* execution.interrupt(sessionID, { final: true })).toBeTrue()
+      yield* execution.awaitIdle(sessionID)
+      // Deletion is terminal: a later wake or resume must not start a successor drain.
+      yield* execution.wake(sessionID)
+      yield* execution.resume(sessionID)
+      yield* execution.awaitIdle(sessionID)
+
+      expect(runs).toBe(1)
+    }),
+  )
+
   it.effect("tells the drain once the user stopped it", () =>
     Effect.gen(function* () {
       const database = yield* Database.Service
