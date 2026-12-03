@@ -1,18 +1,18 @@
 import { describe, expect } from "bun:test"
 import {
+  AI,
   AIError,
   AuthenticationError,
   HttpContext,
   InvalidRequestError,
   LanguageModel,
-  LLMClient,
   ProviderInternalError,
   QuotaExceededError,
   RateLimitError,
   TransportError,
 } from "@opencode/ai/effect"
-import { RequestExecutor } from "@opencode/ai/route"
-import { OpenAIChat } from "@opencode/ai/protocols"
+import { RequestExecutor } from "@opencode/ai/internal"
+import { OpenAIChat } from "@opencode/ai/internal/protocols"
 import { TestLLM } from "@opencode/ai/testing"
 import { AISDK } from "@opencode/core/aisdk"
 import { Credential } from "@opencode/core/credential"
@@ -52,7 +52,6 @@ const integrations = Layer.mock(Integration.Service, {
     key: () => Effect.die("unused"),
     external: () => Effect.die("unused"),
     activate: () => Effect.die("unused"),
-    update: () => Effect.die("unused"),
     remove: () => Effect.die("unused"),
     status: () => Effect.die("unused"),
   },
@@ -257,7 +256,7 @@ testEffect(Layer.empty).effect("attributes each stateless completion without cre
       ),
     )
     const executor = RequestExecutor.layer.pipe(Layer.provide(http))
-    const native = LLMClient.layer.pipe(Layer.provide(executor))
+    const native = AI.layer.pipe(Layer.provide(executor))
     yield* Effect.gen(function* () {
       const generate = yield* Generate.Service
       for (let index = 0; index < 2; index++) {
@@ -323,7 +322,7 @@ describe("image and decision generation", () => {
         Provider.Info.make({
           ...Provider.Info.empty(providerID),
           activation: "enabled",
-          settings: 
+          settings:
             // A local host like LM Studio is enabled with no key.
             providerID === "lmstudio"
               ? { baseURL: "http://127.0.0.1:1234/v1", provider: "lmstudio", apiKey: "" }
@@ -369,7 +368,6 @@ describe("image and decision generation", () => {
       key: () => Effect.die("unused"),
       external: () => Effect.die("unused"),
       activate: () => Effect.die("unused"),
-      update: () => Effect.die("unused"),
       remove: () => Effect.die("unused"),
       status: () => Effect.die("unused"),
     },
@@ -442,7 +440,9 @@ describe("image and decision generation", () => {
     Layer.provide(Layer.mergeAll(mediaProviders, mediaModels, mediaIntegrations, npm, aisdk)),
   )
   const mediaIt = testEffect(
-    Generate.layer.pipe(Layer.provide(Layer.mergeAll(mediaResolver, client, mediaModels, executor))),
+    Generate.layer.pipe(
+      Layer.provide(Layer.mergeAll(mediaResolver, AI.layer.pipe(Layer.provide(executor)), mediaModels, executor)),
+    ),
   )
   const ref = (providerID: string, id: string, variant?: string) =>
     Ref.make({

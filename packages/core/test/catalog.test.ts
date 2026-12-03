@@ -1,6 +1,6 @@
 import { describe, expect } from "bun:test"
 import { LanguageModel } from "@opencode/ai/effect"
-import { OpenAIChat } from "@opencode/ai/protocols"
+import { OpenAIChat } from "@opencode/ai/internal/protocols"
 import { Effect, Fiber, Layer, Ref, Stream } from "effect"
 import { Integration } from "@opencode/core/integration"
 import { Credential } from "@opencode/core/credential"
@@ -376,24 +376,6 @@ describe("Provider and Model", () => {
         expect((yield* providers.available()).map((provider) => provider.id)).toContain(providerID)
       }),
     ),
-  )
-
-  it.effect("stores provider package settings", () =>
-    Effect.gen(function* () {
-      const providers = yield* Provider.Service
-      const providerID = Provider.ID.make("test")
-      yield* providers.transform((editor) =>
-        editor.update(providerID, (provider) => {
-          provider.package = Provider.aisdk("custom-sdk")
-          provider.settings = { baseURL: "https://override.example.com" }
-        }),
-      )
-
-      expect(required(yield* providers.get(providerID))).toMatchObject({
-        package: Provider.aisdk("custom-sdk"),
-        settings: { baseURL: "https://override.example.com" },
-      })
-    }),
   )
 
   it.effect("uses model package settings over provider settings", () =>

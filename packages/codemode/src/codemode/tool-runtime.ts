@@ -423,6 +423,22 @@ const rank = (
     .map(({ entry }) => entry)
 }
 
+// Each tool by its path and by the expression that calls it, for exact-match lookups. Both are unique per tool.
+const exactEntries = new WeakMap<
+  ReadonlyArray<SearchEntry>,
+  { readonly paths: Map<string, SearchEntry>; readonly expressions: Map<string, SearchEntry> }
+>()
+const exactLookup = (searchIndex: ReadonlyArray<SearchEntry>) => {
+  const known = exactEntries.get(searchIndex)
+  if (known !== undefined) return known
+  const made = {
+    paths: new Map(searchIndex.map((entry) => [entry.description.path, entry])),
+    expressions: new Map(searchIndex.map((entry) => [toolExpression(entry.description.path), entry])),
+  }
+  exactEntries.set(searchIndex, made)
+  return made
+}
+
 const makeSearchTool = (searchIndex: ReadonlyArray<SearchEntry>): Tool => ({
   _tag: "CodeModeTool",
   description: "Search available tools",
@@ -438,19 +454,26 @@ const makeSearchTool = (searchIndex: ReadonlyArray<SearchEntry>): Tool => ({
         if (ns === "tools") ns = undefined
         else if (ns.startsWith("tools.")) ns = ns.slice("tools.".length)
       }
-      const scoped =
-        ns === undefined
-          ? searchIndex
-          : searchIndex.filter((entry) => entry.description.path === ns || entry.description.path.startsWith(`${ns}.`))
+      const inScope = (entry: SearchEntry) =>
+        ns === undefined || entry.description.path === ns || entry.description.path.startsWith(`${ns}.`)
+      const scoped = ns === undefined ? searchIndex : searchIndex.filter(inScope)
       const trimmed = query.trim()
       const pathQuery = trimmed.startsWith("tools.") ? trimmed.slice("tools.".length) : trimmed
+      const lookup = exactLookup(searchIndex)
       const exact =
         pathQuery === ""
           ? undefined
-          : scoped.find(
-              (entry) => entry.description.path === pathQuery || toolExpression(entry.description.path) === trimmed,
-            )
-      const ranked = exact !== undefined ? [exact] : rank(scoped, pathQuery, searchIndex)
+          : [lookup.paths.get(pathQuery), lookup.expressions.get(trimmed)]
+              .filter((entry): entry is SearchEntry => entry !== undefined && inScope(entry))
+              .toSorted((left, right) => left.position - right.position)[0]
+      if (exact !== undefined) {
+        return {
+          items: [{ ...exact.description, path: toolExpression(exact.description.path) }],
+          remaining: 0,
+          next: null,
+        }
+      }
+      const ranked = rank(scoped, pathQuery, searchIndex)
       const items = ranked.slice(offset, offset + (request.limit ?? defaultSearchLimit)).map(({ description }) => ({
         ...description,
         path: toolExpression(description.path),
@@ -693,8 +716,11 @@ export const globals = <R>(
 
   const durableFn = (name: string, tool: Tool<R>, durable: Durable<unknown, unknown, R>) =>
     Host.durableFn<Json, R>({
-      start: (args, call) =>
-        diagnosed(
+      start: (args, call) => {
+        // The data start returned, as soon as it exists: an interrupt before psychoscript saves it leaves the call
+        // running with nothing that will wait on or cancel it, since psychoscript only cancels calls that started.
+        let data: Json | undefined
+        return diagnosed(
           Effect.gen(function* () {
             const key = call.key
             const input = yield* Effect.try({ try: () => decode(name, tool, args), catch: (error) => error })
@@ -708,7 +734,9 @@ export const globals = <R>(
                 Effect.try({
                   try: (): Json => {
                     const text = JSON.stringify(raw)
-                    return text === undefined ? null : JSON.parse(text)
+                    const normalized: Json = text === undefined ? null : JSON.parse(text)
+                    data = normalized
+                    return normalized
                   },
                   catch: (cause) =>
                     toolRuntimeError("InvalidToolOutput", `Invalid start data from tool '${name}': ${cause}`),
@@ -725,7 +753,17 @@ export const globals = <R>(
                   })
             return yield* before === undefined ? observed : Effect.andThen(before(invocation), observed)
           }),
-        ),
+        ).pipe(
+          Effect.onExit((exit) => {
+            // A suspend detaches the call and its work is waited on at resume; only a real abort stops it here.
+            if (data === undefined || call.suspending() || Exit.isSuccess(exit)) return Effect.void
+            if (!Cause.hasInterruptsOnly(exit.cause)) return Effect.void
+            return Effect.ignoreCause(
+              failure((durable.cancel as (data: Json) => Effect.Effect<void, unknown, R>)(data)),
+            )
+          }),
+        )
+      },
       wait: (data, call) => {
         const key = call.key
         const wait = durable.wait as (data: Json, context: ToolContext) => Effect.Effect<unknown, unknown, R>
@@ -784,15 +822,18 @@ export const globals = <R>(
   }
 
   // `search("notes")` is shorthand for `search({ query: "notes" })`.
-  const searchCall = (args: ReadonlyArray<unknown>, call: Host.Call) =>
-    executeTool(
+  let searchTool: Tool | undefined
+  const searchCall = (args: ReadonlyArray<unknown>, call: Host.Call) => {
+    const tool = (searchTool ??= makeSearchTool(prepared.searchIndex))
+    return executeTool(
       "search",
-      makeSearchTool(prepared.searchIndex),
-      makeSearchTool(prepared.searchIndex).execute as ExecuteFn<unknown, unknown, R>,
+      tool,
+      tool.execute as ExecuteFn<unknown, unknown, R>,
       typeof args[0] === "string" ? [{ query: args[0] }, ...args.slice(1)] : args,
       call,
       false,
     )
+  }
   const search = Host.fn(searchCall, { type: "sync-thenable" })
   // Models often write `tools.search(...)` for the bare `search(...)`; it is honored unless a tool owns that path.
   const searchAlias = Host.fn(searchCall, { type: "async" })

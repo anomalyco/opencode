@@ -207,14 +207,14 @@ impl Host for Tui {
     }
 
     fn pending(&self, target: &str) {
-        #[cfg(luau)]
+        #[cfg(script)]
         if held(self, target)
             .and_then(|(artifact, _)| artifact.ok())
             .as_ref()
-            .is_some_and(opencode_plugin::luau::approves)
+            .is_some_and(opencode_plugin::script::approves)
         {
             let message =
-                "This project wants to run a Luau plugin inside opencode. Run /plugins to approve or decline it.";
+                "This project wants to run a script plugin inside opencode. Run /plugins to approve or decline it.";
             return pending_toast(self, target, message);
         }
         let message =
@@ -251,10 +251,6 @@ impl Host for Tui {
 
     fn on_event(&self, kinds: EventKinds, run: Rc<dyn Fn(&V2Event)>) -> Option<Disposer> {
         Some(crate::features::events::subscribe(self, kinds, move |_, event| run(event)))
-    }
-
-    fn slot(&self, parent: &View, path: &str, input: &SlotInput) -> Option<SlotMount> {
-        Some(self.plugins.mount(self, parent, path, input, |_| {}))
     }
 
     fn open_route(&self, id: &str, name: &str) {
@@ -903,8 +899,8 @@ impl abi::Read for Reader<'_> {
         self.tui.local.usage().flatten()
     }
 
-    fn providers(&self) -> Option<Arc<[ProviderInfo]>> {
-        self.catalog(None, Catalog::Provider, |data| data.provider.clone())
+    fn providers(&self, location: Option<&abi::LocationRef>) -> Option<Arc<[ProviderInfo]>> {
+        self.catalog(location, Catalog::Provider, |data| data.provider.clone())
     }
 
     fn info(&self) -> abi::Info {
@@ -1342,8 +1338,8 @@ fn set_server_parts(tui: &Rc<Tui>, plugins: &[PluginInfo]) {
     }
 }
 
-/// Report each skipped plugin once per run, grouped by reason: TypeScript plugins, unless a library or a Luau plugin is
-/// among them, which a build without its carrier skips.
+/// Report each skipped plugin once per run, grouped by reason: TypeScript plugins, unless a library or a script plugin
+/// is among them, which a build without its carrier skips.
 fn tell_skipped(tui: &Tui) {
     if !tui.plugins.heard_server.get() || tui.plugins.loader.borrow().is_none() {
         return;
@@ -1353,8 +1349,8 @@ fn tell_skipped(tui: &Tui) {
     for entry in tui.plugins.entries() {
         let Status::Skipped(reason) = &entry.status else { continue };
         let starting = reason == opencode_plugin::loader::STARTING;
-        #[cfg(luau)]
-        let starting = starting || reason == opencode_plugin::luau::STARTING;
+        #[cfg(script)]
+        let starting = starting || reason == opencode_plugin::script::STARTING;
         if !entry.key.starts_with("target:") || starting || !told.insert(entry.key) {
             continue;
         }
@@ -1369,8 +1365,13 @@ fn tell_skipped(tui: &Tui) {
         return;
     }
     let lines: Vec<String> = reasons.iter().map(|(reason, names)| format!("{}: {reason}.", names.join(", "))).collect();
-    let other =
-        [opencode_plugin::SKIPPED_NATIVE, opencode_plugin::SKIPPED_NO_LUAU, opencode_plugin::SKIPPED_NO_PLUGINS];
+    let other = [
+        opencode_plugin::SKIPPED_NATIVE,
+        opencode_plugin::SKIPPED_NO_LUAU,
+        opencode_plugin::SKIPPED_NO_SCRIPT,
+        opencode_plugin::SKIPPED_SCRIPT_OFF,
+        opencode_plugin::SKIPPED_NO_PLUGINS,
+    ];
     let kind = match reasons.iter().any(|(reason, _)| other.contains(&reason.as_str())) {
         true => "",
         false => "TypeScript ",
@@ -1506,11 +1507,11 @@ pub fn external_with(tui: &Rc<Tui>, external: External, scripts: Option<JsHost>)
         true => (loader.without_plugins(), None),
         false => (loader, scripts),
     };
-    #[cfg(luau)]
-    let loader = match opencode_plugin::luau::enabled() && !off {
+    #[cfg(script)]
+    let loader = match opencode_plugin::script::enabled() && !off {
         true => {
             let proxy = tui.app.proxy();
-            loader.with_luau(move || {
+            loader.with_script(move || {
                 let _ = proxy.send(PluginsChanged);
             })
         }
@@ -1695,8 +1696,11 @@ pub fn add(tui: &Rc<Tui>, plugin: Definition) {
     tell_plugins(tui);
 }
 
-pub fn slot(tui: &Tui, parent: &View, path: &str, input: &SlotInput, content: impl FnOnce(&View)) -> SlotMount {
-    tui.plugins.mount(tui, parent, path, input, content)
+/// Mounts slot `path` after the other children of `parent`.
+pub fn slot(tui: &Tui, parent: &impl Container, path: &str, input: &SlotInput) -> SlotMount {
+    let slot = tui.plugins.mount(tui, path, input);
+    parent.add(&slot);
+    slot
 }
 
 pub fn route(tui: &Tui, id: &str, name: &str) -> Option<RouteMount> {
@@ -1719,11 +1723,14 @@ pub fn markdown(tui: &Tui) -> opentui::widget::Markdown {
 }
 
 pub fn markdown_with(tui: &Tui, renderers: &CodeBlockRenderers) -> opentui::widget::Markdown {
-    let page = tui.page();
+    markdown_in(tui, &tui.page(), renderers)
+}
+
+pub fn markdown_in(tui: &Tui, theme: &Theme, renderers: &CodeBlockRenderers) -> opentui::widget::Markdown {
     let conceal = tui.config().info.session.as_ref().and_then(|session| session.markdown)
         != Some(opencode_local::cli_config::Markdown::Source);
-    let syntax = opencode_ui::code::syntax_theme(&page);
-    opencode_ui::markdown::view(&tui.app, &page, &syntax, renderers, conceal, false)
+    let syntax = opencode_ui::code::syntax_theme(theme);
+    opencode_ui::markdown::view(&tui.app, theme, &syntax, renderers, conceal, false)
 }
 
 /// A Code Mode script the session itself runs (the prompt footer's and the Scripts tab's count).

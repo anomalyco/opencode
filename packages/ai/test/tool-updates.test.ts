@@ -2,7 +2,8 @@ import { describe, expect, test } from "bun:test"
 import { Effect, Schema, Stream } from "effect"
 import {
   ai,
-  LLMEvent,
+  LanguageModel,
+  StreamEvent,
   Message,
   tool,
   ToolCallPart,
@@ -10,6 +11,7 @@ import {
   ToolNamespace,
   type LLMRequest,
 } from "../src/effect.js"
+import { toDefinitions } from "../src/tool.js"
 import { AI } from "../src/index.js"
 import { Gemini } from "../src/protocols/gemini.js"
 import { TestLLM } from "../src/testing.js"
@@ -35,7 +37,7 @@ const lookup = tool({
   name: "lookup",
   description: "Look something up.",
   input: Schema.Struct({ query: Schema.String }),
-  success: Schema.String,
+  output: Schema.String,
   execute: ({ query }) => Effect.succeed(`found ${query}`),
 })
 
@@ -94,7 +96,7 @@ describe("Message.tools", () => {
   test("stores definitions for tool objects and names for removals", () => {
     const message = Message.make(Message.tools({ add: [lookup], remove: [lookup, read, "edit"] }))
 
-    expect(message.tools).toEqual({ add: [lookup._definition], remove: ["lookup", "read", "edit"] })
+    expect(message.tools).toEqual({ add: toDefinitions([lookup]), remove: ["lookup", "read", "edit"] })
     expect(Message.make(Message.system("Note.")).tools).toBeUndefined()
   })
 })
@@ -274,8 +276,8 @@ describe("ai.loop", () => {
       const client = yield* TestLLM.Test
       yield* client.push(
         TestLLM.toolCalls(
-          LLMEvent.toolCall({ id: "call-1", name: "lookup", input: { query: "weather" } }),
-          LLMEvent.toolCall({ id: "call-2", name: "remove_me", input: {} }),
+          StreamEvent.toolCall({ id: "call-1", name: "lookup", input: { query: "weather" } }),
+          StreamEvent.toolCall({ id: "call-2", name: "remove_me", input: {} }),
         ),
         TestLLM.text("Done.", "text-1"),
       )
@@ -297,7 +299,7 @@ describe("ai.loop", () => {
 
       expect(requests[0].tools.map((entry) => entry.name)).toEqual(["remove_me"])
       expect(requests[0].messages[1]).toEqual(Message.make(Message.tools({ add: [lookup], remove: ["remove_me"] })))
-      expect(Array.from(events).filter(LLMEvent.is.toolResult)).toEqual([
+      expect(Array.from(events).filter((event) => event.type === "tool-result")).toEqual([
         expect.objectContaining({ id: "call-1", result: { type: "text", value: "found weather" } }),
         expect.objectContaining({ id: "call-2", result: expect.objectContaining({ type: "error" }) }),
       ])
@@ -786,9 +788,10 @@ describe("OpenAI Responses tool updates", () => {
         inputSchema: { type: "object", properties: { code: { type: "string" } }, required: ["code"] },
         freeform: { type: "text" },
       })
+      const model = LanguageModel.update(astra, { capabilities: { tools: { updates: ALL, freeform: ["text"] } } })
       const prepared = yield* compileRequest(
         ai.request({
-          model: astra,
+          model,
           tools: [read],
           messages: [
             Message.user("Run it."),
@@ -798,7 +801,13 @@ describe("OpenAI Responses tool updates", () => {
           ],
         }),
       )
-      const plain = yield* compileRequest(ai.request({ model: openai("gpt-6-astra"), tools: [read, run], prompt: "x" }))
+      const plain = yield* compileRequest(
+        ai.request({
+          model: LanguageModel.update(openai("gpt-6-astra"), { capabilities: { tools: { freeform: ["text"] } } }),
+          tools: [read, run],
+          prompt: "x",
+        }),
+      )
 
       expect(prepared.body.input[3]).toEqual({
         type: "additional_tools",
@@ -807,6 +816,22 @@ describe("OpenAI Responses tool updates", () => {
       })
       expect(plain.body.tools?.[1]?.type).toBe("custom")
       expect(prepared.body.input[4]).toEqual({ type: "custom_tool_call", call_id: "call_1", name: "run", input: "ls" })
+    }),
+  )
+
+  it.effect("folds tool changes alongside automatic context_management compaction", () =>
+    Effect.gen(function* () {
+      const prepared = yield* compileRequest(
+        ai.request({
+          model: astra,
+          tools: [read, edit],
+          messages: conversation,
+          providerOptions: { contextManagement: [{ type: "compaction", compactThreshold: 9000 }] },
+        }),
+      )
+
+      expect(additional(prepared.body)).toEqual([])
+      expect(topLevel(prepared.body)).toEqual(["read", "write"])
     }),
   )
 

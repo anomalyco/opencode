@@ -15,7 +15,7 @@ import {
   ToolFailure,
   HttpContext,
 } from "@opencode/ai/effect"
-import { RequestExecutor } from "@opencode/ai/route"
+import { RequestExecutor } from "@opencode/ai/internal"
 import { Permission } from "@opencode/core/permission"
 import { ID } from "@opencode/core/model"
 import { ModelResolver } from "@opencode/core/model-resolver"
@@ -428,6 +428,22 @@ describe("toSessionError", () => {
     expect(
       SessionRunnerRetry.isRetryable(
         llm(new InvalidRequestError({ message: "retry", http: http({ "x-should-retry": "true" }) })),
+      ),
+    ).toBeTrue()
+  })
+
+  test("retries a stream that drops after a successful response that said not to retry", () => {
+    expect(
+      SessionRunnerRetry.isRetryable(
+        llm(
+          new TransportError({
+            message: "Connection lost while reading the response: ECONNRESET",
+            transport: "http",
+            operation: "read",
+            code: "ECONNRESET",
+            http: new HttpContext({ url: "https://example.com", status: 200, headers: { "x-should-retry": "false" } }),
+          }),
+        ),
       ),
     ).toBeTrue()
   })

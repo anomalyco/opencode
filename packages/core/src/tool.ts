@@ -1,12 +1,35 @@
 export * as Tool from "./tool.js"
-export { CallID, Content, Error, FileContent, TextContent } from "@opencode/schema/tool"
-export type { Context, Info, Metadata, Namespace, Options, Result } from "@opencode/schema/tool"
+export {
+  CallID,
+  Content,
+  durable,
+  durablePhases,
+  Error,
+  FileContent,
+  idempotent,
+  isIdempotent,
+  TextContent,
+} from "@opencode/schema/tool"
+export type {
+  Calls,
+  Context,
+  Durable,
+  DurableOptions,
+  Execute,
+  Idempotent,
+  Info,
+  Metadata,
+  Namespace,
+  Options,
+  Result,
+} from "@opencode/schema/tool"
 
 import { ToolDefinition, type ToolCall } from "@opencode/ai/effect"
-import type { CodeMode } from "@opencode/codemode"
+import { CodeMode } from "@opencode/codemode"
 import { Tool } from "@opencode/schema/tool"
+import { Identifier } from "@opencode/schema/identifier"
 import { isRecord } from "@opencode/util/record"
-import { Context, Effect, Layer, Ref, Result, Schema, SchemaIssue, Types } from "effect"
+import { Context, Effect, Exit, Layer, Option, Ref, Result, Schema, SchemaIssue, Stream, Types } from "effect"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
 import type { Agent } from "./agent.js"
 import { CodeModeCatalog } from "./codemode/catalog.js"
@@ -21,12 +44,15 @@ import { SessionMessage } from "./session/message.js"
 import { SessionSchema } from "./session/schema.js"
 import { State } from "./state.js"
 import {
+  decode,
   defaultCodeMode,
   definition,
   effectiveName,
   execute,
   normalizedName,
   normalizeContent,
+  settle,
+  settleError,
 } from "./tool/runtime.js"
 
 export class RegistrationError extends Schema.TaggedError<RegistrationError>()("Tool.RegistrationError", {
@@ -66,13 +92,14 @@ export interface Policy {
 }
 
 export interface SnapshotOptions {
-  /**
-   * With `full_codemode`, Code Mode gets the experimental `path` and `Bun` globals, which act through `services`: the
-   * session's Location and file services.
-   */
+  /** How this request runs Code Mode; plain Code Mode by default. */
+  readonly mode?: CodeModeTool.Mode
+  /** The session's Location and file services, which full Code Mode's `path` and `Bun` globals act through. */
   readonly services?: Context.Context<CodeModeTool.Services>
   /** What `opencode://` fetch sends requests through; see the `opencode_api` flag. */
   readonly api?: Context.Context<CodeModeTool.Api>
+  /** What runs Code Mode's agent() and llm() with `mode.agents`. */
+  readonly agents?: Context.Context<CodeModeTool.Agents>
   readonly tools?: Policy
 }
 
@@ -89,15 +116,19 @@ export interface Interface extends State.Transformable<Editor> {
 
 export interface CheckInput {
   readonly code: string
+  readonly mode?: CodeModeTool.Mode
   readonly tools: ReadonlyArray<string>
   readonly bindings: Readonly<Record<string, CodeMode.DataValue>>
   readonly policy: PermissionPolicy.Policy
   readonly limits: CodeMode.ExecutionLimits
   readonly services?: Context.Context<CodeModeTool.Services>
-  readonly context: Omit<Tool.Context, "id">
+  readonly context: Omit<Tool.Context, "id" | "tool">
 }
 
 /** A local execution result after hooks and content normalization. */
+/** A call's context before `tool.call` is bound to it. */
+type Call = Omit<Tool.Context, "tool">
+
 export interface NormalizedResult extends Tool.Result {
   readonly content: ReadonlyArray<Tool.Content>
 }
@@ -158,7 +189,7 @@ const layer = Layer.effect(
       ]
     })
 
-    const beforeExecute = (name: string, info: Tool.Info | undefined, input: unknown, context: Tool.Context) =>
+    const beforeExecute = (name: string, info: Tool.Info | undefined, input: unknown, context: Call) =>
       hooks.trigger("tool", "execute.before", {
         tool: name,
         ...(info === undefined ? {} : { info }),
@@ -170,22 +201,39 @@ const layer = Layer.effect(
         input,
       })
 
-    const executeTool = Effect.fn("Tool.execute")(function* (
+    // Reports a failed call through the plugin after hook, giving it the same normalized error a direct call gets.
+    const fail = Effect.fnUntraced(function* (
       tool: Tool.Info,
       name: string,
       input: unknown,
-      context: Tool.Context,
+      context: Call,
+      failure: Tool.Error,
+    ): Effect.fn.Return<never, Tool.Error> {
+      const afterEvent: PluginHooks.Domains["tool"]["execute.after"] = {
+        tool: name,
+        info: tool,
+        codemode: context.codemode === true,
+        sessionID: context.sessionID,
+        agent: context.agent,
+        messageID: context.messageID,
+        id: context.id,
+        input,
+        status: "error",
+        error: failure,
+      }
+      yield* hooks.trigger("tool", "execute.after", afterEvent)
+      return yield* normalizeToolError(afterEvent.error)
+    })
+
+    // Settles a call once its result is known: the plugin after hook and image normalization. A durable call's
+    // `wait` settles here too, since it may finish in another process.
+    const complete = Effect.fnUntraced(function* (
+      tool: Tool.Info,
+      name: string,
+      input: unknown,
+      context: Call,
+      execution: Result.Result<NormalizedResult, Tool.Error>,
     ) {
-      yield* Effect.annotateCurrentSpan({
-        "gen_ai.tool.name": name,
-        "gen_ai.tool.call.id": context.id,
-        "session.id": context.sessionID,
-        "gen_ai.agent.name": context.agent,
-      })
-      const execution = yield* execute(tool, input, context).pipe(
-        Effect.map((value) => ({ value })),
-        Effect.catchTag("Tool.Error", (failure) => Effect.succeed({ failure })),
-      )
       const base = {
         tool: name,
         info: tool,
@@ -196,22 +244,14 @@ const layer = Layer.effect(
         id: context.id,
         input,
       }
-      if ("failure" in execution) {
-        const afterEvent: PluginHooks.Domains["tool"]["execute.after"] = {
-          ...base,
-          status: "error",
-          error: execution.failure,
-        }
-        yield* hooks.trigger("tool", "execute.after", afterEvent)
-        return yield* afterEvent.error
-      }
+      if (Result.isFailure(execution)) return yield* fail(tool, name, input, context, execution.failure)
       const afterEvent: PluginHooks.Domains["tool"]["execute.after"] = {
         ...base,
         status: "completed",
         result: {
-          ...(execution.value.output === undefined ? {} : { output: execution.value.output }),
-          content: execution.value.content,
-          ...(execution.value.metadata === undefined ? {} : { metadata: execution.value.metadata }),
+          ...(execution.success.output === undefined ? {} : { output: execution.success.output }),
+          content: execution.success.content,
+          ...(execution.success.metadata === undefined ? {} : { metadata: execution.success.metadata }),
         },
       }
       yield* hooks.trigger("tool", "execute.after", afterEvent)
@@ -223,18 +263,213 @@ const layer = Layer.effect(
       }
     })
 
+    const executeTool = Effect.fn("Tool.execute")(function* (
+      tool: Tool.Info,
+      name: string,
+      input: unknown,
+      context: Call,
+      reachable: ReadonlyMap<string, Tool.Info>,
+    ) {
+      yield* Effect.annotateCurrentSpan({
+        "gen_ai.tool.name": name,
+        "gen_ai.tool.call.id": context.id,
+        "session.id": context.sessionID,
+        "gen_ai.agent.name": context.agent,
+      })
+      const execution = yield* execute(tool, input, { ...context, tool: calls(reachable, context) }).pipe(
+        Effect.map((value) => Result.succeed(value)),
+        Effect.catchTag("Tool.Error", (failure) => Effect.succeed(Result.fail(failure))),
+      )
+      return yield* complete(tool, name, input, context, execution)
+    })
+
     // A plugin may rename a call in a Code Mode program, as it may a direct call, to another of the program's tools.
     const run = Effect.fnUntraced(function* (
       tools: ReadonlyMap<string, Tool.Info>,
       tool: Tool.Info,
       name: string,
       input: unknown,
-      context: Tool.Context,
+      context: Call,
+      reachable: ReadonlyMap<string, Tool.Info> = tools,
     ) {
       const event = yield* beforeExecute(name, tool, input, context)
       const selected = event.tool === name ? tool : tools.get(event.tool)
       if (!selected) return yield* new Tool.Error({ message: `Tool is not available for this request: ${event.tool}` })
-      return yield* executeTool(selected, event.tool, event.input, context)
+      return yield* executeTool(selected, event.tool, event.input, context, reachable)
+    })
+
+    // `tool.call` for a call: runs another of the tools it may reach as a nested call, whose permission requests show
+    // on the call the model made.
+    const calls = (tools: ReadonlyMap<string, Tool.Info>, parent: Call): Tool.Calls => ({
+      call: (name, input) =>
+        Effect.gen(function* () {
+          const found = CodeModeTool.find({ tools }, name)
+          if (!found) return yield* new Tool.Error({ message: `No tool named "${name}" is available to this call.` })
+          const id = Tool.CallID.make(`call_${Identifier.ascending()}`)
+          yield* permission.nested(id, parent.id)
+          // The call the transcript shows, which tools such as shell record their work under, as in Code Mode.
+          const outer = (yield* CodeModeTool.Parent) ?? parent.id
+          return yield* run(tools, found.registration, found.id, input, {
+            ...parent,
+            id,
+            // Progress belongs to the outer call, and a stop is its to handle.
+            progress: () => Effect.void,
+            cancel: undefined,
+          }).pipe(Effect.provideService(CodeModeTool.Parent, outer))
+        }).pipe(Effect.scoped),
+    })
+
+    // A durable Code Mode call's phases, run through the same input handling, permission state and plugin hooks as
+    // a direct call. The JSON saved in a suspended script holds the call's nested call ID, its input for the after
+    // hook, and the tool's own data. A plugin may repair the input, and may rename the call: the renamed tool runs
+    // directly, as on dev, and its whole result is saved for `wait` instead.
+    const Settled = Schema.Struct({
+      output: Schema.optionalKey(Schema.Json),
+      content: Schema.Array(Tool.Content),
+      metadata: Schema.optionalKey(Schema.Record(Schema.String, Schema.Json)),
+    })
+    const saved = Schema.Union([
+      Schema.Struct({ callID: Tool.CallID, input: Schema.optionalKey(Schema.Json), data: Schema.Json }),
+      Schema.Struct({ callID: Tool.CallID, result: Settled }),
+    ])
+    const decodeSaved = Schema.decodeUnknownOption(saved)
+    // A value as JSON, or undefined when JSON cannot hold it: a plugin may add a BigInt or a function to a call.
+    const jsonValue = (value: unknown): Schema.Json | undefined => {
+      try {
+        const text = JSON.stringify(value)
+        return text === undefined ? undefined : JSON.parse(text)
+      } catch {
+        return undefined
+      }
+    }
+    // The input a resumed call reports to execute.after: the hook's input as JSON, the decoded input where JSON
+    // cannot hold it, or none.
+    const jsonInput = (input: unknown, decoded: unknown): Schema.Json | undefined => {
+      if (input === undefined) return undefined
+      const value = jsonValue(input)
+      return value !== undefined ? value : jsonValue(decoded)
+    }
+    const durableSpec = (tool: Tool.Info) => Tool.durablePhases(tool.execute)
+    const durableRunner = (
+      tools: ReadonlyMap<string, Tool.Info>,
+      reachable: ReadonlyMap<string, Tool.Info>,
+      // An automation's own call IDs, which are not nested under a permission parent, as for its other calls.
+      callID?: Effect.Effect<Tool.CallID>,
+    ): CodeModeTool.Durable => ({
+      start: Effect.fn("Tool.durable.start")(function* (name, tool, input, context) {
+        // One nested call for the whole durable call: its start, wait and cancel all report the same ID, and it is
+        // saved so a wait in another process keeps it.
+        return yield* Effect.scoped(
+          Effect.gen(function* () {
+            const id = callID === undefined ? Tool.CallID.make(`call_${Identifier.ascending()}`) : yield* callID
+            yield* Effect.annotateCurrentSpan({
+              "gen_ai.tool.name": name,
+              "gen_ai.tool.call.id": id,
+              "session.id": context.sessionID,
+              "gen_ai.agent.name": context.agent,
+            })
+            if (callID === undefined) yield* permission.nested(id, context.id)
+            const phase = { ...context, id, codemode: true, progress: () => Effect.void, cancel: undefined }
+            const event = yield* beforeExecute(name, tool, input, phase)
+            const selected = event.tool === name ? tool : tools.get(event.tool)
+            // A renamed call to a missing tool fails as it does on dev, before the after hook.
+            if (!selected)
+              return yield* new Tool.Error({ message: `Tool is not available for this request: ${event.tool}` })
+            // A rename runs the other tool directly, as a direct call does. Its result is saved whole, so `wait`
+            // returns it without reconnecting: a renamed call need not survive a suspend.
+            if (event.tool !== name) {
+              const execution = yield* executeTool(selected, event.tool, event.input, phase, reachable)
+              const result = Schema.decodeUnknownOption(Settled)(jsonValue(execution))
+              if (Option.isNone(result))
+                return yield* new Tool.Error({
+                  message: `Tool "${event.tool}" returned a result that is not JSON.`,
+                })
+              return { callID: id, result: result.value }
+            }
+            const spec = durableSpec(tool)
+            if (spec === undefined) return yield* new Tool.Error({ message: `Tool "${name}" cannot run durably.` })
+            // The data start returns, remembered as soon as it exists: a failure after this point leaves work nothing
+            // will wait on, so it has to be stopped here.
+            let data: Schema.Json | undefined
+            const started = yield* Effect.gen(function* () {
+              const decoded = yield* decode(tool, event.input, true)
+              // Saved before the work begins: a value JSON cannot hold would otherwise only fail after it started.
+              const savedInput = jsonInput(event.input, decoded)
+              data = yield* Effect.suspend(() => spec.start(decoded, { ...phase, tool: calls(reachable, phase) })).pipe(
+                Effect.mapError(settleError),
+              )
+              // The data is saved into the script, so it must be JSON before the call returns it.
+              const stored = yield* Effect.suspend(() => {
+                const stored = jsonValue(data)
+                return stored === undefined
+                  ? Effect.fail(new Tool.Error({ message: `Tool "${name}" returned data that is not JSON.` }))
+                  : Effect.succeed(stored)
+              })
+              return { callID: id, ...(savedInput === undefined ? {} : { input: savedInput }), data: stored }
+            }).pipe(
+              // Once start returned its data, a failure or interrupt while saving the call strands the work.
+              Effect.onExit((exit) => {
+                if (data === undefined || Exit.isSuccess(exit)) return Effect.void
+                const work = data
+                return Effect.ignoreCause(spec.cancel(work))
+              }),
+              Effect.map((value) => Result.succeed(value)),
+              Effect.catchTag("Tool.Error", (failure) => Effect.succeed(Result.fail(failure))),
+            )
+            // A start that failed after its before hook still reports through the after hook, like a direct call.
+            if (Result.isFailure(started)) return yield* fail(tool, name, event.input, phase, started.failure)
+            return started.success
+          }),
+        )
+      }),
+      wait: Effect.fn("Tool.durable.wait")(function* (name, tool, data, context) {
+        const stored = decodeSaved(data)
+        if (Option.isNone(stored))
+          return yield* new Tool.Error({ message: `Tool "${name}" cannot resume its durable call.` })
+        const record = stored.value
+        // A renamed call already ran to completion: its saved result is the outcome, not work to reconnect to.
+        if ("result" in record) return record.result
+        const spec = durableSpec(tool)
+        if (spec === undefined)
+          return yield* new Tool.Error({ message: `Tool "${name}" cannot resume its durable call.` })
+        yield* Effect.annotateCurrentSpan({
+          "gen_ai.tool.name": name,
+          "gen_ai.tool.call.id": record.callID,
+          "session.id": context.sessionID,
+          "gen_ai.agent.name": context.agent,
+        })
+        return yield* Effect.scoped(
+          Effect.gen(function* () {
+            const id = record.callID
+            if (callID === undefined) yield* permission.nested(id, context.id)
+            const phase = { ...context, id, codemode: true, progress: () => Effect.void, cancel: undefined }
+            const execution = yield* Effect.suspend(() =>
+              spec.wait(record.data, { ...phase, tool: calls(reachable, phase) }),
+            ).pipe(
+              Effect.flatMap((result) => settle(tool, result, true)),
+              Effect.mapError(settleError),
+              Effect.map((result) => Result.succeed(result)),
+              Effect.catchTag("Tool.Error", (failure) => Effect.succeed(Result.fail(failure))),
+            )
+            return yield* complete(tool, name, record.input, phase, execution)
+          }),
+        )
+      }),
+      cancel: Effect.fn("Tool.durable.cancel")(function* (name, tool, data, context) {
+        const stored = decodeSaved(data)
+        if (Option.isNone(stored)) return
+        const record = stored.value
+        if ("result" in record) return
+        const spec = durableSpec(tool)
+        if (spec === undefined) return
+        yield* Effect.annotateCurrentSpan({
+          "gen_ai.tool.name": name,
+          "gen_ai.tool.call.id": record.callID,
+          "session.id": context.sessionID,
+          "gen_ai.agent.name": context.agent,
+        })
+        yield* Effect.suspend(() => spec.cancel(record.data)).pipe(Effect.mapError(settleError))
+      }),
     })
 
     type CachedCatalog = {
@@ -302,6 +537,11 @@ const layer = Layer.effect(
       },
     })
 
+    yield* flags.changes().pipe(
+      Stream.runForEach(() => state.reload()),
+      Effect.forkScoped({ startImmediately: true }),
+    )
+
     return Service.of({
       transform: state.transform,
       reload: state.reload,
@@ -312,7 +552,7 @@ const layer = Layer.effect(
           const policy = input ?? PermissionPolicy.empty
           // Without Code Mode its tools would be unreachable, so expose them as direct tools instead.
           const codeModeEnabled = codeModeAvailable(policy)
-          const full = codeModeEnabled && options?.services !== undefined && (yield* flags.enabled("full_codemode"))
+          const mode = options?.mode ?? CodeModeTool.plain
           const data = state.get()
           if (catalogData !== data) {
             catalogData = data
@@ -331,10 +571,12 @@ const layer = Layer.effect(
             }
             direct.set(name, tool)
           }
+          // Every tool this request offers, directly or inside Code Mode, which a call's `tool.call` may reach.
+          const reachable = new Map([...direct, ...codemodeEntries])
           const codemode = !codeModeEnabled
             ? undefined
             : (() => {
-                const key = `${full ? "1" : "0"}\0${codemodeEntries.map(([name]) => name).join("\0")}`
+                const key = `${mode.full ? "1" : "0"}\0${codemodeEntries.map(([name]) => name).join("\0")}`
                 // Discovery is immutable for a registry revision and visible tool set. Keep executors
                 // fresh, but share the inventory, whose prepared runtime and much larger rendered catalog
                 // are cached by identity, and the execute tool's definition across steps.
@@ -346,13 +588,17 @@ const layer = Layer.effect(
                 const inventory = cached?.inventory ?? {
                   tools: new Map(codemodeEntries),
                   namespaces: data.namespaces,
+                  definitions: data.definitions,
                 }
                 const tool = CodeModeTool.create(
                   inventory,
-                  (name, item, input, context) => run(inventory.tools, item, name, input, context),
+                  mode,
+                  (name, item, input, context) => run(inventory.tools, item, name, input, context, reachable),
                   permission,
-                  full ? options.services : undefined,
+                  options?.services,
                   options?.api,
+                  options?.agents,
+                  durableRunner(inventory.tools, reachable),
                 )
                 const entry = cached ?? {
                   inventory,
@@ -377,7 +623,7 @@ const layer = Layer.effect(
               ...(codemode ? [codemode.definition] : []),
             ],
             execute: Effect.fnUntraced(function* (input: Parameters<Snapshot["execute"]>[0]) {
-              const context: Tool.Context = {
+              const call: Call = {
                 sessionID: input.sessionID,
                 agent: input.agent,
                 messageID: input.messageID,
@@ -385,6 +631,7 @@ const layer = Layer.effect(
                 progress: input.progress ?? (() => Effect.void),
                 cancel: input.cancel,
               }
+              const context: Tool.Context = { ...call, tool: calls(reachable, call) }
               const initialName = input.definitions?.get(input.call.name)?.name ?? input.call.name
               const initial = initialName === "execute" && codemode ? codemode.tool : direct.get(initialName)
               const event = yield* beforeExecute(input.call.name, initial, input.call.input, context)
@@ -406,15 +653,20 @@ const layer = Layer.effect(
                 // Like an execute program, it moves to the background when it runs long.
                 const run = (ctx: Tool.Context) =>
                   found
-                    ? executeTool(found.registration, found.id, event.input, { ...ctx, codemode: true })
-                    : executeTool(codemode.tool, name, event.input, ctx)
+                    ? executeTool(found.registration, found.id, event.input, { ...ctx, codemode: true }, reachable)
+                    : executeTool(codemode.tool, name, event.input, ctx, reachable)
                 const background = yield* CodeModeJob.Current
-                return yield* background
-                  ? background(context, run, full && !found ? executeOptions(event.input) : undefined)
-                  : run(context)
+                if (!background) return yield* run(context)
+                if (found) return yield* background(context, run)
+                // Decoded as the tool will and prepared before a job starts, so bad code fails on this call.
+                const call: Option.Option<CodeMode.Input & CodeModeJob.Options> = Schema.decodeUnknownOption(
+                  codemode.tool.input,
+                )(event.input)
+                if (Option.isNone(call) || !CodeModeTool.prepare(call.value.code).ok) return yield* run(context)
+                return yield* background(context, run, mode.full ? call.value : undefined)
               }
               const tool = direct.get(name)
-              if (tool) return yield* executeTool(tool, name, event.input, context)
+              if (tool) return yield* executeTool(tool, name, event.input, context, reachable)
               return yield* new Tool.Error({
                 message: `No tool named "${name}" is currently available. Please use a tool from the available tool list.`,
               })
@@ -437,30 +689,52 @@ const layer = Layer.effect(
             .map(([, tool]) => [tool.id, tool] as const),
         )
         const callSeq = yield* Ref.make(0)
-        const full = input.services !== undefined && (yield* flags.enabled("full_codemode"))
         return yield* CodeModeTool.check(
-          { tools, namespaces: data.namespaces },
+          { tools, namespaces: data.namespaces, definitions: data.definitions },
           {
             ...input,
-            context: { ...input.context, id: Tool.CallID.make(`call_${input.context.messageID}_execute`) },
+            mode: input.mode ?? CodeModeTool.plain,
+            context: (() => {
+              const call = { ...input.context, id: Tool.CallID.make(`call_${input.context.messageID}_execute`) }
+              return { ...call, tool: calls(tools, call) }
+            })(),
             permission,
-            services: full ? input.services : undefined,
           },
           (name, tool, toolInput) =>
             Effect.gen(function* () {
               const index = yield* Ref.getAndUpdate(callSeq, (value) => value + 1)
-              const context: Tool.Context = {
+              const context: Call = {
                 ...input.context,
                 id: Tool.CallID.make(`call_${input.context.messageID}_${index}`),
                 codemode: true,
               }
               return yield* run(tools, tool, name, toolInput, context)
             }),
+          durableRunner(
+            tools,
+            tools,
+            Ref.getAndUpdate(callSeq, (value) => value + 1).pipe(
+              Effect.map((index) => Tool.CallID.make(`call_${input.context.messageID}_${index}`)),
+            ),
+          ),
         )
       }),
     })
   }),
 )
+
+// Hooks can replace event.error with a plain Error or object spread, which is not a yieldable Tool.Error.
+function normalizeToolError(error: unknown): Tool.Error {
+  if (error instanceof Tool.Error) return error
+  if (isRecord(error) && typeof error.message === "string") {
+    return new Tool.Error({
+      message: error.message,
+      ...(error.error === undefined ? {} : { error: error.error }),
+      ...(isRecord(error.metadata) ? { metadata: error.metadata } : {}),
+    })
+  }
+  return new Tool.Error({ message: error instanceof globalThis.Error ? error.message : String(error) })
+}
 
 const cloneOptions = (options: Tool.Options | undefined): Tool.Options | undefined =>
   options && {
@@ -543,6 +817,13 @@ function register(id: string, tool: Tool.Info): Result.Result<ToolDefinition, Re
         message: `Invalid tool definition ${id}: options.codemode must be a boolean or object`,
       }),
     )
+  if (codemode.idempotent === true && Tool.durablePhases(tool.execute) !== undefined)
+    return Result.fail(
+      new RegistrationError({
+        name: id,
+        message: `Invalid tool definition ${id}: a durable execute can't also be idempotent`,
+      }),
+    )
   if (codemode.input !== undefined && !isSchemaValue(codemode.input))
     return Result.fail(
       new RegistrationError({ name: id, message: `Invalid tool definition ${id}: input must be a schema` }),
@@ -566,13 +847,3 @@ export const node = makeLocationNode({
   layer,
   deps: [PluginHooks.node, Image.node, Permission.node, Flag.node],
 })
-
-// Only read once the input has the shape the full_codemode schema accepts; the tool still validates it when it runs.
-const executeOptions = (input: unknown): CodeModeJob.Options | undefined => {
-  if (typeof input !== "object" || input === null) return undefined
-  const { timeout, background } = input as Record<string, unknown>
-  return {
-    ...(typeof timeout === "number" && Number.isInteger(timeout) && timeout > 0 ? { timeout } : {}),
-    ...(background === true ? { background } : {}),
-  }
-}

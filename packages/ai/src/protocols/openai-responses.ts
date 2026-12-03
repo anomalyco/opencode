@@ -188,7 +188,10 @@ const toolUpdates = {
 
 const isHostedTool = (tool: ToolEntry) => tool.type === "tool" && tool.native !== undefined
 
-const declaresInPlace = (request: LLMRequest) => toolUpdateKinds(request).includes("add")
+// Automatic `context_management` compaction drops developer messages, removal notices included, while the tools stay
+// declared, so tool changes fold alongside it.
+const declaresInPlace = (request: LLMRequest) =>
+  request.providerOptions?.contextManagement === undefined && toolUpdateKinds(request).includes("add")
 
 const nativeImageToolInput = (tool: ToolDefinition) => {
   const native = tool.native?.openai
@@ -291,7 +294,7 @@ const lowerToolChoice = (
   tools: ReadonlyArray<ToolEntry>,
   custom: ReadonlyMap<string, OpenAIFreeform.Custom>,
 ) =>
-  ProviderShared.matchToolChoice(NAME, toolChoice, {
+  ProviderShared.matchToolChoice(toolChoice, {
     auto: () => "auto" as const,
     none: () => "none" as const,
     required: () => "required" as const,
@@ -335,7 +338,7 @@ const fromRequest = Effect.fn("OpenAIResponses.fromRequest")(function* (request:
       request.tools.length === 0 && !addsTools(request)
         ? undefined
         : (OpenResponses.allowedToolChoice(options, custom) ??
-          (request.toolChoice ? yield* lowerToolChoice(request.toolChoice, request.tools, custom) : undefined)),
+          (request.toolChoice ? lowerToolChoice(request.toolChoice, request.tools, custom) : undefined)),
   }
 })
 

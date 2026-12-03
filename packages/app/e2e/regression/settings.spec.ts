@@ -1602,6 +1602,54 @@ test("a failed worktree check offers Retry, and the passing retry enables Delete
   await expect(settings.getByText("11 worktrees", { exact: true })).toBeVisible()
 })
 
+// Git reads a worktree through the project's checkout. Once it's gone, the worktree's status comes back empty, which
+// used to read as clean, so its uncommitted files were deleted without a warning.
+test("a worktree whose project folder is gone warns that git couldn't check it, then deletes it", async ({ page }) => {
+  const inventory: WorktreeDirectory[] = [
+    { directory },
+    ...sandboxes.map((item) => ({ directory: item, strategy: "git" })),
+  ]
+
+  const removals: { directory: string; force?: boolean }[] = []
+
+  const { settings } = await open(page, {
+    worktrees: () => inventory,
+    onWorktreeRemove: (body) => {
+      removals.push(body)
+      inventory.splice(
+        inventory.findIndex((item) => item.directory === body.directory),
+        1,
+      )
+    },
+  })
+
+  await page.route(/\/api\/fs\/list\?/, (route) =>
+    new URL(route.request().url()).searchParams.get("path") === directory
+      ? route.fulfill({
+          status: 404,
+          // SAFETY: the server's wire body for a missing directory, which the client decodes into its own error.
+          // oxlint-disable-next-line anti-slop-effect/no-manual-tagged-construction -- see SAFETY above
+          json: { _tag: "FileNotFoundError", path: directory, message: `Directory not found: ${directory}` },
+          headers: { "access-control-allow-origin": "*" },
+        })
+      : route.fallback(),
+  )
+
+  await settings.getByRole("tab", { name: "Worktrees", exact: true }).click()
+  await expect(settings.getByText("12 worktrees", { exact: true })).toBeVisible()
+  await settings.getByRole("button", { name: "Delete “workspace-1”?", exact: true }).click()
+  const dialog = page.getByRole("dialog", { name: "Delete “workspace-1”?", exact: true })
+  await expect(
+    dialog.getByText(
+      "The project folder is missing, so git can't check this worktree for changes. Everything in it will be deleted.",
+      { exact: true },
+    ),
+  ).toBeVisible()
+  await dialog.getByRole("button", { name: "Delete worktree", exact: true }).click()
+  await expect(settings.getByText("11 worktrees", { exact: true })).toBeVisible()
+  expect(removals).toMatchObject([{ directory: sandboxes[0], force: true }])
+})
+
 test.describe("worktrees prefetch", () => {
   const other = project({ id: "proj_other", directory: "/repo/other", name: "Other project" })
 
@@ -1851,14 +1899,12 @@ test("providers: OpenCode Console signs in from its method list", async ({ page,
     .getByRole("button", { name: "Connect", exact: true })
     .click()
   const methods = page.getByRole("dialog", { name: "Connect OpenCode", exact: true })
-  // The methods come from the integration in the TUI's order: sign-ins first, API keys last.
-  await expect(methods.locator('[data-action="provider-connect-method"]')).toHaveText([
-    "OpenCode account",
-    "API key (service account)",
-  ])
+  // The account sign-in leads, with the API key as the way out.
+  await expect(methods.locator('[data-action="console-sign-in"]')).toHaveText("Sign in with OpenCode")
+  await expect(methods.locator('[data-action="console-api-key"]')).toHaveText("Use an API key instead")
 
   const popup = page.waitForEvent("popup")
-  await methods.getByRole("button", { name: "OpenCode account", exact: true }).click()
+  await methods.getByRole("button", { name: "Sign in with OpenCode", exact: true }).click()
   await expect(await popup).toHaveURL(url)
 
   const signIn = page.getByRole("dialog", { name: "Connect OpenCode", exact: true })
@@ -1998,13 +2044,11 @@ test("providers: the free tier upsell opens OpenCode on its own, sized to its co
     .getByRole("button", { name: "Subscribe", exact: true })
     .click()
 
-  // Go connects through the OpenCode connection, so the upsell opens its sign-in methods.
+  // Go connects through the OpenCode connection, so the upsell opens its sign-in.
   const dialog = page.getByRole("dialog", { name: "Connect OpenCode", exact: true })
   const container = page.locator('[data-slot="dialog-container"]')
-  await expect(dialog.locator('[data-action="provider-connect-method"]')).toHaveText([
-    "OpenCode account",
-    "API key (service account)",
-  ])
+  await expect(dialog.locator('[data-action="console-sign-in"]')).toHaveText("Sign in with OpenCode")
+  await expect(dialog.locator('[data-action="console-api-key"]')).toHaveText("Use an API key instead")
   // Nothing to go back to: the upsell opened the dialog straight on OpenCode.
   await expect(dialog.getByRole("navigation").getByRole("button")).toHaveCount(0)
   await expect.poll(async () => (await container.boundingBox())?.height).toBeLessThan(368)
@@ -2258,15 +2302,12 @@ test("providers: Back from a Console connection without models returns to its si
     .click()
   const dialog = connectDialog(page)
   const popup = page.waitForEvent("popup")
-  await dialog.getByRole("button", { name: "OpenCode account", exact: true }).click()
+  await dialog.getByRole("button", { name: "Sign in with OpenCode", exact: true }).click()
   await popup
   await expect(page.getByRole("dialog").getByText("OpenCode connected", { exact: true })).toBeVisible()
 
   await dialog.getByRole("navigation").getByRole("button", { name: "OpenCode", exact: true }).click()
-  await expect(dialog.locator('[data-action="provider-connect-method"]')).toHaveText([
-    "OpenCode account",
-    "API key (service account)",
-  ])
+  await expect(dialog.locator('[data-action="console-sign-in"]')).toHaveText("Sign in with OpenCode")
 })
 
 test("providers: the account options rename and remove the active account", async ({ page }) => {

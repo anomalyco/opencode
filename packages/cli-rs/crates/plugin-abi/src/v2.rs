@@ -647,6 +647,19 @@ pub fn unknown_to(node: &Node, abi: &crate::Abi) -> Option<u32> {
 }
 
 impl View<'_> {
+    /// Whether `key` was last built from an equal `value` in this mount, without mutating the memo table: used by
+    /// script carriers whose host functions cannot call back into the VM, before replaying the returned tree through
+    /// [`View::memo`].
+    pub fn memo_same<V: PartialEq + 'static>(&self, key: &str, value: &V) -> bool {
+        !self.memo.used.contains(key)
+            && self
+                .memo
+                .entries
+                .get(key)
+                .and_then(|last| last.value.downcast_ref::<V>())
+                .is_some_and(|last| *last == *value)
+    }
+
     /// The subtree `build` makes, with id `key`; or, when `value` equals the one it was last built from in this
     /// mount, [`Node::Keep`] of `key`, and `build` does not run (Elm's `lazy`). The host then neither compares nor
     /// touches that subtree. The value is remembered only once the host accepts a tree that holds what `build` made

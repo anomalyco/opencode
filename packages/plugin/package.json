@@ -1,7 +1,7 @@
 {
   "$schema": "https://json.schemastore.org/package.json",
   "name": "@opencode/plugin",
-  "version": "2.4.1",
+  "version": "2.4.4",
   "type": "module",
   "license": "MIT",
   "scripts": {
@@ -41,7 +41,7 @@
     "dist"
   ],
   "dependencies": {
-    "@ai-sdk/provider": "3.0.8",
+    "@ai-sdk/provider": "3.0.19",
     "@opencode/ai": "workspace:*",
     "@opencode/client": "workspace:*",
     "@opencode/protocol": "workspace:*",

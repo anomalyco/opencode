@@ -36,7 +36,7 @@ describe("Cartesia Speech recorded", () => {
       const { events, finish } = yield* collectSpeech(
         Speech.stream({ model, text: TEXT, voice, timestamps: true, providerOptions: { sampleRate: 24000 } }),
       )
-      const words = events.filter(SpeechEvent.is.timestamps).flatMap((event) => event.items)
+      const words = events.filter((event) => event.type === "timestamps").flatMap((event) => event.items)
 
       expect(finish.audio.mediaType).toBe("audio/pcm")
       expect(finish.audio.info).toMatchObject({ encoding: "pcm_s16le", sampleRate: 24000, channels: 1 })
