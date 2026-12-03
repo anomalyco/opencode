@@ -38,6 +38,7 @@ import {
   type LabStageEffect,
   type LabStageEvent,
 } from "./machine"
+import { changedArgs, loadSavedArgs, saveArgs } from "./saved-args"
 import { applyMotionPatch, motionFields, motionScopes, motionValues, sameMotion, pageMotion } from "./motion"
 import "./inspector.css"
 
@@ -318,6 +319,15 @@ function Stage(props: {
   const render = () => entry.states[index()]?.render ?? entry.render ?? fallback
   let timer: ReturnType<typeof setTimeout> | undefined
 
+  // The controls a reload left behind for the shown state, over its own args.
+  const restore = () => {
+    const values = loadSavedArgs(entry.file)[names[untrack(index)] ?? ""] ?? {}
+
+    if (Object.keys(values).length === 0) return
+    setArgs(values)
+    store.sync(values)
+  }
+
   // A state is a variant: its chip, a digit, `[` and `]` and Play all apply it, so the panel shows where it is.
   const preset = (next: number): void => store.preset(next === 0 ? "default" : (names[next] ?? "default"))
 
@@ -349,11 +359,13 @@ function Stage(props: {
 
       // Undo or a reset moved the state: bring the other knobs to the state's args too.
       if (effect.preset === "later")
-        queueMicrotask(() => {
-          if (untrack(stageState).status !== "disposed") preset(effect.index)
+        return queueMicrotask(() => {
+          if (untrack(stageState).status === "disposed") return
+          preset(effect.index)
+          restore()
         })
 
-      return
+      return restore()
     }
 
     // Coalesced: a page registers its replay buttons one by one.
@@ -419,6 +431,17 @@ function Stage(props: {
         onChange: (patch, values, meta) => {
           applyMotionPatch(motion, patch)
 
+          // A state's chip or a held compare shows values without changing them; anything else is kept for a reload.
+          if (meta.source !== "preset" && meta.source !== "compare") {
+            const state = names.find((name) => name === values["lab.preset"]) ?? names[untrack(index)] ?? ""
+
+            saveArgs(
+              entry.file,
+              state,
+              changedArgs(knobArgs(fields, values), stateArgs(entry, Math.max(0, names.indexOf(state)))),
+            )
+          }
+
           if (!("lab.preset" in patch)) {
             if (meta.source !== "preset") dispatch({ type: "pause" })
 
@@ -456,6 +479,8 @@ function Stage(props: {
         setArgs(reconcile(stateArgs(entry, index())))
         preset(index())
       })
+
+    untrack(restore)
   })
 
   onCleanup(motionTuning.subscribe(() => dispatch({ type: "motion.changed" })))
