@@ -172,8 +172,10 @@ pub fn permission_asked(session_id: &str, id: &str, input: Value) -> Value {
         "resources": input.get("resources").cloned().unwrap_or(json!(["*"])),
         "metadata": input.get("metadata").cloned().unwrap_or(json!({ "command": "printf hello" })),
     });
-    if let (Some(source), Some(data)) = (input.get("source"), data.as_object_mut()) {
-        data.insert("source".to_owned(), source.clone());
+    for key in ["save", "source"] {
+        if let (Some(value), Some(data)) = (input.get(key), data.as_object_mut()) {
+            data.insert(key.to_owned(), value.clone());
+        }
     }
     ephemeral_event("permission.asked", data)
 }
