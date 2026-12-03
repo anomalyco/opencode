@@ -233,7 +233,7 @@ export function NavigationSessions(props: {
       rowActions={(row) => (
         <NavigationRowActionButtons
           row={row}
-          // A pinned row always offers Unpin, since no pin icon marks it otherwise.
+          // Pinned rows show no pin icon, so they always offer Unpin.
           actions={(row.pinned
             ? toggleRowAction(settings.navigation.get().rowActions, "pin", true)
             : settings.navigation.get().rowActions

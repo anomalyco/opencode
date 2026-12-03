@@ -554,7 +554,6 @@ function SectionHeader(props: {
   id: string
   label: string
   leading: JSX.Element
-  /** Left out under Status, Pinned and group headings. */
   count?: number
   collapsible: boolean
   collapsed: boolean

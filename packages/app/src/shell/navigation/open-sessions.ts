@@ -23,8 +23,8 @@ const OpenSessionsSchema = Persistence.struct({
 })
 
 /**
- * `windowKey`'s entry set to a copy of `keys`, with stale entries of other windows dropped. The same object when the
- * entry already holds `keys`, was written within `OPEN_SESSIONS_REFRESH`, and nothing is stale.
+ * `windowKey`'s entry set to `keys`, with stale entries of other windows dropped. The same object when the entry
+ * already holds `keys`, was written within `OPEN_SESSIONS_REFRESH`, and nothing is stale.
  */
 export function publishOpen(state: OpenSessions, windowKey: string, keys: RowKey[], now: number): OpenSessions {
   const own = state[windowKey]
@@ -35,7 +35,7 @@ export function publishOpen(state: OpenSessions, windowKey: string, keys: RowKey
 
   if (current && others.length === Object.keys(state).length - 1) return state
 
-  // A copy: the store adopts the array it is given, and a later write would edit the caller's array in place.
+  // The store adopts the array it is given and later writes edit it in place, so it must not be the caller's.
   return Object.fromEntries([...others, [windowKey, { keys: [...keys], at: now }]])
 }
 

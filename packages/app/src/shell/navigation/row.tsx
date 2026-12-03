@@ -152,8 +152,7 @@ export function NavigationSessionRow(props: { ctx: NavigationRowContext; row: Se
 
   const hideIcon = () => underProject() || props.row.depth > 0
 
-  // Detailed rows under any heading show no icon and no indent, so titles line up with the heading's icon; line 2 names
-  // the project unless the heading does. Subagent rows keep the icon's slot for nesting.
+  // Under a heading, Detailed rows drop the icon and its indent; subagent rows keep the slot for nesting.
   const headed = () => props.section.heading !== undefined && props.row.depth === 0
 
   const confirmDelete = () =>
@@ -430,8 +429,7 @@ function RowLines(props: {
     return true
   }
 
-  // Without its icon, a row under a heading names its project with the avatar beside the name; the server then
-  // moves to a line of its own.
+  // The project's avatar moves beside its name on line 2, and the server to a line of its own.
   const namedProject = () => props.flush && !props.underProject
 
   const lines = () => {
