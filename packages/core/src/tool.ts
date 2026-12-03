@@ -353,20 +353,22 @@ const layer = Layer.effect(
     const durableRunner = (
       tools: ReadonlyMap<string, Tool.Info>,
       reachable: ReadonlyMap<string, Tool.Info>,
+      // An automation's own call IDs, which are not nested under a permission parent, as for its other calls.
+      callID?: Effect.Effect<Tool.CallID>,
     ): CodeModeTool.Durable => ({
       start: Effect.fn("Tool.durable.start")(function* (name, tool, input, context) {
         // One nested call for the whole durable call: its start, wait and cancel all report the same ID, and it is
         // saved so a wait in another process keeps it.
         return yield* Effect.scoped(
           Effect.gen(function* () {
-            const id = Tool.CallID.make(`call_${Identifier.ascending()}`)
+            const id = callID === undefined ? Tool.CallID.make(`call_${Identifier.ascending()}`) : yield* callID
             yield* Effect.annotateCurrentSpan({
               "gen_ai.tool.name": name,
               "gen_ai.tool.call.id": id,
               "session.id": context.sessionID,
               "gen_ai.agent.name": context.agent,
             })
-            yield* permission.nested(id, context.id)
+            if (callID === undefined) yield* permission.nested(id, context.id)
             const phase = { ...context, id, codemode: true, progress: () => Effect.void, cancel: undefined }
             const event = yield* beforeExecute(name, tool, input, phase)
             const selected = event.tool === name ? tool : tools.get(event.tool)
@@ -439,7 +441,7 @@ const layer = Layer.effect(
         return yield* Effect.scoped(
           Effect.gen(function* () {
             const id = record.callID
-            yield* permission.nested(id, context.id)
+            if (callID === undefined) yield* permission.nested(id, context.id)
             const phase = { ...context, id, codemode: true, progress: () => Effect.void, cancel: undefined }
             const execution = yield* Effect.suspend(() =>
               spec.wait(record.data, { ...phase, tool: calls(reachable, phase) }),
@@ -708,7 +710,13 @@ const layer = Layer.effect(
               }
               return yield* run(tools, tool, name, toolInput, context)
             }),
-          durableRunner(tools, tools),
+          durableRunner(
+            tools,
+            tools,
+            Ref.getAndUpdate(callSeq, (value) => value + 1).pipe(
+              Effect.map((index) => Tool.CallID.make(`call_${input.context.messageID}_${index}`)),
+            ),
+          ),
         )
       }),
     })
@@ -807,6 +815,13 @@ function register(id: string, tool: Tool.Info): Result.Result<ToolDefinition, Re
       new RegistrationError({
         name: id,
         message: `Invalid tool definition ${id}: options.codemode must be a boolean or object`,
+      }),
+    )
+  if (codemode.idempotent === true && Tool.durablePhases(tool.execute) !== undefined)
+    return Result.fail(
+      new RegistrationError({
+        name: id,
+        message: `Invalid tool definition ${id}: a durable execute can't also be idempotent`,
       }),
     )
   if (codemode.input !== undefined && !isSchemaValue(codemode.input))
