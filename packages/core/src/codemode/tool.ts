@@ -277,9 +277,11 @@ const lost = (runID: string) =>
  */
 export const suspend: (
   runID: string,
-) => Effect.Effect<boolean, InstanceType<typeof CodeMode.SuspendError>, CodeModeSnapshots.Service> = Effect.fn(
-  "CodeModeTool.suspend",
-)(function* (runID: string) {
+) => Effect.Effect<
+  boolean,
+  InstanceType<typeof CodeMode.SuspendError> | CodeModeSnapshots.TooLargeError | CodeModeSnapshots.WriteError,
+  CodeModeSnapshots.Service
+> = Effect.fn("CodeModeTool.suspend")(function* (runID: string) {
   const run = runs.get(runID)
   if (run?.program === undefined) return false
   const store = yield* CodeModeSnapshots.Service
