@@ -364,6 +364,8 @@ export const connectProvider = Effect.fnUntraced(function* (input: {
   // The token last sent. A 401 refreshes only while the row still holds it: another connection or process may
   // have refreshed it already.
   let presented: string | undefined
+  // A refresh token rejected ahead of expiry is not sent again until a 401 decides.
+  let spent: string | undefined
   return {
     token: () =>
       run(
@@ -372,8 +374,22 @@ export const connectProvider = Effect.fnUntraced(function* (input: {
           // Refreshing ahead needs the discovery the login saved. If it fails, the current token goes out and a
           // 401 decides.
           const ahead =
-            current?.refresh && metadataOf(current).discovery && due(current, yield* Clock.currentTimeMillis)
-          const value = ahead ? yield* refresh(due, { signOut: false }).pipe(Effect.orElseSucceed(() => current)) : current
+            current?.refresh &&
+            current.refresh !== spent &&
+            metadataOf(current).discovery &&
+            due(current, yield* Clock.currentTimeMillis)
+          const value = ahead
+            ? yield* refresh(due, { signOut: false }).pipe(
+                Effect.tapError((error) =>
+                  error instanceof RefreshRejected
+                    ? Effect.sync(() => {
+                        spent = current.refresh
+                      })
+                    : Effect.void,
+                ),
+                Effect.orElseSucceed(() => current),
+              )
+            : current
           presented = value?.access
           return presented
         }),

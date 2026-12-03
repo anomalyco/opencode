@@ -652,7 +652,8 @@ const refreshes: ReadonlyArray<{
     run: async (server, saved) => {
       server.state.token = { _tag: "Reject", error: "invalid_grant" }
       const provider = await saved.provider()
-      expect(await provider.token()).toBe("a1")
+      expect([await provider.token(), await provider.token()]).toEqual(["a1", "a1"])
+      expect(server.state.tokens).toHaveLength(1)
       expect((await saved.stored())?.access).toBe("a1")
       expect(await unauthorized(provider, server.url, undefined, true)).toBeInstanceOf(UnauthorizedError)
       expect(await saved.stored()).toBeUndefined()
