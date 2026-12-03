@@ -97,6 +97,35 @@ describe("saved MCP tools", () => {
     }),
   )
 
+  it.effect("keeps a runtime disconnect across Location eviction without loading saved tools", () =>
+    Effect.gen(function* () {
+      const fake = fakeStdio()
+      const places = yield* worldWith()
+      const open = () =>
+        places.open({
+          servers: { fixture: new ConfigMCP.Local({ type: "local", command: ["fake-mcp"], protocol: "legacy" }) },
+          environment: fake.environment,
+          flags: "mcp_resilience",
+        })
+      const first = yield* open()
+      yield* first.settled("fixture")
+      yield* first.mcp.disconnect("fixture")
+      yield* first.close
+
+      const second = yield* open()
+      yield* drain
+      expect(yield* second.status("fixture")).toEqual({ status: "disabled" })
+      expect(yield* second.mcp.tools()).toEqual([])
+      expect(fake.state.spawns).toBe(1)
+
+      yield* second.mcp.connect("fixture")
+      yield* second.close
+      const third = yield* open()
+      expect(yield* third.settled("fixture")).toEqual({ status: "connected" })
+      expect(fake.state.spawns).toBe(3)
+    }),
+  )
+
   it.effect("prunes expired and malformed saved entries", () =>
     Effect.gen(function* () {
       const cache = yield* tmpdirScoped()
