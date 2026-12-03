@@ -244,6 +244,24 @@ describe("Bus", () => {
     }),
   )
 
+  it.effect("stops running a projector after it is unregistered", () =>
+    Effect.gen(function* () {
+      const bus = yield* Bus.Service
+      const received = new Array<string>()
+      const unproject = yield* bus.project(SyncMessage, (event) =>
+        Effect.sync(() => {
+          received.push(event.data.text)
+        }),
+      )
+
+      yield* bus.publish(SyncMessage, { id: "one", text: "before" })
+      yield* unproject
+      yield* bus.publish(SyncMessage, { id: "one", text: "after" })
+
+      expect(received).toEqual(["before"])
+    }),
+  )
+
   it.effect("commits local operational state inside a new durable event transaction", () =>
     Effect.gen(function* () {
       const bus = yield* Bus.Service
