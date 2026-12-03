@@ -1789,10 +1789,12 @@
 
     [data-slot="question-text"] {
       color: var(--v2-text-text-muted);
+      white-space: pre-wrap;
     }
 
     [data-slot="answer-text"] {
       color: var(--v2-text-text-base);
+      white-space: pre-wrap;
     }
   }
 }

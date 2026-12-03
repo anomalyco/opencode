@@ -18,6 +18,11 @@ test("renders every admitted tool family and hides timeline-only exclusions", as
     await expect(timeline.locator(`[data-timeline-part-id="tool_family_${id}"]`), id).toBeVisible()
   }
 
+  const question = timeline.locator('[data-timeline-part-id="tool_family_question"]')
+  await expect
+    .poll(() => question.locator('[data-slot="question-text"]').innerText())
+    .toBe("Keep it stable?\nThe release depends on it.")
+
   const files = timeline.locator(
     '[data-timeline-part-ids="tool_family_edit,tool_family_write,tool_family_write_extra,tool_family_patch"]',
   )
