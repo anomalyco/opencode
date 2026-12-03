@@ -1,17 +1,14 @@
-import type { ProviderPackage } from "../provider-package.js"
 import { CloudflareRunExtraction } from "../experimental/cloudflare-run-extraction.js"
 import { CloudflareRunDecisions } from "../protocols/cloudflare-run-decisions.js"
 import { CloudflareWorkersAIImages } from "../protocols/cloudflare-workers-ai-images.js"
 import { OpenAIChat } from "../protocols/openai-chat.js"
-import { AuthOptions, type AtLeastOne, type ProviderAuthOption } from "../route/auth-options.js"
-import { Route } from "../route/client.js"
-import { Endpoint } from "../route/endpoint.js"
-import { MediaRoute } from "../route/media.js"
-import { mergeTransport, ProviderID, type ModelID, type ProviderOptions, type RequestOptions } from "../schema/index.js"
+import type { ProviderPackage } from "../provider-package.js"
+import { Provider } from "../provider.js"
+import { Auth } from "../route/auth.js"
 import type { OpenAIProviderOptionsInput } from "./openai-options.js"
 import { CloudflareShared } from "./cloudflare-shared.js"
 
-export const id = ProviderID.make("cloudflare-workers-ai")
+const ID = "cloudflare-workers-ai"
 export const authEnvVars = ["CLOUDFLARE_API_KEY", "CLOUDFLARE_WORKERS_AI_TOKEN", "CLOUDFLARE_API_TOKEN"] as const
 
 type WorkersAIURL = AtLeastOne<{
@@ -19,11 +16,7 @@ type WorkersAIURL = AtLeastOne<{
   readonly baseURL: string
 }>
 
-export type Config = WorkersAIURL &
-  Omit<RequestOptions, "providerOptions"> &
-  ProviderAuthOption<"optional"> & {
-    readonly providerOptions?: OpenAIProviderOptionsInput
-  }
+type AtLeastOne<T> = { [K in keyof T]: Required<Pick<T, K>> & Partial<Omit<T, K>> }[keyof T]
 
 export type Settings = ProviderPackage.Settings &
   OpenAIProviderOptionsInput &
@@ -33,71 +26,33 @@ export type Settings = ProviderPackage.Settings &
 
 export type { CloudflareWorkersAIImageOptions } from "../protocols/cloudflare-workers-ai-images.js"
 
-export const baseURL = (input: WorkersAIURL) => CloudflareShared.baseURL(input, id, "CloudflareWorkersAI")
+const auth = Provider.apiKey(authEnvVars)
 
-/** The Run API (`/ai/run`) next to the OpenAI-compatible `/ai/v1` base. */
-export const runBaseURL = (input: WorkersAIURL) => CloudflareShared.runBaseURL(input, id, "CloudflareWorkersAI")
-
-export const route = Route.make({
-  id: "cloudflare-workers-ai",
-  provider: id,
-  providerMetadataKey: "cloudflare-workers-ai",
-  protocol: OpenAIChat.protocol,
-  endpoint: Endpoint.path("/chat/completions"),
-  framing: OpenAIChat.framing,
-})
-
-export const routes = [route]
-
-export const configure = (input: Config) => {
-  const { accountId: _accountId, apiKey: _apiKey, auth: _auth, baseURL: _baseURL, ...defaults } = input
-  const auth = AuthOptions.bearer(input, authEnvVars)
-  const configured = route.with({ ...defaults, endpoint: { baseURL: baseURL(input) }, auth })
-  // The Run API base is derived per call so a chat-only configuration without an account still constructs.
-  const runDeployment = () => MediaRoute.deployment({ ...input, baseURL: runBaseURL(input) }, auth)
-  const decision = (modelID: string | ModelID, providerOptions?: ProviderOptions) =>
-    CloudflareRunDecisions.route
-      .with({
-        provider: id,
-        endpoint: { baseURL: runBaseURL(input) },
-        auth: auth,
-        ...mergeTransport(input),
-      })
-      .model({ id: modelID, providerOptions })
-  return {
-    id,
-    model: (modelID: string | ModelID) => configured.model<OpenAIProviderOptionsInput>({ id: modelID }),
-    decision,
-    image: (modelID: string | ModelID, providerOptions?: ProviderOptions) =>
-      CloudflareWorkersAIImages.model({ ...runDeployment(), id: modelID, providerOptions }),
-    experimental: {
-      extraction: (modelID: string | ModelID) => CloudflareRunExtraction.model({ ...runDeployment(), id: modelID }),
+/** Workers AI on `accountId`: chat on the OpenAI-compatible `/ai/v1`, images and decisions on the Run API. */
+export const cloudflareWorkersAI = ({ accountId, baseURL, ...settings }: Partial<Settings> = {}) => {
+  const location = { accountId, baseURL }
+  const run = CloudflareShared.runBaseURL(location, ID, "CloudflareWorkersAI")
+  return Provider.make({
+    id: ID,
+    baseURL: CloudflareShared.baseURL(location, ID, "CloudflareWorkersAI"),
+    auth,
+    apis: {
+      language: OpenAIChat.api.with<OpenAIProviderOptionsInput>({}),
+      image: CloudflareWorkersAIImages.api.with({ baseURL: run }),
+      decision: CloudflareRunDecisions.api.with({ baseURL: run }),
     },
-    configure,
-  }
+  })(settings)
 }
 
-export const provider = { id, configure }
+export const model: ProviderPackage.Model<Settings, OpenAIProviderOptionsInput> =
+  Provider.entrypoint(cloudflareWorkersAI)
 
-export const model: ProviderPackage.Model<Settings, OpenAIProviderOptionsInput> = (modelID, settings) =>
-  configure(config(settings)).model(modelID)
-export const imageModel = (modelID: string, settings: Settings) => {
-  const input = config(settings)
-  return configure(input).image(modelID, input.providerOptions)
-}
-export const decisionModel = (modelID: string, settings: Settings) => {
-  const input = config(settings)
-  return configure(input).decision(modelID, input.providerOptions)
-}
-
-function config(settings: Settings) {
-  const { accountId: _, apiKey, baseURL: _url, body, headers, ...providerOptions } = settings
-  return {
-    apiKey,
-    baseURL: baseURL(settings),
-    http: { headers, body },
-    providerOptions,
-  }
-}
+/** Experimental: Clairic extraction on the Run API. */
+export const extractionModel = (modelID: string, { accountId, baseURL, apiKey }: Partial<Settings> = {}) =>
+  CloudflareRunExtraction.model({
+    id: modelID,
+    auth: Auth.fromAuthentication(auth, apiKey),
+    baseURL: CloudflareShared.runBaseURL({ accountId, baseURL }, ID, "CloudflareWorkersAI"),
+  })
 
 export * as CloudflareWorkersAI from "./cloudflare-workers-ai.js"

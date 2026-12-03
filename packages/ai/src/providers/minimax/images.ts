@@ -1,4 +1,6 @@
-import type { MiniMax } from "../minimax.js"
+import { Provider } from "../../provider.js"
+import { minimax, type MiniMaxImageOptions, type Settings as MiniMaxSettings } from "../minimax.js"
 
-export { imageModel as model } from "../minimax.js"
-export type Settings = MiniMax.Settings<MiniMax.MiniMaxImageOptions>
+export type Settings = MiniMaxSettings<MiniMaxImageOptions>
+
+export const model = Provider.entrypoint(minimax, { api: "minimax-images" })

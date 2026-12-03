@@ -1,52 +1,29 @@
-import type { ProviderPackage } from "../provider-package.js"
 import { OpenAICompatibleResponses } from "../protocols/openai-compatible-responses.js"
-import { AuthOptions, type ProviderAuthOption } from "../route/auth-options.js"
-import { ProviderID, type ModelID, type RequestOptions } from "../schema/index.js"
-import type { OpenResponsesProviderOptionsInput } from "./open-responses-options.js"
-import { toConfig } from "./settings.js"
+import type { ProviderPackage } from "../provider-package.js"
+import { Provider } from "../provider.js"
+import { statelessResponses, type OpenResponsesProviderOptionsInput } from "./open-responses-options.js"
 
 export type { OpenResponsesOptionsInput, OpenResponsesProviderOptionsInput } from "./open-responses-options.js"
-
-export const id = ProviderID.make("openai-compatible")
-
-export type Config = RequestOptions &
-  ProviderAuthOption<"optional"> & {
-    readonly provider?: string
-    readonly baseURL: string
-    readonly providerOptions?: OpenResponsesProviderOptionsInput
-  }
 
 export type Settings = ProviderPackage.Settings &
   OpenResponsesProviderOptionsInput & {
     readonly apiKey?: string | false
     readonly baseURL: string
+    /** The provider models report and `providerMetadata` is keyed by. */
     readonly provider?: string
   }
 
-export const routes = [OpenAICompatibleResponses.route]
+/** A host that serves Open Responses at `baseURL`. */
+export const openaiCompatibleResponses = ({ provider, ...settings }: Partial<Settings> = {}) =>
+  Provider.make({
+    id: provider ?? "openai-compatible",
+    auth: Provider.apiKey([]),
+    apis: {
+      language: OpenAICompatibleResponses.api.with<OpenResponsesProviderOptionsInput>({ options: statelessResponses }),
+    },
+  })(settings)
 
-export const configure = (input: Config) => {
-  const provider = input.provider ?? "openai-compatible"
-  const { provider: _, baseURL, apiKey: _apiKey, auth: _auth, ...rest } = input
-  const route = OpenAICompatibleResponses.route.with({
-    ...rest,
-    provider,
-    endpoint: { baseURL },
-    auth: AuthOptions.bearer(input, []),
-  })
-  return {
-    id: ProviderID.make(provider),
-    model: (modelID: string | ModelID) => route.model<OpenResponsesProviderOptionsInput>({ id: modelID }),
-    configure,
-  }
-}
+export const model: ProviderPackage.Model<Settings, OpenResponsesProviderOptionsInput> =
+  Provider.entrypoint(openaiCompatibleResponses)
 
-export const provider = {
-  id,
-  configure,
-}
-
-export const model: ProviderPackage.Model<Settings, OpenResponsesProviderOptionsInput> = (
-  modelID,
-  { provider, ...settings },
-) => configure({ ...toConfig(settings), provider }).model(modelID)
+export * as OpenAICompatibleResponses from "./openai-compatible-responses.js"
