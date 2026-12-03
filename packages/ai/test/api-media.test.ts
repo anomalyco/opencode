@@ -22,6 +22,7 @@ import { GoogleImages } from "../src/protocols/google-images.js"
 import { GoogleInteractionsVideo } from "../src/protocols/google-interactions-video.js"
 import { GoogleSpeech } from "../src/protocols/google-speech.js"
 import { GoogleTranscription } from "../src/protocols/google-transcription.js"
+import { GoogleVertexEmbedContent } from "../src/protocols/google-vertex-embed-content.js"
 import { GoogleVertexPredictEmbeddings } from "../src/protocols/google-vertex-predict-embeddings.js"
 import { MetaImages } from "../src/protocols/meta-images.js"
 import { MiniMaxImages } from "../src/protocols/minimax-images.js"
@@ -137,14 +138,20 @@ const media = [
   ["GoogleTranscription", GoogleTranscription, { id: "gemini-3.5-transcribe" }],
   ["OpenAITranscription", OpenAITranscription],
   ["GoogleInteractionsVideo", GoogleInteractionsVideo],
-  ["MiniMaxVideo h3", { protocol: MiniMaxVideo.protocol, api: MiniMaxVideo.api, model: MiniMaxVideo.h3Model }],
-  [
-    "MiniMaxVideo hailuo",
-    { protocol: MiniMaxVideo.hailuoProtocol, api: MiniMaxVideo.hailuoApi, model: MiniMaxVideo.hailuoModel },
-  ],
+  ["MiniMaxVideo", MiniMaxVideo],
   ["OpenRouterVideo", OpenRouterVideo],
-  ["SeedanceVideo volcengine", SeedanceVideo.volcengine],
-  ["SeedanceVideo byteplus", SeedanceVideo.byteplus],
+  ...(["volcengine", "byteplus"] as const).map(
+    (provider) =>
+      [
+        `SeedanceVideo ${provider}`,
+        {
+          protocol: { id: SeedanceVideo.protocol.id, provider },
+          api: SeedanceVideo.api,
+          model: (input: { id: string; auth: Auth.Definition; baseURL: string }) =>
+            SeedanceVideo.model({ ...input, provider }),
+        },
+      ] as const,
+  ),
   ["XAIVideo", XAIVideo],
 ] as const satisfies ReadonlyArray<
   readonly [
@@ -226,7 +233,7 @@ describe("media Api.bind", () => {
   ;[
     ["text-embedding-005", GoogleVertexPredictEmbeddings.api],
     ["endpoints/123", GoogleVertexPredictEmbeddings.api],
-    ["gemini-embedding-2", GoogleEmbedContent.vertexApi],
+    ["gemini-embedding-2", GoogleVertexEmbedContent.api],
   ].forEach(([id, api]) => {
     it.effect(`sends what the Vertex embedding model sends for ${id}`, () =>
       Effect.gen(function* () {
