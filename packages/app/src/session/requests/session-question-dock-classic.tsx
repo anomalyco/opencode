@@ -410,7 +410,10 @@ export const SessionQuestionDockClassic: Component<{
       el,
       "keydown",
       (event) => {
-        if (!guarding || event.ctrlKey || event.metaKey || MODIFIER_KEYS.has(event.key)) return
+        if (!guarding || MODIFIER_KEYS.has(event.key)) return
+
+        // Shortcuts pass, except Cmd/Ctrl+Enter, which sends a chat draft and would also send the question.
+        if ((event.ctrlKey || event.metaKey) && event.key !== "Enter") return
 
         const now = performance.now()
 

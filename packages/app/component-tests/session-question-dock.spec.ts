@@ -462,6 +462,21 @@ test.describe("New question UI", () => {
     )
   })
 
+  test("ignores Cmd/Ctrl+Enter that sends a chat draft as a question arrives", async ({ mount, page }) => {
+    const { component, dock, list } = await mountComposer(mount)
+
+    const question = dock.locator('[data-slot="question-text"]')
+
+    const text = await question.innerText()
+
+    await component.getByRole("button", { name: "Reset", exact: true }).focus()
+    await page.keyboard.press("Enter")
+    await expect(list).toBeFocused()
+    await page.keyboard.press("ControlOrMeta+Enter")
+    await expect(question).toHaveText(text)
+    await expect(component.locator("output")).not.toHaveText(/Answered/)
+  })
+
   test("leaves the field with Escape, then dismisses and gives focus back to the chat draft", async ({
     mount,
     page,
