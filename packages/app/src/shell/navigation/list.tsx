@@ -74,7 +74,7 @@ export type NavigationListProps = NavigationRowActions & {
   search?: JSX.Element
 } & NavigationGroupActions
 
-/** The Manual group header menu; each item shows only when its handler is given. */
+/** The group header menu; each item shows only when its handler is given. */
 export type NavigationGroupActions = {
   onRenameGroup?: (id: string, name: string) => void
   onRecolorGroup?: (id: string, color: GroupColor) => void

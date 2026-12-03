@@ -19,9 +19,9 @@ import {
 } from "./model"
 
 /**
- * Where every session appears: drafts first, then Pinned, the grouped list, the Running shelf and Archived. Always last
- * activity first. Groups you made come first, each with its sessions, then Group by sorts the rest. With Subagents off, children never show and
- * their root carries their requests; with it on, they nest under it. Show limits the ungrouped list, or each headed
+ * Where every session appears: drafts first, then Pinned, your groups, the grouped list, the Running shelf and
+ * Archived, each newest activity first. With Subagents off, children never show and their root carries their
+ * requests; with it on, they nest under it. Show limits the ungrouped list, or each headed
  * group when grouped; rows that need you, the selected row and the parents they nest under always show.
  */
 export function navigationView(input: ViewInput, settings: NavigationSettings): ListView {

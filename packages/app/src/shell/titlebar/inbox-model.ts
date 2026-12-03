@@ -133,7 +133,12 @@ export function createSessionInbox(options: { archived?: boolean } = {}) {
       onCleanup(item.ctx.data.on("session.deleted", (event) => forget(item.conn, event.data.sessionID)))
       onCleanup(
         item.ctx.data.on("session.archived", (event) => {
-          moveSession(item.conn, event.data.sessionID, event.created, item.ctx.data.session.get(event.data.sessionID))
+          moveSession(
+            item.conn,
+            event.data.sessionID,
+            event.created,
+            item.ctx.data.session.get(event.data.sessionID),
+          )
         }),
       )
       onCleanup(
@@ -246,25 +251,30 @@ export function createSessionInbox(options: { archived?: boolean } = {}) {
 
         // Locally known sessions come last so live archive and unarchive events win over cached indexes.
         const sessions = mergeRootSessionIndex(
-          [...(queries[index]?.data?.() ?? []), ...(options.archived ? (archivedQueries[index]?.data?.() ?? []) : [])],
+          [
+            ...(queries[index]?.data?.() ?? []),
+            ...(options.archived ? (archivedQueries[index]?.data?.() ?? []) : []),
+          ],
           data.session.known(),
         )
 
-        return data.session.apply(sessions).map((session): InboxEntry => {
-          const project = projectSettingsKey(item.ctx.sdk.scope, session.projectID)
-          const requests = sessionRequests(item.ctx, session.id, true, settings.permissions.autoApproves(project))
-          const value = status(session, requests)
+        return data.session
+          .apply(sessions)
+          .map((session): InboxEntry => {
+            const project = projectSettingsKey(item.ctx.sdk.scope, session.projectID)
+            const requests = sessionRequests(item.ctx, session.id, true, settings.permissions.autoApproves(project))
+            const value = status(session, requests)
 
-          return {
-            key: `${server}\0${session.id}`,
-            conn: item.conn,
-            server,
-            ctx: item.ctx,
-            session,
-            status: value,
-            since: since(value, session, requests),
-          }
-        })
+            return {
+              key: `${server}\0${session.id}`,
+              conn: item.conn,
+              server,
+              ctx: item.ctx,
+              session,
+              status: value,
+              since: since(value, session, requests),
+            }
+          })
       })
       .toSorted((a, b) => b.session.time.updated - a.session.time.updated),
   )

@@ -56,7 +56,7 @@ function HomeOverview() {
       sessions={sessions}
       search={search}
       searchInline={settings.appearance.homeSearch()}
-      // The sidebar already lists sessions in side tabs, List and Sessions, so Home drops its project column there and picks
+      // The sidebar already lists sessions in side tabs, List and Sessions, so Home drops its project column and picks
       // the project from the search field instead. Top tabs have no sidebar and keep Home's column.
       projectScope={settings.appearance.homeSearch() && settings.appearance.tabLayout() === "vertical"}
       providerTip

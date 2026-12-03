@@ -25,9 +25,8 @@ import { NavigationLayoutDialog } from "./layout-editor"
 import { toggleRowAction } from "./row-actions"
 
 /**
- * Settings → General → Sidebar while New navigation is on: Navigation, then Tab position (Tabs) or Group by and Row
- * details (Sessions), then the list's other settings (Sessions). Tabs have no Group by: tab groups are made from a tab's
- * menu.
+ * Settings → Preferences → Navigation while New navigation is on: Layout, then Tab position (Tabs) or every list
+ * setting (Sessions). Tabs have no Group by: tab groups are made from a tab's menu.
  */
 export function NavigationSettingsSection() {
   const language = useLanguage()

@@ -96,9 +96,7 @@ export function NavigationCustomizeMenu(props: {
                   >
                     <For each={GROUP_BYS}>
                       {(value) => (
-                        <Menu.RadioItem value={value}>
-                          {language.t(`navigation.setting.groupBy.${value}`)}
-                        </Menu.RadioItem>
+                        <Menu.RadioItem value={value}>{language.t(`navigation.setting.groupBy.${value}`)}</Menu.RadioItem>
                       )}
                     </For>
                   </Menu.RadioGroup>
