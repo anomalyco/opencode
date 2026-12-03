@@ -3644,7 +3644,7 @@ function ExecuteCallView(props: { call: Accessor<ExecuteCall> }) {
   const color = createMemo(() => {
     if (props.call().status === "error") return theme.text.feedback.error.base
     if (hover()) return theme.text.base
-    return expanded() ? expandedColor() : theme.text.muted
+    return expanded() || props.call().status === "interrupted" ? expandedColor() : theme.text.muted
   })
 
   return (

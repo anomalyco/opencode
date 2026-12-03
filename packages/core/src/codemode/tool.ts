@@ -57,7 +57,7 @@ const ExecuteFile = Schema.Struct({
 
 const ExecuteCall = Schema.Struct({
   tool: Schema.String,
-  status: Schema.Literals(["running", "completed", "error"]),
+  status: Schema.Literals(["running", "completed", "error", "interrupted"]),
   input: Schema.optionalKey(Schema.Record(Schema.String, Schema.Json)),
   // The call's own metadata, so the app shows the row as it would the call made directly (an MCP App view, say).
   metadata: Schema.optionalKey(Schema.Record(Schema.String, Schema.Json)),
@@ -1129,9 +1129,10 @@ function progressHooks(
   const settle = (call: { readonly key: string }, result: CodeMode.CallResult) => {
     const index = keys.get(call.key)
     if (index === undefined) return Effect.void
+    const status = result.status === "success" ? "completed" : result.status === "interrupted" ? "interrupted" : "error"
     return record((items) => {
       if (index >= items.length) return
-      items[index] = { ...items[index], status: result.status === "success" ? "completed" : "error" }
+      items[index] = { ...items[index], status }
     })
   }
   return {
@@ -1478,10 +1479,12 @@ function failedCall(calls: ReadonlyArray<ExecuteCall>) {
   const [call] = failed
   const input = JSON.stringify(call.input ?? {})
   const completed = calls.filter((call) => call.status === "completed").length
+  const interrupted = calls.filter((call) => call.status === "interrupted").length
   return [
     "",
     `Failed call: ${call.tool}(${input.length > 300 ? `${TextBoundary.head(input, 300)}…` : input})`,
     ...(completed > 0 ? [`Other calls completed: ${completed}. A failed script doesn't undo them.`] : []),
+    ...(interrupted > 0 ? [`Interrupted when the script stopped: ${interrupted}. They may have partly run.`] : []),
   ]
 }
 

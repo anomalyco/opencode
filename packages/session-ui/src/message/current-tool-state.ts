@@ -77,7 +77,7 @@ function executeToolFailed(metadata: Schema.JsonObject) {
 const decodeExecuteCall = Schema.decodeUnknownOption(
   Schema.Struct({
     tool: Schema.String,
-    status: Schema.Literals(["running", "completed", "error"]),
+    status: Schema.Literals(["running", "completed", "error", "interrupted"]),
     input: Schema.optionalKey(Schema.Record(Schema.String, Schema.Unknown)),
   }),
 )
@@ -124,7 +124,7 @@ export function executeToolCallArgs(call: ExecuteToolCall) {
 // Collapsed rows name the failed call, or else the latest one.
 export function executeToolSubtitle(metadata: ToolProps["metadata"]) {
   const calls = executeToolCallList(metadata)
-  const failed = calls.findIndex(callFailed)
+  const failed = executeToolErrorIndex(metadata)
   const call = Option.getOrUndefined(decodeExecuteCall(calls[failed >= 0 ? failed : calls.length - 1]))
 
   if (!call) return undefined
