@@ -539,7 +539,8 @@ pub fn commands_view<H: SlashHost + SuggestionsHost + 'static>(s: &H, p: &Pal, c
     let (mut spec, rows, active, has_search) = prepare_commands_view(s, width, boundary(cx))?;
     // The commands menu searches in a field of its own, its placeholder the slash (`editor.tsx:201-211`).
     if has_search {
-        spec.search = Some(suggest_search::<H>(p, &s.slash_suggest().search, spec.label, "/"));
+        let active_key = active.as_deref().and_then(|id| rows.iter().find(|r| r.id == id).map(|r| r.key.clone()));
+        spec.search = Some(suggest_search::<H>(p, &s.slash_suggest().search, spec.label, "/", active_key.as_deref()));
     }
     Some(popup::<H>(p, spec, rows, active.as_deref()))
 }

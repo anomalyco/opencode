@@ -66,6 +66,7 @@ fn row_shell(p: &Pal, id: &str, title: String, font: TextStyle, is_active: bool,
         .key(format!("history-row-{id}"))
         .role("option")
         .label(title.clone())
+        .focus_selected(is_active)
         .w_full()
         .h(ROW_H)
         .px(8.0)
@@ -128,11 +129,13 @@ pub fn view<H: SuggestionsHost + 'static>(s: &H, p: &Pal, cx: &Cx<H>) -> Option<
                 .on_press_tx(move |s: &mut H, tx: &mut Tx| on_pick(s, &pick, tx))
         })
         .collect();
+    let active_key = prepared.active.as_deref().map(|id| format!("history-row-{id}"));
     let search = suggest_search::<H>(
         p,
         &s.suggest().search,
         opencode_i18n::t!("ui.promptInput.history"),
         opencode_i18n::t!("ui.promptInput.history.search"),
+        active_key.as_deref(),
     );
     Some(frame_shell(p, width, prepared.list_h, search, row_els).on_press(|_: &mut H| {}))
 }

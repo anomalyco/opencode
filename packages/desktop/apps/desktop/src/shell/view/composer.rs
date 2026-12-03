@@ -151,6 +151,11 @@ impl session_view::dock::DockHost for App {
 impl ComposerHost for App {
     fn composer_docked_actions(&self) -> bool { touch::mounted(self) }
     fn composer_active_option(&self) -> Option<String> {
+        // When the commands popover's own search input is active, that combobox carries `active_descendant`
+        // (`suggestionsOpen` in `packages/app/src/composer/editor/editor.tsx:121-122`, `opencode#67958`).
+        if self.kernel.slots.get(&crate::suggestions::SUGGEST).search.focused {
+            return None;
+        }
         self.mention_active().map(|k| format!("mention-{k}")).or_else(|| self.slash_active().map(|id| format!("command-{id}")))
     }
     fn composer_edit(&self) -> &TextEdit {

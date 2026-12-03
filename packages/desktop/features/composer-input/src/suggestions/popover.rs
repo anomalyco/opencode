@@ -53,8 +53,17 @@ pub fn data_list(v: &Value) -> impl Iterator<Item = &Value> {
     v.get("data").unwrap_or(v).as_array().into_iter().flatten()
 }
 
-fn suggest_search_shell(p: &Pal, edit: &TextEdit, label: &str, placeholder: &str) -> El {
-    search_field(p, "suggest-search-input", edit, placeholder).label(label.to_owned()).spellcheck(false)
+fn suggest_search_shell(p: &Pal, edit: &TextEdit, label: &str, placeholder: &str, active: Option<&str>) -> El {
+    // Combobox semantics for the suggestion popover search field (`editor.tsx:1452-1456`, `opencode#67958`).
+    let field = search_field(p, "suggest-search-input", edit, placeholder)
+        .role("combobox")
+        .expanded(true)
+        .label(label.to_owned())
+        .spellcheck(false);
+    match active {
+        Some(key) => field.active_descendant(key.to_owned()),
+        None => field,
+    }
 }
 
 fn suggest_search_row(field: El) -> El {
@@ -71,9 +80,15 @@ fn on_suggest_key(host: &mut dyn SuggestionsHost, ev: &KeyEvent, tx: &mut Tx) ->
 
 /// The search field over the commands menu and the history list (`editor.tsx:1293, 1360`):
 /// `px-2 py-1` round a 13/20 line in `text-base`, its placeholder `text-faint`, no border.
-pub fn suggest_search<H: SuggestionsHost + 'static>(p: &Pal, edit: &TextEdit, label: &str, placeholder: &str) -> El {
+pub fn suggest_search<H: SuggestionsHost + 'static>(
+    p: &Pal,
+    edit: &TextEdit,
+    label: &str,
+    placeholder: &str,
+    active: Option<&str>,
+) -> El {
     suggest_search_row(
-        suggest_search_shell(p, edit, label, placeholder)
+        suggest_search_shell(p, edit, label, placeholder, active)
             .on_edit(|s: &mut H| &mut s.suggest_mut().search)
             .on_input_change(|s: &mut H, tx: &mut Tx| on_suggest_query(s, tx))
             .on_input_key(|s: &mut H, ev, tx| on_suggest_key(s, ev, tx)),
