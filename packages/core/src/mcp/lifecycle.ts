@@ -31,12 +31,9 @@ export type Phase =
 
 export type Transition =
   | { readonly _tag: "Connecting"; readonly started: number; readonly settled: Latch.Latch }
-  | { readonly _tag: "Connected" }
   | { readonly _tag: "Settled" }
-  | { readonly _tag: "Loaded"; readonly retained: McpResilience.Retained }
   | { readonly _tag: "Retain"; readonly retained?: McpResilience.Retained }
-  | { readonly _tag: "ClearRetained" }
-  | { readonly _tag: "Reset" }
+  | { readonly _tag: "Reset"; readonly retained?: McpResilience.Retained }
   | { readonly _tag: "Disabled" }
   | { readonly _tag: "NeedsAuth"; readonly error: string; readonly retained?: McpResilience.Retained }
   | {
@@ -65,33 +62,25 @@ export const next = (phase: Phase, transition: Transition): Phase => {
           retry: retry(phase),
         }
       )
-    case "Connected":
-      return { _tag: "Idle" }
     case "Settled":
       return phase._tag === "Starting" ? { _tag: "Idle", retained: phase.retained } : phase
-    case "Loaded":
-      if (phase._tag === "Idle") return { _tag: "Idle", retained: transition.retained }
-      if (phase._tag === "Starting") return { ...phase, retained: transition.retained }
-      return phase
     case "Retain":
-      return { _tag: "Idle", retained: transition.retained }
-    case "ClearRetained":
       switch (phase._tag) {
         case "Starting":
-          return { ...phase, retained: undefined }
+          return { ...phase, retained: transition.retained }
         case "Idle":
-          return { _tag: "Idle" }
+          return { _tag: "Idle", retained: transition.retained }
         case "Failed":
-          return { ...phase, retained: undefined }
+          return transition.retained ? phase : { ...phase, retained: undefined }
         case "NeedsAuth":
-          return { _tag: "NeedsAuth", error: phase.error }
+          return transition.retained ? phase : { _tag: "NeedsAuth", error: phase.error }
         case "Disabled":
           return phase
         default:
           return absurd<Phase>(phase)
       }
     case "Reset":
-      return { _tag: "Idle" }
+      return { _tag: "Idle", retained: transition.retained }
     case "Disabled":
       return { _tag: "Disabled" }
     case "NeedsAuth":

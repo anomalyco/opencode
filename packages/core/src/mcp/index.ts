@@ -133,9 +133,8 @@ const advance = (entry: ServerEntry, transition: McpLifecycle.Transition) => {
   const hasRetained = McpLifecycle.retained(updated) !== undefined
   if (
     (hadRetained && !hasRetained) ||
-    transition._tag === "ClearRetained" ||
-    transition._tag === "Reset" ||
-    transition._tag === "Disabled"
+    transition._tag === "Disabled" ||
+    ((transition._tag === "Reset" || transition._tag === "Retain") && transition.retained === undefined)
   )
     entry.tagged = undefined
   return hadRetained !== hasRetained
@@ -633,7 +632,7 @@ export const layer = (options?: Options) =>
         const credential = rows.at(-1)
         const previous = entry.credentialID
         entry.credentialID = credential?.id
-        if (previous !== undefined && credential?.id !== previous && advance(entry, { _tag: "ClearRetained" }))
+        if (previous !== undefined && credential?.id !== previous && advance(entry, { _tag: "Retain" }))
           yield* bus.publish(McpEvent.ToolsChanged, { server: name })
         return credential
       })
@@ -698,7 +697,7 @@ export const layer = (options?: Options) =>
 
       const load = Effect.fnUntraced(function* (name: ServerName, entry: ServerEntry) {
         const saved = yield* readSaved(name, entry)
-        if (saved && advance(entry, { _tag: "Loaded", retained: saved }))
+        if (saved && advance(entry, { _tag: "Retain", retained: saved }))
           yield* bus.publish(McpEvent.ToolsChanged, { server: name })
       })
 
@@ -742,7 +741,7 @@ export const layer = (options?: Options) =>
           : { _tag: "Failed", error: failure.error, retained, retry }
 
       const restart = Effect.fnUntraced(function* (entry: ServerEntry) {
-        advance(entry, { _tag: "Retain", retained: snapshotOf(entry) })
+        advance(entry, { _tag: "Reset", retained: snapshotOf(entry) })
         yield* entry.connection.stop
         yield* entry.connection.start
       })
@@ -753,7 +752,7 @@ export const layer = (options?: Options) =>
         yield* entry.connection.stop
         const previous = McpLifecycle.retained(entry.phase)
         const saved = yield* readSaved(name, entry)
-        advance(entry, saved ? { _tag: "Retain", retained: saved } : { _tag: "Reset" })
+        advance(entry, { _tag: "Reset", retained: saved })
         if (previous !== undefined || saved !== undefined) yield* bus.publish(McpEvent.ToolsChanged, { server: name })
         yield* entry.connection.start
       })
@@ -878,7 +877,7 @@ export const layer = (options?: Options) =>
               yield* bus.publish(McpEvent.StatusChanged, { server: name })
             }),
             connected: Effect.gen(function* () {
-              advance(entry, { _tag: "Connected" })
+              advance(entry, { _tag: "Reset" })
               yield* save(entry)
               yield* Effect.logInfo("mcp connected", { server: name, tools: entry.connection.tools?.length })
               // Announce every list a consumer may read, since each reads them only on these events. A
