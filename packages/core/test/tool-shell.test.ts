@@ -2139,6 +2139,38 @@ describe("ShellTool", () => {
     }),
   )
 
+  it.live("releases a cancelled background job's shell, so eviction still bounds retained shells", () =>
+    withTempDir((tmp) => {
+      reset()
+      return withSession(tmp.path, (registry) =>
+        Effect.gen(function* () {
+          const jobs = yield* Job.Service
+          const shell = yield* Shell.Service
+          const quiet = isWindows ? "[Console]::Out.Write('x')" : "printf x"
+          const result = yield* executeTool(
+            registry,
+            call({ command: progressOverflowCommand(0, "release"), background: true }, "call-cancelled-retain"),
+          )
+          const cancelled = ID.make(String(result.metadata?.shellID))
+          yield* jobs.cancel(cancelled)
+          expect((yield* shell.wait(cancelled)).status).toBe("killed")
+          // The tool's shells are retained, but this job's shell was released when it was cancelled, so newer
+          // unretained completions take it past the cap.
+          yield* Effect.forEach(
+            Array.from({ length: 26 }),
+            () =>
+              Effect.gen(function* () {
+                const info = yield* shell.create({ command: quiet, timeout: 0 })
+                yield* shell.wait(info.id)
+              }),
+            { concurrency: 4 },
+          )
+          expect(yield* shell.get(cancelled).pipe(Effect.flip)).toBeInstanceOf(Shell.NotFoundError)
+        }),
+      )
+    }),
+  )
+
   it.live("still emits a cancelled notice for non-worker sessions torn down via Job.cancelSession", () =>
     withTempDir((tmp) => {
       reset()

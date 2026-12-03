@@ -225,6 +225,8 @@ const notify = Effect.fnUntraced(function* (
 const finished = Effect.fnUntraced(function* (shell: Shell.Interface, info: ShellSchema.Info) {
   const result = yield* shell.result(info)
   if (!result.capture) return yield* new Shell.NotFoundError({ id: info.id })
+  // The call has read the final output, so the shell no longer needs to outlive the exited cap.
+  yield* shell.release(info.id).pipe(Effect.ignore)
   const completed = result.info.time.completed ?? (yield* Clock.currentTimeMillis)
   return {
     ...ShellResult.output(result),
@@ -248,6 +250,8 @@ const startJob = Effect.fnUntraced(function* (
 ) {
   const info = input.info
   const settled = yield* Deferred.make<Output>()
+  // Once the job is gone nothing waits on the result, so the shell need not stay retained.
+  const releasing = shell.release(info.id).pipe(Effect.ignore)
   const job = yield* jobs.start({
     // CodeMode children share a tool-call ID, but each shell must own its job.
     id: info.id,
@@ -266,13 +270,15 @@ const startJob = Effect.fnUntraced(function* (
       Effect.tap((output) => Deferred.succeed(settled, output)),
       Effect.map((output) => resultMessages(output, input.timeout?.()).join("\n\n")),
       // Interrupting the job (its registry closing) stops the command too, unless the server is handing its daemon
-      // over: then the command keeps running for the next server.
+      // over: then the command keeps running for the next server, which still needs its result.
       Effect.onInterrupt(() =>
-        shell.handoffPrepared() ? Effect.void : shell.stop(info.id, "killed").pipe(Effect.ignore, Effect.asVoid),
+        shell.handoffPrepared()
+          ? Effect.void
+          : shell.stop(info.id, "killed").pipe(Effect.ignore, Effect.andThen(releasing)),
       ),
     ),
-    // Cancelling the job stops the command, keeping it and its output file.
-    cancel: shell.stop(info.id, "killed").pipe(Effect.ignore, Effect.asVoid),
+    // Cancelling the job stops the command, keeping it and its output file. Its retained flag goes with the result.
+    cancel: shell.stop(info.id, "killed").pipe(Effect.ignore, Effect.andThen(releasing)),
   })
   return { job, settled }
 })
@@ -532,6 +538,8 @@ export const Plugin = {
                   ...(background ? { background: true } : {}),
                 },
                 waited: timeoutBackgrounds,
+                // The call waits for the result, possibly in a later server after a restart.
+                retain: true,
                 toolCall: {
                   sessionID: context.sessionID,
                   assistantMessageID: context.messageID,
@@ -701,8 +709,11 @@ export const Plugin = {
       Effect.gen(function* () {
         yield* release(data.shellID)
         if (!Schema.is(ID)(data.shellID)) return
+        // A handed-over call is resumed by the next server, which still needs the finished command.
+        if (!data.automation && shell.handoffPrepared()) return
+        // The call is over without reading a result, so nothing needs the shell kept.
+        yield* shell.release(data.shellID).pipe(Effect.ignore)
         if (data.automation) return yield* shell.stop(data.shellID, "killed").pipe(Effect.ignore)
-        if (shell.handoffPrepared()) return
         // The job is the shell's ID. Without it here, as after a resume in another process, stop the shell itself.
         const job = yield* jobs.cancel(data.shellID).pipe(Effect.orElseSucceed(() => undefined))
         if (job === undefined) yield* shell.stop(data.shellID, "killed").pipe(Effect.ignore)
