@@ -1,6 +1,8 @@
 import { describe, expect } from "bun:test"
-import { ToolDefinition } from "@opencode/ai/effect"
+import { AI, LanguageModel, Message, ToolDefinition } from "@opencode/ai/effect"
+import { RequestExecutor } from "@opencode/ai/internal"
 import { OpenAIChat } from "@opencode/ai/internal/protocols"
+import { configure } from "@opencode/ai/providers/openai"
 import { Agent } from "@opencode/schema/agent"
 import { Money } from "@opencode/schema/money"
 import { Session } from "@opencode/schema/session"
@@ -12,8 +14,8 @@ import { AbsolutePath } from "@opencode/core/schema"
 import { SessionModelRequest } from "@opencode/core/session/model-request"
 import { SessionModelTransport } from "@opencode/core/session/model-transport"
 import { SessionRunnerModel } from "@opencode/core/session/runner/model"
-import { DateTime, Effect, Stream } from "effect"
-import { HttpClientRequest, HttpClientResponse } from "effect/http"
+import { DateTime, Effect, Layer, Stream } from "effect"
+import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http"
 import { testEffect } from "./lib/effect"
 import { PluginTestLayer } from "./plugin/fixture"
 
@@ -41,6 +43,67 @@ const transport = SessionModelTransport.Service.of({
 })
 
 describe("SessionModelRequest HTTP hooks", () => {
+  it.effect("sends the agent's request body and headers with every request kind", () =>
+    Effect.gen(function* () {
+      const sent: Array<{ body: unknown; headers: Headers }> = []
+      const http = Layer.succeed(
+        HttpClient.HttpClient,
+        HttpClient.make((request) =>
+          Effect.gen(function* () {
+            const web = yield* HttpClientRequest.toWeb(request).pipe(Effect.orDie)
+            sent.push({ body: yield* Effect.promise(() => web.json()), headers: web.headers })
+            return HttpClientResponse.fromWeb(
+              request,
+              new Response(
+                `data: ${JSON.stringify({ choices: [{ index: 0, delta: { content: "OK" }, finish_reason: "stop" }] })}\n\ndata: [DONE]\n\n`,
+                { headers: { "content-type": "text/event-stream" } },
+              ),
+            )
+          }),
+        ),
+      )
+      // The model's own body is merged under the agent's, so the agent wins on shared keys.
+      const remote = SessionRunnerModel.resolved(
+        LanguageModel.update(configure({ baseURL: "https://example.test/v1", apiKey: "test" }).chat("gpt-5.5"), {
+          options: { http: { body: { temperature: 0.9, nested: { model: true } } } },
+        }),
+        { capabilities: { tools: true, input: ["text"], output: ["text"] }, cost: [], limit: model.limit },
+      )
+      // Fresh layers: the harness already built the shared executor around its network guard.
+      const client = Layer.fresh(AI.layer).pipe(
+        Layer.provide(Layer.fresh(RequestExecutor.layer).pipe(Layer.provide(http))),
+      )
+      const requests = yield* SessionModelRequest.Service.pipe(Effect.provide(SessionModelRequest.layer))
+      for (const kind of KINDS) {
+        const prepared = yield* requests[kind]({
+          session,
+          agent: Agent.ID.make("reviewer"),
+          agentRequest: {
+            settings: {},
+            body: { temperature: 0.1, top_p: 0.8, service_tier: "flex", nested: { agent: true } },
+            headers: { "x-agent": "reviewer", "X-OPENCODE-SESSION-ID": "wrong" },
+          },
+          model: remote,
+          system: [],
+          messages: [Message.user("hi")],
+        })
+        yield* AI.Service.use((llm) => llm.generate(prepared.request)).pipe(Effect.provide(client))
+      }
+
+      expect(sent).toHaveLength(KINDS.length)
+      for (const request of sent) {
+        expect(request.body).toMatchObject({
+          temperature: 0.1,
+          top_p: 0.8,
+          service_tier: "flex",
+          nested: { model: true, agent: true },
+        })
+        expect(request.headers.get("x-agent")).toBe("reviewer")
+        expect(request.headers.get("x-opencode-session-id")).toBe(session.id)
+      }
+    }).pipe(Effect.provideService(SessionModelTransport.Service, transport)),
+  )
+
   it.effect("passes declared freeform formats through for the AI package to match against the model", () =>
     Effect.gen(function* () {
       const inputSchema = { type: "object", properties: { value: { type: "string" } }, required: ["value"] }

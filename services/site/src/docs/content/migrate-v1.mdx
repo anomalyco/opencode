@@ -179,9 +179,10 @@ V2 config:
 `prompt` becomes `system`, `disable` becomes `disabled`, and a separate `variant` joins the model reference after `#`.
 `maxSteps` becomes `steps`. Entries from the old `mode` map become primary agents.
 
-Agent [`request.body`](/agents#request) is kept but not sent to the model, so V1 `temperature`, `top_p`, and `options`
-have no effect there. Set them on a model variant instead. DeepSeek only applies `temperature` with thinking off, so
-this variant turns thinking off too:
+V1 `temperature`, `top_p`, and `options` move into the agent's [`request.body`](/agents#request), which is merged into
+the agent's model requests. `options` keys are sent as they are, so they must use the field names the provider expects.
+You can also set these on a model variant. DeepSeek only applies `temperature` with thinking off, so this variant turns
+thinking off too:
 
 ```jsonc title="opencode.jsonc"
 {

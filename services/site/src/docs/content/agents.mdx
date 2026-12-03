@@ -343,8 +343,9 @@ color: "#ff6b6b"
 ```
 
 <Callout type="warning">
-  The V2 session runner preserves these values but does not yet send them with model requests. Configure active request
-  settings on the provider, model, or model variant instead.
+  The agent's `body` is merged into the JSON request after the provider, model, and variant `body`, so its values win.
+  Use the field names the provider expects, such as `temperature` and `top_p`. The agent's `headers` are sent too, but
+  can't replace the session headers OpenCode sets. `settings` is not applied yet.
 </Callout>
 
 Do not use legacy top-level fields such as `temperature`, `top_p`, `prompt`, `permission`, `tools`, `disable`, or `maxSteps` in new V2 agent configuration.
