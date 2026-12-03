@@ -71,9 +71,10 @@ runs it. The built-ins are the same contract in Rust (`abi::Plugin { id, setup }
 
 ### Script
 
-`crates/plugin/examples/script/hello/init.ts`:
+`crates/plugin/examples/script/hello/init.js`:
 
-```ts
+```js
+// @ts-check
 // The quick start: a command in the palette and as `/hello`, and a line in the home footer that runs it.
 import { click, define, show, span, text } from "opencode:plugin"
 
@@ -195,19 +196,21 @@ plugin: it has no JSX, no npm packages and no Bun, and it speaks the contract di
 
 `crates/plugin/examples/script/counter` counts in the sidebar. Storage keeps the count, `/count` and a click raise
 it, `/count-reset` asks before it clears it, a finished session shows a toast, and a `shout` fence draws its lines in
-capitals. Its `init.ts`:
+capitals. Its `init.js`:
 
-```ts
+```js
+// @ts-check
 // A counter in the sidebar that `/count` and a click raise and storage keeps,
 // `/count-reset` asks before it clears it, a toast on a finished session, and a `shout` fence.
 import { KEEP, click, column, command, define, show, span, text } from "opencode:plugin"
-import type { Read } from "opencode:plugin"
-import shout from "./shout.ts"
+/** @import { Read } from "opencode:plugin" */
+import shout from "./shout.js"
 
 const COUNT = "count"
 
-function stored(read: Read): number {
-  const value = read.storageGet(COUNT) as { value?: number } | undefined
+/** @param {Read} read */
+function stored(read) {
+  const value = /** @type {{ value?: number } | undefined} */ (read.storageGet(COUNT))
   return value && typeof value.value === "number" ? value.value : 0
 }
 
@@ -255,13 +258,19 @@ export default define((setup) => {
 
 ### Modules
 
-The counter's fence renderer is a module of its own, `shout.ts`, which `init.ts` imports:
+The counter's fence renderer is a module of its own, `shout.js`, which `init.js` imports:
 
-```ts
-// The `shout` fence: each line of the block in capitals, bold. A module of its own, which `init.ts` imports.
-import type { Fence, Fenced, Read } from "opencode:plugin"
+```js
+// @ts-check
+// The `shout` fence: each line of the block in capitals, bold. A module of its own, which `init.js` imports.
+/** @import { Fence, Fenced, Read } from "opencode:plugin" */
 
-export default function shout(_read: Read, fence: Fence): Fenced {
+/**
+ * @param {Read} _read
+ * @param {Fence} fence
+ * @returns {Fenced}
+ */
+export default function shout(_read, fence) {
   const lines = fence.code
     .split("\n")
     .filter((line) => line.length > 0)
@@ -270,7 +279,7 @@ export default function shout(_read: Read, fence: Fence): Fenced {
 }
 ```
 
-- **A specifier names a file of the plugin**, relative to the importer and with its extension: `./shout.ts`,
+- **A specifier names a file of the plugin**, relative to the importer and with its extension: `./shout.js`,
   `../lib/util.js`. `opencode:plugin` is the host's module. Anything else is a load error: a package name, an
   absolute path, a path that leaves the plugin, a path without its extension.
 - **Modules are linked as the plugin loads**, from the bytes read then. Each runs once, before the modules that

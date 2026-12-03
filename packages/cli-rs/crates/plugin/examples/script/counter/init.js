@@ -1,13 +1,15 @@
+// @ts-check
 // A counter in the sidebar that `/count` and a click raise and storage keeps,
 // `/count-reset` asks before it clears it, a toast on a finished session, and a `shout` fence.
 import { KEEP, click, column, command, define, show, span, text } from "opencode:plugin"
-import type { Read } from "opencode:plugin"
-import shout from "./shout.ts"
+/** @import { Read } from "opencode:plugin" */
+import shout from "./shout.js"
 
 const COUNT = "count"
 
-function stored(read: Read): number {
-  const value = read.storageGet(COUNT) as { value?: number } | undefined
+/** @param {Read} read */
+function stored(read) {
+  const value = /** @type {{ value?: number } | undefined} */ (read.storageGet(COUNT))
   return value && typeof value.value === "number" ? value.value : 0
 }
 

@@ -90,7 +90,7 @@ fn a_configured_script_plugin_does_not_load_with_no_plugins() {
         let dir = config.join("plugins").join("hello");
         std::fs::create_dir_all(&dir).unwrap();
         let example = Path::new(env!("CARGO_MANIFEST_DIR")).join("../plugin/examples/script/hello");
-        for file in ["plugin.toml", "init.ts"] {
+        for file in ["plugin.toml", "init.js"] {
             std::fs::copy(example.join(file), dir.join(file)).unwrap();
         }
         let target = dir.to_string_lossy().into_owned();
