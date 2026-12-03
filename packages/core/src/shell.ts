@@ -340,18 +340,20 @@ const makeRunPool = <E, Extra = {}>(options: {
 
   const evict = Effect.fnUntraced(function* () {
     const evictable = exitOrder.filter((id) => runs.get(id)?.retain !== true)
+    if (evictable.length <= EXITED_LIMIT) return
     for (const id of evictable.slice(0, evictable.length - EXITED_LIMIT)) yield* forget(id)
   })
 
   // A retained shell is only evictable once released, so releasing may take it (or others) past the cap now.
+  // Uninterruptible, so the daemon's saved flag always follows memory; an evicted shell has nothing left to save.
   const release = Effect.fnUntraced(function* (id: Shell.ID) {
     const run = runs.get(id)
     if (!run) return yield* new NotFoundError({ id })
     if (run.retain !== true) return
     run.retain = false
-    yield* store(run)
     yield* evict()
-  })
+    if (runs.get(id) === run) yield* store(run)
+  }, Effect.uninterruptible)
 
   const finish = Effect.fnUntraced(function* (
     run: Run,
