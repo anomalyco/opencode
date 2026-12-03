@@ -15,6 +15,7 @@ import { AbsolutePath } from "@opencode/core/schema"
 import { Session } from "@opencode/core/session"
 import { Tool } from "@opencode/core/tool"
 import { OpenCodeTools } from "@opencode/core/tool/plugin/opencode"
+import { Worktree } from "@opencode/core/worktree"
 import { WorktreeTable } from "@opencode/core/worktree/sql"
 import { WorktreeStrategies } from "@opencode/core/worktree/strategies"
 import { Workspace } from "@opencode/core/workspace"
@@ -180,6 +181,7 @@ worktreeIt.live("creates, lists, and removes worktrees for the plugin's project"
     const sessions = yield* Session.Service
     const location = yield* Location.Service
     const strategies = yield* WorktreeStrategies.Service
+    const worktrees = yield* Worktree.Service
     const database = yield* Database.Service
     const parent = yield* tmpdirScoped()
     yield* Effect.promise(() => initRepo(location.directory))
@@ -303,6 +305,15 @@ worktreeIt.live("creates, lists, and removes worktrees for the plugin's project"
       { action: "edit", resources: [resource], save: ["*"], sessionID: session.id },
     ])
     expect((yield* run("worktree_list", {})).worktrees).not.toContainEqual({ directory, strategy: "git" })
+
+    // The tool approves `destination` and then calls `create`, so an explicit parent directory has to
+    // resolve to the same worktree in both.
+    const base = AbsolutePath.make(path.join(parent.path, "nested", "base"))
+    const input = { projectID: location.project.id, name: "task", directory: base }
+    expect(yield* worktrees.destination(input, strategies)).toBe(AbsolutePath.make(path.join(base, "task")))
+    expect(yield* worktrees.create(input, strategies)).toEqual({
+      directory: AbsolutePath.make(path.join(base, "task")),
+    })
   }),
 )
 

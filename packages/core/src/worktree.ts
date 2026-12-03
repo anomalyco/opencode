@@ -93,12 +93,10 @@ type Transaction = Parameters<Parameters<DatabaseClient["transaction"]>[0]>[0]
 
 export interface Interface {
   readonly list: (input: { projectID: Project.ID }) => Effect.Effect<List, Project.NotFoundError>
-  // The directory `create` would use for this name, including its `<name>-<n>` fallback, so a caller
-  // can authorize the real destination before anything is written.
-  readonly destination: (
-    input: { projectID: Project.ID; name: string },
-    current?: WorktreeStrategies.Interface,
-  ) => Effect.Effect<AbsolutePath, Error>
+  // The directory `create` would use for this input, including its `<name>-<n>` fallback, so a caller can
+  // authorize the real destination before anything is written. Pass every create field that affects the
+  // directory; a generated name cannot be predicted.
+  readonly destination: (input: CreateInput, current?: WorktreeStrategies.Interface) => Effect.Effect<AbsolutePath, Error>
   // The plugin bridge supplies its registry so canonical-project setup can use registrations made so far.
   readonly create: (input: CreateInput, current?: WorktreeStrategies.Interface) => Effect.Effect<Info, Error>
   readonly remove: (input: RemoveInput, current?: WorktreeStrategies.Interface) => Effect.Effect<void, Error>
@@ -212,8 +210,6 @@ const layer = Layer.effect(
       return found
     })
 
-    // `create` renames a name that is already taken to `<name>-<n>`, so whatever authorizes a
-    // destination has to resolve it here too instead of reimplementing the fallback.
     const freeDirectory = Effect.fnUntraced(function* (directory: AbsolutePath, name: string) {
       let suffix = 1
       let worktreeDirectory = AbsolutePath.make(path.join(directory, name))
@@ -225,27 +221,32 @@ const layer = Layer.effect(
       return worktreeDirectory
     })
 
+    // `create` falls back to `<name>-<n>` for a taken name and to a generated name when none is given, so
+    // the base directory, the fallback, and the name are resolved together: a caller that authorizes
+    // `destination` approves exactly the directory `create` writes.
+    const plan = Effect.fnUntraced(function* (input: CreateInput, current?: WorktreeStrategies.Interface) {
+      const row = yield* project(input.projectID)
+      const settings = yield* load(row.worktree, current)
+      const base = input.directory ?? settings.directory
+      return { row, settings, base, directory: yield* freeDirectory(base, input.name ?? Slug.create()) }
+    })
+
     const destination = Effect.fn("Worktree.destination")(
-      function* (input: { projectID: Project.ID; name: string }, current?: WorktreeStrategies.Interface) {
-        const row = yield* project(input.projectID)
-        const settings = yield* load(row.worktree, current)
-        return yield* freeDirectory(settings.directory, input.name)
+      function* (input: CreateInput, current?: WorktreeStrategies.Interface) {
+        return (yield* plan(input, current)).directory
       },
       Effect.scoped,
     )
 
     const create = Effect.fn("Worktree.create")(function* (input: CreateInput, current?: WorktreeStrategies.Interface) {
-      const row = yield* project(input.projectID)
-      const settings = yield* load(row.worktree, current)
-      const selected = yield* getStrategy(settings.selected, settings.strategies)
-      const directory = input.directory ?? settings.directory
-      const sourceDirectory = yield* source(input.projectID, input.from ?? row.worktree)
-      yield* fs.makeDirectory(directory, { recursive: true }).pipe(Effect.orDie)
-      const worktreeDirectory = yield* freeDirectory(directory, input.name ?? Slug.create())
+      const planned = yield* plan(input, current)
+      const selected = yield* getStrategy(planned.settings.selected, planned.settings.strategies)
+      const sourceDirectory = yield* source(input.projectID, input.from ?? planned.row.worktree)
+      yield* fs.makeDirectory(planned.base, { recursive: true }).pipe(Effect.orDie)
 
       const created = yield* selected
         .create({
-          directory: worktreeDirectory,
+          directory: planned.directory,
           sourceDirectory,
           branch: input.branch,
         })
@@ -259,7 +260,7 @@ const layer = Layer.effect(
           replace: true,
         }),
       )
-      const command = row.commands?.start?.trim()
+      const command = planned.row.commands?.start?.trim()
       if (command) {
         const windows = process.platform === "win32"
         yield* processService
