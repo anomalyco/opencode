@@ -149,10 +149,84 @@ export type Info<
   readonly input: Input
   readonly freeform?: Freeform
   readonly description: string
-  readonly execute: (
-    input: InputValue<Input> | InputValue<CMInput>,
-    context: Context,
-  ) => Effect.Effect<Result<Output | CMOutput>, Error>
+  /** A plain function, `Tool.idempotent(fn)` or `Tool.durable({ start, wait, cancel })`. */
+  readonly execute: Execute<InputValue<Input> | InputValue<CMInput>, Output | CMOutput>
   readonly output?: Output
   readonly options?: Options<CMInput, CMOutput>
 }
+
+/** What a tool runs for a call. */
+export type Execute<Input = any, Output extends ValueSchema<any> | undefined = ValueSchema<any> | undefined> = (
+  input: Input,
+  context: Context,
+) => Effect.Effect<Result<Output>, Error>
+
+const IdempotentKey: unique symbol = Symbol.for("@opencode/Tool/idempotent")
+const DurableKey: unique symbol = Symbol.for("@opencode/Tool/durable")
+
+/** An execute safe to interrupt at a Code Mode suspend and run again on resume with the same key. */
+export type Idempotent<
+  Input = any,
+  Output extends ValueSchema<any> | undefined = ValueSchema<any> | undefined,
+> = Execute<Input, Output> & { readonly [IdempotentKey]: true }
+
+/**
+ * The phases of a durable tool call. `start` begins the work and returns JSON data holding everything `wait` and
+ * `cancel` need, even in a fresh process; `wait` settles it; `cancel` stops it when the call is really aborted.
+ */
+export interface DurableOptions<
+  Data extends Schema.Json = Schema.Json,
+  Input = any,
+  Output extends ValueSchema<any> | undefined = ValueSchema<any> | undefined,
+> {
+  readonly start: (input: Input, context: Context) => Effect.Effect<Data, Error>
+  readonly wait: (data: Data, context: Context) => Effect.Effect<Result<Output>, Error>
+  readonly cancel: (data: Data) => Effect.Effect<void, Error>
+}
+
+/** An execute whose work survives a Code Mode suspend and reconnects through its JSON data. */
+export type Durable<
+  Input = any,
+  Output extends ValueSchema<any> | undefined = ValueSchema<any> | undefined,
+  Data extends Schema.Json = Schema.Json,
+> = Execute<Input, Output> & { readonly [DurableKey]: DurableOptions<Data, Input, Output> }
+
+/** Direct calls run `execute`; a Code Mode call may be interrupted at a suspend and run again on resume. */
+export const idempotent = <Input, Output extends ValueSchema<any> | undefined = ValueSchema<any> | undefined>(
+  execute: Execute<Input, Output>,
+): Idempotent<Input, Output> =>
+  Object.assign((input: Input, context: Context) => execute(input, context), { [IdempotentKey]: true as const })
+
+/**
+ * A direct call runs `start` then `wait` in the same process, and `cancel` when it is interrupted after `start`
+ * returned. A Code Mode call runs the phases durably: a suspend detaches the work, and resume waits on it again.
+ */
+export const durable = <
+  Data extends Schema.Json,
+  Input,
+  Output extends ValueSchema<any> | undefined = ValueSchema<any> | undefined,
+>(
+  options: DurableOptions<Data, Input, Output>,
+): Durable<Input, Output, Data> =>
+  Object.assign(
+    (input: Input, context: Context) =>
+      // Nothing between start returning and wait running can be interrupted, so started work is always waited on
+      // or cancelled.
+      Effect.uninterruptibleMask((restore) =>
+        Effect.flatMap(restore(Effect.suspend(() => options.start(input, context))), (data) =>
+          restore(Effect.suspend(() => options.wait(data, context))).pipe(
+            Effect.onInterrupt(() => Effect.ignore(Effect.suspend(() => options.cancel(data)))),
+          ),
+        ),
+      ),
+    { [DurableKey]: options },
+  )
+
+export const isIdempotent = (execute: unknown): boolean =>
+  typeof execute === "function" && (execute as Partial<Idempotent>)[IdempotentKey] === true
+
+/** The phases of a durable execute, or undefined for any other. */
+export const durablePhases = (execute: unknown): DurableOptions<Schema.Json, unknown> | undefined =>
+  typeof execute === "function"
+    ? ((execute as Partial<Durable>)[DurableKey] as DurableOptions<Schema.Json, unknown> | undefined)
+    : undefined

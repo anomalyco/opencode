@@ -13,7 +13,7 @@ import type {
 } from "@opencode/schema/tool"
 import { Identifier } from "@opencode/schema/identifier"
 import { TextBoundary } from "@opencode/util/text-boundary"
-import { CallID } from "@opencode/schema/tool"
+import { CallID, durablePhases, isIdempotent } from "@opencode/schema/tool"
 import { Clock, Context, Effect, Option, Ref, Schema, Scope, Semaphore } from "effect"
 import { toSessionError } from "../session/to-session-error.js"
 import { definition, normalizedName } from "../tool/runtime.js"
@@ -72,11 +72,35 @@ type Tools = {
   [name: string]: Tool.Tool<Run> | Namespace.Namespace<Run> | Tools
 }
 
+/**
+ * Runs a durable tool's phases through the registry, which applies the same input handling, permission state and
+ * plugin hooks as a direct call: `start` begins the work and returns its JSON data, `wait` settles it, and
+ * `cancel` stops it on a real abort.
+ */
+export type Durable = {
+  readonly start: (
+    name: string,
+    tool: Info,
+    input: unknown,
+    context: ToolContext,
+  ) => Effect.Effect<Schema.Json, unknown>
+  readonly wait: (name: string, tool: Info, data: Schema.Json, context: ToolContext) => Effect.Effect<Result, unknown>
+  readonly cancel: (name: string, tool: Info, data: Schema.Json, context: ToolContext) => Effect.Effect<void, unknown>
+}
+
+// What a runtime needs from a durable tool call; each phase gets the call's context from the execute call.
+type DurablePhases = {
+  readonly start: (name: string, tool: Info, input: unknown) => Effect.Effect<Schema.Json, unknown>
+  readonly wait: (name: string, tool: Info, data: Schema.Json) => Effect.Effect<unknown, unknown>
+  readonly cancel: (name: string, tool: Info, data: Schema.Json) => Effect.Effect<void, unknown>
+}
+
 // Per-execution parts of a runtime shared by every execution against the same inventory.
 class Run extends Context.Service<
   Run,
   {
     readonly executeTool: (name: string, tool: Info, input: unknown) => Effect.Effect<unknown, unknown>
+    readonly durable?: DurablePhases
     readonly hooks: CodeMode.Hooks
   }
 >()("@opencode/CodeModeTool/Run") {}
@@ -206,6 +230,8 @@ export const create = (
   api?: Context.Context<Api>,
   /** What runs agent() and llm() with `mode.agents`. */
   agents?: Context.Context<Agents>,
+  /** The registry's runner for durable tools; without it, calling one fails. */
+  durable?: Durable,
 ) => {
   return {
     name: "execute",
@@ -257,6 +283,15 @@ export const create = (
         // The files the program changes, shown under the call as it runs and when it ends in the foreground. A failed
         // or stopped one keeps them too, since they really changed.
         const diffs = CodeModeDiffs.make(record(() => {}))
+        // Durable phases run as nested calls of the execute call; the registry gives each call its own ID, so
+        // start, wait and cancel all report the same one.
+        const durableContext = {
+          ...context,
+          codemode: true,
+          // Progress belongs to the execute call's rows, and a stop is its to handle.
+          progress: () => Effect.void,
+          cancel: undefined,
+        }
         const executed = yield* runtime(inventory)
           .execute(program.script, program.inputs && { inputs: program.inputs }, {
             extensions: runExtensions(mode),
@@ -291,6 +326,36 @@ export const create = (
                     yield* Ref.update(files, (items) => [...items, { index, files: outputFileParts }])
                   return resultValue(executed)
                 }),
+              durable:
+                durable === undefined
+                  ? undefined
+                  : {
+                      start: (name, tool, input) =>
+                        durable.start(name, tool, input, durableContext).pipe(
+                          Effect.provideService(Parent, context.id),
+                          Effect.mapError(
+                            (error) => new ToolFailure({ message: toSessionError(error).message, error }),
+                          ),
+                        ),
+                      wait: (name, tool, data) =>
+                        Effect.gen(function* () {
+                          const index = yield* Ref.getAndUpdate(callIndex, (index) => index + 1)
+                          const waited = yield* durable.wait(name, tool, data, durableContext).pipe(
+                            Effect.provideService(Parent, context.id),
+                            Effect.mapError(
+                              (error) => new ToolFailure({ message: toSessionError(error).message, error }),
+                            ),
+                          )
+                          const outputFileParts = outputFiles(resultContent(waited))
+                          if (outputFileParts.length > 0)
+                            yield* Ref.update(files, (items) => [...items, { index, files: outputFileParts }])
+                          return resultValue(waited)
+                        }),
+                      cancel: (name, tool, data) =>
+                        durable
+                          .cancel(name, tool, data, durableContext)
+                          .pipe(Effect.provideService(Parent, context.id)),
+                    },
               hooks: progressHooks(record),
             }),
             // A failed or interrupted call keeps its last progress, so send pending rows before it settles.
@@ -459,9 +524,30 @@ export const check = (
     readonly services?: Context.Context<Services>
   },
   executeTool: (name: string, tool: Info, input: unknown) => Effect.Effect<Result, Error>,
+  durable?: Durable,
 ) => {
   const program = prepare(input.code)
   if (!program.ok) return Effect.succeed<CodeMode.Result>({ ok: false, error: program.error, toolCalls: [] })
+  // Durable phases run as nested calls of the execute call, failing as a direct call would.
+  const context = { ...input.context, codemode: true }
+  const phases: DurablePhases | undefined =
+    durable === undefined
+      ? undefined
+      : {
+          start: (name, tool, input) =>
+            durable.start(name, tool, input, context).pipe(
+              Effect.provideService(Parent, context.id),
+              Effect.mapError((error) => new ToolFailure({ message: toSessionError(error).message, error })),
+            ),
+          wait: (name, tool, data) =>
+            durable.wait(name, tool, data, context).pipe(
+              Effect.provideService(Parent, context.id),
+              Effect.mapError((error) => new ToolFailure({ message: toSessionError(error).message, error })),
+              Effect.map(resultValue),
+            ),
+          cancel: (name, tool, data) =>
+            durable.cancel(name, tool, data, context).pipe(Effect.provideService(Parent, context.id)),
+        }
   return CodeMode.make({
     tools: inventoryTools(inventory),
     extensions,
@@ -474,6 +560,7 @@ export const check = (
     .pipe(
       Effect.provideService(Run, {
         executeTool: (name, tool, input) => executeTool(name, tool, input).pipe(Effect.map(resultValue)),
+        durable: phases,
         hooks: {},
       }),
       (program) =>
@@ -495,7 +582,17 @@ export function inventoryTools(inventory: Inventory) {
       (typeof codemode === "object" && codemode !== null ? undefined : inventory.definitions?.get(name)) ??
       definition(registration, true)
     const execute = (input: unknown) => Run.use((run) => run.executeTool(name, registration, input))
-    const idempotent = typeof codemode === "object" && codemode !== null && codemode.idempotent === true
+    const idempotent =
+      isIdempotent(registration.execute) ||
+      (typeof codemode === "object" && codemode !== null && codemode.idempotent === true)
+    const durable = durablePhases(registration.execute)
+    // Without a registry runner there is nothing to start, settle or cancel the work through.
+    const phase = <A>(run: (durable: DurablePhases) => Effect.Effect<A, unknown>) =>
+      Run.use((service) =>
+        service.durable === undefined
+          ? Effect.fail(new globalThis.Error(`Durable tool "${name}" is not available in this runtime.`))
+          : run(service.durable),
+      )
     getNode(root, qualifiedName(registration)).tool = Tool.make({
       description: child.description,
       input: child.inputSchema,
@@ -503,8 +600,18 @@ export function inventoryTools(inventory: Inventory) {
       // JSON Schema, which Code Mode renders but does not check: Core has validated the result of the tool that ran,
       // and a plugin may have renamed the call to a tool with another output.
       output: child.outputSchema ?? { type: ["string", "null"] },
-      // An idempotent call may be interrupted at a suspend and run again on resume with the same key.
-      execute: idempotent ? Tool.idempotent(execute) : execute,
+      // Durable work keeps running across a suspend and reconnects through its JSON data. An idempotent call may be
+      // interrupted at a suspend and run again on resume with the same key.
+      execute:
+        durable !== undefined
+          ? Tool.durable({
+              start: (input) => phase((runner) => runner.start(name, registration, input)),
+              wait: (data) => phase((runner) => runner.wait(name, registration, data)),
+              cancel: (data) => phase((runner) => runner.cancel(name, registration, data)),
+            })
+          : idempotent
+            ? Tool.idempotent(execute)
+            : execute,
     })
   }
   return renderTools(root)

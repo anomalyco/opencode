@@ -3,9 +3,10 @@ export * as ShellTool from "./shell.js"
 import { ToolFailure } from "@opencode/ai/effect"
 import type { Context } from "@opencode/plugin/effect/plugin"
 import type { ShellCreateBefore } from "@opencode/plugin/effect/shell"
+import { ID } from "@opencode/schema/shell"
 import type { Shell as ShellSchema } from "@opencode/schema/shell"
-import type { Tool } from "@opencode/schema/tool"
-import { Clock, Deferred, Effect, Fiber, Option, Schema, Stream, Struct } from "effect"
+import { Tool } from "@opencode/schema/tool"
+import { Clock, Deferred, Effect, Exit, Fiber, Option, Schema, Stream, Struct } from "effect"
 import { Agent } from "../../agent.js"
 import { Bus } from "../../bus.js"
 import { CodeModeAgents } from "../../codemode/agents.js"
@@ -101,6 +102,17 @@ const StructuredOutput = Schema.Struct({
       "Combined stdout and stderr as one string; there are no separate stdout or stderr fields. While shellID is present it is a notice instead, and the full output streams to fullOutputPath.",
   }),
 })
+
+// What a call's `start` decided, saved for its `wait` and `cancel`, which may run after a resume in another process.
+const DurableData = Schema.Struct({
+  shellID: Schema.String,
+  command: Schema.String,
+  timeout: Schema.Number,
+  background: Schema.Boolean,
+  automation: Schema.Boolean,
+  timeoutBackgrounds: Schema.Boolean,
+})
+type Data = typeof DurableData.Type
 
 type Output = ReturnType<typeof ShellResult.output> & {
   status: "completed" | "running"
@@ -426,6 +438,282 @@ export const Plugin = {
       })
     })
 
+    // The calls started in this process, by shell ID: what `wait` and `cancel` need that JSON cannot hold. A call
+    // waited on after a resume in another process finds nothing here and reconnects to its shell by ID.
+    const running = new Map<
+      string,
+      {
+        readonly info: ShellSchema.Info
+        readonly stopped: Deferred.Deferred<void>
+        readonly listener: Fiber.Fiber<unknown> | undefined
+        readonly started:
+          | { readonly job: { readonly id: string }; readonly settled: Deferred.Deferred<Output> }
+          | undefined
+        // The timeout the result reports: a before hook may change it, and backgrounding clears it.
+        readonly timeout: { value: number }
+      }
+    >()
+    const release = (shellID: string) =>
+      Effect.suspend(() => {
+        const entry = running.get(shellID)
+        running.delete(shellID)
+        return entry?.listener ? Fiber.interrupt(entry.listener) : Effect.void
+      })
+
+    // Spawns the command: everything decided once for the call is in the data it returns.
+    const start = (input: typeof Input.Type | typeof CodeModeInput.Type, context: Tool.Context) => {
+      // Code Mode input has no timeout or background parameter.
+      const background = "background" in input && input.background === true
+      // A background command's timeout stops it. A Code Mode command has no timeout and runs until it exits: only
+      // the script's own timeout moves the script, with the command, to the background. An automation's has no one
+      // to move it to, so it runs until it exits or the automation's time limit stops the program.
+      const stops = background || context.codemode === true
+      // A direct call's foreground timeout of 0 falls back to the default, so it can't block until the command exits.
+      const requested = "timeout" in input ? input.timeout : undefined
+      const timeout = stops ? (requested ?? 0) : requested || DEFAULT_TIMEOUT_MS
+      const finalTimeout = { value: timeout }
+      // An automation's code has nobody to hear how a backgrounded command ends. There a timeout stops the command
+      // and fails the call, and the command gets no job the session could move to the background or be told about.
+      const timeoutBackgrounds = !stops && context.automation === undefined
+      // The data, as soon as the command exists: an interrupt delivered as start returns would otherwise leave the
+      // command running with nothing to wait on or cancel it.
+      let data: Data | undefined
+      // Uninterruptible from spawning to returning the data, so an interrupt cannot orphan a started command.
+      return Effect.uninterruptibleMask((restore) =>
+        Effect.gen(function* () {
+          // Listens for the user's stop for the whole call, starting before the command does, so a stop always
+          // reaches this tool through `cancel` instead of interrupting it, even while the command starts.
+          const stopped = yield* Deferred.make<void>()
+          const listener = context.cancel
+            ? yield* context.cancel.pipe(
+                Effect.andThen(Deferred.succeed(stopped, undefined)),
+                Effect.interruptible,
+                Effect.forkChild({ startImmediately: true }),
+              )
+            : undefined
+          // Raced against the slow work that precedes the command, so a stop then ends the call at once.
+          const stoppedBeforeStart = Deferred.await(stopped).pipe(
+            Effect.andThen(
+              Effect.fail(new ToolFailure({ message: "Command interrupted by the user before it started." })),
+            ),
+          )
+          return yield* Effect.gen(function* () {
+            const workingDirectory = yield* currentWorkingDirectory
+            // The same default `Shell.create` gives the hooks, so `prepare` can tell whether one moved it.
+            const cwd = input.workdir ?? workingDirectory.absolute
+            const target = yield* restore(
+              Effect.raceFirst(
+                access.resolve({
+                  path: cwd,
+                  base: input.workdir === undefined ? workingDirectory : undefined,
+                  kind: "directory",
+                }),
+                stoppedBeforeStart,
+              ),
+            )
+            const info = yield* shell.create(
+              {
+                command: input.command,
+                cwd,
+                // The environment a command runs in is settled from the requested working directory, before
+                // hooks run. A hook may move the directory; today that cannot change the environment.
+                environment: target.environment,
+                timeout,
+                shell: yield* compatibleShell,
+                // The call in the transcript that started the command, so clients can tell whose it is.
+                metadata: {
+                  sessionID: context.sessionID,
+                  callID: (yield* CodeModeTool.Parent) ?? context.id,
+                  ...(background ? { background: true } : {}),
+                },
+                waited: timeoutBackgrounds,
+                toolCall: {
+                  sessionID: context.sessionID,
+                  assistantMessageID: context.messageID,
+                  callID: context.id,
+                },
+              },
+              (invocation) =>
+                Effect.gen(function* () {
+                  invocation.env.AGENT = "1"
+                  invocation.env.OPENCODE = "1"
+                  invocation.env.AI_AGENT ||= "opencode"
+                  invocation.env.OPENCODE_SESSION_ID = context.sessionID
+                  // Asking for permission can take a while; a stop then ends the call before any command starts.
+                  finalTimeout.value = yield* restore(
+                    Effect.raceFirst(prepare(invocation, context, { cwd, target }), stoppedBeforeStart),
+                  )
+                  // A direct foreground timeout moves the command to the background instead of stopping it.
+                  if (timeoutBackgrounds) invocation.timeout = 0
+                }),
+            )
+            yield* context.progress({ shellID: info.id })
+            const started =
+              context.automation === undefined
+                ? yield* startJob(jobs, shell, {
+                    sessionID: context.sessionID,
+                    info,
+                    timeout: () => finalTimeout.value,
+                  })
+                : undefined
+            running.set(info.id, { info, stopped, listener, started, timeout: finalTimeout })
+            data = {
+              shellID: info.id,
+              command: input.command,
+              timeout: finalTimeout.value,
+              background,
+              automation: context.automation !== undefined,
+              timeoutBackgrounds,
+            }
+            return data
+          }).pipe(Effect.onError(() => (listener ? Fiber.interrupt(listener) : Effect.void)))
+        }),
+      ).pipe(
+        Effect.annotateSpans({
+          "gen_ai.tool.call.id": context.id,
+          ...(background ? { "opencode.shell.background": true } : {}),
+        }),
+        Effect.mapError(toolFailure(`Unable to execute command: ${input.command}`)),
+        Effect.onExit((exit) => (data === undefined || Exit.isSuccess(exit) ? Effect.void : cancel(data))),
+      )
+    }
+
+    // Settles the call: in the process that started it through its job, or after a resume by its shell ID.
+    const wait = (data: Data, context: Tool.Context) =>
+      Effect.gen(function* () {
+        const entry = running.get(data.shellID)
+        const timeout = entry?.timeout ?? { value: data.timeout }
+        const output = yield* (entry === undefined ? reconnect(data) : settle(data, entry, context, timeout)).pipe(
+          Effect.ensuring(release(data.shellID)),
+        )
+        return toolResult(output, timeout.value)
+      }).pipe(
+        // Shell spans, including the job that waits for a backgrounded command, name the call that started them.
+        Effect.annotateSpans({
+          "gen_ai.tool.call.id": context.id,
+          ...(data.background ? { "opencode.shell.background": true } : {}),
+        }),
+        Effect.mapError(toolFailure(`Unable to execute command: ${data.command}`)),
+      )
+
+    const settle = (
+      data: Data,
+      entry: NonNullable<ReturnType<typeof running.get>>,
+      context: Tool.Context,
+      finalTimeout: { value: number },
+    ) =>
+      Effect.uninterruptibleMask((restore) =>
+        Effect.gen(function* () {
+          const { info, stopped, started } = entry
+          if (started === undefined) {
+            const output = yield* restore(finished(shell, info))
+            if (output.timeout)
+              return yield* new ToolFailure({ message: resultMessages(output, finalTimeout.value).join("\n\n") })
+            return output
+          }
+          const { job, settled } = started
+          // Stopped while the command was starting: stop it now.
+          if (yield* Deferred.isDone(stopped)) return yield* cancelled(info, job.id)
+
+          if (data.background) {
+            yield* jobs.background(job.id)
+            yield* notifyWhenDone(context.sessionID, job.id, info.id, info.command, settled)
+            return backgroundResult(info, yield* Clock.currentTimeMillis)
+          }
+
+          const waiting = jobs.block({ id: job.id, sessionID: context.sessionID })
+          const blocked =
+            data.timeoutBackgrounds && finalTimeout.value > 0
+              ? waiting.pipe(
+                  Effect.timeoutOption(finalTimeout.value),
+                  Effect.flatMap((result) =>
+                    Option.isSome(result)
+                      ? Effect.succeed(result.value)
+                      : jobs
+                          .background(job.id)
+                          .pipe(
+                            Effect.map((info) =>
+                              info ? { type: "backgrounded" as const, info, timedOut: true } : undefined,
+                            ),
+                          ),
+                  ),
+                )
+              : waiting
+          // A user's stop arrives through `cancel`. Any other interrupt reaches the call's `cancel` phase.
+          const outcome = yield* restore(
+            Effect.raceFirst(
+              blocked.pipe(Effect.map((result) => ({ type: "settled" as const, result }))),
+              Deferred.await(stopped).pipe(Effect.as({ type: "cancelled" as const })),
+            ),
+          )
+          if (outcome.type === "cancelled") return yield* cancelled(info, job.id)
+          const result = outcome.result
+          if (result?.type === "backgrounded") {
+            yield* shell.timeout(info.id, 0)
+            const elapsed = "timedOut" in result ? finalTimeout.value : undefined
+            finalTimeout.value = 0
+            yield* notifyWhenDone(context.sessionID, job.id, info.id, info.command, settled)
+            return backgroundResult(info, yield* Clock.currentTimeMillis, elapsed)
+          }
+          if (result?.info.status === "error")
+            return yield* Effect.fail(new Error(result.info.error ?? "Command failed"))
+          if (result?.info.status === "cancelled") return yield* Effect.fail(new Error("Command cancelled"))
+
+          return yield* Deferred.await(settled)
+        }),
+      )
+
+    // After a resume in another process: the command is found by its shell ID, still running or already exited.
+    const reconnect = Effect.fnUntraced(function* (data: Data) {
+      const id = data.shellID
+      if (!Schema.is(ID)(id))
+        return yield* new ToolFailure({ message: `The durable shell call has an invalid shell ID: ${id}` })
+      const info = yield* shell.get(id).pipe(
+        Effect.catchTag("Shell.NotFoundError", () =>
+          Effect.fail(
+            new ToolFailure({
+              message: `Shell command ${id} is no longer available. It may have been lost with the process daemon that ran it.`,
+            }),
+          ),
+        ),
+      )
+      return yield* finished(shell, info).pipe(
+        Effect.catchTag("Shell.NotFoundError", () =>
+          Effect.fail(new ToolFailure({ message: `Shell command ${id} ended and its output is no longer available.` })),
+        ),
+      )
+    })
+
+    // A real interrupt stops the command, unless the server is handing its daemon over: then the command and its job
+    // keep running, and the next server takes the call over and moves the command to the background. An
+    // automation's command has no job to hand over.
+    const cancel = (data: Data) =>
+      Effect.gen(function* () {
+        yield* release(data.shellID)
+        if (!Schema.is(ID)(data.shellID)) return
+        if (data.automation) return yield* shell.stop(data.shellID, "killed").pipe(Effect.ignore)
+        if (shell.handoffPrepared()) return
+        // The job is the shell's ID. Without it here, as after a resume in another process, stop the shell itself.
+        const job = yield* jobs.cancel(data.shellID).pipe(Effect.orElseSucceed(() => undefined))
+        if (job === undefined) yield* shell.stop(data.shellID, "killed").pipe(Effect.ignore)
+      })
+
+    // The JSON a durable call saves; a resumed one is checked before it is trusted.
+    const decodeData = Schema.decodeUnknownOption(DurableData)
+    const execute = Tool.durable<Data, typeof Input.Type | typeof CodeModeInput.Type, typeof StructuredOutput>({
+      start,
+      wait: (data, context) =>
+        Option.match(decodeData(data), {
+          onNone: () => Effect.fail(new Tool.Error({ message: "The durable shell call has no shell ID." })),
+          onSome: (data) => wait(data, context),
+        }),
+      cancel: (data) =>
+        Option.match(decodeData(data), {
+          onNone: () => Effect.void,
+          onSome: cancel,
+        }),
+    })
+
     // The descriptions name the selected shell, so they're rebuilt whenever it changes.
     const bus = yield* Bus.Service
     yield* bus.subscribe(ShellSelect.Event.Updated).pipe(
@@ -452,172 +740,7 @@ export const Plugin = {
           description: description(shellName),
           input: Input,
           output: StructuredOutput,
-          execute: (input, context) => {
-            // Code Mode input has no timeout or background parameter.
-            const background = "background" in input && input.background === true
-            // A background command's timeout stops it. A Code Mode command has no timeout and runs until it exits: only
-            // the script's own timeout moves the script, with the command, to the background. An automation's has no one
-            // to move it to, so it runs until it exits or the automation's time limit stops the program.
-            const stops = background || context.codemode === true
-            // A direct call's foreground timeout of 0 falls back to the default, so it can't block until the command exits.
-            const requested = "timeout" in input ? input.timeout : undefined
-            const timeout = stops ? (requested ?? 0) : requested || DEFAULT_TIMEOUT_MS
-            let finalTimeout = timeout
-            // Uninterruptible from spawning to blocking, so an interrupt cannot orphan a started command.
-            return Effect.uninterruptibleMask((restore) =>
-              Effect.gen(function* () {
-                // Listens for the user's stop for the whole call, starting before the command does, so a stop always
-                // reaches this tool through `cancel` instead of interrupting it, even while the command starts.
-                const stopped = yield* Deferred.make<void>()
-                const listener = context.cancel
-                  ? yield* context.cancel.pipe(
-                      Effect.andThen(Deferred.succeed(stopped, undefined)),
-                      Effect.interruptible,
-                      Effect.forkChild({ startImmediately: true }),
-                    )
-                  : undefined
-                // Raced against the slow work that precedes the command, so a stop then ends the call at once.
-                const stoppedBeforeStart = Deferred.await(stopped).pipe(
-                  Effect.andThen(
-                    Effect.fail(new ToolFailure({ message: "Command interrupted by the user before it started." })),
-                  ),
-                )
-                // An automation's code has nobody to hear how a backgrounded command ends. There a timeout stops the
-                // command and fails the call, and the command gets no job the session could move to the background or
-                // be told about.
-                const timeoutBackgrounds = !stops && context.automation === undefined
-                return yield* Effect.gen(function* () {
-                  const workingDirectory = yield* currentWorkingDirectory
-                  // The same default `Shell.create` gives the hooks, so `prepare` can tell whether one moved it.
-                  const cwd = input.workdir ?? workingDirectory.absolute
-                  const target = yield* restore(
-                    Effect.raceFirst(
-                      access.resolve({
-                        path: cwd,
-                        base: input.workdir === undefined ? workingDirectory : undefined,
-                        kind: "directory",
-                      }),
-                      stoppedBeforeStart,
-                    ),
-                  )
-                  const info = yield* shell.create(
-                    {
-                      command: input.command,
-                      cwd,
-                      // The environment a command runs in is settled from the requested working directory, before
-                      // hooks run. A hook may move the directory; today that cannot change the environment.
-                      environment: target.environment,
-                      timeout,
-                      shell: yield* compatibleShell,
-                      // The call in the transcript that started the command, so clients can tell whose it is.
-                      metadata: {
-                        sessionID: context.sessionID,
-                        callID: (yield* CodeModeTool.Parent) ?? context.id,
-                        ...(background ? { background: true } : {}),
-                      },
-                      waited: timeoutBackgrounds,
-                      toolCall: {
-                        sessionID: context.sessionID,
-                        assistantMessageID: context.messageID,
-                        callID: context.id,
-                      },
-                    },
-                    (invocation) =>
-                      Effect.gen(function* () {
-                        invocation.env.AGENT = "1"
-                        invocation.env.OPENCODE = "1"
-                        invocation.env.AI_AGENT ||= "opencode"
-                        invocation.env.OPENCODE_SESSION_ID = context.sessionID
-                        // Asking for permission can take a while; a stop then ends the call before any command starts.
-                        finalTimeout = yield* restore(
-                          Effect.raceFirst(prepare(invocation, context, { cwd, target }), stoppedBeforeStart),
-                        )
-                        // A direct foreground timeout moves the command to the background instead of stopping it.
-                        if (timeoutBackgrounds) invocation.timeout = 0
-                      }),
-                  )
-                  yield* context.progress({ shellID: info.id })
-
-                  if (context.automation) {
-                    const output = yield* restore(finished(shell, info)).pipe(
-                      Effect.onInterrupt(() => shell.stop(info.id, "killed").pipe(Effect.ignore)),
-                    )
-                    if (output.timeout)
-                      return yield* new ToolFailure({ message: resultMessages(output, finalTimeout).join("\n\n") })
-                    return output
-                  }
-
-                  const { job, settled } = yield* startJob(jobs, shell, {
-                    sessionID: context.sessionID,
-                    info,
-                    timeout: () => finalTimeout,
-                  })
-                  // Stopped while the command was starting: stop it now.
-                  if (yield* Deferred.isDone(stopped)) return yield* cancelled(info, job.id)
-
-                  if (background) {
-                    yield* jobs.background(job.id)
-                    yield* notifyWhenDone(context.sessionID, job.id, info.id, info.command, settled)
-                    return backgroundResult(info, yield* Clock.currentTimeMillis)
-                  }
-
-                  const waiting = jobs.block({ id: job.id, sessionID: context.sessionID })
-                  const blocked =
-                    timeoutBackgrounds && finalTimeout > 0
-                      ? waiting.pipe(
-                          Effect.timeoutOption(finalTimeout),
-                          Effect.flatMap((result) =>
-                            Option.isSome(result)
-                              ? Effect.succeed(result.value)
-                              : jobs
-                                  .background(job.id)
-                                  .pipe(
-                                    Effect.map((info) =>
-                                      info ? { type: "backgrounded" as const, info, timedOut: true } : undefined,
-                                    ),
-                                  ),
-                          ),
-                        )
-                      : waiting
-                  // A user's stop arrives through `cancel`. Any interrupt stops the command too, unless the server is
-                  // handing its daemon over: then the command and its job keep running, and the next server takes the
-                  // call over and moves the command to the background.
-                  const outcome = yield* restore(
-                    Effect.raceFirst(
-                      blocked.pipe(Effect.map((result) => ({ type: "settled" as const, result }))),
-                      Deferred.await(stopped).pipe(Effect.as({ type: "cancelled" as const })),
-                    ),
-                  ).pipe(
-                    Effect.onInterrupt(() =>
-                      shell.handoffPrepared() ? Effect.void : jobs.cancel(job.id).pipe(Effect.ignore),
-                    ),
-                  )
-                  if (outcome.type === "cancelled") return yield* cancelled(info, job.id)
-                  const result = outcome.result
-                  if (result?.type === "backgrounded") {
-                    yield* shell.timeout(info.id, 0)
-                    const elapsed = "timedOut" in result ? finalTimeout : undefined
-                    finalTimeout = 0
-                    yield* notifyWhenDone(context.sessionID, job.id, info.id, info.command, settled)
-                    return backgroundResult(info, yield* Clock.currentTimeMillis, elapsed)
-                  }
-                  if (result?.info.status === "error")
-                    return yield* Effect.fail(new Error(result.info.error ?? "Command failed"))
-                  if (result?.info.status === "cancelled") return yield* Effect.fail(new Error("Command cancelled"))
-
-                  return yield* Deferred.await(settled)
-                }).pipe(Effect.ensuring(listener ? Fiber.interrupt(listener) : Effect.void))
-              }),
-            ).pipe(
-              // Shell spans, including the job that waits for a backgrounded command, name the call that started them.
-              Effect.annotateSpans({
-                "gen_ai.tool.call.id": context.id,
-                ...(background ? { "opencode.shell.background": true } : {}),
-              }),
-              Effect.map((output) => toolResult(output, finalTimeout)),
-              Effect.mapError(toolFailure(`Unable to execute command: ${input.command}`)),
-            )
-          },
+          execute,
         })
       })
       .pipe(Effect.orDie)
