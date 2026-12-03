@@ -2,12 +2,12 @@
   "generated_at": "2026-12-03",
   "upstream_repo": "anomalyco/opencode",
   "upstream_reference_base": "f6e0c2d0833ffe772035f221fed923e1cd5fb408",
-  "upstream_head": "1a8580d778bd8ebadd12a66ee0c36790b87ebadb",
+  "upstream_head": "673594b7c2f7759916e03995fc6caf5ed77fc451",
   "upstream_pre_window_base": "3751be8138ebcf33343eb3f3d011b32fc814103c",
   "rune_desktop_repo": "anomalyco/opencode-rune",
-  "rune_desktop_head": "61ed2fb0e0",
-  "post_1114_commit_count": 1145,
-  "post_1114_in_ledger": 410,
+  "rune_desktop_head": "fb81fe25c9",
+  "post_1114_commit_count": 1146,
+  "post_1114_in_ledger": 411,
   "post_1114_skipped": 735,
   "post_1114_skipped_breakdown": {
     "test-only": 49,
@@ -18,9 +18,9 @@
     "server-core-ai-codemode-internal": 451
   },
   "pre_1114_carryover_rows": 15,
-  "total_ledger_rows": 431,
+  "total_ledger_rows": 432,
   "status_counts": {
-    "have it": 317,
+    "have it": 318,
     "not applicable": 112,
     "differs on purpose": 1,
     "partly": 1,
@@ -11150,6 +11150,38 @@
       "depends_on": "none",
       "risks": "none",
       "workstream": "N/A"
+    },
+    {
+      "id": "UP-411",
+      "window": "post-1120",
+      "pr": 67733,
+      "sha": "673594b7c2",
+      "title": "feat(desktop): edit the pairing address in the Pair a device dialog",
+      "merged": "2026-12-03",
+      "packages": [
+        "gui-plugins"
+      ],
+      "main_files": [
+        "packages/gui-plugins/src/pairing/index.ts",
+        "packages/gui-plugins/src/pairing/machine.ts",
+        "packages/gui-plugins/src/pairing/page.tsx",
+        "packages/gui-plugins/src/pairing/remote.ts",
+        "packages/gui-plugins/src/pairing/renderer.tsx",
+        "packages/gui-plugins/src/pairing/i18n/en.ts"
+      ],
+      "summary": "Lets users edit and persist a custom HTTPS pairing address (such as Tailscale Serve) in the Pair a device dialog, fetching pairing codes directly without touching remote access, and offers Use an address when remote access fails.",
+      "size": "M",
+      "status": "have it",
+      "rune_files": [
+        "plugins/pairing/plugin.toml",
+        "plugins/pairing/machine.js",
+        "plugins/pairing/init.js",
+        "plugins/pairing/locales/en.json"
+      ],
+      "status_evidence": "PR #2258 (dev fb81fe25c9) adds the global address store, machine.js address state / address.saved / fetchAddressCode, parseAddress HTTPS validation, inline address editor in ready and failed dialog states, and English locale strings.",
+      "depends_on": "none",
+      "risks": "none",
+      "workstream": "UPSTREAM"
     }
   ],
   "browser_security_review": {
