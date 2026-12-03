@@ -126,6 +126,9 @@ function ComposerModelControl(props: {
     }
   }
 
+  const name = () =>
+    `${[props.label.provider && `${props.label.provider} /`, props.label.model, badge()?.label].filter(Boolean).join(" ")}: ${props.title}`
+
   const open = (detail: number) => {
     if (!props.paid) return props.onUnpaidClick()
     // A pointer open keeps focus in the composer, so the dialog returns it to the caret. A keyboard open
@@ -230,6 +233,7 @@ function ComposerModelControl(props: {
               class="min-w-0 max-w-[60cqw] justify-start ![font-weight:440]"
               classList={{ "animate-in fade-in": shouldAnimate() }}
               style={{ height: "28px" }}
+              aria-label={name()}
               aria-busy={pending() || undefined}
               onMouseDown={(event: MouseEvent) => event.preventDefault()}
               onClick={(event: MouseEvent) =>
@@ -258,6 +262,7 @@ function ComposerModelControl(props: {
                 classList={{ "animate-in fade-in": shouldAnimate() }}
                 data-action="composer-model"
                 data-control-type="drawer"
+                aria-label={name()}
               >
                 {content()}
               </Button>
