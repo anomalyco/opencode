@@ -722,6 +722,26 @@ fn start_actor(
     }
 }
 
+/// Variables that identify the terminal emulator the daemon was started from.
+fn is_terminal_identity(key: &str) -> bool {
+    // VS Code's git askpass variables (`VSCODE_GIT_*`) are kept: the inherited `GIT_ASKPASS`
+    // needs them, so only its shell-integration markers are removed.
+    const NAMES: [&str; 8] = [
+        "TERM_PROGRAM",
+        "TERM_PROGRAM_VERSION",
+        "LC_TERMINAL",
+        "LC_TERMINAL_VERSION",
+        "WT_SESSION",
+        "VSCODE_INJECTION",
+        "VSCODE_SHELL_INTEGRATION",
+        "VSCODE_NONCE",
+    ];
+    const PREFIXES: [&str; 6] = [
+        "WARP_", "ITERM_", "KITTY_", "KONSOLE_", "WEZTERM_", "GHOSTTY_",
+    ];
+    NAMES.contains(&key) || PREFIXES.iter().any(|prefix| key.starts_with(prefix))
+}
+
 impl TerminalHandle {
     fn spawn_pty(
         id: TerminalId,
@@ -743,16 +763,10 @@ impl TerminalHandle {
         command.args(request.args.iter());
         command.cwd(&request.cwd);
         // The daemon may have been started from another terminal; its identity must not leak
-        // into this PTY, or shell prompts emit that terminal's escape sequences.
+        // into this PTY, or shell prompts and TUIs emit that terminal's escape sequences.
         std::env::vars_os()
             .map(|(key, _)| key)
-            .filter(|key| {
-                key.to_str().is_some_and(|key| {
-                    key == "TERM_PROGRAM"
-                        || key == "TERM_PROGRAM_VERSION"
-                        || key.starts_with("WARP_")
-                })
-            })
+            .filter(|key| key.to_str().is_some_and(is_terminal_identity))
             .for_each(|key| command.env_remove(key));
         for (key, value) in &request.env {
             command.env(key, value);
