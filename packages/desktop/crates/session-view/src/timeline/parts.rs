@@ -140,8 +140,10 @@ pub fn user_bubble<S: TimelineHost>(s: &S, p: &Pal, session: &str, id: &str, bod
         );
     }
     let ink = if pending { p.muted } else { p.text };
-    // Mentions read as badges; a badge copies as its text.
-    let (shown, badges, links, paths) = crate::user_parts::bubble_badges(s, p, id, body);
+    // Mentions read as badges (copying as their text); plain http(s) URLs become clickable links
+    // (`packages/session-ui/src/message/message-content.tsx` `CurrentHighlightedText`,
+    // `packages/session-ui/src/components/message-part.css:195-213`).
+    let (shown, badges, spans, links, paths) = crate::user_parts::bubble_badges(s, p, id, body, ink);
     let highlights = if !pending { s.find_text_highlights(p, &format!("u-{id}")) } else { Vec::new() };
     // File and folder badges, and (when the prompt contains RTL text) the paths, calls, flags
     // and file names typed around them, each keep their own left-to-right order in the line.
@@ -156,6 +158,9 @@ pub fn user_bubble<S: TimelineHost>(s: &S, p: &Pal, session: &str, id: &str, bod
         Vec::new()
     };
     let mut words = text(shown.clone()).key(format!("text-{id}")).font(crate::style::bubble_font(p.dark)).color(ink).wrap_anywhere().pills(badges).text_highlights(highlights);
+    if !spans.is_empty() {
+        words = words.spans(spans);
+    }
     for r in paths.into_iter().chain(units) {
         words = words.isolate(r, rune::Direction::Ltr);
     }
@@ -163,19 +168,30 @@ pub fn user_bubble<S: TimelineHost>(s: &S, p: &Pal, session: &str, id: &str, bod
         for link in links {
             words = words.link(link);
         }
+        let msg_session = (!session.is_empty()).then(|| session.to_owned());
+        let msg_id = id.to_owned();
         words = words
             .on_link(|s: &mut S, link: &str, tx: &mut Tx| {
-                // A chip, not an address: a middle click on it does nothing.
-                if tx.button() == rune::PointerButton::Middle {
-                    return;
-                }
                 if let Some(sid) = crate::user_parts::session_of_link(link) {
-                    s.open_session(sid, tx);
+                    // A chip, not an address: a middle click on it does nothing.
+                    if tx.button() != rune::PointerButton::Middle {
+                        s.open_session(sid, tx);
+                    }
+                } else {
+                    tx.instant();
+                    s.open_link(link, tx);
                 }
             })
-            .on_link_secondary(|s: &mut S, link: &str, press, tx: &mut Tx| {
+            .on_link_secondary(move |s: &mut S, link: &str, press, tx: &mut Tx| {
                 if let Some(sid) = crate::user_parts::session_of_link(link) {
                     s.session_chip_menu(sid, press, tx);
+                } else if !s.reply_link_menu(link, press, tx) {
+                    let at = crate::images::menu::MenuAt {
+                        session: msg_session.clone().or_else(|| s.active_session_id().map(str::to_owned)),
+                        message: Some(msg_id.clone()),
+                        image: None,
+                    };
+                    s.context_menu(at, press, tx);
                 }
             });
     }

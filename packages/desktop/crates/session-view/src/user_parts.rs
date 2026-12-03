@@ -8,7 +8,7 @@ pub use opencode_kit::mention::{
     session_of_link, session_of_raw_link, session_raw_link, short_session_id,
 };
 use opencode_kit::model::{FileComment, PromptComment, Quote};
-use rune::{Color, El, Icon, PillStyle, TextStyle, Tx, col, el, icon, row, text};
+use rune::{Color, El, Icon, LinkPaint, PillStyle, Span, TextStyle, Tx, col, el, icon, row, text};
 
 use crate::TimelineHost;
 use crate::focus::FocusExt as _;
@@ -89,24 +89,48 @@ pub fn session_tip(id: &str, title: Option<&str>) -> String {
     }
 }
 
-pub type BubbleBadges = (String, Vec<(Range<usize>, PillStyle)>, Vec<rune::Link>, Vec<Range<usize>>);
+pub type BubbleBadges = (
+    String,
+    Vec<(Range<usize>, PillStyle)>,
+    Vec<Span>,
+    Vec<rune::Link>,
+    Vec<Range<usize>>,
+);
 
-/// Message `id`'s bubble text and its mention badges: pills styled by kind, a session's with
-/// its icon, and a link per session badge (opening it when the host can). A badge keeps its own
-/// order in the line around it: a file's or folder's reads left to right as a path does, any
-/// other's the way its own name does.
-pub fn bubble_badges<S: TimelineHost>(s: &S, p: &Pal, id: &str, body: &str) -> BubbleBadges {
+/// Message `id`'s bubble text, mention badges, and linkified plain URLs: pills styled by kind (a
+/// session's with its icon), 40%-opacity underline spans for plain http(s) URLs outside mention
+/// badges, pressable links in text order (session badges when the host can open them, plus plain
+/// URLs matching `packages/session-ui/src/message/message-content.tsx` `CurrentHighlightedText`
+/// and `packages/session-ui/src/components/message-part.css:195-213`), and LTR path ranges.
+pub fn bubble_badges<S: TimelineHost>(s: &S, p: &Pal, id: &str, body: &str, ink: Color) -> BubbleBadges {
     let title = |sid: &str| s.session_ref(sid).map(|r| r.title).filter(|t| !t.trim().is_empty()).or_else(|| s.session_title(sid));
     let (text, marks) = bubble_marks(body, &mention::user_mentions(id), title);
-    let links = marks
+    let mut links: Vec<(usize, rune::Link)> = marks
         .iter()
         .filter(|_| s.can_open_session())
         .filter_map(|m| {
             let sid = m.session.as_deref()?;
             let link = rune::Link::new(m.range.clone(), session_link(sid)).role("button").help(session_tip(sid, m.title.as_deref()));
-            Some(link)
+            Some((m.range.start, link))
         })
         .collect();
+    let mut spans = Vec::new();
+    for r in crate::tools::plain::urls(&text) {
+        if marks.iter().any(|m| m.range.start < r.end && r.start < m.range.end) {
+            continue;
+        }
+        let url = &text[r.clone()];
+        let tip = S::reply_link_help(url).unwrap_or_else(|| url.to_owned());
+        spans.push(Span::new(r.start, r.end).underline(ink.alpha(0.4)));
+        links.push((
+            r.start,
+            rune::Link::new(r.clone(), url)
+                .hover(LinkPaint::new().underline(ink))
+                .help(tip),
+        ));
+    }
+    links.sort_by_key(|(start, _)| *start);
+    let links = links.into_iter().map(|(_, link)| link).collect();
     let paths = marks.iter().filter(|m| matches!(m.kind, MentionKind::File | MentionKind::Directory)).map(|m| m.range.clone()).collect();
     let pills = marks
         .into_iter()
@@ -115,7 +139,7 @@ pub fn bubble_badges<S: TimelineHost>(s: &S, p: &Pal, id: &str, body: &str) -> B
             (m.range, if m.session.is_some() { style.icon(&SESSION) } else { style })
         })
         .collect();
-    (text, pills, links, paths)
+    (text, pills, spans, links, paths)
 }
 
 // ---------------------------------------------------------------------------------------------

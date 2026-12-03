@@ -113,8 +113,66 @@ pub fn one_line_owned(s: String) -> String {
     one_line(&s)
 }
 
+/// Characters that terminate a bare URL in prose: whitespace, control characters, ASCII
+/// delimiters, CJK / fullwidth sentence punctuation and brackets, typographic quotes, guillemets,
+/// horizontal ellipsis, and em dash. Stops before CJK punctuation (e.g. `https://example.com。下一句`)
+/// while preserving non-ASCII IRI path characters (e.g. `https://zh.wikipedia.org/wiki/中文`).
+fn url_stop(c: char) -> bool {
+    c.is_whitespace()
+        || c.is_control()
+        || matches!(
+            c,
+            '<' | '>'
+                | '"'
+                | '\''
+                | '`'
+                | '\u{00AB}'
+                | '\u{00BB}'
+                | '\u{2014}'
+                | '\u{2018}'..='\u{201F}'
+                | '\u{2026}'
+                | '\u{2039}'
+                | '\u{203A}'
+                | '\u{3001}'
+                | '\u{3002}'
+                | '\u{3008}'..='\u{3011}'
+                | '\u{3014}'..='\u{301F}'
+                | '\u{FE50}'..='\u{FE6B}'
+                | '\u{FF01}'..='\u{FF0F}'
+                | '\u{FF1A}'..='\u{FF20}'
+                | '\u{FF3B}'..='\u{FF40}'
+                | '\u{FF5B}'..='\u{FF65}'
+        )
+}
+
+/// Strips trailing ASCII sentence punctuation and unmatched closing brackets from a scanned URL.
+fn trim_url_end(s: &str, scheme: usize) -> &str {
+    let mut url = s;
+    while url.len() > scheme {
+        let Some(last) = url.chars().next_back() else { break };
+        let drop = match last {
+            ',' | '.' | ';' | ':' | '!' | '?' => true,
+            ')' => {
+                let body = &url[scheme..];
+                body.bytes().filter(|&b| b == b')').count() > body.bytes().filter(|&b| b == b'(').count()
+            }
+            ']' => {
+                let body = &url[scheme..];
+                body.bytes().filter(|&b| b == b']').count() > body.bytes().filter(|&b| b == b'[').count()
+            }
+            _ => false,
+        };
+        if !drop {
+            break;
+        }
+        url = &url[..url.len() - last.len_utf8()];
+    }
+    url
+}
+
 /// The byte ranges of the http(s) URLs in `text`, without the sentence punctuation or closing
-/// brackets after them (Desktop's `linkSegments`).
+/// brackets after them (Desktop's `packages/session-ui/src/components/link-segments.ts`, extended
+/// to stop at CJK and fullwidth sentence punctuation).
 pub fn urls(text: &str) -> Vec<Range<usize>> {
     let mut out = Vec::new();
     let mut from = 0;
@@ -125,9 +183,10 @@ pub fn urls(text: &str) -> Vec<Range<usize>> {
             from = at + 4;
             continue;
         }
-        let end = tail.find(|c: char| c.is_whitespace() || "<>\"'`".contains(c)).unwrap_or(tail.len());
-        let url = tail[..end].trim_end_matches(|c: char| "),.;:!?]".contains(c));
-        if url.len() > scheme {
+        let end = tail.find(url_stop).unwrap_or(tail.len());
+        let url = trim_url_end(&tail[..end], scheme);
+        let rest = &url[scheme..];
+        if !rest.is_empty() && !matches!(rest.as_bytes()[0], b'/' | b'?' | b'#' | b':') {
             out.push(at..at + url.len());
         }
         from = at + end.max(scheme);
