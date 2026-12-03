@@ -55,6 +55,7 @@ import { EventStreamRejectedError, EventStreamTerminatedError, reopen } from "./
 import {
   ConnectError,
   NeedsAuthError,
+  ReplyLostError,
   RequestInterruptedError,
   SessionExpiredError,
   SkillMismatchError,
@@ -65,6 +66,7 @@ export {
   EventStreamRejectedError,
   EventStreamTerminatedError,
   NeedsAuthError,
+  ReplyLostError,
   RequestInterruptedError,
   SessionExpiredError,
   SkillMismatchError,
@@ -524,6 +526,8 @@ export const connect = Effect.fnUntraced(function* (options: ConnectOptions) {
       (error instanceof SdkHttpError && error.code === SdkErrorCode.ClientHttpAuthentication)
     )
       return new NeedsAuthError({ server, message: describe(error) })
+    // Our SDK patch fails a request whose response stream ended once nothing is left to resume it from.
+    if (error instanceof SdkError && error.code === SdkErrorCode.ResponseStreamEnded) return new ReplyLostError({ server })
     // Reconnecting after an expiry closes this client, aborting any other calls still in flight on it.
     if (session.reported && error instanceof SdkError && error.code === SdkErrorCode.ConnectionClosed)
       return new RequestInterruptedError({ server })
