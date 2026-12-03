@@ -2,12 +2,9 @@ export * as ShellCapture from "./capture.js"
 
 import path from "path"
 import { createWriteStream, type WriteStream } from "node:fs"
-import { type FileHandle, open, stat, unlink } from "node:fs/promises"
 import { Duration, Effect, Fiber, Latch, Result, Semaphore } from "effect"
 import type { Shell } from "@opencode/schema/shell"
-import type { Environment } from "../environment/index.js"
-import { Machine } from "../machine/index.js"
-import { Link } from "../machine/link.js"
+import { Environment } from "../environment/index.js"
 
 export const OUTPUT_FILE_PATTERN = /^sh_[0-9a-f]{12}.*\.out$/
 // Bounded per-command in-memory tail and remote flush chunk size (keeps remote builds O(1) RAM on workerd).
@@ -87,63 +84,8 @@ export const sweepRemoteOutputDir = (
     )
   }).pipe(Effect.timeoutOption(REMOTE_SWEEP_TIMEOUT), Effect.ignore, Effect.asVoid)
 
-export const localFileSize = (file: string) =>
-  Effect.promise(() =>
-    stat(file).then(
-      (s) => s.size,
-      () => 0,
-    ),
-  )
-
-export const removeLocalFile = (file: string) => Effect.promise(() => unlink(file).catch(() => {}))
-
-const readHandle = async (handle: FileHandle, start: number, count: number) => {
-  const buffer = Buffer.alloc(count)
-  let offset = 0
-  while (offset < count) {
-    const chunk = await handle.read(buffer, offset, count - offset, start + offset)
-    if (chunk.bytesRead === 0) break
-    offset += chunk.bytesRead
-  }
-  return buffer.subarray(0, offset)
-}
-
-const withLocalFile = <A>(file: string, fallback: () => A, use: (handle: FileHandle) => Promise<A>) =>
-  Effect.acquireUseRelease(
-    Effect.tryPromise(() => open(file, "r")),
-    (handle) => Effect.tryPromise(() => use(handle)),
-    (handle) => Effect.promise(() => handle.close().catch(() => {})),
-  ).pipe(Effect.orElseSucceed(fallback))
-
-export const readLocalRange = (file: string, start: number, length: number) =>
-  length <= 0
-    ? Effect.succeed(Buffer.alloc(0))
-    : withLocalFile(
-        file,
-        () => Buffer.alloc(0),
-        (handle) => readHandle(handle, start, length),
-      )
-
-export const sliceLocalRange = (file: string, start: number, length: number): Effect.Effect<OutputSlice> =>
-  withLocalFile<OutputSlice>(
-    file,
-    () => ({ bytes: Buffer.alloc(0), size: 0, unreadable: true }),
-    async (handle) => {
-      const info = await handle.stat()
-      const count = Math.max(0, Math.min(length, info.size - start))
-      if (count === 0) return { bytes: Buffer.alloc(0), size: info.size }
-      const bytes = await readHandle(handle, start, count)
-      return { bytes, size: Math.max(info.size, start + bytes.length) }
-    },
-  )
-
-const isTransientFileFailure = (error: Environment.NotFound | Environment.WrongKind | Environment.Failed) => {
-  if (error._tag !== "Environment.Failed") return false
-  const cause = error.cause
-  if (cause instanceof Machine.Unknown || cause instanceof Link.Closed) return true
-  if (cause instanceof Machine.NotSent) return cause.offline._tag === "Disconnected"
-  return false
-}
+const isTransientFileFailure = (error: Environment.NotFound | Environment.WrongKind | Environment.Failed) =>
+  error._tag === "Environment.Failed" && error.transient === true
 
 const describeFileError = (error: Environment.NotFound | Environment.WrongKind | Environment.Failed) => {
   if (error._tag === "Environment.NotFound") return "output file not found"
@@ -153,11 +95,12 @@ const describeFileError = (error: Environment.NotFound | Environment.WrongKind |
   return detail || "failed to read output file"
 }
 
-export const createRemoteFileStore = (options: {
-  readonly target: Environment.Interface
+export const createFileStore = (options: {
+  readonly files: Environment.Files
   readonly storagePath: string
-  readonly hasExited: () => boolean
-  readonly finalBytes: () => number | undefined
+  readonly retry?: boolean
+  readonly knownSize?: () => number | undefined
+  readonly hasExited?: () => boolean
   readonly newlines: () => number | undefined
   readonly writeError: () => string | undefined
 }): OutputStore => {
@@ -165,15 +108,23 @@ export const createRemoteFileStore = (options: {
   let lastSize = 0
   let readError: string | undefined
   const removedLatch = Latch.makeUnsafe()
+  const retry = options.retry === true
+  const retryable = (failure: Environment.NotFound | Environment.WrongKind | Environment.Failed) =>
+    retry && isTransientFileFailure(failure)
 
   const shouldRetry = () => {
-    const final = options.finalBytes()
-    return !removed && ((final !== undefined && final > 0) || (final === undefined && options.hasExited()))
+    if (!retry || removed) return false
+    const known = options.knownSize?.()
+    return (known !== undefined && known > 0) || (known === undefined && options.hasExited?.() === true)
   }
 
   const recordFailure = (failure: Environment.NotFound | Environment.WrongKind | Environment.Failed) => {
-    const final = options.finalBytes()
-    if (final === 0 || (final === undefined && options.hasExited() && failure._tag === "Environment.NotFound")) {
+    if (!retry) return
+    const known = options.knownSize?.()
+    if (
+      known === 0 ||
+      (known === undefined && options.hasExited?.() === true && failure._tag === "Environment.NotFound")
+    ) {
       readError = undefined
       return
     }
@@ -188,10 +139,8 @@ export const createRemoteFileStore = (options: {
       while (true) {
         const result = yield* Effect.result(op)
         if (Result.isSuccess(result)) return result
-        if (!shouldRetry() || !isTransientFileFailure(result.failure) || attempt >= REMOTE_READ_RETRY_DELAYS.length) {
-          return result
-        }
-        const delay = REMOTE_READ_RETRY_DELAYS[attempt++]!
+        const delay = REMOTE_READ_RETRY_DELAYS[attempt++]
+        if (!delay || !shouldRetry() || !retryable(result.failure)) return result
         yield* Effect.sleep(delay).pipe(Effect.raceFirst(removedLatch.await))
         if (removed) return result
       }
@@ -199,61 +148,62 @@ export const createRemoteFileStore = (options: {
 
   const slice = (start: number, length: number): Effect.Effect<OutputSlice> =>
     Effect.gen(function* () {
-      const final = options.finalBytes()
+      const known = options.knownSize?.()
       if (removed) return { bytes: Buffer.alloc(0), size: 0, unreadable: true }
-      if (final !== undefined && (final === 0 || start >= final || length <= 0)) {
-        return { bytes: Buffer.alloc(0), size: final }
+      if (known !== undefined && (known === 0 || start >= known || length <= 0)) {
+        return { bytes: Buffer.alloc(0), size: known }
       }
       const bounded = Math.max(
         0,
-        Math.min(MAX_REMOTE_READ_BYTES, final === undefined ? length : Math.min(length, final - start)),
+        Math.min(MAX_REMOTE_READ_BYTES, known === undefined ? length : Math.min(length, known - start)),
       )
-      const result = yield* runRead(options.target.files.read(options.storagePath, { offset: start, length: bounded }))
+      const result = yield* runRead(options.files.read(options.storagePath, { offset: start, length: bounded }))
       if (Result.isSuccess(result)) {
         readError = undefined
-        const bytes = Buffer.from(result.success.bytes)
+        const bytes = Buffer.from(
+          result.success.bytes.buffer,
+          result.success.bytes.byteOffset,
+          result.success.bytes.byteLength,
+        )
         const actual =
           bytes.length === 0 ? result.success.info.size : Math.max(result.success.info.size, start + bytes.length)
-        const size = final === undefined ? actual : Math.min(final, actual)
+        const size = retry ? (known === undefined ? actual : Math.min(known, actual)) : (known ?? actual)
         lastSize = size
         return { bytes, size }
       }
       recordFailure(result.failure)
-      if (!isTransientFileFailure(result.failure)) {
-        lastSize = 0
-        return { bytes: Buffer.alloc(0), size: final ?? 0, unreadable: true }
-      }
-      return { bytes: Buffer.alloc(0), size: final ?? lastSize, unreadable: true }
+      if (!retryable(result.failure)) lastSize = 0
+      return { bytes: Buffer.alloc(0), size: known ?? lastSize, unreadable: true }
     })
 
   return {
-    knownSize: () => options.finalBytes(),
+    knownSize: options.knownSize,
     size: () =>
       Effect.gen(function* () {
-        const final = options.finalBytes()
-        if (final !== undefined) return final
+        const known = options.knownSize?.()
+        if (known !== undefined) return known
         if (removed) return 0
-        const result = yield* runRead(options.target.files.stat(options.storagePath))
+        const result = yield* runRead(options.files.stat(options.storagePath))
         if (Result.isSuccess(result)) {
           readError = undefined
           lastSize = result.success.size
           return result.success.size
         }
         recordFailure(result.failure)
-        if (!isTransientFileFailure(result.failure)) lastSize = 0
+        if (!retryable(result.failure)) lastSize = 0
         return lastSize
       }),
     read: (start: number, length: number) =>
       length <= 0 ? Effect.succeed(Buffer.alloc(0)) : slice(start, length).pipe(Effect.map((res) => res.bytes)),
     slice,
-    newlines: () => options.newlines(),
-    error: () => options.writeError() ?? (options.finalBytes() === 0 ? undefined : readError),
+    newlines: options.newlines,
+    error: () => options.writeError() ?? (options.knownSize?.() === 0 ? undefined : readError),
     ensureFile: () => Effect.void,
     removeFile: () =>
       Effect.gen(function* () {
         removed = true
         yield* removedLatch.open
-        yield* options.target.files.remove(options.storagePath).pipe(Effect.ignore)
+        yield* options.files.remove(options.storagePath).pipe(Effect.ignore)
       }),
   }
 }
@@ -320,22 +270,16 @@ export const createCapture = Effect.fnUntraced(function* (
         stream.off("close", done)
       })
     })
-    return {
+    const store = createFileStore({
+      files: Environment.localFiles,
+      storagePath,
+      retry: false,
       knownSize: () => (outputError === undefined ? size : undefined),
-      size: () => (outputError === undefined ? Effect.succeed(size) : localFileSize(storagePath)),
       newlines: () => (outputError === undefined ? newlines : undefined),
-      error: () => outputError,
-      read: (start: number, length: number) => readLocalRange(storagePath, start, length),
-      slice: (start: number, length: number): Effect.Effect<OutputSlice> =>
-        outputError !== undefined
-          ? sliceLocalRange(storagePath, start, length)
-          : start >= size
-            ? Effect.succeed({ bytes: Buffer.alloc(0), size })
-            : sliceLocalRange(storagePath, start, Math.max(0, Math.min(length, size - start))).pipe(
-                Effect.map((res) => (res.unreadable ? { ...res, size } : { bytes: res.bytes, size })),
-              ),
-      ensureFile: () => Effect.void,
-      removeFile: () => removeLocalFile(storagePath),
+      writeError: () => outputError,
+    })
+    return {
+      ...store,
       write: (chunk: Uint8Array) =>
         Effect.sync(() => {
           if (outputError !== undefined) return

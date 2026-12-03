@@ -82,7 +82,14 @@ export const lazy = (acquire: Effect.Effect<Driver, unknown, Scope.Scope>, confi
   const withFiles = <A, E>(path: string, use: (files: Files) => Effect.Effect<A, E>): Effect.Effect<A, E | Failed> =>
     Effect.scoped(
       acquire.pipe(
-        Effect.mapError((cause) => new Failed({ path, cause })),
+        Effect.mapError(
+          (cause) =>
+            new Failed({
+              path,
+              cause,
+              ...(isTransientAcquireCause(cause) ? { transient: true } : {}),
+            }),
+        ),
         Effect.flatMap((driver) => use(makeFiles(driver))),
       ),
     )
@@ -98,3 +105,6 @@ export const lazy = (acquire: Effect.Effect<Driver, unknown, Scope.Scope>, confi
   }
   return { spawner, spawnToFile, overrides, options: config.options }
 }
+
+const isTransientAcquireCause = (cause: unknown) =>
+  cause !== null && typeof cause === "object" && "_tag" in cause && cause._tag === "Link.Closed"

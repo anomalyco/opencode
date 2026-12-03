@@ -13,8 +13,10 @@ import {
   Latch,
   Layer,
   Option,
+  type PlatformError,
   Schema,
   Schedule,
+  type Scope,
   Stream,
 } from "effect"
 import { ChildProcess } from "effect/process"
@@ -571,15 +573,13 @@ export const daemonNode = makeGlobalNode({
         return {
           pid: info.pid,
           startedAt: info.startedAt,
-          output: {
-            size: () => ShellCapture.localFileSize(info.outputPath),
-            read: (start, length) => ShellCapture.readLocalRange(info.outputPath, start, length),
-            slice: (start, length) => ShellCapture.sliceLocalRange(info.outputPath, start, length),
+          output: ShellCapture.createFileStore({
+            files: Environment.localFiles,
+            storagePath: info.outputPath,
+            retry: false,
             newlines: () => lines,
-            error: () => err,
-            ensureFile: () => Effect.void,
-            removeFile: () => ShellCapture.removeLocalFile(info.outputPath),
-          },
+            writeError: () => err,
+          }),
           store: (metadata) => pty.setPipeMetadata(info.id, metadata),
           wait: () =>
             pty.waitPipe(info.id).pipe(
@@ -979,137 +979,40 @@ const layer = () =>
     }),
   )
 
-// Spawns a process through an Environment's spawner and adapts it to CommandProcess. The managing fiber holds
-// the spawn scope open until the process exits or is removed, and lives in the Location's FiberSet.
-const spawnProcess = Effect.fnUntraced(function* (
+type StartedCommand = {
+  readonly pid: number
+  readonly output: ShellCapture.OutputStore
+  readonly exit: Effect.Effect<{ readonly exitCode?: number; readonly signal?: string }, PlatformError.PlatformError>
+  readonly afterExit?: Effect.Effect<void>
+  readonly kill: (options?: ChildProcess.KillOptions) => Effect.Effect<void, unknown>
+  readonly onRemove?: Effect.Effect<void>
+}
+
+// Holds the spawn scope open inside the Location's FiberSet until the process exits or is removed.
+const manageCommandProcess = (
   runFork: <A, E>(effect: Effect.Effect<A, E>) => Fiber.Fiber<A, E>,
-  input: RunCreateInput & { readonly target: Environment.Interface },
-  onFirstRemoteSpill: (target: Environment.Interface, storagePath: string) => void,
-) {
-  return yield* Effect.uninterruptibleMask((restore) =>
+  startedAt: number,
+  start: (hasExited: () => boolean) => Effect.Effect<StartedCommand, AppProcess.AppProcessError, Scope.Scope>,
+) =>
+  Effect.uninterruptibleMask((restore) =>
     Effect.gen(function* () {
       const ready = Deferred.makeUnsafe<CommandProcess, AppProcess.AppProcessError>()
       const release = Deferred.makeUnsafe<void>()
+      let exited = false
+      const hasExited = () => exited
       const manager = runFork(
         Effect.scoped(
           Effect.gen(function* () {
-            const fileBacked =
-              !input.target.local && input.target.spawnToFile
-                ? yield* input.target
-                    .spawnToFile({
-                      command: input.info.shell,
-                      args: input.args,
-                      cwd: input.info.cwd,
-                      env: input.env,
-                      outputFile: input.outputPath,
-                      forceKillAfter: STOP_GRACE,
-                    })
-                    .pipe(
-                      Effect.mapError(
-                        (cause) => new AppProcess.AppProcessError({ command: input.info.command, cause }),
-                      ),
-                    )
-                : undefined
-
-            if (fileBacked) {
-              onFirstRemoteSpill(input.target, input.outputPath)
-              let exited = false
-              let finalBytes: number | undefined
-              let finalLines: number | undefined
-              let finalError: string | undefined
-              const store = ShellCapture.createRemoteFileStore({
-                target: input.target,
-                storagePath: input.outputPath,
-                hasExited: () => exited,
-                finalBytes: () => finalBytes,
-                newlines: () => finalLines,
-                writeError: () => finalError,
-              })
-              yield* Deferred.succeed(ready, {
-                pid: fileBacked.pid,
-                startedAt: input.info.time.started,
-                output: store,
-                hasExited: () => exited,
-                wait: () =>
-                  Effect.gen(function* () {
-                    const outcome = yield* fileBacked.exit.pipe(
-                      Effect.tap((exit) =>
-                        Effect.sync(() => {
-                          finalBytes = exit.bytes
-                          finalLines = exit.lines
-                          finalError = exit.outputError
-                        }),
-                      ),
-                      Effect.map((exit) => ({
-                        exitCode: exit.code ?? undefined,
-                        signal: exit.signal,
-                        killed: undefined,
-                      })),
-                      Effect.catch((error) => {
-                        const cause = error.cause
-                        const killed = cause instanceof Error ? cause.message : String(cause)
-                        return Effect.succeed({ exitCode: undefined, signal: undefined, killed })
-                      }),
-                    )
-                    exited = true
-                    const exitedAt = Date.now()
-                    yield* Deferred.succeed(release, undefined)
-                    return { ...outcome, exitedAt }
-                  }),
-                signal: (signal) =>
-                  Effect.sync(() => void runFork(fileBacked.kill({ killSignal: signal }).pipe(Effect.ignore))),
-                remove: () =>
-                  Effect.gen(function* () {
-                    if (!exited) runFork(fileBacked.kill({ forceKillAfter: STOP_GRACE }).pipe(Effect.ignore))
-                    yield* Deferred.succeed(release, undefined)
-                  }),
-              })
-              yield* Deferred.await(release)
-              return
-            }
-
-            const handle = yield* input.target.spawner
-              .spawn(
-                ChildProcess.make(input.info.shell, input.args, {
-                  cwd: input.info.cwd,
-                  env: input.env,
-                  // Local invocations already include the base host/session env (with hook removals applied);
-                  // remote environments carry only overlay variables and extend the target's own env.
-                  extendEnv: !input.target.local,
-                  stdin: "ignore",
-                  detached: process.platform !== "win32",
-                  forceKillAfter: STOP_GRACE,
-                }),
-              )
-              .pipe(Effect.mapError((cause) => new AppProcess.AppProcessError({ command: input.info.command, cause })))
-
-            const capture = yield* ShellCapture.createCapture(
-              input.target,
-              input.outputPath,
-              runFork,
-              onFirstRemoteSpill,
-            )
-            if (input.info.metadata.background === true) yield* capture.ensureFile()
-
-            const outputDone = Latch.makeUnsafe()
-            const pumpFiber = yield* handle.all.pipe(
-              Stream.runForEach((chunk: Uint8Array) => capture.write(chunk)),
-              Effect.catch(() => Effect.void),
-              Effect.andThen(capture.finish()),
-              Effect.ensuring(capture.dispose().pipe(Effect.andThen(outputDone.open))),
-              Effect.forkScoped({ startImmediately: true }),
-            )
-
-            let exited = false
+            const proc = yield* start(hasExited)
             yield* Deferred.succeed(ready, {
-              pid: handle.pid,
-              startedAt: input.info.time.started,
-              output: capture,
-              hasExited: () => exited,
+              pid: proc.pid,
+              startedAt,
+              output: proc.output,
+              hasExited,
               wait: () =>
                 Effect.gen(function* () {
-                  const outcome = yield* handle.exitCode.pipe(
-                    Effect.map((exitCode) => ({ exitCode, signal: undefined, killed: undefined })),
+                  const outcome = yield* proc.exit.pipe(
+                    Effect.map((res) => ({ ...res, killed: undefined })),
                     Effect.catch((error) => {
                       const cause = error.cause
                       const signal = cause instanceof CrossSpawnSpawner.KilledBySignal ? cause.signal : undefined
@@ -1120,17 +1023,16 @@ const spawnProcess = Effect.fnUntraced(function* (
                   )
                   exited = true
                   const exitedAt = Date.now()
-                  // Report terminal status only once captured output is complete so readers never see a partial file.
-                  yield* outputDone.await
+                  if (proc.afterExit) yield* proc.afterExit
                   yield* Deferred.succeed(release, undefined)
                   return { ...outcome, exitedAt }
                 }),
               signal: (signal) =>
-                Effect.sync(() => void runFork(handle.kill({ killSignal: signal }).pipe(Effect.ignore))),
+                Effect.sync(() => void runFork(proc.kill({ killSignal: signal }).pipe(Effect.ignore))),
               remove: () =>
                 Effect.gen(function* () {
-                  yield* Fiber.interrupt(pumpFiber)
-                  if (!exited) runFork(handle.kill({ forceKillAfter: STOP_GRACE }).pipe(Effect.ignore))
+                  if (proc.onRemove) yield* proc.onRemove
+                  if (!exited) runFork(proc.kill({ forceKillAfter: STOP_GRACE }).pipe(Effect.ignore))
                   yield* Deferred.succeed(release, undefined)
                 }),
             })
@@ -1144,7 +1046,97 @@ const spawnProcess = Effect.fnUntraced(function* (
       return yield* restore(Deferred.await(ready)).pipe(Effect.onInterrupt(() => Fiber.interrupt(manager)))
     }),
   )
-})
+
+// Spawns a process through an Environment's file-backed spawner or streaming spawner and adapts it to CommandProcess.
+const spawnProcess = (
+  runFork: <A, E>(effect: Effect.Effect<A, E>) => Fiber.Fiber<A, E>,
+  input: RunCreateInput & { readonly target: Environment.Interface },
+  onFirstRemoteSpill: (target: Environment.Interface, storagePath: string) => void,
+) => {
+  const asProcessError = (cause: unknown) => new AppProcess.AppProcessError({ command: input.info.command, cause })
+  return manageCommandProcess(runFork, input.info.time.started, (hasExited) =>
+    Effect.gen(function* () {
+      const fileBacked =
+        !input.target.local && input.target.spawnToFile
+          ? yield* input.target
+              .spawnToFile({
+                command: input.info.shell,
+                args: input.args,
+                cwd: input.info.cwd,
+                env: input.env,
+                outputFile: input.outputPath,
+                forceKillAfter: STOP_GRACE,
+              })
+              .pipe(Effect.mapError(asProcessError))
+          : undefined
+
+      if (fileBacked) {
+        onFirstRemoteSpill(input.target, input.outputPath)
+        let finalBytes: number | undefined
+        let finalLines: number | undefined
+        let finalError: string | undefined
+        return {
+          pid: fileBacked.pid,
+          output: ShellCapture.createFileStore({
+            files: input.target.files,
+            storagePath: input.outputPath,
+            retry: true,
+            knownSize: () => finalBytes,
+            hasExited,
+            newlines: () => finalLines,
+            writeError: () => finalError,
+          }),
+          exit: fileBacked.exit.pipe(
+            Effect.map((exit) => {
+              finalBytes = exit.bytes
+              finalLines = exit.lines
+              finalError = exit.outputError
+              return { exitCode: exit.code ?? undefined, signal: exit.signal }
+            }),
+          ),
+          kill: fileBacked.kill,
+        }
+      }
+
+      const handle = yield* input.target.spawner
+        .spawn(
+          ChildProcess.make(input.info.shell, input.args, {
+            cwd: input.info.cwd,
+            env: input.env,
+            // Local invocations already include the base host/session env (with hook removals applied);
+            // remote environments carry only overlay variables and extend the target's own env.
+            extendEnv: !input.target.local,
+            stdin: "ignore",
+            detached: process.platform !== "win32",
+            forceKillAfter: STOP_GRACE,
+          }),
+        )
+        .pipe(Effect.mapError(asProcessError))
+
+      const capture = yield* ShellCapture.createCapture(input.target, input.outputPath, runFork, onFirstRemoteSpill)
+      if (input.info.metadata.background === true) yield* capture.ensureFile()
+
+      const outputDone = Latch.makeUnsafe()
+      const pumpFiber = yield* handle.all.pipe(
+        Stream.runForEach((chunk: Uint8Array) => capture.write(chunk)),
+        Effect.catch(() => Effect.void),
+        Effect.andThen(capture.finish()),
+        Effect.ensuring(capture.dispose().pipe(Effect.andThen(outputDone.open))),
+        Effect.forkScoped({ startImmediately: true }),
+      )
+
+      return {
+        pid: handle.pid,
+        output: capture,
+        // Report terminal status only once captured output is complete so readers never see a partial file.
+        afterExit: outputDone.await,
+        exit: Effect.map(handle.exitCode, (exitCode) => ({ exitCode })),
+        kill: handle.kill,
+        onRemove: Fiber.interrupt(pumpFiber),
+      }
+    }),
+  )
+}
 
 const countNewlines = Effect.fnUntraced(function* (store: ShellCapture.OutputStore, size: number) {
   if (size === 0) return 0

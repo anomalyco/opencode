@@ -25,7 +25,7 @@ import {
   WrongKind,
 } from "./files.js"
 import { EnvironmentHost } from "./host.js"
-import { makeLocalDriver } from "./local.js"
+import { localFiles, makeLocalDriver } from "./local.js"
 import { makeMemoryDriver, type MemoryDriver } from "./memory.js"
 import { WorkspaceConnector } from "./workspace-connector.js"
 
@@ -40,6 +40,7 @@ export {
   type Files,
   type FilesImpl,
   type FileType,
+  localFiles,
   makeFiles,
   makeLocalDriver,
   makeMemoryDriver,

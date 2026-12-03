@@ -135,6 +135,13 @@ describe("EnvironmentDriver.lazy", () => {
       })
       const fileErr = yield* Environment.makeFiles(failing).stat("/x").pipe(Effect.flip)
       expect(fileErr._tag).toBe("Environment.Failed")
+      expect(fileErr._tag === "Environment.Failed" && fileErr.transient).toBeUndefined()
+      const closedDriver = EnvironmentDriver.lazy(Effect.fail(new Link.Closed()), {
+        module: "TestDriver",
+        spawnDescription: "closed",
+      })
+      const closedErr = yield* Environment.makeFiles(closedDriver).stat("/x").pipe(Effect.flip)
+      expect(closedErr._tag === "Environment.Failed" && closedErr.transient).toBe(true)
       const spawnErr = yield* failing.spawner.spawn(ChildProcess.make("echo", ["hi"])).pipe(Effect.flip)
       expect(spawnErr._tag).toBe("PlatformError")
       expect(spawnErr.message).toContain("failed to connect")
