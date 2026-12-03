@@ -1157,13 +1157,7 @@ describe("idempotent and durable extension calls", () => {
       }),
     )
     await entered.promise
-    const suspended = await Effect.runPromise(Effect.result(run.suspend))
-    // A before that blocks the call may keep the run from suspending; then there is nothing to resume.
-    if (suspended._tag === "Failure") {
-      blocking = false
-      return
-    }
-    const state = suspendedOf(suspended.success).state
+    const state = suspendedOf(await Effect.runPromise(run.suspend)).state
     blocking = false
     entered = latch()
     const resumed = background(CodeMode.make({ extensions: [extension], hooks }).resume(CodeMode.toBytes(state)))
