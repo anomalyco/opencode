@@ -1718,6 +1718,8 @@ export const dict = {
   "workspace.status.checking": "Checking for unmerged changes…",
   "workspace.status.error": "Unable to verify git status.",
   "workspace.status.dirty": "Unmerged changes will be lost.",
+  "workspace.status.unchecked":
+    "The project folder is missing, so git can't check this worktree for changes. Everything in it will be deleted.",
   "workspace.delete.confirm": "Delete “{{name}}”?",
   "workspace.delete.location": "Location",
   "workspace.delete.button": "Delete worktree",
