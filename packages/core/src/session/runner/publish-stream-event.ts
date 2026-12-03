@@ -15,7 +15,6 @@ import { SessionError } from "@opencode/schema/session-error"
 import { Money } from "@opencode/schema/money"
 import { contentFilterError } from "../to-session-error.js"
 import type { Tool } from "../../tool.js"
-import { LiveText } from "./live-text.js"
 import { LiveToolMetadata } from "./live-tool-metadata.js"
 import { stringify } from "../../tool/runtime.js"
 
@@ -247,11 +246,7 @@ export const createStreamEventPublisher = (bus: Pick<Bus.Interface, "publish">, 
     return { start, append, end, flush, publishPending, has: (id: string) => chunks.has(id) }
   }
 
-  const contentFragments = (
-    name: string,
-    events: typeof SessionEvent.Text | typeof SessionEvent.Reasoning,
-    published?: (value: string) => void,
-  ) =>
+  const contentFragments = (name: string, events: typeof SessionEvent.Text | typeof SessionEvent.Reasoning) =>
     fragments(
       name,
       (_id, value, ordinal, native) =>
@@ -272,11 +267,10 @@ export const createStreamEventPublisher = (bus: Pick<Bus.Interface, "publish">, 
             ordinal,
             delta: value,
           })
-          published?.(value)
         }),
       true,
     )
-  const text = contentFragments("text", SessionEvent.Text, (value) => LiveText.append(assistantMessageID, value))
+  const text = contentFragments("text", SessionEvent.Text)
   const reasoning = contentFragments("reasoning", SessionEvent.Reasoning)
   const toolInput = fragments("tool input", (id, value) =>
     Effect.gen(function* () {
@@ -364,7 +358,6 @@ export const createStreamEventPublisher = (bus: Pick<Bus.Interface, "publish">, 
 
   const flush = Effect.fn("SessionRunner.flush")(function* () {
     yield* flushFragments()
-    LiveText.clear(assistantMessageID)
     // The finish reason distinguishes invalid JSON from arguments cut off by the output limit.
     for (const [id, tool] of tools) {
       if (!tool.malformed || tool.settled) continue
@@ -450,14 +443,12 @@ export const createStreamEventPublisher = (bus: Pick<Bus.Interface, "publish">, 
           assistantMessageID: yield* startAssistant(),
           ordinal: startedTextOrdinal,
         })
-        LiveText.set(assistantMessageID, "")
         return
       case "text-delta":
         yield* text.append(event.id, event.text, native(event.providerMetadata))
         return
       case "text-end":
         yield* text.end(event.id, native(event.providerMetadata), event.text)
-        LiveText.clear(assistantMessageID)
         return
       case "reasoning-start":
         outputStarted = true

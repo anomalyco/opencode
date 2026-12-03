@@ -613,6 +613,11 @@ export function createData(config: CreateDataInput) {
     })
   }
 
+  // Text and reasoning parts whose start this client saw. A part already open when its message was
+  // read comes back empty and missed its earlier deltas, so it waits for its ended event's full text.
+  const streaming = new Set<string>()
+  const streamKey = (kind: string, data: { assistantMessageID: string; ordinal: number }) =>
+    `${data.assistantMessageID}:${kind}:${data.ordinal}`
   const message = {
     update(sessionID: string, fn: (messages: SessionMessageInfo[], index: Map<string, number>) => void) {
       setStore(
@@ -1216,16 +1221,19 @@ export function createData(config: CreateDataInput) {
         })
         return
       case "session.text.started":
+        streaming.add(streamKey("text", event.data))
         message.editAssistant(event.data.sessionID, event.data.assistantMessageID, (assistant) => {
           assistant.content.push({ type: "text", text: "" })
         })
         return
       case "session.text.delta":
+        if (!streaming.has(streamKey("text", event.data))) return
         message.editText(event.data.sessionID, event.data.assistantMessageID, (text) => {
           text.text += event.data.delta
         })
         return
       case "session.text.ended":
+        streaming.delete(streamKey("text", event.data))
         message.editText(event.data.sessionID, event.data.assistantMessageID, (text) => {
           text.text = event.data.text
         })
@@ -1294,6 +1302,7 @@ export function createData(config: CreateDataInput) {
         })
         return
       case "session.reasoning.started":
+        streaming.add(streamKey("reasoning", event.data))
         message.editAssistant(event.data.sessionID, event.data.assistantMessageID, (assistant) => {
           assistant.content.push({
             type: "reasoning",
@@ -1304,11 +1313,13 @@ export function createData(config: CreateDataInput) {
         })
         return
       case "session.reasoning.delta":
+        if (!streaming.has(streamKey("reasoning", event.data))) return
         message.editReasoning(event.data.sessionID, event.data.assistantMessageID, (reasoning) => {
           reasoning.text += event.data.delta
         })
         return
       case "session.reasoning.ended":
+        streaming.delete(streamKey("reasoning", event.data))
         message.editReasoning(event.data.sessionID, event.data.assistantMessageID, (reasoning) => {
           reasoning.text = event.data.text
           reasoning.time = { created: reasoning.time?.created ?? event.created, completed: event.created }
