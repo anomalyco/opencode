@@ -78,7 +78,8 @@ fn types(dir: Option<&str>) -> error::Result<()> {
     crate::output::print(&format!("wrote {}\nwrote {}\n", stub.display(), globals.display()))
 }
 
-/// Validates a script plugin directory's manifest and sources, type-checks its entry with `tsc`, and compiles it.
+/// Validates a script plugin directory's manifest and sources, type-checks its JavaScript entry with `tsc`, and
+/// compiles it.
 #[cfg(script)]
 fn check(dir: &Path) -> error::Result<()> {
     if !dir.is_dir() {
@@ -89,14 +90,43 @@ fn check(dir: &Path) -> error::Result<()> {
     }
     let sources = opencode_plugin::script::read(dir).map_err(error::Error::msg)?;
     let manifest = opencode_plugin::script::parse_manifest(&sources).map_err(error::Error::msg)?;
-    let _ = sources.text(&manifest.entry).map_err(error::Error::msg)?;
+    let entry = script_entry(dir, &sources, &manifest)?;
 
     let root = std::fs::canonicalize(dir)?;
-    typecheck(&root, &root.join(&manifest.entry))?;
+    typecheck(&root, &root.join(entry))?;
     opencode_plugin::script::Built::new(&sources).map_err(error::Error::msg)?;
 
     let count = sources.files().filter(|(path, _)| *path != opencode_plugin::source::MANIFEST).count();
     crate::output::print(&format!("ok: {} ({count} file(s))\n", manifest.id))
+}
+
+/// The plugin's entry, refusing TypeScript: script plugins are JavaScript. An `init.ts` entry with no such file is
+/// a loader's default for a plugin with no entry file, which has no `init.js` either.
+#[cfg(script)]
+fn script_entry<'a>(
+    dir: &Path,
+    sources: &opencode_plugin::script::Sources,
+    manifest: &'a opencode_plugin::script::Manifest,
+) -> error::Result<&'a str> {
+    if manifest.entry.ends_with(".ts") {
+        if manifest.entry == "init.ts" && sources.text("init.ts").is_err() {
+            return Err(error::Error::msg("the plugin has no init.js"));
+        }
+        return Err(not_javascript(&manifest.entry));
+    }
+    if dir.join("init.ts").is_file() {
+        return Err(not_javascript("init.ts"));
+    }
+    sources.text(&manifest.entry).map_err(error::Error::msg)?;
+    Ok(&manifest.entry)
+}
+
+#[cfg(script)]
+fn not_javascript(entry: &str) -> error::Error {
+    error::Error::msg(format!(
+        "script plugins are JavaScript: rename {entry} to {}.js and remove its types",
+        entry.strip_suffix(".ts").unwrap_or(entry)
+    ))
 }
 
 #[cfg(script)]
@@ -120,10 +150,7 @@ fn typecheck(root: &Path, entry: &Path) -> error::Result<()> {
             "target": "es2023",
             "types": [],
             "module": "preserve",
-            "moduleResolution": "bundler",
-            "allowImportingTsExtensions": true,
-            "erasableSyntaxOnly": true,
-            "verbatimModuleSyntax": true
+            "moduleResolution": "bundler"
         },
         "files": [globals, stub, entry]
     });

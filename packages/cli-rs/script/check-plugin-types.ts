@@ -1,6 +1,9 @@
 // Type-checks every script plugin in packages/cli-rs with `tsc` (@typescript/native) against `opencode-plugin.d.ts`
 // and psychoscript's `GLOBALS_DTS` (written by `opencode-native plugin types`), and checks `script/script-expect/*.ts`.
 //
+// Script plugins are JavaScript: each plugin is checked at its `init.js` (or an `entry` ending in `.js`) with
+// `allowJs` and `checkJs`. The refusal fixtures stay TypeScript on purpose; `erasableSyntaxOnly` is theirs alone.
+//
 // Usage: bun run script/check-plugin-types.ts
 import { mkdtemp, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
@@ -19,10 +22,10 @@ const compilerOptions = {
   types: [],
   module: "preserve",
   moduleResolution: "bundler",
-  allowImportingTsExtensions: true,
-  erasableSyntaxOnly: true,
-  verbatimModuleSyntax: true,
 }
+
+// The refusal fixtures are TypeScript, so they can name the non-erasable syntax a script plugin may not use.
+const refusalOptions = { ...compilerOptions, erasableSyntaxOnly: true }
 
 let work: string | undefined
 let failed = false
@@ -45,10 +48,8 @@ try {
   let checked = 0
   let errors = 0
   for (const dir of plugins) {
-    const count = await check(dir, tsc, config, globals)
-    if (count < 0) continue
     checked++
-    errors += count
+    errors += await check(dir, tsc, config, globals)
   }
 
   let unmet = 0
@@ -99,7 +100,7 @@ function writeGlobals(dir: string) {
 async function refused(file: string, tsc: string, config: string, globals: string) {
   const wants = Array.from((await Bun.file(file).text()).matchAll(/^\/\/ expect: (.+)$/gm), (match) => match[1])
   if (wants.length === 0) throw new Error(`${path.relative(root, file)} names no "// expect: <text>" line`)
-  const result = await runTsc(tsc, config, [globals, stub, file])
+  const result = await runTsc(tsc, config, [globals, stub, file], refusalOptions)
   const missing = wants.filter((want) => !result.output.includes(want))
   if (result.exitCode === 0 || missing.length > 0) {
     console.error(
@@ -110,28 +111,34 @@ async function refused(file: string, tsc: string, config: string, globals: strin
   return true
 }
 
-async function entryOf(dir: string): Promise<string | null> {
+// The entry a plugin names, else `init.js`: script plugins are JavaScript.
+async function entryOf(dir: string) {
   const manifest = await Bun.file(path.join(dir, "plugin.toml")).text()
-  const explicit = manifest.match(/^\s*entry\s*=\s*"([^"]+)"\s*$/m)?.[1]
-  if (explicit) return explicit.endsWith(".ts") || explicit.endsWith(".js") ? path.join(dir, explicit) : null
-  for (const name of ["init.ts", "init.js"]) {
-    const candidate = path.join(dir, name)
-    if (await Bun.file(candidate).exists()) return candidate
-  }
-  return null
+  return manifest.match(/^\s*entry\s*=\s*"([^"]+)"\s*$/m)?.[1] ?? "init.js"
 }
 
 async function check(dir: string, tsc: string, config: string, globals: string) {
-  const entry = await entryOf(dir)
-  if (!entry) return -1
+  const name = await entryOf(dir)
+  const entry = path.join(dir, name)
+  if (!name.endsWith(".js")) {
+    const renamed = name.replace(/\.ts$/, ".js")
+    console.error(
+      `${path.relative(root, dir)}: script plugins are JavaScript: rename ${name} to ${renamed} and remove its types`,
+    )
+    return 1
+  }
+  if (!(await Bun.file(entry).exists())) {
+    console.error(`${path.relative(root, dir)}: the plugin has no ${name}; script plugins are JavaScript`)
+    return 1
+  }
   const result = await runTsc(tsc, config, [globals, stub, entry])
   if (result.output.trim()) console.error(result.output.trimEnd())
   const count = result.output.split("\n").filter((line) => /error TS\d+:/.test(line)).length
   return result.exitCode === 0 ? count : Math.max(count, 1)
 }
 
-async function runTsc(tsc: string, config: string, files: string[]) {
-  await Bun.write(config, JSON.stringify({ compilerOptions, files }, null, 2))
+async function runTsc(tsc: string, config: string, files: string[], options = compilerOptions) {
+  await Bun.write(config, JSON.stringify({ compilerOptions: options, files }, null, 2))
   const proc = Bun.spawnSync([tsc, "-p", config], { stdout: "pipe", stderr: "pipe" })
   return { exitCode: proc.exitCode, output: proc.stdout.toString() + proc.stderr.toString() }
 }
