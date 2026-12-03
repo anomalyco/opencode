@@ -580,4 +580,53 @@ describe("WorkerClient.fromWebSocket", () => {
       expect(stalled.a.listenerCount()).toBe(0)
     }),
   )
+
+  it.effect("handles throwing socket.send and socket.close without defecting", () =>
+    Effect.gen(function* () {
+      const sendThrows = makeMockWebSocketPair(1)
+      const calls = { close: 0 }
+      const brokenSocket: WorkerClient.WebSocketLike = {
+        get readyState() {
+          return sendThrows.a.readyState
+        },
+        send() {
+          throw new Error("socket already reset")
+        },
+        close(code) {
+          calls.close += 1
+          sendThrows.a.close(code)
+          throw new Error("close also threw")
+        },
+        addEventListener: sendThrows.a.addEventListener,
+        removeEventListener: sendThrows.a.removeEventListener,
+      }
+
+      const innerScope = yield* Scope.fork(yield* Effect.scope)
+      const carrier = yield* WorkerClient.fromWebSocket(brokenSocket).pipe(Scope.provide(innerScope))
+      yield* carrier.send(new Uint8Array(32))
+      expect(sendThrows.a.lastCloseCode).toBe(1000)
+      expect(sendThrows.a.listenerCount()).toBe(0)
+      expect(yield* carrier.receive.pipe(Effect.flip)).toEqual(new Link.Closed())
+      yield* Scope.close(innerScope, Exit.void)
+      expect(calls.close).toBe(1)
+
+      // Throwing close during scope teardown on an open socket is also swallowed cleanly.
+      const closeThrows = makeMockWebSocketPair(1)
+      const closeOnlyBroken: WorkerClient.WebSocketLike = {
+        get readyState() {
+          return closeThrows.a.readyState
+        },
+        send: closeThrows.a.send,
+        close() {
+          throw new Error("close failed on teardown")
+        },
+        addEventListener: closeThrows.a.addEventListener,
+        removeEventListener: closeThrows.a.removeEventListener,
+      }
+      const teardownScope = yield* Scope.fork(yield* Effect.scope)
+      yield* WorkerClient.fromWebSocket(closeOnlyBroken).pipe(Scope.provide(teardownScope))
+      yield* Scope.close(teardownScope, Exit.void)
+      expect(closeThrows.a.listenerCount()).toBe(0)
+    }),
+  )
 })

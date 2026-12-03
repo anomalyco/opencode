@@ -107,12 +107,7 @@ export const evaluateOptions = Effect.gen(function* () {
   const machines = Option.getOrUndefined(yield* Effect.serviceOption(Machines.Service))
   const isServerLocation =
     (!environment || environment.id === Environment.localID) && location?.workspaceID === undefined
-  const caseInsensitive =
-    environment && !environment.local
-      ? environment.path === path.win32
-      : location?.workspaceID !== undefined
-        ? false
-        : undefined
+  const caseInsensitive = locationCaseInsensitive(environment, location)
   const machineCaseInsensitive =
     isServerLocation && machines
       ? (machine: string) => machines.caseInsensitive(Environment.ID.make(machine))
@@ -123,6 +118,12 @@ export const evaluateOptions = Effect.gen(function* () {
     ...(machineCaseInsensitive ? { machineCaseInsensitive } : {}),
   } satisfies PermissionPolicy.EvaluateOptions
 })
+
+function locationCaseInsensitive(environment?: Environment.Interface, location?: Location.Interface) {
+  if (environment && !environment.local) return environment.caseInsensitive ?? environment.path === path.win32
+  if (location?.workspaceID !== undefined) return false
+  return environment?.caseInsensitive
+}
 
 /**
  * What "Allow always" saves for a web URL: its site, so approving one page doesn't allow every URL. Rules match the URL
