@@ -67,6 +67,17 @@ export const AutomationEndpoints = [
       "Resume a paused automation. A missed `at` runs once; repeating timers resume at their next slot. Event watches request replay from their saved cursor.",
     ),
   ),
+  HttpApiEndpoint.post("automation.run", "/api/experimental/automation/:automationID/run", {
+    params,
+    success: Schema.Struct({ data: Automation.Info }),
+    error: [...errors, InvalidRequestError],
+  }).annotateMerge(
+    annotations(
+      "run",
+      "Run automation now",
+      "Run an active automation once now. Its schedule stays as it was, so a timer still runs at its next slot.",
+    ),
+  ),
   HttpApiEndpoint.delete("automation.delete", "/api/experimental/automation/:automationID", {
     params,
     success: HttpApiSchema.NoContent,

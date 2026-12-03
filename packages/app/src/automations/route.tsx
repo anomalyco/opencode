@@ -208,6 +208,7 @@ export function AutomationsScreen() {
                   busy={controller.busy()}
                   context={controller.context(entry())}
                   onTogglePause={() => controller.update(entry(), entry().row.status === "paused" ? "resume" : "pause")}
+                  onRunNow={() => controller.update(entry(), "run")}
                   onFixInSession={() => controller.fixInSession(entry())}
                   onOpenSession={(id) => controller.openSession(entry(), id)}
                   onDelete={() => confirmDelete(entry())}

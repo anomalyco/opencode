@@ -272,6 +272,8 @@ import type {
   ExperimentalAutomationPauseOutput,
   ExperimentalAutomationResumeInput,
   ExperimentalAutomationResumeOutput,
+  ExperimentalAutomationRunInput,
+  ExperimentalAutomationRunOutput,
   ExperimentalAutomationDeleteInput,
   ExperimentalAutomationDeleteOutput,
   ExperimentalArtifactsProvidersInput,
@@ -1757,6 +1759,17 @@ export function make(options: ClientOptions) {
             {
               method: "POST",
               path: `/api/experimental/automation/${encodeURIComponent(input.automationID)}/resume`,
+              successStatus: 200,
+              declaredStatuses: [400, 401, 403, 404],
+              empty: false,
+            },
+            requestOptions,
+          ).then((value) => value.data),
+        run: (input: ExperimentalAutomationRunInput, requestOptions?: RequestOptions) =>
+          request<{ readonly data: ExperimentalAutomationRunOutput }>(
+            {
+              method: "POST",
+              path: `/api/experimental/automation/${encodeURIComponent(input.automationID)}/run`,
               successStatus: 200,
               declaredStatuses: [400, 401, 403, 404],
               empty: false,

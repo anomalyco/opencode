@@ -5052,6 +5052,10 @@ export type ExperimentalAutomationResumeInput = { readonly automationID: string 
 
 export type ExperimentalAutomationResumeOutput = { data: AutomationInfo }["data"]
 
+export type ExperimentalAutomationRunInput = { readonly automationID: string }
+
+export type ExperimentalAutomationRunOutput = { data: AutomationInfo }["data"]
+
 export type ExperimentalAutomationDeleteInput = { readonly automationID: string }
 
 export type ExperimentalAutomationDeleteOutput = void

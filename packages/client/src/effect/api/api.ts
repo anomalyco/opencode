@@ -2532,6 +2532,12 @@ export type ExperimentalAutomationResumeOperation<E = never> = (
   input: ExperimentalAutomationResumeInput,
 ) => Effect.Effect<ExperimentalAutomationResumeOutput, E>
 
+export type ExperimentalAutomationRunInput = { readonly automationID: Automation.ID }
+export type ExperimentalAutomationRunOutput = Automation.Info
+export type ExperimentalAutomationRunOperation<E = never> = (
+  input: ExperimentalAutomationRunInput,
+) => Effect.Effect<ExperimentalAutomationRunOutput, E>
+
 export type ExperimentalAutomationDeleteInput = { readonly automationID: Automation.ID }
 export type ExperimentalAutomationDeleteOutput = void
 export type ExperimentalAutomationDeleteOperation<E = never> = (
@@ -2844,6 +2850,7 @@ export interface ExperimentalApi<E = never> {
     readonly get: ExperimentalAutomationGetOperation<E>
     readonly pause: ExperimentalAutomationPauseOperation<E>
     readonly resume: ExperimentalAutomationResumeOperation<E>
+    readonly run: ExperimentalAutomationRunOperation<E>
     readonly delete: ExperimentalAutomationDeleteOperation<E>
   }
   readonly artifacts: {
