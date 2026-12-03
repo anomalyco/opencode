@@ -397,6 +397,16 @@ Wyświetl wszystkie podpolecenia i flagi.
 $ opencode serve --help
 ```
 
+## machine
+
+Włącz `experimental.machines` na serwerze i zainstaluj zgodny program roboczy na komputerze zdalnym. Przekaż mu zaproszenie utworzone poleceniem `machine add`. Ciąg znaków zaczynający się od `ocjoin_` jest poufny, jednorazowy i ważny przez pięć minut.
+
+```bash
+$ opencode machine add gpu --url https://dev.example.com
+$ opencode machine list
+$ opencode machine --help
+```
+
 ## pair
 
 Wypisuje jednorazowe linki oraz kod QR pierwszego z nich, które logują przeglądarkę lub

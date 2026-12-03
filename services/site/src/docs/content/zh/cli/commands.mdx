@@ -397,6 +397,16 @@ $ opencode serve --cors https://app.example.com
 $ opencode serve --help
 ```
 
+## machine
+
+在服务器上启用 `experimental.machines`，并在远程计算机上安装兼容的工作程序。用以下命令创建邀请，再按照工作程序的配对说明输入 `ocjoin_` 字符串。请妥善保管该字符串，它只能使用一次，五分钟后过期。
+
+```bash
+$ opencode machine add gpu --url https://dev.example.com
+$ opencode machine list
+$ opencode machine --help
+```
+
 ## pair
 
 打印一次性登录链接，以及第一个链接的二维码，浏览器或应用可通过它们登录服务器。链接 5 分钟后过期，且只能使用一次。

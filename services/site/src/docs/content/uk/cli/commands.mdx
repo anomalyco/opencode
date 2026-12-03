@@ -397,6 +397,16 @@ $ opencode serve --cors https://app.example.com
 $ opencode serve --help
 ```
 
+## machine
+
+Увімкніть `experimental.machines` на сервері та встановіть сумісний воркер на віддаленому комп’ютері. Передайте йому запрошення, створене командою `machine add`. Рядок із префіксом `ocjoin_` є секретним, одноразовим і діє п’ять хвилин.
+
+```bash
+$ opencode machine add gpu --url https://dev.example.com
+$ opencode machine list
+$ opencode machine --help
+```
+
 ## pair
 
 Виводить одноразові посилання та QR-код першого з них, які виконують вхід браузера або

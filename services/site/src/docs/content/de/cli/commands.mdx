@@ -399,6 +399,16 @@ Zeige alle Unterbefehle und Flags.
 $ opencode serve --help
 ```
 
+## machine
+
+Aktiviere `experimental.machines` auf dem Server und installiere einen kompatiblen Worker auf dem entfernten Rechner. Übergib dem Worker die mit `machine add` erzeugte Einladung. Die Zeichenfolge mit dem Präfix `ocjoin_` ist geheim, nur einmal verwendbar und fünf Minuten gültig.
+
+```bash
+$ opencode machine add gpu --url https://dev.example.com
+$ opencode machine list
+$ opencode machine --help
+```
+
 ## pair
 
 Gibt Einmal-Links sowie einen QR-Code des ersten aus, die einen Browser oder

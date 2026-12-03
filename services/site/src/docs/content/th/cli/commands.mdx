@@ -397,6 +397,16 @@ $ opencode serve --cors https://app.example.com
 $ opencode serve --help
 ```
 
+## machine
+
+เปิดใช้ `experimental.machines` บนเซิร์ฟเวอร์และติดตั้งโปรแกรม worker ที่รองรับบนเครื่องระยะไกล ส่งคำเชิญที่สร้างด้วย `machine add` ให้กับ worker เก็บสตริงที่ขึ้นต้นด้วย `ocjoin_` เป็นความลับ สตริงนี้ใช้ได้ครั้งเดียวและหมดอายุภายในห้านาที
+
+```bash
+$ opencode machine add gpu --url https://dev.example.com
+$ opencode machine list
+$ opencode machine --help
+```
+
 ## pair
 
 พิมพ์ลิงก์ใช้ครั้งเดียว พร้อม QR โค้ดของลิงก์แรก ซึ่งลงชื่อเข้าใช้เบราว์เซอร์หรือ
