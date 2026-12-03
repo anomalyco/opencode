@@ -577,9 +577,6 @@ export const layer = (options?: Options) =>
                     })
                   // Nothing else revives a dropped server unless a tool is called, so each open takes a due retry.
                   if (entry.retry) yield* transition(revive(entry).pipe(locks.withLock(name)))
-                  // Signing in is up to the user, so retrying would only stay pending.
-                  if (entry.phase._tag === "Failed" && entry.phase.failure.status === "needs_auth")
-                    return yield* new EventsUnavailableError({ server: name, message: "The MCP server needs sign-in." })
                   const client = entry.connection.client
                   if (!client) return yield* Effect.fail(new Error(`MCP server ${name} is not connected`))
                   const events = client.events

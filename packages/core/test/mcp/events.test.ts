@@ -481,32 +481,4 @@ describe("MCP event subscriptions", () => {
       expect(yield* started).toHaveLength(2)
     }),
   )
-
-  testEffect(Layer.empty).live("end as unavailable on a server that needs sign-in", () =>
-    Effect.gen(function* () {
-      const denied = { value: false }
-      const server = yield* serve({ era: "modern", events: true })
-      server.intercept((_, body) =>
-        denied.value && body?.method === "tools/call" ? new Response(null, { status: 401 }) : undefined,
-      )
-      const place = yield* (yield* world).open({
-        servers: { fixture: remote(server.url, { oauth: undefined }) },
-        flags: "mcp_resilience",
-      })
-      yield* place.settled("fixture")
-      denied.value = true
-      yield* place.mcp.callTool({ server: "fixture", name: "echo" }).pipe(Effect.flip)
-      expect((yield* place.status("fixture"))?.status).toBe("needs_auth")
-
-      const sub = yield* place.mcp.subscribe("fixture", { name: "job.finished" })
-      expect(
-        yield* until(
-          "the subscription to end",
-          place.mcp.subscriptions().pipe(Effect.map((all) => all.find((item) => item.id === sub.id)?.status)),
-          (status) => status?.status === "ended",
-        ),
-      ).toEqual({ status: "ended", reason: "unavailable" })
-      expect(server.seen.methods).not.toContain("events/stream")
-    }),
-  )
 })
