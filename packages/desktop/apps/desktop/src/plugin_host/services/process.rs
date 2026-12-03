@@ -2,9 +2,9 @@
 
 use std::rc::Rc;
 
-use mlua::{Lua, Table, Value};
-use rune_luau::{Data, Host};
+use rune_psychoscript::Host;
 
+use super::{Data, HostCtx, JsResult, JsVal, Val};
 use crate::plugin_host::cx;
 use crate::plugin_host::plugin::Half;
 use crate::plugin_host::vm::Vmx;
@@ -57,12 +57,12 @@ fn is_bare_opencode(program: &str) -> bool {
     }
 }
 
-pub fn build(lua: &Lua, vmx: &Rc<Vmx>, t: &Table) -> mlua::Result<()> {
+pub fn build(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) -> JsResult<()> {
     init_resolver();
     let v_vm = vmx.clone();
     opencode_plugin_runtime::process::service::build(
-        lua,
-        t,
+        ctx,
+        obj,
         vmx.half.procs.clone(),
         move || v_vm.vm.get(),
         vmx.script_signal.clone(),
@@ -71,13 +71,13 @@ pub fn build(lua: &Lua, vmx: &Rc<Vmx>, t: &Table) -> mlua::Result<()> {
     )
 }
 
-pub fn asyncs(host: &Host<'_>, t: &Table, half: &Rc<Half>) -> mlua::Result<()> {
-    opencode_plugin_runtime::process::service::asyncs(host, t, &half.procs, |lua| {
-        lua.app_data_ref::<Rc<Vmx>>().map(|v| v.vm.get())
+pub fn asyncs(host: &mut Host<'_>, obj: Val, half: &Rc<Half>) -> JsResult<()> {
+    opencode_plugin_runtime::process::service::asyncs(host, obj, &half.procs, |ctx| {
+        ctx.get_user_data::<Rc<Vmx>>().map(|v| v.vm.get())
     })
 }
 
-pub fn drain(half: &Half, vm: u64) -> Vec<(Value, Data)> {
+pub fn drain(half: &Half, vm: u64) -> Vec<(JsVal, Data)> {
     half.procs.drain(vm)
 }
 

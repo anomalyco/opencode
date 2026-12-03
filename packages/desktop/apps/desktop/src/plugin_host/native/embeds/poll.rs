@@ -2,9 +2,11 @@
 //! cleanup for plugin-owned embedded web surfaces.
 
 #[cfg(not(target_arch = "wasm32"))]
+use opencode_plugin_runtime::js::json_to_data;
+#[cfg(not(target_arch = "wasm32"))]
 use rune::time::Instant;
 use rune::Tx;
-use rune_luau::Data;
+use rune_psychoscript::Data;
 
 use super::machine::{self, EMBEDS, EmbedPhase, PendingEmbedCdpKind};
 #[cfg(not(target_arch = "wasm32"))]
@@ -12,9 +14,6 @@ use super::machine::EmbedEvent;
 use super::cancel_pending_for_tab;
 #[cfg(not(target_arch = "wasm32"))]
 use super::{dispatch_html_injection, run_effects};
-#[cfg(not(target_arch = "wasm32"))]
-use crate::plugin_host::services::json_to_data;
-use crate::plugin_host::services::map;
 use crate::App;
 
 /// Whether `tab_id` is a plugin-owned embed tab (strictly hidden from the `Browser` service).
@@ -152,17 +151,17 @@ pub fn reap_plugin(app: &mut App, plugin_id: &str, keep_vm: Option<u64>) {
 /// Closes every embed owned by this window (called on window close/quit).
 pub fn close_all(app: &mut App) {
     let tabs: Vec<u64> = app.kernel.slots.get(&EMBEDS).tab_to_embed.keys().copied().collect();
-    for tid in tabs {
+    for _tid in tabs {
         #[cfg(not(target_arch = "wasm32"))]
-        if app.workspace_panes.browser.host.tab(tid).is_some() {
-            app.workspace_panes.browser.host.close_tab(tid);
+        if app.workspace_panes.browser.host.tab(_tid).is_some() {
+            app.workspace_panes.browser.host.close_tab(_tid);
         }
     }
     let pending = std::mem::take(&mut app.kernel.slots.get_mut(&EMBEDS).pending_cdp);
     for (_, p) in pending {
         match p.kind {
             PendingEmbedCdpKind::Eval(done) => {
-                done.complete(map([("error", Data::String("Window closed".to_owned()))]));
+                done.reject("Window closed");
             }
             PendingEmbedCdpKind::Capture { done, .. } => done.complete(Data::Nil),
             PendingEmbedCdpKind::HtmlInject | PendingEmbedCdpKind::DrainMessages => {}
@@ -287,7 +286,10 @@ pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
             };
             match pending.kind {
                 PendingEmbedCdpKind::Eval(done) => {
-                    done.complete(decode_eval_reply(reply));
+                    match decode_eval_reply(reply) {
+                        Ok(val) => done.complete(val),
+                        Err(err) => done.reject(err),
+                    }
                     changed = true;
                 }
                 PendingEmbedCdpKind::HtmlInject => {
@@ -370,29 +372,31 @@ fn extract_eval_error(reply: &Result<serde_json::Value, serde_json::Value>) -> O
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn decode_eval_reply(reply: Result<serde_json::Value, serde_json::Value>) -> Data {
+fn decode_eval_reply(reply: Result<serde_json::Value, serde_json::Value>) -> Result<Data, String> {
     if let Some(err) = extract_eval_error(&reply) {
-        return map([("error", Data::String(err))]);
+        return Err(err);
     }
-    let value = reply
+    Ok(reply
         .ok()
         .and_then(|v| v.get("result").and_then(|r| r.get("value")).cloned())
-        .map_or(Data::Nil, |v| json_to_data(&v));
-    map([("result", value)])
+        .map_or(Data::Nil, |v| json_to_data(&v)))
 }
 
 /// Version hash for `Dep::EmbedEngine` (engine availability/status only, decoupled from user tabs).
 pub fn engine_version(app: &App) -> u64 {
-    use std::hash::{Hash, Hasher};
-    let mut h = std::hash::DefaultHasher::new();
     #[cfg(not(target_arch = "wasm32"))]
     {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::hash::DefaultHasher::new();
         app.use_mock_browser().hash(&mut h);
         format!("{:?}", app.workspace_panes.browser.host.status()).hash(&mut h);
+        h.finish()
     }
     #[cfg(target_arch = "wasm32")]
-    let _ = app;
-    h.finish()
+    {
+        let _ = app;
+        0
+    }
 }
 
 /// Version hash for `Dep::Embed(plugin, id)`.

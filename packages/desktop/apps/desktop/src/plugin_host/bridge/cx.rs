@@ -66,15 +66,15 @@ pub enum Request {
     HidePanel { panel: String, session: Option<String>, instance: Option<String>, instant: bool },
     ResizeSide(f32),
     LayoutScroll { key: String, offset: f64 },
-    OpenPopover { id: String, anchor: String, trigger: Option<String>, side: rune::Side, align: rune::Align, gap: f32, data: rune_luau::Data, toggle: bool },
+    OpenPopover { id: String, anchor: String, trigger: Option<String>, side: rune::Side, align: rune::Align, gap: f32, data: rune_psychoscript::Data, toggle: bool },
     ClosePopover,
     /// `Layout:Focus`: the keyboard goes to the element with this key, with its ring.
     Focus(String),
     /// A step of the open popover's row list (`ui.flyoutRow`).
     Flyout(crate::plugin_host::FlyoutEvent),
-    OpenDialog { id: String, data: rune_luau::Data },
+    OpenDialog { id: String, data: rune_psychoscript::Data },
     /// A nested view in the narrow More drawer (`Layout:OpenDrawerView`).
-    DrawerView { title: String, data: rune_luau::Data },
+    DrawerView { title: String, data: rune_psychoscript::Data },
     CloseDialog,
     Toast { variant: String, title: String, description: String, reveal: Option<(String, String)>, persistent: bool, buttons: Vec<crate::status_toast::PluginButton>, handle: u64 },
     /// Closes the toast Toast:Show answered with this handle, when it still shows.
@@ -95,20 +95,20 @@ pub enum Request {
     Reveal(String),
     CopyText(String),
     /// Reads an image from the OS/browser clipboard into the plugin's `Images` store (`Audio:ClipboardImageAsync`).
-    ReadClipboardImage { done: rune_luau::Completer },
+    ReadClipboardImage { done: rune_psychoscript::Completer },
     /// Actionable deduplicated OS notification (`Notifications:Notify`).
     Notify(crate::plugin_host::services::notifications::NotifyRequest),
-    Menu { anchor: crate::popup::PopupAnchor, menu: crate::popup::Menu, done: rune_luau::Completer },
+    Menu { anchor: crate::popup::PopupAnchor, menu: crate::popup::Menu, done: rune_psychoscript::Completer },
     /// Native file picker (`Workspace:PickFileAsync`).
-    PickFile { options: rune::FileDialogOptions, multiple: bool, done: rune_luau::Completer },
+    PickFile { options: rune::FileDialogOptions, multiple: bool, done: rune_psychoscript::Completer },
     /// Native folder picker (`Workspace:PickDirectoryAsync`).
-    PickDirectory { options: rune::FileDialogOptions, done: rune_luau::Completer },
+    PickDirectory { options: rune::FileDialogOptions, done: rune_psychoscript::Completer },
     /// Native Save-As file dialog (`Workspace:SaveFileAsAsync`).
-    SaveFileAs { options: rune::FileDialogOptions, bytes: Vec<u8>, done: rune_luau::Completer },
+    SaveFileAs { options: rune::FileDialogOptions, bytes: Vec<u8>, done: rune_psychoscript::Completer },
     /// Programmatic editor mutation (`Insert`, `Undo`, `Redo`) that changed text.
     EditorChanged(usize),
     /// A developer tool (`Diagnostics:Set`).
-    Dev { name: String, value: rune_luau::Data },
+    Dev { name: String, value: rune_psychoscript::Data },
     /// A server source's list changed: the app checks the health of servers that came up.
     ServersChanged,
     /// Replaces this plugin's inline model-picker badges (`Models:SetBadges`).
@@ -189,7 +189,7 @@ pub fn cancel_plugin_requests(app: &mut App, plugin: &str, only_prompts: bool) {
         if drop_it {
             match req {
                 Request::PromptDialog(dialog_req) => dialog_req.cancel(),
-                Request::SaveFileAs { done, .. } => done.complete(rune_luau::Data::Bool(false)),
+                Request::SaveFileAs { done, .. } => done.complete(rune_psychoscript::Data::Bool(false)),
                 _ => {}
             }
         } else {
@@ -341,14 +341,14 @@ pub(crate) struct Answer {
     asked: (Option<u64>, u64, u64),
     reads: Vec<Dep>,
     read: u64,
-    value: rune_luau::Data,
+    value: rune_psychoscript::Data,
 }
 
 /// A plugin function's answer that the host reads as it lists things (a command's `enabled`, a
 /// panel's `enabled`), from `ask`, which calls into `script`. It is answered from the last call
 /// under `key` while the script hasn't run since and nothing that call read changed, so a list
 /// built every frame enters no VM.
-pub fn answer(app: &App, asked: (Option<u64>, u64, u64), key: String, ask: impl FnOnce() -> rune_luau::Data) -> rune_luau::Data {
+pub fn answer(app: &App, asked: (Option<u64>, u64, u64), key: String, ask: impl FnOnce() -> rune_psychoscript::Data) -> rune_psychoscript::Data {
     let hit = app.plugins.command_answers.borrow().get(&key).filter(|a| a.asked == asked && stamp(app, &a.reads) == a.read).map(|a| a.value.clone());
     if let Some(value) = hit {
         return value;

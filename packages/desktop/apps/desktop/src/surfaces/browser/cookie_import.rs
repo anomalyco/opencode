@@ -21,7 +21,7 @@ use browser_pane::cookies::{CookieRead, ImportFailure, ProfileEvent, SiteList, S
 use browser_pane::protocol::WireCookie;
 use rune::time::Instant;
 use rune::{FileDialogOptions, Tx};
-use rune_luau::{Completer, Data};
+use rune_psychoscript::{Completer, Data};
 
 use crate::App;
 use crate::plugin_host::services::map;

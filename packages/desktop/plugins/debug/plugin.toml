@@ -4,6 +4,7 @@ name = "Debug"
 version = "0.2.0"
 contract = "1.0"
 description = "The debug bar: the latest turn's time and tokens per second, the motion tools, memory diagnostics and the plugin console in local and Beta builds, and heap snapshots"
+entry = "init.js"
 
 [[stores]]
 name = "bar"

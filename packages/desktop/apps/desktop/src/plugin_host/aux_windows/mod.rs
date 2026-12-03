@@ -10,10 +10,13 @@ use std::collections::BTreeMap;
 use std::hash::{Hash, Hasher};
 use std::rc::Rc;
 
-use mlua::{FromLua, Function, Lua, Table, Value};
+use opencode_plugin_runtime::js::{
+    Data, HostCtx, JsError, JsFn, JsResult, Val, arg_bool, arg_str, arg_val, map, method,
+};
 use opencode_plugin_spec as spec;
 use rune::{AppHandle, Tx, WindowHandle};
-use rune_luau::Data;
+#[cfg(not(target_arch = "wasm32"))]
+use rune_psychoscript::LogLevel;
 
 #[cfg(not(target_arch = "wasm32"))]
 pub use host::{aux_live_scale, set_aux_focused_embed};
@@ -23,7 +26,7 @@ use crate::App;
 use crate::palette::pal;
 use crate::plugin_host::commands;
 use crate::plugin_host::cx::{self, Dep, Request};
-use crate::plugin_host::services::{lazy_signals, map, method, with_app};
+use crate::plugin_host::services::{lazy_signals, with_app};
 use crate::plugin_host::surfaces;
 use crate::plugin_host::vm::Vmx;
 
@@ -34,7 +37,7 @@ pub enum WindowAction {
     SetTitle { id: String, title: String },
     SetAlwaysOnTop { id: String, always_on_top: bool },
     Focus { id: String },
-    Withdraw { id: String, on_close: Option<Function> },
+    Withdraw { id: String, on_close: Option<JsFn> },
 }
 
 /// Runtime record for one plugin-contributed auxiliary window owned by a parent window.
@@ -45,10 +48,10 @@ pub struct AuxEntry {
     pub last_render_stamp: u64,
     pub os_handle: Option<WindowHandle>,
     pub app_handle: Option<AppHandle<App>>,
-    /// Captured `onClose` callback when `Contribution:Withdraw()` removed the contribution
+    /// Captured `onClose` callback when `Contribution.Withdraw()` removed the contribution
     /// before the OS window finished closing.
-    pub pending_on_close: Option<Function>,
-    /// True when withdrawn via `Contribution:Withdraw()` so the entry is removed once closed.
+    pub pending_on_close: Option<JsFn>,
+    /// True when withdrawn via `Contribution.Withdraw()` so the entry is removed once closed.
     pub withdrawn: bool,
 }
 
@@ -62,82 +65,68 @@ pub struct AuxWindowManager {
 /// Per-parent-window kernel state slot for auxiliary plugin windows.
 pub static AUX_MANAGER: opencode_kernel::Slot<AuxWindowManager> = opencode_kernel::Slot::new();
 
-/// Builds the `Windows` Luau service table for VM `vmx`.
-pub fn build(lua: &Lua, vmx: &Rc<Vmx>, t: &Table) -> mlua::Result<()> {
+/// Builds the `Windows` JS service object for VM `vmx`.
+pub fn build(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) -> JsResult<()> {
     let plugin = vmx.half.id.clone();
-    let p_open = plugin.clone();
-    method(lua, t, "Open", move |lua, (id, raw_opts): (String, Value)| {
-        let opts: spec::WindowOpenOptions = if raw_opts.is_nil() {
+    let p = plugin.clone();
+    method(ctx, obj, "Open", move |ctx, args| {
+        let id = arg_str(ctx, args, 0)?;
+        let raw = arg_val(args, 1);
+        let opts: spec::WindowOpenOptions = if raw.is_nullish() {
             Default::default()
         } else {
-            Data::from_lua(raw_opts, lua)?
-                .decode()
-                .map_err(|e| mlua::Error::runtime(format!("Windows:Open: {e}")))?
+            Data::from_val(ctx, raw).decode().map_err(|e| JsError::runtime(format!("Windows.Open: {e}")))?
         };
-        cx::ask(&p_open, Request::Window(WindowAction::Open { id, opts }));
-        Ok(())
-    })?;
-    let p_close = plugin.clone();
-    method(lua, t, "Close", move |_, id: String| {
-        cx::ask(&p_close, Request::Window(WindowAction::Close { id }));
-        Ok(())
-    })?;
-    let p_is_open = plugin.clone();
-    method(lua, t, "IsOpen", move |_, id: String| {
-        cx::read(Dep::AuxWindow(p_is_open.clone(), id.clone()));
-        with_app("Windows:IsOpen", |app| {
-            Ok(is_open_in(app, &p_is_open, &id))
-        })
-    })?;
-    let p_title = plugin.clone();
-    method(lua, t, "SetTitle", move |_, (id, title): (String, String)| {
-        cx::ask(&p_title, Request::Window(WindowAction::SetTitle { id, title }));
-        Ok(())
-    })?;
-    let p_top = plugin.clone();
-    method(lua, t, "SetAlwaysOnTop", move |_, (id, always_on_top): (String, bool)| {
-        cx::ask(&p_top, Request::Window(WindowAction::SetAlwaysOnTop { id, always_on_top }));
-        Ok(())
-    })?;
-    let p_focus = plugin.clone();
-    method(lua, t, "Focus", move |_, id: String| {
-        cx::ask(&p_focus, Request::Window(WindowAction::Focus { id }));
-        Ok(())
-    })?;
-    let p_list = plugin.clone();
-    method(lua, t, "List", move |lua, ()| {
-        cx::read(Dep::AuxWindows(p_list.clone()));
-        let items: Vec<Data> = with_app("Windows:List", |app| {
-            let Some(mgr) = app.kernel.slots.try_get(&AUX_MANAGER) else {
+        cx::ask(&p, Request::Window(WindowAction::Open { id, opts }));
+        Ok(Val::UNDEFINED)
+    });
+    let p = plugin.clone();
+    method(ctx, obj, "Close", move |ctx, args| {
+        cx::ask(&p, Request::Window(WindowAction::Close { id: arg_str(ctx, args, 0)? }));
+        Ok(Val::UNDEFINED)
+    });
+    let p = plugin.clone();
+    method(ctx, obj, "IsOpen", move |ctx, args| {
+        let id = arg_str(ctx, args, 0)?;
+        cx::read(Dep::AuxWindow(p.clone(), id.clone()));
+        Ok(Val::bool(with_app("Windows.IsOpen", |app| Ok(is_open_in(app, &p, &id)))?))
+    });
+    let p = plugin.clone();
+    method(ctx, obj, "SetTitle", move |ctx, args| {
+        cx::ask(&p, Request::Window(WindowAction::SetTitle { id: arg_str(ctx, args, 0)?, title: arg_str(ctx, args, 1)? }));
+        Ok(Val::UNDEFINED)
+    });
+    let p = plugin.clone();
+    method(ctx, obj, "SetAlwaysOnTop", move |ctx, args| {
+        cx::ask(&p, Request::Window(WindowAction::SetAlwaysOnTop { id: arg_str(ctx, args, 0)?, always_on_top: arg_bool(args, 1)? }));
+        Ok(Val::UNDEFINED)
+    });
+    let p = plugin.clone();
+    method(ctx, obj, "Focus", move |ctx, args| {
+        cx::ask(&p, Request::Window(WindowAction::Focus { id: arg_str(ctx, args, 0)? }));
+        Ok(Val::UNDEFINED)
+    });
+    let p = plugin.clone();
+    method(ctx, obj, "List", move |ctx, _| {
+        cx::read(Dep::AuxWindows(p.clone()));
+        let items: Vec<Data> = with_app("Windows.List", |app| {
+            let (Some(mgr), Some(half)) = (app.kernel.slots.try_get(&AUX_MANAGER), app.plugins.half(&p)) else {
                 return Ok(Vec::new());
             };
-            let Some(half) = app.plugins.half(&p_list) else {
-                return Ok(Vec::new());
-            };
-            let contribs = half.contribs.borrow();
-            Ok(contribs
-                .windows
-                .iter()
-                .map(|c| {
-                    let entry = mgr.entries.get(&(p_list.clone(), c.spec.id.clone()));
-                    let title = entry
-                        .and_then(|e| e.phase.title())
-                        .unwrap_or(&c.spec.title)
-                        .to_owned();
-                    let open = entry.is_some_and(|e| e.phase.is_open());
-                    let focused = entry.is_some_and(|e| e.phase.is_focused());
-                    map([
-                        ("id", Data::String(c.spec.id.clone())),
-                        ("title", Data::String(title)),
-                        ("open", Data::Bool(open)),
-                        ("focused", Data::Bool(focused)),
-                    ])
-                })
-                .collect())
+            Ok(half.contribs.borrow().windows.iter().map(|c| {
+                let entry = mgr.entries.get(&(p.clone(), c.spec.id.clone()));
+                let title = entry.and_then(|e| e.phase.title()).unwrap_or(&c.spec.title).to_owned();
+                map([
+                    ("id", Data::String(c.spec.id.clone())),
+                    ("title", Data::String(title)),
+                    ("open", Data::Bool(entry.is_some_and(|e| e.phase.is_open()))),
+                    ("focused", Data::Bool(entry.is_some_and(|e| e.phase.is_focused()))),
+                ])
+            }).collect())
         })?;
-        mlua::IntoLua::into_lua(Data::List(items), lua)
-    })?;
-    lazy_signals(lua, vmx, t, "Windows", &["Changed"])
+        Ok(Data::List(items).to_val(ctx))
+    });
+    lazy_signals(ctx, vmx, obj, "Windows", &["Changed"])
 }
 
 /// Whether plugin `plugin`'s auxiliary window `id` is currently open in `app`.
@@ -263,7 +252,7 @@ pub(super) fn on_os_created(
         return;
     };
     if click_through && let Err(err) = native.set_click_through(true) {
-        crate::plugin_host::console::push(plugin, rune_luau::LogLevel::Warn, &format!("Windows clickThrough failed: {err}"));
+        crate::plugin_host::console::push(plugin, LogLevel::Warn, &format!("Windows clickThrough failed: {err}"));
     }
     if let Some(entry) = app.kernel.slots.get_mut(&AUX_MANAGER).entries.get_mut(&key) {
         entry.os_handle = Some(native);
@@ -295,7 +284,7 @@ fn run_effects(app: &mut App, plugin: &str, id: &str, effects: Vec<AuxWindowEffe
                 if let Some(os_h) = app.kernel.slots.get(&AUX_MANAGER).entries.get(&key).and_then(|e| e.os_handle.clone())
                     && let Err(err) = os_h.set_click_through(on)
                 {
-                    crate::plugin_host::console::push(plugin, rune_luau::LogLevel::Warn, &format!("Windows clickThrough failed: {err}"));
+                    crate::plugin_host::console::push(plugin, LogLevel::Warn, &format!("Windows clickThrough failed: {err}"));
                 }
                 #[cfg(target_arch = "wasm32")]
                 let _ = on;
@@ -500,7 +489,7 @@ fn attach_embed_aux_wakers(app: &mut App, plugin: &str, id: &str) {
     }
 }
 
-fn fire_on_close(app: &mut App, plugin: &str, id: &str, captured: Option<Function>, tx: &mut Tx) {
+fn fire_on_close(app: &mut App, plugin: &str, id: &str, captured: Option<JsFn>, tx: &mut Tx) {
     let found = app.plugins.running().find_map(|(i, p)| {
         (&*p.half.id == plugin).then(|| {
             let f = captured.clone().or_else(|| {
@@ -517,7 +506,7 @@ fn fire_on_close(app: &mut App, plugin: &str, id: &str, captured: Option<Functio
         .flatten()
     });
     if let Some((i, f)) = found {
-        commands::spawn(app, i, &f, (), tx);
+        commands::spawn(app, i, &f, &[], tx);
     }
 }
 

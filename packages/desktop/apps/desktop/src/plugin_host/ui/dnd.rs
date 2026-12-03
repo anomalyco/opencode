@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use std::rc::{Rc, Weak};
 
 use rune::{Drag, El, Icon, Key, KeyEvent, Live, Phase, TextStyle, Tx, col, el, icon as rune_icon, row, text};
-use rune_luau::{Data, NodeArgs, Press};
+use rune_psychoscript::{Data, NodeArgs, Press};
 use session_view::palette::Elevate as _;
 
 use crate::App;

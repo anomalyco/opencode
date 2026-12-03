@@ -1,5 +1,5 @@
-//! `src/generated/*.rs`: the host's Rust view of the contract. Enums and records decode Luau
-//! values through serde (any runtime's serde bridge, such as `mlua::LuaSerdeExt`), and the node
+//! `src/generated/*.rs`: the host's Rust view of the contract. Enums and records decode plugin
+//! values through serde (any runtime's serde bridge), and the node
 //! tables let the host read `ui.*` props by key without building intermediate values.
 
 mod types;
@@ -144,7 +144,7 @@ fn records(c: &Contract, doc: &str, list: &[&TypeDef]) -> Result<String, String>
             match types::field(c, &f.ty).map_err(|e| format!("{}.{}: {e}", t.name, f.name))? {
                 RustField::Data(ty) => {
                     o.line(&format!("    /// {}", f.doc));
-                    // An empty Luau table arrives as an empty map: list fields take it.
+                    // Accept either a JSON array or an empty object for list fields.
                     if ty.starts_with("Vec<") {
                         o.line("    #[serde(deserialize_with = \"crate::lenient::seq\")]");
                     } else if ty.starts_with("Option<Vec<") {
@@ -314,7 +314,7 @@ fn registry(c: &Contract) -> String {
     o.line("}");
     o.blank();
     o.line("string_enum! {");
-    o.line("    /// A host service, by the name `ctx:GetService` takes.");
+    o.line("    /// A host service, by the name `ctx.GetService` takes.");
     o.line("    pub enum ServiceName {");
     for s in &c.services {
         o.line(&format!("        /// {}", s.doc));

@@ -7,7 +7,7 @@ use std::path::PathBuf;
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 use rune::Waker;
 #[cfg(any(target_os = "macos", target_os = "windows"))]
-use rune_luau::{Completer, Data};
+use rune_psychoscript::{Completer, Data};
 
 #[cfg(not(target_arch = "wasm32"))]
 use super::native::ProcCancel;

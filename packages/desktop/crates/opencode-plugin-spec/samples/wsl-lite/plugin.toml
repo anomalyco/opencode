@@ -4,8 +4,8 @@ name = "WSL servers"
 version = "1.0.0"
 contract = "1.0"
 description = "OpenCode servers in your WSL distros: one app half watches them for every window, and each window adds them from Settings › Servers"
-entry = "init.luau"
-app = "app.luau"
+entry = "init.js"
+app = "app.js"
 os = ["windows"]
 
 [[stores]]

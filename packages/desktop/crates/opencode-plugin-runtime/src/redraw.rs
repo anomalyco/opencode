@@ -9,7 +9,7 @@
 //! built-in on the legacy redraw, and `OPENCODE_PLUGIN_REDRAW=explicit:updater,browser` also
 //! moves the named built-ins to their own redraws, for proving a row before it says "live".
 
-use rune_luau::Script;
+use rune_psychoscript::Script;
 
 use crate::sources::Tier;
 

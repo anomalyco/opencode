@@ -621,7 +621,7 @@ impl PopupGate {
 pub enum TabDriver {
     /// An AI agent (native MCP browser RPC or built-in browser MCP tools).
     Agent,
-    /// A third-party Luau plugin, carrying its sanitized display name.
+    /// A third-party plugin, carrying its sanitized display name.
     Plugin(String),
 }
 

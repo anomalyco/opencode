@@ -21,7 +21,7 @@ use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 
 use rune::Waker;
-use rune_luau::{Completer, Data};
+use rune_psychoscript::{Completer, Data};
 
 #[cfg(not(target_arch = "wasm32"))]
 use playback::{ActiveClip, MimeKind, parse_audio_mime, run_playback_effect};

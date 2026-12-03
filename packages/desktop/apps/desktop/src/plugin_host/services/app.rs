@@ -3,13 +3,16 @@
 
 use std::rc::Rc;
 
-use mlua::{Lua, Table};
-use rune_luau::Host;
-
-use super::{app_meta, async_method, json_to_lua, lazy_signals, method, with_app};
+#[cfg(not(target_arch = "wasm32"))]
+use super::record;
+use super::{
+    HostCtx, JsError, JsResult, Val, arg_f64, arg_opt_i64, arg_opt_str, arg_str, async_method,
+    json_to_val, lazy_signals, method, with_app,
+};
 use crate::plugin_host::cx::{self, Request};
-use crate::plugin_host::plugin::{Half, Kind};
+use crate::plugin_host::plugin::Kind;
 use crate::plugin_host::vm::Vmx;
+use super::app_meta;
 
 pub(crate) fn channel() -> opencode_plugin_spec::Channel {
     use opencode_plugin_spec::Channel;
@@ -21,42 +24,72 @@ pub(crate) fn channel() -> opencode_plugin_spec::Channel {
     }
 }
 
-pub fn build(lua: &Lua, vmx: &Rc<Vmx>, name: &str, t: &Table) -> mlua::Result<()> {
+pub fn build(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, name: &str, obj: Val) -> JsResult<()> {
     let p = vmx.half.id.clone();
     let is_window = vmx.half.kind == Kind::Window;
     if name == "App" {
-        t.raw_set("Version", crate::updater::build_version())?;
-        t.raw_set("Channel", channel().as_str())?;
-        t.raw_set("Commit", crate::updater::build_commit())?;
-        t.raw_set(
-            "Platform",
-            if cfg!(target_arch = "wasm32") {
-                "web"
-            } else if cfg!(target_os = "windows") {
-                "windows"
-            } else if cfg!(target_os = "macos") {
-                "macos"
-            } else {
-                "linux"
-            },
-        )?;
-        method(lua, t, "Locale", |_, ()| {
+        let k_ver = ctx.key("Version");
+        let v_ver = ctx.new_str(crate::updater::build_version());
+        ctx.obj_set(obj, k_ver, v_ver);
+
+        let k_ch = ctx.key("Channel");
+        let v_ch = ctx.new_str(channel().as_str());
+        ctx.obj_set(obj, k_ch, v_ch);
+
+        let k_commit = ctx.key("Commit");
+        let v_commit = crate::updater::build_commit().map_or(Val::NULL, |s| ctx.new_str(s));
+        ctx.obj_set(obj, k_commit, v_commit);
+
+        let k_plat = ctx.key("Platform");
+        let v_plat = ctx.new_str(if cfg!(target_arch = "wasm32") {
+            "web"
+        } else if cfg!(target_os = "windows") {
+            "windows"
+        } else if cfg!(target_os = "macos") {
+            "macos"
+        } else {
+            "linux"
+        });
+        ctx.obj_set(obj, k_plat, v_plat);
+
+        method(ctx, obj, "Locale", |ctx, _| {
             cx::read(cx::Dep::Locale);
-            Ok(opencode_i18n::locale().id())
-        })?;
-        method(lua, t, "Arg", |_, name: String| Ok(crate::arg(&format!("--{name}"))))?;
-        method(lua, t, "LogsDir", |_, ()| Ok(crate::dirs::data().map(|d| d.join("logs").display().to_string())))?;
-        method(lua, t, "DownloadsDir", |_, ()| Ok(crate::dirs::downloads().map(|d| d.display().to_string())))?;
-        method(lua, t, "ReducedMotion", |_, ()| {
+            Ok(ctx.new_str(opencode_i18n::locale().id()))
+        });
+        method(ctx, obj, "Arg", |ctx, args| {
+            let name = arg_str(ctx, args, 0)?;
+            Ok(match crate::arg(&format!("--{name}")) {
+                Some(v) => ctx.new_str(&v),
+                None => Val::NULL,
+            })
+        });
+        method(ctx, obj, "LogsDir", |ctx, _| {
+            Ok(match crate::dirs::data().map(|d| d.join("logs").display().to_string()) {
+                Some(s) => ctx.new_str(&s),
+                None => Val::NULL,
+            })
+        });
+        method(ctx, obj, "DownloadsDir", |ctx, _| {
+            Ok(match crate::dirs::downloads().map(|d| d.display().to_string()) {
+                Some(s) => ctx.new_str(&s),
+                None => Val::NULL,
+            })
+        });
+        method(ctx, obj, "ReducedMotion", |_, _| {
             cx::read(cx::Dep::ReducedMotion);
-            Ok(cx::with_app(|app| *app.appearance_state.reduced_motion).unwrap_or_else(crate::appearance::reduced_motion_global))
-        })?;
+            let on = cx::with_app(|app| *app.appearance_state.reduced_motion)
+                .unwrap_or_else(crate::appearance::reduced_motion_global);
+            Ok(Val::bool(on))
+        });
         let announce_plugin = p.clone();
-        method(lua, t, "Announce", move |_, (message, politeness): (String, Option<String>)| {
+        method(ctx, obj, "Announce", move |ctx, args| {
+            let message = arg_str(ctx, args, 0)?;
+            let politeness = arg_opt_str(ctx, args, 1)?;
             let level = match politeness.as_deref() {
                 None => opencode_plugin_spec::AnnouncePoliteness::Polite,
-                Some(raw) => opencode_plugin_spec::AnnouncePoliteness::parse(raw)
-                    .ok_or_else(|| mlua::Error::runtime(format!("App:Announce: invalid politeness {raw:?}")))?,
+                Some(raw) => opencode_plugin_spec::AnnouncePoliteness::parse(raw).ok_or_else(|| {
+                    JsError::runtime(format!("App.Announce: invalid politeness {raw:?}"))
+                })?,
             };
             let trimmed = message.trim();
             if !trimmed.is_empty() {
@@ -64,93 +97,125 @@ pub fn build(lua: &Lua, vmx: &Rc<Vmx>, name: &str, t: &Table) -> mlua::Result<()
                 let assertive = level == opencode_plugin_spec::AnnouncePoliteness::Assertive;
                 cx::ask(&announce_plugin, Request::Announce { message: capped, assertive });
             }
-            Ok(())
-        })?;
-        method(lua, t, "CliCommand", |lua, ()| {
+            Ok(Val::UNDEFINED)
+        });
+        method(ctx, obj, "CliCommand", |ctx, _| {
             #[cfg(not(target_arch = "wasm32"))]
             {
                 let Some(mut argv) = crate::servers::sidecar::cached_cli_command() else {
-                    return Ok(mlua::Value::Nil);
+                    return Ok(Val::NULL);
                 };
                 if argv.is_empty() {
-                    return Ok(mlua::Value::Nil);
+                    return Ok(Val::NULL);
                 }
                 let program = argv.remove(0);
-                let out = lua.create_table()?;
-                out.raw_set("program", program)?;
-                let args = lua.create_table_with_capacity(argv.len(), 0)?;
-                for a in argv {
-                    args.raw_push(a)?;
-                }
-                out.raw_set("args", args)?;
-                Ok(mlua::Value::Table(out))
+                Ok(record(ctx, 2, |out| {
+                    out.str("program", &program);
+                    out.array("args", argv.len(), |ctx, arr| {
+                        for a in argv {
+                            let s = ctx.new_str(&a);
+                            ctx.array_push(arr, s);
+                        }
+                    });
+                }))
             }
             #[cfg(target_arch = "wasm32")]
             {
-                let _ = lua;
-                Ok(mlua::Value::Nil)
+                let _ = ctx;
+                Ok(Val::NULL)
             }
-        })?;
-        method(lua, t, "HostWindowCount", move |_, ()| {
+        });
+        method(ctx, obj, "HostWindowCount", move |_, _| {
             cx::read(cx::Dep::HostWindowCount);
             let n = crate::windows::host_window_count();
             let count = if n == 0 && cx::with_app(|_| ()).is_some() { 1 } else { n };
-            Ok(count as i64)
-        })?;
+            Ok(Val::from(count as i64))
+        });
         let pid_opts = p.clone();
-        method(lua, t, "PluginOptions", move |lua, ()| {
+        method(ctx, obj, "PluginOptions", move |ctx, _| {
             let val = app_meta::plugin_options(&pid_opts);
-            json_to_lua(lua, &val)
-        })?;
+            Ok(json_to_val(ctx, &val))
+        });
         let pid_data = p.clone();
-        method(lua, t, "PluginDataDir", move |_, ()| {
-            Ok(app_meta::plugin_data_dir(&pid_data).unwrap_or_default())
-        })?;
+        method(ctx, obj, "PluginDataDir", move |ctx, _| {
+            let dir = app_meta::plugin_data_dir(&pid_data).unwrap_or_default();
+            Ok(ctx.new_str(&dir))
+        });
         let pid_tmp = p.clone();
-        method(lua, t, "TempDir", move |_, ()| {
-            Ok(app_meta::plugin_temp_dir(&pid_tmp).unwrap_or_default())
-        })?;
+        method(ctx, obj, "TempDir", move |ctx, _| {
+            let dir = app_meta::plugin_temp_dir(&pid_tmp).unwrap_or_default();
+            Ok(ctx.new_str(&dir))
+        });
         let badge_token = Rc::as_ptr(&vmx.half.token) as usize;
         let badge_vm = vmx.vm.clone();
-        let badge_plugin = p.clone();
-        method(lua, t, "SetBadge", move |_, count: Option<i64>| {
+        let badge_plugin = p;
+        method(ctx, obj, "SetBadge", move |_, args| {
+            let count = arg_opt_i64(args, 0)?;
             app_meta::set_plugin_badge(badge_token, badge_vm.get(), badge_plugin.clone(), count);
-            Ok(())
-        })?;
+            Ok(Val::UNDEFINED)
+        });
         let sigs: &'static [&'static str] = if is_window {
             &["LocaleChanged", "ReducedMotionChanged", "HostWindowClosed", "VisibilityChanged"]
         } else {
             &["LocaleChanged", "ReducedMotionChanged", "BeforeQuit", "HostWindowClosed"]
         };
-        return lazy_signals(lua, vmx, t, "App", sigs);
+        return lazy_signals(ctx, vmx, obj, "App", sigs);
     }
+
     let q = p.clone();
-    method(lua, t, "CopyText", move |_, text: String| {
+    method(ctx, obj, "CopyText", move |ctx, args| {
+        let text = arg_str(ctx, args, 0)?;
         cx::ask(&q, Request::CopyText(text));
+        Ok(Val::UNDEFINED)
+    });
+    let q = p.clone();
+    async_method(ctx, obj, "ClipboardImageAsync", move |_, _, done| {
+        if cx::with_app(|_| ()).is_none() {
+            return Err(JsError::runtime("System.ClipboardImageAsync needs a window"));
+        }
+        cx::ask(&q, Request::ReadClipboardImage { done });
         Ok(())
     })?;
-    async_method(lua, vmx, t, "ClipboardImageAsync", "System.ClipboardImageAsync")?;
     let q = p.clone();
-    method(lua, t, "OpenExternal", move |_, url: String| {
+    method(ctx, obj, "OpenExternal", move |ctx, args| {
+        let url = arg_str(ctx, args, 0)?;
         cx::ask(&q, Request::OpenExternal(url));
-        Ok(())
-    })?;
+        Ok(Val::UNDEFINED)
+    });
     let q = p.clone();
-    method(lua, t, "Reveal", move |_, path: String| {
+    method(ctx, obj, "Reveal", move |ctx, args| {
+        let path = arg_str(ctx, args, 0)?;
         cx::ask(&q, Request::Reveal(path));
-        Ok(())
-    })?;
-    let pid_open = p.clone();
-    method(lua, t, "OpenPath", move |_, path: String| Ok(open_confined_path(&pid_open, &path)))?;
-    method(lua, t, "Now", |_, ()| {
+        Ok(Val::UNDEFINED)
+    });
+    let pid_open = p;
+    method(ctx, obj, "OpenPath", move |ctx, args| {
+        let path = arg_str(ctx, args, 0)?;
+        Ok(Val::bool(open_confined_path(&pid_open, &path)))
+    });
+    method(ctx, obj, "Now", |_, _| {
         cx::read(cx::Dep::Now);
-        with_app("System:Now", |app| Ok(*app.now_ms as f64))
-    })?;
-    method(lua, t, "UtcOffset", |_, ms: f64| Ok(f64::from(rune::LocalTime::at(ms as i64).offset)))?;
-    method(lua, t, "FreePort", |_, ()| {
-        Ok(std::net::TcpListener::bind("127.0.0.1:0").ok().and_then(|l| l.local_addr().ok()).map(|a| a.port()))
-    })?;
-    method(lua, t, "RandomId", |_, ()| Ok(opencode_plugin_runtime::luau::random_id()))
+        with_app("System.Now", |app| Ok(Val::num(*app.now_ms as f64)))
+    });
+    method(ctx, obj, "UtcOffset", |_, args| {
+        let ms = arg_f64(args, 0)?;
+        Ok(Val::num(f64::from(rune::LocalTime::at(ms as i64).offset)))
+    });
+    method(ctx, obj, "FreePort", |_, _| {
+        let port = std::net::TcpListener::bind("127.0.0.1:0")
+            .ok()
+            .and_then(|l| l.local_addr().ok())
+            .map(|a| a.port());
+        Ok(match port {
+            Some(p) => Val::from(i64::from(p)),
+            None => Val::NULL,
+        })
+    });
+    method(ctx, obj, "RandomId", |ctx, _| {
+        let id = opencode_plugin_runtime::js::random_id();
+        Ok(ctx.new_str(&id))
+    });
+    Ok(())
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -186,18 +251,4 @@ fn open_confined_path(plugin_id: &str, raw_path: &str) -> bool {
 #[cfg(target_arch = "wasm32")]
 fn open_confined_path(_plugin_id: &str, _raw_path: &str) -> bool {
     false
-}
-
-pub fn asyncs(host: &Host<'_>, t: &Table, half: &Rc<Half>) -> mlua::Result<()> {
-    let half = half.clone();
-    t.raw_set(
-        "System.ClipboardImageAsync",
-        host.async_function("System:ClipboardImageAsync", move |_, _, done| {
-            if cx::with_app(|_| ()).is_none() {
-                return Err(mlua::Error::runtime("System:ClipboardImageAsync needs a window"));
-            }
-            cx::ask(&half.id, Request::ReadClipboardImage { done });
-            Ok(())
-        })?,
-    )
 }

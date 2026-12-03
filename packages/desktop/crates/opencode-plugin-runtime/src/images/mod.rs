@@ -222,7 +222,7 @@ impl Images {
         }
         let now = self.next_tick();
         let bytes: Arc<[u8]> = Arc::from(bytes);
-        let entry = self.map.get_mut(&id).expect("checked above");
+        let Some(entry) = self.map.get_mut(&id) else { return false };
         entry.last_used.set(now);
         match &mut entry.load {
             Load::Surface { pixels, size, .. } => {
@@ -242,7 +242,7 @@ impl Images {
 
     /// Dependency stamp for `Dep::Image`: changes on status, dimension, or handle-type transitions
     /// (same-size `UpdateRgba` frames stream straight to the GPU via `Pixels::signature` without
-    /// rebuilding the Luau view tree).
+    /// rebuilding the plugin view tree).
     pub fn dep_stamp(&self, plugin: &str, id: u32) -> (&'static str, Option<[u32; 2]>, u64) {
         match self.map.get(&id).filter(|e| e.plugin == plugin) {
             Some(entry) => (entry.load.status(), entry.load.size(), entry.load.handle_gen()),

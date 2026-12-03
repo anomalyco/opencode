@@ -1,33 +1,34 @@
-//! The `Tabs` Luau service (contract 1.14): lists, opens, focuses, closes, and reorders window
+//! The `Tabs` JS service (contract 1.14): lists, opens, focuses, closes, and reorders window
 //! tabs across all connected servers, matching official Desktop's `ctx.tabs`.
 
 use std::hash::{Hash, Hasher};
 use std::rc::Rc;
 
-use mlua::{FromLua, Lua, Table, Value};
 use opencode_kit::servers::ServerKey;
 use opencode_plugin_spec as spec;
 use rune::Tx;
-use rune_luau::Data;
 
 use super::session::server_id;
 use super::session_peer::{peer_root_of, resolve_server_key};
-use super::{lazy_signals, method, record, snapshot, with_app};
+use super::{
+    HostCtx, JsResult, Val, arg_i64, arg_opt_decode, arg_str, lazy_signals, method, record,
+    snapshot, with_app,
+};
+use crate::pickers::PickerHost as _;
 use crate::plugin_host::cx::{self, Dep, Request};
 use crate::plugin_host::vm::Vmx;
-use crate::pickers::PickerHost as _;
 use crate::tabs::{Tab, TabKind};
 use crate::{App, Route};
 
-pub fn build(lua: &Lua, vmx: &Rc<Vmx>, t: &Table) -> mlua::Result<()> {
-    method(lua, t, "List", |lua, ()| {
+pub fn build(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) -> JsResult<()> {
+    method(ctx, obj, "List", |ctx, _| {
         cx::read(Dep::Tabs);
-        with_app("Tabs:List", |app| {
+        with_app("Tabs.List", |app| {
             let ver = tabs_version(app);
-            snapshot(lua, "tabs", ver, || {
+            snapshot(ctx, "tabs", ver, |ctx| {
                 let active_tab = app.current_tab();
                 let active_server = crate::servers::runtime::active(app);
-                let out = lua.create_table_with_capacity(app.tabs.len(), 0)?;
+                let out = ctx.new_array(app.tabs.len());
                 for tab in app.tabs.iter() {
                     let uid = tab.uid();
                     let (title, directory) = tab_meta(app, active_server, tab);
@@ -37,30 +38,25 @@ pub fn build(lua: &Lua, vmx: &Rc<Vmx>, t: &Table) -> mlua::Result<()> {
                         TabKind::Draft => "draft",
                     };
                     let active = active_tab.as_deref() == Some(uid.as_str());
-                    out.raw_push(record(lua, 7, |e| {
-                        e.str(c"id", &uid);
-                        e.str(c"kind", kind);
-                        e.str(c"title", &display_title);
-                        e.str(c"server", &server_id(&tab.server));
-                        e.str(c"directory", directory);
-                        e.opt_str(c"sessionId", (!tab.is_draft()).then_some(tab.id.as_str()));
-                        e.bool(c"active", active);
-                    })?)?;
+                    let entry = record(ctx, 7, |e| {
+                        e.str("id", &uid);
+                        e.str("kind", kind);
+                        e.str("title", &display_title);
+                        e.str("server", &server_id(&tab.server));
+                        e.str("directory", directory);
+                        e.opt_str("sessionId", (!tab.is_draft()).then_some(tab.id.as_str()));
+                        e.bool("active", active);
+                    });
+                    ctx.array_push(out, entry);
                 }
-                Ok(Value::Table(out))
+                Ok(out)
             })
         })
-    })?;
+    });
     let p = vmx.half.id.clone();
-    method(lua, t, "Open", move |lua, spec_val: Value| {
-        let s: spec::TabOpenSpec = if spec_val.is_nil() {
-            Default::default()
-        } else {
-            Data::from_lua(spec_val, lua)?
-                .decode()
-                .map_err(|e| mlua::Error::runtime(format!("TabOpenSpec: {e}")))?
-        };
-        let result = with_app("Tabs:Open", |app| {
+    method(ctx, obj, "Open", move |ctx, args| {
+        let s: spec::TabOpenSpec = arg_opt_decode(ctx, args, 0, "TabOpenSpec")?;
+        let result = with_app("Tabs.Open", |app| {
             let active = crate::servers::runtime::active(app);
             let server_key = match s.server.as_deref() {
                 Some(key) if !key.is_empty() => {
@@ -69,7 +65,9 @@ pub fn build(lua: &Lua, vmx: &Rc<Vmx>, t: &Table) -> mlua::Result<()> {
                         return Ok(None);
                     }
                     let known = resolved == *active
-                        || crate::servers::runtime::listed().iter().any(|l| l.key == resolved && !l.signed_out);
+                        || crate::servers::runtime::listed()
+                            .iter()
+                            .any(|l| l.key == resolved && !l.signed_out);
                     if !known {
                         return Ok(None);
                     }
@@ -87,7 +85,8 @@ pub fn build(lua: &Lua, vmx: &Rc<Vmx>, t: &Table) -> mlua::Result<()> {
                 let uid = crate::tabs::session_uid(&server_key, &root);
                 if !focus && app.tab_layout() == crate::layout_state::TabLayout::Inbox {
                     // Inbox layout does not create background session tabs.
-                    let existing = app.tabs.iter().any(|t| t.is(&server_key, &root) && !t.is_draft());
+                    let existing =
+                        app.tabs.iter().any(|t| t.is(&server_key, &root) && !t.is_draft());
                     if !existing {
                         return Ok(None);
                     }
@@ -119,27 +118,31 @@ pub fn build(lua: &Lua, vmx: &Rc<Vmx>, t: &Table) -> mlua::Result<()> {
         match result {
             Some((uid, req)) => {
                 cx::ask(&p, req);
-                Ok(Some(uid))
+                Ok(ctx.new_str(&uid))
             }
-            None => Ok(None),
+            None => Ok(Val::NULL),
         }
-    })?;
+    });
     let p = vmx.half.id.clone();
-    method(lua, t, "Focus", move |_, tab_id: String| {
+    method(ctx, obj, "Focus", move |ctx, args| {
+        let tab_id = arg_str(ctx, args, 0)?;
         cx::ask(&p, Request::FocusTab(tab_id));
-        Ok(())
-    })?;
+        Ok(Val::UNDEFINED)
+    });
     let p = vmx.half.id.clone();
-    method(lua, t, "Close", move |_, tab_id: String| {
+    method(ctx, obj, "Close", move |ctx, args| {
+        let tab_id = arg_str(ctx, args, 0)?;
         cx::ask(&p, Request::CloseTab(tab_id));
-        Ok(())
-    })?;
+        Ok(Val::UNDEFINED)
+    });
     let p = vmx.half.id.clone();
-    method(lua, t, "Move", move |_, (tab_id, index): (String, i64)| {
+    method(ctx, obj, "Move", move |ctx, args| {
+        let tab_id = arg_str(ctx, args, 0)?;
+        let index = arg_i64(args, 1)?;
         cx::ask(&p, Request::MoveTab { tab_id, index });
-        Ok(())
-    })?;
-    lazy_signals(lua, vmx, t, "Tabs", &["Changed"])
+        Ok(Val::UNDEFINED)
+    });
+    lazy_signals(ctx, vmx, obj, "Tabs", &["Changed"])
 }
 
 fn tab_meta<'a>(app: &'a App, active_server: &ServerKey, tab: &'a Tab) -> (&'a str, &'a str) {

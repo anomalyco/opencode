@@ -1,21 +1,23 @@
-//! The Studio console's lines, as Roblox Studio's Output keeps them: every plugin's `print`,
-//! `warn`, errors and reloads, newest last; a repeat of the last line counts up. The Debug
-//! plugin draws them (`Console:Lines`) with its command bar (`Console:Eval`), which runs Luau in
+//! The Studio console's lines, as Roblox Studio's Output keeps them: every plugin's `console.log`,
+//! `console.warn`, errors and reloads, newest last; a repeat of the last line counts up. The Debug
+//! plugin draws them (`Console.Lines`) with its command bar (`Console.Eval`), which runs JS in
 //! a plugin's live VM.
+
+#![forbid(unsafe_code)]
 
 use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::path::Path;
 
-use mlua::{FromLua, Lua, MultiValue, Value};
-use rune_luau::{Data, LogLevel, Reload, Script};
+use rune_psychoscript::bridge::{HostCtx, Val};
+use rune_psychoscript::{Data, JsFn, LogLevel, Reload, Script};
 
 #[derive(Clone, Debug)]
 pub struct Line {
     pub plugin: String,
     pub level: LogLevel,
     pub message: String,
-    /// `file.luau:line` from the message, if it names one.
+    /// `file.js:line` from the message, if it names one.
     pub at: Option<(String, u32)>,
     pub count: u32,
 }
@@ -82,14 +84,17 @@ pub fn clear() {
     VERSION.set(VERSION.get() + 1);
 }
 
-/// The first `name.luau:line` in a message.
+/// The first `name.js:line` in a message.
 fn location(message: &str) -> Option<(String, u32)> {
-    let at = message.find(".luau:")?;
+    let at = message.find(".js:")?;
     let start = message[..at]
-        .rfind(|c: char| c.is_whitespace() || c == '[' || c == '"' || c == '@')
+        .rfind(|c: char| c.is_whitespace() || c == '[' || c == '"' || c == '@' || c == '(')
         .map_or(0, |i| i + 1);
-    let digits: String = message[at + 6..].chars().take_while(char::is_ascii_digit).collect();
-    Some((message[start..at + 5].to_owned(), digits.parse().ok()?))
+    let digits: String = message[at + 4..]
+        .chars()
+        .take_while(char::is_ascii_digit)
+        .collect();
+    Some((message[start..at + 3].to_owned(), digits.parse().ok()?))
 }
 
 /// Every line as `ConsoleLine` records, oldest first. `resolve_dir` returns a plugin's folder on
@@ -114,13 +119,24 @@ pub fn lines_with_href(mut source_href: impl FnMut(&str, &str, u32) -> Option<St
                         LogLevel::Warn => "warn",
                         LogLevel::Info => "info",
                     };
-                    let href = l.at.as_ref().and_then(|(file, line)| source_href(&l.plugin, file, *line));
-                    crate::luau::map([
+                    let href = l
+                        .at
+                        .as_ref()
+                        .and_then(|(file, line)| source_href(&l.plugin, file, *line));
+                    crate::js::map([
                         ("plugin", Data::String(l.plugin.clone())),
                         ("level", Data::String(level.into())),
                         ("message", Data::String(l.message.clone())),
-                        ("file", l.at.as_ref().map_or(Data::Nil, |(f, _)| Data::String(f.clone()))),
-                        ("line", l.at.as_ref().map_or(Data::Nil, |(_, n)| Data::Integer(i64::from(*n)))),
+                        (
+                            "file",
+                            l.at.as_ref()
+                                .map_or(Data::Nil, |(f, _)| Data::String(f.clone())),
+                        ),
+                        (
+                            "line",
+                            l.at.as_ref()
+                                .map_or(Data::Nil, |(_, n)| Data::Integer(i64::from(*n))),
+                        ),
                         ("href", href.map_or(Data::Nil, Data::String)),
                         ("count", Data::Integer(i64::from(l.count))),
                     ])
@@ -130,42 +146,58 @@ pub fn lines_with_href(mut source_href: impl FnMut(&str, &str, u32) -> Option<St
     })
 }
 
-/// Runs `source` in `script`'s VM under its watchdog: as an expression first (`return <source>`),
-/// else as a chunk. Call inside the host's execution context if bindings read host state.
+/// Runs `source` in `script`'s VM under its watchdog: as an expression first (`return (<source>)`),
+/// else as a statement block. Call inside the host's execution context if bindings read host state.
 pub fn eval_script(script: &Script, source: &str) -> Result<String, String> {
-    let f = script.with_lua(|lua| compile(lua, source)).ok_or("the plugin has no VM")??;
-    let values = script.eval_fn::<MultiValue>(&f, ()).map_err(|e| e.message)?;
-    script.with_lua(|lua| show(lua, values)).ok_or_else(|| "the plugin has no VM".to_owned())
+    let src = source.to_owned();
+    let f = script
+        .with_ctx(move |ctx| compile(ctx, &src))
+        .ok_or_else(|| "the plugin has no VM".to_owned())??;
+    script
+        .eval_fn_with(&f, |_| Vec::new(), show)
+        .map_err(|e| e.message)
 }
 
 /// [`eval_script`] in the VM asking: the console's own plugin, already running.
-pub fn eval_here(lua: &Lua, source: &str) -> Result<String, String> {
-    let f = compile(lua, source)?;
-    let values = f.call::<MultiValue>(()).map_err(|e| e.to_string())?;
-    Ok(show(lua, values))
+pub fn eval_here(ctx: &mut HostCtx<'_>, source: &str) -> Result<String, String> {
+    let f = compile(ctx, source)?;
+    let fn_val = f.val(ctx);
+    let val = crate::js::call_fn_val(ctx, fn_val, Val::UNDEFINED, &[]).map_err(|e| e.message)?;
+    Ok(show(ctx, val))
 }
 
-/// Compiles `source` as an expression (`return <source>`) first, else as a chunk.
-pub fn compile(lua: &Lua, source: &str) -> Result<mlua::Function, String> {
-    lua.load(format!("return {source}"))
-        .set_name("=console")
-        .into_function()
-        .or_else(|_| lua.load(source).set_name("=console").into_function())
-        .map_err(|e| e.to_string())
+/// Compiles `source` as an expression (`return (<source>);`) first, else as statements.
+pub fn compile(ctx: &mut HostCtx<'_>, source: &str) -> Result<JsFn, String> {
+    let expr = format!("return (function(require) {{ return (function() {{ return ({source}); }}); }});");
+    let block = format!("return (function(require) {{ return (function() {{\n{source}\n}}); }});");
+    let factory = ctx
+        .eval_module(&expr, "=console")
+        .or_else(|_| ctx.eval_module(&block, "=console"))
+        .map_err(|e| ctx.format_val(e))?;
+    let req = ctx.get_global("require").unwrap_or(Val::UNDEFINED);
+    let val = crate::js::call_fn_val(ctx, factory, Val::UNDEFINED, &[req])
+        .map_err(|e| e.message)?;
+    JsFn::pin(ctx, val).ok_or_else(|| "console: compiled snippet was not callable".to_owned())
 }
 
-/// Values as the console shows them: plain data as JSON, anything else as Luau names it.
-pub fn show(lua: &Lua, values: MultiValue) -> String {
-    if values.is_empty() {
-        return "nil".to_owned();
+/// Formats a JS value as the console shows it: plain objects/arrays as JSON, strings quoted.
+pub fn show(ctx: &mut HostCtx<'_>, val: Val) -> String {
+    if val.is_undefined() {
+        return "undefined".to_owned();
     }
-    let one = |v: Value| match &v {
-        Value::Nil => "nil".to_owned(),
-        Value::String(s) => format!("{:?}", s.to_string_lossy()),
-        Value::Table(_) => Data::from_lua(v.clone(), lua)
-            .ok()
-            .map_or_else(|| v.to_string().unwrap_or_default(), |d| serde_json::to_string_pretty(&d.to_json()).unwrap_or_default()),
-        _ => v.to_string().unwrap_or_else(|_| v.type_name().to_owned()),
-    };
-    values.into_iter().map(one).collect::<Vec<_>>().join("\t")
+    if val.is_null() {
+        return "null".to_owned();
+    }
+    if val.is_str() {
+        return format!("{:?}", ctx.to_string_lossy(val).unwrap_or_default());
+    }
+    if let Some(bytes) = ctx.as_bytes(val) {
+        return format!("Uint8Array({})", bytes.len());
+    }
+    if ctx.is_object(val) || ctx.is_array(val) {
+        let d = Data::from_val(ctx, val);
+        return serde_json::to_string_pretty(&d.to_json())
+            .unwrap_or_else(|_| ctx.format_val(val));
+    }
+    ctx.format_val(val)
 }

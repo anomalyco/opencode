@@ -1486,6 +1486,12 @@ The complete license, source credits, and verbatim component notices ship in `ap
   - **RaTeX** (`ratex-parser`, `ratex-layout`, `ratex-types`, `ratex-font`, `ratex-lexer` `0.1.16`, `https://github.com/erweixin/RaTeX`) — MIT License
   - **unicode-normalization** (`0.1.26`, compiled inside `ratex-math.wasm`, `https://github.com/unicode-rs/unicode-normalization`) — (MIT OR Apache-2.0) AND Unicode-3.0
   - **wasmi** (`wasmi`, `wasmi_core`, `wasmi_ir`, `wasmi_collections` `1.1.0`, native sandbox interpreter, `https://github.com/wasmi-labs/wasmi`) — MIT OR Apache-2.0
+- **PsychoScript** (`https://github.com/anomalyco/psychoscript`, `0.2.0`, pure-Rust JavaScript plugin engine) — MIT License
+  - `Copyright (c) 2026 Anomaly`
+  - **oxc** (`oxc_allocator`, `oxc_ast`, `oxc_ast_visit`, `oxc_diagnostics`, `oxc_parser`, `oxc_semantic`, `oxc_span`, `oxc_str`, `oxc_syntax` `0.159.0`, `https://github.com/oxc-project/oxc`) — MIT License
+  - **regress** (`0.12.0`, `https://github.com/ridiculousfish/regress`) — MIT OR Apache-2.0
+  - **tz-rs** (`0.7.3`, `https://github.com/x-hgg-x/tz-rs`) — MIT OR Apache-2.0
+  - **num-bigint** (`0.5.1`, `https://github.com/rust-num/num-bigint`) — MIT OR Apache-2.0
 
 ```text
 Copyright (c) 2008-2020 Marshall A. Greenblatt. Portions Copyright (c)

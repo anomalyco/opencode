@@ -2,22 +2,20 @@
 
 use std::rc::Rc;
 
-use mlua::{Lua, Table};
-
-use super::lazy_signals;
+use super::{HostCtx, JsResult, Val, lazy_signals};
 use crate::plugin_host::cx::{self, Dep};
 use crate::plugin_host::plugin::Kind;
 use crate::plugin_host::vm::Vmx;
 
-pub fn build(lua: &Lua, vmx: &Rc<Vmx>, t: &Table) -> mlua::Result<()> {
+pub fn build(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) -> JsResult<()> {
     opencode_plugin_runtime::i18n::build(
-        lua,
-        t,
+        ctx,
+        obj,
         vmx.half.catalogs.clone(),
         vmx.half.kind == Kind::Window,
         || cx::read(Dep::Locale),
     )?;
-    lazy_signals(lua, vmx, t, "I18n", &["Changed"])
+    lazy_signals(ctx, vmx, obj, "I18n", &["Changed"])
 }
 
 /// The interface language changed: every plugin of the window forgets the strings it

@@ -6,16 +6,19 @@
 
 use std::rc::Rc;
 
-use mlua::{FromLua, Lua, Table, Value};
+use opencode_plugin_runtime::js::{
+    Data, HostCtx, JsError, JsResult, Val, arg_decode, arg_opt_str, arg_str, data_to_val, map,
+    method,
+};
 use opencode_plugin_spec as spec;
 use rune::{El, KeyEvent, Tx, col};
 use rune_kit::diff::{DiffMode, FileStatus};
-use rune_luau::{Data, NodeArgs};
+use rune_psychoscript::NodeArgs;
 
 use super::super::cx::{self, Dep};
-use super::super::services::{lazy_signals, map, method, signal, with_app};
+use super::super::services::{lazy_signals, signal, with_app};
 use super::super::vm::Vmx;
-use super::{handle_field, object, p};
+use super::{handle_field, opt_str_val, p, set_str_field};
 use crate::App;
 use crate::code_view::find_bar::{FindBar, find_bar, over};
 use crate::code_view::{DiffViewer, ExpandMode};
@@ -81,14 +84,14 @@ pub(crate) fn open_review(app: &mut App, sid: &str) {
     }
 }
 
-/// `Diff:Open(spec)`: session `sessionId`'s changes, read from `source`.
-pub fn build(lua: &Lua, vmx: &Rc<Vmx>, t: &Table) -> mlua::Result<()> {
+/// `Diff.Open(spec)`: session `sessionId`'s changes, read from `source`.
+pub fn build(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) -> JsResult<()> {
     let v = vmx.clone();
-    method(lua, t, "Open", move |lua, s: Value| {
-        let s: spec::DiffOpenSpec = Data::from_lua(s, lua)?.decode().map_err(|e| mlua::Error::runtime(format!("DiffOpenSpec: {e}")))?;
+    method(ctx, obj, "Open", move |ctx, args| {
+        let s: spec::DiffOpenSpec = arg_decode(ctx, args, 0, "DiffOpenSpec")?;
         let mode = ChangeMode::parse(s.source.as_str()).unwrap_or_default();
         let sid = s.session_id;
-        with_app("Diff:Open", |app| {
+        with_app("Diff.Open", |app| {
             if !app.kernel.slots.get(&crate::review::REVIEW).has_read(&sid, mode) {
                 let id = sid.clone();
                 // The plugin read its saved source before the server listed the session, so under
@@ -105,27 +108,37 @@ pub fn build(lua: &Lua, vmx: &Rc<Vmx>, t: &Table) -> mlua::Result<()> {
             }
             Ok(())
         })?;
-        document(lua, &v, &sid)
-    })?;
-    method(lua, t, "Mode", |_, ()| {
+        document(ctx, &v, &sid)
+    });
+    method(ctx, obj, "Mode", |ctx, _| {
         cx::read(Dep::DiffMode);
-        with_app("Diff:Mode", |app| Ok(if app.kernel.slots.get(&crate::review::REVIEW).diff_mode == DiffMode::Split { "split" } else { "unified" }))
-    })?;
-    method(lua, t, "SetMode", |_, mode: String| {
+        let mode = with_app("Diff.Mode", |app| {
+            Ok(if app.kernel.slots.get(&crate::review::REVIEW).diff_mode == DiffMode::Split {
+                "split"
+            } else {
+                "unified"
+            })
+        })?;
+        Ok(ctx.new_str(mode))
+    });
+    method(ctx, obj, "SetMode", |ctx, args| {
+        let mode = arg_str(ctx, args, 0)?;
         let mode = if mode == "unified" { DiffMode::Unified } else { DiffMode::Split };
-        with_app("Diff:SetMode", |app| {
+        with_app("Diff.SetMode", |app| {
             app.later(Box::new(move |s: &mut App, tx: &mut Tx| {
                 tx.instant();
                 s.set_review_diff_mode(mode);
             }));
             Ok(())
-        })
-    })?;
-    method(lua, t, "Summary", |lua, session_id: Option<String>| {
+        })?;
+        Ok(Val::UNDEFINED)
+    });
+    method(ctx, obj, "Summary", |ctx, args| {
+        let session_id = arg_opt_str(ctx, args, 0)?;
         if session_id.is_none() {
             cx::read(Dep::Routed);
         }
-        let data = with_app("Diff:Summary", |app| {
+        let data = with_app("Diff.Summary", |app| {
             let sid = session_id.as_deref().or_else(|| app.active_session_id()).unwrap_or_default();
             if !sid.is_empty() {
                 cx::read(Dep::DiffTotals(sid.to_owned()));
@@ -151,13 +164,14 @@ pub fn build(lua: &Lua, vmx: &Rc<Vmx>, t: &Table) -> mlua::Result<()> {
                 ("dirty", Data::Bool(count > 0)),
             ]))
         })?;
-        lua_data(lua, data)
-    })?;
-    method(lua, t, "Files", |lua, session_id: Option<String>| {
+        Ok(data_to_val(ctx, &data))
+    });
+    method(ctx, obj, "Files", |ctx, args| {
+        let session_id = arg_opt_str(ctx, args, 0)?;
         if session_id.is_none() {
             cx::read(Dep::Routed);
         }
-        let list = with_app("Diff:Files", |app| {
+        let list = with_app("Diff.Files", |app| {
             let sid = session_id.as_deref().or_else(|| app.active_session_id()).unwrap_or_default();
             if sid.is_empty() {
                 return Ok(Vec::new());
@@ -166,10 +180,10 @@ pub fn build(lua: &Lua, vmx: &Rc<Vmx>, t: &Table) -> mlua::Result<()> {
             ensure_loaded_for_summary(app, sid);
             Ok(app.kernel.slots.get(&crate::review::REVIEW).sessions.get(sid).map_or_else(Vec::new, files))
         })?;
-        lua_data(lua, Data::List(list))
-    })?;
-    super::custom_diff::register(lua, vmx, t)?;
-    lazy_signals(lua, vmx, t, "Diff", &["Changed"])
+        Ok(data_to_val(ctx, &Data::List(list)))
+    });
+    super::custom_diff::register(ctx, vmx, obj)?;
+    lazy_signals(ctx, vmx, obj, "Diff", &["Changed"])
 }
 
 fn ensure_loaded_for_summary(app: &App, sid: &str) {
@@ -183,67 +197,107 @@ fn ensure_loaded_for_summary(app: &App, sid: &str) {
     }
 }
 
-fn read_diff<R>(sid: &str, what: &str, f: impl FnOnce(&App) -> mlua::Result<R>) -> mlua::Result<R> {
+fn read_diff<R>(sid: &str, what: &str, f: impl FnOnce(&App) -> JsResult<R>) -> JsResult<R> {
     cx::read(Dep::Diff(sid.to_owned()));
     with_app(what, f)
 }
 
-fn read_meta<R>(sid: &str, what: &str, f: impl FnOnce(&App) -> mlua::Result<R>) -> mlua::Result<R> {
+fn read_meta<R>(sid: &str, what: &str, f: impl FnOnce(&App) -> JsResult<R>) -> JsResult<R> {
     cx::read(Dep::DiffMeta(sid.to_owned()));
     with_app(what, f)
 }
 
-fn document(lua: &Lua, vmx: &Rc<Vmx>, sid: &str) -> mlua::Result<Table> {
-    let m = lua.create_table()?;
+fn document(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, sid: &str) -> JsResult<Val> {
+    let obj = ctx.new_object(16);
+    set_str_field(ctx, obj, "sessionId", sid);
+
     let sid_totals = sid.to_owned();
-    method(lua, &m, "Totals", move |lua, ()| {
+    method(ctx, obj, "Totals", move |ctx, _| {
         cx::read(Dep::DiffTotals(sid_totals.clone()));
-        let (files, added, removed) = with_app("DiffDocument:Totals", |app| {
+        let (files, added, removed) = with_app("DiffDocument.Totals", |app| {
             Ok(app.kernel.slots.get(&crate::review::REVIEW).sessions.get(&sid_totals).map_or((0, 0, 0), |sr| {
                 let (a, d) = sr.totals();
                 (sr.root_count, a, d)
             }))
         })?;
-        lua_data(lua, map([("files", Data::Integer(files as i64)), ("added", Data::Integer(i64::from(added))), ("removed", Data::Integer(i64::from(removed)))]))
-    })?;
+        Ok(data_to_val(
+            ctx,
+            &map([
+                ("files", Data::Integer(files as i64)),
+                ("added", Data::Integer(i64::from(added))),
+                ("removed", Data::Integer(i64::from(removed))),
+            ]),
+        ))
+    });
+
     let id = sid.to_owned();
-    method(lua, &m, "Files", move |lua, ()| {
-        let files = read_diff(&id, "DiffDocument:Files", |app| Ok(app.kernel.slots.get(&crate::review::REVIEW).sessions.get(&id).map_or_else(Vec::new, files)))?;
-        lua_data(lua, Data::List(files))
-    })?;
+    method(ctx, obj, "Files", move |ctx, _| {
+        let files = read_diff(&id, "DiffDocument.Files", |app| {
+            Ok(app.kernel.slots.get(&crate::review::REVIEW).sessions.get(&id).map_or_else(Vec::new, files))
+        })?;
+        Ok(data_to_val(ctx, &Data::List(files)))
+    });
+
     let id = sid.to_owned();
-    method(lua, &m, "Source", move |_, ()| {
-        read_meta(&id, "DiffDocument:Source", |app| Ok(app.kernel.slots.get(&crate::review::REVIEW).sessions.get(&id).map_or(ChangeMode::Git, |sr| sr.mode).name()))
-    })?;
+    method(ctx, obj, "Source", move |ctx, _| {
+        let name = read_meta(&id, "DiffDocument.Source", |app| {
+            Ok(app.kernel.slots.get(&crate::review::REVIEW).sessions.get(&id).map_or(ChangeMode::Git, |sr| sr.mode).name())
+        })?;
+        Ok(ctx.new_str(name))
+    });
+
     let id = sid.to_owned();
-    method(lua, &m, "Sources", move |lua, ()| {
-        let modes = read_meta(&id, "DiffDocument:Sources", |app| Ok(sources(app, &id)))?;
-        lua_data(lua, Data::List(modes.into_iter().map(|m| Data::String(m.name().into())).collect()))
-    })?;
+    method(ctx, obj, "Sources", move |ctx, _| {
+        let modes = read_meta(&id, "DiffDocument.Sources", |app| Ok(sources(app, &id)))?;
+        let list: Vec<Data> = modes.into_iter().map(|m| Data::String(m.name().into())).collect();
+        Ok(data_to_val(ctx, &Data::List(list)))
+    });
+
     let id = sid.to_owned();
-    method(lua, &m, "Status", move |_, ()| {
-        read_meta(&id, "DiffDocument:Status", |app| Ok(status(app.kernel.slots.get(&crate::review::REVIEW).sessions.get(&id))))
-    })?;
+    method(ctx, obj, "Status", move |ctx, _| {
+        let st = read_meta(&id, "DiffDocument.Status", |app| {
+            Ok(status(app.kernel.slots.get(&crate::review::REVIEW).sessions.get(&id)))
+        })?;
+        Ok(ctx.new_str(st))
+    });
+
     let id = sid.to_owned();
-    method(lua, &m, "Error", move |_, ()| {
-        read_meta(&id, "DiffDocument:Error", |app| Ok(app.kernel.slots.get(&crate::review::REVIEW).sessions.get(&id).and_then(|sr| sr.load.failed().map(str::to_owned))))
-    })?;
+    method(ctx, obj, "Error", move |ctx, _| {
+        let err = read_meta(&id, "DiffDocument.Error", |app| {
+            Ok(app.kernel.slots.get(&crate::review::REVIEW).sessions.get(&id).and_then(|sr| sr.load.failed().map(str::to_owned)))
+        })?;
+        Ok(opt_str_val(ctx, err.as_deref()))
+    });
+
     let id = sid.to_owned();
-    method(lua, &m, "Loading", move |_, ()| {
-        read_meta(&id, "DiffDocument:Loading", |app| Ok(status(app.kernel.slots.get(&crate::review::REVIEW).sessions.get(&id)) == "loading"))
-    })?;
+    method(ctx, obj, "Loading", move |_, _| {
+        let loading = read_meta(&id, "DiffDocument.Loading", |app| {
+            Ok(status(app.kernel.slots.get(&crate::review::REVIEW).sessions.get(&id)) == "loading")
+        })?;
+        Ok(Val::bool(loading))
+    });
+
     let id = sid.to_owned();
-    method(lua, &m, "Version", move |_, ()| {
-        read_diff(&id, "DiffDocument:Version", |app| Ok(app.kernel.slots.get(&crate::review::REVIEW).sessions.get(&id).map_or(0, |sr| sr.stamp) as f64))
-    })?;
+    method(ctx, obj, "Version", move |_, _| {
+        let v = read_diff(&id, "DiffDocument.Version", |app| {
+            Ok(app.kernel.slots.get(&crate::review::REVIEW).sessions.get(&id).map_or(0, |sr| sr.stamp) as f64)
+        })?;
+        Ok(Val::num(v))
+    });
+
     let id = sid.to_owned();
-    method(lua, &m, "Active", move |_, ()| {
-        read_meta(&id, "DiffDocument:Active", |app| Ok(app.kernel.slots.get(&crate::review::REVIEW).sessions.get(&id).and_then(|sr| sr.active_path.clone())))
-    })?;
+    method(ctx, obj, "Active", move |ctx, _| {
+        let active = read_meta(&id, "DiffDocument.Active", |app| {
+            Ok(app.kernel.slots.get(&crate::review::REVIEW).sessions.get(&id).and_then(|sr| sr.active_path.clone()))
+        })?;
+        Ok(opt_str_val(ctx, active.as_deref()))
+    });
+
     let id = sid.to_owned();
-    method(lua, &m, "Focus", move |_, path: String| {
+    method(ctx, obj, "Focus", move |ctx, args| {
+        let path = arg_str(ctx, args, 0)?;
         let id = id.clone();
-        with_app("DiffDocument:Focus", |app| {
+        with_app("DiffDocument.Focus", |app| {
             app.later(Box::new(move |s: &mut App, tx: &mut Tx| {
                 tx.instant();
                 if let Some(sr) = s.kernel.slots.get_mut(&crate::review::REVIEW).sessions.get_mut(&id) {
@@ -252,39 +306,52 @@ fn document(lua: &Lua, vmx: &Rc<Vmx>, sid: &str) -> mlua::Result<Table> {
                 }
             }));
             Ok(())
-        })
-    })?;
+        })?;
+        Ok(Val::UNDEFINED)
+    });
+
     let id = sid.to_owned();
-    method(lua, &m, "SetSource", move |_, (source, _message): (String, Option<String>)| {
-        let (id, mode) = (id.clone(), ChangeMode::parse(&source).ok_or_else(|| mlua::Error::runtime(format!("DiffDocument:SetSource: no source {source:?}")))?);
-        with_app("DiffDocument:SetSource", |app| {
+    method(ctx, obj, "SetSource", move |ctx, args| {
+        let source = arg_str(ctx, args, 0)?;
+        let _message = arg_opt_str(ctx, args, 1)?;
+        let mode = ChangeMode::parse(&source).ok_or_else(|| {
+            JsError::runtime(format!("DiffDocument.SetSource: no source {source:?}"))
+        })?;
+        let id = id.clone();
+        with_app("DiffDocument.SetSource", |app| {
             app.later(Box::new(move |s: &mut App, tx: &mut Tx| {
                 tx.instant();
                 s.set_session_change_mode(&id, mode);
             }));
             Ok(())
-        })
-    })?;
+        })?;
+        Ok(Val::UNDEFINED)
+    });
+
     let id = sid.to_owned();
-    method(lua, &m, "Retry", move |_, ()| {
+    method(ctx, obj, "Retry", move |_, _| {
         let id = id.clone();
-        with_app("DiffDocument:Retry", |app| {
+        with_app("DiffDocument.Retry", |app| {
             app.later(Box::new(move |s: &mut App, _: &mut Tx| {
                 s.kernel.slots.get_mut(&crate::review::REVIEW).revision += 1;
                 s.ensure_session_review(&id);
             }));
             Ok(())
-        })
-    })?;
-    let id = sid.to_owned();
-    method(lua, &m, "Tree", move |lua, ()| object(lua, "FileTreeModel", &[("kind", Value::String(lua.create_string("diff")?)), ("sessionId", Value::String(lua.create_string(&id)?))], super::tree::methods(lua)?))?;
-    method(lua, &m, "Close", |_, ()| Ok(()))?;
-    m.raw_set("Changed", signal(lua, vmx, &format!("Diff.{sid}.Changed"))?)?;
-    object(lua, "DiffDocument", &[("sessionId", Value::String(lua.create_string(sid)?))], m)
-}
+        })?;
+        Ok(Val::UNDEFINED)
+    });
 
-pub(super) fn lua_data(lua: &Lua, d: Data) -> mlua::Result<Value> {
-    mlua::IntoLua::into_lua(d, lua)
+    let id = sid.to_owned();
+    method(ctx, obj, "Tree", move |ctx, _| {
+        Ok(super::tree::make_model(ctx, super::tree::TreeKind::Diff { sid: id.clone() }, None))
+    });
+
+    method(ctx, obj, "Close", |_, _| Ok(Val::UNDEFINED));
+
+    let changed = signal(ctx, vmx, &format!("Diff.{sid}.Changed"))?;
+    let k_changed = ctx.key("Changed");
+    ctx.obj_set(obj, k_changed, changed);
+    Ok(obj)
 }
 
 /// The sources session `id` offers (`DiffDocument:Sources`). None while the engine waits for the
@@ -501,7 +568,7 @@ fn diff_find_input<'a>(s: &'a mut App, sid: &str) -> &'a mut rune::TextEdit {
 }
 
 /// Depth-first changed-file order with subfolders before sibling files, matching
-/// `plugins/review/kinds.luau:40-80` and Desktop's `packages/gui-plugins/src/review/kinds.ts`.
+/// `plugins/review/kinds.js` and Desktop's `packages/gui-plugins/src/review/kinds.ts`.
 fn sorted_review_paths(paths: &[String]) -> Vec<String> {
     use std::collections::{BTreeMap, HashMap};
     let mut children: HashMap<String, BTreeMap<(bool, String), String>> = HashMap::new();

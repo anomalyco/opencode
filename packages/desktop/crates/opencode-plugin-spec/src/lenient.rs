@@ -1,5 +1,4 @@
-//! Luau has one table type, so an empty list a plugin passes (`{}`) reaches a host as an empty
-//! map. The generated records' list fields take one as an empty list.
+//! Lenient list decoders: accept either a JSON array or an empty object (`{}`) as an empty list.
 
 use serde::de::{Deserialize, DeserializeOwned, Deserializer, Error};
 use serde_json::Value;

@@ -3,38 +3,29 @@
 
 use std::rc::Rc;
 
-use mlua::{Lua, MultiValue, Table};
-use rune_luau::{Completer, Host};
-
-use super::{async_method, lazy_signals, method, with_app};
+use super::{Completer, HostCtx, JsResult, Val, async_method, data_to_val, lazy_signals, method, with_app};
 use crate::plugin_host::cx::{self, Dep};
-use crate::plugin_host::plugin::Half;
 use crate::plugin_host::vm::Vmx;
 
-pub fn build(lua: &Lua, vmx: &Rc<Vmx>, t: &Table) -> mlua::Result<()> {
-    method(lua, t, "State", |lua, ()| {
+pub fn build(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) -> JsResult<()> {
+    method(ctx, obj, "State", |ctx, _| {
         cx::read(Dep::Updater);
-        with_app("Updater:State", |app| mlua::IntoLua::into_lua(crate::updater::state_data(app), lua))
-    })?;
-    async_method(lua, vmx, t, "CheckAsync", "Updater.CheckAsync")?;
-    async_method(lua, vmx, t, "InstallAsync", "Updater.InstallAsync")?;
-    lazy_signals(lua, vmx, t, "Updater", &["StateChanged"])
+        with_app("Updater.State", |app| Ok(data_to_val(ctx, &crate::updater::state_data(app))))
+    });
+    async_method(ctx, obj, "CheckAsync", |_, _, done| check(done))?;
+    async_method(ctx, obj, "InstallAsync", |_, _, done| install(done))?;
+    lazy_signals(ctx, vmx, obj, "Updater", &["StateChanged"])
 }
 
-pub fn asyncs(host: &Host<'_>, t: &Table, _half: &Rc<Half>) -> mlua::Result<()> {
-    t.raw_set("Updater.CheckAsync", host.async_function("Updater:CheckAsync", check)?)?;
-    t.raw_set("Updater.InstallAsync", host.async_function("Updater:InstallAsync", install)?)
-}
-
-fn check(_: &Lua, _: MultiValue, done: Completer) -> mlua::Result<()> {
-    with_app("Updater:CheckAsync", |app| {
+fn check(done: Completer) -> JsResult<()> {
+    with_app("Updater.CheckAsync", |app| {
         crate::updater::check_async(app, done);
         Ok(())
     })
 }
 
-fn install(_: &Lua, _: MultiValue, done: Completer) -> mlua::Result<()> {
-    with_app("Updater:InstallAsync", |app| {
+fn install(done: Completer) -> JsResult<()> {
+    with_app("Updater.InstallAsync", |app| {
         crate::updater::install_async(app, done);
         Ok(())
     })

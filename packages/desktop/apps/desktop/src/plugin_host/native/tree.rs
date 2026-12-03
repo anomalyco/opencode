@@ -8,16 +8,15 @@ use std::borrow::Cow;
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use mlua::{Lua, Table, Value};
+use opencode_plugin_runtime::js::{HostCtx, JsError, JsResult, Val, arg_str, method};
 use rune::{Color, El, GrowthSpec, Tx, col, el, icon, row, text};
 use rune_kit::diff::FileStatus;
-use rune_luau::{Data, NodeArgs, Press};
+use rune_psychoscript::{Data, NodeArgs, Press};
 use rune_theme_opencode::tree_icons;
 
 use super::super::cx::{self, Dep};
-use super::super::services::{method, with_app};
-use super::super::vm::Vmx;
-use super::{handle_field, p, string_map};
+use super::super::services::with_app;
+use super::{handle_field, p, set_str_field, string_map, vmx_of};
 use crate::App;
 use crate::palette::Pal;
 use crate::review::chrome;
@@ -28,162 +27,183 @@ const ROW_H: f32 = chrome::ROW_H;
 const LIST_ROW_H: f32 = 28.0;
 const MONO_COUNT: rune::TextStyle = rune::TextStyle::new(11.0, 450.0).mono().lh(15.0).features("'tnum' 1");
 
-/// The methods of a `FileTreeModel`.
-pub fn methods(lua: &Lua) -> mlua::Result<Table> {
-    let m = lua.create_table()?;
-    for (name, open) in [("Expand", true), ("Collapse", false)] {
-        m.raw_set(
-            name,
-            lua.create_function(move |_, (this, path): (Table, String)| {
-                if is_custom_diff(&this) {
-                    return Ok(());
-                }
-                let sid: String = this.raw_get("sessionId")?;
-                let workspace = is_workspace(&this);
-                with_app("FileTreeModel", |app| {
-                    app.later(Box::new(move |s: &mut App, tx: &mut Tx| {
-                        tx.instant();
-                        if workspace {
-                            if s.kernel.slots.get(&crate::files::FILES).sessions.get(&sid).is_some_and(|w| w.expanded_dirs.contains(&path)) != open {
-                                s.toggle_workspace_dir(&path);
-                            }
-                        } else {
-                            s.expand_review_dir(&sid, &path, open);
-                        }
-                    }));
-                    Ok(())
-                })
-            })?,
-        )?;
+/// Backing target of a `FileTreeModel` handle.
+#[derive(Clone)]
+pub(super) enum TreeKind {
+    Workspace { sid: String },
+    Diff { sid: String },
+    CustomDiff { id: u64 },
+}
+
+/// Builds a `FileTreeModel` JS handle for `kind`.
+pub(super) fn make_model(ctx: &mut HostCtx<'_>, kind: TreeKind, root: Option<&str>) -> Val {
+    let obj = ctx.new_object(12);
+    match &kind {
+        TreeKind::Workspace { sid } => {
+            set_str_field(ctx, obj, "kind", "workspace");
+            set_str_field(ctx, obj, "sessionId", sid);
+            set_str_field(ctx, obj, "Root", root.unwrap_or_default());
+        }
+        TreeKind::Diff { sid } => {
+            set_str_field(ctx, obj, "kind", "diff");
+            set_str_field(ctx, obj, "sessionId", sid);
+        }
+        TreeKind::CustomDiff { id } => {
+            set_str_field(ctx, obj, "kind", "custom-diff");
+            set_str_field(ctx, obj, "sessionId", "");
+            let k = ctx.key("customDiffId");
+            ctx.obj_set(obj, k, Val::from(*id as i64));
+        }
     }
-    m.raw_set(
-        "Reveal",
-        lua.create_function(|_, (this, path): (Table, String)| {
-            if is_custom_diff(&this) {
-                return Ok(());
-            }
-            let sid: String = this.raw_get("sessionId")?;
-            let workspace = is_workspace(&this);
-            with_app("FileTreeModel:Reveal", |app| {
+
+    for (name, open) in [("Expand", true), ("Collapse", false)] {
+        let k_kind = kind.clone();
+        method(ctx, obj, name, move |ctx, args| {
+            let path = arg_str(ctx, args, 0)?;
+            let (sid, workspace) = match &k_kind {
+                TreeKind::Workspace { sid } => (sid.clone(), true),
+                TreeKind::Diff { sid } => (sid.clone(), false),
+                TreeKind::CustomDiff { .. } => return Ok(Val::UNDEFINED),
+            };
+            with_app("FileTreeModel", |app| {
                 app.later(Box::new(move |s: &mut App, tx: &mut Tx| {
+                    tx.instant();
                     if workspace {
-                        if let Some(w) = s.kernel.slots.get_mut(&crate::files::FILES).sessions.get_mut(&sid) {
-                            let parts: Vec<&str> = path.split('/').collect();
-                            (1..parts.len()).for_each(|i| {
-                                w.expanded_dirs.insert(parts[..i].join("/"));
-                            });
-                            w.rebuild_tree();
-                            w.tree.select(&path);
+                        if s.kernel
+                            .slots
+                            .get(&crate::files::FILES)
+                            .sessions
+                            .get(&sid)
+                            .is_some_and(|w| w.expanded_dirs.contains(&path))
+                            != open
+                        {
+                            s.toggle_workspace_dir(&path);
                         }
-                    } else if let Some(sr) = s.kernel.slots.get_mut(&crate::review::REVIEW).sessions.get_mut(&sid) {
-                        sr.tree.reveal(&path, tx);
-                        sr.stamp += 1;
+                    } else {
+                        s.expand_review_dir(&sid, &path, open);
                     }
                 }));
                 Ok(())
-            })
-        })?,
-    )?;
-    m.raw_set(
-        "Version",
-        lua.create_function(|lua, this: Table| {
-            if let Some(cid) = custom_diff_id(&this) {
-                let owner = caller_plugin(lua)?;
-                return with_app("FileTreeModel:Version", |app| {
-                    Ok((super::custom_diff::version_owned(app, &owner, cid) >> 11) as f64)
-                });
-            }
-            let sid: String = this.raw_get("sessionId")?;
-            let workspace = is_workspace(&this);
-            with_app("FileTreeModel:Version", |app| {
+            })?;
+            Ok(Val::UNDEFINED)
+        });
+    }
+
+    let k_rev = kind.clone();
+    method(ctx, obj, "Reveal", move |ctx, args| {
+        let path = arg_str(ctx, args, 0)?;
+        let (sid, workspace) = match &k_rev {
+            TreeKind::Workspace { sid } => (sid.clone(), true),
+            TreeKind::Diff { sid } => (sid.clone(), false),
+            TreeKind::CustomDiff { .. } => return Ok(Val::UNDEFINED),
+        };
+        with_app("FileTreeModel.Reveal", |app| {
+            app.later(Box::new(move |s: &mut App, tx: &mut Tx| {
                 if workspace {
-                    cx::read(Dep::FilesTree(sid.clone()));
-                    return Ok((super::files::tree_version(app, &sid) >> 11) as f64);
+                    if let Some(w) = s.kernel.slots.get_mut(&crate::files::FILES).sessions.get_mut(&sid) {
+                        let parts: Vec<&str> = path.split('/').collect();
+                        (1..parts.len()).for_each(|i| {
+                            w.expanded_dirs.insert(parts[..i].join("/"));
+                        });
+                        w.rebuild_tree();
+                        w.tree.select(&path);
+                    }
+                } else if let Some(sr) = s.kernel.slots.get_mut(&crate::review::REVIEW).sessions.get_mut(&sid) {
+                    sr.tree.reveal(&path, tx);
+                    sr.stamp += 1;
                 }
+            }));
+            Ok(())
+        })?;
+        Ok(Val::UNDEFINED)
+    });
+
+    let k_ver = kind.clone();
+    method(ctx, obj, "Version", move |ctx, _| {
+        let ver = match &k_ver {
+            TreeKind::CustomDiff { id } => {
+                let owner = caller_plugin(ctx)?;
+                let cid = *id;
+                with_app("FileTreeModel.Version", |app| {
+                    Ok((super::custom_diff::version_owned(app, &owner, cid) >> 11) as f64)
+                })?
+            }
+            TreeKind::Workspace { sid } => with_app("FileTreeModel.Version", |app| {
+                cx::read(Dep::FilesTree(sid.clone()));
+                Ok((super::files::tree_version(app, sid) >> 11) as f64)
+            })?,
+            TreeKind::Diff { sid } => with_app("FileTreeModel.Version", |app| {
                 cx::read(Dep::DiffTree(sid.clone()));
-                Ok((super::diff::tree_version(app, &sid) >> 11) as f64)
-            })
-        })?,
-    )?;
-    m.raw_set(
-        "Find",
-        lua.create_function(|lua, (this, query): (Table, String)| {
-            if let Some(cid) = custom_diff_id(&this) {
-                let owner = caller_plugin(lua)?;
-                let found = with_app("FileTreeModel:Find", |app| {
+                Ok((super::diff::tree_version(app, sid) >> 11) as f64)
+            })?,
+        };
+        Ok(Val::num(ver))
+    });
+
+    let k_find = kind.clone();
+    method(ctx, obj, "Find", move |ctx, args| {
+        let query = arg_str(ctx, args, 0)?;
+        let found = match &k_find {
+            TreeKind::CustomDiff { id } => {
+                let owner = caller_plugin(ctx)?;
+                let cid = *id;
+                with_app("FileTreeModel.Find", |app| {
                     let Some(all) = super::custom_diff::file_paths_owned(app, &owner, cid) else {
                         return Ok(Vec::new());
                     };
                     cx::read(Dep::CustomDiff(cid));
                     Ok(filter_review_files(&all, &query))
-                })?;
-                return lua.create_sequence_from(found);
+                })?
             }
-            let sid: String = this.raw_get("sessionId")?;
-            let workspace = is_workspace(&this);
-            let found = with_app("FileTreeModel:Find", |app| {
-                Ok(if workspace {
-                    cx::read(Dep::FilesTree(sid.clone()));
-                    app.filtered_files(&sid, &query)
-                } else {
-                    cx::read(Dep::DiffTree(sid.clone()));
-                    let all: Vec<String> = app.kernel.slots.get(&crate::review::REVIEW).sessions.get(&sid).map(|r| r.meta.iter().map(|m| m.path.clone()).collect()).unwrap_or_default();
-                    filter_review_files(&all, &query)
-                })
-            })?;
-            lua.create_sequence_from(found)
-        })?,
-    )?;
-    m.raw_set(
-        "Refresh",
-        lua.create_function(|_, this: Table| {
-            if !is_workspace(&this) {
-                return Ok(());
-            }
-            let sid: String = this.raw_get("sessionId")?;
-            with_app("FileTreeModel:Refresh", |app| {
+            TreeKind::Workspace { sid } => with_app("FileTreeModel.Find", |app| {
+                cx::read(Dep::FilesTree(sid.clone()));
+                Ok(app.filtered_files(sid, &query))
+            })?,
+            TreeKind::Diff { sid } => with_app("FileTreeModel.Find", |app| {
+                cx::read(Dep::DiffTree(sid.clone()));
+                let all: Vec<String> = app
+                    .kernel
+                    .slots
+                    .get(&crate::review::REVIEW)
+                    .sessions
+                    .get(sid)
+                    .map(|r| r.meta.iter().map(|m| m.path.clone()).collect())
+                    .unwrap_or_default();
+                Ok(filter_review_files(&all, &query))
+            })?,
+        };
+        let arr = ctx.new_array(found.len());
+        for path in found {
+            let v = ctx.new_str(&path);
+            ctx.array_push(arr, v);
+        }
+        Ok(arr)
+    });
+
+    let k_refresh = kind.clone();
+    method(ctx, obj, "Refresh", move |_, _| {
+        if let TreeKind::Workspace { sid } = &k_refresh {
+            let sid = sid.clone();
+            with_app("FileTreeModel.Refresh", |app| {
                 app.later(Box::new(move |s: &mut App, _: &mut Tx| {
                     s.refresh_workspace_tree(&sid, true);
                 }));
                 Ok(())
-            })
-        })?,
-    )?;
-    for name in ["SetFilter", "Close"] {
-        method(lua, &m, name, |_, _: mlua::MultiValue| Ok(()))?;
-    }
-    let _ = Value::Nil;
-    Ok(m)
-}
-
-/// Whether `this` is a workspace's tree (`Workspace:OpenTree`) rather than a diff's.
-fn is_workspace(this: &Table) -> bool {
-    this.raw_get::<Option<String>>("kind").ok().flatten().as_deref() == Some("workspace")
-}
-
-fn caller_plugin(lua: &Lua) -> mlua::Result<Rc<str>> {
-    lua.app_data_ref::<Rc<Vmx>>()
-        .map(|vmx| vmx.half.id.clone())
-        .ok_or_else(|| mlua::Error::runtime("the plugin host isn't set up"))
-}
-
-fn is_custom_diff(this: &Table) -> bool {
-    this.raw_get::<Option<String>>("kind").ok().flatten().as_deref() == Some("custom-diff")
-}
-
-fn custom_diff_id(this: &Table) -> Option<u64> {
-    if !is_custom_diff(this) {
-        return None;
-    }
-    match this.raw_get::<Value>("customDiffId").ok()? {
-        #[allow(clippy::useless_conversion)]
-        Value::Integer(n) => {
-            let v = i64::from(n);
-            (v >= 1).then_some(v as u64)
+            })?;
         }
-        Value::Number(f) if f.is_finite() && f >= 1.0 && f.fract() == 0.0 => Some(f as u64),
-        _ => None,
+        Ok(Val::UNDEFINED)
+    });
+
+    for name in ["SetFilter", "Close"] {
+        method(ctx, obj, name, |_, _| Ok(Val::UNDEFINED));
     }
+    obj
+}
+
+fn caller_plugin(ctx: &HostCtx<'_>) -> JsResult<Rc<str>> {
+    vmx_of(ctx)
+        .map(|vmx| vmx.half.id.clone())
+        .ok_or_else(|| JsError::runtime("the plugin host isn't set up"))
 }
 
 /// `ui.fileTree`.

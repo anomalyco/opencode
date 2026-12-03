@@ -107,7 +107,7 @@ pages and few others. Without it the same functions lie spread over the whole of
   out of the names in the objects it links before it looks them up. So a pin bump does not empty
   the list. The link says how much of it this build has (`link order: N of M listed functions are
   in this build`, in the build log and in `<exe>.link-order.txt`).
-- **It only names instrumented code:** Rust crates built from source. std, C and C++ (Luau, SQLite,
+- **It only names instrumented code:** Rust crates built from source. std, C and C++ (SQLite,
   zstd, the terminal) are not in it.
 - **Make it again** when that share drops, or with a profile refresh (`pgo-train-macos.sh` above does all of this and the profile in one run):
   1. Open a draft pull request from a branch with `order-train` in its name (or build with

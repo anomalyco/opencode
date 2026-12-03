@@ -7,7 +7,7 @@
 
 use opencode_i18n::t;
 use rune::{Align, Cursor, Drag, El, KeyEvent, Phase, PointerPress, PopupAnchor, Tx, col, el, row};
-use rune_luau::NodeArgs;
+use rune_psychoscript::NodeArgs;
 
 use super::p;
 use crate::App;

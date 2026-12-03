@@ -1,6 +1,8 @@
 //! `cargo run -p opencode-plugin-spec -- --write` regenerates every artifact from contract.json;
 //! `-- --check` exits 1 when any of them has drifted from it.
 
+#![forbid(unsafe_code)]
+
 mod codegen;
 
 use std::path::{Path, PathBuf};

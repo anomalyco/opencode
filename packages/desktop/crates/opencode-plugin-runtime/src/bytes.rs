@@ -1,6 +1,6 @@
-//! Bounded per-half binary payload stash for passing raw `Vec<u8>` across `rune_luau::Completer`
-//! (which carries `Data`) so async methods (`Http:FetchAsync`, `Workspace:ReadBytesAsync`) can
-//! hand native Luau `buffer` values back to scripts without UTF-8 loss or base64 overhead.
+//! Bounded per-half binary payload stash for passing raw `Vec<u8>` across `rune_psychoscript::Completer`
+//! or host async boundaries so async methods (`Http.FetchAsync`, `Workspace.ReadBytesAsync`) can
+//! hand native JS `Uint8Array` values back to scripts without UTF-8 loss or base64 overhead.
 
 #![forbid(unsafe_code)]
 
@@ -29,8 +29,8 @@ struct Inner {
     total_bytes: usize,
 }
 
-/// Per-plugin-half stash of pending binary payloads waiting for their Luau coroutine wrapper to
-/// claim them into a `buffer`. Reaped automatically on reload/stop so cancelled coroutines never
+/// Per-plugin-half stash of pending binary payloads waiting for their JS Promise wrapper to
+/// claim them into a `Uint8Array`. Reaped automatically on reload/stop so cancelled Promises never
 /// leak memory.
 #[derive(Clone, Default)]
 pub struct ByteStash {

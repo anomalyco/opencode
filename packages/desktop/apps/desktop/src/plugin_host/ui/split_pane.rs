@@ -10,7 +10,7 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use std::rc::Rc;
 
 use rune::{Cursor, Drag, El, Key, KeyEvent, Phase, Tx, col, el, row};
-use rune_luau::{Data, NodeArgs};
+use rune_psychoscript::{Data, NodeArgs};
 
 use crate::App;
 use crate::palette::{Pal, pal};

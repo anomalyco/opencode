@@ -1,5 +1,5 @@
 //! The Files panel's tree (`SessionFileBrowserTab`'s sidebar): the workspace's folders, or the
-//! files a filter finds. The Luau file plugin places it (`ui.fileTree`); the narrow Files view
+//! files a filter finds. The file plugin places it (`ui.fileTree`); the narrow Files view
 //! draws it under its own filter.
 
 use std::borrow::Cow;

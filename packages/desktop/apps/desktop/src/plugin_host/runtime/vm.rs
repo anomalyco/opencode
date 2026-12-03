@@ -7,9 +7,9 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 use std::rc::Rc;
 
-use mlua::{Function, Lua, Table};
 use rune::{TextStyle, Tx};
-use rune_luau::{Host, LogLevel, ScriptOptions};
+use rune_psychoscript::bridge::{HostCtx, Val};
+use rune_psychoscript::{Data, Host, JsError, JsFn, JsObj, JsResult, LogLevel, ScriptOptions};
 
 pub use opencode_plugin_runtime::theme::palette;
 use opencode_plugin_runtime::theme::shadows;
@@ -24,9 +24,11 @@ pub struct Vmx {
     /// The VM's id, once its entry module ran (`ScriptOptions::start`).
     pub vm: Cell<u64>,
     /// `require("@rune/signal").new`.
-    pub script_signal: Function,
-    /// The host's async functions, by name.
-    pub asyncs: Table,
+    pub script_signal: JsFn,
+    /// The host's async functions, by name (`Process.RunAsync`, etc.).
+    pub asyncs: JsObj,
+    /// The hot-state object shared with `@opencode/plugin` (`save` / `load`).
+    pub hot: JsObj,
     warned: RefCell<HashSet<String>>,
 }
 
@@ -48,6 +50,32 @@ impl Vmx {
     }
 }
 
+/// Returns the [`Vmx`] attached to `ctx`'s active PsychoScript VM, if any.
+pub fn vmx_of(ctx: &HostCtx<'_>) -> Option<Rc<Vmx>> {
+    ctx.get_user_data::<Rc<Vmx>>()
+}
+
+/// Invokes a pinned [`JsFn`] inside the running plugin VM `vm_id` (window half or app half),
+/// wired into `opencode_plugin_runtime::contracts::Hooks::invoke_in_vm` for cross-VM contract calls.
+#[allow(dead_code)]
+pub fn invoke_in_vm(vm_id: u64, f: &JsFn, args: &[Data]) -> Result<Data, String> {
+    if let Some(res) = cx::with_app(|app| {
+        app.plugins
+            .list
+            .iter()
+            .find_map(|p| p.script().filter(|s| s.vm_id() == Some(vm_id)))
+            .map(|script| script.eval_fn(f, args).map_err(|e| e.message))
+    })
+    .flatten()
+    {
+        return res;
+    }
+    if let Some(res) = super::app_half::invoke_in_vm(vm_id, f, args) {
+        return res;
+    }
+    Err(format!("contract provider VM {vm_id} is no longer running"))
+}
+
 /// The options every plugin half's script runs with.
 pub fn options(half: Rc<Half>) -> ScriptOptions {
     let kind = half.kind;
@@ -58,7 +86,7 @@ pub fn options(half: Rc<Half>) -> ScriptOptions {
         .shadows(Rc::new(shadows))
         .text(TextStyle::new(13.0, 440.0), [440.0, 530.0, 600.0, 700.0])
         .setup(move |host| setup(host, &half))
-        .start(move |lua, module, vm| start(lua, module, vm, kind))
+        .start(move |ctx, module, vm| start(ctx, module, vm, kind))
         .around(move |state, tx, run| around(state, tx, run, &around_half))
         .around_read(around_read)
         .on_log(move |level, line| {
@@ -73,48 +101,103 @@ pub fn options(half: Rc<Half>) -> ScriptOptions {
     options
 }
 
-fn setup(host: &Host<'_>, half: &Rc<Half>) -> mlua::Result<()> {
-    let lua = host.lua();
+fn setup(host: &mut Host<'_>, half: &Rc<Half>) -> JsResult<()> {
     let hot = opencode_plugin_runtime::contribs::register_modules(host)?;
-    let asyncs = lua.create_table()?;
-    services::asyncs(host, &asyncs, half)?;
-    let vmx = Rc::new(Vmx { half: half.clone(), vm: Cell::new(0), script_signal: host.script_signal()?, asyncs, warned: RefCell::default() });
-    ui::virtual_list::wrap(lua, &vmx)?;
-    lua.set_named_registry_value("opencode.hot", hot)?;
-    lua.set_app_data(vmx);
+    let (script_signal, asyncs) = {
+        let sig_val = host.script_signal();
+        let mut ctx = host.ctx();
+        let asyncs_val = ctx.new_object(16);
+        let script_signal = JsFn::pin(&mut ctx, sig_val)
+            .ok_or_else(|| JsError::runtime("script_signal is not callable"))?;
+        let asyncs = JsObj::pin(&mut ctx, asyncs_val)
+            .ok_or_else(|| JsError::runtime("asyncs object is not an object"))?;
+        (script_signal, asyncs)
+    };
+    let vmx = Rc::new(Vmx {
+        half: half.clone(),
+        vm: Cell::new(0),
+        script_signal,
+        asyncs: asyncs.clone(),
+        hot,
+        warned: RefCell::default(),
+    });
+    let asyncs_val = {
+        let ctx = host.ctx();
+        ctx.set_user_data(Rc::clone(&vmx));
+        asyncs.val(ctx)
+    };
+    services::asyncs(host, asyncs_val, half)?;
     Ok(())
 }
 
 /// Runs the half's setup with its `ctx`, collecting its contributions for VM `vm`.
-fn start(lua: &Lua, module: &Table, vm: u64, kind: Kind) -> mlua::Result<()> {
-    let vmx = lua.app_data_ref::<Rc<Vmx>>().map(|v| v.clone()).ok_or_else(|| mlua::Error::runtime("the plugin host isn't set up"))?;
+fn start(ctx: &mut HostCtx<'_>, module: Val, vm: u64, kind: Kind) -> JsResult<()> {
+    let vmx = vmx_of(ctx).ok_or_else(|| JsError::runtime("the plugin host isn't set up"))?;
     vmx.vm.set(vm);
-    opencode_plugin_runtime::contribs::verify_module_half(module, kind)?;
-    let fire: Function = opencode_plugin_runtime::chunk::load(lua, "return function(signal, ...) signal:Fire(...) end").call(())?;
+    opencode_plugin_runtime::contribs::verify_module_half(ctx, module, kind)?;
+    let fire_val = opencode_plugin_runtime::chunk::eval(
+        ctx,
+        "=opencode.fire",
+        "return (function(signal, ...args) { signal.Fire(...args); });",
+    )?;
+    let fire = JsFn::pin(ctx, fire_val)
+        .ok_or_else(|| JsError::runtime("failed to pin signal fire helper"))?;
     vmx.half.fire.borrow_mut().insert(vm, fire);
     *vmx.half.made.borrow_mut() = Some((vm, Contribs::default()));
     vmx.half.editors_made.set(0);
-    let hot: Table = lua.named_registry_value("opencode.hot")?;
-    let ctx = bridge::ctx::build(lua, &vmx, &hot)?;
-    let setup: Function = module.raw_get("__setup")?;
-    setup.call::<()>(ctx)?;
+    let plugin_ctx = bridge::ctx::build(ctx, &vmx, &vmx.hot)?;
+    let k_setup = ctx.key("__setup");
+    let setup_fn = ctx
+        .obj_get(module, k_setup)
+        .ok_or_else(|| JsError::runtime("the module is missing __setup"))?;
+    opencode_plugin_runtime::js::call_fn_val(ctx, setup_fn, module, &[plugin_ctx])?;
     // Fire `ctx.Disposing("reload")` on the previous VM only AFTER the new VM compiled and its
-    // `setup(ctx)` succeeded, while the old VM is still alive in `rune_luau::Inner::swap`.
+    // `setup(ctx)` succeeded, while the old VM is still alive in `rune_psychoscript::Inner::swap`.
     if let Some(old_vm) = vmx.half.adopted_vm.get().filter(|&old| old != vm) {
-        let old_fire = vmx.half.fire.borrow().get(&old_vm).cloned();
-        let old_sig = vmx.half.signals.borrow().get(&(old_vm, "ctx.Disposing".to_owned())).cloned();
-        if let (Some(old_fire), Some(old_sig)) = (old_fire, old_sig) {
-            old_fire
-                .call::<()>((old_sig, opencode_plugin_spec::DisposeReason::Reload.as_str()))
-                .ok();
-        }
+        fire_reload_disposing(old_vm, &vmx.half);
     }
     Ok(())
 }
 
+/// Fires `ctx.Disposing("reload")` on the previous VM (`old_vm`) while it is still alive inside
+/// `rune_psychoscript::Inner::swap`.
+fn fire_reload_disposing(old_vm: u64, half: &Rc<Half>) {
+    let old_fire = half.fire.borrow().get(&old_vm).cloned();
+    let old_sig = half.signals.borrow().get(&(old_vm, "ctx.Disposing".to_owned())).cloned();
+    let (Some(old_fire), Some(old_sig)) = (old_fire, old_sig) else { return };
+    let reason = opencode_plugin_spec::DisposeReason::Reload.as_str();
+    let fired_window = cx::with_app(|app| {
+        if let Some(script) = app
+            .plugins
+            .list
+            .iter()
+            .find(|p| Rc::ptr_eq(&p.half, half))
+            .and_then(|p| p.script())
+            .filter(|s| s.vm_id() == Some(old_vm))
+        {
+            let sig = old_sig.clone();
+            script
+                .spawn_fn_with(&old_fire, move |ctx| vec![sig.val(ctx), ctx.new_str(reason)], None)
+                .ok();
+            return true;
+        }
+        false
+    })
+    .unwrap_or(false);
+    if !fired_window
+        && let Some(app_half) = super::app_half::find(&half.id)
+        && app_half.script.vm_id() == Some(old_vm)
+    {
+        app_half
+            .script
+            .spawn_fn_with(&old_fire, move |ctx| vec![old_sig.val(ctx), ctx.new_str(reason)], None)
+            .ok();
+    }
+}
+
 /// Every press, hover, visible-rows or error-card Reload entry: the app within reach, then
-/// adopt any VM swapped in by `rune-luau`'s error card and carry out what the plugin asked for
-/// in the same transaction.
+/// adopt any VM swapped in by `rune-psychoscript`'s error card and carry out what the plugin
+/// asked for in the same transaction.
 fn around(state: &mut dyn Any, mut tx: Option<&mut Tx>, run: &mut dyn FnMut(Option<&mut Tx>), half: &Rc<Half>) {
     let Some(app) = state.downcast_mut::<App>() else { return run(tx) };
     cx::enter(app, || run(tx.as_deref_mut()));

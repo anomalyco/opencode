@@ -2,23 +2,29 @@
 //! as [`Data`]; functions at any path are proxied back into the provider's VM and invalidated
 //! when the provider reloads or withdraws.
 
+#![forbid(unsafe_code)]
+
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use mlua::{FromLua, Function, IntoLua, Lua, MultiValue, Table, Value, Variadic};
-use rune_luau::Data;
+use rune_psychoscript::bridge::{HostCtx, Val};
+use rune_psychoscript::{Data, JsError, JsFn, JsResult, JsVal};
 
 use crate::Kind;
-use crate::luau::method;
+use crate::js::{arg_str, arg_val, call_fn_val, method};
 
-/// Host callbacks used by [`build`] to record contract reads, bump surface epochs, and trace calls.
+/// Host callbacks used by [`build`] to record contract reads, bump surface epochs, trace calls,
+/// and invoke a pinned [`JsFn`] inside another plugin VM.
 #[derive(Clone, Copy)]
 pub struct Hooks {
     pub on_read: fn(&str),
     pub on_change: fn(),
     pub trace_on: fn() -> bool,
     pub trace_call: fn(&str, &str, &str, u64),
+    /// Invokes a pinned [`JsFn`] belonging to another VM `vm_id` with `args`. Same-VM calls run
+    /// re-entrantly on the caller's [`HostCtx`] without calling this hook.
+    pub invoke_in_vm: fn(vm_id: u64, f: &JsFn, args: &[Data]) -> Result<Data, String>,
 }
 
 thread_local! {
@@ -33,7 +39,7 @@ struct Provided {
     kind: Kind,
     vm: u64,
     data: Data,
-    fns: Vec<(Vec<String>, Function)>,
+    fns: Vec<(Vec<String>, JsFn)>,
     generation: u64,
 }
 
@@ -52,158 +58,268 @@ pub fn withdraw_owner(owner: &str, kind: Kind, keep: Option<u64>) -> bool {
     })
 }
 
-/// Populates the `Contracts` service table (`Provide`, `Use`, `Summary`).
+/// Populates the `Contracts` service object (`Provide`, `Use`, `Summary`).
 pub fn build(
-    lua: &Lua,
-    t: &Table,
+    ctx: &mut HostCtx<'_>,
+    obj: Val,
     owner: Rc<str>,
     kind: Kind,
-    get_vm: impl Fn() -> u64 + 'static,
-    make_signal: impl Fn(&Lua, &str) -> mlua::Result<Value> + 'static,
+    get_vm: impl Fn() -> u64 + Clone + 'static,
+    make_signal: impl Fn(&mut HostCtx<'_>, &str) -> JsResult<Val> + 'static,
     hooks: Hooks,
-) -> mlua::Result<()> {
+) -> JsResult<()> {
     let provide_owner = owner;
-    method(lua, t, "Provide", move |lua, (id, value): (String, Value)| {
+    let provide_vm = get_vm.clone();
+    method(ctx, obj, "Provide", move |ctx, args| {
+        let id = arg_str(ctx, args, 0)?;
+        let value = arg_val(args, 1);
         let mut fns = Vec::new();
-        let data = split(&value, &mut Vec::new(), &mut fns, 0);
+        let data = split(ctx, value, &mut Vec::new(), &mut fns, 0);
         let gen_next = generation(&id) + 1;
-        CONTRACTS.with_borrow_mut(|c| c.insert(id.clone(), Provided { owner: provide_owner.clone(), kind, vm: get_vm(), data, fns, generation: gen_next }));
+        let vm = provide_vm();
+        CONTRACTS.with_borrow_mut(|c| {
+            c.insert(
+                id.clone(),
+                Provided {
+                    owner: provide_owner.clone(),
+                    kind,
+                    vm,
+                    data,
+                    fns,
+                    generation: gen_next,
+                },
+            );
+        });
         (hooks.on_change)();
-        let handle = lua.create_table()?;
-        let gone = id.clone();
+        let handle = ctx.new_object(2);
+        let gone = id;
         let owner = provide_owner.clone();
-        method(lua, &handle, "Withdraw", move |_, ()| {
+        method(ctx, handle, "Withdraw", move |_, _| {
             CONTRACTS.with_borrow_mut(|c| {
                 if c.get(&gone).is_some_and(|p| p.owner == owner) {
                     c.remove(&gone);
                 }
             });
             (hooks.on_change)();
-            Ok(())
-        })?;
-        method(lua, &handle, "Refresh", |_, ()| Ok(()))?;
+            Ok(Val::UNDEFINED)
+        });
+        method(ctx, handle, "Refresh", |_, _| Ok(Val::UNDEFINED));
         Ok(handle)
-    })?;
-    method(lua, t, "Use", move |lua, id: String| live(lua, id, &make_signal, hooks))?;
-    method(lua, t, "Summary", |lua, ()| {
-        let out = lua.create_table()?;
-        CONTRACTS.with_borrow(|c| c.keys().try_for_each(|id| out.raw_set(id.as_str(), "active")))?;
+    });
+    let use_vm = Rc::new(get_vm);
+    method(ctx, obj, "Use", move |ctx, args| {
+        let id = arg_str(ctx, args, 0)?;
+        live(ctx, id, use_vm.clone(), &make_signal, hooks)
+    });
+    method(ctx, obj, "Summary", |ctx, _| {
+        let out = ctx.new_object(8);
+        let active = ctx.new_str("active");
+        CONTRACTS.with_borrow(|c| {
+            for id in c.keys() {
+                let k = ctx.key(id);
+                ctx.obj_set(out, k, active);
+            }
+        });
         Ok(out)
-    })
+    });
+    Ok(())
 }
 
 /// Splits a provided value into plain data and its functions by path.
-fn split(v: &Value, path: &mut Vec<String>, fns: &mut Vec<(Vec<String>, Function)>, depth: usize) -> Data {
-    match v {
-        Value::Function(f) => {
-            fns.push((path.clone(), f.clone()));
-            Data::Nil
+fn split(
+    ctx: &mut HostCtx<'_>,
+    v: Val,
+    path: &mut Vec<String>,
+    fns: &mut Vec<(Vec<String>, JsFn)>,
+    depth: usize,
+) -> Data {
+    if ctx.is_fn(v) {
+        if let Some(f) = JsFn::pin(ctx, v) {
+            fns.push((path.clone(), f));
         }
-        // An array stays a list (its items may hold functions too).
-        Value::Table(t) if depth < 16 && t.raw_len() > 0 => {
-            let items = (1..=t.raw_len())
-                .map(|i| {
-                    path.push(i.to_string());
-                    let d = split(&t.raw_get::<Value>(i).unwrap_or(Value::Nil), path, fns, depth + 1);
-                    path.pop();
-                    d
-                })
-                .collect();
-            Data::List(items)
-        }
-        Value::Table(t) if depth < 16 => {
-            let mut fields = std::collections::BTreeMap::new();
-            for (k, item) in t.pairs::<String, Value>().flatten() {
-                path.push(k.clone());
-                let d = split(&item, path, fns, depth + 1);
-                path.pop();
-                if d != Data::Nil {
-                    fields.insert(k, d);
-                }
-            }
-            Data::Map(fields)
-        }
-        Value::Boolean(b) => Data::Bool(*b),
-        // `mlua::Integer` is `i32` on wasm32 and `i64` on 64-bit targets.
-        #[allow(clippy::unnecessary_cast)]
-        Value::Integer(i) => Data::Integer(*i as i64),
-        Value::Number(n) => Data::Number(*n),
-        Value::String(s) => Data::String(s.to_string_lossy()),
-        _ => Data::Nil,
+        return Data::Nil;
     }
+    if depth < 16 && let Some(len) = ctx.array_len(v) {
+        let raw: Vec<Val> = (0..len)
+            .map(|i| ctx.array_get(v, i).unwrap_or(Val::UNDEFINED))
+            .collect();
+        let items = raw
+            .into_iter()
+            .enumerate()
+            .map(|(i, item)| {
+                path.push(i.to_string());
+                let d = split(ctx, item, path, fns, depth + 1);
+                path.pop();
+                d
+            })
+            .collect();
+        return Data::List(items);
+    }
+    if depth < 16 && ctx.is_object(v) {
+        let mut entries = Vec::new();
+        ctx.obj_for_each(v, |k, val| entries.push((k.to_owned(), val)));
+        let mut fields = std::collections::BTreeMap::new();
+        for (k, item) in entries {
+            path.push(k.clone());
+            let d = split(ctx, item, path, fns, depth + 1);
+            path.pop();
+            if d != Data::Nil {
+                fields.insert(k, d);
+            }
+        }
+        return Data::Map(fields);
+    }
+    if let Some(b) = v.as_bool() {
+        return Data::Bool(b);
+    }
+    if let Some(i) = v.as_i64() {
+        return Data::Integer(i);
+    }
+    if let Some(n) = v.as_f64() {
+        return Data::Number(n);
+    }
+    if let Some(s) = ctx.to_string_lossy(v) {
+        return Data::String(s);
+    }
+    if let Some(bytes) = ctx.as_bytes(v) {
+        return Data::Bytes(bytes.to_vec());
+    }
+    Data::Nil
 }
 
-fn live(lua: &Lua, id: String, make_signal: &impl Fn(&Lua, &str) -> mlua::Result<Value>, hooks: Hooks) -> mlua::Result<Table> {
-    let o = lua.create_table()?;
+fn live(
+    ctx: &mut HostCtx<'_>,
+    id: String,
+    get_vm: Rc<dyn Fn() -> u64>,
+    make_signal: &impl Fn(&mut HostCtx<'_>, &str) -> JsResult<Val>,
+    hooks: Hooks,
+) -> JsResult<Val> {
+    let o = ctx.new_object(4);
     let i = id.clone();
-    method(lua, &o, "State", move |_, ()| {
+    method(ctx, o, "State", move |ctx, _| {
         (hooks.on_read)(&i);
-        Ok(if generation(&i) > 0 { "active" } else { "pending" })
-    })?;
+        Ok(ctx.new_str(if generation(&i) > 0 { "active" } else { "pending" }))
+    });
     let i = id.clone();
-    method(lua, &o, "Generation", move |_, ()| {
+    method(ctx, o, "Generation", move |_, _| {
         (hooks.on_read)(&i);
-        Ok(generation(&i) as f64)
-    })?;
+        Ok(Val::num(generation(&i) as f64))
+    });
     let i = id.clone();
-    let cached: RefCell<Option<(u64, mlua::RegistryKey)>> = RefCell::new(None);
-    method(lua, &o, "Get", move |lua, ()| {
+    let cached: RefCell<Option<(u64, JsVal)>> = RefCell::new(None);
+    method(ctx, o, "Get", move |ctx, _| {
         (hooks.on_read)(&i);
         let gen_now = generation(&i);
-        if let Some((_, key)) = cached.borrow().as_ref().filter(|(g, _)| *g == gen_now) {
-            return lua.registry_value::<Value>(key);
+        if let Some((_, val)) = cached.borrow().as_ref().filter(|(g, _)| *g == gen_now) {
+            return Ok(val.val(ctx));
         }
-        let Some((data, fns)) = CONTRACTS.with_borrow(|c| c.get(&i).map(|p| (p.data.clone(), p.fns.clone()))) else {
+        let Some((provider_vm, data, fns)) =
+            CONTRACTS.with_borrow(|c| c.get(&i).map(|p| (p.vm, p.data.clone(), p.fns.clone())))
+        else {
             cached.borrow_mut().take();
-            return Ok(Value::Nil);
+            return Ok(Val::NULL);
         };
-        let value = data.into_lua(lua)?;
+        let value = data.to_val(ctx);
         for (path, f) in fns {
             let gen_id = i.clone();
             let fn_name = path.join(".");
-            let proxy = lua.create_function(move |lua, args: MultiValue| {
-                // A provider that reloaded or went away answers nothing.
+            let trace_name = fn_name.clone();
+            let caller_vm = get_vm.clone();
+            let proxy = ctx.new_local_fn(&fn_name, move |ctx, args| {
                 if generation(&gen_id) != gen_now {
-                    return Err(mlua::Error::runtime(format!("contract {gen_id} changed; use Get() again")));
+                    return Err(ctx.error(&format!("contract {gen_id} changed; use Get() again")));
                 }
-                let args: Vec<Data> = args.into_iter().map(|a| Data::from_lua(a, lua)).collect::<mlua::Result<_>>()?;
+                let data_args: Vec<Data> = (0..args.len())
+                    .map(|idx| Data::from_val(ctx, args.get(idx)))
+                    .collect();
                 let t0 = (hooks.trace_on)().then(rune::time::Instant::now);
-                let trace_args = (hooks.trace_on)().then(|| format!("{args:?}"));
-                let out = f.call::<Data>(Variadic::from_iter(args))?;
+                let trace_args = (hooks.trace_on)().then(|| format!("{data_args:?}"));
+                let out = if caller_vm() == provider_vm {
+                    let js_args: Vec<Val> = data_args.iter().map(|d| d.to_val(ctx)).collect();
+                    let target = f.val(ctx);
+                    let res = call_fn_val(ctx, target, Val::UNDEFINED, &js_args)
+                        .map_err(|e| e.to_val(ctx))?;
+                    Data::from_val(ctx, res)
+                } else {
+                    (hooks.invoke_in_vm)(provider_vm, &f, &data_args)
+                        .map_err(|msg| ctx.error(&msg))?
+                };
                 if let (Some(t0), Some(a)) = (t0, trace_args) {
-                    (hooks.trace_call)(&gen_id, &fn_name, &a, t0.elapsed().as_micros() as u64);
+                    (hooks.trace_call)(&gen_id, &trace_name, &a, t0.elapsed().as_micros() as u64);
                 }
-                out.into_lua(lua)
-            })?;
-            set_path(lua, &value, &path, Value::Function(proxy))?;
+                Ok(out.to_val(ctx))
+            });
+            set_path(ctx, value, &path, proxy)?;
         }
-        let key = lua.create_registry_value(value.clone())?;
-        *cached.borrow_mut() = Some((gen_now, key));
+        if let Some(pin) = JsVal::pin(ctx, value) {
+            *cached.borrow_mut() = Some((gen_now, pin));
+        }
         Ok(value)
-    })?;
-    o.raw_set("Changed", make_signal(lua, &format!("Contracts.{id}.Changed"))?)?;
+    });
+    let sig = make_signal(ctx, &format!("Contracts.{id}.Changed"))?;
+    let k_changed = ctx.key("Changed");
+    ctx.obj_set(o, k_changed, sig);
     Ok(o)
 }
 
-fn set_path(lua: &Lua, root: &Value, path: &[String], v: Value) -> mlua::Result<()> {
-    let Value::Table(mut t) = root.clone() else { return Ok(()) };
-    for (n, key) in path.iter().enumerate() {
-        // A list's items go by their index.
-        let key: Value = match key.parse::<i64>() {
-            Ok(i) if t.raw_len() > 0 => Value::Integer(i as _),
-            _ => Value::String(lua.create_string(key)?),
-        };
-        if n + 1 == path.len() {
-            return t.raw_set(key, v);
+#[derive(Clone)]
+struct ArraySetter(JsFn);
+
+fn array_set(ctx: &mut HostCtx<'_>, arr: Val, index: usize, value: Val) -> JsResult<()> {
+    let setter = match ctx.get_user_data::<ArraySetter>() {
+        Some(s) => s.0,
+        None => {
+            let f_val = crate::chunk::eval(
+                ctx,
+                "=@opencode/contracts",
+                "return (function(a, i, v) { a[i] = v; });",
+            )?;
+            let f = JsFn::pin(ctx, f_val)
+                .ok_or_else(|| JsError::runtime("contracts: failed to pin array setter"))?;
+            ctx.set_user_data(ArraySetter(f.clone()));
+            f
         }
-        t = match t.raw_get::<Value>(key.clone())? {
-            Value::Table(next) => next,
-            _ => {
-                let next = lua.create_table()?;
-                t.raw_set(key, &next)?;
-                next
+    };
+    let f_val = setter.val(ctx);
+    call_fn_val(ctx, f_val, Val::UNDEFINED, &[arr, Val::from(index), value])?;
+    Ok(())
+}
+
+fn set_path(ctx: &mut HostCtx<'_>, root: Val, path: &[String], v: Val) -> JsResult<()> {
+    if !root.is_obj_ref() {
+        return Ok(());
+    }
+    let mut curr = root;
+    for (n, segment) in path.iter().enumerate() {
+        let last = n + 1 == path.len();
+        if let Some(idx) = segment.parse::<usize>().ok().filter(|_| ctx.is_array(curr)) {
+            if last {
+                return array_set(ctx, curr, idx, v);
             }
-        };
+            let next = match ctx.array_get(curr, idx) {
+                Some(existing) if existing.is_obj_ref() => existing,
+                _ => {
+                    let obj = ctx.new_object(2);
+                    array_set(ctx, curr, idx, obj)?;
+                    obj
+                }
+            };
+            curr = next;
+        } else {
+            if last {
+                ctx.obj_set_str(curr, segment, v);
+                return Ok(());
+            }
+            let next = match ctx.obj_get_str(curr, segment) {
+                Some(existing) if existing.is_obj_ref() => existing,
+                _ => {
+                    let obj = ctx.new_object(2);
+                    ctx.obj_set_str(curr, segment, obj);
+                    obj
+                }
+            };
+            curr = next;
+        }
     }
     Ok(())
 }

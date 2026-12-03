@@ -1,0 +1,247 @@
+// Desktop's built-in Goal plugin (`packages/gui-plugins/src/goal`): the session's `/goal` as a
+// pill above its composer with its own glyph, Following goal, Goal paused or Goal reached, and a
+// popover with the objective, the last reason and the actions that apply. The server's goal
+// plugin owns the goal and serves it over its RPC (`opencode.goal`): `get` reads it, `changed`
+// keeps it current, and the actions run `/goal pause|resume|clear` as the session's command.
+
+const plugin = require("@opencode/plugin");
+const ui = require("@opencode/ui");
+const machine = require("@self/machine");
+
+// The pill and the popover's status line of each goal status (`renderer.tsx`). The glyphs are the
+// plugin's own `icons/*.svg`, tinted by `tone`.
+const VIEWS = {
+    active: { label: "active", status: "statusActive", icon: "active", tone: "accent", color: "text-interactive" },
+    paused: { label: "paused", status: "statusPaused", icon: "paused", tone: "warning", color: "status-warning" },
+    complete: { label: "reached", status: "statusFinished", icon: "complete", tone: "success", color: "status-success" },
+};
+
+// `goal.css`: the objective and reason in 13 pt body text, the status line in 12 pt.
+const BODY = Object.freeze({ size: 13, lineHeight: 20, tracking: -0.04, color: "text-chrome", dir: "auto", wrap: true });
+const STATUS = Object.freeze({ size: 12, lineHeight: 18, tracking: 0.05 });
+// The host popover is 320 wide inside a 0.5 hairline, with a 4 pt inset; the panel pads 8 more.
+const POPOVER_INNER = 319;
+const INSET = 12;
+
+module.exports = plugin.defineWindow((ctx) => {
+    const I18n = ctx.GetService("I18n");
+    const Sessions = ctx.GetService("Sessions");
+    const Server = ctx.GetService("Server");
+    const Toast = ctx.GetService("Toast");
+    const Popover = ctx.GetService("Popover");
+    const state = machine.new();
+    // Fired on every real change: it redraws the window and keys the menu's memo.
+    const changed = ctx.CreateSignal();
+
+    // Runs one request under `attempt` and settles it once: its answer, or its timeout.
+    function guard(timeout, request, done, timedOut) {
+        let settled = false;
+        task.delay(timeout, () => {
+            if (!settled) {
+                settled = true;
+                dispatch(timedOut);
+            }
+        });
+        task.spawn(async () => {
+            // A window without a server (a fixture run) answers nothing.
+            let res;
+            try {
+                res = (await request()) || { ok: false, status: 0, text: "", error: "" };
+            } catch (err) {
+                res = { ok: false, status: 0, text: "", error: String(err) };
+            }
+            if (!settled) {
+                settled = true;
+                dispatch(done(res));
+            }
+        });
+    }
+
+    function run(effects) {
+        for (const effect of effects) {
+            if (effect.type === "fetch") {
+                const attempt = effect.attempt;
+                const path = `/api/rpc/opencode.goal/get?location%5Bdirectory%5D=${Server.EncodeUri(effect.directory)}`;
+                const body = { input: { sessionID: effect.session } };
+                guard(
+                    machine.SNAPSHOT_TIMEOUT,
+                    () => Server.RequestAsync("POST", path, body),
+                    (res) => {
+                        if (!res.ok) {
+                            return { type: "snapshot.failed", attempt };
+                        }
+                        const json = res.json !== null && typeof res.json === "object" ? res.json : {};
+                        const output =
+                            json.output !== undefined
+                                ? json.output
+                                : json.data !== null && typeof json.data === "object"
+                                  ? json.data.output
+                                  : null;
+                        return { type: "snapshot.loaded", attempt, goal: machine.parse(output) };
+                    },
+                    { type: "snapshot.failed", attempt }
+                );
+            } else if (effect.type === "schedule-retry") {
+                const attempt = effect.attempt;
+                task.delay(effect.delay, () => {
+                    dispatch({ type: "retry.due", attempt });
+                });
+            } else if (effect.type === "command") {
+                const attempt = effect.attempt;
+                const key = effect.session;
+                const body = { name: "goal", text: effect.action };
+                guard(
+                    machine.COMMAND_TIMEOUT,
+                    () => Server.RequestAsync("POST", `/api/session/${key}/command`, body),
+                    (res) => ({
+                        type: "command.settled",
+                        key,
+                        attempt,
+                        error: res.ok ? null : res.error || "",
+                    }),
+                    { type: "command.timed-out", key, attempt }
+                );
+            } else if (effect.type === "toast-error") {
+                Toast.Error(I18n.T("requestFailed"), effect.message);
+            }
+        }
+    }
+
+    // Only the routed session can have a visible pill. Starting a fetch or a retry is not
+    // a visual change. A new objective, status, reason or set of enabled menu actions is.
+    function shown() {
+        const target = state.target;
+        if (target == null) {
+            return [null, null, false];
+        }
+        const goal = machine.goal(state, target.key);
+        if (goal == null) {
+            return [null, null, false];
+        }
+        return [target.key, goal, machine.busy(state, target.key)];
+    }
+
+    function dispatch(event) {
+        const [previous, oldGoal, oldBusy] = shown();
+        const effects = machine.step(state, event);
+        const [key, goal, busy] = shown();
+        const moved =
+            goal != null &&
+            oldGoal != null &&
+            (goal.status !== oldGoal.status ||
+                goal.objective !== oldGoal.objective ||
+                goal.reason !== oldGoal.reason);
+        if (key !== previous || oldBusy !== busy || moved) {
+            changed.Fire();
+        }
+        run(effects);
+    }
+
+    // The goal attaches to the routed session and its folder, again when either changes. The
+    // session changes for much else (its title, cost, messages): those leave the goal as it is,
+    // and redraw nothing.
+    function attach(session) {
+        if (session && session.id !== "") {
+            // The machine keeps an attach to its own target as it is (`machine.step`).
+            const t = state.target;
+            if (t && t.key === session.id && t.directory === session.directory) {
+                return;
+            }
+            dispatch({ type: "attach", key: session.id, directory: session.directory });
+        }
+    }
+    Sessions.RoutedChanged.Connect(attach);
+    Sessions.Changed.Connect((session) => {
+        const routed = Sessions.Routed();
+        if (routed && routed.id === session.id) {
+            attach(session);
+        }
+    });
+    attach(Sessions.Routed());
+
+    Server.OnEvent("rpc.opencode.goal.changed").Connect((event) => {
+        const payload = event.data;
+        const data =
+            payload !== null && typeof payload === "object" && payload.sessionID == null
+                ? payload.data
+                : payload;
+        if (data !== null && typeof data === "object" && typeof data.sessionID === "string") {
+            dispatch({ type: "changed", key: data.sessionID, goal: machine.parse(data.goal) });
+        }
+    });
+
+    ctx.AddComposerPill({
+        id: "goal",
+        show(props) {
+            const goal = machine.goal(state, props.sessionId);
+            if (goal == null) {
+                return null;
+            }
+            const view = VIEWS[goal.status];
+            return { label: I18n.T(view.label), icon: view.icon, tone: view.tone };
+        },
+        // The popover is all the plugin's (`renderer.tsx`, `goal.css`): the objective, then,
+        // once the goal has a reason, a hairline and the colored status over the reason, then
+        // Pause or Resume beside a red Clear, or only Dismiss once the goal is reached, each
+        // waiting while one runs.
+        renderMenu(view, props) {
+            const sid = props.sessionId;
+            return view.Memo(`goal-menu-${sid}`, `${changed.Version()}:${I18n.Locale().id}`, () => {
+                const goal = machine.goal(state, sid);
+                if (goal == null) {
+                    return null;
+                }
+                const busy = machine.busy(state, sid);
+                function button(action, labelKey, variant) {
+                    const btnProps = {
+                        key: `goal-${labelKey}`,
+                        text: I18n.T(labelKey),
+                        size: "small",
+                        disabled: busy,
+                        onPress: view.Handler(() => {
+                            Popover.Close();
+                            dispatch({ type: "command", key: sid, action });
+                        }),
+                    };
+                    if (variant != null) {
+                        btnProps.variant = variant;
+                    }
+                    return ui.button(btnProps);
+                }
+                const actions = [];
+                if (goal.status === "active") {
+                    actions.push(button("pause", "pause"));
+                } else if (goal.status === "paused") {
+                    actions.push(button("resume", "resume"));
+                }
+                // A reached goal has nothing left to stop, so clearing it only dismisses the pill.
+                if (goal.status === "complete") {
+                    actions.push(button("clear", "dismiss"));
+                } else {
+                    actions.push(button("clear", "clear", "danger"));
+                }
+                const children = [
+                    ui.col({ key: "goal-objective", w: "full", maxH: 160, scrollY: true }, [
+                        ui.text(goal.objective, BODY, { selectable: true }),
+                    ]),
+                ];
+                // Until the goal has a reason, the status is the pill's alone.
+                const reason = goal.reason;
+                if (reason) {
+                    const look = VIEWS[goal.status];
+                    children.push(
+                        ui.col({ key: "goal-divider", w: POPOVER_INNER, h: 0.5, ml: -INSET, fill: "border-base" })
+                    );
+                    children.push(
+                        ui.col({ key: "goal-why", w: "full" }, [
+                            ui.text(I18n.T(look.status), STATUS, { key: "goal-status", color: look.color }),
+                            ui.text(reason, BODY, { key: "goal-reason", selectable: true }),
+                        ])
+                    );
+                }
+                children.push(ui.row({ key: "goal-actions", w: "full", gap: 8, wrap: true, pt: 4 }, actions));
+                return ui.col({ key: "goal-panel", w: "full", gap: 8, pt: 4, px: INSET - 4, pb: 8 }, children);
+            });
+        },
+    });
+});

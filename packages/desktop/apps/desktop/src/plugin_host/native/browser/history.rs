@@ -1,4 +1,4 @@
-//! Native Luau bindings for `browser_pane::history::HistoryStore` and read-only user-explicit
+//! Native JS bindings for `browser_pane::history::HistoryStore` and read-only user-explicit
 //! browser history import (`UP-106` `#65073`).
 
 use std::collections::HashMap;
@@ -12,17 +12,32 @@ use browser_pane::cookies::sources::source_history_database;
 use browser_pane::history::{
     HistoryStore, ImportEngine, PageVisit, read_profile_history_in, sweep_stale_import_dirs,
 };
-use mlua::{Function, IntoLua, Lua, MultiValue, Table, Value};
-use rune_luau::{Completer, Data, Host};
+use opencode_plugin_runtime::js::{
+    Completer, Data, HostCtx, JsError, JsResult, Val, arg_opt_bool, arg_opt_str, arg_opt_u64,
+    arg_str, arg_u64, arg_val, async_method, data_to_val, make_bytes, map, method,
+};
 
-use super::{App, Dep, Vmx, cx, map, method, scope, with_app};
+use super::{App, Dep, cx, scope, with_app};
 
-fn require_builtin_browser(lua: &Lua, what: &str) -> mlua::Result<()> {
-    let cap = scope::TabScope::capture(lua);
+const HISTORY_IMPORT_ASYNC_WRAPPER: &str = r#"
+return (function(raw, svc) {
+  return function(b, p) {
+    return raw(b, p).then(function(r) {
+      if (r && typeof r === "object" && typeof r.token === "number") {
+        return svc._HistoryApplyImport(r.token);
+      }
+      return r;
+    });
+  };
+});
+"#;
+
+fn require_builtin_browser(ctx: &HostCtx<'_>, what: &str) -> JsResult<()> {
+    let cap = scope::TabScope::capture(ctx);
     if cap.is_builtin_browser && cap.tool_sid.is_none() && cap.in_flight.is_empty() {
         return Ok(());
     }
-    Err(mlua::Error::runtime(format!("{what} is restricted to the built-in browser.")))
+    Err(JsError::runtime(format!("{what} is restricted to the built-in browser.")))
 }
 
 fn import_scratch_dir() -> Option<PathBuf> {
@@ -65,21 +80,23 @@ fn is_recordable_tab(app: &App, tab_id: Option<&str>) -> bool {
     })
 }
 
-pub(super) fn service_methods(lua: &Lua, vmx: &Vmx, t: &Table) -> mlua::Result<()> {
-    method(lua, t, "HistoryPrepare", |lua, ()| {
-        require_builtin_browser(lua, "Browser:HistoryPrepare")?;
+pub(super) fn service_methods(ctx: &mut HostCtx<'_>, obj: Val) -> JsResult<()> {
+    method(ctx, obj, "HistoryPrepare", |ctx, _| {
+        require_builtin_browser(ctx, "Browser.HistoryPrepare")?;
         if let Some(dir) = import_scratch_dir() {
             sweep_stale_import_dirs(&dir);
         }
-        with_app("Browser:HistoryPrepare", |app| {
+        with_app("Browser.HistoryPrepare", |app| {
             with_store(app, |store| store.prepare());
             Ok(())
-        })
-    })?;
-    method(lua, t, "HistorySearch", |lua, (query, limit): (String, Option<usize>)| {
-        require_builtin_browser(lua, "Browser:HistorySearch")?;
-        let cap = limit.unwrap_or(8).min(32);
-        let found = with_app("Browser:HistorySearch", |app| {
+        })?;
+        Ok(Val::UNDEFINED)
+    });
+    method(ctx, obj, "HistorySearch", |ctx, args| {
+        require_builtin_browser(ctx, "Browser.HistorySearch")?;
+        let query = arg_str(ctx, args, 0)?;
+        let cap = arg_opt_u64(args, 1)?.map_or(8, |n| (n as usize).min(32));
+        let found = with_app("Browser.HistorySearch", |app| {
             Ok(with_store(app, |store| store.search(&query, cap)).unwrap_or_default())
         })?;
         let list: Vec<Data> = found
@@ -92,76 +109,109 @@ pub(super) fn service_methods(lua: &Lua, vmx: &Vmx, t: &Table) -> mlua::Result<(
                 ])
             })
             .collect();
-        Data::List(list).into_lua(lua)
-    })?;
-    method(lua, t, "HistoryVisit", |lua, (url, title, typed, tab_id): (String, String, Option<bool>, Option<String>)| {
-        require_builtin_browser(lua, "Browser:HistoryVisit")?;
-        with_app("Browser:HistoryVisit", |app| {
+        Ok(data_to_val(ctx, &Data::List(list)))
+    });
+    method(ctx, obj, "HistoryVisit", |ctx, args| {
+        require_builtin_browser(ctx, "Browser.HistoryVisit")?;
+        let url = arg_str(ctx, args, 0)?;
+        let title = arg_str(ctx, args, 1)?;
+        let typed = arg_opt_bool(args, 2)?;
+        let tab_id = arg_opt_str(ctx, args, 3)?;
+        with_app("Browser.HistoryVisit", |app| {
             // Only record top-level HTTP(S) visits from a live default-context non-agent,
             // non-preview tab (never isolated/private/remote/preview/agent navigations).
-            if browser_pane::policy::destination_origin(&url).is_none() || !is_recordable_tab(app, tab_id.as_deref()) {
+            if browser_pane::policy::destination_origin(&url).is_none()
+                || !is_recordable_tab(app, tab_id.as_deref())
+            {
                 return Ok(());
             }
             with_store(app, |store| store.visit(&url, &title, typed.unwrap_or(false)));
             Ok(())
-        })
-    })?;
-    method(lua, t, "HistoryRetitle", |lua, (url, title, tab_id): (String, String, Option<String>)| {
-        require_builtin_browser(lua, "Browser:HistoryRetitle")?;
-        with_app("Browser:HistoryRetitle", |app| {
-            if browser_pane::policy::destination_origin(&url).is_none() || !is_recordable_tab(app, tab_id.as_deref()) {
+        })?;
+        Ok(Val::UNDEFINED)
+    });
+    method(ctx, obj, "HistoryRetitle", |ctx, args| {
+        require_builtin_browser(ctx, "Browser.HistoryRetitle")?;
+        let url = arg_str(ctx, args, 0)?;
+        let title = arg_str(ctx, args, 1)?;
+        let tab_id = arg_opt_str(ctx, args, 2)?;
+        with_app("Browser.HistoryRetitle", |app| {
+            if browser_pane::policy::destination_origin(&url).is_none()
+                || !is_recordable_tab(app, tab_id.as_deref())
+            {
                 return Ok(());
             }
             with_store(app, |store| store.retitle(&url, &title));
             Ok(())
-        })
-    })?;
-    method(lua, t, "HistoryAdopt", |lua, visits: Value| {
-        require_builtin_browser(lua, "Browser:HistoryAdopt")?;
+        })?;
+        Ok(Val::UNDEFINED)
+    });
+    method(ctx, obj, "HistoryAdopt", |ctx, args| {
+        require_builtin_browser(ctx, "Browser.HistoryAdopt")?;
+        let visits = arg_val(args, 0);
         let mut pairs: Vec<(String, String)> = Vec::new();
-        if let Value::Table(tbl) = visits {
-            for item in tbl.sequence_values::<Table>().flatten() {
-                let url: String = item.raw_get("url").unwrap_or_default();
-                let title: String = item.raw_get("title").unwrap_or_default();
+        if let Some(len) = ctx.array_len(visits) {
+            let k_url = ctx.key("url");
+            let k_title = ctx.key("title");
+            for i in 0..len {
+                let item = ctx.array_get(visits, i).unwrap_or(Val::UNDEFINED);
+                if !ctx.is_object(item) {
+                    continue;
+                }
+                let url = ctx
+                    .obj_get(item, k_url)
+                    .and_then(|v| ctx.to_string_lossy(v))
+                    .unwrap_or_default();
+                let title = ctx
+                    .obj_get(item, k_title)
+                    .and_then(|v| ctx.to_string_lossy(v))
+                    .unwrap_or_default();
                 if browser_pane::policy::destination_origin(&url).is_some() {
                     pairs.push((url, title));
                 }
             }
         }
-        with_app("Browser:HistoryAdopt", |app| {
+        with_app("Browser.HistoryAdopt", |app| {
             with_store(app, |store| store.adopt(&pairs));
             Ok(())
-        })
-    })?;
-    method(lua, t, "HistoryForget", |lua, url: String| {
-        require_builtin_browser(lua, "Browser:HistoryForget")?;
-        with_app("Browser:HistoryForget", |app| {
+        })?;
+        Ok(Val::UNDEFINED)
+    });
+    method(ctx, obj, "HistoryForget", |ctx, args| {
+        require_builtin_browser(ctx, "Browser.HistoryForget")?;
+        let url = arg_str(ctx, args, 0)?;
+        let ok = with_app("Browser.HistoryForget", |app| {
             Ok(with_store(app, |store| store.remove(&url)).unwrap_or(false))
-        })
-    })?;
-    method(lua, t, "HistoryClear", |lua, ()| {
-        require_builtin_browser(lua, "Browser:HistoryClear")?;
-        with_app("Browser:HistoryClear", |app| {
+        })?;
+        Ok(Val::bool(ok))
+    });
+    method(ctx, obj, "HistoryClear", |ctx, _| {
+        require_builtin_browser(ctx, "Browser.HistoryClear")?;
+        let ok = with_app("Browser.HistoryClear", |app| {
             Ok(with_store(app, |store| store.clear().is_ok()).unwrap_or(false))
-        })
-    })?;
-    method(lua, t, "HistoryCount", |lua, ()| {
-        require_builtin_browser(lua, "Browser:HistoryCount")?;
-        with_app("Browser:HistoryCount", |app| {
+        })?;
+        Ok(Val::bool(ok))
+    });
+    method(ctx, obj, "HistoryCount", |ctx, _| {
+        require_builtin_browser(ctx, "Browser.HistoryCount")?;
+        let count = with_app("Browser.HistoryCount", |app| {
             Ok(with_store(app, |store| store.count() as i64).unwrap_or(0))
-        })
-    })?;
+        })?;
+        Ok(Val::from(count))
+    });
     // Official's list of browsers and their profiles (`profile/sources.ts:60-143,349-423`): a
     // profile counts when it has a cookie database, named from `Local State` or `profiles.ini`.
     // Nothing until the first listing is in, so the page can tell "not listed yet" from "none"
     // (`jobs.ts:313` `sourcesLoaded`).
-    method(lua, t, "HistoryImportSources", |lua, ()| {
-        require_builtin_browser(lua, "Browser:HistoryImportSources")?;
+    method(ctx, obj, "HistoryImportSources", |ctx, _| {
+        require_builtin_browser(ctx, "Browser.HistoryImportSources")?;
         // Listed off the UI thread; the page draws again when a listing lands.
         cx::read(Dep::Browser);
-        let sources = with_app("Browser:HistoryImportSources", |app| Ok(app.workspace_panes.browser.app_icons.sources.get((*app.waker).clone())))?;
+        let sources = with_app("Browser.HistoryImportSources", |app| {
+            Ok(app.workspace_panes.browser.app_icons.sources.get((*app.waker).clone()))
+        })?;
         let Some(sources) = sources else {
-            return Ok(Value::Nil);
+            return Ok(Val::NULL);
         };
         let list: Vec<Data> = sources
             .into_iter()
@@ -179,39 +229,56 @@ pub(super) fn service_methods(lua: &Lua, vmx: &Vmx, t: &Table) -> mlua::Result<(
                 ])
             })
             .collect();
-        Data::List(list).into_lua(lua)
-    })?;
-    // The browser's own icon (`settings.tsx:108-111` `Identity image`): `("rgba", pixels, w, h)`,
-    // `("png", bytes)`, `("none")` when the browser has no application this knows or the OS no icon,
-    // or nothing while it is still being read off the UI thread (`surfaces::browser::app_icons`).
-    method(lua, t, "HistoryImportIcon", |lua, source_id: String| {
-        require_builtin_browser(lua, "Browser:HistoryImportIcon")?;
+        Ok(data_to_val(ctx, &Data::List(list)))
+    });
+    // The browser's own icon (`settings.tsx:108-111` `Identity image`): `["rgba", pixels, w, h]`,
+    // `["png", bytes]`, `["none"]` when the browser has no application this knows or the OS no icon,
+    // or `undefined` while it is still being read off the UI thread (`surfaces::browser::app_icons`).
+    method(ctx, obj, "HistoryImportIcon", |ctx, args| {
+        require_builtin_browser(ctx, "Browser.HistoryImportIcon")?;
+        let source_id = arg_str(ctx, args, 0)?;
         cx::read(Dep::Browser);
-        let known = with_app("Browser:HistoryImportIcon", |app| {
+        let known = with_app("Browser.HistoryImportIcon", |app| {
             Ok(app.workspace_panes.browser.app_icons.get(&source_id, (*app.waker).clone()))
         })?;
         let Some(known) = known else {
-            return Ok(MultiValue::new());
+            return Ok(Val::UNDEFINED);
         };
         let Some(icon) = known else {
-            return Ok(MultiValue::from_vec(vec![Value::String(lua.create_string("none")?)]));
+            let arr = ctx.new_array(1);
+            let none = ctx.new_str("none");
+            ctx.array_push(arr, none);
+            return Ok(arr);
         };
-        let values = match &*icon {
-            AppIcon::Rgba { width, height, pixels } => vec![
-                Value::String(lua.create_string("rgba")?),
-                Value::Buffer(lua.create_buffer(pixels.as_slice())?),
-                Value::Number(f64::from(*width)),
-                Value::Number(f64::from(*height)),
-            ],
-            AppIcon::Png(bytes) => vec![Value::String(lua.create_string("png")?), Value::Buffer(lua.create_buffer(bytes.as_slice())?)],
+        let arr = match &*icon {
+            AppIcon::Rgba { width, height, pixels } => {
+                let arr = ctx.new_array(4);
+                let kind = ctx.new_str("rgba");
+                let bytes = make_bytes(ctx, pixels.as_slice());
+                ctx.array_push(arr, kind);
+                ctx.array_push(arr, bytes);
+                ctx.array_push(arr, Val::num(f64::from(*width)));
+                ctx.array_push(arr, Val::num(f64::from(*height)));
+                arr
+            }
+            AppIcon::Png(bytes) => {
+                let arr = ctx.new_array(2);
+                let kind = ctx.new_str("png");
+                let buf = make_bytes(ctx, bytes.as_slice());
+                ctx.array_push(arr, kind);
+                ctx.array_push(arr, buf);
+                arr
+            }
         };
-        Ok(MultiValue::from_vec(values))
-    })?;
-    method(lua, t, "HistoryImportProfile", |lua, (browser_id, profile_id): (String, String)| {
-        require_builtin_browser(lua, "Browser:HistoryImportProfile")?;
+        Ok(arr)
+    });
+    method(ctx, obj, "HistoryImportProfile", |ctx, args| {
+        require_builtin_browser(ctx, "Browser.HistoryImportProfile")?;
+        let browser_id = arg_str(ctx, args, 0)?;
+        let profile_id = arg_str(ctx, args, 1)?;
         // Resolved only through `list_sources()` ids, so a plugin never names a filesystem path.
         let Some((engine, db_path)) = source_history_database(&browser_id, &profile_id) else {
-            return map([("error", Data::String("Browser profile not found".into()))]).into_lua(lua);
+            return Ok(data_to_val(ctx, &map([("error", Data::String("Browser profile not found".into()))])));
         };
         let engine = match engine {
             BrowserEngineKind::Chromium => ImportEngine::Chromium,
@@ -221,47 +288,57 @@ pub(super) fn service_methods(lua: &Lua, vmx: &Vmx, t: &Table) -> mlua::Result<(
         let scratch = import_scratch_dir();
         let pages = match read_profile_history_in(engine, Path::new(&db_path), scratch.as_deref()) {
             Ok(p) => p,
-            Err(err) => return map([("error", Data::String(err))]).into_lua(lua),
+            Err(err) => return Ok(data_to_val(ctx, &map([("error", Data::String(err))]))),
         };
-        let res = with_app("Browser:HistoryImportProfile", |app| {
-            Ok(with_store(app, |store| store.add(&pages)).unwrap_or_else(|| Err("History store unavailable".into())))
+        let res = with_app("Browser.HistoryImportProfile", |app| {
+            Ok(with_store(app, |store| store.add(&pages))
+                .unwrap_or_else(|| Err("History store unavailable".into())))
         })?;
-        match res {
-            Ok(count) => map([("imported", Data::Number(count as f64))]).into_lua(lua),
-            Err(err) => map([("error", Data::String(err))]).into_lua(lua),
-        }
-    })?;
-    method(lua, t, "_HistoryApplyImport", |lua, token: u64| {
-        require_builtin_browser(lua, "Browser:HistoryImportProfileAsync")?;
+        let out = match res {
+            Ok(count) => map([("imported", Data::Number(count as f64))]),
+            Err(err) => map([("error", Data::String(err))]),
+        };
+        Ok(data_to_val(ctx, &out))
+    });
+    method(ctx, obj, "_HistoryApplyImport", |ctx, args| {
+        require_builtin_browser(ctx, "Browser.HistoryImportProfileAsync")?;
+        let token = arg_u64(args, 0)?;
         let Some(pages) = staged_imports().lock().unwrap_or_else(|e| e.into_inner()).remove(&token) else {
-            return map([("error", Data::String("Staged history import expired".into()))]).into_lua(lua);
+            return Ok(data_to_val(
+                ctx,
+                &map([("error", Data::String("Staged history import expired".into()))]),
+            ));
         };
-        let res = with_app("Browser:HistoryImportProfileAsync", |app| {
-            Ok(with_store(app, |store| store.add(&pages)).unwrap_or_else(|| Err("History store unavailable".into())))
+        let res = with_app("Browser.HistoryImportProfileAsync", |app| {
+            Ok(with_store(app, |store| store.add(&pages))
+                .unwrap_or_else(|| Err("History store unavailable".into())))
         })?;
-        match res {
-            Ok(count) => map([("imported", Data::Number(count as f64))]).into_lua(lua),
-            Err(err) => map([("error", Data::String(err))]).into_lua(lua),
-        }
-    })?;
-    let raw_import: Function = vmx.asyncs.raw_get("Browser.HistoryImportProfileAsync")?;
-    let import_async: Function = opencode_plugin_runtime::chunk::load(lua, "local raw = ... return function(self, b, p) local r = raw(b, p) if type(r) == 'table' and type(r.token) == 'number' then return self:_HistoryApplyImport(r.token) end return r end")
-        .set_name("=Browser:HistoryImportProfileAsync")
-        .call(raw_import)?;
-    t.raw_set("HistoryImportProfileAsync", import_async)?;
+        let out = match res {
+            Ok(count) => map([("imported", Data::Number(count as f64))]),
+            Err(err) => map([("error", Data::String(err))]),
+        };
+        Ok(data_to_val(ctx, &out))
+    });
+
+    let holder = ctx.new_object(1);
+    async_method(ctx, holder, "raw", import_profile_async)?;
+    let k_raw = ctx.key("raw");
+    let raw_import = ctx.obj_get(holder, k_raw).unwrap_or(Val::UNDEFINED);
+    let wrapped = opencode_plugin_runtime::chunk::eval_call(
+        ctx,
+        "=Browser.HistoryImportProfileAsync",
+        HISTORY_IMPORT_ASYNC_WRAPPER,
+        &[raw_import, obj],
+    )?;
+    let k_import = ctx.key("HistoryImportProfileAsync");
+    ctx.obj_set(obj, k_import, wrapped);
     Ok(())
 }
 
-pub(super) fn asyncs(host: &Host<'_>, t: &Table) -> mlua::Result<()> {
-    t.raw_set(
-        "Browser.HistoryImportProfileAsync",
-        host.async_function("Browser:HistoryImportProfileAsync", import_profile_async)?,
-    )
-}
-
-fn import_profile_async(lua: &Lua, a: MultiValue, done: Completer) -> mlua::Result<()> {
-    require_builtin_browser(lua, "Browser:HistoryImportProfileAsync")?;
-    let (browser_id, profile_id): (String, String) = mlua::FromLuaMulti::from_lua_multi(a, lua)?;
+fn import_profile_async(ctx: &mut HostCtx<'_>, args: &[Val], done: Completer) -> JsResult<()> {
+    require_builtin_browser(ctx, "Browser.HistoryImportProfileAsync")?;
+    let browser_id = arg_str(ctx, args, 0)?;
+    let profile_id = arg_str(ctx, args, 1)?;
     let scratch = import_scratch_dir();
     let done_slot = std::sync::Arc::new(Mutex::new(Some(done)));
     let thread_done = done_slot.clone();
@@ -272,7 +349,10 @@ fn import_profile_async(lua: &Lua, a: MultiValue, done: Completer) -> mlua::Resu
     };
     let spawned = std::thread::Builder::new().name("opencode-hist-import".into()).spawn(move || {
         let Some((engine, db_path)) = source_history_database(&browser_id, &profile_id) else {
-            return finish(&thread_done, map([("error", Data::String("Browser profile not found".into()))]));
+            return finish(
+                &thread_done,
+                map([("error", Data::String("Browser profile not found".into()))]),
+            );
         };
         let engine = match engine {
             BrowserEngineKind::Chromium => ImportEngine::Chromium,
@@ -294,7 +374,10 @@ fn import_profile_async(lua: &Lua, a: MultiValue, done: Completer) -> mlua::Resu
         }
     });
     if spawned.is_err() {
-        finish(&done_slot, map([("error", Data::String("Could not start history import thread".into()))]));
+        finish(
+            &done_slot,
+            map([("error", Data::String("Could not start history import thread".into()))]),
+        );
     }
     Ok(())
 }

@@ -5,7 +5,7 @@
 //! The app's thread only queues a spawn: a long-lived supervisor thread starts the process and
 //! the threads that read its output and wait for it, so no thread starts on the app's thread
 //! (on Windows that runs every library's thread-attach code under the loader lock). Output and
-//! the exit go to the sink the Luau `Process` service passed, which wakes the window. A process
+//! the exit go to the sink the JS `Process` service passed, which wakes the window. A process
 //! at rest costs the app's thread nothing.
 //!
 //! Each process's life is one explicit machine ([`Life`]) behind one lock that the app's thread
@@ -275,7 +275,7 @@ static RESOLVER: OnceLock<Resolver> = OnceLock::new();
 /// before each plugin process starts (e.g. mapping bare `"opencode"` to the app's bundled/staged
 /// CLI and supplying the user's login-shell environment on Unix GUI launches).
 pub fn set_resolver(resolver: impl Fn(&str) -> Option<Resolved> + Send + Sync + 'static) {
-    let _ = RESOLVER.set(Box::new(resolver));
+    RESOLVER.set(Box::new(resolver)).ok();
 }
 
 /// Starts the supervisor with the plugins, so the first spawn finds it running.

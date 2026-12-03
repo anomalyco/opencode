@@ -4,10 +4,10 @@ Keep local and multi-machine compile times, RAM usage, and `target/` churn low w
 
 ## 1. Fastest loop (0 s Rust compile)
 
-Most UI features belong in `plugins/*` (Luau).
+Most UI features belong in `plugins/*` (Psychoscript JS).
 
 - **Debug builds (non-headless):** automatically load the repository's `plugins/` folders from disk and watch them for live reload on save.
-- **Release builds (or external plugin folders):** built-ins run from embedded bytecode unless loaded from disk via `--plugin-dir <path>` (or `<config>/plugins-override` / `<data>/plugins`). Pass `--plugin-hot` to watch disk-backed plugin folders and reload edits live in a running app:
+- **Release builds (or external plugin folders):** built-ins run from embedded JS source unless loaded from disk via `--plugin-dir <path>` (or `<config>/plugins-override` / `<data>/plugins`). Pass `--plugin-hot` to watch disk-backed plugin folders and reload edits live in a running app:
 
 ```sh
 # Debug build (or use scripts/dev-fast.{sh,ps1}, which pass --live --plugin-hot)
@@ -21,7 +21,7 @@ opencode-desktop --live --plugin-dir ./plugins --plugin-hot
 
 ## 2. Fast Rust dev loop
 
-Skip Vello, BetterOffice, ~6 MB of Office font packs (`office`), and the standalone storybook modules under `apps/desktop/src/stories/{composer,shell,timeline}/` (`stories`) via `--no-default-features --features knobs`, skip DWARF/PDB emission (`--profile dev-fast`), and keep Luau hot reload on (default builds keep `default = ["knobs", "office", "stories"]`):
+Skip Vello, BetterOffice, ~6 MB of Office font packs (`office`), and the standalone storybook modules under `apps/desktop/src/stories/{composer,shell,timeline}/` (`stories`) via `--no-default-features --features knobs`, skip DWARF/PDB emission (`--profile dev-fast`), and keep JS plugin hot reload on (default builds keep `default = ["knobs", "office", "stories"]`):
 
 ```sh
 # macOS / Linux

@@ -1,4 +1,4 @@
-//! Pure Luau server source state machine, record types, and inventory JSON serialization.
+//! Pure plugin server source state machine, record types, and inventory JSON serialization.
 //!
 //! Each source is one explicit machine ([`Source`]): `Pending` until its first complete list,
 //! then `Listed`; a list that isn't complete yet keeps what the host knows about servers it

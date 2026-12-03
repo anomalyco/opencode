@@ -49,7 +49,7 @@ pub fn all(_app: &App) -> Vec<Contributed> {
 }
 
 /// What sources list changed: checks the health of servers that became ready, and forgets it
-/// for the ones that aren't any more (a Luau source whose list isn't complete keeps it).
+/// for the ones that aren't any more (a plugin source whose list isn't complete keeps it).
 pub fn changed(app: &mut App, tx: &mut Tx) {
     tx.instant();
     let servers = all(app);

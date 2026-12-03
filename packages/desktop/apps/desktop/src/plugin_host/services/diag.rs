@@ -8,16 +8,16 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::mpsc;
 use std::time::Duration;
-use rune::time::Instant;
 
-use mlua::{FromLua, IntoLua, Lua, MultiValue, Table, Value};
-use rune_luau::{Completer, Data, Host};
+use rune::time::Instant;
 use serde_json::{Value as Json, json};
 
-use super::{async_method, json_to_lua, map, method, with_app};
+use super::{
+    Completer, Data, HostCtx, JsError, JsResult, Val, arg_data, arg_opt_str, arg_str, async_method,
+    data_to_val, json_to_val, map, method, record, with_app,
+};
 use crate::App;
 use crate::plugin_host::cx::{self, Dep, Request};
-use crate::plugin_host::plugin::Half;
 use crate::plugin_host::vm::Vmx;
 
 /// How long the server may take to write its heap snapshot before the manifest records it as
@@ -28,63 +28,69 @@ const DEFAULT_INTERVAL: Duration = Duration::from_secs(30);
 /// Local and beta builds: memory diagnostics and the motion tools. Matches `app::channel()` so
 /// PR builds (`pr-*`, mapped to `Channel::Local`) do not disagree with `App.Channel`.
 pub fn debug_build() -> bool {
-    matches!(super::app::channel(), opencode_plugin_spec::Channel::Local | opencode_plugin_spec::Channel::Beta)
+    matches!(
+        super::app::channel(),
+        opencode_plugin_spec::Channel::Local | opencode_plugin_spec::Channel::Beta
+    )
 }
 
-pub fn build(lua: &Lua, vmx: &Rc<Vmx>, t: &Table) -> mlua::Result<()> {
+pub fn build(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) -> JsResult<()> {
     let own = vmx.half.id.clone();
-    method(lua, t, "Metrics", move |lua, plugin: Option<String>| {
-        with_app("Diagnostics:Metrics", |app| {
+    method(ctx, obj, "Metrics", move |ctx, args| {
+        let plugin = arg_opt_str(ctx, args, 0)?;
+        with_app("Diagnostics.Metrics", |app| {
             let id = plugin.unwrap_or_else(|| own.to_string());
-            let Some(m) = app.plugins.metrics(&id).filter(|_| debug_build()) else { return Ok(Value::Nil) };
-            let out = lua.create_table()?;
-            out.raw_set("memoryKb", m.memory_kb)?;
-            out.raw_set("renderUs", m.render_us)?;
-            out.raw_set("memoHitRate", m.memo_hit_rate)?;
-            Ok(Value::Table(out))
+            let Some(m) = app.plugins.metrics(&id).filter(|_| debug_build()) else {
+                return Ok(Val::NULL);
+            };
+            Ok(record(ctx, 3, |out| {
+                out.num("memoryKb", m.memory_kb);
+                out.num("renderUs", m.render_us);
+                out.num("memoHitRate", m.memo_hit_rate);
+            }))
         })
-    })?;
-    method(lua, t, "Memory", |lua, ()| {
+    });
+    method(ctx, obj, "Memory", |ctx, _| {
         if !debug_build() {
-            return Ok(Value::Nil);
+            return Ok(Val::NULL);
         }
-        json_to_lua(lua, &serde_json::from_str(&crate::plugin_host::memory::report()).unwrap_or(Json::Null))
-    })?;
-    method(lua, t, "Plugins", |lua, ()| {
-        with_app("Diagnostics:Plugins", |app| {
-            let list = lua.create_table()?;
+        let val = serde_json::from_str(&crate::plugin_host::memory::report()).unwrap_or(Json::Null);
+        Ok(json_to_val(ctx, &val))
+    });
+    method(ctx, obj, "Plugins", |ctx, _| {
+        with_app("Diagnostics.Plugins", |app| {
+            let list = ctx.new_array(app.plugins.list.len());
             for (_, p) in app.plugins.running() {
-                list.raw_push(p.manifest.id.as_str())?;
+                let s = ctx.new_str(p.manifest.id.as_str());
+                ctx.array_push(list, s);
             }
             Ok(list)
         })
-    })?;
-    method(lua, t, "Get", |lua, name: String| {
+    });
+    method(ctx, obj, "Get", |ctx, args| {
+        let name = arg_str(ctx, args, 0)?;
         cx::read(Dep::Dev(name.clone()));
-        with_app("Diagnostics:Get", |app| get(app, &name).into_lua(lua))
-    })?;
+        with_app("Diagnostics.Get", |app| Ok(data_to_val(ctx, &get(app, &name))))
+    });
     let p = vmx.half.id.clone();
-    method(lua, t, "Set", move |lua, (name, value): (String, Value)| {
-        let value = Data::from_lua(value, lua)?;
+    method(ctx, obj, "Set", move |ctx, args| {
+        let name = arg_str(ctx, args, 0)?;
+        let value = arg_data(ctx, args, 1)?;
         if name == "memoryLog" {
-            let now_ms = with_app("Diagnostics:Set", |app| Ok(*app.now_ms))?;
+            let now_ms = with_app("Diagnostics.Set", |app| Ok(*app.now_ms))?;
             memory_log(matches!(value, Data::Bool(true)), now_ms);
             crate::plugin_host::bump();
-            return Ok(());
+            return Ok(Val::UNDEFINED);
         }
         if debug_build() {
             cx::ask(&p, Request::Dev { name, value });
         }
-        Ok(())
-    })?;
-    async_method(lua, vmx, t, "HeapSnapshotAsync", "Diagnostics.HeapSnapshotAsync")
+        Ok(Val::UNDEFINED)
+    });
+    async_method(ctx, obj, "HeapSnapshotAsync", |_, _, done| heap_snapshot(done))
 }
 
-pub fn asyncs(host: &Host<'_>, t: &Table, _half: &Rc<Half>) -> mlua::Result<()> {
-    t.raw_set("Diagnostics.HeapSnapshotAsync", host.async_function("Diagnostics:HeapSnapshotAsync", heap_snapshot)?)
-}
-
-/// What `Diagnostics:Get(name)` answers now.
+/// What `Diagnostics.Get(name)` answers now.
 pub fn get(app: &App, name: &str) -> Data {
     use session_view::knobs::{SOURCES_ENABLED, SOURCES_ICONS};
     let k = &app.diag.knobs;
@@ -116,7 +122,11 @@ pub fn apply(app: &mut App, name: &str, value: Data, tx: &mut rune::Tx) {
         ("slow", Data::Bool(on)) => app.diag.knobs.set(&crate::knobs::SLOW, if on { 1.0 } else { 0.0 }),
         ("knobs", Data::Bool(open)) if open != app.diag.knobs.open => app.diag.knobs.toggle(),
         ("components", _) => tx.open_playground(),
-        ("direction", Data::String(d)) => opencode_i18n::set_direction(if d == "rtl" { opencode_i18n::Direction::Rtl } else { opencode_i18n::Direction::Ltr }),
+        ("direction", Data::String(d)) => opencode_i18n::set_direction(if d == "rtl" {
+            opencode_i18n::Direction::Rtl
+        } else {
+            opencode_i18n::Direction::Ltr
+        }),
         ("forceFocus", Data::Bool(on)) => app.plugins.force_focus = on,
         _ => {}
     }
@@ -153,7 +163,8 @@ fn env_interval() -> Option<Duration> {
         #[allow(clippy::disallowed_methods)]
         let v = std::env::var("OPENCODE_DESKTOP_MEMORY_LOG").ok()?;
         let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
-        let well_formed = v.split_once('.').map_or(digits(&v), |(a, b)| digits(a) && digits(b));
+        let well_formed =
+            v.split_once('.').map_or(digits(&v), |(a, b)| digits(a) && digits(b));
         let seconds: f64 = v.parse().ok().filter(|_| well_formed)?;
         (1.0..=2_147_483.0).contains(&seconds).then(|| Duration::from_secs_f64(seconds))
     })
@@ -167,24 +178,35 @@ pub fn memory_log(enabled: bool, now_ms: i64) {
         (MemoryLog::On { file, env, stop }, true) => *log = MemoryLog::On { file, env, stop },
         (MemoryLog::On { file, stop, .. }, false) => {
             stop.send(()).ok();
-            crate::plugin_host::tasks::log(format!("memory diagnostics stopped: {}", file.display()));
+            crate::plugin_host::tasks::log(format!(
+                "memory diagnostics stopped: {}",
+                file.display()
+            ));
         }
         (MemoryLog::Off, false) => {}
         (MemoryLog::Off, true) => {
             let Some(logs) = crate::dirs::data().map(|d| d.join("logs")) else { return };
             let file = logs.join(format!("memory-{}.jsonl", stamp(now_ms)));
             let interval = env.unwrap_or(DEFAULT_INTERVAL);
-            crate::plugin_host::tasks::log(format!("memory diagnostics started: {} every {} ms", file.display(), interval.as_millis()));
+            crate::plugin_host::tasks::log(format!(
+                "memory diagnostics started: {} every {} ms",
+                file.display(),
+                interval.as_millis()
+            ));
             let (stop, stopped) = mpsc::channel();
             let path = file.clone();
             let base = (now_ms, Instant::now());
             std::thread::Builder::new()
                 .name("memory-log".into())
                 .spawn(move || {
-                    while let Err(mpsc::RecvTimeoutError::Timeout) = stopped.recv_timeout(interval) {
+                    while let Err(mpsc::RecvTimeoutError::Timeout) =
+                        stopped.recv_timeout(interval)
+                    {
                         let now = base.0 + base.1.elapsed().as_millis() as i64;
                         if let Err(e) = append(&path, now) {
-                            crate::plugin_host::tasks::log(format!("memory diagnostics sample failed: {e}"));
+                            crate::plugin_host::tasks::log(format!(
+                                "memory diagnostics sample failed: {e}"
+                            ));
                         }
                     }
                 })
@@ -201,23 +223,32 @@ fn append(file: &Path, now: i64) -> std::io::Result<()> {
     if let Some(dir) = file.parent() {
         std::fs::create_dir_all(dir)?;
     }
-    let memory: Json = serde_json::from_str(&crate::plugin_host::memory::report()).unwrap_or(Json::Null);
-    let line = json!({ "timestamp": iso(now), "mainPid": std::process::id(), "nativeMemoryUnit": "bytes", "process": memory });
+    let memory: Json =
+        serde_json::from_str(&crate::plugin_host::memory::report()).unwrap_or(Json::Null);
+    let line = json!({
+        "timestamp": iso(now),
+        "mainPid": std::process::id(),
+        "nativeMemoryUnit": "bytes",
+        "process": memory,
+    });
     let mut f = std::fs::OpenOptions::new().create(true).append(true).open(file)?;
     writeln!(f, "{line}")
 }
 
 // ---- Heap snapshots ---------------------------------------------------------------------------
 
-/// `Diagnostics:HeapSnapshotAsync()` (`main.ts`, `server-heap.ts`): a new
+/// `Diagnostics.HeapSnapshotAsync()` (`main.ts`, `server-heap.ts`): a new
 /// `opencode-heap-<time>` folder in Downloads holding the app's own server's heap snapshot,
 /// `memory.json` and `manifest.json`, written last so a script can wait for it. The app is
 /// native, so its own process is measured rather than snapshotted.
-fn heap_snapshot(_: &Lua, _: MultiValue, done: Completer) -> mlua::Result<()> {
-    let started = cx::with_app(|app| *app.now_ms).ok_or_else(|| mlua::Error::runtime("Diagnostics:HeapSnapshotAsync needs a window"))?;
+fn heap_snapshot(done: Completer) -> JsResult<()> {
+    let started = cx::with_app(|app| *app.now_ms)
+        .ok_or_else(|| JsError::runtime("Diagnostics.HeapSnapshotAsync needs a window"))?;
     let server = crate::servers::runtime::own_server();
     let failed = |e: String| map([("error", Data::String(e))]);
-    let Some(directory) = crate::dirs::downloads().map(|d| d.join(format!("opencode-heap-{}", stamp(started)))) else {
+    let Some(directory) =
+        crate::dirs::downloads().map(|d| d.join(format!("opencode-heap-{}", stamp(started))))
+    else {
         done.complete(failed("There is no downloads folder".into()));
         return Ok(());
     };
@@ -228,10 +259,14 @@ fn heap_snapshot(_: &Lua, _: MultiValue, done: Completer) -> mlua::Result<()> {
     }
     crate::plugin_host::tasks::log(format!("capturing heap snapshots: {}", directory.display()));
     // Measurements first: writing a heap snapshot raises the memory of the process it serializes.
-    let before: Json = serde_json::from_str(&crate::plugin_host::memory::report()).unwrap_or(Json::Null);
+    let before: Json =
+        serde_json::from_str(&crate::plugin_host::memory::report()).unwrap_or(Json::Null);
     let clock = Instant::now();
     crate::plugin_host::tasks::run(move || {
-        let path = format!("/api/debug/heap-dump?directory={}", super::session::encode_uri(&directory.display().to_string()));
+        let path = format!(
+            "/api/debug/heap-dump?directory={}",
+            super::session::encode_uri(&directory.display().to_string())
+        );
         let answer = match &server {
             Some(srv) => srv.call_within("POST", &path, None, SNAPSHOT_TIMEOUT),
             None => Err("There is no local server".to_owned()),
@@ -239,18 +274,24 @@ fn heap_snapshot(_: &Lua, _: MultiValue, done: Completer) -> mlua::Result<()> {
         let server = match answer {
             Ok(v) if v.get("path").is_some() => v,
             Ok(v) => v["data"].clone(),
-            Err(e) if e.contains("404") => json!({ "error": "The server does not support heap dumps. Update and restart it." }),
+            Err(e) if e.contains("404") => {
+                json!({ "error": "The server does not support heap dumps. Update and restart it." })
+            }
             Err(e) => json!({ "error": e }),
         };
         let now = started + clock.elapsed().as_millis() as i64;
         let dir = directory.display().to_string();
         done.complete(match write(&directory, &before, server, started, now) {
             Ok(None) => {
-                crate::plugin_host::tasks::log(format!("heap snapshots captured: {dir} complete=true"));
+                crate::plugin_host::tasks::log(format!(
+                    "heap snapshots captured: {dir} complete=true"
+                ));
                 map([("path", Data::String(dir))])
             }
             Ok(Some(e)) => {
-                crate::plugin_host::tasks::log(format!("heap snapshots captured: {dir} complete=false"));
+                crate::plugin_host::tasks::log(format!(
+                    "heap snapshots captured: {dir} complete=false"
+                ));
                 map([("path", Data::String(dir)), ("error", Data::String(e))])
             }
             Err(e) => {
@@ -271,56 +312,96 @@ fn private_dir(directory: &Path) -> std::io::Result<()> {
 }
 
 /// Writes `memory.json` and `manifest.json`; the error of the snapshot that failed, if one did.
-fn write(dir: &Path, before: &Json, server: Json, started: i64, now: i64) -> std::io::Result<Option<String>> {
+fn write(
+    dir: &Path,
+    before: &Json,
+    server: Json,
+    started: i64,
+    now: i64,
+) -> std::io::Result<Option<String>> {
     let snapshot = match server["path"].as_str() {
         Some(raw_path) => {
-            let verified = browser_policy::verify_local_path(raw_path).ok().filter(|v| v.is_file);
+            let verified =
+                browser_policy::verify_local_path(raw_path).ok().filter(|v| v.is_file);
             let path = Path::new(raw_path);
             let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-            let bytes = verified.as_ref().and_then(|v| std::fs::metadata(&v.path).ok()).map(|m| m.len());
+            let bytes = verified
+                .as_ref()
+                .and_then(|v| std::fs::metadata(&v.path).ok())
+                .map(|m| m.len());
             // The server joins the directory and file name, so the same join recognizes a snapshot it wrote there.
-            let place = if dir.join(&name) == path { json!({ "file": name }) } else { json!({ "path": path.display().to_string() }) };
-            let mut entry = json!({ "process": "server", "pid": server["pid"], "bytes": bytes, "memory": server["memory"] });
+            let place = if dir.join(&name) == path {
+                json!({ "file": name })
+            } else {
+                json!({ "path": path.display().to_string() })
+            };
+            let mut entry = json!({
+                "process": "server",
+                "pid": server["pid"],
+                "bytes": bytes,
+                "memory": server["memory"],
+            });
             if let (Some(o), Some(p)) = (entry.as_object_mut(), place.as_object()) {
                 o.extend(p.clone());
             }
             entry
         }
-        None => json!({ "process": "server", "error": server["error"].as_str().unwrap_or("The server did not write its heap snapshot.") }),
+        None => json!({
+            "process": "server",
+            "error": server["error"].as_str().unwrap_or("The server did not write its heap snapshot."),
+        }),
     };
     let error = snapshot["error"].as_str().map(str::to_owned);
-    let after: Json = serde_json::from_str(&crate::plugin_host::memory::report()).unwrap_or(Json::Null);
+    let after: Json =
+        serde_json::from_str(&crate::plugin_host::memory::report()).unwrap_or(Json::Null);
     let mibs = |v: &Json| -> Json {
         let Some(o) = v.as_object() else { return Json::Null };
-        o.iter().filter_map(|(k, v)| Some((k.clone(), json!((v.as_f64()? / 1_048_576.0 * 10.0).round() / 10.0)))).collect::<serde_json::Map<_, _>>().into()
+        o.iter()
+            .filter_map(|(k, v)| {
+                Some((k.clone(), json!((v.as_f64()? / 1_048_576.0 * 10.0).round() / 10.0)))
+            })
+            .collect::<serde_json::Map<_, _>>()
+            .into()
     };
     let app = before;
-    write_json(dir, "memory.json", &json!({
-        "unit": "MiB",
-        "app": { "footprint": mibs(&json!({ "footprint": app["footprint"], "footprintPeak": app["footprintPeak"], "resident": app["resident"] })), "heap": mibs(&app["heap"]), "heapTags": mibs(&app["heap"]["tags"]) },
-        "server": if error.is_none() { mibs(&server["memory"]) } else { Json::Null },
-        "note": "app: the app's process as the OS counts it, and what its allocator held, before the server's snapshot. server: the server's process.memoryUsage().",
-    }))?;
+    write_json(
+        dir,
+        "memory.json",
+        &json!({
+            "unit": "MiB",
+            "app": {
+                "footprint": mibs(&json!({ "footprint": app["footprint"], "footprintPeak": app["footprintPeak"], "resident": app["resident"] })),
+                "heap": mibs(&app["heap"]),
+                "heapTags": mibs(&app["heap"]["tags"]),
+            },
+            "server": if error.is_none() { mibs(&server["memory"]) } else { Json::Null },
+            "note": "app: the app's process as the OS counts it, and what its allocator held, before the server's snapshot. server: the server's process.memoryUsage().",
+        }),
+    )?;
     // Written last, so a script can wait for it.
-    write_json(dir, "manifest.json", &json!({
-        "created": iso(now),
-        "includeServer": true,
-        "app": {
-            "name": "OpenCode",
-            "version": crate::updater::build_version(),
-            "channel": crate::updater::build_channel(),
-            "durationSeconds": (now - started) as f64 / 1000.0,
-            "platform": std::env::consts::OS,
-            "arch": std::env::consts::ARCH,
-        },
-        "files": {
-            "memory.json": "Where the memory is, per process, in MiB. Start here.",
-            "*.heapsnapshot": "Heap snapshots. Open them in the Memory panel of Chrome DevTools.",
-        },
-        "snapshots": [snapshot],
-        "before": app,
-        "after": after,
-    }))?;
+    write_json(
+        dir,
+        "manifest.json",
+        &json!({
+            "created": iso(now),
+            "includeServer": true,
+            "app": {
+                "name": "OpenCode",
+                "version": crate::updater::build_version(),
+                "channel": crate::updater::build_channel(),
+                "durationSeconds": (now - started) as f64 / 1000.0,
+                "platform": std::env::consts::OS,
+                "arch": std::env::consts::ARCH,
+            },
+            "files": {
+                "memory.json": "Where the memory is, per process, in MiB. Start here.",
+                "*.heapsnapshot": "Heap snapshots. Open them in the Memory panel of Chrome DevTools.",
+            },
+            "snapshots": [snapshot],
+            "before": app,
+            "after": after,
+        }),
+    )?;
     Ok(error)
 }
 
@@ -341,7 +422,13 @@ fn iso(ms: i64) -> String {
     let day = doy - (153 * mp + 2) / 5 + 1;
     let month = if mp < 10 { mp + 3 } else { mp - 9 };
     let year = yoe + era * 400 + i64::from(month <= 2);
-    format!("{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}.{:03}Z", rem / 3_600_000, rem / 60_000 % 60, rem / 1000 % 60, rem % 1000)
+    format!(
+        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}.{:03}Z",
+        rem / 3_600_000,
+        rem / 60_000 % 60,
+        rem / 1000 % 60,
+        rem % 1000
+    )
 }
 
 /// [`iso`] without `:` and `.`, for file names (`.replace(/[:.]/g, "")`).

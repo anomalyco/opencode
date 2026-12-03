@@ -1,5 +1,5 @@
 //! The heavy views a plugin places but the host draws (the contract's `native` nodes) and the
-//! objects they draw: `ui.diffView` over a `DiffDocument` (`Diff:Open`), `ui.fileTree` over a
+//! objects they draw: `ui.diffView` over a `DiffDocument` (`Diff.Open`), `ui.fileTree` over a
 //! `FileTreeModel`, the panel frame `ui.panelSidebar` and the `ui.openInButton` split button.
 //! The engines behind them stay the app's (`review`, `files`, `code_view`, `open_in`); a plugin
 //! decides what they show and when.
@@ -20,10 +20,10 @@ pub mod tree;
 
 use std::rc::Rc;
 
-use mlua::{Lua, Table, Value};
+use opencode_plugin_runtime::js::{HostCtx, JsResult, Val};
 use opencode_plugin_runtime::ui_nodes;
 use rune::{KeyEvent, Tx};
-use rune_luau::{Data, HostNode, NodeArgs};
+use rune_psychoscript::{Data, Host, HostNode, NodeArgs};
 
 use super::vm::Vmx;
 use crate::App;
@@ -60,18 +60,23 @@ pub(crate) fn p(a: &NodeArgs) -> Pal {
     *pal(a.dark())
 }
 
-/// An object handed to a plugin: `fields` as its own, `methods` under its metatable's `__index`,
-/// and `__type` naming it.
-pub(crate) fn object(lua: &Lua, ty: &str, fields: &[(&str, Value)], methods: Table) -> mlua::Result<Table> {
-    let t = lua.create_table()?;
-    for (k, v) in fields {
-        t.raw_set(*k, v.clone())?;
+pub(crate) use super::vm::vmx_of;
+
+/// Converts an optional string to a JS string [`Val`] or `Val::NULL`.
+#[inline]
+pub(crate) fn opt_str_val(ctx: &mut HostCtx<'_>, value: Option<&str>) -> Val {
+    match value {
+        Some(s) => ctx.new_str(s),
+        None => Val::NULL,
     }
-    let mt = lua.create_table()?;
-    mt.raw_set("__index", methods)?;
-    mt.raw_set("__type", ty)?;
-    t.set_metatable(Some(mt))?;
-    Ok(t)
+}
+
+/// Sets a string property `name` on JS object `obj`.
+#[inline]
+pub(crate) fn set_str_field(ctx: &mut HostCtx<'_>, obj: Val, name: &str, value: &str) {
+    let k = ctx.key(name);
+    let v = ctx.new_str(value);
+    ctx.obj_set(obj, k, v);
 }
 
 /// The string field `field` of object prop `prop` (a handle's `sessionId`).
@@ -87,22 +92,21 @@ pub(crate) fn string_map(d: Option<Data>) -> std::collections::HashMap<String, S
     }
 }
 
-/// Service tables of the native objects (`Diff`, `Workspace`'s trees and documents).
-pub fn build(lua: &Lua, vmx: &Rc<Vmx>, name: &str, t: &Table) -> mlua::Result<()> {
+/// Service objects of the native views (`Diff`, `Workspace`'s trees and documents, `Terminal`,
+/// `Browser`, `Embeds`, `Composer`).
+pub fn build(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, name: &str, obj: Val) -> JsResult<()> {
     match name {
-        "Diff" => diff::build(lua, vmx, t),
-        "Workspace" => files::build(lua, t),
-        "Terminal" => terminal::build(lua, vmx, t),
-        "Browser" => browser::build(lua, vmx, t),
-        "Embeds" => embeds::build(lua, vmx, t),
-        "Composer" => browser::composer(lua, vmx, t),
+        "Diff" => diff::build(ctx, vmx, obj),
+        "Workspace" => files::build(ctx, obj),
+        "Terminal" => terminal::build(ctx, vmx, obj),
+        "Browser" => browser::build(ctx, vmx, obj),
+        "Embeds" => embeds::build(ctx, vmx, obj),
+        "Composer" => browser::composer(ctx, vmx, obj),
         _ => Ok(()),
     }
 }
 
-/// The native objects' async functions, made with the VM.
-pub fn asyncs(host: &rune_luau::Host<'_>, t: &Table) -> mlua::Result<()> {
-    terminal::asyncs(host, t)?;
-    embeds::asyncs(host, t)?;
-    browser::asyncs(host, t)
+/// Kept for host-setup symmetry; all native async methods bind directly via `js::async_method`.
+pub fn asyncs(_host: &mut Host<'_>, _obj: Val) -> JsResult<()> {
+    Ok(())
 }

@@ -34,7 +34,7 @@ pub enum LinkSource {
 #[cfg(not(target_arch = "wasm32"))]
 #[derive(Clone, Debug)]
 pub struct AppLinkReview {
-    /// 128-bit CSPRNG hex token (never exposed to Luau plugins).
+    /// 128-bit CSPRNG hex token (never exposed to plugins).
     pub token: String,
     pub tab_id: u64,
     pub url: String,

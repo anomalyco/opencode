@@ -41,9 +41,9 @@ string_enum! {
         FileViewer = "fileViewer",
         /// Adds a source of servers. Add it in the app half so every window shares one list.
         ServerSource = "serverSource",
-        /// Adds a modal dialog, opened with `Dialog:Open`.
+        /// Adds a modal dialog, opened with `Dialog.Open`.
         Dialog = "dialog",
-        /// Adds popover content, opened with `Popover:Open` or `ui.flyoutRow`.
+        /// Adds popover content, opened with `Popover.Open` or `ui.flyoutRow`.
         Popover = "popover",
         /// Adds a tool to the app's client MCP server.
         McpTool = "mcpTool",
@@ -130,7 +130,7 @@ impl ContributionKind {
 }
 
 string_enum! {
-    /// A host service, by the name `ctx:GetService` takes.
+    /// A host service, by the name `ctx.GetService` takes.
     pub enum ServiceName {
         /// The sessions the app holds.
         Sessions = "Sessions",
@@ -148,7 +148,7 @@ string_enum! {
         Store = "Store",
         /// Typed values plugins share. A plugin may provide only ids under its own id.
         Contracts = "Contracts",
-        /// The Studio console. `print` and `warn` write here too.
+        /// The plugin console. `console.log`, `console.info`, `console.debug`, `console.warn`, and `console.error` write here too.
         Console = "Console",
         /// Short messages in a corner of the window. From the app half, in the focused window.
         Toast = "Toast",
@@ -188,7 +188,7 @@ string_enum! {
         Office = "Office",
         /// The app's own updates (Desktop's `Updater` IPC). The host checks, downloads and verifies on its own schedule; a plugin draws where it stands and asks for a check or the install.
         Updater = "Updater",
-        /// Developer diagnostics. Local and beta builds only, except `Get` of an experiment and `HeapSnapshotAsync`; elsewhere the rest return nil.
+        /// Developer diagnostics. Local and beta builds only, except `Get` of an experiment and `HeapSnapshotAsync`; elsewhere the rest return `null | undefined`.
         Diagnostics = "Diagnostics",
         /// Display sleep.
         Power = "Power",
@@ -210,7 +210,7 @@ string_enum! {
         Plugins = "Plugins",
         /// Isolated live web surfaces owned by this plugin (parity with Desktop's `ctx.embeds.View`). Each embed runs in a private context with no access to user cookies, history, extensions or workspace files, and is closed automatically on plugin dispose or reload.
         Embeds = "Embeds",
-        /// Floating and auxiliary Rune windows contributed by this plugin through `ctx:AddWindow`.
+        /// Floating and auxiliary Rune windows contributed by this plugin through `ctx.AddWindow`.
         Windows = "Windows",
         /// Read-only session timeline turns, visible message anchor tracking, and programmatic scroll navigation.
         Timeline = "Timeline",

@@ -3,7 +3,7 @@
 //! chevron lists the installed apps and Copy path. Nothing where opening isn't possible.
 
 use rune::El;
-use rune_luau::NodeArgs;
+use rune_psychoscript::NodeArgs;
 
 use super::p;
 use crate::plugin_host::icons::intern;

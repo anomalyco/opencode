@@ -32,7 +32,13 @@ pub fn api(c: &Contract) -> String {
     o.line("Every [UI node](#ui-nodes) constructor, and:");
     o.blank();
     members(&mut o, &c.ui_extras);
-    o.line("The module also exports the `Ui*` types without their prefix: `ui.Node`, `ui.BoxProps`, `ui.Event`. Every other contract type is a global type.");
+    o.line("The `plugins/types/ui.d.ts` declaration file also aliases the `Ui*` types without their prefix (`ui.Node`, `ui.BoxProps`, `ui.Event`). Every contract type is globally visible in `plugins/opencode.d.ts`.");
+    o.blank();
+    o.line("### `require(\"@rune/signal\")`");
+    o.blank();
+    o.line("| Member | Type | Description |");
+    o.line("|---|---|---|");
+    o.line("| `.new` | `<T extends unknown[] = any[]>() => ScriptSignal<T>` | Creates a new plugin-owned script signal. |");
     o.blank();
     for g in &c.globals {
         o.line(&format!("### `{}`", g.name));
@@ -42,7 +48,7 @@ pub fn api(c: &Contract) -> String {
         if g.kind == MemberKind::Library {
             members(&mut o, &g.members);
         } else {
-            o.line(&format!("`{}{}`", g.name, cell(g.sig.as_deref().unwrap_or(""))));
+            o.line(&format!("`{}{}`", g.name, cell(&sig::ts_type(g.sig.as_deref().unwrap_or("() -> ()")))));
             o.blank();
         }
     }
@@ -60,19 +66,19 @@ pub fn api(c: &Contract) -> String {
             o.line(&format!("| `{}` | {} | {} |", m.name, member_type(m), cell(&m.doc)));
         }
         let services: Vec<String> = c.services_for(half).map(|s| format!("[`{}`](#{})", s.name, s.name.to_lowercase())).collect();
-        o.line(&format!("| `GetService` | `(name) -> <Name>Service` | One of: {}. |", services.join(", ")));
+        o.line(&format!("| `GetService` | `(name) => <Name>Service` | One of: {}. |", services.join(", ")));
         for k in c.contributions_for(half) {
-            o.line(&format!("| `{}` | `(spec: {}) -> {}` | {} |", k.method, k.spec, k.returns(), cell(&k.doc)));
+            o.line(&format!("| `{}` | `(spec: {}) => {}` | {} |", k.method, k.spec, k.returns(), cell(&k.doc)));
         }
         for e in c.events.iter().filter(|e| e.halves.iter().any(|h| h == half)) {
-            o.line(&format!("| `{}` | `Signal<{}>` | {} |", e.name, cell(&e.payload), cell(&e.doc)));
+            o.line(&format!("| `{}` | `Signal<{}>` | {} |", e.name, cell(&sig::ts_signal_payload(&e.payload)), cell(&e.doc)));
         }
         o.blank();
     }
 
     o.line("## Contributions");
     o.blank();
-    o.line("Every `Add*` method returns a handle the host withdraws with the plugin half. Callbacks run on the UI thread; render callbacks (`render`, `label`, `show`, `match`) must not yield, and the rest run as coroutines that may.");
+    o.line("Every `Add*` method returns a handle the host withdraws with the plugin half. Callbacks run on the UI thread; render callbacks (`render`, `label`, `show`, `match`) must be synchronous and must not yield, and event/command handlers may be `async` and `await` Promises.");
     o.blank();
     o.line("| Kind | Method | Halves | Spec | Desktop's name |");
     o.line("|---|---|---|---|---|");
@@ -84,7 +90,7 @@ pub fn api(c: &Contract) -> String {
 
     o.line("## Services");
     o.blank();
-    o.line("Get one with `ctx:GetService(\"Name\")`. Methods named `…Async` yield: call them from a handler, a task or a signal callback, never from a render.");
+    o.line("Get one with `ctx.GetService(\"Name\")`. Methods named `…Async` return a `Promise<T>`: call them with `await` from an async handler, a task or a signal callback, never from a render.");
     o.blank();
     for s in &c.services {
         o.line(&format!("### {}", s.name));
@@ -96,23 +102,23 @@ pub fn api(c: &Contract) -> String {
 
     o.line("## UI nodes");
     o.blank();
-    o.line("`ui.*` constructors build host elements straight into the frame's arena. Wrap subtrees in `view:Memo` so unchanged frames call no Luau at all.");
+    o.line("`ui.*` constructors build host elements straight into the frame's arena. Wrap subtrees in `view.Memo` so unchanged frames call no JavaScript at all.");
     o.blank();
     o.line("| Constructor | Category | Props | Description |");
     o.line("|---|---|---|---|");
     for n in &c.nodes {
-        o.line(&format!("| `ui.{}{}` | {} | [`{}`](#{}) | {} |", n.name, cell(&sig::luau(&n.sig)), n.category, n.props, n.props.to_lowercase(), cell(&format!("{}{}", n.doc, note(&n.since, &None)))));
+        o.line(&format!("| `ui.{}{}` | {} | [`{}`](#{}) | {} |", n.name, cell(&sig::ts_type(&n.sig)), n.category, n.props, n.props.to_lowercase(), cell(&format!("{}{}", n.doc, note(&n.since, &None)))));
     }
     o.blank();
     o.line("### Native nodes");
     o.blank();
-    o.line("Heavy engines stay native in the host. Luau composes them as opaque nodes and drives them through services.");
+    o.line("Heavy engines stay native in the host. JavaScript plugins compose them as opaque nodes and drive them through services.");
     o.blank();
-    o.line("| Node | Engine | Stays native | Moves to Luau |");
+    o.line("| Node | Engine | Stays native | Moves to JS |");
     o.line("|---|---|---|---|");
     for n in c.nodes.iter().filter(|n| n.native.is_some()) {
         if let Some(native) = &n.native {
-            o.line(&format!("| `ui.{}` | {} | {} | {} |", n.name, cell(&native.engine), cell(&native.native), cell(&native.luau)));
+            o.line(&format!("| `ui.{}` | {} | {} | {} |", n.name, cell(&native.engine), cell(&native.native), cell(&native.js)));
         }
     }
     o.blank();
@@ -180,12 +186,12 @@ fn type_section(o: &mut Out, t: &TypeDef) {
     o.line(&format!("### {}", t.name));
     o.blank();
     let official = t.official.as_ref().map(|n| format!(" Desktop's plugin API calls it `{n}`.")).unwrap_or_default();
-    let generics = t.generics.as_ref().map(|g| format!(" Written `{}<{g}>`.", t.name)).unwrap_or_default();
+    let generics = t.generics.as_ref().map(|g| format!(" Written `{}{}`.", t.name, sig::ts_generics(Some(g), false))).unwrap_or_default();
     o.line(&format!("{}{official}{generics}", t.doc));
     o.blank();
     match t.kind {
         TypeKind::Alias => {
-            o.line(&format!("`type {} = {}`", t.name, sig::luau(t.ty.as_deref().unwrap_or(""))));
+            o.line(&format!("`type {} = {}`", t.name, sig::ts_type(t.ty.as_deref().unwrap_or(""))));
             o.blank();
         }
         TypeKind::Record => {
@@ -200,13 +206,13 @@ fn type_section(o: &mut Out, t: &TypeDef) {
             o.line("| Field | Type | Description |");
             o.line("|---|---|---|");
             for f in &t.fields {
-                o.line(&format!("| `{}` | `{}` | {}{} |", f.name, cell(&sig::luau(&f.ty)), cell(&f.doc), note(&f.since, &f.deprecated)));
+                o.line(&format!("| `{}` | `{}` | {}{} |", f.name, cell(&sig::ts_type(&f.ty)), cell(&f.doc), note(&f.since, &f.deprecated)));
             }
             o.blank();
         }
         TypeKind::Object => members(o, &t.members),
         TypeKind::Opaque => {
-            o.line("Opaque: the host owns it, and Luau sees no fields.");
+            o.line("Opaque: the host owns it, and JavaScript sees no fields.");
             o.blank();
         }
         TypeKind::Tokens => {}
@@ -217,20 +223,27 @@ fn members(o: &mut Out, list: &[Member]) {
     o.line("| Member | Type | Description |");
     o.line("|---|---|---|");
     for m in list {
-        let yields = if m.yields { " Yields." } else { "" };
+        let yields = if m.yields { " Async (`Promise`)." } else { "" };
         let deprecated = note(&m.since, &m.deprecated);
-        let call = if m.kind == MemberKind::Method { ":" } else { "." };
-        o.line(&format!("| `{call}{}` | {} | {}{yields}{deprecated} |", m.name, member_type(m), cell(&m.doc)));
+        o.line(&format!("| `.{}` | {} | {}{yields}{deprecated} |", m.name, member_type(m), cell(&m.doc)));
     }
     o.blank();
 }
 
 fn member_type(m: &Member) -> String {
-    let generics = m.generics.as_ref().map(|g| format!("<{g}>")).unwrap_or_default();
+    let generics = sig::ts_generics(m.generics.as_deref(), false);
     match m.kind {
-        MemberKind::Field => format!("`{}`", cell(&sig::luau(m.ty.as_deref().unwrap_or("any")))),
-        MemberKind::Signal => format!("`Signal<{}>`", cell(m.payload.as_deref().unwrap_or("()"))),
-        _ => format!("`{generics}{}`", cell(&sig::luau(m.sig.as_deref().unwrap_or("")))),
+        MemberKind::Field => format!("`{}`", cell(&sig::ts_type(m.ty.as_deref().unwrap_or("any")))),
+        MemberKind::Signal => format!("`Signal<{}>`", cell(&sig::ts_signal_payload(m.payload.as_deref().unwrap_or("()")))),
+        _ => {
+            let rendered = m
+                .sig
+                .as_deref()
+                .and_then(|s| sig::parse_sig(s).ok())
+                .map(|s| format!("{generics}({}) => {}", sig::ts_params(&s.params), sig::ts_return(&s.ret, m.yields, false)))
+                .unwrap_or_else(|| sig::ts_type(m.sig.as_deref().unwrap_or("() -> ()")));
+            format!("`{}`", cell(&rendered))
+        }
     }
 }
 

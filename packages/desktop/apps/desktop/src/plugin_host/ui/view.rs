@@ -23,7 +23,7 @@ pub fn settings_section(s: &App, p: &Pal) -> Option<El> {
 }
 
 fn status(lp: &Plugin) -> String {
-    let mut parts = vec![format!("{} · Luau {} · {}", lp.tier.label(), lp.manifest.contract, lp.life.label())];
+    let mut parts = vec![format!("{} · JS {} · {}", lp.tier.label(), lp.manifest.contract, lp.life.label())];
     parts.extend(lp.manifest.description.clone().filter(|d| !d.is_empty()));
     parts.extend(lp.life.why().map(str::to_owned));
     parts.push(lp.origin.describe());

@@ -2,15 +2,15 @@
 // node (crates/opencode-plugin-spec/contract.json: the node's props type, with what it extends). A
 // prop the host doesn't know is ignored at run time, so a typo or a wished-for prop (`autofocus` on
 // a button before the contract gave it, #664) silently does nothing.
-// Checks the props table literals of `ui.<node>(` calls in tracked `plugins/**/*.luau`: the first
-// argument, and the second when it has keys (the `(style, props, children)` form). Known misses are
-// listed, one `path node prop` per line, in scripts/plugin-props-exceptions.txt: a ratchet; a listed
-// miss that is gone must be removed from the list.
+// Checks the props object literals of `ui.<node>(` calls in tracked `plugins/**/*.js`: the first
+// argument, and the second/third when it is an object literal (the `(style, props, children)` form).
+// Known misses are listed, one `path node prop` per line, in scripts/plugin-props-exceptions.txt:
+// a ratchet; a listed miss that is gone must be removed from the list.
 // Runs on Bun or Node >= 18. Usage: node scripts/guardrails/plugin-props.mjs [--list]
-import { readFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { gitLsFiles } from "./rust-scan.mjs";
 
 const root = join(fileURLToPath(new URL("../..", import.meta.url)));
 const contract = JSON.parse(readFileSync(join(root, "crates/opencode-plugin-spec/contract.json"), "utf8"));
@@ -23,35 +23,69 @@ const fieldsOf = (name, seen = new Set()) => {
 };
 const allowed = new Map(contract.nodes.map((n) => [n.name, new Set(fieldsOf(n.props))]));
 
-// Luau source with comments and string contents blanked (same length), so braces and keys are found
-// only in code.
+// JavaScript source with comments and string literal contents blanked (same length), so braces
+// and object keys are found only in code. Template literal `${...}` expressions stay visible.
 function blank(src) {
   let out = "";
   let i = 0;
+  const tplBraceStack = [];
   while (i < src.length) {
     const c = src[i];
-    if (c === "-" && src[i + 1] === "-") {
-      const long = /^--\[(=*)\[/.exec(src.slice(i, i + 12));
-      const end = long ? src.indexOf(`]${long[1]}]`, i + 4) : src.indexOf("\n", i);
-      const stop = end < 0 ? src.length : long ? end + long[1].length + 2 : end;
+    const next = src[i + 1];
+    if (c === "/" && next === "/") {
+      const end = src.indexOf("\n", i);
+      const stop = end < 0 ? src.length : end;
+      out += " ".repeat(stop - i);
+      i = stop;
+      continue;
+    }
+    if (c === "/" && next === "*") {
+      const end = src.indexOf("*/", i + 2);
+      const stop = end < 0 ? src.length : end + 2;
       out += src.slice(i, stop).replace(/[^\n]/g, " ");
       i = stop;
       continue;
     }
-    if (c === '"' || c === "'" || c === "`") {
+    if (c === '"' || c === "'") {
       let j = i + 1;
       while (j < src.length && src[j] !== c && src[j] !== "\n") j += src[j] === "\\" ? 2 : 1;
       out += c + " ".repeat(Math.max(0, j - i - 1)) + (src[j] === c ? c : "");
       i = src[j] === c ? j + 1 : j;
       continue;
     }
-    const long = c === "[" && /^\[(=*)\[/.exec(src.slice(i, i + 12));
-    if (long) {
-      const end = src.indexOf(`]${long[1]}]`, i + 2);
-      const stop = end < 0 ? src.length : end + long[1].length + 2;
-      out += src.slice(i, stop).replace(/[^\n]/g, " ");
-      i = stop;
+    if (c === "`" || (c === "}" && tplBraceStack.length > 0 && tplBraceStack[tplBraceStack.length - 1] === 0)) {
+      if (c === "}") {
+        tplBraceStack.pop();
+        out += "}";
+      } else {
+        out += "`";
+      }
+      i++;
+      while (i < src.length) {
+        if (src[i] === "\\") {
+          out += "  ".slice(0, Math.min(2, src.length - i));
+          i += 2;
+          continue;
+        }
+        if (src[i] === "`") {
+          out += "`";
+          i++;
+          break;
+        }
+        if (src[i] === "$" && src[i + 1] === "{") {
+          out += "${";
+          tplBraceStack.push(0);
+          i += 2;
+          break;
+        }
+        out += src[i] === "\n" ? "\n" : " ";
+        i++;
+      }
       continue;
+    }
+    if (tplBraceStack.length > 0) {
+      if (c === "{") tplBraceStack[tplBraceStack.length - 1]++;
+      else if (c === "}") tplBraceStack[tplBraceStack.length - 1]--;
     }
     out += c;
     i++;
@@ -73,29 +107,6 @@ function close(code, open) {
   return code.length;
 }
 
-// The index just past the `end` that closes the `function` at `at`: counts `function`, `do`,
-// `repeat` and statement `if` (+1) against `end` and `until` (-1). An `if` right after `=`, `(`,
-// `,`, `{`, `[`, `return`, an operator or `and`/`or`/`not` is an if-expression: it has no `end`.
-function skipFunction(code, at) {
-  let depth = 0;
-  const word = /[A-Za-z_][A-Za-z0-9_]*/g;
-  word.lastIndex = at;
-  let m;
-  while ((m = word.exec(code)) !== null) {
-    const w = m[0];
-    if (/[A-Za-z0-9_.:]/.test(code[m.index - 1] ?? "")) continue;
-    if (w === "function" || w === "do" || w === "repeat") depth++;
-    else if (w === "if") {
-      const before = code.slice(Math.max(0, m.index - 12), m.index).replace(/\s+$/, "");
-      if (!/(?:[=(,{[+\-*/%^<>~#]|\.\.|\breturn|\band|\bor|\bnot)$/.test(before)) depth++;
-    } else if (w === "end" || w === "until") {
-      depth--;
-      if (depth === 0) return m.index + w.length;
-    }
-  }
-  return code.length;
-}
-
 // The top-level arguments of the call whose `(` is at `open`: [start, end) of each.
 function args(code, open) {
   const out = [];
@@ -103,10 +114,6 @@ function args(code, open) {
   let start = open + 1;
   for (let i = open; i < code.length; i++) {
     const c = code[i];
-    if (c === "f" && code.startsWith("function", i) && !/[A-Za-z0-9_.:]/.test(code[i - 1] ?? "") && !/[A-Za-z0-9_]/.test(code[i + 8] ?? "")) {
-      i = skipFunction(code, i) - 1;
-      continue;
-    }
     if (c === "{" || c === "(" || c === "[") depth++;
     else if (c === "}" || c === ")" || c === "]") {
       depth--;
@@ -122,25 +129,45 @@ function args(code, open) {
   return out;
 }
 
-// The keys at the top level of the table literal spanning [open, end): `name =` (not `==`).
-// A `function ... end` value is skipped whole, so its own `local a, b = ...` reads as no key.
+// The keys at the top level of the JS object literal spanning [open, end):
+// handles `key: val`, shorthand `key,` / `key }`, method shorthand `key(...) {`,
+// and skips `...spread` and computed `[expr]: val`.
 function keys(code, open, end) {
   const out = [];
   let depth = 0;
+  let expectKey = true;
   for (let i = open; i < end; i++) {
     const c = code[i];
-    if (c === "f" && code.startsWith("function", i) && !/[A-Za-z0-9_.:]/.test(code[i - 1] ?? "") && !/[A-Za-z0-9_]/.test(code[i + 8] ?? "")) {
-      i = skipFunction(code, i) - 1;
+    if (c === "{" || c === "(" || c === "[") {
+      if (depth === 1 && c === "[") expectKey = false;
+      depth++;
       continue;
     }
-    if (c === "{" || c === "(" || c === "[") depth++;
-    else if (c === "}" || c === ")" || c === "]") depth--;
-    else if (depth === 1 && /[A-Za-z_]/.test(c) && !/[A-Za-z0-9_.:]/.test(code[i - 1] ?? "")) {
-      const m = /^([A-Za-z_][A-Za-z0-9_]*)\s*=(?!=)/.exec(code.slice(i, i + 80));
-      const before = code.slice(open + 1, i).replace(/\s+$/, "");
-      if (m && (before === "" || before.endsWith(",") || before.endsWith(";") || before.endsWith("{"))) out.push({ key: m[1], at: i });
-      if (m) i += m[1].length - 1;
+    if (c === "}" || c === ")" || c === "]") {
+      depth--;
+      continue;
     }
+    if (depth !== 1) continue;
+    if (c === ",") {
+      expectKey = true;
+      continue;
+    }
+    if (!expectKey || /\s/.test(c)) continue;
+    if (code.startsWith("...", i)) {
+      expectKey = false;
+      i += 2;
+      continue;
+    }
+    if (/[A-Za-z_$]/.test(c)) {
+      const m = /^(?:async\s+)?([A-Za-z_$][A-Za-z0-9_$]*)\s*([:,}(])/.exec(code.slice(i, Math.min(end, i + 100)));
+      if (m) {
+        out.push({ key: m[1], at: i });
+        i += m[0].length - 2;
+      }
+      expectKey = false;
+      continue;
+    }
+    expectKey = false;
   }
   return out;
 }
@@ -148,7 +175,14 @@ function keys(code, open, end) {
 const misses = [];
 let calls = 0;
 let tables = 0;
-for (const file of gitLsFiles(root, "plugins/**/*.luau")) {
+const pluginJsFiles = execFileSync("git", ["ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", "plugins/**/*.js"], {
+  cwd: root,
+  maxBuffer: 32 * 1024 * 1024,
+})
+  .toString("utf8")
+  .split("\0")
+  .filter((f) => f && existsSync(join(root, f)));
+for (const file of pluginJsFiles) {
   const src = readFileSync(join(root, file), "utf8");
   const code = blank(src);
   const line = (at) => code.slice(0, at).split("\n").length;
@@ -156,8 +190,8 @@ for (const file of gitLsFiles(root, "plugins/**/*.luau")) {
     const node = m[1];
     const known = allowed.get(node);
     if (!known) continue;
-    // Every argument that is a table literal with keys: props, a style, or props over a style
-    // (`ui.text(s, STYLE, { ... })`); a children array has no keys.
+    // Every argument that is an object literal with keys: props, a style, or props over a style
+    // (`ui.text(s, STYLE, { ... })`); a children array starts with `[`.
     for (const [a, b] of args(code, m.index + m[0].length - 1).slice(0, 3)) {
       let i = a;
       while (/\s/.test(code[i] ?? "")) i++;

@@ -7,11 +7,7 @@
 
 use std::rc::Rc;
 
-use mlua::{Lua, Table};
-use rune_luau::{Completer, Data, Host};
-
-use super::{async_method, method};
-use crate::plugin_host::plugin::Half;
+use super::{Completer, Data, HostCtx, JsResult, Val, arg_str, async_method, method};
 use crate::plugin_host::vm::Vmx;
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -38,7 +34,12 @@ fn try_acquire_secret_slot() -> Option<SecretOpGuard> {
         if cur >= MAX_IN_FLIGHT_SECRET_OPS {
             return None;
         }
-        match IN_FLIGHT_SECRET_OPS.compare_exchange_weak(cur, cur + 1, Ordering::AcqRel, Ordering::Acquire) {
+        match IN_FLIGHT_SECRET_OPS.compare_exchange_weak(
+            cur,
+            cur + 1,
+            Ordering::AcqRel,
+            Ordering::Acquire,
+        ) {
             Ok(_) => return Some(SecretOpGuard),
             Err(actual) => cur = actual,
         }
@@ -56,7 +57,9 @@ fn run_secret_op(done: Completer, fallback: Data, op: impl FnOnce() -> Data + Se
     let spawned = std::thread::Builder::new().name("plugin-secret".into()).spawn(move || {
         let _guard = guard;
         let result = op();
-        if let Some(done) = worker_slot.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take() {
+        if let Some(done) =
+            worker_slot.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take()
+        {
             done.complete(result);
         }
     });
@@ -72,48 +75,36 @@ fn run_secret_op(done: Completer, _fallback: Data, op: impl FnOnce() -> Data + S
     done.complete(op());
 }
 
-pub fn build(lua: &Lua, vmx: &Rc<Vmx>, t: &Table) -> mlua::Result<()> {
-    method(lua, t, "Available", |_, ()| Ok(opencode_plugin_runtime::secrets::available()))?;
-    async_method(lua, vmx, t, "GetAsync", "Secrets.GetAsync")?;
-    async_method(lua, vmx, t, "SetAsync", "Secrets.SetAsync")?;
-    async_method(lua, vmx, t, "DeleteAsync", "Secrets.DeleteAsync")
-}
-
-pub fn asyncs(host: &Host<'_>, t: &Table, half: &Rc<Half>) -> mlua::Result<()> {
-    let p_get = half.id.to_string();
-    t.raw_set(
-        "Secrets.GetAsync",
-        host.async_function("Secrets:GetAsync", move |lua, a, done| {
-            let (key,): (String,) = mlua::FromLuaMulti::from_lua_multi(a, lua)?;
-            let plugin = p_get.clone();
-            run_secret_op(done, Data::Nil, move || {
-                opencode_plugin_runtime::secrets::get(&plugin, &key).map_or(Data::Nil, Data::String)
-            });
-            Ok(())
-        })?,
-    )?;
-    let p_set = half.id.to_string();
-    t.raw_set(
-        "Secrets.SetAsync",
-        host.async_function("Secrets:SetAsync", move |lua, a, done| {
-            let (key, value): (String, String) = mlua::FromLuaMulti::from_lua_multi(a, lua)?;
-            let plugin = p_set.clone();
-            run_secret_op(done, Data::Bool(false), move || {
-                Data::Bool(opencode_plugin_runtime::secrets::set(&plugin, &key, &value))
-            });
-            Ok(())
-        })?,
-    )?;
-    let p_del = half.id.to_string();
-    t.raw_set(
-        "Secrets.DeleteAsync",
-        host.async_function("Secrets:DeleteAsync", move |lua, a, done| {
-            let (key,): (String,) = mlua::FromLuaMulti::from_lua_multi(a, lua)?;
-            let plugin = p_del.clone();
-            run_secret_op(done, Data::Bool(false), move || {
-                Data::Bool(opencode_plugin_runtime::secrets::delete(&plugin, &key))
-            });
-            Ok(())
-        })?,
-    )
+pub fn build(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) -> JsResult<()> {
+    method(ctx, obj, "Available", |_, _| {
+        Ok(Val::bool(opencode_plugin_runtime::secrets::available()))
+    });
+    let p_get = vmx.half.id.to_string();
+    async_method(ctx, obj, "GetAsync", move |ctx, args, done| {
+        let key = arg_str(ctx, args, 0)?;
+        let plugin = p_get.clone();
+        run_secret_op(done, Data::Nil, move || {
+            opencode_plugin_runtime::secrets::get(&plugin, &key).map_or(Data::Nil, Data::String)
+        });
+        Ok(())
+    })?;
+    let p_set = vmx.half.id.to_string();
+    async_method(ctx, obj, "SetAsync", move |ctx, args, done| {
+        let key = arg_str(ctx, args, 0)?;
+        let value = arg_str(ctx, args, 1)?;
+        let plugin = p_set.clone();
+        run_secret_op(done, Data::Bool(false), move || {
+            Data::Bool(opencode_plugin_runtime::secrets::set(&plugin, &key, &value))
+        });
+        Ok(())
+    })?;
+    let p_del = vmx.half.id.to_string();
+    async_method(ctx, obj, "DeleteAsync", move |ctx, args, done| {
+        let key = arg_str(ctx, args, 0)?;
+        let plugin = p_del.clone();
+        run_secret_op(done, Data::Bool(false), move || {
+            Data::Bool(opencode_plugin_runtime::secrets::delete(&plugin, &key))
+        });
+        Ok(())
+    })
 }

@@ -7,12 +7,14 @@
 use std::path::PathBuf;
 use std::rc::Rc;
 
-use mlua::{FromLua, Lua, Table, Value};
 use opencode_plugin_runtime::video::{ScrubEvent, VideoIntent, VideoSource, VideoStatus};
 use rune::{Color, Drag, El, Icon, Phase, SurfaceFit, TextStyle, Transition, Tx, el, icon, row, text};
-use rune_luau::{Data, NodeArgs};
+use rune_psychoscript::NodeArgs;
 
-use super::{lazy_signals, method, record, with_app};
+use super::{
+    Data, HostCtx, JsResult, Val, arg_bool, arg_f64, arg_str, arg_u64, arg_val, lazy_signals,
+    method, record, with_app,
+};
 use crate::App;
 use crate::plugin_host::cx::{self, Dep};
 use crate::plugin_host::images::load::Load;
@@ -47,15 +49,15 @@ static MUTED_ICON: Icon = Icon {
     body: r#"<path d="M16.5 12c0-1.77-1.02-3.29-2.5-4.03v2.21l2.45 2.45c.03-.2.05-.41.05-.63zm2.5 0c0 .94-.2 1.82-.54 2.64l1.51 1.51C20.63 14.91 21 13.5 21 12c0-4.28-2.99-7.86-7-8.77v2.06c2.89.86 5 3.54 5 6.71zM4.27 3L3 4.27 7.73 9H3v6h4l5 5v-6.73l4.25 4.25c-.67.52-1.42.93-2.25 1.18v2.06c1.38-.31 2.63-.95 3.69-1.81L19.73 21 21 19.73l-9-9L4.27 3zM12 4L9.91 6.09 12 8.18V4z" fill="currentColor"/>"#,
 };
 
-pub fn build(lua: &Lua, vmx: &Rc<Vmx>, t: &Table) -> mlua::Result<()> {
+pub fn build(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) -> JsResult<()> {
     let plugin = vmx.half.id.clone();
     let vm = vmx.vm.clone();
-    method(lua, t, "Open", move |lua, (src, opts): (String, Option<Value>)| {
+    method(ctx, obj, "Open", move |ctx, args| {
+        let src = arg_str(ctx, args, 0)?;
+        let opts = arg_val(args, 1);
         let mut intent = VideoIntent::default();
-        if let Some(opts) = opts
-            && !opts.is_nil()
-        {
-            let data = Data::from_lua(opts, lua)?;
+        if !opts.is_nullish() {
+            let data = Data::from_val(ctx, opts);
             if let Data::Bool(v) = data.get("playing") {
                 intent.playing = *v;
             }
@@ -70,106 +72,119 @@ pub fn build(lua: &Lua, vmx: &Rc<Vmx>, t: &Table) -> mlua::Result<()> {
             }
         }
         let vm_id = Some(vm.get());
-        with_app("Video:Open", |app| {
+        with_app("Video.Open", |app| {
             let source = resolve_video_source(app, &plugin, &src);
-            Ok(app.plugins.shared.videos.borrow_mut().open(&plugin, vm_id, source, intent))
+            let id = app.plugins.shared.videos.borrow_mut().open(&plugin, vm_id, source, intent);
+            Ok(id.map_or(Val::NULL, Val::from))
         })
-    })?;
+    });
 
     let plugin = vmx.half.id.clone();
-    method(lua, t, "Play", move |_, id: u32| {
-        with_app("Video:Play", |app| {
+    method(ctx, obj, "Play", move |_, args| {
+        let id = arg_u64(args, 0)? as u32;
+        with_app("Video.Play", |app| {
             app.plugins.shared.videos.borrow_mut().play(&plugin, id);
-            Ok(())
+            Ok(Val::UNDEFINED)
         })
-    })?;
+    });
 
     let plugin = vmx.half.id.clone();
-    method(lua, t, "Pause", move |_, id: u32| {
-        with_app("Video:Pause", |app| {
+    method(ctx, obj, "Pause", move |_, args| {
+        let id = arg_u64(args, 0)? as u32;
+        with_app("Video.Pause", |app| {
             app.plugins.shared.videos.borrow_mut().pause(&plugin, id);
-            Ok(())
+            Ok(Val::UNDEFINED)
         })
-    })?;
+    });
 
     let plugin = vmx.half.id.clone();
-    method(lua, t, "Seek", move |_, (id, seconds): (u32, f64)| {
-        with_app("Video:Seek", |app| {
+    method(ctx, obj, "Seek", move |_, args| {
+        let id = arg_u64(args, 0)? as u32;
+        let seconds = arg_f64(args, 1)?;
+        with_app("Video.Seek", |app| {
             app.plugins.shared.videos.borrow_mut().seek(&plugin, id, seconds);
-            Ok(())
+            Ok(Val::UNDEFINED)
         })
-    })?;
+    });
 
     let plugin = vmx.half.id.clone();
-    method(lua, t, "SetMuted", move |_, (id, muted): (u32, bool)| {
-        with_app("Video:SetMuted", |app| {
+    method(ctx, obj, "SetMuted", move |_, args| {
+        let id = arg_u64(args, 0)? as u32;
+        let muted = arg_bool(args, 1)?;
+        with_app("Video.SetMuted", |app| {
             app.plugins.shared.videos.borrow_mut().set_muted(&plugin, id, muted);
-            Ok(())
+            Ok(Val::UNDEFINED)
         })
-    })?;
+    });
 
     let plugin = vmx.half.id.clone();
-    method(lua, t, "SetVolume", move |_, (id, volume): (u32, f64)| {
-        with_app("Video:SetVolume", |app| {
+    method(ctx, obj, "SetVolume", move |_, args| {
+        let id = arg_u64(args, 0)? as u32;
+        let volume = arg_f64(args, 1)?;
+        with_app("Video.SetVolume", |app| {
             app.plugins.shared.videos.borrow_mut().set_volume(&plugin, id, volume as f32);
-            Ok(())
+            Ok(Val::UNDEFINED)
         })
-    })?;
+    });
 
     let plugin = vmx.half.id.clone();
-    method(lua, t, "SetLoop", move |_, (id, looping): (u32, bool)| {
-        with_app("Video:SetLoop", |app| {
+    method(ctx, obj, "SetLoop", move |_, args| {
+        let id = arg_u64(args, 0)? as u32;
+        let looping = arg_bool(args, 1)?;
+        with_app("Video.SetLoop", |app| {
             app.plugins.shared.videos.borrow_mut().set_loop(&plugin, id, looping);
-            Ok(())
+            Ok(Val::UNDEFINED)
         })
-    })?;
+    });
 
     let plugin = vmx.half.id.clone();
-    method(lua, t, "State", move |lua, id: u32| {
+    method(ctx, obj, "State", move |ctx, args| {
+        let id = arg_u64(args, 0)? as u32;
         cx::read(Dep::VideoHandle(plugin.clone(), id));
-        with_app("Video:State", |app| {
+        with_app("Video.State", |app| {
             let videos = app.plugins.shared.videos.borrow();
             let info = videos.info(&plugin, id);
-            record(lua, 10, |o| match info {
+            Ok(record(ctx, 10, |o| match info {
                 Some(info) => {
-                    o.str(c"status", info.status.as_str());
-                    o.bool(c"playing", info.playing);
-                    o.bool(c"muted", info.muted);
-                    o.bool(c"loop", info.looping);
-                    o.num(c"volume", f64::from(info.volume));
-                    o.num(c"time", info.time);
-                    o.num(c"duration", info.duration);
-                    o.num(c"width", f64::from(info.width));
-                    o.num(c"height", f64::from(info.height));
+                    o.str("status", info.status.as_str());
+                    o.bool("playing", info.playing);
+                    o.bool("muted", info.muted);
+                    o.bool("loop", info.looping);
+                    o.num("volume", f64::from(info.volume));
+                    o.num("time", info.time);
+                    o.num("duration", info.duration);
+                    o.num("width", f64::from(info.width));
+                    o.num("height", f64::from(info.height));
                     if let Some(err) = info.status.error() {
-                        o.str(c"error", err);
+                        o.str("error", err);
                     }
                 }
                 None => {
-                    o.str(c"status", "failed");
-                    o.bool(c"playing", false);
-                    o.bool(c"muted", false);
-                    o.bool(c"loop", false);
-                    o.num(c"volume", 0.0);
-                    o.num(c"time", 0.0);
-                    o.num(c"duration", 0.0);
-                    o.num(c"width", 0.0);
-                    o.num(c"height", 0.0);
-                    o.str(c"error", "no such video handle");
+                    o.str("status", "failed");
+                    o.bool("playing", false);
+                    o.bool("muted", false);
+                    o.bool("loop", false);
+                    o.num("volume", 0.0);
+                    o.num("time", 0.0);
+                    o.num("duration", 0.0);
+                    o.num("width", 0.0);
+                    o.num("height", 0.0);
+                    o.str("error", "no such video handle");
                 }
-            })
+            }))
         })
-    })?;
+    });
 
     let plugin = vmx.half.id.clone();
-    method(lua, t, "Release", move |_, id: u32| {
-        with_app("Video:Release", |app| {
+    method(ctx, obj, "Release", move |_, args| {
+        let id = arg_u64(args, 0)? as u32;
+        with_app("Video.Release", |app| {
             app.plugins.shared.videos.borrow_mut().release(&plugin, id);
-            Ok(())
+            Ok(Val::UNDEFINED)
         })
-    })?;
+    });
 
-    lazy_signals(lua, vmx, t, "Video", &["Changed"])
+    lazy_signals(ctx, vmx, obj, "Video", &["Changed"])
 }
 
 /// Resolved media source shared by `Video` and `Audio` services.
@@ -237,7 +252,9 @@ pub(crate) fn resolve_media(app: &App, plugin: &str, src: &str) -> ResolvedMedia
         }
         #[cfg(target_arch = "wasm32")]
         {
-            return ResolvedMedia::Invalid("authenticated server media is unavailable on web".into());
+            return ResolvedMedia::Invalid(
+                "authenticated server media is unavailable on web".into(),
+            );
         }
     }
 
@@ -292,14 +309,16 @@ pub fn resolve_video_source(app: &App, plugin: &str, src: &str) -> VideoSource {
         #[cfg(not(target_arch = "wasm32"))]
         ResolvedMedia::File(p) => VideoSource::File(p),
         #[cfg(not(target_arch = "wasm32"))]
-        ResolvedMedia::AuthServer { server, path, ext } => VideoSource::AuthServer { server, path, ext },
+        ResolvedMedia::AuthServer { server, path, ext } => {
+            VideoSource::AuthServer { server, path, ext }
+        }
         ResolvedMedia::Invalid(e) => VideoSource::Invalid(e),
     }
 }
 
 fn opt_bool(a: &NodeArgs, name: &str) -> Option<bool> {
     match a.get(name) {
-        Some(rune_luau::Prop::Bool(b)) => Some(*b),
+        Some(rune_psychoscript::Prop::Bool(b)) => Some(*b),
         _ => None,
     }
 }
@@ -398,7 +417,9 @@ pub fn video_node(a: &mut NodeArgs) -> Result<El, String> {
 
         let video_ready = player.is_some()
             && !failed
-            && info.as_ref().is_some_and(|i| !matches!(i.status, VideoStatus::Loading | VideoStatus::Failed(_)));
+            && info
+                .as_ref()
+                .is_some_and(|i| !matches!(i.status, VideoStatus::Loading | VideoStatus::Failed(_)));
 
         // Render poster only while the video is still loading or failed (never covering live video).
         if !video_ready

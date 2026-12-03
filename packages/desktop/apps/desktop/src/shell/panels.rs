@@ -616,7 +616,7 @@ struct PluginWatchedStamp(std::cell::Cell<Option<u64>>);
 
 static PLUGIN_WATCHED_STAMP: Slot<PluginWatchedStamp> = Slot::new();
 
-/// Stamp of every host input watched by Luau plugin signals (`plugin_host::services::watch`):
+/// Stamp of every host input watched by plugin signals (`plugin_host::services::watch`):
 /// `Sessions.Changed`, `Sessions.RoutedChanged`, `Browser.Changed`, `Models.Changed`,
 /// `Theme.Changed`, `I18n.Changed`, `App.LocaleChanged`, `Server.Connected`, `Servers.Changed`,
 /// `ctx.FocusChanged`, `Updater.StateChanged`, `editor.*.{Changed,FocusChanged}`,
@@ -682,7 +682,7 @@ fn plugin_watched_stamp(app: &App) -> u64 {
     for p in &app.plugins.list {
         let signals = p.half.signals.borrow();
         (p.half.id.as_ref(), signals.len()).hash(&mut h);
-        if let Some(vm) = p.script().and_then(rune_luau::Script::vm_id) {
+        if let Some(vm) = p.script().and_then(rune_psychoscript::Script::vm_id) {
             watches_composer_text |= signals.contains_key(&(vm, "Composer.TextChanged".to_owned()));
             watches_composer_focus |= signals.contains_key(&(vm, "Composer.FocusChanged".to_owned()));
             watches_timeline_active |= signals.contains_key(&(vm, "Timeline.ActiveMessageChanged".to_owned()));

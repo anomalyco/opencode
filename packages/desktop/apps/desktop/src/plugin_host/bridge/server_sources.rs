@@ -1,18 +1,44 @@
-//! Desktop Luau server sources adapter over `opencode_plugin_runtime::server_sources`: persists
+//! Desktop JS server sources adapter over `opencode_plugin_runtime::server_sources`: persists
 //! inventories via `crate::storage` and dispatches `connect`/`reconnect`/`remove` callbacks.
 
 use std::cell::RefCell;
 
-use mlua::Function;
+use opencode_plugin_runtime::js::{Data, JsError, JsFn, JsResult, Val};
 use opencode_plugin_runtime::server_sources::{Registry, ServerRec};
 use opencode_plugin_spec::ServerEntry;
 use rune::Tx;
+use rune_psychoscript::Script;
 
 use crate::App;
 
 thread_local! {
     static REGISTRY: RefCell<Registry> = RefCell::default();
 }
+
+#[derive(Clone)]
+struct SourceRunner(JsFn);
+
+const SOURCE_RUN_JS: &str = r#"
+return (function(f, id, done) {
+  let settled = false;
+  function finish(v) {
+    if (!settled) {
+      settled = true;
+      done(v === true);
+    }
+  }
+  try {
+    const res = f(id);
+    if (res && typeof res === "object" && typeof res.then === "function") {
+      res.then(finish, function() { finish(false); });
+    } else {
+      finish(res);
+    }
+  } catch (_) {
+    finish(false);
+  }
+});
+"#;
 
 fn load_stored() -> Option<serde_json::Value> {
     crate::storage::json("opencode.global.dat", "plugin.servers")
@@ -24,7 +50,7 @@ pub fn add(plugin: &str, source: &str, order: i64) {
     crate::plugin_host::bump();
 }
 
-/// `ServerSource:SetEntries`.
+/// `ServerSource.SetEntries`.
 pub fn set_entries(plugin: &str, source: &str, entries: Vec<ServerEntry>, ready: bool) {
     let save = REGISTRY.with_borrow_mut(|r| r.set_entries(plugin, source, entries, ready, load_stored));
     if let Some(value) = save {
@@ -50,7 +76,7 @@ pub fn version() -> u64 {
     REGISTRY.with_borrow(Registry::version)
 }
 
-/// `ServerSource:Withdraw`: forgets source `source` of plugin `plugin` and what it listed.
+/// `ServerSource.Withdraw`: forgets source `source` of plugin `plugin` and what it listed.
 pub fn withdraw(plugin: &str, source: &str) {
     REGISTRY.with_borrow_mut(|r| r.withdraw(plugin, source));
     crate::plugin_host::bump();
@@ -67,7 +93,7 @@ pub fn remembers(plugin: &str) -> bool {
     REGISTRY.with_borrow_mut(|r| r.remembers(plugin, load_stored))
 }
 
-/// What a source function's task answers with: true when it returned `true`.
+/// What a source function's task answers with: true when it returned/resolved to `true`.
 pub type Settle = Box<dyn FnOnce(bool)>;
 
 /// Runs source function `name` (`connect`, `reconnect`, `remove`) of the source that lists
@@ -96,28 +122,51 @@ pub fn call(app: &mut App, key: &str, name: &str, settle: Option<Settle>, tx: &m
     !ran.is_empty()
 }
 
-/// Spawns `f(id)`; with `settle`, inside `pcall`, telling it what came back.
-fn run(script: &rune_luau::Script, f: &Function, id: &str, settle: Option<Settle>, tx: &mut Tx) {
+/// Spawns `f(id)`; with `settle`, catches throws and awaits Promises, telling it what came back.
+fn run(script: &Script, f: &JsFn, id: &str, settle: Option<Settle>, tx: &mut Tx) {
     let Some(settle) = settle else {
-        script.spawn_fn(f, id.to_owned(), Some(tx)).ok();
+        script.spawn_fn(f, &[Data::String(id.to_owned())], Some(tx)).ok();
         return;
     };
     let settle = RefCell::new(Some(settle));
-    let wrapped = script.with_lua(|lua| -> mlua::Result<(Function, Function)> {
-        let wrapper: Function = opencode_plugin_runtime::chunk::load(lua, "local f, id, done = ...\nlocal ok, result = pcall(f, id)\ndone(ok and result == true)").into_function()?;
-        let done = lua.create_function(move |_, ready: bool| {
+    let id_owned = id.to_owned();
+    let wrapped = script.with_ctx(move |ctx| -> JsResult<(JsFn, JsFn)> {
+        let wrapper = match ctx.get_user_data::<SourceRunner>() {
+            Some(r) => r.0,
+            None => {
+                let w_val = opencode_plugin_runtime::chunk::eval(ctx, "=opencode.server_source", SOURCE_RUN_JS)?;
+                let w = JsFn::pin(ctx, w_val).ok_or_else(|| JsError::runtime("server_source: runner not callable"))?;
+                ctx.set_user_data(SourceRunner(w.clone()));
+                w
+            }
+        };
+        let done_val = ctx.new_once_local_fn("server_source.done", move |_, args| {
+            let ready = args.get(0).as_bool().unwrap_or(false);
             if let Some(s) = settle.borrow_mut().take() {
                 s(ready);
             }
-            Ok(())
-        })?;
+            Ok(Val::UNDEFINED)
+        });
+        let done = JsFn::pin(ctx, done_val).ok_or_else(|| JsError::runtime("server_source: failed to pin done callback"))?;
         Ok((wrapper, done))
     });
     if let Some(Ok((wrapper, done))) = wrapped {
-        script.spawn_fn(&wrapper, (f.clone(), id.to_owned(), done), Some(tx)).ok();
+        script
+            .spawn_fn_with(
+                &wrapper,
+                {
+                    let f = f.clone();
+                    move |ctx| {
+                        let id_val = ctx.new_str(&id_owned);
+                        vec![f.val(ctx), id_val, done.val(ctx)]
+                    }
+                },
+                Some(tx),
+            )
+            .ok();
     }
 }
 
-fn source_fn(half: &crate::plugin_host::Half, source: &str, name: &str) -> Option<Function> {
+fn source_fn(half: &crate::plugin_host::Half, source: &str, name: &str) -> Option<JsFn> {
     half.contribs.borrow().server_sources.iter().find(|c| c.spec.id == source).and_then(|c| c.f(name).cloned())
 }

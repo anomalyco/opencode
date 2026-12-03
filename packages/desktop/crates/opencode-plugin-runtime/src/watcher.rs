@@ -1,4 +1,4 @@
-//! App-independent workspace-confined filesystem watcher (`Workspace:WatchPath`) and strict
+//! App-independent workspace-confined filesystem watcher (`Workspace.WatchPath`) and strict
 //! pre-syscall path confinement with an explicit lifecycle state machine, deduplicated change
 //! queue, off-thread watch setup, and automatic teardown on reload/stop.
 
@@ -14,11 +14,11 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
-use mlua::{Function, Lua, Table, Value};
-use rune_luau::Data;
+use rune_psychoscript::bridge::{HostCtx, Val};
+use rune_psychoscript::{Data, JsError, JsFn, JsResult, JsVal};
 
 #[cfg(not(target_arch = "wasm32"))]
-use crate::luau::method;
+use crate::js::{call_fn_val, method};
 
 /// Bounded queued path notifications per plugin half.
 #[cfg(not(target_arch = "wasm32"))]
@@ -343,7 +343,7 @@ impl WatchInbox {
 struct WatchEntry {
     vm: u64,
     phase: Arc<Mutex<WatchPhase>>,
-    changed: Value,
+    changed: JsVal,
     #[cfg(not(target_arch = "wasm32"))]
     watcher: Arc<Mutex<Option<notify::RecommendedWatcher>>>,
 }
@@ -384,7 +384,7 @@ impl Watchers {
 
     /// Drains up to [`MAX_DRAIN_PER_POLL`] queued path change notifications for `vm`, returning
     /// `(deliveries, has_more)`.
-    pub fn drain(&self, vm: u64) -> (Vec<(Value, Data)>, bool) {
+    pub fn drain(&self, vm: u64) -> (Vec<(JsVal, Data)>, bool) {
         let mut popped = Vec::new();
         let has_more = match self.inbox.lock() {
             Ok(mut q) => {
@@ -452,25 +452,25 @@ impl Watchers {
         }
     }
 
-    /// Opens a confined watcher on `raw_path` inside `workspace_root` and returns a Luau `WatchHandle`.
+    /// Opens a confined watcher on `raw_path` inside `workspace_root` and returns a JS `WatchHandle`.
     pub fn watch(
         self: &Rc<Self>,
-        lua: &Lua,
+        ctx: &mut HostCtx<'_>,
         vm: u64,
-        script_signal: &Function,
+        script_signal: &JsFn,
         waker: Option<rune::Waker>,
         workspace_root: &str,
         raw_path: &str,
-    ) -> mlua::Result<Table> {
+    ) -> JsResult<Val> {
         #[cfg(target_arch = "wasm32")]
         {
-            let _ = (lua, vm, script_signal, waker, workspace_root, raw_path);
-            Err(mlua::Error::runtime("Workspace:WatchPath is not available on wasm32"))
+            let _ = (ctx, vm, script_signal, waker, workspace_root, raw_path);
+            Err(JsError::runtime("Workspace.WatchPath is not available on wasm32"))
         }
         #[cfg(not(target_arch = "wasm32"))]
         {
             let (canon_root, target) = confine_path(workspace_root, raw_path, false)
-                .map_err(|e| mlua::Error::runtime(format!("Workspace:WatchPath: {e}")))?;
+                .map_err(|e| JsError::runtime(format!("Workspace.WatchPath: {e}")))?;
             let is_dir = target.is_dir();
             let (watch_dir, target_file) = if is_dir {
                 (target.clone(), None)
@@ -478,7 +478,7 @@ impl Watchers {
                 let parent = target
                     .parent()
                     .filter(|p| p.starts_with(&canon_root))
-                    .ok_or_else(|| mlua::Error::runtime("Workspace:WatchPath: parent escapes workspace"))?
+                    .ok_or_else(|| JsError::runtime("Workspace.WatchPath: parent escapes workspace"))?
                     .to_path_buf();
                 (parent, Some(target))
             };
@@ -488,19 +488,23 @@ impl Watchers {
             let id = NEXT_WATCH.fetch_add(1, Ordering::Relaxed);
             let phase = Arc::new(Mutex::new(WatchPhase::Watching));
             let watcher_slot: Arc<Mutex<Option<notify::RecommendedWatcher>>> = Arc::new(Mutex::new(None));
-            let changed: Value = script_signal.call(())?;
+            let sig_fn = script_signal.val(ctx);
+            let changed_val = call_fn_val(ctx, sig_fn, Val::UNDEFINED, &[])?;
+            let changed = JsVal::pin(ctx, changed_val)
+                .ok_or_else(|| JsError::runtime("Workspace.WatchPath: failed to pin Changed signal"))?;
 
-            let h = lua.create_table()?;
-            h.raw_set("Changed", changed.clone())?;
+            let h = ctx.new_object(2);
+            let k_changed = ctx.key("Changed");
+            ctx.obj_set(h, k_changed, changed_val);
             let owner = Rc::downgrade(self);
-            method(lua, &h, "Close", move |_, ()| {
+            method(ctx, h, "Close", move |_, _| {
                 if let Some(w) = owner.upgrade()
                     && let Some(entry) = w.entries.borrow_mut().remove(&id)
                 {
                     entry.close();
                 }
-                Ok(())
-            })?;
+                Ok(Val::UNDEFINED)
+            });
 
             self.entries.borrow_mut().insert(
                 id,

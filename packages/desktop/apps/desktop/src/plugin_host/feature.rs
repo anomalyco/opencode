@@ -20,7 +20,7 @@ pub fn popover_key(app: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
         app.workspace_panes.browser.site_detailed = false;
         for i in 0..app.plugins.list.len() {
             if app.plugins.list[i].half.is_builtin("browser") {
-                let _ = runtime::lifecycle::fire_named(app, i, "Browser.SiteBack", rune_luau::Data::Nil);
+                let _ = runtime::lifecycle::fire_named(app, i, "Browser.SiteBack", rune_psychoscript::Data::Nil);
             }
         }
         tx.instant();
@@ -34,10 +34,10 @@ pub fn popover_key(app: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
 /// `site`: chosen already when `choose` (a tab of the person's), and `tab` loads again once cookies
 /// came in (official `panel.tsx:603-618`).
 pub fn browser_import_site(app: &mut App, site: Option<String>, choose: bool, tab: u64, tx: &mut Tx) {
-    let payload = rune_luau::Data::Map(std::collections::BTreeMap::from([
-        ("site".to_owned(), site.map_or(rune_luau::Data::Nil, rune_luau::Data::String)),
-        ("choose".to_owned(), rune_luau::Data::Bool(choose)),
-        ("tab".to_owned(), rune_luau::Data::String(tab.to_string())),
+    let payload = rune_psychoscript::Data::Map(std::collections::BTreeMap::from([
+        ("site".to_owned(), site.map_or(rune_psychoscript::Data::Nil, rune_psychoscript::Data::String)),
+        ("choose".to_owned(), rune_psychoscript::Data::Bool(choose)),
+        ("tab".to_owned(), rune_psychoscript::Data::String(tab.to_string())),
     ]));
     let mut fired = false;
     for i in 0..app.plugins.list.len() {
@@ -71,7 +71,7 @@ pub fn workspace_removed(server: &str, directory: &str) {
     if !directory.is_empty() { services::app_meta::push_workspace_removed(server.to_owned(), directory.to_owned()); bump(); }
 }
 
-/// Kernel feature registration for the Luau plugin host's overlays and idle memory/dormancy rest hook.
+/// Kernel feature registration for the PsychoScript (JS) plugin host's overlays and idle memory/dormancy rest hook.
 pub struct PluginHostFeature;
 
 impl opencode_kernel::Feature<App> for PluginHostFeature {

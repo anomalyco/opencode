@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# Zero-thought feature scaffolder for anomalyco/opencode-rune (Lane A Luau plugin or Lane B Rust feature).
+# Zero-thought feature scaffolder for anomalyco/opencode-rune (Lane A JS plugin or Lane B Rust feature).
 #
 # Usage:
-#   scripts/new-feature.sh plugin <id> [Title]   # Lane A (default): Luau plugin under plugins/<id>/
+#   scripts/new-feature.sh plugin <id> [Title]   # Lane A (default): Psychoscript JS plugin under plugins/<id>/
 #   scripts/new-feature.sh feature <id> [Title]  # Lane B: Rust feature crate + desktop adapter + wiring
 set -euo pipefail
 
@@ -11,7 +11,7 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 usage() {
   cat <<'EOF'
 Usage:
-  scripts/new-feature.sh plugin <id> [Title]   # Lane A (default): Luau plugin under plugins/<id>/
+  scripts/new-feature.sh plugin <id> [Title]   # Lane A (default): Psychoscript JS plugin under plugins/<id>/
   scripts/new-feature.sh feature <id> [Title]  # Lane B: Rust feature crate + desktop adapter + wiring
 
 Rules:
@@ -117,77 +117,77 @@ EOF
 }
 EOF
 
-  cat <<EOF > "$TARGET/init.luau"
---!strict
--- ${TITLE} plugin (\`plugins/${ID}\`): Lane A UI feature hot-reloaded under \`--plugin-hot\`.
+  cat <<EOF > "$TARGET/init.js"
+// ${TITLE} plugin (\`plugins/${ID}\`): Lane A UI feature hot-reloaded under \`--plugin-hot\`.
 
-local plugin = require("@opencode/plugin")
-local ui = require("@opencode/ui")
+const plugin = require("@opencode/plugin");
+const ui = require("@opencode/ui");
 
-local PANEL = "main"
+const PANEL = "main";
 
-return plugin.defineWindow(function(ctx)
-    local I18n = ctx:GetService("I18n")
-    local Layout = ctx:GetService("Layout")
-    local Theme = ctx:GetService("Theme")
-    local changed = ctx:CreateSignal()
-    local count = 0
+module.exports = plugin.defineWindow((ctx) => {
+    const I18n = ctx.GetService("I18n");
+    const Layout = ctx.GetService("Layout");
+    const Theme = ctx.GetService("Theme");
+    const changed = ctx.CreateSignal();
+    let count = 0;
 
-    ctx:BindHotState(function()
-        return { count = count }
-    end, function(saved)
-        if type(saved) == "table" and type(saved.count) == "number" then
-            count = saved.count
-        end
-    end)
+    ctx.BindHotState(
+        () => ({ count }),
+        (saved) => {
+            if (saved && typeof saved === "object" && typeof saved.count === "number") {
+                count = saved.count;
+            }
+        }
+    );
 
-    ctx:AddCommand({
-        id = "open",
-        title = I18n:T("command.open"),
-        description = I18n:T("description"),
-        group = I18n:T("category.view"),
-        section = "session",
-        requiresSession = true,
-        run = function()
-            Layout:OpenPanel(PANEL)
-            return nil
-        end,
-    })
+    ctx.AddCommand({
+        id: "open",
+        title: I18n.T("command.open"),
+        description: I18n.T("description"),
+        group: I18n.T("category.view"),
+        section: "session",
+        requiresSession: true,
+        run: () => {
+            Layout.OpenPanel(PANEL);
+            return null;
+        },
+    });
 
-    ctx:AddPanel({
-        id = PANEL,
-        title = I18n:T("title"),
-        description = I18n:T("description"),
-        icon = "info",
-        render = function(view, props)
-            local version = \`{changed:Version()}:{I18n:Locale().id}:{Theme:Current().id}:{props.sessionId}\`
-            return view:Memo(\`${ID}-panel-{props.sessionId}\`, version, function()
-                return ui.col({ key = "${ID}-root", w = "full", h = "full", pad = 16, gap = 12 }, {
-                    ui.text(I18n:T("title"), { size = 15, weight = "semibold", color = "text-strong" }),
-                    ui.text(I18n:T("status.count", { count = count }), { size = 13, color = "text-weak" }),
-                    ui.row({ key = "${ID}-actions", gap = 8 }, {
+    ctx.AddPanel({
+        id: PANEL,
+        title: I18n.T("title"),
+        description: I18n.T("description"),
+        icon: "info",
+        render: (view, props) => {
+            const version = \`\${changed.Version()}:\${I18n.Locale().id}:\${Theme.Current().id}:\${props.sessionId}\`;
+            return view.Memo(\`${ID}-panel-\${props.sessionId}\`, version, () =>
+                ui.col({ key: "${ID}-root", w: "full", h: "full", pad: 16, gap: 12 }, [
+                    ui.text(I18n.T("title"), { size: 15, weight: "semibold", color: "text-strong" }),
+                    ui.text(I18n.T("status.count", { count }), { size: 13, color: "text-weak" }),
+                    ui.row({ key: "${ID}-actions", gap: 8 }, [
                         ui.button({
-                            key = "${ID}-increment",
-                            text = I18n:T("action.increment"),
-                            variant = "primary",
-                            size = "small",
-                            onPress = view:Handler(function()
-                                count += 1
-                                changed:Fire()
-                            end),
+                            key: "${ID}-increment",
+                            text: I18n.T("action.increment"),
+                            variant: "primary",
+                            size: "small",
+                            onPress: view.Handler(() => {
+                                count += 1;
+                                changed.Fire();
+                            }),
                         }),
-                    }),
-                })
-            end)
-        end,
-    })
-end)
+                    ]),
+                ])
+            );
+        },
+    });
+});
 EOF
 
   cat <<EOF
-Created Lane A Luau plugin:
+Created Lane A Psychoscript JS plugin:
   plugins/${ID}/plugin.toml
-  plugins/${ID}/init.luau
+  plugins/${ID}/init.js
   plugins/${ID}/locales/en.json
 
 Next step (0 ms Rust rebuild; hot reloads on save):

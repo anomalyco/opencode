@@ -56,7 +56,7 @@ pub struct CommandSpec {
     pub suggested: Option<bool>,
     /// Lists it when the palette opens without a query.
     pub featured: Option<bool>,
-    /// False takes it out of the palette and the slash list and turns its keybind off, and `Commands:Run` declines it. Defaults to true. A function makes it reactive, as Desktop's command accessor is: the host calls it as it lists commands or matches a key, and again only once something it read changes (`Layout:Narrow`, the routed session, a store value). Keep it cheap, and don't yield.
+    /// False takes it out of the palette and the slash list and turns its keybind off, and `Commands.Run` declines it. Defaults to true. A function makes it reactive, as Desktop's command accessor is: the host calls it as it lists commands or matches a key, and again only once something it read changes (`Layout.Narrow`, the routed session, a store value). Keep it cheap, and don't yield.
     pub enabled: Option<bool>,
     /// The keybind also fires while a text field has focus.
     pub editable: Option<bool>,
@@ -174,7 +174,7 @@ impl_record!(SettingEntry, ["id", "title", "description", "keywords"], [], []);
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
 pub struct SettingsPageSpec {
-    /// The page's id, also for `Layout:OpenSettings`.
+    /// The page's id, also for `Layout.OpenSettings`.
     pub id: String,
     /// Its navigation label.
     pub title: String,
@@ -435,7 +435,7 @@ pub struct ServerSourceSpec {
 }
 impl_record!(ServerSourceSpec, ["id", "title", "order"], ["row", "cover", "connect", "reconnect", "remove"], []);
 
-/// A modal dialog, opened with `Dialog:Open`.
+/// A modal dialog, opened with `Dialog.Open`.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
@@ -455,7 +455,7 @@ pub struct DialogSpec {
 }
 impl_record!(DialogSpec, ["id", "title", "size", "layer", "radius", "hideScrollbar"], ["render", "onDismiss"], []);
 
-/// Popover content, opened with `Popover:Open` or `ui.flyoutRow`. The host owns placement, focus and dismissal.
+/// Popover content, opened with `Popover.Open` or `ui.flyoutRow`. The host owns placement, focus and dismissal.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
@@ -483,7 +483,7 @@ pub struct McpToolSpec {
 }
 impl_record!(McpToolSpec, ["name", "description", "inputSchema"], ["call"], []);
 
-/// A floating or auxiliary Rune window contributed with `ctx:AddWindow`.
+/// A floating or auxiliary Rune window contributed with `ctx.AddWindow`.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]

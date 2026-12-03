@@ -5,7 +5,7 @@
 //! duplication.
 
 /// Counts each thread's allocations for the frame diagnostics and the benchmarks, over mimalloc:
-/// the system heap costs a Luau plugin's rebuild (its tables, strings and elements) about a fifth
+/// the system heap costs a plugin's rebuild (its objects, strings and elements) about a fifth
 /// more on Windows.
 #[cfg(all(not(target_arch = "wasm32"), not(code_layers)))]
 #[global_allocator]

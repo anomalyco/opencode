@@ -23,7 +23,7 @@ pub struct Manifest {
     /// The window half's module, relative to the plugin folder.
     #[serde(default = "default_manifest_entry")]
     pub entry: String,
-    /// The app half's module, such as `"app.luau"`. Omit it for a plugin with no app half.
+    /// The app half's module, such as `"app.js"`. Omit it for a plugin with no app half.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub app: Option<String>,
     /// The platforms it runs on. Omit it for all.
@@ -50,14 +50,14 @@ pub struct Manifest {
 }
 
 fn default_manifest_entry() -> String {
-    "init.luau".to_owned()
+    "init.js".to_owned()
 }
 
 /// The stores it uses, by name and scope. Every store of a plugin is in memory before its setup runs, declared or not; the list documents them.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct ManifestStore {
-    /// The name passed to `Store:Value` or `Store:SessionValue`.
+    /// The name passed to `Store.Value` or `Store.SessionValue`.
     pub name: String,
     /// One value for the app, or one per session.
     #[serde(default)]

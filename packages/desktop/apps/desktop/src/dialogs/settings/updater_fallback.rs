@@ -1,14 +1,14 @@
 //! Native fallback for Settings › Preferences › Updates (`packages/gui-plugins/src/updater/section.tsx`
 //! + `action.ts`).
 //!
-//! Shown ONLY while the bundled `updater` Luau plugin has not produced its own live section on
+//! Shown ONLY while the bundled `updater` plugin has not produced its own live section on
 //! `page_id == "general"` (normally a single frame while `updater` wakes from `Dormant`, `boot.later`,
 //! or `Life::Loading`, or until recovery/reload if `updater` is `Life::Errored`), and NEVER when the
 //! user disabled `updater` or launched with `--no-plugins`.
 //!
 //! Neither control is inert:
 //! - The **Release notes** switch reads and writes the exact same `plugin.updater` / `releaseNotes`
-//!   store row (`{"enabled": bool}`) that `plugins/updater/init.luau` reads and watches.
+//!   store row (`{"enabled": bool}`) that `plugins/updater/init.js` reads and watches.
 //! - The **Check now** / **Install and restart** button mirrors `action.ts` (`Check now` disabled
 //!   while `state_view` is `None` / `View::Starting`; `Updates unavailable` disabled when `disabled`;
 //!   enabled actions wake `updater` when possible or invoke `opencode_feature_updater::{check_with,

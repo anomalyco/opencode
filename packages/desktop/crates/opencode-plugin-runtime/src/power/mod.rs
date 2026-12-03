@@ -18,9 +18,10 @@ use std::cell::RefCell;
 use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use mlua::{Lua, Table};
+use rune_psychoscript::JsResult;
+use rune_psychoscript::bridge::{HostCtx, Val};
 
-use crate::luau::method;
+use crate::js::{arg_opt_str, method};
 
 const DEFAULT_REASON: &str = "Keep screen active";
 
@@ -54,7 +55,11 @@ impl Blocker {
             }
             (Blocker::Held { mut locks }, Event::Release(id)) => {
                 locks.remove(&id);
-                if locks.is_empty() { (Blocker::Released, Some(Effect::Let)) } else { (Blocker::Held { locks }, None) }
+                if locks.is_empty() {
+                    (Blocker::Released, Some(Effect::Let))
+                } else {
+                    (Blocker::Held { locks }, None)
+                }
             }
             (Blocker::Released, Event::Release(_)) => (Blocker::Released, None),
         }
@@ -113,37 +118,47 @@ pub fn is_held() -> bool {
     BLOCKER.with_borrow(|b| matches!(b, Blocker::Held { .. }))
 }
 
-/// Populates the Luau `Power` service table (`Power:KeepAwake(reason?)`).
+/// Populates the JS `Power` service object (`Power.KeepAwake(reason?)`).
 /// `on_acquire(id)` lets the host record ownership for reaping when the plugin half stops;
-/// `on_release(id)` fires after [`release`] when Luau explicitly calls `lock:Release()`.
+/// `on_release(id)` fires after [`release`] when JS explicitly calls `lock.Release()`.
 pub fn build(
-    lua: &Lua,
-    t: &Table,
+    ctx: &mut HostCtx<'_>,
+    obj: Val,
     on_acquire: impl Fn(u64) + 'static,
     on_release: impl Fn(u64) + Clone + 'static,
-) -> mlua::Result<()> {
-    method(lua, t, "KeepAwake", move |lua, reason: Option<String>| {
+) -> JsResult<()> {
+    method(ctx, obj, "KeepAwake", move |ctx, args| {
+        let reason = arg_opt_str(ctx, args, 0)?;
         let id = acquire_with_reason(reason.as_deref());
         on_acquire(id);
-        let lock = lua.create_table()?;
+        let lock = ctx.new_object(1);
         let on_release = on_release.clone();
-        method(lua, &lock, "Release", move |_, ()| {
+        method(ctx, lock, "Release", move |_, _| {
             release(id);
             on_release(id);
-            Ok(())
-        })?;
+            Ok(Val::UNDEFINED)
+        });
         Ok(lock)
-    })
+    });
+    Ok(())
 }
 
 #[cfg(target_os = "windows")]
 mod platform {
-    use windows_sys::Win32::System::Power::{ES_CONTINUOUS, ES_DISPLAY_REQUIRED, SetThreadExecutionState};
+    use windows_sys::Win32::System::Power::{
+        ES_CONTINUOUS, ES_DISPLAY_REQUIRED, SetThreadExecutionState,
+    };
 
     /// The UI thread holds it; every window runs there.
     pub fn hold(on: bool, _reason: &str) {
         // SAFETY: plain flags in, the previous state out.
-        unsafe { SetThreadExecutionState(if on { ES_CONTINUOUS | ES_DISPLAY_REQUIRED } else { ES_CONTINUOUS }) };
+        unsafe {
+            SetThreadExecutionState(if on {
+                ES_CONTINUOUS | ES_DISPLAY_REQUIRED
+            } else {
+                ES_CONTINUOUS
+            })
+        };
     }
 }
 
@@ -168,7 +183,10 @@ mod platform {
                 return;
             }
             let (program, args): (&str, Vec<String>) = if cfg!(target_os = "macos") {
-                ("caffeinate", vec!["-d".into(), "-w".into(), std::process::id().to_string()])
+                (
+                    "caffeinate",
+                    vec!["-d".into(), "-w".into(), std::process::id().to_string()],
+                )
             } else {
                 (
                     "systemd-inhibit",

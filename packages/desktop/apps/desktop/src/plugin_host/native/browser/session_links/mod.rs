@@ -1,6 +1,6 @@
 //! High-signal links from the active session for the browser New tab page
 //! (`packages/gui-plugins/src/browser/session-links.ts`, `opencode#67580`): incremental session
-//! cache, enrichment from visits and open tabs, GitHub PR status overlay, and built-in Luau
+//! cache, enrichment from visits and open tabs, GitHub PR status overlay, and built-in JS
 //! service bindings.
 
 mod classify;
@@ -8,9 +8,10 @@ mod classify;
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Mutex, OnceLock};
 
-use mlua::{IntoLua, Lua, Table, Value};
 use opencode_kit::model::Message;
-use rune_luau::Data;
+use opencode_plugin_runtime::js::{
+    Data, HostCtx, JsError, JsResult, Val, arg_str, arg_val, data_to_val, map, method,
+};
 use url::Url;
 
 use self::classify::{
@@ -18,7 +19,7 @@ use self::classify::{
     message_tail_len, normalize_local_host, session_link_key,
 };
 use super::github_pr;
-use super::{Dep, Vmx, cx, map, method, scope, with_app};
+use super::{Dep, cx, scope, with_app};
 
 const DEFAULT_LIMIT: usize = 8;
 const MAX_CACHED_SESSIONS: usize = 50;
@@ -56,12 +57,12 @@ struct VisitInput {
     session: Option<String>,
 }
 
-fn require_builtin_browser(lua: &Lua, what: &str) -> mlua::Result<()> {
-    let cap = scope::TabScope::capture(lua);
+fn require_builtin_browser(ctx: &HostCtx<'_>, what: &str) -> JsResult<()> {
+    let cap = scope::TabScope::capture(ctx);
     if cap.is_builtin_browser && cap.tool_sid.is_none() && cap.in_flight.is_empty() {
         return Ok(());
     }
-    Err(mlua::Error::runtime(format!("{what} is restricted to the built-in browser.")))
+    Err(JsError::runtime(format!("{what} is restricted to the built-in browser.")))
 }
 
 fn cold_slice(messages: &[Message]) -> &[Message] {
@@ -160,43 +161,67 @@ fn pick_title(detail: &str, candidates: &[Option<&str>]) -> String {
     String::new()
 }
 
-fn parse_visits(val: Option<Value>) -> Vec<VisitInput> {
-    let Some(Value::Table(tbl)) = val else { return Vec::new() };
-    let mut out = Vec::new();
-    for entry in tbl.sequence_values::<Table>().flatten() {
-        let url: String = entry.raw_get("url").unwrap_or_default();
-        if url.is_empty() {
+fn opt_str_field(ctx: &HostCtx<'_>, obj: Val, key: opencode_plugin_runtime::js::Key) -> Option<String> {
+    let v = ctx.obj_get(obj, key)?;
+    if v.is_nullish() {
+        return None;
+    }
+    ctx.to_string_lossy(v).filter(|s| !s.is_empty())
+}
+
+fn parse_visits(ctx: &mut HostCtx<'_>, val: Val) -> Vec<VisitInput> {
+    if val.is_nullish() {
+        return Vec::new();
+    }
+    let Some(len) = ctx.array_len(val) else {
+        return Vec::new();
+    };
+    let k_url = ctx.key("url");
+    let k_title = ctx.key("title");
+    let k_icon = ctx.key("icon");
+    let k_session = ctx.key("session");
+    let mut out = Vec::with_capacity(len);
+    for i in 0..len {
+        let Some(entry) = ctx.array_get(val, i) else { continue };
+        if !ctx.is_object(entry) {
             continue;
         }
-        let title: String = entry.raw_get("title").unwrap_or_default();
-        let icon: Option<String> = entry.raw_get::<Option<String>>("icon").ok().flatten().filter(|s| !s.is_empty());
-        let session: Option<String> = entry.raw_get::<Option<String>>("session").ok().flatten().filter(|s| !s.is_empty());
+        let Some(url) = opt_str_field(ctx, entry, k_url) else {
+            continue;
+        };
+        let title = opt_str_field(ctx, entry, k_title).unwrap_or_default();
+        let icon = opt_str_field(ctx, entry, k_icon);
+        let session = opt_str_field(ctx, entry, k_session);
         out.push(VisitInput { url, title, icon, session });
     }
     out
 }
 
-/// Attaches `Browser:SessionLinks(sid, visits)` and `Browser:SessionLinkKey(url)` for the
+/// Attaches `Browser.SessionLinks(sid, visits)` and `Browser.SessionLinkKey(url)` for the
 /// built-in browser plugin.
-pub(super) fn service_methods(lua: &Lua, _vmx: &std::rc::Rc<Vmx>, t: &Table) -> mlua::Result<()> {
-    method(lua, t, "SessionLinkKey", |lua, url: String| {
-        require_builtin_browser(lua, "Browser:SessionLinkKey")?;
-        with_app("Browser:SessionLinkKey", |app| {
+pub(super) fn service_methods(ctx: &mut HostCtx<'_>, obj: Val) -> JsResult<()> {
+    method(ctx, obj, "SessionLinkKey", |ctx, args| {
+        require_builtin_browser(ctx, "Browser.SessionLinkKey")?;
+        let url = arg_str(ctx, args, 0)?;
+        let key = with_app("Browser.SessionLinkKey", |app| {
             let server_url = match &*app.source {
                 crate::Source::Live { server, .. } => Some(server.base.as_str()),
                 crate::Source::Fixture => None,
             };
             Ok(session_link_key(&url, server_url))
-        })
-    })?;
-    method(lua, t, "SessionLinks", |lua, (sid, visits_val): (String, Option<Value>)| {
-        require_builtin_browser(lua, "Browser:SessionLinks")?;
+        })?;
+        Ok(ctx.new_str(&key))
+    });
+    method(ctx, obj, "SessionLinks", |ctx, args| {
+        require_builtin_browser(ctx, "Browser.SessionLinks")?;
+        let sid = arg_str(ctx, args, 0)?;
+        let visits_val = arg_val(args, 1);
         cx::read(Dep::Browser);
         if !sid.is_empty() {
             cx::read(Dep::Session(sid.clone()));
         }
-        let visits = parse_visits(visits_val);
-        let rows: Vec<Data> = with_app("Browser:SessionLinks", |app| {
+        let visits = parse_visits(ctx, visits_val);
+        let rows: Vec<Data> = with_app("Browser.SessionLinks", |app| {
             if sid.is_empty() {
                 return Ok(Vec::new());
             }
@@ -336,11 +361,7 @@ pub(super) fn service_methods(lua: &Lua, _vmx: &std::rc::Rc<Vmx>, t: &Table) -> 
             }
             Ok(out)
         })?;
-        let tbl = lua.create_table()?;
-        for (i, row) in rows.into_iter().enumerate() {
-            tbl.raw_set(i + 1, row.into_lua(lua)?)?;
-        }
-        Ok(tbl)
-    })?;
+        Ok(data_to_val(ctx, &Data::List(rows)))
+    });
     Ok(())
 }

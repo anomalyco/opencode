@@ -28,7 +28,7 @@ browser = ["browser-pane/engine"]
 # Harness builds: the browser engine install's injected faults (OPENCODE_BROWSER_FAULT_DISK_FULL).
 browser-faults = ["browser-pane/faults"]
 # Measuring builds: heap dumps by allocation site, with the GPU's allocations, each plugin VM's
-# Luau heap and SQLite's (procwatch `alloc-sites`).
+# JS heap and SQLite's (procwatch `alloc-sites`).
 alloc-sites = ["procwatch/alloc-sites", "rune/alloc-sites"]
 # Per-frame stage timings for a live window, written to RUNE_FRAME_LOG (a diagnostic build).
 frame-profile = ["rune/frame-profile"]
@@ -84,9 +84,8 @@ opencode-plugin-spec = { path = "../../crates/opencode-plugin-spec" }
 project-icon = { path = "../../crates/project-icon" }
 rune-knobs.workspace = true
 rune-parts = { path = "../../crates/rune-parts", features = ["view"] }
-# The plugins (`plugin_host`), run on Luau. mlua is rune-luau's own, named here for the bindings.
-rune-luau = { workspace = true, features = ["serde"] }
-mlua.workspace = true
+# The plugins (`plugin_host`), run on PsychoScript (JS).
+rune-psychoscript = { workspace = true, features = ["serde"] }
 rune-register.workspace = true
 rune = { workspace = true, features = ["avif"] }
 rune-kit = { workspace = true, features = ["markdown", "mermaid", "math"] }
@@ -154,9 +153,6 @@ windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Network
 [build-dependencies]
 # The exe's icon, version and manifest resources on Windows.
 win-install = { path = "../../crates/win-install", features = ["resources"] }
-# The built-in plugins' Luau compiled to bytecode at build time (`build.rs`), with rune-luau's mlua.
-# Matches target `mlua`'s `serde` feature so native builds compile mlua and bstr once.
-mlua = { workspace = true, features = ["serde"] }
 # The built-in plugins' `locales/*.json`, read into one table each at build time.
 serde_json.workspace = true
 

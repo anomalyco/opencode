@@ -151,7 +151,7 @@ pub type Loaded = Box<dyn FnOnce() + Send>;
 /// (`plugin.file`, `plugin.browser`, `plugin.updater`), the developer tools' (`rune.dev`), the
 /// dormant built-ins' first-use records (`rune.plugins`: what each registered, so its commands
 /// are there before it runs; ~19 KB), and
-/// every window's tabs, page and panes (`opencode.window.<id>.dat`). The rest (Luau plugin
+/// every window's tabs, page and panes (`opencode.window.<id>.dat`). The rest (plugin
 /// stores, terminal workspaces, the legacy archive) load on the storage thread when asked.
 /// Everything here is read before the first frame on every launch: keep it to what that frame
 /// draws, and large values out (a record past 64 KiB costs a positioned read per page).

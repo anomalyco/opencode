@@ -3,7 +3,7 @@
 
 use opencode_plugin_runtime::ui_nodes;
 use rune::{El, TextStyle, col, text};
-use rune_luau::{Data, HostNode, NodeArgs};
+use rune_psychoscript::{Data, HostNode, NodeArgs};
 
 use crate::office;
 use crate::palette::{Pal, pal};

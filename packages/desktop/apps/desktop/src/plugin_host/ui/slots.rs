@@ -1,15 +1,15 @@
 //! Plugin shell slots rendered into Desktop chrome: `window.bottom`, `window.overlay`,
 //! `session.header`, `session.location.menu`, `session.panel.*`, `home.main`,
-//! `new-session.composer.after`, `session.message.footer`, `session.message.menu`, and
-//! `sidebar.section`. Every slot goes through [`surfaces::render_opt`](super::surfaces::render_opt),
-//! so idle frames enter zero Luau VMs and `nil` returns emit no empty wrappers.
+//! `new-session.composer.after`, `session.message.footer`, `session.message.menu`,
+//! `sidebar.section`, and `sidebar.header`. Every slot goes through
+//! [`surfaces::render_opt`](super::surfaces::render_opt), so idle frames enter zero JS VMs and
+//! `null`/`undefined` returns emit no empty wrappers.
 
 use std::hash::{Hash, Hasher};
 
-use mlua::Function;
 use opencode_plugin_spec::{SlotName, SlotSpec};
 use rune::{El, el};
-use rune_luau::Data;
+use rune_psychoscript::{Data, JsFn};
 
 use super::surfaces::{each, render_opt, render_opt_hashed, want_asleep};
 use crate::App;
@@ -45,7 +45,7 @@ pub fn message_footer_version(app: &App) -> u64 {
     h.finish().max(1)
 }
 
-fn find_slots(app: &App, name: &str) -> Vec<(usize, (SlotSpec, Option<Function>))> {
+fn find_slots(app: &App, name: &str) -> Vec<(usize, (SlotSpec, Option<JsFn>))> {
     let found = each::<(), _>(app, |c| {
         c.slots
             .iter()
@@ -60,7 +60,7 @@ fn find_slots(app: &App, name: &str) -> Vec<(usize, (SlotSpec, Option<Function>)
 fn render_ordered(
     app: &App,
     p: &Pal,
-    found: Vec<(usize, (SlotSpec, Option<Function>))>,
+    found: Vec<(usize, (SlotSpec, Option<JsFn>))>,
     surface_key: impl Fn(&SlotSpec) -> String,
     props: Data,
     props_hash: Option<u64>,

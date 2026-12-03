@@ -30,7 +30,6 @@ use std::time::Duration;
 
 pub use opencode_plugin_runtime::dormant::{Asleep, Record, Wait, Why};
 use opencode_plugin_runtime::dormant::{Records, RecordsEffect, RecordsEvent, contribs_of, parse_records, record_kinds};
-use opencode_plugin_spec as spec;
 use rune::Tx;
 
 use super::plugin::Contribs;
@@ -124,7 +123,7 @@ pub fn note_started(app: &mut App, i: usize) {
     let Some(hash) = super::sources::files_hash(&p.manifest.id, &p.origin, p.tier) else { return };
     let id = p.manifest.id.clone();
     let app_half = super::app_half::each(|a| (*a.half.id == *id).then(|| record_kinds(&a.half.contribs.borrow(), &["menubar_items", "mcp_tools"]))).into_iter().next().unwrap_or_default();
-    let vm = p.script().and_then(rune_luau::Script::vm_id);
+    let vm = p.script().and_then(rune_psychoscript::Script::vm_id);
     let mut signals: Vec<String> = p
         .half
         .signals

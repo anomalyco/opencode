@@ -1,12 +1,8 @@
-//! The contract's host services, as `ctx:GetService(name)` returns them. Each is a table of
-//! methods built once per VM; its signals (`Sessions.Changed`) are made when first read, so the
-//! host fires only what a plugin listens to. Reads in a render record what they read
-//! ([`super::cx::read`]); changes are queued ([`super::cx::ask`]) and carried out after the entry.
-//!
-//! LU-2 implements: Sessions, Models, Server, Servers, Http, Process, Store, Contracts, Console,
-//! Toast, Popover, Dialog, Menu, Layout, Links, Commands, Theme, App, System, Notifications,
-//! Workspace (files and downloads), Diagnostics (metrics) and I18n; LU-4 Power, Qr and Askpass.
-//! The rest answer with an error naming the package that brings them (see `PENDING`).
+//! The contract's host services, as `ctx.GetService(name)` returns them. Each is a JS object of
+//! methods built once per VM; its signals (`Sessions.Changed`) are made lazily on first read via
+//! accessor getters, so the host fires only what a plugin listens to. Reads in a render record
+//! what they read ([`super::cx::read`]); changes are queued ([`super::cx::ask`]) and carried
+//! out after the entry.
 
 pub(super) mod app;
 pub mod app_meta;
@@ -20,10 +16,10 @@ mod i18n;
 pub mod images;
 mod net;
 pub mod notifications;
-mod plugins;
-pub mod power;
 #[cfg(feature = "office")]
 mod office;
+mod plugins;
+pub mod power;
 pub mod process;
 mod qr;
 mod secrets;
@@ -40,14 +36,21 @@ pub mod websocket;
 pub mod workspace;
 mod workspace_fs;
 
+use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 use std::rc::Rc;
 
-use mlua::{Function, Lua, MultiValue, Table, Value};
-use rune_luau::Host;
+use rune_psychoscript::Host;
 
-pub use opencode_plugin_runtime::luau::{json_to_data, json_to_lua, map};
-pub(super) use opencode_plugin_runtime::luau::{method, record, snapshot};
+#[allow(unused_imports)]
+pub use opencode_plugin_runtime::js::{
+    self, Completer, Data, DirectArgs, HostCtx, JsError, JsFn, JsObj, JsResult, JsVal, Record,
+    Val, arg_bool, arg_bytes, arg_data, arg_decode, arg_f64, arg_fn, arg_i64, arg_obj,
+    arg_opt_bool, arg_opt_bytes, arg_opt_decode, arg_opt_f64, arg_opt_fn, arg_opt_i64,
+    arg_opt_str, arg_opt_u64, arg_str, arg_str_vec, arg_u64, arg_val, async_method,
+    bind_async_method, bytes_of, call_fn_val, data_to_val, fire_signal, json_to_data,
+    json_to_val, make_bytes, map, method, record, snapshot, val_to_data,
+};
 
 use super::cx::{self, Dep};
 use super::plugin::{Half, Kind};
@@ -65,12 +68,19 @@ pub(crate) use watch::SessionInputs;
 const PENDING: &[(&str, &str)] = &[];
 
 /// Window-half-only services.
-const WINDOW_ONLY: &[&str] = &["Popover", "Dialog", "Menu", "Layout", "Links", "Commands", "Diff", "Office", "Browser", "Embeds", "Windows", "Composer", "Images", "Tabs", "Video", "Audio", "Timeline", "Comments"];
+const WINDOW_ONLY: &[&str] = &[
+    "Popover", "Dialog", "Menu", "Layout", "Links", "Commands", "Diff", "Office", "Browser",
+    "Embeds", "Windows", "Composer", "Images", "Tabs", "Video", "Audio", "Timeline", "Comments",
+];
 
 /// App-half-only services.
 const APP_ONLY: &[&str] = &["Askpass"];
 
 pub use opencode_plugin_runtime::contribs::Held;
+
+/// Per-VM cache of built host service objects, stored in `Session` user data.
+#[derive(Default)]
+struct ServiceCache(HashMap<String, JsObj>);
 
 /// Lets go of what a half's VMs other than `keep_vm` started or hold: processes, display locks
 /// and prompt endpoints (the half turned off, failed or reloaded).
@@ -82,7 +92,8 @@ pub fn reap(half: &Half, keep_vm: Option<u64>) {
     app_meta::reap_plugin_badge(Rc::as_ptr(&half.token) as usize, keep_vm);
     let gone: Vec<Held> = {
         let mut held = half.held.borrow_mut();
-        let (keep, gone): (Vec<_>, Vec<_>) = held.drain(..).partition(|(vm, _)| Some(*vm) == keep_vm);
+        let (keep, gone): (Vec<_>, Vec<_>) =
+            held.drain(..).partition(|(vm, _)| Some(*vm) == keep_vm);
         *held = keep;
         gone.into_iter().map(|(_, h)| h).collect()
     };
@@ -94,235 +105,276 @@ pub fn reap(half: &Half, keep_vm: Option<u64>) {
     }
 }
 
-/// `ctx:GetService(name)`, built once per VM.
-pub fn get(lua: &Lua, vmx: &Rc<Vmx>, name: &str) -> mlua::Result<Value> {
-    let cache: Table = match lua.named_registry_value::<Option<Table>>("opencode.services")? {
-        Some(t) => t,
-        None => {
-            let t = lua.create_table()?;
-            lua.set_named_registry_value("opencode.services", &t)?;
-            t
-        }
-    };
-    if let Some(found) = cache.raw_get::<Option<Table>>(name)? {
-        return Ok(Value::Table(found));
+/// `ctx.GetService(name)`, built once per VM.
+pub fn get_service(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, name: &str) -> JsResult<Val> {
+    if ctx.with_user_data::<ServiceCache, _>(|_| ()).is_none() {
+        ctx.set_user_data(ServiceCache::default());
+    }
+    let cached = ctx
+        .with_user_data::<ServiceCache, _>(|c| c.0.get(name).cloned())
+        .flatten();
+    if let Some(found) = cached {
+        return Ok(found.val(ctx));
     }
     if vmx.half.kind == Kind::App && WINDOW_ONLY.contains(&name) {
-        return Err(mlua::Error::runtime(format!("{name} is a window service: the app half has no window")));
+        return Err(JsError::runtime(format!(
+            "{name} is a window service: the app half has no window"
+        )));
     }
     if vmx.half.kind == Kind::Window && APP_ONLY.contains(&name) {
-        return Err(mlua::Error::runtime(format!("{name} is an app service: get it in the app half (app.luau)")));
+        return Err(JsError::runtime(format!(
+            "{name} is an app service: get it in the app half (app.js)"
+        )));
     }
-    let t = lua.create_table()?;
+    let obj = ctx.new_object(8);
     match name {
-        "Sessions" | "Models" | "Server" | "Servers" | "Theme" => session::build(lua, vmx, name, &t)?,
-        "Http" => net::build(lua, vmx, name, &t)?,
-        "Workspace" => {
-            net::build(lua, vmx, name, &t)?;
-            workspace::build(lua, vmx, &t)?;
-            workspace_fs::build(lua, vmx, &t)?;
-            super::native::build(lua, vmx, name, &t)?;
+        "Sessions" | "Models" | "Server" | "Servers" | "Theme" => {
+            session::build(ctx, vmx, name, obj)?
         }
-        "Secrets" => secrets::build(lua, vmx, &t)?,
-        "WebSocket" => websocket::build(lua, vmx, &t)?,
-        "Plugins" => plugins::build(lua, vmx, &t)?,
-        "Process" => process::build(lua, vmx, &t)?,
-        "Store" | "Contracts" | "Console" => store::build(lua, vmx, name, &t)?,
-        "Diagnostics" => diag::build(lua, vmx, &t)?,
-        "Power" => power::build(lua, vmx, &t)?,
-        "Qr" => qr::build(lua, vmx, &t)?,
-        "Askpass" => askpass::build(lua, vmx, &t)?,
-        "Toast" | "Popover" | "Dialog" | "Menu" | "Layout" | "Links" | "Commands" | "Notifications" => ui::build(lua, vmx, name, &t)?,
-        "Tabs" => tabs::build(lua, vmx, &t)?,
-        "App" | "System" => app::build(lua, vmx, name, &t)?,
-        "I18n" => i18n::build(lua, vmx, &t)?,
-        "Updater" => updater::build(lua, vmx, &t)?,
-        "Images" => images::build(lua, vmx, &t)?,
-        "Video" => video::build(lua, vmx, &t)?,
-        "Audio" => audio::build(lua, vmx, &t)?,
+        "Http" => net::build(ctx, vmx, name, obj)?,
+        "Workspace" => {
+            net::build(ctx, vmx, name, obj)?;
+            workspace::build(ctx, vmx, obj)?;
+            workspace_fs::build(ctx, vmx, obj)?;
+            super::native::build(ctx, vmx, name, obj)?;
+        }
+        "Secrets" => secrets::build(ctx, vmx, obj)?,
+        "WebSocket" => websocket::build(ctx, vmx, obj)?,
+        "Plugins" => plugins::build(ctx, vmx, obj)?,
+        "Process" => process::build(ctx, vmx, obj)?,
+        "Store" | "Contracts" | "Console" => store::build(ctx, vmx, name, obj)?,
+        "Diagnostics" => diag::build(ctx, vmx, obj)?,
+        "Power" => power::build(ctx, vmx, obj)?,
+        "Qr" => qr::build(ctx, vmx, obj)?,
+        "Askpass" => askpass::build(ctx, vmx, obj)?,
+        "Toast" | "Popover" | "Dialog" | "Menu" | "Layout" | "Links" | "Commands"
+        | "Notifications" => ui::build(ctx, vmx, name, obj)?,
+        "Tabs" => tabs::build(ctx, vmx, obj)?,
+        "App" | "System" => app::build(ctx, vmx, name, obj)?,
+        "I18n" => i18n::build(ctx, vmx, obj)?,
+        "Updater" => updater::build(ctx, vmx, obj)?,
+        "Images" => images::build(ctx, vmx, obj)?,
+        "Video" => video::build(ctx, vmx, obj)?,
+        "Audio" => audio::build(ctx, vmx, obj)?,
         #[cfg(feature = "office")]
-        "Office" => office::build(lua, vmx, &t)?,
-        "Diff" | "Terminal" | "Browser" | "Embeds" | "Composer" => super::native::build(lua, vmx, name, &t)?,
-        "Windows" => super::aux_windows::build(lua, vmx, &t)?,
-        "Timeline" => timeline::build(lua, vmx, &t)?,
-        "Comments" => comments::build(lua, vmx, &t)?,
+        "Office" => office::build(ctx, vmx, obj)?,
+        "Diff" | "Terminal" | "Browser" | "Embeds" | "Composer" => {
+            super::native::build(ctx, vmx, name, obj)?
+        }
+        "Windows" => super::aux_windows::build(ctx, vmx, obj)?,
+        "Timeline" => timeline::build(ctx, vmx, obj)?,
+        "Comments" => comments::build(ctx, vmx, obj)?,
         _ => {
-            let why = PENDING.iter().find(|(n, _)| *n == name).map_or_else(|| format!("there is no service {name:?}"), |(_, pkg)| format!("{name} isn't in this app yet ({pkg} brings it)"));
-            return Err(mlua::Error::runtime(why));
+            let why = PENDING.iter().find(|(n, _)| *n == name).map_or_else(
+                || format!("there is no service {name:?}"),
+                |(_, pkg)| format!("{name} isn't in this app yet ({pkg} brings it)"),
+            );
+            return Err(JsError::runtime(why));
         }
     }
-    cache.raw_set(name, &t)?;
-    Ok(Value::Table(t))
+    if let Some(pin) = JsObj::pin(ctx, obj) {
+        ctx.with_user_data_mut::<ServiceCache, _>(|c| {
+            c.0.insert(name.to_owned(), pin);
+        });
+    }
+    Ok(obj)
 }
 
-/// The host's async functions, made with the VM (they need its `Host`).
-pub fn asyncs(host: &Host<'_>, t: &Table, half: &Rc<Half>) -> mlua::Result<()> {
-    net::asyncs(host, t, half)?;
-    workspace::asyncs(host, t, half)?;
-    workspace_fs::asyncs(host, t, half)?;
-    secrets::asyncs(host, t, half)?;
-    plugins::asyncs(host, t, half)?;
-    process::asyncs(host, t, half)?;
-    diag::asyncs(host, t, half)?;
-    #[cfg(feature = "office")]
-    office::asyncs(host, t, half)?;
-    updater::asyncs(host, t, half)?;
-    app::asyncs(host, t, half)?;
-    audio::asyncs(host, t, half)?;
-    super::native::asyncs(host, t)?;
-    ui::asyncs(host, t, half)
+/// Alias matching `bridge::ctx`'s call site `services::get`.
+pub use get_service as get;
+
+/// Registers host-level async functions that require `&mut Host` during VM setup
+/// (`Process` runtime handles and native services).
+pub fn asyncs(host: &mut Host<'_>, obj: Val, half: &Rc<Half>) -> JsResult<()> {
+    process::asyncs(host, obj, half)?;
+    super::native::asyncs(host, obj)
 }
 
-/// Adds the async function `name` (made in [`asyncs`]) as method `method` of `t`.
-pub(super) fn async_method(lua: &Lua, vmx: &Rc<Vmx>, t: &Table, method: &str, name: &str) -> mlua::Result<()> {
-    let f: Function = vmx.asyncs.raw_get(name)?;
-    let wrap: Function = opencode_plugin_runtime::chunk::load(lua, "local f = ... ; return function(_, ...) return f(...) end").call(f)?;
-    t.raw_set(method, wrap)
-}
-
-/// A host signal: made now, fired by the host through [`fire`] under `name`.
-pub fn signal(_: &Lua, vmx: &Rc<Vmx>, name: &str) -> mlua::Result<Value> {
+/// A host signal: created via `vmx.script_signal`, pinned in `vmx.half.signals` under `name`.
+pub fn make_signal(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, name: &str) -> JsResult<Val> {
     let key = (vmx.vm.get(), name.to_owned());
     if let Some(s) = vmx.half.signals.borrow().get(&key) {
-        return Ok(s.clone());
+        return Ok(s.val(ctx));
     }
-    let s: Value = vmx.script_signal.call(())?;
-    vmx.half.signals.borrow_mut().insert(key, s.clone());
+    let sig_fn = vmx.script_signal.val(ctx);
+    let s = call_fn_val(ctx, sig_fn, Val::UNDEFINED, &[])?;
+    let pin = JsVal::pin(ctx, s)
+        .ok_or_else(|| JsError::runtime(format!("failed to pin host signal {name}")))?;
+    vmx.half.signals.borrow_mut().insert(key, pin);
     Ok(s)
 }
 
-/// Makes signal fields of `t` (`Changed`, ...) as they are first read.
-pub(super) fn lazy_signals(lua: &Lua, vmx: &Rc<Vmx>, t: &Table, service: &str, fields: &'static [&'static str]) -> mlua::Result<()> {
-    let (v, service) = (vmx.clone(), service.to_owned());
-    let mt = lua.create_table()?;
-    mt.raw_set(
-        "__index",
-        lua.create_function(move |lua, (t, key): (Table, String)| {
-            if !fields.contains(&key.as_str()) {
-                return Ok(Value::Nil);
-            }
-            let s = signal(lua, &v, &format!("{service}.{key}"))?;
-            // What it follows now is its first value: a change from here on fires it.
-            cx::with_app(|app| watch::baseline(app, &v.half, &format!("{service}.{key}")));
-            t.raw_set(key, &s)?;
-            Ok(s)
-        })?,
+/// Alias matching existing callers of `services::signal`.
+pub use make_signal as signal;
+
+/// Installs lazy accessor getters for signal fields (`Changed`, ...) on `obj`: reading a
+/// signal for the first time allocates it, baselines its watcher, and replaces the getter with
+/// the cached signal object.
+const LAZY_SIGNALS_JS: &str = r#"
+return (function(obj, names, make) {
+  for (let i = 0; i < names.length; i++) {
+    const key = names[i];
+    Object.defineProperty(obj, key, {
+      enumerable: true,
+      configurable: true,
+      get() {
+        const sig = make(key);
+        Object.defineProperty(obj, key, {
+          value: sig,
+          enumerable: true,
+          writable: true,
+          configurable: true,
+        });
+        return sig;
+      },
+    });
+  }
+});
+"#;
+
+/// Makes signal fields of `obj` (`Changed`, ...) lazily as they are first read.
+pub fn lazy_signals(
+    ctx: &mut HostCtx<'_>,
+    vmx: &Rc<Vmx>,
+    obj: Val,
+    service: &str,
+    fields: &'static [&'static str],
+) -> JsResult<()> {
+    let names = ctx.new_array(fields.len());
+    for &f in fields {
+        let s = ctx.new_str(f);
+        ctx.array_push(names, s);
+    }
+    let v = vmx.clone();
+    let svc = service.to_owned();
+    let make = ctx.new_local_fn("lazy_signal", move |ctx, args| {
+        let key = arg_str(ctx, args, 0).map_err(|e| e.to_val(ctx))?;
+        let full = format!("{svc}.{key}");
+        let s = make_signal(ctx, &v, &full).map_err(|e| e.to_val(ctx))?;
+        // What it follows now is its first value: a change from here on fires it.
+        cx::with_app(|app| watch::baseline(app, &v.half, &full));
+        Ok(s)
+    });
+    opencode_plugin_runtime::chunk::eval_call(
+        ctx,
+        "=lazy_signals",
+        LAZY_SIGNALS_JS,
+        &[obj, names, make],
     )?;
-    t.set_metatable(Some(mt))?;
     Ok(())
 }
 
-/// Fires host signal `name` of every running half in `halves` with `args`, if it made it.
-pub fn fire(app: &App, plugin: &super::Plugin, name: &str, args: impl Fn(&Lua) -> mlua::Result<MultiValue>) {
-    let (Some(script), Some(vm)) = (plugin.script(), plugin.script().and_then(|s| s.vm_id())) else { return };
-    let half = &plugin.half;
-    let Some(signal) = half.signals.borrow().get(&(vm, name.to_owned())).cloned() else { return };
-    let Some(fire) = half.fire.borrow().get(&vm).cloned() else { return };
-    cx::enter(app, || {
-        let Some(Ok(mut values)) = script.with_lua(|lua| args(lua)) else { return };
-        values.push_front(signal);
-        script.spawn_fn(&fire, values, None).ok();
-    });
-}
 
-/// `ctx:CreateEditor(initial)`: the n-th editor this setup made is the window's n-th text field
+/// `ctx.CreateEditor(initial)`: the n-th editor this setup made is the window's n-th text field
 /// of the plugin, its text and caret kept across reloads.
-pub fn editor(lua: &Lua, vmx: &Rc<Vmx>, initial: Option<String>) -> mlua::Result<Table> {
+pub fn create_editor(
+    ctx: &mut HostCtx<'_>,
+    vmx: &Rc<Vmx>,
+    initial: Option<String>,
+) -> JsResult<Val> {
     let index = vmx.half.editors_made.get();
     vmx.half.editors_made.set(index + 1);
     super::editors::ensure(&vmx.half.id, index, initial.as_deref().unwrap_or_default());
-    let t = lua.create_table()?;
-    t.raw_set("id", index)?;
-    t.raw_set("plugin", &*vmx.half.id)?;
-    let mt = lua.create_table()?;
-    let methods = lua.create_table()?;
+    let obj = ctx.new_object(18);
+    let k_id = ctx.key("id");
+    ctx.obj_set(obj, k_id, Val::from(index as i64));
+    let k_plugin = ctx.key("plugin");
+    let plugin_val = ctx.new_str(&vmx.half.id);
+    ctx.obj_set(obj, k_plugin, plugin_val);
+
     let id = vmx.half.id.clone();
     let p = id.clone();
-    method(lua, &methods, "Text", move |_, ()| {
+    method(ctx, obj, "Text", move |ctx, _| {
         cx::read(Dep::Editor(p.clone(), index));
-        Ok(super::editors::text(&p, index))
-    })?;
+        let text = super::editors::text(&p, index);
+        Ok(ctx.new_str(&text))
+    });
     let p = id.clone();
-    method(lua, &methods, "Version", move |_, ()| {
+    method(ctx, obj, "Version", move |_, _| {
         cx::read(Dep::Editor(p.clone(), index));
-        Ok(super::editors::version(&p, index))
-    })?;
+        Ok(Val::num(super::editors::version(&p, index) as f64))
+    });
     let p = id.clone();
-    method(lua, &methods, "SetText", move |_, text: String| {
+    method(ctx, obj, "SetText", move |ctx, args| {
+        let text = arg_str(ctx, args, 0)?;
         super::editors::set_text(&p, index, &text);
-        Ok(())
-    })?;
+        Ok(Val::UNDEFINED)
+    });
     let p = id.clone();
-    method(lua, &methods, "Focus", move |_, ()| {
+    method(ctx, obj, "Focus", move |_, _| {
         super::editors::focus(&p, index);
         cx::ask(&p, cx::Request::Redraw);
-        Ok(())
-    })?;
+        Ok(Val::UNDEFINED)
+    });
     let p = id.clone();
-    method(lua, &methods, "Blur", move |_, ()| {
+    method(ctx, obj, "Blur", move |_, _| {
         super::editors::blur(&p, index);
         cx::ask(&p, cx::Request::Redraw);
-        Ok(())
-    })?;
+        Ok(Val::UNDEFINED)
+    });
     let p = id.clone();
-    method(lua, &methods, "SelectAll", move |_, ()| {
+    method(ctx, obj, "SelectAll", move |_, _| {
         super::editors::select_all(&p, index);
         cx::ask(&p, cx::Request::Redraw);
-        Ok(())
-    })?;
+        Ok(Val::UNDEFINED)
+    });
     let p = id.clone();
-    method(lua, &methods, "Focused", move |_, ()| {
+    method(ctx, obj, "Focused", move |_, _| {
         cx::read(Dep::Editor(p.clone(), index));
-        Ok(super::editors::focused(&p, index))
-    })?;
+        Ok(Val::bool(super::editors::focused(&p, index)))
+    });
     let p = id.clone();
-    method(lua, &methods, "Selection", move |lua, ()| {
+    method(ctx, obj, "Selection", move |ctx, _| {
         cx::read(Dep::Editor(p.clone(), index));
         let (start, stop) = super::editors::selection(&p, index);
-        let sel = lua.create_table()?;
-        sel.raw_set("start", start as i64)?;
-        sel.raw_set("stop", stop as i64)?;
-        Ok(sel)
-    })?;
+        Ok(record(ctx, 2, |sel| {
+            sel.int("start", start as i64);
+            sel.int("stop", stop as i64);
+        }))
+    });
     let p = id.clone();
-    method(lua, &methods, "SetSelection", move |_, (start, stop): (i64, i64)| {
+    method(ctx, obj, "SetSelection", move |_, args| {
+        let start = arg_i64(args, 0)?;
+        let stop = arg_i64(args, 1)?;
         let a = usize::try_from(start.max(0)).unwrap_or(usize::MAX);
         let b = usize::try_from(stop.max(0)).unwrap_or(usize::MAX);
         if super::editors::set_selection(&p, index, a, b) {
             cx::ask(&p, cx::Request::Redraw);
         }
-        Ok(())
-    })?;
+        Ok(Val::UNDEFINED)
+    });
     let p = id.clone();
-    method(lua, &methods, "Insert", move |_, text: String| {
+    method(ctx, obj, "Insert", move |ctx, args| {
+        let text = arg_str(ctx, args, 0)?;
         if super::editors::insert(&p, index, &text) {
             cx::ask(&p, cx::Request::EditorChanged(index));
         }
-        Ok(())
-    })?;
+        Ok(Val::UNDEFINED)
+    });
     let p = id.clone();
-    method(lua, &methods, "Undo", move |_, ()| {
+    method(ctx, obj, "Undo", move |_, _| {
         if super::editors::undo(&p, index) {
             cx::ask(&p, cx::Request::EditorChanged(index));
         }
-        Ok(())
-    })?;
-    let p = id.clone();
-    method(lua, &methods, "Redo", move |_, ()| {
+        Ok(Val::UNDEFINED)
+    });
+    let p = id;
+    method(ctx, obj, "Redo", move |_, _| {
         if super::editors::redo(&p, index) {
             cx::ask(&p, cx::Request::EditorChanged(index));
         }
-        Ok(())
-    })?;
-    methods.raw_set("Changed", signal(lua, vmx, &format!("editor.{index}.Changed"))?)?;
-    methods.raw_set("Submitted", signal(lua, vmx, &format!("editor.{index}.Submitted"))?)?;
-    methods.raw_set("FocusChanged", signal(lua, vmx, &format!("editor.{index}.FocusChanged"))?)?;
-    methods.raw_set("KeyPressed", signal(lua, vmx, &format!("editor.{index}.KeyPressed"))?)?;
-    mt.raw_set("__index", methods)?;
-    mt.raw_set("__type", "Editor")?;
-    t.set_metatable(Some(mt))?;
-    Ok(t)
+        Ok(Val::UNDEFINED)
+    });
+    for field in ["Changed", "Submitted", "FocusChanged", "KeyPressed"] {
+        let sig = make_signal(ctx, vmx, &format!("editor.{index}.{field}"))?;
+        let k = ctx.key(field);
+        ctx.obj_set(obj, k, sig);
+    }
+    Ok(obj)
 }
+
+/// Alias matching `bridge::ctx`'s call site `services::editor`.
+pub use create_editor as editor;
 
 /// What `dep` reads now, as a number that changes with it.
 pub fn dep_version(app: &App, dep: &Dep) -> u64 {
@@ -339,15 +391,27 @@ pub fn dep_version(app: &App, dep: &Dep) -> u64 {
         }
         Dep::Model(provider, model) => session::model_version(app, provider, model).hash(&mut h),
         Dep::Models => session::models_version(app).hash(&mut h),
-        Dep::Resource(plugin, path) => app.plugins.half(plugin).and_then(|half| half.resources.borrow().get(path).map(|r| r.ticket.generation())).hash(&mut h),
+        Dep::Resource(plugin, path) => app
+            .plugins
+            .half(plugin)
+            .and_then(|half| half.resources.borrow().get(path).map(|r| r.ticket.generation()))
+            .hash(&mut h),
         Dep::Store(plugin, key) => store_version(plugin, key).hash(&mut h),
         Dep::MemoryStore(plugin, key) => store::memory_version(plugin, key).hash(&mut h),
         Dep::Editor(plugin, index) => super::editors::version_in(app, plugin, *index).hash(&mut h),
         Dep::Popover(plugin, id) => app.plugins.overlay.popover_open(plugin, id).hash(&mut h),
         Dep::Flyout(plugin) => app.plugins.overlay.flyout_row(plugin).hash(&mut h),
-        Dep::Dialog(plugin, id) => app.plugins.dialog.as_ref().is_some_and(|o| *o.plugin == **plugin && o.id == *id).hash(&mut h),
+        Dep::Dialog(plugin, id) => app
+            .plugins
+            .dialog
+            .as_ref()
+            .is_some_and(|o| *o.plugin == **plugin && o.id == *id)
+            .hash(&mut h),
         Dep::AnyDialog => ui::any_dialog_open(app).hash(&mut h),
-        Dep::Panel(plugin, panel) => ui::panel_state(app, plugin, panel, app.active_session_id().unwrap_or_default()).hash(&mut h),
+        Dep::Panel(plugin, panel) => {
+            ui::panel_state(app, plugin, panel, app.active_session_id().unwrap_or_default())
+                .hash(&mut h)
+        }
         Dep::SideWidth => {
             let laid_w = app.kernel.slots.get(&crate::panels::SIDE).laid_w.get();
             app.side_width(laid_w).to_bits().hash(&mut h);
@@ -372,29 +436,51 @@ pub fn dep_version(app: &App, dep: &Dep) -> u64 {
         Dep::Dev(name) => format!("{:?}", diag::get(app, name)).hash(&mut h),
         Dep::Console => super::console::version().hash(&mut h),
         Dep::Diff(session) => super::native::diff::version(app, session).hash(&mut h),
-        Dep::DiffMode => (app.kernel.slots.get(&crate::review::REVIEW).diff_mode == rune_kit::diff::DiffMode::Split).hash(&mut h),
+        Dep::DiffMode => (app.kernel.slots.get(&crate::review::REVIEW).diff_mode
+            == rune_kit::diff::DiffMode::Split)
+            .hash(&mut h),
         Dep::DiffTotals(session) => super::native::diff::totals_version(app, session).hash(&mut h),
         Dep::DiffTree(session) => super::native::diff::tree_version(app, session).hash(&mut h),
         Dep::DiffMeta(session) => super::native::diff::meta_version(app, session).hash(&mut h),
         Dep::NarrowReview(session) => super::native::diff::narrow_version(app, session).hash(&mut h),
         Dep::Files(session) => super::native::files::version(app, session).hash(&mut h),
-        Dep::FilesMissing(session, path) => super::native::files::missing_version(app, session, path).hash(&mut h),
+        Dep::FilesMissing(session, path) => {
+            super::native::files::missing_version(app, session, path).hash(&mut h)
+        }
         Dep::FilesTree(session) => super::native::files::tree_version(app, session).hash(&mut h),
-        Dep::FilesDoc(session, path) => super::native::files::doc_version(app, session, path).hash(&mut h),
+        Dep::FilesDoc(session, path) => {
+            super::native::files::doc_version(app, session, path).hash(&mut h)
+        }
         Dep::Terminals(session) => super::native::terminal::version(app, session).hash(&mut h),
-        Dep::TerminalScreen(session) => super::native::terminal::screen_version(app, session).hash(&mut h),
+        Dep::TerminalScreen(session) => {
+            super::native::terminal::screen_version(app, session).hash(&mut h)
+        }
         Dep::Sidebar => {
             let pane_w = super::native::sidebar::current_panel_width(app);
             let single = super::native::sidebar::PanelSidebar::is_single_pane(pane_w);
             let ps = &app.workspace_panes.panel_sidebar;
             (ps.opened, ps.narrow_pane, single, ps.width.map(f32::to_bits), ps.side).hash(&mut h);
         }
-        Dep::Plugin(id) => app.plugins.list.iter().find(|p| p.half.id == *id).map(|p| p.half.surface_version(p.script())).hash(&mut h),
+        Dep::Plugin(id) => app
+            .plugins
+            .list
+            .iter()
+            .find(|p| p.half.id == *id)
+            .map(|p| p.half.surface_version(p.script()))
+            .hash(&mut h),
         Dep::Updater => crate::updater::revision(app).hash(&mut h),
-        Dep::Image(plugin, id) => app.plugins.shared.images.borrow().dep_stamp(plugin, *id).hash(&mut h),
-        Dep::Video(plugin, url) => app.plugins.shared.videos.borrow().inline_failed(plugin, url).hash(&mut h),
-        Dep::VideoHandle(plugin, id) => app.plugins.shared.videos.borrow().snapshot(plugin, *id).hash(&mut h),
-        Dep::VideoControls(plugin, id) => app.plugins.shared.videos.borrow().controls_tick(plugin, *id).hash(&mut h),
+        Dep::Image(plugin, id) => {
+            app.plugins.shared.images.borrow().dep_stamp(plugin, *id).hash(&mut h)
+        }
+        Dep::Video(plugin, url) => {
+            app.plugins.shared.videos.borrow().inline_failed(plugin, url).hash(&mut h)
+        }
+        Dep::VideoHandle(plugin, id) => {
+            app.plugins.shared.videos.borrow().snapshot(plugin, *id).hash(&mut h)
+        }
+        Dep::VideoControls(plugin, id) => {
+            app.plugins.shared.videos.borrow().controls_tick(plugin, *id).hash(&mut h)
+        }
         #[cfg(feature = "office")]
         Dep::Office(id) => crate::office::registry::version(*id).hash(&mut h),
         #[cfg(not(feature = "office"))]
@@ -409,7 +495,8 @@ pub fn dep_version(app: &App, dep: &Dep) -> u64 {
             let sel = app.selection();
             let sid = app.active_session_id();
             let revert = sid.and_then(|id| app.session(id).and_then(|i| i.revert.as_deref()));
-            let steering = sid.is_some_and(|id| app.inbox_for(id).is_some_and(|i| i.steering().next().is_some()));
+            let steering =
+                sid.is_some_and(|id| app.inbox_for(id).is_some_and(|i| i.steering().next().is_some()));
             (
                 app.has_composer(),
                 app.settings_open(),
@@ -446,7 +533,8 @@ pub fn dep_version(app: &App, dep: &Dep) -> u64 {
         }
         Dep::ComposerFocus => {
             let edit = &*app.composer;
-            (app.has_composer(), app.settings_open(), edit.focused, edit.is_composing()).hash(&mut h);
+            (app.has_composer(), app.settings_open(), edit.focused, edit.is_composing())
+                .hash(&mut h);
         }
         Dep::Comments(sid) => {
             comments::version(app, sid).hash(&mut h);
@@ -472,6 +560,7 @@ pub fn servers_version(app: &App) -> u64 {
 }
 
 /// Runs `f` with the active entry's `&App`, or raises the error a binding raises without one.
-pub(super) fn with_app<R>(what: &str, f: impl FnOnce(&App) -> mlua::Result<R>) -> mlua::Result<R> {
-    cx::with_app(f).unwrap_or_else(|| Err(mlua::Error::runtime(format!("{what} can only be read while the plugin runs"))))
+pub fn with_app<R>(what: &str, f: impl FnOnce(&App) -> JsResult<R>) -> JsResult<R> {
+    cx::with_app(f)
+        .unwrap_or_else(|| Err(JsError::runtime(format!("{what} can only be read while the plugin runs"))))
 }

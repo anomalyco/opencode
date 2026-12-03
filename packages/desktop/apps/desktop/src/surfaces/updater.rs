@@ -3,7 +3,7 @@
 //! Keeps `build_channel`, `build_version`, and `build_commit` (including the `.rdata`
 //! `OPENCODE_RUNE_BUILD_STAMP` provenance record) inside `apps/desktop` so release
 //! verification reads the desktop crate's own build environment. On `wasm32`, the native
-//! self-updater crate is omitted and the Luau `Updater` service reports no updater.
+//! self-updater crate is omitted and the plugin `Updater` service reports no updater.
 
 #[cfg(not(target_arch = "wasm32"))]
 pub use opencode_feature_updater::{
@@ -18,7 +18,7 @@ pub fn shared_enabled() -> bool {
 
 #[cfg(not(target_arch = "wasm32"))]
 use opencode_kernel::{Feature, KernelBuilder};
-use rune_luau::{Completer, Data};
+use rune_psychoscript::{Completer, Data};
 
 use crate::App;
 
@@ -36,7 +36,7 @@ fn state_to_data(view: StateView) -> Data {
     Data::Map(fields.into_iter().filter(|(_, v)| *v != Data::Nil).map(|(k, v)| (k.to_owned(), v)).collect())
 }
 
-/// Where the updater stands, as the `UpdaterState` Luau record (`Data::Nil` when unavailable).
+/// Where the updater stands, as the `UpdaterState` plugin record (`Data::Nil` when unavailable).
 pub fn state_data(s: &App) -> Data {
     #[cfg(not(target_arch = "wasm32"))]
     {

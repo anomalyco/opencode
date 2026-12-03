@@ -1,5 +1,5 @@
 //! The updater as a host service: plain data in, plain data out, so any UI can drive it (today
-//! the app's own Settings section and sidebar pill; later a Luau plugin drawing Desktop's
+//! the app's own Settings section and sidebar pill; later a plugin drawing Desktop's
 //! updater UI).
 //!
 //! - **State** ([`Snapshot`]): the machine's view (`UpdaterState`: disabled, idle, checking,

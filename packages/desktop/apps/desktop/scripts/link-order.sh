@@ -48,7 +48,7 @@ case "$(basename "${out:-none}")" in
   libopencode_layer_*.dylib)
     # One of the app's code libraries (build-app.sh, OPENCODE_RUNE_LAYERS). rustc exports a
     # library's Rust names only, but a higher library also calls the C code linked into this one
-    # (Luau, SQLite, zstd: generic Rust wrappers are compiled where they are used). So every global
+    # (SQLite, zstd: generic Rust wrappers are compiled where they are used). So every global
     # name is exported (rustc's list is dropped), and c-names.py has the archives with C code loaded
     # whole (a function only a higher library calls would otherwise not be in the file at all), from
     # a copy with its hidden names visible where the C code was compiled that way.

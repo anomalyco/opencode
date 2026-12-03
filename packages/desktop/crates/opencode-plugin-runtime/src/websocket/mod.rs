@@ -1,5 +1,5 @@
-//! App-independent Luau `WebSocket` service (`WebSocket:Connect`) with an explicit lifecycle
-//! state machine, bounded outbound/inbound queues with byte-budget backpressure, TLS via
+//! App-independent PsychoScript (JS) `WebSocket` service (`WebSocket.Connect`) with an explicit
+//! lifecycle state machine, bounded outbound/inbound queues with byte-budget backpressure, TLS via
 //! `net-trust`, and automatic teardown when the owning plugin half reloads or stops.
 
 #![forbid(unsafe_code)]
@@ -13,11 +13,11 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
-use mlua::{FromLua, Function, Lua, MultiValue, Table, Value};
 use opencode_plugin_spec as spec;
-use rune_luau::Data;
+use rune_psychoscript::bridge::{HostCtx, Val};
+use rune_psychoscript::{Data, JsError, JsFn, JsResult, JsVal};
 
-use crate::luau::method;
+use crate::js::{arg_opt_i64, arg_opt_str, arg_str, arg_val, call_fn_val, method, record};
 
 /// Bounded outbound frames per socket.
 #[cfg(not(target_arch = "wasm32"))]
@@ -113,7 +113,7 @@ pub fn step(phase: &mut WsPhase, event: WsEvent) -> Vec<WsEffect> {
     }
 }
 
-/// Signal payload ready to marshal directly into Luau (preserving native `buffer` for binary frames).
+/// Signal payload ready to marshal directly into JS (preserving native `Uint8Array` for binary frames).
 pub enum WsPayload {
     Empty,
     Message { text: Option<String>, bytes: Option<Vec<u8>>, binary: bool },
@@ -122,34 +122,24 @@ pub enum WsPayload {
 }
 
 impl WsPayload {
-    pub fn into_lua_args(&self, lua: &Lua) -> mlua::Result<MultiValue> {
-        let mut args = MultiValue::new();
+    pub fn into_js_args(&self, ctx: &mut HostCtx<'_>) -> Vec<Val> {
         match self {
-            Self::Empty => {}
-            Self::Message { text, bytes, binary } => {
-                let t = lua.create_table()?;
-                t.raw_set("binary", *binary)?;
-                if let Some(s) = text {
-                    t.raw_set("text", s.as_str())?;
-                }
+            Self::Empty => Vec::new(),
+            Self::Message { text, bytes, binary } => vec![record(ctx, 3, |t| {
+                t.bool("binary", *binary);
+                t.opt_str("text", text.as_deref());
                 if let Some(b) = bytes {
-                    t.raw_set("bytes", lua.create_buffer(b)?)?;
+                    t.bytes("bytes", b);
                 }
-                args.push_back(Value::Table(t));
-            }
-            Self::Closed { code, reason } => {
-                let t = lua.create_table()?;
-                t.raw_set("code", *code)?;
-                t.raw_set("reason", reason.as_str())?;
-                args.push_back(Value::Table(t));
-            }
-            Self::Error { message } => {
-                let t = lua.create_table()?;
-                t.raw_set("message", message.as_str())?;
-                args.push_back(Value::Table(t));
-            }
+            })],
+            Self::Closed { code, reason } => vec![record(ctx, 2, |t| {
+                t.int("code", *code);
+                t.str("reason", reason);
+            })],
+            Self::Error { message } => vec![record(ctx, 1, |t| {
+                t.str("message", message);
+            })],
         }
-        Ok(args)
     }
 }
 
@@ -322,10 +312,10 @@ impl Control {
 struct WsEntry {
     vm: u64,
     control: Control,
-    opened: Value,
-    message: Value,
-    closed: Value,
-    error: Value,
+    opened: JsVal,
+    message: JsVal,
+    closed: JsVal,
+    error: JsVal,
 }
 
 /// All live WebSockets belonging to one plugin half.
@@ -349,7 +339,7 @@ impl WebSockets {
 
     /// Drains up to [`MAX_DRAIN_PER_POLL`] queued WebSocket events for `vm`, returning
     /// `(deliveries, has_more)` so bursts spread smoothly across frames.
-    pub fn drain(&self, vm: u64) -> (Vec<(Value, WsPayload)>, bool) {
+    pub fn drain(&self, vm: u64) -> (Vec<(JsVal, WsPayload)>, bool) {
         let mut popped = Vec::new();
         let has_more = match self.inbox.state.lock() {
             Ok(mut q) => {
@@ -441,54 +431,72 @@ impl WebSockets {
 static NEXT_WS: AtomicU64 = AtomicU64::new(1);
 
 /// Validates an RFC 6455 close code (1000 or 3000..=4999) and reason byte length (<= 123).
-fn validate_close(code: Option<i64>, reason: Option<String>) -> mlua::Result<(u16, String)> {
+fn validate_close(code: Option<i64>, reason: Option<String>) -> JsResult<(u16, String)> {
     let code = match code {
         None => 1000u16,
         Some(n) if n == 1000 || (3000..=4999).contains(&n) => n as u16,
-        Some(n) => return Err(mlua::Error::runtime(format!("WebSocketHandle:Close invalid status code {n} (expected 1000 or 3000-4999)"))),
+        Some(n) => {
+            return Err(JsError::runtime(format!(
+                "WebSocketHandle.Close invalid status code {n} (expected 1000 or 3000-4999)"
+            )));
+        }
     };
     let reason = reason.unwrap_or_default();
     if reason.len() > 123 {
-        return Err(mlua::Error::runtime("WebSocketHandle:Close reason exceeds 123 bytes (RFC 6455)"));
+        return Err(JsError::runtime(
+            "WebSocketHandle.Close reason exceeds 123 bytes (RFC 6455)",
+        ));
     }
     Ok((code, reason))
 }
 
-/// Populates the `WebSocket` service table (`Connect`).
+/// Populates the `WebSocket` service object (`Connect`).
 pub fn build(
-    lua: &Lua,
-    t: &Table,
+    ctx: &mut HostCtx<'_>,
+    obj: Val,
     sockets: Rc<WebSockets>,
     get_vm: impl Fn() -> u64 + 'static,
-    script_signal: Function,
+    script_signal: JsFn,
     get_waker: fn() -> Option<rune::Waker>,
-) -> mlua::Result<()> {
-    method(lua, t, "Connect", move |lua, (url, opts): (String, Value)| {
-        connect(lua, &sockets, get_vm(), &script_signal, get_waker, url, opts)
-    })
+) -> JsResult<()> {
+    method(ctx, obj, "Connect", move |ctx, args| {
+        let url = arg_str(ctx, args, 0)?;
+        let opts = arg_val(args, 1);
+        connect(ctx, &sockets, get_vm(), &script_signal, get_waker, url, opts)
+    });
+    Ok(())
 }
 
 fn connect(
-    lua: &Lua,
+    ctx: &mut HostCtx<'_>,
     sockets: &Rc<WebSockets>,
     vm: u64,
-    script_signal: &Function,
+    script_signal: &JsFn,
     get_waker: fn() -> Option<rune::Waker>,
     url: String,
-    opts_val: Value,
-) -> mlua::Result<Table> {
-    let opts: spec::WsConnectOptions = if opts_val.is_nil() {
+    opts_val: Val,
+) -> JsResult<Val> {
+    let opts: spec::WsConnectOptions = if opts_val.is_nullish() {
         spec::WsConnectOptions::default()
     } else {
-        Data::from_lua(opts_val, lua)?
+        Data::from_val(ctx, opts_val)
             .decode()
-            .map_err(|e| mlua::Error::runtime(format!("WsConnectOptions: {e}")))?
+            .map_err(|e| JsError::runtime(format!("WsConnectOptions: {e}")))?
     };
 
-    let opened: Value = script_signal.call(())?;
-    let message: Value = script_signal.call(())?;
-    let closed: Value = script_signal.call(())?;
-    let error: Value = script_signal.call(())?;
+    let sig_fn = script_signal.val(ctx);
+    let opened_val = call_fn_val(ctx, sig_fn, Val::UNDEFINED, &[])?;
+    let message_val = call_fn_val(ctx, sig_fn, Val::UNDEFINED, &[])?;
+    let closed_val = call_fn_val(ctx, sig_fn, Val::UNDEFINED, &[])?;
+    let error_val = call_fn_val(ctx, sig_fn, Val::UNDEFINED, &[])?;
+    let opened = JsVal::pin(ctx, opened_val)
+        .ok_or_else(|| JsError::runtime("WebSocket.Connect: failed to pin Opened signal"))?;
+    let message = JsVal::pin(ctx, message_val)
+        .ok_or_else(|| JsError::runtime("WebSocket.Connect: failed to pin Message signal"))?;
+    let closed = JsVal::pin(ctx, closed_val)
+        .ok_or_else(|| JsError::runtime("WebSocket.Connect: failed to pin Closed signal"))?;
+    let error = JsVal::pin(ctx, error_val)
+        .ok_or_else(|| JsError::runtime("WebSocket.Connect: failed to pin Error signal"))?;
 
     let id = NEXT_WS.fetch_add(1, Ordering::Relaxed);
     let phase = Arc::new(Mutex::new(WsPhase::Connecting));
@@ -508,40 +516,59 @@ fn connect(
         waker,
     };
 
-    let h = lua.create_table()?;
-    h.raw_set("Opened", opened.clone())?;
-    h.raw_set("Message", message.clone())?;
-    h.raw_set("Closed", closed.clone())?;
-    h.raw_set("Error", error.clone())?;
+    let h = ctx.new_object(7);
+    let (k_open, k_msg, k_closed, k_err) = (
+        ctx.key("Opened"),
+        ctx.key("Message"),
+        ctx.key("Closed"),
+        ctx.key("Error"),
+    );
+    ctx.obj_set(h, k_open, opened_val);
+    ctx.obj_set(h, k_msg, message_val);
+    ctx.obj_set(h, k_closed, closed_val);
+    ctx.obj_set(h, k_err, error_val);
 
     let c = control.clone();
-    method(lua, &h, "Send", move |_, data: Value| match data {
-        Value::String(s) => {
+    method(ctx, h, "Send", move |ctx, args| {
+        let data = arg_val(args, 0);
+        if let Some(bytes) = ctx.as_bytes(data) {
             #[cfg(not(target_arch = "wasm32"))]
-            { Ok(c.send(OutboundCmd::Text(s.to_string_lossy()))) }
+            {
+                return Ok(Val::bool(c.send(OutboundCmd::Binary(bytes.to_vec()))));
+            }
             #[cfg(target_arch = "wasm32")]
-            { let _ = (&c, s); Ok(false) }
+            {
+                let _ = (&c, bytes);
+                return Ok(Val::bool(false));
+            }
         }
-        Value::Buffer(b) => {
+        if let Some(text) = ctx.to_string_lossy(data) {
             #[cfg(not(target_arch = "wasm32"))]
-            { Ok(c.send(OutboundCmd::Binary(b.to_vec()))) }
+            {
+                return Ok(Val::bool(c.send(OutboundCmd::Text(text))));
+            }
             #[cfg(target_arch = "wasm32")]
-            { let _ = (&c, b); Ok(false) }
+            {
+                let _ = (&c, text);
+                return Ok(Val::bool(false));
+            }
         }
-        _ => Err(mlua::Error::runtime("WebSocketHandle:Send expects a string or buffer")),
-    })?;
+        Err(JsError::type_error("WebSocketHandle.Send expects a string or Uint8Array"))
+    });
 
     let c = control.clone();
-    method(lua, &h, "Close", move |_, (code, reason): (Option<i64>, Option<String>)| {
+    method(ctx, h, "Close", move |ctx, args| {
+        let code = arg_opt_i64(args, 0)?;
+        let reason = arg_opt_str(ctx, args, 1)?;
         let (code, reason) = validate_close(code, reason)?;
         c.close(code, reason);
-        Ok(())
-    })?;
+        Ok(Val::UNDEFINED)
+    });
 
     let c = control.clone();
-    method(lua, &h, "State", move |_, ()| Ok(c.state().as_str()))?;
+    method(ctx, h, "State", move |ctx, _| Ok(ctx.new_str(c.state().as_str())));
 
-    // Register entry BEFORE spawning the worker so no thread can ever outlive or leak on Lua error.
+    // Register entry BEFORE spawning the worker so no thread can ever outlive or leak on error.
     sockets.conns.borrow_mut().insert(
         id,
         WsEntry {

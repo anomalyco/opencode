@@ -126,11 +126,11 @@ pub fn poll_panels(host: &mut dyn PanelsHost, tx: &mut Tx) -> bool {
             let needs_rekey = host.side().sessions.get(&sid).is_some_and(|st| {
                 panels
                     .iter()
-                    .any(|prov| needs_rekey_luau(&st.tab_state.tabs, prov.plugin))
+                    .any(|prov| needs_rekey_plugin(&st.tab_state.tabs, prov.plugin))
             });
             if needs_rekey && let Some(st) = host.side_mut().sessions.get_mut(&sid) {
                 for prov in &panels {
-                    changed |= rekey_luau(&mut st.tab_state.tabs, prov.plugin);
+                    changed |= rekey_plugin(&mut st.tab_state.tabs, prov.plugin);
                 }
             }
             // A plugin lists its tabs from what it kept for the session, and that is kept under
@@ -231,7 +231,7 @@ pub fn panels_key(host: &mut dyn PanelsHost, ev: &KeyEvent, tx: &mut Tx) -> bool
     }
 
     // 4. Active panels' own scoped key handlers (e.g. Browser's ⌘L, ⌘R, ⇧⌘C, or Terminal's keys),
-    // and the native views Luau panels place.
+    // and the native views plugin panels place.
     if host.handle_panel_key(ev, tx) {
         return true;
     }
@@ -328,14 +328,14 @@ fn adjacent(order: &[&str], current: Option<&str>, offset: i32) -> Option<String
         .map(str::to_owned)
 }
 
-fn needs_rekey_luau(tabs: &SessionTabs, plugin: &str) -> bool {
+fn needs_rekey_plugin(tabs: &SessionTabs, plugin: &str) -> bool {
     let old = format!("plugin:{plugin}.");
     tabs.all.iter().any(|k| k.starts_with(&old))
 }
 
-/// Moves Luau plugin `plugin`'s tabs stored under the host's old `plugin` panel
+/// Moves plugin `plugin`'s tabs stored under the host's old `plugin` panel
 /// (`plugin:<plugin>.<panel>`, `plugin:<plugin>.<panel>/<instance>`) to its own namespace.
-fn rekey_luau(tabs: &mut SessionTabs, plugin: &str) -> bool {
+fn rekey_plugin(tabs: &mut SessionTabs, plugin: &str) -> bool {
     let old = format!("plugin:{plugin}.");
     let new_key = |k: &str| -> Option<String> {
         let rest = k.strip_prefix(&old)?;

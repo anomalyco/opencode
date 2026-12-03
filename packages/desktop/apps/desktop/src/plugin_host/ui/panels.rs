@@ -1,14 +1,13 @@
-//! Luau plugins' panels in a session's side region. Each running plugin that adds panels is a
-//! provider of its own (`App::all_panels`), keyed as Desktop keys a plugin's tabs: a panel
+//! PsychoScript plugins' panels in a session's side region. Each running plugin that adds panels
+//! is a provider of its own (`App::all_panels`), keyed as Desktop keys a plugin's tabs: a panel
 //! without `list` is one tab, `<plugin>:<panel>`; an instance panel's tabs are
 //! `<plugin>:<instance>`, as its `list` names them, and share one mounted render.
 //!
 //! Its `session.panel` menu items are its entries in the `+` menu and the New tab view.
 
-use mlua::Function;
 use opencode_plugin_spec::{PanelPane, PanelSpec, PanelTab};
 use rune::{El, Tx, col};
-use rune_luau::Data;
+use rune_psychoscript::{Data, JsFn};
 
 use super::surfaces::render as render_surface;
 use crate::App;
@@ -21,22 +20,22 @@ use crate::plugin_host::{Plugin, commands, cx, dormant, epoch};
 /// One panel of a plugin: its spec and the functions it handed over.
 struct Panel {
     spec: PanelSpec,
-    list: Option<Function>,
-    render: Option<Function>,
-    label: Option<Function>,
-    on_focus: Option<Function>,
-    on_close: Option<Function>,
-    is_wide: Option<Function>,
-    tab_title: Option<Function>,
-    enabled: Option<Function>,
-    closed_tab: Option<Function>,
-    restore: Option<Function>,
+    list: Option<JsFn>,
+    render: Option<JsFn>,
+    label: Option<JsFn>,
+    on_focus: Option<JsFn>,
+    on_close: Option<JsFn>,
+    is_wide: Option<JsFn>,
+    tab_title: Option<JsFn>,
+    enabled: Option<JsFn>,
+    closed_tab: Option<JsFn>,
+    restore: Option<JsFn>,
 }
 
 pub(crate) type AnswerEntry = (u64, Option<Data>, Vec<cx::Dep>);
 
 /// `f(args)` of plugin `i`, the last answer while nothing it read changed.
-pub(crate) fn answer(app: &App, i: usize, key: &str, f: &Function, args: impl mlua::IntoLuaMulti) -> Option<Data> {
+pub(crate) fn answer(app: &App, i: usize, key: &str, f: &JsFn, args: &[Data]) -> Option<Data> {
     use std::hash::{Hash, Hasher};
     let p = &app.plugins.list[i];
     let script = p.adopted_script()?;
@@ -50,9 +49,9 @@ pub(crate) fn answer(app: &App, i: usize, key: &str, f: &Function, args: impl ml
         return found;
     }
     let t0 = crate::files::trace::on().then(rune::time::Instant::now);
-    let (out, deps) = cx::recording(|| cx::enter(app, || script.eval_fn::<Data>(f, args).ok()));
+    let (out, deps) = cx::recording(|| cx::enter(app, || script.eval_fn(f, args).ok()));
     if let Some(t0) = t0 {
-        crate::files::trace::luau(&p.half.id, "answer", &key, "", t0.elapsed().as_micros() as u64);
+        crate::files::trace::plugin(&p.half.id, "answer", &key, "", t0.elapsed().as_micros() as u64);
     }
     let v = base(&deps);
     app.plugins.panel_answers.borrow_mut().insert(key, (v, out.clone(), deps));
@@ -113,7 +112,7 @@ fn panels(app: &App, plugin: &str) -> Option<(usize, Vec<Panel>)> {
 /// answer for the session ([`answer`]), else its value.
 fn offered(app: &App, i: usize, p: &Panel, session: &str) -> bool {
     let Some(f) = &p.enabled else { return p.spec.enabled != Some(false) };
-    answer(app, i, &format!("enabled:{}:{session}", p.spec.id), f, session.to_owned()) == Some(Data::Bool(true))
+    answer(app, i, &format!("enabled:{}:{session}", p.spec.id), f, &[Data::String(session.to_owned())]) == Some(Data::Bool(true))
 }
 
 /// The panel that draws tab `tab`: the panel of that id, else the instance panel.
@@ -132,7 +131,9 @@ pub fn list(app: &App, ctx: &PanelSessionCtx) -> Vec<PanelTabDesc> {
     let mut out = Vec::new();
     for p in all.iter().filter(|p| offered(app, i, p, ctx.session_id)) {
         let Some(list) = &p.list else {
-            let title = match p.tab_title.as_ref().and_then(|f| answer(app, i, &format!("title:{}:{}", p.spec.id, ctx.session_id), f, ctx.session_id.to_owned())) {
+            let title = match p.tab_title.as_ref().and_then(|f| {
+                answer(app, i, &format!("title:{}:{}", p.spec.id, ctx.session_id), f, &[Data::String(ctx.session_id.to_owned())])
+            }) {
                 Some(Data::String(t)) => t,
                 _ => p.spec.title.clone(),
             };
@@ -172,7 +173,7 @@ pub(crate) struct Listed {
 /// `list(session, open)` of an instance panel, asked again only when the script ran, the open
 /// tabs changed, or something the last call read did: the strip is built every frame, and an
 /// unchanged frame enters no VM.
-fn listed(app: &App, owner: &Plugin, list: &Function, plugin: &str, panel: &str, session: &str, open: &[String]) -> Vec<PanelTab> {
+fn listed(app: &App, owner: &Plugin, list: &JsFn, plugin: &str, panel: &str, session: &str, open: &[String]) -> Vec<PanelTab> {
     let Some(script) = owner.adopted_script() else { return Vec::new() };
     let mut h = std::hash::DefaultHasher::new();
     std::hash::Hash::hash(&(owner.half.surface_version(Some(script)), open), &mut h);
@@ -183,9 +184,10 @@ fn listed(app: &App, owner: &Plugin, list: &Function, plugin: &str, panel: &str,
         return tabs;
     }
     let t0 = crate::files::trace::on().then(rune::time::Instant::now);
-    let (answer, reads) = cx::recording(|| cx::enter(app, || script.eval_fn::<Data>(list, (session.to_owned(), open.to_vec())).ok()));
+    let open_data = Data::List(open.iter().cloned().map(Data::String).collect());
+    let (answer, reads) = cx::recording(|| cx::enter(app, || script.eval_fn(list, &[Data::String(session.to_owned()), open_data]).ok()));
     if let Some(t0) = t0 {
-        crate::files::trace::luau(plugin, "list", &format!("{panel}:{session}"), &format!("{open:?}"), t0.elapsed().as_micros() as u64);
+        crate::files::trace::plugin(plugin, "list", &format!("{panel}:{session}"), &format!("{open:?}"), t0.elapsed().as_micros() as u64);
     }
     let tabs: Vec<PanelTab> = answer.and_then(|d| d.decode().ok()).unwrap_or_default();
     let read = cx::stamp(app, &reads);
@@ -401,7 +403,7 @@ pub fn focused(app: &mut App, plugin: &str, session: &str, tab: &str, restored: 
         m.insert("restored".into(), Data::Bool(restored || app.kernel.slots.get(&crate::panels::SIDE).background_open.is_active()));
     }
     if let Some(script) = app.plugins.list[i].adopted_script() {
-        cx::enter(app, || script.spawn_fn(f, data, None).ok());
+        cx::enter(app, || script.spawn_fn(f, &[data], None).ok());
     }
     app.plugins.asked.set(true);
 }
@@ -418,7 +420,7 @@ pub fn closed(app: &mut App, plugin: &str, session: &str, tab: &str, tx: &mut Tx
     let Some(k) = owner(&all, tab) else { return };
     let Some(f) = all[k].on_close.clone() else { return };
     let data = props(app, &all[k], session, tab, false, "side", (0.0, 0.0));
-    commands::spawn(app, i, &f, data, tx);
+    commands::spawn(app, i, &f, &[data], tx);
 }
 
 /// What Recently closed keeps of `tab`: what its panel's `closedTab` answers (nothing for nil),
@@ -429,7 +431,7 @@ pub fn closed_info(app: &App, plugin: &str, session: &str, tab: &PanelTabDesc) -
     let closed = match &all[k].closed_tab {
         Some(f) => {
             let props = props(app, &all[k], session, &tab.id, false, "side", (0.0, 0.0));
-            let answer = app.plugins.list[i].adopted_script().and_then(|s| cx::enter(app, || s.eval_fn::<Data>(f, props).ok()));
+            let answer = app.plugins.list[i].adopted_script().and_then(|s| cx::enter(app, || s.eval_fn(f, &[props]).ok()));
             match answer.and_then(|d| d.decode::<opencode_plugin_spec::ClosedTab>().ok()) {
                 Some(c) => c,
                 None => return ClosedTabInfo::Deny,
@@ -457,7 +459,8 @@ pub fn restore(app: &mut App, plugin: &str, session: &str, tab: &str, data: Opti
     let Some(k) = owner(&all, tab) else { return false };
     let Some(f) = all[k].restore.clone() else { return false };
     let props = props(app, &all[k], session, tab, false, "side", (0.0, 0.0));
-    commands::spawn(app, i, &f, (props, data.map(str::to_owned)), tx);
+    let data_arg = data.map_or(Data::Nil, |d| Data::String(d.to_owned()));
+    commands::spawn(app, i, &f, &[props, data_arg], tx);
     true
 }
 
@@ -465,7 +468,7 @@ pub fn restore(app: &mut App, plugin: &str, session: &str, tab: &str, data: Opti
 pub fn wide(app: &App, plugin: &str) -> bool {
     let Some((i, all)) = panels(app, plugin) else { return false };
     all.iter().any(|p| match &p.is_wide {
-        Some(f) => answer(app, i, &format!("wide:{}", p.spec.id), f, ()) == Some(Data::Bool(true)),
+        Some(f) => answer(app, i, &format!("wide:{}", p.spec.id), f, &[]) == Some(Data::Bool(true)),
         None => p.spec.wide == Some(true),
     })
 }

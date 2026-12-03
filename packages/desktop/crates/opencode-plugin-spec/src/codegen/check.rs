@@ -109,6 +109,11 @@ pub fn validate(c: &Contract) -> Result<(), Vec<String>> {
             errors.push(format!("contribution `{}` names a missing spec `{}`", k.kind, k.spec));
         }
     }
+    if let Some(entry) = c.manifest.fields.iter().find(|f| f.name == "entry")
+        && entry.default.as_deref() != Some("init.js")
+    {
+        errors.push(format!("manifest `entry` default must be `init.js`, found {:?}", entry.default));
+    }
     if errors.is_empty() { Ok(()) } else { Err(errors) }
 }
 

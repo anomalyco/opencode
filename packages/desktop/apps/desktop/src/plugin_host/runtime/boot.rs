@@ -350,7 +350,7 @@ pub(super) fn background(id: &str) -> bool {
 }
 
 /// In a page, how long after the first frame its other built-ins start: a key typed in that time
-/// isn't held behind their Luau start-up on the page's one thread (about 200 ms in all).
+/// isn't held behind their JS start-up on the page's one thread (about 200 ms in all).
 #[cfg(target_arch = "wasm32")]
 const PAGE_LATER_AFTER: std::time::Duration = std::time::Duration::from_millis(400);
 

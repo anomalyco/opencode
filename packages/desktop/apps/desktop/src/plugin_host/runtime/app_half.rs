@@ -1,4 +1,4 @@
-//! `AppPluginHost`: each plugin's app half (`app.luau`), once per process. Every window runs on
+//! `AppPluginHost`: each plugin's app half (`app.js`), once per process. Every window runs on
 //! the UI thread, so the halves live in a thread-local the windows share: the first window that
 //! loads a plugin starts its app half, and every window's poll offers to poll the halves, which
 //! run at most once per tick of the frame clock however many windows are open.
@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use opencode_plugin_spec::{DisposeReason, Manifest};
 use rune::Tx;
-use rune_luau::{Data, Script};
+use rune_psychoscript::{Data, JsFn, LogLevel, Script};
 
 use super::plugin::{Half, Kind};
 use super::vm;
@@ -74,8 +74,8 @@ thread_local! {
     static MENUBAR_EPOCH: Cell<Option<(usize, u64, u64)>> = const { Cell::new(None) };
 }
 
-/// Starts plugin `manifest`'s app half from `entry`, unless it runs already.
-pub fn ensure(app: &App, tier: Tier, manifest: &Manifest, files: &[(String, String)], catalogs: Catalogs, sources: rune_luau::Sources) {
+/// Starts plugin `manifest`'s app half from `sources`, unless it runs already.
+pub fn ensure(app: &App, tier: Tier, manifest: &Manifest, files: &[(String, String)], catalogs: Catalogs, sources: rune_psychoscript::Sources) {
     if QUIT_PHASE.get() != AppQuitPhase::Running {
         return;
     }
@@ -90,7 +90,8 @@ pub fn ensure(app: &App, tier: Tier, manifest: &Manifest, files: &[(String, Stri
         script.set_waker(w);
     }
     if let Some(e) = script.error() {
-        console::push(&manifest.id, rune_luau::LogLevel::Error, &format!("app.luau: {}", e.message));
+        let entry = manifest.app.as_deref().unwrap_or("app.js");
+        console::push(&manifest.id, LogLevel::Error, &format!("{entry}: {}", e.message));
     }
     half.adopt(script.vm_id());
     HALVES.with_borrow_mut(|h| h.push(Rc::new(AppHalf { script, half, updater_rev: Cell::new(0) })));
@@ -190,18 +191,20 @@ fn fire_half_signal(a: &AppHalf, app: Option<&App>, name: &str, payload: Option<
     };
     let Some(fire) = a.half.fire.borrow().get(&vm).cloned() else { return false };
     with_optional_app(app, || {
-        let values = a.script.with_lua(|lua| {
-            let mut v = mlua::MultiValue::new();
-            v.push_back(signal.clone());
-            if let Some(data) = payload {
-                v.push_back(mlua::IntoLua::into_lua(data, lua)?);
-            }
-            Ok::<_, mlua::Error>(v)
-        });
-        match values {
-            Some(Ok(values)) => a.script.spawn_fn(&fire, values, None).is_ok(),
-            _ => false,
-        }
+        a.script
+            .spawn_fn_with(
+                &fire,
+                move |ctx| {
+                    let mut vals = Vec::with_capacity(if payload.is_some() { 2 } else { 1 });
+                    vals.push(signal.val(ctx));
+                    if let Some(ref data) = payload {
+                        vals.push(data.to_val(ctx));
+                    }
+                    vals
+                },
+                None,
+            )
+            .is_ok()
     })
 }
 
@@ -255,17 +258,20 @@ pub fn poll(app: &App, now: f64, tx: &mut Tx) -> bool {
                         other => vec![other],
                     };
                     cx::enter(app, || {
-                        let values = a.script.with_lua(|lua| {
-                            let mut v = mlua::MultiValue::new();
-                            v.push_back(signal.clone());
-                            for item in args {
-                                v.push_back(mlua::IntoLua::into_lua(item, lua)?);
-                            }
-                            Ok::<_, mlua::Error>(v)
-                        });
-                        if let Some(Ok(values)) = values {
-                            a.script.spawn_fn(&fire, values, None).ok();
-                        }
+                        a.script
+                            .spawn_fn_with(
+                                &fire,
+                                move |ctx| {
+                                    let mut vals = Vec::with_capacity(1 + args.len());
+                                    vals.push(signal.val(ctx));
+                                    for item in &args {
+                                        vals.push(item.to_val(ctx));
+                                    }
+                                    vals
+                                },
+                                None,
+                            )
+                            .ok();
                     });
                 }
             }
@@ -274,16 +280,17 @@ pub fn poll(app: &App, now: f64, tx: &mut Tx) -> bool {
             for (signal, payload) in ws_events {
                 if let Some(fire) = a.half.fire.borrow().get(&vm).cloned() {
                     ws_ran |= cx::enter(app, || {
-                        let values = a.script.with_lua(|lua| {
-                            let mut v = mlua::MultiValue::new();
-                            v.push_back(signal.clone());
-                            v.extend(payload.into_lua_args(lua)?);
-                            Ok::<_, mlua::Error>(v)
-                        });
-                        match values {
-                            Some(Ok(values)) => a.script.spawn_fn(&fire, values, None).is_ok(),
-                            _ => false,
-                        }
+                        a.script
+                            .spawn_fn_with(
+                                &fire,
+                                move |ctx| {
+                                    let mut vals = vec![signal.val(ctx)];
+                                    vals.extend(payload.into_js_args(ctx));
+                                    vals
+                                },
+                                None,
+                            )
+                            .is_ok()
                     });
                 }
             }
@@ -348,6 +355,13 @@ fn menubar_sig(app: &App) -> u64 {
 /// Finds a running app half by plugin id without holding the `HALVES` borrow across callbacks.
 pub fn find(id: &str) -> Option<Rc<AppHalf>> {
     HALVES.with_borrow(|h| h.iter().find(|a| &*a.half.id == id).cloned())
+}
+
+/// Invokes a pinned [`JsFn`] inside the running app half owning `vm_id`, if any.
+#[allow(dead_code)]
+pub fn invoke_in_vm(vm_id: u64, f: &JsFn, args: &[Data]) -> Option<Result<Data, String>> {
+    let target = HALVES.with_borrow(|h| h.iter().find(|a| a.script.vm_id() == Some(vm_id)).cloned())?;
+    Some(target.script.eval_fn(f, args).map_err(|e| e.message))
 }
 
 /// Runs `f` on every running app half.

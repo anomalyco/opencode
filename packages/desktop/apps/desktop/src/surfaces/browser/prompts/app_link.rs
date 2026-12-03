@@ -3,7 +3,7 @@
 //!
 //! - Drawn natively by the host above the built-in browser panel (`plugin_host/ui/panels.rs`),
 //!   with `.on_press_tx` wired directly to `App::confirm_app_link_review` (never hover, never
-//!   Luau, never reachable from plugins or MCP tools).
+//!   scripted, never reachable from plugins or MCP tools).
 //! - Live `fits()` check (`refusal-bar.tsx:18-61`): compares the wrapped target text rect against
 //!   the `max_h(80.0)` target viewport box (`on_drawn_layout_tx`); whenever any part of the URL is
 //!   clipped (or the 60 s token TTL expires), the action downgrades to Copy-only.

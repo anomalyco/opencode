@@ -61,7 +61,7 @@ pub fn view<H: OfficeHost + 'static>(p: &Pal, id: u64, labels: Labels) -> El {
     let grid_labels = Labels { name: active_name, ..labels.clone() };
     let grid = build_grid(id, &grid_labels, p.v2.border_focus, &key);
     let interactive = input::keys::<H>(input::pointer::<H>(grid, id, &key), id, grid_labels);
-    // When a workbook opened during a first-time office-engine download, Luau's document.sheets
+    // When a workbook opened during a first-time office-engine download, the plugin's document.sheets
     // was empty at OpenAsync time; render the sheet tab strip here so every sheet is reachable.
     if labels.name.is_empty() && snap.sheets.len() > 1 {
         let tabs = snap.sheets.iter().enumerate().map(|(idx, name)| {

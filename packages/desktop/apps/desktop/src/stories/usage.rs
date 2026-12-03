@@ -1,5 +1,5 @@
 //! The storybook's Usage dialog (`Dialogs/Usage`) and `--scene usage`, rendered by the built-in
-//! Luau `usage` plugin (`plugins/usage/`) with Desktop's story data
+//! `usage` plugin (`plugins/usage/`) with Desktop's story data
 //! (`usage/dialog.standalone.stories.tsx`): an Acme workspace with OpenCode Go, an Anthropic
 //! budget and a shared pool; a per-model budget the model in use reached; the model budget or
 //! the workspace's reached; out of credits; no budgets; and signed out.

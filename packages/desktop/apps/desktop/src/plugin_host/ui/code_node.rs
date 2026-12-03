@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use opencode_code_view::{CodeLook, HighlightChunk, LINE_H, SourceLines, lang_for_path};
 use rune::{El, col, el, row, text};
-use rune_luau::NodeArgs;
+use rune_psychoscript::NodeArgs;
 
 use crate::App;
 use crate::palette::{Pal, pal};

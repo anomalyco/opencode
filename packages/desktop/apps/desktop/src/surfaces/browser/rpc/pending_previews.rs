@@ -311,7 +311,7 @@ fn apply_effect(app: &mut App, sid: &str, effect: PreviewEffect, tx: &mut Tx) ->
 /// Opens `path` directly in the Files viewer with `background: true` semantics (keeping keyboard
 /// focus and narrow-screen view) and refreshes any already-loaded copy so agent edits are not stale.
 fn open_preview_file(app: &mut App, sid: &str, path: &str, tx: &mut Tx) {
-    // Note: the Office Luau plugin (`plugins/microsoft-office/init.luau`) caches opened
+    // Note: the Office plugin (`plugins/microsoft-office/init.js`) caches opened
     // `.docx`/`.xlsx`/`.pptx` documents by `(path, kind, directory)` independently of `ws.docs`.
     let force_refresh = crate::files::prepare_preview_reload(app, sid, path);
     app.keeping_keyboard(|s| {

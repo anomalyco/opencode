@@ -520,7 +520,7 @@ string_enum! {
         Branch = "branch",
         /// One session turn's changes.
         Turn = "turn",
-        /// An in-memory custom diff created with `Diff:FromFiles` or `Diff:FromPatch`.
+        /// An in-memory custom diff created with `Diff.FromFiles` or `Diff.FromPatch`.
         Custom = "custom",
     }
 }
@@ -750,7 +750,7 @@ string_enum! {
 }
 
 string_enum! {
-    /// How `Layout:OpenPanel` places or activates a panel tab.
+    /// How `Layout.OpenPanel` places or activates a panel tab.
     pub enum OpenPanelMode {
         /// Opens or focuses the tab, replacing any preview tab. The default.
         Open = "open",
@@ -818,11 +818,11 @@ string_enum! {
 string_enum! {
     /// How serious a console line is.
     pub enum ConsoleLevel {
-        /// `print` and `Console:Log`, and the host's own notes such as reloads.
+        /// `console.log`, `console.info`, `console.debug`, and `Console.Log`, plus the host's own notes such as reloads.
         Info = "info",
-        /// `warn` and `Console:Warn`.
+        /// `console.warn` and `Console.Warn`.
         Warn = "warn",
-        /// An error a plugin raised or wrote with `Console:Error`.
+        /// An error a plugin raised or wrote with `console.error` or `Console.Error`.
         Error = "error",
     }
 }
@@ -978,7 +978,7 @@ string_enum! {
 }
 
 string_enum! {
-    /// Assistive technology announcement priority for `App:Announce`.
+    /// Assistive technology announcement priority for `App.Announce`.
     pub enum AnnouncePoliteness {
         /// Speaks when the screen reader finishes its current utterance.
         Polite = "polite",
@@ -998,7 +998,7 @@ string_enum! {
 }
 
 string_enum! {
-    /// File change status for entries passed to `Diff:FromFiles`.
+    /// File change status for entries passed to `Diff.FromFiles`.
     pub enum CustomDiffFileStatus {
         /// Newly created file.
         Added = "added",
@@ -1012,7 +1012,7 @@ string_enum! {
 }
 
 string_enum! {
-    /// Output encoding returned by `AudioCaptureHandle:StopAsync`.
+    /// Output encoding returned by `AudioCaptureHandle.StopAsync`.
     pub enum AudioCaptureFormat {
         /// RIFF/WAVE 16-bit signed PCM container.
         Wav = "wav",
@@ -1062,11 +1062,11 @@ string_enum! {
 }
 
 string_enum! {
-    /// How `Http:FetchAsync` returns the response body.
+    /// How `Http.FetchAsync` returns the response body.
     pub enum HttpResponseType {
         /// Decode the body as UTF-8 text (default, up to 16 MiB).
         Text = "text",
-        /// Return the raw body as a Luau `buffer` in `bytes` (up to 64 MiB).
+        /// Return the raw body as a `Uint8Array` in `bytes` (up to 64 MiB).
         Bytes = "bytes",
     }
 }

@@ -1,0 +1,31 @@
+[package]
+name = "rune-psychoscript"
+version = "0.0.1"
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "Sandboxed pure-Rust PsychoScript (JS) scripting for Rune UIs, with direct element builders, native Promises, async task scheduling, and hot reload."
+
+[lib]
+test = false
+doctest = false
+
+[features]
+default = []
+# Script::watch: reload a script folder when a .js/.toml/.json/.svg file in it is saved (native only).
+watch = ["dep:notify"]
+# Decoding script values into host records via serde_json (Data::decode, Data::to_json, Data::from_json).
+serde = ["dep:serde", "dep:serde_json"]
+
+[dependencies]
+psychoscript = { workspace = true }
+rune = { workspace = true }
+rustc-hash = "2"
+serde = { version = "1", optional = true }
+serde_json = { workspace = true, optional = true }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+notify = { version = "8", optional = true }
+
+[lints]
+workspace = true

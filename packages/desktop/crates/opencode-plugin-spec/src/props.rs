@@ -17,9 +17,9 @@ pub enum PropType {
     MemoVersion,
     /// One of a contract enum's strings, by the enum's name.
     Enum(&'static str),
-    /// A `view:Handler` value.
+    /// A `view.Handler` value.
     Handler,
-    /// A Luau function the host calls itself, such as `renderRow`.
+    /// A JavaScript function the host calls itself, such as `renderRow`.
     Function,
     /// One `ui.*` node.
     Node,
@@ -57,7 +57,7 @@ impl PropSpec {
         self.ty
     }
 
-    /// A node without it is an error; every other prop may be nil.
+    /// A node without it is an error; every other prop may be `null` or `undefined`.
     pub fn required(&self) -> bool {
         self.required
     }

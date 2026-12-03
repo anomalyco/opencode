@@ -226,7 +226,7 @@ pub fn ghost_version(app: &App) -> u64 {
 }
 
 /// Maps plugin attachment string ids to `(owner_plugin, Pending.key)` and tracks same-turn
-/// queued attach/detach requests so chained Luau calls return accurate booleans while enforcing
+/// queued attach/detach requests so chained plugin calls return accurate booleans while enforcing
 /// strict plugin ownership isolation.
 #[derive(Default)]
 pub struct ComposerAttachmentStore {

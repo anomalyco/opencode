@@ -51,7 +51,7 @@ pub fn views(host: &dyn NarrowHost) -> Vec<NarrowView> {
 pub fn view_for_tab(host: &dyn NarrowHost, key: &str) -> Option<String> {
     let (plugin, _) = key.split_once(':')?;
     let views = views(host);
-    // A Luau panel's own tab shows its view; an instance tab (`<plugin>:<instance>`) its plugin's.
+    // A plugin panel's own tab shows its view; an instance tab (`<plugin>:<instance>`) its plugin's.
     let own = views.iter().find(|v| v.id == key);
     let same = || views.iter().find(|v| v.id == plugin || v.id.split_once(':').is_some_and(|(p, _)| p == plugin));
     own.or_else(same).map(|v| v.id.clone())

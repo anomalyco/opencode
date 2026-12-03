@@ -37,13 +37,13 @@
     "entry": {
       "type": "string",
       "description": "The window half's module, relative to the plugin folder.",
-      "pattern": "^[A-Za-z0-9_./-]+\\.luau$",
-      "default": "init.luau"
+      "pattern": "^[A-Za-z0-9_./-]+\\.js$",
+      "default": "init.js"
     },
     "app": {
       "type": "string",
-      "description": "The app half's module, such as \"app.luau\". Omit it for a plugin with no app half.",
-      "pattern": "^[A-Za-z0-9_./-]+\\.luau$"
+      "description": "The app half's module, such as \"app.js\". Omit it for a plugin with no app half.",
+      "pattern": "^[A-Za-z0-9_./-]+\\.js$"
     },
     "os": {
       "type": "array",
@@ -100,7 +100,7 @@
         "properties": {
           "name": {
             "type": "string",
-            "description": "The name passed to Store:Value or Store:SessionValue."
+            "description": "The name passed to Store.Value or Store.SessionValue."
           },
           "scope": {
             "type": "string",

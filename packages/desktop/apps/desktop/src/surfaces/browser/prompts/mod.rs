@@ -146,9 +146,9 @@ pub fn poll(s: &mut App, tx: &mut Tx, now: rune::time::Instant) -> (bool, Option
                 let msg = format!(
                     "[browser.dialog_interrupted] A JavaScript dialog opened in tab {tab} while the action was running. Answer or dismiss the dialog before continuing."
                 );
-                pending.done.complete(rune_luau::Data::Map(std::collections::BTreeMap::from([(
+                pending.done.complete(rune_psychoscript::Data::Map(std::collections::BTreeMap::from([(
                     "error".to_owned(),
-                    rune_luau::Data::String(msg),
+                    rune_psychoscript::Data::String(msg),
                 )])));
                 changed = true;
             }

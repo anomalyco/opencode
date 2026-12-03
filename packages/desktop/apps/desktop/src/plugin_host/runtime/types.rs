@@ -1,6 +1,6 @@
 //! `opencode-desktop --write-plugin-types <dir>`: writes what a plugin author's editor needs
-//! beside their plugins (`opencode.d.luau`, `types/*.luau`, `.luaurc`, `plugin.schema.json`,
-//! `opencode-selene.yml`), generated from the contract this app implements, and exits.
+//! beside their plugins (`opencode.d.ts`, `types/*.d.ts`, `tsconfig.json`, `plugin.schema.json`),
+//! generated from the contract this app implements, and exits.
 
 use std::path::Path;
 

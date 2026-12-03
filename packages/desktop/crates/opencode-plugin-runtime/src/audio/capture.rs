@@ -25,7 +25,7 @@ use rune::Waker;
 #[cfg(not(target_arch = "wasm32"))]
 use rune::time::Instant;
 #[cfg(not(target_arch = "wasm32"))]
-use rune_luau::{Completer, Data};
+use rune_psychoscript::{Completer, Data};
 
 #[cfg(not(target_arch = "wasm32"))]
 pub(super) use platform::{list_input_devices, start_platform_capture};

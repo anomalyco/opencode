@@ -1,27 +1,46 @@
-//! Luau plugins' commands (palette, keybinds, `/slash`, Settings › Shortcuts by their
+//! PsychoScript (JS) plugins' commands (palette, keybinds, `/slash`, Settings › Shortcuts by their
 //! `section`), menu items, link handlers, code block actions, MCP tools and app menu items, and
 //! running their functions in a task with the app in reach.
 
-use mlua::{Function, IntoLuaMulti};
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
+use std::rc::Rc;
+
 use opencode_kit::client_mcp::{McpCall, McpResult};
+use opencode_plugin_runtime::js::{
+    Data, HostCtx, JsError, JsFn, JsResult, Val, arg_opt_str, arg_u64, arg_val, json_to_data, map,
+};
 use rune::{KeyEvent, Keybind, Tx};
-use rune_luau::Data;
+use rune_psychoscript::Script;
 
 use super::cx;
 use crate::App;
 use crate::keymap::Section;
 use crate::plugin_host::icons::intern;
-use crate::plugin_host::services::{self, map};
+use crate::plugin_host::services;
 use crate::plugin_host::{app_half, dormant, panels, plugin};
 
-/// Runs `f(args)` of plugin `i` as a task, then carries out what it asked for.
-pub fn spawn(app: &mut App, i: usize, f: &Function, args: impl IntoLuaMulti, tx: &mut Tx) {
+/// Runs `f(...args)` of plugin `i` as a task, then carries out what it asked for.
+pub fn spawn(app: &mut App, i: usize, f: &JsFn, args: &[Data], tx: &mut Tx) {
     let Some(script) = app.plugins.list.get(i).and_then(|p| p.adopted_script()) else { return };
     cx::enter(app, || script.spawn_fn(f, args, Some(&mut *tx)).ok());
     super::requests::carry_out(app, tx);
 }
 
-/// One Luau command as the app lists it.
+fn data_truthy(d: &Data) -> bool {
+    match d {
+        Data::Nil | Data::Bool(false) | Data::Integer(0) => false,
+        Data::Number(n) => *n != 0.0 && !n.is_nan(),
+        Data::String(s) => !s.is_empty(),
+        _ => true,
+    }
+}
+
+fn eval_bool(script: &Script, f: &JsFn, args: &[Data], default: bool) -> bool {
+    script.eval_fn(f, args).map_or(default, |d| data_truthy(&d))
+}
+
+/// One plugin command as the app lists it.
 pub struct Cmd {
     pub id: &'static str,
     pub title: &'static str,
@@ -41,7 +60,7 @@ pub struct Cmd {
     pub enabled: bool,
 }
 
-/// Every Luau command, offered here or not.
+/// Every plugin command, offered here or not.
 pub fn all(app: &App) -> Vec<Cmd> {
     let listed: Vec<_> = app
         .plugins
@@ -71,9 +90,14 @@ pub fn all(app: &App) -> Vec<Cmd> {
 
 /// Command `key`'s flag `name` (`enabled`, `hidden`): its function's answer ([`cx::answer`]),
 /// else its value, else `default`.
-fn flag(app: &App, i: usize, key: &str, name: &str, f: Option<&Function>, value: Option<bool>, default: bool) -> bool {
+fn flag(app: &App, i: usize, key: &str, name: &str, f: Option<&JsFn>, value: Option<bool>, default: bool) -> bool {
     let (Some(f), Some(script)) = (f, app.plugins.list[i].adopted_script()) else { return value.unwrap_or(default) };
-    let answer = cx::answer(app, app.plugins.list[i].half.surface_version(Some(script)), format!("command:{key}:{name}"), || script.eval_fn::<bool>(f, ()).map_or(Data::Nil, Data::Bool));
+    if script.is_entered() {
+        return value.unwrap_or(default);
+    }
+    let answer = cx::answer(app, app.plugins.list[i].half.surface_version(Some(script)), format!("command:{key}:{name}"), || {
+        script.eval_fn(f, &[]).map_or(Data::Nil, |d| Data::Bool(data_truthy(&d)))
+    });
     match answer {
         Data::Bool(b) => b,
         _ => default,
@@ -97,8 +121,8 @@ pub fn offered(app: &App, c: &Cmd) -> bool {
     c.enabled && (!c.needs_session || app.active_session_id().is_some())
 }
 
-/// Runs Luau command `id` with `input`; false when there is none, it is off, or it declined
-/// (returned `false` before its first yield).
+/// Runs plugin command `id` with `input`; false when there is none, it is off, or it declined
+/// (synchronously returned `false`).
 pub fn run(app: &mut App, id: &str, input: Option<&str>, tx: &mut Tx) -> bool {
     crate::plugin_host::runtime::boot::adopt_later_kinds(app, &["Command"]);
     dormant::wake_owners(app, |c| c.commands.iter().any(|c| c.key == id));
@@ -109,15 +133,16 @@ pub fn run(app: &mut App, id: &str, input: Option<&str>, tx: &mut Tx) -> bool {
         return false;
     };
     let Some(script) = app.plugins.list[i].adopted_script() else { return false };
-    let Some(Ok(wrap)) = script.with_lua(|lua| wrapper(lua, "opencode.command", COMMAND)) else { return false };
+    let Some(Ok(wrap)) = script.with_ctx(command_wrapper) else { return false };
     struct RestoreDeclined(bool);
     impl Drop for RestoreDeclined {
-        fn drop(&mut self) {
-            DECLINED.set(self.0);
-        }
+        fn drop(&mut self) { DECLINED.set(self.0); }
     }
     let restore = RestoreDeclined(DECLINED.replace(false));
-    cx::enter(app, || script.spawn_fn(&wrap, (f, input.map(str::to_owned)), Some(&mut *tx)).ok());
+    let input_owned = input.map(str::to_owned);
+    cx::enter(app, || {
+        script.spawn_fn_with(&wrap, move |ctx| vec![f.val(ctx), input_owned.as_deref().map_or(Val::UNDEFINED, |s| ctx.new_str(s))], Some(&mut *tx)).ok()
+    });
     let declined = DECLINED.get();
     drop(restore);
     super::requests::carry_out(app, tx);
@@ -125,118 +150,164 @@ pub fn run(app: &mut App, id: &str, input: Option<&str>, tx: &mut Tx) -> bool {
 }
 
 thread_local! {
-    /// The command that just ran returned `false` before its first yield.
-    static DECLINED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// The command that just ran synchronously returned `false`.
+    static DECLINED: Cell<bool> = const { Cell::new(false) };
 }
 
-/// Runs a command and notes whether it declined: its answer before it first yields.
-const COMMAND: &str = r#"
-local declined = ...
-return function(f, input)
-    local answer = f(input)
-    if answer == false then
-        declined()
-    end
-end
-"#;
+#[derive(Clone)]
+struct CommandWrapper(JsFn);
 
-/// Runs an MCP tool's `call` and answers the call with what it returns or raises, whenever
-/// that is, recording the coroutine's target `sessionId` and original calling `callerId` in the VM
-/// registry while it runs.
-const TOOL: &str = r#"
-local finish, sessions, callers = ...
-return function(f, id, args, context, callerId)
-    local th = coroutine.running()
-    local target = if type(context) == "table" and type(context.sessionId) == "string" then context.sessionId else false
-    sessions[th] = target
-    callers[th] = if type(callerId) == "string" then callerId else target
-    local ok, value = pcall(f, args, context)
-    sessions[th] = nil
-    callers[th] = nil
-    finish(id, ok, value)
-end
-"#;
+#[derive(Clone)]
+struct ToolWrapper(JsFn);
+
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+struct ToolScopeEntry {
+    target: Option<String>,
+    caller: Option<String>,
+    deadline: rune::time::Instant,
+}
+
+#[derive(Default)]
+struct ToolScopeState {
+    active: Vec<u64>,
+    in_flight: HashMap<u64, ToolScopeEntry>,
+}
+
+#[derive(Clone, Default)]
+struct ToolScopes(Rc<RefCell<ToolScopeState>>);
+
+/// Runs a command and notes whether it synchronously returned `false`.
+const COMMAND_JS: &str = r#"return (function(declined) {
+  return function(f, input) {
+    const answer = f(input);
+    if (answer === false) declined();
+    return answer;
+  };
+});"#;
+
+/// Runs an MCP tool's `call` (sync or async Promise-returning) and answers the call with what it
+/// returns, resolves to, or throws/rejects with, tracking the active and in-flight session scopes.
+const TOOL_JS: &str = r#"return (function(enter, leaveSync, finish) {
+  return function(f, id, args, context, callerId) {
+    const target = (context && typeof context === "object" && typeof context.sessionId === "string") ? context.sessionId : null;
+    const caller = (typeof callerId === "string") ? callerId : target;
+    enter(id, target, caller);
+    let res;
+    try { res = f(args, context); } catch (err) { leaveSync(id); finish(id, false, err); return; }
+    leaveSync(id);
+    if (res && typeof res === "object" && typeof res.then === "function") {
+      res.then(function(val) { finish(id, true, val); }, function(err) { finish(id, false, err); });
+    } else {
+      finish(id, true, res);
+    }
+  };
+});"#;
 
 #[cfg(not(target_arch = "wasm32"))]
-fn read_tool_registry(lua: &mlua::Lua, key: &str) -> (Option<Option<String>>, Vec<String>) {
-    let Ok(Some(tbl)) = lua.named_registry_value::<Option<mlua::Table>>(key) else {
+fn read_tool_scope(ctx: &HostCtx<'_>, caller_field: bool) -> (Option<Option<String>>, Vec<String>) {
+    let Some(scopes) = ctx.get_user_data::<ToolScopes>() else {
         return (None, Vec::new());
     };
-    let current = match tbl.raw_get::<mlua::Value>(lua.current_thread()) {
-        Ok(mlua::Value::String(s)) => Some(Some(s.to_string_lossy())),
-        Ok(mlua::Value::Boolean(false)) => Some(None),
-        _ => None,
-    };
-    let in_flight = tbl
-        .pairs::<mlua::Value, mlua::Value>()
-        .flatten()
-        .filter_map(|(_, v)| match v {
-            mlua::Value::String(s) => Some(s.to_string_lossy()),
-            _ => None,
-        })
-        .collect();
+    let now = rune::time::Instant::now();
+    let mut state = scopes.0.borrow_mut();
+    state.in_flight.retain(|_, entry| entry.deadline > now);
+    let pick = |e: &ToolScopeEntry| if caller_field { e.caller.clone() } else { e.target.clone() };
+    let current = state.active.last().and_then(|id| state.in_flight.get(id)).map(pick);
+    let in_flight = state.in_flight.values().filter_map(pick).collect();
     (current, in_flight)
 }
 
-/// Target session scope for the running Luau coroutine: `(Some(sid), _)` inside an MCP tool call,
+/// Target session scope for the running JS execution: `(Some(sid), _)` inside an MCP tool call,
 /// else `(None, in_flight)` with any in-flight MCP tool target session IDs in this VM.
 #[cfg(not(target_arch = "wasm32"))]
-pub fn current_tool_scope(lua: &mlua::Lua) -> (Option<Option<String>>, Vec<String>) {
-    read_tool_registry(lua, "opencode.tool.sessions")
+pub fn current_tool_scope(ctx: &HostCtx<'_>) -> (Option<Option<String>>, Vec<String>) {
+    read_tool_scope(ctx, false)
 }
 
 /// Original calling MCP session ID (which may be a child subagent of the target tab) for the
-/// running Luau coroutine, used for per-session `experimental.browser` suppression checks.
+/// running JS execution, used for per-session `experimental.browser` suppression checks.
 #[cfg(not(target_arch = "wasm32"))]
-pub fn current_tool_caller(lua: &mlua::Lua) -> (Option<Option<String>>, Vec<String>) {
-    read_tool_registry(lua, "opencode.tool.callers")
+pub fn current_tool_caller(ctx: &HostCtx<'_>) -> (Option<Option<String>>, Vec<String>) {
+    read_tool_scope(ctx, true)
 }
 
-/// The VM's `source` wrapper, made once and kept under `name` in its registry.
-fn wrapper(lua: &mlua::Lua, name: &str, source: &str) -> mlua::Result<Function> {
-    if let Some(f) = lua.named_registry_value::<Option<Function>>(name)? {
-        return Ok(f);
+fn command_wrapper(ctx: &mut HostCtx<'_>) -> JsResult<JsFn> {
+    if let Some(w) = ctx.get_user_data::<CommandWrapper>() {
+        return Ok(w.0);
     }
-    let f: Function = if source == COMMAND {
-        let host = lua.create_function(|_, ()| {
-            DECLINED.set(true);
-            Ok(())
-        })?;
-        lua.load(source).set_name(format!("={name}")).call(host)?
-    } else {
-        let host = lua.create_function(|lua, (id, ok, value): (u64, bool, mlua::Value)| {
-            let Some((call, _)) = cx::with_app(|app| app.plugins.mcp_calls.borrow_mut().remove(&id)).flatten() else { return Ok(()) };
-            call.respond(tool_result(lua, ok, value));
-            Ok(())
-        })?;
-        let make_weak = || -> mlua::Result<mlua::Table> {
-            let tbl = lua.create_table()?;
-            let meta = lua.create_table()?;
-            meta.raw_set("__mode", "k")?;
-            tbl.set_metatable(Some(meta))?;
-            Ok(tbl)
+    let declined = ctx.new_local_fn("opencode.command.declined", |_, _| {
+        DECLINED.set(true);
+        Ok(Val::UNDEFINED)
+    });
+    let f_val = opencode_plugin_runtime::chunk::eval_call(ctx, "=opencode.command", COMMAND_JS, &[declined])?;
+    let f = JsFn::pin(ctx, f_val).ok_or_else(|| JsError::runtime("opencode.command: wrapper not callable"))?;
+    ctx.set_user_data(CommandWrapper(f.clone()));
+    Ok(f)
+}
+
+fn tool_wrapper(ctx: &mut HostCtx<'_>) -> JsResult<JsFn> {
+    if let Some(w) = ctx.get_user_data::<ToolWrapper>() {
+        return Ok(w.0);
+    }
+    let scopes = ctx.get_user_data::<ToolScopes>().unwrap_or_else(|| {
+        let s = ToolScopes::default();
+        ctx.set_user_data(s.clone());
+        s
+    });
+    let enter_scopes = scopes.clone();
+    let enter = ctx.new_local_fn("opencode.tool.enter", move |ctx, args| {
+        let id = arg_u64(args, 0).map_err(|e| e.to_val(ctx))?;
+        let target = arg_opt_str(ctx, args, 1).map_err(|e| e.to_val(ctx))?;
+        let caller = arg_opt_str(ctx, args, 2).map_err(|e| e.to_val(ctx))?;
+        let mut st = enter_scopes.0.borrow_mut();
+        st.in_flight.insert(id, ToolScopeEntry { target, caller, deadline: rune::time::Instant::now() + TOOL_TIMEOUT });
+        st.active.push(id);
+        Ok(Val::UNDEFINED)
+    });
+    let leave_scopes = scopes.clone();
+    let leave_sync = ctx.new_local_fn("opencode.tool.leaveSync", move |ctx, args| {
+        let id = arg_u64(args, 0).map_err(|e| e.to_val(ctx))?;
+        let mut st = leave_scopes.0.borrow_mut();
+        if let Some(pos) = st.active.iter().rposition(|&x| x == id) {
+            st.active.remove(pos);
+        }
+        Ok(Val::UNDEFINED)
+    });
+    let finish_scopes = scopes;
+    let finish = ctx.new_local_fn("opencode.tool.finish", move |ctx, args| {
+        let id = arg_u64(args, 0).map_err(|e| e.to_val(ctx))?;
+        let ok = args.get(1).as_bool().unwrap_or(false);
+        let value = arg_val(args, 2);
+        {
+            let mut st = finish_scopes.0.borrow_mut();
+            st.in_flight.remove(&id);
+            if let Some(pos) = st.active.iter().rposition(|&x| x == id) {
+                st.active.remove(pos);
+            }
+        }
+        let Some((call, _)) = cx::with_app(|app| app.plugins.mcp_calls.borrow_mut().remove(&id)).flatten() else {
+            return Ok(Val::UNDEFINED);
         };
-        let sessions = make_weak()?;
-        let callers = make_weak()?;
-        lua.set_named_registry_value("opencode.tool.sessions", &sessions)?;
-        lua.set_named_registry_value("opencode.tool.callers", &callers)?;
-        lua.load(source).set_name(format!("={name}")).call((host, sessions, callers))?
-    };
-    lua.set_named_registry_value(name, &f)?;
+        call.respond(tool_result(ctx, ok, value));
+        Ok(Val::UNDEFINED)
+    });
+    let f_val = opencode_plugin_runtime::chunk::eval_call(ctx, "=opencode.tool", TOOL_JS, &[enter, leave_sync, finish])?;
+    let f = JsFn::pin(ctx, f_val).ok_or_else(|| JsError::runtime("opencode.tool: wrapper not callable"))?;
+    ctx.set_user_data(ToolWrapper(f.clone()));
     Ok(f)
 }
 
 /// What a tool's task ended with, as an MCP result: its error, an `McpImage`, its text, or its
 /// value as JSON.
-fn tool_result(lua: &mlua::Lua, ok: bool, value: mlua::Value) -> McpResult {
-    use mlua::FromLua;
+fn tool_result(ctx: &mut HostCtx<'_>, ok: bool, value: Val) -> McpResult {
     if !ok {
-        return McpResult::error(value.to_string().unwrap_or_else(|_| "The tool failed".to_owned()));
+        let msg = if value.is_nullish() { "The tool failed".to_owned() } else { ctx.format_val(value) };
+        return McpResult::error(msg);
     }
-    if let mlua::Value::String(s) = &value {
-        return McpResult::text(s.to_string_lossy());
+    if value.is_str() {
+        return McpResult::text(ctx.to_string_lossy(value).unwrap_or_default());
     }
-    let data = Data::from_lua(value, lua).unwrap_or(Data::Nil);
+    let data = Data::from_val(ctx, value);
     if let (Some(text), Some(image), Some(mime)) = (data.get("text").as_str(), data.get("image").as_str(), data.get("mimeType").as_str()) {
         return McpResult::with_image(text, image, mime);
     }
@@ -288,7 +359,7 @@ fn effective_keybind(c: &Cmd) -> Option<&Keybind> {
     crate::keymap::overrides::command(c.id).or(c.keybind.as_ref())
 }
 
-/// A Luau command's keybind.
+/// A plugin command's keybind.
 pub fn key(app: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     let plain = !(ev.mods.cmd || ev.mods.ctrl || ev.mods.alt);
     if !plain {
@@ -344,7 +415,7 @@ pub fn panel_key(app: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
 
 pub type MenuItem = (&'static str, String, Option<String>, Option<String>, i64);
 
-/// Luau menu items of host menu `menu` (`session.panel`, `server.add`, `server.row`), as
+/// Plugin menu items of host menu `menu` (`session.panel`, `server.add`, `server.row`), as
 /// `(key, title, description, icon, order)`.
 pub fn menu_items(app: &App, menu: &str) -> Vec<MenuItem> {
     app.plugins
@@ -360,11 +431,12 @@ pub fn panel_menu_items(app: &App, i: usize, session: &str) -> Vec<crate::panels
     // A dormant plugin's item that answers `when` waits for it to start; the rest show from its record.
     let asleep = |key: &str| dormant::recorded_fn(app, &p.manifest.id, "menu_items", key, "when");
     let items: Vec<_> = p.half.contribs.borrow().menu_items.iter().filter(|c| c.spec.menu == opencode_plugin_spec::MenuName::SessionPanel && !asleep(c.key)).map(|c| (c.key, c.spec.clone(), c.f("when").cloned(), c.f("opened").cloned(), c.f("detail").cloned())).collect();
+    let session_arg = [Data::String(session.to_owned())];
     items
         .into_iter()
-        .filter(|(key, _, when, _, _)| when.as_ref().is_none_or(|f| panels::answer(app, i, &format!("when:{key}:{session}"), f, session.to_owned()) == Some(Data::Bool(true))))
+        .filter(|(key, _, when, _, _)| when.as_ref().is_none_or(|f| panels::answer(app, i, &format!("when:{key}:{session}"), f, &session_arg) == Some(Data::Bool(true))))
         .map(|(key, s, _, opened, detail)| {
-            let ask = |what: &str, f: &Function| panels::answer(app, i, &format!("{what}:{key}:{session}"), f, session.to_owned());
+            let ask = |what: &str, f: &JsFn| panels::answer(app, i, &format!("{what}:{key}:{session}"), f, &session_arg);
             let opened = opened.as_ref().and_then(|f| ask("opened", f));
             let detail = match detail.as_ref().and_then(|f| ask("detail", f)) {
                 Some(Data::String(d)) => Some(d),
@@ -396,20 +468,12 @@ fn message_ctx_data(session: &str, message_id: &str, role: &str, text: &str) -> 
     ])
 }
 
-/// Luau `session.message` menu items offered for `(session, message_id, role, text)`.
+/// Plugin `session.message` menu items offered for `(session, message_id, role, text)`.
 pub fn message_menu_items(app: &App, session: &str, message_id: &str, role: &str, text: &str) -> Vec<MessageMenuItem> {
-    let ctx = message_ctx_data(session, message_id, role, text);
+    let args = [Data::String(message_id.to_owned()), message_ctx_data(session, message_id, role, text)];
     let mut out = Vec::new();
     for (i, p) in app.plugins.listed() {
-        let entries: Vec<_> = p
-            .half
-            .contribs
-            .borrow()
-            .menu_items
-            .iter()
-            .filter(|c| c.spec.menu == opencode_plugin_spec::MenuName::SessionMessage)
-            .map(|c| (c.key, c.spec.clone(), c.f("when").cloned(), c.f("enabled").cloned()))
-            .collect();
+        let entries: Vec<_> = p.half.contribs.borrow().menu_items.iter().filter(|c| c.spec.menu == opencode_plugin_spec::MenuName::SessionMessage).map(|c| (c.key, c.spec.clone(), c.f("when").cloned(), c.f("enabled").cloned())).collect();
         if entries.is_empty() {
             continue;
         }
@@ -420,15 +484,12 @@ pub fn message_menu_items(app: &App, session: &str, message_id: &str, role: &str
         let Some(script) = app.plugins.list[i].adopted_script() else { continue };
         let plugin_id = app.plugins.list[i].manifest.id.as_str();
         for (key, spec, when, enabled_fn) in entries {
-            if let Some(f) = when {
-                let ok = cx::enter(app, || script.eval_fn::<bool>(&f, (message_id.to_owned(), ctx.clone())).unwrap_or(false));
-                if !ok {
-                    continue;
-                }
+            if let Some(f) = when
+                && !cx::enter(app, || eval_bool(script, &f, &args, false))
+            {
+                continue;
             }
-            let enabled = enabled_fn.map_or(true, |f| {
-                cx::enter(app, || script.eval_fn::<bool>(&f, (message_id.to_owned(), ctx.clone())).unwrap_or(true))
-            });
+            let enabled = enabled_fn.map_or(true, |f| cx::enter(app, || eval_bool(script, &f, &args, true)));
             let icon = spec.icon.as_deref().map(|name| crate::plugin_host::icons::resolve(plugin_id, name));
             out.push((spec.order.unwrap_or(0), MessageMenuItem { key, title: spec.title, icon, enabled }));
         }
@@ -437,24 +498,26 @@ pub fn message_menu_items(app: &App, session: &str, message_id: &str, role: &str
     out.into_iter().map(|(_, item)| item).collect()
 }
 
-/// Runs Luau `session.message` menu item `key` for `(session, message_id, role, text)`.
+/// Runs plugin `session.message` menu item `key` for `(session, message_id, role, text)`.
 pub fn run_message_menu_item(app: &mut App, key: &str, session: &str, message_id: &str, role: &str, text: &str, tx: &mut Tx) -> bool {
     dormant::wake_owners(app, |c| c.menu_items.iter().any(|c| c.key == key));
-    let found = app.plugins.running().find_map(|(i, p)| {
-        Some((i, p.half.contribs.borrow().menu_items.iter().find(|c| c.key == key)?.f("run")?.clone()))
-    });
+    let found = app.plugins.running().find_map(|(i, p)| Some((i, p.half.contribs.borrow().menu_items.iter().find(|c| c.key == key)?.f("run")?.clone())));
     let Some((i, f)) = found else { return false };
     let ctx = message_ctx_data(session, message_id, role, text);
-    spawn(app, i, &f, (message_id.to_owned(), ctx), tx);
+    spawn(app, i, &f, &[Data::String(message_id.to_owned()), ctx], tx);
     true
 }
 
-/// Runs Luau menu item `key` for `target`; false when it isn't one.
+/// Runs plugin menu item `key` for `target`; false when it isn't one.
 pub fn run_menu_item(app: &mut App, key: &str, target: &str, tx: &mut Tx) -> bool {
     dormant::wake_owners(app, |c| c.menu_items.iter().any(|c| c.key == key));
     let found = app.plugins.running().find_map(|(i, p)| Some((i, p.half.contribs.borrow().menu_items.iter().find(|c| c.key == key)?.f("run")?.clone())));
     let Some((i, f)) = found else { return false };
-    spawn(app, i, &f, (!target.is_empty()).then(|| target.to_owned()), tx);
+    if target.is_empty() {
+        spawn(app, i, &f, &[], tx);
+    } else {
+        spawn(app, i, &f, &[Data::String(target.to_owned())], tx);
+    }
     true
 }
 
@@ -463,27 +526,27 @@ pub fn hover_menu_item(app: &mut App, key: &str, target: &str, tx: &mut Tx) {
     dormant::wake_owners(app, |c| c.menu_items.iter().any(|c| c.key == key));
     let found = app.plugins.running().find_map(|(i, p)| Some((i, p.half.contribs.borrow().menu_items.iter().find(|c| c.key == key)?.f("hover")?.clone())));
     if let Some((i, f)) = found {
-        spawn(app, i, &f, target.to_owned(), tx);
+        spawn(app, i, &f, &[Data::String(target.to_owned())], tx);
     }
 }
 
-/// Opens `href` with the first Luau link handler whose `match` takes it, highest priority first.
+/// Opens `href` with the first plugin link handler whose `match` takes it, highest priority first.
 pub fn open_link(app: &mut App, href: &str, tx: &mut Tx) -> bool {
     // Every handler's `match` is asked: the dormant ones start first, and the ones a launch
     // without their record still has queued behind its first frame.
     crate::plugin_host::runtime::boot::adopt_later_kinds(app, &["LinkHandler"]);
     dormant::wake_owners(app, |c| !c.link_handlers.is_empty());
-    let mut handlers: Vec<(usize, i64, Function, Function)> = app
+    let mut handlers: Vec<(usize, i64, JsFn, JsFn)> = app
         .plugins
         .running()
         .flat_map(|(i, p)| p.half.contribs.borrow().link_handlers.iter().filter_map(|c| Some((i, c.spec.priority.unwrap_or(0), c.f("match")?.clone(), c.f("open")?.clone()))).collect::<Vec<_>>())
         .collect();
     handlers.sort_by_key(|h| -h.1);
-    let link = map([("href", Data::String(href.to_owned()))]);
+    let args = [map([("href", Data::String(href.to_owned()))])];
     for (i, _, matches, open) in handlers {
         let Some(script) = app.plugins.list[i].adopted_script() else { continue };
-        if cx::enter(app, || script.eval_fn::<bool>(&matches, link.clone())).unwrap_or(false) {
-            spawn(app, i, &open, link, tx);
+        if cx::enter(app, || eval_bool(script, &matches, &args, false)) {
+            spawn(app, i, &open, &args, tx);
             return true;
         }
     }
@@ -494,11 +557,11 @@ pub fn run_code_block_action(app: &mut App, key: &str, code: &str, language: &st
     dormant::wake_owners(app, |c| c.code_block_actions.iter().any(|c| c.key == key));
     let found = app.plugins.running().find_map(|(i, p)| Some((i, p.half.contribs.borrow().code_block_actions.iter().find(|c| c.key == key)?.f("run")?.clone())));
     if let Some((i, f)) = found {
-        spawn(app, i, &f, map([("code", Data::String(code.to_owned())), ("language", Data::String(language.to_owned()))]), tx);
+        spawn(app, i, &f, &[map([("code", Data::String(code.to_owned())), ("language", Data::String(language.to_owned()))])], tx);
     }
 }
 
-/// Luau MCP tools, window and app halves', as `(name, description, input schema)`.
+/// Plugin MCP tools, window and app halves', as `(name, description, input schema)`.
 pub fn mcp_tools(app: &App) -> Vec<(String, String, serde_json::Value)> {
     let window = app.plugins.listed().flat_map(|(_, p)| tools(&p.half.contribs.borrow()));
     let app_tools = app_half::each(|a| Some(tools(&a.half.contribs.borrow()))).into_iter().flatten();
@@ -510,28 +573,31 @@ fn tools(contribs: &plugin::Contribs) -> Vec<(String, String, serde_json::Value)
     contribs.mcp_tools.iter().map(|c| (c.spec.name.clone(), c.spec.description.clone(), serde_json::Value::Object(c.spec.input_schema.clone().into_iter().collect()))).collect()
 }
 
-/// Runs Luau MCP tool `call.name` for the call of session `session` (in `directory`) as a task,
-/// which answers the call when it returns (at once, or after the `...Async` calls it waits on),
-/// then carries out what it asked for. Hands the call back when no plugin has the tool.
+/// Runs plugin MCP tool `call.name` for the call of session `session` (in `directory`) as a task,
+/// which answers the call when it returns or resolves, then carries out what it asked for.
+/// Hands the call back when no plugin has the tool.
 pub fn mcp_call(app: &mut App, call: McpCall, session: &str, directory: &str, tx: &mut Tx) -> Option<McpCall> {
     dormant::wake_owners(app, |c| c.mcp_tools.iter().any(|t| t.spec.name == call.name));
     let found = app.plugins.running().find_map(|(i, p)| Some((i, p.half.contribs.borrow().mcp_tools.iter().find(|c| c.spec.name == call.name)?.f("call")?.clone())));
     let Some((i, f)) = found else { return Some(call) };
     let Some(script) = app.plugins.list[i].adopted_script() else { return Some(call) };
-    let wrap = match script.with_lua(|lua| wrapper(lua, "opencode.tool", TOOL)) {
+    let wrap = match script.with_ctx(tool_wrapper) {
         Some(Ok(w)) => w,
         _ => {
             call.respond(McpResult::error("The plugin isn't running"));
             return None;
         }
     };
-    let input = services::json_to_data(&call.arguments);
+    let input = json_to_data(&call.arguments);
     let caller = call.session_id.clone().filter(|s| !s.is_empty()).unwrap_or_else(|| session.to_owned());
     let context = map([("sessionId", Data::String(session.to_owned())), ("directory", Data::String(directory.to_owned()))]);
     let id = app.plugins.next_mcp_call.get() + 1;
     app.plugins.next_mcp_call.set(id);
     app.plugins.mcp_calls.borrow_mut().insert(id, (call, rune::time::Instant::now() + TOOL_TIMEOUT));
-    if let Err(e) = cx::enter(app, || script.spawn_fn(&wrap, (f, id, input, context, caller), Some(&mut *tx)))
+    let spawn_res = cx::enter(app, || {
+        script.spawn_fn_with(&wrap, move |ctx| vec![f.val(ctx), Val::num(id as f64), input.to_val(ctx), context.to_val(ctx), ctx.new_str(&caller)], Some(&mut *tx))
+    });
+    if let Err(e) = spawn_res
         && let Some((call, _)) = app.plugins.mcp_calls.borrow_mut().remove(&id)
     {
         call.respond(McpResult::error(e.message));
@@ -544,12 +610,11 @@ pub fn mcp_call(app: &mut App, call: McpCall, session: &str, directory: &str, tx
 thread_local! {
     /// Last evaluated dynamic `enabled` state per plugin menubar key (from `menubar_sig(app)`
     /// or `menubar_items_in(Some(app))`), so refreshes without an `&App` preserve dynamic state.
-    static MENUBAR_ENABLED_CACHE: std::cell::RefCell<std::collections::HashMap<&'static str, bool>> =
-        std::cell::RefCell::new(std::collections::HashMap::new());
+    static MENUBAR_ENABLED_CACHE: RefCell<HashMap<&'static str, bool>> = RefCell::new(HashMap::new());
 }
 
 /// Replaces the cached dynamic menubar `enabled` map after a full `menubar_sig(app)` sweep.
-pub(crate) fn replace_menubar_enabled_cache(entries: std::collections::HashMap<&'static str, bool>) {
+pub(crate) fn replace_menubar_enabled_cache(entries: HashMap<&'static str, bool>) {
     MENUBAR_ENABLED_CACHE.with_borrow_mut(|m| *m = entries);
 }
 
@@ -565,15 +630,15 @@ pub struct MenubarRow {
     pub bind: Option<String>,
 }
 
-/// Evaluates a running app-half menubar item's `enabled` boolean or `() -> boolean` predicate,
+/// Evaluates a running app-half menubar item's `enabled` boolean or `() => boolean` predicate,
 /// entering `cx::enter(app, ...)` when `app` is available so predicates can read host services,
 /// and falling back to the last cached value when `app` is `None`.
 pub(crate) fn eval_menubar_enabled(
     app: Option<&App>,
-    script: &rune_luau::Script,
+    script: &Script,
     key: &'static str,
     static_enabled: Option<bool>,
-    enabled_fn: Option<&Function>,
+    enabled_fn: Option<&JsFn>,
     updater_on: bool,
 ) -> bool {
     if key == "updater.check" {
@@ -581,46 +646,34 @@ pub(crate) fn eval_menubar_enabled(
     }
     if let Some(f) = enabled_fn {
         if let Some(a) = app {
-            let val = cx::enter(a, || script.eval_fn::<bool>(f, ()).unwrap_or(true));
-            MENUBAR_ENABLED_CACHE.with_borrow_mut(|m| {
-                m.insert(key, val);
-            });
+            let val = cx::enter(a, || eval_bool(script, f, &[], true));
+            MENUBAR_ENABLED_CACHE.with_borrow_mut(|m| { m.insert(key, val); });
             return val;
         }
         if let Some(cached) = MENUBAR_ENABLED_CACHE.with_borrow(|m| m.get(key).copied()) {
             return cached;
         }
-        return script.eval_fn::<bool>(f, ()).unwrap_or(true);
+        return eval_bool(script, f, &[], true);
     }
     static_enabled.unwrap_or(true)
 }
 
-/// App menu items Luau app halves add, evaluating dynamic `enabled` predicates on live halves
+/// App menu items plugin app halves add, evaluating dynamic `enabled` predicates on live halves
 /// inside `cx::enter(app, ...)` when `app` is available.
 pub fn menubar_items_in(app: Option<&App>) -> Vec<MenubarRow> {
     let updater_on = crate::updater::shared_enabled();
     let running = app_half::each(|a| {
-        let snapshot: Vec<_> = a
-            .half
-            .contribs
-            .borrow()
-            .menubar_items
-            .iter()
-            .map(|c| (c.key, c.spec.clone(), c.f("enabled").cloned()))
-            .collect();
+        let snapshot: Vec<_> = a.half.contribs.borrow().menubar_items.iter().map(|c| (c.key, c.spec.clone(), c.f("enabled").cloned())).collect();
         let rows = snapshot
             .into_iter()
-            .map(|(key, spec, enabled_fn)| {
-                let enabled = eval_menubar_enabled(app, &a.script, key, spec.enabled, enabled_fn.as_ref(), updater_on);
-                MenubarRow {
-                    key,
-                    menu: spec.menu.as_str().to_owned(),
-                    label: spec.label,
-                    order: spec.order.unwrap_or(0),
-                    enabled,
-                    after: spec.after,
-                    bind: spec.bind,
-                }
+            .map(|(key, spec, enabled_fn)| MenubarRow {
+                key,
+                menu: spec.menu.as_str().to_owned(),
+                label: spec.label,
+                order: spec.order.unwrap_or(0),
+                enabled: eval_menubar_enabled(app, &a.script, key, spec.enabled, enabled_fn.as_ref(), updater_on),
+                after: spec.after,
+                bind: spec.bind,
             })
             .collect::<Vec<_>>();
         Some(rows)
@@ -656,12 +709,11 @@ pub fn run_menubar(app: &mut App, key: &str, tx: &mut Tx) -> bool {
     dormant::wake_owners(app, |c| c.menubar_items.iter().any(|c| c.key == key));
     let updater_on = crate::updater::shared_enabled();
     let found = app_half::each(|a| {
-        let picked = {
+        let (item_key, static_enabled, enabled_fn, run_fn) = {
             let contribs = a.half.contribs.borrow();
             let item = contribs.menubar_items.iter().find(|c| c.key == key)?;
             (item.key, item.spec.enabled, item.f("enabled").cloned(), item.f("run")?.clone())
         };
-        let (item_key, static_enabled, enabled_fn, run_fn) = picked;
         if !eval_menubar_enabled(Some(app), &a.script, item_key, static_enabled, enabled_fn.as_ref(), updater_on) {
             return None;
         }
@@ -671,7 +723,7 @@ pub fn run_menubar(app: &mut App, key: &str, tx: &mut Tx) -> bool {
     .next();
     let Some((plugin_id, f)) = found else { return false };
     if let Some(target) = app_half::find(&plugin_id) {
-        cx::enter(app, || target.script.spawn_fn(&f, (), Some(&mut *tx)).ok());
+        cx::enter(app, || target.script.spawn_fn(&f, &[], Some(&mut *tx)).ok());
     }
     super::requests::carry_out(app, tx);
     true

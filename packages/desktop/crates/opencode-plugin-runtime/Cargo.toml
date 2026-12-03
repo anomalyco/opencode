@@ -1,16 +1,19 @@
 [package]
 name = "opencode-plugin-runtime"
 version = "0.0.1"
-description = "Reusable App-independent Luau plugin runtime primitives shared across OpenCode Rune hosts"
+description = "Reusable App-independent PsychoScript (JS) plugin runtime primitives shared across OpenCode Rune hosts"
 edition = "2024"
 license.workspace = true
 publish = false
+
+[features]
+default = []
+watch = ["rune-psychoscript/watch"]
 
 [dependencies]
 base64.workspace = true
 browser-policy = { path = "../browser-policy" }
 harness-log = { path = "../harness-log" }
-mlua.workspace = true
 opencode-i18n = { path = "../opencode-i18n" }
 opencode-kit = { path = "../opencode-kit" }
 opencode-platform = { path = "../opencode-platform" }
@@ -20,7 +23,7 @@ opencode-ui = { path = "../opencode-ui" }
 qrcode = { version = "0.14", default-features = false }
 rune.workspace = true
 rune-kit.workspace = true
-rune-luau = { workspace = true, features = ["serde"] }
+rune-psychoscript = { workspace = true, features = ["serde"] }
 rune-theme-opencode.workspace = true
 serde = { version = "1", features = ["derive"] }
 serde_json.workspace = true

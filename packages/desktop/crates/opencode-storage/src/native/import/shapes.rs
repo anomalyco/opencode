@@ -341,7 +341,7 @@ pub fn terminal_key(server: &str, dir: &str) -> String {
     format!("workspace:{server}:{}", base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(dir))
 }
 
-/// `plugins-state/<id>.json`: each Luau store value (JSON text) its own row in `plugin.<id>`.
+/// `plugins-state/<id>.json`: each plugin store value (JSON text) its own row in `plugin.<id>`.
 fn plugin_store(path: &Path) -> Option<Source> {
     let raw = std::fs::read_to_string(path).ok()?;
     let value: Value = serde_json::from_str(&raw).ok()?;

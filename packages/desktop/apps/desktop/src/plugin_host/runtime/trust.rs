@@ -27,7 +27,7 @@ pub fn dialog(s: &App, p: &Pal, cx: &rune::Cx<App>) -> Vec<El> {
         b.child(text(label.to_owned()).font(UI_MED).color(ink))
     };
     let mut card = col()
-        .key("luau-trust-card")
+        .key("plugin-trust-card")
         .padding(20.0)
         .gap(6.0)
         .radius(12.0)
@@ -47,18 +47,18 @@ pub fn dialog(s: &App, p: &Pal, cx: &rune::Cx<App>) -> Vec<El> {
         .modal_tx(false, move |s: &mut App, tx: &mut Tx| answer(s, &esc, TrustEvent::Later, tx))
         .child(
             row()
-                .key("luau-trust-footer")
+                .key("plugin-trust-footer")
                 .gap(8.0)
                 .mt(14.0)
                 .child(spacer())
-                .child(button("luau-trust-later", "Not now", p.text, None).on_press_tx(move |s: &mut App, tx: &mut Tx| answer(s, &later, TrustEvent::Later, tx)))
-                .child(button("luau-trust-enable", "Enable", p.on_fill, Some(p.bg_accent)).on_press_tx(move |s: &mut App, tx: &mut Tx| answer(s, &ok, TrustEvent::Accept, tx))),
+                .child(button("plugin-trust-later", "Not now", p.text, None).on_press_tx(move |s: &mut App, tx: &mut Tx| answer(s, &later, TrustEvent::Later, tx)))
+                .child(button("plugin-trust-enable", "Enable", p.on_fill, Some(p.bg_accent)).on_press_tx(move |s: &mut App, tx: &mut Tx| answer(s, &ok, TrustEvent::Accept, tx))),
         );
     // No Desktop counterpart: a confirmation, so the normal size.
     let card = crate::widgets::sized(card, crate::widgets::DialogSize::Normal, crate::widgets::Fit::Content, crate::widgets::dialog_window(cx, *s.zoom));
     vec![
-        el().key("luau-trust-scrim").absolute(0.0, 0.0).w_full().h_full().fill(p.dim),
-        el().key("luau-trust-modal").absolute(0.0, 0.0).w_full().h_full().center().child(card).raise(),
+        el().key("plugin-trust-scrim").absolute(0.0, 0.0).w_full().h_full().fill(p.dim),
+        el().key("plugin-trust-modal").absolute(0.0, 0.0).w_full().h_full().center().child(card).raise(),
     ]
 }
 

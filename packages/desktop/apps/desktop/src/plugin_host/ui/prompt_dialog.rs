@@ -13,7 +13,7 @@ use opencode_ui::palette::{Elevate as _, Pal, kit};
 use opencode_ui::widgets::{BODY, Fit, button, dialog_window, sized_modal};
 use rune::{Cx, El, Key, KeyEvent, TextEdit, TextStyle, Tx, col, el, row, spacer, text};
 use rune_kit::{ButtonVariant, TextInput};
-use rune_luau::{Completer, Data};
+use rune_psychoscript::{Completer, Data};
 
 use crate::App;
 

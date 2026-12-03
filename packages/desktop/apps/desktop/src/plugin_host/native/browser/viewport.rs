@@ -1,8 +1,9 @@
 //! Native portion of the device preview (`#63819`, `viewport-layout.ts`, `viewport-handles.tsx`,
 //! `bar.css:172-282`). CEF receives the displayed surface's actual window-point bounds; the
 //! requested CSS dimensions travel separately in the protocol (`HostMsg::Emulate`).
-use super::{App, Dep, El, Lua, NodeArgs, Table, col, cx, id_of, later, p as pal_of, scope, with_app};
+use super::{App, Dep, El, NodeArgs, col, cx, later, p as pal_of, scope, with_app};
 use browser_pane::device::{Device, Profile};
+use opencode_plugin_runtime::js::{HostCtx, JsError, JsResult, Val, arg_val, method, record};
 use opencode_ui::focus::FocusExt as _;
 use opencode_ui::palette::Elevate as _;
 use rune::{Cursor, Drag, Phase, Tx, el};
@@ -10,93 +11,114 @@ use rune::{Cursor, Drag, Phase, Tx, el};
 /// Grip gutter around the fixed viewport frame (`--viewport-grip: 14px`).
 const GRIP: f32 = 14.0;
 
-pub(super) fn methods(lua: &Lua, m: &Table) -> mlua::Result<()> {
-    m.raw_set(
-        "Viewport",
-        lua.create_function(|lua, this: Table| {
-            cx::read(Dep::Browser);
-            let id = id_of(&this)?;
-            let scope = scope::TabScope::capture(lua);
-            with_app("BrowserTab:Viewport", |app| {
-                scope.check_tab(app, id, false).map_err(mlua::Error::runtime)?;
-                let Some(d) = app.workspace_panes.browser.host.tab(id).and_then(|t| t.device.as_ref()) else {
-                    return Ok(None);
-                };
-                let value = lua.create_table()?;
-                value.set("width", d.width)?;
-                value.set("height", d.height)?;
-                value.set("scale", d.scale)?;
-                value.set("preset", d.preset.as_deref())?;
-                value.set(
-                    "profile",
-                    match d.profile {
-                        Profile::Phone => "phone",
-                        Profile::Tablet => "tablet",
-                        Profile::WindowsTablet => "windows_tablet",
-                        Profile::Desktop => "desktop",
-                    },
-                )?;
-                Ok(Some(value))
-            })
-        })?,
-    )?;
-    m.raw_set(
-        "SetViewport",
-        lua.create_function(|lua, (this, viewport): (Table, Option<Table>)| {
-            // The channels the browser plugin offers the device toolbar in (`App.Channel` local or
-            // dev, which an unnamed channel such as a PR build's maps to).
-            if !matches!(
-                crate::plugin_host::services::app::channel(),
-                opencode_plugin_spec::Channel::Local | opencode_plugin_spec::Channel::Dev
-            ) {
-                return Err(mlua::Error::runtime(
-                    "device previews require a development build",
-                ));
+pub(super) fn methods(ctx: &mut HostCtx<'_>, obj: Val, id: u64) -> JsResult<()> {
+    method(ctx, obj, "Viewport", move |ctx, _| {
+        cx::read(Dep::Browser);
+        let scope = scope::TabScope::capture(ctx);
+        let device = with_app("BrowserTab.Viewport", |app| {
+            scope.check_tab(app, id, false).map_err(JsError::runtime)?;
+            Ok(app.workspace_panes.browser.host.tab(id).and_then(|t| t.device.clone()))
+        })?;
+        let Some(d) = device else {
+            return Ok(Val::NULL);
+        };
+        Ok(record(ctx, 5, |o| {
+            o.int("width", i64::from(d.width));
+            o.int("height", i64::from(d.height));
+            if let Some(scale) = d.scale {
+                o.num("scale", f64::from(scale));
             }
-            let device = viewport.map(decode).transpose()?;
-            later(lua, &this, "BrowserTab:SetViewport", move |s, id, _| {
-                if device.is_none()
-                    || s.workspace_panes.browser
-                        .host
-                        .tab(id)
-                        .is_some_and(|t| (t.zoom - 1.0).abs() < 0.001)
-                {
-                    s.workspace_panes.browser.host.set_device(id, device);
-                    if s.workspace_panes.browser.host.tab(id).is_some_and(|t| t.residency().is_hibernated()) {
-                        s.wake_browser_tab(id, s.active_browser_tab_id() == Some(id));
-                    }
+            o.opt_str("preset", d.preset.as_deref());
+            o.str(
+                "profile",
+                match d.profile {
+                    Profile::Phone => "phone",
+                    Profile::Tablet => "tablet",
+                    Profile::WindowsTablet => "windows_tablet",
+                    Profile::Desktop => "desktop",
+                },
+            );
+        }))
+    });
+    method(ctx, obj, "SetViewport", move |ctx, args| {
+        // The channels the browser plugin offers the device toolbar in (`App.Channel` local or
+        // dev, which an unnamed channel such as a PR build's maps to).
+        if !matches!(
+            crate::plugin_host::services::app::channel(),
+            opencode_plugin_spec::Channel::Local | opencode_plugin_spec::Channel::Dev
+        ) {
+            return Err(JsError::runtime("device previews require a development build"));
+        }
+        let raw = arg_val(args, 0);
+        let device = if raw.is_nullish() { None } else { Some(decode(ctx, raw)?) };
+        later(ctx, id, "BrowserTab:SetViewport", move |s, id, _| {
+            if device.is_none()
+                || s.workspace_panes
+                    .browser
+                    .host
+                    .tab(id)
+                    .is_some_and(|t| (t.zoom - 1.0).abs() < 0.001)
+            {
+                s.workspace_panes.browser.host.set_device(id, device);
+                if s.workspace_panes.browser.host.tab(id).is_some_and(|t| t.residency().is_hibernated()) {
+                    s.wake_browser_tab(id, s.active_browser_tab_id() == Some(id));
                 }
-            })
-        })?,
-    )
+            }
+        })?;
+        Ok(Val::UNDEFINED)
+    });
+    Ok(())
 }
 
-fn decode(t: Table) -> mlua::Result<Device> {
-    let dimension = |axis| -> mlua::Result<u16> {
-        let n: f64 = t.get(axis)?;
+fn decode(ctx: &mut HostCtx<'_>, obj: Val) -> JsResult<Device> {
+    if !ctx.is_object(obj) {
+        return Err(JsError::type_error("viewport must be an object"));
+    }
+    let get = |ctx: &mut HostCtx<'_>, name: &str| -> Val {
+        let k = ctx.key(name);
+        ctx.obj_get(obj, k).unwrap_or(Val::UNDEFINED)
+    };
+    let dimension = |ctx: &mut HostCtx<'_>, axis: &str| -> JsResult<u16> {
+        let n = get(ctx, axis)
+            .as_f64()
+            .ok_or_else(|| JsError::runtime("invalid viewport dimension"))?;
         if !(1.0..=4096.0).contains(&n) || n.fract() != 0.0 {
-            return Err(mlua::Error::runtime("invalid viewport dimension"));
+            return Err(JsError::runtime("invalid viewport dimension"));
         }
         Ok(n as u16)
     };
-    let profile = match t.get::<String>("profile")?.as_str() {
+    let width = dimension(ctx, "width")?;
+    let height = dimension(ctx, "height")?;
+    let prof_val = get(ctx, "profile");
+    let prof_str = ctx
+        .to_string_lossy(prof_val)
+        .ok_or_else(|| JsError::runtime("invalid device profile"))?;
+    let profile = match prof_str.as_str() {
         "phone" => Profile::Phone,
         "tablet" => Profile::Tablet,
         "windows_tablet" => Profile::WindowsTablet,
         "desktop" => Profile::Desktop,
-        _ => return Err(mlua::Error::runtime("invalid device profile")),
+        _ => return Err(JsError::runtime("invalid device profile")),
     };
-    let scale = t.get::<Option<f32>>("scale")?;
-    if scale.is_some_and(|s| ![0.5, 0.75, 1.0, 1.25, 1.5, 2.0].contains(&s)) {
-        return Err(mlua::Error::runtime("invalid preview scale"));
-    }
-    Ok(Device {
-        width: dimension("width")?,
-        height: dimension("height")?,
-        scale,
-        profile,
-        preset: t.get("preset")?,
-    })
+    let scale_val = get(ctx, "scale");
+    let scale = if scale_val.is_nullish() {
+        None
+    } else {
+        let s = scale_val
+            .as_f64()
+            .ok_or_else(|| JsError::runtime("invalid preview scale"))? as f32;
+        if ![0.5, 0.75, 1.0, 1.25, 1.5, 2.0].contains(&s) {
+            return Err(JsError::runtime("invalid preview scale"));
+        }
+        Some(s)
+    };
+    let preset_val = get(ctx, "preset");
+    let preset = if preset_val.is_nullish() {
+        None
+    } else {
+        ctx.to_string_lossy(preset_val)
+    };
+    Ok(Device { width, height, scale, profile, preset })
 }
 
 #[derive(Clone, Copy)]

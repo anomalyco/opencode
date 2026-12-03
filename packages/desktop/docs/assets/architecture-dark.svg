@@ -35,7 +35,7 @@
     <text x="48" y="57" font-family="'IBM Plex Mono', 'SF Mono', ui-monospace, Menlo, Consolas, monospace" font-size="14" font-weight="600" fill="#eeeeee">plugins/*</text>
     <text x="140" y="57" font-family="'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" fill="#808080">Tier 1 · Default lane</text>
     <text x="582" y="57" text-anchor="end" font-family="'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12" fill="#aeaeae">0 ms hot reload</text>
-    <text x="48" y="80" font-family="'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12.5" fill="#aeaeae">--!strict Luau plugins targeting opencode-plugin-spec (contract.json).</text>
+    <text x="48" y="80" font-family="'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12.5" fill="#aeaeae">Psychoscript JS plugins targeting opencode-plugin-spec (contract.json).</text>
     <text x="48" y="99" font-family="'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12" fill="#808080">Panels, dialogs, commands, slash actions, and server sources without touching Rust.</text>
   </g>
 

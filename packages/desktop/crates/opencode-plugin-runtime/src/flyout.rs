@@ -5,7 +5,7 @@
 //! step to the list's near edge): then the row under it takes over only once the pointer rests
 //! there for [`AIM_TIMEOUT`].
 
-use rune_luau::Data;
+use rune_psychoscript::Data;
 
 /// How long a pointer may rest inside the safe triangle before the row under it takes over
 /// (`AIM_TIMEOUT_MS`).

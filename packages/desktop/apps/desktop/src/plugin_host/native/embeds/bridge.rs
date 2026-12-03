@@ -9,13 +9,16 @@ use std::time::Duration;
 
 #[cfg(not(target_arch = "wasm32"))]
 use base64::Engine as _;
-use mlua::{Lua, MultiValue, Value};
+#[cfg(not(target_arch = "wasm32"))]
+use opencode_plugin_runtime::js::json_to_data;
+use opencode_plugin_runtime::js::{
+    Completer, Data, HostCtx, JsResult, Val, arg_i64, arg_str,
+};
 use opencode_plugin_spec::ColorSpec;
 #[cfg(not(target_arch = "wasm32"))]
 use rune::time::Instant;
 #[cfg(not(target_arch = "wasm32"))]
 use rune::Tx;
-use rune_luau::{Completer, Data};
 
 #[cfg(not(target_arch = "wasm32"))]
 use super::EVAL_TIMEOUT;
@@ -26,7 +29,7 @@ use super::poll::active_mounted_tab_ids;
 #[cfg(not(target_arch = "wasm32"))]
 use super::{caller_identity, defer_to_owner};
 #[cfg(not(target_arch = "wasm32"))]
-use crate::plugin_host::services::{json_to_data, with_app};
+use crate::plugin_host::services::with_app;
 use crate::App;
 
 /// Maximum CSS bytes for a single `InsertCss` or `opts.css` stylesheet (256 KiB).
@@ -283,12 +286,66 @@ pub fn decode_drained_messages(reply: Result<serde_json::Value, serde_json::Valu
     out
 }
 
+const EMBED_MESSAGE_PROXY_JS: &str = r#"
+return (function(sig, delta) {
+  return {
+    Connect(fn) {
+      const conn = sig.Connect(fn);
+      delta(1);
+      let alive = true;
+      return {
+        get Connected() { return alive && conn.Connected; },
+        Disconnect() {
+          if (alive) {
+            alive = false;
+            delta(-1);
+            conn.Disconnect();
+          }
+        },
+      };
+    },
+    Once(fn) {
+      let alive = true;
+      const conn = sig.Once(function(...args) {
+        if (alive) {
+          alive = false;
+          delta(-1);
+        }
+        return fn(...args);
+      });
+      delta(1);
+      return {
+        get Connected() { return alive && conn.Connected; },
+        Disconnect() {
+          if (alive) {
+            alive = false;
+            delta(-1);
+            conn.Disconnect();
+          }
+        },
+      };
+    },
+    Wait() {
+      delta(1);
+      return sig.Wait().then(
+        function(v) { delta(-1); return v; },
+        function(e) { delta(-1); throw e; }
+      );
+    },
+  };
+});
+"#;
+
 /// Builds the tracked `Embeds.Message` signal proxy so the host polls the JS bridge ONLY
 /// while at least one listener is actively connected to this VM's `Embeds.Message` signal.
-pub fn build_message_signal(lua: &Lua, vmx: &std::rc::Rc<crate::plugin_host::vm::Vmx>) -> mlua::Result<Value> {
+pub fn build_message_signal(
+    ctx: &mut HostCtx<'_>,
+    vmx: &std::rc::Rc<crate::plugin_host::vm::Vmx>,
+) -> JsResult<Val> {
     let p_track = vmx.half.id.clone();
     let vm_track = vmx.vm.clone();
-    let on_msg_delta = lua.create_function(move |_, delta: i64| {
+    let on_msg_delta = ctx.new_local_fn("Embeds.Message.delta", move |ctx, args| {
+        let delta = arg_i64(args, 0).map_err(|e| e.to_val(ctx))?;
         let vm = vm_track.get();
         if vm != 0 {
             crate::plugin_host::cx::with_app(|app| {
@@ -306,57 +363,15 @@ pub fn build_message_signal(lua: &Lua, vmx: &std::rc::Rc<crate::plugin_host::vm:
                 }
             });
         }
-        Ok(())
-    })?;
-    let raw_msg_sig = crate::plugin_host::services::signal(lua, vmx, "Embeds.Message")?;
-    opencode_plugin_runtime::chunk::load(
-        lua,
-        "local sig, delta = ...
-        local proxy = {}
-        function proxy:Connect(fn)
-            local conn = sig:Connect(fn)
-            delta(1)
-            local alive = true
-            return {
-                Disconnect = function()
-                    if alive then
-                        alive = false
-                        delta(-1)
-                        conn:Disconnect()
-                    end
-                end,
-            }
-        end
-        function proxy:Once(fn)
-            local alive = true
-            local conn = sig:Once(function(...)
-                if alive then
-                    alive = false
-                    delta(-1)
-                end
-                fn(...)
-            end)
-            delta(1)
-            return {
-                Disconnect = function()
-                    if alive then
-                        alive = false
-                        delta(-1)
-                        conn:Disconnect()
-                    end
-                end,
-            }
-        end
-        function proxy:Wait()
-            delta(1)
-            local a, b = sig:Wait()
-            delta(-1)
-            return a, b
-        end
-        return proxy",
+        Ok(Val::UNDEFINED)
+    });
+    let raw_msg_sig = crate::plugin_host::services::signal(ctx, vmx, "Embeds.Message")?;
+    opencode_plugin_runtime::chunk::eval_call(
+        ctx,
+        "=Embeds.Message",
+        EMBED_MESSAGE_PROXY_JS,
+        &[raw_msg_sig, on_msg_delta],
     )
-    .set_name("=Embeds.Message")
-    .call((raw_msg_sig, on_msg_delta))
 }
 
 /// Drains all inbound `Embeds.Message` payloads queued for delivery to plugin VMs.
@@ -364,9 +379,9 @@ pub fn take_messages(app: &mut App) -> Vec<(std::rc::Rc<str>, Option<u64>, Strin
     std::mem::take(&mut app.kernel.slots.get_mut(&super::machine::EMBEDS).inbound_messages)
 }
 
-/// Async handler for `Embeds:CaptureAsync(id) -> ImageId?`.
-pub fn capture_async(lua: &Lua, a: MultiValue, done: Completer) -> mlua::Result<()> {
-    let (embed_id,): (String,) = mlua::FromLuaMulti::from_lua_multi(a, lua)?;
+/// Async handler for `Embeds.CaptureAsync(id) -> ImageId?`.
+pub fn capture_async(ctx: &mut HostCtx<'_>, args: &[Val], done: Completer) -> JsResult<()> {
+    let embed_id = arg_str(ctx, args, 0)?;
     #[cfg(target_arch = "wasm32")]
     {
         let _ = embed_id;
@@ -375,8 +390,8 @@ pub fn capture_async(lua: &Lua, a: MultiValue, done: Completer) -> mlua::Result<
     }
     #[cfg(not(target_arch = "wasm32"))]
     {
-        let (plugin_id, vm_id) = caller_identity(lua)?;
-        with_app("Embeds:CaptureAsync", |app| {
+        let (plugin_id, vm_id) = caller_identity(ctx)?;
+        with_app("Embeds.CaptureAsync", |app| {
             defer_to_owner(app, move |s: &mut App, _: &mut Tx| {
                 let tab_id = {
                     let embeds = s.kernel.slots.get(&EMBEDS);

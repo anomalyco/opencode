@@ -11,7 +11,7 @@ use opencode_ui::palette::{Pal, kit, pal, token};
 use opencode_ui::{keymap, odometer, widgets};
 use rune::{Chord, Color, Direction, El, Icon, Shadow, Spring, TextStyle, col, el, icon as rune_icon, row, text};
 use rune_kit::{ButtonVariant, Loader};
-use rune_luau::{Data, HostNode, NodeArgs};
+use rune_psychoscript::{Data, HostNode, NodeArgs};
 
 use crate::icons;
 
@@ -119,7 +119,7 @@ pub fn dir(a: &NodeArgs) -> Option<Direction> {
 
 /// A layout container whose border takes room in layout (`El::border_layout`), snapped to whole
 /// device pixels at every scale the way CSS `box-sizing: border-box` does. Standard `UiBoxProps`
-/// apply automatically via `rune-luau`'s host-node prop pass.
+/// apply automatically via `rune-psychoscript`'s host-node prop pass.
 fn frame<S: 'static>(a: &mut NodeArgs) -> Result<El, String> {
     let mut out = match a.string("direction") {
         Some("row") => row(),
@@ -165,7 +165,7 @@ fn frame<S: 'static>(a: &mut NodeArgs) -> Result<El, String> {
 }
 
 /// `ui.listbox` (contract 1.12): a [`frame`] with `role("listbox")` set directly in Rust so
-/// `rune-luau`'s prop parser never rejects the role (`site-chooser.tsx:570`).
+/// `rune-psychoscript`'s prop parser never rejects the role (`site-chooser.tsx:570`).
 fn listbox<S: 'static>(a: &mut NodeArgs) -> Result<El, String> {
     Ok(frame::<S>(a)?.role("listbox"))
 }
@@ -252,7 +252,7 @@ fn metric(a: &mut NodeArgs) -> Result<El, String> {
         return Ok(text(words).font(font).color(color));
     }
     let key = a.string("key").unwrap_or("metric").to_owned();
-    Ok(odometer::odometer_end(format!("luau:{key}"), words, value, font, color))
+    Ok(odometer::odometer_end(format!("js:{key}"), words, value, font, color))
 }
 
 fn keybind(a: &mut NodeArgs, catalog_chord: fn(&str) -> Option<Chord>) -> Result<El, String> {
@@ -658,8 +658,8 @@ fn ring_icons(view: f32, stroke: f32, percent: u32) -> (u32, Option<u32>) {
             Some(format!(r#"<path d="M{c} {top}A{r} {r} 0 {large} 1 {x:.3} {y:.3}" stroke="currentColor" stroke-width="{stroke}"/>"#, top = c - r, large = u8::from(percent > 50)))
         }
     };
-    let track = icons::intern_icon("luau", &format!("ring-track-{view}-{stroke}"), &circle, view);
-    let arc = arc.map(|a| icons::intern_icon("luau", &format!("ring-arc-{view}-{stroke}-{percent}"), &a, view));
+    let track = icons::intern_icon("js", &format!("ring-track-{view}-{stroke}"), &circle, view);
+    let arc = arc.map(|a| icons::intern_icon("js", &format!("ring-arc-{view}-{stroke}-{percent}"), &a, view));
     RINGS.with_borrow_mut(|r| r.insert(key, (track, arc)));
     (track, arc)
 }

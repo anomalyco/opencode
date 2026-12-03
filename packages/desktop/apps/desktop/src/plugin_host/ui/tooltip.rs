@@ -12,7 +12,7 @@ use std::hash::{Hash, Hasher};
 use std::rc::Rc;
 
 use rune::{Align, El, Side, Spring, Tracked, Transition, Tx, col, el};
-use rune_luau::NodeArgs;
+use rune_psychoscript::NodeArgs;
 use session_view::palette::Elevate as _;
 
 use crate::App;

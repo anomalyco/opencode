@@ -471,7 +471,7 @@ pub struct SavedKeyboardFocus {
 /// saved keyboard focus snapshot only while active.
 ///
 /// Not re-entrant: every caller (`surfaces/browser/mod.rs`, `terminal-surface/src/ops.rs`)
-/// runs a synchronous non-re-entrant tab open inside [`keeping_keyboard`], and Luau `onFocus`
+/// runs a synchronous non-re-entrant tab open inside [`keeping_keyboard`], and plugin `onFocus`
 /// hooks only queue deferred work for the next poll.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum BackgroundOpen {

@@ -7,7 +7,7 @@ use super::super::sig;
 pub enum RustField {
     /// Plain data, with its Rust type.
     Data(String),
-    /// A Luau function the host keeps as a reference.
+    /// A JavaScript callback function the host keeps as a reference.
     Callback,
     /// A plain value or a function that returns one (`boolean | (() -> boolean)`): the value
     /// decodes as data, and the host keeps the function as a reference and calls it instead.

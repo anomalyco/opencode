@@ -1,0 +1,509 @@
+// The SSH plugin's app half (Desktop's `main.ts`, `controller.ts`, `bootstrap.ts`): once per
+// process. It owns the connections' machine (`machine.js`) and runs its effects: a connect
+// parses the target, opens a sign-in listener (`Askpass`), resolves where `ssh` goes
+// (`ssh -G`), finds or installs and starts the host's OpenCode service and reads its
+// registration, forwards a free local port to it through an `ssh -L` tunnel, and waits for
+// `/api/info` to answer. Every step is a process the host supervises; a stop kills them and
+// closes the listener. Windows reach it through the `ssh` contract.
+
+const plugin = require("@opencode/plugin");
+const machine = require("./machine");
+const command = require("./command");
+const decode = require("./decode");
+
+// How long a started service has to answer, from the tunnel's start or the last prompt.
+const READY_SECONDS = 30;
+const RESULTS_KEPT = 64;
+
+module.exports = plugin.defineApp((ctx) => {
+    const Process = ctx.GetService("Process");
+    const Http = ctx.GetService("Http");
+    const Store = ctx.GetService("Store");
+    const Contracts = ctx.GetService("Contracts");
+    const Console = ctx.GetService("Console");
+    const System = ctx.GetService("System");
+    const Server = ctx.GetService("Server");
+    const App = ctx.GetService("App");
+    const I18n = ctx.GetService("I18n");
+    const Askpass = ctx.GetService("Askpass");
+
+    const program = App.Platform === "windows" ? "ssh.exe" : "ssh";
+
+    // The saved hosts (`servers`); earlier versions saved them as JSON text.
+    const saved = Store.Value("servers", []);
+    function readSaved() {
+        let value = saved.Get();
+        if (typeof value === "string") {
+            value = decode(value);
+        }
+        const out = [];
+        if (Array.isArray(value)) {
+            for (const c of value) {
+                if (c !== null && typeof c === "object" && typeof c.id === "string" && typeof c.target === "string") {
+                    out.push({ id: c.id, target: c.target, name: typeof c.name === "string" ? c.name : "" });
+                }
+            }
+        }
+        return out;
+    }
+
+    const state = machine.create(readSaved());
+    const conns = {};
+    const retries = {};
+    const results = {};
+    const order = [];
+    let calls = 0;
+    let revision = 0;
+    const source = ctx.AddServerSource({ id: "ssh", title: I18n.T("label"), order: 2 });
+    let provided = null;
+
+    function publish() {
+        const servers = machine.published(state);
+        const entries = [];
+        for (const item of servers) {
+            if (item.saved) {
+                const stage = item.stage;
+                const entry = {
+                    id: item.config.id,
+                    name: command.name(item.config),
+                    label: I18n.T("label"),
+                    state:
+                        stage === "connecting"
+                            ? "starting"
+                            : stage === "authentication"
+                              ? "auth"
+                              : stage === "ready" || stage === "failed"
+                                ? stage
+                                : "stopped",
+                    // Every saved host is in the app's registry, up or not, as Desktop lists it
+                    // (renderer.tsx sets no `listed`): Home shows its lock, spinner or red dot.
+                    listed: true,
+                    // Its tunnel keeps it reachable: a check of a new port shows the spinner.
+                    managed: true,
+                };
+                if (item.http !== null && item.http !== undefined) {
+                    entry.http = item.http;
+                }
+                entries.push(entry);
+            }
+        }
+        source.SetEntries(entries, true);
+        revision += 1;
+        provided = Contracts.Provide("ssh", {
+            servers,
+            revision,
+            results,
+            request: (kind, payload) => request(kind, payload),
+        });
+    }
+
+    function finish(id, err) {
+        const key = String(id);
+        results[key] = err !== null && err !== undefined ? { error: err } : {};
+        order.push(key);
+        while (order.length > RESULTS_KEPT) {
+            delete results[order.shift()];
+        }
+    }
+
+    function stopConn(attempt) {
+        const conn = conns[attempt];
+        if (!conn) {
+            return;
+        }
+        delete conns[attempt];
+        for (const p of conn.processes) {
+            p.Kill();
+        }
+        if (conn.tunnel) {
+            conn.tunnel.Kill();
+        }
+        if (conn.listener) {
+            conn.listener.Close();
+        }
+    }
+
+    function fail(attempt, failure) {
+        const conn = conns[attempt];
+        if (!conn) {
+            return;
+        }
+        stopConn(attempt);
+        Console.Error(`[ssh] connect failed (${failure.code}): ${failure.detail.trim()}`);
+        dispatch({ type: "failed", id: conn.id, attempt, code: failure.code, detail: failure.detail });
+    }
+
+    // Runs `ssh args` (with `stdin`) for `attempt`: its stdout, or why it failed. The attempt's
+    // sign-in listener answers its prompts. Its stderr goes to a file: Windows' OpenSSH never
+    // exits after logging to a stderr pipe.
+    async function ssh(attempt, args, stdin, timeout) {
+        const conn = conns[attempt];
+        if (!conn) {
+            return null;
+        }
+        const spawnOpts = {
+            program,
+            args,
+            stdin,
+            timeout,
+            stderrFile: true,
+        };
+        if (conn.listener) {
+            spawnOpts.env = conn.listener.Env;
+        }
+        const process = Process.Spawn(spawnOpts);
+        conn.processes.push(process);
+        const stdout = [];
+        const stderr = [];
+        process.Output.Connect((stream, text) => {
+            if (stream === "stderr") {
+                stderr.push(text);
+            } else {
+                stdout.push(text);
+            }
+        });
+        const exit = await process.WaitAsync();
+        // A stopped attempt's steps end unheard.
+        if (!conns[attempt]) {
+            return null;
+        }
+        const out = stdout.join("");
+        const err = stderr.join("");
+        if (exit.error) {
+            return { ok: false, stdout: out, failure: command.failure("ssh-missing", exit.error) };
+        }
+        if (exit.timedOut) {
+            return { ok: false, stdout: out, failure: command.failure("connection", "timed out") };
+        }
+        if (exit.code === 0) {
+            return { ok: true, stdout: out };
+        }
+        return {
+            ok: false,
+            stdout: out,
+            failure: command.failure("connection", command.failureDetail(exit.code, out, err)),
+        };
+    }
+
+    async function health(attempt, http) {
+        while (true) {
+            let conn = conns[attempt];
+            if (!conn) {
+                return;
+            }
+            const answer = await Http.FetchAsync({
+                url: `${http.url}/api/info`,
+                basicAuth: { user: "opencode", password: http.password },
+                timeout: 2,
+            });
+            conn = conns[attempt];
+            if (!conn) {
+                return;
+            }
+            if (answer.ok) {
+                // Prompts only come while signing in: the listener closes once the tunnel is up.
+                if (conn.listener) {
+                    conn.listener.Close();
+                    conn.listener = null;
+                }
+                dispatch({ type: "ready", id: conn.id, attempt, http });
+                return;
+            }
+            let authenticating = false;
+            for (const r of state.servers) {
+                if (r.phase.kind === "authenticating" && r.phase.attempt === attempt) {
+                    authenticating = true;
+                }
+            }
+            if (!authenticating && System.Now() - conn.deadline >= READY_SECONDS * 1000) {
+                fail(attempt, command.failure("service", conn.tail));
+                return;
+            }
+            await task.wait(0.1);
+        }
+    }
+
+    // Forwards a free local port to the service and waits for it to answer.
+    async function tunnel(attempt, target, url, password) {
+        const [host, port] = command.remoteAddress(url);
+        if (!host || port === null) {
+            fail(attempt, command.failure("service"));
+            return;
+        }
+        const localPort = System.FreePort();
+        if (localPort === null || localPort === undefined) {
+            fail(attempt, command.failure("connection"));
+            return;
+        }
+        const conn = conns[attempt];
+        if (!conn) {
+            return;
+        }
+        const spawnOpts = {
+            program,
+            args: command.tunnelArgs(target, localPort, host, port),
+            keepStdin: true,
+            stderrFile: true,
+        };
+        if (conn.listener) {
+            spawnOpts.env = conn.listener.Env;
+        }
+        const process = Process.Spawn(spawnOpts);
+        conn.tunnel = process;
+        process.Output.Connect((stream, text) => {
+            const c = conns[attempt];
+            if (c && stream === "stderr") {
+                c.tail = (c.tail + text).slice(-8192);
+            }
+        });
+        // The tunnel closing fails the attempt, which the machine reads as a ready server that dropped.
+        process.Exited.Connect((exit) => {
+            const c = conns[attempt];
+            if (!c) {
+                return;
+            }
+            let detail = c.tail.trim();
+            if (detail.length === 0) {
+                detail = '{"exitCode":' + (exit.code !== null && exit.code !== undefined ? String(exit.code) : "null") + "}";
+            }
+            fail(attempt, command.failure("connection", detail));
+        });
+        conn.deadline = System.Now();
+        await health(attempt, { url: `http://127.0.0.1:${localPort}`, password });
+    }
+
+    // `bootstrap.ts`: the host's registered service, whatever its version, or the CLI installed
+    // and its service started. The app's version only picks which CLI to install.
+    async function bootstrap(attempt, target) {
+        const version = Server.Version() || "";
+        const args = command.sshArgs(target);
+        args.push(target.host, "sh -l -s");
+        const found = await ssh(attempt, args, command.discoverScript(), 600);
+        if (!found) {
+            return;
+        }
+        if (!found.ok) {
+            fail(attempt, found.failure);
+            return;
+        }
+        const r = command.parseRegistration(found.stdout);
+        if (r) {
+            await tunnel(attempt, target, r.url, r.password);
+            return;
+        }
+        if (!command.validVersion(version)) {
+            fail(attempt, command.failure("unpublished", version));
+            return;
+        }
+        const check = await ssh(attempt, args, command.versionScript(`"${command.binaryPath(version)}"`), 600);
+        if (!check) {
+            return;
+        }
+        if (!(check.ok && command.parseVersion(check.stdout) !== null)) {
+            const probe = await ssh(attempt, args, command.PROBE_SCRIPT, 600);
+            if (!probe) {
+                return;
+            }
+            let platform = null;
+            if (probe.ok) {
+                for (const line of probe.stdout.split(/[\r\n]+/)) {
+                    const m = line.match(/^OPENCODE_REMOTE_TARGET=(.*)$/);
+                    if (m) {
+                        platform = m[1];
+                    }
+                }
+            }
+            const url = platform !== null ? command.archiveUrl(platform, version) : null;
+            if (!url) {
+                fail(attempt, command.failure("platform", platform));
+                return;
+            }
+            const installed = await ssh(attempt, args, command.installScript(version, url), 600);
+            if (!installed) {
+                return;
+            }
+            if (!installed.ok) {
+                // The host couldn't fetch it: a version never published reads as such.
+                const head = await Http.FetchAsync({ url, method: "HEAD", timeout: 30 });
+                fail(attempt, command.failure(head.status === 404 ? "unpublished" : "install", installed.failure.detail));
+                return;
+            }
+        }
+        const started = await ssh(attempt, args, command.startScript(version), 600);
+        if (!started) {
+            return;
+        }
+        if (!started.ok) {
+            fail(attempt, started.failure);
+            return;
+        }
+        const registration = command.parseRegistration(started.stdout);
+        if (!registration) {
+            fail(attempt, command.failure("service"));
+            return;
+        }
+        await tunnel(attempt, target, registration.url, registration.password);
+    }
+
+    async function connect(id, attempt, config) {
+        const conn = {
+            id,
+            listener: null,
+            prompts: {},
+            processes: [],
+            tunnel: null,
+            tail: "",
+            deadline: System.Now(),
+        };
+        conns[attempt] = conn;
+        try {
+            const listener = Askpass.Listen();
+            conn.listener = listener;
+            listener.Prompted.Connect((prompt) => {
+                if (!conns[attempt]) {
+                    prompt.Respond(null);
+                    return;
+                }
+                conn.prompts[prompt.Id] = prompt;
+                conn.deadline = System.Now();
+                dispatch({
+                    type: "prompt.received",
+                    id,
+                    attempt,
+                    prompt: { id: prompt.Id, text: prompt.Prompt, confirm: !prompt.Secret },
+                });
+            });
+            listener.Cleared.Connect((promptId) => {
+                delete conn.prompts[promptId];
+                if (conns[attempt]) {
+                    conn.deadline = System.Now();
+                    dispatch({ type: "prompt.cleared", id, attempt, prompt: promptId });
+                }
+            });
+        } catch {
+            // Askpass unavailable; proceed without prompt listener.
+        }
+        const target = command.parseTarget(config.target);
+        if (!target) {
+            fail(attempt, command.failure("input"));
+            return;
+        }
+        const args = command.sshArgs(target);
+        args.push("-G", target.host);
+        const resolved = await ssh(attempt, args, "", 10);
+        if (!resolved) {
+            return;
+        }
+        if (resolved.ok) {
+            const lines = resolved.stdout.split(/[\r\n]+/);
+            const field = (key) => {
+                const prefix = key + " ";
+                for (const line of lines) {
+                    if (line.startsWith(prefix)) {
+                        return line.slice(prefix.length);
+                    }
+                }
+                return null;
+            };
+            const host = field("hostname");
+            if (host !== null) {
+                dispatch({
+                    type: "destination.resolved",
+                    id,
+                    attempt,
+                    destination: `${field("user") || ""}@${host}:${field("port") || "22"}`,
+                });
+            }
+        }
+        await bootstrap(attempt, target);
+    }
+
+    function run(effect) {
+        const t = effect.type;
+        if (t === "save") {
+            saved.Set(effect.configs);
+        } else if (t === "attempt.stop") {
+            const r = retries[effect.attempt];
+            if (r !== undefined) {
+                task.cancel(r);
+                delete retries[effect.attempt];
+            }
+            stopConn(effect.attempt);
+        } else if (t === "attempt.respond") {
+            const conn = conns[effect.attempt];
+            const prompt = conn && conn.prompts[effect.prompt];
+            if (prompt) {
+                prompt.Respond(effect.value);
+            }
+        } else if (t === "retry.schedule") {
+            retries[effect.attempt] = task.delay(machine.RETRY_DELAY, () => {
+                delete retries[effect.attempt];
+                dispatch({ type: "retry.due", id: effect.id, attempt: effect.attempt });
+            });
+        } else if (t === "attempt.start") {
+            task.spawn(async () => {
+                await connect(effect.id, effect.attempt, effect.config);
+            });
+        }
+    }
+
+    const queue = [];
+    let draining = false;
+    function dispatch(event) {
+        queue.push(event);
+        if (draining) {
+            return;
+        }
+        draining = true;
+        while (queue.length > 0) {
+            for (const effect of machine.step(state, queue.shift())) {
+                run(effect);
+            }
+        }
+        draining = false;
+        publish();
+    }
+
+    // A window's request: its outcome shows in the contract's `results` under the id returned.
+    function request(kind, p) {
+        calls += 1;
+        const id = calls;
+        if (kind === "start") {
+            dispatch({
+                type: "start",
+                config: { id: p.id, target: p.target, name: p.name || "" },
+                background: p.background === true,
+            });
+        } else if (kind === "respond") {
+            dispatch({ type: "respond", id: p.id, prompt: p.prompt, value: p.value });
+        } else if (kind === "cancel") {
+            dispatch({ type: "cancel", id: p.id });
+        } else if (kind === "forget") {
+            dispatch({ type: "forget", id: p.id });
+        } else {
+            finish(id, `unknown request ${kind}`);
+            publish();
+            return id;
+        }
+        finish(id, null);
+        publish();
+        return id;
+    }
+
+    publish();
+
+    // The saved hosts restore in the background, once at launch.
+    task.spawn(() => {
+        for (const r of state.servers) {
+            if (r.saved !== null && r.saved !== undefined && r.phase.kind === "disconnected") {
+                dispatch({ type: "start", config: r.config, background: true });
+            }
+        }
+    });
+
+    ctx.Disposing.Connect(() => {
+        if (provided) {
+            provided.Withdraw();
+        }
+    });
+});

@@ -5,9 +5,8 @@
 
 use std::hash::{Hash, Hasher};
 
-use mlua::Function;
 use rune::{El, Tx, col, el, row, text};
-use rune_luau::Data;
+use rune_psychoscript::{Data, JsFn, Script};
 use session_view::palette::Elevate as _;
 
 use crate::App;
@@ -31,19 +30,19 @@ pub fn note_error() {
 /// script ran, the props, the theme or what the render read last time changed. A shell slot
 /// whose render fails draws nothing and isn't run again until the plugin reloads; the console
 /// has the error. Other surfaces show the error card with Reload.
-pub fn render(app: &App, p: &Pal, i: usize, surface: &str, f: &Function, props: Data) -> El {
+pub fn render(app: &App, p: &Pal, i: usize, surface: &str, f: &JsFn, props: Data) -> El {
     render_opt_hashed(app, p, i, surface, f, props, None).unwrap_or_else(el)
 }
 
-/// Like [`render`], returning `None` when a `slot:*` surface failed or returned `nil` so callers
-/// never wrap empty plugin slots in padded/margined host containers.
-pub(super) fn render_opt(app: &App, p: &Pal, i: usize, surface: &str, f: &Function, props: Data) -> Option<El> {
+/// Like [`render`], returning `None` when a `slot:*` surface failed or returned `null`/`undefined`
+/// so callers never wrap empty plugin slots in padded/margined host containers.
+pub(super) fn render_opt(app: &App, p: &Pal, i: usize, surface: &str, f: &JsFn, props: Data) -> Option<El> {
     render_opt_hashed(app, p, i, surface, f, props, None)
 }
 
 /// Like [`render_opt`], accepting a precomputed `props_hash` to avoid formatting large prop
 /// payloads (such as full message text) on every frame.
-pub(super) fn render_opt_hashed(app: &App, p: &Pal, i: usize, surface: &str, f: &Function, props: Data, props_hash: Option<u64>) -> Option<El> {
+pub(super) fn render_opt_hashed(app: &App, p: &Pal, i: usize, surface: &str, f: &JsFn, props: Data, props_hash: Option<u64>) -> Option<El> {
     let plugin = &app.plugins.list[i];
     let script = plugin.adopted_script()?;
     let half = &plugin.half;
@@ -76,7 +75,7 @@ pub(super) fn render_opt_hashed(app: &App, p: &Pal, i: usize, surface: &str, f: 
     }
     let version = h.finish();
     let before = script.metrics().renders;
-    let props_for_bench = crate::flag("--luau-bench").then(|| props.clone());
+    let props_for_bench = crate::flag("--plugin-bench").then(|| props.clone());
     let trace_args = crate::files::trace::on().then(|| format!("{props:?}"));
     let t0 = crate::files::trace::on().then(rune::time::Instant::now);
     let id = half.id.clone();
@@ -87,7 +86,7 @@ pub(super) fn render_opt_hashed(app: &App, p: &Pal, i: usize, surface: &str, f: 
     let (built, read) = cx::recording(|| {
         cx::rendering_as(&id, || {
             super::tooltip::with_surface(surface, || {
-                cx::enter(app, || script.render_fn::<App>(surface, version, p.dark, f, props))
+                cx::enter(app, || script.render_fn::<App>(surface, version, p.dark, f, &[props]))
             })
         })
     });
@@ -112,7 +111,7 @@ pub(super) fn render_opt_hashed(app: &App, p: &Pal, i: usize, surface: &str, f: 
             }
         }
         if let (Some(t0), Some(args_str)) = (t0, trace_args) {
-            crate::files::trace::luau(&plugin.manifest.id, "render", surface, &args_str, t0.elapsed().as_micros() as u64);
+            crate::files::trace::plugin(&plugin.manifest.id, "render", surface, &args_str, t0.elapsed().as_micros() as u64);
         }
         bench(app, p, script, surface, f, &props_for_bench);
         half.reads.borrow_mut().insert(surface.to_owned(), read);
@@ -131,11 +130,11 @@ pub(super) fn render_opt_hashed(app: &App, p: &Pal, i: usize, surface: &str, f: 
     Some(built)
 }
 
-/// `--luau-bench`: the first three times a surface rebuilds (the first often runs before its
+/// `--plugin-bench`: the first three times a surface rebuilds (the first often runs before its
 /// data arrives), runs its render 1,000 more times and prints the p50 and p99 time of one
 /// rebuild (script and `El` construction): `rebuild`, every memo missing; `warm`, as a following
 /// frame sees it, the surface missing and the script's own `view:Memo`s holding what didn't change.
-fn bench(app: &App, p: &Pal, script: &rune_luau::Script, surface: &str, f: &Function, props: &Option<Data>) {
+fn bench(app: &App, p: &Pal, script: &Script, surface: &str, f: &JsFn, props: &Option<Data>) {
     thread_local! {
         static DONE: std::cell::RefCell<std::collections::HashMap<String, u32>> = std::cell::RefCell::default();
     }
@@ -154,7 +153,7 @@ fn bench(app: &App, p: &Pal, script: &rune_luau::Script, surface: &str, f: &Func
         let mut times: Vec<f64> = (0..1000u64)
             .map(|n| {
                 let start = rune::time::Instant::now();
-                let run = || cx::enter(app, || script.render_fn::<App>(&id, n ^ seed, p.dark, f, props.clone()));
+                let run = || cx::enter(app, || script.render_fn::<App>(&id, n ^ seed, p.dark, f, std::slice::from_ref(props)));
                 let built = if warm { rune::memo::as_next_build(run) } else { run() };
                 let us = start.elapsed().as_secs_f64() * 1e6;
                 drop(built);
@@ -162,7 +161,7 @@ fn bench(app: &App, p: &Pal, script: &rune_luau::Script, surface: &str, f: &Func
             })
             .collect();
         times.sort_by(f64::total_cmp);
-        eprintln!("luau bench: {} {surface}: {name}#{nth} p50 {:.1} us p99 {:.1} us max {:.1} us (n 1000)", script.name(), times[499], times[989], times[999]);
+        eprintln!("plugin bench: {} {surface}: {name}#{nth} p50 {:.1} us p99 {:.1} us max {:.1} us (n 1000)", script.name(), times[499], times[989], times[999]);
     }
 }
 /// Each running plugin's contributions of one kind, with the plugin's index.
@@ -187,7 +186,7 @@ pub(super) fn want_asleep<R>(app: &App, found: &[(usize, R)], now: bool) {
 }
 
 /// What a render needs from a contribution: its key, a function and its spec's fields.
-fn take<S: Clone>(list: &[Contrib<S>], f: &str) -> Vec<(&'static str, S, Option<Function>)> {
+fn take<S: Clone>(list: &[Contrib<S>], f: &str) -> Vec<(&'static str, S, Option<JsFn>)> {
     list.iter().map(|c| (c.key, c.spec.clone(), c.f(f).cloned())).collect()
 }
 
@@ -208,11 +207,11 @@ fn titlebar_pills(app: &App, p: &Pal, vertical: bool) -> Vec<El> {
         .into_iter()
         .filter_map(|(i, (key, show, run))| {
             let script = app.plugins.list[i].adopted_script()?;
-            let view: opencode_plugin_spec::TitlebarItemView = cx::enter(app, || script.eval_fn::<Data>(show.as_ref()?, ()).ok())?.decode().ok()?;
+            let view: opencode_plugin_spec::TitlebarItemView = cx::enter(app, || script.eval_fn(show.as_ref()?, &[]).ok())?.decode().ok()?;
             let plugin = app.plugins.list[i].manifest.id.as_str();
             let icon = view.icon.as_deref().map_or(&super::titlebar_pill::DOWNLOAD, |name| crate::plugin_host::icons::resolve(plugin, name));
             let pill = super::titlebar_pill::Pill { key, label: view.label, title: view.title, icon, busy: view.busy == Some(true) };
-            let press = run.map(|run| move |s: &mut App, tx: &mut Tx| commands::spawn(s, i, &run, (), tx));
+            let press = run.map(|run| move |s: &mut App, tx: &mut Tx| commands::spawn(s, i, &run, &[], tx));
             Some(super::titlebar_pill::view(app, p, vertical, pill, press))
         })
         .collect()
@@ -253,7 +252,7 @@ pub fn pill_views(app: &App, p: &Pal, session: &str) -> Vec<El> {
         .filter_map(|(i, (key, id, show, menu, run))| {
             let script = app.plugins.list[i].adopted_script()?;
             let props = map([("sessionId", Data::String(session.to_owned())), ("directory", Data::String(directory.clone()))]);
-            let view: opencode_plugin_spec::ComposerPillView = cx::enter(app, || script.eval_fn::<Data>(show.as_ref()?, props.clone()).ok())?.decode().ok()?;
+            let view: opencode_plugin_spec::ComposerPillView = cx::enter(app, || script.eval_fn(show.as_ref()?, std::slice::from_ref(&props)).ok())?.decode().ok()?;
             let anchor = format!("plugin-pill-{key}");
             let plugin = app.plugins.list[i].half.id.clone();
             let open = app.plugins.overlay.pill_open(&plugin, &id);
@@ -280,7 +279,7 @@ pub fn pill_views(app: &App, p: &Pal, session: &str) -> Vec<El> {
                     s.plugins.overlay = Overlay::PillMenu { plugin: plugin.clone(), id: id.clone(), anchor: anchor.clone(), data: props.clone() };
                     crate::popover::motion::opening(&s.diag.knobs, tx);
                 } else if let Some(run) = &run {
-                    commands::spawn(s, i, run, props.clone(), tx);
+                    commands::spawn(s, i, run, std::slice::from_ref(&props), tx);
                 }
             }))
         })
@@ -305,7 +304,7 @@ pub fn popover_view(app: &App, p: &Pal) -> Vec<El> {
         let pill = half.contribs.borrow().composer_pills.iter().find(|c| c.spec.id == *id).map(|c| (c.key, c.f("renderMenu").cloned(), c.f("show").cloned()));
         let Some((key, Some(menu), show)) = pill else { return Vec::new() };
         let script = app.plugins.list[i].adopted_script();
-        let view: Option<opencode_plugin_spec::ComposerPillView> = script.and_then(|s| cx::enter(app, || s.eval_fn::<Data>(show.as_ref()?, data.clone()).ok())).and_then(|d| d.decode().ok());
+        let view: Option<opencode_plugin_spec::ComposerPillView> = script.and_then(|s| cx::enter(app, || s.eval_fn(show.as_ref()?, std::slice::from_ref(data)).ok())).and_then(|d| d.decode().ok());
         let content = render(app, p, i, &format!("pill:{id}"), &menu, data.clone());
         // The host keeps only the frame: everything inside, any heading included, is the
         // plugin's, and the view's title (else its label) names it (`plugin-pills.tsx`).
@@ -540,7 +539,7 @@ pub fn setting_rows(app: &App, p: &Pal, i: usize) -> Vec<(String, String, String
 
 /// The settings pages plugins add: on host page `page` as sections, or as pages of their own
 /// (`page` None), by key.
-fn page_specs(app: &App, page: Option<&str>) -> Vec<(usize, &'static str, opencode_plugin_spec::SettingsPageSpec, Option<Function>)> {
+fn page_specs(app: &App, page: Option<&str>) -> Vec<(usize, &'static str, opencode_plugin_spec::SettingsPageSpec, Option<JsFn>)> {
     each::<(), _>(app, |c| c.settings_pages.iter().map(|s| (s.key, s.spec.clone(), s.f("render").cloned())).collect())
         .into_iter()
         .filter(|(_, (_, spec, _))| spec.page.map(|p| p.as_str()) == page)
@@ -554,7 +553,7 @@ fn page_actions(app: &App, p: &Pal, i: usize, spec: &opencode_plugin_spec::Setti
     Some(render(app, p, i, &format!("page-actions:{}", spec.id), &f, Data::Nil))
 }
 
-fn page_body(app: &App, p: &Pal, i: usize, spec: &opencode_plugin_spec::SettingsPageSpec, f: &Function) -> El {
+fn page_body(app: &App, p: &Pal, i: usize, spec: &opencode_plugin_spec::SettingsPageSpec, f: &JsFn) -> El {
     let target = crate::settings::search::revealed_target(app).map(str::to_owned);
     render(app, p, i, &format!("page:{}", spec.id), f, map([("target", target.map_or(Data::Nil, Data::String))]))
 }
@@ -589,7 +588,7 @@ pub fn settings_page_ids(app: &App) -> Vec<(String, bool)> {
     page_specs(app, None).into_iter().map(|(_, key, spec, _)| (key.to_owned(), spec.about == Some(true))).collect()
 }
 
-fn own_page(app: &App, key: &str) -> Option<(usize, &'static str, opencode_plugin_spec::SettingsPageSpec, Option<Function>)> {
+fn own_page(app: &App, key: &str) -> Option<(usize, &'static str, opencode_plugin_spec::SettingsPageSpec, Option<JsFn>)> {
     page_specs(app, None).into_iter().find(|(_, k, spec, _)| *k == key || spec.id == key)
 }
 
@@ -681,7 +680,7 @@ pub fn take_native() -> Option<El> {
 }
 
 /// The running plugin and code block that render ```` ```language ```` blocks.
-fn code_block_of(app: &App, language: &str) -> Option<(usize, opencode_plugin_spec::CodeBlockSpec, Option<Function>)> {
+fn code_block_of(app: &App, language: &str) -> Option<(usize, opencode_plugin_spec::CodeBlockSpec, Option<JsFn>)> {
     let found: Vec<_> = each::<(), _>(app, |c| c.code_blocks.iter().map(|c| (c.spec.clone(), c.f("render").cloned())).collect())
         .into_iter()
         .filter(|(_, (spec, _))| spec.languages.iter().any(|l| l.eq_ignore_ascii_case(language)))

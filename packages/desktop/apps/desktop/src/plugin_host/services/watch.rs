@@ -6,7 +6,7 @@
 
 use std::hash::{Hash, Hasher};
 
-use rune_luau::Data;
+use rune_psychoscript::Data;
 
 use super::session::Stamp;
 use super::store::{contract_generation, store_version};

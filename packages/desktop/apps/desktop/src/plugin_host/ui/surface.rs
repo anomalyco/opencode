@@ -6,7 +6,7 @@ use rune::{
     Drag, El, Key, KeyEvent, MediaKey, Modifier, Mods, Phase, PointerButton, PointerEvent, SurfaceFit, Transition, Tx,
     WheelEvent, el,
 };
-use rune_luau::{Data, NodeArgs};
+use rune_psychoscript::{Data, NodeArgs};
 
 use crate::App;
 use crate::plugin_host::cx::{self, Dep};

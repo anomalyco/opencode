@@ -4,7 +4,7 @@ use opencode_ui::palette::{pal, token};
 use rune::Color;
 
 /// The contract's semantic tokens, as this app paints them (and `text`, `selected`, the names
-/// rune-luau itself asks for: the default text and a selected row's fill). The text scale is
+/// rune-psychoscript itself asks for: the default text and a selected row's fill). The text scale is
 /// Desktop's: `text-strong` .. `text-weaker` its `text-*` tokens (what plugin views such as
 /// the Context tab draw with), `text-muted` and `text-faint` its chrome's `text-text-*`.
 pub fn palette(name: &str, dark: bool) -> Option<Color> {

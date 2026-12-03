@@ -2,7 +2,7 @@
 
 pub use opencode_plugin_runtime::redraw::explicit;
 
-use rune_luau::Script;
+use rune_psychoscript::Script;
 
 use super::plugin::Half;
 

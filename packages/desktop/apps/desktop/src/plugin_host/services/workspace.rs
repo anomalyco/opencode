@@ -8,11 +8,12 @@ use std::sync::atomic::{AtomicU64, Ordering};
 #[cfg(not(target_arch = "wasm32"))]
 use std::time::UNIX_EPOCH;
 
-use mlua::{FromLua, Lua, MultiValue, Table, Value};
 use opencode_plugin_spec as spec;
-use rune_luau::{Completer, Data, Host};
 
-use super::{async_method, map, method};
+use super::{
+    Completer, Data, HostCtx, JsError, JsResult, JsVal, Val, arg_opt_decode, arg_opt_str, arg_str,
+    arg_val, async_method, bytes_of, map, method,
+};
 use crate::App;
 use crate::plugin_host::cx;
 use crate::plugin_host::plugin::{Half, Kind};
@@ -29,45 +30,32 @@ const MAX_LIST_ENTRIES: usize = 10_000;
 
 /// Populates the 1.14 `Workspace` methods (`WriteFileAsync`, `ListDirAsync`, `StatAsync`,
 /// `SearchFilesAsync`, `PickFileAsync`, `PickDirectoryAsync`, `WatchPath`).
-pub fn build(lua: &Lua, vmx: &Rc<Vmx>, t: &Table) -> mlua::Result<()> {
-    async_method(lua, vmx, t, "WriteFileAsync", "Workspace.WriteFileAsync")?;
-    async_method(lua, vmx, t, "ListDirAsync", "Workspace.ListDirAsync")?;
-    async_method(lua, vmx, t, "StatAsync", "Workspace.StatAsync")?;
-    async_method(lua, vmx, t, "SearchFilesAsync", "Workspace.SearchFilesAsync")?;
-    async_method(lua, vmx, t, "PickFileAsync", "Workspace.PickFileAsync")?;
-    async_method(lua, vmx, t, "PickDirectoryAsync", "Workspace.PickDirectoryAsync")?;
-    let v = vmx.clone();
-    method(lua, t, "WatchPath", move |lua, path: String| {
-        let root = resolve_local_workspace_root()
-            .map_err(|e| mlua::Error::runtime(format!("Workspace:WatchPath: {e}")))?;
-        let waker = cx::with_app(|app| app.plugins.waker.clone()).flatten();
-        v.half.watchers.watch(lua, v.vm.get(), &v.script_signal, waker, &root, &path)
-    })
-}
-
-pub fn asyncs(host: &Host<'_>, t: &Table, half: &Rc<Half>) -> mlua::Result<()> {
-    let plugin_id = half.id.clone();
-    let is_window = half.kind == Kind::Window;
-    t.raw_set("Workspace.WriteFileAsync", host.async_function("Workspace:WriteFileAsync", write_file)?)?;
-    t.raw_set("Workspace.ListDirAsync", host.async_function("Workspace:ListDirAsync", list_dir)?)?;
-    t.raw_set("Workspace.StatAsync", host.async_function("Workspace:StatAsync", stat_path)?)?;
-    t.raw_set("Workspace.SearchFilesAsync", host.async_function("Workspace:SearchFilesAsync", search_files)?)?;
+pub fn build(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) -> JsResult<()> {
+    let plugin_id = vmx.half.id.clone();
+    let is_window = vmx.half.kind == Kind::Window;
+    async_method(ctx, obj, "WriteFileAsync", write_file)?;
+    async_method(ctx, obj, "ListDirAsync", list_dir)?;
+    async_method(ctx, obj, "StatAsync", stat_path)?;
+    async_method(ctx, obj, "SearchFilesAsync", search_files)?;
     let p_file = plugin_id.clone();
-    t.raw_set(
-        "Workspace.PickFileAsync",
-        host.async_function("Workspace:PickFileAsync", move |lua, a, done| {
-            pick_file(lua, a, done, &p_file, is_window)
-        })?,
-    )?;
-    t.raw_set(
-        "Workspace.PickDirectoryAsync",
-        host.async_function("Workspace:PickDirectoryAsync", move |lua, a, done| {
-            pick_directory(lua, a, done, &plugin_id, is_window)
-        })?,
-    )
+    async_method(ctx, obj, "PickFileAsync", move |ctx, args, done| {
+        pick_file(ctx, args, done, &p_file, is_window)
+    })?;
+    async_method(ctx, obj, "PickDirectoryAsync", move |ctx, args, done| {
+        pick_directory(ctx, args, done, &plugin_id, is_window)
+    })?;
+    let v = vmx.clone();
+    method(ctx, obj, "WatchPath", move |ctx, args| {
+        let path = arg_str(ctx, args, 0)?;
+        let root = resolve_local_workspace_root()
+            .map_err(|e| JsError::runtime(format!("Workspace.WatchPath: {e}")))?;
+        let waker = cx::with_app(|app| app.plugins.waker.clone()).flatten();
+        v.half.watchers.watch(ctx, v.vm.get(), &v.script_signal, waker, &root, &path)
+    });
+    Ok(())
 }
 
-pub fn drain(half: &Half, vm: u64) -> (Vec<(Value, Data)>, bool) {
+pub fn drain(half: &Half, vm: u64) -> (Vec<(JsVal, Data)>, bool) {
     half.watchers.drain(vm)
 }
 
@@ -75,17 +63,9 @@ pub fn reap(half: &Half, keep_vm: Option<u64>) {
     half.watchers.reap(keep_vm);
 }
 
-fn args<T: mlua::FromLuaMulti>(lua: &Lua, args: MultiValue) -> mlua::Result<T> {
-    T::from_lua_multi(args, lua)
-}
-
 fn raw_workspace_dir(app: &App) -> String {
     let dir = app.composer_directory();
-    if !dir.is_empty() {
-        dir
-    } else {
-        app.draft_dir().to_owned()
-    }
+    if !dir.is_empty() { dir } else { app.draft_dir().to_owned() }
 }
 
 /// Resolves the active workspace's verified local physical root, refusing remote servers
@@ -106,24 +86,20 @@ pub(super) fn resolve_local_workspace_root() -> Result<String, String> {
     .unwrap_or_else(|| Err("no active window".into()))
 }
 
-fn write_file(lua: &Lua, a: MultiValue, done: Completer) -> mlua::Result<()> {
-    let (path, content, opts_val): (String, Value, Value) = args(lua, a)?;
-    let bytes = match content {
-        Value::String(s) => s.as_bytes().to_vec(),
-        Value::Buffer(b) => b.to_vec(),
-        _ => return Err(mlua::Error::runtime("Workspace:WriteFileAsync expects string or buffer content")),
-    };
-    let opts: spec::WriteFileOptions = if opts_val.is_nil() {
-        spec::WriteFileOptions::default()
-    } else {
-        Data::from_lua(opts_val, lua)?
-            .decode()
-            .map_err(|e| mlua::Error::runtime(format!("WriteFileOptions: {e}")))?
-    };
+fn write_file(ctx: &mut HostCtx<'_>, args: &[Val], done: Completer) -> JsResult<()> {
+    let path = arg_str(ctx, args, 0)?;
+    let content = arg_val(args, 1);
+    let bytes = bytes_of(ctx, content).ok_or_else(|| {
+        JsError::runtime("Workspace.WriteFileAsync expects string or Uint8Array content")
+    })?;
+    let opts: spec::WriteFileOptions = arg_opt_decode(ctx, args, 2, "WriteFileOptions")?;
     let create_dirs = opts.create_dirs == Some(true);
     let persists = cx::with_app(App::persists).unwrap_or(false);
     if !persists {
-        done.complete(map([("ok", Data::Bool(false)), ("error", Data::String("this window does not persist workspace writes".into()))]));
+        done.complete(map([
+            ("ok", Data::Bool(false)),
+            ("error", Data::String("this window does not persist workspace writes".into())),
+        ]));
         return Ok(());
     }
     let root = match resolve_local_workspace_root() {
@@ -144,13 +120,21 @@ fn write_file(lua: &Lua, a: MultiValue, done: Completer) -> mlua::Result<()> {
     #[cfg(target_arch = "wasm32")]
     {
         let _ = (path, bytes, create_dirs, root);
-        done.complete(map([("ok", Data::Bool(false)), ("error", Data::String("Workspace:WriteFileAsync is not available on wasm32".into()))]));
+        done.complete(map([
+            ("ok", Data::Bool(false)),
+            ("error", Data::String("Workspace.WriteFileAsync is not available on wasm32".into())),
+        ]));
     }
     Ok(())
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn write_confined_atomic(root: &str, path: &str, bytes: &[u8], create_dirs: bool) -> Result<(), String> {
+fn write_confined_atomic(
+    root: &str,
+    path: &str,
+    bytes: &[u8],
+    create_dirs: bool,
+) -> Result<(), String> {
     use std::io::Write as _;
     let (canon_root, target) = opencode_plugin_runtime::watcher::confine_path(root, path, true)?;
     if target == canon_root || target.is_dir() {
@@ -164,16 +148,19 @@ fn write_confined_atomic(root: &str, path: &str, bytes: &[u8], create_dirs: bool
         if !create_dirs {
             return Err("parent directory does not exist".into());
         }
-        std::fs::create_dir_all(parent).map_err(|e| format!("failed to create directories: {e}"))?;
+        std::fs::create_dir_all(parent)
+            .map_err(|e| format!("failed to create directories: {e}"))?;
     }
-    let canon_parent = std::fs::canonicalize(parent).map_err(|e| format!("cannot resolve parent directory: {e}"))?;
+    let canon_parent =
+        std::fs::canonicalize(parent).map_err(|e| format!("cannot resolve parent directory: {e}"))?;
     if !canon_parent.starts_with(&canon_root) {
         return Err("parent directory escapes the active workspace".into());
     }
     let file_name = target.file_name().ok_or_else(|| "invalid file path".to_owned())?;
     let final_target = canon_parent.join(file_name);
     if std::fs::symlink_metadata(&final_target).is_ok_and(|m| m.file_type().is_symlink()) {
-        let canon_link = std::fs::canonicalize(&final_target).map_err(|e| format!("cannot resolve symlink target: {e}"))?;
+        let canon_link = std::fs::canonicalize(&final_target)
+            .map_err(|e| format!("cannot resolve symlink target: {e}"))?;
         if !canon_link.starts_with(&canon_root) {
             return Err("target symlink escapes the active workspace".into());
         }
@@ -214,7 +201,10 @@ pub(super) fn rename_with_retry(src: &Path, dst: &Path) -> std::io::Result<()> {
         for (attempt, delay) in DELAYS_MS.iter().enumerate() {
             match std::fs::rename(src, dst) {
                 Ok(()) => return Ok(()),
-                Err(e) if matches!(e.kind(), std::io::ErrorKind::PermissionDenied) || matches!(e.raw_os_error(), Some(5 | 32)) => {
+                Err(e)
+                    if matches!(e.kind(), std::io::ErrorKind::PermissionDenied)
+                        || matches!(e.raw_os_error(), Some(5 | 32)) =>
+                {
                     let _ = attempt;
                     std::thread::sleep(std::time::Duration::from_millis(*delay));
                 }
@@ -225,9 +215,8 @@ pub(super) fn rename_with_retry(src: &Path, dst: &Path) -> std::io::Result<()> {
     std::fs::rename(src, dst)
 }
 
-fn list_dir(lua: &Lua, a: MultiValue, done: Completer) -> mlua::Result<()> {
-    let (path,): (Option<String>,) = args(lua, a)?;
-    let rel = path.unwrap_or_default();
+fn list_dir(ctx: &mut HostCtx<'_>, args: &[Val], done: Completer) -> JsResult<()> {
+    let rel = arg_opt_str(ctx, args, 0)?.unwrap_or_default();
     let Ok(root) = resolve_local_workspace_root() else {
         done.complete(Data::List(Vec::new()));
         return Ok(());
@@ -246,10 +235,12 @@ fn list_dir(lua: &Lua, a: MultiValue, done: Completer) -> mlua::Result<()> {
 
 #[cfg(not(target_arch = "wasm32"))]
 fn list_dir_confined(root: &str, rel: &str) -> Vec<Data> {
-    let Ok((canon_root, target)) = opencode_plugin_runtime::watcher::confine_path(root, rel, false) else {
+    let Ok((canon_root, target)) = opencode_plugin_runtime::watcher::confine_path(root, rel, false)
+    else {
         return Vec::new();
     };
-    let Some(dir_rel) = opencode_plugin_runtime::watcher::relative_slash(&canon_root, &target) else {
+    let Some(dir_rel) = opencode_plugin_runtime::watcher::relative_slash(&canon_root, &target)
+    else {
         return Vec::new();
     };
     let Ok(read_dir) = std::fs::read_dir(&target) else {
@@ -285,8 +276,8 @@ fn list_dir_confined(root: &str, rel: &str) -> Vec<Data> {
     rows.into_iter().map(|(_, _, item)| item).collect()
 }
 
-fn stat_path(lua: &Lua, a: MultiValue, done: Completer) -> mlua::Result<()> {
-    let (path,): (String,) = args(lua, a)?;
+fn stat_path(ctx: &mut HostCtx<'_>, args: &[Val], done: Completer) -> JsResult<()> {
+    let path = arg_str(ctx, args, 0)?;
     let Ok(root) = resolve_local_workspace_root() else {
         done.complete(missing_stat());
         return Ok(());
@@ -314,7 +305,8 @@ fn missing_stat() -> Data {
 
 #[cfg(not(target_arch = "wasm32"))]
 fn stat_confined(root: &str, rel: &str) -> Data {
-    let Ok((canon_root, target)) = opencode_plugin_runtime::watcher::confine_path(root, rel, false) else {
+    let Ok((canon_root, target)) = opencode_plugin_runtime::watcher::confine_path(root, rel, false)
+    else {
         return missing_stat();
     };
     let Ok(canon) = std::fs::canonicalize(&target) else {
@@ -344,7 +336,12 @@ fn mtime_ms(meta: &std::fs::Metadata) -> f64 {
 }
 
 /// Server file search distinguishing HTTP failure (`None`) from legitimate 0 matches (`Some([])`).
-fn try_live_find(server: &opencode_kit::client::Server, directory: &str, query: &str, limit: usize) -> Option<Vec<String>> {
+fn try_live_find(
+    server: &opencode_kit::client::Server,
+    directory: &str,
+    query: &str,
+    limit: usize,
+) -> Option<Vec<String>> {
     let url = format!(
         "/api/fs/find?location%5Bdirectory%5D={}&query={}&type=file&limit={limit}",
         opencode_search::query::percent_encode(directory),
@@ -369,15 +366,9 @@ fn try_live_find(server: &opencode_kit::client::Server, directory: &str, query: 
     Some(out)
 }
 
-fn search_files(lua: &Lua, a: MultiValue, done: Completer) -> mlua::Result<()> {
-    let (query, opts_val): (String, Value) = args(lua, a)?;
-    let opts: spec::SearchFilesOptions = if opts_val.is_nil() {
-        spec::SearchFilesOptions::default()
-    } else {
-        Data::from_lua(opts_val, lua)?
-            .decode()
-            .map_err(|e| mlua::Error::runtime(format!("SearchFilesOptions: {e}")))?
-    };
+fn search_files(ctx: &mut HostCtx<'_>, args: &[Val], done: Completer) -> JsResult<()> {
+    let query = arg_str(ctx, args, 0)?;
+    let opts: spec::SearchFilesOptions = arg_opt_decode(ctx, args, 1, "SearchFilesOptions")?;
     let limit = opts.limit.unwrap_or(100).clamp(1, 1000) as usize;
     let local_root = resolve_local_workspace_root().ok();
     let mut done = Some(done);
@@ -397,9 +388,16 @@ fn search_files(lua: &Lua, a: MultiValue, done: Completer) -> mlua::Result<()> {
                 Some(list) => list,
                 None => {
                     #[cfg(not(target_arch = "wasm32"))]
-                    { fallback_root.as_deref().map_or_else(Vec::new, |r| search_local_workspace(r, &query_live, limit)) }
+                    {
+                        fallback_root
+                            .as_deref()
+                            .map_or_else(Vec::new, |r| search_local_workspace(r, &query_live, limit))
+                    }
                     #[cfg(target_arch = "wasm32")]
-                    { let _ = fallback_root; Vec::new() }
+                    {
+                        let _ = fallback_root;
+                        Vec::new()
+                    }
                 }
             };
             done.complete(Data::List(found.into_iter().map(Data::String).collect()));
@@ -466,24 +464,24 @@ fn search_local_workspace(root: &str, query: &str, limit: usize) -> Vec<String> 
         files.truncate(limit);
         return files;
     }
-    let mut ranked = opencode_search::file_rank::rank_file_query_with(&files, q, rune::text::compare_names);
+    let mut ranked =
+        opencode_search::file_rank::rank_file_query_with(&files, q, rune::text::compare_names);
     ranked.truncate(limit);
     ranked
 }
 
-fn pick_file(lua: &Lua, a: MultiValue, done: Completer, plugin: &Rc<str>, is_window: bool) -> mlua::Result<()> {
+fn pick_file(
+    ctx: &mut HostCtx<'_>,
+    args: &[Val],
+    done: Completer,
+    plugin: &Rc<str>,
+    is_window: bool,
+) -> JsResult<()> {
     if !is_window {
         done.complete(Data::Nil);
         return Ok(());
     }
-    let (opts_val,): (Value,) = args(lua, a)?;
-    let opts: spec::PickFileOptions = if opts_val.is_nil() {
-        spec::PickFileOptions::default()
-    } else {
-        Data::from_lua(opts_val, lua)?
-            .decode()
-            .map_err(|e| mlua::Error::runtime(format!("PickFileOptions: {e}")))?
-    };
+    let opts: spec::PickFileOptions = arg_opt_decode(ctx, args, 0, "PickFileOptions")?;
     let root = resolve_local_workspace_root().ok();
     let mut dialog = rune::FileDialogOptions {
         title: opts.title.unwrap_or_default(),
@@ -500,23 +498,25 @@ fn pick_file(lua: &Lua, a: MultiValue, done: Completer, plugin: &Rc<str>, is_win
             dialog.filters.push(("Files".into(), clean));
         }
     }
-    cx::ask(plugin, cx::Request::PickFile { options: dialog, multiple: opts.multiple == Some(true), done });
+    cx::ask(
+        plugin,
+        cx::Request::PickFile { options: dialog, multiple: opts.multiple == Some(true), done },
+    );
     Ok(())
 }
 
-fn pick_directory(lua: &Lua, a: MultiValue, done: Completer, plugin: &Rc<str>, is_window: bool) -> mlua::Result<()> {
+fn pick_directory(
+    ctx: &mut HostCtx<'_>,
+    args: &[Val],
+    done: Completer,
+    plugin: &Rc<str>,
+    is_window: bool,
+) -> JsResult<()> {
     if !is_window {
         done.complete(Data::Nil);
         return Ok(());
     }
-    let (opts_val,): (Value,) = args(lua, a)?;
-    let opts: spec::PickDirectoryOptions = if opts_val.is_nil() {
-        spec::PickDirectoryOptions::default()
-    } else {
-        Data::from_lua(opts_val, lua)?
-            .decode()
-            .map_err(|e| mlua::Error::runtime(format!("PickDirectoryOptions: {e}")))?
-    };
+    let opts: spec::PickDirectoryOptions = arg_opt_decode(ctx, args, 0, "PickDirectoryOptions")?;
     let root = resolve_local_workspace_root().ok();
     let dialog = rune::FileDialogOptions {
         title: opts.title.unwrap_or_default(),

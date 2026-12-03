@@ -8,9 +8,8 @@ use std::rc::Rc;
 
 use base64::Engine as _;
 use rune::time::Instant;
-use rune_luau::{Completer, Data};
-
-use crate::plugin_host::services::map;
+use opencode_plugin_runtime::js::map;
+use rune_psychoscript::{Completer, Data};
 
 /// Upper bound for inline HTML or `data:text/html` payloads (4 MiB).
 pub const MAX_INLINE_HTML_BYTES: usize = 4 * 1024 * 1024;

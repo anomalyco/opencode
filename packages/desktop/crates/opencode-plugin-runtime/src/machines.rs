@@ -8,7 +8,7 @@
 
 use std::rc::Rc;
 
-use rune_luau::Script;
+use rune_psychoscript::Script;
 
 use crate::hot::Prepared;
 

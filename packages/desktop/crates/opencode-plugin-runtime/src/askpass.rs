@@ -8,6 +8,8 @@
 //! any) or closed. The thread hands it notes; the app half's poll steps it and fires the
 //! listener's signals.
 
+#![forbid(unsafe_code)]
+
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -17,11 +19,11 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
-use mlua::{Function, Lua, Table, Value};
 use rune::time::Instant;
-use rune_luau::Data;
+use rune_psychoscript::bridge::{HostCtx, Val};
+use rune_psychoscript::{Data, JsError, JsFn, JsResult};
 
-use crate::luau::{map, method, random_id};
+use crate::js::{arg_opt_str, arg_str, map, method, random_id, record};
 
 /// What the endpoint's thread tells the UI thread.
 enum Note {
@@ -66,9 +68,20 @@ impl Listener {
     fn step(self, event: Event) -> (Listener, Vec<Effect>) {
         match (self, event) {
             (Listener::Closed, _) => (Listener::Closed, Vec::new()),
-            (Listener::Listening { prompt }, Event::Close) => (Listener::Closed, prompt.into_iter().map(Effect::Clear).chain([Effect::Stop]).collect()),
-            (Listener::Listening { .. }, Event::Prompted(id)) => (Listener::Listening { prompt: Some(id) }, vec![Effect::Show]),
-            (Listener::Listening { prompt: Some(p) }, Event::Cleared(id)) if p == id => (Listener::Listening { prompt: None }, vec![Effect::Clear(id)]),
+            (Listener::Listening { prompt }, Event::Close) => (
+                Listener::Closed,
+                prompt
+                    .into_iter()
+                    .map(Effect::Clear)
+                    .chain([Effect::Stop])
+                    .collect(),
+            ),
+            (Listener::Listening { .. }, Event::Prompted(id)) => {
+                (Listener::Listening { prompt: Some(id) }, vec![Effect::Show])
+            }
+            (Listener::Listening { prompt: Some(p) }, Event::Cleared(id)) if p == id => {
+                (Listener::Listening { prompt: None }, vec![Effect::Clear(id)])
+            }
             (listening, Event::Cleared(_)) => (listening, Vec::new()),
         }
     }
@@ -79,6 +92,7 @@ struct Entry {
     vm: u64,
     state: Listener,
     shared: Arc<Shared>,
+    on_close: Rc<dyn Fn(u64, u64)>,
 }
 
 thread_local! {
@@ -87,55 +101,68 @@ thread_local! {
 
 static NEXT: AtomicU64 = AtomicU64::new(1);
 
-/// Builds the listener table in Luau: its prompts as objects with `Respond`, over the raw
+/// Builds the listener object in JS: its prompts as objects with `Respond`, over the raw
 /// signals the host fires.
 const LISTENER: &str = r#"
-local raw, rawCleared, respond, close, env, newSignal = ...
-local listener = { Env = env, Prompted = newSignal(), Cleared = newSignal() }
-raw:Connect(function(d)
-    listener.Prompted:Fire({
-        Id = d.id,
-        Prompt = d.text,
-        Secret = not d.confirm,
-        Respond = function(_, answer)
-            respond(d.id, answer)
-        end,
-    })
-end)
-rawCleared:Connect(function(id)
-    listener.Cleared:Fire(id)
-end)
-function listener.Close()
-    close()
-end
-return listener
+return (function(raw, rawCleared, respond, close, env, newSignal) {
+  const listener = {
+    Env: env,
+    Prompted: newSignal(),
+    Cleared: newSignal(),
+    Close() {
+      close();
+    },
+  };
+  raw.Connect(function(d) {
+    listener.Prompted.Fire({
+      Id: d.id,
+      Prompt: d.text,
+      Secret: !d.confirm,
+      Respond(answer) {
+        respond(d.id, answer);
+      },
+    });
+  });
+  rawCleared.Connect(function(id) {
+    listener.Cleared.Fire(id);
+  });
+  return listener;
+});
 "#;
 
 /// Creates a named host signal in a plugin VM.
-pub type SignalFactory = Box<dyn Fn(&Lua, &str) -> mlua::Result<Value>>;
+pub type SignalFactory = Box<dyn Fn(&mut HostCtx<'_>, &str) -> JsResult<Val>>;
 
 /// Host callbacks and ownership handles passed into [`build`].
 pub struct Bindings {
     pub owner: Rc<()>,
     pub get_vm: Box<dyn Fn() -> u64>,
-    pub script_signal: Function,
+    pub script_signal: JsFn,
     pub get_waker: fn() -> Option<rune::Waker>,
     pub make_signal: SignalFactory,
     pub on_listen: Box<dyn Fn(u64, u64)>,
+    pub on_close: Rc<dyn Fn(u64, u64)>,
 }
 
-/// Populates the `Askpass` service table (`Askpass:Listen()`).
-pub fn build(lua: &Lua, t: &Table, b: Bindings) -> mlua::Result<()> {
-    method(lua, t, "Listen", move |lua, ()| {
+/// Populates the `Askpass` service object (`Askpass.Listen()`).
+pub fn build(ctx: &mut HostCtx<'_>, obj: Val, b: Bindings) -> JsResult<()> {
+    method(ctx, obj, "Listen", move |ctx, _| {
         let vm = (b.get_vm)();
-        listen(lua, &b, vm)
-    })
+        listen(ctx, &b, vm)
+    });
+    Ok(())
 }
 
-fn listen(lua: &Lua, b: &Bindings, vm: u64) -> mlua::Result<Value> {
-    let socket = TcpListener::bind("127.0.0.1:0").map_err(|e| mlua::Error::runtime(format!("Askpass:Listen: {e}")))?;
-    socket.set_nonblocking(true).map_err(|e| mlua::Error::runtime(format!("Askpass:Listen: {e}")))?;
-    let port = socket.local_addr().map_err(|e| mlua::Error::runtime(format!("Askpass:Listen: {e}")))?.port();
+fn listen(ctx: &mut HostCtx<'_>, b: &Bindings, vm: u64) -> JsResult<Val> {
+    let socket = TcpListener::bind("127.0.0.1:0")
+        .map_err(|e| JsError::runtime(format!("Askpass.Listen: {e}")))?;
+    socket
+        .set_nonblocking(true)
+        .map_err(|e| JsError::runtime(format!("Askpass.Listen: {e}")))?;
+    let port = socket
+        .local_addr()
+        .map_err(|e| JsError::runtime(format!("Askpass.Listen: {e}")))?
+        .port();
     let id = NEXT.fetch_add(1, Ordering::Relaxed);
     let token = random_id();
     let shared = Arc::new(Shared::default());
@@ -144,46 +171,72 @@ fn listen(lua: &Lua, b: &Bindings, vm: u64) -> mlua::Result<Value> {
     std::thread::Builder::new()
         .name("plugin-askpass".into())
         .spawn(move || serve(&socket, &t, &s, waker.as_ref()))
-        .map_err(|e| mlua::Error::runtime(format!("Askpass:Listen: {e}")))?;
-    LISTENERS.with_borrow_mut(|l| l.insert(id, Entry { owner: Rc::downgrade(&b.owner), vm, state: Listener::Listening { prompt: None }, shared: shared.clone() }));
+        .map_err(|e| JsError::runtime(format!("Askpass.Listen: {e}")))?;
+    LISTENERS.with_borrow_mut(|l| {
+        l.insert(
+            id,
+            Entry {
+                owner: Rc::downgrade(&b.owner),
+                vm,
+                state: Listener::Listening { prompt: None },
+                shared: shared.clone(),
+                on_close: b.on_close.clone(),
+            },
+        )
+    });
     (b.on_listen)(vm, id);
-    let env = lua.create_table()?;
-    let exe = std::env::current_exe().map(|p| p.display().to_string()).unwrap_or_default();
-    let display = std::env::var_os("DISPLAY").map(|d| d.to_string_lossy().into_owned()).filter(|d| !d.is_empty()).unwrap_or_else(|| "opencode".into());
-    for (k, v) in [("SSH_ASKPASS", exe), ("SSH_ASKPASS_REQUIRE", "force".into()), ("DISPLAY", display), ("OPENCODE_SSH_ASKPASS_PORT", port.to_string()), ("OPENCODE_SSH_ASKPASS_TOKEN", token)] {
-        env.raw_set(k, v)?;
-    }
-    let raw = (b.make_signal)(lua, &format!("Askpass.{id}.Prompted"))?;
-    let raw_cleared = (b.make_signal)(lua, &format!("Askpass.{id}.Cleared"))?;
-    let answers = shared.clone();
-    let respond = lua.create_function(move |_, (prompt, answer): (String, Option<String>)| {
+    let exe = std::env::current_exe()
+        .map(|p| p.display().to_string())
+        .unwrap_or_default();
+    let display = std::env::var_os("DISPLAY")
+        .map(|d| d.to_string_lossy().into_owned())
+        .filter(|d| !d.is_empty())
+        .unwrap_or_else(|| "opencode".into());
+    let port_str = port.to_string();
+    let env = record(ctx, 5, |e| {
+        e.str("SSH_ASKPASS", &exe);
+        e.str("SSH_ASKPASS_REQUIRE", "force");
+        e.str("DISPLAY", &display);
+        e.str("OPENCODE_SSH_ASKPASS_PORT", &port_str);
+        e.str("OPENCODE_SSH_ASKPASS_TOKEN", &token);
+    });
+    let raw = (b.make_signal)(ctx, &format!("Askpass.{id}.Prompted"))?;
+    let raw_cleared = (b.make_signal)(ctx, &format!("Askpass.{id}.Cleared"))?;
+    let answers = shared;
+    let respond = ctx.new_local_fn("respond", move |ctx, args| {
+        let prompt = arg_str(ctx, args, 0).map_err(|e| e.to_val(ctx))?;
+        let answer = arg_opt_str(ctx, args, 1).map_err(|e| e.to_val(ctx))?;
         if let Ok(mut a) = answers.answers.lock() {
             a.push((prompt, answer));
         }
         answers.answered.notify_all();
-        Ok(())
-    })?;
-    let close_fn = lua.create_function(move |_, ()| {
+        Ok(Val::UNDEFINED)
+    });
+    let close_fn = ctx.new_local_fn("close", move |_, _| {
         close(id);
-        Ok(())
-    })?;
-    let new_signal = b.script_signal.clone();
-    let built: Function = lua.load(LISTENER).set_name("=@opencode/askpass").into_function()?;
-    built.call((raw, raw_cleared, respond, close_fn, env, new_signal))
+        Ok(Val::UNDEFINED)
+    });
+    let new_signal = b.script_signal.val(ctx);
+    crate::chunk::eval_call(
+        ctx,
+        "=@opencode/askpass",
+        LISTENER,
+        &[raw, raw_cleared, respond, close_fn, env, new_signal],
+    )
 }
 
 /// Closes listener `id` (`Close`, or its half went away).
 pub fn close(id: u64) {
-    let Some(shared) = LISTENERS.with_borrow_mut(|l| {
-        let e = l.get_mut(&id)?;
-        let (next, effects) = std::mem::replace(&mut e.state, Listener::Closed).step(Event::Close);
-        e.state = next;
-        effects.contains(&Effect::Stop).then(|| e.shared.clone())
+    let Some((shared, vm, on_close)) = LISTENERS.with_borrow_mut(|l| {
+        let mut e = l.remove(&id)?;
+        let (_, effects) = std::mem::replace(&mut e.state, Listener::Closed).step(Event::Close);
+        effects.contains(&Effect::Stop).then_some((e.shared, e.vm, e.on_close))
     }) else {
         return;
     };
     shared.closed.store(true, Ordering::Release);
     shared.answered.notify_all();
+    on_close(vm, id);
 }
 
 /// The prompts that came and went for the listeners of `owner`'s VM `vm` since the last poll, as
@@ -191,19 +244,39 @@ pub fn close(id: u64) {
 pub fn drain(owner: &Rc<()>, vm: u64) -> Vec<(String, Data)> {
     let mut out = Vec::new();
     LISTENERS.with_borrow_mut(|all| {
-        for (id, e) in all.iter_mut().filter(|(_, e)| e.vm == vm && e.owner.upgrade().is_some_and(|h| Rc::ptr_eq(&h, owner))) {
-            let notes = e.shared.notes.lock().map(|mut n| std::mem::take(&mut *n)).unwrap_or_default();
+        for (id, e) in all.iter_mut().filter(|(_, e)| {
+            e.vm == vm && e.owner.upgrade().is_some_and(|h| Rc::ptr_eq(&h, owner))
+        }) {
+            let notes = e
+                .shared
+                .notes
+                .lock()
+                .map(|mut n| std::mem::take(&mut *n))
+                .unwrap_or_default();
             for note in notes {
                 let (event, payload) = match note {
-                    Note::Prompt { id: p, text, confirm } => (Event::Prompted(p.clone()), Some(map([("id", Data::String(p)), ("text", Data::String(text)), ("confirm", Data::Bool(confirm))]))),
+                    Note::Prompt { id: p, text, confirm } => (
+                        Event::Prompted(p.clone()),
+                        Some(map([
+                            ("id", Data::String(p)),
+                            ("text", Data::String(text)),
+                            ("confirm", Data::Bool(confirm)),
+                        ])),
+                    ),
                     Note::Cleared(p) => (Event::Cleared(p), None),
                 };
-                let (next, effects) = std::mem::replace(&mut e.state, Listener::Closed).step(event);
+                let (next, effects) =
+                    std::mem::replace(&mut e.state, Listener::Closed).step(event);
                 e.state = next;
                 for effect in effects {
                     match effect {
-                        Effect::Show => out.push((format!("Askpass.{id}.Prompted"), payload.clone().unwrap_or(Data::Nil))),
-                        Effect::Clear(p) => out.push((format!("Askpass.{id}.Cleared"), Data::String(p))),
+                        Effect::Show => out.push((
+                            format!("Askpass.{id}.Prompted"),
+                            payload.clone().unwrap_or(Data::Nil),
+                        )),
+                        Effect::Clear(p) => {
+                            out.push((format!("Askpass.{id}.Cleared"), Data::String(p)))
+                        }
                         Effect::Stop => {}
                     }
                 }
@@ -214,8 +287,6 @@ pub fn drain(owner: &Rc<()>, vm: u64) -> Vec<(String, Data)> {
     out
 }
 
-/// The endpoint: accepts a helper, reads its request, hands the prompt over and waits for the
-/// answer, one helper at a time.
 fn serve(socket: &TcpListener, token: &str, shared: &Shared, waker: Option<&rune::Waker>) {
     let mut next = 0u64;
     let note = |n: Note| {
@@ -233,9 +304,16 @@ fn serve(socket: &TcpListener, token: &str, shared: &Shared, waker: Option<&rune
         };
         stream.set_nonblocking(false).ok();
         stream.set_read_timeout(Some(Duration::from_secs(5))).ok();
-        let Ok(reading) = stream.try_clone() else { continue };
+        let Ok(reading) = stream.try_clone() else {
+            continue;
+        };
         let mut line = String::new();
-        if BufReader::new(reading).take(16_384).read_line(&mut line).is_err() || !line.ends_with('\n') {
+        if BufReader::new(reading)
+            .take(16_384)
+            .read_line(&mut line)
+            .is_err()
+            || !line.ends_with('\n')
+        {
             continue;
         }
         let v: serde_json::Value = serde_json::from_str(line.trim()).unwrap_or_default();
@@ -244,17 +322,22 @@ fn serve(socket: &TcpListener, token: &str, shared: &Shared, waker: Option<&rune
         }
         next += 1;
         let id = format!("p{next}");
-        note(Note::Prompt { id: id.clone(), text: v["text"].as_str().unwrap_or_default().to_owned(), confirm: v["confirm"].as_bool().unwrap_or(false) });
+        note(Note::Prompt {
+            id: id.clone(),
+            text: v["text"].as_str().unwrap_or_default().to_owned(),
+            confirm: v["confirm"].as_bool().unwrap_or(false),
+        });
         let answer = wait(shared, &id);
         if let Some(value) = answer {
             let mut stream = stream;
-            stream.write_all(format!("{}\n", serde_json::json!({ "value": value })).as_bytes()).ok();
+            stream
+                .write_all(format!("{}\n", serde_json::json!({ "value": value })).as_bytes())
+                .ok();
         }
         note(Note::Cleared(id));
     }
 }
 
-/// Waits up to 5 minutes for prompt `id`'s answer; `None` when cancelled, closed or timed out.
 fn wait(shared: &Shared, id: &str) -> Option<String> {
     let started = Instant::now();
     let mut answers = shared.answers.lock().ok()?;
@@ -262,7 +345,11 @@ fn wait(shared: &Shared, id: &str) -> Option<String> {
         if let Some(at) = answers.iter().position(|(p, _)| p == id) {
             return answers.remove(at).1;
         }
-        answers = shared.answered.wait_timeout(answers, Duration::from_millis(500)).ok()?.0;
+        answers = shared
+            .answered
+            .wait_timeout(answers, Duration::from_millis(500))
+            .ok()?
+            .0;
     }
     None
 }

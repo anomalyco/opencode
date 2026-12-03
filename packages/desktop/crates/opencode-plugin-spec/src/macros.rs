@@ -1,12 +1,12 @@
 //! The two shapes the generated code repeats: string enums and records.
 
-/// A record the host decodes from, or encodes to, a Luau table through serde.
+/// A record the host decodes from, or encodes to, a plugin object through serde.
 pub trait Record {
     /// The contract's name for it.
     const NAME: &'static str;
-    /// Its data keys, as Luau spells them.
+    /// Its data keys, as JavaScript spells them.
     const FIELDS: &'static [&'static str];
-    /// Keys that hold Luau functions. Serde skips them; the host keeps them as references.
+    /// Keys that hold JavaScript functions. Serde skips them; the host keeps them as references.
     const CALLBACKS: &'static [&'static str];
     /// Keys that hold host objects. Serde skips them; the host attaches them itself.
     const HANDLES: &'static [&'static str];

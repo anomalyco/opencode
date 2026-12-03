@@ -1,4 +1,4 @@
-//! contract.json as data. Type strings stay in Luau syntax; [`super::sig`] reads them.
+//! contract.json as data. Type strings use the canonical contract DSL; [`super::sig`] reads them.
 
 use serde::Deserialize;
 
@@ -67,9 +67,9 @@ pub struct EnumValue {
 pub enum TypeKind {
     /// The semantic token union, filled from `tokens`.
     Tokens,
-    /// A nominal type the host owns; Luau sees no structure.
+    /// A nominal type the host owns; plugin code sees no structure.
     Opaque,
-    /// `export type Name = <type>`.
+    /// `type Name = <type>`.
     Alias,
     /// Plain data: fields only.
     Record,
@@ -128,7 +128,7 @@ pub struct Member {
     /// A field's type.
     #[serde(rename = "type")]
     pub ty: Option<String>,
-    /// A method's or function's `(params) -> returns`, without `self`.
+    /// A method's or function's `(params) -> returns`, without `this`/`self`.
     pub sig: Option<String>,
     /// A signal's payload types, comma-separated; `()` for none.
     pub payload: Option<String>,
@@ -208,7 +208,7 @@ pub struct Node {
 pub struct Native {
     pub engine: String,
     pub native: String,
-    pub luau: String,
+    pub js: String,
 }
 
 #[derive(Deserialize)]

@@ -1,11 +1,10 @@
-//! Desktop `Qr` Luau service binding delegating to `opencode_plugin_runtime::qr`.
+//! Desktop `Qr` JS service binding delegating to `opencode_plugin_runtime::qr`.
 
 use std::rc::Rc;
 
-use mlua::{Lua, Table};
-
+use super::{HostCtx, JsResult, Val};
 use crate::plugin_host::vm::Vmx;
 
-pub fn build(lua: &Lua, _: &Rc<Vmx>, t: &Table) -> mlua::Result<()> {
-    opencode_plugin_runtime::qr::build(lua, t)
+pub fn build(ctx: &mut HostCtx<'_>, _: &Rc<Vmx>, obj: Val) -> JsResult<()> {
+    opencode_plugin_runtime::qr::build(ctx, obj)
 }

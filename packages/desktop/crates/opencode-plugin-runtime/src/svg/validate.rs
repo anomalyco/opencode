@@ -49,7 +49,9 @@ fn check_forbidden_attr(tag: &str, name: &str, val: &str) -> Result<(), String> 
     Ok(())
 }
 
-pub(super) fn validate_root(attrs: &[(&str, String)]) -> Result<(f32, f32, f32, Vec<(&'static str, String)>), String> {
+pub(super) type RootMeta = (f32, f32, f32, Vec<(&'static str, String)>);
+
+pub(super) fn validate_root(attrs: &[(&str, String)]) -> Result<RootMeta, String> {
     let mut view_box: Option<[f32; 4]> = None;
     let mut width: Option<f32> = None;
     let mut height: Option<f32> = None;
@@ -671,14 +673,12 @@ fn parse_numbers(s: &str, max: usize) -> Result<Vec<f32>, String> {
     let mut prev = ' ';
     for c in s.chars() {
         let starts = (c == '-' || c == '+') && !matches!(prev, 'e' | 'E');
-        if c == ',' || c.is_whitespace() || (starts && !cur.is_empty()) {
-            if !cur.is_empty() {
-                if out.len() >= max {
-                    return Err("too many numeric arguments".into());
-                }
-                out.push(parse_finite(&cur)?);
-                cur.clear();
+        if (c == ',' || c.is_whitespace() || starts) && !cur.is_empty() {
+            if out.len() >= max {
+                return Err("too many numeric arguments".into());
             }
+            out.push(parse_finite(&cur)?);
+            cur.clear();
         }
         if !(c == ',' || c.is_whitespace()) {
             cur.push(c);

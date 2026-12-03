@@ -8,7 +8,7 @@ use std::collections::HashSet;
 use opencode_plugin_runtime::ui_nodes::{self, dir, named_icon, text_style};
 use opencode_ui::popup::MenuButton as _;
 use rune::{El, TextStyle, Tx, el, row, text};
-use rune_luau::{Data, HostNode, NodeArgs};
+use rune_psychoscript::{Data, HostNode, LogLevel, NodeArgs};
 
 use crate::App;
 use crate::palette::{Pal, kit, pal};
@@ -141,19 +141,39 @@ fn warn_aux_field_once(plugin: &str) {
         if seen.borrow_mut().insert(plugin.to_owned()) {
             crate::plugin_host::console::push(
                 plugin,
-                rune_luau::LogLevel::Warn,
+                LogLevel::Warn,
                 "ui.field is read-only inside auxiliary plugin windows",
             );
         }
     });
 }
 
+/// Fires both the editor's `Submitted` signal and any `onSubmit` handler prop on `ui.field`.
+pub(super) fn fire_submit(
+    app: &mut App,
+    plugin: &str,
+    index: usize,
+    on_submit: Option<&rune_psychoscript::Press>,
+    tx: &mut Tx,
+) {
+    let text = super::editors::text_in(app, plugin, index);
+    submitted(app, plugin, index, tx);
+    if let Some(cb) = on_submit {
+        cb.run(app, tx, vec![("text", Data::String(text))]);
+    }
+}
+
 /// Desktop's `TextInput` over the plugin's editor (`ctx:CreateEditor`). Enter fires the
-/// editor's `Submitted` signal.
+/// editor's `Submitted` signal and any `onSubmit` handler prop.
 fn field(a: &mut NodeArgs) -> Result<El, String> {
-    let editor = a.data("editor").ok_or("ui.field needs an editor from ctx:CreateEditor")?;
-    let (Some(plugin), Some(index)) = (editor.get("plugin").as_str().map(str::to_owned), editor.get("id").as_i64()) else { return Err("ui.field needs an editor from ctx:CreateEditor".into()) };
-    let index = index as usize;
+    let editor = a.data("editor").ok_or("ui.field needs an editor from ctx.CreateEditor")?;
+    let raw_id = editor
+        .get("id")
+        .as_i64()
+        .or_else(|| editor.get("id").as_f64().filter(|n| n.is_finite() && *n >= 0.0).map(|n| n as i64));
+    let (Some(plugin), Some(index)) = (editor.get("plugin").as_str().map(str::to_owned), raw_id.and_then(|n| usize::try_from(n).ok())) else {
+        return Err("ui.field needs an editor from ctx.CreateEditor".into());
+    };
     let in_aux = crate::plugin_host::aux_windows::aux_render_context().is_some();
     if in_aux {
         warn_aux_field_once(&plugin);
@@ -253,7 +273,10 @@ fn field(a: &mut NodeArgs) -> Result<El, String> {
         // secret reads left to right.
         input = input.dir(dir(a).unwrap_or(if a.flag("secure") { rune::Direction::Ltr } else { rune::Direction::Auto }));
         if !in_aux {
-            input = input.on_submit(move |app: &mut App, tx: &mut Tx| submitted(app, &plugin, index, tx));
+            let on_submit_cb = a.press_later("onSubmit");
+            input = input.on_submit(move |app: &mut App, tx: &mut Tx| {
+                fire_submit(app, &plugin, index, on_submit_cb.as_ref(), tx);
+            });
         }
         Ok(input.build(kit(&p(a))))
     })
@@ -283,13 +306,16 @@ fn bare_field(a: &NodeArgs, edit: &rune::TextEdit, plugin: String, index: usize,
         .shrink()
         .min_w(0.0);
     if !in_aux {
+        let on_submit_cb = a.press_later("onSubmit");
         input = input
             .on_edit(move |app: &mut App| {
                 super::editors::note_side_field(app, &on_edit);
                 super::editors::get_mut(app, &on_edit, index)
             })
             .on_input_change(move |app: &mut App, tx: &mut Tx| input_changed(app, &on_change, index, tx))
-            .on_submit(move |app: &mut App, tx: &mut Tx| submitted(app, &on_submit, index, tx));
+            .on_submit(move |app: &mut App, tx: &mut Tx| {
+                fire_submit(app, &on_submit, index, on_submit_cb.as_ref(), tx);
+            });
     }
     // A plugin's field reads the way its text does unless it says otherwise (`dir="auto"`); a
     // secret reads left to right.
@@ -377,6 +403,7 @@ fn filter_field(a: &NodeArgs, edit: &rune::TextEdit, plugin: String, index: usiz
     }
     let (key_sub, key_clear, key_k) = (key.clone(), key.clone(), key.clone());
     let (on_edit, on_submit, on_key, on_clear) = (plugin.clone(), plugin.clone(), plugin.clone(), plugin);
+    let on_submit_cb = a.press_later("onSubmit");
     crate::review::chrome::filter_field(
         &pal,
         &key,
@@ -436,7 +463,7 @@ fn filter_field(a: &NodeArgs, edit: &rune::TextEdit, plugin: String, index: usiz
                     }
                 }
             }
-            submitted(app, &on_submit, index, tx);
+            fire_submit(app, &on_submit, index, on_submit_cb.as_ref(), tx);
         },
         move |app: &mut App, tx: &mut Tx| {
             tx.instant();
