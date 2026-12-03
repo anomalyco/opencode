@@ -95,7 +95,6 @@ const itWithExecution = testEffect(
     offlineModels,
   ]),
 )
-// Windows does not enforce POSIX mode bits, and root can traverse mode-000 directories.
 const closedTransports: Session.ID[] = []
 const itWithModelTransport = testEffect(
   AppNodeBuilder.build(LayerNode.group([Session.node, SessionExecution.node]), [
@@ -114,6 +113,7 @@ const itWithModelTransport = testEffect(
     offlineModels,
   ]),
 )
+// Windows does not enforce POSIX mode bits, and root can traverse mode-000 directories.
 const itWithPermissions =
   process.platform === "win32" || process.getuid?.() === 0 ? itWithExecution.live.skip : itWithExecution.live
 const itWithInstance = testEffect(Layer.empty)
