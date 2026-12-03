@@ -13,7 +13,7 @@ import {
   type Info,
   type Result,
 } from "@opencode/schema/tool"
-import { Effect, Exit, Option, Schema } from "effect"
+import { Effect, Exit, Fiber, Option, Schema } from "effect"
 import { permissionService } from "../lib/permission"
 import { noToolCalls } from "../lib/tool"
 
@@ -327,7 +327,6 @@ describe("execute as a durable tool", () => {
     const suspending = run(CodeModeTool.suspend(waited.runID), store)
     await writing.promise
     const wait = runExit(phases.wait(waited, context), store)
-    await Bun.sleep(5)
     gate.resolve()
     expect(await suspending).toBe(true)
     const exit = await wait
@@ -343,10 +342,42 @@ describe("execute as a durable tool", () => {
     const suspended = run(CodeModeTool.suspend(cancelled.runID), store)
     await writing.promise
     const cancel = run(phases.cancel(cancelled), store)
-    await Bun.sleep(5)
     gate.resolve()
     await Promise.all([suspended, cancel])
     expect(Option.isNone(await run(store.read(cancelled.runID), store))).toBe(true)
+  })
+
+  test("a suspend interrupted during its save leaves no wait or cancel hanging", async () => {
+    const memory = CodeModeSnapshots.memory()
+    const gate = Promise.withResolvers<void>()
+    const writing = Promise.withResolvers<void>()
+    const store: CodeModeSnapshots.Interface = {
+      ...memory,
+      write: (...args) =>
+        Effect.andThen(
+          Effect.promise(() => {
+            writing.resolve()
+            return gate.promise
+          }),
+          memory.write(...args),
+        ),
+    }
+    const shell = shellWork()
+    const { phases } = executeTool(registration("sh", durableTool), { durable: shell.durable })
+    const waited = startData(await run(phases.start({ code: "return await tools.sh({ value: 7 })" }, context), store))
+    await shell.waited()
+    const fiber = Effect.runFork(
+      CodeModeTool.suspend(waited.runID).pipe(Effect.provideService(CodeModeSnapshots.Service, store)),
+    )
+    await writing.promise
+    const interrupted = Effect.runPromise(Fiber.interrupt(fiber))
+    const wait = runExit(phases.wait(waited, context), store)
+    const cancel = run(phases.cancel(waited), store)
+    gate.resolve()
+    await Promise.all([interrupted, cancel])
+    const exit = await wait
+    expect(Exit.isFailure(exit) && Exit.hasInterrupts(exit)).toBe(true)
+    expect(Option.isNone(await run(store.read(waited.runID), store))).toBe(true)
   })
 
   test("a run whose snapshot can't be written keeps running", async () => {

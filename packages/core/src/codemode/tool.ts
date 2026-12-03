@@ -300,11 +300,8 @@ export const suspend: (
     Effect.gen(function* () {
       // Set before the run stops, so its waiter learns whether it was saved or continues here.
       run.saving = saving
-      const outcome = yield* program.suspend().pipe(Effect.onError(() => Effect.sync(() => (run.saving = undefined))))
-      if (outcome.ok !== "suspended") {
-        run.saving = undefined
-        return false
-      }
+      const outcome = yield* program.suspend()
+      if (outcome.ok !== "suspended") return false
       const written = yield* Effect.exit(
         store.write(
           runID,
@@ -325,7 +322,15 @@ export const suspend: (
       forget(runID, run)
       yield* Deferred.succeed(saving, undefined)
       return Exit.isSuccess(written)
-    }),
+    }).pipe(
+      // However the save ends, nothing is left blocked on it.
+      Effect.ensuring(
+        Effect.suspend(() => {
+          if (run.saving === saving) run.saving = undefined
+          return Deferred.succeed(saving, undefined)
+        }),
+      ),
+    ),
   )
   yield* Fiber.await(run.fiber)
   return saved
