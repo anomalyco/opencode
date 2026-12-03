@@ -489,7 +489,6 @@ describe("idempotent and durable tools", () => {
     })
     expect(events).toEqual([
       "before read rr:0",
-      "before read rr:0",
       "after read rr:0 success",
       "before read rr:1",
       "after read rr:1 success",
@@ -744,12 +743,7 @@ describe("idempotent and durable tools", () => {
       value: ["custom-run:0", 42, "custom-run:2"],
       toolCalls: [{ name: "echo" }, { name: "read" }, { name: "echo" }],
     })
-    expect(seenKeys).toEqual([
-      "hook:echo:custom-run:0",
-      "hook:read:custom-run:1",
-      "hook:read:custom-run:1",
-      "hook:echo:custom-run:2",
-    ])
+    expect(seenKeys).toEqual(["hook:echo:custom-run:0", "hook:read:custom-run:1", "hook:echo:custom-run:2"])
 
     // Without an explicit runId, a generated UUID prefixes every key.
     const auto = await Effect.runPromise(runtime.program(`return await tools.echo({ value: 1 })`).run())
@@ -1105,7 +1099,70 @@ describe("idempotent and durable extension calls", () => {
     expect(attempts[1]!.key).toBe("rx:0")
     attempts[1]!.answer(41)
     expect(await Effect.runPromise(resumed.result)).toEqual({ ok: true, value: 42, toolCalls: [] })
-    expect(events).toEqual(["before read 41", "before read 41", "after read success"])
+    expect(events).toEqual(["before read 41", "after read success"])
+  })
+
+  test("an idempotent extension call fires before and after once across two suspends", async () => {
+    const attempts: Array<(value: number) => void> = []
+    let called = latch()
+    const read = Host.fn(
+      () =>
+        Effect.callback<number>((resume) => {
+          attempts.push((value) => resume(Effect.succeed(value)))
+          called.resolve()
+        }),
+      { type: "async", idempotent: true },
+    )
+    const extension = Extension.make({ name: "read", globals: { read } })
+    const events: Array<string> = []
+    const hooks: CodeMode.Hooks = {
+      "extension.before": (call) => Effect.sync(() => void events.push(`before ${call.name}`)),
+      "extension.after": (call, result) => Effect.sync(() => void events.push(`after ${call.name} ${result.status}`)),
+    }
+    const runtime = () => CodeMode.make({ extensions: [extension], hooks })
+    let run: ReturnType<typeof background<unknown>> = background<unknown>(
+      runtime().program(`return (await read()) + 1`, undefined, { runId: "r2" }),
+    )
+    for (let cycle = 0; cycle < 2; cycle++) {
+      await called.promise
+      called = latch()
+      const suspended = suspendedOf(await Effect.runPromise(run.suspend))
+      run = background(runtime().resume(CodeMode.toBytes(suspended.state)))
+    }
+    await called.promise
+    expect(attempts).toHaveLength(3)
+    attempts[2]!(41)
+    expect(await Effect.runPromise(run.result)).toEqual({ ok: true, value: 42, toolCalls: [] })
+    expect(events).toEqual(["before read", "after read success"])
+  })
+
+  test("a suspend that interrupts an extension call's before fires it again on resume", async () => {
+    let entered = latch()
+    const read = Host.fn(() => Effect.succeed(41), { type: "async", idempotent: true })
+    const extension = Extension.make({ name: "read", globals: { read } })
+    const events: Array<string> = []
+    let blocking = true
+    const hooks: CodeMode.Hooks = {
+      "extension.before": () =>
+        Effect.suspend(() => {
+          events.push("before start")
+          entered.resolve()
+          return blocking ? Effect.never : Effect.sync(() => void events.push("before end"))
+        }),
+      "extension.after": (_call, result) => Effect.sync(() => void events.push(`after ${result.status}`)),
+    }
+    const run = background(
+      CodeMode.make({ extensions: [extension], hooks }).program(`return (await read()) + 1`, undefined, {
+        runId: "rb",
+      }),
+    )
+    await entered.promise
+    const state = suspendedOf(await Effect.runPromise(run.suspend)).state
+    blocking = false
+    entered = latch()
+    const resumed = background(CodeMode.make({ extensions: [extension], hooks }).resume(CodeMode.toBytes(state)))
+    expect(await Effect.runPromise(resumed.result)).toEqual({ ok: true, value: 42, toolCalls: [] })
+    expect(events).toEqual(["before start", "before start", "before end", "after success"])
   })
 
   /** A durable extension over an in-memory job table, with an optional gate on `start`. */

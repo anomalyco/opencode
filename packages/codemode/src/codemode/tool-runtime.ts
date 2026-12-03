@@ -604,10 +604,38 @@ const diagnosed = <A, R>(effect: Effect.Effect<A, unknown, R>) =>
     error instanceof ToolError ? new HostFailure("ToolFailure", error.message) : error,
   )
 
-/** What a run keeps in `run.metadata`: its tool-call budget and the calls admitted so far, by key. */
+/**
+ * What a run keeps in `run.metadata`: its tool-call budget, the calls admitted so far, by key, and the keys of the
+ * calls whose `before` hook finished, so an idempotent call run again on resume doesn't fire it twice.
+ */
 type State = {
   readonly maxToolCalls: number | null
   readonly calls: Array<{ readonly name: string; readonly key: string }>
+  before?: Array<string>
+}
+
+/**
+ * Fires a call's `before` once per logical call: skipped when the call's key already finished its `before` in this
+ * run, as an idempotent call run again on resume has. The key is recorded only once `before` succeeds, so a `before`
+ * that didn't finish fires again.
+ */
+export const beforeOnce = <Call, R>(
+  run: Run,
+  key: string,
+  before: ((call: Call) => Effect.Effect<void, unknown, R>) | undefined,
+): ((call: Call) => Effect.Effect<void, unknown, R>) | undefined => {
+  if (before === undefined) return undefined
+  return (call) =>
+    Effect.suspend(() => {
+      const state = run.metadata as unknown as State | null
+      if (state?.before?.includes(key)) return Effect.void
+      return Effect.tap(before(call), () =>
+        Effect.sync(() => {
+          const saved = run.metadata as unknown as State | null
+          if (saved !== null) (saved.before ??= []).push(key)
+        }),
+      )
+    })
 }
 
 /** The tool calls a run admitted, from its `run.metadata`. */
@@ -626,6 +654,7 @@ export const globals = <R>(
   maxToolCalls: number | undefined,
 ): { readonly tools: Host.Namespace<R>; readonly search: Host.Fn<R> } => {
   const state = (run.metadata ??= { maxToolCalls: maxToolCalls ?? null, calls: [] }) as unknown as State
+  const runState = run
   // The input of each durable call started in this runtime, for `tool.after` once it ends.
   const invocations = new Map<string, ToolInvocation>()
   const root = prepared.root
@@ -708,7 +737,7 @@ export const globals = <R>(
         }
         return hooked(
           { name, input, key },
-          hooks["tool.before"],
+          beforeOnce(runState, key, hooks["tool.before"]),
           hooks["tool.after"],
           Effect.flatMap(failure(Effect.suspend(() => run(input, { key }))), (raw) => output(name, tool, raw)),
           call.suspending,
