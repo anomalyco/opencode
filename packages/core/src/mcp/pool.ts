@@ -82,10 +82,7 @@ type LocalKey = Omit<McpConnection.Spec, "name" | "directory" | "target"> & {
   readonly cwd: string
 }
 
-export const key = (input: RemoteKey | LocalKey) => catalogKey(input)
-
-/** A saved catalog may use a local server's tools from another directory as a fallback until its first listing. */
-export const catalogKey = (input: RemoteKey | (Omit<LocalKey, "cwd"> & { readonly cwd?: string })) => {
+export const key = (input: RemoteKey | LocalKey) => {
   const spec = {
     clientInfo: input.clientInfo ?? null,
     skills: input.skills ?? false,

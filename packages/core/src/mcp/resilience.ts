@@ -1,10 +1,14 @@
 export * as McpResilience from "./resilience.js"
 
+import type { Mcp } from "@opencode/schema/mcp"
+import { Hash } from "@opencode/util/hash"
 import { and, gte, lt, lte, or, sql } from "drizzle-orm"
 import { Clock, Effect, Schema } from "effect"
 import { Database } from "../database/database.js"
 import { KV } from "../kv.js"
 import { KVTable } from "../kv/sql.js"
+import { SharedCache } from "../shared-cache.js"
+import { canonicalJson } from "../util/canonical-json.js"
 import type { McpClient } from "./client.js"
 
 export interface Retained {
@@ -30,6 +34,46 @@ export const nextRetry = (previous: Retry | undefined, now: number): Retry => {
 
 export const SAVED_PREFIX = "mcp/tools/"
 export const SAVED_TTL_MS = 30 * 24 * 60 * 60 * 1000
+
+function fingerprint(secret: Readonly<Record<string, string>> | undefined) {
+  if (secret === undefined || Object.keys(secret).length === 0) return null
+  return SharedCache.fingerprint(canonicalJson(secret))
+}
+
+/**
+ * Cache key for a server's saved tool listing: hashes only fields that can change which tools or instructions
+ * are returned, leaving out app version, timeouts, protocol, and OAuth transport settings.
+ */
+export const savedKey = (input: {
+  readonly workspaceID?: string
+  readonly config: Mcp.RemoteConfig | Mcp.LocalConfig
+  readonly credential?: string
+  readonly cwd?: string
+  readonly skills: boolean
+}): string =>
+  SAVED_PREFIX +
+  Hash.sha256(
+    canonicalJson(
+      input.config.type === "remote"
+        ? [
+            input.workspaceID ?? null,
+            "remote",
+            input.config.url,
+            input.credential ?? null,
+            fingerprint(input.config.headers),
+            input.config.codemode !== false,
+            input.skills,
+          ]
+        : [
+            input.workspaceID ?? null,
+            "local",
+            input.config.command,
+            input.cwd ?? null,
+            fingerprint(input.config.environment),
+            input.skills,
+          ],
+    ),
+  )
 
 const Saved = Schema.Struct({
   updated: Schema.Number,

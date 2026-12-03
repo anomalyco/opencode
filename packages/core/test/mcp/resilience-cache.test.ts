@@ -4,9 +4,7 @@ import BunSqlite from "bun:sqlite"
 import { ConfigMCP } from "@opencode/schema/config/mcp"
 import { Database } from "@opencode/core/database/database"
 import { McpResilience } from "@opencode/core/mcp/resilience"
-import { McpPool } from "@opencode/core/mcp/pool"
 import { Integration } from "@opencode/core/integration"
-import { Hash } from "@opencode/util/hash"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { KV } from "@opencode/core/kv"
 import { KVTable } from "@opencode/core/kv/sql"
@@ -97,7 +95,7 @@ describe("saved MCP tools", () => {
     }),
   )
 
-  it.effect("keeps saved tools across an app upgrade", () =>
+  it.effect("keeps saved tools across an app upgrade and timeout changes", () =>
     Effect.gen(function* () {
       const fake = fakeStdio()
       const cache = yield* tmpdirScoped()
@@ -118,7 +116,14 @@ describe("saved MCP tools", () => {
       yield* Effect.addFinalizer(() => Deferred.succeed(gate, undefined))
       fake.state.gate = gate
       const upgraded = yield* (yield* worldWith({ database })).open({
-        servers: { fixture: config },
+        servers: {
+          fixture: new ConfigMCP.Local({
+            type: "local",
+            command: ["fake-mcp"],
+            protocol: "legacy",
+            timeout: { startup: 45_000 },
+          }),
+        },
         environment: fake.environment,
         flags: "mcp_resilience",
         clientInfo: { name: "opencode", version: "2.0.0" },
@@ -297,10 +302,7 @@ describe("saved MCP tools", () => {
       yield* until("account B to connect", place.status("fixture"), (status) => status?.status === "connected")
 
       const savedKey = (credential: string) =>
-        McpResilience.SAVED_PREFIX +
-        Hash.sha256(
-          JSON.stringify([undefined, McpPool.catalogKey({ config, credential, clientInfo: undefined, skills: false })]),
-        )
+        McpResilience.savedKey({ config, credential, skills: false })
       expect(JSON.stringify(yield* place.kv.get(savedKey(accountA.id)))).toContain("tool_a")
       expect(JSON.stringify(yield* place.kv.get(savedKey(accountB.id)))).toContain("tool_b")
       expect(JSON.stringify(yield* place.kv.get(savedKey(accountB.id)))).not.toContain("tool_a")
