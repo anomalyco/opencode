@@ -370,7 +370,10 @@ fn probe(s: &App, key: &ServerKey, attempt: Attempt) -> Option<ProbeResult> {
         };
         let (server, result) = (current.clone(), probe_http(&current, &conn));
         #[cfg(not(target_arch = "wasm32"))]
-        let (server, result) = if result == ProbeResult::Unreachable && discover_sidecar && super::sidecar::managed() {
+        let (server, result) = if matches!(result, ProbeResult::Unreachable | ProbeResult::Unauthorized)
+            && discover_sidecar
+            && super::sidecar::managed()
+        {
             match super::sidecar::reconnect() {
                 Ok(restarted) => {
                     let res = probe_http(&restarted, &conn);

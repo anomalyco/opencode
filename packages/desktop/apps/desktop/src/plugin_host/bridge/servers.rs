@@ -170,6 +170,19 @@ pub fn authenticate(app: &mut App, key: &str, tx: &mut Tx) {
     run_actions(app, key, effects.unwrap_or_default(), tx);
 }
 
+/// Re-authenticates or reconnects a signed-out plugin server `key`: runs `authenticate` when its
+/// machine is waiting on auth, otherwise tries the source's `reconnect` then `connect` handler.
+/// Returns `true` when a plugin handler was invoked.
+pub fn reauthenticate(app: &mut App, key: &str, tx: &mut Tx) -> bool {
+    sync_actions(app);
+    if can_authenticate(key) {
+        authenticate(app, key, tx);
+        return true;
+    }
+    super::server_sources::call(app, key, "reconnect", None, tx)
+        || super::server_sources::call(app, key, "connect", None, tx)
+}
+
 /// Whether plugin server `key` waits for a sign-in it can start, or one is on its way.
 pub fn can_authenticate(key: &str) -> bool {
     ACTIONS.with_borrow(|a| a.get(key).is_some_and(|s| s.machine.can_authenticate()))

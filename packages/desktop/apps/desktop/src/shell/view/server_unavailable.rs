@@ -95,37 +95,134 @@ pub fn unavailable(p: &Pal, reason: Reason, server: &ServerKey, close: Option<&s
     frame(key, children)
 }
 
-/// `ServerSignedOutPanel`: the lock, signed out, and Sign in again for a server added by address
-/// (its Edit server dialog takes a new password, as Home's Authenticate does).
+/// How the user recovers from a signed-out server in [`signed_out`], [`signed_out_status`], and
+/// Home's server auth action so no server kind ends at a bare non-interactive label.
+#[derive(Clone, Debug)]
+enum Recovery {
+    /// A server saved in `servers.json`: open Edit server to update its password or pairing link.
+    EditSaved(String),
+    /// The browser page's own server (`apps/web`): drop the saved password and show sign-in again.
+    PageSignIn,
+    /// A plugin-contributed server: run the plugin's authenticate/reconnect handler, falling back
+    /// to Settings › Servers if none exists.
+    Plugin(ServerKey),
+    /// The app's managed local sidecar (`ServerKey::sidecar()`): re-discover `service.json` and
+    /// reconnect/restart the local background service.
+    ReconnectLocal,
+    /// An explicit `--server` / `OPENCODE_SERVER_URL` or unlisted server not in `servers.json`:
+    /// nudge health and open Settings › Servers so the user can inspect or add it.
+    OpenServerSettings(ServerKey),
+}
+
+impl Recovery {
+    fn for_server(server: &ServerKey) -> Self {
+        if let Some(url) = saved_url(server) {
+            return Self::EditSaved(url);
+        }
+        if server.is_sidecar() {
+            if crate::page_sign_in::can_sign_out() {
+                return Self::PageSignIn;
+            }
+            if is_managed_sidecar() {
+                return Self::ReconnectLocal;
+            }
+            return Self::OpenServerSettings(server.clone());
+        }
+        if is_plugin_server(server) {
+            return Self::Plugin(server.clone());
+        }
+        Self::OpenServerSettings(server.clone())
+    }
+
+    fn label(&self) -> &'static str {
+        match self {
+            Self::EditSaved(_) | Self::PageSignIn | Self::Plugin(_) => opencode_i18n::t!("session.error.signedOut.signIn"),
+            Self::ReconnectLocal | Self::OpenServerSettings(_) => opencode_i18n::t!("project.start.reconnect"),
+        }
+    }
+
+    fn run(&self, s: &mut App, tx: &mut Tx) {
+        match self {
+            Self::EditSaved(url) => crate::servers::dialog::open(s, Some(url), tx),
+            Self::PageSignIn => crate::page_sign_in::sign_out(),
+            Self::Plugin(key) => {
+                tx.instant();
+                if !crate::plugin_host::servers::reauthenticate(s, key.as_str(), tx) {
+                    opencode_kit::client::Server::wake_reconnects();
+                    crate::servers::health::nudge(s, key, tx);
+                    s.open_settings_page(crate::settings::pages::Page::Servers, tx);
+                }
+            }
+            Self::ReconnectLocal => {
+                tx.instant();
+                opencode_kit::client::Server::wake_reconnects();
+                crate::servers::health::nudge(s, &ServerKey::sidecar(), tx);
+                if crate::launch::offline(s) {
+                    crate::launch::retry(s, tx);
+                }
+            }
+            Self::OpenServerSettings(key) => {
+                tx.instant();
+                opencode_kit::client::Server::wake_reconnects();
+                crate::servers::health::nudge(s, key, tx);
+                s.open_settings_page(crate::settings::pages::Page::Servers, tx);
+            }
+        }
+    }
+}
+
+/// Runs the appropriate sign-in or reconnect recovery action for a signed-out `server`.
+pub fn recover_signed_out(s: &mut App, server: &ServerKey, tx: &mut Tx) {
+    Recovery::for_server(server).run(s, tx);
+}
+
+fn is_managed_sidecar() -> bool {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        crate::servers::sidecar::managed()
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        false
+    }
+}
+
+fn is_plugin_server(key: &ServerKey) -> bool {
+    crate::servers::runtime::listed()
+        .iter()
+        .any(|l| l.key == *key && matches!(l.conn, opencode_servers::ServerConn::Plugin { .. }))
+        || crate::plugin_host::servers::can_authenticate(key.as_str())
+}
+
+/// `ServerSignedOutPanel`: the lock, signed out, and an actionable recovery button (Sign in again
+/// for saved/plugin/page servers, Reconnect for the local sidecar or unlisted servers).
 pub fn signed_out(p: &Pal, server: &ServerKey) -> El {
     let name = crate::servers::runtime::label(server);
-    let mut children = vec![
+    let action = Recovery::for_server(server);
+    let label = action.label();
+    let children = vec![
         icon(&ic::LOCK, 20.0).color(p.icon_muted),
         heading(p, opencode_i18n::t!("session.error.signedOut").to_owned(), opencode_i18n::t!("session.error.signedOut.description", server = name).to_owned()),
+        crate::widgets::button(label, rune_kit::ButtonVariant::Neutral)
+            .on_press_tx(move |s: &mut App, tx: &mut Tx| action.run(s, tx))
+            .build(crate::palette::kit(p))
+            .key("session-signed-out-sign-in"),
     ];
-    if let Some(url) = saved_url(server) {
-        children.push(
-            crate::widgets::button(opencode_i18n::t!("session.error.signedOut.signIn"), rune_kit::ButtonVariant::Neutral)
-                .on_press_tx(move |s: &mut App, tx: &mut Tx| crate::servers::dialog::open(s, Some(&url), tx))
-                .build(crate::palette::kit(p))
-                .key("session-signed-out-sign-in"),
-        );
-    }
     frame("session-signed-out", children)
 }
 
 /// The session header's word for a signed-out server whose session stays on screen: what
-/// [`signed_out`] says, in one line, with its Sign in again as a link.
+/// [`signed_out`] says, in one line, with its recovery action as a clickable link.
 pub fn signed_out_status(p: &Pal, server: &ServerKey) -> El {
     let label = text(opencode_i18n::t!("session.error.signedOut").to_owned()).font(crate::view::UI_SMALL).color(p.faint);
-    let link = saved_url(server).map(|url| {
-        text(opencode_i18n::t!("session.error.signedOut.signIn").to_owned())
-            .key("connection-sign-in")
-            .font(crate::view::UI_SMALL)
-            .color(p.text)
-            .on_press_tx(move |s: &mut App, tx: &mut Tx| crate::servers::dialog::open(s, Some(&url), tx))
-    });
-    rune::row().key("connection-status").gap(6.0).center_y().child(label).children(link)
+    let action = Recovery::for_server(server);
+    let link = text(action.label().to_owned())
+        .key("connection-sign-in")
+        .role("button")
+        .font(crate::view::UI_SMALL)
+        .color(p.text)
+        .on_press_tx(move |s: &mut App, tx: &mut Tx| action.run(s, tx));
+    rune::row().key("connection-status").gap(6.0).center_y().child(label).child(link)
 }
 
 /// The `servers.json` address of server `key`, when it was added by address.

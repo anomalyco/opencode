@@ -238,7 +238,7 @@ fn authenticate(s: &mut App, key: &ServerKey, tx: &mut Tx) -> bool {
         }
         // A plugin's server signs in through its plugin (`ServerConnection.authenticate`).
         ServerConn::Plugin { .. } => crate::plugin_host::connect_server(s, key.as_str(), tx),
-        ServerConn::Sidecar { .. } => {}
+        ServerConn::Sidecar { .. } => crate::view::server_unavailable::recover_signed_out(s, key, tx),
     }
     true
 }

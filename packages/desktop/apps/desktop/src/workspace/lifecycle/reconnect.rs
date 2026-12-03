@@ -179,9 +179,13 @@ pub fn step_link(s: &mut App, server: &str, event: opencode_kit::servers::link::
     use opencode_kit::servers::link::Effect;
     let mut state = s.services.server_links.state(server);
     let was = state.dropped();
+    let was_signed_out = matches!(state, Link::SignedOut);
     let opened = matches!(event, Event::StreamUp);
+    let stream_down = matches!(event, Event::StreamDown { .. });
     let effects = state.step(event);
     let dropped = state.dropped();
+    let signed_out = matches!(state, Link::SignedOut);
+    let up = !dropped && !matches!(state, Link::SignedOut | Link::Incompatible);
     if state == Link::Online {
         s.services.server_links.states.remove(server);
     } else {
@@ -189,9 +193,15 @@ pub fn step_link(s: &mut App, server: &str, event: opencode_kit::servers::link::
     }
     // The stream opening says the server's alive for as long as it stays up (its heartbeat), so
     // the health poll leaves it be; its dropping is the first word that the server went, and the
-    // poll asks at once and again every 10 s.
+    // poll asks at once and again every 10 s. A 401/403 on the event stream nudges health right
+    // away too, so a managed sidecar re-reads service.json / reconnects and remote servers update
+    // their auth state immediately.
+    let key = opencode_kit::servers::ServerKey::new(server);
     if opened || was != dropped {
-        crate::servers::health::streaming(s, &opencode_kit::servers::ServerKey::new(server), !dropped, tx);
+        crate::servers::health::streaming(s, &key, up, tx);
+    }
+    if stream_down && signed_out && !was_signed_out {
+        crate::servers::health::nudge(s, &key, tx);
     }
     let mut changed = false;
     for effect in effects {
