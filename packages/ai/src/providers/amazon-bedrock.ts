@@ -1,4 +1,4 @@
-import { Effect, Schema } from "effect"
+import { Effect } from "effect"
 import { AnthropicMessages } from "../protocols/anthropic-messages.js"
 import { BedrockConverse } from "../protocols/bedrock-converse.js"
 import { OpenAIChat } from "../protocols/openai-chat.js"
@@ -41,23 +41,6 @@ export type Settings<Options = BedrockConverse.OptionsInput> = ProviderPackage.S
 export type MantleSettings = Settings<OpenAIProviderOptionsInput>
 export type MantleMessagesSettings = Settings<AnthropicMessages.ProviderOptionsInput>
 
-const BedrockSettings = Schema.Struct({
-  apiKey: Schema.optional(Schema.String),
-  auth: Schema.optional(Schema.String),
-  baseURL: Schema.optional(Schema.String),
-  credentials: Schema.optional(
-    Schema.Struct({
-      region: Schema.String,
-      accessKeyId: Schema.String,
-      secretAccessKey: Schema.String,
-      sessionToken: Schema.optional(Schema.String),
-    }),
-  ),
-  profile: Schema.optional(Schema.String),
-  region: Schema.optional(Schema.String),
-  topP: Schema.optional(Schema.Number),
-})
-
 const mantleMessages = {
   ...AnthropicMessages.api,
   path: AnthropicMessages.PATH,
@@ -81,30 +64,25 @@ const mantleMessages = {
  */
 export const amazonBedrock = (input: Partial<Settings<Readonly<Record<string, unknown>>>> = {}) => {
   const { apiKey, auth, baseURL, credentials, profile, region, topP, ...settings } = input
-  const decoded = Schema.decodeUnknownExit(BedrockSettings)({
-    apiKey,
-    auth,
-    baseURL,
-    credentials,
-    profile,
-    region,
-    topP,
-  })
   const mode = auth === "bearer" || auth === "sigv4" ? auth : undefined
   const host = (name: string, url: (region: string) => string) =>
     Effect.gen(function* () {
       const fail = (message: string) =>
         Effect.fail(new ProviderConfigurationError({ provider: ProviderID.make("amazon-bedrock"), message }))
-      if (decoded._tag === "Failure") return yield* fail(`Invalid ${name} settings: ${String(decoded.cause)}`)
       if (mode === "sigv4" && apiKey !== undefined) return yield* fail(`${name} SigV4 auth does not accept apiKey`)
-      if (mode === "bearer" && (yield* BedrockAuth.bearerToken({ apiKey }, mode).pipe(Effect.orDie)) === undefined)
+      // Only an omitted key needs the environment's token.
+      if (
+        mode === "bearer" &&
+        apiKey === undefined &&
+        (yield* BedrockAuth.bearerToken({}, mode).pipe(Effect.orDie)) === undefined
+      )
         return yield* fail(`${name} bearer auth requires apiKey`)
-      if (baseURL !== undefined) return baseURL
+      if (baseURL !== undefined && baseURL !== null) return baseURL
       const scope = BedrockAuth.region({ region, credentials })
-      return url(typeof scope === "string" ? scope : yield* scope.pipe(Effect.orDie))
+      return url(Effect.isEffect(scope) ? yield* scope.pipe(Effect.orDie) : scope)
     })
   // Settings that need no check and name their region keep a plain URL.
-  const plain = decoded._tag === "Success" && mode === undefined && (region ?? credentials?.region) !== undefined
+  const plain = mode === undefined && (region ?? credentials?.region) !== undefined
   const at = (name: string, url: (region: string) => string) =>
     plain ? (baseURL ?? url(region ?? credentials!.region)) : host(name, url)
   const converse = BedrockAuth.auth({ apiKey, credentials, profile, region }, { mode })

@@ -21,10 +21,11 @@ export const openaiCompatible = ({ provider, ...settings }: Partial<Settings> = 
     auth: Provider.apiKey([]),
     apis: {
       language: OpenAICompatibleChat.api.with<OpenAIProviderOptionsInput>({}),
-      image: OpenAIImages.api,
-      embedding: OpenAIEmbeddings.api.with<OpenAIEmbeddingOptions>({}),
+      // Without a `baseURL`, media, embedding and decision models keep their protocol's own host.
+      image: OpenAIImages.api.with({ baseURL: "https://api.openai.com/v1" }),
+      embedding: OpenAIEmbeddings.api.with<OpenAIEmbeddingOptions>({ baseURL: "https://api.openai.com/v1" }),
       // Compatible hosts follow llama.cpp's System One API, which takes inline media in root `images` (alias of `files`).
-      decision: SystemOne.api.with({ compatibility: { mediaInput: "root" } }),
+      decision: SystemOne.api.with({ baseURL: "https://api.typesafe.ai/v1", compatibility: { mediaInput: "root" } }),
     },
   })(settings)
 

@@ -127,7 +127,8 @@ export const region = (input: {
 /** The bearer token: the configured key, else `AWS_BEARER_TOKEN_BEDROCK`. `sigv4` mode ignores both. */
 export const bearerToken = (input: { readonly apiKey?: string }, mode: "bearer" | "sigv4" | undefined) => {
   if (mode === "sigv4") return Effect.succeed(undefined)
-  if (input.apiKey !== undefined) return Effect.succeed(input.apiKey)
+  // A null key from JSON config falls back like an omitted one.
+  if (input.apiKey !== undefined && input.apiKey !== null) return Effect.succeed(input.apiKey)
   return env("AWS_BEARER_TOKEN_BEDROCK")
 }
 
@@ -156,7 +157,7 @@ export const auth = (input: ResolveAuthInput, options: ResolveAuthOptions = {}) 
       const token = yield* bearerToken(input, options.mode)
       if (token !== undefined) return yield* Auth.toEffect(Auth.bearer(token))(request)
       const scope = region(input)
-      const resolved = typeof scope === "string" ? scope : yield* scope
+      const resolved = Effect.isEffect(scope) ? yield* scope : scope
       const source =
         input.credentials !== undefined
           ? { ...input.credentials, region: resolved }

@@ -20,11 +20,11 @@ export const venice = ({ queryParams, ...settings }: Settings<Readonly<Record<st
     auth: Provider.apiKey("VENICE_API_KEY"),
     apis: {
       language: [
-        VeniceChat.api.with<ChatOptionsInput>({ compatibility: VeniceChat.compatibility }),
-        OpenResponses.api.with<OpenResponsesProviderOptionsInput>({ options: statelessResponses }),
+        VeniceChat.api.with<ChatOptionsInput>({ query: queryParams, compatibility: VeniceChat.compatibility }),
+        OpenResponses.api.with<OpenResponsesProviderOptionsInput>({ query: queryParams, options: statelessResponses }),
       ],
     },
-  })({ ...settings, query: queryParams })
+  })(settings)
 
 export const model: ProviderPackage.Model<Settings, ChatOptionsInput> = Provider.entrypoint(venice)
 

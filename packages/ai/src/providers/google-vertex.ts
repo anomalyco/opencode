@@ -113,14 +113,6 @@ export const host = (location: string) => {
   return `${location}-aiplatform.googleapis.com`
 }
 
-const VertexSettings = Schema.Struct({
-  accessToken: Schema.optional(Schema.String),
-  apiKey: Schema.optional(Schema.String),
-  baseURL: Schema.optional(Schema.String),
-  location: Schema.optional(Schema.String),
-  project: Schema.optional(Schema.String),
-})
-
 const adc = (project: Lazy<string | undefined>) => {
   let client: Promise<AnyAuthClient> | undefined
   return Auth.effect(
@@ -227,13 +219,10 @@ const mistral = {
  */
 export const googleVertex = (input: Partial<Settings<Readonly<Record<string, unknown>>>> = {}) => {
   const { accessToken, apiKey, baseURL, location, project, ...settings } = input
-  const decoded = Schema.decodeUnknownExit(VertexSettings)({ accessToken, apiKey, baseURL, location, project })
   const invalid =
-    decoded._tag === "Failure"
-      ? `Invalid google-vertex settings: ${String(decoded.cause)}`
-      : apiKey !== undefined && accessToken !== undefined
-        ? "Google Vertex apiKey cannot be combined with accessToken or auth"
-        : undefined
+    apiKey !== undefined && accessToken !== undefined
+      ? "Google Vertex apiKey cannot be combined with accessToken or auth"
+      : undefined
   const region: Lazy<string> =
     location ??
     env(["GOOGLE_VERTEX_LOCATION", "GOOGLE_CLOUD_LOCATION", "VERTEX_LOCATION"]).pipe(
@@ -276,8 +265,9 @@ export const googleVertex = (input: Partial<Settings<Readonly<Record<string, unk
     return chain(key, (resolved) => {
       if (resolved !== undefined && tuned(modelID))
         return fail("Google Vertex tuned models do not support Express Mode API keys")
-      if (baseURL !== undefined) return baseURL
-      if (resolved !== undefined) return EXPRESS_BASE_URL
+      if (baseURL !== undefined && baseURL !== null) return baseURL
+      // An empty key still authenticates as Express Mode but keeps the project URL.
+      if (resolved) return EXPRESS_BASE_URL
       return chain(region, (value) =>
         at(
           (project) =>
@@ -287,7 +277,6 @@ export const googleVertex = (input: Partial<Settings<Readonly<Record<string, unk
     })
   }
   const oauthOnly = (label: string, url: (project: string, location: string) => string): Lazy<string> => {
-    if (decoded._tag === "Failure") return fail(`Invalid google-vertex settings: ${String(decoded.cause)}`)
     if (apiKey !== undefined) return fail(`Google Vertex ${label} does not support API keys`)
     return baseURL ?? at(url)
   }

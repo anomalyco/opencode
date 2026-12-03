@@ -61,13 +61,12 @@ export type ApiKey = string | Redacted.Redacted<string> | Config.Config<string |
 
 /**
  * What any provider takes: the connection settings, plus anything else, which every request sends as a provider
- * option. Headers, query and body go on every request; `baseURL` replaces every API's.
+ * option. Headers and body go on every request; `baseURL` replaces every API's.
  */
 export interface Settings {
   readonly apiKey?: ApiKey
   readonly baseURL?: string
   readonly headers?: Readonly<Record<string, string>>
-  readonly query?: Readonly<Record<string, string>>
   readonly body?: Readonly<Record<string, unknown>>
   readonly [key: string]: unknown
 }
@@ -138,10 +137,9 @@ const select = <A extends Apis>(input: Input<A>, name: string | undefined): Api.
 }
 
 const bind = <A extends Apis>(input: Input<A>, settings: Settings, api: Api.Any, modelID: string): unknown => {
-  const { apiKey, baseURL, headers, query, body, ...providerOptions } = settings
+  const { apiKey, baseURL, headers, body, ...providerOptions } = settings
   const connection = {
     baseURL: baseURL ?? Api.baseURL(api.baseURL, modelID) ?? input.baseURL,
-    query: query === undefined ? api.query : { ...api.query, ...query },
     auth: Auth.fromAuthentication(api.auth ?? input.auth, apiKey),
     metadataKey: api.metadataKey ?? input.metadataKey ?? input.id,
   }
@@ -165,8 +163,10 @@ const bind = <A extends Apis>(input: Input<A>, settings: Settings, api: Api.Any,
   return Api.bind(api.with(connection), input.id).model({ id: modelID, transport, providerOptions: options })
 }
 
-const isEmpty = (record: object | undefined) => record === undefined || Object.keys(record).length === 0
+const isEmpty = (record: object | null | undefined) =>
+  record === undefined || record === null || Object.keys(record).length === 0
 
-const nonEmpty = <A extends object>(record: A | undefined) => (isEmpty(record) ? undefined : record)
+const nonEmpty = <A extends object>(record: A | null | undefined) =>
+  isEmpty(record) ? undefined : (record ?? undefined)
 
 export * as Provider from "./provider.js"

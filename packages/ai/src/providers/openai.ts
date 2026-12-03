@@ -76,20 +76,26 @@ export const openai = ({ organization, project, queryParams, headers, ...setting
     apis: {
       language: [
         OpenAIResponses.api.with<OpenAIProviderOptionsInput>({
+          query: queryParams,
           options: (modelID) => mergeRequestOptions(statelessResponses, options(modelID)),
         }),
-        OpenAIChat.api.with<OpenAIProviderOptionsInput>({ options, capabilities: { cache: { affinity: true } } }),
+        OpenAIChat.api.with<OpenAIProviderOptionsInput>({
+          query: queryParams,
+          options,
+          capabilities: { cache: { affinity: true } },
+        }),
       ],
       // The ChatGPT backend (ChatGPT sign-in) rejects multipart image edits with "Unsupported content type".
-      image: settings.baseURL?.startsWith("https://chatgpt.com/")
+      image: (settings.baseURL?.startsWith("https://chatgpt.com/")
         ? OpenAIImages.variant({ imageInput: "json-edits" })
-        : OpenAIImages.api,
-      speech: OpenAISpeech.api,
-      transcription: OpenAITranscription.api,
-      decision: OpenAIDecisions.api.with<OpenAIDecisionOptions>({}),
-      embedding: OpenAIEmbeddings.api.with<OpenAIEmbeddingOptions>({}),
+        : OpenAIImages.api
+      ).with({ query: queryParams }),
+      speech: OpenAISpeech.api.with({ query: queryParams }),
+      transcription: OpenAITranscription.api.with({ query: queryParams }),
+      decision: OpenAIDecisions.api.with<OpenAIDecisionOptions>({ query: queryParams }),
+      embedding: OpenAIEmbeddings.api.with<OpenAIEmbeddingOptions>({ query: queryParams }),
     },
-  })({ ...settings, headers: Object.keys(scoped).length === 0 ? undefined : scoped, query: queryParams })
+  })({ ...settings, headers: Object.keys(scoped).length === 0 ? undefined : scoped })
 }
 
 export const model: ProviderPackage.Model<Settings, OpenAIProviderOptionsInput, typeof OpenAIResponses.api.compact> =

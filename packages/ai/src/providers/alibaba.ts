@@ -61,7 +61,8 @@ export const alibaba = ({
   const invalid = (message: string) =>
     Effect.fail(new ProviderConfigurationError({ provider: ProviderID.make("alibaba"), message }))
   const at = (path: string) => {
-    if (baseURL !== undefined) return baseURL
+    // Like `baseURL ?? computed`, where a null baseURL skips the region checks.
+    if (baseURL !== undefined) return baseURL ?? `https://${host}${path}`
     if (region === undefined) return invalid("Alibaba requires region or baseURL")
     if (host === undefined) return invalid(`Alibaba region ${region} requires workspaceID or baseURL`)
     return `https://${host}${path}`
