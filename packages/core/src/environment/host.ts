@@ -1,10 +1,8 @@
 export * as EnvironmentHost from "./host.js"
 
-import { CrossSpawnSpawner } from "@opencode/util/cross-spawn-spawner"
 import { makeGlobalNode } from "@opencode/util/effect/app-node"
-import { Context, Effect, Layer } from "effect"
-import { ChildProcessSpawner } from "effect/process/ChildProcessSpawner"
-import { EnvironmentUnavailable } from "./unavailable.js"
+import { Context, Effect, Layer, PlatformError } from "effect"
+import { ChildProcessSpawner, make } from "effect/process/ChildProcessSpawner"
 
 export interface Interface {
   /** True when the server host itself has a local execution plane (OS process spawning and host filesystem). */
@@ -13,19 +11,24 @@ export interface Interface {
 
 export class Service extends Context.Service<Service, Interface>()("@opencode/EnvironmentHost") {}
 
-/** Explicit layer for hosts without a local execution plane (such as Cloudflare workerd). */
-export const unavailableLayer = Layer.succeed(Service, Service.of({ available: false }))
-
-const layer = Layer.effect(
-  Service,
-  Effect.map(ChildProcessSpawner, (spawner) =>
-    // Fallback for callers that only replace CrossSpawnSpawner with EnvironmentUnavailable.layer.
-    Service.of({ available: spawner !== EnvironmentUnavailable.spawner }),
+export const unavailableSpawner = make(() =>
+  Effect.fail(
+    PlatformError.systemError({
+      _tag: "Unknown",
+      module: "Environment",
+      method: "spawn",
+      description: "This location has no execution plane: no workspace is attached and the host cannot spawn processes",
+    }),
   ),
 )
 
+export const unavailableSpawnerLayer = Layer.succeed(ChildProcessSpawner, unavailableSpawner)
+
+/** Explicit layer for hosts without a local execution plane (such as Cloudflare workerd). */
+export const unavailableLayer = Layer.succeed(Service, Service.of({ available: false }))
+
 export const node = makeGlobalNode({
   service: Service,
-  layer,
-  deps: [CrossSpawnSpawner.node],
+  layer: Layer.succeed(Service, Service.of({ available: true })),
+  deps: [],
 })

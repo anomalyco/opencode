@@ -416,4 +416,14 @@ export const dict = {
 
   "ui.message.wrapLines": "自動換行",
   "ui.message.unwrapLines": "不自動換行",
+  "ui.timeline.activity.usedOther": "使用了",
+  "ui.timeline.activity.modelCalls.one": "{{count}} 次模型呼叫",
+  "ui.timeline.activity.modelCalls.other": "{{count}} 次模型呼叫",
+  "ui.timeline.script.title": "指令碼",
+  "ui.timeline.script.backgrounded": "在背景執行",
+  "ui.timeline.codemode.loadedTools": "已載入 {{name}} 工具",
+  "ui.timeline.codemode.searchedTools": "已搜尋工具",
+  "ui.timeline.codemode.modelCall": "模型",
+  "ui.timeline.codemode.called": "已呼叫",
+  "ui.timeline.codemode.repeatCount": "×{{count}}",
 } satisfies Partial<Record<Keys, string>>

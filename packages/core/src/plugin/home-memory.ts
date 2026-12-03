@@ -12,7 +12,6 @@ import { Environment } from "../environment/index.js"
 import { Flag } from "../flag.js"
 import { Reference } from "../reference.js"
 
-const LEGACY_PROJECT_ID = /^[0-9a-f]{40}$/
 const STATE = "state/global"
 const DAY = 24 * 60 * 60 * 1000
 const MESSAGE_LIMIT = 4_000
@@ -22,7 +21,7 @@ const TOTAL_LIMIT = 200_000
 const State = Schema.Struct({ session: Schema.optional(SessionID), last: Schema.Finite })
 const decodeState = Schema.decodeUnknownOption(State)
 
-// Serializes migration and maintenance across concurrently active locations sharing one memory directory.
+// Serializes maintenance across concurrently active locations sharing one personal workspace.
 const locks = new Map<string, Semaphore.Semaphore>()
 const lockFor = (directory: string) => {
   const current = locks.get(directory)
@@ -34,8 +33,8 @@ const lockFor = (directory: string) => {
 
 const description = (directory: string, skills: string) =>
   [
-    "Your own long-term workspace for helping this user across all projects and sessions. It persists between conversations and nothing in it is loaded automatically, so look here before asking the user something they may have told you before, and before redoing work.",
-    `- ${path.join(directory, "memory")}: what you know about the user and want to remember: preferences, people, accounts, decisions, corrections they gave you. Keep project-specific memories in ${path.join(directory, "memory", "projects")} when something only applies to one project.`,
+    "Your personal workspace for helping this user across all projects and sessions. It persists between conversations and nothing in it is loaded automatically, so look here before asking the user something they may have told you before, and before redoing work.",
+    `- ${path.join(directory, "memory")}: what you know about the user and want to remember: preferences, people, accounts, decisions, corrections they gave you. Notes that only apply to one project go in a folder per project, ${path.join(directory, "memory", "projects", "<name>")}, named after the project. Rules every contributor should follow belong in the project's own AGENTS.md instead.`,
     `- ${path.join(directory, "docs")}: documents you write or manage for the user.`,
     `- ${path.join(directory, "scripts")}: reusable scripts you build for recurring tasks.`,
     `- ${skills}: skills you write for the user's recurring workflows, one per ${path.join(skills, "<name>", "SKILL.md")} in the standard SKILL.md format. They load automatically as available skills across sessions.`,
@@ -46,11 +45,11 @@ const maintenance = (
   directory: string,
   skills: string,
   transcripts: string,
-) => `Daily memory maintenance. Nobody is watching; don't ask questions.
+) => `Daily maintenance of your personal workspace. Nobody is watching; don't ask questions.
 
-Your workspace is ${directory}, with memory/ (including memory/projects/ for project-specific memories when helpful), docs/ and scripts/ folders, plus the skills you wrote for the user in ${skills}, one per <name>/SKILL.md, which load automatically. Below are the conversations the user had since the last run (user and assistant text only, long messages cut).
+Your personal workspace is ${directory}, with memory/ (including memory/projects/<name>/ for notes that only apply to one project), docs/ and scripts/ folders, plus the skills you wrote for the user in ${skills}, one per <name>/SKILL.md, which load automatically. Below are the conversations the user had since the last run (user and assistant text only, long messages cut).
 
-1. Pick up anything worth remembering that isn't saved yet: preferences, facts about the user and the people and things in their life, decisions, corrections, recurring tasks. Keep project-specific details in memory/projects/ when they only apply to a particular project. Skip one-off details and anything already saved.
+1. Pick up anything worth remembering that isn't saved yet: preferences, facts about the user and the people and things in their life, decisions, corrections, recurring tasks. Put details that only apply to one project in memory/projects/<name>/, a folder named after the project; each conversation's directory tells you which project it came from. Skip one-off details and anything already saved.
 2. Update what changed and delete what's stale or wrong.
 3. Reorganize: merge duplicates, split files that grew too big, rename unclear files, keep the layout easy to grep.
 4. Keep skills accurate and working: fix steps, paths and commands that changed, and turn recurring workflows into skills.
@@ -69,7 +68,7 @@ export const Plugin = define({
     if (Option.isSome(environment) && !environment.value.local) return
     const global = yield* Global.Service
     const fs = yield* FSUtil.Service
-    const directory = path.join(global.data, "memory")
+    const directory = path.join(global.data, "files")
     const skills = path.join(global.config, "skills")
     const lock = lockFor(directory)
 
@@ -87,25 +86,13 @@ export const Plugin = define({
             (target) => fs.ensureDir(target),
             { discard: true },
           )
-          const entries = yield* fs.readDirectory(directory).pipe(Effect.orElseSucceed(() => [] as string[]))
-          yield* Effect.forEach(
-            entries.filter((name) => LEGACY_PROJECT_ID.test(name)).toSorted(),
-            (name) =>
-              Effect.gen(function* () {
-                const source = path.join(directory, name)
-                if (!(yield* fs.isDir(source))) return
-                yield* copyMissing(fs, source, directory)
-                yield* fs.remove(source, { recursive: true })
-              }),
-            { discard: true },
-          )
         }),
       )
-      .pipe(Effect.catchCause((cause) => Effect.logWarning("failed to prepare memory folders", { cause })))
+      .pipe(Effect.catchCause((cause) => Effect.logWarning("failed to prepare files workspace folders", { cause })))
 
     yield* ctx.reference.transform((editor) => {
       editor.add(
-        "memory",
+        "files",
         Reference.LocalSource.make({
           type: "local",
           path: AbsolutePath.make(directory),
@@ -114,32 +101,13 @@ export const Plugin = define({
       )
     })
 
-    const loadState = Effect.gen(function* () {
-      const current = decodeState(yield* ctx.storage.get(STATE)).pipe(Option.getOrUndefined)
-      if (current) return current
-      const legacy = yield* ctx.storage.scan({ prefix: "state/", limit: 10 })
-      const migrated = legacy.entries
-        .flatMap((entry) => {
-          const parsed = decodeState(entry.value).pipe(Option.getOrUndefined)
-          return parsed ? [parsed] : []
-        })
-        .toSorted((left, right) => right.last - left.last)[0]
-      if (!migrated) return undefined
-      yield* ctx.storage.set(STATE, migrated)
-      yield* Effect.forEach(
-        legacy.entries.filter((entry) => entry.key !== STATE),
-        (entry) => ctx.storage.remove(entry.key),
-        { discard: true },
-      )
-      return migrated
-    })
 
     // Locations unload when idle, so this runs at most daily while any local location is active.
     const tick = lock
       .withPermit(
         Effect.gen(function* () {
           const now = yield* Clock.currentTimeMillis
-          const state = yield* loadState
+          const state = decodeState(yield* ctx.storage.get(STATE)).pipe(Option.getOrUndefined)
           // The first run only marks where to start, since there's nothing to maintain yet.
           if (!state) return yield* ctx.storage.set(STATE, { last: now })
           if (now - state.last < DAY) return
@@ -196,27 +164,6 @@ export const Plugin = define({
     yield* tick.pipe(Effect.andThen(Effect.sleep("1 hour")), Effect.forever, Effect.forkScoped)
   }),
 })
-
-function copyMissing(fs: FSUtil.Interface, from: string, to: string): Effect.Effect<void, FSUtil.Error> {
-  return Effect.gen(function* () {
-    const entries = yield* fs.readDirectory(from)
-    yield* Effect.forEach(
-      entries,
-      (name) =>
-        Effect.gen(function* () {
-          const source = path.join(from, name)
-          const target = path.join(to, name)
-          const info = yield* fs.stat(source).pipe(Effect.option)
-          if (Option.isNone(info)) return
-          if (info.value.type === "Directory") return yield* copyMissing(fs, source, target)
-          if (info.value.type !== "File" || (yield* fs.existsSafe(target))) return
-          yield* fs.ensureDir(path.dirname(target))
-          yield* fs.copyFile(source, target)
-        }),
-      { discard: true },
-    )
-  })
-}
 
 function transcript(title: string, directory: string, messages: readonly SessionMessage.Info[]) {
   const lines = messages.flatMap((message) => {

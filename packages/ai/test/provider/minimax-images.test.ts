@@ -1,7 +1,7 @@
 import { describe, expect } from "bun:test"
 import { Effect, Layer } from "effect"
 import { HttpClientRequest } from "effect/http"
-import { ai, ImageClient, Media } from "../../src/effect.js"
+import { AI, ai, Media } from "../../src/effect.js"
 import type { ImageRequestInput } from "../../src/image.js"
 import { MiniMax } from "../../src/providers.js"
 import { it } from "../lib/effect.js"
@@ -19,7 +19,7 @@ const sent = (
     let body: unknown
     yield* ai.image.generate({ model: minimax.image(model), prompt: "test", ...request }).pipe(
       Effect.provide(
-        ImageClient.layer.pipe(
+        AI.layer.pipe(
           Layer.provide(
             dynamicResponse((input) => {
               body = JSON.parse(input.text)
@@ -41,9 +41,7 @@ const failure = (
     .generate({ model: minimax.image(model), prompt: "test", ...request })
     .pipe(
       Effect.provide(
-        ImageClient.layer.pipe(
-          Layer.provide(fixedResponse(response, { headers: { "content-type": "application/json" } })),
-        ),
+        AI.layer.pipe(Layer.provide(fixedResponse(response, { headers: { "content-type": "application/json" } }))),
       ),
       Effect.flip,
     )
@@ -55,16 +53,14 @@ describe("MiniMax Images", () => {
         model: MiniMax.configure({
           apiKey: "test",
           baseURL: "https://api.minimax.test/v1",
-          headers: { "x-default": "yes" },
-          http: { body: { configured: true } },
+          http: { headers: { "x-default": "yes" }, body: { configured: true } },
         }).image("image-01"),
         prompt: "A girl stands by the library window",
         n: 2,
         aspect: "16:9",
         images: [Media.url("https://example.test/face.jpg")],
         providerOptions: { responseFormat: "url", response_format: "base64", promptOptimizer: true, seed: 7 },
-        headers: { "x-request": "yes" },
-        http: { body: { future_option: "http" } },
+        http: { headers: { "x-request": "yes" }, body: { future_option: "http" } },
       })
 
       expect(response.images).toHaveLength(2)
@@ -78,7 +74,7 @@ describe("MiniMax Images", () => {
       expect(response.providerMetadata).toEqual({ minimax: { id: "trace-1", successCount: 2, failedCount: 0 } })
     }).pipe(
       Effect.provide(
-        ImageClient.layer.pipe(
+        AI.layer.pipe(
           Layer.provide(
             dynamicResponse((input) =>
               Effect.gen(function* () {

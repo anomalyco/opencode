@@ -165,6 +165,8 @@ const raw = (carrier: Wires, options: Link.DialOptions) =>
       Effect.flatMap(Effect.fromResult(dialed.send.encrypt(plaintext)), carrier.worker.send)
     return {
       frame,
+      /** The next message from the home, as its JSON. */
+      read: Effect.map(Frames.read(carrier.worker, dialed.receive), (bytes) => new TextDecoder().decode(bytes)),
       message: (message: Machine.FromWorker) =>
         frame(concat(Uint8Array.of(0), text(JSON.stringify(Schema.encodeSync(Machine.FromWorker)(message))))),
       /** `bytes` as `more` pieces and a final one, whatever its length. */
@@ -757,6 +759,13 @@ for (const protocol of [2, 4]) {
         const worker = yield* raw(carrier, { home: paired.home, identity: paired.worker })
         yield* worker.frame(concat(Uint8Array.of(0), text(JSON.stringify({ ...HELLO, protocol }))))
         expect(yield* Fiber.join(serving).pipe(Effect.flip)).toEqual(new Link.Refused())
+        // The older side learns what to run: an older worker the version to update to, a newer one only the protocols.
+        expect(yield* worker.read).toBe(
+          protocol < 3
+            ? '{"type":"hello-refused","reason":"protocol-mismatch","minProtocol":3,"maxProtocol":3,"recommendedVersion":"0.2.0"}'
+            : '{"type":"hello-refused","reason":"protocol-mismatch","minProtocol":3,"maxProtocol":3}',
+        )
+        expect(carrier.sent.byHome).toHaveLength(3)
         const update = protocol < 3 ? "update opencode-worker on that machine" : "update OpenCode on this server"
         expect(JSON.stringify(logs)).toContain(
           `Refused machine version-test: worker speaks protocol ${protocol}, this server needs 3; ${update}`,

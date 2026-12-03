@@ -294,7 +294,7 @@ const lowerToolChoice = (
   tools: ReadonlyArray<ToolEntry>,
   custom: ReadonlyMap<string, OpenAIFreeform.Custom>,
 ) =>
-  ProviderShared.matchToolChoice(NAME, toolChoice, {
+  ProviderShared.matchToolChoice(toolChoice, {
     auto: () => "auto" as const,
     none: () => "none" as const,
     required: () => "required" as const,
@@ -338,7 +338,7 @@ const fromRequest = Effect.fn("OpenAIResponses.fromRequest")(function* (request:
       request.tools.length === 0 && !addsTools(request)
         ? undefined
         : (OpenResponses.allowedToolChoice(options, custom) ??
-          (request.toolChoice ? yield* lowerToolChoice(request.toolChoice, request.tools, custom) : undefined)),
+          (request.toolChoice ? lowerToolChoice(request.toolChoice, request.tools, custom) : undefined)),
   }
 })
 

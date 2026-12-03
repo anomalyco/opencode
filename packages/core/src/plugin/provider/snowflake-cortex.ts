@@ -128,9 +128,11 @@ export const SnowflakeCortexPlugin = define({
                 response
                   .writeHead(error ? 400 : 200, { "Content-Type": "text/html" })
                   .end(
-                    error
-                      ? OauthCallbackPage.error(error, { provider: "Snowflake" })
-                      : OauthCallbackPage.success({ provider: "Snowflake" }),
+                    !error
+                      ? OauthCallbackPage.success({ provider: "Snowflake" })
+                      : url.searchParams.get("state") === state && url.searchParams.get("error") === "access_denied"
+                        ? OauthCallbackPage.cancelled({ provider: "Snowflake" })
+                        : OauthCallbackPage.error(error, { provider: "Snowflake" }),
                   )
               },
             })

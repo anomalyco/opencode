@@ -4,20 +4,8 @@ import { Effect, Layer } from "effect"
 import { Socket } from "effect/socket"
 import * as path from "node:path"
 import { fileURLToPath } from "node:url"
-import { LLMClient, RequestExecutor } from "../src/route.js"
-import { ImageClient } from "../src/image-client.js"
-import { VideoClient } from "../src/video-client.js"
-import { SpeechClient } from "../src/speech-client.js"
-import { TranscriptionClient } from "../src/transcription-client.js"
-import { DecisionClient } from "../src/decision-client.js"
-import type { Service as DecisionClientService } from "../src/decision-client.js"
-import { EmbeddingClient } from "../src/embedding-client.js"
-import type { Service as EmbeddingClientService } from "../src/embedding-client.js"
-import type { Service as ImageClientService } from "../src/image-client.js"
-import type { Service as VideoClientService } from "../src/video-client.js"
-import type { Service as SpeechClientService } from "../src/speech-client.js"
-import type { Service as TranscriptionClientService } from "../src/transcription-client.js"
-import type { Service as LLMClientService } from "../src/route/client.js"
+import { AI } from "../src/ai.js"
+import { RequestExecutor } from "../src/route.js"
 import type { Service as RequestExecutorService } from "../src/route/executor.js"
 import {
   recordedEffectGroup,
@@ -28,16 +16,7 @@ import {
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const FIXTURES_DIR = path.resolve(__dirname, "fixtures", "recordings")
 
-type RecordedEnv =
-  | RequestExecutorService
-  | LLMClientService
-  | ImageClientService
-  | VideoClientService
-  | SpeechClientService
-  | TranscriptionClientService
-  | DecisionClientService
-  | EmbeddingClientService
-  | Socket.WebSocketConstructor
+type RecordedEnv = RequestExecutorService | AI.Service | Socket.WebSocketConstructor
 
 type RecordedTestsOptions = RecordedGroupOptions & {
   readonly options?: HttpRecorder.RecorderOptions
@@ -104,17 +83,7 @@ export const recordedTests = (options: RecordedTestsOptions) =>
         directory: FIXTURES_DIR,
         metadata: recorderMetadata,
       }).pipe(Layer.provide(NodeWS.layerWebSocketConstructor))
-      const layer = Layer.mergeAll(
-        requestExecutor,
-        LLMClient.layer.pipe(Layer.provide(requestExecutor)),
-        ImageClient.layer.pipe(Layer.provide(requestExecutor)),
-        VideoClient.layer.pipe(Layer.provide(requestExecutor)),
-        SpeechClient.layer.pipe(Layer.provide(requestExecutor)),
-        TranscriptionClient.layer.pipe(Layer.provide(requestExecutor)),
-        DecisionClient.layer.pipe(Layer.provide(requestExecutor)),
-        EmbeddingClient.layer.pipe(Layer.provide(requestExecutor)),
-        webSocket,
-      )
+      const layer = Layer.mergeAll(requestExecutor, AI.layer.pipe(Layer.provide(requestExecutor)), webSocket)
       if (!recording) return layer
       // Remove the cassette when the test runs, not when it is registered, so tests filtered out by `-t` keep theirs.
       return Layer.unwrap(

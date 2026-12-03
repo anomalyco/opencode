@@ -247,6 +247,19 @@ describe("WorkerClient.dial", () => {
       expect(yield* Stream.mkString(Stream.decodeText(proc.all))).toBe("from pull\n")
       expect(yield* proc.exitCode).toBe(ChildProcessSpawner.ExitCode(0))
 
+      const fileProc = yield* env.spawnToFile!({
+        command: "/bin/echo",
+        args: ["to file"],
+        cwd: "/project",
+        env: {},
+        outputFile: "/project/cmd.out",
+      }).pipe(Scope.provide(driverScope))
+      expect(fileProc).toBeDefined()
+      yield* worker.runs[1]!.print("to file\n")
+      yield* worker.runs[1]!.exit(0)
+      expect(yield* fileProc!.exit).toEqual({ code: 0, bytes: 8, lines: 1 })
+      expect(utf8.decode((yield* env.files.read("/project/cmd.out")).bytes)).toBe("to file\n")
+
       yield* Scope.close(driverScope, Exit.void)
       expect((yield* env.files.stat("/project/app.ts").pipe(Effect.flip))._tag).toBe("Environment.Failed")
     }),
