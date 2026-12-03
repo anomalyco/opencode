@@ -18,6 +18,7 @@ import { LayerNode } from "@opencode/util/effect/layer-node"
 import { makeGlobalNode } from "@opencode/util/effect/app-node"
 import { Bus } from "@opencode/core/bus"
 import { Location } from "@opencode/core/location"
+import { Machines } from "@opencode/core/machine/machines"
 import { Permission } from "@opencode/core/permission"
 import { PermissionPolicy } from "@opencode/core/permission/policy"
 import { PermissionSaved } from "@opencode/core/permission/saved"
@@ -188,6 +189,12 @@ const configureAgent = Layer.effectDiscard(
   }),
 )
 
+/** The server's own environment, which the location layers here do not expose directly. */
+const localEnvironment = Layer.succeed(
+  Environment.Service,
+  Environment.make(Environment.localID, Environment.makeMemoryDriver(), { local: true }),
+)
+
 const locations = makeGlobalNode({
   service: LocationServiceMap.Service,
   layer: Layer.effect(
@@ -245,6 +252,15 @@ const locations = makeGlobalNode({
                             ? toggled
                             : disabled,
                       ),
+                      Environment.node.replace(
+                        ref.workspaceID
+                          ? Layer.succeed(
+                              Environment.Service,
+                              Environment.workspace(ref.workspaceID, Environment.makeMemoryDriver()),
+                            )
+                          : localEnvironment,
+                      ),
+                      Machines.node.mock({ caseInsensitive: () => undefined }),
                       SessionStore.node.replace(Layer.succeed(SessionStore.Service, store)),
                       PermissionSaved.node.replace(Layer.succeed(PermissionSaved.Service, saved)),
                       Location.node.replace(Layer.succeed(Location.Service, { ...ref, project })),
@@ -285,12 +301,6 @@ const automationLayer = AppNodeBuilder.build(
 )
 const it = testEffect(automationLayer)
 // Input blocks are a full Code Mode feature.
-
-/** The server's own environment, which the location layers here do not build. */
-const localEnvironment = Layer.succeed(
-  Environment.Service,
-  Environment.make(Environment.localID, Environment.makeMemoryDriver(), { local: true }),
-)
 
 const sessionID = Session.ID.make("ses_automation_test")
 const otherID = Session.ID.make("ses_automation_other")

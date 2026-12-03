@@ -539,10 +539,10 @@ impl Run {
     }
 
     /// Nobody can approve here: reject with feedback so the tool fails as ordinary model-visible output, or
-    /// approve once with `--auto`.
+    /// approve once with `--auto` unless the permission requires explicit approval.
     async fn reply_permission(&self, request: &Value) {
-        let auto = self.input.auto;
-        if !auto {
+        let approve = self.input.auto && request["metadata"]["required"] != true;
+        if !approve {
             let resources =
                 request["resources"].as_array().into_iter().flatten().map(text).collect::<Vec<_>>().join(", ");
             ui::println(&[
@@ -561,8 +561,8 @@ impl Run {
             .permission_reply(&PermissionReplyInput {
                 session_id: SessionID(text(&request["sessionID"]).to_owned()),
                 request_id: PermissionID(text(&request["id"]).to_owned()),
-                decision: if auto { PermissionReply::Once } else { PermissionReply::Reject },
-                message: (!auto).then(|| PERMISSION_REJECTED_FEEDBACK.to_owned()),
+                decision: if approve { PermissionReply::Once } else { PermissionReply::Reject },
+                message: (!approve).then(|| PERMISSION_REJECTED_FEEDBACK.to_owned()),
             })
             .await;
     }
@@ -1184,5 +1184,85 @@ mod tests {
         assert_eq!((terminal.id.as_str(), terminal.outcome.as_str()), ("msg_1", "interrupted"));
         assert_eq!(terminal.error, Some(json!({ "type": "aborted", "message": "Session interrupted: user" })));
         assert!(terminal_outcome(&json!({ "id": "evt_2", "type": "session.step.ended", "data": {} })).is_none());
+    }
+
+    #[test]
+    fn auto_approves_ordinary_permissions_and_rejects_required_ones() {
+        use std::sync::Arc;
+
+        use opencode_api::memory::{Memory, Route};
+
+        let memory =
+            Memory::new(vec![Route::body("POST", "/api/session/:session/permission/:request/reply", 204, None, "")]);
+        let client = Client::with_transport("http://opencode.local", Arc::new(memory.clone())).unwrap();
+        let session_id = "ses_1".to_owned();
+        let (_tx, signal) = watch::channel(false);
+        let run = Run {
+            input: Input {
+                client,
+                session_id: session_id.clone(),
+                directory: "/project".into(),
+                message: String::new(),
+                files: Vec::new(),
+                agent: None,
+                model: None,
+                thinking: false,
+                json: false,
+                auto: true,
+                standalone: false,
+                signal,
+                exit: Rc::new(Cell::new(0)),
+            },
+            message_id: "msg_1".into(),
+            phase: Cell::new(Phase::Running),
+            promoted: Cell::new(false),
+            admission: watch::channel(Admission::NotSent).0,
+            failure: RefCell::default(),
+            outcomes: RefCell::default(),
+            job_sessions: RefCell::new(vec![session_id.clone()]),
+            ended: watch::channel(Ok(0)).0,
+            owned: RefCell::new(HashMap::from([(session_id.clone(), true)])),
+            consumer: RefCell::default(),
+            render: Renderer {
+                session_id,
+                directory: "/project".into(),
+                json: false,
+                thinking: false,
+                starts: RefCell::default(),
+                tools: RefCell::default(),
+                steps: RefCell::default(),
+                printed: RefCell::default(),
+            },
+        };
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        runtime.block_on(async {
+            run.reply_permission(&json!({
+                "id": "per_normal",
+                "sessionID": "ses_1",
+                "action": "read",
+                "resources": [".env"],
+            }))
+            .await;
+            run.reply_permission(&json!({
+                "id": "per_req",
+                "sessionID": "ses_1",
+                "action": "shell",
+                "resources": ["git push"],
+                "metadata": { "required": true },
+            }))
+            .await;
+        });
+        let sent: Vec<(String, Option<Value>)> =
+            memory.requests().into_iter().map(|req| (req.path, req.body)).collect();
+        assert_eq!(
+            sent,
+            vec![
+                ("/api/session/ses_1/permission/per_normal/reply".into(), Some(json!({ "decision": "once" }))),
+                (
+                    "/api/session/ses_1/permission/per_req/reply".into(),
+                    Some(json!({ "decision": "reject", "message": PERMISSION_REJECTED_FEEDBACK })),
+                ),
+            ]
+        );
     }
 }

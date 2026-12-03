@@ -213,7 +213,7 @@ const BUILDS_OWN_URL = new Set([
   "@opencode/ai/providers/google-vertex/gemini",
   "@opencode/ai/providers/google-vertex/images",
   "@opencode/ai/providers/google-vertex/messages",
-  "aisdk:@jerome-benoit/sap-ai-provider-v2",
+  ...AISDKNative.SAP_AI_CORE_PACKAGES.map(Provider.aisdk),
   "aisdk:watsonx-ai-provider",
 ])
 

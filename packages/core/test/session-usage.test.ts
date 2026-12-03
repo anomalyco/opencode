@@ -25,7 +25,7 @@ test("keeps a reported zero cost, as for a request a subscription covered", () =
   expect(recorded).not.toHaveProperty("contextTokens")
 })
 
-test("keeps billed token breakdown separate from contextTokens and avoids tripping long-context tiers on fallback", () => {
+test("records billed-accurate cost while storing context-sized tokens for fallback, compaction, and raw_prompt_token", () => {
   const tiered = [
     {
       input: Money.USDPerMillionTokens.make(3),
@@ -46,7 +46,8 @@ test("keeps billed token breakdown separate from contextTokens and avoids trippi
     },
   ]
 
-  // Two 120k fallback iterations sum to 240k billed input, while the answering attempt's context is 120k.
+  // Anthropic server-side fallback: two 120k iterations sum to 240k billed input, while contextTokens is 120k.
+  // Stored tokens scale proportionally to sum to 120k while cost stays billed-accurate on the full 240k.
   const fallback = SessionUsage.record(
     new Usage({
       nonCachedInputTokens: 40_000,
@@ -57,14 +58,34 @@ test("keeps billed token breakdown separate from contextTokens and avoids trippi
     tiered,
   )
   expect(fallback.tokens).toEqual({
-    input: 40_000,
+    input: 20_000,
     output: 1_000,
     reasoning: 0,
-    cache: { read: 200_000, write: 0 },
+    cache: { read: 100_000, write: 0 },
   })
-  expect(fallback.contextTokens).toBe(120_000)
-  // Billed at standard tier: (40k * 3 + 1k * 15 + 200k * 0.3) / 1M = 0.195
+  expect(fallback).not.toHaveProperty("contextTokens")
+  // Billed at standard tier on full billed tokens: (40k * 3 + 1k * 15 + 200k * 0.3) / 1M = 0.195
   expect(fallback.cost).toBeCloseTo(0.195, 10)
+
+  // Google Interactions raw_prompt_token: contextTokens exceeds billed prompt tokens; input is adjusted while
+  // preserving cache breakdown, and cost is computed from billed tokens using contextTokens for tier selection.
+  const google = SessionUsage.record(
+    new Usage({
+      nonCachedInputTokens: 10_000,
+      cacheReadInputTokens: 50_000,
+      outputTokens: 1_000,
+      contextTokens: 250_000,
+    }),
+    tiered,
+  )
+  expect(google.tokens).toEqual({
+    input: 200_000,
+    output: 1_000,
+    reasoning: 0,
+    cache: { read: 50_000, write: 0 },
+  })
+  // Billed at >200k tier because contextTokens is 250k: (10k * 6 + 1k * 22.5 + 50k * 0.6) / 1M = 0.1125
+  expect(google.cost).toBeCloseTo(0.1125, 10)
 
   // Without contextTokens, the same 240k input selects the >200k context tier: (40k * 6 + 1k * 22.5 + 200k * 0.6) / 1M = 0.3825
   const longContext = SessionUsage.record(
@@ -75,12 +96,11 @@ test("keeps billed token breakdown separate from contextTokens and avoids trippi
     }),
     tiered,
   )
-  expect(longContext).not.toHaveProperty("contextTokens")
+  expect(longContext.tokens).toEqual({
+    input: 40_000,
+    output: 1_000,
+    reasoning: 0,
+    cache: { read: 200_000, write: 0 },
+  })
   expect(longContext.cost).toBeCloseTo(0.3825, 10)
-
-  // Combining billed totals does not carry or sum a single-step contextTokens count.
-  const combined = SessionUsage.add(fallback, longContext)
-  expect(combined).not.toHaveProperty("contextTokens")
-  expect(combined.tokens.input).toBe(80_000)
-  expect(combined.tokens.cache.read).toBe(400_000)
 })

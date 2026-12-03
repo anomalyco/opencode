@@ -220,6 +220,175 @@ describe("extension functions", () => {
     expect((await failure(`Bag()`, target)).message).toContain("without")
     expect((await failure(`new Bag()`, target)).message).toContain("new Bag(...) is not supported")
   })
+
+  test("Host.fn and Host.durableFn with properties are callable, expose members, and fire hooks with dotted names", async () => {
+    const events: Array<string> = []
+    const plainWithProps = Object.assign((value: string) => `plain:${value}`, {
+      helper: (value: string) => `helper:${value}`,
+    })
+    const target = CodeMode.make({
+      extensions: [
+        Extension.make({
+          name: "agents",
+          globals: {
+            fnWithProps: Host.fn((args) => `call:${args[0]}`, {
+              type: "async",
+              properties: {
+                version: 2,
+                nested: { ping: Host.fn(() => "pong") },
+              },
+            }),
+            agent: Host.durableFn({
+              start: (args) => Effect.succeed({ prompt: String(args[0]) }),
+              wait: (data) => Effect.succeed(`ran:${data.prompt}`),
+              cancel: () => Effect.void,
+              properties: {
+                start: Host.fn((args) => Effect.succeed(`started:${args[0]}`), { type: "async" }),
+              },
+            }),
+            plain: plainWithProps,
+          },
+        }),
+      ],
+      hooks: {
+        "extension.before": (call) => Effect.sync(() => void events.push(`before:${call.extension}:${call.name}`)),
+        "extension.after": (call, result) =>
+          Effect.sync(() => void events.push(`after:${call.extension}:${call.name}:${result.status}`)),
+      },
+    })
+    expect(
+      await value(
+        `return [
+          typeof fnWithProps,
+          await fnWithProps("a"),
+          fnWithProps.version,
+          fnWithProps.nested.ping(),
+          typeof agent,
+          await agent("task"),
+          await agent.start("worker"),
+          plain("x"),
+          plain.helper("y"),
+        ]`,
+        target,
+      ),
+    ).toEqual(["function", "call:a", 2, "pong", "function", "ran:task", "started:worker", "plain:x", "helper:y"])
+    expect(events).toEqual([
+      "before:agents:fnWithProps",
+      "after:agents:fnWithProps:success",
+      "before:agents:fnWithProps.nested.ping",
+      "after:agents:fnWithProps.nested.ping:success",
+      "before:agents:agent",
+      "after:agents:agent:success",
+      "before:agents:agent.start",
+      "after:agents:agent.start:success",
+      "before:agents:plain",
+      "after:agents:plain:success",
+      "before:agents:plain.helper",
+      "after:agents:plain.helper:success",
+    ])
+  })
+
+  test("a Host.durableFn with properties suspends and resumes cleanly", async () => {
+    const events: Array<string> = []
+    let starts = 0
+    let waits = 0
+    let firstWaiting = Deferred.makeUnsafe<void>()
+    let releaseWait = Deferred.makeUnsafe<string>()
+    const ext = Extension.make({
+      name: "agents",
+      globals: {
+        agent: Host.durableFn({
+          start: (args) =>
+            Effect.sync(() => {
+              starts++
+              return { prompt: String(args[0]) }
+            }),
+          wait: (data) =>
+            Effect.gen(function* () {
+              waits++
+              yield* Deferred.succeed(firstWaiting, undefined)
+              const answer = yield* Deferred.await(releaseWait)
+              return `${data.prompt}:${answer}`
+            }),
+          cancel: () => Effect.void,
+          properties: {
+            start: Host.fn((args) => Effect.succeed(`handle:${args[0]}`), { type: "async" }),
+          },
+        }),
+      },
+    })
+    const hooks: CodeMode.Hooks = {
+      "extension.before": (call) => Effect.sync(() => void events.push(`before:${call.name}`)),
+      "extension.after": (call, result) => Effect.sync(() => void events.push(`after:${call.name}:${result.status}`)),
+    }
+    const target = CodeMode.make({ extensions: [ext], hooks })
+    const program = target.program(
+      `const first = await agent("work"); const second = await agent.start("after"); return [first, second]`,
+      undefined,
+      { runId: "durable-props" },
+    )
+    const fiber = Effect.runFork(program.run())
+    await Effect.runPromise(Deferred.await(firstWaiting))
+    const suspended = await Effect.runPromise(program.suspend())
+    expect(suspended.ok).toBe("suspended")
+    if (suspended.ok !== "suspended") throw new Error("expected suspend")
+    expect(await Effect.runPromise(Fiber.join(fiber))).toBe(suspended)
+    expect(starts).toBe(1)
+    expect(waits).toBe(1)
+    expect(events).toEqual(["before:agent"])
+
+    firstWaiting = Deferred.makeUnsafe<void>()
+    releaseWait = Deferred.makeUnsafe<string>()
+    const resumed = CodeMode.make({ extensions: [ext], hooks }).resume(CodeMode.toBytes(suspended.state))
+    const resumedFiber = Effect.runFork(resumed.run())
+    await Effect.runPromise(Deferred.await(firstWaiting))
+    await Effect.runPromise(Deferred.succeed(releaseWait, "done"))
+    expect(await Effect.runPromise(Fiber.join(resumedFiber))).toMatchObject({
+      ok: true,
+      value: ["work:done", "handle:after"],
+    })
+    expect(starts).toBe(1)
+    expect(waits).toBe(2)
+    expect(events).toEqual(["before:agent", "after:agent:success", "before:agent.start", "after:agent.start:success"])
+  })
+  test("host function members cross the same with or without extension hooks", async () => {
+    const made = () => 1
+    const make = () =>
+      Extension.make({
+        name: "members",
+        globals: {
+          tool: Host.fn(() => 1, {
+            properties: {
+              later: async (value: number) => value + 1,
+              now: (value: number) => value + 1,
+              make: () => made,
+              same: (fn: unknown) => fn === made,
+            },
+          }),
+          job: Host.durableFn({
+            start: () => Effect.succeed({}),
+            wait: () => Effect.succeed({ value: 1 }),
+            cancel: () => Effect.void,
+            properties: { given: (fn: unknown) => typeof fn },
+          }),
+          ns: Host.namespace({
+            keys: () => ["read"],
+            resolve: (path) =>
+              path.join(".") === "read"
+                ? Host.fn(() => 1, { properties: { given: (fn: unknown) => typeof fn } })
+                : Host.missing(`no ${path.join(".")}`),
+          }),
+        },
+      })
+    const code = `const p = tool.later(1); const f = tool.make(); return [p instanceof Promise, await p, tool.now(1) instanceof Promise, tool.same(f), job.given(() => 1), typeof ns.read()]`
+    const plain = await value(code, CodeMode.make({ extensions: [make()] }))
+    const hooked = await value(
+      code,
+      CodeMode.make({ extensions: [make()], hooks: { "extension.before": () => Effect.void } }),
+    )
+    expect(plain).toEqual(hooked)
+    expect(plain).toEqual([true, 2, false, false, "undefined", "number"])
+  })
 })
 
 describe("values are converted at the boundary, never shared", () => {
@@ -851,7 +1020,9 @@ describe("host errors", () => {
     })
     expect(await value(`try { boom() } catch (e) { return e.status }`, target)).toBe(404)
     expect(reason.status).toBe(404)
-    expect((await failure(`await get()`, target)).message).toBe('Uncaught {"status":404,"nested":{"a":1}}\n    at <program>:1:7')
+    expect((await failure(`await get()`, target)).message).toBe(
+      'Uncaught {"status":404,"nested":{"a":1}}\n    at <program>:1:7',
+    )
   })
 })
 

@@ -364,7 +364,7 @@ function progressHooks(record: (update: (items: Array<ExecuteCall>) => void) => 
         case "fetch":
           return start(call, { tool: call.name, status: "running", input: CodeModeFetch.display(call.args) })
         case "agent":
-        case "agents.start":
+        case "agent.start":
         case "llm":
           return start(call, {
             tool: call.name,

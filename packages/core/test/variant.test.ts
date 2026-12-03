@@ -104,6 +104,23 @@ test("recognizes Claude version spellings and future models", () => {
   ])
 })
 
+test.each(["@jerome-benoit/sap-ai-provider-v2", "@jerome-benoit/sap-ai-provider"])(
+  "spells SAP AI Core effort and budget variants for %s",
+  (packageName) => {
+    const pkg = Provider.aisdk(packageName)
+    expect(resolve(model(pkg, "gpt-5"), [{ type: "effort", values: ["low", "high"] }])).toEqual([
+      { id: "low", settings: { modelParams: { reasoning_effort: "low" } } },
+      { id: "high", settings: { modelParams: { reasoning_effort: "high" } } },
+    ])
+    expect(
+      resolve(model(pkg, "gemini-2.5-flash", 20_000), [{ type: "budget_tokens", min: 0, max: 16_000 }]),
+    ).toEqual([
+      { id: "high", settings: { modelParams: { thinkingConfig: { includeThoughts: true, thinkingBudget: 8000 } } } },
+      { id: "max", settings: { modelParams: { thinkingConfig: { includeThoughts: true, thinkingBudget: 16000 } } } },
+    ])
+  },
+)
+
 test("spells Cloudflare AI Gateway variants for their upstream routes", () => {
   const pkg = "@opencode/ai/providers/cloudflare-ai-gateway"
   expect(resolve(model(pkg, "openai/gpt-5.4"), [{ type: "effort", values: ["low", "xhigh"] }])).toEqual([

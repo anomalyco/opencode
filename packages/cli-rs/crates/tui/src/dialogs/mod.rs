@@ -17,6 +17,7 @@ pub mod message;
 pub mod model;
 pub mod open;
 pub mod pair;
+pub mod palette;
 pub mod pending_steer;
 pub mod queued;
 pub mod rename;
