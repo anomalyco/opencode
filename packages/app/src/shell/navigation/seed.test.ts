@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { DEFAULT_NAVIGATION, type NavigationSettings, type SeedInput } from "./contract"
+import { DEFAULT_NAVIGATION, type NavigationSettings, type SeedInput } from "./model"
 import { seedNavigation } from "./seed"
 
 // Values no row of the table seeds, so a test can tell what seeding changed from what it kept.
@@ -7,7 +7,7 @@ const current: NavigationSettings = {
   ...DEFAULT_NAVIGATION,
   mode: "sessions",
   tabPosition: "side",
-  groupBy: "manual",
+  groupBy: "server",
   rowDetails: "custom",
   rowLayout: {
     line1: ["title"],
@@ -16,7 +16,6 @@ const current: NavigationSettings = {
     forms: { branch: "icon", server: "icon" },
   },
   show: "all",
-  rowsPerGroup: "10",
   rowActions: ["pin", "markRead"],
   subagents: false,
   archived: false,

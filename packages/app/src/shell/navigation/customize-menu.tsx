@@ -14,9 +14,9 @@ import {
   type NavigationFilters,
   type NavProject,
   type NavServer,
-} from "./contract"
+} from "./model"
 
-// Custom comes with the row layout editor (PR 2); a stored Custom shows as Detailed until then.
+// Custom is made in the layout editor in Settings; here it shows as Detailed.
 const ROW_DETAIL_CHOICES = ["compact", "detailed"] as const
 
 /**

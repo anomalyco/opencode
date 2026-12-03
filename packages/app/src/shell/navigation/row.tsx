@@ -27,7 +27,8 @@ import type {
   Section,
   SessionRow,
   Status,
-} from "./contract"
+} from "./model"
+import { layoutLines } from "./row-layout"
 
 /** What a row can do. The list passes its own props; every write goes back to the caller. */
 export type NavigationRowActions = {
@@ -37,14 +38,14 @@ export type NavigationRowActions = {
   onAssignGroup: (key: NavigationKey, group: string | undefined) => void
   /** New group… from the row menu: a new manual group holding this session. */
   onNewGroup: (key: NavigationKey) => void
-  /** Detailed rows rename through this; Compact rows save through the production row (`TabNavItem`). */
+  /** Detailed rows rename through this; Compact rows save through the row (`TabNavItem`). */
   onRename: (key: NavigationKey, title: string) => void
-  /** After the production confirmation dialog. */
+  /** After the confirmation dialog. */
   onDelete: (key: NavigationKey) => void
   onCloseDraft: (key: DraftKey) => void
-  /** Extra row menu items above Rename, such as Archive and Hide until reply (PR 2). */
+  /** Extra row menu items above Rename, such as Archive and Hide until reply. */
   rowMenu?: (row: SessionRow) => JSX.Element
-  /** Inline row buttons at the row's end (PR 2). */
+  /** Inline row buttons at the row's end. */
   rowActions?: (row: SessionRow) => JSX.Element
 }
 
@@ -84,7 +85,7 @@ const GUIDE = { compact: 14, layout: 16, iconless: 8 }
 const SLOT_STATUSES: Status[] = ["working", "approval", "question", "failed"]
 
 /**
- * One session. Compact is the production one-line row (`TabNavItem`); Detailed draws `ctx.layout`, the production Inbox
+ * One session. Compact is the one-line row (`TabNavItem`); Detailed draws `ctx.layout`, the Inbox
  * card's two lines by default. Status is a mark only. Subagent rows and rows under a project header show no icon.
  */
 export function NavigationSessionRow(props: { ctx: NavigationRowContext; row: SessionRow; section: Section }) {
@@ -127,7 +128,11 @@ export function NavigationSessionRow(props: { ctx: NavigationRowContext; row: Se
 
   const underProject = () => props.section.heading?.type === "project"
 
-  const iconLeads = () => props.ctx.layout?.line1[0] === "projectIcon"
+  const iconLeads = () => {
+    const layout = props.ctx.layout
+
+    return !!layout && layoutLines(layout)[0]?.[0] === "projectIcon"
+  }
 
   const nesting = () => {
     if (!props.ctx.layout) return "compact" as const
@@ -237,6 +242,8 @@ export function NavigationSessionRow(props: { ctx: NavigationRowContext; row: Se
               if (session().muted) return language.t("sidebar.recent.muted")
 
               if (props.row.surfaced && session().archived) return language.t("navigation.section.archived")
+
+              if (props.row.archived && !session().archived) return language.t("navigation.archived.hidden")
             })()}
             hideAvatar={hideIcon()}
             unread={props.row.status === "unread" || props.row.status === "failed"}
@@ -269,7 +276,7 @@ export function NavigationSessionRow(props: { ctx: NavigationRowContext; row: Se
   )
 }
 
-/** A draft: the production draft row with its pencil icon, on top of the list. */
+/** A draft: the draft row with its pencil icon, on top of the list. */
 export function NavigationDraftRow(props: { ctx: NavigationRowContext; row: DraftRow }) {
   const language = useLanguage()
 
@@ -297,7 +304,7 @@ export function NavigationDraftRow(props: { ctx: NavigationRowContext; row: Draf
   )
 }
 
-/** The production Inbox card's markup (`InboxSessionCard`), one line per non-empty lane of the layout. */
+/** The Inbox card's markup (`InboxSessionCard`), one line per non-empty lane of the layout. */
 function DetailedRow(props: {
   ctx: NavigationRowContext
   row: SessionRow
@@ -393,9 +400,10 @@ function RowLines(props: {
 
   const servers = () => props.ctx.servers.length > 1 && !props.underServer
 
-  const iconLeads = () => props.layout.line1[0] === "projectIcon"
+  const iconLeads = () => layoutLines(props.layout)[0]?.[0] === "projectIcon"
 
-  // Running subagents need the children's state, which the list does not have yet; the default layout hides them.
+  const running = () => props.row.runningChildren ?? 0
+
   const shows = (item: RowItem) => {
     if (item === "projectIcon") return !props.hideIcon || iconLeads()
 
@@ -407,13 +415,13 @@ function RowLines(props: {
 
     if (item === "server") return servers()
 
-    if (item === "subagents") return false
+    if (item === "subagents") return running() > 0
 
     return true
   }
 
   const lines = () =>
-    [props.layout.line1, props.layout.line2].flatMap((line) => {
+    layoutLines(props.layout).flatMap((line) => {
       const shown = line.filter(shows)
 
       return shown.length > 0 ? [shown] : []
@@ -512,6 +520,9 @@ function RowLines(props: {
     if (item === "worktree") return <Meta icon="outline-worktree" text={session().worktree ?? ""} form="name" />
 
     if (item === "server") return <Meta icon="server" text={serverName()} form={form("server")} keep />
+
+    if (item === "subagents")
+      return <Meta icon="fork" text={language.plural("navigation.running", running())} form="name" keep />
   }
 
   return (

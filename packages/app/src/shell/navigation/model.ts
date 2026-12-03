@@ -1,15 +1,6 @@
 import type { ServerConnection } from "@/runtime/server/registry"
 import { TAB_GROUP_COLORS, type TabGroupColor } from "@/shell/titlebar/tab-groups"
 
-/**
- * The shared contract of the New navigation experiment (Settings → Experimental → New navigation). The source
- * (`source.ts`) turns real sessions into `NavSession`s, the view (`view.ts`) decides where each appears, and the list,
- * tabs, menus and settings page only render a `ListView` and change `NavigationSettings` or `NavigationGroups`.
- * Ported from the v4 Sessions prototype. Changes to this file go through the lead, not the workers.
- */
-
-// Settings
-
 export const NAVIGATION_MODES = ["tabs", "sessions"] as const
 
 export type NavigationMode = (typeof NAVIGATION_MODES)[number]
@@ -18,25 +9,20 @@ export const TAB_POSITIONS = ["top", "side"] as const
 
 export type TabPosition = (typeof TAB_POSITIONS)[number]
 
-/** Sessions list grouping. Tabs always group by hand (Manual) whatever this says. */
-export const GROUP_BYS = ["none", "status", "project", "server", "manual"] as const
+/** Sessions list grouping. Groups you make always show first, whatever this says; tabs only use those. */
+export const GROUP_BYS = ["none", "status", "project", "server"] as const
 
 export type GroupBy = (typeof GROUP_BYS)[number]
 
-/** Compact is the production one-line `TabNavItem`; Detailed renders `DEFAULT_ROW_LAYOUT`; Custom renders `rowLayout`. */
+/** Compact is the one-line `TabNavItem`; Detailed renders `DEFAULT_ROW_LAYOUT`; Custom renders `rowLayout`. */
 export const ROW_DETAILS = ["compact", "detailed", "custom"] as const
 
 export type RowDetails = (typeof ROW_DETAILS)[number]
 
-/** How much of the ungrouped list shows before Show more. Sessions that need you always show. */
-export const SHOW_COUNTS = ["10", "30", "week", "all"] as const
+/** How much of the list, or of each headed group, shows before Show more. Sessions that need you always show. */
+export const SHOW_COUNTS = ["5", "10", "30", "week", "all"] as const
 
 export type ShowCount = (typeof SHOW_COUNTS)[number]
-
-/** How many rows each headed group shows before Show more. Sessions that need you always show. */
-export const ROWS_PER_GROUP = ["3", "5", "10", "all"] as const
-
-export type RowsPerGroup = (typeof ROWS_PER_GROUP)[number]
 
 /** Inline row buttons, always rendered in this order. */
 export const ROW_ACTIONS = ["archive", "pin", "markRead", "hideUntilReply"] as const
@@ -44,7 +30,6 @@ export const ROW_ACTIONS = ["archive", "pin", "markRead", "hideUntilReply"] as c
 export type RowAction = (typeof ROW_ACTIONS)[number]
 
 /** Two actions still leave room for a title in a 280px sidebar. */
-export const MAX_ROW_ACTIONS = 2
 
 export const AUTO_ARCHIVES = ["never", "7", "30"] as const
 
@@ -84,7 +69,7 @@ export type RowLayout = {
   forms: Record<FormItem, ItemForm>
 }
 
-/** Detailed rows: the production Inbox card's two lines. */
+/** Detailed rows: the Inbox card's two lines. */
 export const DEFAULT_ROW_LAYOUT: RowLayout = {
   line1: ["projectIcon", "title", "time"],
   line2: ["projectName", "branch", "server"],
@@ -102,11 +87,10 @@ export type NavigationSettings = {
   tabPosition: TabPosition
   groupBy: GroupBy
   rowDetails: RowDetails
-  /** The Custom layout; absent until the layout editor (PR 2) saves one. */
+  /** The Custom layout; absent until the layout editor saves one. */
   rowLayout?: RowLayout
   show: ShowCount
-  rowsPerGroup: RowsPerGroup
-  /** At most `MAX_ROW_ACTIONS`, in `ROW_ACTIONS` order. The settings accessor normalizes stored values. */
+  /** In `ROW_ACTIONS` order. The settings accessor normalizes stored values. */
   rowActions: RowAction[]
   /** On: children nest under their parent. Off: children are hidden and the root carries their requests. */
   subagents: boolean
@@ -125,16 +109,13 @@ export const DEFAULT_NAVIGATION: NavigationSettings = {
   tabPosition: "side",
   groupBy: "none",
   rowDetails: "compact",
-  show: "10",
-  rowsPerGroup: "5",
+  show: "week",
   rowActions: ["archive"],
   subagents: false,
   archived: false,
   runningAtBottom: false,
   autoArchive: "never",
 }
-
-// Keys
 
 /** `${server}\0${id}`, the same shape `pinKey` in `shell/tabs/pins.ts` uses. */
 export type NavigationKey = string
@@ -147,8 +128,6 @@ export type RowKey = NavigationKey | DraftKey
 export const navigationKey = (server: ServerConnection.Key | string, id: string): NavigationKey => `${server}\0${id}`
 
 export const draftKey = (draftID: string): DraftKey => `draft:${draftID}`
-
-// Data the source produces
 
 /**
  * A session's own status: a request outranks a run, a run outranks unread, and mute silences unread. With Subagents
@@ -202,8 +181,6 @@ export type NavServer = { key: ServerConnection.Key; name: string }
 
 export type NavProject = { server: ServerConnection.Key; id: string; name: string }
 
-// Manual groups: one per-session store for tabs and the Sessions list (`Persist.global("navigation.groups")`)
-
 export const GROUP_COLORS = TAB_GROUP_COLORS
 
 export type GroupColor = TabGroupColor
@@ -214,33 +191,11 @@ export type NavigationGroups = {
   groups: NavigationGroup[]
   /** Session key → group id. Membership lives on the session, so closing a tab keeps it. */
   membership: Record<NavigationKey, string>
-  /** Manual order across every session (Group by Manual and tab order inside groups). Missing keys go first. */
+  /** Manual order across every session (tab order inside groups). Missing keys go first. */
   order: NavigationKey[]
 }
 
 export const EMPTY_NAVIGATION_GROUPS: NavigationGroups = { groups: [], membership: {}, order: [] }
-
-/**
- * Pure operations over `NavigationGroups`, exported by name from `groups.ts` (for example
- * `export const assignGroup: NavigationGroupOps["assignGroup"] = ...`). Each returns the same object when nothing changes.
- * Ids come from the caller (`uuid()`), so the operations stay pure.
- */
-export type NavigationGroupOps = {
-  /** Adds a group, optionally moving `keys` into it. */
-  createGroup: (state: NavigationGroups, group: NavigationGroup, keys: NavigationKey[]) => NavigationGroups
-  renameGroup: (state: NavigationGroups, id: string, name: string) => NavigationGroups
-  recolorGroup: (state: NavigationGroups, id: string, color: GroupColor) => NavigationGroups
-  /** Removes the group; its sessions stay, ungrouped. */
-  ungroup: (state: NavigationGroups, id: string) => NavigationGroups
-  /** Moves a session into a group, or out of every group with `group: undefined`. Removes groups left empty. */
-  assignGroup: (state: NavigationGroups, key: NavigationKey, group: string | undefined) => NavigationGroups
-  /** Moves a session before `before` in manual order, or to the end. */
-  moveSession: (state: NavigationGroups, key: NavigationKey, before: NavigationKey | undefined) => NavigationGroups
-  /** Drops membership and order of sessions `keep` rejects (deleted sessions); keeps groups. */
-  pruneGroups: (state: NavigationGroups, keep: (key: NavigationKey) => boolean) => NavigationGroups
-}
-
-// View
 
 /** Temporary, from the Customize menu only; never saved. Project ids are `navigationKey(server, projectID)` or "none". */
 export type NavigationFilters = { query: string; status: Status[]; project: string[]; server: ServerConnection.Key[] }
@@ -270,8 +225,8 @@ export type ViewInput = {
   servers: NavServer[]
   projects: NavProject[]
   view: NavigationViewState
-  /** Hide until reply (PR 2): session key → hiddenAt. Absent in PR 1. */
-  hiddenUntilReply?: Record<NavigationKey, number>
+  /** Hide until reply: every key present is hidden, so pass the record after `pruneReplied`. */
+  hiddenUntilReply?: HiddenUntilReply
 }
 
 /** The request a row shows: its own, or with Subagents off, the oldest one waiting anywhere below it. */
@@ -294,6 +249,8 @@ export type SessionRow = {
   surfaced: boolean
   /** Dimmed rows in the Archived section. */
   archived: boolean
+  /** Running sessions among its descendants, for the "Running subagents" row item; undefined reads as 0. */
+  runningChildren?: number
 }
 
 export type DraftRow = { kind: "draft"; key: DraftKey; draft: NavDraft; open: boolean; selected: boolean }
@@ -348,16 +305,6 @@ export type ListView = {
   filteredOut: boolean
 }
 
-/**
- * Where every session appears, implemented in `view.ts` as `export const navigationView: NavigationView`. Drafts
- * first, then Pinned, the grouped list, the Running shelf and Archived; always last activity first, except inside Group
- * by Manual. Show limits the ungrouped list, Rows per group each headed group; rows that need you, the selected row and
- * the parents they nest under always show. Pure: no signals, no `Date.now()`.
- */
-export type NavigationView = (input: ViewInput, settings: NavigationSettings) => ListView
-
-// Seeding
-
 /** The current layout, read once on first enable. Values as the settings accessors return them. */
 export type SeedInput = {
   tabLayout: "horizontal" | "vertical" | "inbox"
@@ -372,9 +319,25 @@ export type SeedInput = {
   current: NavigationSettings
 }
 
+/** How often auto-archive runs after its first run at start. */
+export const AUTO_ARCHIVE_INTERVAL = 60 * 60 * 1000
+
+/** Days without activity before auto-archive takes a session, or undefined for Never. */
+export const autoArchiveDays = (value: AutoArchive) => (value === "never" ? undefined : Number(value))
+
+/** What auto-archive never takes. */
+export type ArchiveKeep = {
+  pins: NavigationKey[]
+  /** Keys open as tabs in any window or browser tab (`open-sessions.ts`). */
+  open: RowKey[]
+  selected: RowKey | undefined
+}
+
 /**
- * Settings for a first enable, implemented in `seed.ts` as `export const seedNavigation: SeedNavigation`. Returns
- * `current` with the plan's table applied, `enabled` and `seeded` true. Store moves (tab groups → `navigation.groups`,
- * recent pins and pin folders → `navigation.pins`) are the caller's, from the same table.
+ * Session key → the session's own `activity` when it was hidden (server time, ms), so no client clock is compared with
+ * server times. Stored under `session.preferences` → `hiddenUntilReply`.
  */
-export type SeedNavigation = (input: SeedInput) => NavigationSettings
+export type HiddenUntilReply = Record<NavigationKey, number>
+
+/** Selects the next row that needs you, wrapping. Unlike `session.next.unseen`, it skips unread rows. */
+export const NEXT_ATTENTION_COMMAND = { id: "session.next.attention", keybind: "alt+j" }
