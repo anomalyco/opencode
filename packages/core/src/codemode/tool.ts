@@ -272,8 +272,9 @@ const lost = (runID: string) =>
 
 /**
  * Saves a running execute call to the snapshot store and ends it here without cancelling its work, so a later `wait`
- * resumes it. Fails, leaving the run running, while it is in a host call that can't be detached. False when the run
- * isn't in this process or already ended.
+ * resumes it. Fails, leaving the run running, while it is in a host call that can't be detached. A failed snapshot
+ * write (`TooLargeError`/`WriteError`) also fails it, but the run is already gone. False when the run isn't in this
+ * process or already ended.
  */
 export const suspend: (
   runID: string,
