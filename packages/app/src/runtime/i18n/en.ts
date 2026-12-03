@@ -821,6 +821,12 @@ export const dict = {
 
   "session.question.progress": "{{current}} of {{total}} questions",
   "session.question.title": "Question",
+  "session.question.number": "Question {{number}}",
+  "session.question.problem.required": "Answer this question to continue",
+  "session.question.problem.min.one": "Choose at least {{count}} answer",
+  "session.question.problem.min.other": "Choose at least {{count}} answers",
+  "session.question.problem.max.one": "Choose at most {{count}} answer",
+  "session.question.problem.max.other": "Choose at most {{count}} answers",
   "session.elicitation.selectPlaceholder": "Select an option",
   "session.websearch.title": "Third-party web search",
   "session.websearch.description": "Select the search provider agents use to search the web",
