@@ -749,25 +749,12 @@ export const layer = (options?: Options) =>
           return McpStdio.resolveCwd(location.directory, entry.config.cwd)
         })
         const key = (cwd?: string) =>
-          McpResilience.SAVED_PREFIX +
-          Hash.sha256(
-            JSON.stringify([
-              location.workspaceID,
-              entry.config.type === "remote"
-                ? McpPool.catalogKey({
-                    config: entry.config,
-                    credential: credentialID,
-                    clientInfo: options?.clientInfo,
-                    skills,
-                  })
-                : McpPool.catalogKey({
-                    config: entry.config,
-                    cwd,
-                    clientInfo: options?.clientInfo,
-                    skills,
-                  }),
-            ]),
-          )
+          McpResilience.savedKey({
+            workspaceID: location.workspaceID,
+            config: entry.config,
+            credential: credentialID,
+            cwd,
+          })
         return entry.config.type === "local" ? [key(cwd), key()] : [key()]
       })
 
@@ -790,9 +777,7 @@ export const layer = (options?: Options) =>
         const value = McpResilience.encodeSaved({
           updated: yield* Clock.currentTimeMillis,
           tools,
-          instructions: entry.connection.skills?.some((skill) => skill.resources !== "dynamic")
-            ? undefined
-            : entry.connection.client?.instructions,
+          instructions: entry.connection.client?.instructions,
         })
         const keys = yield* savedKeys(entry, entry.credentialID)
         // Connection callbacks are ordered. Awaiting both writes keeps a later skills/tools change from overtaking them.
@@ -817,10 +802,7 @@ export const layer = (options?: Options) =>
         const instructions = snapshot
           ? snapshot.instructions
           : (entry.connection.client?.instructions ?? entry.retained?.instructions)
-        const skills = snapshot ? snapshot.skills : entry.connection.skills
-        entry.retained = tools
-          ? { tools, instructions: skills?.some((skill) => skill.resources !== "dynamic") ? undefined : instructions }
-          : undefined
+        entry.retained = tools ? { tools, instructions } : undefined
       })
 
       const restart = Effect.fnUntraced(function* (entry: ServerEntry) {
@@ -1000,7 +982,7 @@ export const layer = (options?: Options) =>
             }),
             changed: (kind) =>
               Effect.gen(function* () {
-                if (kind === "tools" || kind === "skills") yield* save(entry)
+                if (kind === "tools") yield* save(entry)
                 yield* bus.publish(changes[kind], { server: name })
               }),
           },
@@ -1434,8 +1416,7 @@ export const layer = (options?: Options) =>
           return Array.from(entries)
             .flatMap(([server, entry]) => {
               const instructions = entry.connection.client?.instructions ?? entry.retained?.instructions
-              // A server that offers skills says what it needs to in them. Dynamic skills aren't registered.
-              if (!instructions || entry.connection.skills?.some((skill) => skill.resources !== "dynamic")) return []
+              if (!instructions) return []
               return replaced.has(server) ? [] : [{ server, instructions }]
             })
             .concat(clients)
