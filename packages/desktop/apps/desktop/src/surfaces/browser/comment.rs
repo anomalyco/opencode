@@ -546,13 +546,12 @@ pub fn view(s: &App, p: &Pal, tab_id: u64) -> Option<El> {
                         .help_above(),
                 );
 
-            let input = session_view::style::field(draft, FIELD)
+            let input_field = session_view::style::field(draft, FIELD)
                 .key("browser-comment-field")
                 .label_static(opencode_i18n::t!("rune.browser.comment.label"))
                 .color(p.text)
                 .w_full()
                 .min_h(20.0)
-                .max_h(160.0)
                 .placeholder(opencode_i18n::t!("plugin.browser.comment.placeholder"), p.faint)
                 .caret(p.text, p.selection)
                 .selection_style(p.field_selection)
@@ -562,6 +561,9 @@ pub fn view(s: &App, p: &Pal, tab_id: u64) -> Option<El> {
                 .on_edit(on_edit_draft)
                 .on_input_change(on_input_change)
                 .on_input_key(on_input_key);
+            let input = session_view::scroller::scroller("browser-comment-field-scroll")
+                .stable_gutter()
+                .build::<App>(p, col().w_full().min_h(20.0).max_h(160.0), input_field);
             let mentions = mention_rows::<App>(p, &field.mention, act);
             let field_col = col().grow(1.0).shrink().min_w(0.0).gap(8.0).child(input).children(mentions);
 
@@ -684,13 +686,12 @@ pub fn view(s: &App, p: &Pal, tab_id: u64) -> Option<El> {
                         .min_w(0.0),
                 );
 
-            let input = session_view::style::field(draft, NOTE_FIELD)
+            let input_field = session_view::style::field(draft, NOTE_FIELD)
                 .key("browser-note-field")
                 .label_static(opencode_i18n::t!("plugin.browser.page.add"))
                 .color(p.text)
                 .w_full()
                 .min_h(64.0)
-                .max_h(160.0)
                 .placeholder(opencode_i18n::t!("rune.browser.page.placeholder"), p.faint)
                 .caret(p.text, p.selection)
                 .selection_style(p.field_selection)
@@ -700,6 +701,8 @@ pub fn view(s: &App, p: &Pal, tab_id: u64) -> Option<El> {
                 .on_edit(on_edit_draft)
                 .on_input_change(on_input_change)
                 .on_input_key(on_input_key);
+            let input = session_view::scroller::scroller("browser-note-field-scroll")
+                .build::<App>(p, col().w_full().min_h(64.0).max_h(160.0), input_field);
             let mentions = mention_rows::<App>(p, &field.mention, act);
             let field_col = col().w_full().gap(8.0).child(input).children(mentions);
 

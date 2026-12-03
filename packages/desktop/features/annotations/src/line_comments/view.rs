@@ -28,6 +28,8 @@ use crate::quote::comment::{self as field, FieldEvent, FieldKey};
 
 /// `line-comment-v2-textarea` and `-text`: 13 at 440 on `--line-height-compact`.
 const V2_TEXT: TextStyle = TextStyle::new(13.0, 440.0).lh(16.0).tracking(-0.04);
+/// The v2 field's height: four 16 pt lines (`rows={4}`, `packages/ui/src/data-display/line-comment/line-comment.tsx:311`).
+const V2_FIELD_H: f32 = 4.0 * 16.0;
 /// `line-comment-text` (v1): `--font-size-base` on `--line-height-x-large`.
 const V1_TEXT: TextStyle = TextStyle::new(14.0, 440.0).lh(25.2);
 /// `line-comment-label`, `-editor-label`, `-action` and `-textarea` (v1): 13 on 19.5.
@@ -263,7 +265,10 @@ fn small_button<H: 'static>(p: &Pal, key: &str, label: &str, variant: Variant, l
 
 /// `LineCommentEditor`, default layout.
 fn editor_v2<H: LineCommentsHost + 'static>(s: &H, p: &Pal, spot: &Spot, draft: &Draft, submit: &str, editing: Option<&str>) -> El {
-    let input = field_input::<H>(s, p, spot, draft, V2_TEXT, opencode_i18n::t!("ui.lineComment.contextPlaceholder")).h(64.0);
+    // Scrollable four-line textarea (`packages/ui/src/data-display/line-comment/line-comment.tsx:311`,
+    // `line-comment.css:131-147`): clips and scrolls inside 64 pt so long drafts never cover the footer.
+    let field = field_input::<H>(s, p, spot, draft, V2_TEXT, opencode_i18n::t!("ui.lineComment.contextPlaceholder")).min_h(V2_FIELD_H);
+    let input = session_view::scroller::scroller("line-comment-v2-scroll").build::<H>(p, col().w_full().h(V2_FIELD_H), field);
     let can = !draft.text.text.trim().is_empty();
     let alt = draft.field.alternate;
     let can_send = s.can_send_comment();
@@ -455,6 +460,12 @@ fn editor_v1<H: LineCommentsHost + 'static>(
     let field_bg = if p.dark { hex("#1c1c1c") } else { hex("#f8f8f8") };
     let border = if p.dark { Color::WHITE.alpha(0.1) } else { Color::BLACK.alpha(0.1) };
     let height = draft.height.unwrap_or(V1_FIELD_H);
+    // Scrollable textarea inside `field-box` (`packages/session-ui/src/components/line-comment.tsx:287`,
+    // `line-comment-styles.ts:154-166`): clips and scrolls within the resizable box above the actions row.
+    let inner_h = (height - 16.0).max(0.0);
+    let field = field_input::<H>(s, p, spot, draft, V1_FIELD, opencode_i18n::t!("ui.lineComment.placeholder")).min_h(inner_h);
+    let scroll = session_view::scroller::scroller("line-comment-v1-scroll")
+        .build::<H>(p, col().w_full().grow(1.0).shrink().min_h(0.0), field);
     let mut input = col()
         .key("field-box")
         .w_full()
@@ -465,7 +476,7 @@ fn editor_v1<H: LineCommentsHost + 'static>(
         // Focused, the border turns `border-focus` with a 1 px outline of it just outside: an
         // outline, not a shadow, still marks focus in a contrast theme (opencode#65100).
         .box_shadow(rune::Shadow { spread: 1.0, color: if focused { p.v2.border_focus } else { border }, inset: true, ..rune::Shadow::default() })
-        .child(field_input::<H>(s, p, spot, draft, V1_FIELD, opencode_i18n::t!("ui.lineComment.placeholder")).h_full())
+        .child(scroll)
         .child(grip::<H>(p, spot, height));
     if focused {
         input = input.outline(1.0, 0.0, p.v2.border_focus);

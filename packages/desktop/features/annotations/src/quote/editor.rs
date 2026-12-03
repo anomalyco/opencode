@@ -490,7 +490,6 @@ fn input_shell(host: &dyn QuoteHost, p: &Pal, draft: &TextEdit) -> El {
         .color(p.text)
         .w_full()
         .min_h(20.0)
-        .max_h(160.0)
         .placeholder(opencode_i18n::t!("session.quote.optionalCommentPlaceholder"), p.faint)
         .caret(p.text, p.selection)
         .selection_style(p.field_selection)
@@ -545,10 +544,14 @@ pub fn view<H: QuoteHost + 'static>(s: &H, p: &Pal, cx: &mut Cx<H>) -> Option<El
 
     let size = [layout.width, measured.unwrap_or(0.0)];
     let preview = preview_shell(p, &quote.text, layout.preview_lines);
-    let input = input_shell(s, p, draft)
+    let field = input_shell(s, p, draft)
         .on_edit(|s: &mut H| on_edit_draft(s))
         .on_input_change(|s: &mut H, tx: &mut Tx| on_input_change(s, tx))
         .on_input_key(|s: &mut H, ev, tx| on_input_key(s, ev, tx));
+    // `packages/ui/src/data-display/line-comment/line-comment.css:209-219`: grows to 160 pt, then scrolls.
+    let input = session_view::scroller::scroller("quote-comment-field-scroll")
+        .stable_gutter()
+        .build::<H>(p, col().w_full().min_h(20.0).max_h(160.0), field);
     let mentions = mention_rows::<H>(p, &f.mention, Rc::new(|s: &mut H, e: FieldEvent, tx: &mut Tx| on_field_event(s, e, tx)));
     let field_col = col().key("line-comment-field").grow(1.0).shrink().min_w(0.0).child(input).children(mentions);
     let (action_el, enabled) = action_shell(s, p, draft.text.trim().is_empty(), f.alternate, sending, key);
