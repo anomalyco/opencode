@@ -6,7 +6,7 @@ import { Loader } from "@opencode/ui/loader"
 import { Tooltip } from "@opencode/ui/tooltip"
 import { createMemo, createSignal, createUniqueId, For, onCleanup, Show, untrack, type Accessor, type JSX } from "solid-js"
 import type { Browser } from "@opencode/plugin-browser/rpc"
-import { createKeyed, usePlugin } from "@opencode/plugin/gui"
+import { createKeyed, usePlugin, type IconName } from "@opencode/plugin/gui"
 import { addressParts } from "./address"
 import {
   addressRows,
@@ -380,6 +380,8 @@ export function BrowserNavigation(props: {
 export function PageRow(props: {
   search?: boolean
   icon: string | undefined
+  fallbackIcon?: IconName
+  leadingIcon?: JSX.Element
   title: string
   detail: string
   query?: Query
@@ -389,7 +391,9 @@ export function PageRow(props: {
 }) {
   const body = () => (
     <>
-      <RowIcon search={!!props.search} icon={props.icon} />
+      <Show when={props.leadingIcon} fallback={<RowIcon search={!!props.search} icon={props.icon} fallbackIcon={props.fallbackIcon} />}>
+        {props.leadingIcon}
+      </Show>
       <span data-slot="browser-page-row-text">
         <Show when={props.title}>
           <span data-slot="browser-page-row-title">
@@ -438,9 +442,9 @@ function rowTitle(row: AddressRow) {
 }
 
 /** The icon of a row of the address field's list, and of the field while that row is chosen: the search glyph, or a page's own. */
-function RowIcon(props: { search: boolean; icon: string | undefined }) {
+function RowIcon(props: { search: boolean; icon: string | undefined; fallbackIcon?: IconName }) {
   return (
-    <Show when={props.search} fallback={<PageIcon icon={props.icon} class="text-v2-icon-icon-muted" />}>
+    <Show when={props.search} fallback={<PageIcon icon={props.icon} fallback={props.fallbackIcon} class="text-v2-icon-icon-muted" />}>
       <Icon name="magnifying-glass" class="pointer-events-none size-4 shrink-0 text-v2-icon-icon-muted" />
     </Show>
   )

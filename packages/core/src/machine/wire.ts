@@ -1,3 +1,4 @@
+import { UpdateMode, UpdateState, Version } from "@opencode/schema/machine"
 import { Schema } from "effect"
 import { FileType } from "../environment/files.js"
 
@@ -20,9 +21,18 @@ export type Signal = typeof Signal.Type
 
 const NonNegativeInt = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))
 
+/** The worker version this home recommends to a worker it refuses, and updates a machine to when none is named. */
+export const WORKER_VERSION = "0.2.0"
+
+export { UpdateMode, UpdateState, Version }
+
 const FileInfo = Schema.Struct({ type: FileType, size: NonNegativeInt, mtimeMs: Schema.Finite })
 
 const exit = { type: Schema.Literal("exit"), id: ProcessID, bytes: NonNegativeInt }
+const exitOutput = {
+  lines: Schema.optionalKey(NonNegativeInt),
+  outputError: Schema.optionalKey(Schema.String),
+}
 /** A file call and its reply carry the same `req`. */
 const fs = { type: Schema.Literal("fs"), req: NonNegativeInt }
 
@@ -62,6 +72,10 @@ export const Hello = Schema.Struct({
   ),
   /** The peer links that are up: they outlive the worker's connection to the home. */
   links: Schema.optionalKey(Schema.Array(PeerLink)),
+  /** The worker's own version, so the home can tell it which one to run. */
+  version: Schema.optionalKey(Schema.String),
+  /** Optional protocol features this worker supports, such as `"output-file"`. */
+  capabilities: Schema.optionalKey(Schema.Array(Schema.String)),
 })
 export type Hello = typeof Hello.Type
 
@@ -96,8 +110,8 @@ export const FromWorker = Schema.Union([
     ok: Schema.Literal(false),
     message: Schema.String,
   }),
-  Schema.Struct({ ...exit, code: Schema.Int }),
-  Schema.Struct({ ...exit, code: Schema.Null, signal: Schema.String }),
+  Schema.Struct({ ...exit, code: Schema.Int, ...exitOutput }),
+  Schema.Struct({ ...exit, code: Schema.Null, signal: Schema.String, ...exitOutput }),
   Schema.Struct({
     ...fs,
     ok: Schema.Literal(true),
@@ -121,6 +135,20 @@ export const FromWorker = Schema.Union([
   Schema.Struct({ type: Schema.Literal("peer"), ...peer, ok: Schema.Literal(false), message: Schema.String }),
   /** A link that was up ended, on either side. */
   Schema.Struct({ type: Schema.Literal("peer-closed"), link: PeerLink }),
+  /**
+   * The answer to `update`, with its `req`, then the later progress of the same update with that `req` again:
+   * `ok: false` with a `reason` when it will not happen.
+   */
+  Schema.Struct({
+    type: Schema.Literal("update"),
+    req: Schema.optionalKey(NonNegativeInt),
+    ok: Schema.Boolean,
+    state: Schema.optionalKey(UpdateState),
+    runningProcesses: Schema.optionalKey(NonNegativeInt),
+    activeForwards: Schema.optionalKey(NonNegativeInt),
+    reason: Schema.optionalKey(Schema.String),
+    message: Schema.optionalKey(Schema.String),
+  }),
 ])
 export type FromWorker = typeof FromWorker.Type
 
@@ -162,7 +190,7 @@ export const PeerCall = Schema.Union([
 export type PeerCall = typeof PeerCall.Type
 
 export const ToWorker = Schema.Union([
-  /** Starts the process and attaches to its output from byte 0. */
+  /** Starts the process and attaches to its output from byte 0, or writes merged output directly to `outputFile`. */
   Schema.Struct({
     type: Schema.Literal("start"),
     id: ProcessID,
@@ -171,6 +199,7 @@ export const ToWorker = Schema.Union([
     /** Set over the worker's own environment. */
     env: Schema.Record(Schema.String, Schema.String),
     stdin: Schema.Boolean,
+    outputFile: Schema.optionalKey(Schema.String),
   }),
   /** Acknowledged after writing to the OS pipe. Null closes it; never replayed. */
   Schema.Struct({ type: Schema.Literal("stdin"), id: ProcessID, req: NonNegativeInt, data: Schema.NullOr(Bytes) }),
@@ -181,6 +210,24 @@ export const ToWorker = Schema.Union([
   Schema.Struct({ type: Schema.Literal("release"), id: ProcessID }),
   FileCall,
   PeerCall,
+  /** Updates to `version` from the machine's own update source, never one the home names. */
+  Schema.Struct({
+    type: Schema.Literal("update"),
+    req: Schema.optionalKey(NonNegativeInt),
+    version: Version,
+    mode: Schema.optionalKey(UpdateMode),
+  }),
+  /**
+   * The home will not serve this hello, sent just before it closes the connection: it speaks protocols `minProtocol`
+   * to `maxProtocol`, and `recommendedVersion` is a worker version it would serve.
+   */
+  Schema.Struct({
+    type: Schema.Literal("hello-refused"),
+    reason: Schema.String,
+    minProtocol: Schema.optionalKey(NonNegativeInt),
+    maxProtocol: Schema.optionalKey(NonNegativeInt),
+    recommendedVersion: Schema.optionalKey(Version),
+  }),
 ])
 export type ToWorker = typeof ToWorker.Type
 

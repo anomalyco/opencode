@@ -198,6 +198,21 @@ describe("MachineTools", () => {
     }).pipe(Effect.provide(graph)),
   )
 
+  on.effect("rejects wildcard or reserved machine names in machine.forward before asking permission", () =>
+    Effect.gen(function* () {
+      const registry = yield* setup("machines")
+      assertions.length = 0
+      for (const bad of [
+        `return await tools.machine.forward({ from: { machine: "*", port: 3000 }, to: { machine: "gpu", port: 8000 } })`,
+        `return await tools.machine.forward({ from: { machine: "pro", port: 3000 }, to: { machine: "*", port: 8000 } })`,
+        `return await tools.machine.forward({ from: { machine: "local", port: 3000 }, to: { machine: "gpu", port: 8000 } })`,
+      ]) {
+        expect(yield* run(registry, bad)).toContain("machine:")
+      }
+      expect(assertions).toEqual([])
+    }).pipe(Effect.provide(graph)),
+  )
+
   on.effect("refuses a copy with an end on this server", () =>
     Effect.gen(function* () {
       const registry = yield* setup("machines")

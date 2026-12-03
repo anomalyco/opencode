@@ -2,6 +2,7 @@ import type { IntegrationOAuthMethodRegistration } from "@opencode/plugin/effect
 import type { Context } from "@opencode/plugin/effect/plugin"
 import { define } from "@opencode/plugin/effect/plugin"
 import { Deferred, Effect, Equal, Exit, Option, Schema, Semaphore } from "effect"
+import { HttpClientRequest } from "effect/http"
 import type { Server, ServerResponse } from "node:http"
 import { App } from "../../app.js"
 import { Credential } from "../../credential.js"
@@ -145,7 +146,11 @@ const signIn = (app: App.Info, active: () => Credential.OAuth | undefined, stora
             Deferred.doneUnsafe(received, Exit.fail(new Error(error)))
             response
               .writeHead(400, { "Content-Type": "text/html" })
-              .end(OauthCallbackPage.error(error, { provider: "ChatGPT" }))
+              .end(
+                url.searchParams.get("state") === state && url.searchParams.get("error") === "access_denied"
+                  ? OauthCallbackPage.cancelled({ provider: "ChatGPT" })
+                  : OauthCallbackPage.error(error, { provider: "ChatGPT" }),
+              )
             return
           }
           if (!authorizationCode || url.searchParams.get("state") !== state) {
@@ -294,6 +299,11 @@ export const ChatGPTPlugin = define({
     yield* load()
     // Temporary: the Sign in with ChatGPT list from models.dev, see openai-subscription-models.ts.
     const plan = yield* OpenAISubscriptionModels.track("openai-chatgpt", ctx.provider.reload())
+    const account = yield* OpenAISubscriptionModels.live(ctx, {
+      methods: new Set([methodID]),
+      request: (credential) =>
+        HttpClientRequest.get(`${resource}/models`).pipe(HttpClientRequest.bearerToken(credential.access)),
+    })
     yield* ctx.session.hook(
       "retry",
       (event) =>
@@ -337,7 +347,13 @@ export const ChatGPTPlugin = define({
       if (!updated) return
       providers.add({
         info: updated.provider,
-        models: Array.from(item.models.values()).filter((model) => (plan.current ?? fallbackModels).has(model.id)),
+        // The account's own list decides, like GitHub Copilot's; the models.dev list, then the built-in one, stand in
+        // until it loads.
+        models: Array.from(item.models.values()).filter((model) =>
+          account.current
+            ? OpenAISubscriptionModels.allowed(account.current, model)
+            : (plan.current ?? fallbackModels).has(model.id),
+        ),
         sourceConnection: source,
       })
     })

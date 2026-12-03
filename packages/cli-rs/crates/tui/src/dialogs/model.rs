@@ -375,6 +375,22 @@ fn tokens(value: i64) -> String {
     value.to_string()
 }
 
+/// Models to select right after a sign-in instead of opening the picker; the same table as the TypeScript clients.
+const SIGN_IN_DEFAULTS: &[(&str, &str, &str)] = &[("google-ai-plan", "gemini-4-hydrogen", "high")];
+
+/// `openAfterSignIn`: selects the provider's recommended model, or lists the models the integration just connected.
+pub fn show_after_sign_in(local: &Rc<Local>, integration: Option<String>) {
+    let preset = integration.as_deref().and_then(|id| SIGN_IN_DEFAULTS.iter().find(|(provider, ..)| *provider == id));
+    let Some(&(provider, model_id, variant)) = preset else { return show(local, integration) };
+    let model = Model::new(provider, model_id);
+    let Some(info) = local.model_info(&model) else { return show(local, integration) };
+    local.set(&model, true);
+    if info.variants.iter().any(|item| item.id == variant) {
+        local.set_variant(Some(variant));
+    }
+    local.dialogs.clear();
+}
+
 /// `DialogModel`'s `select`: selects the model, then offers its variants unless the current one still applies.
 pub fn choose(local: &Rc<Local>, model: &Model) {
     local.set(model, true);

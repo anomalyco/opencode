@@ -19,8 +19,7 @@ export type ElectronAPI = {
   reconnectService(signal?: AbortSignal): Promise<ServerReadyData>
   onSidecarChanged(cb: (data: ServerReadyData) => void): () => void
   onSystemResumed(cb: () => void): () => void
-  readyDeepLinks(): void
-  acknowledgeDeepLinks(attempt: number): void
+  takeDeepLinks(): Promise<string[]>
   isFirstLaunchOnboardingPending(): Promise<boolean>
   finishFirstLaunchOnboarding(createDefaultProject: boolean): Promise<string | null>
   checkAppExists(appName: string): Promise<boolean>
@@ -42,7 +41,7 @@ export type ElectronAPI = {
   getWindowBootstrap(): WindowBootstrap
   themeReady(): Promise<void>
   onMenuCommand(cb: (id: string, accelerator: boolean) => void): () => void
-  onDeepLink(cb: (delivery: { attempt: number; urls: string[] }) => void): () => void
+  onDeepLink(cb: () => void): () => void
   openDirectoryPicker(opts?: DirectoryPickerOptions): Promise<string | string[] | null>
   openFilePicker(opts?: FilePickerOptions): Promise<PickedFiles | null>
   readPickedFile(token: string, path: string): Promise<ArrayBuffer>
@@ -67,6 +66,8 @@ export type ElectronAPI = {
   showToast(toast: { tag: string; title: string; body: string }): Promise<void>
   dismissToast(tag: string): Promise<void>
   onToastActivated(cb: (tag: string) => void): () => void
+  openSettingsWindow(url: string): Promise<boolean>
+  onWindowNavigate(cb: (url: string) => void): () => void
   relaunch(): void
   getZoomFactor(): Promise<number>
   setZoomFactor(factor: number): Promise<void>

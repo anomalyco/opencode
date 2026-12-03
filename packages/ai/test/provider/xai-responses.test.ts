@@ -1,13 +1,12 @@
 import { describe, expect } from "bun:test"
 import { Effect, Layer, Stream } from "effect"
-import { ai, LLMEvent, Message } from "../../src/effect.js"
+import { AI, ai, StreamEvent, Message } from "../../src/effect.js"
 import { XAI } from "../../src/providers.js"
 import { OpenResponses } from "../../src/protocols/open-responses.js"
 import { OpenAIResponses } from "../../src/protocols/openai-responses.js"
 import * as ProviderShared from "../../src/protocols/shared.js"
 import { XAIResponses } from "../../src/protocols/xai-responses.js"
 import {
-  LLMClient,
   RequestExecutor,
   WebSocketTransport,
   type ChannelCheckpoint,
@@ -17,6 +16,7 @@ import { compileRequest } from "../../src/route/client.js"
 import { it } from "../lib/effect.js"
 import { fixedResponse } from "../lib/http.js"
 import { sseEvents } from "../lib/sse.js"
+import { generateResponse } from "../lib/response.js"
 
 const model = XAI.configure({ apiKey: "test", baseURL: "https://api.x.ai/v1" }).responses("grok-4.6")
 
@@ -24,7 +24,7 @@ const model = XAI.configure({ apiKey: "test", baseURL: "https://api.x.ai/v1" }).
 const channelDriver = (request: ReturnType<typeof ai.request>) =>
   Effect.gen(function* () {
     let driver: WebSocketChannelDriver | undefined
-    yield* LLMClient.generate(request, {
+    yield* AI.generate(request, {
       webSocket: {
         execute: (exchange) =>
           Effect.sync(() => {
@@ -101,7 +101,7 @@ describe("xAI Responses route", () => {
 
   it.effect("parses xAI reasoning summaries", () =>
     Effect.gen(function* () {
-      const response = yield* LLMClient.generate(ai.request({ model, prompt: "Think" })).pipe(
+      const response = yield* generateResponse(ai.request({ model, prompt: "Think" })).pipe(
         Effect.provide(
           fixedResponse(
             sseEvents(
@@ -136,7 +136,7 @@ describe("xAI Responses route", () => {
 
   it.effect("routes xAI reasoning summaries by output index", () =>
     Effect.gen(function* () {
-      const response = yield* LLMClient.generate(ai.request({ model, prompt: "Think" })).pipe(
+      const response = yield* generateResponse(ai.request({ model, prompt: "Think" })).pipe(
         Effect.provide(
           fixedResponse(
             sseEvents(
@@ -240,9 +240,9 @@ describe("xAI Responses route", () => {
         open: () =>
           Effect.succeed({ sendText: () => Effect.void, messages: Stream.make(envelope), close: Effect.void }),
       })
-      const error = yield* LLMClient.generate(ai.request({ model, prompt: "Hello" }), { webSocket }).pipe(
+      const error = yield* AI.generate(ai.request({ model, prompt: "Hello" }), { webSocket }).pipe(
         Effect.provide(
-          LLMClient.layer.pipe(
+          AI.layer.pipe(
             Layer.provide(
               Layer.succeed(
                 RequestExecutor.Service,
@@ -301,7 +301,7 @@ describe("xAI Responses route", () => {
   it.effect("parses xAI hosted tool items", () =>
     Effect.gen(function* () {
       const item = { type: "x_search_call", id: "x_search_1", status: "completed", action: { query: "news" } }
-      const response = yield* LLMClient.generate(ai.request({ model, prompt: "Search X" })).pipe(
+      const response = yield* generateResponse(ai.request({ model, prompt: "Search X" })).pipe(
         Effect.provide(
           fixedResponse(
             sseEvents(
@@ -312,14 +312,14 @@ describe("xAI Responses route", () => {
         ),
       )
 
-      expect(response.events.find(LLMEvent.is.toolCall)).toMatchObject({
+      expect(response.events.find((event) => event.type === "tool-call")).toMatchObject({
         id: "x_search_1",
         name: "x_search",
         input: { query: "news" },
         providerExecuted: true,
         providerMetadata: { xai: { itemId: "x_search_1" } },
       })
-      expect(response.events.find(LLMEvent.is.toolResult)).toMatchObject({
+      expect(response.events.find((event) => event.type === "tool-result")).toMatchObject({
         result: { type: "json", value: item },
         providerMetadata: { xai: { itemId: "x_search_1" } },
       })

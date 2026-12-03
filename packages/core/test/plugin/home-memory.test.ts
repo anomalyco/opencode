@@ -96,16 +96,16 @@ const references = (directory: string) =>
   })
 
 describe("HomeMemoryPlugin", () => {
-  it.live("gives sessions across projects the same global memory workspace", () =>
+  it.live("gives sessions across projects the same personal workspace", () =>
     Effect.gen(function* () {
       const project = yield* tmpdirScoped()
       const homeResult = yield* references(Global.Path.home)
       const projectResult = yield* references(project.path)
-      const homeMemory = homeResult.list.find((reference) => reference.name === "memory")
-      const projectMemory = projectResult.list.find((reference) => reference.name === "memory")
+      const homeMemory = homeResult.list.find((reference) => reference.name === "files")
+      const projectMemory = projectResult.list.find((reference) => reference.name === "files")
       const directory = homeMemory?.path ?? ""
 
-      expect(directory.endsWith(path.join("data", "memory"))).toBe(true)
+      expect(directory.endsWith(path.join("data", "files"))).toBe(true)
       expect(projectMemory?.path).toBe(homeMemory?.path)
       expect(homeMemory?.description).toContain(path.join(directory, "memory", "projects"))
       expect(homeMemory?.description).toContain(path.join(directory, "scripts"))
@@ -118,62 +118,13 @@ describe("HomeMemoryPlugin", () => {
     }).pipe(Effect.provideService(Flag.Overrides, undefined)),
   )
 
-  it.live("migrates an existing per-project memory folder into memory/ and removes the legacy folder", () =>
-    Effect.gen(function* () {
-      const global = yield* Global.Service
-      const root = path.join(global.data, "memory")
-      const legacy = path.join(root, "f808224f276e4226298120c7aa1c62b1991fc779")
-      yield* Effect.promise(async () => {
-        await fs.mkdir(path.join(legacy, "memory", "people"), { recursive: true })
-        await fs.mkdir(path.join(legacy, "docs"), { recursive: true })
-        await fs.mkdir(path.join(legacy, "scripts"), { recursive: true })
-        await fs.writeFile(path.join(legacy, "memory", "index.md"), "index")
-        await fs.writeFile(path.join(legacy, "memory", "people", "liz.md"), "liz")
-        await fs.writeFile(path.join(legacy, "docs", "notes.md"), "doc")
-        await fs.writeFile(path.join(legacy, "scripts", "run.sh"), "#!/bin/sh\n")
-      })
-
-      const project = yield* tmpdirScoped()
-      const result = yield* references(project.path)
-      const directory = result.list.find((reference) => reference.name === "memory")?.path ?? ""
-
-      expect(directory).toBe(root)
-      const read = (relative: string) => Effect.promise(() => fs.readFile(path.join(directory, relative), "utf8"))
-      expect(yield* read(path.join("memory", "index.md"))).toBe("index")
-      expect(yield* read(path.join("memory", "people", "liz.md"))).toBe("liz")
-      expect(yield* read(path.join("docs", "notes.md"))).toBe("doc")
-      expect(yield* read(path.join("scripts", "run.sh"))).toBe("#!/bin/sh\n")
-
-      const topLevel = yield* Effect.promise(() => fs.readdir(directory))
-      expect(topLevel.toSorted()).toEqual(["docs", "memory", "scripts"])
-    }).pipe(Effect.provideService(Flag.Overrides, undefined)),
-  )
-
-  it.live("leaves non-legacy folders alone", () =>
-    Effect.gen(function* () {
-      const global = yield* Global.Service
-      const root = path.join(global.data, "memory")
-      yield* Effect.promise(async () => {
-        await fs.mkdir(path.join(root, "archive", "docs"), { recursive: true })
-        await fs.writeFile(path.join(root, "archive", "docs", "plan.md"), "keep")
-      })
-
-      const project = yield* tmpdirScoped()
-      yield* references(project.path)
-
-      expect(yield* Effect.promise(() => fs.readFile(path.join(root, "archive", "docs", "plan.md"), "utf8"))).toBe(
-        "keep",
-      )
-    }).pipe(Effect.provideService(Flag.Overrides, undefined)),
-  )
-
   it.live("stays off when the flag is off", () =>
     Effect.gen(function* () {
       const project = yield* tmpdirScoped()
       const homeResult = yield* references(Global.Path.home)
       const projectResult = yield* references(project.path)
-      expect(homeResult.list.map((reference) => reference.name)).not.toContain("memory")
-      expect(projectResult.list.map((reference) => reference.name)).not.toContain("memory")
+      expect(homeResult.list.map((reference) => reference.name)).not.toContain("files")
+      expect(projectResult.list.map((reference) => reference.name)).not.toContain("files")
     }).pipe(Effect.provideService(Flag.Overrides, "-home_memory")),
   )
 })

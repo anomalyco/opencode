@@ -1,6 +1,6 @@
-import { expect, story } from "../../stories/playwright/story"
+import { expect, test } from "../../lab/playwright/test"
 
-story("running rows combine execution and shells without refreshing existing sessions", async ({ mount }) => {
+test("running rows combine execution and shells without refreshing existing sessions", async ({ mount }) => {
   const root = await mount("sidebar-running--overview")
   const list = root.getByRole("region", { name: "Running" })
   await expect(list.getByRole("button")).toHaveCount(2)
@@ -32,7 +32,7 @@ story("running rows combine execution and shells without refreshing existing ses
   await expect(root.getByLabel("Child requests")).toHaveText("2,2,2")
 })
 
-story("running branches retry and recover after reconnect with the Inbox loader", async ({ mount, page }) => {
+test("running branches retry and recover after reconnect with the Inbox loader", async ({ mount, page }) => {
   await page.clock.install({ time: new Date("2026-11-19T00:00:00Z") })
   await page.clock.pauseAt(new Date("2026-11-19T01:00:00Z"))
   const root = await mount("sidebar-running--retry")

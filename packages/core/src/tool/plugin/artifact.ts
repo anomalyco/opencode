@@ -95,7 +95,7 @@ export const Plugin = {
           description: "Read an artifact's metadata and file contents so you can inspect or update it.",
           input: ReadToolInput,
           output: Artifact.Content,
-          options: { namespace: "opencode", codemode: true },
+          options: { namespace: "opencode", codemode: { idempotent: true } },
           execute: (input) =>
             artifacts.get(input.id).pipe(
               Effect.map((content) => ({
