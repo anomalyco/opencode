@@ -358,20 +358,20 @@ test.describe("New question UI", () => {
     )
   })
 
-  test("picks with numbers in the list and types numbers in the field", async ({ mount, page }) => {
+  test("picks with numbers in the list and types anything else into the field", async ({ mount, page }) => {
     const { list, field, option } = await mountComposer(mount)
 
     await expect(list).toBeFocused()
-    await page.keyboard.press("a")
-    await expect(list).toBeFocused()
-    await expect(field).toHaveValue("")
     await page.keyboard.press("2")
     await expect(option(/Wide/)).toHaveAttribute("aria-selected", "true")
 
-    await page.keyboard.press("ArrowDown")
+    await page.keyboard.press("a")
     await expect(field).toBeFocused()
-    await page.keyboard.type("2 columns")
-    await expect(field).toHaveValue("2 columns")
+    await expect(field).toHaveValue("a")
+    await expect(option(/Wide/)).toHaveAttribute("aria-selected", "false")
+
+    await page.keyboard.type(" 2 columns")
+    await expect(field).toHaveValue("a 2 columns")
   })
 
   test("returns Up from the first line of a typed answer to the answers", async ({ mount, page }) => {
