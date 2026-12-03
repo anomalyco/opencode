@@ -1,6 +1,14 @@
 import { expect, test } from "bun:test"
 import type { ComposerPrompt } from "../types"
-import { editorMatchesPrompt, getCursorPosition, isEditorDomBlank, isPromptInlineBlank, setCursorPosition } from "./dom"
+import {
+  activeSuggestionOptionID,
+  editorMatchesPrompt,
+  getCursorPosition,
+  isEditorDomBlank,
+  isPromptInlineBlank,
+  setCursorPosition,
+  suggestionOptionID,
+} from "./dom"
 
 const br = () => document.createElement("br")
 
@@ -165,4 +173,13 @@ test("reads no caret for a range or a selection outside the editor", () => {
 
   container.remove()
   outside.remove()
+})
+
+test("the active suggestion option ID is a valid IDREF for aria-activedescendant", () => {
+  const items = [{ id: "file:My Notes/plan.md" }, { id: "agent:build" }]
+
+  expect(activeSuggestionOptionID("list", items, "file:My Notes/plan.md")).toBe("list-option-0")
+  expect(activeSuggestionOptionID("list", items, "agent:build")).toBe(suggestionOptionID("list", 1))
+  expect(activeSuggestionOptionID("list", items, "missing")).toBeUndefined()
+  expect(activeSuggestionOptionID("list", items)).toBeUndefined()
 })
