@@ -626,13 +626,13 @@ export const layer = (options?: Options) =>
       // The credential one start connects with: the integration's latest, or none. Read it once per start and
       // pass the result along, so anything keyed on it and the provider it builds agree on the account. If another
       // process switched accounts, drop the previous account's retained tools at the source.
-      const selectCredential = Effect.fnUntraced(function* (name: ServerName, entry: ServerEntry) {
+      const selectCredential = Effect.fnUntraced(function* (name: ServerName, entry: ServerEntry, clear = true) {
         if (entry.config.type !== "remote" || !entry.integrationID) return undefined
         const rows = yield* credentials.list(entry.integrationID)
         const credential = rows.at(-1)
         const previous = entry.credentialID
         entry.credentialID = credential?.id
-        if (previous !== undefined && credential?.id !== previous && advance(entry, { _tag: "Retain" }))
+        if (clear && previous !== undefined && credential?.id !== previous && advance(entry, { _tag: "Retain" }))
           yield* bus.publish(McpEvent.ToolsChanged, { server: name })
         return credential
       })
@@ -687,7 +687,7 @@ export const layer = (options?: Options) =>
 
       const readSaved = Effect.fnUntraced(function* (name: ServerName, entry: ServerEntry) {
         if (entry.config.disabled || !resilient) return undefined
-        const credential = yield* selectCredential(name, entry)
+        const credential = yield* selectCredential(name, entry, false)
         for (const key of yield* savedKeys(entry, credential?.id)) {
           const saved = Option.getOrUndefined(McpResilience.decodeSaved(yield* kv.get(key)))
           if (saved) return { tools: saved.tools, instructions: saved.instructions }
