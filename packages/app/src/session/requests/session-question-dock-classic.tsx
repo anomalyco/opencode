@@ -17,7 +17,7 @@ import { createResizeObserver } from "@solid-primitives/resize-observer"
 import { useCommand } from "@/shell/commands/command"
 import { useServerSDK } from "@/runtime/server/client"
 import { createQuestionDock } from "./question-controller"
-import { questionProblem, type QuestionSendAction } from "./question-machine"
+import { questionProblem, type QuestionProblem, type QuestionSendAction } from "./question-machine"
 import "./question-answer-composer.css"
 import { questionEnter, type QuestionSubmitKey } from "./question-keys"
 import { fitCustomAnswer, questionSubmitShortcuts } from "./question-submit"
@@ -210,6 +210,15 @@ export const SessionQuestionDockClassic: Component<{
   const customChosen = () => on() && !!input().trim()
 
   const allowCustom = () => !props.composer || question()?.custom === true
+
+  const problemText = (value: QuestionProblem) => {
+    if (value.type === "required") return language.t("session.question.problem.required")
+
+    return language.plural(
+      value.type === "min" ? "session.question.problem.min" : "session.question.problem.max",
+      value.count,
+    )
+  }
 
   const problem = createMemo(() => {
     const spec = question()
@@ -936,15 +945,10 @@ export const SessionQuestionDockClassic: Component<{
                   <Markdown text={question()?.question ?? ""} />
                 </Show>
               </div>
-              <Show when={problem()} keyed>
+              <Show when={problem()}>
                 {(item) => (
                   <div data-slot="question-problem" role="status">
-                    {item.type === "required"
-                      ? language.t("session.question.problem.required")
-                      : language.plural(
-                          item.type === "min" ? "session.question.problem.min" : "session.question.problem.max",
-                          item.count,
-                        )}
+                    {problemText(item())}
                   </div>
                 )}
               </Show>
