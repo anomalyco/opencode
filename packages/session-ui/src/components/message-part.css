@@ -1670,6 +1670,14 @@
     align-items: center;
   }
 
+  /* The resource list takes the space the header and footer leave and scrolls, so every resource can be reviewed. */
+  [data-slot="permission-row"][data-variant="patterns"] {
+    grid-template-rows: minmax(0, 1fr);
+    align-items: stretch;
+    flex: 0 1 auto;
+    min-height: 0;
+  }
+
   [data-slot="permission-icon"] {
     display: inline-flex;
     align-items: center;
