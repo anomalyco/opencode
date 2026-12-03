@@ -281,6 +281,17 @@ describe("Permission", () => {
     }),
   )
 
+  it.effect("fails with AlreadyExistsError for a duplicate pending ID and keeps the original", () =>
+    Effect.gen(function* () {
+      yield* setup([])
+      const service = yield* Permission.Service
+      expect(yield* service.ask(assertion())).toEqual({ id: Permission.ID.create("per_test"), effect: "ask" })
+      const error = yield* service.ask(assertion({ resources: ["src/other.ts"] })).pipe(Effect.flip)
+      expect(error).toBeInstanceOf(Permission.AlreadyExistsError)
+      expect(yield* service.get(Permission.ID.create("per_test"))).toMatchObject({ resources: ["src/index.ts"] })
+    }),
+  )
+
   it.effect("denies when Unattended is empty and an evaluate hook downgrades allow to ask", () =>
     Effect.gen(function* () {
       yield* setup([{ action: "read", resource: "*", effect: "allow" }])
