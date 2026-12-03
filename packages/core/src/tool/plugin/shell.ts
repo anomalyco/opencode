@@ -248,6 +248,8 @@ const startJob = Effect.fnUntraced(function* (
 ) {
   const info = input.info
   const settled = yield* Deferred.make<Output>()
+  // Once the job is gone nothing waits on the result, so the shell need not stay retained.
+  const releasing = shell.release(info.id).pipe(Effect.ignore)
   const job = yield* jobs.start({
     // CodeMode children share a tool-call ID, but each shell must own its job.
     id: info.id,
@@ -266,13 +268,15 @@ const startJob = Effect.fnUntraced(function* (
       Effect.tap((output) => Deferred.succeed(settled, output)),
       Effect.map((output) => resultMessages(output, input.timeout?.()).join("\n\n")),
       // Interrupting the job (its registry closing) stops the command too, unless the server is handing its daemon
-      // over: then the command keeps running for the next server.
+      // over: then the command keeps running for the next server, which still needs its result.
       Effect.onInterrupt(() =>
-        shell.handoffPrepared() ? Effect.void : shell.stop(info.id, "killed").pipe(Effect.ignore, Effect.asVoid),
+        shell.handoffPrepared()
+          ? Effect.void
+          : shell.stop(info.id, "killed").pipe(Effect.ignore, Effect.andThen(releasing)),
       ),
     ),
-    // Cancelling the job stops the command, keeping it and its output file.
-    cancel: shell.stop(info.id, "killed").pipe(Effect.ignore, Effect.asVoid),
+    // Cancelling the job stops the command, keeping it and its output file. Its retained flag goes with the result.
+    cancel: shell.stop(info.id, "killed").pipe(Effect.ignore, Effect.andThen(releasing)),
   })
   return { job, settled }
 })
