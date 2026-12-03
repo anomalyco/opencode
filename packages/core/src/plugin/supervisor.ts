@@ -62,7 +62,7 @@ const resolve = Effect.fn("PluginSupervisor.resolve")(function* (
     )
     if ("blocked" in plugin) {
       const previous = packages.get(operation.target)
-      if (previous) enabled.delete(previous.id)
+      if (previous && !PluginInternal.guarded.has(previous.id)) enabled.delete(previous.id)
       packages.delete(operation.target)
       failures.delete(operation.target)
       continue
@@ -86,7 +86,7 @@ const resolve = Effect.fn("PluginSupervisor.resolve")(function* (
     }
     failures.delete(operation.target)
     const previous = packages.get(operation.target)
-    if (previous) enabled.delete(previous.id)
+    if (previous && !PluginInternal.guarded.has(previous.id)) enabled.delete(previous.id)
     packages.set(operation.target, plugin)
     enabled.add(plugin.id)
   }
@@ -98,8 +98,14 @@ const resolve = Effect.fn("PluginSupervisor.resolve")(function* (
   ]
   // Registry activation dies on a duplicate ID, which would drop the whole generation including builtins.
   // Keep the first occurrence in boot order and report later ones like any other plugin setup failure.
-  const duplicate = (plugin: Plugin.Generation, index: number) =>
-    ordered.findIndex((other) => other.id === plugin.id) !== index
+  // A guarded builtin always wins, since guarded plugins run last and a package could otherwise claim their ID.
+  const owner = (id: string) => {
+    const guarded = ordered.findIndex(
+      (other) => other.id === id && other.source?.type === "builtin" && PluginInternal.guarded.has(id),
+    )
+    return guarded >= 0 ? guarded : ordered.findIndex((other) => other.id === id)
+  }
+  const duplicate = (plugin: Plugin.Generation, index: number) => owner(plugin.id) !== index
   return {
     plugins: ordered.filter((plugin, index) => !duplicate(plugin, index)),
     packages: new Map([...packages].filter(([, plugin]) => enabled.has(plugin.id))),

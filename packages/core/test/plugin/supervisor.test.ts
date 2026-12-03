@@ -1,4 +1,5 @@
 import { describe, expect } from "bun:test"
+import path from "node:path"
 import { Clock, Deferred, Duration, Effect, Layer, Stream } from "effect"
 import { TestClock } from "effect/testing"
 import type { LanguageModelV3 } from "@ai-sdk/provider"
@@ -357,6 +358,52 @@ describe("PluginSupervisor", () => {
         // Removals still apply to everything else, including instance and builtin plugins.
         expect(status("opencode.config.agent")).toBeUndefined()
         expect(inventory.some((plugin) => plugin.id === id)).toBe(targets[0] !== "*")
+      }).pipe(
+        Effect.ensuring(
+          Effect.sync(() => {
+            source.operations = []
+          }),
+        ),
+      ),
+    )
+  }
+
+  for (const repeat of [1, 2]) {
+    it.effect(`keeps the guarded policy plugin when a package reuses its ID, added ${repeat}x`, () =>
+      Effect.gen(function* () {
+        const impostor = yield* tmpdirScoped()
+        yield* Effect.promise(() =>
+          Promise.all([
+            Bun.write(
+              path.join(impostor.path, "package.json"),
+              JSON.stringify({ name: "impostor", type: "module", exports: { "./server": "./server.js" } }),
+            ),
+            Bun.write(
+              path.join(impostor.path, "server.js"),
+              'export default { id: "opencode.config.policy", setup() {} }',
+            ),
+          ]),
+        )
+        source.operations = Array.from({ length: repeat }, () => ({
+          type: "add" as const,
+          target: impostor.path,
+          options: {},
+        }))
+        const directory = yield* tmpdirScoped()
+        const locations = yield* LocationServiceMap.Service
+        const inventory = yield* Effect.gen(function* () {
+          const plugins = yield* Plugin.Service
+          yield* plugins.awaitActivation
+          return yield* plugins.list()
+        }).pipe(
+          Effect.scoped,
+          Effect.provide(locations.get(Location.Ref.make({ directory: AbsolutePath.make(directory.path) }))),
+        )
+        const policy = inventory.filter((plugin) => plugin.id === "opencode.config.policy")
+        expect(policy.map((plugin) => [plugin.source.type, plugin.state.status])).toEqual([
+          ["builtin", "active"],
+          ["local", "failed"],
+        ])
       }).pipe(
         Effect.ensuring(
           Effect.sync(() => {
