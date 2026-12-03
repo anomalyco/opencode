@@ -6,6 +6,7 @@ import type { ShellCreateBefore } from "@opencode/plugin/effect/shell"
 import { ID } from "@opencode/schema/shell"
 import type { Shell as ShellSchema } from "@opencode/schema/shell"
 import { Tool } from "@opencode/schema/tool"
+import path from "path"
 import { Clock, Deferred, Effect, Exit, Fiber, Option, Schema, Stream, Struct } from "effect"
 import { Agent } from "../../agent.js"
 import { Bus } from "../../bus.js"
@@ -16,6 +17,7 @@ import { Flag } from "../../flag.js"
 import { Job } from "../../job.js"
 import { FileAccess } from "../../file-access.js"
 import { Permission } from "../../permission.js"
+import { RipgrepBinary } from "../../ripgrep/binary.js"
 import { NonNegativeInt } from "../../schema.js"
 import { Session } from "../../session.js"
 import { SessionMessage } from "../../session/message.js"
@@ -338,6 +340,7 @@ export const Plugin = {
     const compatibleShell = shellSelect.resolve({ priority: "compat" })
     const permission = yield* Permission.Service
     const flags = yield* Flag.Service
+    const ripgrep = yield* RipgrepBinary.Service
 
     const prepare = Effect.fn("ShellTool.prepare")(function* (
       invocation: ShellCreateBefore,
@@ -511,6 +514,8 @@ export const Plugin = {
                 stoppedBeforeStart,
               ),
             )
+            // The rg the grep and glob tools use, if already there; the shell never downloads it.
+            const rg = target.environment.local ? yield* ripgrep.installed : undefined
             const info = yield* shell.create(
               {
                 command: input.command,
@@ -539,6 +544,11 @@ export const Plugin = {
                   invocation.env.OPENCODE = "1"
                   invocation.env.AI_AGENT ||= "opencode"
                   invocation.env.OPENCODE_SESSION_ID = context.sessionID
+                  // Appended, so an rg already on the user's PATH still wins, as it does for the search tools.
+                  if (rg) {
+                    const key = Object.keys(invocation.env).find((name) => name.toUpperCase() === "PATH") ?? "PATH"
+                    invocation.env[key] = [invocation.env[key], path.dirname(rg)].filter(Boolean).join(path.delimiter)
+                  }
                   // Asking for permission can take a while; a stop then ends the call before any command starts.
                   finalTimeout.value = yield* restore(
                     Effect.raceFirst(prepare(invocation, context, { cwd, target }), stoppedBeforeStart),
