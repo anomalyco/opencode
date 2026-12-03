@@ -22,7 +22,6 @@ import {
   StreamEvent,
   AIError,
   LanguageModel,
-  ProviderID,
   ProviderMetadata,
   TransportError,
   ToolResultValue,
@@ -33,7 +32,7 @@ import {
   type ToolMessage,
   type UsageInput,
 } from "@opencode/ai/effect"
-import { Auth, Endpoint, ProviderShared, RequestExecutor, type AnyRoute, type HttpMiddleware } from "@opencode/ai/internal"
+import { Api, ProviderShared, RequestExecutor, type HttpMiddleware } from "@opencode/ai/internal"
 import { isRecord } from "@opencode/util/record"
 import { Cause, Context, Effect, Layer, Option, Schema, Scope, Stream, Struct } from "effect"
 import { makeParser } from "effect/encoding/Sse"
@@ -382,47 +381,57 @@ function modelFromLanguage(info: RuntimeInfo, language: LanguageModelV3) {
   const projected = mapBodyToProviderOptions(info, packageName)
   const providerID = info.canonical ?? info.providerID
   const optionKey = providerOptionKey(packageName, providerID)
-  const route: AnyRoute = {
-    compact: undefined,
-    id: `ai-sdk:${packageName}`,
-    provider: ProviderID.make(providerID),
-    providerMetadataKey: optionKey,
-    protocol: "ai-sdk",
-    // AI SDK providers convert tool schemas themselves, so model-family sanitizers stay off here.
-    sanitizer: "none",
-    endpoint: Endpoint.path("/", { baseURL: "https://ai-sdk.local" }),
-    auth: Auth.none,
+  const api = Api.http({
+    name: "ai-sdk",
+    kind: "language",
+    protocol: {
+      id: "ai-sdk",
+      // AI SDK providers read tool namespaces and convert tool schemas themselves, so the request passes through whole.
+      namespaces: true,
+      sanitizer: "none",
+      body: {
+        schema: Schema.Unknown,
+        from: (request) =>
+          Effect.try({
+            try: () => callOptions(request, packageName, info.modelID ?? info.id, optionKey),
+            catch: (cause) =>
+              cause instanceof AIError ? cause : ProviderShared.invalidRequest("Invalid AI SDK request", cause),
+          }),
+      },
+      stream: {
+        event: Schema.declare((input: unknown): input is Emitted => input instanceof Emitted),
+        initial: () => undefined,
+        step: (state: undefined, frame: Emitted) => Effect.succeed([state, [frame.event]] as const),
+      },
+    },
+    path: "/",
     transport: {
       id: "ai-sdk",
-      prepare: (input) => Effect.succeed(input.body),
-      execute: () => Effect.succeed({ frames: Stream.empty }),
+      prepare: (input) =>
+        Effect.succeed({ body: input.body as LanguageModelV3CallOptions, middleware: input.middleware }),
+      execute: (prepared: { readonly body: LanguageModelV3CallOptions; readonly middleware?: HttpMiddleware }) =>
+        Effect.succeed({
+          frames: streamLanguage(language, prepared.body, prepared.middleware).pipe(
+            Stream.map((event) => new Emitted(event)),
+          ),
+        }),
     },
+  }).with({ baseURL: "https://ai-sdk.local", metadataKey: optionKey })
+  return LanguageModel.make({
+    id: info.modelID ?? info.id,
+    provider: providerID,
+    api,
     options: {
       http: { headers: info.headers, body: projected.body === undefined ? undefined : { ...projected.body } },
       providerOptions: projected.settings,
     },
-    body: {
-      schema: Schema.Unknown,
-      from: (request) =>
-        Effect.try({
-          try: () => callOptions(request, packageName, info.modelID ?? info.id, optionKey),
-          catch: (cause) =>
-            cause instanceof AIError ? cause : ProviderShared.invalidRequest("Invalid AI SDK request", cause),
-        }),
-    },
-    with: () => route,
-    model: (input) =>
-      LanguageModel.make({ ...input, provider: "provider" in input ? input.provider : providerID, route }),
-    prepareTransport: (body) => Effect.succeed(body),
-    streamPrepared: (prepared, _request, _runtime, options) =>
-      streamLanguage(language, prepared as LanguageModelV3CallOptions, options?.http),
-  }
-  return LanguageModel.make({
-    id: info.modelID ?? info.id,
-    provider: providerID,
-    route,
     compatibility: info.compatibility,
   })
+}
+
+// Wraps each event so the text runtime decodes it as itself and never echoes it as a raw provider frame.
+class Emitted {
+  constructor(readonly event: StreamEvent) {}
 }
 
 function gatewayProviderOptions(modelID: ID, settings: Readonly<Record<string, JSONValue>>) {

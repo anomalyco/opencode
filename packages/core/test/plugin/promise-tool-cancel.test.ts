@@ -26,7 +26,11 @@ import { PluginTestLayer } from "./fixture"
 const it = testEffect(Layer.merge(PluginTestLayer, TestLLM.testLayer()))
 
 const model = SessionRunnerModel.resolved(
-  LanguageModel.make({ id: "test-model", provider: "test", route: OpenAIChat.route }),
+  LanguageModel.make({
+    id: "test-model",
+    provider: "test",
+    api: OpenAIChat.api.with({ baseURL: "https://api.openai.com/v1", metadataKey: "openai" }),
+  }),
   {
     capabilities: { tools: true, input: ["text"], output: ["text"] },
     limit: { context: 100_000, output: 1_000 },

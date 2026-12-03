@@ -72,7 +72,11 @@ for (const fixture of [
         .values({ id: sessionID, project_id: Project.ID.global, slug: "step", directory: "/project", version: "test" })
         .run()
       const model = SessionRunnerModel.resolved(
-        LanguageModel.make({ id: "test-model", provider: "test", route: OpenAIChat.route }),
+        LanguageModel.make({
+          id: "test-model",
+          provider: "test",
+          api: OpenAIChat.api.with({ baseURL: "https://api.openai.com/v1", metadataKey: "openai" }),
+        }),
         {
           capabilities: { tools: true, input: ["text"], output: ["text"] },
           limit: { context: 100_000, output: 1_000 },
@@ -184,7 +188,11 @@ it.effect("records the cost the endpoint reports instead of the catalog price", 
       .values({ id: sessionID, project_id: Project.ID.global, slug: "step", directory: "/project", version: "test" })
       .run()
     const model = SessionRunnerModel.resolved(
-      LanguageModel.make({ id: "test-model", provider: "test", route: OpenAIChat.route }),
+      LanguageModel.make({
+        id: "test-model",
+        provider: "test",
+        api: OpenAIChat.api.with({ baseURL: "https://api.openai.com/v1", metadataKey: "openai" }),
+      }),
       {
         capabilities: { tools: true, input: ["text"], output: ["text"] },
         limit: { context: 100_000, output: 1_000 },
@@ -262,7 +270,11 @@ const stopTwoTools = (how: {
       .values({ id: sessionID, project_id: Project.ID.global, slug: "step", directory: "/project", version: "test" })
       .run()
     const model = SessionRunnerModel.resolved(
-      LanguageModel.make({ id: "test-model", provider: "test", route: OpenAIChat.route }),
+      LanguageModel.make({
+        id: "test-model",
+        provider: "test",
+        api: OpenAIChat.api.with({ baseURL: "https://api.openai.com/v1", metadataKey: "openai" }),
+      }),
       {
         capabilities: { tools: true, input: ["text"], output: ["text"] },
         limit: { context: 100_000, output: 1_000 },
@@ -418,7 +430,11 @@ it.live("stops a running sibling tool when another tool's permission is declined
       .values({ id: sessionID, project_id: Project.ID.global, slug: "step", directory: "/project", version: "test" })
       .run()
     const model = SessionRunnerModel.resolved(
-      LanguageModel.make({ id: "test-model", provider: "test", route: OpenAIChat.route }),
+      LanguageModel.make({
+        id: "test-model",
+        provider: "test",
+        api: OpenAIChat.api.with({ baseURL: "https://api.openai.com/v1", metadataKey: "openai" }),
+      }),
       {
         capabilities: { tools: true, input: ["text"], output: ["text"] },
         limit: { context: 100_000, output: 1_000 },
@@ -535,7 +551,11 @@ const declineOneTool = (how: { locationClosed: boolean }) =>
       .values({ id: sessionID, project_id: Project.ID.global, slug: "step", directory: "/project", version: "test" })
       .run()
     const model = SessionRunnerModel.resolved(
-      LanguageModel.make({ id: "test-model", provider: "test", route: OpenAIChat.route }),
+      LanguageModel.make({
+        id: "test-model",
+        provider: "test",
+        api: OpenAIChat.api.with({ baseURL: "https://api.openai.com/v1", metadataKey: "openai" }),
+      }),
       {
         capabilities: { tools: true, input: ["text"], output: ["text"] },
         limit: { context: 100_000, output: 1_000 },
@@ -640,7 +660,11 @@ for (const finish of ["stop", "content-filter"] as const) {
           })
           .run()
         const model = SessionRunnerModel.resolved(
-          LanguageModel.make({ id: "test-model", provider: "test", route: OpenAIChat.route }),
+          LanguageModel.make({
+            id: "test-model",
+            provider: "test",
+            api: OpenAIChat.api.with({ baseURL: "https://api.openai.com/v1", metadataKey: "openai" }),
+          }),
           {
             capabilities: { tools: true, input: ["text"], output: ["text"] },
             limit: { context: 100_000, output: 1_000 },

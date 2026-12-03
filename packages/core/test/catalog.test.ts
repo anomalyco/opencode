@@ -66,7 +66,13 @@ describe("Provider and Model", () => {
               : undefined,
             {
               loadAISDK: () =>
-                Effect.succeed(LanguageModel.make({ id: modelID, provider: providerID, route: OpenAIChat.route })),
+                Effect.succeed(
+                  LanguageModel.make({
+                    id: modelID,
+                    provider: providerID,
+                    api: OpenAIChat.api.with({ baseURL: "https://api.openai.com/v1", metadataKey: "openai" }),
+                  }),
+                ),
             },
           )
 

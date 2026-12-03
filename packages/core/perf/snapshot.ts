@@ -254,7 +254,11 @@ export async function session(snapshots: "on" | "off", ttft: number) {
   const { ToolOutput } = await import("../src/tool-output")
 
   const model = SessionRunnerModel.resolved(
-    LanguageModel.make({ id: "bench-model", provider: "test", route: OpenAIChat.route }),
+    LanguageModel.make({
+      id: "bench-model",
+      provider: "test",
+      api: OpenAIChat.api.with({ baseURL: "https://api.openai.com/v1", metadataKey: "openai" }),
+    }),
     {
       capabilities: { tools: true, input: ["text"], output: ["text"] },
       limit: { context: 100_000, output: 1_000 },
