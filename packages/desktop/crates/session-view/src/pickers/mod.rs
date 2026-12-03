@@ -272,12 +272,16 @@ impl Pickers {
     }
 
     /// A session need not name its agent, so a pick and the server's confirmation compare
-    /// through the same default.
-    pub fn effective_agent<'a>(&'a self, agent: &'a str) -> &'a str {
+    /// through the same default (`packages/app/src/providers/models/selection.tsx:425-430`,
+    /// `packages/app/src/providers/models/agent.ts:5-7`). The server puts the configured
+    /// `default_agent` first in `/api/agent` (`packages/core/src/agent.ts:53-70`), falling back
+    /// to `build` and then the first selectable primary agent; when the agent picker is hidden,
+    /// `build` is preferred when available.
+    pub fn effective_agent<'a>(&'a self, agent: &'a str, show_agent: bool) -> &'a str {
         if !agent.is_empty() {
             return agent;
         }
-        if self.agents.iter().any(|a| a == "build") {
+        if !show_agent && self.agents.iter().any(|a| a == "build") {
             return "build";
         }
         self.agents.first().map_or("build", String::as_str)

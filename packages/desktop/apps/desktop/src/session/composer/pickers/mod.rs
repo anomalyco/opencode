@@ -233,8 +233,9 @@ impl App {
         if !confirmed.model.id.is_empty() {
             self.composer_ext.pickers.confirm_switched(sid, &confirmed.model);
         }
+        let show_agent = self.settings.show_agent || self.session(sid).is_some_and(|s| s.parent.is_some());
         let pickers = &self.composer_ext.pickers;
-        let agent = pickers.effective_agent(&confirmed.agent);
+        let agent = pickers.effective_agent(&confirmed.agent, show_agent);
         let landed = pickers.selections.get(sid).is_some_and(|held| {
             let resolved = pickers.resolve_selection(held.clone(), false);
             resolved.agent == agent && same_model(&resolved.model, &confirmed.model)

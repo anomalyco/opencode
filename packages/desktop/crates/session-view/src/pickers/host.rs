@@ -107,7 +107,7 @@ pub trait PickerHost: ComposerHost {
     fn durable(&self) -> Selection {
         let pk = self.pickers();
         let info = self.picker_running();
-        let agent = pk.effective_agent(info.as_ref().map_or("", |i| i.agent.as_str())).to_owned();
+        let agent = pk.effective_agent(info.as_ref().map_or("", |i| i.agent.as_str()), self.picker_show_agent()).to_owned();
         if let Some(model) = info.map(|i| i.model).filter(|m| !m.id.is_empty()) {
             return Selection { model, agent, effort: Effort::Chosen };
         }
@@ -148,7 +148,10 @@ pub trait PickerHost: ComposerHost {
         let has_override = pk.selections.get(&scope).is_some();
         let picked = self.selection();
         if draft {
-            let agent = (!picked.agent.is_empty()).then(|| picked.agent.clone());
+            // Omit the client fallback before `/api/agent` lands so the server applies its
+            // configured `default_agent` instead of pinning `build`
+            // (`packages/app/src/providers/models/agent.ts:5-7`).
+            let agent = (!picked.agent.is_empty() && (has_override || !pk.agents.is_empty())).then(|| picked.agent.clone());
             let model = (!picked.model.id.is_empty()).then(|| picked.model.clone());
             return (agent, model);
         }
