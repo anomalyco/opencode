@@ -67,6 +67,7 @@ import {
   currentToolOutput,
   executeToolCallArgs,
   executeToolCallCount,
+  executeToolOmittedCount,
   executeToolCalls,
   executeToolErrorIndex,
   executeToolSubtitle,
@@ -2181,6 +2182,7 @@ ToolRegistry.register({
     const dialog = useDialog()
     const pending = () => props.status === "streaming" || props.status === "running"
     const count = createMemo(() => executeToolCallCount(props.metadata))
+    const omitted = createMemo(() => executeToolOmittedCount(props.metadata))
     const subtitle = createMemo(() => executeToolSubtitle(props.metadata))
     // `full_codemode` draws the flat layout: a static title over steps that always show, Output after its changes.
     const flat = () => data.flag("full_codemode")
@@ -2233,7 +2235,7 @@ ToolRegistry.register({
         {...props}
         icon="terminal"
         rail={false}
-        hasContent={count() > 0 || !!error() || outputHere()}
+        hasContent={count() > 0 || omitted() > 0 || !!error() || outputHere()}
         compact
         allowOpenWhilePending
         locked={flat() || props.locked}
@@ -2270,6 +2272,9 @@ ToolRegistry.register({
         }
       >
         <div data-component="execute-tool-calls" data-execute-layout={flat() ? "flat" : undefined}>
+          <Show when={omitted()}>
+            {(count) => <div data-slot="execute-tool-call-omitted">{i18n.plural("ui.tool.execute.omittedCalls", count())}</div>}
+          </Show>
           <Show when={hidden()}>
             {(count) => (
               <button type="button" data-slot="execute-tool-call-more" onClick={reveal}>

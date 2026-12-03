@@ -16,6 +16,7 @@ import {
   splitToolNamespace,
 } from "./codemode"
 import { createNextTimelineProjection, resolveContent } from "./projection"
+import { contextGroupLabel } from "../tools/context-group-label"
 import { activityLabel, activityText } from "./tools/activity-label"
 
 const i18n = useI18n()
@@ -83,6 +84,30 @@ describe("Code Mode flattening in New timeline", () => {
     if (flat.parts[0]?.content.state.status === "completed") {
       expect(flat.parts[0].content.state.metadata?.repeatCount).toBe(100)
     }
+  })
+
+  test("keeps capped scripts as Script rows and preserves exact group counts", () => {
+    const calls = Array.from({ length: 128 }, () => ({
+      tool: "read",
+      status: "completed",
+      input: { path: "/repo/data.txt" },
+    }))
+    const script = labTool("capped", "execute", "completed", { code: "read repeatedly" }, {
+      metadata: { toolCalls: calls, toolCallsOmitted: 132 },
+    })
+    const shell = labTool("ordinary", "shell", "completed", { command: "pwd" })
+
+    expect(flattenExecuteParts(script)).toEqual({ flattened: false, parts: [] })
+    expect(executeFlattenedSignature(script)).toBe("script")
+    expect(activityText(activityLabel([script], i18n, true))?.text).toBe("Used 260 calls")
+    expect(activityText(activityLabel([script, shell], i18n, true))?.text).toBe("Ran 1 command · 260 calls")
+    expect(contextGroupLabel([script, shell], i18n, true).count).toBe(261)
+
+    const ordinary = labTool("ordinary-script", "execute", "completed", { code: "read twice" }, {
+      metadata: { toolCalls: calls.slice(0, 2), toolCallsOmitted: -1 },
+    })
+    expect(collapseExecuteCalls(ordinary)[0]?.count).toBe(2)
+    expect(flattenExecuteParts(ordinary).flattened).toBe(true)
   })
 
   test("keeps 0-call pure JS scripts and > 10 distinct fan-out loops as Script rows", () => {

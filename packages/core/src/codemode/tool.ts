@@ -48,9 +48,12 @@ const ExecuteCall = Schema.Struct({
 
 type ExecuteCall = typeof ExecuteCall.Type
 
+const TOOL_CALL_TRACE_LIMIT = 128
+
 const ExecuteOutput = Schema.Struct({
   output: Schema.String,
   toolCalls: Schema.Array(ExecuteCall),
+  toolCallsOmitted: Schema.optionalKey(Schema.Number),
   error: Schema.optionalKey(Schema.Literal(true)),
   files: Schema.Array(ExecuteFile),
 })
@@ -226,8 +229,7 @@ export const create = (
         }
         const callIndex = yield* Ref.make(0)
         const files = yield* Ref.make<Array<CollectedFiles>>([])
-        // Changed only under the lock; each publish and the result take a copy.
-        const calls: Array<ExecuteCall> = []
+        const trace = toolCallTrace()
         const lock = Semaphore.makeUnsafe(1)
         // Each update replaces the last, so send at most one per 100 ms; a trailing one carries the latest rows.
         // A success drops a pending one when the scope closes, since the result carries the final rows.
@@ -239,14 +241,14 @@ export const create = (
           yield* Ref.set(publishedAt, yield* Clock.currentTimeMillis)
           const changed = diffs.files()
           yield* context.progress({
-            toolCalls: calls.slice(),
+            ...trace.metadata(),
             ...(changed.length > 0 ? { files: changed } : {}),
           })
         })
-        const record = (update: (items: Array<ExecuteCall>) => void) =>
+        const record = (update?: () => void) =>
           lock.withPermit(
             Effect.gen(function* () {
-              update(calls)
+              update?.()
               if (yield* Ref.get(trailing)) return
               const wait = (yield* Ref.get(publishedAt)) + 100 - (yield* Clock.currentTimeMillis)
               if (wait <= 0) return yield* publish
@@ -291,7 +293,7 @@ export const create = (
                     yield* Ref.update(files, (items) => [...items, { index, files: outputFileParts }])
                   return resultValue(executed)
                 }),
-              hooks: progressHooks(record),
+              hooks: progressHooks(trace, record),
             }),
             // A failed or interrupted call keeps its last progress, so send pending rows before it settles.
             Effect.onError(() =>
@@ -301,14 +303,14 @@ export const create = (
             Effect.provide(yield* executionServices(context, permission, mode, services, api, agents)),
             Effect.provideService(CodeModeDiffs.Service, diffs),
           )
-        const toolCalls = calls.slice()
+        const traceMetadata = trace.metadata()
         const collected = (yield* Ref.get(files))
           .toSorted((left, right) => left.index - right.index)
           .flatMap((item) => item.files)
-        const output = formatResult(executed, toolCalls)
+        const output = formatResult(executed, trace.failureSummary)
         const value: typeof ExecuteOutput.Type = {
           output,
-          toolCalls,
+          ...traceMetadata,
           files: collected,
           ...(executed.ok ? {} : { error: true }),
         }
@@ -323,7 +325,7 @@ export const create = (
         ]
         const changed = diffs.files()
         const metadata: Metadata = {
-          toolCalls: value.toolCalls,
+          ...traceMetadata,
           ...(value.error ? { error: true } : {}),
           ...(changed.length > 0 ? { files: changed } : {}),
         }
@@ -336,22 +338,63 @@ export const create = (
   } satisfies Info
 }
 
-// Rows appear in start order; the same call object arrives at both hooks, so a call finds its row again.
-function progressHooks(record: (update: (items: Array<ExecuteCall>) => void) => Effect.Effect<unknown>) {
-  const rows = new WeakMap<object, number>()
+// Bound finished rows without dropping calls that are still running.
+function toolCallTrace() {
+  const recent = new Map<object, ExecuteCall>()
+  let finished = 0
+  let total = 0
+  let earlierError: ExecuteCall | undefined
+  let firstError: ExecuteCall | undefined
+  let errorCount = 0
+  let completed = 0
   const shown = { chars: 0 }
-  const start = (call: object, entry: ExecuteCall) =>
-    record((items) => {
-      rows.set(call, items.length)
-      items.push(entry.input ? { ...entry, input: capInput(entry.input, shown) } : entry)
-    })
-  const settle = (call: object, result: CodeMode.CallResult) => {
-    const index = rows.get(call)
-    if (index === undefined) return Effect.void
-    return record((items) => {
-      items[index] = { ...items[index], status: result.status === "success" ? "completed" : "error" }
-    })
+  return {
+    start(call: object, entry: ExecuteCall) {
+      recent.set(call, entry.input ? { ...entry, input: capInput(entry.input, shown) } : entry)
+      total++
+    },
+    settle(call: object, result: CodeMode.CallResult) {
+      const entry = recent.get(call)
+      if (entry?.status !== "running") return
+      const row: ExecuteCall = { ...entry, status: result.status === "success" ? "completed" : "error" }
+      recent.set(call, row)
+      if (row.status === "completed") {
+        completed++
+      } else {
+        errorCount++
+        firstError ??= row
+      }
+      finished++
+      if (finished <= TOOL_CALL_TRACE_LIMIT) return
+
+      for (const [key, row] of recent) {
+        if (row.status === "running") continue
+        if (row.status === "error") earlierError ??= row
+        recent.delete(key)
+        finished--
+        break
+      }
+    },
+    failureSummary() {
+      // The error message counts all completed calls, even after the display trace has compacted.
+      return total >= 2 && errorCount === 1 && firstError ? describeFailedCall(firstError, completed) : []
+    },
+    metadata() {
+      const toolCalls = Array.from(recent.values())
+      // Keep an earlier failure without displacing a row from the recent trace.
+      if (earlierError) toolCalls.unshift(earlierError)
+      const omitted = total - toolCalls.length
+      return { toolCalls, ...(omitted > 0 ? { toolCallsOmitted: omitted } : {}) }
+    },
   }
+}
+
+function progressHooks(
+  trace: ReturnType<typeof toolCallTrace>,
+  record: (update: () => void) => Effect.Effect<unknown>,
+) {
+  const start = (call: object, entry: ExecuteCall) => record(() => trace.start(call, entry))
+  const settle = (call: object, result: CodeMode.CallResult) => record(() => trace.settle(call, result))
   return {
     "tool.before": (call) => {
       const input = displayInput(call.input)
@@ -628,13 +671,13 @@ function capInput(input: Record<string, typeof Schema.Json.Type>, shown: { chars
   return Object.fromEntries(Object.entries(input).map(([key, value]) => [key, cap(value)]))
 }
 
-function formatResult(result: CodeMode.Result, calls: ReadonlyArray<ExecuteCall>) {
+function formatResult(result: CodeMode.Result, failureSummary: () => string[]) {
   const output = result.ok
     ? formatValue(result.value)
     : [
         result.error.message,
         ...(result.error.suggestions ?? []).filter((hint) => !result.error.message.includes(hint)),
-        ...(result.error.kind === "ToolFailure" ? failedCall(calls) : []),
+        ...(result.error.kind === "ToolFailure" ? failureSummary() : []),
       ]
         .join("\n")
         .trim()
@@ -650,12 +693,8 @@ function formatResult(result: CodeMode.Result, calls: ReadonlyArray<ExecuteCall>
 
 // Which call failed and what already ran, since a script's earlier calls aren't undone. Only when one of several calls
 // failed: the row is then the one that stopped the script, and a single call needs no pointing out.
-function failedCall(calls: ReadonlyArray<ExecuteCall>) {
-  const failed = calls.filter((call) => call.status === "error")
-  if (failed.length !== 1 || calls.length < 2) return []
-  const [call] = failed
+function describeFailedCall(call: ExecuteCall, completed: number) {
   const input = JSON.stringify(call.input ?? {})
-  const completed = calls.filter((call) => call.status === "completed").length
   return [
     "",
     `Failed call: ${call.tool}(${input.length > 300 ? `${TextBoundary.head(input, 300)}…` : input})`,

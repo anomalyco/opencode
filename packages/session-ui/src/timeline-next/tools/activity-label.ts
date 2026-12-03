@@ -1,5 +1,6 @@
 import type { UiI18n } from "@opencode/ui/context/i18n"
 import { getFilename } from "@opencode/util/path"
+import { cappedExecuteToolCallCount } from "../../message/current-tool-state"
 import { factsOf, summarize, withoutFallbacks, type FactMode, type FactPart } from "../../timeline/facts"
 import { CODEMODE_LLM_TOOL, CODEMODE_SEARCH_TOOL, splitToolNamespace } from "../codemode"
 import { launchKeys, verbKeys, workKey } from "../events"
@@ -47,7 +48,16 @@ export function activityFacts(parts: readonly ActivityGroupPart[], scriptSteps =
  * started 1 shell". A background shell is counted once by its outcome.
  */
 export function activityLabel(parts: readonly ActivityGroupPart[], i18n: UiI18n, scriptSteps = false) {
-  const facts = activityFacts(parts, scriptSteps)
+  const cappedScripts = new Map(
+    parts.flatMap((part) => {
+      if (part.type !== "tool") return []
+      const count = cappedExecuteToolCallCount(part)
+      return count ? [[part, count] as const] : []
+    }),
+  )
+  const capped = [...cappedScripts.values()].reduce((total, count) => total + count, 0)
+  const cappedLabel = capped ? [i18n.plural("ui.tool.execute.calls", capped)] : []
+  const facts = activityFacts(parts.filter((part) => part.type !== "tool" || !cappedScripts.has(part)), scriptSteps)
   const summary = summarize(facts)
   const launches = summary.background.verbs
   const launched = launches.map((bucket) => i18n.plural(launchKeys[bucket.verb], bucket.count))
@@ -63,12 +73,15 @@ export function activityLabel(parts: readonly ActivityGroupPart[], i18n: UiI18n,
   if (!mode) {
     const [first, ...rest] = launches
 
-    if (!first) return
+    if (!first) {
+      if (!capped) return
+      return { verb: i18n.t(modeVerb.tool), main: i18n.plural("ui.tool.execute.calls", capped), others: [] }
+    }
 
     return {
       verb: i18n.t(verbKeys[first.verb]),
       main: i18n.plural("ui.timeline.event.shells", first.count),
-      others: rest.map((bucket) => i18n.plural(launchKeys[bucket.verb], bucket.count)),
+      others: [...rest.map((bucket) => i18n.plural(launchKeys[bucket.verb], bucket.count)), ...cappedLabel],
     }
   }
 
@@ -143,7 +156,7 @@ export function activityLabel(parts: readonly ActivityGroupPart[], i18n: UiI18n,
     verb: i18n.t(modeVerb[mode]),
     main,
     chips: mode === "tool" ? directNamespaces : [],
-    others: [...modePriority.filter((item) => item !== mode).flatMap((item) => others[item]), ...launched],
+    others: [...modePriority.filter((item) => item !== mode).flatMap((item) => others[item]), ...launched, ...cappedLabel],
     otherChips: mode !== "tool" ? directNamespaces : [],
     otherChipsVerb:
       mode !== "tool" && directNamespaces.length > 0 ? i18n.t("ui.timeline.activity.usedOther") : undefined,

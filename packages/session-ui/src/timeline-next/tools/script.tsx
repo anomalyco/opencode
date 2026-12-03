@@ -14,6 +14,7 @@ import {
   currentToolMetadata,
   currentToolOutput,
   executeToolCallCount,
+  executeToolOmittedCount,
 } from "../../message/current-tool-state"
 import { stripAnsi } from "../../tools/ansi"
 import { ExecuteDetails, toolInput, type ToolProps } from "../../tools/tool-renderer"
@@ -161,9 +162,11 @@ function scriptSummary(metadata: ToolProps["metadata"], status: ToolProps["statu
   if (metadata.jobID !== undefined || (status === "completed" && metadata.background === true))
     return i18n.t("ui.timeline.script.backgrounded")
 
-  const total = executeToolCallCount(metadata)
+  const omitted = executeToolOmittedCount(metadata)
+  const total = executeToolCallCount(metadata) + omitted
 
   if (total === 0) return undefined
+  if (omitted) return i18n.plural("ui.tool.execute.calls", total)
 
   const collapsed = collapseExecuteCallsFromMetadata(metadata)
 

@@ -316,6 +316,8 @@ const source = {
   "ui.tool.execute.completed": "Completed",
   "ui.tool.execute.calls.one": "{{count}} call",
   "ui.tool.execute.calls.other": "{{count}} calls",
+  "ui.tool.execute.omittedCalls.one": "{{count}} call omitted",
+  "ui.tool.execute.omittedCalls.other": "{{count}} calls omitted",
   "ui.tool.execute.lines.one": "{{count}} line",
   "ui.tool.execute.lines.other": "{{count}} lines",
   "ui.tool.patch": "Patch",

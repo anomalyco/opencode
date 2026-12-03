@@ -1,6 +1,6 @@
 import type { JsonValue, SessionMessageAssistant, SessionMessageAssistantTool } from "@opencode/client/promise"
 import { Match, Predicate } from "effect"
-import { currentToolError, currentToolMetadata, currentToolOutput } from "../message/current-tool-state"
+import { cappedExecuteToolCallCount, currentToolError, currentToolMetadata, currentToolOutput } from "../message/current-tool-state"
 import { scriptChangePaths, toolName, toolStopped } from "../timeline/facts"
 import { stripAnsi } from "../tools/ansi"
 
@@ -95,7 +95,7 @@ export function collapseExecuteCallsFromMetadata(metadata: ExecuteCallsMetadata)
 
 /** Step 2: decide whether an execute tool part flattens (1..K collapsed calls) or stays a Script row (0 or > K). */
 export function shouldFlattenExecute(tool: Tool, collapsed: readonly CollapsedExecuteCall[]): boolean {
-  if (tool.state.status === "streaming") return false
+  if (tool.state.status === "streaming" || cappedExecuteToolCallCount(tool)) return false
 
   return collapsed.length > 0 && collapsed.length <= FLATTEN_THRESHOLD
 }
