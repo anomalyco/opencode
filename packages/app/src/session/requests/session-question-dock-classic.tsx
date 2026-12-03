@@ -192,6 +192,13 @@ export const SessionQuestionDockClassic: Component<{
 
   const answerLabel = () => (props.composer ? language.t("ui.question.custom.placeholder") : customLabel())
 
+  // A typed answer stays in the composer's field, faint, after another answer is picked.
+  const unchosen = () => !!props.composer && !on() && !!input().trim()
+
+  const customChosen = () => on() && !!input().trim()
+
+  const markShown = () => store.editing || !!input().trim()
+
   const activeOption = () => store.activeOption
 
   const setActiveOption = (index: number | undefined) => setStore("activeOption", index)
@@ -448,6 +455,14 @@ export const SessionQuestionDockClassic: Component<{
       return
     }
 
+    // Typing starts the custom answer, as typing anywhere starts the chat draft. Numbers and Space still pick.
+    if (event.key.length === 1 && !/^[1-9 ]$/.test(event.key) && customInput) {
+      customInput.focus({ preventScroll: true })
+      customInput.setSelectionRange(customInput.value.length, customInput.value.length)
+
+      return
+    }
+
     const index =
       event.key === " " || enter === "select" ? active : /^[1-9]$/.test(event.key) ? Number(event.key) - 1 : undefined
 
@@ -671,7 +686,8 @@ export const SessionQuestionDockClassic: Component<{
       aria-label={answerLabel()}
       aria-describedby={props.composer ? questionID : undefined}
       placeholder={answerLabel()}
-      value={!props.composer || on() ? input() : ""}
+      data-unchosen={unchosen() || undefined}
+      value={input()}
       disabled={sending()}
       onFocus={() => {
         if (focusFrame !== undefined) cancelAnimationFrame(focusFrame)
@@ -681,7 +697,7 @@ export const SessionQuestionDockClassic: Component<{
         setActiveOption(undefined)
       }}
       onClick={() => {
-        if (!props.composer) form.selectCustom()
+        if (!props.composer || input().trim()) form.selectCustom()
       }}
       onBlur={() => setStore("editing", false)}
       onKeyDown={(e) => {
@@ -840,6 +856,31 @@ export const SessionQuestionDockClassic: Component<{
         }
         footer={
           <>
+            <Show when={props.composer}>
+              <button
+                type="button"
+                data-slot="question-custom-mark"
+                data-shown={markShown() || undefined}
+                role={multi() ? "checkbox" : "radio"}
+                aria-checked={customChosen()}
+                aria-label={answerLabel()}
+                disabled={sending() || !input().trim()}
+                // A click leaves focus where it was, so it never pulls it out of the field or the list. Tab reaches it.
+                onPointerDown={(event) => event.preventDefault()}
+                onClick={() => {
+                  if (multi() && customChosen()) return form.deselectCustom()
+                  form.selectCustom()
+                }}
+                onKeyDown={(event) => {
+                  if (event.ctrlKey || event.metaKey || questionEnter(event, submitKey()) !== "submit") return
+                  event.preventDefault()
+
+                  if (!event.repeat) next()
+                }}
+              >
+                <Mark multi={multi()} picked={customChosen()} />
+              </button>
+            </Show>
             <Show when={props.composer}>{customField()}</Show>
             <Show when={!props.composer}>
               <Button variant="ghost" size="large" disabled={sending()} onClick={reject} aria-keyshortcuts="Escape">

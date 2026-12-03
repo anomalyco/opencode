@@ -2,12 +2,11 @@ import {
   navigationKey,
   type DraftRow,
   type FamilyRequest,
+  type ListView,
   type NavDraft,
   type NavigationFilters,
-  type NavigationGroup,
   type NavigationKey,
   type NavigationSettings,
-  type NavigationView,
   type NavSession,
   type Row,
   type Section,
@@ -15,18 +14,17 @@ import {
   type SectionKind,
   type SessionRow,
   type ShowCount,
-  type RowsPerGroup,
   type Status,
   type ViewInput,
-} from "./contract"
+} from "./model"
 
 /**
- * Where every session appears: drafts first, then Pinned, the grouped list, the Running shelf and Archived. Always last
- * activity first, except inside Group by Manual, which keeps your order. With Subagents off, children never show and
- * their root carries their requests; with it on, they nest under it. Show limits the ungrouped list, Rows per group
- * each headed group; rows that need you, the selected row and the parents they nest under always show.
+ * Where every session appears: drafts first, then Pinned, your groups, the grouped list, the Running shelf and
+ * Archived, each newest activity first. With Subagents off, children never show and their root carries their
+ * requests; with it on, they nest under it. Show limits the ungrouped list, or each headed
+ * group when grouped; rows that need you, the selected row and the parents they nest under always show.
  */
-export const navigationView: NavigationView = (input, settings) => {
+export function navigationView(input: ViewInput, settings: NavigationSettings): ListView {
   const sessions = new Map(input.sessions.map((session) => [session.key, session]))
 
   const request = familyRequests(input.sessions, settings.subagents)
@@ -80,9 +78,11 @@ export const navigationView: NavigationView = (input, settings) => {
 
   const children = Map.groupBy(shown.filter(attached), (session) => parentOf(session))
 
-  const compare = comparator(input, settings)
+  const compare = recent
 
   const open = new Set(input.open)
+
+  const running = runningDescendants(input.sessions)
 
   const row = (session: NavSession, depth: number): SessionRow => ({
     kind: "session",
@@ -97,6 +97,7 @@ export const navigationView: NavigationView = (input, settings) => {
     group: input.groups.groups.find((group) => group.id === input.groups.membership[session.key]),
     surfaced: needsYou(session) && (session.archived || hidden(session)),
     archived: zones.get(session.key) === "archived",
+    runningChildren: running.get(session.key),
   })
 
   const flatten = (session: NavSession, depth: number): Entry[] => [
@@ -131,13 +132,33 @@ export const navigationView: NavigationView = (input, settings) => {
         : [],
     )
 
-  const grouped = groupedSpecs(
-    placed.filter((session) => !shelf.has(session.key)),
-    input,
-    settings,
-    request,
-    entries,
-  )
+  const unshelved = placed.filter((session) => !shelf.has(session.key))
+
+  const groupIDs = new Set(input.groups.groups.map((group) => group.id))
+
+  const groupOf = (session: NavSession) => {
+    const id = input.groups.membership[session.key]
+
+    return id !== undefined && groupIDs.has(id) ? id : undefined
+  }
+
+  const grouped = [
+    ...input.groups.groups.map((group) =>
+      spec(
+        `group:${group.id}`,
+        "group",
+        { type: "group", group },
+        entries(unshelved.filter((session) => groupOf(session) === group.id)),
+      ),
+    ),
+    ...groupedSpecs(
+      unshelved.filter((session) => groupOf(session) === undefined),
+      input,
+      settings,
+      request,
+      entries,
+    ),
+  ]
 
   const specs: Spec[] = [
     spec("drafts", "drafts", undefined, drafts),
@@ -179,16 +200,43 @@ export const navigationView: NavigationView = (input, settings) => {
   }
 }
 
-/** How many rows Show more adds to a section: Rows per group for a headed group, Show's step for the rest. */
-export function moreStep(kind: SectionKind, settings: Pick<NavigationSettings, "show" | "rowsPerGroup">) {
-  if (kind === "group") return rowsPerGroupLimit(settings.rowsPerGroup)
+/** Running sessions below each session, at any depth. Sessions with none are left out. */
+export function runningDescendants(sessions: NavSession[]) {
+  const byKey = new Map(sessions.map((session) => [session.key, session]))
 
-  return settings.show === "30" ? 30 : 10
+  const counts = new Map<NavigationKey, number>()
+
+  const climb = (session: NavSession, seen: Set<NavigationKey>) => {
+    if (session.parentID === undefined) return
+
+    const parent = navigationKey(session.server, session.parentID)
+
+    if (seen.has(parent)) return
+    seen.add(parent)
+    counts.set(parent, (counts.get(parent) ?? 0) + 1)
+
+    const next = byKey.get(parent)
+
+    if (next) climb(next, seen)
+  }
+
+  sessions
+    .filter((session) => session.status === "working" && session.parentID !== undefined)
+    .forEach((session) => climb(session, new Set([session.key])))
+
+  return counts
+}
+
+/** How many rows Show more adds to the list or to a headed group. */
+export function moreStep(show: ShowCount) {
+  if (show === "5" || show === "30") return Number(show)
+
+  return 10
 }
 
 /**
  * The request each session's row shows. A session's own request always counts; with Subagents off, a root also takes
- * the oldest request waiting anywhere below it, as production puts a family's requests on its root.
+ * the oldest request waiting anywhere below it, as the Inbox puts a family's requests on its root.
  */
 export function familyRequests(sessions: NavSession[], subagents: boolean) {
   const own = (session: NavSession): FamilyRequest[] =>
@@ -247,9 +295,7 @@ const draftRow = (draft: NavDraft, open: boolean, selected: boolean): DraftRow =
   selected,
 })
 
-const rowsPerGroupLimit = (value: RowsPerGroup) => (value === "all" ? Infinity : Number(value))
-
-const showLimit = (show: ShowCount) => (show === "10" || show === "30" ? Number(show) : Infinity)
+const showLimit = (show: ShowCount) => (show === "week" || show === "all" ? Infinity : Number(show))
 
 const showSince = (show: ShowCount, now: number) => (show === "week" ? now - WEEK : -Infinity)
 
@@ -299,27 +345,6 @@ function groupedSpecs(
         ),
       ),
     )
-  }
-
-  if (settings.groupBy === "manual") {
-    const ids = new Set(input.groups.groups.map((group) => group.id))
-
-    return [
-      ...input.groups.groups.map((group: NavigationGroup) =>
-        spec(
-          `group:${group.id}`,
-          "group",
-          { type: "group", group },
-          entries(sessions.filter((session) => input.groups.membership[session.key] === group.id)),
-        ),
-      ),
-      spec(
-        "main",
-        "main",
-        undefined,
-        entries(sessions.filter((session) => !ids.has(input.groups.membership[session.key] ?? ""))),
-      ),
-    ]
   }
 
   const bucketOf = bucketer(input, settings.groupBy)
@@ -375,15 +400,6 @@ function bucketer(input: ViewInput, groupBy: "project" | "server"): (session: Na
       name,
     }
   }
-}
-
-/** Last activity first, always. Group by Manual keeps your order instead: sessions not yet ordered first, then yours. */
-function comparator(input: ViewInput, settings: NavigationSettings): Order {
-  if (settings.groupBy !== "manual") return recent
-
-  const manual = new Map(input.groups.order.map((key, index) => [key, index]))
-
-  return (a, b) => (manual.get(a.key) ?? -1) - (manual.get(b.key) ?? -1) || recent(a, b)
 }
 
 function projectFilterKey(server: string, projectID: string | undefined) {
@@ -468,15 +484,12 @@ function limited(item: Spec, input: ViewInput, settings: NavigationSettings) {
 function sectionLimit(item: Spec, input: ViewInput, settings: NavigationSettings) {
   const extra = input.view.expanded[item.id] ?? 0
 
-  if (item.kind === "group") return { count: rowsPerGroupLimit(settings.rowsPerGroup) + extra, since: -Infinity }
+  if (item.kind !== "group" && item.kind !== "main") return undefined
 
-  if (item.kind === "main")
-    return {
-      count: showLimit(settings.show) + extra,
-      since: extra > 0 ? -Infinity : showSince(settings.show, input.now),
-    }
-
-  return undefined
+  return {
+    count: showLimit(settings.show) + extra,
+    since: extra > 0 ? -Infinity : showSince(settings.show, input.now),
+  }
 }
 
 function forced(row: Row) {

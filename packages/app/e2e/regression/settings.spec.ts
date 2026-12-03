@@ -1602,6 +1602,54 @@ test("a failed worktree check offers Retry, and the passing retry enables Delete
   await expect(settings.getByText("11 worktrees", { exact: true })).toBeVisible()
 })
 
+// Git reads a worktree through the project's checkout. Once it's gone, the worktree's status comes back empty, which
+// used to read as clean, so its uncommitted files were deleted without a warning.
+test("a worktree whose project folder is gone warns that git couldn't check it, then deletes it", async ({ page }) => {
+  const inventory: WorktreeDirectory[] = [
+    { directory },
+    ...sandboxes.map((item) => ({ directory: item, strategy: "git" })),
+  ]
+
+  const removals: { directory: string; force?: boolean }[] = []
+
+  const { settings } = await open(page, {
+    worktrees: () => inventory,
+    onWorktreeRemove: (body) => {
+      removals.push(body)
+      inventory.splice(
+        inventory.findIndex((item) => item.directory === body.directory),
+        1,
+      )
+    },
+  })
+
+  await page.route(/\/api\/fs\/list\?/, (route) =>
+    new URL(route.request().url()).searchParams.get("path") === directory
+      ? route.fulfill({
+          status: 404,
+          // SAFETY: the server's wire body for a missing directory, which the client decodes into its own error.
+          // oxlint-disable-next-line anti-slop-effect/no-manual-tagged-construction -- see SAFETY above
+          json: { _tag: "FileNotFoundError", path: directory, message: `Directory not found: ${directory}` },
+          headers: { "access-control-allow-origin": "*" },
+        })
+      : route.fallback(),
+  )
+
+  await settings.getByRole("tab", { name: "Worktrees", exact: true }).click()
+  await expect(settings.getByText("12 worktrees", { exact: true })).toBeVisible()
+  await settings.getByRole("button", { name: "Delete “workspace-1”?", exact: true }).click()
+  const dialog = page.getByRole("dialog", { name: "Delete “workspace-1”?", exact: true })
+  await expect(
+    dialog.getByText(
+      "The project folder is missing, so git can't check this worktree for changes. Everything in it will be deleted.",
+      { exact: true },
+    ),
+  ).toBeVisible()
+  await dialog.getByRole("button", { name: "Delete worktree", exact: true }).click()
+  await expect(settings.getByText("11 worktrees", { exact: true })).toBeVisible()
+  expect(removals).toMatchObject([{ directory: sandboxes[0], force: true }])
+})
+
 test.describe("worktrees prefetch", () => {
   const other = project({ id: "proj_other", directory: "/repo/other", name: "Other project" })
 

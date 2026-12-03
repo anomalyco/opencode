@@ -7,13 +7,13 @@ into the TUI's own process (`packages/tui/src/plugin/context.tsx`). The plugin d
 imports npm packages, and has Bun's whole runtime: files, the network, processes, timers. Nothing bounds its time or
 its memory, and nothing is asked before a project's plugin runs.
 
-It reads no `plugin.toml`. A directory under `plugins` that holds only a `plugin.toml` and an `init.ts` has no TUI
+It reads no `plugin.toml`. A directory under `plugins` that holds only a `plugin.toml` and an `init.js` has no TUI
 module, so it is left out and nothing is said (`resolve` answers `unsupported`, and a discovered directory is
 optional). Its CLI has no `plugin types`, and its `plugin check` checks installed packages for updates.
 
 ## Rust
 
-A directory with a `plugin.toml` whose entry is a `.ts` or `.js` file is a script plugin (`docs/plugins.md`, "Script
+A directory with a `plugin.toml` whose entry is a `.js` file is a script plugin (`docs/plugins.md`, "Script
 plugins"; `crates/plugin/src/script`). It runs inside the client, on the UI thread, in a VM of its own for each
 activation. Script plugins replaced the former Luau carrier.
 
@@ -27,9 +27,10 @@ activation. Script plugins replaced the former Luau carrier.
 - **The API is the contract, not the TS plugin API.** The plugin imports `opencode:plugin`, registers data in
   `setup`, returns trees of nodes and asks for effects. It has no JSX, no components and no `context`.
 - **The language is psychoscript, not Bun's JavaScript.** There are no npm packages, and no `fetch`, timers, file
-  system, process, `eval`, `Intl`, `Proxy` or `WeakRef`. A `.ts` file's type syntax is stripped, and TypeScript that
-  needs compiling, such as an `enum`, is a load error. `import` reaches the plugin's own files and `opencode:plugin`
-  only.
+  system, process, `eval`, `Intl`, `Proxy` or `WeakRef`. It is JavaScript only: a `.ts` entry, or an import of a `.ts`
+  module, is refused (`script plugins are JavaScript: rename init.ts to init.js and remove its types`), and types are
+  JSDoc comments checked with `tsc` against the generated declarations. `import` reaches the plugin's own files and
+  `opencode:plugin` only.
 - **It is bounded.** A stretch of it between two waits may use 100 ms of CPU time, a VM may hold 32 MiB of live
   values, a value that crosses to the host holds at most 320,000 keys and values, and its sources are 1 MiB. Past one
   of the first three the plugin fails, and `try` does not keep it alive (`F16-plugin-budget-and-restart`,
