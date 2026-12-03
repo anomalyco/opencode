@@ -90,6 +90,7 @@ test("enabling New navigation from top tabs seeds top tabs", async ({ page }) =>
   const settings = await openSettings(page, "Preferences")
   const mode = settings.locator('[data-action="settings-navigation-mode"]')
   await expect(mode.getByRole("radio", { name: "Tabs", exact: true })).toBeChecked()
+  await expect(settings.locator('[data-action="settings-navigation-advanced"]')).toHaveCount(0)
   await expect(settings.locator('[data-action="settings-navigation-tab-position"]')).toHaveText(/Top/)
 })
 

@@ -122,7 +122,9 @@ export function NavigationSettingsSection() {
               </div>
             </SettingsRow>
           </Show>
-          <AdvancedSection />
+          <Show when={navigation().mode === "sessions"}>
+            <AdvancedSection />
+          </Show>
         </SettingsList>
       </section>
     </>
@@ -177,7 +179,7 @@ const AdvancedState = Persistence.struct({ open: Schema.Boolean })
 
 const TOGGLES = ["subagents", "archived", "runningAtBottom"] as const
 
-/** Show, Row actions and the list toggles (Sessions), and Auto-archive, behind a disclosure at the end of the list. */
+/** Show, Row actions, the list toggles and Auto-archive, behind a disclosure at the end of the list (Sessions only). */
 function AdvancedSection() {
   const language = useLanguage()
 
@@ -201,46 +203,44 @@ function AdvancedSection() {
         <Collapsible.Arrow />
       </Collapsible.Trigger>
       <Collapsible.Content>
-        <Show when={navigation().mode === "sessions"}>
-          <SettingsRow
-            title={language.t("navigation.setting.show.title")}
-            description={language.t("navigation.setting.show.description")}
-          >
-            <Select
-              data-action="settings-navigation-show"
-              options={[...SHOW_COUNTS]}
-              current={navigation().show}
-              label={(value) => language.t(`navigation.setting.show.${value}`)}
-              onSelect={(value) => value && settings.navigation.set({ show: value })}
-              placement="bottom-end"
-              gutter={6}
-            />
-          </SettingsRow>
-          <SettingsRow
-            title={language.t("navigation.setting.rowActions.title")}
-            description={language.t("navigation.setting.rowActions.description")}
-          >
-            <RowActionsPicker />
-          </SettingsRow>
-          <For each={TOGGLES}>
-            {(key) => (
-              <SettingsRow
-                title={language.t(`navigation.setting.${key}.title`)}
-                description={language.t(`navigation.setting.${key}.description`)}
-              >
-                <div data-action={`settings-navigation-${key}`}>
-                  <Switch
-                    checked={navigation()[key]}
-                    onChange={(value) => settings.navigation.set({ [key]: value })}
-                    hideLabel
-                  >
-                    {language.t(`navigation.setting.${key}.title`)}
-                  </Switch>
-                </div>
-              </SettingsRow>
-            )}
-          </For>
-        </Show>
+        <SettingsRow
+          title={language.t("navigation.setting.show.title")}
+          description={language.t("navigation.setting.show.description")}
+        >
+          <Select
+            data-action="settings-navigation-show"
+            options={[...SHOW_COUNTS]}
+            current={navigation().show}
+            label={(value) => language.t(`navigation.setting.show.${value}`)}
+            onSelect={(value) => value && settings.navigation.set({ show: value })}
+            placement="bottom-end"
+            gutter={6}
+          />
+        </SettingsRow>
+        <SettingsRow
+          title={language.t("navigation.setting.rowActions.title")}
+          description={language.t("navigation.setting.rowActions.description")}
+        >
+          <RowActionsPicker />
+        </SettingsRow>
+        <For each={TOGGLES}>
+          {(key) => (
+            <SettingsRow
+              title={language.t(`navigation.setting.${key}.title`)}
+              description={language.t(`navigation.setting.${key}.description`)}
+            >
+              <div data-action={`settings-navigation-${key}`}>
+                <Switch
+                  checked={navigation()[key]}
+                  onChange={(value) => settings.navigation.set({ [key]: value })}
+                  hideLabel
+                >
+                  {language.t(`navigation.setting.${key}.title`)}
+                </Switch>
+              </div>
+            </SettingsRow>
+          )}
+        </For>
         <SettingsRow
           title={language.t("navigation.setting.autoArchive.title")}
           description={language.t("navigation.setting.autoArchive.description")}

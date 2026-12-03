@@ -270,7 +270,11 @@ export function createAutoArchive(input: {
   createEffect(
     on(
       [
-        () => settings.general.newNavigation() && !input.source.inbox.loading() && open.ready(),
+        () =>
+          settings.general.newNavigation() &&
+          settings.navigation.get().mode === "sessions" &&
+          !input.source.inbox.loading() &&
+          open.ready(),
         () => settings.navigation.get().autoArchive,
         tick,
       ],
