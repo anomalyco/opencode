@@ -374,6 +374,27 @@ test.describe("New question UI", () => {
     await expect(field).toHaveValue("a 2 columns")
   })
 
+  test("keeps a focused custom answer when Ctrl+Enter is pressed over a preset option", async ({ mount, page }) => {
+    const { component, dock, field, option } = await mountComposer(mount)
+
+    await field.click()
+    await page.keyboard.type("Keep my compact layout")
+    const wide = await option(/Wide/).boundingBox()
+
+    expect(wide).not.toBeNull()
+    await page.mouse.move(wide!.x + 25, wide!.y + 10)
+    await page.mouse.move(wide!.x + 40, wide!.y + 10)
+    await expect(field).toBeFocused()
+    await page.keyboard.press("Control+Enter")
+
+    await dock.getByRole("button", { name: "Question 6", exact: true }).click()
+    await page.keyboard.type("Nothing to review yet")
+    await page.keyboard.press("Enter")
+    await expect(component.locator("output")).toHaveText(
+      'Answered locally: {"layout":"Keep my compact layout","empty":"Nothing to review yet"}',
+    )
+  })
+
   test("returns Up from the first line of a typed answer to the answers", async ({ mount, page }) => {
     const { list, field, option } = await mountComposer(mount)
 

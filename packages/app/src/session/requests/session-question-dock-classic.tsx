@@ -667,7 +667,7 @@ export const SessionQuestionDockClassic: Component<{
   const answerFieldFocused = () => !!props.composer && document.activeElement === customInput
 
   const enterAnswer = () => {
-    const active = activeOption()
+    const active = answerFieldFocused() ? undefined : activeOption()
 
     if (active !== undefined) return commit(active)
     next()
