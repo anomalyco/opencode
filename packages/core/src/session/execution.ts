@@ -94,8 +94,8 @@ export const layer = Layer.effect(
     const holder: {
       coordinator?: SessionRunCoordinator.Coordinator<SessionSchema.ID, SessionRunner.RunError, InterruptReason>
     } = {}
-    const wake = (sessionID: SessionSchema.ID) =>
-      Effect.suspend(() => (holder.coordinator ? holder.coordinator.wake(sessionID) : Effect.void))
+    const wake = (sessionID: SessionSchema.ID, scope?: SessionInbox.Promotable) =>
+      Effect.suspend(() => (holder.coordinator ? holder.coordinator.wake(sessionID, scope) : Effect.void))
     const background = CodeModeJob.make(jobs, SessionSynthetic.make(store, inbox, wake), scope)
     const subagentReport = SubagentReport.make({
       store,
@@ -153,8 +153,40 @@ export const layer = Layer.effect(
             })
           }),
         ),
+      remaining: (sessionID) =>
+        SessionInbox.boundary(db, sessionID, "input").pipe(
+          Effect.map((boundary) => boundary._tag !== "Empty" && boundary._tag !== "Parked"),
+        ),
       drain: (sessionID, force, promotable, continued) =>
-        drain(sessionID, continued ? { _tag: "Continue", step: 1 } : { _tag: "Fresh", forced: force }, promotable),
+        Effect.gen(function* () {
+          // A failed drain can deliver the work behind a wake and leave other work behind. Compare
+          // the planned head before and after so a successor is only re-armed when the drain
+          // changed what is pending; retrying an untouched head would repeat what just failed.
+          const reach = promotable === "steer" ? "control" : "input"
+          const before = yield* SessionInbox.boundary(db, sessionID, reach)
+          const exit = yield* drain(
+            sessionID,
+            continued ? { _tag: "Continue", step: 1 } : { _tag: "Fresh", forced: force },
+            promotable,
+          ).pipe(Effect.exit)
+          if (Exit.isFailure(exit) && Cause.hasFails(exit.cause) && !Cause.hasInterrupts(exit.cause)) {
+            const after = yield* SessionInbox.boundary(db, sessionID, reach)
+            const consumed =
+              before._tag !== after._tag ||
+              (before._tag === "Control" && after._tag === "Control" && before.item.id !== after.item.id) ||
+              (before._tag === "Promote" &&
+                after._tag === "Promote" &&
+                (before.items.length !== after.items.length || before.items[0].id !== after.items[0].id))
+            // A steered control or a queued prompt has no wake of its own left; settlement would
+            // delete the execution and strand it. A steered prompt is already covered by admission.
+            if (
+              consumed &&
+              (after._tag === "Control" || (after._tag === "Promote" && after.items[0].delivery === "queue"))
+            )
+              yield* wake(sessionID, promotable)
+          }
+          return yield* exit
+        }),
       // One terminal observation per busy period, covering every coalesced drain.
       settled: (sessionID, exit, reason) =>
         reportLifecycle(

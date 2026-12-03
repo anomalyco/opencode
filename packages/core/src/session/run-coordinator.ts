@@ -45,6 +45,8 @@ type Execution<E, Reason> = {
   owner?: Fiber.Fiber<void>
   scope: Promotable
   pendingWake?: Promotable
+  /** A settlement-window interrupt claimed the doorbell recorded before it. */
+  claimed: boolean
   stopping: boolean
   interruptionReason?: Reason
 }
@@ -69,9 +71,15 @@ export const make = <Key, E, Reason = never>(options: {
    * drain and before the execution settles (waiters resolve after it completes).
    */
   readonly settled?: (key: Key, exit: Exit.Exit<void, E>, reason?: Reason) => Effect.Effect<void>
+  /**
+   * Checks whether drainable work remains for a key. A recorded wake only starts a successor
+   * when this returns true; otherwise the wake is dropped with the execution. Defaults to true.
+   */
+  readonly remaining?: (key: Key) => Effect.Effect<boolean>
 }): Effect.Effect<Coordinator<Key, E, Reason>, never, Scope.Scope> =>
   Effect.gen(function* () {
     const executions = new Map<Key, Execution<E, Reason>>()
+    const hasRemaining = options.remaining ?? (() => Effect.succeed(true))
     const fork = yield* FiberSet.makeRuntime<never, void, never>().pipe(withoutParentSpan)
 
     const loop = (
@@ -96,6 +104,7 @@ export const make = <Key, E, Reason = never>(options: {
       const execution: Execution<E, Reason> = {
         done: Deferred.makeUnsafe<void, E>(),
         scope,
+        claimed: false,
         stopping: false,
       }
       executions.set(key, execution)
@@ -111,7 +120,7 @@ export const make = <Key, E, Reason = never>(options: {
               execution.owner = undefined
             }).pipe(Effect.andThen(options.settled?.(key, exit, execution.interruptionReason) ?? Effect.void)),
           ),
-          Effect.onExit((exit) => Effect.sync(() => settle(key, execution, exit))),
+          Effect.onExit((exit) => settle(key, execution, exit)),
           Effect.exit,
           Effect.asVoid,
         ),
@@ -120,12 +129,21 @@ export const make = <Key, E, Reason = never>(options: {
     }
 
     // A doorbell that survives the execution loop (rung after the loop decided to end, or
-    // during failure or interruption cleanup) starts a fresh execution for the remaining work.
-    const settle = (key: Key, execution: Execution<E, Reason>, exit: Exit.Exit<void, E>) => {
-      if (execution.pendingWake) start(key, false, execution.pendingWake)
-      else executions.delete(key)
-      Deferred.doneUnsafe(execution.done, exit)
-    }
+    // during failure or interruption cleanup) starts a fresh execution, but only when drainable
+    // work remains: a failed drain may already have delivered the wake's work.
+    const settle = (key: Key, execution: Execution<E, Reason>, exit: Exit.Exit<void, E>) =>
+      Effect.gen(function* () {
+        const wake = execution.pendingWake
+        execution.pendingWake = undefined
+        // Wakes admitted while the check runs are new work and start a successor regardless;
+        // a wake claimed by a settlement-window interrupt is not restored.
+        const remaining = wake !== undefined && !execution.claimed ? yield* hasRemaining(key) : false
+        const next = execution.pendingWake ?? (remaining ? wake : undefined)
+        execution.pendingWake = undefined
+        if (next) start(key, false, next)
+        else executions.delete(key)
+        Deferred.doneUnsafe(execution.done, exit)
+      })
 
     const isActive = (key: Key) => Effect.sync(() => executions.has(key))
 
@@ -147,6 +165,7 @@ export const make = <Key, E, Reason = never>(options: {
         if (execution !== undefined) {
           // Coalesced wakes keep the widest scope: "input" subsumes "steer".
           execution.pendingWake = execution.pendingWake === "input" ? "input" : scope
+          execution.claimed = false
           return
         }
         start(key, false, scope)
@@ -160,6 +179,7 @@ export const make = <Key, E, Reason = never>(options: {
           // Settlement window: the owner exited but the settled hook has not finished. The
           // terminal outcome is already decided, so no reason attaches — but the interrupt
           // still claims the recorded wakes so settle does not start a dead-intent successor.
+          execution.claimed = true
           execution.pendingWake = undefined
           return false
         }
