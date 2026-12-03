@@ -116,9 +116,11 @@ export function ComposerEditor(props: ComposerEditorProps) {
   const state = props.controller.state
   const view = props.controller.view
   const suggestionsID = createUniqueId()
+
   // Command and mention suggestions keep focus in the editor, which points at the active row; history has its own input.
   const suggestionsOpen = () =>
     !view.draftOnly && isComposerPopoverOpen(state) && state.popover.type !== "history" && !search()
+
   let composer: HTMLFormElement | undefined
   let content: HTMLDivElement | undefined
   let editor: HTMLDivElement | undefined
