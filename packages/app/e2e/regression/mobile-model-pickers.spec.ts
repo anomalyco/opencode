@@ -13,8 +13,9 @@ for (const direction of ["ltr", "rtl"] as const) {
       await page.setViewportSize({ width: 390, height: 844 })
       await openPickerSession(page, direction, paid)
       const composer = page.locator('[data-component="composer"]')
-      const variant = composer.getByRole("button", { name: "Choose model variant", exact: true })
+      const variant = composer.getByRole("button", { name: /: Choose model variant$/ })
       await expect(variant).toHaveText("balanced")
+      await expect(variant).toHaveAccessibleName("balanced: Choose model variant")
       await variant.click()
       const variants = page.getByRole("dialog", { name: "Choose model variant", exact: true })
       await expect(variants.getByRole("button", { name: "balanced", exact: true })).toHaveAttribute(
@@ -32,10 +33,14 @@ for (const direction of ["ltr", "rtl"] as const) {
       await variants.getByRole("button", { name: "high", exact: true }).click()
       await expect(variants).toBeHidden()
       await expect(variant).toHaveText("high")
+      await expect(variant).toHaveAccessibleName("high: Choose model variant")
       await expect(variant).toBeFocused()
 
       const model = composer.locator('[data-action="composer-model"]')
       await expect(model).toHaveText(paid ? "Mobile Model A" : "Mobile Model AFree")
+      await expect(model).toHaveAccessibleName(
+        paid ? "Mobile Model A: Choose model" : "Mobile Model A Free: Choose model",
+      )
       await expect(model).toHaveAttribute("data-control-type", "drawer")
       await model.click()
       const models = page.getByRole("dialog", { name: "Select model", exact: true })
@@ -339,7 +344,7 @@ test.describe("touch composer pickers", () => {
     await openPickerSession(page, "ltr", true)
     expect(await page.evaluate(() => matchMedia("(hover: none)").matches)).toBe(true)
     const composer = page.locator('[data-component="composer"]')
-    const variant = composer.getByRole("button", { name: "Choose model variant", exact: true })
+    const variant = composer.getByRole("button", { name: /: Choose model variant$/ })
     await variant.tap()
     const variants = page.getByRole("dialog", { name: "Choose model variant", exact: true })
     await variants.getByRole("button", { name: "default", exact: true }).tap()
@@ -374,7 +379,7 @@ async function openDesktopPicker(page: Page, direction: "ltr" | "rtl") {
   return {
     composer,
     model: composer.locator('[data-action="composer-model"]'),
-    variant: composer.getByRole("button", { name: "Choose model variant", exact: true }),
+    variant: composer.getByRole("button", { name: /: Choose model variant$/ }),
     dialog: page.getByRole("dialog", { name: "Select model", exact: true }),
   }
 }

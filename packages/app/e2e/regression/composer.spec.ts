@@ -560,6 +560,7 @@ test("a catalog refresh cannot replace an existing session's model", async ({ pa
 
   const control = page.locator('[data-action="composer-model"]')
   await expect(control).toHaveText("AlphaFree")
+  await expect(control).toHaveAccessibleName("Alpha Free: Choose model")
   await view.editor.fill("Keep my selected model")
 
   catalog.current = provider(beta)
@@ -573,6 +574,7 @@ test("a catalog refresh cannot replace an existing session's model", async ({ pa
     },
   ])
   await expect(control).toHaveText("alpha (unavailable)")
+  await expect(control).toHaveAccessibleName("alpha (unavailable): Choose model")
   await view.editor.press("Enter")
   await expect(page.getByText("Select an agent and model", { exact: true })).toBeVisible()
   await expect(view.editor).toHaveText("Keep my selected model")
@@ -590,7 +592,7 @@ test("a catalog refresh cannot replace an existing session's model", async ({ pa
     },
   ])
   await expect(control).toHaveText("AlphaFree")
-  await expect(page.getByRole("button", { name: "Choose model variant", exact: true })).toHaveText("high")
+  await expect(page.getByRole("button", { name: "high: Choose model variant", exact: true })).toHaveText("high")
   await view.editor.press("Enter")
   await expect.poll(() => prompts.length).toBe(1)
   // The session already runs Alpha high, so the send has no switch to make.
@@ -613,6 +615,7 @@ test("a catalog refresh cannot replace an existing session's model", async ({ pa
     .getByRole("button", { name: "Beta Free", exact: true })
     .click()
   await expect(control).toHaveText("BetaFree")
+  await expect(control).toHaveAccessibleName("Beta Free: Choose model")
   await view.editor.fill("Use the replacement I chose")
   await view.editor.press("Enter")
   await expect.poll(() => prompts.length).toBe(2)
@@ -748,7 +751,7 @@ test("an opened session in another Location names its model from a loaded catalo
     await page.locator(`[data-slot="vertical-tabs"] a[href="${sessionHref("ses_warm_there", SERVER)}"]`).click()
     await held.arrived
     await expect(control).toHaveText("BetaFree")
-    await expect(page.getByRole("button", { name: "Choose model variant" })).toHaveText("high")
+    await expect(page.getByRole("button", { name: "high: Choose model variant", exact: true })).toHaveText("high")
     const painted = await control.elementHandle()
 
     const loaded = ["/api/agent", "/api/config"].map((path) =>
@@ -845,6 +848,7 @@ test("a managed composer label follows direct connections, not picker filtering 
   const picker = page.getByRole("dialog", { name: "Select model", exact: true })
   const selected = picker.locator('[data-option-key="console-openai:gpt"]')
   await expect(control).toHaveText("OpenAI / GPT")
+  await expect(control).toHaveAccessibleName("OpenAI / GPT: Choose model")
 
   connected.direct = true
   await view.push([
@@ -864,7 +868,7 @@ test("a managed composer label follows direct connections, not picker filtering 
     },
   ])
   await expect(control).toHaveText("OpenCode / OpenAI / GPT")
-  await expect(control).toHaveAccessibleName("OpenCode / OpenAI / GPT")
+  await expect(control).toHaveAccessibleName("OpenCode / OpenAI / GPT: Choose model")
   await control.click()
   const search = picker.getByRole("combobox", { name: "Search models", exact: true })
   await expect(picker.locator('[data-option-key="openai:direct-model"]')).toBeVisible()
@@ -893,6 +897,7 @@ test("a managed composer label follows direct connections, not picker filtering 
     },
   ])
   await expect(control).toHaveText("OpenAI / GPT")
+  await expect(control).toHaveAccessibleName("OpenAI / GPT: Choose model")
 
   await view.editor.fill("Keep the managed provider selected")
   await view.editor.press("Enter")
@@ -1684,6 +1689,27 @@ test("marks a Console provider with its workspace only when it is also connected
   await expect(menu.getByText(/Anomaly \//)).toHaveCount(0)
 })
 
+test("composer agent and variant names start with their selected values", async ({ page }) => {
+  const view = await openSession(page, {
+    name: "ComposerSelectorNames",
+    provider: provider({ id: "thinking-model", name: "Thinking Model", variants: { high: {} } }),
+  })
+
+  const composer = page.locator('[data-component="composer"]')
+  const agent = composer.getByRole("button", { name: /Choose agent$/ })
+  const variant = composer.getByRole("button", { name: /Choose model variant$/ })
+
+  await expect(agent).toHaveAccessibleName("build: Choose agent")
+  await expect(variant).toHaveAccessibleName("default: Choose model variant")
+  await view.editor.fill("Keep this draft")
+  await variant.focus()
+  await variant.press("Enter")
+  await page.getByRole("menuitemradio", { name: "high", exact: true }).press("Enter")
+  await expect(variant).toHaveAccessibleName("high: Choose model variant")
+  await expect(variant).toBeFocused()
+  await expect(view.editor).toHaveText("Keep this draft")
+})
+
 test("shows thinking on hover or a non-default selection while preserving keyboard access", async ({ page }) => {
   const { editor: input } = await openSession(page, {
     name: "ComposerThinking",
@@ -1691,7 +1717,7 @@ test("shows thinking on hover or a non-default selection while preserving keyboa
   })
 
   const composer = page.locator('[data-component="composer"]')
-  const control = composer.getByRole("button", { name: "Choose model variant" })
+  const control = composer.getByRole("button", { name: /: Choose model variant$/ })
   const option = (name: string) => page.getByRole("menuitemradio", { name, exact: true })
 
   await page.mouse.move(0, 0)
@@ -1726,7 +1752,7 @@ test("shows thinking on hover or a non-default selection while preserving keyboa
   await page.keyboard.press("Tab")
   await expect(composer.getByRole("button", { name: "Add images and files" })).toBeFocused()
   await page.keyboard.press("Tab")
-  await expect(composer.getByRole("button", { name: "Choose agent" })).toBeFocused()
+  await expect(composer.getByRole("button", { name: "build: Choose agent", exact: true })).toBeFocused()
   await page.keyboard.press("Tab")
   await expect(composer.getByRole("button", { name: "Thinking Model" })).toBeFocused()
   await page.keyboard.press("Tab")
