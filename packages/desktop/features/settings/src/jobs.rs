@@ -420,7 +420,7 @@ pub fn execute_request(srv: &Server, request: SettingsRequest) -> SettingsReply 
             let blocked = if force {
                 None
             } else {
-                match worktrees::inspect_on_server(srv, &target.directory, &target.project, active.as_deref(), linked) {
+                match worktrees::inspect_on_server(srv, &target.directory, &target.project_worktree, active.as_deref(), linked) {
                     Some(i) if i.active || i.linked || i.dirty || i.unchecked => Some(Skip::Blocked(i)),
                     Some(_) => None,
                     None => Some(Skip::Failed(None)),

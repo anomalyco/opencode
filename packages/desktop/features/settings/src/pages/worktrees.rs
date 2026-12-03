@@ -75,6 +75,7 @@ pub fn load(s: &mut dyn SettingsHost) {
 
 struct Worktree {
     project: String,
+    project_worktree: String,
     name: String,
     dir: String,
 }
@@ -85,7 +86,12 @@ impl Worktree {
     }
 
     fn target(&self) -> Target {
-        Target { key: self.key(), directory: self.dir.clone(), project: self.project.clone() }
+        Target {
+            key: self.key(),
+            directory: self.dir.clone(),
+            project: self.project.clone(),
+            project_worktree: self.project_worktree.clone(),
+        }
     }
 }
 
@@ -95,9 +101,15 @@ fn worktrees(s: &dyn SettingsHost, only: Option<&str>) -> Vec<Worktree> {
         .filter(|p| only.is_none_or(|id| p.id == id))
         .flat_map(|p| {
             let name = super::projects::name(p);
+            let project_worktree = p.directory.clone();
             s.project_worktrees(&p.id, &p.directory)
                 .into_iter()
-                .map(move |dir| Worktree { project: p.id.clone(), name: name.clone(), dir })
+                .map(move |dir| Worktree {
+                    project: p.id.clone(),
+                    project_worktree: project_worktree.clone(),
+                    name: name.clone(),
+                    dir,
+                })
         })
         .filter(|w| !s.settings_pages().worktrees.delete.removed.contains(&w.key()))
         .collect()
