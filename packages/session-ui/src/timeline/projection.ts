@@ -982,6 +982,8 @@ function renderable(content: Content, showReasoning: boolean, detail?: TimelineD
 
   if (content.name === "todowrite") return false
 
+  if (content.name === "request_secret") return true
+
   if (content.name === "question") return content.state.status !== "streaming" && content.state.status !== "running"
 
   if (detail && detail[timelineCategory(content)!].placement === "hidden") return false
@@ -1078,6 +1080,8 @@ function toolGroupType(
   hasContextGroup: boolean,
   detail?: TimelineDetail,
 ) {
+  if (content.name === "request_secret") return undefined
+
   if (detail) {
     if (content.name === "question" && !currentToolFailed(content)) return undefined
     const category = timelineCategory(content)!

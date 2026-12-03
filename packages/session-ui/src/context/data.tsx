@@ -60,6 +60,34 @@ export type ReadMediaUrlFn = (uri: string, mime: string, signal?: AbortSignal) =
 
 export type PeekMediaUrlFn = (uri: string, mime: string) => string | undefined
 
+export type SecretRequestPending = {
+  readonly formID: string
+  readonly sessionID: string
+  readonly name: string
+  readonly reason?: string
+  readonly defaultScope: "global" | "project"
+  readonly projectID?: string
+  readonly location?: { readonly directory: string; readonly workspaceID?: string }
+}
+
+export type SecretRequestHost = {
+  readonly pending: (input: { readonly callID?: string; readonly name?: string }) => SecretRequestPending | undefined
+  readonly save: (input: {
+    readonly formID: string
+    readonly sessionID: string
+    readonly name: string
+    readonly value: string
+    readonly scope: "global" | "project"
+    readonly projectID?: string
+    readonly location?: { readonly directory: string; readonly workspaceID?: string }
+  }) => Promise<void>
+  readonly dismiss: (input: {
+    readonly formID: string
+    readonly sessionID: string
+    readonly location?: { readonly directory: string; readonly workspaceID?: string }
+  }) => Promise<void>
+}
+
 export const {
   use: useData,
   provider: DataProvider,
@@ -77,6 +105,7 @@ export const {
     turnDiff?: TurnDiffSource
     readMedia?: ReadMediaUrlFn
     peekMedia?: PeekMediaUrlFn
+    secretRequest?: SecretRequestHost
     onNavigateToSession?: NavigateToSessionFn
     onSessionHref?: SessionHrefFn
   }) => {
@@ -102,6 +131,9 @@ export const {
       },
       readMedia: props.readMedia,
       peekMedia: props.peekMedia,
+      get secretRequest() {
+        return props.secretRequest
+      },
     }
   },
 })

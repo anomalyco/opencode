@@ -36,6 +36,7 @@ import { composerSubmitView } from "./machine"
 import { isComposerPopoverOpen } from "./suggestions/machine"
 import { useAttachmentDestination } from "./attachments/destination"
 import { parseClientSlashCommand } from "./client-slash-command"
+import { composerSecrets } from "@/secrets/composer-secret-state"
 
 export type ComposerModel = ComposerEditorModel & {
   readonly model: ComposerControls["model"]
@@ -332,7 +333,10 @@ export function createComposerModel(adapter: ComposerAdapter, options?: { queue?
     },
     comments: {
       capture: historyComments,
-      clear: comments.clear,
+      clear: () => {
+        comments.clear()
+        composerSecrets.clearAttached()
+      },
       restore: restoreHistoryComments,
     },
     clientCommand: (text) => {

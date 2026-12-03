@@ -9,6 +9,7 @@ import { Bus } from "@opencode/core/bus"
 import { EventLogger } from "@opencode/core/event-logger"
 import { FileSystemSearch } from "@opencode/core/filesystem/search"
 import { Credential } from "@opencode/core/credential"
+import { EnvSecret } from "@opencode/core/env-secret"
 import { Config } from "@opencode/core/config"
 import { PermissionSaved } from "@opencode/core/permission/saved"
 import { PtyTicket } from "@opencode/core/pty/ticket"
@@ -84,6 +85,7 @@ const applicationServiceNodes = [
   PermissionSaved.node,
   PtyTicket.node,
   Credential.node,
+  EnvSecret.node,
   WellKnown.node,
   ServerPairing.node,
   LocationServiceMap.node,

@@ -264,6 +264,7 @@ export const serverSettings: Entry<SettingsServerTab | "servers">[] = [
   { tab: "workspaces", label: "settings.tab.workspaces", keywords: "workspaces disk usage cleanup delete" },
   { tab: "providers", label: "settings.providers.title", keywords: "connect api key credentials" },
   { tab: "models", label: "settings.models.title", keywords: "model picker visibility" },
+  { tab: "secrets", label: "settings.secrets.title", keywords: "env environment api key secret token" },
   { tab: "extensions", label: "settings.tab.extensions" },
   {
     tab: "extensions",

@@ -30,6 +30,7 @@ import {
   type SubmitSnapshot,
 } from "./machine"
 import { retryFingerprint } from "./retry"
+import { composerSecrets } from "@/secrets/composer-secret-state"
 import {
   SERVER_PROMPT_STATUS,
   transitionPromptStatus,
@@ -491,6 +492,7 @@ function handoffMessage(
     })),
     metadata: {
       displayText: text,
+      secrets: composerSecrets.attached().map((item) => ({ name: item.name, scope: item.scope })),
       attachments: value.prompt.flatMap((part) =>
         part.type === "path" ? [{ name: part.filename, mime: part.mime, path: part.path }] : [],
       ),
@@ -822,6 +824,7 @@ async function sendPrompt(
       displayText: request.displayText,
       comments: request.comments,
       attachments: request.attachments,
+      secrets: composerSecrets.attached().map((item) => ({ name: item.name, scope: item.scope })),
       agent: value.selection.agent,
       model: selectionModel(value.selection),
     },

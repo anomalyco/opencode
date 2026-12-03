@@ -36,6 +36,9 @@ import { PluginHooks } from "./plugin/hooks.js"
 import { SessionEnvironment } from "./session/environment.js"
 import { SessionSchema } from "./session/schema.js"
 import { Config } from "./config.js"
+import { EnvSecret } from "./env-secret.js"
+import { EnvSecretRedact } from "./env-secret/redact.js"
+import { Flag } from "./flag.js"
 import { ToolOutput } from "./tool-output.js"
 import { ShellResult } from "./shell/result.js"
 
@@ -603,6 +606,8 @@ const layer = () =>
       const hooks = yield* PluginHooks.Service
       const environments = yield* SessionEnvironment.Service
       const config = yield* Config.Service
+      const envSecrets = yield* EnvSecret.Service
+      const flags = yield* Flag.Service
       const daemon = yield* Daemon
       const context = yield* Effect.context()
       const runFork = Effect.runForkWith(context)
@@ -755,8 +760,12 @@ const layer = () =>
         const last = splitCharacter(bytes, to, running)
         // Keep the usual limit unless even the first complete character would not fit.
         const end = last && last.start === first && last.end !== undefined ? last.end : (last?.start ?? to)
+        const raw = bytes.toString("utf8", first, end)
+        const scrubbed = (yield* flags.enabled("env_secrets"))
+          ? EnvSecretRedact.create(yield* envSecrets.resolve(location.project.id)).text(raw)
+          : raw
         return {
-          output: bytes.toString("utf8", first, end),
+          output: scrubbed,
           cursor: offset + Math.max(first, end),
           size,
           truncated: false,
@@ -878,7 +887,10 @@ const layer = () =>
           const shown = stoppedEarly && page.endsWith("\n") ? page.slice(0, -1) : page
           return { output: `${shown || "(no output)"}${stoppedEarly}`, truncated: false, ...killed }
         }).pipe(Effect.catchTag("Shell.NotFoundError", () => Effect.succeed(undefined)))
-        return { info, capture }
+        if (!capture || !(yield* flags.enabled("env_secrets"))) return { info, capture }
+        const redactor = EnvSecretRedact.create(yield* envSecrets.resolve(location.project.id))
+        if (!redactor.active) return { info, capture }
+        return { info, capture: { ...capture, output: redactor.text(capture.output) } }
       })
 
       const create = Effect.fn("Shell.create")(function* <E = never, R = never>(
@@ -1178,6 +1190,8 @@ export const node = makeLocationNode({
     PluginHooks.node,
     SessionEnvironment.node,
     Config.node,
+    EnvSecret.node,
+    Flag.node,
     daemonNode,
     cleanupNode,
   ],

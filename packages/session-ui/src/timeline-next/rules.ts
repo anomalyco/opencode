@@ -30,6 +30,8 @@ export type ToolRule = {
   layout: ToolLayout
   /** Shows only once settled, and never folds into a group. */
   alone?: boolean
+  /** Always stands on its own in the transcript, even while running. */
+  alwaysShow?: boolean
   /** Never shows. */
   hidden?: boolean
 }
@@ -55,6 +57,7 @@ const tools = new Map<string, ToolRule>(
     execute: { category: "shell", mode: "run", layout: "line" },
     subagent: { category: "subagents", mode: "tool", layout: "event" },
     question: { category: "tools", mode: "tool", layout: "line", alone: true },
+    request_secret: { category: "tools", mode: "tool", layout: "line", alwaysShow: true },
     todowrite: { category: "tools", mode: "tool", layout: "line", hidden: true },
   } satisfies Record<string, ToolRule>),
 )
@@ -106,6 +109,8 @@ export function contentShows(detail: TimelineDetail, content: Content) {
   // A call stopped before the model finished writing it did nothing.
   if (toolStopped(content) && Object.keys(currentToolInput(content)).length === 0) return false
 
+  if (rule.alwaysShow) return true
+
   if (rule.alone) return content.state.status !== "streaming" && content.state.status !== "running"
 
   return detail[rule.category].placement !== "hidden"
@@ -141,6 +146,8 @@ export function contentGroup(detail: TimelineDetail, content: Content, commentar
     return detail[rule.category].placement === "grouped" && !toolFailed(content)
       ? ("context" as const)
       : ("events" as const)
+
+  if (rule.alwaysShow) return undefined
 
   if (rule.alone && !toolFailed(content)) return undefined
 

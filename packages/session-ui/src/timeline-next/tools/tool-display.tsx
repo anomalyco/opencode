@@ -16,6 +16,7 @@ import {
 import { ErrorCard } from "./error-card"
 import { GlobTool, GrepTool, ListTool, WebFetchTool, WebSearchTool } from "./explore"
 import { PatchTool } from "./patch"
+import { SecretRequestTool } from "../../tools/secret"
 import { ShellTool } from "./shell"
 
 /** The tools the New timeline draws its own way. Every other tool draws as it does in the current timeline. */
@@ -27,6 +28,7 @@ const tools = new Map<string, Component<ToolProps>>([
   ["websearch", WebSearchTool],
   ["shell", ShellTool],
   ["patch", PatchTool],
+  ["request_secret", SecretRequestTool],
 ])
 
 /**
@@ -76,6 +78,10 @@ export function ToolDisplay(props: ToolProps & { id: string; error?: string; sto
           </Match>
           <Match when={error()}>
             {(error) => {
+              if (props.tool === "request_secret") {
+                return <SecretRequestTool {...props} />
+              }
+
               if (props.tool === "question" && error().replace("Error: ", "").includes("dismissed this question")) {
                 return (
                   <div style="width: 100%; display: flex; justify-content: flex-end;">

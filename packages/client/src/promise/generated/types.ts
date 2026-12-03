@@ -314,6 +314,10 @@ export type FormWhen1 = { key: string; op: "eq" | "neq"; value: string | number 
 
 export type FormValue1 = string | number | boolean | Array<string>
 
+export type EnvSecretName = string
+
+export type EnvSecretScope = "global" | "project"
+
 export type SessionStatus =
   | { type: "idle" }
   | {
@@ -348,6 +352,8 @@ export type ArtifactCapability = "static" | "server-code" | "sqlite" | "durable-
 export type ArtifactID = string
 
 export type ArtifactTime = { created: number; updated: number }
+
+export type EnvSecretID = string
 
 export type JobStatus = "running" | "completed" | "error" | "cancelled"
 
@@ -960,6 +966,15 @@ export type ArtifactInfo = {
   entry: string
   url: string
   time: ArtifactTime
+}
+
+export type EnvSecretSummary = {
+  id: EnvSecretID
+  name: EnvSecretName
+  scope: EnvSecretScope
+  projectID?: ProjectID
+  timeCreated: number
+  timeUpdated: number
 }
 
 export type JobShell = {
@@ -2024,6 +2039,15 @@ export type ArtifactUpdated = {
   data: {}
 }
 
+export type EnvSecretUpdated = {
+  id: EventID
+  created: number
+  metadata?: { [x: string]: any }
+  type: "env_secret.updated"
+  location?: LocationRef
+  data: { name: EnvSecretName; scope: EnvSecretScope; projectID?: ProjectID }
+}
+
 export type SessionStatusUpdated = {
   id: EventID
   created: number
@@ -2630,6 +2654,7 @@ export type ConfigEntry =
           video_generate?: boolean
           console_watches?: boolean
           mcp_events?: boolean
+          env_secrets?: boolean
           full_codemode?: boolean
           schedules?: boolean
           part_rows?: boolean
@@ -3016,6 +3041,7 @@ export type V2Event =
   | FormCancelled
   | WebsearchUpdated
   | ArtifactUpdated
+  | EnvSecretUpdated
   | SessionStatusUpdated
   | SessionIdle
   | TuiPromptAppend
@@ -4551,6 +4577,7 @@ export type EventSubscribeInput = {
         | "form.cancelled"
         | "websearch.updated"
         | "artifact.updated"
+        | "env_secret.updated"
         | "session.status"
         | "session.idle"
         | "tui.prompt.append"
@@ -4784,6 +4811,30 @@ export type ExperimentalArtifactsViewInput = {
 }
 
 export type ExperimentalArtifactsViewOutput = globalThis.Uint8Array
+
+export type ExperimentalSecretListInput = {
+  readonly projectID?: string | undefined
+  readonly scope?: ("global" | "project") | undefined
+}
+
+export type ExperimentalSecretListOutput = { data: Array<EnvSecretSummary> }["data"]
+
+export type ExperimentalSecretSetInput = {
+  readonly name: string
+  readonly value: string
+  readonly scope: "global" | "project"
+  readonly projectID?: string | undefined
+}
+
+export type ExperimentalSecretSetOutput = { data: EnvSecretSummary }["data"]
+
+export type ExperimentalSecretRemoveInput = {
+  readonly name: string
+  readonly scope: "global" | "project"
+  readonly projectID?: string | undefined
+}
+
+export type ExperimentalSecretRemoveOutput = void
 
 export type ExperimentalJobListInput = {
   readonly sessionID?: string | undefined

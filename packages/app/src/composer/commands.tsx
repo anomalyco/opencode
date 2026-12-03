@@ -11,6 +11,8 @@ import { formatServerError } from "@/runtime/server/errors"
 import { showToast } from "@/shell/notifications/toast"
 import { toaster } from "@opencode/ui/toast"
 import { createConfigReloadState, transitionConfigReload, type ConfigReloadEvent } from "@/composer/reload-machine"
+import { composerSecrets } from "@/secrets/composer-secret-state"
+import { parseSecretCommandName } from "@/secrets/name"
 
 const withCategory = (category: string) => {
   return (option: Omit<CommandOption, "category">): CommandOption => ({
@@ -40,6 +42,11 @@ export const useComposerCommands = (input: { model?: ModelSelection } = {}) => {
     const { DialogConnectProvider } = await import("@/providers/connect/dialog")
     // Like the TUI, the model chosen after connecting applies to this composer.
     void dialog.show(() => <DialogConnectProvider directory={workspace().directory} selection={model} />)
+  }
+
+  const openSecretBar = (_source?: string, rawInput?: string) => {
+    const initialName = rawInput ? parseSecretCommandName(rawInput) : ""
+    composerSecrets.open({ mode: "add", name: initialName })
   }
 
   // Mirrors the TUI's `/reload`. The server rebuilds every loaded location and announces the changed agents,
@@ -134,6 +141,14 @@ export const useComposerCommands = (input: { model?: ModelSelection } = {}) => {
       description: language.t("command.provider.connect.description"),
       slash: "connect",
       onSelect: connectProvider,
+    }),
+    providerCommand({
+      id: "secret.set",
+      title: language.t("command.secret.set"),
+      description: language.t("command.secret.set.description"),
+      slash: "secret",
+      slashArguments: true,
+      onSelect: (source, input) => openSecretBar(source, input),
     }),
     serverCommand({
       id: "config.reload",

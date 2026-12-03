@@ -145,6 +145,7 @@ function ComposerDocksPreview(props: DockArgs) {
         retry: () => setState("providers", "ready"),
         submit: async () => void setState("websearch", false),
       } satisfies WebSearchRequestModel,
+      secretRequest: () => undefined,
       elicitationRequest: () => undefined,
       permissionRequest: () => (state.permission ? activePermissionRequest : undefined),
       permissionResponding: () => props.responding,

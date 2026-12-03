@@ -12,6 +12,9 @@ import { DialogSelectModel, ModelSelectorDrawer } from "@/providers/models/selec
 import { DialogSelectModelUnpaid } from "@/providers/models/unpaid"
 import { formatKeybind, useCommand } from "@/shell/commands/command"
 import { useLanguage } from "@/runtime/i18n/language"
+import { composerSecrets } from "@/secrets/composer-secret-state"
+import { InlineSecretBar } from "@/secrets/inline-secret-bar"
+import { useWorkspaceLocation } from "@/workspaces/location"
 import type { ComposerModel } from "./model"
 import type { ComposerModelLabel } from "./model-label"
 import {
@@ -31,6 +34,7 @@ export function Composer(props: {
   const dialog = useDialog()
   const command = useCommand()
   const language = useLanguage()
+  const workspace = useWorkspaceLocation()
 
   const modelName = () => {
     const preview = props.model.model.preview
@@ -71,6 +75,34 @@ export function Composer(props: {
         queueFirstLabel={language.t("session.queue.first")}
         exitShellKeybind={[formatKeybind("esc", language.t)]}
         suggestionBoundary={props.suggestionBoundary}
+        secrets={composerSecrets.attached()}
+        secretLabel={language.t("settings.secrets.action.add")}
+        onAddSecret={() => composerSecrets.open()}
+        onSecretClick={(secret) =>
+          composerSecrets.open({ mode: "rotate", name: secret.name, scope: secret.scope })
+        }
+        onSecretRemove={(name) => composerSecrets.detach(name)}
+        secretEditor={
+          <Show when={composerSecrets.draft()} keyed>
+            {(draft) => (
+              <InlineSecretBar
+                mode={draft.mode}
+                initialName={draft.name}
+                initialScope={draft.scope}
+                projectID={workspace().current?.project.id}
+                onSaved={(saved) => {
+                  composerSecrets.attach(saved)
+                  composerSecrets.close()
+                  props.model.restoreFocus()
+                }}
+                onCancel={() => {
+                  composerSecrets.close()
+                  props.model.restoreFocus()
+                }}
+              />
+            )}
+          </Show>
+        }
         modelControl={
           <ComposerModelControl
             loading={props.model.model.loading}

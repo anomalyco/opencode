@@ -1,0 +1,206 @@
+export * as EnvSecretTool from "./env-secret.js"
+
+import { ToolFailure } from "@opencode/ai/effect"
+import type { Context } from "@opencode/plugin/effect/plugin"
+import { Tool } from "@opencode/schema/tool"
+import { Effect, Schema } from "effect"
+import { Config } from "../../config.js"
+import { ConfigEntryObserver } from "../../config/plugin/entry-observer.js"
+import { EnvSecret } from "../../env-secret.js"
+import { EnvSecretRedact } from "../../env-secret/redact.js"
+import { Flag } from "../../flag.js"
+import { Form } from "../../form.js"
+import { Location } from "../../location.js"
+
+export const name = "request_secret"
+
+export const description = `Request a named environment secret (such as an API key) from the user via a masked, write-only UI prompt.
+Use this tool when a command or task requires an environment variable secret (e.g. ELEVENLABS_API_KEY) that is not currently configured.
+The user enters the secret directly into OpenCode's secure secret store; you will never see the secret value, only confirmation that it is set and available in shell commands.`
+
+export const Input = Schema.Struct({
+  name: EnvSecret.Name.annotate({
+    description: "Environment variable name to request (uppercase POSIX identifier, e.g. ELEVENLABS_API_KEY)",
+  }),
+  reason: Schema.optionalKey(Schema.String).annotate({
+    description: "Short explanation shown to the user describing why this secret is needed",
+  }),
+  scope: Schema.optionalKey(EnvSecret.Scope).annotate({
+    description: "Suggested scope for storing the secret: project (default) or global",
+  }),
+})
+
+export const Output = Schema.Struct({
+  name: EnvSecret.Name,
+  status: Schema.Literals(["already_set", "set"]),
+  scope: EnvSecret.Scope,
+})
+export type Output = typeof Output.Type
+
+export const Plugin = {
+  id: "opencode.tool.env-secret",
+  effect: Effect.fn("EnvSecretTool.Plugin")(function* (ctx: Context) {
+    const secrets = yield* EnvSecret.Service
+    const forms = yield* Form.Service
+    const location = yield* Location.Service
+    const flags = yield* Flag.Service
+    const config = yield* Config.Service
+    const loaded = yield* ConfigEntryObserver.observe(config, ctx.event, ctx.tool.reload())
+
+    yield* ctx.shell.hook("create.before", (invocation) =>
+      Effect.gen(function* () {
+        if (!(yield* flags.enabled("env_secrets"))) return
+        const resolved = yield* secrets.resolve(location.project.id)
+        for (const [key, value] of Object.entries(resolved)) {
+          invocation.env[key] = value
+        }
+      }),
+    )
+
+    yield* ctx.tool.hook("execute.after", (event) =>
+      Effect.gen(function* () {
+        if (!(yield* flags.enabled("env_secrets"))) return
+        const resolved = yield* secrets.resolve(location.project.id)
+        const redactor = EnvSecretRedact.create(resolved)
+        if (!redactor.active) return
+
+        if (event.status === "error") {
+          const message = redactor.text(event.error.message)
+          const metadata = event.error.metadata === undefined ? undefined : redactor.value(event.error.metadata)
+          if (message !== event.error.message || metadata !== event.error.metadata) {
+            event.error = new Tool.Error({
+              message,
+              ...(metadata === undefined ? {} : { metadata }),
+            })
+          }
+          return
+        }
+
+        const content = scrubContent(event.result.content, redactor)
+        const output = event.result.output === undefined ? undefined : redactor.value(event.result.output)
+        const metadata = event.result.metadata === undefined ? undefined : redactor.value(event.result.metadata)
+        if (
+          content !== event.result.content ||
+          output !== event.result.output ||
+          metadata !== event.result.metadata
+        ) {
+          event.result = {
+            ...(output === undefined ? {} : { output }),
+            content,
+            ...(metadata === undefined ? {} : { metadata }),
+          }
+        }
+      }),
+    )
+
+    yield* ctx.tool
+      .transform((editor) => {
+        if (!flags.resolve(loaded.entries).env_secrets.enabled) return
+        editor.add({
+          name,
+          options: { codemode: false },
+          description,
+          input: Input,
+          output: Output,
+          execute: (input, context) =>
+            Effect.gen(function* () {
+              const existing = findEffective(yield* secrets.list({ projectID: location.project.id }), input.name)
+              if (existing) {
+                const output: Output = { name: existing.name, status: "already_set", scope: existing.scope }
+                return {
+                  output,
+                  content: `${existing.name} is already set (${existing.scope} scope) and available in shell commands.`,
+                  metadata: { name: existing.name, scope: existing.scope, status: "already_set" },
+                }
+              }
+
+              const defaultScope: EnvSecret.Scope = input.scope ?? "project"
+              const state = yield* forms
+                .ask({
+                  sessionID: context.sessionID,
+                  title: `Provide ${input.name}`,
+                  metadata: {
+                    kind: "env-secret",
+                    name: input.name,
+                    ...(input.reason ? { reason: input.reason } : {}),
+                    defaultScope,
+                    projectID: location.project.id,
+                    tool: { messageID: context.messageID, id: context.id },
+                  },
+                  fields: [
+                    {
+                      key: "status",
+                      title: "Status",
+                      description:
+                        input.reason ??
+                        `Save ${input.name} in OpenCode Secrets so shell commands can use it without exposing its value.`,
+                      type: "string",
+                      required: true,
+                      custom: false,
+                      options: [{ value: "saved", label: "Saved" }],
+                    },
+                    {
+                      key: "scope",
+                      title: "Scope",
+                      type: "string",
+                      required: false,
+                      custom: false,
+                      default: defaultScope,
+                      options: [
+                        { value: "project", label: "Project" },
+                        { value: "global", label: "Global" },
+                      ],
+                    },
+                  ],
+                })
+                .pipe(Effect.orDie)
+
+              if (state.status === "cancelled") {
+                return yield* new ToolFailure({
+                  message: state.message ?? `The user declined to provide the secret ${input.name}.`,
+                })
+              }
+
+              // Re-read the store to verify the secret was actually persisted via the write-only API.
+              const saved = findEffective(yield* secrets.list({ projectID: location.project.id }), input.name)
+              if (!saved) {
+                return yield* new ToolFailure({
+                  message: `Secret ${input.name} was not saved. Ask the user to set it via /secret ${input.name} or Settings > Secrets.`,
+                })
+              }
+
+              const output: Output = { name: saved.name, status: "set", scope: saved.scope }
+              return {
+                output,
+                content: `${saved.name} is now set (${saved.scope} scope) and available in shell commands.`,
+                metadata: { name: saved.name, scope: saved.scope, status: "set" },
+              }
+            }),
+        })
+      })
+      .pipe(Effect.orDie)
+  }),
+}
+
+function findEffective(items: ReadonlyArray<EnvSecret.Summary>, target: EnvSecret.Name) {
+  const project = items.find((item) => item.name === target && item.scope === "project")
+  if (project) return project
+  return items.find((item) => item.name === target && item.scope === "global")
+}
+
+function scrubContent(
+  content: Tool.Result["content"],
+  redactor: EnvSecretRedact.Redactor,
+): Tool.Result["content"] {
+  if (typeof content === "string") return redactor.text(content)
+  if (content === undefined) return undefined
+  let changed = false
+  const next = content.map((item) => {
+    if (item.type !== "text") return item
+    const text = redactor.text(item.text)
+    if (text === item.text) return item
+    changed = true
+    return { ...item, text }
+  })
+  return changed ? next : content
+}

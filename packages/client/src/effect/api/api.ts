@@ -39,6 +39,7 @@ import type { OpenCodeEvent } from "@opencode/protocol/groups/event"
 import type { Pty } from "@opencode/schema/pty"
 import type { Automation } from "@opencode/schema/automation"
 import type { Artifact } from "@opencode/schema/artifact"
+import type { EnvSecret } from "@opencode/schema/env-secret"
 import type { Job } from "@opencode/schema/job"
 import type { Reference } from "@opencode/schema/reference"
 import type { Worktree } from "@opencode/schema/worktree"
@@ -2180,6 +2181,7 @@ export type EventSubscribeInput = {
         | "form.cancelled"
         | "websearch.updated"
         | "artifact.updated"
+        | "env_secret.updated"
         | "session.status"
         | "session.idle"
         | "tui.prompt.append"
@@ -2543,6 +2545,36 @@ export type ExperimentalArtifactsDeleteOperation<E = never> = (
   input: ExperimentalArtifactsDeleteInput,
 ) => Effect.Effect<ExperimentalArtifactsDeleteOutput, E>
 
+export type ExperimentalSecretListInput = {
+  readonly projectID?: Project.ID | undefined
+  readonly scope?: EnvSecret.Scope | undefined
+}
+export type ExperimentalSecretListOutput = ReadonlyArray<EnvSecret.Summary>
+export type ExperimentalSecretListOperation<E = never> = (
+  input?: ExperimentalSecretListInput,
+) => Effect.Effect<ExperimentalSecretListOutput, E>
+
+export type ExperimentalSecretSetInput = {
+  readonly name: EnvSecret.Name
+  readonly value: string
+  readonly scope: EnvSecret.Scope
+  readonly projectID?: Project.ID | undefined
+}
+export type ExperimentalSecretSetOutput = EnvSecret.Summary
+export type ExperimentalSecretSetOperation<E = never> = (
+  input: ExperimentalSecretSetInput,
+) => Effect.Effect<ExperimentalSecretSetOutput, E>
+
+export type ExperimentalSecretRemoveInput = {
+  readonly name: EnvSecret.Name
+  readonly scope: EnvSecret.Scope
+  readonly projectID?: Project.ID | undefined
+}
+export type ExperimentalSecretRemoveOutput = void
+export type ExperimentalSecretRemoveOperation<E = never> = (
+  input: ExperimentalSecretRemoveInput,
+) => Effect.Effect<ExperimentalSecretRemoveOutput, E>
+
 export type ExperimentalJobListInput = {
   readonly sessionID?: Session.ID | undefined
   readonly kind?: Job.Kind | undefined
@@ -2582,6 +2614,11 @@ export interface ExperimentalApi<E = never> {
     readonly get: ExperimentalArtifactsGetOperation<E>
     readonly update: ExperimentalArtifactsUpdateOperation<E>
     readonly delete: ExperimentalArtifactsDeleteOperation<E>
+  }
+  readonly secret: {
+    readonly list: ExperimentalSecretListOperation<E>
+    readonly set: ExperimentalSecretSetOperation<E>
+    readonly remove: ExperimentalSecretRemoveOperation<E>
   }
   readonly job: { readonly list: ExperimentalJobListOperation<E> }
 }

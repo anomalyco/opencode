@@ -69,6 +69,7 @@ export function sessionFormRequest(
     sessionID,
     (item) =>
       item.metadata?.kind === "question" ||
+      item.metadata?.kind === "env-secret" ||
       item.metadata?.kind === "websearch.provider" ||
       item.metadata?.kind === "mcp-elicitation",
   )

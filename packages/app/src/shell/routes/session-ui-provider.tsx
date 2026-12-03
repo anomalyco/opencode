@@ -1,4 +1,6 @@
-import { DataProvider, type TurnDiffInput } from "@opencode/session-ui/context"
+import { DataProvider, type SecretRequestHost, type SecretRequestPending, type TurnDiffInput } from "@opencode/session-ui/context"
+import type { ExperimentalSecretSetInput } from "@opencode/client/promise"
+import { Option, Schema } from "effect"
 import { MarkdownProvider, type ReadMarkdownImage } from "@opencode/session-ui/context/markdown"
 import { useNavigate, useParams } from "@solidjs/router"
 import { createEffect, createMemo, createSignal, on, onCleanup, untrack, type ParentProps } from "solid-js"
@@ -231,6 +233,79 @@ export function SessionUIProvider(
     session_diff: {},
   }))
 
+  const SecretFormMeta = Schema.Struct({
+    kind: Schema.Literal("env-secret"),
+    name: Schema.String,
+    reason: Schema.optionalKey(Schema.String),
+    projectID: Schema.optionalKey(Schema.String),
+    defaultScope: Schema.optionalKey(Schema.Literals(["global", "project"])),
+    tool: Schema.optionalKey(Schema.Struct({ id: Schema.String })),
+  })
+
+  const decodeSecretMeta = Schema.decodeUnknownOption(SecretFormMeta)
+
+  const secretRequest: SecretRequestHost = {
+    pending: ({ callID, name }) => {
+      const sid = params.id
+
+      if (!sid) return undefined
+      const forms = data.session.form.list(sid) ?? []
+
+      const match =
+        (callID
+          ? forms.find((form) => Option.getOrUndefined(decodeSecretMeta(form.metadata))?.tool?.id === callID)
+          : undefined) ??
+        (name
+          ? forms.find((form) => Option.getOrUndefined(decodeSecretMeta(form.metadata))?.name === name)
+          : undefined)
+
+      if (!match) return undefined
+      const meta = Option.getOrUndefined(decodeSecretMeta(match.metadata))
+
+      if (!meta) return undefined
+
+      const pending: SecretRequestPending = {
+        formID: match.id,
+        sessionID: match.sessionID,
+        name: meta.name,
+        reason: meta.reason,
+        defaultScope: meta.defaultScope ?? (meta.projectID ? "project" : "global"),
+        projectID: meta.projectID,
+      }
+
+      return pending
+    },
+    save: async (input) => {
+      const payload: ExperimentalSecretSetInput =
+        input.scope === "project" && input.projectID
+          ? { name: input.name, value: input.value, scope: input.scope, projectID: input.projectID }
+          : { name: input.name, value: input.value, scope: "global" }
+
+      await serverSDK.api.experimental.secret.set(payload)
+      await data.session.form.reply(
+        {
+          sessionID: input.sessionID,
+          formID: input.formID,
+          answer: { status: "saved", scope: input.scope },
+        },
+        input.location,
+      )
+      showToast({
+        variant: "success",
+        title: language.t("settings.secrets.toast.saved", { name: input.name }),
+      })
+    },
+    dismiss: async (input) => {
+      await data.session.form.cancel(
+        {
+          sessionID: input.sessionID,
+          formID: input.formID,
+        },
+        input.location,
+      )
+    },
+  }
+
   return (
     <LocalProvider>
       <DataProvider
@@ -243,6 +318,7 @@ export function SessionUIProvider(
         readMedia={(uri, mime, signal) => serverSDK.media.load(uri, mime, signal)}
         peekMedia={(uri, mime) => serverSDK.media.peek(uri, mime)}
         turnDiff={turnDiff()}
+        secretRequest={secretRequest}
         onNavigateToSession={navigateToSession}
         onSessionHref={href}
       >

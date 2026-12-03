@@ -116,8 +116,19 @@ export function createSessionRequestModel() {
     return form?.metadata?.kind === "question" ? form : undefined
   })
 
-  const elicitationRequest = createMemo(() => {
+  const secretRequest = createMemo(() => {
     if (websearch.request() || questionRequest()) return
+    const form = formRequest()
+
+    // Primary-session request_secret calls render inline inside the transcript;
+    // keep the dock fallback only for background subagent secret requests.
+    if (form?.metadata?.kind !== "env-secret") return
+
+    return form.sessionID === params.id ? undefined : form
+  })
+
+  const elicitationRequest = createMemo(() => {
+    if (websearch.request() || questionRequest() || secretRequest()) return
     const form = formRequest()
 
     if (form?.metadata?.kind === "mcp-elicitation") return form
@@ -149,7 +160,13 @@ export function createSessionRequestModel() {
 
     if (!id) return false
 
-    return !!permissionRequest() || !!questionRequest() || !!elicitationRequest() || !!websearch.request()
+    return (
+      !!permissionRequest() ||
+      !!questionRequest() ||
+      !!secretRequest() ||
+      !!elicitationRequest() ||
+      !!websearch.request()
+    )
   })
 
   const primary = () => {
@@ -261,6 +278,7 @@ export function createSessionRequestModel() {
   return {
     blocked,
     questionRequest,
+    secretRequest,
     elicitationRequest,
     websearch,
     permissionRequest,
