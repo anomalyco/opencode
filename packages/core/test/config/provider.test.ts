@@ -236,8 +236,8 @@ describe("ConfigProviderPlugin.Plugin", () => {
       })
       expect(configured.compatibility).toEqual({ supportsPromptCacheKey: true, requireFinishReason: false })
       // The OpenAI chat package enables the key by default; provider config overrides it on the runtime model.
-      expect((yield* ModelResolver.fromCatalogModel(catalog)).capabilities?.promptCacheKey).toBe(false)
-      expect((yield* ModelResolver.fromCatalogModel(configured)).capabilities?.promptCacheKey).toBe(true)
+      expect((yield* ModelResolver.fromCatalogModel(catalog)).capabilities?.cache).toMatchObject({ affinity: false })
+      expect((yield* ModelResolver.fromCatalogModel(configured)).capabilities?.cache).toMatchObject({ affinity: true })
     }),
   )
 

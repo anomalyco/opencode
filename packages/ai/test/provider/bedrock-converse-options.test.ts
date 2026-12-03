@@ -1,7 +1,6 @@
 import { describe, expect } from "bun:test"
 import { Effect } from "effect"
-import { ai } from "../../src/effect.js"
-import { LLMClient } from "../../src/route.js"
+import { AI, ai } from "../../src/effect.js"
 import { compileRequest } from "../../src/route/client.js"
 import { AmazonBedrock } from "../../src/providers.js"
 import { it } from "../lib/effect.js"
@@ -120,7 +119,7 @@ describe("Bedrock Converse options", () => {
   it.effect("lets http.body override typed options field by field", () =>
     Effect.gen(function* () {
       const sent: string[] = []
-      yield* LLMClient.generate(
+      yield* AI.generate(
         request(
           bedrock("us.anthropic.claude-sonnet-4-6", {
             effort: "low",

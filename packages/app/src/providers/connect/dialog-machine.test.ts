@@ -548,6 +548,48 @@ test("a connection without models closes the dialog", () => {
   expect(replay([goBack(done.state)], done.state).state).toBe(done.state)
 })
 
+test("a sign-in with a preset model selects it and closes instead of opening the models step", () => {
+  const picked = replay([selected("google-ai-plan", true)])
+
+  const submitting = replay(
+    [loaded(picked.state, [key]), { type: "connect.input", event: { type: "entry.submitted", value: "sk-1" } }],
+    picked.state,
+  )
+
+  const refreshing = replay(
+    [
+      result(submitting.state, {
+        type: "submit.succeeded",
+        attempt: connectEffect(submitting.effects, "submit").attempt,
+      }),
+    ],
+    submitting.state,
+  )
+
+  const selection = { providerID: "google-ai-plan", modelID: "gemini-4-hydrogen", variant: "high" }
+
+  const done = replay(
+    [
+      result(
+        refreshing.state,
+        { type: "refresh.succeeded", attempt: connectEffect(refreshing.effects, "refresh").attempt },
+        { pending: false, hasModels: true, signInModel: selection },
+      ),
+    ],
+    refreshing.state,
+  )
+
+  expect(done.effects.slice(-2)).toEqual([{ type: "dialog.close" }, { type: "model.apply", selection }])
+  expect(types(done.effects)).toEqual([
+    "connected.notify",
+    "models.reveal",
+    "toast.connected",
+    "dialog.close",
+    "model.apply",
+  ])
+  expect(replay([{ type: "disposed" }], done.state).state).toMatchObject({ status: "disposed", completed: true })
+})
+
 test("confirming a model closes once and keeps the outcome through disposal", () => {
   const empty = consoleWithoutModels(true)
   const refreshing = replay([{ type: "connect.input", event: { type: "refresh" } }], empty.state)

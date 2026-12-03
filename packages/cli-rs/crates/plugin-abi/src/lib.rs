@@ -1,4 +1,4 @@
-//! The plugin contract and its Rust SDK: what the built-in plugins link against, and the messages the Luau and pipe
+//! The plugin contract and its Rust SDK: what the built-in plugins link against, and the messages the script and pipe
 //! carriers exchange with the host. JSON readers ignore unknown fields. The wire schema is `schema/v2.json`.
 //!
 //! A Rust plugin registers renderers and handlers through [`Setup`]. Renderers receive a [`Read`] and return data for

@@ -100,8 +100,12 @@ export function shouldFlattenExecute(tool: Tool, collapsed: readonly CollapsedEx
   return collapsed.length > 0 && collapsed.length <= FLATTEN_THRESHOLD
 }
 
-/** Flattens an execute part into synthetic timeline tool parts when 1..K collapsed calls are present. */
-export function flattenExecuteParts(tool: Tool, scriptDiffs = true): FlattenedExecuteResult {
+/**
+ * Flattens an execute part into synthetic timeline tool parts when 1..K collapsed calls are present. With
+ * `executeBlock` (`full_codemode`), every script stays one Execute block, so nothing flattens.
+ */
+export function flattenExecuteParts(tool: Tool, scriptDiffs = true, executeBlock = false): FlattenedExecuteResult {
+  if (executeBlock) return { flattened: false, parts: [] }
   const collapsed = collapseExecuteCalls(tool)
 
   if (!shouldFlattenExecute(tool, collapsed)) return { flattened: false, parts: [] }
@@ -160,7 +164,7 @@ export function flattenExecuteParts(tool: Tool, scriptDiffs = true): FlattenedEx
           status: "error",
           input: {},
           error: { type: "ToolExecutionError", message: errorText },
-          metadata: { fromExecute: true, scriptError: true },
+          metadata: { fromExecute: true, sourceCallID: tool.id, scriptError: true },
         },
         time: tool.time,
       },
@@ -198,13 +202,24 @@ export function resolveExecutePart(content: readonly Content[], partID: string):
   )
 }
 
+/** Finds the parent `execute` tool part that emitted a flattened synthetic tool part, if any. */
+export function findSourceExecute(content: readonly Content[], tool: Tool): Tool | undefined {
+  const metadata = currentToolMetadata(tool)
+
+  if (metadata.fromExecute !== true || !Predicate.isString(metadata.sourceCallID)) return undefined
+
+  return content.find(
+    (item): item is Tool => item.type === "tool" && item.name === "execute" && item.id === metadata.sourceCallID,
+  )
+}
+
 /**
  * Compact structural signature for an execute part's flattening state.
  * Changes only when the projected row structure changes (e.g. a new distinct call arrives or status flips),
  * never when a polling loop increments ×N or a > K fan-out loop adds more calls.
  */
-export function executeFlattenedSignature(tool: Tool, scriptDiffs = true): string {
-  const result = flattenExecuteParts(tool, scriptDiffs)
+export function executeFlattenedSignature(tool: Tool, scriptDiffs = true, executeBlock = false): string {
+  const result = flattenExecuteParts(tool, scriptDiffs, executeBlock)
 
   if (!result.flattened) return "script"
 

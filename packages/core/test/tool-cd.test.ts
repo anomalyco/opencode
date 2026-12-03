@@ -313,6 +313,7 @@ describe("CdTool", () => {
         const cd = yield* registerCd
         if (!cd) throw new Error("expected cd tool")
         const corrected = yield* execute(cd, { path: outside.path }, makeContext(sessionID)).pipe(Effect.flip)
+        expect(corrected.message).toBe("Stay inside this repo.")
         expect(toSessionError(corrected)).toEqual({
           type: "permission.rejected",
           message: "Stay inside this repo.",

@@ -304,6 +304,7 @@ export function CodeModeSearchTool(props: ToolProps) {
             )}
           </Show>
           <RepeatBadge count={repeat()} />
+          <Show when={props.action}>{(action) => <span data-slot="basic-tool-action">{action()}</span>}</Show>
         </div>
       }
     >
@@ -326,6 +327,7 @@ export function CodeModeSearchTool(props: ToolProps) {
             )}
           </Show>
           <RepeatBadge count={repeat()} />
+          <Show when={props.action}>{(action) => <span data-slot="basic-tool-action">{action()}</span>}</Show>
         </div>
       )}
     </Show>

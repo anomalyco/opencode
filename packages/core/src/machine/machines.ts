@@ -58,6 +58,14 @@ export class AlreadyPaired extends Schema.TaggedError<AlreadyPaired>()("Machines
   }
 }
 
+export class JoinTooLong extends Schema.TaggedError<JoinTooLong>()("Machines.JoinTooLong", {
+  length: Schema.Int,
+}) {
+  override get message() {
+    return `Join string is ${this.length} characters, exceeding the ${Join.MAX_LENGTH}-character limit.`
+  }
+}
+
 /** One failure for every rejected join, saying nothing about which step rejected it. */
 export class InvalidJoin extends Schema.TaggedError<InvalidJoin>()("Machines.InvalidJoin", {}) {
   override get message() {
@@ -91,6 +99,14 @@ export interface Port {
 
 export type PeerError = NotFound | Machine.PeerFailed | Machine.NotSent | Machine.Unknown
 
+export type UpdateError =
+  | NotFound
+  | Machine.InvalidVersion
+  | Machine.UpdateFailed
+  | Machine.UpdateTimeout
+  | Machine.NotSent
+  | Machine.Unknown
+
 export interface Interface {
   /** Makes the machine known for good, returning its validated ID. Its live state is whatever its next connection reports. */
   readonly add: (name: string) => Effect.Effect<Environment.ID, InvalidName | AlreadyExists>
@@ -104,6 +120,8 @@ export interface Interface {
   readonly get: (id: Environment.ID) => Effect.Effect<Environment.Interface, NotFound>
   /** The home directory in the hello of the machine's connection, failing with `NotSent` while it is offline. */
   readonly home: (id: Environment.ID) => Effect.Effect<string, NotFound | Machine.NotSent>
+  /** Whether file paths on `id` ignore case by default, from its newest hello; `undefined` when unknown or before any hello. */
+  readonly caseInsensitive: (id: Environment.ID) => boolean | undefined
   /**
    * Serves one worker's connection as the machine `id` until it is lost or replaced. `id` is the one the link's handshake
    * proved, never one the worker named.
@@ -117,7 +135,7 @@ export interface Interface {
   readonly invite: (
     id: Environment.ID,
     options: InviteOptions,
-  ) => Effect.Effect<string, NotFound | AlreadyPaired | Identity.InvalidKey>
+  ) => Effect.Effect<string, NotFound | AlreadyPaired | JoinTooLong | Identity.InvalidKey>
   /** Pairs the machine holding the secret's join string with `key` and returns its id. The secret is spent either way. */
   readonly join: (input: {
     readonly secret: Uint8Array
@@ -134,6 +152,14 @@ export interface Interface {
   readonly forward: (from: Port, to: Port) => Effect.Effect<string, PeerError>
   /** Ends a forward. False when there was no such forward. */
   readonly unforward: (id: string) => Effect.Effect<boolean>
+  /**
+   * Asks the machine's worker to update itself to `options.version` (`Machine.WORKER_VERSION` when absent) from its
+   * own update source, and returns its first answer.
+   */
+  readonly update: (
+    id: Environment.ID,
+    options?: Machine.UpdateOptions,
+  ) => Effect.Effect<Machine.UpdateResult, UpdateError>
 }
 
 export class Service extends Context.Service<Service, Interface>()("@opencode/Machines") {}
@@ -141,7 +167,7 @@ export class Service extends Context.Service<Service, Interface>()("@opencode/Ma
 const SECRET_BYTES = 32
 const KEY_BYTES = 32
 /** How long a printed join string stays good. */
-const INVITE_TTL = 5 * 60 * 1000
+export const INVITE_TTL = 5 * 60 * 1000
 /** How long removing a machine waits for the machine that stays to close their link: the removal is already done. */
 const PEER_CLOSE_WAIT = "5 seconds"
 /** Where a pending join string waits in KV, one entry per machine: `machine.invite:<id>`. */
@@ -194,7 +220,12 @@ const layer = Layer.effect(
 
     const status = (id: Environment.ID, current: Machine.Status): Status => {
       if (current._tag === "Connected") {
-        const online = { type: "online", os: current.hello.os, arch: current.hello.arch } as const
+        const online = {
+          type: "online",
+          os: current.hello.os,
+          arch: current.hello.arch,
+          ...(current.hello.version === undefined ? {} : { version: current.hello.version }),
+        } as const
         return current.connection ? { ...online, connection: current.connection } : online
       }
       if (current._tag === "Refused") return { type: "incompatible", reason: current.reason }
@@ -354,6 +385,7 @@ const layer = Layer.effect(
         if (!machine) return yield* new NotFound({ machine: id })
         return (yield* machine.connected).home
       }),
+      caseInsensitive: (id) => instances.get(id)?.caseInsensitive(),
       connect: Effect.fn("Machines.connect")(function* (id, connection) {
         const machine = instances.get(id)
         if (!machine) return yield* new NotFound({ machine: id })
@@ -373,14 +405,16 @@ const layer = Layer.effect(
         const now = yield* Clock.currentTimeMillis
         const secret = randomBytes(SECRET_BYTES)
         const expires = now + INVITE_TTL
+        const join = Join.encode({ v: 1, home, secret, expires, reach: options.reach })
         yield* inviteLocks.withLock(id)(
           Effect.gen(function* () {
             if (!instances.has(id)) return yield* new NotFound({ machine: id })
             if (keys.has(id) && !options.replace) return yield* new AlreadyPaired({ machine: id })
+            if (join.length > Join.MAX_LENGTH) return yield* new JoinTooLong({ length: join.length })
             yield* kv.set(inviteKey(id), { hash: digest(secret), expires, replace: options.replace === true })
           }).pipe(Effect.uninterruptible),
         )
-        return Join.encode({ v: 1, home, secret, expires, reach: options.reach })
+        return join
       }),
       join: Effect.fn("Machines.join")(function* (input) {
         // Only an Ed25519 public key is ever stored as a machine's key. The secret is not spent on a malformed call.
@@ -462,6 +496,11 @@ const layer = Layer.effect(
           { concurrency: "unbounded" },
         )
         return true
+      }),
+      update: Effect.fn("Machines.update")(function* (id, options) {
+        const machine = instances.get(id)
+        if (!machine) return yield* new NotFound({ machine: id })
+        return yield* machine.update(options)
       }),
     })
   }),

@@ -37,6 +37,7 @@ import type { FileSystem } from "@opencode/schema/filesystem"
 import type { Command } from "@opencode/schema/command"
 import type { OpenCodeEvent } from "@opencode/protocol/groups/event"
 import type { Pty } from "@opencode/schema/pty"
+import type { BlobStore } from "@opencode/schema/blob-store"
 import type { Automation } from "@opencode/schema/automation"
 import type { Artifact } from "@opencode/schema/artifact"
 import type { Job } from "@opencode/schema/job"
@@ -2434,6 +2435,60 @@ export type ExperimentalPersistentPtyConnectTokenOperation<E = never> = (
   input: ExperimentalPersistentPtyConnectTokenInput,
 ) => Effect.Effect<ExperimentalPersistentPtyConnectTokenOutput, E>
 
+export type ExperimentalBlobListInput = {
+  readonly sessionID?: Session.ID | undefined
+  readonly limit?: number | undefined
+  readonly cursor?: BlobStore.ListCursor | undefined
+}
+export type ExperimentalBlobListOutput = {
+  readonly data: ReadonlyArray<BlobStore.Info>
+  readonly cursor: {
+    readonly previous?: BlobStore.ListCursor | undefined
+    readonly next?: BlobStore.ListCursor | undefined
+  }
+}
+export type ExperimentalBlobListOperation<E = never> = (
+  input?: ExperimentalBlobListInput,
+) => Effect.Effect<ExperimentalBlobListOutput, E>
+
+export type ExperimentalBlobCreateInput = {
+  readonly name?: string | undefined
+  readonly sessionID?: Session.ID | undefined
+  readonly payload: globalThis.Uint8Array
+}
+export type ExperimentalBlobCreateOutput = BlobStore.Info
+export type ExperimentalBlobCreateOperation<E = never> = (
+  input: ExperimentalBlobCreateInput,
+) => Effect.Effect<ExperimentalBlobCreateOutput, E>
+
+export type ExperimentalBlobGetInput = { readonly blobID: BlobStore.ID }
+export type ExperimentalBlobGetOutput = BlobStore.Info
+export type ExperimentalBlobGetOperation<E = never> = (
+  input: ExperimentalBlobGetInput,
+) => Effect.Effect<ExperimentalBlobGetOutput, E>
+
+export type ExperimentalBlobContentInput = { readonly blobID: BlobStore.ID }
+export type ExperimentalBlobContentOutput = globalThis.Uint8Array
+export type ExperimentalBlobContentOperation<E = never> = (
+  input: ExperimentalBlobContentInput,
+) => Effect.Effect<ExperimentalBlobContentOutput, E>
+
+export type ExperimentalBlobUpdateInput = {
+  readonly blobID: BlobStore.ID
+  readonly name?: string | undefined
+  readonly metadata?: BlobStore.Metadata | undefined
+}
+export type ExperimentalBlobUpdateOutput = BlobStore.Info
+export type ExperimentalBlobUpdateOperation<E = never> = (
+  input: ExperimentalBlobUpdateInput,
+) => Effect.Effect<ExperimentalBlobUpdateOutput, E>
+
+export type ExperimentalBlobRemoveInput = { readonly blobID: BlobStore.ID }
+export type ExperimentalBlobRemoveOutput = void
+export type ExperimentalBlobRemoveOperation<E = never> = (
+  input: ExperimentalBlobRemoveInput,
+) => Effect.Effect<ExperimentalBlobRemoveOutput, E>
+
 export type ExperimentalBrowserTunnelOutput = boolean
 export type ExperimentalBrowserTunnelOperation<E = never> = () => Effect.Effect<ExperimentalBrowserTunnelOutput, E>
 
@@ -2577,6 +2632,7 @@ export type ExperimentalMachineListOutput = ReadonlyArray<{
         readonly type: "online"
         readonly os: string
         readonly arch: string
+        readonly version?: string
         readonly connection?:
           | { readonly type: "websocket" }
           | { readonly type: "iroh"; readonly route?: { readonly path: "direct" | "relayed"; readonly rtt: number } }
@@ -2610,6 +2666,22 @@ export type ExperimentalMachineRemoveOutput = void
 export type ExperimentalMachineRemoveOperation<E = never> = (
   input: ExperimentalMachineRemoveInput,
 ) => Effect.Effect<ExperimentalMachineRemoveOutput, E>
+
+export type ExperimentalMachineUpdateInput = {
+  readonly name: string
+  readonly version?: string | undefined
+  readonly mode?: ("drain" | "force") | undefined
+}
+export type ExperimentalMachineUpdateOutput = {
+  readonly machine: string
+  readonly version: string
+  readonly state: "downloading" | "draining" | "restarting" | "up-to-date"
+  readonly runningProcesses?: number
+  readonly activeForwards?: number
+}
+export type ExperimentalMachineUpdateOperation<E = never> = (
+  input: ExperimentalMachineUpdateInput,
+) => Effect.Effect<ExperimentalMachineUpdateOutput, E>
 
 export type ExperimentalPushGetOutput = Push.Info
 export type ExperimentalPushGetOperation<E = never> = () => Effect.Effect<ExperimentalPushGetOutput, E>
@@ -2757,6 +2829,14 @@ export interface ExperimentalApi<E = never> {
     readonly remove: ExperimentalPersistentPtyRemoveOperation<E>
     readonly connectToken: ExperimentalPersistentPtyConnectTokenOperation<E>
   }
+  readonly blob: {
+    readonly list: ExperimentalBlobListOperation<E>
+    readonly create: ExperimentalBlobCreateOperation<E>
+    readonly get: ExperimentalBlobGetOperation<E>
+    readonly content: ExperimentalBlobContentOperation<E>
+    readonly update: ExperimentalBlobUpdateOperation<E>
+    readonly remove: ExperimentalBlobRemoveOperation<E>
+  }
   readonly browser: { readonly tunnel: ExperimentalBrowserTunnelOperation<E> }
   readonly automation: {
     readonly create: ExperimentalAutomationCreateOperation<E>
@@ -2779,6 +2859,7 @@ export interface ExperimentalApi<E = never> {
     readonly list: ExperimentalMachineListOperation<E>
     readonly add: ExperimentalMachineAddOperation<E>
     readonly remove: ExperimentalMachineRemoveOperation<E>
+    readonly update: ExperimentalMachineUpdateOperation<E>
   }
   readonly push: {
     readonly get: ExperimentalPushGetOperation<E>
@@ -3068,10 +3149,13 @@ export interface ConfigApi<E = never> {
   readonly update: ExperimentalConfigUpdateOperation<E>
 }
 
-export type ExperimentalConfigUpdateInput = { readonly shell: string | null }
+export type ExperimentalConfigUpdateInput = {
+  readonly shell?: string | null | undefined
+  readonly agents?: { readonly title?: { readonly model?: string | null | undefined } | undefined } | undefined
+}
 export type ExperimentalConfigUpdateOutput = void
 export type ExperimentalConfigUpdateOperation<E = never> = (
-  input: ExperimentalConfigUpdateInput,
+  input?: ExperimentalConfigUpdateInput,
 ) => Effect.Effect<ExperimentalConfigUpdateOutput, E>
 
 export interface ExperimentalConfigApi<E = never> {

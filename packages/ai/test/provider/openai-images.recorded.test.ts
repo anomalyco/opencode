@@ -77,11 +77,11 @@ describe("OpenAI Images recorded", () => {
       )
 
       expect(events.map((event) => event.type)).toEqual(["image-partial", "image", "finish"])
-      const image = events.find(ImageEvent.is.image)
+      const image = events.find((event) => event.type === "image")
       expect(image?.image.mediaType).toBe("image/jpeg")
       expect(image?.image.info).toEqual({ format: "jpeg", width: 1024, height: 1024 })
       expect(dimensions(yield* image!.image.bytes())).toEqual({ width: 1024, height: 1024 })
-      const finish = events.find(ImageEvent.is.finish)
+      const finish = events.find((event) => event.type === "finish")
       expect(finish?.usage).toMatchObject({ type: "tokens" })
       expect(finish?.providerMetadata).toEqual({
         openai: { outputFormat: "jpeg", size: "1024x1024", quality: "low", background: "opaque" },

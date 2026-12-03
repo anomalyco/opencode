@@ -19,6 +19,16 @@ export function parseSessionMention(text: string): SessionMention | undefined {
   return match?.text === text ? { id: match.id } : undefined
 }
 
+/** Parses a direct session ID query (raw `ses_...` or `@session:ses_...`) for lookup inputs. */
+export function parseSessionID(text: string): string | undefined {
+  const trimmed = text.trim()
+  if (!trimmed) return undefined
+  const mention = parseSessionMention(trimmed)
+  if (mention) return mention.id
+  if (trimmed.length > 20 && trimmed.startsWith("ses_") && !/\s/.test(trimmed)) return trimmed
+  return undefined
+}
+
 export function serializeSessionMention(mention: SessionMention) {
   return `@session:${mention.id}`
 }

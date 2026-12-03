@@ -93,6 +93,7 @@ export const fromConnection = Effect.fn("WorkerClient.fromConnection")(function*
   yield* Effect.forkScoped(machine.connect(connection), { startImmediately: true })
   return {
     spawner: machine.environment.spawner,
+    ...(machine.environment.spawnToFile ? { spawnToFile: machine.environment.spawnToFile } : {}),
     overrides: machine.environment.files,
     // The machine this connection's hello describes. Home follows the machine's newest connection, failing offline.
     options: { ...Machine.rules(connection.hello), home: machine.environment.home },

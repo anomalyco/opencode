@@ -303,6 +303,51 @@ fn turning_on_autoaccept_answers_and_hides_the_shown_request() {
 }
 
 #[test]
+fn autoaccept_prompts_for_required_requests_and_approves_ordinary_ones() {
+    let ordinary = support::merge(
+        request("per_1", "ses_root", "shell", &["ls"], &[]),
+        json!({ "source": { "type": "tool", "messageID": "msg_1", "id": "call_1" } }),
+    );
+    let required = support::merge(
+        request("per_2", "ses_root", "shell", &["git push"], &[]),
+        json!({
+            "metadata": { "required": true },
+            "source": { "type": "tool", "messageID": "msg_1", "id": "call_2" },
+        }),
+    );
+    let harness = mount(Fixture { root: vec![ordinary, required], ..Fixture::default() }, Permissions::Autoaccept);
+    assert_eq!(harness.replies(1), [reply("per_1", "ses_root", json!({ "decision": "once" }))]);
+    let screen = harness.wait_for("Permission required");
+    assert!(screen.contains("- git push"), "{screen}");
+    let session = opencode_api::generated::SessionID("ses_root".into());
+    harness.tui.data.read(|state| {
+        assert!(!opencode_tui::routes::session::permission::tool_pending(&harness.tui, state, &session, "call_1"));
+        assert!(opencode_tui::routes::session::permission::tool_pending(&harness.tui, state, &session, "call_2"));
+    });
+    harness.app.press("enter");
+    assert_eq!(harness.replies(1), [reply("per_2", "ses_root", json!({ "decision": "once" }))]);
+}
+
+#[test]
+fn turning_on_autoaccept_keeps_a_required_request_shown() {
+    let required = support::merge(
+        request("per_1", "ses_root", "shell", &["git push"], &[]),
+        json!({ "metadata": { "required": true } }),
+    );
+    let ordinary = request("per_2", "ses_root", "shell", &["ls"], &[]);
+    let harness = mount(Fixture { root: vec![required, ordinary], ..Fixture::default() }, Permissions::Prompt);
+    let screen = harness.wait_for("Permission required");
+    assert!(screen.contains("- git push"), "{screen}");
+    opencode_tui::dialogs::settings::update(&harness.tui, |draft| {
+        opencode_tui::dialogs::settings::set_path(draft, &["session", "permissions"], json!("autoaccept"))
+    });
+    assert_eq!(harness.replies(1), [reply("per_2", "ses_root", json!({ "decision": "once" }))]);
+    let screen = harness.wait_for("- git push");
+    assert!(screen.contains("Permission required"), "{screen}");
+    assert!(harness.sent.lock().unwrap().is_empty());
+}
+
+#[test]
 fn presentation_matches_the_typescript_rules() {
     let path = |value: &str| value.replace("/project/", "");
     let show = |action: &str, resources: &[&str], input: Value, metadata: Value| {
