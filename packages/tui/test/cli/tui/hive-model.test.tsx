@@ -30,6 +30,16 @@ test("a hive agent whose model is not in the catalog yet waits for it instead of
   expect(setup.local.model.current()).toEqual({ providerID: "acp-claude", modelID: "opus" })
 })
 
+test("a hive agent with no route does not fall back to another model", async () => {
+  await using setup = await renderLocal({
+    agents: [{ ...agent("hive/hivemind/main"), name: "main" }],
+    fetch: (url) => (url.pathname === "/api/model" ? json({ location: { directory }, data: [model("first")] }) : undefined),
+  })
+
+  expect(setup.local.model.current()).toBeUndefined()
+  expect(setup.toast.currentToast?.message).toBe("main has no route — open /hive to choose a stack or model")
+})
+
 async function waitFor(ready: () => boolean) {
   const started = Date.now()
   while (!ready()) {

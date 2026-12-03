@@ -273,6 +273,15 @@ export function make(options: Options = {}): Interface {
   return {
     run: (request, signal) => {
       const key = request.sessionID === undefined ? undefined : `${request.target.id}:${request.sessionID}`
+      // A session that moved to another harness ran turns this one never saw. Forget its other harness sessions so a
+      // later switch back starts fresh and receives the carry-over instead of resuming stale history.
+      if (key !== undefined)
+        entries.forEach((other) => {
+          if (other.sessionID !== request.sessionID || other.key === key) return
+          stop(other)
+          entries.delete(other.key)
+          known.delete(other.key)
+        })
       const existing = key === undefined ? undefined : entries.get(key)
       const entry: Entry = existing ?? {
         key: key ?? crypto.randomUUID(),

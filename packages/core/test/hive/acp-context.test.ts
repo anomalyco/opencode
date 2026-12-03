@@ -112,6 +112,22 @@ describe("ACP context and lockdown", () => {
     ]
     expect((await open({ target, permissions: allowed })).report.meta?.claudeCode?.options?.disallowedTools).toEqual(["Task"])
     expect(AcpPermission.disallowedTools([])).toEqual(["Task"])
+    expect(AcpPermission.disallowedTools([{ action: "read", resource: "*", effect: "deny" }])).toEqual([
+      "Read",
+      "Glob",
+      "Grep",
+      "LS",
+      "NotebookRead",
+      "Task",
+    ])
+  })
+
+  test("switching back to a harness after running on another starts fresh with the carry-over", async () => {
+    const { run } = await setup()
+    await run()
+    await run({ target: { id: "gemini", command: bun, args: [agent] } })
+    // The first harness never saw the turns that ran on the second one, so it must not resume its old session.
+    expect((await run({ carryover: "HISTORY" })).report.blocks).toEqual(["SYS", "HISTORY", "hello"])
   })
 })
 

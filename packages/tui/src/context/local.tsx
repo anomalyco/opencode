@@ -255,7 +255,8 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
       // instead of running on another model.
       const pendingHiveModel = createMemo(() => {
         const a = agent.current()
-        if (!a?.id.startsWith("hive/") || !a.model) return
+        if (!a?.id.startsWith("hive/")) return
+        if (!a.model) return `${a.name} has no route — open /hive to choose a stack or model`
         if (isModelValid({ providerID: a.model.providerID, modelID: a.model.id })) return
         return `${a.name}: model ${a.model.providerID}/${a.model.id} is not available yet`
       })

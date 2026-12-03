@@ -66,6 +66,7 @@ export function disallowedTools(rules: Ruleset): string[] {
   const policy = PermissionPolicy.fromRules(rules)
   const denied = (action: string) => PermissionPolicy.isActionDenied(policy, action)
   return [
+    ...(denied("read") ? ["Read", "Glob", "Grep", "LS", "NotebookRead"] : []),
     ...(denied("edit") ? ["Edit", "Write", "MultiEdit", "NotebookEdit"] : []),
     ...(denied("shell") ? ["Bash"] : []),
     ...(denied("webfetch") ? ["WebFetch", "WebSearch"] : []),
