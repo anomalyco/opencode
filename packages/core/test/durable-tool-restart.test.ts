@@ -28,6 +28,7 @@ import { durable } from "@opencode/schema/tool"
 import { Environment } from "@opencode/core/environment/index"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { Global } from "@opencode/util/global"
+import { Job } from "@opencode/core/job"
 import { fakeDaemon } from "./fixture/persistent-pty-daemon"
 import { recordingEnvironmentLayer } from "./fixture/environment"
 import { tempGlobalLayer } from "./fixture/global"
@@ -81,6 +82,7 @@ const world = Effect.gen(function* () {
           PersistentPty.node,
           Shell.daemonNode,
           Session.node,
+          Job.node,
           LocationServiceMap.node,
           SessionRestart.node,
         ]),
@@ -98,7 +100,22 @@ const world = Effect.gen(function* () {
       ),
       scope,
     )
-  return { llm: Context.get(llm, TestLLM.Test), project, server }
+  // Boots a server with the fake tools registered for the project's Location.
+  const boot = Effect.fnUntraced(function* (
+    tool: ReturnType<typeof fake>,
+    location: Session.Info["location"],
+    gate: Deferred.Deferred<void>,
+    caller = false,
+  ) {
+    const scope = yield* Scope.make()
+    const app = yield* server(scope)
+    const services = Context.get(app, LocationServiceMap.Service).get(location)
+    yield* Plugin.Service.use((plugins) => plugins.awaitActivation).pipe(Effect.provide(services))
+    yield* tool.register(services, scope, gate)
+    if (caller) yield* registerCaller(services, scope)
+    return { scope, app }
+  })
+  return { llm: Context.get(llm, TestLLM.Test), project, server, boot }
 })
 
 // A durable tool whose work outlives the process: `start` saves a token, and `wait` in any process settles on it.
@@ -136,6 +153,20 @@ const fake = () => {
       ).pipe(Effect.provide(services), Scope.provide(scope)),
   }
 }
+
+// A plain tool that runs fake_durable as a nested call and waits on it.
+const registerCaller = (services: ReturnType<LocationServiceMap.Interface["get"]>, scope: Scope.Scope) =>
+  Tool.Service.use((tools) =>
+    tools.transform((editor) =>
+      editor.add({
+        name: "fake_caller",
+        description: "Calls fake_durable.",
+        input: Schema.Struct({}),
+        options: { codemode: false },
+        execute: (_input, context) => context.tool.call("fake_durable", {}).pipe(Effect.as({ content: "called" })),
+      }),
+    ),
+  ).pipe(Effect.provide(services), Scope.provide(scope))
 
 const toolParts = (sessions: Session.Interface, sessionID: Session.ID) =>
   sessions
@@ -223,6 +254,154 @@ describe("durable tool calls across a graceful restart", () => {
       })
       yield* until(() => turns >= 3)
       yield* resumed.wait(session.id)
+      expect(tool.cancels).toEqual([])
+    }),
+  )
+
+  const create = (sessions: Session.Interface, project: string) =>
+    sessions.create({
+      location: { directory: AbsolutePath.make(project) },
+      agent: Agent.ID.make("build"),
+      model: Model.Ref.make({ id: Model.ID.make("restart"), providerID: Provider.ID.make("test") }),
+    })
+
+  const durableNotices = (sessions: Session.Interface, sessionID: Session.ID) =>
+    Effect.map(sessions.context(sessionID), (messages) =>
+      messages.filter((message) => message.type === "synthetic" && message.metadata?.source === "durable"),
+    )
+
+  it.live("cancels a nested durable call a handoff interrupts instead of saving it", () =>
+    Effect.gen(function* () {
+      const { llm, project, boot } = yield* world
+      const tool = fake()
+      let turns = 0
+      yield* llm.serve((request) =>
+        request.tools.some((item) => item.name === "fake_caller") && turns++ === 0
+          ? TestLLM.toolCall("call-caller", "fake_caller", {})
+          : TestLLM.text("Done", "done"),
+      )
+      const location = { directory: AbsolutePath.make(project) }
+      const one = yield* boot(tool, location, yield* Deferred.make<void>(), true)
+      const sessions = Context.get(one.app, Session.Service)
+      const session = yield* create(sessions, project)
+      yield* sessions.prompt({ sessionID: session.id, text: "run it" })
+      yield* until(() => tool.waits.length === 1)
+      const parts = yield* toolParts(sessions, session.id)
+      expect(parts).toMatchObject([{ id: "call-caller", state: { status: "running" } }])
+      expect(parts[0]?.state).not.toHaveProperty("data")
+
+      expect(yield* Context.get(one.app, PersistentPty.Service).handoff()).not.toBeNull()
+      yield* Scope.close(one.scope, Exit.void)
+      expect(tool.cancels).toEqual([{ token: "work-1" }])
+    }),
+  )
+
+  it.live("waits on a taken-over call again after a second restart without a second notice", () =>
+    Effect.gen(function* () {
+      const { llm, project, boot } = yield* world
+      const tool = fake()
+      let turns = 0
+      yield* llm.serve((request) =>
+        request.tools.some((item) => item.name === "fake_durable") && turns++ === 0
+          ? TestLLM.toolCall("call-durable", "fake_durable", {})
+          : TestLLM.text("Done", "done"),
+      )
+      const location = { directory: AbsolutePath.make(project) }
+      const one = yield* boot(tool, location, yield* Deferred.make<void>())
+      const first = Context.get(one.app, Session.Service)
+      const session = yield* create(first, project)
+      yield* first.prompt({ sessionID: session.id, text: "run it" })
+      yield* until(() => tool.waits.length === 1)
+      expect(yield* Context.get(one.app, PersistentPty.Service).handoff()).not.toBeNull()
+      yield* Scope.close(one.scope, Exit.void)
+
+      const two = yield* boot(tool, location, yield* Deferred.make<void>())
+      yield* Context.get(two.app, SessionRestart.Service).resumeSuspendedSessions
+      yield* until(() => tool.waits.length === 2)
+      yield* until(() => turns >= 2)
+      yield* Context.get(two.app, Session.Service).wait(session.id)
+      expect(yield* Context.get(two.app, PersistentPty.Service).handoff()).not.toBeNull()
+      yield* Scope.close(two.scope, Exit.void)
+      expect(tool.cancels).toEqual([])
+
+      const gate = yield* Deferred.make<void>()
+      const three = yield* boot(tool, location, gate)
+      yield* Effect.addFinalizer(() => Scope.close(three.scope, Exit.void))
+      const third = Context.get(three.app, Session.Service)
+      yield* Context.get(three.app, SessionRestart.Service).resumeSuspendedSessions
+      yield* until(() => tool.waits.length === 3)
+      expect(tool.waits[2]).toEqual({ token: "work-1" })
+      expect(tool.starts).toEqual(["work-1"])
+      const moved = (yield* toolParts(third, session.id)).filter((part) => part.state.status === "completed")
+      expect(moved).toHaveLength(1)
+      yield* Deferred.succeed(gate, undefined)
+      while ((yield* durableNotices(third, session.id)).length === 0) yield* Effect.sleep(5)
+      yield* until(() => turns >= 3)
+      yield* third.wait(session.id)
+      expect(yield* durableNotices(third, session.id)).toHaveLength(1)
+      expect(tool.cancels).toEqual([])
+    }),
+  )
+
+  it.live("recovers a takeover whose job started before the server crashed", () =>
+    Effect.gen(function* () {
+      const { llm, project, boot } = yield* world
+      const tool = fake()
+      let turns = 0
+      yield* llm.serve((request) =>
+        request.tools.some((item) => item.name === "fake_durable") && turns++ === 0
+          ? TestLLM.toolCall("call-durable", "fake_durable", {})
+          : TestLLM.text("Done", "done"),
+      )
+      const location = { directory: AbsolutePath.make(project) }
+      const one = yield* boot(tool, location, yield* Deferred.make<void>())
+      const first = Context.get(one.app, Session.Service)
+      const session = yield* create(first, project)
+      yield* first.prompt({ sessionID: session.id, text: "run it" })
+      yield* until(() => tool.waits.length === 1)
+      const assistantMessageID = (yield* first.context(session.id)).find((message) => message.type === "assistant")!.id
+      // What a takeover leaves when the server dies right after starting its job: the job row, and the part running.
+      yield* Context.get(one.app, Job.Service).start({
+        id: "call-durable",
+        type: "durable",
+        title: "fake_durable",
+        recovery: {
+          kind: "durable",
+          sessionID: session.id,
+          assistantMessageID,
+          callID: "call-durable",
+          name: "fake_durable",
+          data: { token: "work-1" },
+        },
+        background: true,
+        run: Effect.never,
+      })
+      expect(yield* Context.get(one.app, PersistentPty.Service).handoff()).not.toBeNull()
+      yield* Scope.close(one.scope, Exit.void)
+
+      const gate = yield* Deferred.make<void>()
+      const two = yield* boot(tool, location, gate)
+      yield* Effect.addFinalizer(() => Scope.close(two.scope, Exit.void))
+      const second = Context.get(two.app, Session.Service)
+      yield* Context.get(two.app, SessionRestart.Service).resumeSuspendedSessions
+      yield* until(() => tool.waits.length === 2)
+      expect(yield* toolParts(second, session.id)).toMatchObject([
+        {
+          id: "call-durable",
+          state: {
+            status: "completed",
+            content: [{ type: "text", text: expect.stringContaining("moved to the background") }],
+          },
+        },
+      ])
+      yield* until(() => turns >= 2)
+      yield* second.wait(session.id)
+      yield* Deferred.succeed(gate, undefined)
+      while ((yield* durableNotices(second, session.id)).length === 0) yield* Effect.sleep(5)
+      yield* until(() => turns >= 3)
+      yield* second.wait(session.id)
+      expect(yield* durableNotices(second, session.id)).toHaveLength(1)
+      expect(tool.waits).toHaveLength(2)
       expect(tool.cancels).toEqual([])
     }),
   )
