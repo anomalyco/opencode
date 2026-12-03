@@ -80,7 +80,11 @@ import { useToast } from "../../ui/toast"
 import stripAnsi from "strip-ansi"
 import { usePromptRef } from "../../context/prompt"
 import { usePromptRestore } from "../../prompt/restore"
-import { appendToSessionPrompt } from "../../component/prompt/draft-stash"
+import {
+  appendRevertedPrompt,
+  appendToSessionPrompt,
+  takeBackRevertedPrompts,
+} from "../../component/prompt/draft-stash"
 import type { ProjectedPrompt } from "../../prompt/codec"
 import { deduplicateVisibleImages } from "../../prompt/attachment"
 import { useEpilogue } from "../../context/epilogue"
@@ -1272,7 +1276,7 @@ export function Session(props: {
               await client.api.session.interrupt({ sessionID })
               await client.api.experimental.session.wait({ sessionID })
               await client.api.session.revert.stage({ sessionID, messageID: message.id })
-              appendToSessionPrompt(sessionID, restored, renderer.widthMethod)
+              appendRevertedPrompt(sessionID, restored, renderer.widthMethod)
             })()
         void undo.catch((error) => toast.show({ message: errorMessage(error), variant: "error", duration: 5000 }))
         dialog.clear()
@@ -1291,6 +1295,7 @@ export function Session(props: {
             (error) => error,
           )
           if (error) toast.show({ message: errorMessage(error), variant: "error", duration: 5000 })
+          else takeBackRevertedPrompts(route.sessionID, renderer.widthMethod)
           dialog.clear()
         })()
       },
@@ -2460,6 +2465,7 @@ function RevertMessage(props: {
             (error) => error,
           )
           if (error) toast.show({ message: errorMessage(error), variant: "error", duration: 5000 })
+          else takeBackRevertedPrompts(route.sessionID, renderer.widthMethod)
         })()
       }}
       flexShrink={0}

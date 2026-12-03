@@ -31,7 +31,7 @@ import { expandPromptInputPastedText, realignPromptInputMentions } from "../../p
 import { parseSlashHead } from "../../prompt/parse"
 import { createStore, produce, unwrap } from "solid-js/store"
 import { emptyPrompt, usePromptHistory, type ChipData, type PromptInfo, type PromptPartRef } from "../../prompt/history"
-import { appendToSessionPrompt, registerComposer, saveDraft, takeDraft } from "./draft-stash"
+import { appendToSessionPrompt, forgetRevertedPrompts, registerComposer, saveDraft, takeDraft } from "./draft-stash"
 import { usePromptRestore } from "../../prompt/restore"
 import { Skill } from "@opencode/schema/skill"
 import { computePromptTraits } from "../../prompt/traits"
@@ -1402,6 +1402,7 @@ export function Prompt(props: PromptProps) {
         !(await attempt("Failed to commit revert", () => client.api.session.revert.commit({ sessionID: target })))
       )
         return false
+      forgetRevertedPrompts(target)
       if (pendingEditorSelection) {
         // Keep editor context hidden while admitting it before the corresponding user prompt.
         const send = () =>

@@ -1,5 +1,11 @@
 import { describe, expect, test } from "bun:test"
-import { saveDraft, takeDraft } from "../../src/component/prompt/draft-stash"
+import {
+  appendRevertedPrompt,
+  registerComposer,
+  saveDraft,
+  takeBackRevertedPrompts,
+  takeDraft,
+} from "../../src/component/prompt/draft-stash"
 import { emptyPrompt } from "../../src/prompt/history"
 
 // The Prompt component stashes an unsent draft in onCleanup and takes it back
@@ -38,5 +44,50 @@ describe("prompt draft stash", () => {
     const second = draft("second")
     saveDraft("ses_a", second)
     expect(takeDraft("ses_a")).toBe(second)
+  })
+})
+
+describe("reverted prompts", () => {
+  const composer = (text: string) => {
+    const ref = {
+      focused: true,
+      current: { ...emptyPrompt(), text },
+      mode: "normal" as const,
+      setMode: () => {},
+      set: (prompt: ReturnType<typeof emptyPrompt>) => {
+        ref.current = prompt
+      },
+      reset: () => {},
+      blur: () => {},
+      focus: () => {},
+      submit: () => {},
+    }
+    return ref
+  }
+
+  test("a redo takes back the prompt an undo restored and keeps what was typed after it", () => {
+    const ref = composer("")
+    const unregister = registerComposer("ses_redo", ref)
+    appendRevertedPrompt("ses_redo", { ...emptyPrompt(), text: "alpha" }, "wcwidth")
+    expect(ref.current.text).toBe("alpha")
+    ref.set({ ...ref.current, text: ref.current.text + "bravo" })
+    takeBackRevertedPrompts("ses_redo", "wcwidth")
+    expect(ref.current.text).toBe("bravo")
+    unregister()
+  })
+
+  test("a redo keeps text typed before the undo and leaves an edited prompt alone", () => {
+    const ref = composer("draft")
+    const unregister = registerComposer("ses_redo_kept", ref)
+    appendRevertedPrompt("ses_redo_kept", { ...emptyPrompt(), text: "alpha" }, "wcwidth")
+    expect(ref.current.text).toBe("draft\n\nalpha")
+    takeBackRevertedPrompts("ses_redo_kept", "wcwidth")
+    expect(ref.current.text).toBe("draft")
+
+    appendRevertedPrompt("ses_redo_kept", { ...emptyPrompt(), text: "alpha" }, "wcwidth")
+    ref.set({ ...ref.current, text: "draft\n\nalpine" })
+    takeBackRevertedPrompts("ses_redo_kept", "wcwidth")
+    expect(ref.current.text).toBe("draft\n\nalpine")
+    unregister()
   })
 })

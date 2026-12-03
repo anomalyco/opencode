@@ -8,7 +8,7 @@ import { useClient } from "../../context/client"
 import { errorMessage } from "../../util/error"
 import { DialogFork } from "./dialog-fork"
 import { usePromptRestore } from "../../prompt/restore"
-import { appendToSessionPrompt } from "../../component/prompt/draft-stash"
+import { appendRevertedPrompt } from "../../component/prompt/draft-stash"
 
 export function DialogMessage(props: { messageID: string; sessionID: string }) {
   const data = useData()
@@ -42,7 +42,7 @@ export function DialogMessage(props: { messageID: string; sessionID: string }) {
             void (async () => {
               const restored = value?.type === "user" ? await restorePrompt(value) : undefined
               await client.api.session.revert.stage({ sessionID, messageID })
-              if (restored) appendToSessionPrompt(sessionID, restored, renderer.widthMethod)
+              if (restored) appendRevertedPrompt(sessionID, restored, renderer.widthMethod)
             })().catch((error) => toast.show({ message: errorMessage(error), variant: "error", duration: 5000 }))
             dialog.clear()
           },
