@@ -346,6 +346,18 @@ const runningShell = (command: string) =>
     Effect.map((info) => info!),
   )
 
+// Completes more unretained shells than the exited cap keeps, so any shell no longer retained is evicted.
+const runQuietShells = (shell: Shell.Interface) =>
+  Effect.forEach(
+    Array.from({ length: 26 }),
+    () =>
+      Effect.gen(function* () {
+        const info = yield* shell.create({ command: isWindows ? "[Console]::Out.Write('x')" : "printf x", timeout: 0 })
+        yield* shell.wait(info.id)
+      }),
+    { concurrency: 4, discard: true },
+  )
+
 // The shell's own durable Code Mode spec over a fresh runtime, so a test holds the program and suspends it itself.
 const durableShell = (
   info: Info,
@@ -1299,6 +1311,52 @@ describe("ShellTool", () => {
     }),
   )
 
+  codeModeIt.live("keeps a suspended Code Mode shell's result past the exited cap until the resume reads it", () =>
+    withTempDir((tmp) => {
+      reset()
+      return withSession(tmp.path, (registry) =>
+        Effect.gen(function* () {
+          const info = (yield* registry.list()).find((tool) => tool.id === "shell")!
+          const context: Context = {
+            sessionID,
+            ...toolIdentity,
+            id: CallID.make("call-durable-shell-retained"),
+            progress: () => Effect.void,
+            tool: noToolCalls,
+          }
+          const counters = { starts: 0, cancels: 0, started: yield* Deferred.make<string>() }
+          const tool = durableShell(info, context, counters)
+          const runtime = () => CodeMode.make({ tools: { shell: tool } })
+          const gate = path.join(tmp.path, "gate")
+          const command = isWindows
+            ? `while (!(Test-Path ${JSON.stringify(gate)})) { Start-Sleep -Milliseconds 20 }; [Console]::Out.Write('kept')`
+            : `while [ ! -f ${JSON.stringify(gate)} ]; do sleep 0.02; done; printf kept`
+          const program = runtime().program(`return await tools.shell(${JSON.stringify({ command })})`, undefined, {
+            runId: "durable-shell-retained",
+          })
+          const run = yield* Effect.forkScoped(program.run())
+          const shellID = ID.make(yield* Deferred.await(counters.started))
+          const suspended = yield* program.suspend()
+          if (suspended.ok !== "suspended") throw new Error("the run was not suspended")
+          expect(yield* Fiber.join(run)).toEqual(suspended)
+
+          const shell = yield* Shell.Service
+          const jobs = yield* Job.Service
+          yield* Effect.promise(() => Bun.write(gate, ""))
+          expect((yield* shell.wait(shellID)).status).toBe("exited")
+          // The job read the result while the call was suspended; that must not let newer completions evict it.
+          yield* jobs.wait({ id: shellID })
+          yield* runQuietShells(shell)
+          const outcome = yield* runtime().resume(CodeMode.toBytes(suspended.state)).run()
+          expect(outcome).toMatchObject({ ok: true, value: { exitCode: 0, output: "kept" } })
+          // The resumed call read it, so now it is evictable.
+          yield* runQuietShells(shell)
+          expect(yield* shell.get(shellID).pipe(Effect.flip)).toBeInstanceOf(Shell.NotFoundError)
+        }),
+      )
+    }),
+  )
+
   codeModeIt.live("cancels and kills a durable Code Mode shell on a real interrupt", () =>
     withTempDir((tmp) => {
       reset()
@@ -2173,6 +2231,58 @@ describe("ShellTool", () => {
           // Cancelling stops the command and keeps it, output file included.
           expect((yield* shell.wait(id)).status).toBe("killed")
           expect(yield* shell.list()).toEqual([])
+        }),
+      )
+    }),
+  )
+
+  it.live("releases a foreground call's shell once the call reads its result", () =>
+    withTempDir((tmp) => {
+      reset()
+      return withSession(tmp.path, (registry) =>
+        Effect.gen(function* () {
+          const shell = yield* Shell.Service
+          const updates: Metadata[] = []
+          yield* executeTool(registry, {
+            ...call({ command: isWindows ? "[Console]::Out.Write('x')" : "printf x" }, "call-foreground-release"),
+            progress: (update) => Effect.sync(() => updates.push(update)),
+          })
+          const id = ID.make(String(updates[0]?.shellID))
+          yield* runQuietShells(shell)
+          expect(yield* shell.get(id).pipe(Effect.flip)).toBeInstanceOf(Shell.NotFoundError)
+        }),
+      )
+    }),
+  )
+
+  it.live("releases a background call's shell once its notice is sent", () =>
+    withTempDir((tmp) => {
+      reset()
+      return withSession(tmp.path, (registry) =>
+        Effect.gen(function* () {
+          const bus = yield* Bus.Service
+          const shell = yield* Shell.Service
+          const admitted = yield* bus.subscribe(SessionEvent.InboxEnqueued).pipe(
+            Stream.filter((event) => event.data.sessionID === sessionID && event.data.item.type === "synthetic"),
+            Stream.runHead,
+            Effect.forkScoped({ startImmediately: true }),
+          )
+          const result = yield* executeTool(
+            registry,
+            call(
+              { command: isWindows ? "[Console]::Out.Write('x')" : "printf x", background: true },
+              "call-background-release",
+            ),
+          )
+          const id = ID.make(String(result.metadata?.shellID))
+          expect((yield* Fiber.join(admitted))._tag).toBe("Some")
+          // The release follows the notice, so a later batch of completions may be the one that evicts it.
+          yield* runQuietShells(shell).pipe(
+            Effect.andThen(shell.get(id)),
+            Effect.flip,
+            Effect.retry({ times: 20 }),
+            Effect.flatMap((error) => (error instanceof Shell.NotFoundError ? Effect.void : Effect.fail(error))),
+          )
         }),
       )
     }),

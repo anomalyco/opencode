@@ -185,6 +185,7 @@ const notify = Effect.fnUntraced(function* (
     readonly settled: Deferred.Deferred<Output>
     readonly worker?: boolean
     readonly isClosed?: () => Effect.Effect<boolean>
+    readonly release: Effect.Effect<void>
   },
 ) {
   const info = (yield* jobs.wait({ id: input.id })).info
@@ -197,7 +198,7 @@ const notify = Effect.fnUntraced(function* (
     (input.isClosed !== undefined && (yield* input.isClosed()))
   ) {
     if (info.notificationID) yield* jobs.completeBackground(info.notificationID)
-    return
+    return yield* input.release
   }
   const output = info.status === "completed" ? yield* Deferred.await(input.settled) : undefined
   const text = output ? (info.output ?? "") : info.status === "error" ? (info.error ?? "Command failed") : "Cancelled"
@@ -219,14 +220,14 @@ const notify = Effect.fnUntraced(function* (
     })
     .pipe(Effect.catchTag("Session.NotFoundError", () => Effect.void))
   if (info.notificationID) yield* jobs.completeBackground(info.notificationID)
+  // The session has the result, so the shell no longer needs to outlive the exited cap.
+  yield* input.release
 })
 
 // Waits for the command to end and reads what it printed.
 const finished = Effect.fnUntraced(function* (shell: Shell.Interface, info: ShellSchema.Info) {
   const result = yield* shell.result(info)
   if (!result.capture) return yield* new Shell.NotFoundError({ id: info.id })
-  // The call has read the final output, so the shell no longer needs to outlive the exited cap.
-  yield* shell.release(info.id).pipe(Effect.ignore)
   const completed = result.info.time.completed ?? (yield* Clock.currentTimeMillis)
   return {
     ...ShellResult.output(result),
@@ -317,6 +318,7 @@ export const reattach = Effect.fnUntraced(function* (input: {
 }) {
   const { job, settled } = yield* startJob(input.jobs, input.shell, { ...input, background: true })
   const notifying = notify(input.sessions, input.jobs, {
+    release: input.shell.release(input.info.id).pipe(Effect.ignore),
     sessionID: input.sessionID,
     id: job.id,
     shellID: input.info.id,
@@ -406,12 +408,13 @@ export const Plugin = {
     const notifyWhenDone = (
       sessionID: SessionSchema.ID,
       id: string,
-      shellID: string,
+      shellID: ShellSchema.ID,
       command: string,
       settled: Deferred.Deferred<Output>,
     ) =>
       shell.watch(
         notify(sessions, jobs, {
+          release: shell.release(shellID).pipe(Effect.ignore),
           sessionID,
           id,
           shellID,
@@ -633,6 +636,7 @@ export const Plugin = {
           const { info, stopped, started } = entry
           if (started === undefined) {
             const output = yield* restore(finished(shell, info))
+            yield* shell.release(info.id).pipe(Effect.ignore)
             if (output.timeout)
               return yield* new ToolFailure({ message: resultMessages(output, finalTimeout.value).join("\n\n") })
             return output
@@ -681,6 +685,8 @@ export const Plugin = {
             yield* notifyWhenDone(context.sessionID, job.id, info.id, info.command, settled)
             return backgroundResult(info, yield* Clock.currentTimeMillis, elapsed)
           }
+          // The call reads the result now; its job no longer keeps the shell.
+          yield* shell.release(info.id).pipe(Effect.ignore)
           if (result?.info.status === "error")
             return yield* Effect.fail(new Error(result.info.error ?? "Command failed"))
           if (result?.info.status === "cancelled") return yield* Effect.fail(new Error("Command cancelled"))
@@ -703,11 +709,13 @@ export const Plugin = {
           ),
         ),
       )
-      return yield* finished(shell, info).pipe(
+      const output = yield* finished(shell, info).pipe(
         Effect.catchTag("Shell.NotFoundError", () =>
           Effect.fail(new ToolFailure({ message: `Shell command ${id} ended and its output is no longer available.` })),
         ),
       )
+      yield* shell.release(id).pipe(Effect.ignore)
+      return output
     })
 
     // A real interrupt stops the command, unless the server is handing its daemon over: then the command and its job
