@@ -1,19 +1,51 @@
 export * as PermissionPolicy from "./policy.js"
 
+import { Machine } from "@opencode/schema/machine"
 import type { Permission } from "@opencode/schema/permission"
+import { Workspace } from "@opencode/schema/workspace"
+import { Schema } from "effect"
 import { Wildcard } from "../util/wildcard.js"
 
 /** Actions whose resources are file paths. */
 export const pathActions = ["external_directory", "read", "edit"] as const
 
-/** macOS volumes ignore case by default, so `.OPENCODE/x` opens `.opencode/x`; rules for file paths must match it too. */
-export function ignoresCase(action: string, resource?: string) {
-  if (!pathActions.some((item) => item === action)) return false
-  // A Windows machine's paths (`win:C:/…`, `win://server/…`) ignore case too, whatever this server runs on.
-  return process.platform === "darwin" || (resource !== undefined && WINDOWS_MACHINE_PATH.test(resource))
+export interface EvaluateOptions {
+  /** Whether unprefixed and `local:` file paths in the current Location ignore case by default. */
+  readonly caseInsensitive?: boolean
+  /** Whether file paths on a paired machine ignore case by default, when known from its worker's hello. */
+  readonly machineCaseInsensitive?: (machine: string) => boolean | undefined
 }
 
-const WINDOWS_MACHINE_PATH = /^[a-z][a-z0-9-]{1,62}:(?:[A-Za-z]:\/|\/\/)/
+/** macOS and Windows volumes ignore case by default, so `.OPENCODE/x` opens `.opencode/x`; rules for file paths must match it too. */
+export function ignoresCase(action: string, resource?: string, options?: EvaluateOptions) {
+  if (!pathActions.some((item) => item === action)) return process.platform === "win32"
+  if (resource !== undefined) {
+    // Windows paths ignore case on any host: local server paths (`C:/…`, `//server/…`, `\\server\…`),
+    // machine/local-prefixed paths (`win:C:/…`, `win:\\server\…`, `win://server/…`, `local:C:/…`), and `wrk_…:C:/…`.
+    if (WINDOWS_REST.test(resource)) return true
+    const colon = resource.indexOf(":")
+    if (colon > 1) {
+      const prefix = resource.slice(0, colon)
+      const rest = resource.slice(colon + 1)
+      if ((prefix === "local" || isMachineName(prefix) || isWorkspaceID(prefix)) && WINDOWS_REST.test(rest)) return true
+      // POSIX workspace sandboxes (`wrk_…:/…`, after `WINDOWS_REST` handled `wrk_…:C:/…`) are case-sensitive on every host.
+      if (isWorkspaceID(prefix)) return false
+      if (isMachineName(prefix) && MACHINE_REST.test(rest))
+        return (
+          options?.machineCaseInsensitive?.(prefix) ??
+          options?.caseInsensitive ??
+          (process.platform === "darwin" || process.platform === "win32")
+        )
+    }
+  }
+  if (options?.caseInsensitive !== undefined) return options.caseInsensitive
+  return process.platform === "darwin" || process.platform === "win32"
+}
+
+const isMachineName = Schema.is(Machine.Name)
+const isWorkspaceID = Schema.is(Workspace.ID)
+const WINDOWS_REST = /^(?:[A-Za-z]:[\\/]|\/\/|\\\\)/
+const MACHINE_REST = /^(?:\/(?!\/)|~|[A-Za-z]:[\\/]|\\|\*$)/
 
 /**
  * True when `pattern` matches every possible string under `Wildcard.match`:
@@ -23,21 +55,14 @@ export function isUniversalPattern(pattern: string): boolean {
   return /^\*+(?: \*)?$/.test(pattern)
 }
 
-export interface Deny {
-  readonly action: string
-  readonly resource: string
-}
-
 /**
- * Composable permission policy separating three distinct semantics:
+ * Composable permission policy separating two distinct semantics:
  * - `override`: ordered last-match-wins layers (defaults -> agent -> session)
- * - `restrict`: monotone deny-wins restrictions (floats above `override` and cannot be undone by `fallback`)
  * - `fallback`: ask-settling layers (e.g. saved approvals), never overrides `deny` or `allow`
  */
 export type Policy =
   | { readonly _tag: "rules"; readonly rules: Permission.Ruleset }
   | { readonly _tag: "override"; readonly base: Policy; readonly next: Permission.Ruleset }
-  | { readonly _tag: "restrict"; readonly base: Policy; readonly denies: ReadonlyArray<Deny> }
   | { readonly _tag: "fallback"; readonly base: Policy; readonly secondary: Policy }
 
 export const empty: Policy = { _tag: "rules", rules: [] }
@@ -50,67 +75,64 @@ export function fromRules(...rulesets: Permission.Ruleset[]): Policy {
   return { _tag: "rules", rules: rulesets.flat() }
 }
 
-/** Last-match-wins layer on top of `base`; preserves inner `restrict` monotonicity. */
+/** Last-match-wins layer on top of `base`. */
 export function override(base: Policy, ...rulesets: Permission.Ruleset[]): Policy {
   const next = rulesets.flat()
   if (next.length === 0) return base
   if (base._tag === "rules") return { _tag: "rules", rules: [...base.rules, ...next] }
-  if (base._tag === "restrict") return { _tag: "restrict", base: override(base.base, next), denies: base.denies }
   return { _tag: "override", base, next }
-}
-
-/** Monotone deny layer: matching `denies` always yield `deny` and cannot be undone by `override` or `fallback`. */
-export function restrict(base: Policy, denies: ReadonlyArray<Deny>): Policy {
-  if (denies.length === 0) return base
-  const copied = denies.map((rule) => ({ action: rule.action, resource: rule.resource }))
-  if (base._tag === "restrict") return { _tag: "restrict", base: base.base, denies: [...base.denies, ...copied] }
-  return { _tag: "restrict", base, denies: copied }
 }
 
 /** Settles `ask` results using `secondary`; `deny` and `allow` from `base` are preserved unchanged. */
 export function fallback(base: Policy, secondary: Policy): Policy {
   if (isEmpty(base)) return secondary
   if (isEmpty(secondary)) return base
-  if (base._tag === "restrict") return { _tag: "restrict", base: fallback(base.base, secondary), denies: base.denies }
   return { _tag: "fallback", base, secondary }
 }
 
-function matchLast(rules: Permission.Ruleset, action: string, resource: string): Permission.Rule | undefined {
-  const ignoreCase = ignoresCase(action, resource)
+function matchLast(
+  rules: Permission.Ruleset,
+  action: string,
+  resource: string,
+  options?: EvaluateOptions,
+): Permission.Rule | undefined {
+  const ignoreCase = ignoresCase(action, resource, options)
   return rules.findLast(
     (rule) => Wildcard.match(action, rule.action) && Wildcard.match(resource, rule.resource, ignoreCase),
   )
 }
 
-function evaluateRule(policy: Policy, action: string, resource: string): Permission.Rule | undefined {
+function evaluateRule(
+  policy: Policy,
+  action: string,
+  resource: string,
+  options?: EvaluateOptions,
+): Permission.Rule | undefined {
   switch (policy._tag) {
     case "rules":
-      return matchLast(policy.rules, action, resource)
+      return matchLast(policy.rules, action, resource, options)
     case "override":
-      return matchLast(policy.next, action, resource) ?? evaluateRule(policy.base, action, resource)
-    case "restrict": {
-      const ignoreCase = ignoresCase(action, resource)
-      const denied = policy.denies.findLast(
-        (rule) => Wildcard.match(action, rule.action) && Wildcard.match(resource, rule.resource, ignoreCase),
-      )
-      if (denied) return { action: denied.action, resource: denied.resource, effect: "deny" }
-      return evaluateRule(policy.base, action, resource)
-    }
+      return matchLast(policy.next, action, resource, options) ?? evaluateRule(policy.base, action, resource, options)
     case "fallback": {
-      const primary = evaluateRule(policy.base, action, resource)
+      const primary = evaluateRule(policy.base, action, resource, options)
       if (primary !== undefined && primary.effect !== "ask") return primary
-      return evaluateRule(policy.secondary, action, resource) ?? primary
+      return evaluateRule(policy.secondary, action, resource, options) ?? primary
     }
   }
 }
 
-export function evaluate(policy: Policy, action: string, resource: string): Permission.Rule {
-  return evaluateRule(policy, action, resource) ?? { action, resource: "*", effect: "ask" }
+export function evaluate(policy: Policy, action: string, resource: string, options?: EvaluateOptions): Permission.Rule {
+  return evaluateRule(policy, action, resource, options) ?? { action, resource: "*", effect: "ask" }
 }
 
 /** Combines resource evaluations under the effect lattice (`deny > ask > allow`). */
-export function evaluateAll(policy: Policy, action: string, resources: ReadonlyArray<string>): Permission.Effect {
-  const effects = resources.map((resource) => evaluate(policy, action, resource).effect)
+export function evaluateAll(
+  policy: Policy,
+  action: string,
+  resources: ReadonlyArray<string>,
+  options?: EvaluateOptions,
+): Permission.Effect {
+  const effects = resources.map((resource) => evaluate(policy, action, resource, options).effect)
   if (effects.includes("deny")) return "deny"
   if (effects.includes("ask")) return "ask"
   return "allow"
@@ -144,14 +166,6 @@ export function reachableEffects(policy: Policy, action: string): ReadonlySet<Pe
       return foldReachable(new Set<Permission.Effect>(["ask"]), policy.rules, action)
     case "override":
       return foldReachable(reachableEffects(policy.base, action), policy.next, action)
-    case "restrict": {
-      const matching = policy.denies.filter((rule) => Wildcard.match(action, rule.action))
-      if (matching.length === 0) return reachableEffects(policy.base, action)
-      if (matching.some((rule) => isUniversalPattern(rule.resource))) return new Set<Permission.Effect>(["deny"])
-      const result = new Set<Permission.Effect>(reachableEffects(policy.base, action))
-      result.add("deny")
-      return result
-    }
     case "fallback": {
       const base = reachableEffects(policy.base, action)
       if (!base.has("ask")) return base
@@ -188,15 +202,6 @@ export function relevant(policy: Policy, action: string): Permission.Ruleset {
       return policy.rules.filter((rule) => Wildcard.match(action, rule.action))
     case "override":
       return [...relevant(policy.base, action), ...policy.next.filter((rule) => Wildcard.match(action, rule.action))]
-    case "restrict":
-      return [
-        ...relevant(policy.base, action),
-        ...policy.denies.flatMap((rule) =>
-          Wildcard.match(action, rule.action)
-            ? [{ action: rule.action, resource: rule.resource, effect: "deny" as const }]
-            : [],
-        ),
-      ]
     case "fallback": {
       const base = relevant(policy.base, action)
       if (!reachableEffects(policy.base, action).has("ask")) return base
@@ -227,14 +232,6 @@ export function scopedRules(policy: Policy, action: string): Permission.Ruleset 
       return liveScoped([], policy.rules, action)
     case "override":
       return liveScoped(scopedRules(policy.base, action), policy.next, action)
-    case "restrict": {
-      const matching = policy.denies.filter((rule) => Wildcard.match(action, rule.action))
-      if (matching.some((rule) => isUniversalPattern(rule.resource))) return []
-      return [
-        ...scopedRules(policy.base, action),
-        ...matching.map((rule) => ({ action: rule.action, resource: rule.resource, effect: "deny" as const })),
-      ]
-    }
     case "fallback": {
       const base = scopedRules(policy.base, action)
       if (!reachableEffects(policy.base, action).has("ask")) return base

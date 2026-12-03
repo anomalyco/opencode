@@ -20,22 +20,33 @@ for (const route of [OpenAIChat.route, OpenAIResponses.route]) {
     { type: "required" },
     { type: "tool", name: "lookup" },
   ] as const) {
-    it.effect(`${route.id} omits ${choice.type} tool choice without active tools`, () =>
-      Effect.gen(function* () {
-        for (const messages of [
-          [Message.user("Say OK.")],
-          [
-            Message.user("Look up the value."),
-            Message.assistant([ToolCallPart.make({ id: "call_1", name: "lookup", input: {} })]),
-            Message.tool({ id: "call_1", name: "lookup", result: "OK", resultType: "text" }),
-          ],
-        ]) {
-          const prepared = yield* compileRequest(
-            ai.request({ model, messages, tools: [], toolChoice: choice, cache: "none" }),
-          )
-          expect(prepared.body.tool_choice).toBeUndefined()
-        }
-      }),
+    it.effect(
+      `${route.id} ${choice.type === "tool" ? "rejects" : "omits"} ${choice.type} tool choice without active tools`,
+      () =>
+        Effect.gen(function* () {
+          for (const messages of [
+            [Message.user("Say OK.")],
+            [
+              Message.user("Look up the value."),
+              Message.assistant([ToolCallPart.make({ id: "call_1", name: "lookup", input: {} })]),
+              Message.tool({ id: "call_1", name: "lookup", result: "OK", resultType: "text" }),
+            ],
+          ]) {
+            const compiled = compileRequest(
+              ai.request({ model, messages, tools: [], toolChoice: choice, cache: "none" }),
+            )
+            if (choice.type === "tool") {
+              // A forced name must be one of the request's tools.
+              const error = yield* compiled.pipe(Effect.flip)
+              expect(error.reason).toMatchObject({
+                _tag: "InvalidRequest",
+                message: 'Tool choice names "lookup", which is not one of the request\'s tools',
+              })
+              continue
+            }
+            expect((yield* compiled).body.tool_choice).toBeUndefined()
+          }
+        }),
     )
 
     it.effect(`${route.id} preserves ${choice.type} tool choice with active tools`, () =>

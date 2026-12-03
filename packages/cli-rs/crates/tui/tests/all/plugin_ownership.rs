@@ -85,15 +85,15 @@ enum Place {
 enum Carrier {
     InProcess,
     Pipe,
-    #[cfg(luau)]
-    Luau,
+    #[cfg(script)]
+    Script,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Outcome {
     Delivered,
-    /// Cancel a mount-owned request at close. A JS fetch rejects with `AbortError`; native plugins receive cancellation
-    /// and Luau resumes with `nil, "cancelled"`.
+    /// Cancel a mount-owned request at close. A JS or script fetch rejects with `AbortError`; native plugins receive
+    /// cancellation.
     Cancelled,
     /// The program ran once, and no reply comes: the cancel comes in its place, as for [`Outcome::Cancelled`].
     Unanswered,
@@ -212,18 +212,18 @@ fn request_ownership_over_the_pipe() {
     table(Carrier::Pipe);
 }
 
-#[cfg(luau)]
+#[cfg(script)]
 #[test]
-fn request_ownership_in_luau() {
-    table(Carrier::Luau);
+fn request_ownership_in_script() {
+    table(Carrier::Script);
 }
 
 #[test]
 fn a_task_parked_on_its_mounts_fetch_goes_on_once_cancelled() {
-    #[cfg_attr(not(luau), allow(unused_mut))]
+    #[cfg_attr(not(script), allow(unused_mut))]
     let mut carriers = vec![Carrier::InProcess];
-    #[cfg(luau)]
-    carriers.push(Carrier::Luau);
+    #[cfg(script)]
+    carriers.push(Carrier::Script);
     for carrier in carriers {
         parked(carrier);
     }
@@ -234,21 +234,21 @@ fn parked(carrier: Carrier) {
     PARKED.with_borrow_mut(Vec::clear);
     let h = support::mount(80, 24, Deps { route: Route::Home, ..support::deps(Arc::new(fake)) });
     let definition = match carrier {
-        #[cfg(luau)]
-        Carrier::Luau => {
-            let sources = opencode_plugin::luau::Sources::from_files([
+        #[cfg(script)]
+        Carrier::Script => {
+            let sources = opencode_plugin::script::Sources::from_files([
                 ("plugin.toml", "id = \"test.parked\""),
-                ("init.luau", &parked_script()),
+                ("init.ts", &parked_script_ts()),
             ]);
-            opencode_plugin::luau::define(&sources, None).unwrap().0
+            opencode_plugin::script::define(&sources, None).unwrap().0
         }
         _ => abi::Plugin { id: "test.parked", setup: parked_plugin }.into(),
     };
     opencode_tui::plugins::host::add(&h.tui, definition);
     let route = Route::Plugin { id: "test.parked".into(), name: "probe".into() };
     let resumed = || match carrier {
-        #[cfg(luau)]
-        Carrier::Luau => {
+        #[cfg(script)]
+        Carrier::Script => {
             let stored = opencode_plugin::Host::storage_read(&*h.tui, "plugin.test.parked.seen");
             let seen: Vec<String> = stored.and_then(|json| serde_json::from_str(&json).ok()).unwrap_or_default();
             seen
@@ -301,32 +301,6 @@ fn parked_plugin(setup: &mut abi::Setup) -> Result<(), String> {
     );
     setup.surface(surface);
     Ok(())
-}
-
-#[cfg(luau)]
-fn parked_script() -> String {
-    let page = luau_literal(&serde_json::to_value(page()).unwrap());
-    format!(
-        r#"local plugin = require("@opencode/plugin")
-local PAGE = {page}
-return plugin.define(function(setup)
-    setup:storageKey("seen")
-    local layer = {{ scope = "global", keys = {{ {{ key = "x", name = "probe" }} }} }}
-    setup:surface({{ name = "probe", place = {{ type = "route", name = "probe" }}, layers = {{ layer }} }},
-        function() return PAGE end,
-        function(host, event)
-            if event.type == "key" and event.bind == "probe" then
-                local _, err = host:fetch({{ method = "GET", path = "/api/hold" }})
-                local seen = host:storageGet("seen") or {{}}
-                table.insert(seen, err or "ok")
-                host:storageSet("seen", seen)
-                return "consume"
-            end
-            return "pass"
-        end)
-end)
-"#
-    )
 }
 
 #[test]
@@ -751,8 +725,8 @@ type Probed = (Vec<Result<abi::RequestId, String>>, Vec<(abi::RequestId, String)
 enum Probe {
     Native(Harness),
     Pipe(Pipe, PathBuf),
-    #[cfg(luau)]
-    Luau(Harness),
+    #[cfg(script)]
+    Script(Harness),
 }
 
 impl Probe {
@@ -769,17 +743,17 @@ impl Probe {
             pipe.active("example.probe");
             return Probe::Pipe(pipe, log);
         }
-        #[cfg(luau)]
-        if carrier == Carrier::Luau {
+        #[cfg(script)]
+        if carrier == Carrier::Script {
             let harness = support::mount(80, 24, Deps { route: Route::Home, ..deps });
-            let init = luau_script(row, mark);
-            let sources = opencode_plugin::luau::Sources::from_files([
+            let init = script_probe(row, mark);
+            let sources = opencode_plugin::script::Sources::from_files([
                 ("plugin.toml", "id = \"test.probe\""),
-                ("init.luau", &init),
+                ("init.ts", &init),
             ]);
-            let definition = opencode_plugin::luau::define(&sources, None).unwrap().0;
+            let definition = opencode_plugin::script::define(&sources, None).unwrap().0;
             opencode_tui::plugins::host::add(&harness.tui, definition);
-            return Probe::Luau(harness);
+            return Probe::Script(harness);
         }
         ROW.set(Some(row));
         MARK.replace(mark.to_path_buf());
@@ -794,8 +768,8 @@ impl Probe {
         match self {
             Probe::Native(harness) => harness,
             Probe::Pipe(pipe, _) => &pipe.harness,
-            #[cfg(luau)]
-            Probe::Luau(harness) => harness,
+            #[cfg(script)]
+            Probe::Script(harness) => harness,
         }
     }
 
@@ -814,8 +788,8 @@ impl Probe {
         match self {
             Probe::Native(_) => "test.probe",
             Probe::Pipe(..) => "example.probe",
-            #[cfg(luau)]
-            Probe::Luau(_) => "test.probe",
+            #[cfg(script)]
+            Probe::Script(_) => "test.probe",
         }
     }
 
@@ -834,8 +808,10 @@ impl Probe {
                 .filter_map(|line| line.strip_prefix("other "))
                 .map(|mounted| mounted == "true")
                 .collect(),
-            #[cfg(luau)]
-            Probe::Luau(harness) => luau_seen(harness, "other").iter().filter_map(serde_json::Value::as_bool).collect(),
+            #[cfg(script)]
+            Probe::Script(harness) => {
+                storage_seen(harness, "other").iter().filter_map(serde_json::Value::as_bool).collect()
+            }
         }
     }
 
@@ -847,9 +823,9 @@ impl Probe {
             Probe::Pipe(_, log) => {
                 lines(log).into_iter().filter(|line| line.starts_with("asked")).map(|_| None).collect()
             }
-            #[cfg(luau)]
-            Probe::Luau(harness) => {
-                luau_seen(harness, "asked").iter().map(|id| id.as_u64().filter(|id| *id != 0)).collect()
+            #[cfg(script)]
+            Probe::Script(harness) => {
+                storage_seen(harness, "asked").iter().map(|id| id.as_u64().filter(|id| *id != 0)).collect()
             }
         }
     }
@@ -863,8 +839,8 @@ impl Probe {
                 .into_iter()
                 .filter_map(|line| line.strip_prefix("settled ").map(|settled| (None, settled.to_owned())))
                 .collect(),
-            #[cfg(luau)]
-            Probe::Luau(harness) => luau_seen(harness, "replies")
+            #[cfg(script)]
+            Probe::Script(harness) => storage_seen(harness, "replies")
                 .iter()
                 .map(|reply| (reply["id"].as_u64(), reply["text"].as_str().unwrap_or_default().to_owned()))
                 .collect(),
@@ -1091,127 +1067,137 @@ export default {{ id: "example.probe", setup(api) {{
     )
 }
 
-#[cfg(luau)]
-fn luau_seen(harness: &Harness, field: &str) -> Vec<serde_json::Value> {
+#[cfg(script)]
+fn storage_seen(harness: &Harness, field: &str) -> Vec<serde_json::Value> {
     let stored = opencode_plugin::Host::storage_read(&*harness.tui, "plugin.test.probe.seen");
     let seen: serde_json::Value = stored.and_then(|json| serde_json::from_str(&json).ok()).unwrap_or_default();
     seen[field].as_array().cloned().unwrap_or_default()
 }
 
-#[cfg(luau)]
-fn luau_literal(value: &serde_json::Value) -> String {
-    match value {
-        serde_json::Value::Null => "nil".to_owned(),
-        serde_json::Value::Bool(value) => value.to_string(),
-        serde_json::Value::Number(value) => value.to_string(),
-        serde_json::Value::String(value) => format!("{value:?}"),
-        serde_json::Value::Array(items) => {
-            format!("{{ {} }}", items.iter().map(luau_literal).collect::<Vec<_>>().join(", "))
-        }
-        serde_json::Value::Object(fields) => format!(
-            "{{ {} }}",
-            fields
-                .iter()
-                .map(|(key, value)| format!("[{key:?}] = {}", luau_literal(value)))
-                .collect::<Vec<_>>()
-                .join(", ")
-        ),
-    }
+#[cfg(script)]
+fn parked_script_ts() -> String {
+    let page = serde_json::to_string(&page()).unwrap();
+    format!(
+        r#"import {{ define }} from "opencode:plugin"
+const PAGE = {page}
+export default define((setup) => {{
+  setup.storageKey("seen")
+  const layer = {{ scope: "global", keys: [{{ key: "x", name: "probe" }}] }}
+  setup.surface({{ name: "probe", place: {{ type: "route", name: "probe" }}, layers: [layer] }},
+    () => PAGE,
+    async (host, event) => {{
+      if (event.type === "key" && event.bind === "probe") {{
+        let text = "ok"
+        try {{
+          await host.fetch({{ method: "GET", path: "/api/hold" }})
+        }} catch (err) {{
+          text = err.message
+        }}
+        const seen = host.storageGet("seen") || []
+        seen.push(text)
+        host.storageSet("seen", seen)
+        return "consume"
+      }}
+      return "pass"
+    }})
+}})
+"#
+    )
 }
 
-#[cfg(luau)]
-fn luau_script(row: Row, mark: &Path) -> String {
+#[cfg(script)]
+fn script_probe(row: Row, mark: &Path) -> String {
     let (command, args) = witness(mark);
     let (kind, origin, close) = (format!("{:?}", row.kind), format!("{:?}", row.origin), format!("{:?}", row.close));
     let place = format!("{:?}", row.place);
-    let page = luau_literal(&serde_json::to_value(page()).unwrap());
-    let args = luau_literal(&serde_json::json!(args));
+    let page = serde_json::to_string(&page()).unwrap();
+    let args = serde_json::to_string(&args).unwrap();
     format!(
-        r#"local plugin = require("@opencode/plugin")
-local KIND, ORIGIN, CLOSE, PLACE = {kind:?}, {origin:?}, {close:?}, {place:?}
-local function leave(host)
-    if PLACE == "Dialog" then host:dialog({{ type = "close", key = "probe" }})
-    else host:navigate({{ type = "home" }}) end
-end
-local COMMAND, ARGS = {command:?}, {args}
-local PAGE = {page}
-local OTHER = {{ surface = "other", anchor = {{ point = {{ x = 0, y = 0 }} }}, width = 20, height = 1 }}
-local function record(host, field, value)
-    local seen = host:storageGet("seen") or {{}}
-    seen[field] = seen[field] or {{}}
-    table.insert(seen[field], value)
-    host:storageSet("seen", seen)
-end
-local function describe(value, error)
-    if error then return "Err(" .. error .. ")" end
-    local parts = {{}}
-    if type(value) == "table" then
-        for key, item in value do table.insert(parts, tostring(key) .. "=" .. tostring(item)) end
-    end
-    table.sort(parts)
-    return "Ok(" .. table.concat(parts, ",") .. ")"
-end
-local asked = false
-local function ask(host, origin)
-    if origin ~= ORIGIN or asked then return end
-    asked = true
-    if CLOSE == "BeforeDispatch" and origin ~= "MountEnd" then leave(host) end
-    -- A request waits in a task of its own, started in this call, so the request is this call's. A task gets no
-    -- request ID: 1 names the one it waits on, 0 a request the host did not take.
-    local id
-    if KIND == "Fetch" or KIND == "Foreground" or KIND == "Timer" then
-        local returned = false
-        plugin.spawn(function()
-            local value, error
-            if KIND == "Fetch" then value, error = host:fetch({{ method = "GET", path = "/api/hold" }})
-            elseif KIND == "Timer" then value, error = plugin.sleep(20)
-            else value, error = host:foreground({{ command = COMMAND, args = ARGS }}) end
-            returned = true
-            if id == 1 then record(host, "replies", {{ id = 1, text = describe(value, error) }}) end
-        end)
-        id = if returned then 0 else 1
-    elseif KIND == "Overlay" then host:overlay(OTHER)
-    elseif KIND == "Mode" then host:setMode("probe")
-    elseif KIND == "Focus" then host:focus("n")
-    elseif KIND == "FocusField" then host:focus("fld")
-    elseif KIND == "Dialog" then
-        host:dialog({{ type = "select", title = "probe pick", options = {{ {{ title = "one", value = "1" }} }},
-            action = {{ type = "command", name = "probe.global" }}, centered = true }})
-    elseif KIND == "Scroll" then host:scroll({{ type = "node", surface = "probe", id = "s" }}, {{ type = "offset", offset = 3 }})
-    else host:scroll({{ type = "transcript" }}, {{ type = "by", rows = 3 }}) end
-    record(host, "asked", id or 0)
-    if CLOSE == "InFlight" then leave(host)
-    elseif CLOSE == "Other" then host:closeOverlay("other") end
-end
-return plugin.define(function(setup)
-    setup:storageKey("seen")
-    setup.host:storageSet("seen", {{ asked = {{}}, replies = {{}}, other = {{}} }})
-    ask(setup.host, "Setup")
-    setup:command({{ name = "probe.global" }}, function(host) ask(host, "Global") end)
-    setup:command({{ name = "probe.route", scope = {{ route = "probe" }} }}, function(host) ask(host, "Route") end)
-    setup:command({{ name = "probe.overlay" }}, function(host) host:overlay(OTHER) end)
-    local place = if PLACE == "Dialog" then {{ type = "dialog", name = "probe" }} else {{ type = "route", name = "probe" }}
-    local layer = {{ scope = "global", keys = {{ {{ key = "x", name = "probe" }} }} }}
-    setup:surface({{ name = "probe", place = place, mounts = true, layers = {{ layer }} }},
-        function() return PAGE end,
-        function(host, event)
-            if event.type == "mount" then
-                ask(host, if event.mounted then "MountBegin" else "MountEnd")
-                return "pass"
-            end
-            if event.type == "key" and event.bind == "probe" then
-                ask(host, "Input")
-                return "consume"
-            end
-            return "pass"
-        end)
-    setup:surface({{ name = "other", place = {{ type = "overlay", name = "other" }}, mounts = true }},
-        function() return {{ type = "text", spans = {{ {{ text = "other overlay" }} }} }} end,
-        function(host, event)
-            if event.type == "mount" then record(host, "other", event.mounted) end
-            return "pass"
-        end)
-end)
+        r#"import {{ define, sleep, spawn }} from "opencode:plugin"
+const KIND = {kind:?}, ORIGIN = {origin:?}, CLOSE = {close:?}, PLACE = {place:?}
+function leave(host) {{
+  if (PLACE === "Dialog") host.dialog({{ type: "close", key: "probe" }})
+  else host.navigate({{ type: "home" }})
+}}
+const COMMAND = {command:?}, ARGS = {args}
+const PAGE = {page}
+const OTHER = {{ surface: "other", anchor: {{ point: {{ x: 0, y: 0 }} }}, width: 20, height: 1 }}
+function record(host, field, value) {{
+  const seen = host.storageGet("seen") || {{}}
+  seen[field] = seen[field] || []
+  seen[field].push(value)
+  host.storageSet("seen", seen)
+}}
+function describe(value, error) {{
+  if (error) return "Err(" + error + ")"
+  const parts = []
+  if (value && typeof value === "object") {{
+    for (const [k, v] of Object.entries(value)) parts.push(k + "=" + String(v))
+  }}
+  parts.sort()
+  return "Ok(" + parts.join(",") + ")"
+}}
+let asked = false
+function ask(host, origin) {{
+  if (origin !== ORIGIN || asked) return
+  asked = true
+  if (CLOSE === "BeforeDispatch" && origin !== "MountEnd") leave(host)
+  let id = 0
+  if (KIND === "Fetch" || KIND === "Foreground" || KIND === "Timer") {{
+    id = 1
+    spawn(async () => {{
+      try {{
+        let value
+        if (KIND === "Fetch") value = await host.fetch({{ method: "GET", path: "/api/hold" }})
+        else if (KIND === "Timer") value = await sleep(20)
+        else value = await host.foreground({{ command: COMMAND, args: ARGS }})
+        record(host, "replies", {{ id: 1, text: describe(value, null) }})
+      }} catch (err) {{
+        record(host, "replies", {{ id: 1, text: describe(null, err.message) }})
+      }}
+    }})
+  }} else if (KIND === "Overlay") host.overlay(OTHER)
+  else if (KIND === "Mode") host.setMode("probe")
+  else if (KIND === "Focus") host.focus("n")
+  else if (KIND === "FocusField") host.focus("fld")
+  else if (KIND === "Dialog") {{
+    host.dialog({{ type: "select", title: "probe pick", options: [{{ title: "one", value: "1" }}],
+      action: {{ type: "command", name: "probe.global" }}, centered: true }})
+  }} else if (KIND === "Scroll") host.scroll({{ type: "node", surface: "probe", id: "s" }}, {{ type: "offset", offset: 3 }})
+  else host.scroll({{ type: "transcript" }}, {{ type: "by", rows: 3 }})
+  record(host, "asked", id)
+  if (CLOSE === "InFlight") leave(host)
+  else if (CLOSE === "Other") host.closeOverlay("other")
+}}
+export default define((setup) => {{
+  setup.storageKey("seen")
+  setup.host.storageSet("seen", {{ asked: [], replies: [], other: [] }})
+  ask(setup.host, "Setup")
+  setup.command({{ name: "probe.global" }}, (host) => ask(host, "Global"))
+  setup.command({{ name: "probe.route", scope: {{ route: "probe" }} }}, (host) => ask(host, "Route"))
+  setup.command({{ name: "probe.overlay" }}, (host) => host.overlay(OTHER))
+  const place = PLACE === "Dialog" ? {{ type: "dialog", name: "probe" }} : {{ type: "route", name: "probe" }}
+  const layer = {{ scope: "global", keys: [{{ key: "x", name: "probe" }}] }}
+  setup.surface({{ name: "probe", place, mounts: true, layers: [layer] }},
+    () => PAGE,
+    (host, event) => {{
+      if (event.type === "mount") {{
+        ask(host, event.mounted ? "MountBegin" : "MountEnd")
+        return "pass"
+      }}
+      if (event.type === "key" && event.bind === "probe") {{
+        ask(host, "Input")
+        return "consume"
+      }}
+      return "pass"
+    }})
+  setup.surface({{ name: "other", place: {{ type: "overlay", name: "other" }}, mounts: true }},
+    () => ({{ type: "text", spans: [{{ text: "other overlay" }}] }}),
+    (host, event) => {{
+      if (event.type === "mount") record(host, "other", event.mounted)
+      return "pass"
+    }})
+}})
 "#
     )
 }

@@ -12,6 +12,7 @@ import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { Instance } from "@opencode/core/instance"
 import { Location } from "@opencode/core/location"
 import { LocationServiceMap } from "@opencode/core/location-service-map"
+import { makeLocationServiceMap } from "./fixture/location-service-map"
 import type { LocationServices } from "@opencode/core/location-services"
 import { Project } from "@opencode/core/project"
 import { AbsolutePath } from "@opencode/core/schema"
@@ -52,7 +53,7 @@ const itWithActiveExecution = testEffect(
       LocationServiceMap.node.replace(
         Layer.effect(
           LocationServiceMap.Service,
-          LocationServiceMap.make(
+          makeLocationServiceMap(
             (ref: Location.Ref) =>
               Layer.merge(
                 LayerNode.compile(Location.boundNode(ref), {
@@ -68,7 +69,7 @@ const itWithActiveExecution = testEffect(
 )
 const unavailableLocations = Layer.effect(
   LocationServiceMap.Service,
-  LocationServiceMap.make(
+  makeLocationServiceMap(
     () =>
       Layer.effectDiscard(Effect.die(new Error("broken location"))) as unknown as Layer.Layer<
         LocationServices,

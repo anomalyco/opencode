@@ -9,11 +9,10 @@ import {
   ImageModelSchema,
   LanguageModel,
   ProviderConfigurationError,
-  type ProviderPackage,
   VideoModel,
   VideoModelSchema,
 } from "@opencode/ai/effect"
-import { Auth, mergeTransport } from "@opencode/ai/route"
+import { Auth, mergeTransport, type ProviderPackage } from "@opencode/ai/route"
 import { Context, Effect, Layer, Schema, Struct } from "effect"
 import { AISDK } from "./aisdk.js"
 import { Credential } from "./credential.js"
@@ -250,7 +249,7 @@ const resolveCatalogModel = Effect.fn("ModelResolver.resolveCatalogModel")(funct
   return yield* Effect.try({
     try: () => {
       const runtime = module.model(resolved.modelID ?? resolved.id, settings)
-      const timeouts = Provider.timeouts(configured)
+      const timeouts = Provider.timeouts(configured, resolved.family)
       const base = resolved.compatibility
         ? capabilities(runtime.capabilities, resolved.compatibility)
         : runtime.capabilities
@@ -265,8 +264,8 @@ const resolveCatalogModel = Effect.fn("ModelResolver.resolveCatalogModel")(funct
         options: {
           ...runtime.options,
           ...mergeTransport(runtime.options, {
-            timeout: { total: timeouts.timeout, headers: timeouts.headerTimeout, chunk: timeouts.chunkTimeout },
             http: {
+              timeout: { total: timeouts.timeout, headers: timeouts.headerTimeout, chunk: timeouts.chunkTimeout },
               encoding: defaultEncoding(resolved, configured, runtime.route.endpoint.baseURL),
               tls: Provider.tls(configured),
             },
@@ -288,7 +287,9 @@ const CAPABILITY_KEYS = [
 
 const capabilities = (base: LanguageModel["capabilities"], compatibility: Compatibility) => ({
   ...base,
-  ...("supportsPromptCacheKey" in compatibility ? { promptCacheKey: compatibility.supportsPromptCacheKey } : {}),
+  ...("supportsPromptCacheKey" in compatibility && base?.cache !== false
+    ? { cache: { ...base?.cache, affinity: compatibility.supportsPromptCacheKey } }
+    : {}),
   ...("streamUsage" in compatibility ? { streamUsage: compatibility.streamUsage } : {}),
   ...("supportsEffortUpdates" in compatibility
     ? { reasoning: { ...base?.reasoning, updates: compatibility.supportsEffortUpdates } }
@@ -354,7 +355,7 @@ const fromCatalogMedia = Effect.fn("ModelResolver.fromCatalogMedia")(function* <
   dependencies?: Dependencies,
 ) {
   const { resolved, configured, module, settings } = yield* loadCatalogPackage(model, credential, dependencies)
-  const timeouts = Provider.timeouts(configured)
+  const timeouts = Provider.timeouts(configured, resolved.family)
   const tls = Provider.tls(configured)
   const runtime: unknown = yield* Effect.try({
     try: () => module.model(resolved.modelID ?? resolved.id, settings),
@@ -375,8 +376,10 @@ const fromCatalogMedia = Effect.fn("ModelResolver.fromCatalogMedia")(function* <
   // Media and decision models are plain classes with readonly fields, so copy onto the same prototype.
   const copy: Runtime = Object.assign(Object.create(Object.getPrototypeOf(adapted)), adapted, {
     transport: mergeTransport(adapted.transport, {
-      timeout: { total: timeouts.timeout, headers: timeouts.headerTimeout, chunk: timeouts.chunkTimeout },
-      http: { tls },
+      http: {
+        timeout: { total: timeouts.timeout, headers: timeouts.headerTimeout, chunk: timeouts.chunkTimeout },
+        tls,
+      },
     }),
   })
   return copy

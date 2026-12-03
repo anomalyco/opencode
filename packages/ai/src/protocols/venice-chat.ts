@@ -2,7 +2,7 @@ import { Effect, Schema } from "effect"
 import { Protocol } from "../route/protocol.js"
 import {
   AIError,
-  LLMEvent,
+  StreamEvent,
   type LanguageModelCompatibility,
   type LLMRequest,
   type Capabilities,
@@ -228,7 +228,7 @@ const fromRequest = Effect.fn("VeniceChat.fromRequest")(function* (request: LLMR
 // Venice normalization around the shared Chat state machine
 // ---------------------------------------------------------------------------
 
-const step = Effect.fn("VeniceChat.step")(function* (state: State, event: typeof Event.Type) {
+const step = Effect.fnUntraced(function* (state: State, event: typeof Event.Type) {
   if (typeof event.error === "string")
     return yield* new AIError({
       reason: classifyProviderFailure({
@@ -303,9 +303,9 @@ const step = Effect.fn("VeniceChat.step")(function* (state: State, event: typeof
   ] as const
 })
 
-const onHalt = Effect.fn("VeniceChat.onHalt")(function* (state: State) {
+const onHalt = Effect.fnUntraced(function* (state: State) {
   const events = yield* OpenAIChat.finishEvents(state.shared)
-  return events.flatMap((event): LLMEvent[] => {
+  return events.flatMap((event): StreamEvent[] => {
     if (
       event.type !== "reasoning-end" &&
       event.type !== "text-end" &&
@@ -324,7 +324,7 @@ const onHalt = Effect.fn("VeniceChat.onHalt")(function* (state: State) {
       },
     }
     if (event.type === "reasoning-end" && state.pending)
-      return [LLMEvent.reasoningDelta({ id: event.id, text: state.pending }), { ...event, providerMetadata }]
+      return [StreamEvent.reasoningDelta({ id: event.id, text: state.pending }), { ...event, providerMetadata }]
     return [{ ...event, providerMetadata }]
   })
 })
@@ -333,7 +333,7 @@ export const compatibility = {
   maxTokensField: "max_completion_tokens",
 } satisfies LanguageModelCompatibility
 
-export const capabilities = { promptCacheKey: true } satisfies Capabilities
+export const capabilities = { cache: { affinity: true } } satisfies Capabilities
 
 export const protocol = Protocol.make({
   id: "venice-chat",

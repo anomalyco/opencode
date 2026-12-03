@@ -1,10 +1,10 @@
 import { expect } from "bun:test"
 import { Effect } from "effect"
-import { ai, LLMEvent, SystemPart } from "../../src/effect.js"
+import { ai, StreamEvent, SystemPart } from "../../src/effect.js"
 import { Cohere } from "../../src/providers/cohere.js"
-import { LLMClient } from "../../src/route.js"
 import { expectWeatherToolLoop, goldenWeatherToolLoopRequest, runWeatherToolLoop } from "../recorded-scenarios.js"
 import { recordedTests } from "../recorded-test.js"
+import { generateResponse } from "../lib/response.js"
 
 const recorded = recordedTests({ prefix: "cohere", provider: "cohere", requires: ["COHERE_API_KEY"] })
 const cohere = Cohere.configure({ apiKey: process.env.COHERE_API_KEY ?? "fixture" })
@@ -13,7 +13,7 @@ recorded.effect(
   "streams native text and usage",
   () =>
     Effect.gen(function* () {
-      const response = yield* LLMClient.generate(
+      const response = yield* generateResponse(
         ai.request({
           model: cohere.model("command-a-03-2025"),
           prompt: "Reply exactly: OK",
@@ -23,7 +23,7 @@ recorded.effect(
       expect(response.text.trim()).toMatch(/^OK\.?$/)
       expect(response.usage.inputTokens).toBeGreaterThan(0)
       expect(response.usage.outputTokens).toBeGreaterThan(0)
-      expect(response.events.find(LLMEvent.is.finish)?.reason).toEqual({ normalized: "stop", raw: "COMPLETE" })
+      expect(response.finish).toEqual({ reason: "stop", raw: "COMPLETE" })
       expect(response.usage.providerMetadata?.cohere?.billed_units).toBeDefined()
     }),
   60_000,
@@ -33,7 +33,7 @@ recorded.effect(
   "streams native thinking with a budget",
   () =>
     Effect.gen(function* () {
-      const response = yield* LLMClient.generate(
+      const response = yield* generateResponse(
         ai.request({
           model: cohere.model("command-a-reasoning-08-2025"),
           prompt: "What is 17 times 23? Answer briefly.",
@@ -45,7 +45,7 @@ recorded.effect(
       expect(response.text).toContain("391")
       expect(response.usage.reasoningTokens).toBeGreaterThan(0)
       expect(response.usage.reasoningTokens).toBeLessThanOrEqual(128)
-      expect(response.events.filter(LLMEvent.is.finish)).toHaveLength(1)
+      expect(response.events.filter((event) => event.type === "finish")).toHaveLength(1)
     }),
   60_000,
 )
@@ -56,7 +56,6 @@ recorded.effect(
     Effect.gen(function* () {
       const events = yield* runWeatherToolLoop({
         ...goldenWeatherToolLoopRequest({
-          id: "cohere-tool-loop",
           model: cohere.model("command-a-plus-05-2026"),
           maxTokens: 2048,
           temperature: false,
@@ -67,7 +66,7 @@ recorded.effect(
         ],
       })
       expectWeatherToolLoop(events)
-      expect(events.some(LLMEvent.is.toolInputDelta)).toBe(true)
+      expect(events.some((event) => event.type === "tool-input-delta")).toBe(true)
     }),
   60_000,
 )
@@ -76,7 +75,7 @@ recorded.effect(
   "streams compatible chat reasoning",
   () =>
     Effect.gen(function* () {
-      const response = yield* LLMClient.generate(
+      const response = yield* generateResponse(
         ai.request({
           model: cohere.chat("command-a-reasoning-08-2025"),
           prompt: "What is 17 times 23? Answer briefly.",
@@ -86,7 +85,7 @@ recorded.effect(
       )
       expect(response.reasoning.length).toBeGreaterThan(0)
       expect(response.text).toContain("391")
-      expect(response.events.find(LLMEvent.is.finish)?.reason.normalized).toBe("stop")
+      expect(response.events.find((event) => event.type === "finish")?.reason).toBe("stop")
       expect(response.usage.inputTokens).toBeGreaterThan(0)
       expect(response.usage.reasoningTokens).toBeGreaterThan(0)
     }),

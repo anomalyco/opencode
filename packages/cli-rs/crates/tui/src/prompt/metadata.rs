@@ -139,7 +139,7 @@ pub(crate) fn configured(entries: &[ConfigEntry]) -> Option<Choice> {
     entries.iter().rev().find_map(|entry| match entry {
         ConfigEntry::Document(document) => match document.info.model.as_ref()? {
             ConfigEntryDocumentInfoModel::String(value) => {
-                let (provider, model) = value.split_once('/')?;
+                let (provider, model) = value.0.split_once('/')?;
                 Some(Choice { provider_id: provider.to_owned(), model_id: model.to_owned(), variant: None })
             }
             ConfigEntryDocumentInfoModel::Object(value) => Some(Choice {

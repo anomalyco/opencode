@@ -4,6 +4,7 @@ export {
   type Connection,
   describeRefusal,
   type Interface,
+  InvalidVersion,
   make,
   NotSent,
   Offline,
@@ -14,5 +15,23 @@ export {
   rules,
   type Status,
   Unknown,
+  UpdateFailed,
+  type UpdateOptions,
+  UpdateResult,
+  UpdateTimeout,
 } from "./driver.js"
-export { FileCall, FromWorker, Hello, Instance, PeerCall, PeerLink, ProcessID, Signal, ToWorker } from "./wire.js"
+export {
+  FileCall,
+  FromWorker,
+  Hello,
+  Instance,
+  PeerCall,
+  PeerLink,
+  ProcessID,
+  Signal,
+  ToWorker,
+  UpdateMode,
+  UpdateState,
+  Version,
+  WORKER_VERSION,
+} from "./wire.js"

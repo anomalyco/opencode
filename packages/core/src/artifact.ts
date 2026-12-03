@@ -545,21 +545,14 @@ function loadProjectRecord(kv: KV.Interface, id: ID, projectID: string) {
 }
 
 function scanProjectInfos(kv: KV.Interface, projectID: string) {
-  return Effect.gen(function* () {
-    const results: Info[] = []
-    let after: string | undefined
-    while (true) {
-      const page = yield* kv.scan({ prefix: ItemPrefix, after, limit: 500 })
-      results.push(
-        ...page.entries.flatMap((entry) => {
-          const decoded = decodeStoredRecord(entry.value)
-          return Option.isSome(decoded) && decoded.value.projectID === projectID ? [decoded.value.info] : []
-        }),
-      )
-      if (!page.next) return results
-      after = page.next
-    }
-  })
+  return KV.scanAll(kv, ItemPrefix, 500).pipe(
+    Effect.map((entries) =>
+      entries.flatMap((entry) => {
+        const decoded = decodeStoredRecord(entry.value)
+        return Option.isSome(decoded) && decoded.value.projectID === projectID ? [decoded.value.info] : []
+      }),
+    ),
+  )
 }
 
 function replaceDirectoryFiles(baseDir: string, files: Readonly<Record<string, Uint8Array>>) {

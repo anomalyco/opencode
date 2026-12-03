@@ -9,7 +9,7 @@ import { CodeModeAgents } from "../../codemode/agents.js"
 import { Environment } from "../../environment/index.js"
 import { Flag } from "../../flag.js"
 import { LocationLifecycle } from "../../location-lifecycle.js"
-import { Environments } from "../../environment/environments.js"
+import { Environments } from "../../environments.js"
 import { SessionCwd } from "../cwd.js"
 import { InstructionState } from "../instruction-state.js"
 import { SessionCompaction } from "../compaction.js"
@@ -30,7 +30,7 @@ import { toSessionError } from "../to-session-error.js"
 import { DrainResult, reach, Service, type Interface, type Position } from "./index.js"
 import { Snapshot } from "../../snapshot.js"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
-import { llmClient } from "../../effect/app-node-platform.js"
+import { aiClient } from "../../effect/app-node-platform.js"
 import { StepFailedError } from "../error.js"
 import { SessionRunnerRetry } from "./retry.js"
 import { SessionStep } from "./step.js"
@@ -467,7 +467,7 @@ export const node = makeLocationNode({
     Flag.node,
     LocationLifecycle.node,
     Environments.node,
-    llmClient,
+    aiClient,
     SessionContext.node,
     SessionModelTransport.node,
     SessionStore.node,

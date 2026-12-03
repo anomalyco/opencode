@@ -262,7 +262,6 @@ fn composer_slot(tui: &Tui, parent: &View, id: &SessionID) -> opencode_plugin::S
         parent,
         opencode_plugin::slot::SESSION_COMPOSER_TOP,
         &opencode_plugin::slot::SlotInput { session_id: Some(id.0.clone()), ..Default::default() },
-        |_| {},
     )
 }
 

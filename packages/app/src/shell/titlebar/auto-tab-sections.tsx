@@ -49,7 +49,7 @@ export function createAutoTabSections(input: {
   }
 
   const items = createMemo(() =>
-    tabs.store
+    tabs.visible
       .filter((tab) => !input.hidden(tab))
       .map((tab) => ({ tab, server: tab.server, project: projectOf(tab)?.id })),
   )
@@ -57,7 +57,7 @@ export function createAutoTabSections(input: {
   const group = (collapsed: Readonly<Record<string, boolean>>) =>
     autoTabGroups({
       grouping: settings.appearance.tabGrouping(),
-      servers: global.servers.list().length,
+      servers: servers.visible.length,
       items: items(),
       collapsed,
       current: input.currentTab(),
@@ -195,13 +195,15 @@ export function createAutoTabSections(input: {
       topGroups()?.map((value, index): TabStripSection => ({ key: value.key, tabs: value.tabs, separator: index > 0 })),
     ),
     vertical: createMemo(() =>
-      groups()?.map((value, index): TabStripSection => ({
-        key: value.key,
-        tabs: value.tabs,
-        header: headerByKey().get(value.key),
-        hideAvatars: value.kind === "project",
-        separator: index > 0 && value.kind === "other",
-      })),
+      groups()?.map(
+        (value, index): TabStripSection => ({
+          key: value.key,
+          tabs: value.tabs,
+          header: headerByKey().get(value.key),
+          hideAvatars: value.kind === "project",
+          separator: index > 0 && value.kind === "other",
+        }),
+      ),
     ),
   }
 }

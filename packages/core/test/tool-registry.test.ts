@@ -46,7 +46,6 @@ const registryLayer = AppNodeBuilder.build(LayerNode.group([Tool.node, PluginHoo
   Image.node.replace(imageStore),
 ])
 const it = testEffect(registryLayer.pipe(Layer.provide(Layer.succeed(Flag.Overrides, undefined))))
-const codeModeIt = testEffect(registryLayer.pipe(Layer.provide(Layer.succeed(Flag.Overrides, "full_codemode"))))
 const identity = {
   agent: Agent.ID.make("build"),
   messageID: SessionMessage.ID.make("msg_registry"),
@@ -80,9 +79,12 @@ const transform = (service: Tool.Interface, tools: Readonly<Record<string, Info>
   )
 
 describe("Code Mode path and Bun", () => {
-  const types = Effect.gen(function* () {
+  const types = Effect.fnUntraced(function* (full: boolean) {
     const tools = yield* Tool.Service
-    const snapshot = yield* tools.snapshot(undefined, { services: codeModeServices("/session/dir") })
+    const snapshot = yield* tools.snapshot(undefined, {
+      mode: { full, agents: false },
+      services: codeModeServices("/session/dir"),
+    })
     const result = yield* snapshot.execute({
       ...call("execute"),
       call: {
@@ -97,13 +99,13 @@ describe("Code Mode path and Bun", () => {
 
   it.effect("are not available without full_codemode", () =>
     Effect.gen(function* () {
-      expect(yield* types).toEqual(["undefined", "undefined"])
+      expect(yield* types(false)).toEqual(["undefined", "undefined"])
     }),
   )
 
-  codeModeIt.effect("are available with full_codemode", () =>
+  it.effect("are available with full_codemode", () =>
     Effect.gen(function* () {
-      expect(yield* types).toEqual(["object", "object"])
+      expect(yield* types(true)).toEqual(["object", "object"])
     }),
   )
 })
@@ -1427,6 +1429,49 @@ describe("Tool", () => {
       }),
     )
   })
+
+  it.effect("normalizes non-yieldable errors replaced by an execute.after hook", () =>
+    Effect.gen(function* () {
+      const service = yield* Tool.Service
+      const hooks = yield* PluginHooks.Service
+      const failing: Tool.Info = {
+        name: "boom",
+        description: "Always fails",
+        input: Schema.Struct({}),
+        execute: () => Effect.fail(new Tool.Error({ message: "original", metadata: { code: 1 } })),
+      }
+      yield* transform(service, { boom: failing }, { codemode: false })
+
+      const replacements: Array<{ readonly name: string; readonly make: (err: Tool.Error) => unknown; readonly expected: string; readonly metadata?: Record<string, unknown> }> = [
+        {
+          name: "object spread",
+          make: (err) => ({ ...err, message: "redacted" }),
+          expected: "redacted",
+          metadata: { code: 1 },
+        },
+        {
+          name: "plain Error",
+          make: () => new Error("plain failure"),
+          expected: "plain failure",
+        },
+      ]
+
+      for (const item of replacements) {
+        const reg = yield* hooks.register("tool", "execute.after", (event) =>
+          Effect.sync(() => {
+            if (event.status !== "error") return
+            ;(event as { error: unknown }).error = item.make(event.error)
+          }),
+        )
+        const snapshot = yield* service.snapshot()
+        const failure = yield* Effect.flip(snapshot.execute(call("boom")))
+        yield* reg.dispose
+        expect(failure).toBeInstanceOf(Tool.Error)
+        expect(failure.message).toBe(item.expected)
+        if (item.metadata) expect(failure.metadata).toEqual(item.metadata)
+      }
+    }),
+  )
 
   it.effect("a hook can rename a call inside a Code Mode program to another of its tools", () =>
     Effect.gen(function* () {

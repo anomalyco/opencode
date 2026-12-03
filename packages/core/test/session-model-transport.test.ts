@@ -29,7 +29,6 @@ const exchange = (
     readonly rotateAfterMs?: number
   } = {},
 ): WebSocketChannelExchange => ({
-  id,
   connect: {
     url: "wss://provider.test/responses",
     headers: Headers.fromInput(input.headers),

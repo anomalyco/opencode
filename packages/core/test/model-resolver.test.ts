@@ -20,6 +20,7 @@ interface RequestOptions {
   readonly providerID?: Provider.ID
   readonly canonical?: Provider.ID
   readonly modelID?: string
+  readonly family?: string
   readonly compatibility?: Compatibility
   readonly settings?: Info["settings"]
   readonly headers?: Info["headers"]
@@ -35,6 +36,7 @@ function model(packageName: string | undefined, options: RequestOptions = {}) {
     modelID: ID.make(options.modelID ?? "api-test-model"),
     providerID: options.providerID ?? Provider.ID.make("test-provider"),
     canonical: options.canonical,
+    family: options.family === undefined ? undefined : Model.Family.make(options.family),
     name: "Test model",
     compatibility: options.compatibility,
     package: packageName,
@@ -308,8 +310,7 @@ describe("ModelResolver", () => {
         endpoint: { baseURL: "https://openai.example/v1" },
       })
       expect(resolved.options).toMatchObject({
-        headers: { "x-test": "header" },
-        http: { body: { custom_extension: { enabled: true } } },
+        http: { headers: { "x-test": "header" }, body: { custom_extension: { enabled: true } } },
       })
       const prepared = yield* compileRequest(ai.request({ model: resolved, prompt: "Hello" }))
       expect(prepared.body.max_output_tokens).toBeUndefined()
@@ -403,7 +404,6 @@ describe("ModelResolver", () => {
         key: () => Effect.die("unused"),
         external: () => Effect.die("unused"),
         activate: () => Effect.die("unused"),
-        update: () => Effect.die("unused"),
         remove: () => Effect.die("unused"),
         status: () => Effect.die("unused"),
       },
@@ -443,7 +443,7 @@ describe("ModelResolver", () => {
               method: "POST",
               url: resolved.model.route.endpoint.baseURL ?? "",
               body: "{}",
-              headers: Headers.fromInput(resolved.model.options?.headers),
+              headers: Headers.fromInput(resolved.model.options?.http?.headers),
             })
 
             expect(resolved.limit).toEqual(selection.limit)
@@ -591,7 +591,7 @@ describe("ModelResolver", () => {
         Credential.Key.make({ type: "key", key: "secret" }),
       )
 
-      expect(resolved.options?.headers).toMatchObject({ "x-test": "header", "x-variant": "high" })
+      expect(resolved.options?.http?.headers).toMatchObject({ "x-test": "header", "x-variant": "high" })
       expect(resolved.options?.http?.body).toEqual({
         custom_extension: { enabled: true },
         store: false,
@@ -871,7 +871,7 @@ describe("ModelResolver", () => {
         id: "openai-responses",
         endpoint: { baseURL: "https://chatgpt.com/backend-api/codex" },
       })
-      expect(resolved.options?.headers).toMatchObject({ "chatgpt-account-id": "acct_123" })
+      expect(resolved.options?.http?.headers).toMatchObject({ "chatgpt-account-id": "acct_123" })
       expect(headers.authorization).toBe("Bearer chatgpt-token")
       expect(prepared.body).not.toHaveProperty("instructions")
       expect(prepared.body).toMatchObject({
@@ -913,7 +913,7 @@ describe("ModelResolver", () => {
         }),
       )
 
-      expect(resolved.options?.headers).toMatchObject({
+      expect(resolved.options?.http?.headers).toMatchObject({
         "OpenAI-Organization": "org_123",
         "OpenAI-Project": "proj_123",
       })
@@ -1660,7 +1660,6 @@ describe("ModelResolver", () => {
               key: () => Effect.die("unused"),
               external: () => Effect.die("unused"),
               activate: () => Effect.die("unused"),
-              update: () => Effect.die("unused"),
               remove: () => Effect.die("unused"),
               status: () => Effect.die("unused"),
             },
@@ -1697,9 +1696,31 @@ describe("ModelResolver", () => {
       ])
 
       const expected = { total: 12_000, headers: 3_000, chunk: 4_000 }
-      expect(image?.transport?.timeout).toEqual(expected)
-      expect(video?.transport?.timeout).toEqual(expected)
-      expect(decision?.transport?.timeout).toEqual(expected)
+      expect(image?.transport?.http?.timeout).toEqual(expected)
+      expect(video?.transport?.http?.timeout).toEqual(expected)
+      expect(decision?.transport?.http?.timeout).toEqual(expected)
+    }),
+  )
+
+  it.effect("waits 10 minutes for headers from Gemini and DeepSeek models unless settings say otherwise", () =>
+    Effect.gen(function* () {
+      const timeout = (providerID: string, family: string | undefined, settings: Info["settings"] = {}) =>
+        ModelResolver.fromCatalogModel(
+          model("@opencode/ai/providers/openai-compatible", {
+            providerID: Provider.ID.make(providerID),
+            family,
+            settings: { baseURL: "https://compatible.example/v1", apiKey: "secret", ...settings },
+          }),
+        ).pipe(Effect.map((resolved) => resolved.options?.http?.timeout))
+
+      expect(yield* timeout("google-vertex", "gemini")).toMatchObject({ headers: 600_000 })
+      expect(yield* timeout("opencode", "gemini-pro")).toMatchObject({ headers: 600_000 })
+      expect(yield* timeout("deepseek", "deepseek-flash")).toMatchObject({ headers: 600_000 })
+      expect(yield* timeout("opencode-go", "deepseek-pro")).toMatchObject({ headers: 600_000 })
+      expect(yield* timeout("opencode", "claude-sonnet")).toMatchObject({ headers: 300_000 })
+      expect(yield* timeout("opencode", undefined)).toMatchObject({ headers: 300_000 })
+      expect(yield* timeout("google-vertex", "gemini", { headerTimeout: 120_000 })).toMatchObject({ headers: 120_000 })
+      expect(yield* timeout("deepseek", "deepseek-flash", { headerTimeout: false })).toMatchObject({ headers: false })
     }),
   )
 

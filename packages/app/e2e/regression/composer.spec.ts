@@ -299,7 +299,7 @@ test("the free usage limit opens the Go dialog once, swaps the composer for the 
   // without opening a new draft tab.
   await upsell.getByRole("button", { name: "Subscribe", exact: true }).click()
   const connect = page.getByRole("dialog", { name: "Connect OpenCode", exact: true })
-  await connect.getByRole("button", { name: "OpenCode account", exact: true }).click()
+  await connect.getByRole("button", { name: "Sign in with OpenCode", exact: true }).click()
   const connected = page.getByRole("dialog", { name: "Connected to OpenCode" })
   await connected.getByRole("combobox", { name: "Search OpenCode models", exact: true }).fill("glm")
   await connected.getByRole("option", { name: "GLM-5 Go", exact: true }).click()
@@ -559,7 +559,7 @@ test("a catalog refresh cannot replace an existing session's model", async ({ pa
   })
 
   const control = page.locator('[data-action="composer-model"]')
-  await expect(control).toHaveText("Alpha")
+  await expect(control).toHaveText("AlphaFree")
   await view.editor.fill("Keep my selected model")
 
   catalog.current = provider(beta)
@@ -589,7 +589,7 @@ test("a catalog refresh cannot replace an existing session's model", async ({ pa
       data: {},
     },
   ])
-  await expect(control).toHaveText("Alpha")
+  await expect(control).toHaveText("AlphaFree")
   await expect(page.getByRole("button", { name: "Choose model variant", exact: true })).toHaveText("high")
   await view.editor.press("Enter")
   await expect.poll(() => prompts.length).toBe(1)
@@ -612,7 +612,7 @@ test("a catalog refresh cannot replace an existing session's model", async ({ pa
     .getByRole("dialog", { name: "Select model" })
     .getByRole("button", { name: "Beta Free", exact: true })
     .click()
-  await expect(control).toHaveText("Beta")
+  await expect(control).toHaveText("BetaFree")
   await view.editor.fill("Use the replacement I chose")
   await view.editor.press("Enter")
   await expect.poll(() => prompts.length).toBe(2)
@@ -664,8 +664,8 @@ test("an existing session's model never shows a fallback while its agent loads",
   const agentLoaded = page.waitForResponse((response) => new URL(response.url()).pathname === "/api/agent")
   agents.resolve()
   await agentLoaded
-  await expect(control).toHaveText("Alpha")
-  expect(await page.evaluate(() => [...(window.__chipTexts ?? [])])).toEqual(["Alpha"])
+  await expect(control).toHaveText("AlphaFree")
+  expect(await page.evaluate(() => [...(window.__chipTexts ?? [])])).toEqual(["AlphaFree"])
 })
 
 test("a send pressed while the Location's plugins activate waits, Esc cancels it, and it sends once catalogs load", async ({
@@ -736,7 +736,7 @@ test("an opened session in another Location names its model from a loaded catalo
 
   const control = page.locator('[data-action="composer-model"]')
   await page.goto(sessionHref("ses_warm_here"))
-  await expect(control).toHaveText("Alpha")
+  await expect(control).toHaveText("AlphaFree")
 
   const held = await holdRoute(
     page,
@@ -747,7 +747,7 @@ test("an opened session in another Location names its model from a loaded catalo
   try {
     await page.locator(`[data-slot="vertical-tabs"] a[href="${sessionHref("ses_warm_there", SERVER)}"]`).click()
     await held.arrived
-    await expect(control).toHaveText("Beta")
+    await expect(control).toHaveText("BetaFree")
     await expect(page.getByRole("button", { name: "Choose model variant" })).toHaveText("high")
     const painted = await control.elementHandle()
 
@@ -772,7 +772,7 @@ test("an opened session in another Location names its model from a loaded catalo
     await Promise.all(loaded)
     await expect(page.getByRole("dialog")).toBeVisible()
     // The loaded selection keeps the same chip instead of replacing it.
-    await expect(control).toHaveText("Beta")
+    await expect(control).toHaveText("BetaFree")
     expect(await painted?.evaluate((element) => element.isConnected)).toBe(true)
   } finally {
     held.release()
@@ -1471,7 +1471,11 @@ test("/fork forks once while its request is pending, can retry a failure, and re
   const newest = dialog.getByRole("option", { name: /Second prompt/ })
   await expect(search).toBeFocused()
 
-  // Enter forks from the newest prompt; a second Enter while the fork runs sends nothing.
+  // "Full session" leads the list; the newest prompt sits right below it. A second Enter while the fork runs sends
+  // nothing.
+  await expect(dialog.getByRole("option").first()).toHaveText("Full session")
+  await search.press("ArrowDown")
+  await expect(newest).toHaveAttribute("data-active", "")
   await search.press("Enter")
   await expect(newest).toHaveAttribute("aria-busy", "true")
   await expect(dialog.getByRole("option", { name: /First prompt/ })).toBeDisabled()
@@ -1491,6 +1495,42 @@ test("/fork forks once while its request is pending, can retry a failure, and re
   await expect(dialog).toBeHidden()
   await expect(editor).toHaveText("Second prompt")
   expect(forks).toEqual(["msg_fork_second", "msg_fork_second"])
+})
+
+test("/fork's Full session copies the whole history and opens with an empty composer", async ({ page }) => {
+  const source = { id: "ses_fork_full", title: "Fork full" }
+  const forks: unknown[] = []
+
+  const { editor } = await openSession(page, {
+    name: "ComposerForkFull",
+    provider: NO_PROVIDER,
+    sessions: [source],
+    pageMessages: pageMessagesFrom({
+      [source.id]: [
+        { id: "msg_fork_full_first", type: "user", text: "First prompt", time: { created: T0 } },
+        { id: "msg_fork_full_second", type: "user", text: "Second prompt", time: { created: T0 + 1 } },
+      ],
+    }),
+    onFork: ({ body }) => {
+      forks.push(body.before)
+    },
+  })
+
+  await editor.fill("/fork")
+  await expect(page.locator('[data-suggestion-id="session.fork"]')).toHaveAttribute("data-active", "")
+  await editor.press("Enter")
+
+  const dialog = page.getByRole("dialog", { name: "Fork from message", exact: true })
+  const full = dialog.getByRole("option", { name: "Full session", exact: true })
+  await expect(full).toHaveAttribute("data-active", "")
+
+  // A bare Enter takes the first row, as in the TUI.
+  await dialog.getByRole("searchbox").press("Enter")
+
+  await expectPath(page, sessionHref(`${source.id}_fork`))
+  await expect(dialog).toBeHidden()
+  await expect(editor).toBeEmpty()
+  expect(forks).toEqual([undefined])
 })
 
 const followUp = "Add follow-up, / for commands, @ for context…"
@@ -1589,7 +1629,10 @@ test("a sent shell command returns the composer to prompt mode, and ! enters she
 })
 
 test("marks a Console provider with its workspace only when it is also connected directly", async ({ page }) => {
-  const model = (id: string, name: string) => ({ [id]: { id, name, limit: { context: 200_000 } } })
+  // Paid, so the workspace's own OpenCode model is not listed with the free models.
+  const model = (id: string, name: string) => ({
+    [id]: { id, name, cost: { input: 1, output: 1 }, limit: { context: 200_000 } },
+  })
 
   const managed = (id: string, canonical: string, name: string, models: ReturnType<typeof model>) => ({
     id,
@@ -1636,7 +1679,8 @@ test("marks a Console provider with its workspace only when it is also connected
   await expect(headings.filter({ hasText: /^GoogleAnomaly$/ })).toHaveCount(1)
   await expect(headings.filter({ hasText: /^Google$/ })).toHaveCount(1)
   await expect(headings.filter({ hasText: /^OpenAI$/ })).toHaveCount(1)
-  await expect(headings.filter({ hasText: /^OpenCode$/ })).toHaveCount(1)
+  // The OpenCode group's header names the workspace, which lists no account to switch to.
+  await expect(headings.filter({ hasText: /^OpenCodeAnomaly$/ })).toHaveCount(1)
   await expect(menu.getByText(/Anomaly \//)).toHaveCount(0)
 })
 
