@@ -305,17 +305,6 @@ export const SettingsGeneral: Component = () => {
         <Show when={!settings.general.newNavigation()}>
           <InterfaceModeSetting />
         </Show>
-        <SettingsRow
-          title={language.t("settings.general.row.sharedSidePanel.title")}
-          description={language.t("settings.general.row.sharedSidePanel.description")}
-        >
-          <div data-action="settings-shared-side-panel">
-            <Switch
-              checked={settings.general.sharedSidePanel()}
-              onChange={(checked) => settings.general.setSharedSidePanel(checked)}
-            />
-          </div>
-        </SettingsRow>
         <LanguageSetting />
 
         <WorkspaceDestinationSetting />
@@ -334,6 +323,18 @@ export const SettingsGeneral: Component = () => {
         </SettingsRow>
 
         <FollowUpBehaviorSetting />
+
+        <SettingsRow
+          title={language.t("settings.general.row.sharedSidePanel.title")}
+          description={language.t("settings.general.row.sharedSidePanel.description")}
+        >
+          <div data-action="settings-shared-side-panel">
+            <Switch
+              checked={settings.general.sharedSidePanel()}
+              onChange={(checked) => settings.general.setSharedSidePanel(checked)}
+            />
+          </div>
+        </SettingsRow>
 
         <QuestionSubmitKeySetting />
 
