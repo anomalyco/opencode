@@ -1,5 +1,10 @@
 import { describe, expect, test } from "bun:test"
-import { saveDraft, takeDraft } from "../../src/component/prompt/draft-stash"
+import {
+  appendToSessionPrompt,
+  clearRestoredSessionPrompt,
+  saveDraft,
+  takeDraft,
+} from "../../src/component/prompt/draft-stash"
 import { emptyPrompt } from "../../src/prompt/history"
 
 // The Prompt component stashes an unsent draft in onCleanup and takes it back
@@ -38,5 +43,15 @@ describe("prompt draft stash", () => {
     const second = draft("second")
     saveDraft("ses_a", second)
     expect(takeDraft("ses_a")).toBe(second)
+  })
+
+  test("a redo takes back only the prompt an undo stashed", () => {
+    saveDraft("ses_redo", draft("notes"))
+    appendToSessionPrompt("ses_redo", { ...emptyPrompt(), text: "alpha" }, "wcwidth")
+    expect(takeDraft("ses_redo")?.prompt.text).toBe("notes\n\nalpha")
+
+    saveDraft("ses_redo", draft("notes\n\nalphabravo"))
+    clearRestoredSessionPrompt("ses_redo", "wcwidth")
+    expect(takeDraft("ses_redo")?.prompt.text).toBe("notes\n\nbravo")
   })
 })

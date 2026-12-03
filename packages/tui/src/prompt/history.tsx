@@ -7,6 +7,7 @@ import type { Types } from "effect"
 import { createSimpleContext } from "../context/helper"
 import { useTuiPaths } from "../context/runtime"
 import { appendText, readText, writeText } from "../util/persistence"
+import { promptOffsetIndex } from "./display"
 
 export type PastedText = {
   text: string
@@ -65,6 +66,69 @@ export function appendPrompt(prompt: PromptInfo, following: PromptInfo, widthMet
       ...prompt.pasted.map((part) => ({ ...part, source: shift(part.source, 0) })),
       ...following.pasted.map((part) => ({ ...part, source: shift(part.source, offset) })),
     ],
+  }
+}
+
+/**
+ * Removes a prompt an undo or revert appended, leaving anything typed after it. `at` is where
+ * {@link appendPrompt} put it; when the text before it changed, its first later match is used.
+ * Chips and pasted text inside the removed range go with it, and later ranges shift left.
+ */
+export function removePrompt(
+  prompt: PromptInfo,
+  removed: PromptInfo,
+  at: number,
+  widthMethod: WidthMethod,
+): PromptInfo {
+  if (!removed.text) return prompt
+  const index =
+    prompt.text.slice(at, at + removed.text.length) === removed.text
+      ? at
+      : prompt.text.indexOf(removed.text, Math.max(0, at - 2))
+  if (index < 0) return prompt
+  const end = index + removed.text.length
+  const separator = index === at && at >= 2 && prompt.text.slice(at - 2, at) === "\n\n"
+  const start = separator ? at - 2 : index
+  const prefix = prompt.text.slice(0, start)
+  const suffix = prompt.text.slice(end)
+  const joiner = prefix && suffix && !prefix.endsWith("\n") && !suffix.startsWith("\n") ? "\n\n" : ""
+  const text = prefix + joiner + suffix
+  const from = measureEditText(prompt.text.slice(0, start), { widthMethod })
+  const to = measureEditText(prompt.text.slice(0, end), { widthMethod })
+
+  // A range that overlaps the removed prompt belongs to it; one after it moves by the same edit.
+  const shift = <T extends { start: number; end: number }>(range: T): T | undefined => {
+    if (range.start < to && range.end > from) return
+    if (range.start < from) return { ...range }
+    const move = (offset: number) => {
+      const oldIndex = promptOffsetIndex(prompt.text, offset, widthMethod)
+      return measureEditText(text.slice(0, start + joiner.length + (oldIndex - end)), { widthMethod })
+    }
+    return { ...range, start: move(range.start), end: move(range.end) }
+  }
+
+  return {
+    ...prompt,
+    text,
+    files: prompt.files?.flatMap((part) => {
+      if (!part.mention) return [part]
+      const mention = shift(part.mention)
+      return mention ? [{ ...part, mention }] : []
+    }),
+    agents: prompt.agents?.flatMap((part) => {
+      if (!part.mention) return [part]
+      const mention = shift(part.mention)
+      return mention ? [{ ...part, mention }] : []
+    }),
+    skills: prompt.skills?.flatMap((part) => {
+      if (!part.mention) return [part]
+      const mention = shift(part.mention)
+      return mention ? [{ ...part, mention }] : []
+    }),
+    pasted: prompt.pasted.flatMap((part) => {
+      const source = shift(part.source)
+      return source ? [{ ...part, source }] : []
+    }),
   }
 }
 
