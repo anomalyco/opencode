@@ -21,6 +21,7 @@ import { EnvironmentHost } from "@opencode/core/environment/host"
 import { Location } from "@opencode/core/location"
 import { Global } from "@opencode/util/global"
 import { FSUtil } from "@opencode/util/fs-util"
+import { AppProcess } from "@opencode/util/process"
 import { Config } from "@opencode/core/config"
 import { ConfigNormalize } from "@opencode/core/config/normalize"
 import { ConfigObservers } from "@opencode/core/config/plugin/observers"
@@ -225,6 +226,26 @@ describe("Worktree", () => {
 
       expect(yield* stored(input.projectID)).toEqual([{ directory: input.sourceDirectory, strategy: null }])
       expect(yield* Effect.promise(() => Bun.file(target).exists())).toBe(false)
+    }),
+  )
+
+  it.live("rolls back a worktree when the start command fails", () =>
+    Effect.gen(function* () {
+      const input = yield* setup()
+      const worktree = yield* fixtureWorktree()
+      const projects = yield* Project.Service
+      const temp = yield* Effect.promise(() => fs.realpath(path.dirname(input.root.path)))
+      const parent = abs(path.join(temp, path.basename(input.root.path) + "-worktree-setup-failed"))
+      const target = abs(path.join(parent, "worktree"))
+      yield* Effect.addFinalizer(() => Effect.promise(() => fs.rm(parent, { recursive: true, force: true })))
+      yield* projects.update({ projectID: input.projectID, commands: { start: "exit 23" } })
+      const before = yield* worktree.list()
+
+      const error = yield* worktree.create({ directory: parent, name: "worktree" }).pipe(Effect.flip)
+
+      expect(error).toBeInstanceOf(AppProcess.AppProcessError)
+      expect(yield* worktree.list()).toEqual(before)
+      expect(yield* Effect.promise(() => fs.stat(target).then(() => true, () => false))).toBe(false)
     }),
   )
 
