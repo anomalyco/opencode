@@ -1,12 +1,12 @@
 import { describe, expect } from "bun:test"
 import { Effect, Layer } from "effect"
-import { Media, VideoClient, ai } from "../src/effect.js"
+import { AI, Media, ai } from "../src/effect.js"
 import { MiniMax } from "../src/providers.js"
 import { it } from "./lib/effect.js"
 import { dynamicResponse, json, observe, type Call } from "./lib/http.js"
 
 const layer = (handler: Parameters<typeof dynamicResponse>[0]) =>
-  VideoClient.layer.pipe(Layer.provideMerge(dynamicResponse(handler)))
+  AI.layer.pipe(Layer.provideMerge(dynamicResponse(handler)))
 
 const minimax = MiniMax.configure({ apiKey: "test", baseURL: "https://minimax.test" })
 const h3 = minimax.video("MiniMax-H3-Lite")
@@ -68,8 +68,7 @@ describe("MiniMax Video / H3 start", () => {
           resolution: "768p",
           sound: true,
           providerOptions: { extra: { prompt_expansion_mode: "disabled" }, future_option: true },
-          headers: { "x-request": "yes" },
-          http: { query: { trace: "1" } },
+          http: { headers: { "x-request": "yes" }, query: { trace: "1" } },
         })
         .pipe(
           Effect.provide(
@@ -129,10 +128,13 @@ describe("MiniMax Video / H3 start", () => {
     }),
   )
 
-  it.effect("leaves resolution, duration and ratio unset for MiniMax to require", () =>
+  it.effect("defaults a text-only ratio to 16:9 and leaves resolution and duration unset", () =>
     Effect.gen(function* () {
-      const requests = yield* sent([{ model: h3 }])
-      expect(requests[0].body).toEqual({ model: "MiniMax-H3-Lite", content: [{ type: "text", text: "test" }] })
+      const requests = yield* sent([{ model: h3 }, { model: h3, aspect: "auto" }])
+      expect(requests.map((request) => request.body)).toEqual([
+        { model: "MiniMax-H3-Lite", content: [{ type: "text", text: "test" }], ratio: "16:9" },
+        { model: "MiniMax-H3-Lite", content: [{ type: "text", text: "test" }], ratio: "16:9" },
+      ])
     }),
   )
 
@@ -298,14 +300,14 @@ describe("MiniMax Video / H3 status, result and cancel", () => {
               ),
             ),
       )
-      expect(statuses.map((value) => value.status)).toEqual([
-        "queued",
-        "running",
-        "completed",
-        "failed",
-        "cancelled",
-        "running",
-        "running",
+      expect(statuses).toEqual([
+        { status: "running" },
+        { status: "running" },
+        { status: "completed" },
+        { status: "error", reason: "failed" },
+        { status: "error", reason: "cancelled" },
+        { status: "running" },
+        { status: "running" },
       ])
       expect(calls[0].url).toBe("https://minimax.test/v2/query/video_generation/task_1")
     }),
@@ -314,12 +316,12 @@ describe("MiniMax Video / H3 status, result and cancel", () => {
   it.effect("returns the finished video with duration, usage and metadata", () =>
     Effect.gen(function* () {
       const response = yield* ai.video.result(h3, id)
-      expect(response.video.source).toEqual({
+      expect(response.videos[0].source).toEqual({
         type: "url",
         url: "https://cdn.minimax.test/out.mp4",
         mediaType: "video/mp4",
       })
-      expect(response.video.info).toEqual({ durationSeconds: 4 })
+      expect(response.videos[0].info).toEqual({ durationSeconds: 4 })
       expect(response.usage).toEqual({ type: "seconds", seconds: 4 })
       expect(response.providerMetadata).toEqual({
         minimax: {
@@ -336,7 +338,7 @@ describe("MiniMax Video / H3 status, result and cancel", () => {
   it.effect("reads the flat response format too", () =>
     Effect.gen(function* () {
       const response = yield* ai.video.result(h3, id)
-      expect(response.video.source).toMatchObject({ url: "https://cdn.minimax.test/out.mp4" })
+      expect(response.videos[0].source).toMatchObject({ url: "https://cdn.minimax.test/out.mp4" })
     }).pipe(Effect.provide(layer((input) => Effect.succeed(json(input, succeeded.task))))),
   )
 
@@ -436,13 +438,13 @@ describe("MiniMax Video / Hailuo status, result and cancel", () => {
               ),
             ),
       )
-      expect(statuses.map((value) => value.status)).toEqual([
-        "queued",
-        "queued",
-        "running",
-        "completed",
-        "failed",
-        "running",
+      expect(statuses).toEqual([
+        { status: "running" },
+        { status: "running" },
+        { status: "running" },
+        { status: "completed" },
+        { status: "error", reason: "failed" },
+        { status: "running" },
       ])
       expect(calls[0].url).toBe("https://minimax.test/v1/query/video_generation?task_id=task_1")
     }),
@@ -497,13 +499,13 @@ describe("MiniMax Video / Hailuo status, result and cancel", () => {
         "GET https://minimax.test/v1/files/retrieve?file_id=file_9",
       ])
       expect(calls[1].headers.get("authorization")).toBe("Bearer test")
-      expect(response.video.source).toEqual({
+      expect(response.videos[0].source).toEqual({
         type: "url",
         url: "https://cdn.minimax.test/out.mp4?sig=1",
         mediaType: "video/mp4",
         expiresAt: 60 * 60 * 1000,
       })
-      expect(response.video.info).toEqual({ width: 752, height: 1360 })
+      expect(response.videos[0].info).toEqual({ width: 752, height: 1360 })
       expect(response.providerMetadata).toEqual({ minimax: { taskId: "task_1", fileId: "file_9" } })
     }),
   )

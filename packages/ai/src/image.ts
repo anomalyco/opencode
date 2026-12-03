@@ -1,5 +1,5 @@
 import { Effect, Schema, Stream } from "effect"
-import { ProgressEvent, QueuedEvent, type AwaitOptions, type Status } from "./generation.js"
+import { ProgressEvent, type AwaitOptions, type Reason, type Status } from "./generation.js"
 import { Media } from "./media.js"
 import { MediaModel, composeRoute, tryRequest } from "./media-model.js"
 import { MediaRoute } from "./route/media.js"
@@ -11,7 +11,7 @@ import {
   type OpenString,
   type BaseRequest,
 } from "./schema/index.js"
-import { ImageClient, Service } from "./image-client.js"
+import { AI } from "./ai.js"
 
 // ---------------------------------------------------------------------------
 // Model
@@ -47,7 +47,7 @@ export class ImageModel<Options extends ImageOptions = ImageOptions> extends Med
     return new ImageModel<Options>({
       id: input.id,
       provider: route.protocol.provider,
-      http: input.http,
+      transport: input.transport,
       providerOptions: input.providerOptions,
       route: composeRoute(route, input, collectResponse) as ImageRoute,
     })
@@ -113,6 +113,8 @@ export interface ImageJob {
 
 export interface ImageStatus {
   readonly status: Status
+  /** Set when `status` is `error`. */
+  readonly reason?: Reason
   /** 0..1, only when the provider reports progress. */
   readonly progress?: number
 }
@@ -142,31 +144,18 @@ export const ImageFinishEvent = Schema.Struct({
   providerMetadata: Schema.optional(ProviderMetadata),
 }).annotate({ identifier: "Image.Event.Finish" })
 
-const imageEventTagged = Schema.Union([
-  QueuedEvent,
-  ProgressEvent,
-  ImagePartialEvent,
-  ImageOutputEvent,
-  ImageFinishEvent,
-]).pipe(Schema.toTaggedUnion("type"))
-export const ImageEvent = Object.assign(imageEventTagged, {
-  is: {
-    generationQueued: imageEventTagged.guards["generation-queued"],
-    generationProgress: imageEventTagged.guards["generation-progress"],
-    imagePartial: imageEventTagged.guards["image-partial"],
-    image: imageEventTagged.guards.image,
-    finish: imageEventTagged.guards.finish,
-  },
-})
-export type ImageEvent = Schema.Schema.Type<typeof imageEventTagged>
+export const ImageEvent = Schema.Union([ProgressEvent, ImagePartialEvent, ImageOutputEvent, ImageFinishEvent]).pipe(
+  Schema.toTaggedUnion("type"),
+)
+export type ImageEvent = Schema.Schema.Type<typeof ImageEvent>
 
 const collectResponse = (events: ReadonlyArray<ImageEvent>): Effect.Effect<ImageResponse> => {
-  const finish = events.find(ImageEvent.is.finish)
+  const finish = events.find((event) => event.type === "finish")
   // Every image protocol's `finish` emits the terminal event or fails, so a completed stream always has one.
   if (finish === undefined) return Effect.die(new Error("The image stream completed without a finish event"))
   return Effect.succeed(
     new ImageResponse({
-      images: events.filter(ImageEvent.is.image).map((event) => event.image),
+      images: events.filter((event) => event.type === "image").map((event) => event.image),
       usage: finish.usage,
       providerMetadata: finish.providerMetadata,
     }),
@@ -195,38 +184,44 @@ const requestEffect = (input: ImageRequestInput) =>
 export function generate<const Model extends ImageModel>(
   input: ImageRequestInput<Model>,
   options?: AwaitOptions,
-): Effect.Effect<ImageResponse, AIError, Service>
+): Effect.Effect<ImageResponse, AIError, AI.Service>
 export function generate(input: ImageRequestInput, options?: AwaitOptions) {
-  return requestEffect(input).pipe(Effect.flatMap((request) => ImageClient.generate(request, options)))
+  return requestEffect(input).pipe(
+    Effect.flatMap((request) => AI.Service.use((ai) => ai.image.generate(request, options))),
+  )
 }
 
 export function stream<const Model extends ImageModel>(
   input: ImageRequestInput<Model>,
   options?: AwaitOptions,
-): Stream.Stream<ImageEvent, AIError, Service>
+): Stream.Stream<ImageEvent, AIError, AI.Service>
 export function stream(input: ImageRequestInput, options?: AwaitOptions) {
-  return Stream.unwrap(requestEffect(input).pipe(Effect.map((request) => ImageClient.stream(request, options))))
+  return Stream.unwrap(
+    requestEffect(input).pipe(
+      Effect.flatMap((request) => AI.Service.useSync((ai) => ai.image.stream(request, options))),
+    ),
+  )
 }
 
 /** Submit a generation and return at once; nothing polls. Inline and stream routes fail with `UnsupportedOperation`. */
 export function start<const Model extends ImageModel>(
   input: ImageRequestInput<Model>,
-): Effect.Effect<ImageJob, AIError, Service>
+): Effect.Effect<ImageJob, AIError, AI.Service>
 export function start(input: ImageRequestInput) {
-  return requestEffect(input).pipe(Effect.flatMap((request) => ImageClient.start(request)))
+  return requestEffect(input).pipe(Effect.flatMap((request) => AI.Service.use((ai) => ai.image.start(request))))
 }
 
 /** One status read for a job ID. */
-export const status = (model: ImageModel, id: string): Effect.Effect<ImageStatus, AIError, Service> =>
-  ImageClient.status(model, id)
+export const status = (model: ImageModel, id: string): Effect.Effect<ImageStatus, AIError, AI.Service> =>
+  AI.Service.use((ai) => ai.image.status(model, id))
 
 /** The finished images; fails while the job is still running, or with the provider's reason when it failed. */
-export const result = (model: ImageModel, id: string): Effect.Effect<ImageResponse, AIError, Service> =>
-  ImageClient.result(model, id)
+export const result = (model: ImageModel, id: string): Effect.Effect<ImageResponse, AIError, AI.Service> =>
+  AI.Service.use((ai) => ai.image.result(model, id))
 
 /** Ask the provider to stop the job; fails with `UnsupportedOperation` when the provider has no cancel call. */
-export const cancel = (model: ImageModel, id: string): Effect.Effect<void, AIError, Service> =>
-  ImageClient.cancel(model, id)
+export const cancel = (model: ImageModel, id: string): Effect.Effect<void, AIError, AI.Service> =>
+  AI.Service.use((ai) => ai.image.cancel(model, id))
 
 export const Image = {
   request,

@@ -1,9 +1,9 @@
 import { describe, expect, test } from "bun:test"
 import { Effect, Schema, Stream } from "effect"
 import * as OpenAIChat from "../src/protocols/openai-chat.js"
-import { ai, AIError, HttpContext, InvalidProviderOutputError } from "../src/effect.js"
+import { AI, ai, AIError, HttpContext, InvalidProviderOutputError } from "../src/effect.js"
 import { Anthropic } from "../src/providers.js"
-import { Auth, Framing, HttpTransport, LLMClient, Route } from "../src/route.js"
+import { Auth, Framing, HttpTransport, Route } from "../src/route.js"
 import { fixedResponse, truncatedStream } from "./lib/http.js"
 import { sseEvents } from "./lib/sse.js"
 import { it } from "./lib/effect.js"
@@ -18,13 +18,13 @@ describe("Route.with", () => {
           baseURL: "https://api.example.test/v1",
           query: { keep: "base", base: "1" },
         },
-        headers: { "x-base": "base", "x-override": "base" },
+        http: { headers: { "x-base": "base", "x-override": "base" } },
         auth: Auth.headers({ "x-auth": "old" }),
       })
       .with({
         id: "patched-chat",
         endpoint: { query: { keep: "patch", patch: "1" } },
-        headers: { "x-override": "patch", "x-patch": "patch" },
+        http: { headers: { "x-override": "patch", "x-patch": "patch" } },
         auth,
       })
 
@@ -35,7 +35,7 @@ describe("Route.with", () => {
       path: "/chat/completions",
       query: { keep: "patch", base: "1", patch: "1" },
     })
-    expect(route.options?.headers).toEqual({
+    expect(route.options?.http?.headers).toEqual({
       "x-base": "base",
       "x-override": "patch",
       "x-patch": "patch",
@@ -44,7 +44,9 @@ describe("Route.with", () => {
 
   test("assigns metadata ownership to a replacement provider and preserves explicit overrides", () => {
     const route = OpenAIChat.route.with({ provider: "azure" })
-    const overridden = route.with({ providerMetadataKey: "custom-azure" }).with({ headers: { "x-test": "value" } })
+    const overridden = route
+      .with({ providerMetadataKey: "custom-azure" })
+      .with({ http: { headers: { "x-test": "value" } } })
 
     expect(route.providerMetadataKey).toBe("azure")
     expect(overridden.providerMetadataKey).toBe("custom-azure")
@@ -60,7 +62,7 @@ describe("Route diagnostics", () => {
   it.effect("retains an entire invalid event and its validation cause", () =>
     Effect.gen(function* () {
       const frame = '{ "choices": "invalid", "diagnostic": { "detail": "original" } }'
-      const error = yield* LLMClient.generate(request).pipe(
+      const error = yield* AI.generate(request).pipe(
         Effect.provide(fixedResponse(sseEvents(frame), { headers })),
         Effect.flip,
       )
@@ -78,7 +80,7 @@ describe("Route diagnostics", () => {
     Effect.gen(function* () {
       const frame =
         '{ "error": { "message": "Rate limit exceeded", "code": "rate_limit_exceeded", "debug": { "trace": "original" } }, "request_id": "req_original" }'
-      const error = yield* LLMClient.generate(request).pipe(
+      const error = yield* AI.generate(request).pipe(
         Effect.provide(fixedResponse(sseEvents(frame), { headers })),
         Effect.flip,
       )
@@ -124,9 +126,10 @@ describe("Route diagnostics", () => {
             },
           },
         })
-        const error = yield* LLMClient.generate(
-          ai.request({ model: failing.model({ id: "test" }), prompt: "Hello" }),
-        ).pipe(Effect.provide(fixedResponse(sseEvents(frame), { headers })), Effect.flip)
+        const error = yield* AI.generate(ai.request({ model: failing.model({ id: "test" }), prompt: "Hello" })).pipe(
+          Effect.provide(fixedResponse(sseEvents(frame), { headers })),
+          Effect.flip,
+        )
 
         expect(error.message).toBe("Parser failed")
         expect(error.reason.body).toBe(body ?? frame)
@@ -139,7 +142,7 @@ describe("Route diagnostics", () => {
   it.effect("retains malformed assembled Anthropic hosted-tool arguments", () =>
     Effect.gen(function* () {
       const body = '{"query": BROKEN}'
-      const error = yield* LLMClient.generate(
+      const error = yield* AI.generate(
         ai.request({
           model: Anthropic.configure({ apiKey: "test", baseURL: "https://provider.test" }).model("claude"),
           prompt: "Hello",
@@ -189,9 +192,10 @@ describe("Route diagnostics", () => {
       const failing = route.with({
         transport: HttpTransport.httpJson({ framing: { id: "failure", frame: () => Stream.fail(failure) } }),
       })
-      const error = yield* LLMClient.generate(
-        ai.request({ model: failing.model({ id: "test" }), prompt: "Hello" }),
-      ).pipe(Effect.provide(fixedResponse("wire bytes", { headers })), Effect.flip)
+      const error = yield* AI.generate(ai.request({ model: failing.model({ id: "test" }), prompt: "Hello" })).pipe(
+        Effect.provide(fixedResponse("wire bytes", { headers })),
+        Effect.flip,
+      )
 
       expect(error.reason.body).toBe(failure.reason.body)
       expect(error.reason.cause).toBe(cause)
@@ -204,7 +208,7 @@ describe("Route diagnostics", () => {
   it.effect("retains the original read error after successful response headers", () =>
     Effect.gen(function* () {
       const cause = new Error("socket disconnected")
-      const error = yield* LLMClient.generate(request).pipe(Effect.provide(truncatedStream([], cause)), Effect.flip)
+      const error = yield* AI.generate(request).pipe(Effect.provide(truncatedStream([], cause)), Effect.flip)
 
       expect(error.reason).toMatchObject({ _tag: "Transport", operation: "read" })
       expect(error.reason.cause).toBe(cause)
@@ -215,7 +219,7 @@ describe("Route diagnostics", () => {
 
   it.effect("retains successful response headers on an incomplete stream", () =>
     Effect.gen(function* () {
-      const error = yield* LLMClient.generate(request).pipe(Effect.provide(fixedResponse("", { headers })), Effect.flip)
+      const error = yield* AI.generate(request).pipe(Effect.provide(fixedResponse("", { headers })), Effect.flip)
 
       expect(error.reason).toMatchObject({ _tag: "InvalidProviderOutput", classification: "incomplete-stream" })
       expect(error.reason.http?.headers).toEqual(headers)

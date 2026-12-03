@@ -2,7 +2,7 @@ import { Schema } from "effect"
 import { NonNegativeInt } from "@opencode/schema"
 import { Tool } from "@opencode/schema/tool"
 import { ProviderID, RouteID } from "./ids.js"
-import type { LLMResponse } from "./events.js"
+import type { TextResponse } from "./events.js"
 import { awsErrorType, providerCodes } from "../utils/provider-codes.js"
 
 export const ProviderFailureClassification = Schema.Literals(["context-overflow", "payload-too-large"])
@@ -157,8 +157,11 @@ export class AIError extends Schema.TaggedError<AIError>()("AI.Error", {
   reason: AIErrorReason,
 }) {
   override readonly cause = this.reason
-  /** Output that arrived before `generate` (including its `schema` decode) or a `loop` step failed. Not in the schema, so encoding omits it. */
-  readonly partial?: LLMResponse
+  /**
+   * The response that arrived before `generate` (including its `schema` decode) or a `loop` step failed; an
+   * unfinished one reports `finish.reason: "error"`. Not in the schema, so encoding omits it.
+   */
+  readonly partial?: TextResponse
 
   constructor(props: Pick<AIError, "reason" | "partial">) {
     super({ reason: props.reason })
@@ -191,13 +194,24 @@ export class AIError extends Schema.TaggedError<AIError>()("AI.Error", {
   }
 
   /**
+   * The provider's `x-should-retry` answer for a failed response. A successful response's header was sent before the
+   * failure happened, such as a connection dropped while the body streams, so it says nothing about it.
+   */
+  get retryHint(): boolean | undefined {
+    const http = this.reason.http
+    if (http === undefined || http.status < 400) return undefined
+    const header = http.headers["x-should-retry"]
+    if (header === "true") return true
+    if (header === "false") return false
+    return undefined
+  }
+
+  /**
    * Whether a failed call may succeed when sent again: rate limits, provider-side failures, transport failures that did
    * not deliver an accepted write, and unrecognized failures. Callers decide which calls are safe to repeat.
    */
   get isRetryable(): boolean {
-    const override = this.reason.http?.headers["x-should-retry"]
-    if (override === "true") return true
-    if (override === "false") return false
+    if (this.retryHint !== undefined) return this.retryHint
     switch (this.reason._tag) {
       case "RateLimit":
       case "ProviderInternal":
@@ -206,7 +220,8 @@ export class AIError extends Schema.TaggedError<AIError>()("AI.Error", {
       // Read failures can still recover; the caller chooses retry versus continuation from durable output.
       case "Transport":
         return (
-          this.reason.delivery !== "rejected" && (this.reason.delivery !== "accepted" || this.reason.operation === "read")
+          this.reason.delivery !== "rejected" &&
+          (this.reason.delivery !== "accepted" || this.reason.operation === "read")
         )
       case "InvalidProviderOutput":
         return this.reason.classification === "incomplete-stream"
@@ -231,7 +246,7 @@ export class AIError extends Schema.TaggedError<AIError>()("AI.Error", {
 }
 
 /** Return `error` with `partial` attached, or unchanged when there is no partial output. */
-export const withPartial = (error: AIError, partial: LLMResponse | undefined) =>
+export const withPartial = (error: AIError, partial: TextResponse | undefined) =>
   partial === undefined ? error : new AIError({ reason: error.reason, partial })
 
 /**

@@ -2,21 +2,33 @@ export * as SessionRestart from "./restart.js"
 
 import { Cause, Context, Effect, Layer, Option, Schema } from "effect"
 import { isReadonlyArrayNonEmpty } from "effect/Array"
+import { eq } from "drizzle-orm"
 import { makeGlobalNode } from "@opencode/util/effect/app-node"
-import { Shell as ShellSchema } from "@opencode/schema/shell"
+import { ID } from "@opencode/schema/shell"
+import { Agent } from "../../agent.js"
+import { BlobStore } from "../../blob-store.js"
 import { Bus } from "../../bus.js"
 import { Database } from "../../database/database.js"
+import { Environments } from "../../environments.js"
+import { Environment } from "../../environment/index.js"
+import { FileAccess } from "../../file-access.js"
 import { Instance } from "../../instance/service.js"
 import { Job } from "../../job.js"
+import { Permission } from "../../permission.js"
+import { CodeModeAgents } from "../../codemode/agents.js"
+import { CodeModeJob } from "../../codemode/job.js"
 import { Session } from "../../session.js"
 import { Shell } from "../../shell.js"
+import { ImageGenerateTool } from "../../tool/plugin/image-generate.js"
 import { ShellTool } from "../../tool/plugin/shell.js"
+import { VideoGenerateTool } from "../../tool/plugin/video-generate.js"
+import { VideoGeneration } from "../../video-generation.js"
 import { SessionEvent } from "../event.js"
 import { SessionExecution } from "../execution.js"
 import { SessionHistory } from "../history.js"
 import { SessionSchema } from "../schema.js"
 import { SessionStore } from "../store.js"
-import { ImageNotice } from "../../image/notice.js"
+import { SessionInboxTable } from "../sql.js"
 import { ShellResult } from "../../shell/result.js"
 import { SubagentCompletion } from "../subagent-completion.js"
 import { SubagentJob } from "../subagent-job.js"
@@ -103,7 +115,7 @@ export const layer = (options?: Options) =>
           yield* bus.publish(
             SessionEvent.Execution.Failed,
             { sessionID, error: RESUME_EXHAUSTED },
-            { commit: () => store.release(sessionID) },
+            { commit: (seq) => store.release(sessionID, seq) },
           )
           return false
         }
@@ -117,6 +129,7 @@ export const layer = (options?: Options) =>
       })
 
       const restartMessage = (background: Job.Background, recovery: Exclude<Job.Recovery, { kind: "subagent" }>) => {
+        if (recovery.kind === "codemode") return CodeModeJob.notice(background)
         const state = background.status === "running" ? "cancelled" : background.status
         if (recovery.kind === "shell") {
           const text =
@@ -138,6 +151,21 @@ export const layer = (options?: Options) =>
             }),
           }
         }
+        if (recovery.kind === "video") {
+          const body =
+            background.status === "running"
+              ? `Video request for ${recovery.path} couldn't be saved after the server restarted: its project folder no longer exists.`
+              : state === "completed"
+                ? (background.output ?? `Video request finished. Saved video: ${recovery.path}.`)
+                : state === "error"
+                  ? (background.error ?? `Video request failed for ${recovery.path}.`)
+                  : `Video request for ${recovery.path} was cancelled.`
+          return {
+            description: "Video generation",
+            text: VideoGenerateTool.notice({ id: background.id, state, body }),
+            metadata: { source: VideoGenerateTool.name, jobID: background.id, state, path: recovery.path },
+          }
+        }
         const body =
           background.status === "running"
             ? `Image request for ${recovery.path} was cancelled because the server restarted.`
@@ -148,9 +176,9 @@ export const layer = (options?: Options) =>
                 : `Image request for ${recovery.path} was cancelled.`
         return {
           description: "Image generation",
-          text: ImageNotice.text({ id: background.id, state, body }),
+          text: ImageGenerateTool.notice({ id: background.id, state, body }),
           metadata: {
-            source: "experimental_image_generate",
+            source: "generate_image",
             jobID: background.id,
             state,
             path: recovery.path,
@@ -199,6 +227,71 @@ export const layer = (options?: Options) =>
         yield* jobs.completeBackground(background.notificationID)
       })
 
+      // The video service keeps polling a running video itself, here or in another server, so the tool's wait, copy and
+      // notice just continue. Without the session's Location it is reported as lost.
+      const recoverVideoJob = Effect.fnUntraced(function* (
+        background: Job.Background,
+        recovery: Extract<Job.Recovery, { kind: "video" }>,
+        notices: Notices,
+      ) {
+        if (background.status !== "running") return yield* recoverToolJob(background, recovery)
+        const session = yield* store.get(recovery.sessionID)
+        if (!session) return yield* recoverToolJob(background, recovery)
+        const optional = <I, S>(service: Context.Service<I, S>) =>
+          Effect.map(Effect.serviceOption(service), Option.getOrUndefined)
+        const services = yield* Effect.all([
+          optional(VideoGeneration.Service),
+          optional(BlobStore.Service),
+          optional(Environment.Service),
+          optional(Environments.Service),
+          optional(FileAccess.Service),
+          optional(Permission.Service),
+        ]).pipe(
+          instances.provide(session),
+          Effect.catchTag("FileSystem.DirectoryNotFoundError", () => Effect.undefined),
+        )
+        if (!services) return yield* recoverToolJob(background, recovery)
+        const [videos, blobs, environment, environments, access, permission] = services
+        if (!videos || !blobs || !environment) return yield* recoverToolJob(background, recovery)
+        const trackBase = {
+          jobs,
+          sessions: notices,
+          videos,
+          blobs,
+          scope,
+          notificationID: background.notificationID,
+          sessionID: recovery.sessionID,
+          videoID: recovery.videoID,
+          path: recovery.path,
+        }
+        if (!recovery.target) return yield* VideoGenerateTool.track({ ...trackBase, files: environment.files })
+        if (!environments || !access || !permission) return yield* recoverToolJob(background, recovery)
+        const target = recovery.target
+        const environmentOf = (id: Environment.ID) =>
+          id === environment.id ? Effect.succeed(environment) : environments.get(id)
+        const targetEnvironment = yield* environmentOf(target.base.environment.id)
+        const cwd = target.cwd
+          ? { absolute: target.cwd.absolute, environment: yield* environmentOf(target.cwd.environment.id) }
+          : undefined
+        const resume = VideoGenerateTool.track({
+          ...trackBase,
+          files: targetEnvironment.files,
+          authorization: {
+            access,
+            permission,
+            context: {
+              sessionID: recovery.sessionID,
+              agent: target.agent ?? session.agent ?? Agent.defaultID,
+              messageID: target.messageID,
+              id: target.callID,
+            },
+            base: target.base,
+            authorizedExternal: new Set(target.authorizedExternal),
+          },
+        })
+        yield* cwd ? Effect.provideService(resume, Environment.CurrentWorkingDirectory, cwd) : resume
+      })
+
       // The Shell of a session's Location, booted so it takes back the commands the daemon still runs for it.
       const shellOf = Effect.fnUntraced(function* (sessionID: SessionSchema.ID) {
         const session = yield* store.get(sessionID)
@@ -221,7 +314,7 @@ export const layer = (options?: Options) =>
       ) {
         const shell = background.status === "running" ? yield* shellOf(recovery.sessionID) : undefined
         const info =
-          shell && Schema.is(ShellSchema.ID)(recovery.shellID)
+          shell && Schema.is(ID)(recovery.shellID)
             ? yield* shell.get(recovery.shellID).pipe(Effect.option)
             : Option.none()
         if (!shell || Option.isNone(info)) return yield* recoverToolJob(background, recovery)
@@ -296,7 +389,7 @@ export const layer = (options?: Options) =>
         }).pipe(
           // A deleted parent owes nothing to the report; clear its row.
           Effect.catchTag("Session.NotFoundError", () => jobs.completeBackground(notificationID)),
-          // Retain the formatted outbox row for the next boot: the notification ID is
+          // Retain the outbox row for the next boot: the notification ID is
           // already owned by another item, so deleting it would lose the report.
           Effect.catchTag("Session.SyntheticConflictError", (error) =>
             Effect.logWarning("Failed to admit recovered subagent notification due to ID conflict", {
@@ -339,7 +432,7 @@ export const layer = (options?: Options) =>
         }
 
         if (background.status !== "running") {
-          // The outbox row already holds the formatted result; replay it without touching the child.
+          // Replay the settled report using the work captured with it.
           yield* deliverSubagentSafe(notices, background.notificationID, recovery, background)
           return false
         }
@@ -367,7 +460,110 @@ export const layer = (options?: Options) =>
       return Service.of({
         resumeSuspendedSessions: Effect.gen(function* () {
           const active = yield* execution.active
-          const pending = yield* jobs.pendingBackground
+          const allPending = yield* jobs.pendingBackground
+          // Dead Code Mode workers (closed or orphaned unclosed workers with no surviving script) and their
+          // descendants: drop their orphaned jobs, stop any daemon shells they left running, release their claims,
+          // and persist `closed: true` on orphaned workers.
+          const orphanedWorkers = new Map<SessionSchema.ID, SessionSchema.Info>()
+          const deadWorkerCache = new Map<SessionSchema.ID, boolean>()
+          const isDeadWorkerTree = Effect.fnUntraced(function* (
+            sessionID: SessionSchema.ID,
+          ): Effect.fn.Return<boolean> {
+            const path: Array<SessionSchema.ID> = []
+            const seen = new Set<SessionSchema.ID>()
+            let current: SessionSchema.ID | undefined = sessionID
+            let dead = false
+            while (current !== undefined) {
+              const cached = deadWorkerCache.get(current)
+              if (cached !== undefined) {
+                dead = cached
+                break
+              }
+              if (seen.has(current)) break
+              seen.add(current)
+              path.push(current)
+              const session: SessionSchema.Info | undefined = yield* store.get(current)
+              if (!session) break
+              const marker = CodeModeAgents.sessionMarker(session.id, session.metadata)
+              if (marker !== undefined) {
+                if (marker.closed === true) {
+                  dead = true
+                  break
+                }
+                if (!active.has(session.id) && !CodeModeAgents.isOpenWorker(session.id)) {
+                  orphanedWorkers.set(session.id, session)
+                  dead = true
+                  break
+                }
+              }
+              current = session.parentID
+            }
+            for (const id of path) deadWorkerCache.set(id, dead)
+            return dead
+          })
+          const pending: Job.Background[] = []
+          for (const background of allPending) {
+            const recovery = background.recovery
+            const owner = recovery.kind === "subagent" ? recovery.parentSessionID : recovery.sessionID
+            const dead =
+              (yield* isDeadWorkerTree(owner)) ||
+              (recovery.kind === "subagent" && (yield* isDeadWorkerTree(recovery.childSessionID)))
+            if (!dead) {
+              pending.push(background)
+              continue
+            }
+            if (recovery.kind === "shell" && background.status === "running") {
+              const shell = yield* shellOf(recovery.sessionID)
+              if (shell && Schema.is(ID)(recovery.shellID)) {
+                yield* shell.stop(recovery.shellID, "killed").pipe(Effect.ignore)
+              }
+            }
+            if (recovery.kind === "subagent" && !active.has(recovery.childSessionID)) {
+              yield* store.release(recovery.childSessionID)
+            }
+            yield* jobs.completeBackground(background.notificationID)
+          }
+          for (const sessionID of yield* store.listSuspended()) {
+            if (active.has(sessionID) || !(yield* isDeadWorkerTree(sessionID))) continue
+            const calls = (yield* SessionHistory.incompleteAssistants(db, sessionID).pipe(
+              Effect.orElseSucceed(() => []),
+            )).flatMap((message) =>
+              message.type === "assistant"
+                ? message.content.flatMap((part) =>
+                    part.type === "tool" && part.name === ShellTool.name && part.state.status === "running"
+                      ? [{ assistantMessageID: message.id, part }]
+                      : [],
+                  )
+                : [],
+            )
+            const shell = calls.length > 0 ? yield* shellOf(sessionID) : undefined
+            if (shell) {
+              yield* Effect.forEach(
+                calls,
+                (call) =>
+                  shell
+                    .byToolCall({ sessionID, assistantMessageID: call.assistantMessageID, callID: call.part.id })
+                    .pipe(
+                      Effect.flatMap((info) =>
+                        info ? shell.stop(info.id, "killed").pipe(Effect.ignore) : Effect.void,
+                      ),
+                    ),
+                { discard: true },
+              )
+            }
+            yield* store.release(sessionID)
+          }
+          for (const session of orphanedWorkers.values()) {
+            yield* sessions
+              .setMetadata({
+                sessionID: session.id,
+                metadata: {
+                  ...(session.metadata ?? {}),
+                  [CodeModeAgents.METADATA_KEY]: { childID: session.id, structured: false, closed: true },
+                },
+              })
+              .pipe(Effect.catchTag("Session.NotFoundError", () => Effect.void))
+          }
           const children = new Set(
             pending.flatMap((background) =>
               background.status === "running" && background.recovery.kind === "subagent"
@@ -377,7 +573,7 @@ export const layer = (options?: Options) =>
           )
           yield* store.releaseOrphanedChildClaims()
           // Job.cancel persists the cancellation before interrupting the execution. A crash
-          // in between leaves its claim behind. Settlement writes a formatted error to the
+          // in between leaves its claim behind. Settlement writes an error to the
           // outbox atomically with release; such an older report can coexist with a new claim.
           for (const { status, recovery, error } of pending) {
             if (status !== "cancelled" || recovery.kind !== "subagent" || error !== undefined) continue
@@ -390,7 +586,13 @@ export const layer = (options?: Options) =>
             [...(yield* store.listSuspended()), ...children].filter((sessionID) => !active.has(sessionID)),
           )
           const state = { defer: true }
-          const wakes = new Set<SessionSchema.ID>()
+          const marked = yield* db
+            .selectDistinct({ sessionID: SessionInboxTable.session_id })
+            .from(SessionInboxTable)
+            .where(eq(SessionInboxTable.wake_on_restart, true))
+            .all()
+            .pipe(Effect.orDie)
+          const wakes = new Set(marked.map((row) => row.sessionID).filter((id) => !suspended.has(id)))
           yield* Effect.addFinalizer(() =>
             Effect.gen(function* () {
               state.defer = false
@@ -424,6 +626,7 @@ export const layer = (options?: Options) =>
               const recovery = background.recovery
               if (recovery.kind === "subagent" || !(yield* recoverable(background))) return
               if (recovery.kind === "shell") return yield* recoverShellJob(background, recovery, notices, reattached)
+              if (recovery.kind === "video") return yield* recoverVideoJob(background, recovery, notices)
               yield* recoverToolJob(background, recovery)
             }),
             { discard: true },
@@ -454,13 +657,27 @@ export const layer = (options?: Options) =>
           const resumed = yield* execution.active
           const direct = yield* Effect.filter(
             (yield* store.listSuspended()).filter((sessionID) => !resumed.has(sessionID) && !children.has(sessionID)),
-            prepareResume,
+            Effect.fnUntraced(function* (sessionID) {
+              // Code Mode scripts do not suspend/resume yet, so an agent() child whose script died on restart has
+              // nobody awaiting it; release its claim instead of reviving an orphan run.
+              const session = yield* store.get(sessionID)
+              if (
+                session &&
+                CodeModeAgents.sessionMarker(session.id, session.metadata) !== undefined &&
+                !CodeModeAgents.isOpenWorker(session.id)
+              ) {
+                suspended.delete(sessionID)
+                yield* store.release(sessionID)
+                return false
+              }
+              return yield* prepareResume(sessionID)
+            }),
           )
           yield* Effect.forEach(
             direct,
             Effect.fnUntraced(function* (sessionID) {
               suspended.delete(sessionID)
-              yield* execution.resume(sessionID).pipe(Effect.ignore, Effect.forkIn(scope))
+              yield* execution.resume(sessionID, { continued: true }).pipe(Effect.ignore, Effect.forkIn(scope))
             }),
             { concurrency: "unbounded", discard: true },
           )
@@ -471,7 +688,10 @@ export const layer = (options?: Options) =>
           yield* Effect.forEach(
             resumable,
             Effect.fnUntraced(function* ({ background, recovery }) {
-              yield* SubagentJob.start(jobs, execution, recovery, background.notificationID)
+              yield* SubagentJob.start(jobs, execution, recovery, {
+                notificationID: background.notificationID,
+                continued: true,
+              })
               suspended.delete(recovery.childSessionID)
             }),
             { discard: true },

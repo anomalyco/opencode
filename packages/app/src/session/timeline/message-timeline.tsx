@@ -4,6 +4,7 @@ import { abort } from "@opencode/util/abort"
 import { createAnimatedPresence } from "@/runtime/animated-presence"
 import type { SessionMessageUser } from "@opencode/client/promise"
 import type { SessionUserActions } from "@opencode/session-ui/actions"
+import { useData } from "@opencode/session-ui/context"
 import { Button } from "@opencode/ui/button"
 import { Icon } from "@opencode/ui/icon"
 import { IconButton } from "@opencode/ui/icon-button"
@@ -35,13 +36,13 @@ import {
   SessionAncestorTrail,
   SessionHeaderLayout,
   SessionLocation,
+  SessionHeaderFade,
   SessionTitleHeader,
 } from "../session-identity-header"
 import { SessionHeaderSpacer } from "@/session/header/session-header"
 import { SessionHeaderGap } from "@/session/header/drag-area"
 import { SessionWorkingIndicator } from "@/session/header/session-working-indicator"
-
-type BlockingTask = { type: "shell"; partID: string; id?: string; label?: string; started: number }
+import type { BlockingTask } from "@/session/requests/background"
 
 type SessionBackground = {
   blocking: Accessor<BlockingTask[]>
@@ -83,6 +84,7 @@ type MessageTimelineProps = {
   actions?: SessionUserActions
   scroll: { overflow: boolean; jump: boolean }
   onResumeScroll: (behavior?: ScrollBehavior) => void
+  focusComposer?: () => void
   setScrollRef: (el: HTMLDivElement | undefined) => void
   onScheduleScrollState: (el: HTMLDivElement) => void
   follow: TimelineFollow
@@ -90,6 +92,7 @@ type MessageTimelineProps = {
   onHistoryScroll: () => void
   centered: boolean
   reserveReviewToggle: boolean
+  reviewToggle?: JSX.Element
   onContentResize: () => void
   bottomInset?: number
   setVisibleRef?: (el: HTMLDivElement | undefined) => void
@@ -104,19 +107,28 @@ type MessageTimelineProps = {
 export function MessageTimeline(props: MessageTimelineProps) {
   const settings = useSettings()
 
-  // The New timeline experiment builds its own projection and rows, so turning it on or off mounts the timeline again.
+  // The New timeline experiment (and its flattened Code Mode layout) builds its own projection and rows, so toggling
+  // either mounts the timeline again.
   return (
-    <Show when={settings.general.newTimeline()} fallback={<MountedTimeline {...props} next={false} />}>
-      <MountedTimeline {...props} next />
+    <Show
+      when={settings.general.newTimeline() ? (settings.general.newCodeModeTimeline() ? "flatten" : "next") : false}
+      keyed
+      fallback={<MountedTimeline {...props} next={false} flattenCodeMode={false} />}
+    >
+      {(mode) => <MountedTimeline {...props} next flattenCodeMode={mode === "flatten"} />}
     </Show>
   )
 }
 
-function MountedTimeline(props: MessageTimelineProps & { next: boolean }) {
+function MountedTimeline(props: MessageTimelineProps & { next: boolean; flattenCodeMode: boolean }) {
+  const data = useData()
+
   const controller = createTimelineController({
     session: props.session,
     active: () => props.active !== false,
     next: props.next,
+    scriptDiffs: () => data.flag("full_codemode"),
+    flattenCodeMode: () => props.flattenCodeMode,
   })
 
   const tail = props.follow.following() ? controller.data.projection.rows().at(-1) : undefined
@@ -142,6 +154,7 @@ function MountedTimeline(props: MessageTimelineProps & { next: boolean }) {
 function MessageTimelineView(
   props: MessageTimelineProps & {
     next: boolean
+    flattenCodeMode: boolean
     data: TimelineController["data"]
     action: TimelineController["action"]
     title: TimelineController["title"]
@@ -156,6 +169,8 @@ function MessageTimelineView(
   const sessionID = props.data.sessionID
   const sessionStatus = props.data.status
   const parentID = props.data.parentID
+
+  let titleButton: HTMLButtonElement | undefined
   const parentTitle = props.data.parentTitle
   const childTitle = props.data.childTitle
   const projection = props.data.projection
@@ -194,20 +209,33 @@ function MessageTimelineView(
   const showHeader = createMemo(() => !props.hideHeader && (props.data.showHeader() || workspaceSession()))
   const messageByID = projection.messageByID
 
+  const laneSpacing = createMemo(() => {
+    if (!props.next) return
+    const active = projection.activeMessageID()
+
+    if (!active) return
+
+    return laneGap(projection.rows(), active, messageByID())
+  })
+
   const virtualized = createTimelineVirtualizer({
     active: () => props.active !== false,
     sessionKey: () => `${server.key}/${props.data.sessionID()}`,
     // Each timeline measures and opens its own rows, so they keep separate caches.
-    presentationKey: () => `${props.next ? "next:" : ""}${JSON.stringify(props.data.timelineDetail())}`,
+    presentationKey: () =>
+      `${props.next ? (props.flattenCodeMode ? "next-cm:" : "next:") : ""}${JSON.stringify(props.data.timelineDetail())}`,
     keepsDisclosure: props.next,
     projection,
     showHeader,
     follow: props.follow,
     scroll: () => props.scroll,
     onResumeScroll: props.onResumeScroll,
+    focusComposer: props.focusComposer,
     setScrollRef: props.setScrollRef,
     onContentResize: props.onContentResize,
     bottomInset: () => props.bottomInset ?? 0,
+    // The status line's gap above it (--timeline-gap-* in timeline-next.css) past the old lane's 16px.
+    tailExtra: () => ({ s: 0, m: 4, l: 16 })[laneSpacing() ?? "s"],
     setVisibleRef: props.setVisibleRef,
     onScheduleScrollState: props.onScheduleScrollState,
     onUserScroll: props.onUserScroll,
@@ -246,6 +274,10 @@ function MessageTimelineView(
         )
       }
 
+      // Finished thoughts one after another start closed like one thought, and open as their first does.
+      if (Predicate.isTagged(row, "AssistantPart") && row.group.type === "thought")
+        return !disclosure[row.group.refs[0]!.partID]
+
       if (!Predicate.isTagged(row, "AssistantPart") || row.group.type !== "part") return false
       const message = messageByID().get(row.group.ref.messageID)
 
@@ -280,10 +312,21 @@ function MessageTimelineView(
             id: "session.rename",
             category: language.t("command.category.session"),
             title: language.t("command.session.rename"),
+            description: language.t("command.session.rename.description"),
             keybind: "ctrl+r",
-            disabled: !sessionID() || !!parentID() || title().editing,
+            slash: "rename",
+            slashArguments: true,
+            disabled: !sessionID() || !!parentID() || title().editing || props.title.generating(),
             skip: (event) => pluginScoped(event.target),
-            onSelect: props.title.edit,
+            onSelect: (source, input) => (source === "slash" ? props.title.set(input ?? "") : props.title.edit()),
+          },
+          {
+            id: "session.title.generate",
+            category: language.t("command.category.session"),
+            title: language.t("command.session.title.generate"),
+            description: language.t("command.session.title.generate.description"),
+            disabled: !sessionID() || !!parentID() || title().editing || props.title.generating(),
+            onSelect: () => props.title.set(""),
           },
           {
             id: "session.delete",
@@ -327,14 +370,21 @@ function MessageTimelineView(
     revealPart: virtualized.revealPart,
   }
 
-  const rowRenderer = props.next
-    ? createNextTimelineRowRenderer(rowInput)
-    : createSessionTimelineRowRenderer({
+  const nextRenderer = props.next
+    ? createNextTimelineRowRenderer({
         ...rowInput,
-        reasoningMode: props.data.reasoningMode,
-        shellToolDefaultOpen: props.data.shellToolPartsExpanded,
-        editToolDefaultOpen: props.data.editToolPartsExpanded,
+        flattenCodeMode: () => props.flattenCodeMode,
       })
+    : undefined
+
+  const rowRenderer =
+    nextRenderer ??
+    createSessionTimelineRowRenderer({
+      ...rowInput,
+      reasoningMode: props.data.reasoningMode,
+      shellToolDefaultOpen: props.data.shellToolPartsExpanded,
+      editToolDefaultOpen: props.data.editToolPartsExpanded,
+    })
 
   const blockingPartID = createMemo(() => {
     const blocking = new Set(props.background.blocking().map((task) => task.partID))
@@ -475,15 +525,6 @@ function MessageTimelineView(
     return projection.rows().some((row) => Predicate.isTagged(row, "Thinking") && row.userMessageID === active)
   })
 
-  const laneSpacing = createMemo(() => {
-    if (!props.next) return
-    const active = projection.activeMessageID()
-
-    if (!active) return
-
-    return laneGap(projection.rows(), active, messageByID())
-  })
-
   const working = () => {
     if (!props.next) return showWorking()
     const status = nextStatus()
@@ -568,13 +609,25 @@ function MessageTimelineView(
             // row: Working hides and returns several times in one step, and each change would move that input 36px.
             const shown = createMemo((was) => was || working() || backgroundHintPresence.present(), false)
 
-            return <Show when={shown()}>{activity(() => true, true)}</Show>
+            // In the New timeline the row above holds a row's gap. A waiting message brings a turn gap for that;
+            // a queued compaction has none, so this row holds its gap, whether or not live status shows.
+            return (
+              <div data-timeline={nextRenderer && "next"} data-timeline-gap={nextRenderer?.gap(row())}>
+                <Show when={shown()}>{activity(() => true, true)}</Show>
+              </div>
+            )
           }}
         </Show>
       )}
+      headerInset={
+        <Show when={!props.hideHeader}>
+          <div data-slot="session-header-inset" aria-hidden="true" class="h-16" />
+          <SessionHeaderFade />
+        </Show>
+      }
       header={
         <Show when={!props.hideHeader}>
-          <SessionTitleHeader>
+          <SessionTitleHeader separateFade>
             <SessionHeaderLayout
               title={title().editing ? title().draft : childTitle()}
               location={
@@ -628,6 +681,7 @@ function MessageTimelineView(
                         }}
                       />
                       <SessionHeaderSpacer visible={props.reserveReviewToggle} />
+                      {props.reviewToggle}
                     </>
                   )}
                 </Show>
@@ -651,13 +705,22 @@ function MessageTimelineView(
                 <Show
                   when={title().editing}
                   fallback={
-                    <h1
-                      data-slot="session-title-child"
-                      class="truncate text-[13px] font-[530] leading-4 tracking-[-0.04px] text-v2-text-text-base w-fit rounded-[6px] px-1 py-1.5 hover:bg-v2-overlay-simple-overlay-hover"
-                      classList={{ "max-w-[45%] shrink-0": !!parentID() }}
-                      onClick={props.title.edit}
-                    >
-                      {childTitle()}
+                    <h1 class="session-title-rename w-fit text-[13px] font-[530] leading-4 tracking-[-0.04px] text-v2-text-text-base">
+                      <button
+                        ref={titleButton}
+                        type="button"
+                        dir="auto"
+                        data-slot="session-title-child"
+                        aria-busy={props.title.generating() || undefined}
+                        class="truncate hover:bg-v2-overlay-simple-overlay-hover"
+                        onClick={() => {
+                          if (!props.title.generating()) props.title.edit()
+                        }}
+                      >
+                        <Show when={props.title.generating()} fallback={childTitle()}>
+                          <TextShimmer class="max-w-full overflow-hidden" text={childTitle() ?? ""} active />
+                        </Show>
+                      </button>
                     </h1>
                   }
                 >
@@ -688,6 +751,7 @@ function MessageTimelineView(
                       if (event.key === "Escape") {
                         event.preventDefault()
                         props.title.cancel()
+                        titleButton?.focus({ preventScroll: true })
                       }
                     }}
                     onBlur={props.title.submit}
@@ -721,7 +785,15 @@ function MessageTimelineView(
                           props.title.menuClosed()
                         }}
                       >
-                        <Menu.Item onSelect={props.title.chooseRename}>{language.t("common.rename")}</Menu.Item>
+                        <Menu.Item disabled={props.action.regeneratingTitle(id)} onSelect={props.title.chooseRename}>
+                          {language.t("common.rename")}
+                        </Menu.Item>
+                        <Menu.Item
+                          disabled={title().editing || props.action.regeneratingTitle(id)}
+                          onSelect={() => props.action.regenerateTitle(id)}
+                        >
+                          {language.t("common.regenerateTitle")}
+                        </Menu.Item>
                         <Menu.Item disabled={props.action.exporting(id)} onSelect={() => props.action.export(id)}>
                           {language.t("common.export")}…
                         </Menu.Item>

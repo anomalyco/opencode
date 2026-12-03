@@ -1,9 +1,9 @@
+import { collectStream } from "@opencode/util/process"
 import { Effect, Stream } from "effect"
 import { ChildProcess } from "effect/process"
 import type { ChildProcessSpawner } from "effect/process/ChildProcessSpawner"
-import { collectStream } from "@opencode/util/process"
 import type { Driver } from "./driver.js"
-import { Failed, NotFound, WrongKind, type FileInfo, type Files, type FileType, type FilesImpl } from "./files.js"
+import { Failed, type FileInfo, type Files, type FilesImpl, type FileType, NotFound, WrongKind } from "./files.js"
 
 /**
  * Files derived from spawning processes: one process per intent, "$1" is
@@ -20,6 +20,7 @@ const NOT_FOUND = 44
 const WRONG_KIND = 45
 const FAILED = 46
 const TAB = "\t"
+const utf8 = new TextDecoder()
 
 const loadMetadata = (flags = "") => `
 metadata=$(stat ${flags} -c '%F${TAB}%s${TAB}%Y' -- "$1" 2>&1) || {
@@ -101,22 +102,6 @@ export const execDefaults = (spawner: ChildProcessSpawner["Service"]): FilesImpl
       }),
     )
 
-  const classify = <A>(
-    path: string,
-    result: Result,
-    success: (stdout: Uint8Array) => A,
-  ): Effect.Effect<A, NotFound | WrongKind | Failed> => {
-    if (result.exitCode === 0) return Effect.sync(() => success(result.stdout))
-    if (result.exitCode === NOT_FOUND) return Effect.fail(new NotFound({ path }))
-    if (result.exitCode === WRONG_KIND) {
-      return Effect.fail(new WrongKind({ path, actual: parseType(new TextDecoder().decode(result.stderr)) }))
-    }
-    return Effect.fail(processFailure(path, result))
-  }
-
-  const complete = (path: string, result: Result) =>
-    result.exitCode === 0 ? Effect.void : Effect.fail(processFailure(path, result))
-
   return {
     stat: (path) => run(path, statScript).pipe(Effect.flatMap((result) => classifyPlain(path, result, parseInfo))),
     read: (path, range) =>
@@ -145,6 +130,8 @@ export const execDefaults = (spawner: ChildProcessSpawner["Service"]): FilesImpl
     move: (from, to) =>
       run(from, moveScript, [to]).pipe(Effect.flatMap((result) => classifyPlain(from, result, () => undefined))),
     mkdir: (path) => run(path, `mkdir -p -- "$1"`).pipe(Effect.flatMap((result) => complete(path, result))),
+    append: (path, bytes) =>
+      run(path, `cat >> "$1"`, [], bytes).pipe(Effect.flatMap((result) => complete(path, result))),
   }
 }
 
@@ -159,14 +146,26 @@ const classifyPlain = <A>(
   return Effect.fail(processFailure(path, result))
 }
 
+const classify = <A>(
+  path: string,
+  result: Result,
+  success: (stdout: Uint8Array) => A,
+): Effect.Effect<A, NotFound | WrongKind | Failed> =>
+  result.exitCode === WRONG_KIND
+    ? Effect.fail(new WrongKind({ path, actual: parseType(utf8.decode(result.stderr)) }))
+    : classifyPlain(path, result, success)
+
+const complete = (path: string, result: Result) =>
+  result.exitCode === 0 ? Effect.void : Effect.fail(processFailure(path, result))
+
 const processFailure = (path: string, result: Result) =>
   new Failed({
     path,
-    cause: new Error(new TextDecoder().decode(result.stderr).trim() || `Process exited with code ${result.exitCode}`),
+    cause: new Error(utf8.decode(result.stderr).trim() || `Process exited with code ${result.exitCode}`),
   })
 
 const parseInfo = (bytes: Uint8Array): FileInfo => {
-  const [rawType, rawSize, rawMtime] = new TextDecoder().decode(bytes).trim().split(TAB)
+  const [rawType, rawSize, rawMtime] = utf8.decode(bytes).trim().split(TAB)
   const size = Number(rawSize)
   const mtimeMs = Number(rawMtime) * 1_000
   if (!rawType || !Number.isFinite(size) || !Number.isFinite(mtimeMs)) throw new Error("Invalid stat output")
@@ -181,7 +180,7 @@ const parseType = (value: string): FileType => {
 }
 
 const parseList = (bytes: Uint8Array) => {
-  const fields = new TextDecoder().decode(bytes).split("\0")
+  const fields = utf8.decode(bytes).split("\0")
   fields.pop()
   if (fields.length % 2 !== 0) throw new Error("Invalid find output")
   return Array.from({ length: fields.length / 2 }, (_, index) => ({
@@ -190,9 +189,20 @@ const parseList = (bytes: Uint8Array) => {
   }))
 }
 
-export const makeFiles = (driver: Driver): Files => ({
-  ...execDefaults(driver.spawner),
-  ...driver.overrides,
-})
+/** Drivers with a native channel for every operation skip building the process-backed fallbacks. */
+export const makeFiles = (driver: Driver): Files =>
+  isComplete(driver.overrides) ? driver.overrides : { ...execDefaults(driver.spawner), ...driver.overrides }
 
-export * as EnvironmentExecDefaults from "./exec-defaults.js"
+const methods = Object.values({
+  read: "read",
+  write: "write",
+  stat: "stat",
+  list: "list",
+  remove: "remove",
+  move: "move",
+  mkdir: "mkdir",
+  append: "append",
+} satisfies { readonly [Method in keyof FilesImpl]: Method })
+
+const isComplete = (overrides: Partial<Files> | undefined): overrides is Files =>
+  overrides !== undefined && methods.every((method) => overrides[method] !== undefined)
