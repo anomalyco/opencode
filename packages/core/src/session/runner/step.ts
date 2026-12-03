@@ -187,10 +187,21 @@ export const make = Effect.gen(function* () {
         if (publisher.hasStarted()) yield* publisher.streamed()
         if (streamInterrupted) yield* stopTools
         const fibers = toolRuns.map((run) => run.fiber)
-        const joined = yield* restore(Fiber.awaitAll(fibers)).pipe(Effect.exit)
-        if (!streamInterrupted && Exit.isFailure(joined)) yield* stopTools
+        // `Fiber.awaitAll` succeeds even when a tool failed, so watch for the first failure (a decline, a defect) to
+        // stop the tools still running beside it instead of waiting for them.
+        const joined = yield* restore(
+          Effect.raceAll([
+            Fiber.awaitAll(fibers).pipe(Effect.as(false)),
+            ...fibers.map((fiber) =>
+              Fiber.await(fiber).pipe(
+                Effect.flatMap((exit) => (Exit.isFailure(exit) ? Effect.succeed(true) : Effect.never)),
+              ),
+            ),
+          ]),
+        ).pipe(Effect.exit)
+        if (!streamInterrupted && (Exit.isFailure(joined) || joined.value)) yield* stopTools
         // Read each tool's exit once all have ended, so what they raised while stopping (a decline, a defect) counts.
-        const exits = Exit.isSuccess(joined) ? joined.value : yield* Fiber.awaitAll(fibers)
+        const exits = yield* Fiber.awaitAll(fibers)
         const tools = classifyToolExits(exits, toolRuns, Exit.hasInterrupts(joined))
         // A server handing its process daemon over leaves the step as a crash would: unsettled calls and no step end.
         // The next server settles them when the Session resumes, and takes over the shell commands still running for

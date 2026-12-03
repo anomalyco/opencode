@@ -5787,66 +5787,66 @@ describe("SessionRunnerLLM", () => {
     ])
   })
 
-  scenario("interrupts runner continuation on a decline after settling an ordinary tool error", function* (s) {
-    const registry = yield* Tool.Service
-    yield* transformTools(
-      registry,
-      {
-        failed: {
-          name: "failed",
-          description: "Fail normally before the declined call",
-          input: Schema.Struct({}),
-          output: Schema.Struct({}),
-          execute: () => Effect.fail(new Tool.Error({ message: "Ordinary tool failure" })),
-        },
-        declined: {
-          name: "declined",
-          description: "Fail because the user declined approval",
-          input: Schema.Struct({}),
-          output: Schema.Struct({}),
-          execute: () => Effect.die(new Permission.DeclinedError()),
-        },
-        wrapped: {
-          name: "wrapped",
-          description: "Fail with a decline attached to a tool error",
-          input: Schema.Struct({}),
-          output: Schema.Struct({}),
-          execute: () =>
-            Effect.fail(new Tool.Error({ message: "Wrapped decline", error: new Permission.DeclinedError() })),
-        },
+  // A decline stops the tools still running beside it, so each way of declining runs in its own step.
+  for (const declined of ["declined", "wrapped"] as const)
+    scenario(
+      `interrupts runner continuation on a ${declined === "wrapped" ? "wrapped " : ""}decline after settling an ordinary tool error`,
+      function* (s) {
+        const registry = yield* Tool.Service
+        yield* transformTools(
+          registry,
+          {
+            failed: {
+              name: "failed",
+              description: "Fail normally before the declined call",
+              input: Schema.Struct({}),
+              output: Schema.Struct({}),
+              execute: () => Effect.fail(new Tool.Error({ message: "Ordinary tool failure" })),
+            },
+            declined: {
+              name: "declined",
+              description: "Fail because the user declined approval",
+              input: Schema.Struct({}),
+              output: Schema.Struct({}),
+              execute: () => Effect.die(new Permission.DeclinedError()),
+            },
+            wrapped: {
+              name: "wrapped",
+              description: "Fail with a decline attached to a tool error",
+              input: Schema.Struct({}),
+              output: Schema.Struct({}),
+              execute: () =>
+                Effect.fail(new Tool.Error({ message: "Wrapped decline", error: new Permission.DeclinedError() })),
+            },
+          },
+          { codemode: false },
+        )
+        yield* s.admit("Call declined")
+
+        yield* s.llm.push(
+          TestLLM.toolCalls(
+            StreamEvent.toolCall({ id: "call-failed", name: "failed", input: {} }),
+            StreamEvent.toolCall({ id: `call-${declined}`, name: declined, input: {} }),
+          ),
+        )
+
+        const exit = yield* s.resume.pipe(Effect.exit)
+
+        expect(exit._tag).toBe("Failure")
+        if (exit._tag === "Failure") expect(Cause.hasInterruptsOnly(exit.cause)).toBe(true)
+        expect(s.requests).toHaveLength(1)
+        expect(yield* s.context).toMatchObject([
+          Expected.user("Call declined"),
+          Expected.assistant({}, [
+            Expected.failedTool({ id: "call-failed" }, { error: { message: "Ordinary tool failure" } }),
+            Expected.failedTool(
+              { id: `call-${declined}` },
+              { error: { type: "aborted", message: "The user declined this tool call" } },
+            ),
+          ]),
+        ])
       },
-      { codemode: false },
     )
-    yield* s.admit("Call declined")
-
-    yield* s.llm.push(
-      TestLLM.toolCalls(
-        StreamEvent.toolCall({ id: "call-failed", name: "failed", input: {} }),
-        StreamEvent.toolCall({ id: "call-declined", name: "declined", input: {} }),
-        StreamEvent.toolCall({ id: "call-wrapped", name: "wrapped", input: {} }),
-      ),
-    )
-
-    const exit = yield* s.resume.pipe(Effect.exit)
-
-    expect(exit._tag).toBe("Failure")
-    if (exit._tag === "Failure") expect(Cause.hasInterruptsOnly(exit.cause)).toBe(true)
-    expect(s.requests).toHaveLength(1)
-    expect(yield* s.context).toMatchObject([
-      Expected.user("Call declined"),
-      Expected.assistant({}, [
-        Expected.failedTool({ id: "call-failed" }, { error: { message: "Ordinary tool failure" } }),
-        Expected.failedTool(
-          { id: "call-declined" },
-          { error: { type: "aborted", message: "The user declined this tool call" } },
-        ),
-        Expected.failedTool(
-          { id: "call-wrapped" },
-          { error: { type: "aborted", message: "The user declined this tool call" } },
-        ),
-      ]),
-    ])
-  })
 
   scenario("returns permission corrections to the model and continues", function* (s) {
     const registry = yield* Tool.Service

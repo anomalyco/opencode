@@ -238,6 +238,8 @@ const stopTwoTools = (how: {
   handoffPrepared?: boolean
   // What the cooperative tool does once asked to stop; by default it fails with its partial output.
   stopped?: Effect.Effect<never, Permission.DeclinedError>
+  // Instead of being stopped, the cooperative tool is declined once the stuck one runs.
+  declined?: boolean
 }) =>
   Effect.gen(function* () {
     const db = (yield* Database.Service).db
@@ -295,20 +297,25 @@ const stopTwoTools = (how: {
           request: ai.request({ model: model.model, prompt: "Run two tools" }),
           options: {},
           executeTool: (input) =>
-            input.call.id === "call-cooperative"
-              ? // Like the shell tool: stops on `cancel` and fails with what it has.
-                Deferred.succeed(listening, undefined).pipe(
-                  Effect.andThen(input.cancel ?? Effect.never),
-                  Effect.andThen(stopped),
+            input.call.id === "call-cooperative" && how.declined
+              ? Deferred.succeed(listening, undefined).pipe(
+                  Effect.andThen(Deferred.await(stuck)),
+                  Effect.andThen(Effect.fail(new Permission.DeclinedError())),
                 )
-              : Deferred.succeed(stuck, undefined).pipe(
-                  Effect.andThen(Effect.never),
-                  Effect.onInterrupt(() =>
-                    Effect.sync(() => {
-                      interrupted = true
-                    }),
+              : input.call.id === "call-cooperative"
+                ? // Like the shell tool: stops on `cancel` and fails with what it has.
+                  Deferred.succeed(listening, undefined).pipe(
+                    Effect.andThen(input.cancel ?? Effect.never),
+                    Effect.andThen(stopped),
+                  )
+                : Deferred.succeed(stuck, undefined).pipe(
+                    Effect.andThen(Effect.never),
+                    Effect.onInterrupt(() =>
+                      Effect.sync(() => {
+                        interrupted = true
+                      }),
+                    ),
                   ),
-                ),
         },
         retry: () => Effect.succeed({ retry: false }),
         recoverContinuation: true,
@@ -317,8 +324,8 @@ const stopTwoTools = (how: {
       .pipe(Effect.forkChild({ startImmediately: true }))
     yield* Deferred.await(listening)
     yield* Deferred.await(stuck)
-    yield* Fiber.interrupt(attempt)
-    const exit = yield* Fiber.await(attempt)
+    if (!how.declined) yield* Fiber.interrupt(attempt)
+    const exit = yield* Fiber.await(attempt).pipe(Effect.timeout("2 seconds"))
     const [message] = yield* SessionHistory.withParts(
       db,
       yield* db.select().from(SessionMessageTable).where(eq(SessionMessageTable.id, assistantMessageID)).all(),
@@ -368,6 +375,33 @@ it.live("classifies what a tool raises while the user's stop settles it: a decli
       stopped: Effect.fail(new Permission.DeclinedError()),
     })
     expect(Exit.hasInterrupts(exit)).toBe(true)
+    expect(data).toMatchObject({
+      error: { type: "aborted", message: "Step interrupted" },
+      content: [
+        {
+          type: "tool",
+          id: "call-cooperative",
+          state: { status: "error", error: { type: "aborted", message: "The user declined this tool call" } },
+        },
+        {
+          type: "tool",
+          id: "call-stuck",
+          state: { status: "error", error: { type: "aborted", message: "Tool execution interrupted" } },
+        },
+      ],
+    })
+  }),
+)
+
+it.live("a declined tool interrupts the tools still running beside it", () =>
+  Effect.gen(function* () {
+    const { data, requests, interrupted } = yield* stopTwoTools({
+      reason: undefined,
+      locationClosed: false,
+      declined: true,
+    })
+    expect(requests).toBe(1)
+    expect(interrupted).toBe(true)
     expect(data).toMatchObject({
       error: { type: "aborted", message: "Step interrupted" },
       content: [
