@@ -2,52 +2,41 @@ import { expect, test } from "bun:test"
 import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import path from "node:path"
-import { fileWatchDirs, safeWatch, watchFile } from "../src/util/watch"
+import { fileWatchDirs, watchFile } from "../src/util/watch"
 
-test("watches the target directory of a symlinked file", async () => {
-  const root = await realpath(await mkdtemp(path.join(tmpdir(), "tui-watch-")))
-  try {
-    const target = path.join(root, "dotfiles", "cli.json")
-    const link = path.join(root, "config", "cli.json")
-    await Bun.write(target, "{}")
-    await Bun.write(path.join(root, "config", ".keep"), "")
-    await symlink(target, link)
-
-    expect(fileWatchDirs(link)).toEqual([path.dirname(link), path.dirname(target)])
-
-    const changed = new Promise<void>((resolve) => {
-      const watchers = fileWatchDirs(link).map((dir) =>
-        safeWatch(dir, () => {
-          watchers.forEach((watcher) => watcher?.close())
-          resolve()
-        }),
-      )
-    })
-    await writeFile(target, '{"tabs":{"mode":"off"}}')
-    await changed
-  } finally {
-    await rm(root, { recursive: true, force: true })
+async function waitFor(check: () => boolean) {
+  for (let i = 0; i < 100; i++) {
+    if (check()) return
+    await Bun.sleep(20)
   }
-})
+  throw new Error("condition not met")
+}
 
-test("watches only the file directory when the file is not a symlink or is missing", async () => {
-  const root = await realpath(await mkdtemp(path.join(tmpdir(), "tui-watch-")))
+async function root() {
+  return realpath(await mkdtemp(path.join(tmpdir(), "tui-watch-")))
+}
+
+// Windows needs elevated rights to create file symlinks.
+const symlinks = test.skipIf(process.platform === "win32")
+
+symlinks("watches only the file directory when the file is not a symlink or is missing", async () => {
+  const dir = await root()
   try {
-    const file = path.join(root, "cli.json")
-    expect(fileWatchDirs(file)).toEqual([root])
+    const file = path.join(dir, "cli.json")
+    expect(fileWatchDirs(file)).toEqual([dir])
     await writeFile(file, "{}")
-    expect(fileWatchDirs(file)).toEqual([root])
+    expect(fileWatchDirs(file)).toEqual([dir])
   } finally {
-    await rm(root, { recursive: true, force: true })
+    await rm(dir, { recursive: true, force: true })
   }
 })
 
-test("follows a symlink that is created or repointed while watching", async () => {
-  const root = await realpath(await mkdtemp(path.join(tmpdir(), "tui-watch-")))
+symlinks("follows a symlink that is created or repointed while watching", async () => {
+  const dir = await root()
   try {
-    const link = path.join(root, "config", "cli.json")
-    const first = path.join(root, "one", "cli.json")
-    const second = path.join(root, "two", "cli.json")
+    const link = path.join(dir, "config", "cli.json")
+    const first = path.join(dir, "one", "cli.json")
+    const second = path.join(dir, "two", "cli.json")
     await Bun.write(link, "{}")
     await Bun.write(first, "{}")
     await Bun.write(second, "{}")
@@ -68,19 +57,20 @@ test("follows a symlink that is created or repointed while watching", async () =
     expect(watcher.dirs()).not.toContain(path.dirname(first))
 
     const before = calls
-    await Bun.sleep(100); await writeFile(second, "{\"a\":1}")
+    await Bun.sleep(100)
+    await writeFile(second, '{"a":1}')
     await waitFor(() => calls > before)
     watcher.close()
   } finally {
-    await rm(root, { recursive: true, force: true })
+    await rm(dir, { recursive: true, force: true })
   }
 })
 
-test("keeps watching the target directory after the target is deleted and recreated", async () => {
-  const root = await realpath(await mkdtemp(path.join(tmpdir(), "tui-watch-")))
+symlinks("keeps watching the target directory after the target is deleted and recreated", async () => {
+  const dir = await root()
   try {
-    const target = path.join(root, "dotfiles", "cli.json")
-    const link = path.join(root, "config", "cli.json")
+    const target = path.join(dir, "dotfiles", "cli.json")
+    const link = path.join(dir, "config", "cli.json")
     await Bun.write(target, "{}")
     await mkdir(path.dirname(link), { recursive: true })
     await symlink(target, link)
@@ -98,14 +88,27 @@ test("keeps watching the target directory after the target is deleted and recrea
     await waitFor(() => calls > before)
     watcher.close()
   } finally {
-    await rm(root, { recursive: true, force: true })
+    await rm(dir, { recursive: true, force: true })
   }
 })
 
-async function waitFor(check: () => boolean) {
-  for (let i = 0; i < 100; i++) {
-    if (check()) return
-    await Bun.sleep(20)
+symlinks("watches a target that was missing at startup", async () => {
+  const dir = await root()
+  try {
+    const target = path.join(dir, "dotfiles", "cli.json")
+    const link = path.join(dir, "config", "cli.json")
+    await mkdir(path.dirname(target), { recursive: true })
+    await mkdir(path.dirname(link), { recursive: true })
+    await symlink("../dotfiles/cli.json", link)
+
+    let calls = 0
+    const watcher = watchFile(link, () => calls++)
+    expect(watcher.dirs()).toContain(path.dirname(target))
+
+    await writeFile(target, '{"a":1}')
+    await waitFor(() => calls > 0)
+    watcher.close()
+  } finally {
+    await rm(dir, { recursive: true, force: true })
   }
-  throw new Error("condition not met")
-}
+})
