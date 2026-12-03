@@ -4,7 +4,7 @@
 //! tool finishing, a steer waiting).
 //!
 //! So a long transcript's rows are kept in spans (`span`): the newest span, from the last prompt
-//! a turn can't run past, projects on every change; the spans above it project once, and again
+//! a turn can't run past, projects when its row structure changes; older spans project once, and again
 //! only when a message in them changes (their stamp, `stamps_of`). A session shown for the
 //! first time, its reader at its end, projects its newest spans, enough for its first screens and
 //! their overscan, and the rest on the frame after ([`poll`]), so its first frame costs what a
@@ -174,6 +174,8 @@ struct Session {
     /// below the transcript's start until they're all projected.
     spans: Vec<Kept>,
     newest: (Range<usize>, Rc<Vec<RowSpec>>),
+    /// Structural revisions of the active span, updated only from the host's first edit.
+    newest_shapes: Vec<u64>,
     /// The first projected message's id: where it stands now says how many messages landed
     /// above it (an older page).
     top: Option<String>,
@@ -284,7 +286,9 @@ fn first<S: TimelineHost>(s: &S, t: &Transcript, inp: &Inputs, global: Global, v
     spans.reverse();
     stamp_all(t, inp, &mut spans);
     let top = messages.get(top).map(|m| m.id().to_owned());
-    assemble(t, inp, Session { global, version, tail, spans, newest, top, rows: Rc::default(), fill: Fill::Idle })
+    let mut newest_shapes = Vec::new();
+    refresh_shapes(t, inp, start..inp.shown, 0, &mut newest_shapes);
+    assemble(t, inp, Session { global, version, tail, spans, newest, newest_shapes, top, rows: Rc::default(), fill: Fill::Idle })
 }
 
 /// The transcript or the newest span's inputs changed: the spans above whose messages didn't
@@ -293,6 +297,8 @@ fn first<S: TimelineHost>(s: &S, t: &Transcript, inp: &Inputs, global: Global, v
 /// project the transcript afresh.
 fn update<S: TimelineHost>(s: &S, t: &Transcript, inp: &Inputs, mut k: Session, version: u64, tail: Tail) -> Result<Session, Global> {
     let messages = &t.messages[..inp.shown];
+    let mut dirty = usize::MAX;
+    let mut moved_rows = false;
     if k.version != version {
         // Messages that landed above the projected ones (an older page) move them down.
         let top = k.top();
@@ -302,6 +308,7 @@ fn update<S: TimelineHost>(s: &S, t: &Transcript, inp: &Inputs, mut k: Session, 
         };
         let Some(by) = moved else { return Err(k.global) };
         if by > 0 {
+            moved_rows = true;
             k.fill = Fill::Idle;
             for sp in &mut k.spans {
                 sp.range = sp.range.start + by..sp.range.end + by;
@@ -327,6 +334,7 @@ fn update<S: TimelineHost>(s: &S, t: &Transcript, inp: &Inputs, mut k: Session, 
         // the spans that read only messages above that keep their stamps, so a word streaming
         // into a long transcript compares its own span, not every message above it.
         let from = if by > 0 { 0 } else { s.transcript_changed_from(&t.session, k.version).unwrap_or(0) };
+        dirty = from;
         let mut stamps: Vec<u64> = k.spans.iter().map(|sp| sp.stamp).collect();
         let ranges: Vec<Range<usize>> = k.spans.iter().map(|s| s.range.clone()).collect();
         stamps_of(t, inp, &ranges, from, &mut stamps);
@@ -360,7 +368,15 @@ fn update<S: TimelineHost>(s: &S, t: &Transcript, inp: &Inputs, mut k: Session, 
     }
     stamp_all(t, inp, &mut added);
     k.spans.extend(added);
-    k.newest = (start..inp.shown, Rc::new(span::project(s, t, inp, start..inp.shown, true)));
+    let range = start..inp.shown;
+    let shifted = moved_rows || k.newest.0.start != start;
+    if shifted { k.newest_shapes.clear(); }
+    let changed = refresh_shapes(t, inp, range.clone(), if shifted { 0 } else { dirty }, &mut k.newest_shapes);
+    // A reasoning word changes what its row draws, not which rows the turn projects. Reuse
+    // the rows as well as their keys; each mounted row still reads the current transcript.
+    if shifted || changed || k.tail != tail {
+        k.newest = (range, Rc::new(span::project(s, t, inp, start..inp.shown, true)));
+    }
     k.version = version;
     k.tail = tail;
     if k.spans.is_empty() {
@@ -427,6 +443,9 @@ fn fill<S: TimelineHost>(s: &S, t: &Transcript, inp: &Inputs, mut k: Session) ->
 fn assemble(t: &Transcript, inp: &Inputs, mut k: Session) -> Session {
     let spans: Vec<Rc<Vec<RowSpec>>> = k.spans.iter().map(|sp| sp.rows.clone()).chain(std::iter::once(k.newest.1.clone())).collect();
     let old = &k.rows.spans;
+    if old.len() == spans.len() && old.iter().zip(&spans).all(|(a, b)| Rc::ptr_eq(a, b)) {
+        return k;
+    }
     let same = (old.len() == spans.len()
         && old.iter().zip(&spans).rev().skip(1).all(|(a, b)| Rc::ptr_eq(a, b))
         && old.last().zip(spans.last()).is_some_and(|(a, b)| a.len() == b.len() && a.iter().zip(b.iter()).all(|(x, y)| x.key == y.key)))
@@ -484,6 +503,20 @@ fn stamps_of(t: &Transcript, inp: &Inputs, ranges: &[Range<usize>], from: usize,
     }
 }
 
+fn refresh_shapes(t: &Transcript, inp: &Inputs, range: Range<usize>, from: usize, kept: &mut Vec<u64>) -> bool {
+    let old_len = kept.len();
+    let mut changed = old_len != range.len();
+    kept.resize(range.len(), 0);
+    let from = from.max(range.start).min(range.start + old_len).min(range.end);
+    for i in from..range.end {
+        let value = shape(&t.messages[i], &inp.detail, inp.full_codemode, inp.flatten_code_mode);
+        let slot = &mut kept[i - range.start];
+        changed |= *slot != value;
+        *slot = value;
+    }
+    changed
+}
+
 /// What a row shows of message `m`, hashed: its kind and id, what makes its parts show or not
 /// and how they fold, and nothing of what the row draws from it as it builds.
 fn shape(m: &Message, detail: &crate::detail::Detail, script_diffs: bool, flatten_cm: bool) -> u64 {
@@ -491,12 +524,22 @@ fn shape(m: &Message, detail: &crate::detail::Detail, script_diffs: bool, flatte
     let mut h = hasher();
     let step = |h: &mut _, a: &model::Assistant| {
         (&a.id, a.completed.is_some(), a.error.is_some(), a.retry.is_some(), a.failure.as_ref().map(|f| super::interrupted(&f.kind)), &a.changed, a.parts.len()).hash(h);
+        a.text_phases.hash(h);
         for p in &a.parts {
             match p {
-                Part::Text { text } => (0u8, text.len(), text.trim().is_empty()).hash(h),
-                Part::Reasoning { text, .. } => (1u8, text.trim().is_empty()).hash(h),
+                Part::Text { text } => (
+                    0u8, text.trim().is_empty(), rhythm::prose_top_inset(text).to_bits(),
+                    rhythm::prose_bottom_trim(text).to_bits(),
+                    super::parts::footer_top(Some(text), false).to_bits(),
+                    super::parts::footer_top(Some(text), true).to_bits(),
+                ).hash(h),
+                Part::Reasoning { text, started, completed } => (1u8, text.trim().is_empty(), started, completed).hash(h),
                 Part::Tool { id, name, status, input, metadata, files, .. } => {
                     (2u8, id, name, std::mem::discriminant(status), crate::detail::failed(name, status, metadata), metadata["jobID"].as_str(), crate::images::shows(files)).hash(h);
+                    // Inner-call paths/inputs can change grouping without changing call count
+                    // or status. Only dirty messages reach this hash in the active span.
+                    crate::turns::codemode::hash_json(input, h);
+                    crate::turns::codemode::hash_json(metadata, h);
                     // A script's flattened call structure and file changes place as steps of their own.
                     if name == "execute" {
                         crate::turns::codemode::execute_flattened_signature(id, status, metadata, files, script_diffs, execute_block).hash(h);
@@ -511,16 +554,25 @@ fn shape(m: &Message, detail: &crate::detail::Detail, script_diffs: bool, flatte
         }
     };
     match m {
-        Message::User { id, text } => (0u8, id, text.trim().is_empty()).hash(&mut h),
+        Message::User { id, text } => (0u8, id, text).hash(&mut h),
         Message::Assistant(a) => {
             1u8.hash(&mut h);
             step(&mut h, a);
         }
-        Message::Note { id, step: s, .. } => {
-            (2u8, id).hash(&mut h);
+        Message::Note { id, text, failed, step: s } => {
+            (2u8, id, text, failed).hash(&mut h);
             step(&mut h, s);
         }
-        Message::Notice(n) => (3u8, &n.id, std::mem::discriminant(&n.kind), crate::detail::notice_placement(n, detail), crate::turn_errors::is_divider(n)).hash(&mut h),
+        Message::Notice(n) => {
+            (3u8, &n.id, std::mem::discriminant(&n.kind), crate::detail::notice_placement(n, detail), crate::turn_errors::is_divider(n)).hash(&mut h);
+            // A refetched report can change its link to the initiating call or its outcome.
+            // Those change grouping even when the notice kind and placement stay the same.
+            match &n.kind {
+                NoticeKind::Finished(f) => (&f.agent, f.subagent, std::mem::discriminant(&f.outcome), &f.shell, &f.child).hash(&mut h),
+                NoticeKind::Job { id, script, required, .. } => (id, script.map(|s| std::mem::discriminant(&s)), required).hash(&mut h),
+                _ => {}
+            }
+        }
         Message::Compaction(c) => (4u8, &c.id, crate::compaction::pieces(c).iter().map(|p| p.key("")).collect::<Vec<_>>()).hash(&mut h),
     }
     h.finish()

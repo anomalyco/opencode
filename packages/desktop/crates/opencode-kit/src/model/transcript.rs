@@ -104,11 +104,20 @@ impl Transcript {
     }
 
     pub fn merge(&mut self, fresh: Vec<Message>) {
+        self.merge_from(fresh);
+    }
+
+    /// Merge a page and return the first message it may have changed. Readers can retain
+    /// the prefix, including when a newest-page refresh replaces only recent messages.
+    /// `usize::MAX` means every fetched copy was already superseded or the page was empty.
+    pub fn merge_from(&mut self, fresh: Vec<Message>) -> usize {
+        let mut changed = usize::MAX;
         let mut prev: Option<String> = None;
         for mut m in fresh {
             let id = m.id().to_owned();
             let after = prev.replace(id).and_then(|p| self.messages.iter().position(|o| o.id() == p));
-            if let Some(slot) = self.messages.iter_mut().find(|o| o.id() == m.id()) {
+            if let Some(index) = self.messages.iter().position(|o| o.id() == m.id()) {
+                let slot = &mut self.messages[index];
                 // Keep live-streamed text when the fetched copy is behind.
                 if let (Message::Assistant(old), Message::Assistant(new)) = (&*slot, &mut m)
                     && new.completed.is_none()
@@ -139,12 +148,15 @@ impl Transcript {
                     continue;
                 }
                 *slot = m;
+                changed = changed.min(index);
             } else {
                 // After the page's previous message, so a steered prompt stays where the server put it.
                 let at = after.map_or_else(|| self.messages.partition_point(|o| o.id() < m.id()), |a| a + 1);
                 self.messages.insert(at, m);
+                changed = changed.min(at);
             }
         }
+        changed
     }
 
     /// How many messages show under a staged revert at `boundary`: those before it (ids sort by time).

@@ -5,7 +5,13 @@
 //! and surfacing uncaught script runtime errors as a script error card), and keeps 0-call,
 //! streaming, or >10-call scripts as a single `Script` row.
 
+mod cache;
+
+pub(super) use cache::flatten as shared_execute_parts;
+pub(crate) use cache::hash_json;
+
 use std::borrow::Cow;
+use std::rc::Rc;
 
 use opencode_kit::model::{Attachment, ToolStatus};
 use serde_json::{Map, Value, json};
@@ -208,16 +214,23 @@ pub fn resolve_execute_part(
     call_index: Option<u32>,
     _script_diffs: bool,
 ) -> Option<SyntheticTool> {
+    resolve_shared_part(parent_id, status, metadata, files, call_index, _script_diffs).map(|part| (*part).clone())
+}
+
+pub(super) fn resolve_shared_part(
+    parent_id: &str, status: &ToolStatus, metadata: &Value, files: &[Attachment],
+    call_index: Option<u32>, _script_diffs: bool,
+) -> Option<Rc<SyntheticTool>> {
     let target_id = match call_index {
         Some(idx) => format!("{parent_id}:call:{idx}"),
         None => format!("{parent_id}:error"),
     };
-    flatten_execute_parts(parent_id, status, metadata, files, true, false)
-        .and_then(|parts| parts.into_iter().find(|p| p.id == target_id))
+    shared_execute_parts(parent_id, status, metadata, files, true, false)
+        .and_then(|parts| parts.iter().find(|p| p.id == target_id).cloned())
         .or_else(|| {
-            flatten_execute_parts(parent_id, status, metadata, files, false, false)?
-                .into_iter()
-                .find(|p| p.id == target_id)
+            shared_execute_parts(parent_id, status, metadata, files, false, false)?
+                .iter()
+                .find(|p| p.id == target_id).cloned()
         })
 }
 
@@ -233,7 +246,7 @@ pub fn execute_flattened_signature(
     script_diffs: bool,
     execute_block: bool,
 ) -> String {
-    let Some(parts) = flatten_execute_parts(parent_id, status, metadata, files, script_diffs, execute_block) else {
+    let Some(parts) = shared_execute_parts(parent_id, status, metadata, files, script_diffs, execute_block) else {
         return "script".into();
     };
     let mut sig = String::from("flat:");

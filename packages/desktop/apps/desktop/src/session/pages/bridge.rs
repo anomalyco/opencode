@@ -62,8 +62,9 @@ impl App {
         let id = page.key.id.clone();
         match &page.read_of {
             ReadOf::One => {
-                if let Some(t) = self.transcripts.get_mut(&id) {
-                    t.merge(page.messages.clone());
+                if let Some(t) = self.transcript_edits.get_mut(&mut self.transcripts, &id) {
+                    let from = t.merge_from(page.messages.clone());
+                    self.transcript_edits.touched(from);
                 }
             }
             ReadOf::Before(cursor) if self.pages.bridges.get(&id).is_some_and(|h| h.awaits(cursor)) => {

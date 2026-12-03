@@ -21,10 +21,22 @@ struct PartKey {
 /// How much of each live streaming text part shows while Adaptive Drip paces batches.
 #[derive(Clone, Default, PartialEq)]
 pub struct Hold {
-    drip: HashMap<PartKey, Drip>,
+    drip: HashMap<String, HashMap<String, HashMap<usize, Drip>>>,
+    poll: Poll,
+    pending: Vec<(usize, usize)>,
+    last_poll: f64,
     /// Keys that already completed a drip so switching tabs back to a live session never replays
     /// an already-settled short preamble from 0.
     seen: HashSet<PartKey>,
+}
+
+/// A caught-up turn has no timer work. Revisit it only when its inputs change; keep the
+/// poll clock moving so the next arrival gets exactly the same drip delta as before.
+#[derive(Clone, Default, PartialEq)]
+enum Poll {
+    #[default]
+    Unversioned,
+    Current { session: String, version: u64, live: bool, instant: bool, len: usize },
 }
 
 /// Explicit lifecycle phase for one dripping text part.
@@ -42,6 +54,7 @@ enum DripPhase {
 #[derive(Clone, Debug, Default, PartialEq)]
 struct Drip {
     phase: DripPhase,
+    message: usize,
     cursor: f64,
     rate: f64,
     last_len: usize,
@@ -65,6 +78,7 @@ impl Drip {
         let start = if live && !already_seen && !reduced && len <= 256 { 0 } else { len };
         Self {
             phase: if live { DripPhase::Streaming } else { DripPhase::Done },
+            message: 0,
             cursor: start as f64,
             rate: 120.0,
             last_len: len,
@@ -155,10 +169,7 @@ impl Hold {
         if self.drip.is_empty() {
             return None;
         }
-        self.drip
-            .iter()
-            .find(|(k, _)| k.part == part && k.message == message && k.session == session)
-            .map(|(_, d)| d.shown)
+        self.drip.get(session)?.get(message)?.get(&part).map(|d| d.shown)
     }
 
     /// True while Adaptive Drip is still releasing buffered bytes for `message` in `session`, so
@@ -167,15 +178,16 @@ impl Hold {
         if self.drip.is_empty() {
             return false;
         }
-        self.drip
-            .iter()
-            .any(|(k, d)| k.session == session && k.message == message && d.shown < d.last_len)
+        self.drip.get(session).and_then(|s| s.get(message))
+            .is_some_and(|parts| parts.values().any(|d| d.shown < d.last_len))
     }
 }
 
 /// Advances Adaptive Drip for the active session's live turn with zero string clones.
 pub fn poll<S: TimelineHost>(s: &mut S, now: f64, tx: &mut Tx) -> bool {
     if !crate::experiments::drip(s.knobs()) {
+        s.line_hold_mut().poll = Poll::Unversioned;
+        s.line_hold_mut().pending.clear();
         if s.line_hold().drip.is_empty() {
             return false;
         }
@@ -192,6 +204,18 @@ pub fn poll<S: TimelineHost>(s: &mut S, now: f64, tx: &mut Tx) -> bool {
     let reduced = s.reduced_motion();
     let stopped = s.is_session_stopped(&sid);
     let instant = reduced || (!live && stopped);
+    let version = s.transcript_version(&sid);
+    let prior = match &s.line_hold().poll {
+        Poll::Current { session, version, live: l, instant: i, len } if session == &sid && *l == live && *i == instant => Some((*version, *len)),
+        _ => None,
+    };
+    if prior.is_some_and(|(v, _)| Some(v) == version) && s.line_hold().pending.is_empty() {
+        s.line_hold_mut().last_poll = now;
+        return false;
+    }
+    let from = prior.map_or(0, |(v, _)| {
+        if Some(v) == version { usize::MAX } else { s.transcript_changed_from(&sid, v).unwrap_or(0) }
+    });
     let step_dt = drip_step(s.display_hz());
     // Fast read-only check: while the agent is thinking, running tools, or pausing between batches,
     // every live text part is already caught up; bail before touching `line_hold_mut()` so
@@ -243,41 +267,68 @@ pub fn poll<S: TimelineHost>(s: &mut S, now: f64, tx: &mut Tx) -> bool {
     let mut hold = std::mem::take(s.line_hold_mut());
     let mut changed = false;
     let mut next = f64::INFINITY;
-    let mut live_keys: HashSet<PartKey> = HashSet::new();
+    let mut live_keys: HashSet<(usize, usize)> = HashSet::new();
+    let mut checked = None;
     s.with_transcript(&sid, |t| {
-        for m in t.messages.iter().rev().take_while(|m| !matches!(**m, opencode_kit::model::Message::User { .. })) {
+        let from = if prior.is_none_or(|(_, len)| t.messages.len() < len)
+            || t.messages.iter().skip(from).any(|m| matches!(m, opencode_kit::model::Message::User { .. }))
+        { 0 } else { from };
+        let mut targets = std::mem::take(&mut hold.pending);
+        if from == 0 { targets.clear(); }
+        // Only edited/new messages need discovery. A caught-up old part is revisited if its
+        // message changes; a part still dripping stays in `pending` until it catches up.
+        for (mi, m) in t.messages.iter().enumerate().skip(from).rev()
+            .take_while(|(_, m)| !matches!(**m, opencode_kit::model::Message::User { .. }))
+        {
             let opencode_kit::model::Message::Assistant(a) = m else { continue };
-            for (i, part) in a.parts.iter().enumerate() {
-                let opencode_kit::model::Part::Text { text } = part else { continue };
-                if text.trim().is_empty() {
-                    continue;
-                }
-                let key = PartKey { session: sid.clone(), message: a.id.clone(), part: i };
-                if !live && !hold.drip.contains_key(&key) {
-                    continue;
-                }
-                let already_seen = hold.seen.contains(&key);
-                let d = hold.drip.entry(key.clone()).or_insert_with(|| Drip::new(text.len(), live, already_seen, instant, now));
-                let (c, wake) = d.step(text, live, instant, now, step_dt);
-                changed |= c;
-                if let Some(w) = wake {
-                    next = next.min(w);
-                }
-                live_keys.insert(key);
-            }
+            targets.extend(a.parts.iter().enumerate().filter_map(|(pi, p)| matches!(p, opencode_kit::model::Part::Text { .. }).then_some((mi, pi))));
         }
+        targets.sort_unstable();
+        targets.dedup();
+        for (mi, i) in targets {
+            let Some(opencode_kit::model::Message::Assistant(a)) = t.messages.get(mi) else { continue };
+            let Some(opencode_kit::model::Part::Text { text }) = a.parts.get(i) else { continue };
+            if text.trim().is_empty() { continue; }
+            let key = PartKey { session: sid.clone(), message: a.id.clone(), part: i };
+            let existing = hold.drip.get(&sid).and_then(|s| s.get(&a.id)).is_some_and(|p| p.contains_key(&i));
+            if !live && !existing { continue; }
+            let already_seen = hold.seen.contains(&key);
+            let d = hold.drip.entry(sid.clone()).or_default().entry(a.id.clone()).or_default().entry(i)
+                .or_insert_with(|| Drip::new(text.len(), live, already_seen, instant, now));
+            // Skipped settled parts still experience the same per-frame dt on their next delta.
+            if existing { d.last_tick = hold.last_poll; }
+            d.message = mi;
+            let (c, wake) = d.step(text, live, instant, now, step_dt);
+            changed |= c;
+            if let Some(w) = wake {
+                next = next.min(w);
+                hold.pending.push((mi, i));
+            }
+            if d.shown >= d.last_len && d.last_len > 0 {
+                if hold.seen.len() > 256 { hold.seen.clear(); }
+                hold.seen.insert(key.clone());
+            }
+            live_keys.insert((mi, i));
+        }
+        hold.drip.retain(|session, messages| {
+            messages.retain(|_, parts| {
+                let before = parts.len();
+                parts.retain(|&part, d| {
+                    session == &sid && (d.message < from || live_keys.contains(&(d.message, part)))
+                        && !matches!(d.phase, DripPhase::Done)
+                });
+                changed |= parts.len() != before;
+                !parts.is_empty()
+            });
+            !messages.is_empty()
+        });
+        checked = Some(t.messages.len());
     });
-    let before = hold.drip.len();
-    for (key, d) in &hold.drip {
-        if d.shown >= d.last_len && d.last_len > 0 {
-            if hold.seen.len() > 256 {
-                hold.seen.clear();
-            }
-            hold.seen.insert(key.clone());
-        }
-    }
-    hold.drip.retain(|key, d| live_keys.contains(key) && !matches!(d.phase, DripPhase::Done));
-    changed |= hold.drip.len() != before;
+    hold.poll = match (version, checked) {
+        (Some(version), Some(len)) => Poll::Current { session: sid, version, live, instant, len },
+        _ => Poll::Unversioned,
+    };
+    hold.last_poll = now;
     *s.line_hold_mut() = hold;
     if next.is_finite() {
         tx.wake_after(std::time::Duration::from_secs_f64(next.max(0.0)));

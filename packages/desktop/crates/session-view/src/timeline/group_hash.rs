@@ -28,9 +28,9 @@ struct SessionCache {
     first_id: Option<String>,
     last_id: Option<String>,
     per_msg: Vec<Option<u64>>,
-    /// Cached range hash keyed by `range.start -> (range.end, hash)` so growing turns replace
-    /// their previous prefix entry instead of accumulating stale `(start, end)` keys.
-    ranges: HashMap<usize, (usize, u64)>,
+    /// Cached range hash keyed by `(range.start, group) -> (range.end, hash)` so growing
+    /// groups/turns replace their previous prefix instead of accumulating stale ranges.
+    ranges: HashMap<(usize, bool), (usize, u64)>,
 }
 
 impl SessionCache {
@@ -67,9 +67,9 @@ impl SessionCache {
             && self.last_id.as_deref() == t.messages.last().map(Message::id)
     }
 
-    fn get_range(&self, range: &Range<usize>) -> Option<u64> {
+    fn get_range(&self, range: &Range<usize>, group: bool) -> Option<u64> {
         self.ranges
-            .get(&range.start)
+            .get(&(range.start, group))
             .filter(|&&(end, _)| end == range.end)
             .map(|&(_, v)| v)
     }
@@ -81,17 +81,20 @@ thread_local! {
 
 /// Hash of the turn slice `range` of `t`, cached per session and incrementally updated when only
 /// the tail of `t` changed.
+/// `group`: the slice is a projected group's extent, not a whole turn. Its final text may be
+/// commentary before a tool outside the slice, so don't apply the final-answer shortcut to it.
 pub(super) fn of<S: TimelineHost>(
     s: &S,
     t: &Transcript,
     range: Range<usize>,
+    group: bool,
     detail: &crate::detail::Detail,
     script_diffs: bool,
     flatten_cm: bool,
 ) -> u64 {
     let edits = script_diffs && detail.placement(crate::detail::Category::Edit) != crate::detail::Placement::Hidden;
     let Some(version) = s.transcript_version(&t.session) else {
-        return hash_uncached(&t.messages[range], edits);
+        return hash_uncached(&t.messages[range], edits, group);
     };
     CACHE.with(|cell| {
         let mut map = cell.borrow_mut();
@@ -103,7 +106,7 @@ pub(super) fn of<S: TimelineHost>(
                 let entry = occ.into_mut();
                 let same_flags = entry.edits == edits && entry.script_diffs == script_diffs && entry.flatten_cm == flatten_cm;
                 if same_flags && entry.version == version && entry.same_shape(t) {
-                    if let Some(v) = entry.get_range(&range) {
+                    if let Some(v) = entry.get_range(&range, group) {
                         return v;
                     }
                 } else if same_flags {
@@ -111,7 +114,7 @@ pub(super) fn of<S: TimelineHost>(
                         Some(usize::MAX) if entry.same_shape(t) => {
                             // Only another session (e.g. a running subagent) streamed between versions.
                             entry.version = version;
-                            if let Some(v) = entry.get_range(&range) {
+                            if let Some(v) = entry.get_range(&range, group) {
                                 return v;
                             }
                         }
@@ -124,7 +127,7 @@ pub(super) fn of<S: TimelineHost>(
                             entry.len = t.messages.len();
                             entry.first_id = t.messages.first().map(|m| m.id().to_owned());
                             entry.last_id = t.messages.last().map(|m| m.id().to_owned());
-                            if let Some(v) = entry.get_range(&range) {
+                            if let Some(v) = entry.get_range(&range, group) {
                                 return v;
                             }
                         }
@@ -138,11 +141,11 @@ pub(super) fn of<S: TimelineHost>(
             Entry::Vacant(vac) => vac.insert(SessionCache::new(version, edits, script_diffs, flatten_cm, t)),
         };
 
-        let last_tool = last_tool_in(&t.messages[range.clone()]);
+        let last_tool = (!group).then(|| last_tool_in(&t.messages[range.clone()])).flatten();
         let mut h = DefaultHasher::new();
         (range.end - range.start).hash(&mut h);
         for (rel, (slot, m)) in entry.per_msg[range.clone()].iter_mut().zip(&t.messages[range.clone()]).enumerate() {
-            let trailing_from = trailing_text_from(rel, last_tool);
+            let trailing_from = (!group).then(|| trailing_text_from(rel, last_tool)).flatten();
             let mh = if has_trailing_text(m, trailing_from) {
                 message_hash(m, edits, trailing_from)
             } else {
@@ -151,17 +154,17 @@ pub(super) fn of<S: TimelineHost>(
             mh.hash(&mut h);
         }
         let combined = h.finish();
-        entry.ranges.insert(range.start, (range.end, combined));
+        entry.ranges.insert((range.start, group), (range.end, combined));
         combined
     })
 }
 
-fn hash_uncached(messages: &[Message], edits: bool) -> u64 {
-    let last_tool = last_tool_in(messages);
+fn hash_uncached(messages: &[Message], edits: bool, group: bool) -> u64 {
+    let last_tool = (!group).then(|| last_tool_in(messages)).flatten();
     let mut h = DefaultHasher::new();
     messages.len().hash(&mut h);
     for (rel, m) in messages.iter().enumerate() {
-        message_hash(m, edits, trailing_text_from(rel, last_tool)).hash(&mut h);
+        message_hash(m, edits, (!group).then(|| trailing_text_from(rel, last_tool)).flatten()).hash(&mut h);
     }
     h.finish()
 }

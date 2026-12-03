@@ -57,7 +57,7 @@ pub enum Step<'a> {
     Thought { msg: &'a str, index: usize, body: &'a str, secs: Option<i64>, took_ms: Option<i64>, started: i64 },
     Tool { id: &'a str, name: &'a str, title: &'a str, status: &'a ToolStatus, files: &'a [Attachment], input: &'a serde_json::Value, metadata: &'a serde_json::Value },
     /// A synthetic tool call or script error flattened from a Code Mode `execute` part (`opencode#67341`).
-    Synthetic(Box<codemode::SyntheticTool>),
+    Synthetic(std::rc::Rc<codemode::SyntheticTool>),
     Notice(&'a Notice),
     Text { body: &'a str },
     Change { msg: &'a str, script: &'a str, index: usize, file: &'a serde_json::Value },
@@ -92,7 +92,7 @@ pub enum Calls {
 }
 
 /// Which sub-item inside a transcript entry/part a [`Loc`] names.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum LocKind {
     Direct,
     Notice,
@@ -103,7 +103,7 @@ pub enum LocKind {
 }
 
 /// Where a group's step comes from so virtual rows reconstruct it without re-folding the turn.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Loc {
     pub entry: u32,
     pub part: u32,
@@ -132,10 +132,10 @@ impl Loc {
                 Step::Change { msg: &a.id, script: id, index: idx as usize, file: rules::script_change_at(name, status, metadata, idx as usize)? }
             }
             (Part::Tool { id, status, metadata, files, .. }, LocKind::FlattenedCall(idx)) => {
-                Step::Synthetic(Box::new(codemode::resolve_execute_part(id, status, metadata, files, Some(idx), script_diffs)?))
+                Step::Synthetic(codemode::resolve_shared_part(id, status, metadata, files, Some(idx), script_diffs)?)
             }
             (Part::Tool { id, status, metadata, files, .. }, LocKind::FlattenedError) => {
-                Step::Synthetic(Box::new(codemode::resolve_execute_part(id, status, metadata, files, None, script_diffs)?))
+                Step::Synthetic(codemode::resolve_shared_part(id, status, metadata, files, None, script_diffs)?)
             }
             (Part::Tool { id, name, title, status, input, files, metadata }, _) => Step::Tool { id, name, title, status, files, input, metadata },
             _ => return None,
@@ -439,17 +439,17 @@ pub fn fold_with_flags<'a>(
                     }
                 }
                 Part::Tool { id, name, title, status, input, files, metadata } => {
-                    if name == "execute" && let Some(flat_parts) = codemode::flatten_execute_parts(id, status, metadata, files, script_diffs, execute_block) {
-                        let (calls, errors): (Vec<_>, Vec<_>) = flat_parts.into_iter().partition(|p| !p.id.ends_with(":error"));
+                    if name == "execute" && let Some(flat_parts) = codemode::shared_execute_parts(id, status, metadata, files, script_diffs, execute_block) {
+                        let (calls, errors): (Vec<_>, Vec<_>) = flat_parts.iter().cloned().partition(|p| !p.id.ends_with(":error"));
                         for p in calls {
                             let loc_kind = p.id.rsplit(":call:").next().and_then(|s| s.parse::<u32>().ok()).map_or(LocKind::Direct, LocKind::FlattenedCall);
-                            place_tool(&mut out, &mut group, &mut at, &mut key, detail, (mi, pi), Step::Synthetic(Box::new(p)), loc_kind);
+                            place_tool(&mut out, &mut group, &mut at, &mut key, detail, (mi, pi), Step::Synthetic(p), loc_kind);
                         }
                         if script_diffs {
                             place_changes(&mut out, &mut group, &mut at, &mut key, detail, (mi, pi), (&a.id, id, name, status, metadata));
                         }
                         for p in errors {
-                            place_tool(&mut out, &mut group, &mut at, &mut key, detail, (mi, pi), Step::Synthetic(Box::new(p)), LocKind::FlattenedError);
+                            place_tool(&mut out, &mut group, &mut at, &mut key, detail, (mi, pi), Step::Synthetic(p), LocKind::FlattenedError);
                         }
                         continue;
                     }

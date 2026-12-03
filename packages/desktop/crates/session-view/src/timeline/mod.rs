@@ -19,6 +19,7 @@ pub mod parts;
 mod projection;
 pub mod rhythm;
 mod span;
+mod turn_cache;
 pub mod tail;
 mod wrap;
 
@@ -70,7 +71,8 @@ pub enum RowContent {
     /// fold that made it, so spacing the rows never folds the turn again. `loc` directly addresses
     /// a single-step block (such as `Block::Subagent`) without re-folding the turn. `fold`: the
     /// disclosure the block folds by when that isn't the row's own key; empty for any other block.
-    Turn { start: usize, end: usize, block: usize, live: bool, shimmers: bool, pt: f32, edges: rhythm::Edges, loc: Option<turns::Loc>, fold: String },
+    /// `group` addresses a group's steps directly, just as `loc` addresses a single step.
+    Turn { start: usize, end: usize, block: usize, live: bool, shimmers: bool, pt: f32, edges: rhythm::Edges, loc: Option<turns::Loc>, group: Option<std::rc::Rc<Vec<turns::Loc>>>, fold: String },
     /// The running turn's tail (`tail::turn_tail`): the status line while it runs (`busy`),
     /// sealing in place as the reply's footer when it ends. `run`: the run's first prompt, which
     /// keys its fades, so a steer delivered mid-run keeps them and a new run lands at once.
@@ -195,7 +197,7 @@ impl RowSpec {
                     }
                 }
                 // Live thoughts and expanded standalone thoughts (async math/diagrams) stay unmemoized.
-                RowContent::Turn { start, end, block, live, shimmers, pt, .. } if !*shimmers && (self.key.starts_with("c-") || self.key.strip_prefix("th-").is_some_and(|r| !s.expanded().contains(&format!("r-{r}")))) => {
+                RowContent::Turn { start, end, block, live, shimmers, pt, group, .. } if !*shimmers && (self.key.starts_with("c-") || self.key.strip_prefix("th-").is_some_and(|r| !s.expanded().contains(&format!("r-{r}")))) => {
                     let disclosure = self.disclosure();
                     let open = s.expanded().contains(&disclosure);
                     // Shutting, the steps stay mounted under the row's clip, so the group builds
@@ -211,11 +213,13 @@ impl RowSpec {
                     let tools_exp = (open || shutting)
                         .then(|| (s.expanded().stamp("tool:"), s.expanded().stamp(&format!("{}:events:", self.key))));
                     let look = (p.theme, p.generation, p.dark, p.readable, opencode_ui::readability::stamp(), opencode_i18n::locale().id(), crate::style::hover_none());
+                    let range = group.as_ref().and_then(|at| at.first().zip(at.last()))
+                        .map_or(*start..*end, |(first, last)| *start + first.entry as usize..*start + last.entry as usize + 1);
                     let ver = (
                         &t.session,
-                        group_hash::of(s, t, *start..*end, &detail, script_diffs, flatten_cm),
+                        group_hash::of(s, t, range, group.is_some(), &detail, script_diffs, flatten_cm),
                         (open || shutting).then_some((*start, *end)),
-                        *block,
+                        (group.is_none().then_some(*block), group),
                         *live,
                         [pt.to_bits(), self.room_under(s).to_bits(), fade.to_bits()],
                         look,
@@ -224,6 +228,13 @@ impl RowSpec {
                     );
                     return rune::memo(self.key.clone(), ver, || {
                         ROW_BUILDS.set(ROW_BUILDS.get() + 1);
+                        if let Some(at) = group
+                            && let Some(steps) = at.iter().map(|loc| loc.step(&t.messages[*start..*end], script_diffs)).collect::<Option<Vec<_>>>()
+                        {
+                            // A group's calls are disjoint from standalone calls whose output moves
+                            // across blocks; `group` handles its own in-group output placement.
+                            return self.wrap(s, turns::group(s, p, &t.session, &self.key, &steps, at, *start..*end, *live, fade, &Default::default()).pt(*pt));
+                        }
                         let blocks = turns::fold_with_flags(&entries(&t.messages[*start..*end], &detail), *live, &detail, script_diffs, flatten_cm);
                         self.wrap(s, turns::block_row(s, p, &t.session, &blocks, *block, *start..*end, *live, fade, *pt, flat_exec))
                     });
@@ -678,7 +689,13 @@ pub fn turn_rows(out: &mut Vec<RowSpec>, steps: &[Entry], start: usize, end: usi
             Block::Group { key, steps, .. } => turns::group_disclosure_key(key, steps),
             _ => String::new(),
         };
-        let content = RowContent::Turn { start, end, block: i, live, shimmers, pt, edges: rhythm::block_edges(&b), loc, fold };
+        // Like `packages/session-ui/src/timeline-next/row.tsx`'s `indexGroupContents`,
+        // resolve only this group's refs, never re-fold every other group in the turn.
+        let group = match &b {
+            Block::Group { at, .. } if end - start == steps.len() => Some(std::rc::Rc::new(at.clone())),
+            _ => None,
+        };
+        let content = RowContent::Turn { start, end, block: i, live, shimmers, pt, edges: rhythm::block_edges(&b), loc, group, fold };
         match b {
             Block::Group { key, steps, .. } => {
                 // An open group's steps arrive whole: as a streaming row, opening one paced its

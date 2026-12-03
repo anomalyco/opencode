@@ -34,7 +34,7 @@ pub(crate) struct TranscriptEdits {
 }
 
 impl TranscriptEdits {
-    fn get_mut<'a>(&mut self, map: &'a mut rune::Tracked<HashMap<String, Transcript>>, id: &str) -> Option<&'a mut Transcript> {
+    pub(crate) fn get_mut<'a>(&mut self, map: &'a mut rune::Tracked<HashMap<String, Transcript>>, id: &str) -> Option<&'a mut Transcript> {
         let cell = rune::Tracked::id(map);
         let before = rune::Tracked::version(map);
         let rows = &mut **map;
@@ -50,7 +50,7 @@ impl TranscriptEdits {
     }
 
     /// The write just made changed messages from `at` on, as far as anyone can tell.
-    fn touched(&mut self, at: usize) {
+    pub(crate) fn touched(&mut self, at: usize) {
         self.low = self.low.min(at);
     }
 

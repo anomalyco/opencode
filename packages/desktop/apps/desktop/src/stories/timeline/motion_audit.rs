@@ -48,6 +48,7 @@ pub const VARIANTS: &[(&str, usize)] = &[
     ("Retry and interrupted", 22), ("Retry and interrupted, plain", 23),
     ("User sends & queue", 24), ("User sends & queue, plain", 25),
     ("Big prompts & Pending", 26),
+    ("Large transcript transitions", 28),
 ];
 
 type Ev = (f64, &'static str, Value);
@@ -456,6 +457,9 @@ fn open(s: &mut App, tx: &mut Play<App>) {
     let v = *s.fixture_run.variant;
     s.settings.smooth_timeline = Some(v % 2 == 0);
     let id = sid(s);
+    if v == 28 {
+        large_history(s, &id);
+    }
     if v / 2 == 12 {
         return open_sends_gauntlet(s, tx, id);
     }
@@ -473,6 +477,7 @@ fn open(s: &mut App, tx: &mut Play<App>) {
         6 => stop_run(),
         7 => burst(),
         8 => thinking_to_tool_group(),
+        14 => thinking_to_tool_group(),
         9 => turn_actions_and_end(),
         10 => empty_text(),
         11 => retry_and_interrupted(base_ms),
@@ -492,6 +497,30 @@ fn open(s: &mut App, tx: &mut Play<App>) {
         _ => {}
     }
     s.wake_at_playback();
+}
+
+/// Many separate groups in one turn: rebuilding a visible group must not re-fold all 1,500
+/// Code Mode steps. Plain shell output doesn't exercise inner-call normalization/cloning.
+fn large_history(s: &mut App, id: &str) {
+    let content = "// fixture source line\n".repeat(256);
+    let Some(t) = s.transcripts.get_mut(id) else { return };
+    t.messages.clear();
+    t.messages.push(opencode_kit::model::Message::User {
+        id: "msg_large_000000".into(), text: "Inspect the workspace".into(),
+    });
+    for i in 0..1500 {
+        t.messages.extend(opencode_kit::model::parse_messages(&json!({"data": [{
+            "id": format!("msg_large_{:06}", i + 1), "type": "assistant",
+            "time": {"created": 1700000000000_i64 + i, "completed": 1700000000001_i64 + i},
+            "content": [{"type": "tool", "id": format!("call_large_{i}"), "name": "execute",
+                "state": {"status": "completed", "input": {"code": "return await tools.shell({command: \"git status\"})"},
+                    "metadata": {"toolCalls": [
+                        {"tool": "shell", "status": "completed", "input": {"command": "git status"}},
+                        {"tool": "read", "status": "completed", "input": {"path": format!("src/module_{i}.rs")}},
+                        {"tool": "write", "status": "completed", "input": {"path": format!("src/module_{i}.rs"), "content": content}}
+                    ]}}}, {"type": "text", "text": "Checked the module."}]
+        }]})));
+    }
 }
 
 /// Drives real composer sends, stacked steers (joined bubble edges), queued prompts, promote-to-steer,

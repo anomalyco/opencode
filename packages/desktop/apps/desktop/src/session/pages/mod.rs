@@ -507,7 +507,10 @@ impl crate::App {
         let stale = self.page_key(id).updated > page.key.updated;
         let added = page.messages.iter().filter(|m| !self.transcripts.get(id).is_some_and(|t| t.messages.iter().any(|old| old.id() == m.id()))).count();
         let first = !self.transcripts.contains_key(id);
-        let t = self.transcripts.entry(id.clone()).or_insert_with(|| model::Transcript { session: id.clone(), messages: vec![] });
+        if first {
+            self.transcripts.insert(id.clone(), model::Transcript { session: id.clone(), messages: vec![] });
+        }
+        let Some(t) = self.transcript_edits.get_mut(&mut self.transcripts, id) else { return };
         let mut messages = page.messages.clone();
         // Memory and older history must never rewind a live delta or local echo.
         if page.history || stale { messages.retain(|m| !t.messages.iter().any(|old| old.id() == m.id())); }
@@ -523,7 +526,7 @@ impl crate::App {
         {
             self.pages.gaps.insert(id.clone(), last.id().to_owned());
         }
-        if page.history {
+        let dirty = if page.history {
             match self.pages.gaps.get(id.as_str()).cloned() {
                 Some(island) => {
                     // Under the island what's newer than its last message, in the page's order;
@@ -544,12 +547,14 @@ impl crate::App {
                     t.messages = messages;
                 }
             }
+            0
         } else {
             match self.kernel.slots.get_mut(&crate::events::STREAM_GAPS).0.get_mut(id.as_str()) {
-                Some(gapped) => t.merge_caught(messages, gapped),
-                None => t.merge(messages),
+                Some(gapped) => { t.merge_caught(messages, gapped); 0 }
+                None => t.merge_from(messages),
             }
-        }
+        };
+        self.transcript_edits.touched(dirty);
         self.settle_inbox(id, &delivered);
         if cold { self.launch.cold_transcript = None; }
         // A timeline read up from its end (a place kept from the last run) isn't carried to it.
