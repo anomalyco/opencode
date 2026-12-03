@@ -349,7 +349,7 @@ test.describe("New question UI", () => {
     await page.keyboard.type("Notes")
     await expect(field).toHaveValue("Notes")
 
-    await dock.getByRole("button", { name: "Questions 6", exact: true }).click()
+    await dock.getByRole("button", { name: "Question 6", exact: true }).click()
     await expect(field).toBeFocused()
     await page.keyboard.type("Nothing to review yet")
     await page.keyboard.press("Enter")
@@ -412,7 +412,7 @@ test.describe("New question UI", () => {
     await expect(mark("checkbox")).toHaveAttribute("aria-checked", "false")
     await expect(field).toHaveValue("Notes")
 
-    await dock.getByRole("button", { name: "Questions 6", exact: true }).click()
+    await dock.getByRole("button", { name: "Question 6", exact: true }).click()
     await page.keyboard.type("Nothing to review yet")
     await page.keyboard.press("Enter")
     await expect(component.locator("output")).toHaveText(
@@ -420,10 +420,61 @@ test.describe("New question UI", () => {
     )
   })
 
-  test("dismisses with Escape and gives focus back to the chat draft", async ({ mount, page }) => {
-    const { component, list } = await mountComposer(mount)
+  test("checks required and fixed answers before moving on and sending", async ({ mount, page }) => {
+    const component = await mount("session-question-switch--composer-checks")
 
+    const dock = component.locator('[data-component="session-question-dock"][data-composer]')
+
+    const field = dock.getByRole("textbox", { name: "Type your answer…", exact: true })
+
+    const problem = dock.locator('[data-slot="question-problem"]')
+
+    const question = dock.locator('[data-slot="question-text"]')
+
+    await field.click()
+    await page.keyboard.press("Enter")
+    await expect(problem).toHaveText("Answer this question to continue")
+    await expect(question).toHaveText("Which layout should the session use?")
+    await page.keyboard.press("ArrowUp")
+    await page.keyboard.press("1")
+    await expect(problem).toHaveCount(0)
+    await page.keyboard.press("Enter")
+
+    await expect(question).toHaveText("Which panels should stay open?")
+    await expect(field).toHaveCount(0)
+    await page.keyboard.press("Space")
+    await page.keyboard.press("Enter")
+    await expect(problem).toHaveText("Choose at least 2 answers")
+
+    await dock.getByRole("button", { name: "Question 3", exact: true }).click()
+    await field.click()
+    await page.keyboard.press("Enter")
+    await expect(question).toHaveText("Which panels should stay open?")
+    await expect(problem).toHaveText("Choose at least 2 answers")
+    await page.keyboard.press("ArrowDown")
+    await page.keyboard.press("Space")
+    await expect(problem).toHaveCount(0)
+
+    await dock.getByRole("button", { name: "Question 3", exact: true }).click()
+    await page.keyboard.press("Enter")
+    await expect(component.locator("output")).toHaveText(
+      'Answered locally: {"layout":"focused","panels":["files","terminal"]}',
+    )
+  })
+
+  test("leaves the field with Escape, then dismisses and gives focus back to the chat draft", async ({
+    mount,
+    page,
+  }) => {
+    const { component, dock, list, field } = await mountComposer(mount)
+
+    await field.click()
+    await page.keyboard.type("Later")
+    await page.keyboard.press("Escape")
     await expect(list).toBeFocused()
+    await expect(field).toHaveValue("Later")
+    await expect(dock).toBeVisible()
+
     await page.keyboard.press("Escape")
     await expect(component.locator("output")).toHaveText("Dismissed the question locally")
     await expect(component.locator('[data-component="composer-editor"]')).toBeFocused()

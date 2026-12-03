@@ -45,6 +45,50 @@
     padding-block-start: calc((28px - var(--line-height-compact)) / 2);
   }
 
+  /* The question is Markdown, which lays out its own lines and blocks. A one-line question keeps the header's type;
+     the paragraphs and lists after it read as body text. */
+  [data-slot="question-text"] {
+    white-space: normal;
+
+    [data-component="markdown"] {
+      font-size: inherit;
+      font-weight: inherit;
+      line-height: inherit;
+    }
+
+    [data-component="markdown"] :is(p, li, blockquote, td, th) {
+      font-weight: 440;
+      line-height: var(--line-height-base);
+    }
+
+    [data-component="markdown"] > :first-child > p:first-child {
+      font-weight: inherit;
+      line-height: inherit;
+    }
+  }
+
+  /* Without a typed answer the footer holds only the send button, so it drops the field's card. */
+  [data-slot="question-footer"]:not(:has([data-slot="question-custom-input"])) {
+    background-color: transparent;
+    box-shadow: none;
+    padding: 0;
+  }
+
+  [data-slot="question-problem"] {
+    margin-block-start: 4px;
+    font-size: 13px;
+    line-height: var(--line-height-compact);
+    color: var(--v2-state-fg-danger);
+  }
+
+  /* The current question's line stands out from the others in dark, where the muted icon colour sits close to them. */
+  [data-color-scheme="dark"]
+    &
+    [data-slot="question-progress-segment"][data-active="true"]
+    [data-slot="question-progress-bar"]::after {
+    background-color: var(--v2-icon-icon-base);
+  }
+
   [data-slot="question-options"] {
     --option-inset: 10px;
     --option-gap: 10px;
