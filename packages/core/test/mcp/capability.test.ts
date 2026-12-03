@@ -2,6 +2,7 @@ import { describe, expect } from "bun:test"
 import fs from "node:fs/promises"
 import path from "node:path"
 import { InMemoryTransport } from "@modelcontextprotocol/client"
+import { Mcp } from "@opencode/core/mcp/index"
 import { McpEvent } from "@opencode/schema/mcp-event"
 import { Session } from "@opencode/core/session"
 import { Skill } from "@opencode/core/skill"
@@ -9,7 +10,7 @@ import { absurd, Effect, Fiber, Layer } from "effect"
 import { tmpdirScoped } from "../fixture/tmpdir"
 import { testEffect } from "../lib/effect"
 import { serve } from "./fixture/http"
-import { ELICITATION_URL, LOGO, README, make, type Era } from "./fixture/server"
+import { ELICITATION_URL, INSTRUCTIONS, LOGO, README, make, type Era } from "./fixture/server"
 import { DIRECTORIES, first, remote, stdio, until, world, type Place } from "./harness"
 
 const it = testEffect(Layer.empty)
@@ -71,12 +72,12 @@ describe("MCP capability contract", () => {
           ],
         })
 
-        // Skills are listed for every Location, loaded with their digests checked, and replace the instructions.
+        // Skills are listed for every Location, loaded with their digests checked, alongside server instructions.
         const deploy = Skill.ID.make("fixture:deploy")
         for (const place of [a, b])
           yield* until("the skill", place.skills.list(), (list) => list.some((skill) => skill.id === deploy))
         expect(yield* b.skills.content(deploy)).toBe("# Deploy\n\nRun scripts/run.sh.\n")
-        expect(yield* a.mcp.instructions()).toEqual([])
+        expect(yield* a.mcp.instructions()).toEqual([{ server: Mcp.ServerName.make("fixture"), instructions: INSTRUCTIONS }])
 
         yield* elicitations(a, b)
 

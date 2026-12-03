@@ -12,7 +12,7 @@ import { tabKey, useTabs, type Tab } from "@/shell/tabs/tabs"
 import { GroupSquare, PinnedArea, usePins } from "@/shell/titlebar/pinned-area"
 import { nextManualGroupColor, nextManualGroupNumber } from "@/shell/titlebar/tab-groups"
 import { TitlebarTabStrip, type TabStripLeading, type TabStripSection } from "@/shell/titlebar/tab-strip"
-import { GROUP_COLORS, navigationKey, type NavigationGroup } from "./contract"
+import { GROUP_COLORS, navigationKey, type NavigationGroup } from "./model"
 import { createNavigationGroups, type NavigationGroupsStore } from "./groups"
 import "@/shell/titlebar/tab-groups.css"
 import "./tabs.css"
@@ -22,7 +22,7 @@ const TabsViewSchema = Persistence.struct({ collapsed: Persistence.record(Schema
 type Plan = { key: string; group: string | undefined; tabs: Tab[] }
 
 /**
- * New navigation's Tabs mode: the production tab strip with pinned sessions first and manual groups from
+ * New navigation's Tabs mode: the tab strip with pinned sessions first and manual groups from
  * `navigation.groups`, made by hand from a tab's menu like browser tab groups. Side tabs show a group as a headed block
  * with its color square, top tabs as a colored chip before its tabs; either collapses, still showing the current tab.
  * A group's tabs show together where its first tab is. Closing a tab only closes it: it never unpins or ungroups.

@@ -1654,13 +1654,6 @@ pub struct SessionMessageAssistant {
     pub cost: Option<MoneyUSD>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tokens: Option<TokenUsageInfo>,
-    #[serde(
-        rename = "contextTokens",
-        default,
-        serialize_with = "crate::ser::option_number",
-        skip_serializing_if = "Option::is_none"
-    )]
-    pub context_tokens: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<SessionStructuredError>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -3952,13 +3945,6 @@ pub struct SessionStepEndedData {
     #[serde(serialize_with = "crate::ser::number")]
     pub cost: MoneyUSD,
     pub tokens: TokenUsageInfo,
-    #[serde(
-        rename = "contextTokens",
-        default,
-        serialize_with = "crate::ser::option_number",
-        skip_serializing_if = "Option::is_none"
-    )]
-    pub context_tokens: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub snapshot: Option<SnapshotID>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -3996,13 +3982,6 @@ pub struct SessionStepFailedData {
     pub cost: Option<MoneyUSD>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tokens: Option<TokenUsageInfo>,
-    #[serde(
-        rename = "contextTokens",
-        default,
-        serialize_with = "crate::ser::option_number",
-        skip_serializing_if = "Option::is_none"
-    )]
-    pub context_tokens: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub snapshot: Option<SnapshotID>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -12912,6 +12891,8 @@ pub struct ConfigGetInput {
     pub location: Option<LocationQueryInput>,
 }
 
+string_type!(ConfigModelShort, "`Config.ModelShort`");
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct ConfigEntryDocumentInfoModelObject {
     #[serde(rename = "providerID")]
@@ -12924,7 +12905,7 @@ pub struct ConfigEntryDocumentInfoModelObject {
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(untagged)]
 pub enum ConfigEntryDocumentInfoModel {
-    String(String),
+    String(ConfigModelShort),
     Object(ConfigEntryDocumentInfoModelObject),
     /// A shape this client does not know, kept as it arrived.
     Unknown(serde_json::Value),
@@ -12974,6 +12955,8 @@ literal_enum! {
 ConfigEntryDocumentInfoPoliciesItemAction {
     ProviderUse => "provider.use",
     ToolUse => "tool.use",
+    ExperimentalToolAuto => "experimental.tool.auto",
+    ExperimentalPermissionSave => "experimental.permission.save",
     IntegrationConnect => "integration.connect",
     IntegrationUse => "integration.use",
     McpUse => "mcp.use",
@@ -13856,10 +13839,23 @@ pub struct ConfigShellOption {
 /// Output of `Client::config_shells`.
 pub type ConfigShellsOutput = Vec<ConfigShellOption>;
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct ExperimentalConfigUpdateInputAgentsTitle {
+    #[serde(default, deserialize_with = "crate::de::double_option", skip_serializing_if = "Option::is_none")]
+    pub model: Option<Option<ConfigModelShort>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct ExperimentalConfigUpdateInputAgents {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<ExperimentalConfigUpdateInputAgentsTitle>,
+}
+
 /// Input of `Client::experimental_config_update`.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct ExperimentalConfigUpdateInput {
-    pub shell: Option<String>,
+    pub shell: Option<Option<String>>,
+    pub agents: Option<ExperimentalConfigUpdateInputAgents>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]

@@ -539,7 +539,7 @@ pub static ROOT: Spec = Spec::new("opencode", "OpenCode command line interface")
         ]),
         Spec::new("serve", "Start the v2 API and web server").params(&[
             Param::Flag(string("hostname", "")),
-            Param::Flag(int("port", "")),
+            Param::Flag(int("port", "").check(Check::Between(0, 65_535))),
             Param::Flag(
                 string("cors", "Additional allowed CORS origin (repeat for multiple origins)")
                     .check(Check::NonEmpty)
@@ -955,8 +955,7 @@ pub enum MachineCommand {
     Add(MachineAddArgs),
     List,
     Remove(MachineRemoveArgs),
-    /// Runs in the TypeScript CLI, which gets the arguments as given.
-    Update,
+    Update(MachineUpdateArgs),
 }
 
 #[derive(Debug)]
@@ -969,6 +968,15 @@ pub struct MachineAddArgs {
 #[derive(Debug)]
 pub struct MachineRemoveArgs {
     pub name: String,
+}
+
+#[derive(Debug)]
+pub struct MachineUpdateArgs {
+    pub name: Option<String>,
+    pub all: bool,
+    pub to: Option<String>,
+    pub force: bool,
+    pub wait: bool,
 }
 
 #[derive(Debug)]
@@ -1170,7 +1178,13 @@ fn command(path: &[&str], v: &mut Values) -> Option<Command> {
                     replace: v.flag("replace"),
                 })),
                 ["list"] => Some(MachineCommand::List),
-                ["update"] => Some(MachineCommand::Update),
+                ["update"] => Some(MachineCommand::Update(MachineUpdateArgs {
+                    name: v.string("name"),
+                    all: v.flag("all"),
+                    to: v.string("to"),
+                    force: v.flag("force"),
+                    wait: v.flag("wait"),
+                })),
                 _ => Some(MachineCommand::Remove(MachineRemoveArgs { name: v.text("name") })),
             },
         }),

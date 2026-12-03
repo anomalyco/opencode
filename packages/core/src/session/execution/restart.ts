@@ -9,7 +9,7 @@ import { Agent } from "../../agent.js"
 import { BlobStore } from "../../blob-store.js"
 import { Bus } from "../../bus.js"
 import { Database } from "../../database/database.js"
-import { Environments } from "../../environment/environments.js"
+import { Environments } from "../../environments.js"
 import { Environment } from "../../environment/index.js"
 import { FileAccess } from "../../file-access.js"
 import { Instance } from "../../instance/service.js"
@@ -677,7 +677,7 @@ export const layer = (options?: Options) =>
             direct,
             Effect.fnUntraced(function* (sessionID) {
               suspended.delete(sessionID)
-              yield* execution.resume(sessionID).pipe(Effect.ignore, Effect.forkIn(scope))
+              yield* execution.resume(sessionID, { continued: true }).pipe(Effect.ignore, Effect.forkIn(scope))
             }),
             { concurrency: "unbounded", discard: true },
           )
@@ -688,7 +688,10 @@ export const layer = (options?: Options) =>
           yield* Effect.forEach(
             resumable,
             Effect.fnUntraced(function* ({ background, recovery }) {
-              yield* SubagentJob.start(jobs, execution, recovery, background.notificationID)
+              yield* SubagentJob.start(jobs, execution, recovery, {
+                notificationID: background.notificationID,
+                continued: true,
+              })
               suspended.delete(recovery.childSessionID)
             }),
             { discard: true },

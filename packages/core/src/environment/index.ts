@@ -9,7 +9,7 @@ import { ChildProcessSpawner } from "effect/process"
 import path from "node:path"
 import { Location } from "../location.js"
 import { AbsolutePath } from "../schema.js"
-import { type Driver, EnvironmentDriver } from "./driver.js"
+import { type Driver, EnvironmentDriver, type SpawnedFileExit } from "./driver.js"
 import { execDefaults, makeFiles } from "./exec-defaults.js"
 import {
   type DirEntry,
@@ -25,7 +25,7 @@ import {
   WrongKind,
 } from "./files.js"
 import { EnvironmentHost } from "./host.js"
-import { makeLocalDriver } from "./local.js"
+import { localFiles, makeLocalDriver } from "./local.js"
 import { makeMemoryDriver, type MemoryDriver } from "./memory.js"
 import { WorkspaceConnector } from "./workspace-connector.js"
 
@@ -40,11 +40,13 @@ export {
   type Files,
   type FilesImpl,
   type FileType,
+  localFiles,
   makeFiles,
   makeLocalDriver,
   makeMemoryDriver,
   type MemoryDriver,
   NotFound,
+  type SpawnedFileExit,
   stream,
   typeFollowing,
   WrongKind,
@@ -79,6 +81,8 @@ export interface Options {
   readonly available?: boolean
   /** The path rules of its files, when they are not the server's. */
   readonly path?: path.PlatformPath
+  /** Whether file paths in this environment ignore case by default (macOS and Windows). */
+  readonly caseInsensitive?: boolean
   /** The shell every command there runs under, when it is not the configured one. */
   readonly shell?: string
   /** Resolves `~` in this environment when available (host homedir locally, `hello.home` on paired machines). */
@@ -100,6 +104,7 @@ export interface Interface extends Options {
   readonly path: path.PlatformPath
   readonly files: Files
   readonly spawner: ChildProcessSpawner.ChildProcessSpawner["Service"]
+  readonly spawnToFile?: Driver["spawnToFile"]
 }
 
 export class Service extends Context.Service<Service, Interface>()("@opencode/Environment") {}
@@ -114,6 +119,7 @@ export const make = (id: ID, driver: Driver, options?: Options): Interface => ({
   path: options?.path ?? driver.options?.path ?? path,
   files: makeFiles(driver),
   spawner: driver.spawner,
+  ...(driver.spawnToFile ? { spawnToFile: driver.spawnToFile } : {}),
 })
 
 /** Bare server Location handle for hosts without a local execution plane (such as workerd). */
@@ -125,6 +131,7 @@ export const bare = (
 export const local = (spawner: ChildProcessSpawner.ChildProcessSpawner["Service"]) =>
   make(localID, makeLocalDriver(spawner), {
     local: true,
+    caseInsensitive: process.platform === "darwin" || process.platform === "win32",
     home: Effect.sync(() => Global.Path.home),
     rg: Effect.succeed("rg"),
   })

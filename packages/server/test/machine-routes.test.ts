@@ -207,6 +207,9 @@ it.live("updates a connected machine's worker and maps each failure to a declare
     const invite = Option.getOrThrow(
       Join.decode((yield* Effect.promise(() => server.api.experimental.machine.add({ name: "gpu", reach }))).join),
     )
+    const legacyInvite = Option.getOrThrow(
+      Join.decode((yield* Effect.promise(() => server.api.experimental.machine.add({ name: "legacy", reach }))).join),
+    )
     // Added and never joined, so it has no connection to send an update on.
     yield* Effect.promise(() => server.api.experimental.machine.add({ name: "laptop", reach }))
     const failure = (input: { name: string; version?: string }) =>
@@ -235,6 +238,21 @@ it.live("updates a connected machine's worker and maps each failure to a declare
           processes: [],
           version: "0.2.0",
         })
+        const legacySocket = yield* dial(server.link)
+        const legacyLinked = yield* Link.connect(legacySocket, {
+          home: legacyInvite.home,
+          identity: Identity.fromSeed(randomBytes(32)),
+          secret: legacyInvite.secret,
+        })
+        legacyLinked.send({
+          type: "hello",
+          protocol: 3,
+          os: "linux",
+          arch: "x64",
+          home: "/home/worker",
+          instance: Machine.Instance.make(crypto.randomUUID()),
+          processes: [],
+        })
         // A worker on 0.2.0 that has no 9.9.9 to update to, and whose link drops when asked for 6.6.6.
         yield* linked.messages.pipe(
           Stream.runForEach((message) =>
@@ -261,12 +279,12 @@ it.live("updates a connected machine's worker and maps each failure to a declare
           ),
           Effect.forkScoped,
         )
-        // Polls the list over HTTP until the worker's hello has been served, yielding between rounds so the
-        // in-process link handshake gets the event loop.
+        // Polls the list over HTTP until both workers' hellos have been served, yielding between rounds so the
+        // in-process link handshakes get the event loop.
         const listed = yield* Effect.gen(function* () {
           while (true) {
             const machines = yield* Effect.promise(() => server.api.experimental.machine.list())
-            if (machines.some((machine) => machine.status.type === "online")) return machines
+            if (machines.filter((machine) => machine.status.type === "online").length === 2) return machines
             yield* Effect.sleep("10 millis")
           }
         }).pipe(Effect.timeout("3 seconds"))
@@ -303,6 +321,16 @@ it.live("updates a connected machine's worker and maps each failure to a declare
         const refused = yield* failure({ name: "gpu", version: "9.9.9" })
         expect(isConflictError(refused)).toBe(true)
         expect(refused).toMatchObject({ resource: "gpu", message: "gpu's worker did not update: no release 9.9.9" })
+
+        // A pre-0.2.0 worker (no hello.version) fails with 409 ConflictError without dropping its link.
+        const unsupported = yield* failure({ name: "legacy" })
+        expect(isConflictError(unsupported)).toBe(true)
+        expect(unsupported.message).toContain("worker predates remote updates")
+        expect(
+          (yield* Effect.promise(() => server.api.experimental.machine.list())).find(
+            (machine) => machine.id === "legacy",
+          )?.status.type,
+        ).toBe("online")
 
         const invalid = yield* failure({ name: "gpu", version: "latest" })
         expect(isInvalidRequestError(invalid)).toBe(true)

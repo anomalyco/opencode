@@ -16,7 +16,7 @@ import { tabHref, type Tab } from "@/shell/tabs/tabs"
 import { PinsProvider } from "@/shell/titlebar/pinned-area"
 import { createRouteTabSync } from "@/shell/titlebar/route-sync"
 import "@/shell/titlebar/titlebar.css"
-import { navigationKey, type NavigationGroups } from "./contract"
+import { navigationKey, type NavigationGroups } from "./model"
 import { NavigationTabs } from "./tabs"
 
 const server = ServerConnection.key(LAB_SERVER)

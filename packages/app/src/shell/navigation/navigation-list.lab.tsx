@@ -23,7 +23,7 @@ import {
   type SectionHeading,
   type SessionRow,
   type Status,
-} from "./contract"
+} from "./model"
 import { NavigationList } from "./list"
 
 type Preset = "compact" | "detailed" | "status" | "project" | "subagents" | "shelf" | "empty" | "noMatch"
@@ -357,21 +357,20 @@ function Surface(props: Args) {
           now={now}
           servers={servers}
           groups={groups}
-          customize={
+          filter={
             <IconButton
               variant="ghost-muted"
               size="small"
               icon={<Icon name="sliders" />}
-              aria-label={language.t("navigation.customize.title")}
+              aria-label={language.t("navigation.filter.title")}
               class="focus-visible:-outline-offset-2"
-              onClick={() => log("Customize")}
+              onClick={() => log("Filter")}
             />
           }
           onOpen={(key) => setState("selected", key)}
           onToggleSection={(id) => setState("collapsed", id, (value) => !value)}
           onShowMore={(id) => setState("expanded", id, true)}
           onNewSession={() => log("New session")}
-          onSearch={() => log("Search sessions")}
           onClearFilters={() => log("Clear filters")}
           onPin={(key, pinned) => log(`${pinned ? "Pin" : "Unpin"} ${key.split("\0")[1]}`)}
           onAssignGroup={(key, group) => log(`Group ${key.split("\0")[1]} → ${group ?? "none"}`)}

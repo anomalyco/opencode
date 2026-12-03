@@ -27,7 +27,8 @@ import type {
   Section,
   SessionRow,
   Status,
-} from "./contract"
+} from "./model"
+import { layoutLines } from "./row-layout"
 
 /** What a row can do. The list passes its own props; every write goes back to the caller. */
 export type NavigationRowActions = {
@@ -37,14 +38,14 @@ export type NavigationRowActions = {
   onAssignGroup: (key: NavigationKey, group: string | undefined) => void
   /** New group… from the row menu: a new manual group holding this session. */
   onNewGroup: (key: NavigationKey) => void
-  /** Detailed rows rename through this; Compact rows save through the production row (`TabNavItem`). */
+  /** Detailed rows rename through this; Compact rows save through the row (`TabNavItem`). */
   onRename: (key: NavigationKey, title: string) => void
-  /** After the production confirmation dialog. */
+  /** After the confirmation dialog. */
   onDelete: (key: NavigationKey) => void
   onCloseDraft: (key: DraftKey) => void
-  /** Extra row menu items above Rename, such as Archive and Hide until reply (PR 2). */
-  rowMenu?: (row: SessionRow) => JSX.Element
-  /** Inline row buttons at the row's end (PR 2). */
+  /** The row menu's Hide until reply and Archive items, each placed in `ROW_ACTIONS` order. */
+  rowMenu?: (row: SessionRow, item: "hideUntilReply" | "archive") => JSX.Element
+  /** Inline row buttons at the row's end. */
   rowActions?: (row: SessionRow) => JSX.Element
 }
 
@@ -84,7 +85,7 @@ const GUIDE = { compact: 14, layout: 16, iconless: 8 }
 const SLOT_STATUSES: Status[] = ["working", "approval", "question", "failed"]
 
 /**
- * One session. Compact is the production one-line row (`TabNavItem`); Detailed draws `ctx.layout`, the production Inbox
+ * One session. Compact is the one-line row (`TabNavItem`); Detailed draws `ctx.layout`, the Inbox
  * card's two lines by default. Status is a mark only. Subagent rows and rows under a project header show no icon.
  */
 export function NavigationSessionRow(props: { ctx: NavigationRowContext; row: SessionRow; section: Section }) {
@@ -127,7 +128,11 @@ export function NavigationSessionRow(props: { ctx: NavigationRowContext; row: Se
 
   const underProject = () => props.section.heading?.type === "project"
 
-  const iconLeads = () => props.ctx.layout?.line1[0] === "projectIcon"
+  const iconLeads = () => {
+    const layout = props.ctx.layout
+
+    return !!layout && layoutLines(layout)[0]?.[0] === "projectIcon"
+  }
 
   const nesting = () => {
     if (!props.ctx.layout) return "compact" as const
@@ -147,6 +152,9 @@ export function NavigationSessionRow(props: { ctx: NavigationRowContext; row: Se
 
   const hideIcon = () => underProject() || props.row.depth > 0
 
+  // Under a heading, Detailed rows drop the icon and its indent; subagent rows keep the slot for nesting.
+  const headed = () => props.section.heading !== undefined && props.row.depth === 0
+
   const confirmDelete = () =>
     void dialog.show(() => <DeleteSessionDialog title={session().title} onConfirm={() => props.ctx.remove(key())} />)
 
@@ -154,6 +162,8 @@ export function NavigationSessionRow(props: { ctx: NavigationRowContext; row: Se
     <>
       <Menu.Item onSelect={() => props.ctx.actions.onOpen(key())}>{language.t("common.open")}</Menu.Item>
       <Menu.Separator />
+      <SessionReadMenuItem server={session().server} session={info()} />
+      <Show when={props.ctx.actions.rowMenu}>{(extra) => extra()(props.row, "hideUntilReply")}</Show>
       <Menu.Item onSelect={() => props.ctx.actions.onPin(key(), !props.row.pinned)}>
         {language.t(props.row.pinned ? "sidebar.recent.unpin" : "sidebar.recent.pin")}
       </Menu.Item>
@@ -193,8 +203,7 @@ export function NavigationSessionRow(props: { ctx: NavigationRowContext; row: Se
           </Menu.SubContent>
         </Menu.Portal>
       </Menu.Sub>
-      <SessionReadMenuItem server={session().server} session={info()} />
-      <Show when={props.ctx.actions.rowMenu}>{(extra) => extra()(props.row)}</Show>
+      <Show when={props.ctx.actions.rowMenu}>{(extra) => extra()(props.row, "archive")}</Show>
       <Menu.Separator />
       <Menu.Item onSelect={rename}>{language.t("common.rename")}</Menu.Item>
       <Menu.Item onSelect={confirmDelete}>{language.t("common.delete")}…</Menu.Item>
@@ -213,6 +222,7 @@ export function NavigationSessionRow(props: { ctx: NavigationRowContext; row: Se
       data-surfaced={props.row.surfaced ? "" : undefined}
       data-archived={props.row.archived ? "" : undefined}
       data-subagent={props.row.depth > 0 ? "" : undefined}
+      data-under-project={underProject() && props.row.depth === 0 ? "" : undefined}
       data-details={props.ctx.layout ? "detailed" : "compact"}
       class="relative flex w-full shrink-0"
       style={{ "padding-inline-start": indent() ? `${indent()}px` : undefined }}
@@ -237,6 +247,8 @@ export function NavigationSessionRow(props: { ctx: NavigationRowContext; row: Se
               if (session().muted) return language.t("sidebar.recent.muted")
 
               if (props.row.surfaced && session().archived) return language.t("navigation.section.archived")
+
+              if (props.row.archived && !session().archived) return language.t("navigation.archived.hidden")
             })()}
             hideAvatar={hideIcon()}
             unread={props.row.status === "unread" || props.row.status === "failed"}
@@ -257,7 +269,8 @@ export function NavigationSessionRow(props: { ctx: NavigationRowContext; row: Se
             row={props.row}
             info={info()}
             layout={layout()}
-            hideIcon={hideIcon()}
+            hideIcon={hideIcon() || headed()}
+            flush={headed()}
             underProject={underProject()}
             underServer={props.section.heading?.type === "server"}
             menu={menu}
@@ -269,7 +282,7 @@ export function NavigationSessionRow(props: { ctx: NavigationRowContext; row: Se
   )
 }
 
-/** A draft: the production draft row with its pencil icon, on top of the list. */
+/** A draft: the draft row with its pencil icon, on top of the list. */
 export function NavigationDraftRow(props: { ctx: NavigationRowContext; row: DraftRow }) {
   const language = useLanguage()
 
@@ -297,13 +310,14 @@ export function NavigationDraftRow(props: { ctx: NavigationRowContext; row: Draf
   )
 }
 
-/** The production Inbox card's markup (`InboxSessionCard`), one line per non-empty lane of the layout. */
+/** The Inbox card's markup (`InboxSessionCard`), one line per non-empty lane of the layout. */
 function DetailedRow(props: {
   ctx: NavigationRowContext
   row: SessionRow
   info: SessionInfo
   layout: RowLayout
   hideIcon: boolean
+  flush: boolean
   underProject: boolean
   underServer: boolean
   menu: (rename: () => void) => JSX.Element
@@ -354,6 +368,7 @@ function DetailedRow(props: {
             info={props.info}
             layout={props.layout}
             hideIcon={props.hideIcon}
+            flush={props.flush}
             underProject={props.underProject}
             underServer={props.underServer}
           />
@@ -376,6 +391,7 @@ function RowLines(props: {
   info: SessionInfo
   layout: RowLayout
   hideIcon: boolean
+  flush: boolean
   underProject: boolean
   underServer: boolean
 }) {
@@ -393,9 +409,10 @@ function RowLines(props: {
 
   const servers = () => props.ctx.servers.length > 1 && !props.underServer
 
-  const iconLeads = () => props.layout.line1[0] === "projectIcon"
+  const iconLeads = () => layoutLines(props.layout)[0]?.[0] === "projectIcon"
 
-  // Running subagents need the children's state, which the list does not have yet; the default layout hides them.
+  const running = () => props.row.runningChildren ?? 0
+
   const shows = (item: RowItem) => {
     if (item === "projectIcon") return !props.hideIcon || iconLeads()
 
@@ -407,17 +424,23 @@ function RowLines(props: {
 
     if (item === "server") return servers()
 
-    if (item === "subagents") return false
+    if (item === "subagents") return running() > 0
 
     return true
   }
 
-  const lines = () =>
-    [props.layout.line1, props.layout.line2].flatMap((line) => {
-      const shown = line.filter(shows)
+  // The project's avatar moves beside its name on line 2, and the server to a line of its own.
+  const namedProject = () => props.flush && !props.underProject
 
-      return shown.length > 0 ? [shown] : []
-    })
+  const lines = () => {
+    const shown = layoutLines(props.layout).map((line) => line.filter(shows))
+
+    const split = namedProject() && shown.some((line) => line.includes("server"))
+
+    const all = split ? [...shown.map((line) => line.filter((item) => item !== "server")), ["server" as const]] : shown
+
+    return all.filter((line) => line.length > 0)
+  }
 
   const iconShown = () => !props.hideIcon && lines().some((line) => line.includes("projectIcon"))
 
@@ -441,7 +464,7 @@ function RowLines(props: {
 
   const entry = (item: RowItem): JSX.Element => {
     if (item === "projectIcon") {
-      if (props.hideIcon) return <span class="size-4 shrink-0" />
+      if (props.hideIcon) return props.flush ? undefined : <span class="size-4 shrink-0" />
 
       return (
         <span data-slot="navigation-row-icon" class="relative flex size-4 shrink-0 items-center justify-center">
@@ -469,12 +492,11 @@ function RowLines(props: {
           <span
             data-slot="navigation-row-title"
             dir="auto"
-            class="min-w-0 flex-1 truncate text-[13px] leading-4 font-medium tracking-[-0.04px] text-v2-text-text-base"
+            class="min-w-0 flex-1 truncate text-[13px] leading-4 font-normal tracking-[-0.04px] text-v2-text-text-base"
           >
             {sessionTabTitle(session().title, language.t("session.tab.session"))}
           </span>
           <Show when={props.row.pinned}>
-            <Icon name="pin" class="shrink-0 text-v2-icon-icon-muted" />
             <span class="sr-only">{language.t("sidebar.recent.pinned")}</span>
           </Show>
         </>
@@ -502,8 +524,18 @@ function RowLines(props: {
 
     if (item === "projectName")
       return (
-        <span dir="auto" class="min-w-0 max-w-[45%] shrink-0 truncate">
-          {projectName()}
+        <span
+          class="flex min-w-0 items-center gap-1.5"
+          classList={{ "max-w-[45%] shrink-0": !namedProject(), shrink: namedProject() }}
+        >
+          <Show when={namedProject()}>
+            <span class="flex size-4 shrink-0 items-center justify-center">
+              <SessionTabAvatarView project={project()} directory={session().directory} unread={false} />
+            </span>
+          </Show>
+          <span dir="auto" class="min-w-0 truncate">
+            {projectName()}
+          </span>
         </span>
       )
 
@@ -512,6 +544,9 @@ function RowLines(props: {
     if (item === "worktree") return <Meta icon="outline-worktree" text={session().worktree ?? ""} form="name" />
 
     if (item === "server") return <Meta icon="server" text={serverName()} form={form("server")} keep />
+
+    if (item === "subagents")
+      return <Meta icon="fork" text={language.plural("navigation.running", running())} form="name" keep />
   }
 
   return (
@@ -527,7 +562,7 @@ function RowLines(props: {
             classList={{
               "text-v2-text-text-muted": index() > 0,
               "text-v2-text-text-faint": index() === 0,
-              "ps-6": index() > 0 && iconLeads(),
+              "ps-6": index() > 0 && iconLeads() && !props.flush,
             }}
           >
             <For each={line}>{(item) => entry(item)}</For>

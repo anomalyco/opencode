@@ -28,7 +28,7 @@ import { SessionStore } from "@opencode/core/session/store"
 import { Shell } from "@opencode/core/shell"
 import path from "node:path"
 import { BlobStore } from "@opencode/core/blob-store"
-import { Environments } from "@opencode/core/environment/environments"
+import { Environments } from "@opencode/core/environments"
 import { Environment } from "@opencode/core/environment/index"
 import { FileAccess } from "@opencode/core/file-access"
 import { Flag } from "@opencode/core/flag"
@@ -448,6 +448,30 @@ describe("SessionExecution lifecycle", () => {
       expect(drained.length).toBe(2)
       expect(continued.length).toBe(2)
       yield* Scope.close(scope, Exit.void)
+    }),
+  )
+
+  it.effect("keeps a queued prompt parked while restart continues the interrupted turn", () =>
+    Effect.gen(function* () {
+      const database = yield* Database.Service
+      const sessionID = Session.ID.make("ses_resume_queued")
+      yield* seedSessions(database, [sessionID], { time_suspended: Date.now() })
+      yield* seedInbox(database, sessionID, ["queue"])
+
+      const drains: Array<{ at?: SessionRunner.Position; promotable?: SessionInbox.Promotable }> = []
+      const drained = yield* Deferred.make<void>()
+      const context = yield* buildExecution(yield* Scope.fork(yield* Effect.scope), (input) =>
+        Effect.sync(() => void drains.push({ at: input.at, promotable: input.promotable })).pipe(
+          Effect.andThen(Deferred.succeed(drained, undefined)),
+        ),
+      )
+      yield* Context.get(context, SessionRestart.Service).resumeSuspendedSessions
+      yield* Deferred.await(drained)
+      yield* Context.get(context, SessionExecution.Service).awaitIdle(sessionID)
+
+      // Entering mid-turn reaches only steers and a queued control, so the queued prompt waits
+      // for the turn's idle boundary instead of joining the continuation.
+      expect(drains).toEqual([{ at: { _tag: "Continue", step: 1 }, promotable: "input" }])
     }),
   )
 

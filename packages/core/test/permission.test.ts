@@ -1,7 +1,10 @@
 import { describe, expect, test } from "bun:test"
 import { Cause, Deferred, Effect, Fiber, Layer, Schema } from "effect"
 import { Agent } from "@opencode/core/agent"
+import { Config } from "@opencode/core/config"
 import { Database } from "@opencode/core/database/database"
+import { Document, Info } from "@opencode/schema/config"
+import { ConfigPolicy } from "@opencode/schema/config/policy"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import path from "node:path"
@@ -32,20 +35,33 @@ const current = Layer.succeed(
   Location.Service,
   Location.Service.of(location({ directory: AbsolutePath.make("/project") })),
 )
+const configTest = Config.testLayer()
 const it = testEffect(
-  AppNodeBuilder.build(
-    LayerNode.group([
-      Database.node,
-      Bus.node,
-      SessionStore.node,
-      PermissionSaved.node,
-      Agent.node,
-      PluginHooks.node,
-      Permission.node,
-    ]),
-    [Location.node.replace(current)],
+  Layer.merge(
+    AppNodeBuilder.build(
+      LayerNode.group([
+        Database.node,
+        Bus.node,
+        SessionStore.node,
+        PermissionSaved.node,
+        Agent.node,
+        PluginHooks.node,
+        Permission.node,
+      ]),
+      [Location.node.replace(current), Config.node.replace(configTest)],
+    ),
+    configTest,
   ),
 )
+
+const decodeConfig = Schema.decodeUnknownSync(Info)
+const setPolicies = (...policies: ConfigPolicy.Info[]) =>
+  Effect.gen(function* () {
+    const config = yield* Config.Test
+    yield* config.setEntries(
+      policies.length ? [new Document({ type: "document", info: decodeConfig({ policies }) })] : [],
+    )
+  })
 
 function setup(rules: Permission.Ruleset = [], sessionID = Session.ID.make("ses_test")) {
   return Effect.gen(function* () {
@@ -71,6 +87,7 @@ function setup(rules: Permission.Ruleset = [], sessionID = Session.ID.make("ses_
       .run()
       .pipe(Effect.orDie)
     yield* setRules(rules)
+    yield* setPolicies()
   })
 }
 
@@ -490,19 +507,40 @@ describe("Permission", () => {
         expect((yield* service.ask(assertion({ resources: ["box:/work/src/public/readme.md"] }))).effect).toBe("allow")
         expect((yield* service.ask(assertion({ resources: ["box:/work/src/PUBLIC/secret.md"] }))).effect).toBe("deny")
 
-        const sandboxOpts = (win: boolean) =>
+        const sandboxOpts = (options?: Environment.Driver["options"]) =>
           Permission.evaluateOptions.pipe(
             Effect.provideService(
               Environment.Service,
               Environment.workspace(Workspace.ID.make("wrk_1"), {
                 ...Environment.makeMemoryDriver(),
-                ...(win ? { options: { path: path.win32 } } : {}),
+                ...(options ? { options } : {}),
               }),
             ),
           )
-        expect([yield* sandboxOpts(false), yield* sandboxOpts(true)]).toEqual([
+        expect([
+          yield* sandboxOpts(),
+          yield* sandboxOpts({ path: path.win32 }),
+          yield* sandboxOpts({ caseInsensitive: true }),
+          yield* Permission.evaluateOptions.pipe(
+            Effect.provideService(
+              Location.Service,
+              Location.Service.of(
+                location({ directory: AbsolutePath.make("/work"), workspaceID: Workspace.ID.make("wrk_1") }),
+              ),
+            ),
+            Effect.provideService(
+              Environment.Service,
+              Environment.make(Environment.localID, Environment.makeMemoryDriver(), {
+                local: true,
+                caseInsensitive: true,
+              }),
+            ),
+          ),
+        ]).toEqual([
           { caseInsensitive: false },
           { caseInsensitive: true },
+          { caseInsensitive: true },
+          { caseInsensitive: false },
         ])
       }).pipe(Effect.provide(bareLayer))
     }),
@@ -1305,4 +1343,136 @@ describe("shell scanner permission impact", () => {
       }),
     )
   }
+
+  it.live("experimental.tool.auto deny requires a fresh decision and cannot be saved or auto-settled", () =>
+    Effect.gen(function* () {
+      yield* setup([
+        { action: "*", resource: "*", effect: "allow" },
+        { action: "read", resource: ".env", effect: "ask" },
+      ])
+      const service = yield* Permission.Service
+      const saved = yield* PermissionSaved.Service
+      yield* saved.add({ projectID: Project.ID.global, action: "shell", resources: ["git push *"] })
+      yield* setPolicies(
+        { action: "tool.use", resource: "shell:git push --force*", effect: "deny" },
+        { action: "tool.use", resource: "shell:git *", effect: "allow" },
+        { action: "experimental.tool.auto", resource: "shell:git push *", effect: "deny" },
+        { action: "experimental.tool.auto", resource: "shell:git push --dry-run*", effect: "allow" },
+      )
+
+      // Allowed exception lifts experimental.tool.auto deny.
+      expect((yield* service.ask(assertion({ action: "shell", resources: ["git push --dry-run"] }))).effect).toBe(
+        "allow",
+      )
+      // Earlier tool.use deny is never weakened by a later experimental.tool.auto deny.
+      yield* setPolicies(
+        { action: "tool.use", resource: "shell:git push --force*", effect: "deny" },
+        { action: "experimental.tool.auto", resource: "shell:git push *", effect: "deny" },
+        { action: "experimental.tool.auto", resource: "shell:git push --dry-run*", effect: "allow" },
+        { action: "tool.use", resource: "shell:git push origin*", effect: "allow" },
+      )
+      expect((yield* service.ask(assertion({ action: "shell", resources: ["git push --force"] }))).effect).toBe("deny")
+
+      // Matching command forces a required ask with save stripped, ignoring saved approvals.
+      const asked = yield* service.ask(
+        assertion({
+          id: Permission.ID.create("per_req"),
+          action: "shell",
+          resources: ["git push origin main"],
+          save: ["git push *"],
+        }),
+      )
+      expect(asked.effect).toBe("ask")
+      const pending = yield* service.get(Permission.ID.create("per_req"))
+      expect(pending?.metadata?.required).toBe(true)
+      expect(pending?.save).toBeUndefined()
+
+      // Required asks are not settled by another request's Always allow batch.
+      const other = yield* service.ask(
+        assertion({ id: Permission.ID.create("per_other"), action: "read", resources: [".env"], save: ["*"] }),
+      )
+      yield* service.reply({ requestID: other.id, reply: "always" })
+      expect(yield* service.get(Permission.ID.create("per_req"))).toBeDefined()
+      yield* service.reply({ requestID: asked.id, reply: "once" })
+
+      // assertNotDenied only checks hard denies; Unattended still blocks required calls.
+      yield* service.assertNotDenied(assertion({ action: "shell", resources: ["git push origin main"] }))
+      const unattended = yield* service
+        .ask(assertion({ action: "shell", resources: ["git push origin main"] }))
+        .pipe(Effect.provideService(Permission.Unattended, [{ action: "*", resource: "*", effect: "allow" }]))
+      expect(unattended.effect).toBe("deny")
+
+      // Unanalyzable shell commands also require approval when a shell experimental.tool.auto deny exists.
+      const opaque = yield* service.ask(
+        assertion({
+          id: Permission.ID.create("per_opaque"),
+          action: "shell",
+          resources: ["eval $CMD"],
+          metadata: { reason: "dynamic command" },
+        }),
+      )
+      expect(opaque.effect).toBe("ask")
+      expect((yield* service.get(Permission.ID.create("per_opaque")))?.metadata?.required).toBe(true)
+      yield* service.reply({ requestID: opaque.id, reply: "once" })
+
+      // Unanalyzable shell commands also require approval when only a shell deny policy exists.
+      yield* setPolicies({ action: "tool.use", resource: "shell:rm -rf *", effect: "deny" })
+      const opaqueDeny = yield* service.ask(
+        assertion({
+          id: Permission.ID.create("per_opaque_deny"),
+          action: "shell",
+          resources: ["eval $CMD"],
+          metadata: { reason: "dynamic command" },
+        }),
+      )
+      expect(opaqueDeny.effect).toBe("ask")
+      expect((yield* service.get(Permission.ID.create("per_opaque_deny")))?.metadata?.required).toBe(true)
+      yield* service.reply({ requestID: opaqueDeny.id, reply: "once" })
+
+      // A later broad allow lifts earlier shell denies for opaque commands too.
+      yield* setPolicies(
+        { action: "tool.use", resource: "shell:rm -rf *", effect: "deny" },
+        { action: "tool.use", resource: "shell:*", effect: "allow" },
+      )
+      expect(
+        (yield* service.ask(
+          assertion({ action: "shell", resources: ["eval $CMD"], metadata: { reason: "dynamic command" } }),
+        )).effect,
+      ).toBe("allow")
+    }),
+  )
+
+  it.live("experimental.permission.save deny blocks saving and saved replays without prompting allowed tools", () =>
+    Effect.gen(function* () {
+      yield* setup([
+        { action: "*", resource: "*", effect: "allow" },
+        { action: "shell", resource: "*", effect: "ask" },
+        { action: "external_directory", resource: "*", effect: "ask" },
+      ])
+      const service = yield* Permission.Service
+      const saved = yield* PermissionSaved.Service
+      yield* saved.add({ projectID: Project.ID.global, action: "shell", resources: ["ls *"] })
+      yield* saved.add({ projectID: Project.ID.global, action: "external_directory", resources: ["/other/*"] })
+      yield* setPolicies(
+        { action: "experimental.permission.save", resource: "*", effect: "deny" },
+        { action: "experimental.permission.save", resource: "external_directory:*", effect: "allow" },
+      )
+
+      // Already-allowed tools stay allowed silently.
+      expect((yield* service.ask(assertion({ action: "read", resources: ["src/index.ts"] }))).effect).toBe("allow")
+      // Scoped allow lets external_directory keep its saved replay.
+      expect(
+        (yield* service.ask(assertion({ action: "external_directory", resources: ["/other/file.ts"] }))).effect,
+      ).toBe("allow")
+      // Denied shell ignores prior saved approval and strips save, without marking required.
+      const asked = yield* service.ask(
+        assertion({ id: Permission.ID.create("per_nosave"), action: "shell", resources: ["ls -la"], save: ["ls *"] }),
+      )
+      expect(asked.effect).toBe("ask")
+      const pending = yield* service.get(Permission.ID.create("per_nosave"))
+      expect(pending?.save).toBeUndefined()
+      expect(pending?.metadata?.required).toBeUndefined()
+      yield* service.reply({ requestID: asked.id, reply: "once" })
+    }),
+  )
 })
