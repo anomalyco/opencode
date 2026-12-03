@@ -742,6 +742,18 @@ impl TerminalHandle {
         let mut command = CommandBuilder::new(&request.program);
         command.args(request.args.iter());
         command.cwd(&request.cwd);
+        // The daemon may have been started from another terminal; its identity must not leak
+        // into this PTY, or shell prompts emit that terminal's escape sequences.
+        std::env::vars_os()
+            .map(|(key, _)| key)
+            .filter(|key| {
+                key.to_str().is_some_and(|key| {
+                    key == "TERM_PROGRAM"
+                        || key == "TERM_PROGRAM_VERSION"
+                        || key.starts_with("WARP_")
+                })
+            })
+            .for_each(|key| command.env_remove(key));
         for (key, value) in &request.env {
             command.env(key, value);
         }

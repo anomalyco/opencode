@@ -136,7 +136,10 @@ PTY. `create_pipe { program, args, cwd, env, group_id, output_path, metadata }`
 starts a pipe process: any command without a terminal. Both return
 `Created { process }`. Pipe processes work on Unix and Windows.
 
-- The child gets exactly `env`: the daemon's own environment is not
+- A PTY child inherits the daemon's environment minus the launching
+  terminal's identity (`TERM_PROGRAM`, `TERM_PROGRAM_VERSION`, `WARP_*`),
+  then gets `env`, `TERM=xterm-256color` and `COLORTERM=truecolor`.
+- A pipe child gets exactly `env`: the daemon's own environment is not
   inherited, and no `TERM` or `COLORTERM` is added. `cwd` must be absolute.
 - The child gets no terminal: stdin is `/dev/null` on Unix and `NUL` on
   Windows, and both stdout and stderr share one pipe, so their bytes stay in
