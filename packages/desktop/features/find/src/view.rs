@@ -99,7 +99,8 @@ fn build_bar(s: &dyn FindHost, p: &Pal, input: El, steps: [El; 2], close_btn: El
         .w(240.0)
         .pl(8.0)
         .pr(4.0)
-        // The value (icon and field, 6 apart), the count, Previous, Next and Close, 8 apart.
+        // The value (icon and field, 6 apart), the count, and the button group (0 gap inside,
+        // `packages/app/src/session/timeline/search-bar.tsx:67-90`, `opencode#67972`), 8 apart.
         .gap(8.0)
         .center_y()
         .radius(6.0)
@@ -116,8 +117,7 @@ fn build_bar(s: &dyn FindHost, p: &Pal, input: El, steps: [El; 2], close_btn: El
                 .child(input),
         )
         .children(count)
-        .children(steps)
-        .child(close_btn)
+        .child(row().key("find-actions").center_y().children(steps).child(close_btn))
 }
 
 /// The session header's Find bar (`TimelineSearchBar`).
