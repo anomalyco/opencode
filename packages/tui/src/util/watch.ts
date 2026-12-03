@@ -30,15 +30,24 @@ export function safeWatch(target: string, listener: WatchListener<string>) {
  * directory its target will come back to.
  */
 export function fileWatchDirs(file: string) {
-  const dirs = [path.dirname(file)]
+  const first = path.dirname(file)
+  const dirs = [first]
+  const same = (dir: string) => {
+    try {
+      return realpathSync(dir) === realpathSync(first)
+    } catch {
+      return dir === first
+    }
+  }
   const add = (dir: string) => {
-    if (!dirs.includes(dir)) dirs.push(dir)
+    // Compare real paths: a config directory reached through a symlinked folder is still one directory.
+    if (!same(dir)) dirs.push(dir)
   }
   try {
     add(path.dirname(realpathSync(file)))
   } catch {
     try {
-      add(path.dirname(path.resolve(path.dirname(file), readlinkSync(file))))
+      add(path.dirname(path.resolve(first, readlinkSync(file))))
     } catch {
       // Not a symlink, or the file does not exist yet: only its own directory is watched.
     }
