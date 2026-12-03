@@ -301,6 +301,10 @@ import type {
   ExperimentalMachineRemoveOutput,
   ExperimentalMachineUpdateInput,
   ExperimentalMachineUpdateOutput,
+  ExperimentalMachineFileReadInput,
+  ExperimentalMachineFileReadOutput,
+  ExperimentalMachineFileListInput,
+  ExperimentalMachineFileListOutput,
   ExperimentalPushGetOutput,
   ExperimentalPushDeviceRegisterInput,
   ExperimentalPushDeviceRegisterOutput,
@@ -1965,6 +1969,33 @@ export function make(options: ClientOptions) {
             },
             requestOptions,
           ).then((value) => value.data),
+        file: {
+          read: (input: ExperimentalMachineFileReadInput, requestOptions?: RequestOptions) =>
+            request<ExperimentalMachineFileReadOutput>(
+              {
+                method: "GET",
+                path: `/api/experimental/machine/file/read`,
+                query: { path: input["path"] },
+                successStatus: 200,
+                declaredStatuses: [400, 401, 403, 404, 503],
+                empty: false,
+                binary: true,
+              },
+              requestOptions,
+            ),
+          list: (input: ExperimentalMachineFileListInput, requestOptions?: RequestOptions) =>
+            request<{ readonly data: ExperimentalMachineFileListOutput }>(
+              {
+                method: "GET",
+                path: `/api/experimental/machine/file/list`,
+                query: { path: input["path"] },
+                successStatus: 200,
+                declaredStatuses: [400, 401, 403, 404, 503],
+                empty: false,
+              },
+              requestOptions,
+            ).then((value) => value.data),
+        },
       },
       push: {
         get: (requestOptions?: RequestOptions) =>

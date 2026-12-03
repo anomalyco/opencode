@@ -3,6 +3,7 @@ import { Schema } from "effect"
 import { HttpApiEndpoint, HttpApiSchema, OpenApi } from "effect/http-api"
 import {
   ConflictError,
+  FileNotFoundError,
   ForbiddenError,
   InvalidRequestError,
   MachineNotFoundError,
@@ -61,6 +62,26 @@ export const MachineLinkEndpoint = HttpApiEndpoint.get("machine.link", MACHINE_L
   }),
 )
 
+// A query parameter rather than a path segment: URL parsers turn a Windows path's `\` into `/`.
+const FileQuery = Schema.Struct({
+  path: Schema.String.annotate({
+    description: "A machine path, absolute or from its home: `gpu:/work/a.png`, `gpu:~/a.png`, `win:C:/Users/a.png`.",
+  }),
+})
+
+const FileEntry = Schema.Struct({
+  path: Schema.String.annotate({ description: "The entry's machine path; Windows drive paths use forward slashes." }),
+  type: Schema.Literals(["file", "directory"]),
+}).annotate({ identifier: "Machine.FileEntry" })
+
+const FILE_ERRORS = [
+  InvalidRequestError,
+  ForbiddenError,
+  MachineNotFoundError,
+  FileNotFoundError,
+  ServiceUnavailableError,
+] as const
+
 /** Lives in the `server.experimental` group (see `groups/experimental.ts`). */
 export const MachineEndpoints = [
   MachineLinkEndpoint,
@@ -96,6 +117,28 @@ export const MachineEndpoints = [
       "update",
       "Update a machine's worker",
       "Ask an online machine's worker to update itself to a version, fetched and verified from its own update source, and return its first answer. `drain` (the default) waits for running commands and port forwards to finish; `force` stops them. The machine lists the new version once it reconnects. An invalid version is a 400 InvalidRequestError, a worker that refuses is a 409 ConflictError, and an offline machine or one that does not answer is a 503 ServiceUnavailableError.",
+    ),
+  ),
+  HttpApiEndpoint.get("machine.file.read", "/api/experimental/machine/file/read", {
+    query: FileQuery,
+    success: Schema.Uint8Array.pipe(HttpApiSchema.asUint8Array()),
+    error: FILE_ERRORS,
+  }).annotateMerge(
+    annotations(
+      "file.read",
+      "Read a machine file",
+      "Stream one file on a paired machine with the same ETag, Last-Modified and single-range support as fs.read. A relative path is a 400 InvalidRequestError, an unknown machine or a missing file a 404, and an offline machine a 503 ServiceUnavailableError.",
+    ),
+  ),
+  HttpApiEndpoint.get("machine.file.list", "/api/experimental/machine/file/list", {
+    query: FileQuery,
+    success: Schema.Struct({ data: Schema.Array(FileEntry) }),
+    error: FILE_ERRORS,
+  }).annotateMerge(
+    annotations(
+      "file.list",
+      "List a machine directory",
+      "List the files and directories directly in a directory on a paired machine, directories first. Errors as in file.read.",
     ),
   ),
 ] as const

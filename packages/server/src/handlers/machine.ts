@@ -3,10 +3,11 @@ import { type WebSocket, WebSocketServer } from "@effect/platform-node-shared/No
 import { App } from "@opencode/core/app"
 import { Config } from "@opencode/core/config"
 import { Environment } from "@opencode/core/environment/index"
+import { EnvironmentPath } from "@opencode/core/environment/path"
 import { Flag } from "@opencode/core/flag"
 import { Location } from "@opencode/core/location"
 import { LocationServiceMap } from "@opencode/core/location-services"
-import { describeRefusal } from "@opencode/core/machine/driver"
+import { describeRefusal, NotSent } from "@opencode/core/machine/driver"
 import { Frames } from "@opencode/core/machine/frames"
 import { Identity } from "@opencode/core/machine/identity"
 import { Iroh } from "@opencode/core/machine/iroh"
@@ -16,6 +17,7 @@ import { Machines } from "@opencode/core/machine/machines"
 import { AbsolutePath } from "@opencode/core/schema"
 import {
   ConflictError,
+  FileNotFoundError,
   ForbiddenError,
   InvalidRequestError,
   MachineNotFoundError,
@@ -24,12 +26,16 @@ import {
 import { isWebSocketUpgrade } from "@opencode/protocol/groups/machine"
 import type { Machine } from "@opencode/schema/machine"
 import { makeGlobalNode } from "@opencode/util/effect/app-node"
+import { FSUtil } from "@opencode/util/fs-util"
 import { Global } from "@opencode/util/global"
-import { Clock, Context, Effect, Latch, Layer, Option, Schema, Scope, Semaphore } from "effect"
+import { Clock, Context, Effect, Latch, Layer, Option, Schema, Scope, Semaphore, Stream } from "effect"
 import { HttpMiddleware, type HttpServerRequest, HttpServerResponse } from "effect/http"
 import { HttpApiSchema } from "effect/http-api"
 import { Socket } from "effect/socket"
 import { IncomingMessage } from "node:http"
+import path from "node:path"
+import { ContentHeaders } from "../content-headers"
+import { serveFile } from "./fs"
 
 /** Handshakes in progress across the server: what strangers can hold open at once, each for at most ten seconds. */
 export const MAX_HANDSHAKES = 32
@@ -367,7 +373,120 @@ export const makeMachine = Effect.gen(function* () {
     }),
   )
 
+  const offline = (machine: string, error?: NotSent) =>
+    new ServiceUnavailableError({
+      message:
+        error?.offline._tag === "Refused"
+          ? `machine ${machine} is offline: ${describeRefusal(error.offline.reason)}`
+          : `machine ${machine} is offline`,
+      service: machine,
+    })
+
+  // A machine path's environment and its absolute path there, by that machine's own rules (see FileAccess.place).
+  const locate = Effect.fnUntraced(function* (text: string) {
+    yield* requireEnabled
+    const parsed = EnvironmentPath.parse(text)
+    if (!parsed || !Schema.is(Machines.Name)(parsed.environment) || text.includes("\u0000"))
+      return yield* new InvalidRequestError({
+        message: `Not a machine path: ${JSON.stringify(text)}. Write <machine>:/… or <machine>:~/…`,
+        field: "path",
+      })
+    const machine = parsed.environment
+    yield* machines.ready(machine).pipe(
+      Effect.catchTags({
+        "Machines.NotFound": (error) => Effect.fail(new MachineNotFoundError({ machine, message: error.message })),
+        "Machine.NotSent": (error) => Effect.fail(offline(machine, error)),
+      }),
+    )
+    const environment = yield* machines
+      .get(machine)
+      .pipe(
+        Effect.catchTag("Machines.NotFound", (error) =>
+          Effect.fail(new MachineNotFoundError({ machine, message: error.message })),
+        ),
+      )
+    const rules = environment.path
+    const windows = rules === path.win32
+    const written = parsed.path
+    const home =
+      (written === "~" || written.startsWith("~/") || (windows && written.startsWith("~\\"))) && environment.home
+        ? yield* environment.home.pipe(Effect.mapError(() => offline(machine)))
+        : undefined
+    const rooted = home === undefined ? written : rules.join(home, written.slice(1))
+    // On Windows only a drive with its root (`C:\`) or a UNC share is absolute.
+    if (windows ? rules.parse(rooted).root.length <= 2 : !rules.isAbsolute(rooted))
+      return yield* new InvalidRequestError({
+        message: new EnvironmentPath.NotAbsolute({ machine, ...(windows ? { windows } : {}) }).message,
+        field: "path",
+      })
+    return { machine, environment, absolute: rules.normalize(rooted) }
+  })
+
+  const fileErrors = <A>(
+    effect: Effect.Effect<A, Environment.NotFound | Environment.WrongKind | Environment.Failed>,
+    machine: string,
+    text: string,
+    kind: string,
+  ) =>
+    effect.pipe(
+      Effect.catchTags({
+        "Environment.NotFound": () =>
+          Effect.fail(new FileNotFoundError({ path: text, message: `${kind} not found: ${text}` })),
+        "Environment.WrongKind": () =>
+          Effect.fail(new FileNotFoundError({ path: text, message: `${kind} not found: ${text}` })),
+        "Environment.Failed": (error) =>
+          error.transient || error.cause instanceof NotSent
+            ? Effect.fail(offline(machine, error.cause instanceof NotSent ? error.cause : undefined))
+            : Effect.die(error),
+      }),
+    )
+
   return {
+    fileRead: Effect.fn("MachineHandler.fileRead")(function* (
+      text: string,
+      request: HttpServerRequest.HttpServerRequest,
+    ) {
+      const file = yield* locate(text)
+      // A zero-byte read follows symlinks and checks the kind, size and mtime without moving any bytes.
+      const probe = yield* fileErrors(
+        file.environment.files.read(file.absolute, { offset: 0, length: 0 }),
+        file.machine,
+        text,
+        "File",
+      )
+      const name = file.environment.path.basename(file.absolute)
+      const mime = FSUtil.mimeType(name)
+      return serveFile(
+        request,
+        {
+          mime,
+          size: probe.info.size,
+          mtime: probe.info.mtimeMs > 0 ? Option.some(new Date(probe.info.mtimeMs)) : Option.none(),
+          // Headers are sent by then, so a machine lost mid-stream ends the response.
+          stream: (options) => Environment.stream(file.environment.files, file.absolute, options).pipe(Stream.orDie),
+        },
+        ContentHeaders.download({ path: name, mime }),
+      )
+    }),
+    fileList: Effect.fn("MachineHandler.fileList")(function* (text: string) {
+      const file = yield* locate(text)
+      const rules = file.environment.path
+      const items = yield* fileErrors(file.environment.files.list(file.absolute), file.machine, text, "Directory")
+      return {
+        data: items
+          .flatMap((item) =>
+            item.type === "file" || item.type === "directory"
+              ? [
+                  {
+                    path: EnvironmentPath.resource(file.machine, rules.join(file.absolute, item.name), rules),
+                    type: item.type,
+                  },
+                ]
+              : [],
+          )
+          .sort((a, b) => (a.type === b.type ? a.path.localeCompare(b.path) : a.type === "directory" ? -1 : 1)),
+      }
+    }),
     list: Effect.fn("MachineHandler.list")(function* () {
       yield* requireEnabled
       return { data: yield* machines.list() }
