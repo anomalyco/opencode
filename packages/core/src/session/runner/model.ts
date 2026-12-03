@@ -105,10 +105,7 @@ const layer = Layer.effect(
       if (preferred) return { info: preferred, variant: agent.variant }
       // The server default follows the latest Session used anywhere, so a Session without a model stays on the model
       // its last step ran on instead of moving to a newer default mid-conversation.
-      const [last] = yield* store
-        .messages({ sessionID: session.id, type: "assistant", limit: 1 })
-        .pipe(Effect.orElseSucceed(() => []))
-      const ran = last?.type === "assistant" ? last.model : undefined
+      const ran = yield* store.lastModel(session.id)
       const previous = ran && (yield* find(ran))
       if (previous) return { info: previous, variant: ran.variant }
       const info = yield* resolver.fallback()

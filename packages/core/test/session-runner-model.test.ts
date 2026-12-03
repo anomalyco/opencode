@@ -91,23 +91,28 @@ describe("SessionRunnerModel.select", () => {
           Effect.map((selected) => selected.info.id),
         )
 
+      // Records one completed step, the way the runner does, so history shows the model it ran on.
+      const step = Effect.fn(function* (model: Model.Info, agent: string) {
+        const assistantMessageID = SessionMessage.ID.create()
+        yield* bus.publish(SessionEvent.Step.Started, {
+          sessionID,
+          assistantMessageID,
+          agent: Agent.ID.make(agent),
+          model: Model.Ref.make({ providerID, id: model.id }),
+          started: 0,
+        })
+        yield* bus.publish(SessionEvent.Step.Ended, {
+          sessionID,
+          assistantMessageID,
+          finish: "stop",
+          cost: Money.USD.zero,
+          tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+        })
+      })
+
       serverDefault = first
       expect(yield* select()).toBe(first.id)
-      const assistantMessageID = SessionMessage.ID.create()
-      yield* bus.publish(SessionEvent.Step.Started, {
-        sessionID,
-        assistantMessageID,
-        agent: Agent.ID.make("build"),
-        model: Model.Ref.make({ providerID, id: first.id }),
-        started: 0,
-      })
-      yield* bus.publish(SessionEvent.Step.Ended, {
-        sessionID,
-        assistantMessageID,
-        finish: "stop",
-        cost: Money.USD.zero,
-        tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
-      })
+      yield* step(first, "build")
 
       // Another top-level Session's model becomes the default; this one stays on the model it ran.
       serverDefault = second
@@ -115,6 +120,9 @@ describe("SessionRunnerModel.select", () => {
       expect((yield* store.get(sessionID))?.model).toBeUndefined()
       // An agent with its own model still wins over that, as it did before the default followed recent use.
       expect(yield* select("planner")).toBe(planned.id)
+      // Switching back to an agent without a model keeps the model the last step ran on, not the default.
+      yield* step(planned, "planner")
+      expect(yield* select("build")).toBe(planned.id)
     }),
   )
 })
