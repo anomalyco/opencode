@@ -16,11 +16,13 @@ pub mod shells;
 use std::collections::HashSet;
 
 use opencode_kit::model::{self, Message, Part, SessionInfo, Transcript};
-use rune::{El, KeyEvent, Tx, col, row, text};
+use rune::{Edge, Effect, El, KeyEvent, Reveal, SpringPair, Transition, Tx, col, row, text};
 use rune_knobs::{Knob, Knobs};
 use session_view::focus::FocusExt;
+use session_view::inline::InlineSwap;
 use session_view::odometer::odometer;
 use session_view::palette::{Elevate as _, Pal};
+use session_view::roll::SLIDE;
 use session_view::style::{INSTANT, UI, UI_MED, activity_ring_sized};
 
 pub use session_view::knobs::CAPSULE_RADIUS;
@@ -286,7 +288,7 @@ pub fn capsule<H: SubagentsHost + 'static>(host: &H, p: &Pal, id: &str) -> Optio
 
 /// The capsule's counts: running subagents, background scripts, and background shells with the
 /// one its list shows.
-fn counts(host: &dyn SubagentsHost, id: &str) -> (usize, usize, usize) {
+pub fn counts(host: &dyn SubagentsHost, id: &str) -> (usize, usize, usize) {
     (
         running_subagents(host, id).len(),
         jobs::scripts(host, id).len(),
@@ -294,18 +296,113 @@ fn counts(host: &dyn SubagentsHost, id: &str) -> (usize, usize, usize) {
     )
 }
 
+struct CapsuleStyle<'a> {
+    p: &'a Pal,
+    id: &'a str,
+    seen: bool,
+    reduced: bool,
+}
+
+fn capsule_group(st: &CapsuleStyle<'_>, key: &str, label: &str, n: usize, trailing_sep: Option<&str>, is_trailing: bool) -> El {
+    let (p, id, seen, reduced) = (st.p, st.id, st.seen, st.reduced);
+    let num_end = label.find(char::is_whitespace).unwrap_or(label.len());
+    let num_str = &label[..num_end];
+    let (count_el, noun_str) = if num_str.parse::<usize>().is_ok() {
+        let num = if reduced {
+            text(num_str.to_owned()).key("n").font(UI.features("'tnum' 1")).color(p.text)
+        } else {
+            odometer(format!("chip-{key}-{id}"), num_str.to_owned(), n as f64, UI, p.text)
+        };
+        (Some(num), &label[num_end..])
+    } else {
+        (None, label)
+    };
+
+    let mut grp = row().key(format!("chip-grp-{key}")).gap(0.0).center_y();
+    if !reduced {
+        grp = grp.animate_layout().animated_changes().motion(SLIDE);
+    }
+    if let Some(num) = count_el {
+        grp = grp.child(num);
+    }
+    if !noun_str.is_empty() {
+        grp = grp.child(
+            InlineSwap::new(format!("chip-word-{key}-{id}"), noun_str, UI, p.text)
+                .extend(true)
+                .reduced(reduced)
+                .build(),
+        );
+    }
+    if let Some(sep) = trailing_sep {
+        let mut sep_el = text(sep.to_owned()).key("sep").px(8.0).font(UI).color(p.faint);
+        if seen {
+            sep_el = if reduced {
+                sep_el.transition(Transition::opacity())
+            } else {
+                sep_el.transition(
+                    Transition::opacity()
+                        .springs(SpringPair::new(SLIDE, SLIDE))
+                        .hold_layout(),
+                )
+            };
+        }
+        grp = grp.child(sep_el);
+    }
+    if seen {
+        if reduced {
+            grp = grp.transition(Transition::opacity());
+        } else {
+            // Trailing groups fade cleanly behind the pill's clipped right edge on both add and
+            // remove; front/middle groups use a tight 8 pt leading wipe while gliding.
+            let fade = Effect { opacity: 0.0, ..Effect::IDENTITY };
+            let wipe = Effect {
+                reveal: Some(Reveal { edge: Edge::Leading, feather: 8.0 }),
+                ..Effect::IDENTITY
+            };
+            let effect = if is_trailing { fade } else { wipe };
+            grp = grp.transition(
+                Transition { insertion: effect, removal: effect, ..Transition::identity() }
+                    .springs(SpringPair::new(SLIDE, SLIDE))
+                    .hold_layout(),
+            );
+        }
+    }
+    grp
+}
+
 fn build_capsule_shell(host: &dyn SubagentsHost, p: &Pal, id: &str, subs: usize, scr: usize, sh: usize) -> El {
+    let reduced = host.reduced_motion();
+    let seen = host.shells().capsule_seen(id);
     let summary = activity::summary(subs, scr, sh);
     // Leading glyph sits 8 in and 6 from the words, which keep their own 8 apart
     // (`composer-lane.css:62-66`, `session-activity-summary`'s `gap-2`).
-    let chip = chip(host, p, "activity-chip", summary.label, host.shells().activity.is_open()).pl(8.0).gap(6.0).child(activity_ring_sized(p, 16.0));
-    let mut words = row().key("chip-summary").gap(8.0).center_y();
-    let groups = [("count", summary.subagents, subs), ("scripts", summary.scripts, scr), ("shells", summary.shells, sh)];
-    for (i, (key, label, n)) in groups.into_iter().filter(|g| g.2 > 0).enumerate() {
-        if i > 0 {
-            words = words.child(text(summary.between.clone()).key(format!("chip-between-{key}")).font(UI).color(p.faint));
-        }
-        words = words.child(odometer(format!("chip-{key}-{id}"), label, n as f64, UI, p.text));
+    let mut chip = chip(host, p, "activity-chip", summary.label, host.shells().activity.is_open())
+        .pl(8.0)
+        .gap(6.0)
+        .child(activity_ring_sized(p, 16.0));
+    if !reduced {
+        chip = chip.animate_layout().animated_changes().motion(SLIDE);
+    }
+    // Clip words at the capsule's animated inner width (full chip height so the odometer's
+    // vertical roll is never cut) while keeping the outer chip's raised box_shadow unclipped.
+    let mut words = row().key("chip-summary").h(session_view::jump::chip_height()).gap(0.0).center_y().clip_soft(0.0);
+    if !reduced {
+        words = words.animate_layout().animated_changes().motion(SLIDE);
+    }
+    let active: Vec<(&str, &str, usize)> = [
+        ("count", summary.subagents.as_str(), subs),
+        ("scripts", summary.scripts.as_str(), scr),
+        ("shells", summary.shells.as_str(), sh),
+    ]
+    .into_iter()
+    .filter(|g| g.2 > 0)
+    .collect();
+    let style = CapsuleStyle { p, id, seen, reduced };
+    let len = active.len();
+    for (i, (key, label, n)) in active.into_iter().enumerate() {
+        let sep = (i + 1 < len).then_some(summary.between.as_str());
+        let is_trailing = i > 0 && i + 1 == len;
+        words = words.child(capsule_group(&style, key, label, n, sep, is_trailing));
     }
     chip.child(words)
 }

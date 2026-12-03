@@ -325,7 +325,7 @@ impl RowSpec {
                 Message::Compaction(c) => crate::compaction::view(s, p, c, *piece, *run),
                 _ => unreachable!(),
             },
-            RowContent::PendingFooter => parts::pending_footer_row(p),
+            RowContent::PendingFooter => parts::pending_footer_row(s, p),
             RowContent::CompactionQueued(run) => crate::compaction::queued(s, p, *run),
             RowContent::TurnDivider(run) => crate::compaction::divider_of(s, p, text(opencode_i18n::t!("ui.message.interrupted")).key("label").font(UI).color(p.faint), *run),
             RowContent::TurnDiff { idle, from, files, pt } => crate::turn_diff::view(s, p, &t.session, t.messages[*idle].id(), from, files, *pt),

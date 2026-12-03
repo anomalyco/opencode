@@ -64,8 +64,11 @@ impl QueueHost for App {
         matches!(*self.source, Source::Fixture)
     }
 
-    fn queue_flights(&self) -> bool {
-        session_view::TimelineHost::smooth_timeline(self)
+    fn queue_flights(&self, session: &str) -> bool {
+        session_view::TimelineHost::smooth_timeline(self) && self.timeline_fx.ends.at_end(session)
+    }
+    fn pending_launch_gate(&self) -> Option<rune::Live<f32>> {
+        Some(session_view::TimelineHost::working_state(self).fades.pending_gate.clone())
     }
 
     fn can_write(&self) -> bool {

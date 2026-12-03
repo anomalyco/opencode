@@ -279,8 +279,10 @@ impl App {
             let smooth = session_view::TimelineHost::smooth_timeline(self);
             let item = &e.data["item"];
             let queue_open = e.done.inbox && !e.done.transcript && ((ty == "session.inbox.enqueued" && item["type"] == "user" && item["delivery"] == "queue") || (ty == "session.inbox.delivery.changed" && e.data["delivery"] == "queue"));
+            let steer_open = e.done.inbox && !e.done.transcript && ((ty == "session.inbox.enqueued" && item["type"] == "user" && item["delivery"] == "steer") || (ty == "session.inbox.delivery.changed" && e.data["delivery"] == "steer"));
             let animate = smooth
                 && (queue_open
+                    || steer_open
                     || e.done.queued_delivery
                     // A delivered steer's Pending fades as its prompt lands.
                     || e.done.steer_delivery
@@ -296,10 +298,14 @@ impl App {
                 tx.unclipped_flights();
             }
             // A queued delivery launches out of the tray into its new bubble while the tray
-            // collapses smoothly in lockstep with the timeline.
-            let from = if smooth && e.done.queued_delivery {
+            // collapses smoothly in lockstep with the timeline (only when pinned at the tail so a
+            // scrolled-up timeline never flies a bubble downward over the composer).
+            let at_end = e.data["sessionID"].as_str().is_some_and(|sid| self.timeline_fx.ends.at_end(sid));
+            let from = if smooth && e.done.queued_delivery && at_end {
                 if let Some(qid) = e.data["inboxID"].as_str() {
-                    tx.launch(format!("queued-{qid}"), format!("u-{qid}/bubble"));
+                    tx.motion(opencode_ui::roll::SLIDE);
+                    let gate = session_view::TimelineHost::working_state(self).fades.pending_gate.clone();
+                    tx.launch_gated(format!("queued-{qid}"), format!("u-{qid}/bubble"), gate);
                 }
                 e.data["inboxID"].as_str().map(|id| format!("u-{id}"))
             } else {

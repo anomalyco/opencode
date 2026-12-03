@@ -98,9 +98,15 @@ pub trait QueueHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback {
     fn write_quiet(&mut self, write: Write) -> Offered {
         if self.write(write) { Offered::Sent } else { Offered::NoWriter }
     }
-    /// Whether a steered row flies out of the tray into its bubble (Smooth timeline).
-    fn queue_flights(&self) -> bool {
+    /// Whether a steered row in `session` flies out of the tray into its bubble (Smooth timeline
+    /// while pinned at the tail so scrolled-up timelines never fly a bubble downward over the composer).
+    fn queue_flights(&self, session: &str) -> bool {
+        let _ = session;
         false
+    }
+    /// Optional flight gate holding `Pending` invisible while a steered bubble flies into place.
+    fn pending_launch_gate(&self) -> Option<rune::Live<f32>> {
+        None
     }
     /// Builds the write used to send `prompt` to `session` (`Send`).
     fn send_write(&self, session: &str, prompt: Prompt) -> Write {

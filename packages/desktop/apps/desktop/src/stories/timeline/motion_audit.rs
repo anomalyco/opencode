@@ -47,6 +47,7 @@ pub const VARIANTS: &[(&str, usize)] = &[
     ("Empty text", 20), ("Empty text, plain", 21),
     ("Retry and interrupted", 22), ("Retry and interrupted, plain", 23),
     ("User sends & queue", 24), ("User sends & queue, plain", 25),
+    ("Big prompts & Pending", 26),
 ];
 
 type Ev = (f64, &'static str, Value);
@@ -458,6 +459,9 @@ fn open(s: &mut App, tx: &mut Play<App>) {
     if v / 2 == 12 {
         return open_sends_gauntlet(s, tx, id);
     }
+    if v == 26 {
+        return open_big_prompts_gauntlet(s, tx, id);
+    }
     s.running.insert(id.clone());
     let base_ms = *s.now_ms as f64 + 300.0;
     let events = match v / 2 {
@@ -597,6 +601,64 @@ fn open_sends_gauntlet(s: &mut App, tx: &mut Play<App>, id: String) {
         }
         s.wake_at_playback();
     });
+}
+
+/// Exercises short-session stacked steers (Pending moving DOWN), a 5-line wrapped paragraph
+/// (composer width vs bubble 82% width), and a 14-line scrolled prompt (past COMPOSER_MAX_H).
+fn open_big_prompts_gauntlet(s: &mut App, tx: &mut Play<App>, id: String) {
+    use crate::session::inbox::send::SubmitMode;
+    s.fixture_run.fixture["reply"] = json!([]);
+    if let Some(t) = s.transcripts.get_mut(&id) {
+        t.messages.truncate(2);
+    }
+    s.running.insert(id.clone());
+
+    let type_and_send = |tx: &mut Play<App>, t_type: f64, t_send: f64, msg: &'static str| {
+        tx.after(t_type, move |s, tx| { tx.animated(); tx.follow_edge(); *s.composer = TextEdit::new(msg); });
+        tx.after(t_send, move |s, tx| { tx.animated(); s.submit_mode(SubmitMode::Default, tx); });
+    };
+
+    type_and_send(tx, 0.2, 0.5, "oh");
+    type_and_send(tx, 1.1, 1.4, "oh");
+    type_and_send(tx, 2.0, 2.3, "nice");
+
+    let id1 = id.clone();
+    tx.after(3.0, move |s, _| {
+        let at = *s.clock;
+        let steers: Vec<String> = s.inboxes.get(&id1).map(|i| i.steering().map(|x| x.id.clone()).collect()).unwrap_or_default();
+        for (k, item_id) in steers.into_iter().enumerate() {
+            s.schedule(at + k as f64 * 0.05, "session.inbox.delivered", json!({ "sessionID": id1, "inboxID": item_id }));
+        }
+        s.schedule(at + 0.3, "session.execution.succeeded", json!({ "sessionID": id1 }));
+        s.wake_at_playback();
+    });
+
+    type_and_send(
+        tx,
+        3.8,
+        4.4,
+        "I want every single transition in the composer and timeline to feel completely continuous and physical without any crossfade, snap, pop, or awkward text re-wrapping when I hit enter on a longer thought. Even when the paragraph spans four or five lines across the full width of the editor and narrows down into the right-aligned user bubble, the takeoff should feel calm, anchored, and cohesive from start to finish.",
+    );
+
+    type_and_send(
+        tx,
+        5.5,
+        6.2,
+        "Here is a really big multi-paragraph prompt that overflows the composer height cap:
+
+1. First, inspect how the scroll container clips the top of the editor when more than eight lines are typed.
+2. Second, notice how the slot-clipped launch lifts the visible text out of editor-scroll without painting over the toolbar.
+3. Third, check what happens on the exact frame Enter is pressed:
+   - Does the composer collapse smoothly?
+   - Does the new user bubble fly out of the composer, or does it awkwardly crossfade in?
+   - How does fold.rs clamp the bubble to 8 visible lines with Read more?
+4. Fourth, check whether Pending ever collides with a flying bubble.
+5. Fifth, check whether Pending moves smoothly downward on a short timeline.
+6. Sixth, verify the subagent capsule rolls digits, fades plural suffixes, and glides smoothly.
+7. Seventh, inspect every frame at 60 fps with full trace telemetry.
+8. Eighth, make sure zero regressions land anywhere.
+9. Ninth, polish until it is genuinely 100% bulletproof.",
+    );
 }
 
 rune_register::register!(crate::stories::STORY_LIST: Story = [

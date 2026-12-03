@@ -270,7 +270,18 @@ impl Feature<App> for SubagentsFeature {
             .after("escape.home_menu"),
         );
         builder.schedule(crate::tick::stage::DERIVE_TIMELINE, "subagents.shells", |s, _, tx| {
-            shells::poll(s, tx)
+            let changed = shells::poll(s, tx);
+            let active = match &*s.route {
+                crate::Route::Session { id, .. } => Some(id.as_str()),
+                _ => None,
+            };
+            if shells::sync_capsule(s, active)
+                && !matches!(s.kernel.slots.untracked(&crate::events::TAIL_CHANGE), crate::events::TailChange::Page)
+                && session_view::TimelineHost::smooth_timeline(s)
+            {
+                tx.animated();
+            }
+            changed
         });
     }
 }

@@ -6,8 +6,6 @@ pub mod attachments;
 pub use opencode_runtime::composer_mode as mode;
 pub use opencode_ui::prompt_history as history;
 
-use std::cell::Cell;
-
 use opencode_kit::client::PathAttachment;
 use opencode_kit::model::Attachment;
 use rune::{
@@ -28,28 +26,19 @@ pub const PROMPT: TextStyle = TextStyle::new(13.0, 440.0).lh(20.0);
 /// Shell mode's editor (`editor.tsx:322`): the prompt's 13/20 at 440 in the mono face, -0.04 tracking.
 pub const SHELL_PROMPT: TextStyle = TextStyle::new(13.0, 440.0).mono().lh(20.0).tracking(-0.04);
 
-thread_local! {
-    static WHOLE: Cell<bool> = const { Cell::new(true) };
-}
-
-/// Whether the composer showed its whole prompt when last laid out: a longer one scrolls inside
-/// the editor, its words starting out of sight.
-pub fn shows_whole_prompt() -> bool {
-    WHOLE.get()
-}
-
-/// Where sent prompt `local` shows up. When the timeline shows its end, it rises out of the
-/// composer, its words where they were typed. Read further up, nothing flies: the timeline cuts
-/// to its end, where the message already stands. A prompt longer than the composer, whose words
-/// start out of sight in it, arrives where it lands instead of flying.
+/// Where sent prompt `local` shows up. When the timeline shows its end, every prompt — short,
+/// wrapped, or scrolled past `COMPOSER_MAX_H` — rises cleanly out of the editor slot on one
+/// unified `SLIDE` spring (Rune's slot-clipped `Tx::launch_gated` masks the bottom edge at the
+/// composer toolbar and holds `Pending` invisible until landing). Read further up, nothing flies:
+/// the timeline cuts to its end, where the message already stands.
 pub fn land<S: TimelineHost>(s: &mut S, session: &str, local: &str, from: &str, tx: &mut Tx) {
     if s.ends().at_end(session) {
+        tx.motion(opencode_ui::roll::SLIDE);
         if s.smooth_timeline() {
             tx.unclipped_flights();
         }
-        if shows_whole_prompt() {
-            tx.launch(from, format!("u-{local}/bubble"));
-        }
+        let gate = s.working_state().fades.pending_gate.clone();
+        tx.launch_gated(from, format!("u-{local}/bubble"), gate);
     } else {
         // Re-attach follow immediately alongside the instant jump so a same-tick settle cannot
         // snap back to the old scrolled-up anchor (`interaction.ts:183-199`).
@@ -61,12 +50,12 @@ pub fn land<S: TimelineHost>(s: &mut S, session: &str, local: &str, from: &str, 
 /// Like [`land`], but keeps a scrolled-up timeline where it is instead of jumping to the end.
 pub fn land_in_place<S: TimelineHost>(s: &mut S, session: &str, local: &str, from: &str, tx: &mut Tx) {
     if s.ends().at_end(session) {
+        tx.motion(opencode_ui::roll::SLIDE);
         if s.smooth_timeline() {
             tx.unclipped_flights();
         }
-        if shows_whole_prompt() {
-            tx.launch(from, format!("u-{local}/bubble"));
-        }
+        let gate = s.working_state().fades.pending_gate.clone();
+        tx.launch_gated(from, format!("u-{local}/bubble"), gate);
     }
 }
 
@@ -521,11 +510,7 @@ pub fn composer<S: ComposerHost>(s: &S, p: &Pal) -> El {
 /// Renders the shared composer, keyed `{scope}-composer` when `scope` isn't empty.
 pub fn composer_in<S: ComposerHost>(s: &S, p: &Pal, scope: &str) -> El {
     let docked = s.composer_docked_actions() && scope.is_empty();
-    let (pad, shown) = (
-        rune::memo::layout_with("editor-pad", |r| r[3]),
-        rune::memo::layout_with("editor-scroll", |r| r[3]),
-    );
-    WHOLE.set(!matches!((pad, shown), (Some(pad), Some(shown)) if pad > shown + 0.5));
+
     let ready = ready(s);
     let busy = s.composer_busy();
     let stop = stopping(s);

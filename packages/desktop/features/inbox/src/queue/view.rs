@@ -512,10 +512,15 @@ fn queue_row<H: QueueHost + 'static>(p: &Pal, session: &str, r: &QueueRow, ids: 
         .on_press_tx(move |s: &mut H, tx: &mut Tx| {
             // Smooth timeline flies the row into its bubble from the key it shows under, its
             // prompt's as first queued (`row_key`), so a row edited since still launches.
-            if s.queue_flights() {
+            if s.queue_flights(&ss) {
+                tx.motion(opencode_ui::roll::SLIDE);
                 tx.follow_edge();
                 tx.unclipped_flights();
-                tx.launch(from.clone(), format!("u-{is}/bubble"));
+                if let Some(gate) = s.pending_launch_gate() {
+                    tx.launch_gated(from.clone(), format!("u-{is}/bubble"), gate);
+                } else {
+                    tx.launch(from.clone(), format!("u-{is}/bubble"));
+                }
             }
             super::steer_queued(s, &ss, &is);
         })

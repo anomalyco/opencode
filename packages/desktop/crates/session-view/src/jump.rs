@@ -467,7 +467,10 @@ pub fn over_scroll<S: TimelineHost>(s: &S, p: &Pal, id: &str, scroll_fade: El, p
     let button = el().key("jump-rise").live_offset(look.rise_in.smooth_with(enter)).child(button);
     // A pill's height whatever shows, so the 28 pt button sits where it does beside the 32 pt
     // capsule and doesn't move 2 pt when one comes or goes.
-    let lane = row().key("activity-lane").w_full().max_w(crate::style::dock_w()).min_h(chip_height()).center_y();
+    let mut lane = row().key("activity-lane").w_full().max_w(crate::style::dock_w()).min_h(chip_height()).center_y();
+    if !s.reduced_motion() {
+        lane = lane.animate_layout().animated_changes().motion(opencode_ui::roll::SLIDE);
+    }
     let lane = match s.lane_align() {
         Align::Start => lane.children(pills).child(spacer()),
         Align::End => lane.child(spacer()).children(pills),

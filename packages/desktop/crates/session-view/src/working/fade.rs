@@ -22,7 +22,6 @@ pub(super) const FADE_IN: f32 = 0.14;
 pub(super) const FADE: f32 = FADE_OUT;
 
 /// The lane's fades.
-#[derive(Default)]
 pub struct Fades {
     /// Working's words + heading wrapper (`timeline::tail::status_row`).
     pub working: Fade,
@@ -30,6 +29,21 @@ pub struct Fades {
     pub interrupted: Fade,
     /// A finished turn's Copy + Sources chip, which show as the run ends (`timeline::tail::turn_tail`).
     pub footer: Fade,
+    /// Flight-synchronized visibility gate for `RowContent::PendingFooter`: held at `0.0` by
+    /// `Tx::launch_gated` while any prompt bubble is launching into the timeline, then released
+    /// to `1.0` the exact frame it settles so `Pending` never pops early or collides with a flight.
+    pub pending_gate: Live<f32>,
+}
+
+impl Default for Fades {
+    fn default() -> Self {
+        Self {
+            working: Fade::default(),
+            interrupted: Fade::default(),
+            footer: Fade::default(),
+            pending_gate: Live::new(1.0),
+        }
+    }
 }
 
 impl Fades {
@@ -51,6 +65,13 @@ impl Fades {
     /// Ends the fades that are out by `now`. True when one did, so the lane builds again.
     pub fn settle(&mut self, now: f64) -> bool {
         self.working.settle(now) | self.interrupted.settle(now) | self.footer.settle(now)
+    }
+    /// Opacity binding for `Pending`: fades out fast (70 ms) when a steer launches so the flying
+    /// bubble never crosses visible text, then fades in gently (140 ms) once the flight settles.
+    pub fn binding_pending(&self) -> rune::live::Binding<f32> {
+        self.pending_gate
+            .smooth_with(Anim::from(Curve::tween(FADE_IN, Easing::EASE_OUT)))
+            .rest_with(Anim::from(Curve::tween(0.07, Easing::EXIT)))
     }
 }
 
