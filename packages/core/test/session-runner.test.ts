@@ -6759,6 +6759,27 @@ describe("SessionRunnerLLM", () => {
     expect(events).not.toContain("session.synthetic.1")
   })
 
+  scenario("settles the retry projection when interrupted during retry backoff", function* (s) {
+    yield* s.admit("Interrupt retry backoff")
+    yield* s.llm.push(Stream.fail(providerUnavailable()), TestLLM.text("Must not run", "unused-retry"))
+    const scheduled = yield* subscribeRetries(s)
+    const run = yield* s.resume.pipe(Effect.forkChild)
+    yield* Queue.take(scheduled)
+    yield* s.session.interrupt(sessionID)
+    yield* Fiber.await(run)
+
+    const assistant = requireAssistant(yield* s.context)
+    expect(assistant).toMatchObject({
+      finish: "error",
+      error: { type: "aborted", message: "Step interrupted" },
+    })
+    expect(assistant.retry).toBeUndefined()
+    expect(assistant.time.completed).toBeDefined()
+    expect(
+      (yield* recordedEventTypes(sessionID)).filter((type) => type.startsWith("session.step.failed.")),
+    ).toHaveLength(1)
+  })
+
   scenario("immediately rebuilds once after explicit continuation rejection", function* (s) {
     yield* s.llm.push(Stream.fail(continuationRejected("retry-full")))
     yield* s.llm.push(TestLLM.text("Recovered", "continuation-recovery"))

@@ -596,6 +596,140 @@ describe("SessionProjector", () => {
     }),
   )
 
+  it.effect("settles the retry-projection assistant when a user interrupt leaves the backoff", () =>
+    Effect.gen(function* () {
+      const db = yield* seedSession()
+      const bus = yield* Bus.Service
+      const assistantID = SessionMessage.ID.make("msg_retry_interrupted")
+      yield* bus.publish(SessionEvent.Step.Started, {
+        sessionID,
+        assistantMessageID: assistantID,
+        agent: build,
+        model,
+        started: 0,
+      })
+      yield* bus.publish(SessionEvent.RetryScheduled, {
+        sessionID,
+        assistantMessageID: assistantID,
+        attempt: 2,
+        at: 2_000,
+        error: { type: "provider.transport", message: "Disconnected" },
+      })
+
+      yield* bus.publish(SessionEvent.Execution.Interrupted, { sessionID, reason: "user" })
+
+      const row = yield* db
+        .select()
+        .from(SessionMessageTable)
+        .where(eq(SessionMessageTable.id, assistantID))
+        .get()
+        .pipe(Effect.orDie)
+      const message = row && Schema.decodeUnknownSync(SessionMessage.Info)({ ...row.data, id: row.id, type: row.type })
+      expect(message).toMatchObject({
+        type: "assistant",
+        finish: "error",
+        error: { type: "aborted", message: "Step interrupted" },
+        time: { completed: created },
+      })
+      expect(message).not.toHaveProperty("retry")
+    }),
+  )
+
+  it.effect("clears retry from a completed assistant when a user interrupt leaves the backoff", () =>
+    Effect.gen(function* () {
+      const db = yield* seedSession()
+      const bus = yield* Bus.Service
+      const assistantID = SessionMessage.ID.make("msg_retry_after_output")
+      yield* bus.publish(SessionEvent.Step.Started, {
+        sessionID,
+        assistantMessageID: assistantID,
+        agent: build,
+        model,
+        started: 0,
+      })
+      // A failure after partial output completes the step and retries with a fresh assistant.
+      yield* bus.publish(SessionEvent.Step.Failed, {
+        sessionID,
+        assistantMessageID: assistantID,
+        error: { type: "provider.transport", message: "Disconnected" },
+      })
+      yield* bus.publish(SessionEvent.RetryScheduled, {
+        sessionID,
+        assistantMessageID: assistantID,
+        attempt: 2,
+        at: 2_000,
+        error: { type: "provider.transport", message: "Disconnected" },
+      })
+
+      yield* bus.publish(SessionEvent.Execution.Interrupted, { sessionID, reason: "user" })
+
+      const row = yield* db
+        .select()
+        .from(SessionMessageTable)
+        .where(eq(SessionMessageTable.id, assistantID))
+        .get()
+        .pipe(Effect.orDie)
+      const message = row && Schema.decodeUnknownSync(SessionMessage.Info)({ ...row.data, id: row.id, type: row.type })
+      expect(message).toMatchObject({
+        type: "assistant",
+        finish: "error",
+        error: { type: "provider.transport", message: "Disconnected" },
+        time: { completed: created },
+      })
+      expect(message).not.toHaveProperty("retry")
+    }),
+  )
+
+  it.effect("clears retry from a completed assistant when a fresh step starts", () =>
+    Effect.gen(function* () {
+      const db = yield* seedSession()
+      const bus = yield* Bus.Service
+      const retriedID = SessionMessage.ID.make("msg_retry_completed")
+      const nextID = SessionMessage.ID.make("msg_retry_next")
+      yield* bus.publish(SessionEvent.Step.Started, {
+        sessionID,
+        assistantMessageID: retriedID,
+        agent: build,
+        model,
+        started: 0,
+      })
+      yield* bus.publish(SessionEvent.Step.Failed, {
+        sessionID,
+        assistantMessageID: retriedID,
+        error: { type: "provider.transport", message: "Disconnected" },
+      })
+      yield* bus.publish(SessionEvent.RetryScheduled, {
+        sessionID,
+        assistantMessageID: retriedID,
+        attempt: 2,
+        at: 2_000,
+        error: { type: "provider.transport", message: "Disconnected" },
+      })
+      yield* bus.publish(SessionEvent.Step.Started, {
+        sessionID,
+        assistantMessageID: nextID,
+        agent: build,
+        model,
+        started: 1,
+      })
+
+      const rows = yield* db
+        .select()
+        .from(SessionMessageTable)
+        .where(eq(SessionMessageTable.session_id, sessionID))
+        .orderBy(asc(SessionMessageTable.seq))
+        .all()
+        .pipe(Effect.orDie)
+      const messages = rows.map((row) =>
+        Schema.decodeUnknownSync(SessionMessage.Info)({ ...row.data, id: row.id, type: row.type }),
+      )
+      expect(messages[0]).toMatchObject({ id: retriedID, finish: "error", time: { completed: created } })
+      expect(messages[0]).not.toHaveProperty("retry")
+      expect(messages[1]).toMatchObject({ id: nextID, type: "assistant" })
+      expect(messages[1]).not.toHaveProperty("time.completed")
+    }),
+  )
+
   it.effect("does not infer restart continuation from lifecycle history", () =>
     Effect.gen(function* () {
       const db = yield* seedSession()
@@ -981,6 +1115,43 @@ describe("SessionProjector", () => {
         snapshot: { end: "snap_failed", files: ["src/failed.ts"] },
         time: { completed: created },
       })
+    }),
+  )
+
+  it.effect("does not overwrite a completed assistant with a late step failure", () =>
+    Effect.gen(function* () {
+      const db = yield* seedSession()
+      const bus = yield* Bus.Service
+      const assistantID = SessionMessage.ID.make("msg_completed_before_failure")
+      yield* bus.publish(SessionEvent.Step.Started, {
+        sessionID,
+        assistantMessageID: assistantID,
+        agent: build,
+        model,
+        started: 0,
+      })
+      yield* bus.publish(SessionEvent.Step.Ended, {
+        sessionID,
+        assistantMessageID: assistantID,
+        finish: "stop",
+        cost: Money.USD.make(0),
+        tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+      })
+      yield* bus.publish(SessionEvent.Step.Failed, {
+        sessionID,
+        assistantMessageID: assistantID,
+        error: { type: "aborted", message: "The step was interrupted" },
+      })
+
+      const row = yield* db
+        .select()
+        .from(SessionMessageTable)
+        .where(eq(SessionMessageTable.id, assistantID))
+        .get()
+        .pipe(Effect.orDie)
+      const message = row && Schema.decodeUnknownSync(SessionMessage.Info)({ ...row.data, id: row.id, type: row.type })
+      expect(message).toMatchObject({ type: "assistant", finish: "stop", time: { completed: created } })
+      expect(message).not.toHaveProperty("error")
     }),
   )
 

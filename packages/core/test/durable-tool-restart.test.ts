@@ -2,9 +2,9 @@
 // waits on the saved data in the background and tells the session how it ended.
 import { describe, expect } from "bun:test"
 import path from "path"
-import { Context, Deferred, Effect, Exit, Layer, Schema, Scope } from "effect"
+import { Context, Deferred, Effect, Exit, Layer, Schema, Scope, Stream } from "effect"
 import type { ChildProcess } from "effect/process"
-import { AI, LanguageModel } from "@opencode/ai/effect"
+import { AI, LanguageModel, StreamEvent } from "@opencode/ai/effect"
 import { OpenAIChat } from "@opencode/ai/internal/protocols"
 import { TestLLM } from "@opencode/ai/testing"
 import { Agent } from "@opencode/core/agent"
@@ -23,6 +23,7 @@ import { Session } from "@opencode/core/session"
 import { SessionRestart } from "@opencode/core/session/execution/restart"
 import { SessionRunnerModel } from "@opencode/core/session/runner/model"
 import { Shell } from "@opencode/core/shell"
+import { Snapshot } from "@opencode/core/snapshot"
 import { Tool } from "@opencode/core/tool"
 import { durable } from "@opencode/schema/tool"
 import { Environment } from "@opencode/core/environment/index"
@@ -77,7 +78,7 @@ const makeWorld = (fullCodemode = true) =>
     const spawns: ChildProcess.Command[] = []
     // A server: the whole app on the shared pieces, torn down when its scope closes. The daemon comes first, as in the
     // server's routes, so it is released after the sessions and jobs.
-    const server = (scope: Scope.Scope, flagOn = fullCodemode) =>
+    const server = (scope: Scope.Scope, flagOn = fullCodemode, snapshot?: Layer.Layer<Snapshot.Service>) =>
       Layer.buildWithScope(
         // The fake tool stands in for the tools a restarted server is allowed to take over.
         Layer.provide(
@@ -97,6 +98,7 @@ const makeWorld = (fullCodemode = true) =>
               Environment.node.replace(recordingEnvironmentLayer(spawns)),
               Permission.node.replace(permissionLayer({ assert: () => Effect.void })),
               Watcher.node.replace(Watcher.configured({ enabled: false })),
+              ...(snapshot ? [Snapshot.node.replace(snapshot)] : []),
               offlineModels,
               model,
             ],
@@ -190,7 +192,51 @@ const toolParts = (sessions: Session.Interface, sessionID: Session.ID) =>
 
 const until = (check: () => boolean) =>
   Effect.gen(function* () {
-    while (!check()) yield* Effect.sleep(5)
+    const deadline = Date.now() + 10_000
+    while (!check()) {
+      if (Date.now() > deadline) return yield* Effect.die(new Error("condition not met within 10s"))
+      yield* Effect.sleep(5)
+    }
+  })
+
+const waitFor = <E>(check: () => Effect.Effect<boolean, E>): Effect.Effect<void, E> =>
+  Effect.gen(function* () {
+    const deadline = Date.now() + 10_000
+    while (!(yield* check())) {
+      if (Date.now() > deadline) return yield* Effect.die(new Error("condition not met within 10s"))
+      yield* Effect.sleep(5)
+    }
+  })
+
+const assistants = (sessions: Session.Interface, sessionID: Session.ID) =>
+  sessions.context(sessionID).pipe(
+    Effect.orDie,
+    Effect.map((messages) =>
+      messages.flatMap((message) =>
+        message.type === "assistant" ? [{ id: message.id, completed: message.time.completed }] : [],
+      ),
+    ),
+  )
+
+// A snapshot capture a restarted server can hold open, so its resumed step is stopped before Step.Started.
+const snapshot = (capture: () => Effect.Effect<Snapshot.ID | undefined>) =>
+  Layer.succeed(
+    Snapshot.Service,
+    Snapshot.Service.of({
+      transform: () => Effect.succeed({ dispose: Effect.void }),
+      reload: () => Effect.void,
+      capture,
+      files: () => Effect.succeed([]),
+      diff: () => Effect.succeed([]),
+      restore: () => Effect.void,
+    }),
+  )
+
+const create = (sessions: Session.Interface, project: string) =>
+  sessions.create({
+    location: { directory: AbsolutePath.make(project) },
+    agent: Agent.ID.make("build"),
+    model: Model.Ref.make({ id: Model.ID.make("restart"), providerID: Provider.ID.make("test") }),
   })
 
 describe("durable tool calls across a graceful restart", () => {
@@ -267,12 +313,58 @@ describe("durable tool calls across a graceful restart", () => {
     }),
   )
 
-  const create = (sessions: Session.Interface, project: string) =>
-    sessions.create({
-      location: { directory: AbsolutePath.make(project) },
-      agent: Agent.ID.make("build"),
-      model: Model.Ref.make({ id: Model.ID.make("restart"), providerID: Provider.ID.make("test") }),
-    })
+  it.live("closes the cut-off assistant when the resumed turn is stopped before its first step event", () =>
+    Effect.gen(function* () {
+      const { llm, project, server } = yield* world
+      yield* llm.serve((request) => {
+        const body = JSON.stringify(request)
+        if (body.includes("server restarted")) return Stream.never
+        if (body.includes("alpha"))
+          return TestLLM.hangAfter(
+            StreamEvent.textStart({ id: "text-1" }),
+            StreamEvent.textDelta({ id: "text-1", text: "Hel" }),
+          )
+        return TestLLM.text("Done", "done")
+      })
+
+      const first = yield* Scope.make()
+      const one = yield* server(first)
+      const sessions = Context.get(one, Session.Service)
+      const session = yield* create(sessions, project)
+      yield* sessions.prompt({ sessionID: session.id, text: "alpha" })
+      yield* waitFor(() => assistants(sessions, session.id).pipe(Effect.map((rows) => rows.length > 0)))
+      expect(yield* assistants(sessions, session.id)).toMatchObject([{ completed: undefined }])
+
+      // A graceful restart preserves the claim and leaves the cut-off message open for the next server.
+      expect(yield* Context.get(one, PersistentPty.Service).handoff()).not.toBeNull()
+      yield* Scope.close(first, Exit.void)
+      expect(yield* assistants(sessions, session.id)).toMatchObject([{ completed: undefined }])
+
+      const second = yield* Scope.make()
+      yield* Effect.addFinalizer(() => Scope.close(second, Exit.void))
+      const snapshotHold = yield* Deferred.make<void>()
+      const held = snapshot(() => Deferred.await(snapshotHold).pipe(Effect.as<Snapshot.ID | undefined>(undefined)))
+      const two = yield* server(second, undefined, held)
+      const resumed = Context.get(two, Session.Service)
+      yield* Context.get(two, SessionRestart.Service).resumeSuspendedSessions
+      // The resumed turn is in its step, waiting on the start snapshot before it can publish Step.Started.
+      yield* waitFor(() =>
+        llm
+          .requests()
+          .pipe(
+            Effect.map((requests) => requests.some((request) => JSON.stringify(request).includes("server restarted"))),
+          ),
+      )
+
+      // The user stops the resumed turn before it produces anything for a new assistant message.
+      yield* resumed.interrupt(session.id)
+      yield* resumed.wait(session.id)
+      yield* Deferred.succeed(snapshotHold, undefined)
+
+      const rows = yield* assistants(resumed, session.id)
+      expect(rows.filter((row) => row.completed === undefined)).toEqual([])
+    }),
+  )
 
   it.live("cancels a nested durable call a handoff interrupts instead of saving it", () =>
     Effect.gen(function* () {

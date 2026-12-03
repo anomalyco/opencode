@@ -667,6 +667,10 @@ export function createData(config: CreateDataInput) {
       const item = messages.findLast((item) => item.type === "assistant" && !item.time.completed)
       return item?.type === "assistant" ? item : undefined
     },
+    latestAssistant(messages: SessionMessageInfo[]) {
+      const item = messages.findLast((item) => item.type === "assistant")
+      return item?.type === "assistant" ? item : undefined
+    },
     shell(messages: SessionMessageInfo[], shellID: string) {
       const item = messages.findLast((item) => item.type === "shell" && item.shellID === shellID)
       return item?.type === "shell" ? item : undefined
@@ -1157,10 +1161,10 @@ export function createData(config: CreateDataInput) {
             return
           }
           const currentAssistant = message.activeAssistant(draft)
-          if (currentAssistant) {
-            currentAssistant.retry = undefined
-            currentAssistant.time.completed = event.created
-          }
+          if (currentAssistant) currentAssistant.time.completed = event.created
+          // A failed stream can project retry state onto an assistant that already completed.
+          const latestAssistant = message.latestAssistant(draft)
+          if (latestAssistant) latestAssistant.retry = undefined
           message.append(draft, index, {
             id: event.data.assistantMessageID,
             type: "assistant",
@@ -1344,8 +1348,8 @@ export function createData(config: CreateDataInput) {
       case "session.execution.interrupted":
         setSessionActive(event.data.sessionID, "idle")
         message.update(event.data.sessionID, (draft) => {
-          const currentAssistant = message.activeAssistant(draft)
-          if (currentAssistant) currentAssistant.retry = undefined
+          const latestAssistant = message.latestAssistant(draft)
+          if (latestAssistant) latestAssistant.retry = undefined
         })
         if (event.type === "session.execution.interrupted" && event.data.reason === "shutdown") return
         // Mirror the projected idle marker so turn boundaries match before the next message read.

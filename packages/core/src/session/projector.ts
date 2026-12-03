@@ -336,6 +336,7 @@ type PartRow = typeof SessionPartTable.$inferSelect
 type Writes = Pick<
   SessionMessageUpdater.Adapter,
   | "getCurrentAssistant"
+  | "getLatestAssistant"
   | "getAssistant"
   | "updateAssistant"
   | "appendAssistantPart"
@@ -452,25 +453,27 @@ function assistantReads(
   db: DatabaseService,
   event: MessageEvent,
   decode: (row: MessageRow) => Effect.Effect<SessionMessage.Info>,
-): Pick<Writes, "getCurrentAssistant" | "getAssistant"> {
+): Pick<Writes, "getCurrentAssistant" | "getLatestAssistant" | "getAssistant"> {
+  const latest = Effect.gen(function* () {
+    const row = yield* db
+      .select()
+      .from(SessionMessageTable)
+      .where(and(eq(SessionMessageTable.session_id, event.data.sessionID), eq(SessionMessageTable.type, "assistant")))
+      .orderBy(desc(SessionMessageTable.seq))
+      .limit(1)
+      .get()
+      .pipe(Effect.orDie)
+    if (!row) return
+    const message = yield* decode(row)
+    return message.type === "assistant" ? message : undefined
+  })
   return {
     getCurrentAssistant() {
-      return Effect.gen(function* () {
-        // A newer step supersedes stale incomplete rows; never resume an older assistant projection.
-        const row = yield* db
-          .select()
-          .from(SessionMessageTable)
-          .where(
-            and(eq(SessionMessageTable.session_id, event.data.sessionID), eq(SessionMessageTable.type, "assistant")),
-          )
-          .orderBy(desc(SessionMessageTable.seq))
-          .limit(1)
-          .get()
-          .pipe(Effect.orDie)
-        if (!row || ("completed" in row.data.time && row.data.time.completed)) return
-        const message = yield* decode(row)
-        return message.type === "assistant" && !message.time.completed ? message : undefined
-      })
+      // A newer step supersedes stale incomplete rows; never resume an older assistant projection.
+      return latest.pipe(Effect.map((message) => (message && !message.time.completed ? message : undefined)))
+    },
+    getLatestAssistant() {
+      return latest
     },
     getAssistant(messageID) {
       return Effect.gen(function* () {
