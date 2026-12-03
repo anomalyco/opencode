@@ -1142,6 +1142,8 @@ export function createData(config: CreateDataInput) {
           const position = index.get(event.data.assistantMessageID)
           const existing = position === undefined ? undefined : draft[position]
           if (existing?.type === "assistant") {
+            // Retries restart an assistant before it settles, so a settled one means the event was re-delivered.
+            if (existing.time.completed !== undefined) return
             existing.agent = event.data.agent
             existing.model = event.data.model
             existing.retry = undefined
@@ -1217,6 +1219,8 @@ export function createData(config: CreateDataInput) {
         return
       case "session.text.started":
         message.editAssistant(event.data.sessionID, event.data.assistantMessageID, (assistant) => {
+          // The ordinal counts this kind's parts in the step, so a re-delivered start finds its part already there.
+          if (assistant.content.filter((part) => part.type === "text").length > event.data.ordinal) return
           assistant.content.push({ type: "text", text: "" })
         })
         return
@@ -1232,6 +1236,7 @@ export function createData(config: CreateDataInput) {
         return
       case "session.tool.input.started":
         message.editAssistant(event.data.sessionID, event.data.assistantMessageID, (assistant) => {
+          if (assistant.content.some((part) => part.type === "tool" && part.id === event.data.id)) return
           assistant.content.push({
             type: "tool",
             id: event.data.id,
@@ -1253,6 +1258,8 @@ export function createData(config: CreateDataInput) {
         return
       case "session.tool.called":
         message.editTool(event.data.sessionID, event.data.assistantMessageID, event.data.id, (tool) => {
+          // A call is published once per tool, so a tool past streaming already saw this event.
+          if (tool.state.status !== "streaming") return
           tool.time.ran = event.created
           tool.executed = event.data.executed
           tool.native = event.data.native
@@ -1295,6 +1302,7 @@ export function createData(config: CreateDataInput) {
         return
       case "session.reasoning.started":
         message.editAssistant(event.data.sessionID, event.data.assistantMessageID, (assistant) => {
+          if (assistant.content.filter((part) => part.type === "reasoning").length > event.data.ordinal) return
           assistant.content.push({
             type: "reasoning",
             text: "",
@@ -1418,9 +1426,13 @@ export function createData(config: CreateDataInput) {
         return
       case "session.compaction.ended":
         message.update(event.data.sessionID, (draft, index) => {
+          const id = SessionMessage.ID.fromEvent(event.id)
+          if (index.has(id)) return
           const position = draft.findLastIndex((item) => item.type === "compaction" && item.status === "running")
           const current = draft[position]
           if (current?.type === "compaction") {
+            // Index the event's ID against the settled row too, so a re-delivered ended neither appends nor settles a later run.
+            index.set(id, position)
             Object.assign(current, {
               status: "completed",
               reason: event.data.reason,
@@ -1433,7 +1445,7 @@ export function createData(config: CreateDataInput) {
             return
           }
           message.append(draft, index, {
-            id: SessionMessage.ID.fromEvent(event.id),
+            id,
             type: "compaction",
             status: "completed",
             reason: event.data.reason,
@@ -1449,10 +1461,12 @@ export function createData(config: CreateDataInput) {
       case "session.compaction.failed":
         if (event.data.inputID) removePending(event.data.sessionID, event.data.inputID)
         message.update(event.data.sessionID, (draft, index) => {
+          const id = SessionMessage.ID.fromEvent(event.id)
+          if (index.has(id)) return
           const position = draft.findLastIndex((item) => item.type === "compaction" && item.status === "running")
           const current = draft[position]
           const failed: Extract<SessionMessageInfo, { type: "compaction"; status: "failed" }> = {
-            id: current?.id ?? event.data.inputID ?? SessionMessage.ID.fromEvent(event.id),
+            id: current?.id ?? event.data.inputID ?? id,
             type: "compaction",
             status: "failed",
             reason: event.data.reason,
@@ -1463,6 +1477,7 @@ export function createData(config: CreateDataInput) {
             time: current?.type === "compaction" ? current.time : { created: event.created },
           }
           if (current?.type === "compaction") {
+            index.set(id, position)
             draft[position] = failed
             return
           }
