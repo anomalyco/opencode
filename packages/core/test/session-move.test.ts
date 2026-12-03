@@ -20,6 +20,7 @@ import { Session } from "@opencode/core/session"
 import { SessionEvent } from "@opencode/core/session/event"
 import { SessionExecution } from "@opencode/core/session/execution"
 import { SessionMessage } from "@opencode/core/session/message"
+import { SessionModelTransport } from "@opencode/core/session/model-transport"
 import { SessionMove } from "@opencode/core/session/move"
 import { SessionProjector } from "@opencode/core/session/projector"
 import { SessionRunner } from "@opencode/core/session/runner/index"
@@ -95,6 +96,24 @@ const itWithExecution = testEffect(
   ]),
 )
 // Windows does not enforce POSIX mode bits, and root can traverse mode-000 directories.
+const closedTransports: Session.ID[] = []
+const itWithModelTransport = testEffect(
+  AppNodeBuilder.build(LayerNode.group([Session.node, SessionExecution.node]), [
+    Global.node.replace(tempGlobalLayer),
+    SessionExecution.node.replace(SessionExecution.noopLayer),
+    SessionModelTransport.node.replace(
+      Layer.succeed(
+        SessionModelTransport.Service,
+        SessionModelTransport.Service.of({
+          bind: () => ({ execute: () => Effect.die("Unexpected WebSocket execution") }),
+          close: (sessionID) => Effect.sync(() => void closedTransports.push(sessionID)),
+          closeAll: Effect.void,
+        }),
+      ),
+    ),
+    offlineModels,
+  ]),
+)
 const itWithPermissions =
   process.platform === "win32" || process.getuid?.() === 0 ? itWithExecution.live.skip : itWithExecution.live
 const itWithInstance = testEffect(Layer.empty)
@@ -232,6 +251,26 @@ describe("Session.move", () => {
       { timeout: 15_000 },
     )
   }
+
+  itWithModelTransport.live(
+    "closes the model transport when applying an idle move",
+    () =>
+      Effect.gen(function* () {
+        const tmp = yield* tmpdirScoped()
+        const source = AbsolutePath.make(path.join(tmp.path, "source"))
+        const destination = AbsolutePath.make(path.join(tmp.path, "destination"))
+        yield* Effect.promise(() => Promise.all([mkdir(source), mkdir(destination)]))
+        const session = yield* Session.Service
+        const created = yield* session.create({ location: Location.Ref.make({ directory: source }) })
+        closedTransports.length = 0
+
+        yield* session.move({ sessionID: created.id, directory: destination })
+
+        expect((yield* session.get(created.id)).location.directory).toBe(destination)
+        expect(closedTransports).toEqual([created.id])
+      }),
+    { timeout: 15_000 },
+  )
 
   itWithPermissions(
     "recovers an idle session from an unreadable source directory",
