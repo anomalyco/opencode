@@ -3,11 +3,14 @@
 //! morphs into it the way it does for a question: a warning and "Permission required", what the
 //! tool does when Desktop names it (else the tool's own name, `shell` for a command), the
 //! request's message, the tool's arguments when it sends them, the patterns it asks for, then
-//! Deny, Allow always and Allow once. Several wait one at a time, the page's own first, then
-//! oldest first. With auto-accept on it never shows.
+//! Deny, Allow always and Allow once. Several wait one at a time in FIFO order; once shown, a
+//! request stays pinned until resolved, cancelled, or switched away from (with a queue counter
+//! when more than one waits and an origin label when a subagent asks). With auto-accept on it
+//! never shows unless the request is marked `required`.
 //!
 //! A press claims the request: its buttons go off until the server takes the reply, then the dock
-//! goes and the composer comes back with its draft (`permission-machine.ts`).
+//! goes and the next queued request (or the composer with its draft) takes its place
+//! (`permission-machine.ts`).
 
 use opencode_kit::model::Pending;
 use rune::{El, TextStyle, Tx, col, el, icon, row, spacer, text};
@@ -19,6 +22,8 @@ use crate::palette::{Elevate as _, Pal};
 /// `permission-header-title`: 13 px medium on the base line height.
 const TITLE: TextStyle = TextStyle::new(13.0, 500.0).lh(20.0);
 const HINT: TextStyle = TextStyle::new(13.0, 400.0).lh(20.0);
+/// Queue position (`1 of 3`): muted tabular digits so width stays steady as the queue drains.
+const COUNTER: TextStyle = TextStyle::new(12.0, 440.0).lh(20.0).features("\"tnum\"");
 /// `permission-action`, `permission-input code` and `permission-patterns code`.
 const CODE: TextStyle = TextStyle::new(13.0, 440.0).mono().lh(20.0).tracking(-0.04);
 /// The icon's column; the title and everything under it start past it and the gap.
@@ -28,6 +33,58 @@ const INDENT: f32 = ICON_W + 8.0;
 const PATTERNS_MAX_H: f32 = 240.0;
 /// The tool's arguments scroll past this (`permission-input`'s `max-height`).
 const INPUT_MAX_H: f32 = 160.0;
+
+/// Single-slot FIFO permission queue state.
+///
+/// Intentional divergence from official Desktop's `sessionPermissionRequest`
+/// (`packages/app/src/session/requests/session-request-tree.ts:57-64`), which walks
+/// `[sessionID, ...descendants]` on every read and lets a later main-session request replace an
+/// unanswered subagent request mid-read (`anomalyco/opencode#63838`, `#64010`). Pinning the open
+/// request here keeps it stable until resolved, cancelled, or switched away from, and drains
+/// concurrent requests strictly in FIFO arrival order.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum QueueState {
+    #[default]
+    Empty,
+    Showing {
+        session: String,
+        request_id: String,
+    },
+}
+
+/// Events that advance [`QueueState`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum QueueEvent<'a> {
+    /// Reconcile the pinned request against the active session and its FIFO queue of waiting
+    /// permission IDs.
+    Sync { session: Option<&'a str>, queue: &'a [&'a str] },
+    /// Drop the pinned request immediately (e.g. when forgotten on reply/cancel).
+    Clear,
+}
+
+/// Pure transition for the permission dock's single-slot FIFO queue. Returns `true` when the
+/// pinned `(session, request_id)` changed.
+pub fn step(state: &mut QueueState, event: QueueEvent<'_>) -> bool {
+    let next = match event {
+        QueueEvent::Clear => QueueState::Empty,
+        QueueEvent::Sync { session: None, .. } | QueueEvent::Sync { queue: &[], .. } => QueueState::Empty,
+        QueueEvent::Sync { session: Some(session), queue } => {
+            let keep = match state {
+                QueueState::Showing { session: cur, request_id } if cur == session => {
+                    queue.contains(&request_id.as_str()).then(|| request_id.clone())
+                }
+                _ => None,
+            };
+            let request_id = keep.unwrap_or_else(|| queue[0].to_owned());
+            QueueState::Showing { session: session.to_owned(), request_id }
+        }
+    };
+    if *state == next {
+        return false;
+    }
+    *state = next;
+    true
+}
 
 /// What the tool does, in Desktop's words (`settings.permissions.tool.<action>.description`).
 /// Desktop has none for `shell` (its key is still `bash`), so a command shows the tool's name.
@@ -54,26 +111,79 @@ pub fn description(action: &str) -> Option<&'static str> {
 /// The key of the permission's card, which takes focus when the request arrives.
 pub const PERMISSION_FOCUS: &str = "permission-card";
 
-/// The permission the open page shows: none while a question stands in the composer's place or
-/// auto-accept answers them. A subagent's page shows its own and its subagents'.
-pub fn asked<S: DockHost>(s: &S) -> Option<Pending> {
-    let id = s.active_session_id()?;
-    if super::question::id(s).is_some() {
-        return None;
-    }
+/// Pending permissions eligible for the active page, in FIFO arrival order. A subagent's page
+/// shows its own and its descendants'.
+fn queue<S: DockHost>(s: &S) -> Vec<Pending> {
+    let Some(id) = s.active_session_id() else {
+        return Vec::new();
+    };
     let auto_accept = s.dock_auto_accept();
     let child = s.dock_parent(id).is_some();
     // `model.ts:154-156` (`opencode#67687`): requests with `metadata.required === true` bypass auto-accept.
-    let asks: Vec<Pending> = s
-        .dock_pending(id)
+    s.dock_pending(id)
         .into_iter()
         .filter(|p| {
             matches!(p, Pending::Permission { required, .. } if !auto_accept || *required)
                 && (!child || under(s, p.session(), id))
         })
-        .collect();
-    let own = asks.iter().position(|p| p.session() == id).unwrap_or(0);
-    asks.into_iter().nth(own)
+        .collect()
+}
+
+/// Reconciles the pinned permission request with the active session's FIFO queue. Only writes to
+/// `Dock` when the state actually changes so idle frames never dirty the tracked dock slot.
+pub fn sync<S: DockHost>(s: &mut S) -> bool {
+    let session = s.active_session_id().map(str::to_owned);
+    let asks = queue(s);
+    let ids: Vec<&str> = asks.iter().map(Pending::id).collect();
+    let mut next = s.dock().permission.clone();
+    if !step(&mut next, QueueEvent::Sync { session: session.as_deref(), queue: &ids }) {
+        return false;
+    }
+    s.dock_mut().permission = next;
+    true
+}
+
+/// The currently shown permission and total queued count for the open page: `None` while a
+/// question stands in the composer's place or no permission waits. Keeps the pinned request until
+/// it leaves the queue, then advances to the oldest remaining request in FIFO order.
+fn active<S: DockHost>(s: &S) -> Option<(Pending, usize)> {
+    let id = s.active_session_id()?;
+    if super::question::id(s).is_some() {
+        return None;
+    }
+    let asks = queue(s);
+    let total = asks.len();
+    if total == 0 {
+        return None;
+    }
+    let pinned = match &s.dock().permission {
+        QueueState::Showing { session, request_id } if session == id => {
+            asks.iter().position(|p| p.id() == request_id)
+        }
+        _ => None,
+    };
+    let idx = pinned.unwrap_or(0);
+    asks.into_iter().nth(idx).map(|p| (p, total))
+}
+
+/// The permission the open page shows: none while a question stands in the composer's place or
+/// auto-accept answers them. A subagent's page shows its own and its subagents'.
+pub fn asked<S: DockHost>(s: &S) -> Option<Pending> {
+    active(s).map(|(p, _)| p)
+}
+
+/// Display label identifying the subagent session that raised a permission request when it
+/// differs from the currently viewed session.
+pub fn origin<S: DockHost>(s: &S, request_session: &str) -> Option<String> {
+    let active = s.active_session_id()?;
+    if request_session.is_empty() || request_session == active {
+        return None;
+    }
+    Some(
+        s.dock_session_label(request_session)
+            .filter(|label| !label.trim().is_empty())
+            .unwrap_or_else(|| opencode_i18n::t!("rune.session.chip.subagent").to_owned()),
+    )
 }
 
 /// Whether `session` is `top` or a subagent somewhere under it.
@@ -89,29 +199,58 @@ fn under<S: DockHost>(s: &S, session: &str, top: &str) -> bool {
     false
 }
 
-/// A press on the dock: the reply goes, and the composer (or the next request) takes the dock's
-/// place.
+/// A press on the dock: the reply goes, the queue advances if already settled, and the composer
+/// (or the next request) takes the dock's place.
 pub fn decide<S: DockHost>(s: &mut S, id: &str, decision: &str, tx: &mut Tx) {
     s.dock_reply_permission(id, decision);
+    sync(s);
     morph(s, tx);
 }
 
 /// The permission's face of the composer surface: header and patterns, then the answers.
 pub fn face<S: DockHost>(s: &S, p: &Pal) -> Option<Vec<El>> {
-    let Pending::Permission { id, action, resources, message, input, can_save, .. } = asked(s)? else { return None };
+    let (Pending::Permission { id, session, action, resources, message, input, can_save, .. }, total) = active(s)? else {
+        return None;
+    };
+    let origin = origin(s, &session);
+    // Intentional UX addition over official Desktop's `session-permission-dock.tsx` (which hides
+    // queue depth and subagent origin): when multiple requests wait or a subagent asks, show a
+    // compact `1 of N` counter and subagent label so identical cards remain distinguishable.
+    let queue_counter = (total > 1).then(|| opencode_i18n::t!("rune.permission.queue", current = 1, total = total));
     // What a reader hears on the card that takes focus when the request arrives (`speech.rs`):
-    // what the tool does, then on what.
-    let said = [description(&action).unwrap_or_else(|| crate::turns::tool_title(&action)), message.as_str()].into_iter()
-        .chain(input.iter().map(String::as_str)).chain(resources.iter().map(String::as_str))
-        .filter(|w| !w.trim().is_empty()).collect::<Vec<_>>().join(". ");
+    // origin (if subagent), what the tool does, then on what.
+    let said = origin
+        .as_deref()
+        .into_iter()
+        .chain([description(&action).unwrap_or_else(|| crate::turns::tool_title(&action)), message.as_str()])
+        .chain(input.iter().map(String::as_str))
+        .chain(resources.iter().map(String::as_str))
+        .filter(|w| !w.trim().is_empty())
+        .collect::<Vec<_>>()
+        .join(". ");
     let fade = || face_transition(s.knobs());
-    let header = row()
+    let mut header = row()
         .key("permission-header")
         .w_full()
         .gap(8.0)
         .center_y()
         .child(el().key("permission-icon").size(ICON_W, 20.0).center().child(icon(&ic::WARNING, 16.0).color(p.v1_icon_warning)))
-        .child(text(opencode_i18n::t!("notification.permission.title")).key("permission-title").font(TITLE).color(p.text).shrink());
+        .child(text(opencode_i18n::t!("notification.permission.title")).key("permission-title").font(TITLE).color(p.text).shrink())
+        .children(origin.map(|who| {
+            row()
+                .key("permission-origin")
+                .gap(6.0)
+                .center_y()
+                .shrink()
+                .min_w(0.0)
+                .child(text("·").font(HINT).color(p.faint))
+                .child(text(who).key("permission-origin-label").font(HINT).color(p.muted).truncate_fade().shrink().min_w(0.0))
+        }));
+    if let Some(count) = queue_counter {
+        header = header
+            .child(spacer().min_w(0.0))
+            .child(text(count).key("permission-queue-count").font(COUNTER).color(p.muted));
+    }
     // What the tool does, else its name in code.
     let what = match description(&action) {
         Some(d) => text(d).key("permission-hint").font(HINT).color(p.muted).wrap(),

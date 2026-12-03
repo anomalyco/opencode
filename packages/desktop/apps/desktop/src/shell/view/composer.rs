@@ -112,6 +112,15 @@ impl session_view::dock::DockHost for App {
     fn dock_parent(&self, id: &str) -> Option<String> {
         self.session(id).and_then(|i| i.parent.clone())
     }
+    fn dock_session_label(&self, id: &str) -> Option<String> {
+        let info = self.session(id)?;
+        let title = info.title.trim();
+        if !title.is_empty() {
+            return Some(title.to_owned());
+        }
+        let agent = info.agent.trim();
+        (!agent.is_empty()).then(|| opencode_kit::model::capitalize(agent))
+    }
     fn dock_auto_accept(&self) -> bool {
         self.settings.auto_accept
     }

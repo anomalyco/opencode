@@ -325,12 +325,21 @@ pub fn step(turn: Turn, heard: Heard) -> (Turn, Option<Say>) {
 /// Feeds one stream event to the machine (from `App::react`).
 pub fn event(app: &mut App, ty: &str, data: &Value, sid: &str) {
     if matches!(ty, "permission.asked" | "form.created") && open_root(app).is_some_and(|r| r == app.root_of(sid)) {
+        // Only focus the dock when the arriving request is actually the one shown — queued
+        // requests arriving behind an open prompt must not steal focus or reset reading state.
         let key = if ty == "permission.asked" {
-            session_view::dock::permission::PERMISSION_FOCUS.to_owned()
+            let rid = data["id"].as_str().unwrap_or("");
+            (!rid.is_empty() && session_view::dock::permission::asked(app).is_some_and(|p| p.id() == rid))
+                .then(|| session_view::dock::permission::PERMISSION_FOCUS.to_owned())
         } else {
-            session_view::dock::question::initial_focus(app)
+            let rid = if data["form"].is_object() { &data["form"]["id"] } else { &data["id"] };
+            let rid = rid.as_str().unwrap_or("");
+            (!rid.is_empty() && session_view::dock::question::id(app).as_deref() == Some(rid))
+                .then(|| session_view::dock::question::initial_focus(app))
         };
-        app.kernel.slots.get_mut(&SPEECH).focus_dock = Some(key);
+        if let Some(key) = key {
+            app.kernel.slots.get_mut(&SPEECH).focus_dock = Some(key);
+        }
     }
     if !listening(app) {
         return;
@@ -448,8 +457,13 @@ pub fn terminal_key(app: &mut App, wk: &str, id: &str) {
 /// The request the open page's dock shows: its id, what a reader hears, and the key of what
 /// takes focus.
 fn dock_request(app: &App) -> Option<(String, String, String)> {
-    if let Some(Pending::Permission { id, action, resources, .. }) = session_view::dock::permission::asked(app) {
-        return Some((id, permission_words(&action, resources.first().map(String::as_str)), session_view::dock::permission::PERMISSION_FOCUS.to_owned()));
+    if let Some(Pending::Permission { id, session, action, resources, .. }) = session_view::dock::permission::asked(app) {
+        let base = permission_words(&action, resources.first().map(String::as_str));
+        let words = match session_view::dock::permission::origin(app, &session) {
+            Some(who) => format!("{who}: {base}"),
+            None => base,
+        };
+        return Some((id, words, session_view::dock::permission::PERMISSION_FOCUS.to_owned()));
     }
     let form = session_view::dock::question::asking(app)?;
     let field = form.fields.first();

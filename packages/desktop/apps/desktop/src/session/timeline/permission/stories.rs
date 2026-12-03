@@ -10,13 +10,14 @@ use crate::App;
 use crate::stories::{Trigger, replay};
 
 const ID: &str = "per_story_permission";
-const VARIANTS: &[(&str, usize)] = &[("Bash", 0), ("Long list", 1), ("No description", 2), ("Long command", 3)];
+const VARIANTS: &[(&str, usize)] = &[("Bash", 0), ("Long list", 1), ("No description", 2), ("Long command", 3), ("Queued", 4)];
 const KEYS: &[Trigger] = &[
     replay(open),
     Trigger { key: 'a', label: "Allow once", run: |s, tx| {
         tx.clear();
-        s.reply_permission(ID, "once");
-        s.morph(tx);
+        if let Some(p) = s.permission_asked() {
+            session_view::dock::permission::decide(s, p.id(), "once", tx);
+        }
     } },
 ];
 
@@ -49,8 +50,20 @@ fn open(s: &mut App, _: &mut Play<App>) {
 }
 
 fn ask_soon(s: &mut App) {
+    let sid = crate::stories::sid(s);
+    if *s.fixture_run.variant == 4 {
+        let ask1 = json!({ "id": ID, "sessionID": sid, "action": "bash", "resources": ["echo FIRST_REQUEST"], "save": ["echo FIRST_REQUEST"] });
+        let ask2 = json!({ "id": "per_story_permission_2", "sessionID": sid, "action": "bash", "resources": ["echo SECOND_REQUEST"], "save": ["echo SECOND_REQUEST"] });
+        *s.fixture_run.playback = [
+            (*s.clock + 0.4, "permission.asked".into(), ask1),
+            (*s.clock + 0.8, "permission.asked".into(), ask2),
+        ]
+        .into();
+        s.wake_at_playback();
+        return;
+    }
     let (action, resources) = asked(*s.fixture_run.variant);
-    let ask = json!({ "id": ID, "sessionID": crate::stories::sid(s), "action": action, "resources": resources, "save": resources });
+    let ask = json!({ "id": ID, "sessionID": sid, "action": action, "resources": resources, "save": resources });
     *s.fixture_run.playback = [(*s.clock + 0.4, "permission.asked".into(), ask)].into();
     s.wake_at_playback();
 }

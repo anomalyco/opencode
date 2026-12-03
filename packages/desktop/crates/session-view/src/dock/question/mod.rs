@@ -55,6 +55,9 @@ pub struct Dock {
     active_option: Option<usize>,
     /// Question tab index whose answer failed validation and displays its problem (`opencode#67999`).
     checked: Option<usize>,
+    /// Single-slot FIFO permission queue state pinning the active permission request until
+    /// resolved, cancelled, or switched away from.
+    pub permission: super::permission::QueueState,
 }
 
 impl Dock {
@@ -68,6 +71,9 @@ impl Dock {
         self.picks.retain(|k, _| !k.starts_with(&prefix));
         self.typed.retain(|k, _| !k.starts_with(&prefix));
         self.custom.retain(|k| !k.starts_with(&prefix));
+        if matches!(&self.permission, super::permission::QueueState::Showing { request_id, .. } if request_id == form) {
+            super::permission::step(&mut self.permission, super::permission::QueueEvent::Clear);
+        }
     }
 
     pub fn typed_mut(&mut self, form: &str, key: &str) -> &mut TextEdit {

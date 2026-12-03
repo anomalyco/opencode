@@ -27,6 +27,11 @@ pub trait DockHost: ComposerHost {
     fn dock_pending(&self, id: &str) -> Vec<Pending>;
     /// Session `id`'s parent, when it's a subagent.
     fn dock_parent(&self, id: &str) -> Option<String>;
+    /// Display label for session `id` (title, else agent name), shown on the permission dock when
+    /// a subagent raised the request.
+    fn dock_session_label(&self, _id: &str) -> Option<String> {
+        None
+    }
     /// Whether permissions are answered without asking.
     fn dock_auto_accept(&self) -> bool {
         false

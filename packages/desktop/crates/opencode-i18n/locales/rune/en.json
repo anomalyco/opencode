@@ -479,6 +479,7 @@
   "rune.office.engine.unavailable": "Office viewer unavailable",
   "rune.office.engine.retry": "Retry",
   "rune.office.engine.opening": "Opening document…",
+  "rune.permission.queue": "{{current}} of {{total}}",
   "rune.plugins.inspect": "Inspect",
   "rune.plugins.reload": "Reload",
   "rune.plugins.inspector.title": "Plugin Inspector",
