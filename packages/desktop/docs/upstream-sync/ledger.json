@@ -2,25 +2,25 @@
   "generated_at": "2026-12-04",
   "upstream_repo": "anomalyco/opencode",
   "upstream_reference_base": "f6e0c2d0833ffe772035f221fed923e1cd5fb408",
-  "upstream_head": "37c71eb0f660491e4a7def1d8d780e9340b03b5c",
+  "upstream_head": "34bf182e0a14640e2ea5504c94416ff2da692338",
   "upstream_pre_window_base": "3751be8138ebcf33343eb3f3d011b32fc814103c",
   "rune_desktop_repo": "anomalyco/opencode-rune",
-  "rune_desktop_head": "e6fe809efa",
-  "post_1114_commit_count": 1166,
-  "post_1114_in_ledger": 417,
-  "post_1114_skipped": 749,
+  "rune_desktop_head": "484bba85cc",
+  "post_1114_commit_count": 1174,
+  "post_1114_in_ledger": 422,
+  "post_1114_skipped": 752,
   "post_1114_skipped_breakdown": {
     "test-only": 50,
-    "ci-bench-deps": 40,
+    "ci-bench-deps": 41,
     "docs-site-data": 124,
     "tui-only": 41,
     "cli-acp-only": 40,
-    "server-core-ai-codemode-internal": 454
+    "server-core-ai-codemode-internal": 456
   },
   "pre_1114_carryover_rows": 15,
-  "total_ledger_rows": 438,
+  "total_ledger_rows": 443,
   "status_counts": {
-    "have it": 324,
+    "have it": 329,
     "not applicable": 112,
     "differs on purpose": 1,
     "partly": 1,
@@ -11345,6 +11345,142 @@
         "features/annotations/src/line_comments/view.rs"
       ],
       "status_evidence": "PR #2296 (dev e6fe809efa) replaces retired DOT_GRID on the review comment menu trigger with rune_theme_opencode::icons::OUTLINE_DOTS (features/settings/src/pages/servers/unavailable.rs already uses equivalent ic::REFRESH).",
+      "depends_on": "none",
+      "risks": "none",
+      "workstream": "UPSTREAM"
+    },
+    {
+      "id": "UP-418",
+      "window": "post-1120",
+      "pr": 67978,
+      "sha": "6a441e6934",
+      "title": "feat(app): polish the New navigation sessions list and fix its slowdown",
+      "merged": "2026-12-03",
+      "packages": [
+        "app"
+      ],
+      "main_files": [
+        "packages/app/src/shell/navigation/filter-menu.tsx",
+        "packages/app/src/shell/navigation/list.tsx",
+        "packages/app/src/runtime/i18n/en.ts"
+      ],
+      "summary": "Replaces the nested Customize sessions menu with a streamlined Filter sessions menu (flat Status, Project, and Server groups + Clear filters + Reset view) and updates navigation.filter.* i18n keys.",
+      "size": "M",
+      "status": "have it",
+      "rune_files": [
+        "apps/desktop/src/shell/navigation/customize.rs",
+        "apps/desktop/src/shell/navigation/list.rs",
+        "crates/opencode-i18n/locales/official/en.json"
+      ],
+      "status_evidence": "PR #2300 (dev ecd410235c) replaces Customize sessions with the streamlined Filter sessions menu and navigation.filter.{title,clear,resetView} keys.",
+      "depends_on": "none",
+      "risks": "none",
+      "workstream": "UPSTREAM"
+    },
+    {
+      "id": "UP-419",
+      "window": "post-1120",
+      "pr": 67958,
+      "sha": "f3c155a85d",
+      "title": "fix(app): expose composer suggestions to screen readers",
+      "merged": "2026-12-03",
+      "packages": [
+        "app"
+      ],
+      "main_files": [
+        "packages/app/src/composer/editor/dom.ts",
+        "packages/app/src/composer/editor/editor.tsx"
+      ],
+      "summary": "Adds combobox, aria-expanded, and aria-activedescendant semantics on the composer and suggestion popover search inputs, with listbox/option/aria-selected roles on suggestion rows.",
+      "size": "S",
+      "status": "have it",
+      "rune_files": [
+        "features/composer-input/src/suggestions/popover.rs",
+        "features/composer-input/src/suggestions/history.rs",
+        "features/composer-input/src/slash.rs",
+        "apps/desktop/src/shell/view/composer.rs"
+      ],
+      "status_evidence": "PR #2301 (dev 4f01194d01) adds role=\"combobox\", expanded(true), and active_descendant to suggest_search, adds focus_selected(is_active) to history option rows, and clears composer_active_option while popover search is focused.",
+      "depends_on": "none",
+      "risks": "none",
+      "workstream": "UPSTREAM"
+    },
+    {
+      "id": "UP-420",
+      "window": "post-1120",
+      "pr": 67989,
+      "sha": "439402a1f4",
+      "title": "fix(app): type into the custom answer from the question list",
+      "merged": "2026-12-03",
+      "packages": [
+        "app"
+      ],
+      "main_files": [
+        "packages/app/src/session/requests/session-question-dock-classic.tsx"
+      ],
+      "summary": "Starts typing into the custom answer field when a printable character other than 1-9 or Space is pressed while focused in the question option list.",
+      "size": "XS",
+      "status": "have it",
+      "rune_files": [
+        "crates/session-view/src/dock/question/composer.rs"
+      ],
+      "status_evidence": "PR #2302 (dev 0ed2a35f01) handles non-1-9/non-Space Key::Text in composer::key by focusing q-input with caret at end and inserting the typed character.",
+      "depends_on": "none",
+      "risks": "none",
+      "workstream": "UPSTREAM"
+    },
+    {
+      "id": "UP-421",
+      "window": "post-1120",
+      "pr": 67990,
+      "sha": "8d55c0b8a0",
+      "title": "fix(app): keep a typed question answer when another is picked",
+      "merged": "2026-12-03",
+      "packages": [
+        "app"
+      ],
+      "main_files": [
+        "packages/app/src/session/requests/question-answer-composer.css",
+        "packages/app/src/session/requests/session-question-dock-classic.tsx"
+      ],
+      "summary": "Keeps a typed question answer visible in faint ink in the composer field when another preset answer is picked, re-selects it on focus/click, and adds the custom answer radio/checkbox mark button.",
+      "size": "S",
+      "status": "have it",
+      "rune_files": [
+        "crates/session-view/src/dock/question/composer.rs"
+      ],
+      "status_evidence": "PR #2306 (dev 484bba85cc) keeps typed drafts visible in p.faint when unchosen, re-selects custom on focus/click, and renders the question-custom-mark toggle button.",
+      "depends_on": "none",
+      "risks": "none",
+      "workstream": "UPSTREAM"
+    },
+    {
+      "id": "UP-422",
+      "window": "post-1120",
+      "pr": 67891,
+      "sha": "27c54ed770",
+      "title": "fix(core): clear worktree rows when the project checkout is gone",
+      "merged": "2026-12-03",
+      "packages": [
+        "core",
+        "app"
+      ],
+      "main_files": [
+        "packages/app/src/runtime/i18n/en.ts",
+        "packages/app/src/settings/workspaces/delete-machine.ts",
+        "packages/app/src/settings/workspaces/workspaces.tsx",
+        "packages/app/src/workspaces/paths.ts"
+      ],
+      "summary": "Checks whether the project checkout still exists during worktree delete inspection, flags missing checkouts as unchecked with workspace.status.unchecked, and blocks non-forced bulk deletion.",
+      "size": "S",
+      "status": "have it",
+      "rune_files": [
+        "crates/opencode-i18n/locales/official/en.json",
+        "features/settings/src/pages/worktrees/delete.rs",
+        "features/settings/src/pages/worktrees.rs",
+        "features/settings/src/jobs.rs"
+      ],
+      "status_evidence": "PR #2305 (dev 4f0bb5d125) adds workspace.status.unchecked, Inspection.unchecked, /api/fs/list 404 checkout detection, and bulk-delete blocking on unchecked worktrees.",
       "depends_on": "none",
       "risks": "none",
       "workstream": "UPSTREAM"
