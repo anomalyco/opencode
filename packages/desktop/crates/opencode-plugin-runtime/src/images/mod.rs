@@ -21,6 +21,9 @@ const MAX_SOURCE_ENTRIES: usize = 128;
 const MAX_SOURCE_PIXELS: usize = 32 << 20;
 /// Maximum width or height of a plugin RGBA surface (matches Rune's atlas limit).
 const MAX_SURFACE_SIDE: u32 = 8192;
+/// Maximum width or height for direct un-mipped `Pixels::set` streaming; larger surfaces fall back
+/// to `ImageCache::rgba_into` so 4096-limit GPUs can still downscale via mips.
+const MAX_DIRECT_SURFACE_SIDE: u32 = 4096;
 /// Maximum downscale side for `Images:Load` / `Images:LoadWorkspace` `maxSize` option.
 const MAX_SCALED_SIDE: u32 = 4096;
 /// Maximum byte size of a single RGBA surface (64 MiB: 4K RGBA is ~33 MiB).
@@ -48,6 +51,15 @@ enum StoreState {
     },
 }
 
+/// Whether a live surface upgraded from a non-surface image or changed dimensions since the last
+/// [`Images::poll`], so `Dep::Image` subscribers rebuild once.
+#[derive(Default, PartialEq, Eq)]
+enum SurfaceNotify {
+    #[default]
+    Clean,
+    Changed,
+}
+
 #[derive(Default)]
 pub struct Images {
     state: StoreState,
@@ -60,6 +72,8 @@ pub struct Images {
     next_surface_gen: u64,
     /// What the readers read, already decoding, waiting for the poll.
     fetched: Arc<Mutex<Vec<Fetched>>>,
+    /// Drained once by `poll()` when `update_rgba` upgrades or resizes a surface.
+    surface_notify: SurfaceNotify,
 }
 
 /// An image's id and what a reader read for it: its picture, decoding, and its bytes.
@@ -204,10 +218,13 @@ impl Images {
     }
 
     /// Updates an existing RGBA image or surface in place (`Images:UpdateRgba`) without allocating
-    /// a new ID or copying the frame buffer a second time. Uses Rune's `ImageCache::rgba_into`
-    /// (latest-wins, off-thread mip generation for large frames, wakes the window when ready).
+    /// a new ID or copying the frame buffer a second time. Frames up to `4096` px per side stream
+    /// through Rune's `Pixels::set` path (straight-alpha sRGB RGBA8, reusing the backing buffer in
+    /// place when unshared, with no off-thread mip chain; notifies displayed windows directly and
+    /// wakes the host on the next tick for upgrades, resizes, or background callers). Larger frames
+    /// (up to `8192` px) fall back to `ImageCache::rgba_into` so 4096-limit GPUs downscale via mips.
     pub fn update_rgba(&mut self, plugin: &str, vm: Option<u64>, id: u32, bytes: Vec<u8>, width: u32, height: u32) -> bool {
-        let Some(cache) = self.cache().cloned() else { return false };
+        let StoreState::Started { cache, .. } = &self.state else { return false };
         let Some(needed) = Self::valid_surface_bytes(width, height) else { return false };
         if bytes.len() != needed {
             return false;
@@ -220,21 +237,40 @@ impl Images {
         if (!is_surface && count >= MAX_PLUGIN_SURFACES) || used.saturating_add(needed) > MAX_PLUGIN_SURFACE_BYTES {
             return false;
         }
+        let oversized = width > MAX_DIRECT_SURFACE_SIDE || height > MAX_DIRECT_SURFACE_SIDE;
+        let cache = oversized.then(|| cache.clone());
         let now = self.next_tick();
-        let bytes: Arc<[u8]> = Arc::from(bytes);
         let Some(entry) = self.map.get_mut(&id) else { return false };
         entry.last_used.set(now);
-        match &mut entry.load {
+        let structural = match &mut entry.load {
             Load::Surface { pixels, size, .. } => {
+                let resized = *size != [width, height];
                 *size = [width, height];
-                cache.rgba_into(pixels, width, height, bytes);
+                match cache {
+                    Some(cache) => cache.rgba_into(pixels, width, height, bytes),
+                    None => pixels.set(width, height, bytes),
+                }
+                resized
             }
             _ => {
-                let pixels = Pixels::new();
-                cache.rgba_into(&pixels, width, height, bytes);
+                let pixels = match cache {
+                    Some(cache) => {
+                        let pixels = Pixels::new();
+                        cache.rgba_into(&pixels, width, height, bytes);
+                        pixels
+                    }
+                    None => Pixels::from_rgba(width, height, bytes),
+                };
                 self.next_surface_gen = self.next_surface_gen.wrapping_add(1).max(1);
                 entry.vm = vm;
                 entry.load = Load::Surface { pixels, size: [width, height], handle_gen: self.next_surface_gen };
+                true
+            }
+        };
+        if structural {
+            self.surface_notify = SurfaceNotify::Changed;
+            if let StoreState::Started { waker, .. } = &self.state {
+                waker();
             }
         }
         true
@@ -411,7 +447,7 @@ impl Images {
     /// reads moved. At rest it does nothing.
     pub fn poll(&mut self) -> bool {
         let fetched = std::mem::take(&mut *self.fetched.lock().unwrap_or_else(|e| e.into_inner()));
-        let mut changed = false;
+        let mut changed = std::mem::take(&mut self.surface_notify) == SurfaceNotify::Changed;
         for (id, read) in fetched {
             changed |= self.step(id, LoadEvent::Fetched(read));
         }

@@ -3071,8 +3071,7 @@ module.exports = plugin.defineWindow((ctx) => {
         render: (view, props) => {
             // Official's jobs live with the page (`settings.tsx:54`): a visit after leaving it shows
             // the count again, not the last clear's outcome. A page has no "left" signal, so a render
-            // two seconds or more after the last one counts as a new visit (`Date.now`: reading
-            // `System.Now` would draw the page again on every tick).
+            // two seconds or more after the last one counts as a new visit.
             const now = Math.floor(Date.now() / 1000);
             if (clearNoticeDrawn && settingsDrawnAt != null && now - settingsDrawnAt >= 2 && !clearing) {
                 clearNoticeText = null;

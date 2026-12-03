@@ -227,7 +227,6 @@ pub enum Dep {
     ReducedMotion,
     HostWindowCount,
     Tooltip(String),
-    Now,
     Server,
     /// The listed servers and their health.
     Servers,
