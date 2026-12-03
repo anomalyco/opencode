@@ -112,11 +112,6 @@ export interface Interface extends State.Transformable<Editor> {
    * whole-tool permission filtering and each tool's own executor policy).
    */
   readonly check: (input: CheckInput) => Effect.Effect<CodeMode.Result>
-  /**
-   * Runs durable Code Mode calls of `tools` through the registry, as `execute` runs them, for a host that runs,
-   * suspends and resumes a program itself (see `CodeModeTool.provideDurable`).
-   */
-  readonly durable: (tools: ReadonlyMap<string, Tool.Info>) => Effect.Effect<CodeModeTool.Durable>
 }
 
 export interface CheckInput {
@@ -716,7 +711,6 @@ const layer = Layer.effect(
           durableRunner(tools, tools),
         )
       }),
-      durable: (tools) => Effect.succeed(durableRunner(tools, tools)),
     })
   }),
 )

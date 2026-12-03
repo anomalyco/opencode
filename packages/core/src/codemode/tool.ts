@@ -528,6 +528,26 @@ export const check = (
 ) => {
   const program = prepare(input.code)
   if (!program.ok) return Effect.succeed<CodeMode.Result>({ ok: false, error: program.error, toolCalls: [] })
+  // Durable phases run as nested calls of the execute call, failing as a direct call would.
+  const context = { ...input.context, codemode: true }
+  const phases: DurablePhases | undefined =
+    durable === undefined
+      ? undefined
+      : {
+          start: (name, tool, input) =>
+            durable.start(name, tool, input, context).pipe(
+              Effect.provideService(Parent, context.id),
+              Effect.mapError((error) => new ToolFailure({ message: toSessionError(error).message, error })),
+            ),
+          wait: (name, tool, data) =>
+            durable.wait(name, tool, data, context).pipe(
+              Effect.provideService(Parent, context.id),
+              Effect.mapError((error) => new ToolFailure({ message: toSessionError(error).message, error })),
+              Effect.map(resultValue),
+            ),
+          cancel: (name, tool, data) =>
+            durable.cancel(name, tool, data, context).pipe(Effect.provideService(Parent, context.id)),
+        }
   return CodeMode.make({
     tools: inventoryTools(inventory),
     extensions,
@@ -540,7 +560,7 @@ export const check = (
     .pipe(
       Effect.provideService(Run, {
         executeTool: (name, tool, input) => executeTool(name, tool, input).pipe(Effect.map(resultValue)),
-        durable: durable === undefined ? undefined : nestedPhases(durable, { ...input.context, codemode: true }),
+        durable: phases,
         hooks: {},
       }),
       (program) =>
@@ -550,38 +570,6 @@ export const check = (
       Effect.scoped,
     )
 }
-
-// A durable call's phases as nested calls of the execute call `context` describes, failing as a direct call would.
-const nestedPhases = (durable: Durable, context: ToolContext): DurablePhases => ({
-  start: (name, tool, input) =>
-    durable.start(name, tool, input, context).pipe(
-      Effect.provideService(Parent, context.id),
-      Effect.mapError((error) => new ToolFailure({ message: toSessionError(error).message, error })),
-    ),
-  wait: (name, tool, data) =>
-    durable.wait(name, tool, data, context).pipe(
-      Effect.provideService(Parent, context.id),
-      Effect.mapError((error) => new ToolFailure({ message: toSessionError(error).message, error })),
-      Effect.map(resultValue),
-    ),
-  cancel: (name, tool, data) =>
-    durable.cancel(name, tool, data, context).pipe(Effect.provideService(Parent, context.id)),
-})
-
-/**
- * Runs a program over `inventoryTools` whose host runs, suspends and resumes it itself: its durable calls run through
- * `durable` as nested calls of `context`'s execute call, as in `create`. Calls of other tools fail.
- */
-export const provideDurable =
-  (durable: Durable, context: ToolContext) =>
-  <A, E, R>(program: Effect.Effect<A, E, R>) =>
-    program.pipe(
-      Effect.provideService(Run, {
-        executeTool: (name) => Effect.fail(new ToolFailure({ message: `Tool "${name}" is not durable.` })),
-        durable: nestedPhases(durable, { ...context, codemode: true }),
-        hooks: {},
-      }),
-    )
 
 export function inventoryTools(inventory: Inventory) {
   // A path may carry namespace metadata, a callable tool, child tools, or all three.
