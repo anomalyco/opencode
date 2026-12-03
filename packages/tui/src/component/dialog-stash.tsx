@@ -4,7 +4,7 @@ import { createMemo, createSignal } from "solid-js"
 import { Locale } from "../util/locale"
 import { Keymap } from "../context/keymap"
 import { useTheme } from "../context/theme"
-import { usePromptStash, type StashEntry } from "../prompt/stash"
+import { stashPreview, usePromptStash, type StashEntry } from "../prompt/stash"
 
 function getRelativeTime(timestamp: number): string {
   const now = Date.now()
@@ -19,11 +19,6 @@ function getRelativeTime(timestamp: number): string {
   if (hours < 24) return `${hours}h ago`
   if (days < 7) return `${days}d ago`
   return Locale.datetime(timestamp)
-}
-
-function getStashPreview(input: string, maxLength: number = 50): string {
-  const firstLine = input.split("\n")[0].trim()
-  return Locale.truncate(firstLine, maxLength)
 }
 
 export function DialogStash(props: { onSelect: (entry: StashEntry) => void }) {
@@ -44,7 +39,7 @@ export function DialogStash(props: { onSelect: (entry: StashEntry) => void }) {
         return {
           title: isDeleting
             ? `Press ${shortcuts.get("stash.delete")} again to confirm`
-            : getStashPreview(entry.prompt.text),
+            : stashPreview(entry.prompt.text),
           bg: isDeleting ? theme.background.action.destructive.focused : undefined,
           fg: isDeleting ? theme.text.action.destructive.focused : undefined,
           value: index,
