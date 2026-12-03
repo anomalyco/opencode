@@ -19,6 +19,7 @@ import { SessionEvent } from "./event.js"
 import { SessionExecution } from "./execution.js"
 import { SessionInbox } from "./inbox.js"
 import { SessionMessage } from "./message.js"
+import { SessionModelTransport } from "./model-transport.js"
 import { SessionProjector } from "./projector.js"
 import { SessionRunner } from "./runner/index.js"
 import { SessionStore } from "./store.js"
@@ -65,6 +66,7 @@ const layer = Layer.effect(
     const admission = yield* SessionInbox.Service
     const database = yield* Database.Service
     const bus = yield* Bus.Service
+    const modelTransport = yield* SessionModelTransport.Service
 
     const get = Effect.fn("SessionMove.get")(function* (sessionID: Session.ID) {
       const session = yield* store.get(sessionID)
@@ -127,24 +129,36 @@ const layer = Layer.effect(
           payload: destination,
           delivery: input.delivery ?? "steer",
         })
-        yield* admission.serialized(
+        const admitted = yield* admission.serialized(
           input.sessionID,
           Effect.gen(function* () {
             const latest = yield* get(input.sessionID)
-            // Only recover the placement we probed; active runners retain their step-boundary handoff.
-            if (
-              unavailable &&
-              latest.location.directory === session.location.directory &&
-              latest.location.workspaceID === session.location.workspaceID &&
-              !(yield* execution.isActive(input.sessionID))
-            ) {
-              const cancellations = (yield* SessionInbox.moveIDs(database.db, input.sessionID)).map(
-                (item) => [SessionEvent.InboxCancelled, { sessionID: input.sessionID, inboxID: item.id }] as const,
-              )
-              const moved = [SessionEvent.Moved, { sessionID: input.sessionID, ...destination }] as const
-              const first = cancellations[0]
-              if (!first) return yield* bus.publish(...moved).pipe(Effect.asVoid)
-              return yield* bus.publishAll([first, ...cancellations.slice(1), moved])
+            let stale = false
+            // Active runners retain their step-boundary handoff. Otherwise apply the move here: waking
+            // execution just for it would promote parked steers and queued prompts as a model turn.
+            if (!(yield* execution.isActive(input.sessionID))) {
+              // Only recover the placement we probed.
+              stale =
+                unavailable &&
+                (latest.location.directory !== session.location.directory ||
+                  latest.location.workspaceID !== session.location.workspaceID)
+              // A queued move keeps its place behind queued input unless the source is gone.
+              const queued =
+                !unavailable &&
+                item.delivery === "queue" &&
+                (yield* SessionInbox.list(database.db, input.sessionID)).some((pending) => pending.delivery === "queue")
+              if (!stale && !queued) {
+                const cancellations = (yield* SessionInbox.moveIDs(database.db, input.sessionID)).map(
+                  (item) => [SessionEvent.InboxCancelled, { sessionID: input.sessionID, inboxID: item.id }] as const,
+                )
+                const moved = [SessionEvent.Moved, { sessionID: input.sessionID, ...destination }] as const
+                // As the runner does at a move boundary: the next request opens a channel from the destination.
+                yield* modelTransport.close(input.sessionID)
+                const first = cancellations[0]
+                if (!first) yield* bus.publish(...moved)
+                else yield* bus.publishAll([first, ...cancellations.slice(1), moved])
+                return false
+              }
             }
             yield* admission
               .admit({
@@ -153,9 +167,11 @@ const layer = Layer.effect(
                 item,
               })
               .pipe(Effect.orDie)
+            // A queued move waits for the queued input ahead of it to run.
+            return stale || (yield* execution.isActive(input.sessionID))
           }),
         )
-        yield* execution.wake(input.sessionID)
+        if (admitted) yield* execution.wake(input.sessionID)
         const children = yield* store.list({ directory: session.location.directory, parentID: session.id })
         yield* Effect.forEach(
           children.filter((child) => child.location.workspaceID === session.location.workspaceID),
@@ -195,5 +211,6 @@ export const node = makeGlobalNode({
     Database.node,
     Bus.node,
     SessionProjector.node,
+    SessionModelTransport.node,
   ],
 })
