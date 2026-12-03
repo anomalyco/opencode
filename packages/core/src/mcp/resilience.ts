@@ -27,7 +27,7 @@ export const nextRetry = (previous: Retry | undefined, now: number): Retry => {
   const failures = (previous?.failures ?? 0) + 1
   return {
     failures,
-    retryAt: now + Math.min(BACKOFF_MS * 2 ** Math.min(failures - 1, 5), MAX_BACKOFF_MS),
+    retryAt: now + Math.min(BACKOFF_MS * 2 ** (failures - 1), MAX_BACKOFF_MS),
   }
 }
 
