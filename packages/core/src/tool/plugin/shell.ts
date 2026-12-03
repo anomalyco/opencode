@@ -565,15 +565,23 @@ export const Plugin = {
                   if (timeoutBackgrounds) invocation.timeout = 0
                 }),
             )
-            yield* context.progress({ shellID: info.id })
-            const started =
-              context.automation === undefined
+            // Until start returns its data nothing else can release the shell, so a failure here stops it.
+            const started = yield* Effect.gen(function* () {
+              yield* context.progress({ shellID: info.id })
+              return context.automation === undefined
                 ? yield* startJob(jobs, shell, {
                     sessionID: context.sessionID,
                     info,
                     timeout: () => finalTimeout.value,
                   })
                 : undefined
+            }).pipe(
+              Effect.onError(() =>
+                shell
+                  .release(info.id)
+                  .pipe(Effect.ignore, Effect.andThen(shell.stop(info.id, "killed").pipe(Effect.ignore))),
+              ),
+            )
             running.set(info.id, { info, stopped, listener, started, timeout: finalTimeout })
             data = {
               shellID: info.id,
