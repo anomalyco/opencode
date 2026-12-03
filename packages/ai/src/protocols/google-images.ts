@@ -1,5 +1,6 @@
 import { Effect, Schema } from "effect"
 import type { HttpClientResponse } from "effect/http"
+import { Api } from "../api.js"
 import { ImageModel, ImageResponse, type ImageRequest } from "../image.js"
 import { MediaProtocol } from "../route/media-protocol.js"
 import { MediaRoute } from "../route/media.js"
@@ -249,7 +250,16 @@ export const model = (input: MediaRoute.ModelInput) =>
     input,
   )
 
+/** The API any host of this format binds with its own base URL and auth. */
+export const api = Api.http({
+  name: "google-images",
+  kind: "image",
+  protocol,
+  path: ({ request }) => `/models/${request.model.id}:generateContent`,
+})
+
 export const GoogleImages = {
   protocol,
   model,
+  api,
 } as const

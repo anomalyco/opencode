@@ -1,7 +1,7 @@
 import { Effect } from "effect"
 import type { ProviderPackage } from "../provider-package.js"
 import { Gemini } from "../protocols/gemini.js"
-import { GoogleEmbedContent, type VertexOptionsInput } from "../protocols/google-embed-content.js"
+import { GoogleVertexEmbedContent, type VertexOptionsInput } from "../protocols/google-vertex-embed-content.js"
 import { GoogleImages } from "../protocols/google-images.js"
 import {
   GoogleVertexPredictEmbeddings,
@@ -90,14 +90,14 @@ const route = Route.make({
 
 export const routes = [route]
 
-export type { VertexOptionsInput as GoogleVertexEmbeddingOptions } from "../protocols/google-embed-content.js"
+export type { VertexOptionsInput as GoogleVertexEmbeddingOptions } from "../protocols/google-vertex-embed-content.js"
 export type { OptionsInput as GoogleVertexPredictEmbeddingOptions } from "../protocols/google-vertex-predict-embeddings.js"
 
 const embedContentRoute = EmbeddingRoute.make({
   id: "google-vertex-embed-content",
   provider: id,
   providerMetadataKey: "vertex",
-  protocol: GoogleEmbedContent.vertexProtocol,
+  protocol: GoogleVertexEmbedContent.protocol,
   endpoint: Endpoint.path(({ request }) => `/models/${request.model.id}:embedContent`),
   // Vertex embedContent embeds one content per request.
   maxValues: 1,
