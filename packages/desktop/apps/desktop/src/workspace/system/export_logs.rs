@@ -149,10 +149,18 @@ mod native {
                     let now = *self.now_ms;
                     let logs = crate::dirs::logs();
                     let server_logs = server_log_roots();
+                    let engine_profile = self.workspace_panes.browser.host.engine_profile_dir();
                     let waker = (*self.waker).clone();
                     let (tx, rx) = mpsc::channel();
                     let spawn = std::thread::Builder::new().name("export-logs".into()).spawn(move || {
-                        let result = write_archive(now, attempt, &downloads, logs.as_deref(), &server_logs);
+                        let result = write_archive(
+                            now,
+                            attempt,
+                            &downloads,
+                            logs.as_deref(),
+                            &server_logs,
+                            engine_profile.as_deref(),
+                        );
                         match &result {
                             Ok(path) => reveal(path),
                             Err(e) => eprintln!("export logs: {e}"),
@@ -262,6 +270,7 @@ mod native {
         downloads: &Path,
         logs: Option<&Path>,
         server_logs: &[PathBuf],
+        engine_profile: Option<&Path>,
     ) -> std::io::Result<PathBuf> {
         std::fs::create_dir_all(downloads)?;
         let stamp_str = stamp(now);
@@ -270,7 +279,7 @@ mod native {
             ".opencode-debug-{stamp_str}-{}-{attempt}.zip.part",
             std::process::id()
         ));
-        let write_result = write_zip(&temp, now, logs, server_logs);
+        let write_result = write_zip(&temp, now, logs, server_logs, engine_profile);
         if let Err(e) = write_result {
             drop(std::fs::remove_file(&temp));
             return Err(e);
@@ -307,6 +316,7 @@ mod native {
         now: i64,
         logs: Option<&Path>,
         server_logs: &[PathBuf],
+        engine_profile: Option<&Path>,
     ) -> std::io::Result<()> {
         let mut files = Vec::new();
         if let Some(dir) = logs {
@@ -314,6 +324,10 @@ mod native {
         }
         for (i, dir) in server_logs.iter().enumerate() {
             collect(dir, &format!("server-{}", i + 1), now, &mut files);
+        }
+        // Include only the host-side engine lifecycle logs (never Chromium debug.log / stderr, which can hold URLs).
+        if let Some(profile) = engine_profile {
+            collect_named(profile, "browser-engine", &["engine-host.log", "engine-host.prev.log"], now, &mut files);
         }
         let mut zip = Zip::new(File::create(dest)?, dos_time(now));
         let mut truncated: Vec<&str> = Vec::new();
@@ -401,6 +415,25 @@ mod native {
                 continue;
             }
             out.push(Entry { name, path });
+        }
+    }
+
+    fn collect_named(dir: &Path, prefix: &str, names: &[&str], now: i64, out: &mut Vec<Entry>) {
+        for &file_name in names {
+            let path = dir.join(file_name);
+            let Ok(meta) = std::fs::symlink_metadata(&path) else { continue };
+            if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+                continue;
+            }
+            let modified = meta
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map_or(0, |d| d.as_millis() as i64);
+            if modified < now - WINDOW_MS {
+                continue;
+            }
+            out.push(Entry { name: format!("{prefix}/{file_name}"), path });
         }
     }
 

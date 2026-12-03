@@ -243,6 +243,14 @@ fn classify_ws_handshake_error(err: WsError) -> TunnelUpgradeError {
                     ),
                     status,
                 )
+            } else if matches!(status, 408 | 429 | 502 | 503 | 504) {
+                TunnelUpgradeError::with_status(
+                    TunnelUpgradeFailureKind::Transport,
+                    format!(
+                        "Browser stream tunnel upgrade hit transient HTTP {status}; retrying."
+                    ),
+                    status,
+                )
             } else {
                 TunnelUpgradeError::with_status(
                     TunnelUpgradeFailureKind::Blocked,
@@ -272,12 +280,16 @@ fn classify_ws_handshake_error(err: WsError) -> TunnelUpgradeError {
         other => {
             let msg = other.to_string();
             let upper = msg.to_ascii_uppercase();
-            if upper.contains("CERT")
-                || upper.contains("TLS")
-                || upper.contains("SSL")
-                || upper.contains("HOSTNAME")
-                || upper.contains("SELF_SIGNED")
-                || upper.contains("UNABLE_TO_VERIFY")
+            let is_transient_io = upper.contains("CONNECTION RESET")
+                || upper.contains("BROKEN PIPE")
+                || upper.contains("UNEXPECTED EOF")
+                || upper.contains("TIMED OUT");
+            if !is_transient_io
+                && (upper.contains("CERT")
+                    || upper.contains("SELF_SIGNED")
+                    || upper.contains("UNABLE_TO_VERIFY")
+                    || upper.contains("UNKNOWN ISSUER")
+                    || upper.contains("HOSTNAME"))
             {
                 TunnelUpgradeError::new(
                     TunnelUpgradeFailureKind::Tls,

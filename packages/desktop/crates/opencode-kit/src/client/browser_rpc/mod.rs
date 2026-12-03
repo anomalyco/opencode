@@ -30,6 +30,11 @@ pub use tunnel::client::{open_authenticated_websocket, resolve_browser_tunnel_ur
 #[cfg(not(target_arch = "wasm32"))]
 pub use tunnel::proxy as tunnel_proxy;
 #[cfg(not(target_arch = "wasm32"))]
+pub use tunnel::diag::{
+    ProxyMethod, ProxyRejectCause, TransportModeTag, TunnelDiag, TunnelDiagSink, UpgradePhase,
+    sanitize_token,
+};
+#[cfg(not(target_arch = "wasm32"))]
 pub use tunnel::proxy::{PROXY_REALM, ProxyCredentials, TunnelProxy};
 pub use types::{
     AttachOutcome, BROWSER_TUNNEL_PATH, BrowserState, CLOSE_ATTACHMENT_CLOSED,

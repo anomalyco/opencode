@@ -2,9 +2,6 @@
 //! native-page-menu}.ts`) and privacy-safe structured page diagnostics (`UP-110` `#65096`,
 //! `page-log.ts`).
 
-use std::fs::OpenOptions;
-use std::io::Write as _;
-
 use browser_pane::{
     ContextMenuCommand, DownloadSaveRequest, ExtensionMenuItem, ExtensionMenuItemKind,
     PageContextMenu, PageDiagnostic,
@@ -14,8 +11,6 @@ use rune::{FileDialogOptions, Tx};
 
 use crate::App;
 use crate::popup::{Item, Menu};
-
-const MAX_DIAG_LOG_BYTES: u64 = 1024 * 1024;
 
 /// Polls engine-raised page context menus and structured page diagnostics (zero work when empty).
 pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
@@ -418,49 +413,7 @@ fn build_extension_submenu(
 }
 
 fn log_diagnostics(app: &App, records: Vec<PageDiagnostic>) {
-    let mut lines = Vec::with_capacity(records.len());
-    for rec in records {
-        let line = serde_json::json!({
-            "level": rec.level,
-            "event": rec.event,
-            "tab": rec.tab_id,
-            "data": rec.fields,
-        })
-        .to_string();
-        eprintln!("browser-page: {line}");
-        lines.push(line);
-    }
-    if !app.persists() || lines.is_empty() {
-        return;
-    }
-    let Some(logs_dir) = crate::dirs::logs() else { return };
-    // Append off the UI thread so Export Logs captures crash diagnostics (`ours.md` §1.2).
-    let _ = std::thread::Builder::new().name("browser-page-log".into()).spawn(move || {
-        if std::fs::create_dir_all(&logs_dir).is_err() {
-            return;
-        }
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt as _;
-            let _ = std::fs::set_permissions(&logs_dir, std::fs::Permissions::from_mode(0o700));
-        }
-        let path = logs_dir.join("browser-page.log");
-        if std::fs::metadata(&path).is_ok_and(|m| m.len() >= MAX_DIAG_LOG_BYTES) {
-            let _ = std::fs::remove_file(&path);
-        }
-        let mut opts = OpenOptions::new();
-        opts.create(true).append(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt as _;
-            opts.mode(0o600);
-        }
-        if let Ok(mut file) = opts.open(&path) {
-            for line in lines {
-                let _ = writeln!(file, "{line}");
-            }
-        }
-    });
+    super::rpc::diag_log::log_page_diagnostics(app.persists(), records);
 }
 
 impl App {

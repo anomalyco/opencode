@@ -43,6 +43,9 @@ use super::pool::{ForwardOutcome, OriginPool, forward_http_pooled};
 use super::pump::{
     WsHandshake, await_ws_upgrade, drain_remote_to_client, pump_bidirectional_stream,
 };
+use super::diag::{
+    ProxyMethod, ProxyRejectCause, TunnelDiag, TunnelDiagSink, classify_open_error,
+};
 use super::stream::TransportController;
 use super::super::types::{LocationRef, MAX_TUNNELS, MuxCloseInfo, TunnelTarget, try_random_hex};
 use crate::client::Server;
@@ -151,6 +154,16 @@ impl TunnelProxy {
         session_id: String,
         connection_id: String,
     ) -> Result<Self, String> {
+        Self::start_with_diag(server, location, session_id, connection_id, None)
+    }
+
+    pub fn start_with_diag(
+        server: Server,
+        location: LocationRef,
+        session_id: String,
+        connection_id: String,
+        diag: Option<TunnelDiagSink>,
+    ) -> Result<Self, String> {
         let username = try_random_hex(16)?;
         let password = try_random_hex(32)?;
         let listener = bind_exclusive_loopback()
@@ -162,7 +175,7 @@ impl TunnelProxy {
             "Basic {}",
             base64::engine::general_purpose::STANDARD.encode(format!("{username}:{password}"))
         );
-        let transport = Arc::new(TransportController::new(server, location, session_id, connection_id));
+        let transport = Arc::new(TransportController::new(server, location, session_id, connection_id, diag));
         let pool = Arc::new(OriginPool::default());
         let shared = Arc::new(Mutex::new(SharedProxy {
             state: ProxyState::Open,
@@ -249,6 +262,7 @@ impl TunnelProxy {
             g.suspended = suspended;
             if suspended { g.drain_all() } else { (Vec::new(), Vec::new()) }
         };
+        self.transport.emit_diag(TunnelDiag::SuspendedChanged { suspended });
         if suspended {
             self.pool.clear();
             self.watchdog_cv.notify_all();
@@ -483,6 +497,28 @@ impl ProxyCtx {
         }
     }
 
+    fn is_suspended(&self) -> bool {
+        self.shared.lock().unwrap_or_else(PoisonError::into_inner).suspended
+    }
+
+    fn emit_reject(
+        &self,
+        status: u16,
+        method: ProxyMethod,
+        target: Option<&TunnelTarget>,
+        cause: ProxyRejectCause,
+    ) {
+        self.transport.emit_diag(TunnelDiag::ProxyRejected {
+            status,
+            method,
+            host: target.map(|t| t.host.clone()),
+            port: target.map(|t| t.port),
+            mode: self.transport.mode_tag(),
+            suspended: self.is_suspended(),
+            cause,
+        });
+    }
+
     pub(super) fn is_expired(&self, client_id: u64) -> bool {
         let g = self.shared.lock().unwrap_or_else(PoisonError::into_inner);
         if !g.state.admits() || g.suspended {
@@ -506,7 +542,9 @@ fn accept_loop(listener: TcpListener, ctx: Arc<ProxyCtx>) {
                     .spawn(move || handle_client(stream, ctx, guard))
                     .ok();
             }
-            Err(AdmitError::AtCapacity | AdmitError::Suspended) => {
+            Err(err @ (AdmitError::AtCapacity | AdmitError::Suspended)) => {
+                let cause = if matches!(err, AdmitError::Suspended) { ProxyRejectCause::Suspended } else { ProxyRejectCause::AtCapacity };
+                ctx.emit_reject(503, ProxyMethod::Unknown, None, cause);
                 write_status(&mut stream, "503 Service Unavailable").ok();
                 stream.shutdown(Shutdown::Write).ok();
             }
@@ -542,16 +580,26 @@ fn handle_client(stream: TcpStream, ctx: Arc<ProxyCtx>, mut guard: ConnGuard) {
             reader.get_mut().write_all(resp.as_bytes()).ok();
             return;
         }
+        let method_tag = if req.method.eq_ignore_ascii_case("CONNECT") {
+            ProxyMethod::Connect
+        } else if req.header("upgrade").is_some_and(|v| v.eq_ignore_ascii_case("websocket")) {
+            ProxyMethod::WebSocket
+        } else {
+            ProxyMethod::Http
+        };
         if !guard.authenticated {
             match guard.promote_authenticated() {
                 Ok(()) => {}
-                Err(AdmitError::AtCapacity | AdmitError::Suspended) => {
+                Err(err @ (AdmitError::AtCapacity | AdmitError::Suspended)) => {
+                    let cause = if matches!(err, AdmitError::Suspended) { ProxyRejectCause::Suspended } else { ProxyRejectCause::AtCapacity };
+                    ctx.emit_reject(503, method_tag, None, cause);
                     write_status(reader.get_mut(), "503 Service Unavailable").ok();
                     return;
                 }
                 Err(AdmitError::Closed) => return,
             }
         } else if !ctx.admits() {
+            ctx.emit_reject(503, method_tag, None, ProxyRejectCause::Suspended);
             write_status(reader.get_mut(), "503 Service Unavailable").ok();
             return;
         } else {
@@ -639,6 +687,8 @@ fn handle_client(stream: TcpStream, ctx: Arc<ProxyCtx>, mut guard: ConnGuard) {
                     return;
                 }
                 ForwardOutcome::BadGateway(msg) => {
+                    let cause = classify_open_error(ctx.transport.mode_tag(), &msg);
+                    ctx.emit_reject(502, ProxyMethod::Http, Some(&target), cause);
                     write_502_body(&mut client, &msg).ok();
                     client.shutdown(Shutdown::Both).ok();
                     return;
@@ -649,6 +699,8 @@ fn handle_client(stream: TcpStream, ctx: Arc<ProxyCtx>, mut guard: ConnGuard) {
         let upstream = match ctx.transport.open_stream(&target, &io_abort) {
             Ok(s) => s,
             Err(msg) => {
+                let cause = classify_open_error(ctx.transport.mode_tag(), &msg);
+                ctx.emit_reject(502, method_tag, Some(&target), cause);
                 write_502_body(reader.get_mut(), &msg).ok();
                 return;
             }
@@ -665,6 +717,7 @@ fn handle_client(stream: TcpStream, ctx: Arc<ProxyCtx>, mut guard: ConnGuard) {
         } else {
             let head = build_forwarded_head(&req, &url, true, 0, false);
             if upstream.write_all(head.as_bytes(), &io_abort).is_err() {
+                ctx.emit_reject(502, method_tag, Some(&target), ProxyRejectCause::UpstreamWriteFailed);
                 write_status(reader.get_mut(), "502 Bad Gateway").ok();
                 upstream.close_or_reset();
                 return;

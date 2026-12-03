@@ -13,6 +13,7 @@ mod pending_previews;
 mod session;
 mod start_gate;
 mod suppression;
+pub(crate) mod diag_log;
 mod tunnel;
 mod workers;
 

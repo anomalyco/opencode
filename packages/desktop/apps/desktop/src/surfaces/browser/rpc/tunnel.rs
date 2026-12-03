@@ -92,6 +92,7 @@ fn parse_http_url_target(raw: &str) -> Option<TunnelTarget> {
 /// drops (`on_sse_disconnected`), shutting down all tracked sockets (including upgraded
 /// WebSockets) in 0 ms and clearing the engine partition proxy.
 pub(super) fn suspend_server_tunnels(app: &mut App, server_key: &ServerKey) {
+    let persists = app.persists();
     let mgr = std::mem::take(&mut app.kernel.slots.get_mut(&BROWSER_RPC).tunnels);
     if let Some(cur) = mgr.tunnels.get(server_key) {
         cur.proxy.set_suspended(true);
@@ -99,6 +100,13 @@ pub(super) fn suspend_server_tunnels(app: &mut App, server_key: &ServerKey) {
             .browser
             .host
             .set_partition_proxy(server_key.as_str(), None);
+        super::diag_log::log_tunnel_lifecycle(
+            persists,
+            "warn",
+            "tunnel suspended on sse disconnect",
+            server_key.as_str(),
+            serde_json::json!({ "port": cur.proxy.port }),
+        );
     }
     app.kernel.slots.get_mut(&BROWSER_RPC).tunnels = mgr;
 }
@@ -164,8 +172,16 @@ pub(super) fn sync_remote_tunnels(app: &mut App) {
             stale.push(key.clone());
         }
     }
+    let persists = app.persists();
     for key in stale {
         if let Some(mut old) = mgr.tunnels.remove(&key) {
+            super::diag_log::log_tunnel_lifecycle(
+                persists,
+                "info",
+                "tunnel closed",
+                key.as_str(),
+                serde_json::json!({ "port": old.proxy.port }),
+            );
             app.workspace_panes.browser.host.set_partition_proxy(key.as_str(), None);
             old.proxy.close();
         }
@@ -191,13 +207,25 @@ pub(super) fn sync_remote_tunnels(app: &mut App) {
             }
             continue;
         }
-        match TunnelProxy::start(
+        let sink = super::diag_log::tunnel_sink(persists, key.as_str().to_owned());
+        match TunnelProxy::start_with_diag(
             want.server,
             want.location,
             want.session_id.clone(),
             want.connection_id.clone(),
+            Some(sink),
         ) {
             Ok(proxy) => {
+                super::diag_log::log_tunnel_lifecycle(
+                    persists,
+                    "info",
+                    "tunnel proxy started",
+                    key.as_str(),
+                    serde_json::json!({
+                        "port": proxy.port,
+                        "streamCapable": want.capabilities.iter().any(|c| c == opencode_kit::browser_rpc::STREAM_CAPABILITY),
+                    }),
+                );
                 let tx_ready = worker_tx.clone();
                 let wake_ready = waker.clone();
                 let key_ready = key.clone();
@@ -251,7 +279,13 @@ pub(super) fn sync_remote_tunnels(app: &mut App) {
                 }
             }
             Err(e) => {
-                eprintln!("browser-rpc: failed to start remote tunnel proxy: {e}");
+                super::diag_log::log_tunnel_lifecycle(
+                    persists,
+                    "error",
+                    "tunnel proxy start failed",
+                    key.as_str(),
+                    serde_json::json!({ "error": opencode_kit::browser_rpc::sanitize_token(&e, 160) }),
+                );
                 app.workspace_panes.browser.host.set_partition_proxy(key.as_str(), None);
                 if let Some(mut prev) = mgr.tunnels.remove(&key) {
                     prev.proxy.close();

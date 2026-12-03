@@ -711,12 +711,27 @@ fn classify_ticket_error(message: &str, status: Option<u16>) -> TunnelUpgradeErr
             None => TunnelUpgradeError::new(TunnelUpgradeFailureKind::Auth, msg),
         };
     }
-    if lower.contains("cert")
-        || lower.contains("ssl")
-        || lower.contains("tls")
-        || lower.contains("self-signed")
-        || lower.contains("self_signed")
-        || lower.contains("unable to verify")
+    if matches!(status, Some(404 | 405 | 501))
+        || lower.contains("rpc.not_found")
+        || lower.contains("sessionnotfound")
+        || lower.contains("session not found")
+        || lower.contains("stream tunnel is disabled")
+    {
+        let msg = format!("Browser stream ticket is not supported for this attachment: {message}");
+        return match status {
+            Some(s) => TunnelUpgradeError::with_status(TunnelUpgradeFailureKind::Protocol, msg, s),
+            None => TunnelUpgradeError::new(TunnelUpgradeFailureKind::Protocol, msg),
+        };
+    }
+    let is_transient_io =
+        lower.contains("connection reset") || lower.contains("unexpected eof") || lower.contains("broken pipe") || lower.contains("timed out");
+    if !is_transient_io
+        && (lower.contains("cert")
+            || lower.contains("self-signed")
+            || lower.contains("self_signed")
+            || lower.contains("unable to verify")
+            || lower.contains("unknown issuer")
+            || lower.contains("hostname mismatch"))
     {
         return TunnelUpgradeError::new(
             TunnelUpgradeFailureKind::Tls,

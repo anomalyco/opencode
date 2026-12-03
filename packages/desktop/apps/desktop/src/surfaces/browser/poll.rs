@@ -549,6 +549,13 @@ impl App {
                 changed = true;
             }
             if fatal_close {
+                super::rpc::diag_log::log_page_event(
+                    self.persists(),
+                    "error",
+                    "browser tab closed by fatal proxy failure",
+                    Some(closed_id),
+                    serde_json::json!({ "fatalClose": true }),
+                );
                 crate::status_toast::fail(
                     self,
                     opencode_i18n::t!("rune.browser.proxy.closed").to_owned(),
