@@ -5,9 +5,16 @@ import net from "node:net"
 
 export * as PortOwner from "./port-owner"
 
-// Best effort: names the process listening on a TCP port so a failed bind can say who holds it.
-// Windows has no cheap equivalent of lsof, so it keeps the generic message.
-export const describe = Effect.fnUntraced(function* (port: number, hostname?: string) {
+export type Owner = {
+  readonly pid: string
+  /** The command line that started the process, empty when ps cannot read it. */
+  readonly command: string
+}
+
+// Best effort: names the process listening on a TCP port so a start can tell an opencode contender from an
+// unrelated program, and a failed bind can say who holds it. Windows has no cheap equivalent of lsof, so the
+// owner stays unknown there.
+export const owner = Effect.fnUntraced(function* (port: number, hostname?: string) {
   if (process.platform === "win32") return undefined
   const appProcess = yield* AppProcess.Service
   const run = (command: string, args: ReadonlyArray<string>) =>
@@ -24,10 +31,19 @@ export const describe = Effect.fnUntraced(function* (port: number, hostname?: st
     matches(listener.address, hostname),
   )?.pid
   if (pid === undefined) return undefined
-  const command = (yield* run("ps", ["-o", "command=", "-p", pid])).replace(/\s+/g, " ")
-  if (!command) return `PID ${pid}`
-  return `PID ${pid} (${command.length > 200 ? command.slice(0, 199) + "…" : command})`
+  return { pid, command: (yield* run("ps", ["-o", "command=", "-p", pid])).replace(/\s+/g, " ") }
 })
+
+export const describe = Effect.fnUntraced(function* (port: number, hostname?: string) {
+  const found = yield* owner(port, hostname)
+  return found === undefined ? undefined : label(found)
+})
+
+/** How messages name the process holding a port. */
+export function label(found: Owner) {
+  if (!found.command) return `PID ${found.pid}`
+  return `PID ${found.pid} (${found.command.length > 200 ? found.command.slice(0, 199) + "…" : found.command})`
+}
 
 function listeners(output: string) {
   const found: { pid: string; address: string }[] = []

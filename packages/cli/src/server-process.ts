@@ -13,6 +13,7 @@ import { HttpServer } from "effect/http"
 import { NetAddress } from "effect/net"
 import { Env } from "./env"
 import { PortOwner } from "./services/port-owner"
+import { PortProbe } from "./services/port-probe"
 import { ServiceConfig } from "./services/service-config"
 import { RetainedImage } from "./services/retained-image"
 import { ServiceRegistration } from "./services/service-registration"
@@ -70,12 +71,26 @@ const processEffect = Effect.fnUntraced(function* (options: Options) {
       const registrationFile = options.mode === "service" ? yield* ServiceConfig.registrationFile() : undefined
       const config = options.mode === "service" ? yield* ServiceConfig.read() : {}
       const hostname = options.hostname ?? config.hostname ?? "127.0.0.1"
-      const port = options.port ?? config.port ?? (options.mode === "service" ? ServiceConfig.defaultPort() : undefined)
-      const findIncumbent =
+      const configured = options.port ?? config.port
+      const preferred = configured === undefined && options.mode === "service" ? ServiceConfig.defaultPort() : undefined
+      const incumbent = (port: number | undefined) =>
         registrationFile !== undefined && port !== undefined
           ? Service.incumbent({ file: registrationFile, url: serviceURL(hostname, port) })
           : undefined
-      if (findIncumbent !== undefined && (yield* findIncumbent) !== undefined) return
+      const registered = incumbent(configured ?? config.fallbackPort ?? preferred)
+      if (registered !== undefined && (yield* registered) !== undefined) return
+      // The channel default and a recorded fallback can both be handed to an unrelated program, so only an implicit
+      // port moves, never one the user configured. A default that is free again wins back from a recorded fallback.
+      const implicit =
+        preferred === undefined
+          ? undefined
+          : config.fallbackPort === undefined || (yield* PortProbe.free(preferred, hostname))
+            ? preferred
+            : config.fallbackPort
+      // A port the user configured is theirs to change, so only an implicit one moves off an occupied port.
+      const fallback = implicit === undefined ? undefined : yield* bindable(implicit, hostname)
+      const port = fallback ?? implicit ?? configured
+      const findIncumbent = incumbent(port)
       // Desktop can launch the service directly without injecting its saved environment.
       Object.assign(process.env, ServiceConfig.processEnv(config.env))
       // Keep a package-manager or curl install replaceable while the service runs; Desktop updates its own copy.
@@ -160,6 +175,12 @@ const processEffect = Effect.fnUntraced(function* (options: Options) {
               onListen: (address, shutdown) =>
                 Effect.gen(function* () {
                   if (!config.password) yield* ServiceConfig.password(password)
+                  // Starters race for the same fallback candidate on purpose, so only the one that bound it records it,
+                  // and the one that bound the default again forgets the fallback.
+                  if (preferred !== undefined && NetAddress.isInetAddress(address)) {
+                    const recorded = address.port === preferred ? undefined : address.port
+                    if (recorded !== config.fallbackPort) yield* ServiceConfig.fallbackPort(recorded)
+                  }
                   return yield* ServiceRegistration.register({
                     address,
                     password,
@@ -226,6 +247,40 @@ const processEffect = Effect.fnUntraced(function* (options: Options) {
     }).pipe(Effect.annotateLogs({ role: "server" })),
   )
 })
+
+// The implicit port only moves when a program that is not opencode holds it: contenders race for the same port on
+// purpose and the bind retry loop settles that race, while an unrelated holder would fail every start. Returns the
+// port to bind instead, or nothing to keep the one asked for.
+const bindable = Effect.fnUntraced(function* (port: number, hostname: string) {
+  if (yield* PortProbe.free(port, hostname)) return
+  const found = yield* PortOwner.owner(port, hostname)
+  if (found === undefined || opencodeOwner(found)) return
+  // The scan is deterministic, so every starter of one channel reaches the same candidate and the bind race decides.
+  for (let index = 0; index < PortProbe.attempts; index++) {
+    const candidate = PortProbe.candidate(port, index)
+    if (!(yield* open(candidate, hostname))) continue
+    yield* Effect.logWarning(`service port ${port} is in use by ${PortOwner.label(found)}; using port ${candidate}`)
+    return candidate
+  }
+  return undefined
+})
+
+// Whether a starter of this channel can take the port: it is free, or another starter holds it and the bind race
+// settles which one keeps it. A probe holds a port for microseconds, so a second answer tells a probe from a listener.
+const open = Effect.fnUntraced(function* (port: number, hostname: string) {
+  if (yield* PortProbe.free(port, hostname)) return true
+  yield* Effect.sleep("10 millis")
+  if (yield* PortProbe.free(port, hostname)) return true
+  const found = yield* PortOwner.owner(port, hostname)
+  return found !== undefined && opencodeOwner(found)
+})
+
+// A contender runs this same opencode build, so its command line names opencode: the binary of an install, or the
+// checkout a source run is started from. A renamed build counts as foreign and moves the port once, which is
+// cheaper than waiting out the bind deadline on every start.
+function opencodeOwner(owner: PortOwner.Owner) {
+  return owner.command.includes("opencode")
+}
 
 function serviceURL(hostname: string, port: number) {
   return `http://${hostname.includes(":") ? `[${hostname}]` : hostname}:${port}`
