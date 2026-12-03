@@ -1,27 +1,36 @@
-import { createMemoryHistory, MemoryRouter, Route } from "@solidjs/router"
-import { createEffect, createMemo, createSignal, For, Show, type JSX } from "solid-js"
+import type { SessionInfo } from "@opencode/client/promise"
+import { createMemoryHistory, MemoryRouter, Route, useNavigate } from "@solidjs/router"
+import { createEffect, createMemo, createSignal, For, onMount, Show, type JSX } from "solid-js"
 import { createStore, type SetStoreFunction } from "solid-js/store"
 import { useDialog } from "@opencode/ui/context/dialog"
-import { Icon } from "@opencode/ui/icon"
-import { Keybind } from "@opencode/ui/keybind"
-import { DialogLabRuntime, LAB_PROJECTS, LAB_SERVER } from "@/lab/dialog-runtime"
-import { useLanguage } from "@/runtime/i18n/language"
+import {
+  createLabFetch,
+  createMemoryStorage,
+  DialogLabRuntime,
+  LAB_DIRECTORY,
+  LAB_PROJECTS,
+  LAB_SERVER,
+} from "@/lab/dialog-runtime"
+import type { Platform } from "@/runtime/platform/platform"
 import { ServerConnection } from "@/runtime/server/registry"
+import { useSettings } from "@/settings/model"
+import { useSettingsCommand } from "@/settings/command"
+import { SettingsSurfaceProvider } from "@/settings/surface"
+import { useLayout } from "@/shell/state/layout"
+import { macTrafficLightsTopClearance, macVerticalTrafficLights, SidebarToggle } from "@/shell/sidebar-toggle"
+import { tabHref, useTabs, type Tab } from "@/shell/tabs/tabs"
+import { PinsProvider } from "@/shell/titlebar/pinned-area"
+import { createRouteTabSync } from "@/shell/titlebar/route-sync"
+import { SidebarAction, useSidebarHomeLabel } from "@/shell/titlebar/sidebar-action"
 import { useCommand } from "@/shell/commands/command"
-import { NavigationFilterMenu } from "./filter-menu"
-import { assignGroup, createGroup, recolorGroup, renameGroup, ungroup } from "./groups"
-import { hide } from "./hide"
+import { useLanguage } from "@/runtime/i18n/language"
+import { createNavigationGroups } from "./groups"
 import { NavigationLayoutDialog } from "./layout-editor"
-import { NavigationList } from "./list"
 import {
   DEFAULT_NAVIGATION,
   DEFAULT_ROW_LAYOUT,
-  draftKey,
-  EMPTY_FILTERS,
-  EMPTY_NAVIGATION_GROUPS,
   FORM_ITEMS,
   GROUP_BYS,
-  GROUP_COLORS,
   ITEM_FORMS,
   LANES,
   navigationKey,
@@ -30,126 +39,306 @@ import {
   ROW_ITEMS,
   SHOW_COUNTS,
   type GroupBy,
-  type HiddenUntilReply,
-  type NavDraft,
-  type NavigationFilters,
   type NavigationGroups,
-  type NavigationKey,
   type NavigationSettings,
-  type NavProject,
-  type NavServer,
-  type NavSession,
   type RowDetails,
-  type RowKey,
   type RowLayout,
   type Status,
 } from "./model"
-import { NavigationRowActionButtons, toggleRowAction } from "./row-actions"
+import { toggleRowAction } from "./row-actions"
 import { laneOf, moveItem, sameLayout, setForm } from "./row-layout"
-import { moreStep, navigationView } from "./view"
+import { createNavigationGroupsPrune, createNavigationWindow, NavigationAnnouncer, NavigationSessions } from "./sidebar"
 
 /*
- * A workbench for the New navigation sidebar. Every setting and the spacing and type of the list are knobs; the
- * previews render the production list over fixture sessions, side by side. Knobs left at their default add no CSS, so
- * an untouched preview is the shipped sidebar. "Copy for agent" writes what changed, with where each value lives.
+ * A workbench for the New navigation sidebar. Each preview is its own app runtime (settings, tabs, pins, groups and
+ * servers) rendering the production sidebar: the shell's sidebar markup, its header and actions, and
+ * `NavigationSessions` over the real source, Inbox index and view. Only the servers are fixtures, answered by a
+ * mocked fetch. Knobs left at their default add no CSS, so an untouched preview is the shipped sidebar.
+ * "Copy for agent" writes what changed, with where each value lives.
  */
 
-const STORAGE = "opencode.lab.navigation-playground.v1"
+const STORAGE = "opencode.lab.navigation-playground.v2"
 
 const SCOPE = '[data-slot="navigation-playground-pane"]'
 
-const now = Date.UTC(2026, 10, 3, 12)
+const started = Date.now()
 
 const minute = 60_000
 
 const local = ServerConnection.key(LAB_SERVER)
 
-const build = ServerConnection.Key.make("lab-build")
-
-const projects = Object.fromEntries(LAB_PROJECTS.map((project) => [project.id, project]))
-
-const navProjects: NavProject[] = [local, build].flatMap((server) =>
-  LAB_PROJECTS.map((project) => ({ server, id: project.id, name: project.name })),
-)
-
-function session(
-  id: string,
-  title: string,
-  project: string | undefined,
-  status: Status,
-  ago: number,
-  extra: Partial<NavSession> = {},
-): NavSession {
-  const server = extra.server ?? local
-
-  return {
-    key: navigationKey(server, `ses_${id}`),
-    id: `ses_${id}`,
-    server,
-    title,
-    projectID: project,
-    directory: (project && projects[project]?.worktree) || "/Users/alex",
-    worktree: undefined,
-    branch: "dev",
-    parentID: undefined,
-    created: now - ago * minute - 60 * minute,
-    activity: now - ago * minute,
-    archived: false,
-    status,
-    requestSince: status === "approval" || status === "question" ? now - ago * minute : undefined,
-    runSince: status === "working" ? now - ago * minute : undefined,
-    muted: false,
-    ...extra,
-  }
+const BUILD_SERVER: ServerConnection.Http = {
+  type: "http",
+  displayName: "Build server",
+  http: { url: "http://build.lab:4096" },
 }
 
-const fixtureSessions = (): NavSession[] => [
-  session("restore", "Restore workspace tabs", "prj_opencode", "idle", 5),
-  session("approval", "Fix the flaky sidebar e2e test", "prj_opencode", "approval", 2),
-  session("landing", "Landing page spacing", "prj_website", "working", 1, { branch: "landing-spacing" }),
-  session("explore", "Explore sidebar CSS", "prj_website", "working", 1, { parentID: "ses_landing" }),
-  session("tests", "Run the unit tests", "prj_website", "approval", 3, { parentID: "ses_landing" }),
-  session(
-    "sync",
-    "Investigate synchronization across distributed sessions and remote worktrees",
-    "prj_opencode",
-    "question",
-    8,
-    { server: build, worktree: "/Users/alex/work/opencode-sync", branch: "sync-worktrees" },
-  ),
-  session("guide", "Review the keyboard navigation guide", "prj_docs", "unread", 20, { branch: undefined }),
-  session("redirects", "Audit redirects", "prj_website", "failed", 180),
-  session("release", "Draft the 1.4 release notes", "prj_docs", "idle", 240, { server: build }),
-  session("search", "Search index refresh", "prj_docs", "idle", 1500, { muted: true }),
-  session("icons", "Project icons", "prj_opencode", "idle", 2900),
-  session("examples", "Update examples", "prj_docs", "idle", 4400, { server: build }),
-  session("footer", "Footer links", "prj_website", "idle", 6000),
-  session("scratch", "Scratch notes", undefined, "idle", 7000),
-  session("theme", "Dark theme contrast", "prj_website", "idle", 8000),
-  session("perf", "Profile startup", "prj_opencode", "idle", 9000, { server: build }),
-  session("readme", "Tidy the README", "prj_docs", "idle", 12_000),
-  session("migrate", "Migrate the settings store", "prj_opencode", "idle", 20_000, { archived: true }),
-  session("logo", "Logo variants", "prj_website", "idle", 30_000, { archived: true }),
+const WORKTREE = LAB_PROJECTS[0].sandboxes[0]
+
+/** Branches by directory, as `/api/vcs` reports them. */
+const BRANCHES = new Map([
+  [LAB_DIRECTORY, "dev"],
+  [WORKTREE, "sync-worktrees"],
+  ["/Users/alex/work/website", "landing-spacing"],
+  ["/Users/alex/work/docs", "main"],
+])
+
+type Fixture = {
+  id: string
+  title: string
+  project: string | undefined
+  status: Status
+  /** Minutes since the last activity. */
+  ago: number
+  build?: boolean
+  parent?: string
+  archived?: boolean
+  muted?: boolean
+  directory?: string
+}
+
+const FIXTURES: Fixture[] = [
+  { id: "restore", title: "Restore workspace tabs", project: "prj_opencode", status: "idle", ago: 5 },
+  { id: "approval", title: "Fix the flaky sidebar e2e test", project: "prj_opencode", status: "approval", ago: 2 },
+  { id: "landing", title: "Landing page spacing", project: "prj_website", status: "working", ago: 1 },
+  { id: "explore", title: "Explore sidebar CSS", project: "prj_website", status: "working", ago: 1, parent: "landing" },
+  { id: "tests", title: "Run the unit tests", project: "prj_website", status: "approval", ago: 3, parent: "landing" },
+  {
+    id: "sync",
+    title: "Investigate synchronization across distributed sessions and remote worktrees",
+    project: "prj_opencode",
+    status: "question",
+    ago: 8,
+    build: true,
+    directory: WORKTREE,
+  },
+  { id: "guide", title: "Review the keyboard navigation guide", project: "prj_docs", status: "unread", ago: 20 },
+  { id: "redirects", title: "Audit redirects", project: "prj_website", status: "failed", ago: 180 },
+  { id: "release", title: "Draft the 1.4 release notes", project: "prj_docs", status: "idle", ago: 240, build: true },
+  { id: "search", title: "Search index refresh", project: "prj_docs", status: "unread", ago: 1500, muted: true },
+  { id: "icons", title: "Project icons", project: "prj_opencode", status: "idle", ago: 2900 },
+  { id: "examples", title: "Update examples", project: "prj_docs", status: "idle", ago: 4400, build: true },
+  { id: "footer", title: "Footer links", project: "prj_website", status: "idle", ago: 6000 },
+  { id: "theme", title: "Dark theme contrast", project: "prj_website", status: "idle", ago: 8000 },
+  { id: "perf", title: "Profile startup", project: "prj_opencode", status: "idle", ago: 9000, build: true },
+  { id: "readme", title: "Tidy the README", project: "prj_docs", status: "idle", ago: 12_000 },
+  {
+    id: "migrate",
+    title: "Migrate the settings store",
+    project: "prj_opencode",
+    status: "idle",
+    ago: 20_000,
+    archived: true,
+  },
+  { id: "logo", title: "Logo variants", project: "prj_website", status: "idle", ago: 30_000, archived: true },
 ]
 
-const fixtureGroups = (sessions: NavSession[]): NavigationGroups => {
-  const key = (id: string) => sessions.find((item) => item.id === `ses_${id}`)?.key ?? ""
+/** The session each preview opens on. */
+const SELECTED: Tab = { type: "session", server: local, sessionId: "ses_guide" }
+
+const RUNNING: Status[] = ["working", "approval", "question"]
+
+function sessionInfo(fixture: Fixture): SessionInfo {
+  const at = started - fixture.ago * minute
+
+  const running = RUNNING.includes(fixture.status)
 
   return {
-    groups: [{ id: "launch", name: "Checkout launch", color: "blue" }],
-    membership: { [key("approval")]: "launch", [key("landing")]: "launch" },
-    order: [],
+    id: `ses_${fixture.id}`,
+    title: fixture.title,
+    projectID: fixture.project ?? "global",
+    parentID: fixture.parent && `ses_${fixture.parent}`,
+    location: {
+      directory:
+        fixture.directory ?? LAB_PROJECTS.find((project) => project.id === fixture.project)?.worktree ?? "/Users/alex",
+    },
+    outcome: fixture.status === "failed" ? "failed" : undefined,
+    time: {
+      created: at - 60 * minute,
+      updated: at,
+      busy: running ? at : undefined,
+      idle: running ? undefined : at,
+      viewed: fixture.status === "idle" ? at : undefined,
+      archived: fixture.archived ? at : undefined,
+    },
+    cost: 0,
+    tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
   }
 }
 
-const draft: NavDraft = {
-  key: draftKey("lab-draft"),
-  draftID: "lab-draft",
-  server: local,
-  projectID: "prj_opencode",
-  directory: projects.prj_opencode.worktree,
-  preview: "Plan the navigation migration",
-  updated: now,
+/** The two servers' sessions, requests and branches, over the Lab's other fixtures. */
+function playgroundFetch(fixtures: Fixture[]): typeof fetch {
+  const fallback = createLabFetch()
+
+  const records = fixtures.map((fixture) => ({ fixture, info: sessionInfo(fixture) }))
+
+  const encoder = new TextEncoder()
+
+  // Each server's open event streams, which hear what its sessions' writes would broadcast.
+  const streams = new Map<boolean, Set<ReadableStreamDefaultController<Uint8Array>>>([
+    [false, new Set()],
+    [true, new Set()],
+  ])
+
+  let sequence = 0
+
+  const emit = (onBuild: boolean, type: string, info: SessionInfo, data: { title?: string } = {}) => {
+    sequence += 1
+
+    const event = {
+      id: `evt_playground_${sequence}`,
+      created: Date.now(),
+      type,
+      durable: { aggregateID: info.id, seq: sequence, version: 1 },
+      location: info.location,
+      data: { sessionID: info.id, ...data },
+    }
+
+    streams
+      .get(onBuild)
+      ?.forEach((controller) => controller.enqueue(encoder.encode(`data: ${JSON.stringify(event)}\n\n`)))
+  }
+
+  const handler = async (input: RequestInfo | URL, init?: RequestInit) => {
+    const request = new Request(input, init)
+
+    const url = new URL(request.url)
+
+    const onBuild = url.origin === new URL(BUILD_SERVER.http.url).origin
+
+    const mine = records.filter((record) => !!record.fixture.build === onBuild)
+
+    if (url.pathname === "/api/event") {
+      const open = streams.get(onBuild)
+
+      const stream = new ReadableStream<Uint8Array>({
+        start(controller) {
+          open?.add(controller)
+          controller.enqueue(
+            encoder.encode(
+              `data: ${JSON.stringify({ id: "evt_playground_0", type: "server.connected", data: {} })}\n\n`,
+            ),
+          )
+          request.signal.addEventListener(
+            "abort",
+            () => {
+              open?.delete(controller)
+              controller.error(request.signal.reason)
+            },
+            { once: true },
+          )
+        },
+      })
+
+      return new Response(stream, { headers: { "cache-control": "no-cache", "content-type": "text/event-stream" } })
+    }
+
+    if (url.pathname === "/api/session") {
+      const parent = url.searchParams.get("parentID")
+
+      const archived = url.searchParams.get("archived") === "true"
+
+      const data = mine.flatMap((record) => {
+        const info = record.info
+
+        if (parent && parent !== "null") return info.parentID === parent ? [info] : []
+
+        return !info.parentID && (info.time.archived !== undefined) === archived ? [info] : []
+      })
+
+      return Response.json({ data, cursor: {} })
+    }
+
+    if (url.pathname === "/api/session/active")
+      return Response.json({
+        data: Object.fromEntries(
+          mine.flatMap((record) =>
+            RUNNING.includes(record.fixture.status) ? [[record.info.id, { type: "running" }]] : [],
+          ),
+        ),
+      })
+
+    if (url.pathname === "/api/vcs") {
+      const directory = url.searchParams.get("location[directory]") ?? LAB_DIRECTORY
+
+      return Response.json({
+        location: { directory },
+        data: { branch: { current: BRANCHES.get(directory) ?? "dev", default: "dev" } },
+      })
+    }
+
+    const match = /^\/api\/session\/(ses_[^/]+)(?:\/(\w+))?$/.exec(url.pathname)
+
+    if (!match) return fallback(input, init)
+
+    const record = mine.find((item) => item.info.id === match[1])
+
+    if (!record) return new Response(null, { status: 404 })
+
+    if (match[2] === "permission")
+      return Response.json({
+        data:
+          record.fixture.status === "approval"
+            ? [
+                {
+                  id: `per_${record.fixture.id}`,
+                  sessionID: record.info.id,
+                  action: "bash",
+                  resources: ["rm -rf dist"],
+                },
+              ]
+            : [],
+      })
+
+    if (match[2] === "form")
+      return Response.json({
+        data:
+          record.fixture.status === "question"
+            ? [
+                {
+                  id: `frm_${record.fixture.id}`,
+                  sessionID: record.info.id,
+                  title: "Which port should the dev server use?",
+                  metadata: { kind: "question" },
+                  fields: [{ key: "port", type: "string" }],
+                },
+              ]
+            : [],
+      })
+
+    if (match[2] === "message") return Response.json({ data: [], cursor: {} })
+
+    if (match[2] === "view") record.info.time.viewed = record.info.time.idle
+
+    if (request.method === "DELETE") {
+      records.splice(records.indexOf(record), 1)
+      emit(onBuild, "session.deleted", record.info)
+
+      return new Response(null, { status: 204 })
+    }
+
+    if (request.method === "PATCH") {
+      const body: { title?: string; archived?: boolean } = await request.json()
+
+      if (body.title !== undefined) {
+        record.info.title = body.title
+        emit(onBuild, "session.renamed", record.info, { title: body.title })
+      }
+
+      if (body.archived !== undefined) {
+        record.info.time.archived = body.archived ? Date.now() : undefined
+        emit(onBuild, body.archived ? "session.archived" : "session.unarchived", record.info)
+      }
+
+      return new Response(null, { status: 204 })
+    }
+
+    if (request.method !== "GET") return new Response(null, { status: 204 })
+
+    return Response.json({ data: match[2] ? [] : record.info })
+  }
+
+  return Object.assign(handler, { preconnect: fallback.preconnect })
 }
 
 type Knob = {
@@ -189,8 +378,8 @@ const KNOBS: Knob[] = [
     label: "Padding top",
     value: 8,
     max: 32,
-    source: "sidebar panel `pt-2`",
-    selectors: ['[data-slot="vertical-tabs-sidebar"]'],
+    source: "shell.tsx `vertical-tabs-mount` `pt-[var(--shell-top-inset,8px)]`",
+    selectors: ['[data-slot="vertical-tabs-mount"]'],
     declare: (v) => ({ "padding-block-start": v }),
   },
   {
@@ -199,9 +388,9 @@ const KNOBS: Knob[] = [
     label: "Padding start",
     value: 11,
     max: 32,
-    source: "sidebar panel `ps-[11px]` and `--sidebar-inset-start`",
-    selectors: ['[data-slot="vertical-tabs-sidebar"]'],
-    declare: (v) => ({ "padding-inline-start": v, "--sidebar-inset-start": v }),
+    source: "shell.tsx `--sidebar-inset-start: 11px`",
+    selectors: ["&"],
+    declare: (v) => ({ "--sidebar-inset-start": v }),
   },
   {
     id: "sidebarEnd",
@@ -209,9 +398,9 @@ const KNOBS: Knob[] = [
     label: "Padding end",
     value: 3,
     max: 32,
-    source: "sidebar panel `pe-[3px]` and `--sidebar-inset-end`",
-    selectors: ['[data-slot="vertical-tabs-sidebar"]'],
-    declare: (v) => ({ "padding-inline-end": v, "--sidebar-inset-end": v }),
+    source: "shell.tsx `--sidebar-inset-end: 3px`",
+    selectors: ["&"],
+    declare: (v) => ({ "--sidebar-inset-end": v }),
   },
   {
     id: "sidebarBottom",
@@ -219,8 +408,28 @@ const KNOBS: Knob[] = [
     label: "Padding bottom",
     value: 10,
     max: 32,
-    source: "sidebar panel `pb-[10px]`",
-    selectors: ['[data-slot="vertical-tabs-sidebar"]'],
+    source: "shell.tsx `vertical-tabs-mount` `padding-bottom: max(10px, safe area)`",
+    selectors: ['[data-slot="vertical-tabs-mount"]'],
+    declare: (v) => ({ "padding-bottom": v }),
+  },
+  {
+    id: "headerTop",
+    group: "Sidebar",
+    label: "Header padding top (web)",
+    value: 10,
+    max: 32,
+    source: "titlebar.tsx `sidebar-header` `pt-2.5` (macOS windows use `h-12 items-center`)",
+    selectors: ['[data-slot="sidebar-header"][data-has-action]'],
+    declare: (v) => ({ "padding-block-start": v }),
+  },
+  {
+    id: "headerBottom",
+    group: "Sidebar",
+    label: "Header padding bottom (web)",
+    value: 3,
+    max: 32,
+    source: "titlebar.tsx `sidebar-header` `pb-[3px]`",
+    selectors: ['[data-slot="sidebar-header"][data-has-action]'],
     declare: (v) => ({ "padding-block-end": v }),
   },
   {
@@ -230,7 +439,7 @@ const KNOBS: Knob[] = [
     value: 28,
     min: 20,
     max: 40,
-    source: "list.tsx `ListAction` and titlebar.tsx `SidebarAction` `h-7`",
+    source: "list.tsx `ListAction` and sidebar-action.tsx `SidebarAction` `h-7`",
     selectors: ['[data-component="navigation-list"] [data-titlebar-tab-action]'],
     declare: (v) => ({ height: v }),
   },
@@ -241,7 +450,7 @@ const KNOBS: Knob[] = [
     value: 13,
     min: 10,
     max: 16,
-    source: "list.tsx `ListAction` and titlebar.tsx `SidebarAction` `text-[13px]`",
+    source: "list.tsx `ListAction` and sidebar-action.tsx `SidebarAction` `text-[13px]`",
     selectors: ['[data-component="navigation-list"] [data-titlebar-tab-action]'],
     declare: (v) => ({ "font-size": v }),
   },
@@ -251,7 +460,7 @@ const KNOBS: Knob[] = [
     label: "Color",
     value: "faint",
     options: COLORS,
-    source: "list.tsx `ListAction` and titlebar.tsx `SidebarAction` `text-v2-text-text-faint`",
+    source: "list.tsx `ListAction` and sidebar-action.tsx `SidebarAction` `text-v2-text-text-faint`",
     selectors: ['[data-component="navigation-list"] [data-titlebar-tab-action]:not(:hover)'],
     declare: (v) => ({ color: color(v) }),
   },
@@ -570,6 +779,12 @@ const COMPARES = {
 
 type Compare = keyof typeof COMPARES
 
+const HEADERS = { web: "Web or full screen", mac: "macOS window (traffic lights)" } as const
+
+type Header = keyof typeof HEADERS
+
+const HEADER_KEYS: Header[] = ["web", "mac"]
+
 const COMPARE_KEYS: Compare[] = ["single", "details", "groupBy", "grid"]
 
 const GROUP_BY_LABELS: Record<GroupBy, string> = {
@@ -617,7 +832,9 @@ type Saved = {
   compare: Compare
   width: number
   height: number
+  header: Header
   hints: boolean
+  branches: boolean
   servers: boolean
   drafts: boolean
   pins: boolean
@@ -639,9 +856,11 @@ const defaultSettings = (): ListSettings => ({
 
 const defaults = (): Saved => ({
   compare: "details",
-  width: 280,
-  height: 720,
+  width: 240,
+  height: 760,
+  header: "web",
   hints: false,
+  branches: false,
   servers: true,
   drafts: true,
   pins: true,
@@ -678,7 +897,7 @@ function knobCss(knobs: Saved["knobs"], important: boolean) {
         .map(([property, value]) => `  ${property}: ${value}${important ? " !important" : ""};`)
         .join("\n")
 
-      return `${knob.selectors.map((selector) => `${SCOPE} ${selector}`).join(",\n")} {\n${body}\n}`
+      return `${knob.selectors.map((selector) => (selector === "&" ? SCOPE : `${SCOPE} ${selector}`)).join(",\n")} {\n${body}\n}`
     })
     .join("\n\n")
 }
@@ -735,54 +954,9 @@ function report(saved: Saved) {
 }
 
 function NavigationPlaygroundLab() {
-  const history = createMemoryHistory()
-
-  return (
-    <MemoryRouter history={history}>
-      <Route
-        path="*all"
-        component={() => (
-          <DialogLabRuntime>
-            <Workbench />
-          </DialogLabRuntime>
-        )}
-      />
-    </MemoryRouter>
-  )
-}
-
-type World = {
-  sessions: NavSession[]
-  pins: NavigationKey[]
-  groups: NavigationGroups
-  hidden: HiddenUntilReply
-  filters: NavigationFilters
-  selected: RowKey | undefined
-  collapsed: Record<string, boolean>
-  expanded: Record<string, number>
-  log: string
-}
-
-function createWorld(): World {
-  const sessions = fixtureSessions()
-
-  return {
-    sessions,
-    pins: [sessions[0].key],
-    groups: fixtureGroups(sessions),
-    hidden: {},
-    filters: EMPTY_FILTERS,
-    selected: sessions.find((item) => item.id === "ses_guide")?.key,
-    collapsed: {},
-    expanded: {},
-    log: "",
-  }
-}
-
-function Workbench() {
   const [saved, setSaved] = createStore<Saved>(load())
 
-  const [world, setWorld] = createStore<World>(createWorld())
+  const [seed, setSeed] = createSignal(0)
 
   const [copied, setCopied] = createSignal(false)
 
@@ -798,6 +972,15 @@ function Workbench() {
     setTimeout(() => setCopied(false), 1500)
   }
 
+  // What each preview's runtime is seeded with; changing it starts the previews over.
+  const world = createMemo(() => ({
+    seed: seed(),
+    servers: saved.servers,
+    drafts: saved.drafts,
+    pins: saved.pins,
+    groups: saved.groups,
+  }))
+
   const panes = createMemo(() => {
     const groupBys: GroupBy[] =
       saved.compare === "groupBy" || saved.compare === "grid" ? [...GROUP_BYS] : [saved.settings.groupBy]
@@ -807,6 +990,7 @@ function Workbench() {
 
     return groupBys.flatMap((groupBy) =>
       details.map((rowDetails) => ({
+        id: `${groupBy}-${rowDetails}`,
         groupBy,
         rowDetails,
         label: [
@@ -837,15 +1021,23 @@ function Workbench() {
             min={136}
             max={480}
             step={4}
+            shipped={240}
             onChange={(value) => setSaved("width", value)}
           />
           <NumberControl
-            label="Sidebar height"
+            label="Window height"
             value={saved.height}
             min={240}
             max={1200}
             step={20}
             onChange={(value) => setSaved("height", value)}
+          />
+          <SelectControl
+            label="Header"
+            value={saved.header}
+            options={HEADER_KEYS}
+            labels={HEADERS}
+            onChange={(value) => setSaved("header", value)}
           />
           <ToggleControl label="Hold ⌘ (shortcut numbers)" value={saved.hints} onChange={(v) => setSaved("hints", v)} />
         </Group>
@@ -854,8 +1046,13 @@ function Workbench() {
           <ToggleControl label="Draft" value={saved.drafts} onChange={(v) => setSaved("drafts", v)} />
           <ToggleControl label="Pinned session" value={saved.pins} onChange={(v) => setSaved("pins", v)} />
           <ToggleControl label="A group you made" value={saved.groups} onChange={(v) => setSaved("groups", v)} />
-          <button type="button" class={LINK} onClick={() => setWorld(createWorld())}>
-            Reset sessions, pins and groups
+          <ToggleControl
+            label="Branches loaded (after opening a session there)"
+            value={saved.branches}
+            onChange={(v) => setSaved("branches", v)}
+          />
+          <button type="button" class={LINK} onClick={() => setSeed((value) => value + 1)}>
+            Start the previews over
           </button>
         </Group>
         <SettingsControls settings={saved.settings} compare={saved.compare} setSaved={setSaved} />
@@ -916,11 +1113,6 @@ function Workbench() {
           <button type="button" class={BUTTON} onClick={() => setSaved(defaults())}>
             Reset everything
           </button>
-          <Show when={world.log}>
-            <span aria-live="polite" class="ms-auto text-v2-text-text-faint">
-              {world.log}
-            </span>
-          </Show>
         </div>
         <Show when={text()}>
           <details class="shrink-0 border-b border-v2-border-border-muted px-6 py-3">
@@ -930,20 +1122,258 @@ function Workbench() {
             </pre>
           </details>
         </Show>
-        <div class="flex flex-wrap items-start gap-6 p-6">
-          <For each={panes()}>
-            {(pane) => (
-              <Pane
-                label={pane.label}
-                saved={saved}
-                settings={{ ...saved.settings, groupBy: pane.groupBy, rowDetails: pane.rowDetails }}
-                world={world}
-                setWorld={setWorld}
-              />
-            )}
-          </For>
-        </div>
+        <Show when={world()} keyed>
+          {(seeded) => (
+            <div class="flex flex-wrap items-start gap-6 p-6">
+              <For each={panes()}>
+                {(pane) => (
+                  <Pane
+                    id={pane.id}
+                    label={pane.label}
+                    saved={saved}
+                    world={seeded}
+                    settings={{ ...saved.settings, groupBy: pane.groupBy, rowDetails: pane.rowDetails }}
+                  />
+                )}
+              </For>
+            </div>
+          )}
+        </Show>
       </main>
+    </div>
+  )
+}
+
+type World = { seed: number; servers: boolean; drafts: boolean; pins: boolean; groups: boolean }
+
+/** One preview: its own window, as the app would open it, seeded from `world`. */
+function Pane(props: { id: string; label: string; saved: Saved; world: World; settings: ListSettings }) {
+  const fixtures = FIXTURES.filter((fixture) => props.world.servers || !fixture.build)
+
+  const key = (id: string) => navigationKey(local, `ses_${id}`)
+
+  const windowID = `navigation-playground-${props.id}`
+
+  const storage = createMemoryStorage()
+
+  const groups: NavigationGroups = {
+    groups: [{ id: "launch", name: "Checkout launch", color: "blue" }],
+    membership: { [key("approval")]: "launch", [key("landing")]: "launch" },
+    order: [],
+  }
+
+  storage().setItem("settings.v3", JSON.stringify({ navigation: navigationSettings(props.settings) }))
+  storage(`opencode.window.${windowID}.dat`).setItem("tabs", JSON.stringify([SELECTED]))
+  storage("opencode.global.dat").setItem(
+    "navigation.pins",
+    JSON.stringify({
+      items: props.world.pins ? [{ type: "session", server: local, sessionId: "ses_restore" }] : [],
+      collapsed: {},
+    }),
+  )
+  storage("opencode.global.dat").setItem(
+    "navigation.groups",
+    JSON.stringify(props.world.groups ? groups : { groups: [], membership: {}, order: [] }),
+  )
+  storage("opencode.global.dat").setItem(
+    "session.preferences",
+    JSON.stringify({
+      hidden: [],
+      muted: fixtures.flatMap((fixture) => (fixture.muted ? [key(fixture.id)] : [])),
+      hiddenUntilReply: {},
+    }),
+  )
+
+  const platform: Platform = {
+    platform: "desktop",
+    windowID,
+    openDirectoryPickerDialog: async () => null,
+    openExternal() {},
+    notify: async () => {},
+    restart: async () => {},
+    storage,
+    fetch: playgroundFetch(fixtures),
+  }
+
+  const history = createMemoryHistory()
+
+  history.set({ value: tabHref(SELECTED), replace: true, scroll: false })
+
+  return (
+    <section class="flex shrink-0 flex-col gap-2">
+      <span class="text-[12px] font-medium text-v2-text-text-base">{props.label}</span>
+      <MemoryRouter history={history}>
+        <Route
+          path="*all"
+          component={() => (
+            <DialogLabRuntime
+              platform={platform}
+              servers={props.world.servers ? [LAB_SERVER, BUILD_SERVER] : [LAB_SERVER]}
+            >
+              <SettingsSurfaceProvider>
+                <PaneWindow saved={props.saved} world={props.world} settings={props.settings} />
+              </SettingsSurfaceProvider>
+            </DialogLabRuntime>
+          )}
+        />
+      </MemoryRouter>
+    </section>
+  )
+}
+
+const navigationSettings = (settings: ListSettings): NavigationSettings => ({
+  ...DEFAULT_NAVIGATION,
+  enabled: true,
+  seeded: true,
+  mode: "sessions",
+  ...settings,
+})
+
+function PaneWindow(props: { saved: Saved; world: World; settings: ListSettings }) {
+  const route = createRouteTabSync()
+
+  const settings = useSettings()
+
+  createEffect(() => settings.navigation.set(navigationSettings(props.settings)))
+
+  return (
+    <PinsProvider currentTab={route.currentTab}>
+      <PaneSidebar saved={props.saved} world={props.world} currentTab={route.currentTab()} />
+    </PinsProvider>
+  )
+}
+
+/** The shell's sidebar markup (`shell.tsx` and `titlebar.tsx`) around `NavigationSessions`, in Sessions mode. */
+function PaneSidebar(props: { saved: Saved; world: World; currentTab: Tab | undefined }) {
+  const tabs = useTabs()
+
+  const layout = useLayout()
+
+  const command = useCommand()
+
+  const language = useLanguage()
+
+  const homeLabel = useSidebarHomeLabel()
+
+  const showSettings = useSettingsCommand()
+
+  const groups = createNavigationGroups()
+  createNavigationGroupsPrune(groups)
+
+  const navigation = createNavigationWindow()
+
+  const navigate = useNavigate()
+
+  const mac = () => props.saved.header === "mac"
+
+  // A draft with text, as one left behind. Opening it moves the route, so the selected session comes back after.
+  onMount(() => {
+    if (!props.world.drafts) return
+
+    void tabs
+      .newDraft({ server: local, directory: LAB_DIRECTORY }, "Plan the navigation migration")
+      .then(() => navigate(tabHref(SELECTED)))
+  })
+
+  createEffect(() => {
+    if (props.saved.branches) navigation.source.inbox.loadBranches(navigation.source.inbox.entries())
+  })
+
+  return (
+    <div
+      data-slot="navigation-playground-pane"
+      data-shortcut-hints={props.saved.hints ? "" : undefined}
+      class="relative flex bg-v2-background-bg-deep select-none"
+      style={{
+        height: `${props.saved.height}px`,
+        "--shell-inline-inset": "8px",
+        "--sidebar-inset-start": "11px",
+        "--sidebar-inset-end": "3px",
+      }}
+    >
+      <aside
+        data-slot="vertical-tabs-sidebar"
+        data-state="open"
+        class="relative z-10 h-full min-h-0 shrink-0"
+        style={{ width: `${props.saved.width}px`, "--sidebar-peek-width": `${props.saved.width}px` }}
+      >
+        <div
+          data-slot="vertical-tabs-panel"
+          class="absolute inset-0 overflow-clip [contain:layout_style_paint] [overflow-clip-margin:var(--sidebar-divider-bleed,0px)]"
+        >
+          <div
+            data-slot="vertical-tabs-mount"
+            class="absolute inset-y-0 end-0 contain-strict [overflow-clip-margin:var(--sidebar-divider-bleed,0px)] flex min-h-0 flex-col bg-v2-background-bg-deep ps-[var(--sidebar-inset-start)] pe-[var(--sidebar-inset-end)] pb-[var(--shell-bottom-inset,8px)] pt-[var(--shell-top-inset,8px)]"
+            style={{
+              width: "var(--sidebar-peek-width)",
+              "padding-bottom": "max(10px, var(--safe-area-inset-bottom, env(safe-area-inset-bottom, 0px)))",
+            }}
+          >
+            <div class="flex size-full min-h-0 flex-col">
+              <div
+                data-slot="sidebar-header"
+                data-has-action={mac() ? undefined : ""}
+                class="flex w-full shrink-0 gap-2"
+                classList={{ "items-start pt-2.5 pb-[3px]": !mac(), "mb-0.5 h-12 items-center": mac() }}
+                style={{ "min-height": mac() ? `${macTrafficLightsTopClearance}px` : undefined }}
+              >
+                <Show when={mac()}>
+                  <div
+                    class="shrink-0"
+                    style={{ width: `calc(${macVerticalTrafficLights(1).width}px - var(--sidebar-inset-start))` }}
+                    aria-hidden="true"
+                  />
+                </Show>
+                <div class="flex-1" />
+                <SidebarToggle handoff="out" />
+              </div>
+              <div class="flex min-h-0 flex-1 flex-col gap-1">
+                <NavigationSessions
+                  navigation={navigation}
+                  groups={groups}
+                  onNewSession={() => void tabs.newDraft({ server: local, directory: LAB_DIRECTORY })}
+                  actions={
+                    <>
+                      <SidebarAction
+                        action="vertical-tabs-home"
+                        icon="sessions-stack"
+                        label={homeLabel()}
+                        keybind={command.keybindParts("home.toggle")}
+                        pressed={layout.route().type === "home"}
+                        onClick={() =>
+                          tabs.toggleHome({ home: layout.route().type === "home", current: props.currentTab })
+                        }
+                      />
+                      <SidebarAction
+                        action="vertical-tabs-automations"
+                        icon="clock"
+                        label={language.t("automations.title")}
+                        keybind={command.keybindParts("automations.open")}
+                        pressed={layout.route().type === "automations"}
+                        onClick={() =>
+                          tabs.toggleAutomations({
+                            automations: layout.route().type === "automations",
+                            current: props.currentTab,
+                          })
+                        }
+                      />
+                      <SidebarAction
+                        action="vertical-tabs-settings"
+                        icon="settings-gear"
+                        label={language.t("sidebar.settings")}
+                        keybind={command.keybindParts("settings.open")}
+                        current={layout.route().type === "settings"}
+                        onClick={showSettings}
+                      />
+                    </>
+                  }
+                />
+              </div>
+            </div>
+          </div>
+        </div>
+      </aside>
+      <NavigationAnnouncer navigation={navigation} />
     </div>
   )
 }
@@ -1040,184 +1470,6 @@ function SettingsControls(props: { settings: ListSettings; compare: Compare; set
         Open the layout editor…
       </button>
     </Group>
-  )
-}
-
-function Pane(props: {
-  label: string
-  saved: Saved
-  settings: ListSettings
-  world: World
-  setWorld: SetStoreFunction<World>
-}) {
-  const language = useLanguage()
-
-  const command = useCommand()
-
-  const settings = (): NavigationSettings => ({ ...DEFAULT_NAVIGATION, enabled: true, seeded: true, ...props.settings })
-
-  const servers = (): NavServer[] =>
-    props.saved.servers
-      ? [
-          { key: local, name: "This computer" },
-          { key: build, name: "Build server" },
-        ]
-      : [{ key: local, name: "This computer" }]
-
-  const sessions = () =>
-    props.saved.servers ? props.world.sessions : props.world.sessions.filter((item) => item.server === local)
-
-  const view = createMemo(() =>
-    navigationView(
-      {
-        sessions: sessions(),
-        drafts: props.saved.drafts ? [draft] : [],
-        pins: props.saved.pins ? props.world.pins : [],
-        groups: props.saved.groups ? props.world.groups : EMPTY_NAVIGATION_GROUPS,
-        selected: props.world.selected,
-        open: [],
-        now,
-        servers: servers(),
-        projects: navProjects.filter((project) => props.saved.servers || project.server === local),
-        view: { filters: props.world.filters, collapsed: props.world.collapsed, expanded: props.world.expanded },
-        hiddenUntilReply: props.world.hidden,
-      },
-      settings(),
-    ),
-  )
-
-  const log = (text: string) => props.setWorld("log", text)
-
-  const name = (key: RowKey) => props.world.sessions.find((item) => item.key === key)?.title ?? key
-
-  const update = (key: RowKey, change: Partial<NavSession>) =>
-    props.setWorld("sessions", (item: NavSession) => item.key === key, change)
-
-  const groups = () => (props.saved.groups ? props.world.groups : EMPTY_NAVIGATION_GROUPS)
-
-  const setGroups = (next: NavigationGroups) => {
-    props.setWorld("groups", next)
-    props.setWorld("log", "")
-  }
-
-  const action = (icon: string, label: string, keybind: string[] = []) => (
-    <button
-      type="button"
-      data-titlebar-tab-action
-      class="group flex h-7 w-full shrink-0 items-center gap-2 rounded-[6px] px-2 text-[13px] leading-[var(--line-height-compact)] text-v2-text-text-faint hover:text-v2-text-text-base"
-      aria-label={label}
-      onClick={() => log(label)}
-    >
-      <Icon name={icon} class="shrink-0" />
-      <span class="min-w-0 truncate">{label}</span>
-      <Show when={keybind.length > 0}>
-        <div class="ms-auto hidden shrink-0 group-hover:block" aria-hidden="true">
-          <Keybind keys={keybind} variant="neutral" dir="ltr" />
-        </div>
-      </Show>
-    </button>
-  )
-
-  return (
-    <section class="flex shrink-0 flex-col gap-2">
-      <span class="text-[12px] font-medium text-v2-text-text-base">{props.label}</span>
-      <div data-slot="navigation-playground-pane" data-shortcut-hints={props.saved.hints ? "" : undefined}>
-        <div
-          data-slot="vertical-tabs-sidebar"
-          class="flex min-h-0 flex-col overflow-hidden rounded-[6px] bg-v2-background-bg-deep pt-2 pb-[10px] ps-[11px] pe-[3px]"
-          style={{
-            width: `${props.saved.width}px`,
-            height: `${props.saved.height}px`,
-            "--sidebar-inset-start": "11px",
-            "--sidebar-inset-end": "3px",
-          }}
-        >
-          <NavigationList
-            view={view()}
-            settings={settings()}
-            now={now}
-            servers={servers()}
-            groups={groups().groups}
-            actions={
-              <>
-                {action("sessions-stack", language.t("navigation.allSessions"), command.keybindParts("home.toggle"))}
-                {action("clock", language.t("automations.title"))}
-                {action("settings-gear", language.t("sidebar.settings"))}
-              </>
-            }
-            filter={
-              <NavigationFilterMenu
-                filters={props.world.filters}
-                onFilters={(filters) => props.setWorld("filters", filters)}
-                projects={navProjects}
-                servers={servers()}
-              />
-            }
-            onOpen={(key) => {
-              props.setWorld("selected", key)
-
-              const item = props.world.sessions.find((entry) => entry.key === key)
-
-              if (item?.status === "unread") update(key, { status: "idle" })
-            }}
-            onToggleSection={(id) => props.setWorld("collapsed", id, (value: boolean | undefined) => !value)}
-            onShowMore={(id) =>
-              props.setWorld(
-                "expanded",
-                id,
-                (value: number | undefined) => (value ?? 0) + moreStep(props.settings.show),
-              )
-            }
-            onNewSession={() => log("New session")}
-            onClearFilters={() => props.setWorld("filters", EMPTY_FILTERS)}
-            onPin={(key, pinned) =>
-              props.setWorld("pins", (pins: NavigationKey[]) =>
-                pinned ? [...pins.filter((item) => item !== key), key] : pins.filter((item) => item !== key),
-              )
-            }
-            onAssignGroup={(key, group) => setGroups(assignGroup(groups(), key, group))}
-            onNewGroup={(key) =>
-              setGroups(
-                createGroup(
-                  groups(),
-                  {
-                    id: `group-${groups().groups.length + 1}`,
-                    name: "New group",
-                    color: GROUP_COLORS[groups().groups.length % GROUP_COLORS.length],
-                  },
-                  [key],
-                ),
-              )
-            }
-            onRename={(key, title) => update(key, { title })}
-            onDelete={(key) => {
-              log(`Deleted ${name(key)}`)
-              props.setWorld("sessions", (list: NavSession[]) => list.filter((item) => item.key !== key))
-            }}
-            onCloseDraft={() => log("Close draft (turn Draft off under Data)")}
-            onRenameGroup={(id, value) => setGroups(renameGroup(groups(), id, value))}
-            onRecolorGroup={(id, value) => setGroups(recolorGroup(groups(), id, value))}
-            onUngroup={(id) => setGroups(ungroup(groups(), id))}
-            rowActions={(row) => (
-              <NavigationRowActionButtons
-                row={row}
-                actions={
-                  row.pinned ? toggleRowAction(props.settings.rowActions, "pin", true) : props.settings.rowActions
-                }
-                onArchive={(key, archived) => update(key, { archived })}
-                onPin={(key, pinned) =>
-                  props.setWorld("pins", (pins: NavigationKey[]) =>
-                    pinned ? [...pins, key] : pins.filter((item) => item !== key),
-                  )
-                }
-                onMarkRead={(key, read) => update(key, { status: read ? "idle" : "unread" })}
-                onHide={(key) => props.setWorld("hidden", hide(props.world.hidden, key, row.session.activity))}
-              />
-            )}
-          />
-        </div>
-      </div>
-    </section>
   )
 }
 
