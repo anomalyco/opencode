@@ -184,7 +184,7 @@ describe("MCP reconnect", () => {
     }),
   )
 
-  it.effect("does not resurrect instructions superseded by skills", () =>
+  it.effect("retains instructions alongside skills after a drop", () =>
     Effect.gen(function* () {
       const denied = { value: false }
       const server = yield* serve({ era: "legacy", skills: true })
@@ -199,13 +199,14 @@ describe("MCP reconnect", () => {
       })
       yield* place.settled("fixture")
       yield* until("the skills listing", place.skills.list(), (skills) => skills.length > 0)
-      expect(yield* place.mcp.instructions()).toEqual([])
+      const instructions = yield* place.mcp.instructions()
+      expect(instructions.length).toBeGreaterThan(0)
 
       denied.value = true
       yield* server.restart()
       yield* echo(place).pipe(Effect.flip)
       expect((yield* place.status("fixture"))?.status).toBe("failed")
-      expect(yield* place.mcp.instructions()).toEqual([])
+      expect(yield* place.mcp.instructions()).toEqual(instructions)
     }),
   )
 
@@ -293,6 +294,44 @@ describe("MCP reconnect", () => {
 
       expect((yield* echo(place)).isError).toBe(false)
       expect(yield* place.status("fixture")).toEqual({ status: "connected" })
+    }),
+  )
+
+  it.effect("retries an in-flight call aborted when a concurrent call triggers session-expiry reconnect", () =>
+    Effect.gen(function* () {
+      const server = yield* serve({ era: "legacy" })
+      const place = yield* (yield* world).open({
+        servers: { fixture: remote(server.url) },
+        flags: "mcp_resilience",
+      })
+      yield* place.settled("fixture")
+      const [expiredSession] = server.seen.sessions
+      expect(expiredSession).toBeDefined()
+
+      yield* server.restart()
+      const bothArrived = Promise.withResolvers<void>()
+      const release = Promise.withResolvers<void>()
+      yield* Effect.addFinalizer(() => Effect.sync(() => release.resolve()))
+      let arrived = 0
+      server.intercept(async (request, body) => {
+        if (body?.method !== "tools/call" || request.headers.get("mcp-session-id") !== expiredSession) return undefined
+        if (++arrived === 1) {
+          await bothArrived.promise
+          return undefined
+        }
+        bothArrived.resolve()
+        await new Promise<void>((resolve) => {
+          if (request.signal.aborted) return resolve()
+          request.signal.addEventListener("abort", () => resolve(), { once: true })
+          void release.promise.then(resolve)
+        })
+        return new Response(null, { status: 404 })
+      })
+
+      const results = yield* Effect.all([echo(place), echo(place)], { concurrency: "unbounded" })
+      expect(results.map((result) => result.isError)).toEqual([false, false])
+      expect(yield* place.status("fixture")).toEqual({ status: "connected" })
+      expect(server.seen.initializations).toBe(2)
     }),
   )
 })

@@ -317,16 +317,19 @@ it.effect("maps package-specific AI SDK provider option keys", () =>
       event.sdk = { languageModel: () => ({ provider: event.model.providerID }) }
     })
 
+    const effort = { reasoningEffort: "high" }
+    const sapEffort = { modelParams: { reasoning_effort: "high" } }
     const cases = [
-      ["@ai-sdk/amazon-bedrock/mantle", "openai", { reasoningEffort: "high", forceReasoning: true }],
-      ["@ai-sdk/openai-compatible", "test-provider", { reasoningEffort: "high" }],
-      ["@jerome-benoit/sap-ai-provider-v2", "sap-ai", { reasoningEffort: "high" }],
-      ["ai-gateway-provider", "openaiCompatible", { reasoningEffort: "high" }],
+      ["@ai-sdk/amazon-bedrock/mantle", "openai", effort, { ...effort, forceReasoning: true }],
+      ["@ai-sdk/openai-compatible", "test-provider", effort],
+      ["@jerome-benoit/sap-ai-provider-v2", "sap-ai", sapEffort],
+      ["@jerome-benoit/sap-ai-provider", "sap-ai", sapEffort],
+      ["ai-gateway-provider", "openaiCompatible", effort],
     ] as const
-    for (const [packageName, key, settings] of cases) {
-      const resolved = yield* aisdk.model(model(packageName, { reasoningEffort: "high" }))
+    for (const [packageName, key, settings, expected = settings] of cases) {
+      const resolved = yield* aisdk.model(model(packageName, settings))
       const prepared = yield* compileRequest(ai.request({ model: resolved, prompt: "Hello" }))
-      expect(prepared.body.providerOptions).toEqual({ [key]: settings })
+      expect(prepared.body.providerOptions).toEqual({ [key]: expected })
     }
   }),
 )

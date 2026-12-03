@@ -6,6 +6,7 @@ import { Noise } from "@opencode/core/machine/noise"
 import { ServerFetch } from "../src/fetch"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { Environment } from "@opencode/core/environment/index"
+import { Frames } from "@opencode/core/machine/frames"
 import { Identity } from "@opencode/core/machine/identity"
 import { Machine } from "@opencode/core/machine/index"
 import { Join } from "@opencode/core/machine/join"
@@ -226,6 +227,42 @@ it.live("closes the socket with 1008 when its scope closes mid-handshake", () =>
       yield* pair.carrier.receive
       yield* Fiber.interrupt(served)
       expect(yield* pair.closed).toBe(1008)
+      yield* Deferred.await(released)
+    }),
+  ),
+)
+
+it.live("delivers hello-refused before closing with 1008 when a paired worker speaks an older protocol", () =>
+  withHome(
+    Effect.gen(function* () {
+      const machines = yield* Machines.Service
+      const id = yield* machines.add("gpu")
+      const join = Option.getOrThrow(Join.decode(yield* machines.invite(id, { reach: [] })))
+      const pair = yield* socketPair
+      const released = yield* Deferred.make<void>()
+      const served = yield* Effect.forkChild(
+        WorkerdMachineLink.serve(pair.socket, Deferred.succeed(released, undefined)),
+        { startImmediately: true },
+      )
+      const dialed = yield* Link.dial(pair.carrier, {
+        home: join.home,
+        identity: Identity.fromSeed(randomBytes(32)),
+        secret: join.secret,
+      })
+      yield* Frames.write(
+        pair.carrier,
+        dialed.send,
+        new TextEncoder().encode(JSON.stringify({ type: "hello", protocol: 2 })),
+      )
+      expect(JSON.parse(new TextDecoder().decode(yield* Frames.read(pair.carrier, dialed.receive)))).toEqual({
+        type: "hello-refused",
+        reason: "protocol-mismatch",
+        minProtocol: 3,
+        maxProtocol: 3,
+        recommendedVersion: "0.2.0",
+      })
+      expect(yield* pair.closed).toBe(1008)
+      yield* Fiber.join(served)
       yield* Deferred.await(released)
     }),
   ),

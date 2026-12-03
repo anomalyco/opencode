@@ -1628,7 +1628,6 @@ export type SessionStepEnded = {
     native?: SessionMessageNative1
     cost: MoneyUSD
     tokens: TokenUsageInfo
-    contextTokens?: number
     snapshot?: SnapshotID
     files?: Array<RelativePath>
   }
@@ -1650,7 +1649,6 @@ export type SessionStepFailed = {
     native?: SessionMessageNative1
     cost?: MoneyUSD
     tokens?: TokenUsageInfo
-    contextTokens?: number
     snapshot?: SnapshotID
     files?: Array<RelativePath>
   }
@@ -2673,6 +2671,8 @@ export type ConfigEntry =
           action:
             | "provider.use"
             | "tool.use"
+            | "experimental.tool.auto"
+            | "experimental.permission.save"
             | "integration.connect"
             | "integration.use"
             | "mcp.use"
@@ -2872,6 +2872,8 @@ export type ConfigEntry =
             action:
               | "provider.use"
               | "tool.use"
+              | "experimental.tool.auto"
+              | "experimental.permission.save"
               | "integration.connect"
               | "integration.use"
               | "mcp.use"
@@ -3034,7 +3036,6 @@ export type SessionMessageAssistant = {
   native?: SessionMessageNative
   cost?: MoneyUSD
   tokens?: TokenUsageInfo
-  contextTokens?: number
   error?: SessionStructuredError
   retry?: SessionMessageAssistantRetry
 }

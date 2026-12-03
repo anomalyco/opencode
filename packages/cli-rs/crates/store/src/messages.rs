@@ -758,7 +758,6 @@ impl State {
             assistant.native = data.native.clone();
             assistant.cost = Some(data.cost);
             assistant.tokens = Some(data.tokens.clone());
-            assistant.context_tokens = data.context_tokens;
             if let Some(snapshot) = &data.snapshot {
                 assistant.snapshot.get_or_insert_default().end = Some(snapshot.clone());
             }
@@ -777,7 +776,6 @@ impl State {
             if let (Some(cost), Some(tokens)) = (data.cost, &data.tokens) {
                 assistant.cost = Some(cost);
                 assistant.tokens = Some(tokens.clone());
-                assistant.context_tokens = data.context_tokens;
             }
         });
     }

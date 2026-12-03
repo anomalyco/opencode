@@ -32,7 +32,7 @@ const DEFAULT_AGENT = "general"
 const LLM_ATTEMPTS = 3
 
 export const SkillDescription =
-  "Read before writing a Code Mode script that calls agent(), agents.start() or llm(): the full API, schemas, and patterns for fanning work out, verifying it and combining the results."
+  "Read before writing a Code Mode script that calls agent(), agent.start() or llm(): the full API, schemas, and patterns for fanning work out, verifying it and combining the results."
 
 export const Plugin = {
   id: "opencode.tool.codemode-agents",
@@ -195,7 +195,6 @@ export const Plugin = {
       input: {
         readonly agent?: string
         readonly model?: string
-        readonly effort?: CodeModeAgents.Effort
       },
       execution: Execution,
     ) =>
@@ -215,9 +214,8 @@ export const Plugin = {
           save: [info.id],
           ...Permission.invocation(execution),
         })
-        const baseModel =
+        const model =
           input.model === undefined ? (info.model ?? parent.model) : yield* resolveModelRef(models, input.model)
-        const model = yield* applyEffort(models, baseModel, input.effort, false)
         return { parent, info, model }
       })
 
@@ -241,11 +239,10 @@ export const Plugin = {
         agent: info.id,
         model,
         metadata: { ...(parent.metadata ?? {}), [CodeModeAgents.METADATA_KEY]: marker },
-        // Deny-by-default subagents such as `explore` strip tools outside their allowlist; let them wait on their
-        // own background jobs and return their structured answer.
+        // Deny-by-default subagents such as `explore` strip tools outside their allowlist; let them return their
+        // structured answer.
         permissions: [
           ...(parent.permissions ?? []),
-          { action: "wait", resource: "*", effect: "allow" },
           ...(output === undefined ? [] : [{ action: OUTPUT_TOOL, resource: "*", effect: "allow" as const }]),
         ],
       })
@@ -381,11 +378,10 @@ export const Plugin = {
             model,
             // Stored permanently on the child so schema validation, read-only guards, and restart cleanup never lose it.
             metadata: { ...(parent.metadata ?? {}), [CodeModeAgents.METADATA_KEY]: markerFor(undefined) },
-            // Deny-by-default subagents such as `explore` strip tools outside their allowlist; let workers wait on
-            // their own background jobs and return structured answers on any ask() turn.
+            // Deny-by-default subagents such as `explore` strip tools outside their allowlist; let workers return
+            // structured answers on any ask() turn.
             permissions: [
               ...(parent.permissions ?? []),
-              { action: "wait", resource: "*", effect: "allow" },
               { action: OUTPUT_TOOL, resource: "*", effect: "allow" },
             ],
           })
@@ -552,13 +548,9 @@ export const Plugin = {
       execution: Parameters<CodeModeAgents.Implementation["llm"]>[1],
     ): Effect.fn.Return<unknown, unknown> {
       const parent = yield* sessions.get(execution.sessionID)
-      const baseModel = input.model === undefined ? parent.model : yield* resolveModelRef(models, input.model)
-      // llm() defaults to lower reasoning effort unless the caller asked for a specific effort or #variant.
-      const model = yield* applyEffort(
+      const model = yield* lowVariant(
         models,
-        baseModel,
-        input.effort,
-        input.effort === undefined && baseModel?.variant === undefined,
+        input.model === undefined ? parent.model : yield* resolveModelRef(models, input.model),
       )
       const request = {
         sessionID: execution.sessionID,
@@ -616,28 +608,14 @@ export const Plugin = {
   }),
 }
 
-// Maps a requested effort level onto the model's supported variants (exact match, else nearest lower variant).
-// For `defaultLow`, prefers `low` (then `minimal`/`none`) so fast `llm()` calls don't burn heavy reasoning tokens.
-const applyEffort = Effect.fn("CodeModeAgents.applyEffort")(function* (
+// llm() picks the model's low variant (else minimal/none) unless the ref already has one, so fast calls don't burn heavy reasoning tokens.
+const lowVariant = Effect.fn("CodeModeAgents.lowVariant")(function* (
   models: Model.Interface,
   ref: Model.Ref | undefined,
-  effort: CodeModeAgents.Effort | undefined,
-  defaultLow: boolean,
 ) {
-  if (ref === undefined) return undefined
-  if (effort === undefined && !defaultLow) return ref
+  if (ref === undefined || ref.variant !== undefined) return ref
   const info = yield* models.get(ref.providerID, ref.id)
-  if (info === undefined || info.variants.length === 0) return ref
-  const available = new Set<string>(info.variants.map((item) => item.id))
-  const pick =
-    effort !== undefined
-      ? (CodeModeAgents.EFFORTS.slice(0, CodeModeAgents.EFFORTS.indexOf(effort) + 1)
-          .toReversed()
-          .find((candidate) => available.has(candidate)) ??
-        CodeModeAgents.EFFORTS.slice(CodeModeAgents.EFFORTS.indexOf(effort) + 1).find((candidate) =>
-          available.has(candidate),
-        ))
-      : (["low", "minimal", "none"] as const).find((candidate) => available.has(candidate))
+  const pick = (["low", "minimal", "none"] as const).find((id) => info?.variants.some((variant) => variant.id === id))
   if (pick === undefined) return ref
   return Model.Ref.make({ providerID: ref.providerID, id: ref.id, variant: Model.VariantID.make(pick) })
 })
@@ -664,7 +642,7 @@ const frame = (prompt: string, structured: boolean) =>
   [
     "You are a subagent started by a Code Mode script. The script reads your response as data as soon as you stop; no person reads it.",
     "- Do the task below, and only that task.",
-    "- If a background script or shell command is running and your answer depends on it, wait for it (`tools.wait(...)` when available) before finishing instead of ending your turn early. Anything still running when the worker closes is stopped.",
+    "- If a background script or shell command is running and your answer depends on it, wait for it before finishing instead of ending your turn early. Anything still running when the worker closes is stopped.",
     structured
       ? `- When you are done, call the \`${OUTPUT_TOOL}\` tool once with your result. Its input schema is the shape the script needs; your turn ends as soon as it is accepted. Do not put the result in a text reply.`
       : "- End with the result itself as your final message: no greetings, confirmations or summary of what you did. If asked for JSON, reply with only the JSON, with no code fence.",

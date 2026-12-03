@@ -1,6 +1,6 @@
 export * as Machines from "./machines.js"
 
-import { Info, type InviteReach, Status } from "@opencode/schema/machine"
+import { Info, type InviteReach, Name, Status } from "@opencode/schema/machine"
 import { makeGlobalNode } from "@opencode/util/effect/app-node"
 import { createHash, randomBytes } from "node:crypto"
 import { eq } from "drizzle-orm"
@@ -8,31 +8,14 @@ import { Clock, Context, Effect, Layer, Option, Schema } from "effect"
 import { Database } from "../database/database.js"
 import { KeyedMutex } from "../effect/keyed-mutex.js"
 import { Environment } from "../environment/index.js"
+import { NotFound } from "../environment/path.js"
 import { KV } from "../kv.js"
 import { Identity } from "./identity.js"
 import { Machine } from "./index.js"
 import { Join } from "./join.js"
 import { MachineTable } from "./sql.js"
 
-/**
- * A machine's name, as a path will use it: `gpu:/work`. Two characters or more, so a Windows drive such as `C:` is
- * never a machine, and never `local`, which is the server's own machine. At most 63, like a DNS label, so the link's
- * welcome, which carries the name, always fits in one Noise message.
- */
-export const Name = Schema.String.check(
-  Schema.isPattern(/^[a-z][a-z0-9-]{1,62}$/),
-  Schema.makeFilter((name) => name !== Environment.localID, { expected: "a name other than local" }),
-)
-
-export { Info, Status }
-
-export class NotFound extends Schema.TaggedError<NotFound>()("Machines.NotFound", {
-  machine: Environment.ID,
-}) {
-  override get message() {
-    return `No machine named ${JSON.stringify(this.machine)}.`
-  }
-}
+export { Info, Name, NotFound, Status }
 
 export class InvalidName extends Schema.TaggedError<InvalidName>()("Machines.InvalidName", {
   name: Schema.String,
@@ -55,6 +38,14 @@ export class AlreadyPaired extends Schema.TaggedError<AlreadyPaired>()("Machines
 }) {
   override get message() {
     return `${JSON.stringify(this.machine)} is already paired. Use replace to pair it again.`
+  }
+}
+
+export class JoinTooLong extends Schema.TaggedError<JoinTooLong>()("Machines.JoinTooLong", {
+  length: Schema.Int,
+}) {
+  override get message() {
+    return `Join string is ${this.length} characters, exceeding the ${Join.MAX_LENGTH}-character limit.`
   }
 }
 
@@ -110,8 +101,8 @@ export interface Interface {
   readonly list: () => Effect.Effect<ReadonlyArray<Info>>
   /** The machine's environment, connected or not: calls on an offline machine fail with `NotSent`. */
   readonly get: (id: Environment.ID) => Effect.Effect<Environment.Interface, NotFound>
-  /** The home directory in the hello of the machine's connection, failing with `NotSent` while it is offline. */
-  readonly home: (id: Environment.ID) => Effect.Effect<string, NotFound | Machine.NotSent>
+  /** Whether file paths on `id` ignore case by default, from its newest hello; `undefined` when unknown or before any hello. */
+  readonly caseInsensitive: (id: Environment.ID) => boolean | undefined
   /**
    * Serves one worker's connection as the machine `id` until it is lost or replaced. `id` is the one the link's handshake
    * proved, never one the worker named.
@@ -125,7 +116,7 @@ export interface Interface {
   readonly invite: (
     id: Environment.ID,
     options: InviteOptions,
-  ) => Effect.Effect<string, NotFound | AlreadyPaired | Identity.InvalidKey>
+  ) => Effect.Effect<string, NotFound | AlreadyPaired | JoinTooLong | Identity.InvalidKey>
   /** Pairs the machine holding the secret's join string with `key` and returns its id. The secret is spent either way. */
   readonly join: (input: {
     readonly secret: Uint8Array
@@ -157,7 +148,7 @@ export class Service extends Context.Service<Service, Interface>()("@opencode/Ma
 const SECRET_BYTES = 32
 const KEY_BYTES = 32
 /** How long a printed join string stays good. */
-const INVITE_TTL = 5 * 60 * 1000
+export const INVITE_TTL = 5 * 60 * 1000
 /** How long removing a machine waits for the machine that stays to close their link: the removal is already done. */
 const PEER_CLOSE_WAIT = "5 seconds"
 /** Where a pending join string waits in KV, one entry per machine: `machine.invite:<id>`. */
@@ -370,11 +361,7 @@ const layer = Layer.effect(
         if (!machine) return yield* new NotFound({ machine: id })
         return machine.environment
       }),
-      home: Effect.fn("Machines.home")(function* (id) {
-        const machine = instances.get(id)
-        if (!machine) return yield* new NotFound({ machine: id })
-        return (yield* machine.connected).home
-      }),
+      caseInsensitive: (id) => instances.get(id)?.caseInsensitive(),
       connect: Effect.fn("Machines.connect")(function* (id, connection) {
         const machine = instances.get(id)
         if (!machine) return yield* new NotFound({ machine: id })
@@ -394,14 +381,16 @@ const layer = Layer.effect(
         const now = yield* Clock.currentTimeMillis
         const secret = randomBytes(SECRET_BYTES)
         const expires = now + INVITE_TTL
+        const join = Join.encode({ v: 1, home, secret, expires, reach: options.reach })
         yield* inviteLocks.withLock(id)(
           Effect.gen(function* () {
             if (!instances.has(id)) return yield* new NotFound({ machine: id })
             if (keys.has(id) && !options.replace) return yield* new AlreadyPaired({ machine: id })
+            if (join.length > Join.MAX_LENGTH) return yield* new JoinTooLong({ length: join.length })
             yield* kv.set(inviteKey(id), { hash: digest(secret), expires, replace: options.replace === true })
           }).pipe(Effect.uninterruptible),
         )
-        return Join.encode({ v: 1, home, secret, expires, reach: options.reach })
+        return join
       }),
       join: Effect.fn("Machines.join")(function* (input) {
         // Only an Ed25519 public key is ever stored as a machine's key. The secret is not spent on a malformed call.

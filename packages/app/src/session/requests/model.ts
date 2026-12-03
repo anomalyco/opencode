@@ -151,7 +151,9 @@ export function createSessionRequestModel() {
       data.session.list(),
       data.session.permission.list,
       id,
-      (item) => needsUser(autoApprove.state(item.id), enabled) && !isPermissionReplied(replyState(item.id)),
+      (item) =>
+        needsUser(autoApprove.state(item.id), enabled && item.metadata?.required !== true) &&
+        !isPermissionReplied(replyState(item.id)),
     )
   })
 

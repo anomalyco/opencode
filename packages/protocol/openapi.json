@@ -19693,6 +19693,8 @@
                   "enum": [
                     "provider.use",
                     "tool.use",
+                    "experimental.tool.auto",
+                    "experimental.permission.save",
                     "integration.connect",
                     "integration.use",
                     "mcp.use",
@@ -20143,6 +20145,8 @@
                       "enum": [
                         "provider.use",
                         "tool.use",
+                        "experimental.tool.auto",
+                        "experimental.permission.save",
                         "integration.connect",
                         "integration.use",
                         "mcp.use",
@@ -27315,9 +27319,6 @@
           "tokens": {
             "$ref": "#/components/schemas/TokenUsage.Info"
           },
-          "contextTokens": {
-            "type": "number"
-          },
           "error": {
             "$ref": "#/components/schemas/Session.StructuredError"
           },
@@ -33445,9 +33446,6 @@
               "tokens": {
                 "$ref": "#/components/schemas/TokenUsage.Info"
               },
-              "contextTokens": {
-                "type": "number"
-              },
               "snapshot": {
                 "$ref": "#/components/schemas/Snapshot.ID"
               },
@@ -33531,9 +33529,6 @@
               },
               "tokens": {
                 "$ref": "#/components/schemas/TokenUsage.Info"
-              },
-              "contextTokens": {
-                "type": "number"
               },
               "snapshot": {
                 "$ref": "#/components/schemas/Snapshot.ID"
