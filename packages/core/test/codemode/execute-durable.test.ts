@@ -530,4 +530,21 @@ describe("execute as a durable tool", () => {
     expect(calls.length).toBeLessThanOrEqual(2)
     expect(calls.every((call: unknown) => call !== undefined)).toBe(true)
   })
+
+  test("a durable call that settles while its run suspends keeps its saved entry", async () => {
+    const store = CodeModeSnapshots.memory()
+    const shell = shellWork()
+    const tool = registration("sh", durableTool)
+    const { phases } = executeTool(tool, { durable: shell.durable })
+    const data = startData(
+      await run(phases.start({ code: "return (await tools.sh({ value: 6 })).value" }, context), store),
+    )
+    await shell.waited()
+    const suspended = run(CodeModeTool.suspend(data.runID), store)
+    shell.work.get(6)!.resolve(6)
+    expect(await suspended).toBe(true)
+    const saved = Option.getOrThrow(await run(store.read(data.runID), store))
+    const state = saved.header.state as { durable: Record<string, unknown> }
+    expect(Object.values(state.durable)).toEqual([{ index: 0, input: { value: 6 } }])
+  })
 })

@@ -244,6 +244,8 @@ type LocalRun = {
   readonly relaunch?: (state: CodeMode.Snapshot) => Effect.Effect<LocalRun>
   /** Set while a suspend saves the run: the run continued here when the save failed, or undefined once saved. */
   saving?: Deferred.Deferred<LocalRun | undefined>
+  // Set while a suspend saves the run: a call that settles then runs again on resume and needs its durable entry.
+  readonly suspending?: { value: boolean }
 }
 
 const runs = new Map<string, LocalRun>()
@@ -295,13 +297,18 @@ export const suspend: (
   const store = yield* CodeModeSnapshots.Service
   const version = yield* fingerprint
   const saving = yield* Deferred.make<LocalRun | undefined>()
+  const suspending = run.suspending ?? { value: false }
   // Uninterruptible, so a waiter or cancel blocked on `saving` always learns how the save ended.
   const saved = yield* Effect.uninterruptible(
     Effect.gen(function* () {
       // Set before the run stops, so its waiter learns whether it was saved or continues here.
       run.saving = saving
-      const outcome = yield* program.suspend()
-      if (outcome.ok !== "suspended") return false
+      suspending.value = true
+      const outcome = yield* program.suspend().pipe(Effect.onError(() => Effect.sync(() => (suspending.value = false))))
+      if (outcome.ok !== "suspended") {
+        suspending.value = false
+        return false
+      }
       const written = yield* Effect.exit(
         store.write(
           runID,
@@ -361,6 +368,7 @@ export const create = (
       const calls: Array<ExecuteCall> = restored?.toolCalls.slice() ?? []
       const keys = new Map(Object.entries(restored?.rows ?? {}))
       const durableCalls = new Map(Object.entries(restored?.durable ?? {}))
+      const suspending = { value: false }
       const lock = Semaphore.makeUnsafe(1)
       // Each update replaces the last, so send at most one per 100 ms; a trailing one carries the latest rows.
       // A success drops a pending one when the scope closes, since the result carries the final rows.
@@ -468,7 +476,9 @@ export const create = (
                         ).pipe(
                           // A suspend interrupts the wait, and the saved run still needs the call's entry.
                           Effect.onExit((exit) =>
-                            Exit.hasInterrupts(exit) ? Effect.void : Effect.sync(() => durableCalls.delete(key)),
+                            Exit.hasInterrupts(exit) || suspending.value
+                              ? Effect.void
+                              : Effect.sync(() => durableCalls.delete(key)),
                           ),
                         )
                         yield* collect(index, waited)
@@ -530,6 +540,7 @@ export const create = (
         program: run,
         fiber: yield* Effect.forkDetach(settled),
         state,
+        suspending,
         relaunch: (snapshot) =>
           launch(runID, context, runtime(inventory).resume(snapshot, { extensions: runExtensions(mode) }), state()),
       }
