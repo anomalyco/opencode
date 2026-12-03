@@ -123,6 +123,11 @@ describe("saved MCP tools", () => {
       const third = yield* open()
       expect(yield* third.settled("fixture")).toEqual({ status: "connected" })
       expect(fake.state.spawns).toBe(3)
+
+      yield* third.mcp.disconnect("fixture")
+      yield* third.mcp.remove("fixture")
+      yield* third.mcp.add("fixture", new ConfigMCP.Local({ type: "local", command: ["fake-mcp"], protocol: "legacy" }))
+      expect(yield* third.settled("fixture")).toEqual({ status: "connected" })
     }),
   )
 

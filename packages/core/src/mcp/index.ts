@@ -1376,6 +1376,7 @@ export const layer = (options?: Options) =>
         remove: Effect.fn("MCP.remove")(function* (server) {
           const name = ServerName.make(server)
           yield* requireServer(name)
+          yield* kv.remove(toggleKey(name))
           overrides.set(name, false)
           yield* state.reload()
         }),
