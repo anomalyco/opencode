@@ -1,6 +1,7 @@
 import path from "path"
 import fs from "fs/promises"
 import { describe, expect, test } from "bun:test"
+import { parse } from "jsonc-parser"
 import { Arbitrary, Clock, Effect, Fiber, Layer, Logger, Schema, Stream, Tracer } from "effect"
 import { TestClock } from "effect/testing"
 import { Config } from "@opencode/core/config"
@@ -1766,6 +1767,25 @@ describe("Config", () => {
             }).pipe(Effect.provide(testLayer(tmp.path)))
           }),
         ),
+    ),
+  )
+
+  it.live("leaves file references inside JSONC comments alone", () =>
+    withTempDir((tmp) =>
+      Effect.gen(function* () {
+        const text = `{
+  /* {file:present.txt} */
+  "username": "demo" // {file:missing.txt}
+}`
+        yield* Effect.promise(() => fs.writeFile(path.join(tmp.path, "present.txt"), 'oops */ "username": 1, /*'))
+        const output = yield* ConfigVariable.substitute({
+          type: "path",
+          path: path.join(tmp.path, "opencode.jsonc"),
+          text,
+        }).pipe(Effect.provide(AppNodeBuilder.build(FSUtil.node)))
+        expect(output).toBe(text)
+        expect(parse(output)).toEqual({ username: "demo" })
+      }),
     ),
   )
 
