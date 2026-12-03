@@ -43,6 +43,10 @@ export const ProjectOptions: Component<{
     context.projects.touch(props.project.worktree)
   }
 
+  const closeProject = () => {
+    context.projects.hide(props.project)
+  }
+
   return (
     <Menu gutter={4} modal={false} placement="bottom-end" open={props.open} onOpenChange={props.onOpenChange}>
       <Menu.Trigger
@@ -73,6 +77,8 @@ export const ProjectOptions: Component<{
             <Menu.Item disabled={!hasUnread()} onSelect={clearNotifications}>
               {language.t("sidebar.project.clearNotifications")}
             </Menu.Item>
+            <Menu.Separator />
+            <Menu.Item onSelect={closeProject}>{language.t("common.close")}</Menu.Item>
           </Show>
         </Menu.Content>
       </Menu.Portal>

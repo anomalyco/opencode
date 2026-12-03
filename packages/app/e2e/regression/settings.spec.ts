@@ -632,7 +632,7 @@ test("project list menus rename, edit, add, and stay inside the scrollport", asy
   const card = panel.getByRole("listitem").filter({ hasText: "rebase" })
   const more = card.getByRole("button", { name: "More options", exact: true })
   await more.click()
-  await expect(menu.getByRole("menuitem")).toHaveText(["Edit", "Rename", "Clear notifications"])
+  await expect(menu.getByRole("menuitem")).toHaveText(["Edit", "Rename", "Clear notifications", "Close"])
   await menu.getByRole("menuitem", { name: "Edit", exact: true }).click()
   await expect(panel.getByRole("heading", { name: "rebase", exact: true })).toBeVisible()
   await settings.getByRole("button", { name: "Back to projects", exact: true }).click()
@@ -717,7 +717,7 @@ test("project settings open as a nested view that keeps its route", async ({ pag
   await expect(settings.getByRole("tab", { name: "Scripts", exact: true })).toHaveCount(0)
   const menu = page.getByRole("menu")
   await settings.locator(".settings-tab-header").getByRole("button", { name: "More options", exact: true }).click()
-  await expect(menu.getByRole("menuitem")).toHaveText(["Clear notifications"])
+  await expect(menu.getByRole("menuitem")).toHaveText(["Clear notifications", "Close"])
   // Escape must reach the menu, not the settings screen behind it.
   await expect.poll(() => menu.evaluate((element) => element.contains(document.activeElement))).toBe(true)
   await page.keyboard.press("Escape")
@@ -739,6 +739,70 @@ test("project settings open as a nested view that keeps its route", async ({ pag
   await expect(page).toHaveURL(route)
   await page.keyboard.press("Escape")
   await expect(settings.getByRole("heading", { name: "Projects", exact: true })).toBeVisible()
+})
+
+test("project action menus close projects from the list and detail views", async ({ page }) => {
+  const projects = ["rebase", "dinocms"].map((name, index) =>
+    project({ id: `project-${index}`, directory: `/projects/${name}`, name }),
+  )
+
+  const { settings } = await open(page, {
+    name: "rebase",
+    directory: "/projects/rebase",
+    project: { id: "project-0" },
+    projects,
+    sessions: [],
+    fileList: () => [],
+  })
+
+  await settings.getByRole("tab", { name: "Projects", exact: true }).click()
+  const panel = settings.getByRole("tabpanel")
+  const menu = page.getByRole("menu")
+  const others = panel.getByRole("button", { name: "Other projects", exact: true })
+
+  // Add dinocms so we have two added projects.
+  await others.click()
+  await panel
+    .getByRole("listitem")
+    .filter({ hasText: "dinocms" })
+    .getByRole("button", { name: "More options", exact: true })
+    .click()
+  await menu.getByRole("menuitem", { name: "Add project", exact: true }).click()
+  await expect(panel.getByRole("listitem")).toHaveCount(2)
+  await expect(others).toBeHidden()
+
+  // Close dinocms from the Settings → Projects list menu.
+  await panel
+    .getByRole("listitem")
+    .filter({ hasText: "dinocms" })
+    .getByRole("button", { name: "More options", exact: true })
+    .click()
+  await expect(menu.getByRole("menuitem")).toHaveText(["Edit", "Rename", "Clear notifications", "Close"])
+  await menu.getByRole("menuitem", { name: "Close", exact: true }).click()
+  await expect(menu).toBeHidden()
+  await expect(panel.getByRole("list").first().getByRole("listitem")).toHaveCount(1)
+  await expect(others).toContainText("1")
+
+  // Close rebase from the Settings → Project detail header menu.
+  await panel.getByRole("button", { name: "rebase", exact: true }).click()
+  await expect(settings.getByRole("button", { name: "Back to projects", exact: true })).toBeVisible()
+  const detailMore = settings.locator(".settings-tab-header").getByRole("button", { name: "More options", exact: true })
+  await detailMore.click()
+  await expect(menu.getByRole("menuitem")).toHaveText(["Clear notifications", "Close"])
+  await menu.getByRole("menuitem", { name: "Close", exact: true }).click()
+  await expect(menu).toBeHidden()
+
+  // Reopening the detail header menu now offers Add project instead of Close.
+  await detailMore.click()
+  await expect(menu.getByRole("menuitem")).toHaveText(["Add project"])
+  await expect.poll(() => menu.evaluate((element) => element.contains(document.activeElement))).toBe(true)
+  await page.keyboard.press("Escape")
+  await expect(menu).toBeHidden()
+
+  await settings.getByRole("button", { name: "Back to projects", exact: true }).click()
+  await expect(others).toContainText("2")
+  await page.getByRole("button", { name: "Home", exact: true }).click()
+  await expect(page.locator('[data-component="home-project-row"]')).toHaveCount(0)
 })
 
 // The desktop app reopens its last settings URL on launch, so a crash on this page would repeat on every restart.
