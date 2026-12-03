@@ -9,10 +9,24 @@ import { BrowserTunnelHost, StreamMux } from "@opencode/plugin-browser/experimen
 import { Effect, Predicate } from "effect"
 import { Base64 } from "effect/encoding"
 import {
+  canGrantPrivateTarget,
+  initialNetworkState,
+  isStreamActive,
+  networkModeLabel,
+  transitionNetwork,
+  type NetworkEffect,
+  type NetworkEvent,
+  type NetworkState,
+} from "./network-machine"
+import type { PageLogWrite } from "./page-log"
+import { createTunnelLog } from "./tunnel-log"
+import {
+  classifyTicketFailure,
   openAuthenticatedWebSocket,
   PREWARM_WAIT_TIMEOUT_MS,
   TUNNEL_PROTOCOL_VERSION,
   TunnelUpgradeError,
+  type TicketFailureInput,
 } from "./tunnel-client"
 
 export { resolveBrowserTunnelUrl, TunnelUpgradeError, type TunnelUpgradeFailureKind } from "./tunnel-client"
@@ -36,24 +50,180 @@ export const createBrowserNetwork = Effect.fn("BrowserNetwork.create")(function*
   attachment: { sessionID: Session.ID; connectionID: string }
   location: { directory: string; workspace?: string }
   partition: string
+  log?: PageLogWrite
 }) {
   const options = { location: input.location }
   const resetListeners = new Set<() => void>()
   const streamEnded = Promise.withResolvers<"closed" | "replaced">()
-  let disposed = false
-  let serverAdvertisedStream = false
-  const initialReady = Promise.withResolvers<void>()
-  // Prewarm can settle before any page opens a stream; consume the rejection here while `openStream` throws `mode.error`.
-  void initialReady.promise.catch(() => undefined)
-
-  let mode:
-    | { readonly kind: "pending"; readonly ready: ReturnType<typeof Promise.withResolvers<void>> }
-    | { readonly kind: "stream"; readonly mux: StreamMux.ClientMux }
-    | { readonly kind: "failed"; readonly error: TunnelUpgradeError }
-    | { readonly kind: "legacy" } = { kind: "pending", ready: initialReady }
+  const tunnelLog = input.log ? createTunnelLog(input.log, input.server.url) : undefined
+  const prewarmAbort = new AbortController()
+  let retryTimer: ReturnType<typeof setTimeout> | undefined
+  let state: NetworkState = initialNetworkState()
 
   const notifyReset = () => {
     resetListeners.forEach((listener) => listener())
+  }
+
+  const clearRetryTimer = () => {
+    if (!retryTimer) return
+
+    clearTimeout(retryTimer)
+    retryTimer = undefined
+  }
+
+  const dispatch = (event: NetworkEvent) => {
+    const next = transitionNetwork(state, event)
+    state = next.state
+    next.effects.forEach(runEffect)
+  }
+
+  const runEffect = (effect: NetworkEffect) => {
+    switch (effect.type) {
+      case "prewarm": {
+        void runPrewarmAttempt(effect.attempt)
+
+        return
+      }
+
+      case "schedule-retry": {
+        clearRetryTimer()
+        retryTimer = setTimeout(() => {
+          retryTimer = undefined
+          dispatch({ type: "retry.due", attempt: effect.attempt })
+        }, effect.delayMs)
+
+        return
+      }
+
+      case "clear-retry": {
+        clearRetryTimer()
+        prewarmAbort.abort()
+
+        return
+      }
+
+      case "resolve-ready": {
+        effect.ready.resolve()
+
+        return
+      }
+
+      case "reject-ready": {
+        effect.ready.reject(effect.error)
+
+        return
+      }
+
+      case "close-mux": {
+        effect.mux.close(effect.code, effect.reason)
+
+        return
+      }
+
+      case "reset-pools": {
+        notifyReset()
+
+        return
+      }
+
+      case "end-stream": {
+        streamEnded.resolve(effect.outcome)
+
+        return
+      }
+
+      case "log": {
+        if (!tunnelLog) return
+
+        if (effect.event === "prewarm.started" && effect.attempt !== undefined) {
+          tunnelLog.prewarmStarted(effect.attempt)
+
+          return
+        }
+
+        if (effect.event === "prewarm.succeeded" && effect.attempt !== undefined) {
+          tunnelLog.prewarmSucceeded(effect.attempt)
+
+          return
+        }
+
+        if (
+          effect.event === "prewarm.retrying" &&
+          effect.attempt !== undefined &&
+          effect.delayMs !== undefined &&
+          effect.error
+        ) {
+          tunnelLog.prewarmRetrying(effect.attempt, effect.delayMs, effect.error)
+
+          return
+        }
+
+        if (effect.event === "prewarm.failed" && effect.attempt !== undefined && effect.error) {
+          tunnelLog.prewarmFailed(effect.attempt, effect.error, effect.retryable ?? false)
+
+          return
+        }
+
+        if (effect.event === "mux.closed" && effect.code !== undefined && effect.replaced !== undefined) {
+          tunnelLog.muxClosed(effect.code, effect.replaced)
+        }
+      }
+    }
+  }
+
+  const runPrewarmAttempt = async (attempt: number) => {
+    try {
+      const issued = await Effect.runPromise(
+        input.rpc["tunnel.ticket"]({ ...input.attachment, protocol: TUNNEL_PROTOCOL_VERSION }, options).pipe(
+          Effect.timeout(PREWARM_WAIT_TIMEOUT_MS),
+        ),
+        { signal: prewarmAbort.signal },
+      ).catch((cause: TicketFailureInput) => {
+        throw classifyTicketFailure(cause)
+      })
+
+      if (state.status !== "prewarming" || state.attempt !== attempt) return
+
+      const socket = await openAuthenticatedWebSocket({
+        server: input.server,
+        location: input.location,
+        attachment: input.attachment,
+        ticket: issued.ticket,
+        path: issued.path,
+        protocol: issued.protocol,
+        signal: prewarmAbort.signal,
+      })
+
+      if (state.status !== "prewarming" || state.attempt !== attempt) {
+        socket.close(1000, "desktop detached")
+
+        return
+      }
+
+      let mux: StreamMux.ClientMux
+
+      try {
+        mux = StreamMux.createClientMux(socket)
+      } catch (error) {
+        socket.close(1011, "mux init failed")
+
+        throw error
+      }
+
+      dispatch({ type: "prewarm.succeeded", attempt, mux })
+      void mux.closed.then((info) => {
+        dispatch({ type: "mux.closed", code: info.code, replaced: info.replaced })
+      })
+    } catch (cause) {
+      if (prewarmAbort.signal.aborted) return
+
+      const error =
+        cause instanceof TunnelUpgradeError
+          ? cause
+          : new TunnelUpgradeError("transport", cause instanceof Error ? cause.message : String(cause))
+
+      dispatch({ type: "prewarm.failed", attempt, error })
+    }
   }
 
   const legacyTransport: BrowserProxy.Transport = {
@@ -74,17 +244,24 @@ export const createBrowserNetwork = Effect.fn("BrowserNetwork.create")(function*
 
   const streamTransport: BrowserProxy.StreamTransport = {
     async openStream(target, signal) {
-      if (disposed) throw new Error("Browser attachment is closed.")
+      const readState = () => state
+      const initial = readState()
 
-      if (mode.kind === "pending") await waitWithAbort(mode.ready.promise, signal, PREWARM_WAIT_TIMEOUT_MS)
+      if (initial.status === "disposed") throw new Error("Browser attachment is closed.")
 
-      if (disposed) throw new Error("Browser attachment is closed.")
+      if (initial.status === "pending" || initial.status === "prewarming" || initial.status === "retrying") {
+        await waitWithAbort(initial.ready.promise, signal, PREWARM_WAIT_TIMEOUT_MS)
+      }
 
-      if (mode.kind === "stream") return mode.mux.openStream(target, signal)
+      const after = readState()
 
-      if (mode.kind === "failed") throw mode.error
+      if (after.status === "disposed") throw new Error("Browser attachment is closed.")
 
-      if (mode.kind === "legacy") return openLegacyDuplex(legacyTransport, target, signal)
+      if (after.status === "stream") return after.mux.openStream(target, signal)
+
+      if (after.status === "failed") throw after.error
+
+      if (after.status === "legacy") return openLegacyDuplex(legacyTransport, target, signal)
 
       throw new Error("Browser tunnel did not become ready.")
     },
@@ -98,15 +275,23 @@ export const createBrowserNetwork = Effect.fn("BrowserNetwork.create")(function*
   }
 
   const proxy = yield* Effect.acquireRelease(
-    Effect.tryPromise(() => BrowserProxy.make(streamTransport)),
+    Effect.tryPromise(() =>
+      BrowserProxy.make(streamTransport, {
+        onRejected: (rejection) => {
+          tunnelLog?.proxyRejected({
+            method: rejection.method,
+            host: rejection.host,
+            port: rejection.port,
+            mode: networkModeLabel(state),
+            error: rejection.error,
+          })
+        },
+      }),
+    ),
     (value) =>
       Effect.sync(() => {
-        disposed = true
-
-        if (mode.kind === "stream") mode.mux.close(1000, "desktop detached")
-
-        if (mode.kind === "pending") mode.ready.reject(new Error("Browser attachment closed."))
-        streamEnded.resolve("closed")
+        tunnelLog?.flush()
+        dispatch({ type: "disposed" })
       }).pipe(Effect.andThen(Effect.promise(() => value.close()))),
   )
 
@@ -119,82 +304,15 @@ export const createBrowserNetwork = Effect.fn("BrowserNetwork.create")(function*
   )
   yield* Effect.tryPromise(() => partition.closeAllConnections())
 
-  const prewarmStream = async () => {
-    const pending = mode.kind === "pending" ? mode.ready : undefined
-
-    try {
-      const issued = await Effect.runPromise(
-        input.rpc["tunnel.ticket"]({ ...input.attachment, protocol: TUNNEL_PROTOCOL_VERSION }, options),
-      ).catch((cause: Error) => {
-        throw classifyTicketError(cause)
-      })
-
-      if (disposed) return
-
-      const socket = await openAuthenticatedWebSocket({
-        server: input.server,
-        location: input.location,
-        attachment: input.attachment,
-        ticket: issued.ticket,
-        path: issued.path,
-        protocol: issued.protocol,
-      })
-
-      if (disposed) {
-        socket.close(1000, "desktop detached")
-
-        return
-      }
-
-      const mux = StreamMux.createClientMux(socket)
-      mode = { kind: "stream", mux }
-      pending?.resolve()
-      void mux.closed.then((info) => {
-        notifyReset()
-
-        if (disposed) return
-
-        mode = {
-          kind: "failed",
-          error: new TunnelUpgradeError(
-            "transport",
-            info.replaced ? "Browser attachment was replaced." : info.reason || "Browser stream tunnel disconnected.",
-          ),
-        }
-        streamEnded.resolve(info.replaced ? "replaced" : "closed")
-      })
-    } catch (cause) {
-      const error =
-        cause instanceof TunnelUpgradeError
-          ? cause
-          : new TunnelUpgradeError("transport", cause instanceof Error ? cause.message : String(cause))
-
-      // Never silently downgrade to legacy RPC or desktop direct network on auth, TLS, policy, or blocked upgrade errors.
-      mode = { kind: "failed", error }
-      pending?.reject(error)
-    }
-  }
-
   const network: BrowserNetwork = {
     activate(capabilities) {
-      if (disposed || mode.kind !== "pending") return
-
-      serverAdvertisedStream = capabilities.includes(BrowserTunnelHost.STREAM_CAPABILITY)
+      const advertised = capabilities.includes(BrowserTunnelHost.STREAM_CAPABILITY)
       const forcedLegacy = process.env.OPENCODE_BROWSER_TUNNEL_TRANSPORT?.trim().toLowerCase() === "legacy"
-
-      if (!forcedLegacy && serverAdvertisedStream) {
-        void prewarmStream()
-
-        return
-      }
-
-      const ready = mode.ready
-      mode = { kind: "legacy" }
-      ready.resolve()
+      dispatch({ type: "activated", advertised, forcedLegacy })
     },
     async grantPrivateTarget(url, extraPorts) {
       // Only send experimental private-target grants when this attachment advertised the stream tunnel experiment.
-      if (disposed || !serverAdvertisedStream) return
+      if (!canGrantPrivateTarget(state)) return
 
       const parsed = URL.parse(url)
 
@@ -215,7 +333,7 @@ export const createBrowserNetwork = Effect.fn("BrowserNetwork.create")(function*
 
       await Effect.runPromise(input.rpc["tunnel.grant"](requestInput, options).pipe(Effect.ignore))
     },
-    streamActive: () => !disposed && mode.kind === "stream" && !mode.mux.isClosed(),
+    streamActive: () => isStreamActive(state),
     streamEnded: streamEnded.promise,
     attach(contents: WebContents) {
       const login = (
@@ -252,20 +370,6 @@ export const createBrowserNetwork = Effect.fn("BrowserNetwork.create")(function*
 
   return network
 })
-
-function classifyTicketError(cause: Error): TunnelUpgradeError {
-  const message = cause.message
-
-  if (/401|403|unauthor|forbid/i.test(message)) {
-    return new TunnelUpgradeError("auth", `Browser stream ticket request failed authentication: ${message}`)
-  }
-
-  if (/cert|ssl|tls|self.signed|unable to verify/i.test(message)) {
-    return new TunnelUpgradeError("tls", `Browser stream ticket request failed TLS verification: ${message}`)
-  }
-
-  return new TunnelUpgradeError("ticket", `Could not obtain browser stream upgrade ticket: ${message}`)
-}
 
 async function waitWithAbort(promise: Promise<void>, signal: AbortSignal, timeoutMs: number) {
   if (signal.aborted) throw new Error("Browser tunnel open was cancelled.")
