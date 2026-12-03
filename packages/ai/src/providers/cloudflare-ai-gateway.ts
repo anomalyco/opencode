@@ -87,7 +87,7 @@ const headers = (input: Config) => ({
   ...(input.cacheKey === undefined ? {} : { "cf-aig-cache-key": input.cacheKey }),
   ...(input.skipCache === undefined ? {} : { "cf-aig-skip-cache": String(input.skipCache) }),
   ...(input.collectLog === undefined ? {} : { "cf-aig-collect-log": String(input.collectLog) }),
-  ...input.headers,
+  ...input.http?.headers,
 })
 
 export const configure = (input: Config) => {
@@ -95,9 +95,7 @@ export const configure = (input: Config) => {
   const rest = {
     endpoint: { baseURL: baseURL(input) },
     auth: custom ?? credential(input, (credential) => credential.bearer()),
-    headers: { "cf-aig-gateway-id": gatewayId(input), ...headers(input) },
-    timeout: input.timeout,
-    http: input.http,
+    http: { ...input.http, headers: { "cf-aig-gateway-id": gatewayId(input), ...headers(input) } },
     providerOptions: input.providerOptions,
   }
   // A custom baseURL stands in for the REST API, so every model keeps using it with gateway model IDs.
@@ -108,7 +106,7 @@ export const configure = (input: Config) => {
           ...rest,
           endpoint: { baseURL: passthroughURL(input, provider) },
           auth: custom ?? credential(input, Auth.bearerHeader("cf-aig-authorization")),
-          headers: headers(input),
+          http: { ...input.http, headers: headers(input) },
         }
       : rest
   const responsesConfigured = responsesRoute.with(passthrough("openai"))
@@ -131,7 +129,7 @@ export const configure = (input: Config) => {
         provider: id,
         endpoint: { baseURL: runBaseURL(input) },
         auth: rest.auth,
-        ...mergeTransport(input, { headers: rest.headers }),
+        ...mergeTransport(input, { http: { headers: rest.http.headers } }),
       })
       .model({ id: value, providerOptions })
   return {
@@ -188,8 +186,7 @@ function config({
     collectLog,
     gatewayApiKey,
     gatewayId,
-    headers,
-    http: body === undefined ? undefined : { body },
+    http: { headers, body },
     metadata,
     providerOptions,
     skipCache,

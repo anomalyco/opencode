@@ -2,7 +2,7 @@ import { FileVerificationError } from "./file-verification"
 import { builtinContext } from "@opencode/plugin/gui/builtin"
 import { FileSource } from "../file/contract"
 import { ACTIVATION_DELAY_MS } from "./activation-delay"
-import { attachable } from "./prompt-gate"
+import { attachable, attachesUnopened, unheld } from "./prompt-gate"
 import { batch, createRoot, createSignal, getOwner, onCleanup, untrack } from "solid-js"
 import { createStore, reconcile, unwrap } from "solid-js/store"
 import { makeEventListener } from "@solid-primitives/event-listener"
@@ -24,7 +24,10 @@ import { BrowserHistory } from "./history/ipc"
 import { pageKey } from "./history/page"
 import { HISTORY_ANSWER } from "./history/suggest"
 import { recordable, remember, withIcon } from "./history/visits"
+import type { SessionMessageInfo } from "@opencode/client/promise"
 import { forgetTabs, saveIcon, saveTabs } from "./saved-tabs"
+import { createGitHubPRCache } from "./github-pr"
+import { syncSessionLinks } from "./session-links"
 import type definition from "./index"
 import { workspaceFileURL } from "./link"
 import { workspacePrefix } from "./remote-address"
@@ -49,6 +52,8 @@ import {
   sessionPending,
   sessionRegistration,
   sessionAttaching,
+  sessionOpenable,
+  sessionReplaced,
   sessionSuspended,
   sessionTab,
   sessionTabs,
@@ -144,6 +149,8 @@ export function createModel(ctx: SetupContext<typeof definition>) {
   const owner = getOwner()
   const history = ctx.stores.history
   const saved = ctx.stores.tabs
+  const links = ctx.stores.links
+  const githubPRs = createGitHubPRCache()
   const [state, setState] = createStore<ModelState>({ machine: createInitialState(untrack(ipc)), pages: {}, chrome: {} })
   const machine = () => state.machine
   const [panes, setPanes] = createSignal<readonly PaneHandle[]>([])
@@ -572,11 +579,11 @@ export function createModel(ctx: SetupContext<typeof definition>) {
   // The SDK removes the listener when the Ipc's generation ends.
   createKeyed(pane, (current) => current.on("event", (value) => listeners.get(value.binding)?.(value.event)))
 
-  const wakeCurrent = () => {
+  const wakeCurrent = (takes: boolean) => {
     if (document.visibilityState !== "visible") return
     const view = sessions.current()
 
-    if (view) dispatch({ type: "session.wake", sessionKey: view.key })
+    if (view) dispatch({ type: "session.wake", sessionKey: view.key, takes })
   }
 
   // The pane's Ipc goes away while its main plugin reloads or is not active, taking every binding with it.
@@ -584,7 +591,7 @@ export function createModel(ctx: SetupContext<typeof definition>) {
     pane,
     () => {
       dispatch({ type: "ipc.changed", ipc: untrack(ipc) })
-      wakeCurrent()
+      wakeCurrent(false)
     },
     {
       // A pane that is starting and one that does not run are both no pane here, and they differ: a starting one
@@ -646,7 +653,7 @@ export function createModel(ctx: SetupContext<typeof definition>) {
           )
           onCleanup(
             data.on("session.execution.started", (event) => {
-              if (event.data.sessionID === ref.id) dispatch({ type: "session.wake", sessionKey })
+              if (event.data.sessionID === ref.id) dispatch({ type: "session.wake", sessionKey, takes: false })
             }),
           )
         },
@@ -665,7 +672,14 @@ export function createModel(ctx: SetupContext<typeof definition>) {
       // The server finished creating the session.
       createKeyed(
         () => !ref.pending,
-        () => dispatch({ type: "session.wake", sessionKey }),
+        () => dispatch({ type: "session.wake", sessionKey, takes: false }),
+      )
+
+      // The window that took the session let it go, as when it closed: the server revoked the grant its attachment
+      // held. The session's details are read only while it is taken.
+      createKeyed(
+        () => sessionReplaced(machine(), sessionKey) && unheld(ref),
+        () => dispatch({ type: "session.released", sessionKey }),
       )
 
       // The strip can be written once the server reports the session's location.
@@ -705,14 +719,18 @@ export function createModel(ctx: SetupContext<typeof definition>) {
 
       // Now, not with the desktop's next report, which a quiet page never sends.
       if (drive) restore(drive.ref)
-      wakeCurrent()
+      // The person came to this session here, so one another window took comes back.
+      wakeCurrent(true)
       // The route moved on: the person no longer sees this session.
       onCleanup(() => dispatch({ type: "screen.left", sessionKey }))
     },
     { otherwise: () => dispatch({ type: "session.routed", sessionKey: undefined }) },
   )
-  makeEventListener(window, "focus", wakeCurrent)
-  makeEventListener(document, "visibilitychange", wakeCurrent)
+  // Focus, a press and a key wake a suspended pane and never take a session from the window that holds it: that
+  // would fail the commands an agent has in flight there.
+  const stir = () => wakeCurrent(false)
+  makeEventListener(window, "focus", stir)
+  makeEventListener(document, "visibilitychange", stir)
   // The window is neither hidden nor minimized, so the person sees what a pane draws.
   const [windowShown, setWindowShown] = createSignal(document.visibilityState === "visible")
   makeEventListener(document, "visibilitychange", () => {
@@ -723,10 +741,12 @@ export function createModel(ctx: SetupContext<typeof definition>) {
 
     if (!shown && view) dispatch({ type: "screen.left", sessionKey: view.key })
   })
-  makeEventListener(document, "pointerdown", wakeCurrent)
-  makeEventListener(document, "keydown", wakeCurrent)
+  makeEventListener(document, "pointerdown", stir)
+  makeEventListener(document, "keydown", stir)
 
   const attached = (session: Session) => sessionAttached(machine(), session.key)
+
+  const openable = (session: Session) => sessionOpenable(machine(), session.key)
 
   const available = (session: SessionRef) =>
     sessionSupported(machine(), session.key) && !!session.id && session.server.compatible && !layout.narrow()
@@ -779,6 +799,14 @@ export function createModel(ctx: SetupContext<typeof definition>) {
   // A prompt waits only while an attachment for its session is in flight on a server that can answer it.
   const attaching = (session: SessionRef) => sessionAttaching(machine(), session.key, attachable(session, online()))
 
+  // A session that runs in a tab nobody has opened since the app started attaches as the routed one does. Keyed by the
+  // sessions it applies to, so each attaches once when it starts to run, and a later run wakes its attachment itself.
+  const unopened = () => sessions.list().filter((ref) => attachesUnopened(ref, online()))
+  createKeyed(
+    () => unopened().map((ref) => ref.key).join("\n"),
+    () => unopened().forEach(attach),
+  )
+
   // A prompt is about to go to the session. Its first step lists the browser tools only if the server already holds
   // this desktop's attachment, so the session attaches now, routed or not, and the send waits while that is in flight
   // and can still succeed. In every other state it resolves at once: a server that is not connected or not compatible,
@@ -788,7 +816,8 @@ export function createModel(ctx: SetupContext<typeof definition>) {
   const ready = (session: SessionRef, signal: AbortSignal) => {
     if (!untrack(() => attachable(session, online()))) return Promise.resolve()
     attach(session)
-    dispatch({ type: "session.wake", sessionKey: session.key })
+    // The person's prompt goes out from this window, so its session's browser is this window's.
+    dispatch({ type: "session.wake", sessionKey: session.key, takes: true })
 
     if (!untrack(() => attaching(session)) || signal.aborted) return Promise.resolve()
     const settled = Promise.withResolvers<void>()
@@ -813,6 +842,7 @@ export function createModel(ctx: SetupContext<typeof definition>) {
   return {
     available,
     attached,
+    openable,
     ready,
     canOpen,
     openFile,
@@ -822,7 +852,7 @@ export function createModel(ctx: SetupContext<typeof definition>) {
       const ref = sessions.list().find(item => item.key === sessionKey)
 
       if (ref?.server.compatible) attach(ref)
-      dispatch({ type: "session.wake", sessionKey })
+      dispatch({ type: "session.wake", sessionKey, takes: false })
       const target = registrations.get(sessionKey)
 
       if (!target) throw new Error("browser.pane.unavailable")
@@ -830,7 +860,7 @@ export function createModel(ctx: SetupContext<typeof definition>) {
       return target.registration.createTab(owner, url, () => sessions.current()?.key === sessionKey)
     },
     async closeOwned(sessionKey: string, owner: string, id: ExperimentalBrowserTab) {
-      dispatch({ type: "session.wake", sessionKey })
+      dispatch({ type: "session.wake", sessionKey, takes: false })
       const target = registrations.get(sessionKey)
 
       if (!target) return false
@@ -839,10 +869,17 @@ export function createModel(ctx: SetupContext<typeof definition>) {
     },
     command,
     tab,
-    /** Opens a blank tab for the user, whose pane then focuses the address field. */
-    open(session: SessionRef) {
+    /** Opens a tab for the user: on `url`, or blank, whose pane then focuses the address field. */
+    open(session: SessionRef, url?: string) {
       if (!available(session)) return
-      dispatch({ type: "session.command", sessionKey: session.key, action: { type: "tabs.open" }, focusAddress: true })
+      // Opening the browser here takes it back from another window, which would otherwise answer the command.
+      dispatch({ type: "session.wake", sessionKey: session.key, takes: true })
+      dispatch({
+        type: "session.command",
+        sessionKey: session.key,
+        action: url === undefined ? { type: "tabs.open" } : { type: "tabs.open", url },
+        focusAddress: url === undefined,
+      })
     },
     /** Whether the user just opened this blank tab; true once, for the pane that focuses its address. */
     opened(session: Session, tabID: Browser.TabID) {
@@ -1035,6 +1072,30 @@ export function createModel(ctx: SetupContext<typeof definition>) {
      * inventory arrives, the stored tabs, so a restored selection holds; that inventory then prunes the ones it lacks.
      */
     tabs: (session: SessionRef, open: readonly string[]) => sessionTabs(machine(), session, open),
+    /** Pages currently open in this session's browser, with their last reported icons. */
+    openPages: (session: Session) =>
+      (sessionBrowser(machine(), session.key)?.tabs ?? []).map((item) => ({
+        url: item.url,
+        title: item.title,
+        icon: state.pages[session.key]?.[item.id]?.icon,
+      })),
+    /** Persisted per-session link cache. */
+    sessionLinksStore: () => links.value,
+    /** Incrementally caches links extracted from a session's messages. */
+    syncSessionLinks: (session: SessionRef, messages: readonly SessionMessageInfo[]) => {
+      const next = syncSessionLinks(links.value, session.key, messages, {
+        sessionKey: session.key,
+        sessionID: session.id,
+        serverUrl: session.server.url,
+        builtinServer: session.server.builtin,
+      })
+
+      if (next) links.set(next)
+    },
+    /** Cached public GitHub PR status and title, when loaded. */
+    githubPR: (url: string) => githubPRs.read(url),
+    /** Fetches public GitHub PR status and title into the model's TTL cache. */
+    loadGitHubPR: (url: string) => githubPRs.load(url),
     /** The last failure's identity, which changes with every new one; the address field counts them as rejections. */
     error(session: Session) {
       const failure = sessionFailure(machine(), session.key)

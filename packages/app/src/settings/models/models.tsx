@@ -1,6 +1,11 @@
+import { Button } from "@opencode/ui/button"
+import { useDialog } from "@opencode/ui/context/dialog"
 import { useFilteredList } from "@opencode/ui/hooks"
+import { Icon } from "@opencode/ui/icon"
+import { Slash } from "@opencode/ui/slash"
 import { Switch } from "@opencode/ui/switch"
 import {
+  batch,
   type Component,
   createEffect,
   createMemo,
@@ -15,13 +20,17 @@ import {
 import { Schema } from "effect"
 import { Persistence } from "@/runtime/persistence/schema"
 import { useLanguage } from "@/runtime/i18n/language"
-import { useModels } from "@/providers/models/models"
+import { isFreeModel, useModels } from "@/providers/models/models"
+import { useServer } from "@/runtime/server/current"
 import { useServerSDK } from "@/runtime/server/client"
 import { popularProviders } from "@/providers/catalog/providers"
 import { Persist, persisted } from "@/runtime/persistence/storage"
 import { SettingsList } from "@/settings/list"
 import { SettingsRow } from "@/settings/row"
+import { SettingsServerDataScope } from "@/settings/server-scope"
 import { CONSOLE_GROUP_KEY, consoleModelGroup, ProviderModelSections } from "@/providers/models/provider-group"
+import { DialogSelectModel } from "@/providers/models/select-dialog"
+import { LocationProvider } from "@/workspaces/location"
 import { SettingsSearchEmpty } from "@/settings/search-empty"
 import { SettingsSearchField } from "@/settings/search-field"
 import { settingsScroller } from "@/settings/scroller"
@@ -31,6 +40,8 @@ import {
   transitionModelsReveal,
   type ModelsRevealEvent,
 } from "./machine"
+import { createModelPaint, modelPaintKey } from "@/providers/models/paint"
+import { createTitleModelController, createTitleModelSelection, parseTitleModelRef } from "./title-model"
 
 import "@/settings/settings.css"
 
@@ -42,15 +53,47 @@ export const ModelProvidersSchema = Schema.Struct({
 
 export const SettingsModels: Component<{
   active?: boolean
+  directory?: string
   /** A provider to reveal, picked on the Providers page. */
   provider?: string
   /** The reveal of `provider` ended: it was shown, gave up, or the user moved on. */
   onConsumeTarget?: () => void
   headerAction?: JSX.Element
 }> = (props) => {
+  const dialog = useDialog()
   const language = useLanguage()
   const models = useModels()
+  const server = useServer()
   const serverSdk = useServerSDK()
+  const titleModel = createTitleModelController()
+  const titleModelSelection = createTitleModelSelection(models, titleModel)
+
+  const parsedTitleModel = createMemo(() => parseTitleModelRef(titleModel.current()))
+
+  const selectedTitleModel = createMemo(() => {
+    const ref = parsedTitleModel()
+
+    return ref ? models.find({ providerID: ref.providerID, modelID: ref.modelID }) : undefined
+  })
+
+  const titleModelLabel = createMemo(() => {
+    const raw = titleModel.current()
+
+    if (!raw) return language.t("settings.models.titleModel.automatic")
+    const item = selectedTitleModel()
+
+    return item ? item.name : raw
+  })
+
+  const openTitleModelPicker = () => {
+    void dialog.show(() => (
+      <SettingsServerDataScope server={server.conn} directory={props.directory}>
+        <LocationProvider directory={props.directory ?? ""}>
+          <DialogSelectModel model={titleModelSelection} />
+        </LocationProvider>
+      </SettingsServerDataScope>
+    ))
+  }
 
   const [store, setStore] = persisted(
     Persist.serverGlobal(serverSdk.scope, "settings-v2.models.providers"),
@@ -61,7 +104,7 @@ export const SettingsModels: Component<{
   const sections = new Map<string, HTMLElement>()
 
   const list = useFilteredList<ModelItem>({
-    items: (_filter) => models.list(),
+    items: (_filter) => models.listed(),
     key: (x) => `${x.provider.id}:${x.id}`,
     filterKeys: ["provider.name", "name", "id"],
     sortBy: (a, b) => a.name.localeCompare(b.name),
@@ -85,15 +128,17 @@ export const SettingsModels: Component<{
     },
   })
 
-  const managed = createMemo(() => consoleModelGroup(models.list()))
+  const managed = createMemo(() => consoleModelGroup(models.listed()))
   const searching = () => list.filter().length > 0
   const expanded = (key: string) => searching() || !store.collapsed[key]
 
-  const setProviderVisibility = (providerID: string, visible: boolean) =>
-    models
-      .list()
-      .filter((item) => item.provider.id === providerID)
-      .forEach((item) => models.setVisibility({ providerID, modelID: item.id }, visible))
+  const setProviderVisibility = (providerID: string, visible: boolean, free: boolean) =>
+    batch(() => {
+      models
+        .list()
+        .filter((item) => item.provider.id === providerID && isFreeModel(item) === free)
+        .forEach((item) => models.setVisibility({ providerID, modelID: item.id }, visible))
+    })
 
   function ModelRows(props: { items: ModelItem[] }) {
     return (
@@ -104,7 +149,7 @@ export const SettingsModels: Component<{
 
             return (
               <SettingsRow title={item.name} description="">
-                <div>
+                <div data-model-paint-key={modelPaintKey(key)}>
                   <Switch
                     checked={models.visible(key)}
                     onChange={(checked) => models.setVisibility(key, checked)}
@@ -120,6 +165,11 @@ export const SettingsModels: Component<{
       </SettingsList>
     )
   }
+
+  const paint = createModelPaint({
+    visible: models.visible,
+    setVisibility: models.setVisibility,
+  })
 
   const [reveal, setReveal] = createSignal(createModelsRevealState())
   let revealTimer: ReturnType<typeof setTimeout> | undefined
@@ -220,7 +270,51 @@ export const SettingsModels: Component<{
         />
       </div>
 
-      <div class="settings-tab-body settings-models">
+      <div
+        ref={paint.ref}
+        class="settings-tab-body settings-models"
+        data-model-paint={paint.painting() ? "painting" : ""}
+      >
+        <section class="settings-section settings-models-preferences">
+          <SettingsList>
+            <SettingsRow
+              title={language.t("settings.models.titleModel.title")}
+              description={language.t("settings.models.titleModel.description")}
+            >
+              <div class="settings-models-title-control">
+                <Show when={titleModel.current()}>
+                  <Button size="normal" variant="ghost-muted" onClick={() => titleModel.select("")}>
+                    {language.t("common.reset")}
+                  </Button>
+                </Show>
+                <Button
+                  data-action="settings-title-model"
+                  size="normal"
+                  variant="ghost-muted"
+                  aria-label={language.t("settings.models.titleModel.title")}
+                  onClick={openTitleModelPicker}
+                >
+                  <span class="flex min-w-0 items-center whitespace-nowrap leading-4">
+                    <Show when={selectedTitleModel()}>
+                      {(item) => (
+                        <>
+                          <bdi class="min-w-0 shrink-[2] truncate text-v2-text-text-faint">{item().provider.name}</bdi>
+                          <Slash />
+                          <span class="sr-only">{" / "}</span>
+                        </>
+                      )}
+                    </Show>
+                    <bdi class="min-w-0 truncate">{titleModelLabel()}</bdi>
+                  </span>
+                  <Show when={selectedTitleModel() && parsedTitleModel()?.variant}>
+                    {(variant) => <span class="text-v2-text-text-faint capitalize">{variant()}</span>}
+                  </Show>
+                  <Icon name="chevron-down" />
+                </Button>
+              </div>
+            </SettingsRow>
+          </SettingsList>
+        </section>
         <Show
           when={!list.grouped.loading}
           fallback={

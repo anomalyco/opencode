@@ -13,7 +13,7 @@ import {
   AIError,
   ContentPolicyError,
   InvalidProviderOutputError,
-  LLMEvent,
+  StreamEvent,
   ProviderID,
   Usage,
   type LLMRequest,
@@ -147,7 +147,13 @@ const OutputStep = Schema.Struct({
   content: Schema.optional(Schema.Array(Schema.Struct({ type: Schema.String, text: Schema.optional(Schema.String) }))),
 })
 type OutputStep = typeof OutputStep.Type
-const KNOWN_DELTA_TYPES = new Set(["text", "arguments_delta", "thought_signature", "thought_summary"])
+const KNOWN_DELTA_TYPES = new Set([
+  "text",
+  "text_annotation_delta",
+  "arguments_delta",
+  "thought_signature",
+  "thought_summary",
+])
 const UnknownDelta = Schema.Struct({
   type: Schema.String.check(Schema.makeFilter((type) => !KNOWN_DELTA_TYPES.has(type))),
 }).pipe(
@@ -158,6 +164,8 @@ const UnknownDelta = Schema.Struct({
 )
 const Delta = Schema.Union([
   Schema.Struct({ type: Schema.Literal("text"), text: Schema.String }),
+  // Citation/annotation metadata is outside this basic text surface.
+  Schema.Struct({ type: Schema.Literal("text_annotation_delta") }),
   Schema.Struct({ type: Schema.Literal("arguments_delta"), arguments: Schema.String }),
   Schema.Struct({ type: Schema.Literal("thought_signature"), signature: Schema.String }),
   Schema.Struct({ type: Schema.Literal("thought_summary"), content: Text }),
@@ -237,7 +245,7 @@ interface ParserState {
   readonly steps: Partial<Record<number, OutputStep>>
   readonly tools: ToolStream.State<number>
 }
-type StepResult = readonly [ParserState, ReadonlyArray<LLMEvent>]
+type StepResult = readonly [ParserState, ReadonlyArray<StreamEvent>]
 
 // =============================================================================
 // Request Body Construction
@@ -368,8 +376,8 @@ const lowerToolResult = Effect.fnUntraced(function* (part: ToolResultPart) {
 
 const fromRequest = Effect.fn("GoogleInteractions.fromRequest")(function* (request: LLMRequest) {
   const options = yield* decodeOptions(request.providerOptions ?? {})
-  const flattened = ProviderShared.flattenToolRequest(request)
-  if (flattened.tools.some((tool) => tool.native !== undefined))
+  const definitions = ProviderShared.flattenTools(request.tools)
+  if (definitions.some((tool) => tool.native !== undefined))
     return yield* ProviderShared.invalidRequest("Google Interactions hosted tools are not supported")
   if (request.topK !== undefined || request.frequencyPenalty !== undefined || request.presencePenalty !== undefined)
     return yield* ProviderShared.invalidRequest(
@@ -378,7 +386,7 @@ const fromRequest = Effect.fn("GoogleInteractions.fromRequest")(function* (reque
   const choice =
     request.toolChoice === undefined
       ? undefined
-      : yield* ProviderShared.matchToolChoice(ADAPTER, request.toolChoice, {
+      : ProviderShared.matchToolChoice(request.toolChoice, {
           auto: () => "auto" as const,
           none: () => "none" as const,
           required: () => "any" as const,
@@ -386,7 +394,7 @@ const fromRequest = Effect.fn("GoogleInteractions.fromRequest")(function* (reque
         })
   return {
     model: request.model.id,
-    input: yield* lowerMessages(flattened.request),
+    input: yield* lowerMessages(request),
     stream: true as const,
     // Full-history replay need not create retained provider resources. Continuation callers opt in to storage.
     store: options.store ?? false,
@@ -397,8 +405,8 @@ const fromRequest = Effect.fn("GoogleInteractions.fromRequest")(function* (reque
       type: setting.category.replace(/^HARM_CATEGORY_/, "").toLowerCase(),
       threshold: setting.threshold.toLowerCase(),
     })),
-    tools: flattened.tools.length
-      ? flattened.tools.map((tool) => ({
+    tools: definitions.length
+      ? definitions.map((tool) => ({
           type: "function" as const,
           name: tool.name,
           description: tool.description,
@@ -468,8 +476,8 @@ const mapUsage = (usage: RawUsage | undefined, key: string, continued: ParserSta
 const blockID = (state: ParserState, index: number) => (state.hop === 0 ? String(index) : `${state.hop}:${index}`)
 
 const onStart = Effect.fnUntraced(function* (state: ParserState, index: number, step: OutputStep) {
-  const events: LLMEvent[] = []
-  let lifecycle = Lifecycle.stepStart(state.lifecycle, events)
+  const events: StreamEvent[] = []
+  let lifecycle = Lifecycle.start(state.lifecycle)
   let tools = state.tools
   const id = blockID(state, index)
   if (step.type === "thought") {
@@ -495,7 +503,7 @@ const onStart = Effect.fnUntraced(function* (state: ParserState, index: number, 
       providerMetadata: metadata(state, step),
       input: step.arguments && Object.keys(step.arguments).length ? encodeJson(step.arguments) : "",
     })
-    events.push(LLMEvent.toolInputStart({ id: step.id, name: step.name, providerMetadata: metadata(state, step) }))
+    events.push(StreamEvent.toolInputStart({ id: step.id, name: step.name, providerMetadata: metadata(state, step) }))
   } else
     return yield* ProviderShared.eventError(ADAPTER, `Unsupported Interactions step: ${step.type}`, encodeJson(step))
   return [
@@ -514,12 +522,14 @@ const onDelta = Effect.fnUntraced(function* (state: ParserState, index: number, 
   const step = state.steps[index]
   if (!step)
     return yield* ProviderShared.eventError(ADAPTER, "Interactions delta without step.start", encodeJson(delta))
-  const events: LLMEvent[] = []
+  const events: StreamEvent[] = []
   if (delta.type === "text" && step.type === "model_output")
     return [
       { ...state, lifecycle: Lifecycle.textDelta(state.lifecycle, events, blockID(state, index), delta.text) },
       events,
     ] satisfies StepResult
+  if (delta.type === "text_annotation_delta" && step.type === "model_output")
+    return [state, events] satisfies StepResult
   if (delta.type === "thought_summary" && step.type === "thought")
     return [
       {
@@ -561,7 +571,7 @@ const onDelta = Effect.fnUntraced(function* (state: ParserState, index: number, 
 const onStop = Effect.fnUntraced(function* (state: ParserState, index: number) {
   const step = state.steps[index]
   if (!step) return yield* ProviderShared.eventError(ADAPTER, "Interactions step.stop without step.start")
-  const events: LLMEvent[] = []
+  const events: StreamEvent[] = []
   if (step.type === "thought")
     return [
       {
@@ -676,15 +686,13 @@ const step = Effect.fnUntraced(function* (state: ParserState, event: Event | Nex
       const pending = yield* ToolStream.finishAll(ADAPTER, state.tools)
       const events = [...pending.events]
       const lifecycle = Lifecycle.finish(state.lifecycle, events, {
-        reason: {
-          normalized:
-            interaction.status === "requires_action" || (interaction.status === "completed" && state.hasToolCalls)
-              ? "tool-calls"
-              : interaction.status === "incomplete"
-                ? "length"
-                : "stop",
-          raw: interaction.status,
-        },
+        reason:
+          interaction.status === "requires_action" || (interaction.status === "completed" && state.hasToolCalls)
+            ? "tool-calls"
+            : interaction.status === "incomplete"
+              ? "length"
+              : "stop",
+        raw: interaction.status,
         usage: mapUsage(interaction.usage ?? state.usage, state.metadataKey, state.continuedUsage),
         providerMetadata: { [state.metadataKey]: { interactionId: interaction.id } },
       })

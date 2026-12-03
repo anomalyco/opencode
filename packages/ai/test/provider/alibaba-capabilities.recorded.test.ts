@@ -1,10 +1,10 @@
 import { describe, expect } from "bun:test"
 import { Effect } from "effect"
-import { ai, LLMEvent, Media, Message, ToolDefinition } from "../../src/effect.js"
+import { ai, StreamEvent, Media, Message, ToolDefinition } from "../../src/effect.js"
 import { Alibaba } from "../../src/providers.js"
-import { LLMClient } from "../../src/route.js"
 import { compileRequest } from "../../src/route/client.js"
 import { recordedTests } from "../recorded-test.js"
+import { generateResponse } from "../lib/response.js"
 
 const alibaba = Alibaba.configure({ region: "ap-southeast-1", apiKey: process.env.ALIBABA_API_KEY ?? "fixture" })
 const record = (api: "chat" | "messages" | "responses") =>
@@ -40,10 +40,10 @@ for (const api of ["chat", "messages", "responses"] as const) {
             expect(api === "messages" ? compiled.body.thinking.type : compiled.body.enable_thinking).toBe(
               api === "messages" ? (enabled ? "enabled" : "disabled") : enabled,
             )
-            const response = yield* LLMClient.generate(request)
+            const response = yield* generateResponse(request)
             expect(response.text.replaceAll(",", "")).toContain("37887")
             expect(response.reasoning.length > 0).toBe(enabled)
-            expect(response.finishReason.normalized).toBe("stop")
+            expect(response.finish.reason).toBe("stop")
             expect(response.usage?.inputTokens).toBeGreaterThan(0)
             expect(response.usage?.outputTokens).toBeGreaterThan(0)
           }),
@@ -58,7 +58,7 @@ for (const api of ["chat", "messages", "responses"] as const) {
           const bytes = yield* Effect.promise(() =>
             Bun.file(new URL("../fixtures/media/restroom.png", import.meta.url)).bytes(),
           )
-          const response = yield* LLMClient.generate(
+          const response = yield* generateResponse(
             ai.request({
               model: alibaba[api]("qwen3.8-flash"),
               providerOptions: api === "messages" ? { thinking: { type: "disabled" } } : { enableThinking: false },
@@ -72,7 +72,7 @@ for (const api of ["chat", "messages", "responses"] as const) {
             }),
           )
           expect(response.text.toLowerCase()).toContain("jiggling restroom prison")
-          expect(response.finishReason.normalized).toBe("stop")
+          expect(response.finish.reason).toBe("stop")
         }),
       120_000,
     )
@@ -81,7 +81,7 @@ for (const api of ["chat", "messages", "responses"] as const) {
       { tags: ["tool", "tool-choice"] },
       () =>
         Effect.gen(function* () {
-          const response = yield* LLMClient.generate(
+          const response = yield* generateResponse(
             ai.request({
               model: alibaba[api]("qwen3.8-max"),
               prompt: "Find the current weather in Paris.",
@@ -102,8 +102,8 @@ for (const api of ["chat", "messages", "responses"] as const) {
             }),
           )
           expect(response.toolCalls).toMatchObject([{ name: "get_weather", input: { city: "Paris" } }])
-          expect(response.finishReason.normalized).toBe(api === "messages" ? "stop" : "tool-calls")
-          if (api === "messages") expect(response.finishReason.raw).toBe("end_turn")
+          expect(response.finish.reason).toBe(api === "messages" ? "stop" : "tool-calls")
+          if (api === "messages") expect(response.finish.raw).toBe("end_turn")
         }),
       120_000,
     )
@@ -115,7 +115,7 @@ record("chat").effect.with(
   { tags: ["structured-output"] },
   () =>
     Effect.gen(function* () {
-      const response = yield* LLMClient.generate(
+      const response = yield* generateResponse(
         ai.request({
           model: alibaba.chat("qwen3.8-max"),
           prompt: 'Return a JSON object with one key "city" set to the capital city of France.',
@@ -124,7 +124,7 @@ record("chat").effect.with(
         }),
       )
       expect(JSON.parse(response.text)).toEqual({ city: "Paris" })
-      expect(response.finishReason.normalized).toBe("stop")
+      expect(response.finish.reason).toBe("stop")
     }),
   120_000,
 )
@@ -134,7 +134,7 @@ record("messages").effect.with(
   { tags: ["structured-output"] },
   () =>
     Effect.gen(function* () {
-      const response = yield* LLMClient.generate(
+      const response = yield* generateResponse(
         ai.request({
           model: alibaba.messages("qwen3.8-max"),
           prompt: 'Return a JSON object with one key "city" set to the capital city of France.',
@@ -156,7 +156,7 @@ record("messages").effect.with(
         }),
       )
       expect(JSON.parse(response.text)).toEqual({ city: "Paris" })
-      expect(response.finishReason.normalized).toBe("stop")
+      expect(response.finish.reason).toBe("stop")
     }),
   120_000,
 )
@@ -167,7 +167,7 @@ responses.effect.with(
   { tags: ["continuation", "storage"] },
   () =>
     Effect.gen(function* () {
-      const first = yield* LLMClient.generate(
+      const first = yield* generateResponse(
         ai.request({
           model: alibaba.responses("qwen3.8-max"),
           prompt: "Remember the password word apricot. Reply OK.",
@@ -175,10 +175,10 @@ responses.effect.with(
           maxTokens: 1024,
         }),
       )
-      const id = first.events.find(LLMEvent.is.finish)?.providerMetadata?.alibaba?.responseId
+      const id = first.events.find((event) => event.type === "finish")?.providerMetadata?.alibaba?.responseId
       expect(id).toBeString()
       if (typeof id !== "string") throw new Error("Missing Alibaba response ID")
-      const second = yield* LLMClient.generate(
+      const second = yield* generateResponse(
         ai.request({
           model: alibaba.responses("qwen3.8-max"),
           prompt: "What word did I ask you to remember? Reply with only the word.",
@@ -187,7 +187,7 @@ responses.effect.with(
         }),
       )
       expect(second.text.toLowerCase()).toContain("apricot")
-      expect(second.finishReason.normalized).toBe("stop")
+      expect(second.finish.reason).toBe("stop")
     }),
   120_000,
 )
@@ -205,7 +205,7 @@ responses.effect.with(
         providerOptions: { reasoningEffort: "low", store: false },
         maxTokens: 4096,
       })
-      const response = yield* LLMClient.generate(request)
+      const response = yield* generateResponse(request)
       expect(response.toolCalls).toEqual(
         expect.arrayContaining([
           expect.objectContaining({ name: "web_search", providerExecuted: true }),
@@ -213,7 +213,7 @@ responses.effect.with(
         ]),
       )
       expect(response.text.toLowerCase()).toContain("alibaba")
-      expect(response.events.some(LLMEvent.is.toolResult)).toBe(true)
+      expect(response.events.some((event) => event.type === "tool-result")).toBe(true)
       const replay = yield* compileRequest({
         ...request,
         messages: [...request.messages, response.message, Message.user("Summarize in one sentence.")],
@@ -233,7 +233,7 @@ responses.effect.with(
   { tags: ["hosted-tool", "code-interpreter"] },
   () =>
     Effect.gen(function* () {
-      const response = yield* LLMClient.generate(
+      const response = yield* generateResponse(
         ai.request({
           model: alibaba.responses("qwen3.8-max"),
           prompt:
@@ -247,7 +247,7 @@ responses.effect.with(
         expect.arrayContaining([expect.objectContaining({ name: "code_interpreter", providerExecuted: true })]),
       )
       expect(response.text).toContain("2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824")
-      expect(response.events.some(LLMEvent.is.toolResult)).toBe(true)
+      expect(response.events.some((event) => event.type === "tool-result")).toBe(true)
     }),
   180_000,
 )

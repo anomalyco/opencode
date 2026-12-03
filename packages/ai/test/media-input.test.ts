@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test"
 import { Base64 } from "effect/encoding"
-import { ai, AIError, Media, Message } from "../src/effect.js"
+import { ai, AIError, Media, MediaPart } from "../src/effect.js"
 import { OpenAI, OpenCode } from "../src/providers.js"
 
 const PNG = Uint8Array.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0])
@@ -65,7 +65,7 @@ describe("plain file input", () => {
         { type: "text", text: "Describe these" },
         { type: "media", media: PNG, filename: "a.png" },
         { type: "media", media: "AQID", mediaType: "application/pdf" },
-        Message.media(new URL("https://example.test/a.png")),
+        MediaPart.make(new URL("https://example.test/a.png")),
       ],
     })
     const parts = request.messages[0].content

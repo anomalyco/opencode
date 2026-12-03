@@ -8,6 +8,8 @@ type SessionMutation = { readonly id: string; readonly type: "remove"; readonly 
 
 type SendRecency = { readonly sentAt: number; readonly serverUpdatedAt: number }
 
+type ArchiveOverride = { readonly at: number; readonly archived: number | undefined }
+
 const REMOVED_SESSION_LIMIT = 512
 
 // Recency bookkeeping is per session and only needed for lists; bound it like the removed-session set.
@@ -26,8 +28,33 @@ const SESSION_EXECUTION_ENDED = [
 export function createDesktopData(input: { data: Data; remove: (sessionID: string) => Promise<void> }) {
   const mutation = createSessionMutations(input.remove)
   const recency = createSessionRecency()
+  const archives = new Map<string, ArchiveOverride>()
   const [version, setVersion] = createStore({ value: 0 })
   const changed = () => setVersion("value", (value) => value + 1)
+
+  const setArchive = (sessionID: string, override: ArchiveOverride) => {
+    archives.delete(sessionID)
+    archives.set(sessionID, override)
+
+    if (archives.size <= RECENCY_SESSION_LIMIT) return
+
+    const oldest = archives.keys().next().value
+
+    if (oldest !== undefined) archives.delete(oldest)
+  }
+
+  const applyArchive = (info: SessionInfo) => {
+    const override = archives.get(info.id)
+
+    if (!override || rawTime(info) > override.at || info.time.archived === override.archived) return info
+
+    const time = { ...info.time, archived: override.archived }
+    const raw = syntheticTimes.get(info.time)
+
+    if (raw !== undefined) syntheticTimes.set(time, raw)
+
+    return { ...info, time }
+  }
 
   const refresh = createSessionRefresh((sessionID) => {
     input.data.session.invalidate(sessionID)
@@ -38,8 +65,22 @@ export function createDesktopData(input: { data: Data; remove: (sessionID: strin
   onCleanup(
     input.data.on("session.deleted", (event) => {
       recency.forget(event.data.sessionID)
+      archives.delete(event.data.sessionID)
       changed()
       mutation.deleted(event.data.sessionID)
+    }),
+  )
+  // Live archive/unarchive events must reach unloaded sessions held only in cached indexes until they refetch.
+  onCleanup(
+    input.data.on("session.archived", (event) => {
+      setArchive(event.data.sessionID, { at: event.created, archived: event.created })
+      changed()
+    }),
+  )
+  onCleanup(
+    input.data.on("session.unarchived", (event) => {
+      setArchive(event.data.sessionID, { at: event.created, archived: undefined })
+      changed()
     }),
   )
   // The SDK invalidates and syncs loaded sessions on execution end. Desktop also needs a fresh record for roots
@@ -66,7 +107,7 @@ export function createDesktopData(input: { data: Data; remove: (sessionID: strin
   const apply = (sessions: readonly SessionInfo[], options?: { reloads: true }) => {
     version.value
 
-    const result = recency.apply(mutation.apply(sessions), !options?.reloads)
+    const result = recency.apply(mutation.apply(sessions).map(applyArchive), !options?.reloads)
 
     // A record can settle a send while a memo reads it. Rerun the other readers after this computation
     // so every list converges on the same recency in the next tick.
@@ -82,7 +123,7 @@ export function createDesktopData(input: { data: Data; remove: (sessionID: strin
       list: () => {
         version.value
 
-        return mutation.apply(input.data.session.list()).map(recency.project)
+        return mutation.apply(input.data.session.list()).map(applyArchive).map(recency.project)
       },
       // Index consumers merge the raw server snapshots before applying pending sends.
       known: input.data.session.list,

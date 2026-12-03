@@ -3,7 +3,7 @@ import { Route } from "../route/client.js"
 import { Endpoint } from "../route/endpoint.js"
 import { Framing } from "../route/framing.js"
 import { Protocol } from "../route/protocol.js"
-import { LLMEvent, Usage, type FinishReasonDetails, type LLMRequest } from "../schema/index.js"
+import { StreamEvent, Usage, type FinishDetails, type LLMRequest } from "../schema/index.js"
 import { JsonObject, ProviderShared } from "./shared.js"
 import { Lifecycle } from "./utils/lifecycle.js"
 import { ToolStream } from "./utils/tool-stream.js"
@@ -145,7 +145,7 @@ const TOOL_CHOICE = { auto: undefined, none: "NONE", required: "REQUIRED", tool:
 
 const fromRequest = Effect.fn("CohereChat.fromRequest")(function* (request: LLMRequest) {
   const options = yield* ProviderShared.validateWith(Schema.decodeUnknownEffect(Options))(request.providerOptions ?? {})
-  const flattened = ProviderShared.flattenToolRequest(request)
+  const definitions = ProviderShared.flattenTools(request.tools)
   const messages: (typeof Message.Type)[] = request.system.length
     ? [
         {
@@ -157,7 +157,7 @@ const fromRequest = Effect.fn("CohereChat.fromRequest")(function* (request: LLMR
         },
       ]
     : []
-  for (const message of flattened.request.messages) {
+  for (const message of request.messages) {
     if (message.role === "system") {
       messages.push({ role: "user", content: (yield* ProviderShared.wrappedSystemUpdate("Cohere Chat", message)).text })
       continue
@@ -211,7 +211,7 @@ const fromRequest = Effect.fn("CohereChat.fromRequest")(function* (request: LLMR
     })
   }
   const selected = request.toolChoice?.type === "tool" ? request.toolChoice.name : undefined
-  const tools = selected === undefined ? flattened.tools : flattened.tools.filter((tool) => tool.name === selected)
+  const tools = selected === undefined ? definitions : definitions.filter((tool) => tool.name === selected)
   if (selected !== undefined && tools.length === 0)
     return yield* ProviderShared.invalidRequest("Cohere Chat tool choice must name an available tool")
   if (tools.some((tool) => tool.native !== undefined))
@@ -246,20 +246,20 @@ const fromRequest = Effect.fn("CohereChat.fromRequest")(function* (request: LLMR
   }
 })
 
-const finishReason = (raw: string): FinishReasonDetails => {
+const finishDetails = (raw: string): FinishDetails => {
   switch (raw) {
     case "COMPLETE":
     case "STOP_SEQUENCE":
-      return { normalized: "stop", raw }
+      return { reason: "stop", raw }
     case "MAX_TOKENS":
-      return { normalized: "length", raw }
+      return { reason: "length", raw }
     case "TOOL_CALL":
-      return { normalized: "tool-calls", raw }
+      return { reason: "tool-calls", raw }
     case "ERROR":
     case "TIMEOUT":
-      return { normalized: "error", raw }
+      return { reason: "error", raw }
     default:
-      return { normalized: "unknown", raw }
+      return { reason: "unknown", raw }
   }
 }
 
@@ -276,10 +276,10 @@ const mapUsage = (usage: typeof NativeUsage.Type) =>
 
 // Lifecycle deltas open blocks on demand and ends are no-ops for closed blocks, so content-start needs no handling.
 const step = Effect.fnUntraced(function* (state: State, event: Event) {
-  const events: LLMEvent[] = []
+  const events: StreamEvent[] = []
   switch (event.type) {
     case "message-start":
-      return [{ ...state, lifecycle: Lifecycle.stepStart(state.lifecycle, events) }, events] as const
+      return [{ ...state, lifecycle: Lifecycle.start(state.lifecycle) }, events] as const
     case "content-delta": {
       const id = String(event.index)
       const content = event.delta.message.content
@@ -322,7 +322,7 @@ const step = Effect.fnUntraced(function* (state: State, event: Event) {
       const pending = yield* ToolStream.finishAll(ADAPTER, state.tools)
       events.push(...pending.events)
       const lifecycle = Lifecycle.finish(state.lifecycle, events, {
-        reason: finishReason(event.delta.finish_reason),
+        ...finishDetails(event.delta.finish_reason),
         usage: event.delta.usage && mapUsage(event.delta.usage),
       })
       return [{ tools: pending.tools, lifecycle, finished: true }, events] as const

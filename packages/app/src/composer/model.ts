@@ -1,6 +1,6 @@
 import { ImagePreview } from "@opencode/ui/image-preview"
 import { useDialog } from "@opencode/ui/context/dialog"
-import type { ReferenceInfo } from "@opencode/client/promise"
+import type { ReferenceInfo, SessionInfo } from "@opencode/client/promise"
 import type { Links, MountedSession } from "@opencode/plugin/gui"
 import { createComponent, createEffect, createMemo, createSignal, on, onCleanup } from "solid-js"
 import { Predicate } from "effect"
@@ -10,6 +10,7 @@ import { selectionFromLines, type SelectedLineRange, useFile } from "@/workspace
 import { useComments } from "@/composer/comments"
 import { useCommand } from "@/shell/commands/command"
 import { useLanguage } from "@/runtime/i18n/language"
+import { orderedSpeeds } from "@/providers/models/speed"
 import { usePluginHost } from "@/runtime/plugin/host"
 import { usePluginAttachment } from "@/runtime/plugin/host-apis"
 import { usePlatform } from "@/runtime/platform/platform"
@@ -204,6 +205,10 @@ export function createComposerModel(adapter: ComposerAdapter, options?: { queue?
 
   const skills = createMemo(() => data.location.skill.list({ directory: sdk().directory }) ?? [])
 
+  // Keep searched sessions local until one is actually picked, so opening `@` does not flush the global session
+  // store once per search result across every open tab.
+  const searchedSessions = new Map<string, SessionInfo>()
+
   const sessions = createServerSessionEntries({
     server: server.key,
     known: createKnownServerSessions(() => server.ctx),
@@ -211,13 +216,13 @@ export function createComposerModel(adapter: ComposerAdapter, options?: { queue?
     projects: server.ctx.projects.list,
     load: async (search, signal) => {
       const page = await serverSDK.api.session.list({ parentID: null, search, archived: false, limit: 50 }, { signal })
-      page.data.forEach(data.session.remember)
+      page.data.forEach((session) => searchedSessions.set(session.id, session))
 
       return page
     },
     get: async (sessionID, signal) => {
       const session = await serverSDK.api.session.get({ sessionID }, { signal })
-      data.session.remember(session)
+      searchedSessions.set(session.id, session)
 
       return session
     },
@@ -470,6 +475,14 @@ export function createComposerModel(adapter: ComposerAdapter, options?: { queue?
       if (adapter.kind === "active-session") adapter.setEditor(editor)
     },
     onSuggestionSelect(item) {
+      if (item.kind === "session" && item.mention?.type === "session") {
+        const session = searchedSessions.get(item.mention.id)
+
+        if (session) data.session.remember(session)
+
+        return
+      }
+
       if (item.kind !== "command") return
       const selected = slashCommands().find((entry) => entry.id === item.id)
 
@@ -532,6 +545,19 @@ export function createComposerModel(adapter: ComposerAdapter, options?: { queue?
           adapter.controls().model.selection.variant.set(value === "default" ? undefined : value)
         },
         keybind: () => command.keybindParts("model.variant.cycle"),
+      },
+      speed: {
+        options: () =>
+          orderedSpeeds(adapter.controls().model.selection.speed?.list() ?? []).map((id) =>
+            id === undefined ? { id: "standard", label: language.t("composer.speed.standard") } : { id, label: id },
+          ),
+        current: () => adapter.controls().model.selection.speed?.current() ?? "standard",
+        onSelect: (value) => {
+          if (adapter.controls().model.loading) return
+
+          adapter.controls().model.selection.speed?.set(value === "standard" ? undefined : value)
+        },
+        keybind: () => command.keybindParts("model.speed.cycle"),
       },
       submit: {
         available,

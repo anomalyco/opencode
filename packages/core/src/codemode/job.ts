@@ -5,6 +5,7 @@ import { Cause, Context, Deferred, Duration, Effect, Exit, Option, type Scope, S
 import { extension } from "mime-types"
 import { Flag } from "../flag.js"
 import { Job } from "../job.js"
+import { CodeModeAgents } from "./agents.js"
 import { BackgroundResult } from "../session/background-result.js"
 import type { Session } from "../session.js"
 import type { Tool } from "../tool.js"
@@ -51,6 +52,7 @@ export const make = Effect.fnUntraced(function* (
     if (!(yield* flags.enabled("full_codemode"))) return yield* execute(context)
     const id = `cm_${Identifier.ascending()}`
     const sessionID = context.sessionID
+    const worker = CodeModeAgents.isOpenWorker(sessionID)
     const result = yield* Deferred.make<Tool.NormalizedResult, Tool.Error>()
     const detached = yield* Deferred.make<void>()
     const progress = Semaphore.makeUnsafe(1)
@@ -73,12 +75,19 @@ export const make = Effect.fnUntraced(function* (
                   ),
                 ),
             }).pipe(Effect.provideService(Job.BlockingParent, id), Effect.interruptible, Effect.exit)
-            yield* Deferred.done(result, exit)
+            // With one text part, bounding the result gives the same text as bounding the body, so the full output
+            // is saved once and the step's own truncation keeps the bounded result.
+            const single =
+              Exit.isSuccess(exit) &&
+              exit.value.metadata?.truncated === undefined &&
+              exit.value.content.filter((part) => part.type === "text").length === 1
+            const bounded = single ? Exit.succeed(yield* output.truncate(exit.value)) : exit
+            yield* Deferred.done(result, bounded)
             if (Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause)) return yield* Effect.failCause(exit.cause)
-            const text = Exit.isFailure(exit)
-              ? Cause.pretty(exit.cause)
-              : exit.value.content.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("\n")
-            const body = yield* truncate(text)
+            const text = Exit.isFailure(bounded)
+              ? Cause.pretty(bounded.cause)
+              : bounded.value.content.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("\n")
+            const body = single ? text : yield* truncate(text)
             if (Exit.isFailure(exit) || exit.value.metadata?.error === true) return yield* Effect.fail(new Error(body))
             return body
           }),
@@ -102,8 +111,12 @@ export const make = Effect.fnUntraced(function* (
         yield* progress.withPermit(Deferred.succeed(detached, undefined))
         yield* Effect.gen(function* () {
           const { info } = yield* jobs.wait({ id })
-          // Session removal cancels the job and removes its outbox row.
+          // Session removal or worker teardown cancels the job and removes its outbox row.
           if (!info || info.status === "cancelled") return
+          if (CodeModeAgents.isStopping(sessionID) || (worker && !CodeModeAgents.isOpenWorker(sessionID))) {
+            yield* jobs.completeBackground(notificationID)
+            return
+          }
           // Synthetic messages carry text. Keep the script's file results accessible without putting base64 in its inbox.
           const exit = yield* Deferred.await(result).pipe(Effect.exit)
           const files = Exit.isSuccess(exit) ? exit.value.content.filter((part) => part.type === "file") : []
@@ -120,7 +133,7 @@ export const make = Effect.fnUntraced(function* (
               ? { ...info, output: yield* truncate([info.output ?? info.error, ...paths].join("\n")) }
               : info,
           )
-          yield* synthetic({ id: notificationID, sessionID, ...message }).pipe(
+          yield* synthetic({ id: notificationID, sessionID, ...message, ...(worker ? { resume: false } : {}) }).pipe(
             Effect.catchTag("Session.NotFoundError", () => Effect.void),
           )
           yield* jobs.completeBackground(notificationID)
