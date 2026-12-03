@@ -200,6 +200,7 @@ enum CatalogEvent<'a> {
         read: PickerRead,
         value: Option<Value>,
         client_error: bool,
+        connected: bool,
     },
     Seed {
         dir: &'a str,
@@ -373,7 +374,7 @@ fn step_catalog(state: &mut LocationCatalog, event: CatalogEvent<'_>) -> Effects
                 effects.push(CatalogEffect::WakeAfter(Duration::from_secs_f64((due - now).max(0.0))));
             }
         }
-        CatalogEvent::Reply { dir, attempt, read, value, client_error } => {
+        CatalogEvent::Reply { dir, attempt, read, value, client_error, connected } => {
             let matches = matches!(state.slots.get(dir), Some(CatalogSlot::Loading { attempt: cur, .. }) if *cur == attempt);
             if !matches {
                 return effects;
@@ -384,9 +385,8 @@ fn step_catalog(state: &mut LocationCatalog, event: CatalogEvent<'_>) -> Effects
                 effects.push(CatalogEffect::Changed);
             } else {
                 let (list, rev) = state.slots.remove(dir).map_or((None, 0), CatalogSlot::take_list);
-                if !client_error
-                    && let Some(next) = read.failed()
-                {
+                if connected && !client_error {
+                    let next = read.failed();
                     state.slots.insert(dir.to_owned(), CatalogSlot::Loading { attempt, list, rev });
                     effects.push(CatalogEffect::Fetch { dir: dir_opt(dir), attempt, read: next });
                 } else {
@@ -447,19 +447,23 @@ pub enum PickerRead {
     Retry(u8),
 }
 
+/// Backoff matching `retryCatalog` (`packages/app/src/providers/catalog/retry.ts:3-5,54`, `opencode#68102`):
+/// 500 ms -> 1 s -> 2 s -> 4 s -> 5 s (capped at 5 s while connected).
+const FIRST_RETRY_MS: u64 = 500;
+const MAX_RETRY_MS: u64 = 5_000;
+
 impl PickerRead {
     fn delay(self) -> Duration {
         match self {
             Self::Fresh => Duration::ZERO,
-            Self::Retry(n) => Duration::from_millis(250 << n),
+            Self::Retry(n) => Duration::from_millis(FIRST_RETRY_MS.saturating_mul(1u64 << n.min(4)).min(MAX_RETRY_MS)),
         }
     }
 
-    fn failed(self) -> Option<Self> {
+    fn failed(self) -> Self {
         match self {
-            Self::Fresh => Some(Self::Retry(0)),
-            Self::Retry(n) if n < 4 => Some(Self::Retry(n + 1)),
-            _ => None,
+            Self::Fresh => Self::Retry(0),
+            Self::Retry(n) => Self::Retry(n.saturating_add(1).min(4)),
         }
     }
 }
@@ -662,6 +666,22 @@ fn request(host: &mut dyn ConnectHost, generation: Attempt, list: PickerList, di
     });
 }
 
+/// Classifies whether a failed catalog read should be retried
+/// (`isRetryableCatalogError`, `packages/app/src/providers/catalog/retry.ts:11-31`, `opencode#68102`):
+/// retries timeouts, transport failures, 429, and 5xx faults; stops on 4xx or malformed responses.
+fn is_retryable_catalog_error(err: &opencode_kit::wire_error::WireError) -> bool {
+    use opencode_kit::wire_error::WireKind;
+    match &err.kind {
+        WireKind::Unreachable(_) | WireKind::TimedOut | WireKind::Dropped(_) | WireKind::Tls(_) | WireKind::Other(_) => true,
+        WireKind::Status { status, .. } => *status >= 500 || *status == 429,
+        WireKind::Redirected { .. }
+        | WireKind::NotOpenCode { .. }
+        | WireKind::Shape(_)
+        | WireKind::TooLarge { .. }
+        | WireKind::PartialOutput { .. } => false,
+    }
+}
+
 pub(crate) fn execute(
     server: &Server,
     generation: Attempt,
@@ -672,7 +692,7 @@ pub(crate) fn execute(
     let path = list.path(dir.as_deref());
     let (value, client_error) = match server.get(&path) {
         Ok(v) => (Some(v), false),
-        Err(e) => (None, e.status().is_some_and(|s| matches!(s, 400..=499) && s != 429)),
+        Err(e) => (None, !is_retryable_catalog_error(&e)),
     };
     ConnectReply::PickerRead { generation, list, dir, read, value, client_error }
 }
@@ -696,9 +716,10 @@ pub(crate) fn apply(host: &mut dyn ConnectHost, reply: PickerReadReply, tx: &mut
             Some((list_val, canon))
         })
         .flatten();
+    let connected = host.server_connected();
     let effects = step_catalog(
         host.picker_reads_mut().catalog_mut(list),
-        CatalogEvent::Reply { dir: slot, attempt: generation, read, value, client_error },
+        CatalogEvent::Reply { dir: slot, attempt: generation, read, value, client_error, connected },
     );
     let landed = match &effects {
         Effects::None => false,
