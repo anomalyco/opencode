@@ -35,6 +35,7 @@ pub const SHELL_PROMPT: TextStyle = TextStyle::new(13.0, 440.0).mono().lh(20.0).
 pub fn land<S: TimelineHost>(s: &mut S, session: &str, local: &str, from: &str, tx: &mut Tx) {
     if s.ends().at_end(session) {
         tx.motion(opencode_ui::roll::SLIDE);
+        tx.follow_edge();
         if s.smooth_timeline() {
             tx.unclipped_flights();
         }
@@ -52,6 +53,7 @@ pub fn land<S: TimelineHost>(s: &mut S, session: &str, local: &str, from: &str, 
 pub fn land_in_place<S: TimelineHost>(s: &mut S, session: &str, local: &str, from: &str, tx: &mut Tx) {
     if s.ends().at_end(session) {
         tx.motion(opencode_ui::roll::SLIDE);
+        tx.follow_edge();
         if s.smooth_timeline() {
             tx.unclipped_flights();
         }

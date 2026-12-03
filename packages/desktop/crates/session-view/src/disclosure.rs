@@ -276,14 +276,35 @@ fn travel<S: TimelineHost>(s: &S, row: &str, open: bool, hint: f32) -> f32 {
     }
 }
 
-/// Whether flipping a fold `row` at the timeline's pinned end would sweep the transcript more
+/// Whether flipping a fold `row` at the timeline's pinned end would sweep rows above it by more
 /// than `End sweep cap` in one spring: `open` where it stands now, `hint` how tall its body is
-/// when it is shut and can't be measured.
+/// when it is shut and can't be measured. Closing bounds the sweep by how far the timeline is
+/// scrolled past its top (`scrolled_above`); opening subtracts empty room below the timeline
+/// (`spare_below`).
 pub fn sweeps_end<S: TimelineHost>(s: &S, row: &str, open: bool, hint: f32) -> bool {
-    if !s.active_session_id().is_some_and(|id| s.ends().at_end(id)) {
+    let Some(id) = s.active_session_id().filter(|id| s.ends().at_end(id)) else {
+        return false;
+    };
+    let cap = s.knobs().get(&FOLD_TRAVEL_CAP);
+    let dist = travel(s, row, open, hint);
+    if dist <= cap {
         return false;
     }
-    travel(s, row, open, hint) > s.knobs().get(&FOLD_TRAVEL_CAP)
+    if s.more_above(id) {
+        return true;
+    }
+    let marks = s.ends().recall.marks(id);
+    let sweep = if open {
+        // Closing at the pinned end only pulls rows above down as far as the timeline is scrolled
+        // past its top: in a short or barely-overflowing session, collapsing a fold sweeps little
+        // or nothing above it and still folds smoothly on its spring.
+        marks.scrolled_above().map_or(dist, |above| dist.min(above))
+    } else {
+        // Opening at the pinned end expands downward into empty room below the timeline first;
+        // only travel past that room sweeps rows above upward.
+        marks.spare_below().map_or(dist, |spare| (dist - spare).max(0.0))
+    };
+    sweep > cap
 }
 
 /// A press handler that opens or shuts `key` on the fold's spring (`Timeline disclosures`),

@@ -28,6 +28,9 @@ type RowMarks = HashMap<String, (Live<[f32; 4]>, u64)>;
 /// One timeline's last drawn frame.
 pub struct Marks {
     view: Live<[f32; 4]>,
+    stack: Live<[f32; 4]>,
+    header_h: Cell<f32>,
+    at_top: Cell<bool>,
     /// Each row's drawn rect, and when it was last built or shown (`touched`), so the rows a
     /// virtual list still mounts above and below the viewport keep theirs.
     rows: RefCell<RowMarks>,
@@ -39,6 +42,9 @@ impl Recall {
     pub fn marks(&self, session: &str) -> Rc<Marks> {
         self.marks.borrow_mut().entry(session.to_owned()).or_insert_with(|| Rc::new(Marks {
             view: Live::new([0.0; 4]),
+            stack: Live::new([0.0; 4]),
+            header_h: Cell::new(0.0),
+            at_top: Cell::new(false),
             rows: RefCell::default(),
             touched: Cell::new(0),
             visible: RefCell::default(),
@@ -85,6 +91,47 @@ impl Recall {
 impl Marks {
     pub fn view(&self, el: El) -> El {
         el.drawn_rect_into(&self.view)
+    }
+
+    /// Records the timeline growth stack's presented rect on each drawn frame.
+    pub fn stack(&self, el: El) -> El {
+        el.drawn_rect_into(&self.stack)
+    }
+
+    /// Records the sticky session header height (`HEADER_H` or `0.0` in narrow mode) above `stack`.
+    pub fn set_header(&self, h: f32) {
+        self.header_h.set(h);
+    }
+
+    /// Records whether row 0 is in the visible range (guaranteeing virtualized `before == 0`).
+    pub fn set_at_top(&self, at_top: bool) {
+        self.at_top.set(at_top);
+    }
+
+    /// Empty room below the timeline's presented stack inside its viewport on the last drawn frame.
+    /// Assumes no `"above"` spacer is mounted (`!more_above`).
+    pub fn spare_below(&self) -> Option<f32> {
+        let [_, vy, _, vh] = self.view.get();
+        let [_, sy, _, sh] = self.stack.get();
+        if vh <= 0.0 || sh <= 0.0 {
+            return None;
+        }
+        Some(((vy + vh) - (sy + sh)).max(0.0))
+    }
+
+    /// How far the timeline's first row is scrolled above the viewport's content top when row 0 is
+    /// visible (so virtualized `before` is zero). Assumes no `"above"` spacer is mounted
+    /// (`!more_above`); returns `None` once row 0 scrolls out of view or before the first draw.
+    pub fn scrolled_above(&self) -> Option<f32> {
+        if !self.at_top.get() {
+            return None;
+        }
+        let [_, vy, _, vh] = self.view.get();
+        let [_, sy, _, sh] = self.stack.get();
+        if vh <= 0.0 || sh <= 0.0 {
+            return None;
+        }
+        Some((vy + self.header_h.get() - sy).max(0.0))
     }
 
     /// The height row `key` drew last frame, once it has drawn: live in an event handler,
