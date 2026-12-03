@@ -1,8 +1,6 @@
 import type { SessionInfo } from "@opencode/client/promise"
 import { createMemoryHistory, MemoryRouter, Route, useNavigate } from "@solidjs/router"
-import { createEffect, createMemo, createSignal, For, onMount, Show, type JSX } from "solid-js"
-import { createStore, type SetStoreFunction } from "solid-js/store"
-import { useDialog } from "@opencode/ui/context/dialog"
+import { createEffect, createMemo, createSignal, For, onMount, Show } from "solid-js"
 import {
   createLabFetch,
   createMemoryStorage,
@@ -11,6 +9,7 @@ import {
   LAB_PROJECTS,
   LAB_SERVER,
 } from "@/lab/dialog-runtime"
+import type { LabArgs } from "@/lab/catalog"
 import type { Platform } from "@/runtime/platform/platform"
 import { ServerConnection } from "@/runtime/server/registry"
 import { useSettings } from "@/settings/model"
@@ -25,7 +24,6 @@ import { SidebarAction, useSidebarHomeLabel } from "@/shell/titlebar/sidebar-act
 import { useCommand } from "@/shell/commands/command"
 import { useLanguage } from "@/runtime/i18n/language"
 import { createNavigationGroups } from "./groups"
-import { NavigationLayoutDialog } from "./layout-editor"
 import {
   DEFAULT_NAVIGATION,
   DEFAULT_ROW_LAYOUT,
@@ -45,7 +43,6 @@ import {
   type RowLayout,
   type Status,
 } from "./model"
-import { toggleRowAction } from "./row-actions"
 import { laneOf, moveItem, sameLayout, setForm } from "./row-layout"
 import { createNavigationGroupsPrune, createNavigationWindow, NavigationAnnouncer, NavigationSessions } from "./sidebar"
 
@@ -56,8 +53,6 @@ import { createNavigationGroupsPrune, createNavigationWindow, NavigationAnnounce
  * mocked fetch. Knobs left at their default add no CSS, so an untouched preview is the shipped sidebar.
  * "Copy for agent" writes what changed, with where each value lives.
  */
-
-const STORAGE = "opencode.lab.navigation-playground.v2"
 
 const SCOPE = '[data-slot="navigation-playground-pane"]'
 
@@ -341,29 +336,104 @@ function playgroundFetch(fixtures: Fixture[]): typeof fetch {
   return Object.assign(handler, { preconnect: fallback.preconnect })
 }
 
+/** Tailwind's spacing steps (`--spacing` is 4px): `p-2` is step 2, 8px. */
+const SPACE_STEPS = ["0", "0.5", "1", "1.5", "2", "2.5", "3", "3.5", "4", "5", "6", "7", "8", "9", "10", "12"] as const
+
+const FONT_SIZES = new Map([
+  ["sm", { token: "--font-size-small", px: 13 }],
+  ["base", { token: "--font-size-base", px: 14 }],
+  ["lg", { token: "--font-size-large", px: 16 }],
+  ["xl", { token: "--font-size-x-large", px: 20 }],
+])
+
+const WEIGHTS = new Map([
+  ["regular", "--font-weight-regular"],
+  ["medium", "--font-weight-medium"],
+])
+
+const COLORS = ["base", "muted", "faint", "accent"] as const
+
+const RADII = new Map([
+  ["xs", 2],
+  ["sm", 4],
+  ["md", 6],
+  ["lg", 8],
+  ["xl", 10],
+])
+
+type Scale = "space" | "font" | "weight" | "color" | "radius"
+
+/** A token on its scale, or a px value the code uses outside the scale (`text-[13px]`, `gap-[3px]`). */
+function tokenOptions(scale: Scale, ships: string) {
+  const tokens = (() => {
+    if (scale === "space") return [...SPACE_STEPS]
+
+    if (scale === "font") return [...FONT_SIZES.keys()]
+
+    if (scale === "weight") return [...WEIGHTS.keys()]
+
+    if (scale === "color") return [...COLORS]
+
+    return [...RADII.keys()]
+  })()
+
+  return tokens.includes(ships) ? tokens : [ships, ...tokens]
+}
+
+function tokenLabel(scale: Scale, option: string) {
+  if (option.endsWith("px")) return `${option} · custom`
+
+  if (scale === "space") return `${option} · ${Number(option) * 4}px`
+
+  if (scale === "font") return `${option} · ${FONT_SIZES.get(option)?.px}px`
+
+  if (scale === "radius") return `${option} · ${RADII.get(option)}px`
+
+  return option
+}
+
+function tokenCss(scale: Scale, option: string) {
+  if (option.endsWith("px")) return option
+
+  if (scale === "space") return option === "0" ? "0px" : `calc(var(--spacing) * ${option})`
+
+  if (scale === "font") return `var(${FONT_SIZES.get(option)?.token})`
+
+  if (scale === "weight") return `var(${WEIGHTS.get(option)})`
+
+  if (scale === "color") return `var(--v2-text-text-${option})`
+
+  return `var(--radius-${option})`
+}
+
+/** How the token reads in code, for the agent. */
+function tokenCode(scale: Scale, option: string) {
+  if (option.endsWith("px")) return `${option} (arbitrary)`
+
+  if (scale === "space") return `spacing ${option} (${Number(option) * 4}px, Tailwind step ${option})`
+
+  if (scale === "font") return `${FONT_SIZES.get(option)?.token} (\`text-${option}\`)`
+
+  if (scale === "weight") return `${WEIGHTS.get(option)} (\`font-${option}\`)`
+
+  if (scale === "color") return `--v2-text-text-${option} (\`text-v2-text-text-${option}\`)`
+
+  return `--radius-${option} (\`rounded-${option}\`)`
+}
+
 type Knob = {
   id: string
   group: string
   label: string
-  /** The shipped value. */
-  value: number | string
-  min?: number
-  max?: number
-  step?: number
-  options?: readonly string[]
+  scale: Scale
+  /** The value that ships: a token, or a px value outside the scale. */
+  ships: string
   /** Where the shipped value lives, for whoever applies the change. */
   source: string
+  /** `&` is the preview itself. */
   selectors: string[]
   declare: (value: string) => Record<string, string>
 }
-
-const COLORS = ["strong", "base", "muted", "faint"] as const
-
-const WEIGHTS = ["400", "440", "500", "530", "600"] as const
-
-const color = (value: string) => `var(--v2-text-text-${value})`
-
-const weight = (value: string) => ({ "font-weight": value })
 
 const TITLE = ['[data-slot="navigation-row"] [data-slot="tab-link"]', '[data-slot="navigation-row-title"]']
 
@@ -371,13 +441,15 @@ const HEADING = ['[data-slot="navigation-section-header"] > :is(button, div[id])
 
 const META = ['[data-slot="navigation-row-line"] ~ [data-slot="navigation-row-line"]']
 
+const ACTION = ['[data-component="navigation-list"] [data-titlebar-tab-action]']
+
 const KNOBS: Knob[] = [
   {
     id: "sidebarTop",
     group: "Sidebar",
     label: "Padding top",
-    value: 8,
-    max: 32,
+    scale: "space",
+    ships: "2",
     source: "shell.tsx `vertical-tabs-mount` `pt-[var(--shell-top-inset,8px)]`",
     selectors: ['[data-slot="vertical-tabs-mount"]'],
     declare: (v) => ({ "padding-block-start": v }),
@@ -386,8 +458,8 @@ const KNOBS: Knob[] = [
     id: "sidebarStart",
     group: "Sidebar",
     label: "Padding start",
-    value: 11,
-    max: 32,
+    scale: "space",
+    ships: "11px",
     source: "shell.tsx `--sidebar-inset-start: 11px`",
     selectors: ["&"],
     declare: (v) => ({ "--sidebar-inset-start": v }),
@@ -396,8 +468,8 @@ const KNOBS: Knob[] = [
     id: "sidebarEnd",
     group: "Sidebar",
     label: "Padding end",
-    value: 3,
-    max: 32,
+    scale: "space",
+    ships: "3px",
     source: "shell.tsx `--sidebar-inset-end: 3px`",
     selectors: ["&"],
     declare: (v) => ({ "--sidebar-inset-end": v }),
@@ -406,8 +478,8 @@ const KNOBS: Knob[] = [
     id: "sidebarBottom",
     group: "Sidebar",
     label: "Padding bottom",
-    value: 10,
-    max: 32,
+    scale: "space",
+    ships: "2.5",
     source: "shell.tsx `vertical-tabs-mount` `padding-bottom: max(10px, safe area)`",
     selectors: ['[data-slot="vertical-tabs-mount"]'],
     declare: (v) => ({ "padding-bottom": v }),
@@ -415,19 +487,19 @@ const KNOBS: Knob[] = [
   {
     id: "headerTop",
     group: "Sidebar",
-    label: "Header padding top (web)",
-    value: 10,
-    max: 32,
-    source: "titlebar.tsx `sidebar-header` `pt-2.5` (macOS windows use `h-12 items-center`)",
+    label: "Header padding top",
+    scale: "space",
+    ships: "2.5",
+    source: "titlebar.tsx `sidebar-header` `pt-2.5` (web; macOS windows use `h-12 items-center`)",
     selectors: ['[data-slot="sidebar-header"][data-has-action]'],
     declare: (v) => ({ "padding-block-start": v }),
   },
   {
     id: "headerBottom",
     group: "Sidebar",
-    label: "Header padding bottom (web)",
-    value: 3,
-    max: 32,
+    label: "Header padding bottom",
+    scale: "space",
+    ships: "3px",
     source: "titlebar.tsx `sidebar-header` `pb-[3px]`",
     selectors: ['[data-slot="sidebar-header"][data-has-action]'],
     declare: (v) => ({ "padding-block-end": v }),
@@ -436,40 +508,58 @@ const KNOBS: Knob[] = [
     id: "actionHeight",
     group: "Top actions",
     label: "Height",
-    value: 28,
-    min: 20,
-    max: 40,
+    scale: "space",
+    ships: "7",
     source: "list.tsx `ListAction` and sidebar-action.tsx `SidebarAction` `h-7`",
-    selectors: ['[data-component="navigation-list"] [data-titlebar-tab-action]'],
+    selectors: ACTION,
     declare: (v) => ({ height: v }),
+  },
+  {
+    id: "actionPadX",
+    group: "Top actions",
+    label: "Padding inline",
+    scale: "space",
+    ships: "2",
+    source: "list.tsx `ListAction` and sidebar-action.tsx `SidebarAction` `px-2`",
+    selectors: ACTION,
+    declare: (v) => ({ "padding-inline": v }),
+  },
+  {
+    id: "actionIconGap",
+    group: "Top actions",
+    label: "Icon to label",
+    scale: "space",
+    ships: "2",
+    source: "list.tsx `ListAction` and sidebar-action.tsx `SidebarAction` `gap-2`",
+    selectors: ACTION,
+    declare: (v) => ({ gap: v }),
   },
   {
     id: "actionSize",
     group: "Top actions",
     label: "Font size",
-    value: 13,
-    min: 10,
-    max: 16,
+    scale: "font",
+    ships: "13px",
     source: "list.tsx `ListAction` and sidebar-action.tsx `SidebarAction` `text-[13px]`",
-    selectors: ['[data-component="navigation-list"] [data-titlebar-tab-action]'],
+    selectors: ACTION,
     declare: (v) => ({ "font-size": v }),
   },
   {
     id: "actionColor",
     group: "Top actions",
     label: "Color",
-    value: "faint",
-    options: COLORS,
+    scale: "color",
+    ships: "faint",
     source: "list.tsx `ListAction` and sidebar-action.tsx `SidebarAction` `text-v2-text-text-faint`",
-    selectors: ['[data-component="navigation-list"] [data-titlebar-tab-action]:not(:hover)'],
-    declare: (v) => ({ color: color(v) }),
+    selectors: ACTION.map((selector) => `${selector}:not(:hover, [data-state="pressed"])`),
+    declare: (v) => ({ color: v }),
   },
   {
     id: "actionGap",
     group: "Top actions",
     label: "Gap between",
-    value: 3,
-    max: 16,
+    scale: "space",
+    ships: "3px",
     source: "list.tsx actions column `gap-[3px]`",
     selectors: ['[data-component="navigation-list"] > :first-child'],
     declare: (v) => ({ gap: v }),
@@ -478,8 +568,8 @@ const KNOBS: Knob[] = [
     id: "listTop",
     group: "Top actions",
     label: "Space below",
-    value: 8,
-    max: 32,
+    scale: "space",
+    ships: "2",
     source: "list.tsx spacer under the actions `h-2`",
     selectors: ['[data-component="navigation-list"] > div[aria-hidden="true"]'],
     declare: (v) => ({ height: v }),
@@ -488,8 +578,8 @@ const KNOBS: Knob[] = [
     id: "sectionGap",
     group: "Sections",
     label: "Gap between sections",
-    value: 10,
-    max: 32,
+    scale: "space",
+    ships: "2.5",
     source: 'list.tsx sections column inside `data-slot="navigation-scroll"` `gap-2.5`',
     selectors: ['[data-slot="navigation-scroll"] > :first-child'],
     declare: (v) => ({ gap: v }),
@@ -498,9 +588,8 @@ const KNOBS: Knob[] = [
     id: "headingHeight",
     group: "Sections",
     label: "Heading height",
-    value: 24,
-    min: 16,
-    max: 40,
+    scale: "space",
+    ships: "6",
     source: "list.tsx `SectionHeader` `h-6`",
     selectors: ['[data-slot="navigation-section-header"]', ...HEADING],
     declare: (v) => ({ height: v }),
@@ -509,8 +598,8 @@ const KNOBS: Knob[] = [
     id: "headingBelow",
     group: "Sections",
     label: "Space under heading",
-    value: 0,
-    max: 16,
+    scale: "space",
+    ships: "0",
     source: "list.tsx `SectionHeader` (none today)",
     selectors: ['[data-slot="navigation-section-header"]'],
     declare: (v) => ({ "margin-block-end": v }),
@@ -519,8 +608,8 @@ const KNOBS: Knob[] = [
     id: "headingStart",
     group: "Sections",
     label: "Heading padding start",
-    value: 8,
-    max: 24,
+    scale: "space",
+    ships: "2",
     source: "list.tsx `SectionHeader` `ps-2`",
     selectors: HEADING,
     declare: (v) => ({ "padding-inline-start": v }),
@@ -529,9 +618,8 @@ const KNOBS: Knob[] = [
     id: "headingSize",
     group: "Sections",
     label: "Heading font size",
-    value: 13,
-    min: 10,
-    max: 16,
+    scale: "font",
+    ships: "13px",
     source: "list.tsx `SectionHeader` `text-[13px]`",
     selectors: HEADING,
     declare: (v) => ({ "font-size": v }),
@@ -540,28 +628,28 @@ const KNOBS: Knob[] = [
     id: "headingWeight",
     group: "Sections",
     label: "Heading weight",
-    value: "530",
-    options: WEIGHTS,
-    source: "list.tsx `SectionHeader` `font-medium` (530)",
+    scale: "weight",
+    ships: "medium",
+    source: "list.tsx `SectionHeader` `font-medium`",
     selectors: HEADING,
-    declare: weight,
+    declare: (v) => ({ "font-weight": v }),
   },
   {
     id: "headingColor",
     group: "Sections",
     label: "Heading color",
-    value: "muted",
-    options: COLORS,
+    scale: "color",
+    ships: "muted",
     source: "list.tsx `SectionHeader` `text-v2-text-text-muted`",
     selectors: HEADING.map((selector) => `${selector}:not(:hover)`),
-    declare: (v) => ({ color: color(v) }),
+    declare: (v) => ({ color: v }),
   },
   {
     id: "rowGap",
     group: "Rows",
     label: "Gap between rows",
-    value: 0,
-    max: 12,
+    scale: "space",
+    ships: "0",
     source: "navigation.css `[data-titlebar-tab-list]` `gap: 0`",
     selectors: ['[data-component="navigation-list"] [data-titlebar-tab-list][data-orientation="vertical"]'],
     declare: (v) => ({ gap: v }),
@@ -570,8 +658,8 @@ const KNOBS: Knob[] = [
     id: "rowRadius",
     group: "Rows",
     label: "Corner radius",
-    value: 6,
-    max: 14,
+    scale: "radius",
+    ships: "6px",
     source: 'tab-nav.tsx `TabNavItem` and row.tsx `data-slot="navigation-row-link"` `rounded-[6px]`',
     selectors: ['[data-slot="navigation-row"] [data-titlebar-tab]', '[data-slot="navigation-row-link"]'],
     declare: (v) => ({ "border-radius": v }),
@@ -580,9 +668,8 @@ const KNOBS: Knob[] = [
     id: "titleSize",
     group: "Rows",
     label: "Title font size",
-    value: 13,
-    min: 10,
-    max: 16,
+    scale: "font",
+    ships: "13px",
     source: "tab-nav.tsx `tab-link` and row.tsx `navigation-row-title` `text-[13px]`",
     selectors: TITLE,
     declare: (v) => ({ "font-size": v }),
@@ -591,29 +678,28 @@ const KNOBS: Knob[] = [
     id: "titleWeight",
     group: "Rows",
     label: "Title weight",
-    value: "440",
-    options: WEIGHTS,
-    source: "navigation.css `tab-link` `--font-weight-regular` (440)",
+    scale: "weight",
+    ships: "regular",
+    source: "navigation.css `tab-link` `font-weight: var(--font-weight-regular)`",
     selectors: TITLE,
-    declare: weight,
+    declare: (v) => ({ "font-weight": v }),
   },
   {
     id: "titleColor",
     group: "Rows",
     label: "Title color",
-    value: "base",
-    options: COLORS,
+    scale: "color",
+    ships: "base",
     source: "navigation.css `tab-link` and row.tsx `navigation-row-title` `--v2-text-text-base`",
     selectors: TITLE,
-    declare: (v) => ({ color: color(v) }),
+    declare: (v) => ({ color: v }),
   },
   {
     id: "dotSize",
     group: "Rows",
     label: "Status dot",
-    value: 7,
-    min: 4,
-    max: 12,
+    scale: "space",
+    ships: "7px",
     source: "row.tsx `StatusMark` and list.tsx section mark `size-[7px]`",
     selectors: [
       '[data-slot="navigation-row-age"] > span[aria-hidden]',
@@ -626,9 +712,8 @@ const KNOBS: Knob[] = [
     id: "compactHeight",
     group: "Compact rows",
     label: "Height",
-    value: 28,
-    min: 20,
-    max: 40,
+    scale: "space",
+    ships: "7",
     source: "tab-nav.tsx `TabNavItem` and `DraftTabItem` `h-7`",
     selectors: ['[data-slot="navigation-row"] [data-titlebar-tab]'],
     declare: (v) => ({ height: v }),
@@ -637,8 +722,8 @@ const KNOBS: Knob[] = [
     id: "compactPadX",
     group: "Compact rows",
     label: "Padding inline",
-    value: 6,
-    max: 16,
+    scale: "space",
+    ships: "1.5",
     source: "tab-nav.tsx `TabNavItem` `px-1.5`",
     selectors: ['[data-slot="navigation-row"] [data-titlebar-tab]'],
     declare: (v) => ({ "padding-inline": v }),
@@ -647,8 +732,8 @@ const KNOBS: Knob[] = [
     id: "compactGap",
     group: "Compact rows",
     label: "Icon to title",
-    value: 6,
-    max: 16,
+    scale: "space",
+    ships: "1.5",
     source: "tab-nav.tsx `tab-link` `gap-1.5`",
     selectors: ['[data-slot="navigation-row"] [data-slot="tab-link"]'],
     declare: (v) => ({ gap: v }),
@@ -657,8 +742,8 @@ const KNOBS: Knob[] = [
     id: "detailedPadY",
     group: "Detailed rows",
     label: "Padding block",
-    value: 8,
-    max: 16,
+    scale: "space",
+    ships: "2",
     source: "row.tsx `RowLines` `p-2`",
     selectors: ['[data-slot="navigation-row-lines"]'],
     declare: (v) => ({ "padding-block": v }),
@@ -667,8 +752,8 @@ const KNOBS: Knob[] = [
     id: "detailedPadX",
     group: "Detailed rows",
     label: "Padding inline",
-    value: 8,
-    max: 16,
+    scale: "space",
+    ships: "2",
     source: "row.tsx `RowLines` `p-2`",
     selectors: ['[data-slot="navigation-row-lines"]'],
     declare: (v) => ({ "padding-inline": v }),
@@ -677,8 +762,8 @@ const KNOBS: Knob[] = [
     id: "lineGap",
     group: "Detailed rows",
     label: "Gap between lines",
-    value: 6,
-    max: 16,
+    scale: "space",
+    ships: "1.5",
     source: "row.tsx `RowLines` `gap-1.5`",
     selectors: ['[data-slot="navigation-row-lines"]'],
     declare: (v) => ({ gap: v }),
@@ -687,8 +772,8 @@ const KNOBS: Knob[] = [
     id: "itemGap",
     group: "Detailed rows",
     label: "Gap between items",
-    value: 8,
-    max: 16,
+    scale: "space",
+    ships: "2",
     source: "row.tsx `navigation-row-line` `gap-2`",
     selectors: ['[data-slot="navigation-row-line"]'],
     declare: (v) => ({ gap: v }),
@@ -697,9 +782,8 @@ const KNOBS: Knob[] = [
     id: "lineHeight",
     group: "Detailed rows",
     label: "Line height",
-    value: 16,
-    min: 12,
-    max: 24,
+    scale: "space",
+    ships: "4",
     source: "row.tsx `navigation-row-line` `h-4 leading-4`",
     selectors: ['[data-slot="navigation-row-line"]'],
     declare: (v) => ({ height: v, "line-height": v }),
@@ -708,9 +792,8 @@ const KNOBS: Knob[] = [
     id: "metaSize",
     group: "Detailed rows",
     label: "Line 2+ font size",
-    value: 13,
-    min: 10,
-    max: 16,
+    scale: "font",
+    ships: "13px",
     source: "row.tsx `navigation-row-line` `text-[13px]`",
     selectors: META,
     declare: (v) => ({ "font-size": v }),
@@ -719,19 +802,18 @@ const KNOBS: Knob[] = [
     id: "metaColor",
     group: "Detailed rows",
     label: "Line 2+ color",
-    value: "muted",
-    options: COLORS,
+    scale: "color",
+    ships: "muted",
     source: "row.tsx `navigation-row-line` `text-v2-text-text-muted`",
     selectors: META,
-    declare: (v) => ({ color: color(v) }),
+    declare: (v) => ({ color: v }),
   },
   {
     id: "timeSize",
     group: "Detailed rows",
     label: "Time font size",
-    value: 12,
-    min: 10,
-    max: 16,
+    scale: "font",
+    ships: "12px",
     source: "row.tsx `navigation-row-age` `text-[12px]`",
     selectors: ['[data-slot="navigation-row-age"]'],
     declare: (v) => ({ "font-size": v }),
@@ -740,8 +822,8 @@ const KNOBS: Knob[] = [
     id: "fadeOne",
     group: "Hover actions",
     label: "Fade, one button",
-    value: 16,
-    max: 48,
+    scale: "space",
+    ships: "4",
     source: "navigation.css `--navigation-row-fade: 16px`",
     selectors: ['[data-slot="navigation-row"]:has(> [data-slot="navigation-row-actions"][data-count="1"])'],
     declare: (v) => ({ "--navigation-row-fade": v }),
@@ -750,8 +832,8 @@ const KNOBS: Knob[] = [
     id: "fadeMany",
     group: "Hover actions",
     label: "Fade, more buttons",
-    value: 24,
-    max: 48,
+    scale: "space",
+    ships: "6",
     source: "navigation.css `--navigation-row-fade: 24px`",
     selectors: ['[data-slot="navigation-row"]:has(> [data-slot="navigation-row-actions"]:not([data-count="1"]))'],
     declare: (v) => ({ "--navigation-row-fade": v }),
@@ -760,32 +842,34 @@ const KNOBS: Knob[] = [
     id: "actionButtonsGap",
     group: "Hover actions",
     label: "Gap between buttons",
-    value: 2,
-    max: 12,
+    scale: "space",
+    ships: "0.5",
     source: "navigation.css `navigation-row-actions` `gap: 2px`",
     selectors: ['[data-slot="navigation-row-actions"]'],
     declare: (v) => ({ gap: v }),
   },
 ]
 
-const KNOB_GROUPS = [...new Set(KNOBS.map((knob) => knob.group))]
-
 const COMPARES = {
-  single: "One preview",
+  single: "One",
   details: "Row details",
   groupBy: "Group by",
-  grid: "Group by × Row details",
+  grid: "Both",
 } as const
 
 type Compare = keyof typeof COMPARES
 
-const HEADERS = { web: "Web or full screen", mac: "macOS window (traffic lights)" } as const
+const COMPARE_KEYS: Compare[] = ["single", "details", "groupBy", "grid"]
+
+const HEADERS = { web: "Web", mac: "macOS window" } as const
 
 type Header = keyof typeof HEADERS
 
 const HEADER_KEYS: Header[] = ["web", "mac"]
 
-const COMPARE_KEYS: Compare[] = ["single", "details", "groupBy", "grid"]
+const WIDTHS = ["200", "240", "280", "320", "360"] as const
+
+const HEIGHTS = ["560", "680", "760", "900"] as const
 
 const GROUP_BY_LABELS: Record<GroupBy, string> = {
   none: "Don't group",
@@ -818,6 +902,177 @@ type ListSettings = Pick<
   "groupBy" | "rowDetails" | "show" | "rowActions" | "subagents" | "archived" | "runningAtBottom"
 > & { rowLayout: RowLayout }
 
+/** What a preview shows around the sidebar. */
+type Frame = { width: number; height: number; header: Header; hints: boolean; branches: boolean }
+
+const shipsLabel = (labels: Record<string, string>, ships: string) =>
+  Object.fromEntries(Object.entries(labels).map(([key, label]) => [key, key === ships ? `${label} (ships)` : label]))
+
+type ArgExtra = {
+  options?: readonly string[]
+  control?: { type: "select"; labels: Record<string, string> }
+  description?: string
+}
+
+const arg = (category: string, name: string, extra: ArgExtra = {}) => ({ name, table: { category }, ...extra })
+
+const choiceArg = <T extends string>(
+  category: string,
+  name: string,
+  options: readonly T[],
+  labels: Record<string, string>,
+  ships?: T,
+) => arg(category, name, { options, control: { type: "select", labels: ships ? shipsLabel(labels, ships) : labels } })
+
+const layoutArgs = () => {
+  const lanes = Object.fromEntries(
+    ROW_ITEMS.map((item) => [
+      `lane.${item}`,
+      choiceArg(
+        "Custom row layout",
+        ITEM_LABELS[item],
+        item === "title" ? LANES.filter((lane) => lane !== "hidden") : LANES,
+        LANE_LABELS,
+        laneOf(DEFAULT_ROW_LAYOUT, item),
+      ),
+    ]),
+  )
+
+  const forms = Object.fromEntries(
+    FORM_ITEMS.map((item) => [
+      `form.${item}`,
+      choiceArg(
+        "Custom row layout",
+        `${ITEM_LABELS[item]} shows`,
+        ITEM_FORMS,
+        { icon: "Icon", name: "Icon and name" },
+        DEFAULT_ROW_LAYOUT.forms[item],
+      ),
+    ]),
+  )
+
+  return { ...lanes, ...forms }
+}
+
+const ARG_TYPES = {
+  compare: choiceArg("Previews", "Compare", COMPARE_KEYS, COMPARES),
+  width: choiceArg(
+    "Previews",
+    "Sidebar width",
+    WIDTHS,
+    Object.fromEntries(WIDTHS.map((width) => [width, `${width}px`])),
+    "240",
+  ),
+  height: choiceArg("Previews", "Window height", HEIGHTS, Object.fromEntries(HEIGHTS.map((h) => [h, `${h}px`]))),
+  header: choiceArg("Previews", "Header", HEADER_KEYS, HEADERS),
+  hints: arg("Previews", "Hold ⌘ (shortcut numbers)"),
+  servers: arg("Data", "Two servers"),
+  drafts: arg("Data", "Draft"),
+  pins: arg("Data", "Pinned session"),
+  groups: arg("Data", "A group you made"),
+  branches: arg("Data", "Branches loaded", {
+    description:
+      "What rows show once a session in each folder has been opened; New navigation doesn't load them itself.",
+  }),
+  groupBy: choiceArg("Settings", "Group by", GROUP_BYS, GROUP_BY_LABELS, DEFAULT_NAVIGATION.groupBy),
+  rowDetails: choiceArg("Settings", "Row details", ROW_DETAILS, DETAIL_LABELS, DEFAULT_NAVIGATION.rowDetails),
+  show: choiceArg("Settings", "Sessions to show", SHOW_COUNTS, SHOW_LABELS, DEFAULT_NAVIGATION.show),
+  ...Object.fromEntries(
+    ROW_ACTIONS.map((action) => [`action.${action}`, arg("Settings", `Row action: ${ACTION_LABELS[action]}`)]),
+  ),
+  subagents: arg("Settings", "Subagents"),
+  archived: arg("Settings", "Show archived"),
+  runningAtBottom: arg("Settings", "Running at the bottom"),
+  ...layoutArgs(),
+  ...Object.fromEntries(
+    KNOBS.map((knob) => {
+      const options = tokenOptions(knob.scale, knob.ships)
+
+      return [
+        `style.${knob.id}`,
+        choiceArg(
+          knob.group,
+          knob.label,
+          options,
+          Object.fromEntries(options.map((option) => [option, tokenLabel(knob.scale, option)])),
+          knob.ships,
+        ),
+      ]
+    }),
+  ),
+}
+
+const ARGS: LabArgs = {
+  compare: "details",
+  width: "240",
+  height: "760",
+  header: "web",
+  hints: false,
+  servers: true,
+  drafts: true,
+  pins: true,
+  groups: true,
+  branches: false,
+  groupBy: DEFAULT_NAVIGATION.groupBy,
+  rowDetails: DEFAULT_NAVIGATION.rowDetails,
+  show: DEFAULT_NAVIGATION.show,
+  ...Object.fromEntries(
+    ROW_ACTIONS.map((action) => [`action.${action}`, DEFAULT_NAVIGATION.rowActions.includes(action)]),
+  ),
+  subagents: DEFAULT_NAVIGATION.subagents,
+  archived: DEFAULT_NAVIGATION.archived,
+  runningAtBottom: DEFAULT_NAVIGATION.runningAtBottom,
+  ...Object.fromEntries(ROW_ITEMS.map((item) => [`lane.${item}`, laneOf(DEFAULT_ROW_LAYOUT, item)])),
+  ...Object.fromEntries(FORM_ITEMS.map((item) => [`form.${item}`, DEFAULT_ROW_LAYOUT.forms[item]])),
+  ...Object.fromEntries(KNOBS.map((knob) => [`style.${knob.id}`, knob.ships])),
+}
+
+/** An arg as one of its options, or the fallback when the Lab hands over something else. */
+function pick<T extends string>(value: LabArgs[string], options: readonly T[], fallback: T): T {
+  return options.find((option) => option === value) ?? fallback
+}
+
+const flag = (value: LabArgs[string]) => value === true
+
+function readSettings(args: LabArgs): ListSettings {
+  const layout = ROW_ITEMS.reduce(
+    (current, item) => moveItem(current, item, pick(args[`lane.${item}`], LANES, laneOf(DEFAULT_ROW_LAYOUT, item))),
+    structuredClone(DEFAULT_ROW_LAYOUT),
+  )
+
+  return {
+    groupBy: pick(args.groupBy, GROUP_BYS, DEFAULT_NAVIGATION.groupBy),
+    rowDetails: pick(args.rowDetails, ROW_DETAILS, DEFAULT_NAVIGATION.rowDetails),
+    show: pick(args.show, SHOW_COUNTS, DEFAULT_NAVIGATION.show),
+    rowActions: ROW_ACTIONS.filter((action) => flag(args[`action.${action}`])),
+    subagents: flag(args.subagents),
+    archived: flag(args.archived),
+    runningAtBottom: flag(args.runningAtBottom),
+    rowLayout: FORM_ITEMS.reduce(
+      (current, item) => setForm(current, item, pick(args[`form.${item}`], ITEM_FORMS, DEFAULT_ROW_LAYOUT.forms[item])),
+      layout,
+    ),
+  }
+}
+
+const styleValue = (args: LabArgs, knob: Knob) => {
+  return pick(args[`style.${knob.id}`], tokenOptions(knob.scale, knob.ships), knob.ships)
+}
+
+const changedKnobs = (args: LabArgs) => KNOBS.filter((knob) => styleValue(args, knob) !== knob.ships)
+
+function knobCss(args: LabArgs, important: boolean) {
+  return changedKnobs(args)
+    .map((knob) => {
+      const body = Object.entries(knob.declare(tokenCss(knob.scale, styleValue(args, knob))))
+        .map(([property, value]) => `  ${property}: ${value}${important ? " !important" : ""};`)
+        .join("\n")
+
+      return `${knob.selectors.map((selector) => (selector === "&" ? SCOPE : `${SCOPE} ${selector}`)).join(",\n")} {\n${body}\n}`
+    })
+    .join("\n\n")
+}
+
 const SETTING_KEYS = [
   "groupBy",
   "rowDetails",
@@ -828,95 +1083,19 @@ const SETTING_KEYS = [
   "runningAtBottom",
 ] as const
 
-type Saved = {
-  compare: Compare
-  width: number
-  height: number
-  header: Header
-  hints: boolean
-  branches: boolean
-  servers: boolean
-  drafts: boolean
-  pins: boolean
-  groups: boolean
-  settings: ListSettings
-  knobs: Record<string, number | string>
-}
-
-const defaultSettings = (): ListSettings => ({
-  groupBy: DEFAULT_NAVIGATION.groupBy,
-  rowDetails: DEFAULT_NAVIGATION.rowDetails,
-  show: DEFAULT_NAVIGATION.show,
-  rowActions: [...DEFAULT_NAVIGATION.rowActions],
-  subagents: DEFAULT_NAVIGATION.subagents,
-  archived: DEFAULT_NAVIGATION.archived,
-  runningAtBottom: DEFAULT_NAVIGATION.runningAtBottom,
-  rowLayout: structuredClone(DEFAULT_ROW_LAYOUT),
-})
-
-const defaults = (): Saved => ({
-  compare: "details",
-  width: 240,
-  height: 760,
-  header: "web",
-  hints: false,
-  branches: false,
-  servers: true,
-  drafts: true,
-  pins: true,
-  groups: true,
-  settings: defaultSettings(),
-  knobs: Object.fromEntries(KNOBS.map((knob) => [knob.id, knob.value])),
-})
-
-function load(): Saved {
-  const base = defaults()
-
-  const stored = localStorage.getItem(STORAGE)
-
-  if (!stored) return base
-
-  const value: Partial<Saved> = JSON.parse(stored)
-
-  return {
-    ...base,
-    ...value,
-    settings: { ...base.settings, ...value.settings },
-    knobs: { ...base.knobs, ...value.knobs },
-  }
-}
-
-const unit = (knob: Knob, value: number | string) => (knob.options ? String(value) : `${value}px`)
-
-const changedKnobs = (knobs: Saved["knobs"]) => KNOBS.filter((knob) => knobs[knob.id] !== knob.value)
-
-function knobCss(knobs: Saved["knobs"], important: boolean) {
-  return changedKnobs(knobs)
-    .map((knob) => {
-      const body = Object.entries(knob.declare(unit(knob, knobs[knob.id])))
-        .map(([property, value]) => `  ${property}: ${value}${important ? " !important" : ""};`)
-        .join("\n")
-
-      return `${knob.selectors.map((selector) => (selector === "&" ? SCOPE : `${SCOPE} ${selector}`)).join(",\n")} {\n${body}\n}`
-    })
-    .join("\n\n")
-}
-
 const display = (value: string | boolean | readonly string[]) =>
   Array.isArray(value) ? `[${value.join(", ")}]` : String(value)
 
 function changedSettings(settings: ListSettings) {
-  const base = defaultSettings()
-
   const lines = SETTING_KEYS.flatMap((key) => {
-    const before = display(base[key])
+    const before = display(DEFAULT_NAVIGATION[key])
 
     const after = display(settings[key])
 
     return before === after ? [] : [`- \`${key}\`: ${before} → ${after}`]
   })
 
-  if (sameLayout(settings.rowLayout, base.rowLayout)) return lines
+  if (sameLayout(settings.rowLayout, DEFAULT_ROW_LAYOUT)) return lines
 
   return [
     ...lines,
@@ -924,47 +1103,45 @@ function changedSettings(settings: ListSettings) {
   ]
 }
 
-function report(saved: Saved) {
-  const knobs = changedKnobs(saved.knobs)
+function report(args: LabArgs) {
+  const knobs = changedKnobs(args)
 
-  const settings = changedSettings(saved.settings)
+  const settings = changedSettings(readSettings(args))
 
   if (knobs.length === 0 && settings.length === 0) return ""
 
-  const sections = [
+  return [
     "New navigation sidebar changes from the Lab playground (App/Navigation/Sidebar playground).",
     knobs.length > 0 &&
       [
-        "Spacing and type (shipped → new):",
+        "Spacing and type (shipped → new). Use the token named on the right, not a px value:",
         ...knobs.map(
           (knob) =>
-            `- ${knob.group} / ${knob.label}: ${unit(knob, knob.value)} → ${unit(knob, saved.knobs[knob.id])} (${knob.source})`,
+            `- ${knob.group} / ${knob.label}: ${tokenCode(knob.scale, knob.ships)} → ${tokenCode(knob.scale, styleValue(args, knob))}. In ${knob.source}`,
         ),
         "",
-        "The playground applied them with this CSS; move each value into the source above rather than adding the CSS:",
+        "The playground applied them with this CSS; put each value in the source above rather than adding the CSS:",
         "```css",
-        knobCss(saved.knobs, false),
+        knobCss(args, false),
         "```",
       ].join("\n"),
     settings.length > 0 &&
       ["Settings used, compared with `DEFAULT_NAVIGATION` / `DEFAULT_ROW_LAYOUT` in model.ts:", ...settings].join("\n"),
   ]
-
-  return sections.filter(Boolean).join("\n\n")
+    .filter(Boolean)
+    .join("\n\n")
 }
 
-function NavigationPlaygroundLab() {
-  const [saved, setSaved] = createStore<Saved>(load())
-
+function Workbench(props: { args: LabArgs }) {
   const [seed, setSeed] = createSignal(0)
 
   const [copied, setCopied] = createSignal(false)
 
-  createEffect(() => localStorage.setItem(STORAGE, JSON.stringify(saved)))
+  const settings = createMemo(() => readSettings(props.args))
 
-  const changes = () => changedKnobs(saved.knobs).length + changedSettings(saved.settings).length
+  const changes = () => changedKnobs(props.args).length + changedSettings(settings()).length
 
-  const text = createMemo(() => report(saved))
+  const text = createMemo(() => report(props.args))
 
   const copy = async () => {
     await navigator.clipboard.writeText(text())
@@ -972,21 +1149,36 @@ function NavigationPlaygroundLab() {
     setTimeout(() => setCopied(false), 1500)
   }
 
+  const compare = () => pick(props.args.compare, COMPARE_KEYS, "details")
+
+  const frame = createMemo(
+    (): Frame => ({
+      width: Number(pick(props.args.width, WIDTHS, "240")),
+      height: Number(pick(props.args.height, HEIGHTS, "760")),
+      header: pick(props.args.header, HEADER_KEYS, "web"),
+      hints: flag(props.args.hints),
+      branches: flag(props.args.branches),
+    }),
+  )
+
   // What each preview's runtime is seeded with; changing it starts the previews over.
-  const world = createMemo(() => ({
-    seed: seed(),
-    servers: saved.servers,
-    drafts: saved.drafts,
-    pins: saved.pins,
-    groups: saved.groups,
-  }))
+  const world = createMemo(
+    (): World => ({
+      seed: seed(),
+      servers: flag(props.args.servers),
+      drafts: flag(props.args.drafts),
+      pins: flag(props.args.pins),
+      groups: flag(props.args.groups),
+    }),
+    undefined,
+    { equals: (a, b) => JSON.stringify(a) === JSON.stringify(b) },
+  )
 
   const panes = createMemo(() => {
-    const groupBys: GroupBy[] =
-      saved.compare === "groupBy" || saved.compare === "grid" ? [...GROUP_BYS] : [saved.settings.groupBy]
+    const groupBys: GroupBy[] = compare() === "groupBy" || compare() === "grid" ? [...GROUP_BYS] : [settings().groupBy]
 
     const details: RowDetails[] =
-      saved.compare === "details" || saved.compare === "grid" ? [...ROW_DETAILS] : [saved.settings.rowDetails]
+      compare() === "details" || compare() === "grid" ? [...ROW_DETAILS] : [settings().rowDetails]
 
     return groupBys.flatMap((groupBy) =>
       details.map((rowDetails) => ({
@@ -994,8 +1186,8 @@ function NavigationPlaygroundLab() {
         groupBy,
         rowDetails,
         label: [
-          groupBys.length > 1 || saved.compare === "single" ? GROUP_BY_LABELS[groupBy] : undefined,
-          details.length > 1 || saved.compare === "single" ? DETAIL_LABELS[rowDetails] : undefined,
+          groupBys.length > 1 || compare() === "single" ? GROUP_BY_LABELS[groupBy] : undefined,
+          details.length > 1 || compare() === "single" ? DETAIL_LABELS[rowDetails] : undefined,
         ]
           .filter(Boolean)
           .join(" · "),
@@ -1004,150 +1196,55 @@ function NavigationPlaygroundLab() {
   })
 
   return (
-    <div class="flex size-full min-h-0 bg-v2-background-bg-base text-[12px] leading-4 text-v2-text-text-muted">
-      <style>{knobCss(saved.knobs, true)}</style>
-      <aside class="flex w-[280px] shrink-0 flex-col overflow-y-auto border-e border-v2-border-border-muted">
-        <Group title="Previews">
-          <SelectControl
-            label="Compare"
-            value={saved.compare}
-            options={COMPARE_KEYS}
-            labels={COMPARES}
-            onChange={(value) => setSaved("compare", value)}
-          />
-          <NumberControl
-            label="Sidebar width"
-            value={saved.width}
-            min={136}
-            max={480}
-            step={4}
-            shipped={240}
-            onChange={(value) => setSaved("width", value)}
-          />
-          <NumberControl
-            label="Window height"
-            value={saved.height}
-            min={240}
-            max={1200}
-            step={20}
-            onChange={(value) => setSaved("height", value)}
-          />
-          <SelectControl
-            label="Header"
-            value={saved.header}
-            options={HEADER_KEYS}
-            labels={HEADERS}
-            onChange={(value) => setSaved("header", value)}
-          />
-          <ToggleControl label="Hold ⌘ (shortcut numbers)" value={saved.hints} onChange={(v) => setSaved("hints", v)} />
-        </Group>
-        <Group title="Data">
-          <ToggleControl label="Two servers" value={saved.servers} onChange={(v) => setSaved("servers", v)} />
-          <ToggleControl label="Draft" value={saved.drafts} onChange={(v) => setSaved("drafts", v)} />
-          <ToggleControl label="Pinned session" value={saved.pins} onChange={(v) => setSaved("pins", v)} />
-          <ToggleControl label="A group you made" value={saved.groups} onChange={(v) => setSaved("groups", v)} />
-          <ToggleControl
-            label="Branches loaded (after opening a session there)"
-            value={saved.branches}
-            onChange={(v) => setSaved("branches", v)}
-          />
-          <button type="button" class={LINK} onClick={() => setSeed((value) => value + 1)}>
-            Start the previews over
-          </button>
-        </Group>
-        <SettingsControls settings={saved.settings} compare={saved.compare} setSaved={setSaved} />
-        <For each={KNOB_GROUPS}>
-          {(group) => (
-            <Group title={group}>
-              <For each={KNOBS.filter((knob) => knob.group === group)}>
-                {(knob) => (
-                  <Show
-                    when={knob.options}
-                    fallback={
-                      <NumberControl
-                        label={knob.label}
-                        value={Number(saved.knobs[knob.id])}
-                        min={knob.min ?? 0}
-                        max={knob.max ?? 32}
-                        step={knob.step ?? 1}
-                        unit="px"
-                        shipped={Number(knob.value)}
-                        title={knob.source}
-                        onChange={(value) => setSaved("knobs", knob.id, value)}
-                      />
-                    }
-                  >
-                    {(options) => (
-                      <SelectControl
-                        label={knob.label}
-                        value={String(saved.knobs[knob.id])}
-                        options={options()}
-                        shipped={String(knob.value)}
-                        title={knob.source}
-                        onChange={(value) => setSaved("knobs", knob.id, value)}
-                      />
-                    )}
-                  </Show>
-                )}
-              </For>
-            </Group>
-          )}
-        </For>
-      </aside>
-      <main class="flex min-w-0 flex-1 flex-col overflow-auto">
-        <div class="sticky top-0 z-20 flex shrink-0 flex-wrap items-center gap-3 border-b border-v2-border-border-muted bg-v2-background-bg-base px-6 py-3">
-          <span class="whitespace-nowrap text-[13px] font-medium text-v2-text-text-base">
-            {changes() === 0 ? "No changes from what ships" : `${changes()} changed from what ships`}
-          </span>
-          <button type="button" class={BUTTON} disabled={changes() === 0} onClick={() => void copy()}>
-            {copied() ? "Copied" : "Copy for agent"}
-          </button>
-          <button
-            type="button"
-            class={BUTTON}
-            disabled={changedKnobs(saved.knobs).length === 0}
-            onClick={() => setSaved("knobs", defaults().knobs)}
-          >
-            Reset spacing and type
-          </button>
-          <button type="button" class={BUTTON} onClick={() => setSaved(defaults())}>
-            Reset everything
-          </button>
-        </div>
-        <Show when={text()}>
-          <details class="shrink-0 border-b border-v2-border-border-muted px-6 py-3">
-            <summary class="cursor-pointer text-v2-text-text-base">What Copy for agent writes</summary>
-            <pre class="mt-2 overflow-x-auto whitespace-pre-wrap font-mono text-[11px] leading-4 text-v2-text-text-muted">
-              {text()}
-            </pre>
-          </details>
-        </Show>
-        <Show when={world()} keyed>
-          {(seeded) => (
-            <div class="flex flex-wrap items-start gap-6 p-6">
-              <For each={panes()}>
-                {(pane) => (
-                  <Pane
-                    id={pane.id}
-                    label={pane.label}
-                    saved={saved}
-                    world={seeded}
-                    settings={{ ...saved.settings, groupBy: pane.groupBy, rowDetails: pane.rowDetails }}
-                  />
-                )}
-              </For>
-            </div>
-          )}
-        </Show>
-      </main>
+    <div class="flex size-full min-h-0 flex-col overflow-auto bg-v2-background-bg-base text-[12px] leading-4 text-v2-text-text-muted">
+      <style>{knobCss(props.args, true)}</style>
+      <div class="sticky top-0 z-20 flex shrink-0 flex-wrap items-center gap-3 border-b border-v2-border-border-muted bg-v2-background-bg-base px-6 py-3">
+        <span class="whitespace-nowrap text-[13px] font-medium text-v2-text-text-base">
+          {changes() === 0 ? "No changes from what ships" : `${changes()} changed from what ships`}
+        </span>
+        <button type="button" class={BUTTON} disabled={changes() === 0} onClick={() => void copy()}>
+          {copied() ? "Copied" : "Copy for agent"}
+        </button>
+        <button type="button" class={BUTTON} onClick={() => setSeed((value) => value + 1)}>
+          Start the previews over
+        </button>
+      </div>
+      <Show when={text()}>
+        <details class="shrink-0 border-b border-v2-border-border-muted px-6 py-3">
+          <summary class="cursor-pointer text-v2-text-text-base">What Copy for agent writes</summary>
+          <pre class="mt-2 overflow-x-auto whitespace-pre-wrap font-mono text-[11px] leading-4 text-v2-text-text-muted">
+            {text()}
+          </pre>
+        </details>
+      </Show>
+      <Show when={world()} keyed>
+        {(seeded) => (
+          <div class="flex flex-wrap items-start gap-6 p-6">
+            <For each={panes()}>
+              {(pane) => (
+                <Pane
+                  id={pane.id}
+                  label={pane.label}
+                  frame={frame()}
+                  world={seeded}
+                  settings={{ ...settings(), groupBy: pane.groupBy, rowDetails: pane.rowDetails }}
+                />
+              )}
+            </For>
+          </div>
+        )}
+      </Show>
     </div>
   )
 }
 
+const BUTTON =
+  "h-7 shrink-0 whitespace-nowrap rounded-[6px] border border-v2-border-border-base px-2.5 text-[12px] text-v2-text-text-base hover:bg-v2-overlay-simple-overlay-hover disabled:opacity-40"
+
 type World = { seed: number; servers: boolean; drafts: boolean; pins: boolean; groups: boolean }
 
 /** One preview: its own window, as the app would open it, seeded from `world`. */
-function Pane(props: { id: string; label: string; saved: Saved; world: World; settings: ListSettings }) {
+function Pane(props: { id: string; label: string; frame: Frame; world: World; settings: ListSettings }) {
   const fixtures = FIXTURES.filter((fixture) => props.world.servers || !fixture.build)
 
   const key = (id: string) => navigationKey(local, `ses_${id}`)
@@ -1211,7 +1308,7 @@ function Pane(props: { id: string; label: string; saved: Saved; world: World; se
               servers={props.world.servers ? [LAB_SERVER, BUILD_SERVER] : [LAB_SERVER]}
             >
               <SettingsSurfaceProvider>
-                <PaneWindow saved={props.saved} world={props.world} settings={props.settings} />
+                <PaneWindow frame={props.frame} world={props.world} settings={props.settings} />
               </SettingsSurfaceProvider>
             </DialogLabRuntime>
           )}
@@ -1229,7 +1326,7 @@ const navigationSettings = (settings: ListSettings): NavigationSettings => ({
   ...settings,
 })
 
-function PaneWindow(props: { saved: Saved; world: World; settings: ListSettings }) {
+function PaneWindow(props: { frame: Frame; world: World; settings: ListSettings }) {
   const route = createRouteTabSync()
 
   const settings = useSettings()
@@ -1238,13 +1335,13 @@ function PaneWindow(props: { saved: Saved; world: World; settings: ListSettings 
 
   return (
     <PinsProvider currentTab={route.currentTab}>
-      <PaneSidebar saved={props.saved} world={props.world} currentTab={route.currentTab()} />
+      <PaneSidebar frame={props.frame} world={props.world} currentTab={route.currentTab()} />
     </PinsProvider>
   )
 }
 
 /** The shell's sidebar markup (`shell.tsx` and `titlebar.tsx`) around `NavigationSessions`, in Sessions mode. */
-function PaneSidebar(props: { saved: Saved; world: World; currentTab: Tab | undefined }) {
+function PaneSidebar(props: { frame: Frame; world: World; currentTab: Tab | undefined }) {
   const tabs = useTabs()
 
   const layout = useLayout()
@@ -1264,7 +1361,7 @@ function PaneSidebar(props: { saved: Saved; world: World; currentTab: Tab | unde
 
   const navigate = useNavigate()
 
-  const mac = () => props.saved.header === "mac"
+  const mac = () => props.frame.header === "mac"
 
   // A draft with text, as one left behind. Opening it moves the route, so the selected session comes back after.
   onMount(() => {
@@ -1276,16 +1373,16 @@ function PaneSidebar(props: { saved: Saved; world: World; currentTab: Tab | unde
   })
 
   createEffect(() => {
-    if (props.saved.branches) navigation.source.inbox.loadBranches(navigation.source.inbox.entries())
+    if (props.frame.branches) navigation.source.inbox.loadBranches(navigation.source.inbox.entries())
   })
 
   return (
     <div
       data-slot="navigation-playground-pane"
-      data-shortcut-hints={props.saved.hints ? "" : undefined}
+      data-shortcut-hints={props.frame.hints ? "" : undefined}
       class="relative flex bg-v2-background-bg-deep select-none"
       style={{
-        height: `${props.saved.height}px`,
+        height: `${props.frame.height}px`,
         "--shell-inline-inset": "8px",
         "--sidebar-inset-start": "11px",
         "--sidebar-inset-end": "3px",
@@ -1295,7 +1392,7 @@ function PaneSidebar(props: { saved: Saved; world: World; currentTab: Tab | unde
         data-slot="vertical-tabs-sidebar"
         data-state="open"
         class="relative z-10 h-full min-h-0 shrink-0"
-        style={{ width: `${props.saved.width}px`, "--sidebar-peek-width": `${props.saved.width}px` }}
+        style={{ width: `${props.frame.width}px`, "--sidebar-peek-width": `${props.frame.width}px` }}
       >
         <div
           data-slot="vertical-tabs-panel"
@@ -1378,250 +1475,18 @@ function PaneSidebar(props: { saved: Saved; world: World; currentTab: Tab | unde
   )
 }
 
-function SettingsControls(props: { settings: ListSettings; compare: Compare; setSaved: SetStoreFunction<Saved> }) {
-  const dialog = useDialog()
-
-  const set = <K extends keyof ListSettings>(key: K, value: ListSettings[K]) => props.setSaved("settings", key, value)
-
-  const layout = () => props.settings.rowLayout
-
-  return (
-    <Group title="Settings">
-      <SelectControl
-        label="Group by"
-        value={props.settings.groupBy}
-        options={GROUP_BYS}
-        labels={GROUP_BY_LABELS}
-        shipped={DEFAULT_NAVIGATION.groupBy}
-        disabled={props.compare === "groupBy" || props.compare === "grid"}
-        onChange={(value) => set("groupBy", value)}
-      />
-      <SelectControl
-        label="Row details"
-        value={props.settings.rowDetails}
-        options={ROW_DETAILS}
-        labels={DETAIL_LABELS}
-        shipped={DEFAULT_NAVIGATION.rowDetails}
-        disabled={props.compare === "details" || props.compare === "grid"}
-        onChange={(value) => set("rowDetails", value)}
-      />
-      <SelectControl
-        label="Sessions to show"
-        value={props.settings.show}
-        options={SHOW_COUNTS}
-        labels={SHOW_LABELS}
-        shipped={DEFAULT_NAVIGATION.show}
-        onChange={(value) => set("show", value)}
-      />
-      <span class="pt-1 text-v2-text-text-faint">Row actions</span>
-      <For each={ROW_ACTIONS}>
-        {(action) => (
-          <ToggleControl
-            label={ACTION_LABELS[action]}
-            value={props.settings.rowActions.includes(action)}
-            onChange={(on) => set("rowActions", toggleRowAction(props.settings.rowActions, action, on))}
-          />
-        )}
-      </For>
-      <ToggleControl label="Subagents" value={props.settings.subagents} onChange={(v) => set("subagents", v)} />
-      <ToggleControl label="Show archived" value={props.settings.archived} onChange={(v) => set("archived", v)} />
-      <ToggleControl
-        label="Running at the bottom"
-        value={props.settings.runningAtBottom}
-        onChange={(v) => set("runningAtBottom", v)}
-      />
-      <span class="pt-1 text-v2-text-text-faint">Custom row layout</span>
-      <For each={ROW_ITEMS}>
-        {(item) => (
-          <SelectControl
-            label={ITEM_LABELS[item]}
-            value={laneOf(layout(), item)}
-            options={item === "title" ? LANES.filter((lane) => lane !== "hidden") : LANES}
-            labels={LANE_LABELS}
-            onChange={(lane) => set("rowLayout", moveItem(structuredClone(layout()), item, lane))}
-          />
-        )}
-      </For>
-      <For each={FORM_ITEMS}>
-        {(item) => (
-          <SelectControl
-            label={`${ITEM_LABELS[item]} shows`}
-            value={layout().forms[item]}
-            options={ITEM_FORMS}
-            onChange={(form) => set("rowLayout", setForm(structuredClone(layout()), item, form))}
-          />
-        )}
-      </For>
-      <button
-        type="button"
-        class={LINK}
-        onClick={() =>
-          void dialog.show(() => (
-            <NavigationLayoutDialog
-              layout={structuredClone(layout())}
-              onSave={(next) => {
-                set("rowLayout", next)
-                set("rowDetails", "custom")
-              }}
-            />
-          ))
-        }
-      >
-        Open the layout editor…
-      </button>
-    </Group>
-  )
-}
-
-const BUTTON =
-  "h-7 shrink-0 whitespace-nowrap rounded-[6px] border border-v2-border-border-base px-2.5 text-[12px] text-v2-text-text-base hover:bg-v2-overlay-simple-overlay-hover disabled:opacity-40"
-
-const LINK = "self-start pt-1 text-[12px] text-v2-text-text-base underline-offset-2 hover:underline"
-
-function Group(props: { title: string; children: JSX.Element }) {
-  return (
-    <details open class="border-b border-v2-border-border-muted">
-      <summary class="cursor-pointer px-4 py-2.5 text-[12px] font-medium text-v2-text-text-base select-none">
-        {props.title}
-      </summary>
-      <div class="flex flex-col gap-2 px-4 pb-3">{props.children}</div>
-    </details>
-  )
-}
-
-function Label(props: { label: string; changed: boolean; title?: string }) {
-  return (
-    <span class="flex min-w-0 items-center gap-1.5" title={props.title}>
-      <Show when={props.changed}>
-        <span aria-label="Changed" class="size-1.5 shrink-0 rounded-full bg-v2-background-bg-accent" />
-      </Show>
-      <span class="min-w-0 truncate" classList={{ "text-v2-text-text-base": props.changed }}>
-        {props.label}
-      </span>
-    </span>
-  )
-}
-
-function NumberControl(props: {
-  label: string
-  value: number
-  min: number
-  max: number
-  step: number
-  unit?: string
-  shipped?: number
-  title?: string
-  onChange: (value: number) => void
-}) {
-  const changed = () => props.shipped !== undefined && props.value !== props.shipped
-
-  return (
-    <div class="flex flex-col gap-1">
-      <div class="flex items-center justify-between gap-2">
-        <Label label={props.label} changed={changed()} title={props.title} />
-        <span class="flex shrink-0 items-center gap-1.5">
-          <Show when={changed()}>
-            <button
-              type="button"
-              class="text-v2-text-text-faint hover:text-v2-text-text-base"
-              title={`Back to ${props.shipped}${props.unit ?? ""}`}
-              onClick={() => props.onChange(props.shipped ?? props.value)}
-            >
-              Reset
-            </button>
-          </Show>
-          <input
-            type="number"
-            aria-label={props.label}
-            class="h-6 w-14 rounded-[4px] border border-v2-border-border-muted bg-transparent px-1 text-end tabular-nums text-v2-text-text-base"
-            value={props.value}
-            min={props.min}
-            max={props.max}
-            step={props.step}
-            onInput={(event) => {
-              const value = event.currentTarget.valueAsNumber
-
-              if (!Number.isNaN(value)) props.onChange(value)
-            }}
-          />
-        </span>
-      </div>
-      <input
-        type="range"
-        aria-label={props.label}
-        class="w-full accent-[var(--v2-background-bg-accent)]"
-        value={props.value}
-        min={props.min}
-        max={props.max}
-        step={props.step}
-        onInput={(event) => props.onChange(event.currentTarget.valueAsNumber)}
-      />
-    </div>
-  )
-}
-
-function SelectControl<T extends string>(props: {
-  label: string
-  value: T
-  options: readonly T[]
-  labels?: Record<T, string>
-  shipped?: T
-  title?: string
-  disabled?: boolean
-  onChange: (value: T) => void
-}) {
-  const changed = () => props.shipped !== undefined && props.value !== props.shipped
-
-  return (
-    <label class="flex items-center justify-between gap-2" classList={{ "opacity-50": props.disabled }}>
-      <Label label={props.label} changed={changed()} title={props.title} />
-      <select
-        class="h-6 max-w-[150px] rounded-[4px] border border-v2-border-border-muted bg-v2-background-bg-base px-1 text-v2-text-text-base"
-        value={props.value}
-        disabled={props.disabled}
-        onChange={(event) => {
-          const value = props.options.find((option) => option === event.currentTarget.value)
-
-          if (value) props.onChange(value)
-        }}
-      >
-        <For each={props.options}>
-          {(option) => (
-            <option value={option}>
-              {props.labels?.[option] ?? option}
-              {option === props.shipped ? " (ships)" : ""}
-            </option>
-          )}
-        </For>
-      </select>
-    </label>
-  )
-}
-
-function ToggleControl(props: { label: string; value: boolean; onChange: (value: boolean) => void }) {
-  return (
-    <label class="flex items-center justify-between gap-2">
-      <span class="min-w-0 truncate">{props.label}</span>
-      <input
-        type="checkbox"
-        class="accent-[var(--v2-background-bg-accent)]"
-        checked={props.value}
-        onChange={(event) => props.onChange(event.currentTarget.checked)}
-      />
-    </label>
-  )
-}
-
 export default {
   title: "App/Navigation/Sidebar playground",
   id: "app-navigation-sidebar-playground",
-  render: NavigationPlaygroundLab,
+  render: (args: LabArgs) => <Workbench args={args} />,
+  args: ARGS,
+  argTypes: ARG_TYPES,
   parameters: {
     layout: "fullscreen",
     docs: {
       description: {
         component:
-          "Every New navigation setting and the sidebar's spacing and type as knobs, over the production Sessions list with fixture sessions. Compare previews side by side, then Copy for agent to hand over what changed. Knobs are kept in this browser.",
+          "The production New navigation sidebar over two fixture servers. Every setting, and the sidebar's spacing, type, colour and radius as design tokens, are controls in the inspector. Compare previews side by side, then Copy for agent to hand over what changed.",
       },
     },
   },

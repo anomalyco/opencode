@@ -11,8 +11,13 @@ export type LabArgs = { [key: string]: LabArg }
 type StateRender = (args: LabArgs) => JSX.Element
 
 type ArgType = {
-  control?: string | { type?: string; min?: number; max?: number; step?: number }
+  control?: string | { type?: string; min?: number; max?: number; step?: number; labels?: { [option: string]: string } }
   options?: readonly string[]
+  /** The control's label, in place of the arg's key. */
+  name?: string
+  description?: string
+  /** `category` is the inspector card the control sits in, `subcategory` a heading inside it. */
+  table?: { category?: string; subcategory?: string }
 }
 
 // The default export (a meta) and each named state share this shape; a state may also be a bare render function.
@@ -139,12 +144,23 @@ export function labFields(entry: LabEntry) {
       const value = stateArgs(entry, 0)[key] ?? entry.states.find((state) => key in state.args)?.args[key]
       const control = isText(type?.control) ? { type: type.control } : (type?.control ?? {})
       const [first, ...rest] = type?.options ?? []
+      const meta = fieldMeta(type)
 
-      if (first !== undefined) return [[key, choice(isText(value) ? value : first, [first, ...rest])]]
+      if (first !== undefined)
+        return [
+          [
+            key,
+            choice(isText(value) ? value : first, [first, ...rest], {
+              ...meta,
+              ...("labels" in control && control.labels && { labels: control.labels }),
+            }),
+          ],
+        ]
 
-      if (control.type === "boolean" || isBoolean(value)) return [[key, toggle(value === true, { random: true })]]
+      if (control.type === "boolean" || isBoolean(value))
+        return [[key, toggle(value === true, { random: true, ...meta })]]
 
-      if (control.type === "text" || isText(value)) return [[key, text(isText(value) ? value : "")]]
+      if (control.type === "text" || isText(value)) return [[key, text(isText(value) ? value : "", meta)]]
 
       if (control.type !== "number" && control.type !== "range" && !isNumber(value)) return []
 
@@ -157,11 +173,22 @@ export function labFields(entry: LabEntry) {
             min: "min" in control && control.min !== undefined ? control.min : Math.min(0, start),
             max: "max" in control && control.max !== undefined ? control.max : Math.max(10, start * 4),
             step: "step" in control && control.step !== undefined ? control.step : Number.isInteger(start) ? 1 : 0.01,
+            ...meta,
           }),
         ],
       ]
     }),
   )
+}
+
+// Storybook's label, description and table grouping, as Knobs names them.
+function fieldMeta(type: ArgType | undefined) {
+  return {
+    ...(type?.name !== undefined && { label: type.name }),
+    ...(type?.description !== undefined && { description: type.description }),
+    ...(type?.table?.category !== undefined && { group: type.table.category }),
+    ...(type?.table?.subcategory !== undefined && { subsection: type.table.subcategory }),
+  }
 }
 
 /** The values a state gives those knobs. */
