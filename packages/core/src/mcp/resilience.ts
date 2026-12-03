@@ -49,7 +49,6 @@ export const savedKey = (input: {
   readonly config: Mcp.RemoteConfig | Mcp.LocalConfig
   readonly credential?: string
   readonly cwd?: string
-  readonly skills: boolean
 }): string =>
   SAVED_PREFIX +
   Hash.sha256(
@@ -62,7 +61,6 @@ export const savedKey = (input: {
             input.credential ?? null,
             fingerprint(input.config.headers),
             input.config.codemode !== false,
-            input.skills,
           ]
         : [
             input.workspaceID ?? null,
@@ -70,7 +68,6 @@ export const savedKey = (input: {
             input.config.command,
             input.cwd ?? null,
             fingerprint(input.config.environment),
-            input.skills,
           ],
     ),
   )

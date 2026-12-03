@@ -167,45 +167,6 @@ describe("saved MCP tools", () => {
     }),
   )
 
-  it.effect("serializes saves so a later skills change cannot overtake them", () =>
-    Effect.gen(function* () {
-      const server = yield* serve({ era: "modern", skills: true })
-      const gate = yield* Deferred.make<void>()
-      yield* Effect.addFinalizer(() => Deferred.succeed(gate, undefined))
-      const seen: KV.Value[] = []
-      const delayed = (real: KV.Interface) =>
-        KV.Service.of({
-          ...real,
-          set: (key, value) => {
-            seen.push(value)
-            const write = real.set(key, value)
-            return seen.length === 1 ? Deferred.await(gate).pipe(Effect.andThen(write)) : write
-          },
-        })
-      const place = yield* (yield* worldWith()).open({
-        servers: { fixture: remote(server.url) },
-        flags: "mcp_skills,mcp_resilience",
-        kv: delayed,
-      })
-
-      yield* until(
-        "the first save",
-        Effect.sync(() => seen.length),
-        (length) => length === 1,
-      )
-      expect(JSON.stringify(seen[0])).toContain("instructions")
-      expect(seen.length).toBe(1)
-      yield* Deferred.succeed(gate, undefined)
-      yield* until(
-        "the skills save",
-        Effect.sync(() => seen.length),
-        (length) => length >= 2,
-      )
-      expect(JSON.stringify(seen.at(-1))).toContain('"instructions":null')
-      yield* place.settled("fixture")
-    }),
-  )
-
   it.live("does not delete a fresh save that landed between a prune scan and delete", () =>
     Effect.gen(function* () {
       const context = yield* Layer.build(
@@ -301,8 +262,7 @@ describe("saved MCP tools", () => {
       yield* Deferred.succeed(gate, undefined)
       yield* until("account B to connect", place.status("fixture"), (status) => status?.status === "connected")
 
-      const savedKey = (credential: string) =>
-        McpResilience.savedKey({ config, credential, skills: false })
+      const savedKey = (credential: string) => McpResilience.savedKey({ config, credential })
       expect(JSON.stringify(yield* place.kv.get(savedKey(accountA.id)))).toContain("tool_a")
       expect(JSON.stringify(yield* place.kv.get(savedKey(accountB.id)))).toContain("tool_b")
       expect(JSON.stringify(yield* place.kv.get(savedKey(accountB.id)))).not.toContain("tool_a")
