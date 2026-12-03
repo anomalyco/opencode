@@ -887,12 +887,21 @@ export const layer = (options?: Options) =>
               for (const kind of McpConnection.KINDS) yield* bus.publish(changes[kind], { server: name })
               yield* bus.publish(McpEvent.StatusChanged, { server: name })
             }),
-            failed: (failure) =>
+            failed: (failure, answered) =>
               Effect.gen(function* () {
                 const kept = McpLifecycle.retained(entry.phase)
+                const previous = McpLifecycle.retry(entry.phase)
+                const now = yield* Clock.currentTimeMillis
+                // A failed first start retries on later steps. A remote server that answered and refused, one that
+                // needs auth, or an invalid config would fail the same way again; a local process that exited may not.
                 const nextRetry = kept
-                  ? McpResilience.nextRetry(McpLifecycle.retry(entry.phase), yield* Clock.currentTimeMillis)
-                  : undefined
+                  ? McpResilience.nextRetry(previous, now)
+                  : resilient &&
+                      failure.status === "failed" &&
+                      Result.isSuccess(entry.target) &&
+                      !(answered && entry.target.success.type === "remote")
+                    ? McpResilience.nextColdStartRetry(previous, now)
+                    : undefined
                 const toolsChanged = advance(entry, fail(failure, kept, nextRetry))
                 if (kept) yield* Effect.logWarning("mcp reconnect failed", { server: name, error: failure.error })
                 else yield* Effect.logWarning("mcp connect failed", { server: name, status: failure })
@@ -1312,10 +1321,17 @@ export const layer = (options?: Options) =>
         }),
         awaitStartup: Effect.fn("MCP.awaitStartup")(function* () {
           const now = yield* Clock.currentTimeMillis
+          // Servers without retained tools have nothing a call could revive, so a due cold-start retry runs here.
+          for (const [name, entry] of entries) {
+            const retry = McpLifecycle.retry(entry.phase)
+            if (!McpLifecycle.retained(entry.phase) && retry && now >= retry.retryAt)
+              fork(revive(entry).pipe(locks.withLock(name)))
+          }
           yield* Effect.all(
             Array.from(entries.values()).flatMap((entry) => {
               const attempt = McpLifecycle.starting(entry.phase)
-              if (!attempt || attempt.retained) return []
+              // Background retries never hold a step; only a first start or a manual reconnect does.
+              if (!attempt || attempt.retained || attempt.retry) return []
               const remaining = attempt.started + STARTUP_GRACE_MS - now
               return remaining > 0 ? [attempt.settled.await.pipe(Effect.raceFirst(Effect.sleep(remaining)))] : []
             }),

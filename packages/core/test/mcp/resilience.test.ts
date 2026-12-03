@@ -38,6 +38,87 @@ describe("MCP reconnect", () => {
     }),
   )
 
+  it.effect("bounds cold-start retries to six growing delays", () =>
+    Effect.sync(() => {
+      const delays: number[] = []
+      let retry = McpResilience.nextColdStartRetry(undefined, 0)
+      while (retry) {
+        delays.push(retry.retryAt)
+        retry = McpResilience.nextColdStartRetry(retry, 0)
+      }
+      expect(delays).toEqual([2_000, 8_000, 32_000, 128_000, 512_000, 2_048_000])
+    }),
+  )
+
+  it.effect("reconnects a server that was down at boot on a later step", () =>
+    Effect.gen(function* () {
+      const fake = fakeStdio()
+      fake.state.broken = "docker is not running"
+      const place = yield* open(fake)
+      expect((yield* place.settled("fixture")).status).toBe("failed")
+      expect(yield* place.mcp.tools()).toEqual([])
+
+      fake.state.broken = undefined
+      yield* TestClock.adjust("1999 millis")
+      yield* place.mcpTool.flush
+      expect(fake.state.spawns).toBe(1)
+
+      yield* TestClock.adjust("1 millis")
+      yield* place.mcpTool.flush
+      yield* until("the revived connection", place.status("fixture"), (status) => status?.status === "connected")
+      expect(fake.state.spawns).toBe(2)
+      expect((yield* place.mcp.tools()).map((tool) => tool.name)).toEqual(["echo"])
+    }),
+  )
+
+  it.effect("does not hold a step for a cold-start retry that is still connecting", () =>
+    Effect.gen(function* () {
+      const fake = fakeStdio()
+      fake.state.broken = "docker is not running"
+      const place = yield* open(fake)
+      yield* place.settled("fixture")
+
+      fake.state.broken = undefined
+      const gate = yield* Deferred.make<void>()
+      yield* Effect.addFinalizer(() => Deferred.succeed(gate, undefined))
+      fake.state.gate = gate
+      yield* TestClock.adjust("2 seconds")
+      yield* place.mcpTool.flush
+      yield* until(
+        "the retry",
+        Effect.sync(() => fake.state.spawns),
+        (spawns) => spawns === 2,
+      )
+
+      const step = yield* place.mcpTool.flush.pipe(Effect.forkChild({ startImmediately: true }))
+      yield* until(
+        "the step to finish",
+        Effect.sync(() => step.pollUnsafe() !== undefined),
+        (done) => done,
+      )
+      yield* Deferred.succeed(gate, undefined)
+      yield* until("the revived connection", place.status("fixture"), (status) => status?.status === "connected")
+    }),
+  )
+
+  it.effect("does not retry a first start the server answered and refused", () =>
+    Effect.gen(function* () {
+      const server = yield* serve({ era: "legacy" })
+      server.intercept(() => new Response(null, { status: 404 }))
+      const place = yield* (yield* world).open({
+        servers: { fixture: remote(server.url, { oauth: undefined }) },
+        flags: "mcp_resilience",
+      })
+      expect((yield* place.settled("fixture")).status).toBe("failed")
+      const initializations = server.seen.initializations
+
+      yield* TestClock.adjust("1 hour")
+      yield* place.mcpTool.flush
+      yield* drain
+      expect(server.seen.initializations).toBe(initializations)
+    }),
+  )
+
   it.effect("keeps a dropped server's tools and shares the next call's reconnect", () =>
     Effect.gen(function* () {
       const fake = fakeStdio()
