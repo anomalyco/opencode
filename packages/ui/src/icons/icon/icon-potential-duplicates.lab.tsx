@@ -10,7 +10,6 @@ const pairs = [
   ["selector", "chevron-grabber-vertical"],
   ["arrow-up-right", "outline-arrow-up-right"],
   ["open-file", "outline-square-arrow"],
-  ["refresh", "outline-rotate-clockwise"],
 ] satisfies [ArtworkName, ArtworkName][]
 
 export default {
