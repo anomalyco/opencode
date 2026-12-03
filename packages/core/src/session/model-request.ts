@@ -4,6 +4,7 @@ import {
   ai,
   AssistantMessage,
   type ContentPart,
+  GenerationOptions,
   type GenerationOptionsFields,
   LanguageModel,
   type LLM,
@@ -17,7 +18,7 @@ import {
   UserMessage,
   TextPart,
 } from "@opencode/ai/effect"
-import { GENERATION_KEYS, type StreamOptions } from "@opencode/ai/route"
+import type { StreamOptions } from "@opencode/ai/route"
 import type {
   SessionCompaction,
   SessionContext,
@@ -314,8 +315,10 @@ export const layer = Layer.effect(
         }),
       )
       const entries = Object.entries(shaped.options)
-      const generation = Object.fromEntries(entries.filter(([k]) => GENERATION_KEYS.has(k))) as GenerationOptionsFields
-      const providerOptions = Object.fromEntries(entries.filter(([k]) => !GENERATION_KEYS.has(k)))
+      const generation = Object.fromEntries(
+        entries.filter(([k]) => Object.hasOwn(GenerationOptions.fields, k)),
+      ) as GenerationOptionsFields
+      const providerOptions = Object.fromEntries(entries.filter(([k]) => !Object.hasOwn(GenerationOptions.fields, k)))
       const affinity = SessionAffinity.get(session)
       const base = ai.request({
         model: model.model,
@@ -375,7 +378,12 @@ export const layer = Layer.effect(
         ? (req, handler) =>
             Effect.gen(function* () {
               const request = yield* HttpClientRequest.toWeb(req)
-              const before = yield* hooks.trigger("session", "http.request", { ...scope, request })
+              const before = yield* hooks.trigger("session", "http.request", { ...scope, request, response: undefined })
+              const reply = (sent: HttpClientRequest.HttpClientRequest, response: Response) =>
+                hooks
+                  .trigger("session", "http.response", { ...scope, request: before.request, response })
+                  .pipe(Effect.map((after) => HttpClientResponse.fromWeb(sent, after.response)))
+              if (before.response) return yield* reply(HttpClientRequest.fromWeb(before.request), before.response)
               // A hook that kept the request object cannot have replaced its body, so the original body is sent as is.
               // Reading it back would hold a second full copy of the request, screenshots included, for the whole call.
               const sent =
@@ -389,15 +397,11 @@ export const layer = Layer.effect(
                       )
                     : HttpClientRequest.fromWeb(before.request)
               const res = yield* handler(sent)
-              const after = yield* hooks.trigger("session", "http.response", {
-                ...scope,
-                request: before.request,
-                response: new Response(
-                  [204, 205, 304].includes(res.status) ? null : yield* Stream.toReadableStreamEffect(res.stream),
-                  { status: res.status, headers: res.headers },
-                ),
-              })
-              return HttpClientResponse.fromWeb(sent, after.response)
+              const response = new Response(
+                [204, 205, 304].includes(res.status) ? null : yield* Stream.toReadableStreamEffect(res.stream),
+                { status: res.status, headers: res.headers },
+              )
+              return yield* reply(sent, response)
             })
         : undefined
       // HTTP hooks wrap every HTTP request, including the WebSocket fallback path. The route decides

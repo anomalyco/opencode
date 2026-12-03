@@ -19,7 +19,7 @@ import type {
 } from "@ai-sdk/provider"
 import {
   FinishReason,
-  LLMEvent,
+  StreamEvent,
   AIError,
   LanguageModel,
   ProviderID,
@@ -40,6 +40,7 @@ import { makeParser } from "effect/encoding/Sse"
 import { FetchHttpClient, HttpClientRequest, HttpClientResponse } from "effect/http"
 import { AsyncLocalStorage } from "node:async_hooks"
 import type { ID, RuntimeInfo } from "./model.js"
+import { AISDKNative } from "./aisdk-native.js"
 import { Provider } from "./provider.js"
 import { State } from "./state.js"
 import { stringify } from "./tool/runtime.js"
@@ -444,7 +445,7 @@ function providerOptionKey(packageName: string | undefined, providerID: Provider
   if (packageName === "@ai-sdk/amazon-bedrock") return "bedrock"
   if (packageName === "@ai-sdk/amazon-bedrock/mantle") return "openai"
   if (packageName === "@ai-sdk/azure") return "azure"
-  if (packageName === "@jerome-benoit/sap-ai-provider-v2") return "sap-ai"
+  if (packageName !== undefined && AISDKNative.SAP_AI_CORE_PACKAGES.includes(packageName)) return "sap-ai"
   if (packageName === "@ai-sdk/openai-compatible") return providerID.split(".")[0]
   if (packageName === "@openrouter/ai-sdk-provider") return "openrouter"
   if (packageName === "ai-gateway-provider") return "openaiCompatible"
@@ -743,7 +744,7 @@ type StreamState = {
 function streamPartEvents(
   state: StreamState,
   event: LanguageModelV3StreamPart,
-): Effect.Effect<ReadonlyArray<LLMEvent>, AIError> {
+): Effect.Effect<ReadonlyArray<StreamEvent>, AIError> {
   switch (event.type) {
     case "stream-start":
     case "response-metadata":
@@ -757,7 +758,7 @@ function streamPartEvents(
     case "text-delta":
       return Effect.succeed([
         ...openFragment(state, "text", event.id),
-        LLMEvent.textDelta({
+        StreamEvent.textDelta({
           id: event.id,
           text: event.delta,
           providerMetadata: providerMetadata(event.providerMetadata),
@@ -770,7 +771,7 @@ function streamPartEvents(
     case "reasoning-delta":
       return Effect.succeed([
         ...openFragment(state, "reasoning", event.id),
-        LLMEvent.reasoningDelta({
+        StreamEvent.reasoningDelta({
           id: event.id,
           text: event.delta,
           providerMetadata: providerMetadata(event.providerMetadata),
@@ -781,7 +782,7 @@ function streamPartEvents(
     case "tool-input-start":
       state.toolNames[event.id] = event.toolName
       return Effect.succeed([
-        LLMEvent.toolInputStart({
+        StreamEvent.toolInputStart({
           id: event.id,
           name: event.toolName,
           providerExecuted: event.providerExecuted,
@@ -790,11 +791,11 @@ function streamPartEvents(
       ])
     case "tool-input-delta":
       return Effect.succeed([
-        LLMEvent.toolInputDelta({ id: event.id, name: state.toolNames[event.id] ?? "unknown", text: event.delta }),
+        StreamEvent.toolInputDelta({ id: event.id, name: state.toolNames[event.id] ?? "unknown", text: event.delta }),
       ])
     case "tool-input-end":
       return Effect.succeed([
-        LLMEvent.toolInputEnd({
+        StreamEvent.toolInputEnd({
           id: event.id,
           name: state.toolNames[event.id] ?? "unknown",
           providerMetadata: providerMetadata(event.providerMetadata),
@@ -804,7 +805,7 @@ function streamPartEvents(
       state.toolNames[event.toolCallId] = event.toolName
       return ProviderShared.parseToolInput("aisdk", event.toolName, event.input).pipe(
         Effect.map((input) => [
-          LLMEvent.toolCall({
+          StreamEvent.toolCall({
             id: event.toolCallId,
             name: event.toolName,
             input,
@@ -816,7 +817,7 @@ function streamPartEvents(
           event.providerExecuted
             ? Effect.fail(error)
             : Effect.succeed([
-                LLMEvent.toolInputError({
+                StreamEvent.toolInputError({
                   id: event.toolCallId,
                   name: event.toolName,
                   raw: event.input,
@@ -827,7 +828,7 @@ function streamPartEvents(
     case "tool-result":
       delete state.toolNames[event.toolCallId]
       return Effect.succeed([
-        LLMEvent.toolResult({
+        StreamEvent.toolResult({
           id: event.toolCallId,
           name: event.toolName,
           result: ToolResultValue.make(event.result, event.isError ? "error" : "json"),
@@ -837,7 +838,7 @@ function streamPartEvents(
       ])
     case "finish":
       return Effect.succeed([
-        LLMEvent.finish({
+        StreamEvent.finish({
           reason: finishReason(event.finishReason),
           raw: event.finishReason.raw,
           usage: usage(event.usage),
@@ -857,7 +858,9 @@ function openFragment(state: StreamState, kind: Fragment, id: string, providerMe
   if (open === id) return []
   state.open[kind] = id
   const start =
-    kind === "text" ? LLMEvent.textStart({ id, providerMetadata }) : LLMEvent.reasoningStart({ id, providerMetadata })
+    kind === "text"
+      ? StreamEvent.textStart({ id, providerMetadata })
+      : StreamEvent.reasoningStart({ id, providerMetadata })
   if (open === undefined) return [start]
   return [fragmentEnd(kind, open), start]
 }
@@ -869,7 +872,9 @@ function closeFragment(state: StreamState, kind: Fragment, id: string, providerM
 }
 
 function fragmentEnd(kind: Fragment, id: string, providerMetadata?: ProviderMetadata) {
-  return kind === "text" ? LLMEvent.textEnd({ id, providerMetadata }) : LLMEvent.reasoningEnd({ id, providerMetadata })
+  return kind === "text"
+    ? StreamEvent.textEnd({ id, providerMetadata })
+    : StreamEvent.reasoningEnd({ id, providerMetadata })
 }
 
 function usage(input: Extract<LanguageModelV3StreamPart, { type: "finish" }>["usage"]): UsageInput | undefined {

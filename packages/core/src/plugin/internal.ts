@@ -15,7 +15,7 @@ import { Provider } from "../provider.js"
 import { Command } from "../command.js"
 import { Config } from "../config.js"
 import { Credential } from "../credential.js"
-import { llmClient } from "../effect/app-node-platform.js"
+import { aiClient } from "../effect/app-node-platform.js"
 import { ConfigAgentPlugin } from "../config/plugin/agent.js"
 import { ConfigCommandPlugin } from "../config/plugin/command.js"
 import { ConfigFormatterPlugin } from "../config/plugin/formatter.js"
@@ -159,7 +159,7 @@ const nodes = [
   Integration.node,
   Job.node,
   KV.node,
-  llmClient,
+  aiClient,
   Location.node,
   Machines.node,
   ModelsDev.node,

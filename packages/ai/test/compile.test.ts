@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import { Effect, Ref, Schema } from "effect"
 import { HttpClientRequest, HttpClientResponse } from "effect/http"
-import { ai, Message, ToolCallPart, ToolDefinition, ToolNamespace, TextPart } from "../src/effect.js"
+import { AI, ai, Message, ToolCallPart, ToolDefinition, ToolNamespace, TextPart } from "../src/effect.js"
 import {
   AnthropicMessages,
   BedrockConverse,
@@ -13,7 +13,7 @@ import {
   OpenAICompatibleResponses,
   OpenAIResponses,
 } from "../src/protocols.js"
-import { Auth, LLMClient } from "../src/route.js"
+import { Auth } from "../src/route.js"
 import { compileRequest } from "../src/route/client.js"
 import { mergeProviderOptions } from "../src/schema/index.js"
 import { it } from "./lib/effect.js"
@@ -329,7 +329,7 @@ describe("request option precedence", () => {
   )
 
   it.effect("applies model HTTP defaults before request HTTP overlays", () =>
-    LLMClient.generate(
+    AI.generate(
       ai.request({
         model: OpenAIChat.route
           .with({
@@ -383,7 +383,7 @@ describe("request option precedence", () => {
   )
 
   it.effect("transforms the final HTTP request after serialization and authentication", () =>
-    LLMClient.generate(
+    AI.generate(
       ai.request({
         model: OpenAIChat.route
           .with({ endpoint: { baseURL: "https://api.openai.test/v1/" }, auth: Auth.bearer("fresh-key") })
@@ -424,7 +424,7 @@ describe("request option precedence", () => {
 
   it.effect("transforms the HTTP response before protocol decoding", () =>
     Effect.gen(function* () {
-      const response = yield* LLMClient.generate(
+      const response = yield* AI.generate(
         ai.request({
           model: OpenAIChat.route
             .with({ endpoint: { baseURL: "https://api.openai.test/v1/" }, auth: Auth.bearer("test") })
@@ -463,7 +463,7 @@ describe("request option precedence", () => {
   it.effect("can inspect an error response and retry the native request", () =>
     Effect.gen(function* () {
       const attempts = yield* Ref.make(0)
-      const response = yield* LLMClient.generate(
+      const response = yield* AI.generate(
         ai.request({
           model: OpenAIChat.route
             .with({ endpoint: { baseURL: "https://api.openai.test/v1/" }, auth: Auth.bearer("stale") })
@@ -499,7 +499,7 @@ describe("request option precedence", () => {
   )
 
   it.effect("sanitizes outbound JSON without an HTTP overlay", () =>
-    LLMClient.generate(
+    AI.generate(
       ai.request({
         model: OpenAIChat.route
           .with({ endpoint: { baseURL: "https://api.openai.test/v1/" }, auth: Auth.bearer("test") })
@@ -523,7 +523,7 @@ describe("request option precedence", () => {
   )
 
   it.effect("sanitizes unpaired surrogates throughout outbound JSON", () =>
-    LLMClient.generate(
+    AI.generate(
       ai.request({
         model: OpenAIChat.route
           .with({ endpoint: { baseURL: "https://api.openai.test/v1/" }, auth: Auth.bearer("test") })
@@ -566,7 +566,7 @@ describe("request option precedence", () => {
   )
 
   it.effect("applies raw body overlays after protocol lowering", () =>
-    LLMClient.generate(
+    AI.generate(
       ai.request({
         model: OpenAIChat.route
           .with({ endpoint: { baseURL: "https://api.openai.test/v1/" }, auth: Auth.bearer("test") })

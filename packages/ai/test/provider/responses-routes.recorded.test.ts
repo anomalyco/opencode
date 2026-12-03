@@ -1,8 +1,8 @@
 import { expect } from "bun:test"
 import { Effect, Schema } from "effect"
-import { ai, LanguageModel, LLMEvent, toDefinitions } from "../../src/effect.js"
+import { ai, LanguageModel, StreamEvent } from "../../src/effect.js"
 import { DigitalOcean, OpenRouter, Venice } from "../../src/providers.js"
-import { tool } from "../../src/tool.js"
+import { toDefinitions, tool } from "../../src/tool.js"
 import { expectWeatherToolLoop, runWeatherToolLoop, weatherToolLoopRequest } from "../recorded-scenarios.js"
 import { recordedTests } from "../recorded-test.js"
 import { generateResponse } from "../lib/response.js"
@@ -52,7 +52,7 @@ for (const item of [
         ai.request({ model: item.model, prompt: "Reply exactly: OK", maxTokens: 64 }),
       )
       expect(response.text.trim()).toMatch(/^OK\.?$/)
-      expect(response.events.some(LLMEvent.is.textDelta)).toBe(true)
+      expect(response.events.some((event) => event.type === "text-delta")).toBe(true)
       expect(response.finish.reason).toBe("stop")
       expect(response.usage.outputTokens).toBeGreaterThan(0)
     }),

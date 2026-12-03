@@ -1,10 +1,13 @@
 export * as McpResilience from "./resilience.js"
 
+import type { Mcp } from "@opencode/schema/mcp"
+import { Hash } from "@opencode/util/hash"
 import { and, gte, lt, lte, or, sql } from "drizzle-orm"
 import { Clock, Effect, Schema } from "effect"
 import { Database } from "../database/database.js"
 import { KV } from "../kv.js"
 import { KVTable } from "../kv/sql.js"
+import { canonicalJson } from "../util/canonical-json.js"
 import type { McpClient } from "./client.js"
 
 export interface Retained {
@@ -30,6 +33,52 @@ export const nextRetry = (previous: Retry | undefined, now: number): Retry => {
 
 export const SAVED_PREFIX = "mcp/tools/"
 export const SAVED_TTL_MS = 30 * 24 * 60 * 60 * 1000
+
+const nonEmpty = (map: Readonly<Record<string, string>> | undefined) =>
+  map && Object.keys(map).length > 0 ? map : null
+
+/**
+ * Cache key for a server's saved tool listing: hashes only fields that can change which tools or instructions
+ * are returned, leaving out app version, timeouts, protocol, and OAuth transport settings.
+ */
+export const savedKey = (input: {
+  readonly workspaceID?: string
+  readonly config: Mcp.RemoteConfig | Mcp.LocalConfig
+  readonly credential?: string
+  readonly cwd?: string
+}): string =>
+  SAVED_PREFIX +
+  Hash.sha256(
+    canonicalJson(
+      input.config.type === "remote"
+        ? ({
+            workspaceID: input.workspaceID ?? null,
+            type: input.config.type,
+            url: input.config.url,
+            credential: input.credential ?? null,
+            headers: nonEmpty(input.config.headers),
+            codemode: input.config.codemode !== false,
+            // Transport and enablement settings do not change which tools a server lists.
+            timeout: null,
+            protocol: null,
+            oauth: null,
+            disabled: null,
+            pool: null,
+          } satisfies Record<keyof Mcp.RemoteConfig | "workspaceID" | "credential", Schema.Json>)
+        : ({
+            workspaceID: input.workspaceID ?? null,
+            type: input.config.type,
+            command: input.config.command,
+            cwd: input.cwd ?? null,
+            environment: nonEmpty(input.config.environment),
+            timeout: null,
+            protocol: null,
+            disabled: null,
+            pool: null,
+            codemode: null,
+          } satisfies Record<keyof Mcp.LocalConfig | "workspaceID", Schema.Json>),
+    ),
+  )
 
 const Saved = Schema.Struct({
   updated: Schema.Number,

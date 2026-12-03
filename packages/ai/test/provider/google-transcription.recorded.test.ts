@@ -43,10 +43,10 @@ describe("Google Transcription recorded", () => {
         yield* Stream.runCollect(Transcription.stream({ model, audio: yield* dialog, diarize: true })),
       )
       const finish = events.at(-1)
-      if (finish === undefined || !TranscriptionEvent.is.finish(finish)) throw new Error("Expected a finish event")
+      if (finish === undefined || finish.type !== "finish") throw new Error("Expected a finish event")
 
       expect(finish.text).toMatch(/release ship\? Yes, it shipped this morning\.$/)
-      const speakers = events.filter(TranscriptionEvent.is.segment).map((event) => event.segment.speaker)
+      const speakers = events.filter((event) => event.type === "segment").map((event) => event.segment.speaker)
       expect(speakers).toHaveLength(2)
       expect(new Set(speakers).size).toBe(2)
     }),

@@ -5,10 +5,11 @@ import { Effect, Ref, Schema, Stream } from "effect"
 import { Base64 } from "effect/encoding"
 import { HttpClientRequest } from "effect/http"
 import {
+  AI,
   ai,
   CacheHint,
   type LanguageModel,
-  LLMEvent,
+  StreamEvent,
   Media,
   Message,
   tool,
@@ -16,7 +17,6 @@ import {
   ToolDefinition,
   ToolRuntime,
 } from "../../src/effect.js"
-import { LLMClient } from "../../src/route.js"
 import { compileRequest } from "../../src/route/client.js"
 import { AmazonBedrock } from "../../src/providers.js"
 import { it } from "../lib/effect.js"
@@ -118,7 +118,7 @@ const noAmbientAWS = {
 const captureHeaders = (target: LanguageModel) =>
   Effect.gen(function* () {
     const seen: Array<Headers> = []
-    yield* LLMClient.generate({ ...baseRequest, model: target }).pipe(
+    yield* AI.generate({ ...baseRequest, model: target }).pipe(
       Effect.provide(
         dynamicResponse((input) =>
           Effect.gen(function* () {
@@ -849,7 +849,7 @@ describe("Bedrock Converse route", () => {
         ["metadata", { usage: { inputTokens: 5, outputTokens: 1, totalTokens: 6 } }],
       )
       const events = Array.from(
-        yield* LLMClient.stream({ ...baseRequest, includeRaw: true }).pipe(
+        yield* AI.stream({ ...baseRequest, includeRaw: true }).pipe(
           Stream.runCollect,
           Effect.provide(fixedBytes(body)),
         ),
@@ -871,7 +871,7 @@ describe("Bedrock Converse route", () => {
       ]
 
       for (const partial of partialFrames) {
-        const error = yield* LLMClient.generate(baseRequest).pipe(
+        const error = yield* AI.generate(baseRequest).pipe(
           Effect.provide(fixedBytes(concat([eventFrame("messageStop", { stopReason: "end_turn" }), partial]))),
           Effect.flip,
         )
@@ -903,7 +903,7 @@ describe("Bedrock Converse route", () => {
 
   it.effect("maps model context window exhaustion to length", () =>
     Effect.gen(function* () {
-      const response = yield* LLMClient.generate(baseRequest).pipe(
+      const response = yield* AI.generate(baseRequest).pipe(
         Effect.provide(fixedBytes(eventStreamBody(["messageStop", { stopReason: "model_context_window_exceeded" }]))),
       )
 
@@ -917,8 +917,8 @@ describe("Bedrock Converse route", () => {
   it.effect("fails malformed output stop reasons", () =>
     Effect.gen(function* () {
       for (const reason of ["malformed_model_output", "malformed_tool_use"] as const) {
-        const events = yield* Ref.make<ReadonlyArray<LLMEvent>>([])
-        const error = yield* LLMClient.stream(baseRequest).pipe(
+        const events = yield* Ref.make<ReadonlyArray<StreamEvent>>([])
+        const error = yield* AI.stream(baseRequest).pipe(
           Stream.tap((event) => Ref.update(events, (current) => [...current, event])),
           Stream.runDrain,
           Effect.provide(fixedBytes(eventStreamBody(["messageStop", { stopReason: reason }]))),
@@ -958,7 +958,7 @@ describe("Bedrock Converse route", () => {
           },
         ],
       )
-      const response = yield* LLMClient.generate(baseRequest).pipe(Effect.provide(fixedBytes(body)))
+      const response = yield* AI.generate(baseRequest).pipe(Effect.provide(fixedBytes(body)))
 
       expect(response.usage).toMatchObject({
         inputTokens: 10,
@@ -1001,7 +1001,7 @@ describe("Bedrock Converse route", () => {
 
   it.effect("rejects metadata-only streams as incomplete with HTTP context", () =>
     Effect.gen(function* () {
-      const error = yield* LLMClient.generate(baseRequest).pipe(
+      const error = yield* AI.generate(baseRequest).pipe(
         Effect.provide(
           fixedBytes(eventStreamBody(["metadata", { usage: { inputTokens: 5, outputTokens: 2, totalTokens: 7 } }])),
         ),
@@ -1591,7 +1591,7 @@ describe("Bedrock Converse route", () => {
   it.effect("rejects invalid redacted reasoning base64 with the triggering event", () =>
     Effect.gen(function* () {
       const payload = { contentBlockIndex: 0, delta: { reasoningContent: { redactedContent: "%%==" } } }
-      const error = yield* LLMClient.generate(baseRequest).pipe(
+      const error = yield* AI.generate(baseRequest).pipe(
         Effect.provide(fixedBytes(eventStreamBody(["contentBlockDelta", payload]))),
         Effect.flip,
       )
@@ -1615,7 +1615,7 @@ describe("Bedrock Converse route", () => {
         eventFrame("futureEvent", { message: "Ignore this" }),
         eventFrame("messageStop", { stopReason: "end_turn" }),
       ])
-      const response = yield* LLMClient.generate(baseRequest).pipe(Effect.provide(fixedBytes(body)))
+      const response = yield* AI.generate(baseRequest).pipe(Effect.provide(fixedBytes(body)))
 
       expect(response.finish).toEqual({ reason: "stop", raw: "end_turn" })
     }),
@@ -1628,7 +1628,7 @@ describe("Bedrock Converse route", () => {
         eventFrame("messageStop", { stopReason: "end_turn" }),
         exceptionFrame("futureException", { message: "A future provider failure" }),
       ])
-      const error = yield* LLMClient.generate(baseRequest).pipe(Effect.provide(fixedBytes(body)), Effect.flip)
+      const error = yield* AI.generate(baseRequest).pipe(Effect.provide(fixedBytes(body)), Effect.flip)
 
       expect(error).toMatchObject({ reason: { _tag: "UnknownProvider" }, message: "A future provider failure" })
     }),
@@ -1641,7 +1641,7 @@ describe("Bedrock Converse route", () => {
         eventFrame("messageStart", { role: "assistant" }),
         exceptionFrame("throttlingException", payload),
       ])
-      const error = yield* LLMClient.generate(baseRequest).pipe(Effect.provide(fixedBytes(body)), Effect.flip)
+      const error = yield* AI.generate(baseRequest).pipe(Effect.provide(fixedBytes(body)), Effect.flip)
 
       expect(error).toMatchObject({ reason: { _tag: "RateLimit" }, message: "Slow down" })
       expect(JSON.parse(error.reason.body ?? "")).toEqual({
@@ -1661,7 +1661,7 @@ describe("Bedrock Converse route", () => {
 
   it.effect("classifies input-too-long validation exceptions", () =>
     Effect.gen(function* () {
-      const error = yield* LLMClient.generate(baseRequest).pipe(
+      const error = yield* AI.generate(baseRequest).pipe(
         Effect.provide(
           fixedBytes(exceptionFrame("validationException", { message: "Input is too long for requested model" })),
         ),
@@ -1677,7 +1677,7 @@ describe("Bedrock Converse route", () => {
 
   it.effect("uses originalMessage and originalStatusCode from model stream exception frames", () =>
     Effect.gen(function* () {
-      const serverError = yield* LLMClient.generate(baseRequest).pipe(
+      const serverError = yield* AI.generate(baseRequest).pipe(
         Effect.provide(
           fixedBytes(
             exceptionFrame("modelStreamErrorException", {
@@ -1688,7 +1688,7 @@ describe("Bedrock Converse route", () => {
         ),
         Effect.flip,
       )
-      const clientError = yield* LLMClient.generate(baseRequest).pipe(
+      const clientError = yield* AI.generate(baseRequest).pipe(
         Effect.provide(
           fixedBytes(
             exceptionFrame("modelStreamErrorException", {
@@ -1707,7 +1707,7 @@ describe("Bedrock Converse route", () => {
 
   it.effect("fails unmodeled AWS event-stream errors", () =>
     Effect.gen(function* () {
-      const error = yield* LLMClient.generate(baseRequest).pipe(
+      const error = yield* AI.generate(baseRequest).pipe(
         Effect.provide(fixedBytes(errorFrame("BadStream", "Stream failed"))),
         Effect.flip,
       )
@@ -1730,7 +1730,7 @@ describe("Bedrock Converse route", () => {
         ":event-type": { type: "string" as const, value: "messageStart" },
       }
       const body = '{"malformed":'
-      const error = yield* LLMClient.generate(baseRequest).pipe(
+      const error = yield* AI.generate(baseRequest).pipe(
         Effect.provide(fixedBytes(codec.encode({ headers, body: utf8Encoder.encode(body) }))),
         Effect.flip,
       )
@@ -1747,7 +1747,7 @@ describe("Bedrock Converse route", () => {
         baseURL: "https://bedrock-runtime.test",
         profile: "opencode-test-missing-profile",
       }).model("anthropic.claude-3-5-sonnet-20240620-v1:0")
-      const error = yield* LLMClient.generate({ ...baseRequest, model: unsignedModel }).pipe(
+      const error = yield* AI.generate({ ...baseRequest, model: unsignedModel }).pipe(
         Effect.provide(fixedBytes(eventStreamBody(["messageStop", { stopReason: "end_turn" }]))),
         Effect.flip,
       )

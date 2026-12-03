@@ -3,7 +3,7 @@ import {
   JsonSchema,
   ToolDefinition,
   type Freeform,
-  type LLMEvent,
+  type StreamEvent,
   type LLMRequest,
   type ProviderMetadata,
 } from "../schema/index.js"
@@ -232,7 +232,7 @@ export const close = <K extends string | number>(
   metadataKey: string,
   final?: string,
 ) =>
-  [...keys].reduce<{ readonly tools: ToolStream.State<K>; readonly events: ReadonlyArray<LLMEvent> }>(
+  [...keys].reduce<{ readonly tools: ToolStream.State<K>; readonly events: ReadonlyArray<StreamEvent> }>(
     (result, key) => {
       const pending = result.tools[key]
       if (!pending) return result

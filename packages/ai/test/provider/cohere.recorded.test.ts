@@ -1,6 +1,6 @@
 import { expect } from "bun:test"
 import { Effect } from "effect"
-import { ai, LLMEvent, SystemPart } from "../../src/effect.js"
+import { ai, StreamEvent, SystemPart } from "../../src/effect.js"
 import { Cohere } from "../../src/providers/cohere.js"
 import { expectWeatherToolLoop, goldenWeatherToolLoopRequest, runWeatherToolLoop } from "../recorded-scenarios.js"
 import { recordedTests } from "../recorded-test.js"
@@ -45,7 +45,7 @@ recorded.effect(
       expect(response.text).toContain("391")
       expect(response.usage.reasoningTokens).toBeGreaterThan(0)
       expect(response.usage.reasoningTokens).toBeLessThanOrEqual(128)
-      expect(response.events.filter(LLMEvent.is.finish)).toHaveLength(1)
+      expect(response.events.filter((event) => event.type === "finish")).toHaveLength(1)
     }),
   60_000,
 )
@@ -66,7 +66,7 @@ recorded.effect(
         ],
       })
       expectWeatherToolLoop(events)
-      expect(events.some(LLMEvent.is.toolInputDelta)).toBe(true)
+      expect(events.some((event) => event.type === "tool-input-delta")).toBe(true)
     }),
   60_000,
 )
@@ -85,7 +85,7 @@ recorded.effect(
       )
       expect(response.reasoning.length).toBeGreaterThan(0)
       expect(response.text).toContain("391")
-      expect(response.events.find(LLMEvent.is.finish)?.reason).toBe("stop")
+      expect(response.events.find((event) => event.type === "finish")?.reason).toBe("stop")
       expect(response.usage.inputTokens).toBeGreaterThan(0)
       expect(response.usage.reasoningTokens).toBeGreaterThan(0)
     }),

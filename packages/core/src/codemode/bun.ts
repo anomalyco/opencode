@@ -1,6 +1,6 @@
 export * as CodeModeBun from "./bun.js"
 
-import { Extension } from "@opencode/codemode"
+import { Extension, Host } from "@opencode/codemode"
 import { Glob } from "@opencode/util/glob"
 import { isUtf8 } from "buffer"
 import { Context, Effect, Option } from "effect"
@@ -37,7 +37,7 @@ type Handle = { readonly name: string; readonly target: FileAccess.Target; reado
 // `bytes` function says which file a value passed to `Bun.write` or `fetch` is, and its type.
 const handles = new WeakMap<Function, Handle & { readonly type: string }>()
 
-// A run gets `Bun` only with the session's file services (see `CodeModeTool.create`).
+// A run gets `Bun` only in full Code Mode, which also gives it the session's file services (see `CodeModeTool.create`).
 const service = <I, S>(key: Context.Key<I, S>) =>
   Effect.flatMap(Effect.serviceOption(key), (found) =>
     Option.isSome(found)
@@ -589,17 +589,24 @@ export const extension = Extension.make({
   globals: {
     Bun: {
       file: open,
-      write: Extension.async(writeTo),
-      Glob: Extension.constructible((pattern: string) => {
-        if (typeof pattern !== "string") throw new TypeError("Bun.Glob expects a pattern string.")
-        const matches = Glob.matcher(pattern)
-        return {
-          scan: (options?: string | ScanOptions) => scan(pattern, options),
-          scanSync: (options?: string | ScanOptions) => scan(pattern, options),
-          // As in Bun, `match` takes a dot file that a scan without `dot` leaves out.
-          match: (name: string) => matches(name),
-        }
+      write: Host.fn((args) => writeTo(args[0], args[1], args[2] as { readonly createPath?: boolean } | undefined), {
+        type: "async",
+        takesFunctions: true,
       }),
+      Glob: Host.fn(
+        (args) => {
+          const pattern = args[0]
+          if (typeof pattern !== "string") throw new TypeError("Bun.Glob expects a pattern string.")
+          const matches = Glob.matcher(pattern)
+          return {
+            scan: (options?: string | ScanOptions) => scan(pattern, options),
+            scanSync: (options?: string | ScanOptions) => scan(pattern, options),
+            // As in Bun, `match` takes a dot file that a scan without `dot` leaves out.
+            match: (name: string) => matches(name),
+          }
+        },
+        { constructible: true },
+      ),
     },
   },
 })

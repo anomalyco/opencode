@@ -8,7 +8,7 @@ import { HttpTransport } from "../route/transport/index.js"
 import {
   AIError,
   InvalidProviderOutputError,
-  LLMEvent,
+  StreamEvent,
   ProviderInternalError,
   UnknownProviderError,
   Usage,
@@ -431,7 +431,7 @@ export interface ParserState {
   readonly pendingTools: Partial<Record<ToolKey, PendingTool>>
   readonly toolIDs: ReadonlyMap<string, string>
   readonly usedToolIDs: ReadonlySet<string>
-  readonly completedTools: ReadonlyArray<LLMEvent>
+  readonly completedTools: ReadonlyArray<StreamEvent>
   readonly latestToolKey?: ToolKey
   readonly generatedTools: number
   readonly lifecycle: Lifecycle.State
@@ -491,7 +491,7 @@ const thinkingText = (thinking: ReadonlyArray<MistralThinkingUnit>) =>
 
 const thinkingMetadata = (thinking: MistralThinkingContent) => ({ mistral: { thinking } })
 
-const closeActive = (state: ParserState, events: LLMEvent[]) => {
+const closeActive = (state: ParserState, events: StreamEvent[]) => {
   if (!state.active) return state
   const lifecycle =
     state.active.type === "text"
@@ -506,7 +506,7 @@ const closeActive = (state: ParserState, events: LLMEvent[]) => {
   return { ...state, lifecycle, active: undefined }
 }
 
-const appendText = (state: ParserState, events: LLMEvent[], text: string) => {
+const appendText = (state: ParserState, events: StreamEvent[], text: string) => {
   if (text.length === 0) return state
   const current = state.active?.type === "text" ? state : closeActive(state, events)
   const active = current.active ?? { type: "text" as const, id: `text-${current.nextContent}` }
@@ -518,7 +518,7 @@ const appendText = (state: ParserState, events: LLMEvent[], text: string) => {
   }
 }
 
-const appendThinking = (state: ParserState, events: LLMEvent[], part: MistralOutputContent) => {
+const appendThinking = (state: ParserState, events: StreamEvent[], part: MistralOutputContent) => {
   const current = state.active?.type === "reasoning" ? state : closeActive(state, events)
   const units = thinkingUnits(part.thinking)
   const active = current.active ?? { type: "reasoning" as const, id: `reasoning-${current.nextContent}` }
@@ -545,7 +545,7 @@ const appendThinking = (state: ParserState, events: LLMEvent[], part: MistralOut
 
 const appendContent = (
   state: ParserState,
-  events: LLMEvent[],
+  events: StreamEvent[],
   content: string | ReadonlyArray<MistralOutputContent>,
 ) => {
   if (typeof content === "string") return appendText(state, events, content)
@@ -582,7 +582,7 @@ const toolText = (tool: MistralToolDelta) => {
 
 const appendTools = Effect.fnUntraced(function* (
   initial: ParserState,
-  events: LLMEvent[],
+  events: StreamEvent[],
   deltas: ReadonlyArray<MistralToolDelta>,
 ) {
   if (deltas.length === 0) return initial
@@ -657,7 +657,7 @@ const step = Effect.fnUntraced(function* (state: ParserState, event: MistralEven
       }),
     })
   }
-  const events: LLMEvent[] = []
+  const events: StreamEvent[] = []
   const usage = mapUsage(event.usage) ?? state.usage
   if (state.finish) {
     if (hasLateContent(event))
@@ -718,12 +718,12 @@ const finishEvents = Effect.fnUntraced(function* (state: ParserState) {
         route: ADAPTER,
       }),
     })
-  const events: LLMEvent[] = []
+  const events: StreamEvent[] = []
   const closed = closeActive(state, events)
   const lifecycle = closed.completedTools.length > 0 ? Lifecycle.start(closed.lifecycle) : closed.lifecycle
   events.push(...closed.completedTools)
   const reason =
-    state.finish.reason === "stop" && closed.completedTools.some(LLMEvent.is.toolCall)
+    state.finish.reason === "stop" && closed.completedTools.some((event) => event.type === "tool-call")
       ? "tool-calls"
       : state.finish.reason
   Lifecycle.finish(lifecycle, events, { ...state.finish, reason, usage: closed.usage })

@@ -1,13 +1,12 @@
 export * as SessionCompaction from "./compaction.js"
 
 import {
+  AI,
   ai,
   AIError,
   type ContentPart,
   InvalidProviderOutputError,
   isContextOverflow,
-  LLMClient,
-  LLMEvent,
   type LLMRequest,
   Message,
   type ToolEntry,
@@ -22,7 +21,7 @@ import { Cause, Clock, Context, DateTime, Effect, Exit, Fiber, Layer, Result, Sc
 import { Agent } from "../agent.js"
 import { Bus } from "../bus.js"
 import { Database } from "../database/database.js"
-import { llmClient } from "../effect/app-node-platform.js"
+import { aiClient } from "../effect/app-node-platform.js"
 import { Flag } from "../flag.js"
 import { Job } from "../job.js"
 import { Model } from "../model.js"
@@ -260,7 +259,7 @@ export const layer = Layer.effect(
     const bus = yield* Bus.Service
     const flags = yield* Flag.Service
     const jobs = yield* Job.Service
-    const llm = yield* LLMClient.Service
+    const llm = yield* AI.Service
     const catalog = yield* Model.Service
     const models = yield* SessionRunnerModel.Service
     const db = (yield* Database.Service).db
@@ -831,13 +830,13 @@ export const layer = Layer.effect(
         Stream.runFoldEffect(
           (): Streamed => ({ text: "" }),
           (streamed, event): Effect.Effect<Streamed, AIError | Failure> => {
-            if (LLMEvent.is.textDelta(event)) {
+            if (event.type === "text-delta") {
               const next = { ...streamed, text: streamed.text + event.text }
               if (background) return Effect.succeed(next)
               return bus.publish(SessionEvent.Compaction.Delta, { sessionID, text: event.text }).pipe(Effect.as(next))
             }
 
-            if (!LLMEvent.is.finish(event)) return Effect.succeed(streamed)
+            if (event.type !== "finish") return Effect.succeed(streamed)
             return spend(sessionID, SessionUsage.record(event.usage, context.model.cost), background?.usage).pipe(
               Effect.andThen((): Effect.Effect<Streamed, AIError | Failure> => {
                 switch (event.reason) {
@@ -1006,7 +1005,7 @@ export const node = makeLocationNode({
     Database.node,
     Flag.node,
     Job.node,
-    llmClient,
+    aiClient,
     Model.node,
     SessionModelRequest.node,
     SessionRunnerModel.node,

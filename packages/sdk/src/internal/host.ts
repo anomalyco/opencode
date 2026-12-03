@@ -1,5 +1,6 @@
 export * as EmbeddedHost from "./host"
 
+import { Automation } from "@opencode/core/automation"
 import { Instance } from "@opencode/core/instance/service"
 import { SdkPlugins } from "@opencode/core/plugin/sdk"
 import type { Plugin } from "@opencode/plugin/effect/plugin"
@@ -92,6 +93,8 @@ export const create = Effect.fn("EmbeddedHost.create")(function* <R = never, H e
     // sees the caller's services.
     const serve = embed.profile ? embed.profile.serve(services) : ServerFetch.serve(services)
     const served = runtime.runSync(serve.pipe(Effect.provideService(Scope.Scope, runtime.scope))) as H
+    // ManagedRuntime owns the scheduler fiber so startup is not delayed and it stops cleanly when the host disposes.
+    runtime.runFork(Context.get(services, Automation.Service).run)
     const transport = OwnedFetch.make(served, runtime.dispose)
 
     return {

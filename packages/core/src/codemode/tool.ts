@@ -86,6 +86,27 @@ export const Parent = Context.Reference<CallID | undefined>("@opencode/CodeModeT
   defaultValue: () => undefined,
 })
 
+/**
+ * How a request runs Code Mode, decided once by its caller: `full` (`full_codemode`) adds the `path` and `Bun` globals
+ * and the `timeout` and `background` inputs, `agents` (`codemode_agents`) adds agent() and llm().
+ */
+export type Mode = { readonly full: boolean; readonly agents: boolean }
+
+export const plain: Mode = { full: false, agents: false }
+
+/** The program `code` runs, its input blocks taken out and the rest compiled, or why it can't start. */
+export function prepare(
+  code: string,
+):
+  | { readonly ok: true; readonly script: CodeMode.Script; readonly inputs: Record<string, string> | undefined }
+  | { readonly ok: false; readonly error: CodeMode.Diagnostic } {
+  const blocks = CodeModeInputBlocks.parse(code)
+  if (!blocks.ok) return blocks
+  const compiled = CodeMode.compile(blocks.code)
+  if (!compiled.ok) return { ok: false, error: CodeModeInputBlocks.explain(blocks, compiled.error) }
+  return { ok: true, script: compiled.value, inputs: blocks.inputs }
+}
+
 /** The session's Location and file services, which a run with the experimental `path` and `Bun` globals acts through. */
 export type Services = Location.Service | CodeModeBun.Services
 
@@ -110,29 +131,25 @@ export type Inventory = {
 /** With the `codemode_agents` flag, the session's agent() and llm(): see `CodeModeAgents`. */
 export type Agents = CodeModeAgents.Service
 
-const extensions = [
+const runExtensions = (mode: Mode) => [
   CodeModeFetch.extension,
-  CodeModePath.extension,
-  CodeModeBun.extension,
-  CodeModeAgents.extension,
-] as const
-const runExtensions = (full: boolean, agents: boolean) => [
-  CodeModeFetch.extension,
-  ...(full ? [CodeModePath.extension, CodeModeBun.extension] : []),
-  ...(agents ? [CodeModeAgents.extension] : []),
+  ...(mode.full ? [CodeModePath.extension, CodeModeBun.extension] : []),
+  ...(mode.agents ? [CodeModeAgents.extension] : []),
 ]
+const extensions = runExtensions({ full: true, agents: true })
 
 const executionServices = (
   context: ToolContext,
   permission: Permission.Interface,
+  mode: Mode,
   services?: Context.Context<Services>,
   api?: Context.Context<Api>,
   agents?: Context.Context<Agents>,
 ) =>
   Effect.map(Effect.abortSignal, (signal) =>
     Context.merge(
-      Context.merge(services ?? Context.empty(), api ?? Context.empty()),
-      agents ?? Context.make(CodeModeAgents.Service, CodeModeAgents.unavailable),
+      Context.merge((mode.full && services) || Context.empty(), api ?? Context.empty()),
+      (mode.agents && agents) || Context.make(CodeModeAgents.Service, CodeModeAgents.unavailable),
     ).pipe(Context.add(CodeModeExecution.Service, { ...context, signal }), Context.add(Permission.Service, permission)),
   )
 
@@ -180,26 +197,27 @@ export const FullInput = Schema.Struct({
 
 export const create = (
   inventory: Inventory,
+  mode: Mode,
   executeTool: (name: string, tool: Info, input: unknown, context: ToolContext) => Effect.Effect<Result, Error>,
   permission: Permission.Interface,
-  /** With `full_codemode`, the session's services, which turn on the experimental `path` and `Bun` globals. */
+  /** The session's services, which full Code Mode's `path` and `Bun` globals act through. */
   services?: Context.Context<Services>,
   /** What `opencode://` fetch sends requests through. Without it, `opencode://` fails as unavailable. */
   api?: Context.Context<Api>,
-  /** With `codemode_agents`, what runs agent() and llm(). Without it, programs don't get them. */
+  /** What runs agent() and llm() with `mode.agents`. */
   agents?: Context.Context<Agents>,
 ) => {
   return {
     name: "execute",
-    description: description(services !== undefined),
-    input: services ? FullInput : CodeMode.Input,
+    description: description(mode.full),
+    input: mode.full ? FullInput : CodeMode.Input,
     freeform: { type: "text", field: "code" },
     output: ExecuteOutput,
     execute: ({ code }, context) =>
       Effect.gen(function* () {
-        const blocks = CodeModeInputBlocks.parse(code)
-        if (!blocks.ok) {
-          const output = formatResult({ ok: false, error: blocks.error, toolCalls: [] }, [])
+        const program = prepare(code)
+        if (!program.ok) {
+          const output = formatResult({ ok: false, error: program.error, toolCalls: [] }, [])
           return {
             output: { output, toolCalls: [], files: [], error: true as const },
             content: [{ type: "text" as const, text: output }],
@@ -240,8 +258,8 @@ export const create = (
         // or stopped one keeps them too, since they really changed.
         const diffs = CodeModeDiffs.make(record(() => {}))
         const executed = yield* runtime(inventory)
-          .execute(blocks.code, blocks.inputs && { inputs: blocks.inputs }, {
-            extensions: runExtensions(services !== undefined, agents !== undefined),
+          .execute(program.script, program.inputs && { inputs: program.inputs }, {
+            extensions: runExtensions(mode),
           })
           .pipe(
             Effect.provideService(Run, {
@@ -280,22 +298,19 @@ export const create = (
               lock.withPermit(Ref.get(trailing).pipe(Effect.flatMap((pending) => (pending ? publish : Effect.void)))),
             ),
             // Readers outlive the fetch call that returned them, up to the end of this program's scope.
-            Effect.provide(yield* executionServices(context, permission, services, api, agents)),
+            Effect.provide(yield* executionServices(context, permission, mode, services, api, agents)),
             Effect.provideService(CodeModeDiffs.Service, diffs),
           )
-        const result = executed.ok
-          ? executed
-          : { ...executed, error: CodeModeInputBlocks.explain(blocks, executed.error) }
         const toolCalls = calls.slice()
         const collected = (yield* Ref.get(files))
           .toSorted((left, right) => left.index - right.index)
           .flatMap((item) => item.files)
-        const output = formatResult(result, toolCalls)
+        const output = formatResult(executed, toolCalls)
         const value: typeof ExecuteOutput.Type = {
           output,
           toolCalls,
           files: collected,
-          ...(result.ok ? {} : { error: true }),
+          ...(executed.ok ? {} : { error: true }),
         }
         const content: Array<Content> = [
           { type: "text", text: value.output },
@@ -349,6 +364,7 @@ function progressHooks(record: (update: (items: Array<ExecuteCall>) => void) => 
         case "fetch":
           return start(call, { tool: call.name, status: "running", input: CodeModeFetch.display(call.args) })
         case "agent":
+        case "agent.start":
         case "llm":
           return start(call, {
             tool: call.name,
@@ -435,6 +451,7 @@ export const check = (
   inventory: Inventory,
   input: {
     readonly code: string
+    readonly mode: Mode
     readonly bindings: Readonly<Record<string, CodeMode.DataValue>>
     readonly limits: CodeMode.ExecutionLimits
     readonly context: ToolContext
@@ -443,16 +460,16 @@ export const check = (
   },
   executeTool: (name: string, tool: Info, input: unknown) => Effect.Effect<Result, Error>,
 ) => {
-  const blocks = CodeModeInputBlocks.parse(input.code)
-  if (!blocks.ok) return Effect.succeed<CodeMode.Result>({ ok: false, error: blocks.error, toolCalls: [] })
+  const program = prepare(input.code)
+  if (!program.ok) return Effect.succeed<CodeMode.Result>({ ok: false, error: program.error, toolCalls: [] })
   return CodeMode.make({
     tools: inventoryTools(inventory),
     extensions,
     hooks: runHooks,
     limits: input.limits,
   })
-    .execute(blocks.code, blocks.inputs ? { ...input.bindings, inputs: blocks.inputs } : input.bindings, {
-      extensions: runExtensions(input.services !== undefined, false),
+    .execute(program.script, program.inputs ? { ...input.bindings, inputs: program.inputs } : input.bindings, {
+      extensions: runExtensions(input.mode),
     })
     .pipe(
       Effect.provideService(Run, {
@@ -460,18 +477,14 @@ export const check = (
         hooks: {},
       }),
       (program) =>
-        Effect.flatMap(executionServices(input.context, input.permission, input.services), (services) =>
+        Effect.flatMap(executionServices(input.context, input.permission, input.mode, input.services), (services) =>
           Effect.provide(program, services),
         ),
-      Effect.map(
-        (result): CodeMode.Result =>
-          result.ok ? result : { ...result, error: CodeModeInputBlocks.explain(blocks, result.error) },
-      ),
       Effect.scoped,
     )
 }
 
-function inventoryTools(inventory: Inventory) {
+export function inventoryTools(inventory: Inventory) {
   // A path may carry namespace metadata, a callable tool, child tools, or all three.
   const root: ToolNode = { children: new Map() }
   for (const namespace of inventory.namespaces?.values() ?? []) getNode(root, namespace.name).namespace = namespace
@@ -481,6 +494,8 @@ function inventoryTools(inventory: Inventory) {
     const child =
       (typeof codemode === "object" && codemode !== null ? undefined : inventory.definitions?.get(name)) ??
       definition(registration, true)
+    const execute = (input: unknown) => Run.use((run) => run.executeTool(name, registration, input))
+    const idempotent = typeof codemode === "object" && codemode !== null && codemode.idempotent === true
     getNode(root, qualifiedName(registration)).tool = Tool.make({
       description: child.description,
       input: child.inputSchema,
@@ -488,7 +503,8 @@ function inventoryTools(inventory: Inventory) {
       // JSON Schema, which Code Mode renders but does not check: Core has validated the result of the tool that ran,
       // and a plugin may have renamed the call to a tool with another output.
       output: child.outputSchema ?? { type: ["string", "null"] },
-      execute: (input) => Run.use((run) => run.executeTool(name, registration, input)),
+      // An idempotent call may be interrupted at a suspend and run again on resume with the same key.
+      execute: idempotent ? Tool.idempotent(execute) : execute,
     })
   }
   return renderTools(root)

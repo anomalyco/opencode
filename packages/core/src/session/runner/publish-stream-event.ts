@@ -1,4 +1,4 @@
-import { type LLMEvent, type ProviderMetadata, type ToolResultValue } from "@opencode/ai/effect"
+import { type StreamEvent, type ProviderMetadata, type ToolResultValue } from "@opencode/ai/effect"
 import { isRecord } from "@opencode/util/record"
 import type { Agent } from "@opencode/schema/agent"
 import type { Model } from "@opencode/schema/model"
@@ -32,7 +32,7 @@ type Input = {
 const asRecord = (value: unknown): Record<string, unknown> => (isRecord(value) ? value : { value })
 
 /** Provider events that carry a step's first generated token, matching how the stream counts output. */
-const beginsOutput = (event: LLMEvent) =>
+const beginsOutput = (event: StreamEvent) =>
   event.type === "text-start" ||
   event.type === "reasoning-start" ||
   event.type === "tool-input-start" ||
@@ -74,10 +74,10 @@ export interface StepRecord {
   readonly failure?: SessionError.Error
   /** Present once the provider finished the step normally. */
   readonly finish?: {
-    readonly finish: Extract<LLMEvent, { type: "finish" }>["reason"]
+    readonly finish: Extract<StreamEvent, { type: "finish" }>["reason"]
     readonly rawFinish?: string
     readonly native?: SessionMessage.Native
-    readonly usage: Extract<LLMEvent, { type: "finish" }>["usage"]
+    readonly usage: Extract<StreamEvent, { type: "finish" }>["usage"]
   }
   readonly needsContinuation: boolean
 }
@@ -103,7 +103,7 @@ const hostedContent = (result: ToolResultValue): NonEmptyContent => {
  * order: each publishing fiber is sequential, so per-source order holds by construction,
  * and consumers fold by id/ordinal rather than global position.
  */
-export const createLLMEventPublisher = (bus: Pick<Bus.Interface, "publish">, input: Input) => {
+export const createStreamEventPublisher = (bus: Pick<Bus.Interface, "publish">, input: Input) => {
   const deltaBatchInterval = 100
   type ToolState = {
     readonly name: string
@@ -431,7 +431,7 @@ export const createLLMEventPublisher = (bus: Pick<Bus.Interface, "publish">, inp
     (error: SessionError.Error, scope: "hosted" | "all" | "uncalled" = "all") => failTools(error, scope),
   )
 
-  const publish = Effect.fnUntraced(function* (event: LLMEvent) {
+  const publish = Effect.fnUntraced(function* (event: StreamEvent) {
     if (beginsOutput(event)) yield* firstToken()
     switch (event.type) {
       case "text-start":
@@ -597,7 +597,7 @@ export const createLLMEventPublisher = (bus: Pick<Bus.Interface, "publish">, inp
   })
 
   return {
-    publish: (event: LLMEvent): Effect.Effect<void> => publish(event),
+    publish: (event: StreamEvent): Effect.Effect<void> => publish(event),
     progress,
     toolExecution,
     flush,

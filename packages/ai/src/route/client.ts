@@ -1,4 +1,4 @@
-import { Cause, Context, Effect, Layer, Option, Schema, Stream } from "effect"
+import { Cause, Effect, Option, Schema, Stream } from "effect"
 import { Auth } from "./auth.js"
 import { Endpoint, type EndpointPatch } from "./endpoint.js"
 import { RequestExecutor } from "./executor.js"
@@ -24,7 +24,7 @@ import {
   ResponseFold,
   LanguageModel,
   Message,
-  LLMEvent,
+  StreamEvent,
   InvalidProviderOutputError,
   ProviderConfigurationError,
   ProviderID,
@@ -89,7 +89,7 @@ export interface Route<
     request: LLMRequest,
     runtime: TransportRuntime,
     options?: StreamOptions,
-  ) => Stream.Stream<LLMEvent, AIError>
+  ) => Stream.Stream<StreamEvent, AIError>
 }
 
 // Route registries intentionally erase body generics after construction.
@@ -136,7 +136,8 @@ const makeRouteLanguageModel = <Options extends ProviderOptions, Compact extends
   })
 }
 
-export interface Interface {
+/** Text operations over a request executor; the `AI` service exposes them beside its media groups. */
+export interface TextOperations {
   readonly compact: CompactMethod
   readonly stream: StreamMethod
   readonly generate: GenerateMethod
@@ -148,7 +149,7 @@ export interface StreamOptions {
 }
 
 export interface StreamMethod {
-  (request: LLMRequest, options?: StreamOptions): Stream.Stream<LLMEvent, AIError>
+  (request: LLMRequest, options?: StreamOptions): Stream.Stream<StreamEvent, AIError>
 }
 
 export interface GenerateMethod {
@@ -228,7 +229,7 @@ export function canCompact(
   return model.route.compact?.endpoint !== undefined
 }
 
-const unsupportedCompaction = (model: LanguageModel, mechanism: string | undefined) => {
+export const unsupportedCompaction = (model: LanguageModel, mechanism: string | undefined) => {
   if (mechanism !== undefined && mechanism !== "endpoint" && mechanism !== "trigger")
     return ProviderShared.invalidRequest(`Unknown compaction mechanism: ${mechanism}`)
   return ProviderShared.unsupportedOperation({
@@ -238,10 +239,6 @@ const unsupportedCompaction = (model: LanguageModel, mechanism: string | undefin
     message: `${model.provider}/${model.route.id} does not support ${mechanism === "trigger" ? "trigger" : "explicit"} compaction`,
   })
 }
-
-export class LLMClientService extends Context.Service<LLMClientService, Interface>()("@opencode/LLMClient") {}
-export const Service = LLMClientService
-export type Service = LLMClientService
 
 const resolveRequestOptions = (request: LLMRequest): LLMRequest => {
   const messages = normalizeToolHistory(request.messages)
@@ -316,17 +313,17 @@ const incompleteStreamError = (route: string) =>
     }),
   })
 
-const requireTerminalEvent = (route: string) => (events: Stream.Stream<LLMEvent, AIError>) =>
+const requireTerminalEvent = (route: string) => (events: Stream.Stream<StreamEvent, AIError>) =>
   Stream.suspend(() => {
     let terminal = false
     return events.pipe(
       Stream.mapEffect((event) => {
         // Raw events carry provider frames that may trail the terminal event.
-        if (terminal && !LLMEvent.is.raw(event))
+        if (terminal && event.type !== "raw")
           return Effect.fail(
             ProviderShared.eventError(route, `Provider emitted ${event.type} after the terminal event`),
           )
-        if (LLMEvent.is.finish(event)) terminal = true
+        if (event.type === "finish") terminal = true
         return Effect.succeed(event)
       }),
       Stream.onEnd(Effect.suspend(() => (terminal ? Effect.void : Effect.fail(incompleteStreamError(route))))),
@@ -454,7 +451,7 @@ function makeFromTransport<Body, Prepared, Frame, Event, State>(
                       Effect.map(([next, output]) => {
                         state = next
                         return request.includeRaw && isProviderFrame(frame)
-                          ? [LLMEvent.raw({ data: execution.raw?.(frame) ?? rawFrame(frame) }), ...output]
+                          ? [StreamEvent.raw({ data: execution.raw?.(frame) ?? rawFrame(frame) }), ...output]
                           : output
                       }),
                       Effect.mapError(frameError(frame, event)),
@@ -638,7 +635,7 @@ const streamRequestWith = (runtime: TransportRuntime) => (request: LLMRequest, o
     }),
   )
 
-export const generateWith = (stream: Interface["stream"]) =>
+export const generateWith = (stream: TextOperations["stream"]) =>
   Effect.fn("LLM.generate")(function* (request: LLMRequest, options?: StreamOptions) {
     let state = ResponseFold.empty()
     yield* stream(request, options).pipe(
@@ -652,69 +649,30 @@ export const generateWith = (stream: Interface["stream"]) =>
     )
   })
 
-export function stream(request: LLMRequest, options?: StreamOptions): Stream.Stream<LLMEvent, AIError, Service> {
-  return Stream.unwrap(
-    Effect.gen(function* () {
-      return (yield* Service).stream(request, options)
-    }),
-  )
-}
-
-export function generate(request: LLMRequest, options?: StreamOptions): Effect.Effect<TextResponse, AIError, Service> {
-  return Effect.gen(function* () {
-    return yield* (yield* Service).generate(request, options)
-  })
-}
-
-/** Compact through the client for `options.mechanism`, failing typed when the request's route does not support it. */
-export function compactRequest(
-  request: LLMRequest,
-  options?: EndpointCompactOptions | TriggerCompactOptions,
-): Effect.Effect<CompactionResponse | CompactionCheckpointResponse, AIError, Service> {
-  return Effect.gen(function* () {
-    const client = yield* Service
-    if (options?.mechanism === "trigger" && canCompact(request, options)) return yield* client.compact(request, options)
-    if ((options?.mechanism === undefined || options.mechanism === "endpoint") && canCompact(request))
-      return yield* client.compact(request, options)
-    return yield* unsupportedCompaction(request.model, options?.mechanism)
-  })
-}
-
-export const layer: Layer.Layer<Service, never, RequestExecutor.Service> = Layer.effect(
-  Service,
-  Effect.gen(function* () {
-    const executor = yield* RequestExecutor.Service
-    const stream = streamRequestWith({ http: executor })
-    function compact(
-      request: LLMRequest & { readonly model: TriggerModel },
-      options: TriggerCompactOptions,
-    ): Effect.Effect<CompactionCheckpointResponse, AIError>
-    function compact(
-      request: LLMRequest & { readonly model: EndpointModel },
-      options?: EndpointCompactOptions,
-    ): Effect.Effect<CompactionResponse, AIError>
-    function compact(request: LLMRequest, options?: EndpointCompactOptions | TriggerCompactOptions) {
-      return Effect.suspend((): Effect.Effect<CompactionResponse | CompactionCheckpointResponse, AIError> => {
-        if (options?.mechanism === "trigger" && canCompact(request, options))
-          return request.model.route.compact.trigger(prepareRequest(request), executor, options)
-        if ((options?.mechanism === undefined || options.mechanism === "endpoint") && canCompact(request))
-          return request.model.route.compact.endpoint(prepareRequest(request), executor, options)
-        return unsupportedCompaction(request.model, options?.mechanism)
-      })
-    }
-    return Service.of({
-      stream,
-      generate: generateWith(stream),
-      compact,
+export const textOperations = (executor: RequestExecutor.Interface): TextOperations => {
+  const stream = streamRequestWith({ http: executor })
+  function compact(
+    request: LLMRequest & { readonly model: TriggerModel },
+    options: TriggerCompactOptions,
+  ): Effect.Effect<CompactionCheckpointResponse, AIError>
+  function compact(
+    request: LLMRequest & { readonly model: EndpointModel },
+    options?: EndpointCompactOptions,
+  ): Effect.Effect<CompactionResponse, AIError>
+  function compact(request: LLMRequest, options?: EndpointCompactOptions | TriggerCompactOptions) {
+    return Effect.suspend((): Effect.Effect<CompactionResponse | CompactionCheckpointResponse, AIError> => {
+      if (options?.mechanism === "trigger" && canCompact(request, options))
+        return request.model.route.compact.trigger(prepareRequest(request), executor, options)
+      if ((options?.mechanism === undefined || options.mechanism === "endpoint") && canCompact(request))
+        return request.model.route.compact.endpoint(prepareRequest(request), executor, options)
+      return unsupportedCompaction(request.model, options?.mechanism)
     })
-  }),
-)
+  }
+  return {
+    stream,
+    generate: generateWith(stream),
+    compact,
+  }
+}
 
 export const Route = { make } as const
-
-export const LLMClient = {
-  Service,
-  layer,
-  stream,
-  generate,
-} as const

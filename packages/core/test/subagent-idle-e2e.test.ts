@@ -1,8 +1,7 @@
 import { describe, expect } from "bun:test"
 import path from "path"
 import { sql } from "drizzle-orm"
-import { LanguageModel } from "@opencode/ai/effect"
-import type { LLMClientService } from "@opencode/ai/effect"
+import { AI, LanguageModel } from "@opencode/ai/effect"
 import { OpenAIChat } from "@opencode/ai/protocols"
 import { TestLLM } from "@opencode/ai/testing"
 import { Agent } from "@opencode/core/agent"
@@ -186,7 +185,7 @@ const boot = (
   input: {
     readonly database: string
     readonly global: Context.Context<Global.Service>
-    readonly llm: Context.Context<LLMClientService>
+    readonly llm: Context.Context<AI.Service>
     readonly inbox?: InboxNode
     readonly snapshotOnAck?: string
   },
@@ -198,7 +197,7 @@ const boot = (
         Global.node.replace(Layer.succeedContext(input.global)),
         offlineModels,
         PluginSupervisor.node.replace(pluginSupervisor),
-        LayerNodePlatform.llmClient.replace(Layer.succeedContext(input.llm)),
+        LayerNodePlatform.aiClient.replace(Layer.succeedContext(input.llm)),
         SessionRunnerModel.node.replace(modelLayer),
         ...(input.inbox ? [SessionInbox.node.replace(input.inbox)] : []),
         ...(input.snapshotOnAck ? [Job.node.replace(snapshotOnAck(input.snapshotOnAck))] : []),

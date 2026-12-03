@@ -88,6 +88,14 @@ export function notice(input: { id: string; state: string; body: string }) {
   return BackgroundResult.render(`kind="video" id="${input.id}" state="${input.state}"`, input.body)
 }
 
+export interface TrackAuthorization {
+  readonly access: FileAccess.Interface
+  readonly permission: Permission.Interface
+  readonly context: FileAccess.Invocation
+  readonly base: Environment.Place
+  readonly authorizedExternal: ReadonlySet<string>
+}
+
 /**
  * Wait for a video the server is generating, then copy each of its videos from the blob store into the workspace, as a
  * background Job that a restarted server can take over from the same recovery record.
@@ -104,7 +112,10 @@ export const track = Effect.fnUntraced(function* (input: {
   readonly videoID: VideoID
   readonly path: string
   readonly title?: string
+  readonly authorization?: TrackAuthorization
 }) {
+  const auth = input.authorization
+  const cwd = auth ? yield* Environment.CurrentWorkingDirectory : undefined
   const run = Effect.gen(function* () {
     const job = yield* input.videos.wait(input.videoID)
     if (job.status === "error") return yield* Effect.fail(new Error(job.error))
@@ -112,10 +123,43 @@ export const track = Effect.fnUntraced(function* (input: {
     const files = yield* Effect.forEach(job.blobs, (blob, index) =>
       Effect.gen(function* () {
         const file = VideoGeneration.videoPath(input.path, index)
+        const saved = auth
+          ? yield* Effect.gen(function* () {
+              const actual = yield* auth.access.resolve({
+                path: file,
+                base: auth.base,
+                kind: "file",
+              })
+              if (actual.externalDirectory) {
+                yield* auth.authorizedExternal.has(actual.externalDirectory.resource)
+                  ? auth.permission.assertNotDenied({
+                      action: "external_directory",
+                      resources: [actual.externalDirectory.resource],
+                      ...Permission.invocation(auth.context),
+                    })
+                  : auth.access.authorizeExternal([actual], auth.context)
+              }
+              const replaces =
+                index > 0 &&
+                (yield* input.files.stat(actual.absolute).pipe(
+                  Effect.as(true),
+                  Effect.catchTag("Environment.NotFound", () => Effect.succeed(false)),
+                ))
+              const request = {
+                action: "edit",
+                resources: [actual.resource],
+                ...Permission.invocation(auth.context),
+              }
+              yield* replaces
+                ? auth.permission.assert({ ...request, save: [FileAccess.always(actual)] })
+                : auth.permission.assertNotDenied(request)
+              return actual.absolute
+            })
+          : file
         const content = yield* input.blobs.content(blob.id)
-        yield* input.files.write(file, new Uint8Array())
-        yield* content.pipe(Stream.runForEach((chunk) => input.files.append(file, chunk)))
-        return file
+        yield* input.files.write(saved, new Uint8Array())
+        yield* content.pipe(Stream.runForEach((chunk) => input.files.append(saved, chunk)))
+        return saved
       }),
     )
     return files.length === 1
@@ -131,7 +175,24 @@ export const track = Effect.fnUntraced(function* (input: {
     type: name,
     title: input.title ?? input.path,
     metadata: { sessionID: input.sessionID, path: input.path },
-    recovery: { kind: "video", sessionID: input.sessionID, path: input.path, videoID: input.videoID },
+    recovery: {
+      kind: "video",
+      sessionID: input.sessionID,
+      path: input.path,
+      videoID: input.videoID,
+      ...(auth
+        ? {
+            target: {
+              base: auth.base,
+              ...(cwd ? { cwd: { absolute: cwd.absolute, environment: { id: cwd.environment.id } } } : {}),
+              agent: auth.context.agent,
+              messageID: auth.context.messageID,
+              callID: auth.context.id,
+              authorizedExternal: [...auth.authorizedExternal],
+            },
+          }
+        : {}),
+    },
     background: true,
     run,
     cancel: input.videos.cancel(input.videoID).pipe(Effect.ignore),
@@ -294,6 +355,15 @@ export const Plugin = {
                 })
               const aspect = input.aspect
               const target = input.path ? yield* access.resolve({ path: input.path, kind: "file" }) : undefined
+              const base = target ? FileAccess.parent(target) : undefined
+              const sibling =
+                target && base
+                  ? yield* access.resolve({
+                      path: VideoGeneration.videoPath(target.absolute, 1),
+                      base,
+                      kind: "file",
+                    })
+                  : undefined
 
               yield* permission.assert({
                 action: name,
@@ -302,8 +372,8 @@ export const Plugin = {
                 metadata: { ...input, model: ref },
                 ...Permission.invocation(context),
               })
-              if (target) {
-                yield* access.authorizeExternal([target], context)
+              if (target && sibling) {
+                yield* access.authorizeExternal([target, sibling], context)
                 yield* permission.assert({
                   action: "edit",
                   resources: [target.resource],
@@ -335,7 +405,7 @@ export const Plugin = {
                 {
                   location: (yield* sessions.get(context.sessionID)).location,
                   sessionID: context.sessionID,
-                  ...(target ? { name: path.basename(target.absolute) } : {}),
+                  ...(target ? { name: target.environment.path.basename(target.absolute) } : {}),
                 },
               )
               const id = started.id
@@ -352,6 +422,17 @@ export const Plugin = {
                 videoID: id,
                 path: file,
                 title: input.prompt,
+                ...(target && sibling && base
+                  ? {
+                      authorization: {
+                        access,
+                        permission,
+                        context,
+                        base,
+                        authorizedExternal: new Set(FileAccess.externalDirectoryRequest([target, sibling])?.resources),
+                      },
+                    }
+                  : {}),
               })
               return {
                 output: [

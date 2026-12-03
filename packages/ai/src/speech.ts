@@ -141,27 +141,19 @@ export const SpeechFinishEvent = Schema.Struct({
   providerMetadata: Schema.optional(ProviderMetadata),
 }).annotate({ identifier: "Speech.Event.Finish" })
 
-const speechEventTagged = Schema.Union([
+export const SpeechEvent = Schema.Union([
   ProgressEvent,
   SpeechAudioDeltaEvent,
   SpeechTimestampsEvent,
   SpeechFinishEvent,
 ]).pipe(Schema.toTaggedUnion("type"))
-export const SpeechEvent = Object.assign(speechEventTagged, {
-  is: {
-    generationProgress: speechEventTagged.guards["generation-progress"],
-    audioDelta: speechEventTagged.guards["audio-delta"],
-    timestamps: speechEventTagged.guards.timestamps,
-    finish: speechEventTagged.guards.finish,
-  },
-})
-export type SpeechEvent = Schema.Schema.Type<typeof speechEventTagged>
+export type SpeechEvent = Schema.Schema.Type<typeof SpeechEvent>
 
 const collectResponse = (events: ReadonlyArray<SpeechEvent>): Effect.Effect<SpeechResponse> => {
-  const finish = events.find(SpeechEvent.is.finish)
+  const finish = events.find((event) => event.type === "finish")
   // Every speech protocol's `finish` emits the terminal event or fails, so a completed stream always has one.
   if (finish === undefined) return Effect.die(new Error("The speech stream completed without a finish event"))
-  const timestamps = events.filter(SpeechEvent.is.timestamps).flatMap((event) => event.items)
+  const timestamps = events.filter((event) => event.type === "timestamps").flatMap((event) => event.items)
   return Effect.succeed(
     new SpeechResponse({
       audio: finish.audio,

@@ -36,8 +36,21 @@ const groups = [
 
 const all = [kimi, pickle, opus, sonnet, gemini]
 
-const sections = (input: { favorites?: (typeof all)[number][]; searching?: boolean } = {}) =>
-  pickerSections({ groups, all, favorites: input.favorites ?? [], recent: [], searching: input.searching ?? false })
+const sections = (
+  input: {
+    groups?: typeof groups
+    favorites?: (typeof all)[number][]
+    recent?: (typeof all)[number][]
+    searching?: boolean
+  } = {},
+) =>
+  pickerSections({
+    groups: input.groups ?? groups,
+    all,
+    favorites: input.favorites ?? [],
+    recent: input.recent ?? [],
+    searching: input.searching ?? false,
+  })
 
 test("lists the workspace's providers together, OpenCode's own then Go's first, and the free models last", () => {
   const list = sections()
@@ -85,6 +98,32 @@ test("the free group keeps OpenCode's key only when OpenCode has no paid models 
     groups: [{ category: "anthropic", items: [sonnet] }],
     free: undefined,
   })
+})
+
+test("omits hidden models from Favorites and Recent when they are absent from visible groups", () => {
+  const visibleGroups = [
+    { category: "opencode-go", items: [kimi] },
+    { category: "anthropic", items: [sonnet] },
+  ]
+
+  const partial = sections({
+    groups: visibleGroups,
+    favorites: [opus, sonnet],
+    recent: [pickle, kimi],
+  })
+
+  expect(partial.map((section) => [section.key, section.items.map((item) => item.id)])).toEqual([
+    ["favorite", ["sonnet"]],
+    ["recent", ["kimi"]],
+  ])
+
+  const allHidden = sections({
+    groups: visibleGroups,
+    favorites: [opus],
+    recent: [pickle],
+  })
+
+  expect(allHidden.map((section) => section.key)).toEqual(["opencode-go", "anthropic"])
 })
 
 test("the account menu lists only sign-in accounts, and none while an API key is active", () => {

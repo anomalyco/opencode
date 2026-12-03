@@ -387,6 +387,10 @@ export type MachineRefusal = { type: "protocol-mismatch"; worker: number; server
 
 export type MachineReach = { type: "url"; url: string }
 
+export type MachineVersion = string
+
+export type MachineUpdateState = "downloading" | "draining" | "restarting" | "up-to-date"
+
 export type PushSettings = { paused: boolean; until?: number }
 
 export type PushDeviceID = string
@@ -421,6 +425,8 @@ export type WebSearchID = string
 export type WebSearchResult = { url: string; title?: string; content?: string; time: { published?: number } }
 
 export type UsageLimitsMeter = { percent: number; limited: boolean; resetsAt: number }
+
+export type ConfigModelShort = string
 
 export type McpProtocol = "legacy" | "auto" | "2026-07-28"
 
@@ -1122,7 +1128,7 @@ export type ArtifactInfo = {
 export type MachineStatus =
   | { type: "unpaired" }
   | { type: "offline" }
-  | { type: "online"; os: string; arch: string; connection?: MachineTransport }
+  | { type: "online"; os: string; arch: string; version?: string; connection?: MachineTransport }
   | { type: "incompatible"; reason: MachineRefusal }
 
 export type MachineInvite = {
@@ -1130,6 +1136,14 @@ export type MachineInvite = {
   join: string
   expires: number
   reach: Array<MachineReach | { type: "iroh" }>
+}
+
+export type MachineUpdateResult = {
+  machine: string
+  version: MachineVersion
+  state: MachineUpdateState
+  runningProcesses?: number
+  activeForwards?: number
 }
 
 export type PushDeviceSettings = { default: PushLevel }
@@ -2644,7 +2658,7 @@ export type ConfigEntry =
       info: {
         $schema?: string
         shell?: string
-        model?: string | { providerID: string; model: string; variant?: string }
+        model?: ConfigModelShort | { providerID: string; model: string; variant?: string }
         default_agent?: string
         update?: "disable" | "notify" | "auto"
         share?: "manual" | "auto" | "disabled"
@@ -2657,6 +2671,8 @@ export type ConfigEntry =
           action:
             | "provider.use"
             | "tool.use"
+            | "experimental.tool.auto"
+            | "experimental.permission.save"
             | "integration.connect"
             | "integration.use"
             | "mcp.use"
@@ -2668,7 +2684,7 @@ export type ConfigEntry =
         }>
         agents?: {
           [x: string]: {
-            model?: string | { providerID: string; model: string; variant?: string }
+            model?: ConfigModelShort | { providerID: string; model: string; variant?: string }
             request?: { headers?: { [x: string]: string }; body?: { [x: string]: JsonValue } }
             system?: string
             description?: string
@@ -2758,7 +2774,7 @@ export type ConfigEntry =
             template: string
             description?: string
             agent?: string
-            model?: string | { providerID: string; model: string; variant?: string }
+            model?: ConfigModelShort | { providerID: string; model: string; variant?: string }
             subagent?: boolean
             subtask?: boolean
           }
@@ -2843,15 +2859,21 @@ export type ConfigEntry =
           sqlite_fts?: boolean
           google_ai_plan?: boolean
           browser_stream_tunnel?: boolean
-          video_generate?: boolean | { model?: string | { providerID: string; model: string; variant?: string } }
+          video_generate?:
+            | boolean
+            | { model?: ConfigModelShort | { providerID: string; model: string; variant?: string } }
           part_rows?: boolean
-          image_generate?: boolean | { model?: string | { providerID: string; model: string; variant?: string } }
+          image_generate?:
+            | boolean
+            | { model?: ConfigModelShort | { providerID: string; model: string; variant?: string } }
           subagent_depth?: number
           location_idle_timeout?: string | false
           policies?: Array<{
             action:
               | "provider.use"
               | "tool.use"
+              | "experimental.tool.auto"
+              | "experimental.permission.save"
               | "integration.connect"
               | "integration.use"
               | "mcp.use"
@@ -5119,6 +5141,14 @@ export type ExperimentalMachineRemoveInput = { readonly name: string }
 
 export type ExperimentalMachineRemoveOutput = void
 
+export type ExperimentalMachineUpdateInput = {
+  readonly name: string
+  readonly version?: string | undefined
+  readonly mode?: ("drain" | "force") | undefined
+}
+
+export type ExperimentalMachineUpdateOutput = { data: MachineUpdateResult }["data"]
+
 export type ExperimentalPushGetOutput = { data: PushInfo }["data"]
 
 export type ExperimentalPushDeviceRegisterInput = {
@@ -5354,7 +5384,10 @@ export type ConfigGetOutput = Array<ConfigEntry>
 
 export type ConfigShellsOutput = Array<ConfigShellOption>
 
-export type ExperimentalConfigUpdateInput = { readonly shell: string | null }
+export type ExperimentalConfigUpdateInput = {
+  readonly shell?: string | null | undefined
+  readonly agents?: { readonly title?: { readonly model?: string | null } } | undefined
+}
 
 export type ExperimentalConfigUpdateOutput = void
 

@@ -51,7 +51,7 @@ interface State {
   readonly registrations: unknown[]
   readonly tokens: URLSearchParams[]
   readonly paths: string[]
-  aborted: boolean
+  readonly aborted: PromiseWithResolvers<true>
 }
 
 const issue = (body: Record<string, unknown> = {}): Token => ({
@@ -72,7 +72,8 @@ const answerToken = (token: Token, request: Request, state: State): Response | P
     case "Issue":
       return Response.json(token.body)
     case "Hang":
-      request.signal.addEventListener("abort", () => void (state.aborted = true))
+      if (request.signal.aborted) state.aborted.resolve(true)
+      request.signal.addEventListener("abort", () => state.aborted.resolve(true), { once: true })
       return new Promise<Response>(() => {})
     case "Unavailable":
       return new Response("upstream unavailable", { status: 503 })
@@ -94,7 +95,7 @@ const authServer = (options: Options = {}) => {
     registrations: [],
     tokens: [],
     paths: [],
-    aborted: false,
+    aborted: Promise.withResolvers<true>(),
   }
   const server = Bun.serve({
     port: 0,
@@ -732,6 +733,14 @@ const refreshes: ReadonlyArray<{
     },
   },
   {
+    name: "needs a sign-in after one refresh when the server still refuses the refreshed token (#67044)",
+    run: async (server, saved) => {
+      const failed = failure(await connect(await saved.provider(), server.url))
+      expect(failed).toBeInstanceOf(McpClient.NeedsAuthError)
+      expect(server.state.tokens.map((body) => body.get("refresh_token"))).toEqual(["r1"])
+    },
+  },
+  {
     name: "fails without signing out when the token endpoint is unreachable",
     server: { guarded: true },
     run: async (server, saved) => {
@@ -809,7 +818,7 @@ const refreshes: ReadonlyArray<{
       )
       expect(error instanceof OAuthError && error.code).toBe("temporarily_unavailable")
       expect((await saved.stored())?.access).toBe("a1")
-      expect(server.state.aborted).toBe(true)
+      expect(await server.state.aborted.promise).toBe(true)
     },
   },
   {

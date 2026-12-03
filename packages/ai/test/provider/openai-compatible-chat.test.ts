@@ -1,8 +1,8 @@
 import { describe, expect } from "bun:test"
 import { Effect, Schema } from "effect"
 import { HttpClientRequest } from "effect/http"
-import { ai, LLMEvent, Media, Message, ToolCallPart, ToolDefinition, MediaPart } from "../../src/effect.js"
-import { Auth, LLMClient } from "../../src/route.js"
+import { AI, ai, StreamEvent, Media, Message, ToolCallPart, ToolDefinition, MediaPart } from "../../src/effect.js"
+import { Auth } from "../../src/route.js"
 import { compileRequest } from "../../src/route/client.js"
 import * as OpenAICompatibleChat from "../../src/protocols/openai-compatible-chat.js"
 import { it } from "../lib/effect.js"
@@ -484,7 +484,7 @@ describe("OpenAI-compatible Chat route", () => {
 
   it.effect("accepts nullable usage and preserves provider fields", () =>
     Effect.gen(function* () {
-      const response = yield* LLMClient.generate(request).pipe(
+      const response = yield* AI.generate(request).pipe(
         Effect.provide(
           fixedResponse(
             sseEvents(
@@ -556,7 +556,7 @@ describe("OpenAI-compatible Chat route", () => {
 
   it.effect("rejects a stream without a required finish reason", () =>
     Effect.gen(function* () {
-      const error = yield* LLMClient.generate(request).pipe(
+      const error = yield* AI.generate(request).pipe(
         Effect.provide(fixedResponse(sseEvents(deltaChunk({ content: "Hello" }), deltaChunk({}, "")))),
         Effect.flip,
       )
@@ -573,7 +573,7 @@ describe("OpenAI-compatible Chat route", () => {
       const compatible = OpenAICompatibleChat.route
         .with({ provider: "custom", endpoint: { baseURL: "https://api.custom.test/v1" } })
         .model({ id: "custom-model", compatibility: { requireFinishReason: false } })
-      const response = yield* LLMClient.generate({ ...request, model: compatible }).pipe(
+      const response = yield* AI.generate({ ...request, model: compatible }).pipe(
         Effect.provide(fixedResponse(sseEvents(deltaChunk({ content: "Hello" }), deltaChunk({}, "")))),
       )
 
@@ -583,7 +583,7 @@ describe("OpenAI-compatible Chat route", () => {
 
   it.effect("normalizes the end finish reason to stop", () =>
     Effect.gen(function* () {
-      const response = yield* LLMClient.generate(request).pipe(
+      const response = yield* AI.generate(request).pipe(
         Effect.provide(fixedResponse(sseEvents(deltaChunk({ content: "Hello" }), deltaChunk({}, "end")))),
       )
 
@@ -593,7 +593,7 @@ describe("OpenAI-compatible Chat route", () => {
 
   it.effect("classifies provider error finish reasons", () =>
     Effect.gen(function* () {
-      const error = yield* LLMClient.generate(request).pipe(
+      const error = yield* AI.generate(request).pipe(
         Effect.provide(fixedResponse(sseEvents(deltaChunk({}, "network_error")))),
         Effect.flip,
       )
@@ -607,7 +607,7 @@ describe("OpenAI-compatible Chat route", () => {
         choices: [{ finish_reason: "network_error" }],
       })
 
-      const generic = yield* LLMClient.generate(request).pipe(
+      const generic = yield* AI.generate(request).pipe(
         Effect.provide(fixedResponse(sseEvents(deltaChunk({}, "error")))),
         Effect.flip,
       )
@@ -616,7 +616,7 @@ describe("OpenAI-compatible Chat route", () => {
         message: "Provider reported an error (finish_reason: error)",
       })
 
-      const unknown = yield* LLMClient.generate(request).pipe(
+      const unknown = yield* AI.generate(request).pipe(
         Effect.provide(fixedResponse(sseEvents(deltaChunk({}, "future_reason")))),
       )
       expect(unknown.finish).toEqual({ reason: "unknown", raw: "future_reason" })
@@ -625,7 +625,7 @@ describe("OpenAI-compatible Chat route", () => {
 
   it.effect("preserves explicit provider error events", () =>
     Effect.gen(function* () {
-      const error = yield* LLMClient.generate(request).pipe(
+      const error = yield* AI.generate(request).pipe(
         Effect.provide(
           fixedResponse(
             sseEvents({
@@ -649,7 +649,7 @@ describe("OpenAI-compatible Chat route", () => {
 
   it.effect("maps Z.AI's model_context_window_exceeded finish to a length finish", () =>
     Effect.gen(function* () {
-      const response = yield* LLMClient.generate(request).pipe(
+      const response = yield* AI.generate(request).pipe(
         Effect.provide(fixedResponse(sseEvents(deltaChunk({}, "model_context_window_exceeded")))),
       )
 
@@ -659,7 +659,7 @@ describe("OpenAI-compatible Chat route", () => {
 
   it.effect("preserves content-filter finishes in the common reason algebra", () =>
     Effect.gen(function* () {
-      const filtered = yield* LLMClient.generate(request).pipe(
+      const filtered = yield* AI.generate(request).pipe(
         Effect.provide(fixedResponse(sseEvents(deltaChunk({}, "content_filter")))),
       )
 
@@ -669,7 +669,7 @@ describe("OpenAI-compatible Chat route", () => {
 
   it.effect("maps Z.AI's sensitive finish to a content-filter finish", () =>
     Effect.gen(function* () {
-      const filtered = yield* LLMClient.generate(request).pipe(
+      const filtered = yield* AI.generate(request).pipe(
         Effect.provide(fixedResponse(sseEvents(deltaChunk({}, "sensitive")))),
       )
 
@@ -680,7 +680,7 @@ describe("OpenAI-compatible Chat route", () => {
   it.effect("names the content filter that blocked a response", () =>
     Effect.gen(function* () {
       const finish = (choice: object) =>
-        LLMClient.generate(request).pipe(
+        AI.generate(request).pipe(
           Effect.provide(
             fixedResponse(
               sseEvents({ id: "chatcmpl_fixture", choices: [{ finish_reason: "content_filter", ...choice }] }),
@@ -730,9 +730,9 @@ describe("OpenAI-compatible Chat route", () => {
       expect(response.usage).toMatchObject({ inputTokens: 11, outputTokens: 7 })
       expect(response.toolCalls).toMatchObject([{ id: "call_1", name: "lookup", input: {} }])
       expect(response.toolCalls).toHaveLength(1)
-      expect(response.events.filter(LLMEvent.is.reasoningEnd)).toHaveLength(1)
-      expect(response.events.findIndex(LLMEvent.is.reasoningEnd)).toBeLessThan(
-        response.events.findIndex(LLMEvent.is.toolCall),
+      expect(response.events.filter((event) => event.type === "reasoning-end")).toHaveLength(1)
+      expect(response.events.findIndex((event) => event.type === "reasoning-end")).toBeLessThan(
+        response.events.findIndex((event) => event.type === "tool-call"),
       )
       const replay = yield* compileRequest(ai.request({ model, messages: [response.message] }))
       expect(replay.body.messages[0]).toMatchObject({
@@ -767,7 +767,7 @@ describe("OpenAI-compatible Chat route", () => {
       )
 
       expect(response.reasoning).toBe("Read the readme first. Then the manifest.")
-      expect(response.events.filter(LLMEvent.is.reasoningEnd)).toMatchObject([
+      expect(response.events.filter((event) => event.type === "reasoning-end")).toMatchObject([
         {
           providerMetadata: {
             "github-copilot": { reasoningField: "reasoning_text", reasoningOpaque: "opaque-second" },
@@ -800,7 +800,7 @@ describe("OpenAI-compatible Chat route", () => {
       )
 
       expect(response.reasoning).toBe("")
-      expect(response.events.filter(LLMEvent.is.reasoningEnd)).toMatchObject([
+      expect(response.events.filter((event) => event.type === "reasoning-end")).toMatchObject([
         { providerMetadata: { "github-copilot": { reasoningOpaque: "opaque-only" } } },
       ])
       const replay = yield* compileRequest(ai.request({ model: copilot, messages: [response.message] }))
@@ -815,7 +815,7 @@ describe("OpenAI-compatible Chat route", () => {
 
   it.effect("rejects tool changes after a terminal chunk", () =>
     Effect.gen(function* () {
-      const error = yield* LLMClient.generate(request).pipe(
+      const error = yield* AI.generate(request).pipe(
         Effect.provide(
           fixedResponse(
             sseEvents(

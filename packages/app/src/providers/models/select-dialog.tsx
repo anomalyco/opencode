@@ -492,17 +492,18 @@ function createModelSelectorController(input: {
   onSelect: () => void
 }) {
   const model = input.model ?? useLocal().model
+  const visible = (item: ModelItem) => model.visible({ modelID: item.id, providerID: item.provider.id })
+  const inProvider = (item: ModelItem) => !input.provider() || item.provider.id === input.provider()
 
   const allModels = createMemo(() =>
     model
       .list()
-      .filter((item) => model.visible({ modelID: item.id, providerID: item.provider.id }))
-      .filter((item) => (input.provider() ? item.provider.id === input.provider() : true))
+      .filter((item) => visible(item) && inProvider(item))
       .toSorted((a, b) => a.name.localeCompare(b.name)),
   )
 
   return {
-    all: () => model.list().filter((item) => (input.provider() ? item.provider.id === input.provider() : true)),
+    all: () => model.list().filter(inProvider),
     models: (search: string) => {
       const query = search.trim()
 
@@ -529,11 +530,8 @@ function createModelSelectorController(input: {
       })
     },
     variant: (item: ModelItem) => model.variant.current({ providerID: item.provider.id, modelID: item.id }),
-    favorites: () => model.favorite.list().filter((item) => !input.provider() || item.provider.id === input.provider()),
-    recent: () =>
-      model
-        .recent()
-        .flatMap((item) => (item && (!input.provider() || item.provider.id === input.provider()) ? [item] : [])),
+    favorites: () => model.favorite.list().filter((item) => visible(item) && inProvider(item)),
+    recent: () => model.recent().flatMap((item) => (item && visible(item) && inProvider(item) ? [item] : [])),
     toggleFavorite: (item: ModelItem) => model.favorite.toggle({ providerID: item.provider.id, modelID: item.id }),
   }
 }

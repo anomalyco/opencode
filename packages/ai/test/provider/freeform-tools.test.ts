@@ -1,6 +1,13 @@
 import { describe, expect } from "bun:test"
 import { Effect, Schema } from "effect"
-import { ai, type Freeform, LanguageModel, LLMEvent, Message, toDefinitions, ToolCallPart } from "../../src/effect.js"
+import {
+  ai,
+  type Freeform,
+  LanguageModel,
+  StreamEvent,
+  Message,
+  ToolCallPart,
+} from "../../src/effect.js"
 import * as AmazonBedrockMantle from "../../src/providers/amazon-bedrock-mantle.js"
 import * as Anthropic from "../../src/providers/anthropic.js"
 import * as Azure from "../../src/providers/azure.js"
@@ -12,7 +19,7 @@ import * as OpenRouter from "../../src/providers/openrouter.js"
 import * as Venice from "../../src/providers/venice.js"
 import * as VercelAIGateway from "../../src/providers/vercel-ai-gateway.js"
 import { compileRequest } from "../../src/route/client.js"
-import { tool } from "../../src/tool.js"
+import { toDefinitions, tool } from "../../src/tool.js"
 import { it } from "../lib/effect.js"
 import { fixedResponse } from "../lib/http.js"
 import { sseEvents } from "../lib/sse.js"
@@ -171,7 +178,7 @@ describe("freeform tools", () => {
       const deltas = response.events.filter((event) => event.type === "tool-input-delta").map((event) => event.text)
       expect(deltas).toEqual(['{"code":"', "ZZ", '\\"1\\n', '"}'])
       expect(JSON.parse(deltas.join(""))).toEqual({ code: 'ZZ"1\n' })
-      expect(response.events.filter(LLMEvent.is.toolCall)).toEqual([
+      expect(response.events.filter((event) => event.type === "tool-call")).toEqual([
         expect.objectContaining({
           id: "call_1",
           name: "run",
@@ -205,7 +212,7 @@ describe("freeform tools", () => {
           ),
         ),
       )
-      expect(response.events.filter(LLMEvent.is.toolCall)).toEqual([
+      expect(response.events.filter((event) => event.type === "tool-call")).toEqual([
         expect.objectContaining({ id: "call_1", name: "run", input: { code: "ZZ123" } }),
       ])
     }),
@@ -232,7 +239,7 @@ describe("freeform tools", () => {
 
       const deltas = response.events.filter((event) => event.type === "tool-input-delta").map((event) => event.text)
       expect(deltas).toEqual(['{"code":"', "ZZ", '\\"1\\n', '"}'])
-      expect(response.events.filter(LLMEvent.is.toolCall)).toEqual([
+      expect(response.events.filter((event) => event.type === "tool-call")).toEqual([
         expect.objectContaining({ id: "call_1", name: "run", input: { code: 'ZZ"1\n' } }),
       ])
       expect(response.finish.reason).toBe("tool-calls")
@@ -368,7 +375,7 @@ describe("freeform tools", () => {
         { type: "response.output_item.done", output_index: 0, item: { ...item, input: RAW } },
         { type: "response.completed", response: { id: "resp_1" } },
       ])
-      expect(response.events.filter(LLMEvent.is.toolCall)).toEqual([
+      expect(response.events.filter((event) => event.type === "tool-call")).toEqual([
         expect.objectContaining({
           id: "call_1",
           input: INPUT,
@@ -403,7 +410,7 @@ describe("freeform tools", () => {
         ],
         chat,
       )
-      expect(response.events.filter(LLMEvent.is.toolCall)).toEqual([
+      expect(response.events.filter((event) => event.type === "tool-call")).toEqual([
         expect.objectContaining({ id: "call_1", input: INPUT }),
       ])
       const replay = yield* compileRequest(
@@ -420,7 +427,7 @@ describe("freeform tools", () => {
         { type: "response.custom_tool_call_input.delta", output_index: 0, item_id: "ctc_1", delta: RAW },
         { type: "response.completed", response: { id: "resp_1" } },
       ])
-      expect(response.events.filter(LLMEvent.is.toolCall)).toEqual([
+      expect(response.events.filter((event) => event.type === "tool-call")).toEqual([
         expect.objectContaining({ id: "call_1", input: INPUT }),
       ])
     }),
@@ -433,8 +440,8 @@ describe("freeform tools", () => {
         { type: "response.output_item.done", output_index: 0, item: { ...item, input: raw } },
         { type: "response.completed", response: { id: "resp_1" } },
       ])
-      expect(response.events.filter(LLMEvent.is.toolCall)).toEqual([])
-      expect(response.events.filter(LLMEvent.is.toolInputError)).toEqual([
+      expect(response.events.filter((event) => event.type === "tool-call")).toEqual([])
+      expect(response.events.filter((event) => event.type === "tool-input-error")).toEqual([
         expect.objectContaining({ id: "call_1", raw }),
       ])
     }),

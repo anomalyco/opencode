@@ -1,6 +1,6 @@
 import { expect } from "bun:test"
 import { Effect } from "effect"
-import { ai, LLMEvent, Message, ToolDefinition } from "../../src/effect.js"
+import { ai, StreamEvent, Message, ToolDefinition } from "../../src/effect.js"
 import { type LLMResponse } from "../../src/schema/index.js"
 import { Moonshot } from "../../src/providers.js"
 import { compileRequest } from "../../src/route/client.js"
@@ -42,7 +42,7 @@ for (const api of ["chat", "messages", "responses"] as const) {
           expect(response.text.replaceAll(",", "")).toContain("37887")
           expect(response.reasoning.length).toBeGreaterThan(0)
           expect(response.finish.reason).toBe("stop")
-          expect(response.events.some(LLMEvent.is.reasoningDelta)).toBe(true)
+          expect(response.events.some((event) => event.type === "reasoning-delta")).toBe(true)
           expectUsage(response)
         }),
       120_000,
@@ -188,5 +188,5 @@ for (const item of [
 function expectUsage(response: LLMResponse) {
   expect(response.usage?.inputTokens).toBeGreaterThan(0)
   expect(response.usage?.outputTokens).toBeGreaterThan(0)
-  expect(response.events.filter(LLMEvent.is.finish)).toHaveLength(1)
+  expect(response.events.filter((event) => event.type === "finish")).toHaveLength(1)
 }

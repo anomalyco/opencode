@@ -1,7 +1,7 @@
 import { expect } from "bun:test"
 import { Effect, Stream } from "effect"
-import { ai, Message } from "../../src/effect.js"
-import { LLMClient, WebSocketTransport } from "../../src/route.js"
+import { AI, ai, Message } from "../../src/effect.js"
+import { WebSocketTransport } from "../../src/route.js"
 import { OpenAI } from "../../src/providers.js"
 import { testEffect } from "../lib/effect.js"
 import { fixedResponse } from "../lib/http.js"
@@ -42,7 +42,7 @@ testEffect(fixedResponse("unexpected HTTP fallback")).effect(
       const first = yield* generateResponse(request, { webSocket })
       expect(first.message.content).toHaveLength(1)
       expect(first.message.content[0]?.type).toBe("compaction")
-      yield* LLMClient.generate(
+      yield* AI.generate(
         { ...request, messages: [...request.messages, first.message, Message.user("continue")] },
         { webSocket },
       )

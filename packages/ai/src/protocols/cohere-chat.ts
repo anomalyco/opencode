@@ -3,7 +3,7 @@ import { Route } from "../route/client.js"
 import { Endpoint } from "../route/endpoint.js"
 import { Framing } from "../route/framing.js"
 import { Protocol } from "../route/protocol.js"
-import { LLMEvent, Usage, type FinishDetails, type LLMRequest } from "../schema/index.js"
+import { StreamEvent, Usage, type FinishDetails, type LLMRequest } from "../schema/index.js"
 import { JsonObject, ProviderShared } from "./shared.js"
 import { Lifecycle } from "./utils/lifecycle.js"
 import { ToolStream } from "./utils/tool-stream.js"
@@ -276,7 +276,7 @@ const mapUsage = (usage: typeof NativeUsage.Type) =>
 
 // Lifecycle deltas open blocks on demand and ends are no-ops for closed blocks, so content-start needs no handling.
 const step = Effect.fnUntraced(function* (state: State, event: Event) {
-  const events: LLMEvent[] = []
+  const events: StreamEvent[] = []
   switch (event.type) {
     case "message-start":
       return [{ ...state, lifecycle: Lifecycle.start(state.lifecycle) }, events] as const

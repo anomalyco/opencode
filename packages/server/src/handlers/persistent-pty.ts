@@ -59,11 +59,14 @@ export const PersistentPtyHandler = HttpApiBuilder.group(Api, "server.experiment
       .handle("machine.list", () => machine.list())
       .handle("machine.add", (ctx) => machine.add(ctx.payload))
       .handle("machine.remove", (ctx) => machine.remove(ctx.params.name))
+      .handle("machine.update", (ctx) => machine.update(ctx.params.name, ctx.payload))
       .handle("push.get", () => push.get())
       .handle("push.device.register", (ctx) => push.register(ctx.params.deviceID, ctx.payload))
       .handle("push.device.remove", (ctx) => push.remove(ctx.params.deviceID))
       .handle("push.device.update", (ctx) => push.update(ctx.params.deviceID, ctx.payload))
-      .handle("push.device.session.set", (ctx) => push.setDeviceBell(ctx.params.deviceID, ctx.params.sessionID, ctx.payload))
+      .handle("push.device.session.set", (ctx) =>
+        push.setDeviceBell(ctx.params.deviceID, ctx.params.sessionID, ctx.payload),
+      )
       .handle("push.device.session.remove", (ctx) => push.removeDeviceBell(ctx.params.deviceID, ctx.params.sessionID))
       .handle("push.session.set", (ctx) => push.setSessionBell(ctx.params.sessionID, ctx.payload))
       .handle("push.session.remove", (ctx) => push.removeSessionBell(ctx.params.sessionID))
@@ -88,19 +91,19 @@ export const PersistentPtyHandler = HttpApiBuilder.group(Api, "server.experiment
       .handle("automation.delete", (ctx) => automation.remove(ctx.params.automationID))
       .handle(
         "persistentPty.read",
-        Effect.fn(function* (ctx) {
+        Effect.fnUntraced(function* (ctx) {
           return { data: yield* pty.read(ctx.params.sessionID, ctx.query.lines).pipe(mapUnavailable) }
         }),
       )
       .handle(
         "persistentPty.list",
-        Effect.fn(function* (ctx) {
+        Effect.fnUntraced(function* (ctx) {
           return { data: yield* pty.list(ctx.params.sessionID).pipe(mapUnavailable) }
         }),
       )
       .handle(
         "persistentPty.create",
-        Effect.fn(function* (ctx) {
+        Effect.fnUntraced(function* (ctx) {
           return {
             data: yield* pty
               .create(ctx.params.sessionID, {
@@ -124,26 +127,26 @@ export const PersistentPtyHandler = HttpApiBuilder.group(Api, "server.experiment
       )
       .handle(
         "persistentPty.shutdown",
-        Effect.fn(function* () {
+        Effect.fnUntraced(function* () {
           yield* pty.shutdown().pipe(mapUnavailable)
           return HttpApiSchema.NoContent.make()
         }),
       )
       .handle(
         "persistentPty.handoff",
-        Effect.fn(function* () {
+        Effect.fnUntraced(function* () {
           return { handoff: yield* pty.handoff().pipe(mapUnavailable) }
         }),
       )
       .handle(
         "persistentPty.get",
-        Effect.fn(function* (ctx) {
+        Effect.fnUntraced(function* (ctx) {
           return { data: yield* pty.get(ctx.params.ptyID).pipe(mapTerminalError) }
         }),
       )
       .handle(
         "persistentPty.update",
-        Effect.fn(function* (ctx) {
+        Effect.fnUntraced(function* (ctx) {
           if (ctx.payload.size)
             yield* pty
               .resize(ctx.params.ptyID, ctx.payload.size.cols, ctx.payload.size.rows, ctx.payload.attachmentID)
@@ -154,20 +157,20 @@ export const PersistentPtyHandler = HttpApiBuilder.group(Api, "server.experiment
       )
       .handle(
         "persistentPty.snapshot",
-        Effect.fn(function* (ctx) {
+        Effect.fnUntraced(function* (ctx) {
           return { data: yield* pty.snapshot(ctx.params.ptyID).pipe(mapTerminalError) }
         }),
       )
       .handle(
         "persistentPty.remove",
-        Effect.fn(function* (ctx) {
+        Effect.fnUntraced(function* (ctx) {
           yield* pty.remove(ctx.params.ptyID).pipe(mapTerminalError)
           return HttpApiSchema.NoContent.make()
         }),
       )
       .handle(
         "persistentPty.connectToken",
-        Effect.fn(function* (ctx) {
+        Effect.fnUntraced(function* (ctx) {
           const request = yield* HttpServerRequest.HttpServerRequest
           if (
             request.headers[PTY_CONNECT_TOKEN_HEADER] !== PTY_CONNECT_TOKEN_HEADER_VALUE ||

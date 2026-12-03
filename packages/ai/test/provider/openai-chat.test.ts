@@ -2,10 +2,11 @@ import { describe, expect } from "bun:test"
 import { Effect, Ref, Schema, Stream } from "effect"
 import { HttpClientRequest } from "effect/http"
 import {
+  AI,
   ai,
   AIError,
   LanguageModel,
-  LLMEvent,
+  StreamEvent,
   Media,
   Message,
   ToolCallPart,
@@ -20,7 +21,7 @@ import * as OpenAICompatible from "../../src/providers/openai-compatible.js"
 import * as XAI from "../../src/providers/xai.js"
 import * as OpenAIChat from "../../src/protocols/openai-chat.js"
 import { ProviderShared } from "../../src/protocols/shared.js"
-import { Auth, LLMClient } from "../../src/route.js"
+import { Auth } from "../../src/route.js"
 import { compileRequest } from "../../src/route/client.js"
 import { it } from "../lib/effect.js"
 import { dynamicResponse, fixedResponse, systemError, truncatedStream } from "../lib/http.js"
@@ -467,7 +468,7 @@ describe("OpenAI Chat route", () => {
   )
 
   it.effect("maps the xAI Chat prompt cache key to conversation affinity header only", () =>
-    LLMClient.generate(
+    AI.generate(
       ai.request({
         model: XAI.configure({ apiKey: "test", baseURL: "https://api.x.ai/v1" }).chat("grok-4.5"),
         prompt: "Hello",
@@ -506,7 +507,7 @@ describe("OpenAI Chat route", () => {
   )
 
   it.effect("adds native query params to the Chat Completions URL", () =>
-    LLMClient.generate({
+    AI.generate({
       ...request,
       model: LanguageModel.update(model, {
         route: model.route.with({ endpoint: { query: { "api-version": "v1" } } }),
@@ -527,7 +528,7 @@ describe("OpenAI Chat route", () => {
   )
 
   it.effect("uses Azure api-key header for static OpenAI Chat keys", () =>
-    LLMClient.generate({
+    AI.generate({
       ...request,
       model: Azure.configure({
         baseURL: "https://opencode-test.openai.azure.com/openai/",
@@ -552,7 +553,7 @@ describe("OpenAI Chat route", () => {
   )
 
   it.effect("applies serializable HTTP overlays after payload lowering", () =>
-    LLMClient.generate({
+    AI.generate({
       ...request,
       model: model.route
         .with({ auth: Auth.bearer("fresh-key"), http: { headers: { authorization: "Bearer stale" } } })
@@ -1237,8 +1238,10 @@ describe("OpenAI Chat route", () => {
       )
 
       expect(response.text).toBe("No. Alternative. Still no.")
-      expect(response.events.filter(LLMEvent.is.textStart).map((event) => event.id)).toEqual(["text-0"])
-      expect(response.events.filter(LLMEvent.is.textEnd).map((event) => event.id)).toEqual(["text-0"])
+      expect(response.events.filter((event) => event.type === "text-start").map((event) => event.id)).toEqual([
+        "text-0",
+      ])
+      expect(response.events.filter((event) => event.type === "text-end").map((event) => event.id)).toEqual(["text-0"])
     }),
   )
 
@@ -1351,7 +1354,7 @@ describe("OpenAI Chat route", () => {
 
   it.effect("reports the cost the endpoint billed", () =>
     Effect.gen(function* () {
-      const response = yield* LLMClient.generate(request).pipe(
+      const response = yield* AI.generate(request).pipe(
         Effect.provide(
           fixedResponse(
             sseEvents(
@@ -1369,7 +1372,7 @@ describe("OpenAI Chat route", () => {
   it.effect("reads top-level reasoning tokens whether or not completion tokens include them", () =>
     Effect.gen(function* () {
       const generate = (usage: object) =>
-        LLMClient.generate(request).pipe(
+        AI.generate(request).pipe(
           Effect.provide(fixedResponse(sseEvents(deltaChunk({ content: "Hi" }, "stop"), usageChunk(usage)))),
           Effect.map((response) => response.usage),
         )
@@ -1387,7 +1390,7 @@ describe("OpenAI Chat route", () => {
 
   it.effect("converts the GitHub Copilot billing beside usage to USD", () =>
     Effect.gen(function* () {
-      const response = yield* LLMClient.generate(request).pipe(
+      const response = yield* AI.generate(request).pipe(
         Effect.provide(
           fixedResponse(
             sseEvents(deltaChunk({ content: "Hello" }, "stop"), {
@@ -1838,8 +1841,8 @@ describe("OpenAI Chat route", () => {
       )
 
       expect(response.reasoning).toBe("detailscalar")
-      expect(response.events.filter(LLMEvent.is.reasoningStart)).toHaveLength(1)
-      expect(response.events.filter(LLMEvent.is.reasoningEnd)).toHaveLength(1)
+      expect(response.events.filter((event) => event.type === "reasoning-start")).toHaveLength(1)
+      expect(response.events.filter((event) => event.type === "reasoning-end")).toHaveLength(1)
       expect(response.message.content.filter((part) => part.type === "reasoning")).toHaveLength(1)
       expect(response.message.content.find((part) => part.type === "reasoning")?.providerMetadata).toEqual({
         openai: { reasoningField: "reasoning", reasoningDetails: details },
@@ -1864,8 +1867,8 @@ describe("OpenAI Chat route", () => {
 
       expect(response.reasoning).toBe("thinking")
       expect(response.text).toBe(Array.from({ length: 25 }, (_, index) => `chunk-${index} `).join(""))
-      expect(response.events.filter(LLMEvent.is.reasoningStart)).toHaveLength(1)
-      expect(response.events.filter(LLMEvent.is.reasoningEnd)).toHaveLength(1)
+      expect(response.events.filter((event) => event.type === "reasoning-start")).toHaveLength(1)
+      expect(response.events.filter((event) => event.type === "reasoning-end")).toHaveLength(1)
       expect(response.message.content.filter((part) => part.type === "reasoning")).toHaveLength(1)
       expect(response.message.content.find((part) => part.type === "reasoning")?.providerMetadata).toEqual({
         openai: { reasoningField: "reasoning", reasoningDetails: details },
@@ -1915,10 +1918,10 @@ describe("OpenAI Chat route", () => {
       // Snapshot reasoning-end metadata as each event is published so the
       // assertion cannot pass through later mutation of a shared array.
       const publishedEndMetadata: unknown[] = []
-      const response = yield* LLMClient.stream(request).pipe(
+      const response = yield* AI.stream(request).pipe(
         Stream.tap((event) =>
           Effect.sync(() => {
-            if (LLMEvent.is.reasoningEnd(event))
+            if (event.type === "reasoning-end")
               publishedEndMetadata.push(decodeJson(encodeJson(event.providerMetadata)))
           }),
         ),
@@ -1941,16 +1944,16 @@ describe("OpenAI Chat route", () => {
       expect(response.message.content.find((part) => part.type === "reasoning")?.providerMetadata).toEqual({
         openai: { reasoningField: "reasoning", reasoningDetails: merged },
       })
-      expect(response.events.filter(LLMEvent.is.reasoningStart)).toHaveLength(1)
-      expect(response.events.filter(LLMEvent.is.reasoningDelta)).toHaveLength(1)
-      expect(response.events.filter(LLMEvent.is.reasoningEnd)).toHaveLength(1)
+      expect(response.events.filter((event) => event.type === "reasoning-start")).toHaveLength(1)
+      expect(response.events.filter((event) => event.type === "reasoning-delta")).toHaveLength(1)
+      expect(response.events.filter((event) => event.type === "reasoning-end")).toHaveLength(1)
       expect(publishedEndMetadata).toEqual([{ openai: { reasoningField: "reasoning", reasoningDetails: merged } }])
-      expect(response.events.findIndex(LLMEvent.is.reasoningStart)).toBeLessThan(
-        response.events.findIndex(LLMEvent.is.textStart),
+      expect(response.events.findIndex((event) => event.type === "reasoning-start")).toBeLessThan(
+        response.events.findIndex((event) => event.type === "text-start"),
       )
       // Reasoning stays open alongside text and closes once during finalization.
-      expect(response.events.findIndex(LLMEvent.is.reasoningEnd)).toBeGreaterThan(
-        response.events.findIndex(LLMEvent.is.textStart),
+      expect(response.events.findIndex((event) => event.type === "reasoning-end")).toBeGreaterThan(
+        response.events.findIndex((event) => event.type === "text-start"),
       )
 
       const replay = yield* compileRequest(ai.request({ model, messages: [response.message] }))
@@ -1977,8 +1980,8 @@ describe("OpenAI Chat route", () => {
       expect(response.message.content).toEqual([
         { type: "reasoning", text: "", providerMetadata: { openai: { reasoningDetails: details } } },
       ])
-      expect(response.events.filter(LLMEvent.is.reasoningStart)).toHaveLength(1)
-      expect(response.events.filter(LLMEvent.is.reasoningEnd)).toHaveLength(1)
+      expect(response.events.filter((event) => event.type === "reasoning-start")).toHaveLength(1)
+      expect(response.events.filter((event) => event.type === "reasoning-end")).toHaveLength(1)
 
       const replay = yield* compileRequest(ai.request({ model, messages: [response.message] }))
       expect(replay.body.messages).toEqual([{ role: "assistant", content: "", reasoning_details: details }])
@@ -2127,7 +2130,7 @@ describe("OpenAI Chat route", () => {
         tools: [ToolDefinition.make({ name: "lookup", description: "Lookup data", inputSchema: { type: "object" } })],
       }).pipe(Effect.provide(fixedResponse(body)))
 
-      expect(response.events.filter(LLMEvent.is.toolCall)).toEqual([
+      expect(response.events.filter((event) => event.type === "tool-call")).toEqual([
         {
           type: "tool-call",
           id: "call_1",
@@ -2164,9 +2167,9 @@ describe("OpenAI Chat route", () => {
         tools: [ToolDefinition.make({ name: "lookup", description: "Lookup data", inputSchema: { type: "object" } })],
       }).pipe(Effect.provide(fixedResponse(body)))
 
-      expect(response.events.filter(LLMEvent.is.toolCall).map((event) => event.providerMetadata)).toEqual([
-        { openai: { extraContent: { google: { thought_signature: "sig_1" } } } },
-      ])
+      expect(
+        response.events.filter((event) => event.type === "tool-call").map((event) => event.providerMetadata),
+      ).toEqual([{ openai: { extraContent: { google: { thought_signature: "sig_1" } } } }])
     }),
   )
 
@@ -2324,7 +2327,7 @@ describe("OpenAI Chat route", () => {
         }),
         deltaChunk({}, "tool_calls"),
       )
-      const error = yield* LLMClient.generate({
+      const error = yield* AI.generate({
         ...request,
         tools: [ToolDefinition.make({ name: "lookup", description: "Lookup data", inputSchema: { type: "object" } })],
       }).pipe(Effect.provide(fixedResponse(body)), Effect.flip)
@@ -2381,7 +2384,7 @@ describe("OpenAI Chat route", () => {
   it.effect("fails on malformed stream events", () =>
     Effect.gen(function* () {
       const body = sseEvents(deltaChunk({ content: 123 }))
-      const error = yield* LLMClient.generate(request).pipe(Effect.provide(fixedResponse(body)), Effect.flip)
+      const error = yield* AI.generate(request).pipe(Effect.provide(fixedResponse(body)), Effect.flip)
 
       expect(error.message).toContain("Invalid openai/openai-chat stream event")
     }),
@@ -2393,8 +2396,8 @@ describe("OpenAI Chat route", () => {
         [`data: ${JSON.stringify(deltaChunk({ role: "assistant", content: "Hello" }))}\n\n`],
         systemError("ECONNRESET", "socket closed unexpectedly"),
       )
-      const events = yield* Ref.make<ReadonlyArray<LLMEvent>>([])
-      const error = yield* LLMClient.stream(request).pipe(
+      const events = yield* Ref.make<ReadonlyArray<StreamEvent>>([])
+      const error = yield* AI.stream(request).pipe(
         Stream.tap((event) => Ref.update(events, (current) => [...current, event])),
         Stream.runDrain,
         Effect.provide(layer),
@@ -2415,7 +2418,7 @@ describe("OpenAI Chat route", () => {
 
   it.effect("surfaces transport errors before the first stream frame", () =>
     Effect.gen(function* () {
-      const error = yield* LLMClient.generate(request).pipe(
+      const error = yield* AI.generate(request).pipe(
         Effect.provide(truncatedStream([], systemError("ECONNRESET", "socket closed before output"))),
         Effect.flip,
       )
@@ -2432,7 +2435,7 @@ describe("OpenAI Chat route", () => {
 
   it.effect("fails HTTP provider errors before stream parsing", () =>
     Effect.gen(function* () {
-      const error = yield* LLMClient.generate(request).pipe(
+      const error = yield* AI.generate(request).pipe(
         Effect.provide(
           fixedResponse('{"error":{"message":"Bad request","type":"invalid_request_error"}}', {
             status: 400,
@@ -2459,7 +2462,7 @@ describe("OpenAI Chat route", () => {
       )
 
       const events = Array.from(
-        yield* LLMClient.stream(request).pipe(Stream.take(1), Stream.runCollect, Effect.provide(fixedResponse(body))),
+        yield* AI.stream(request).pipe(Stream.take(1), Stream.runCollect, Effect.provide(fixedResponse(body))),
       )
       expect(events.map((event) => event.type)).toEqual(["text-start"])
     }),

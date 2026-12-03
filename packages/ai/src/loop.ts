@@ -8,7 +8,7 @@ import {
   ResponseFold,
   Message,
   Usage,
-  LLMEvent,
+  StreamEvent,
   ToolCallPart,
   type Finish,
   type FinishDetails,
@@ -27,10 +27,12 @@ export const pendingCalls = (response: LLMResponse, answerTool?: string): Readon
   if (answerTool !== undefined && response.toolCalls.some((call) => call.name === answerTool)) return []
   return [
     ...response.toolCalls.filter((call) => call.providerExecuted !== true).map((call) => ({ call })),
-    ...response.events.filter(LLMEvent.is.toolInputError).map((event) => ({
-      call: invalidCall(event),
-      error: `Invalid tool arguments: the input is not valid JSON. Received: ${event.raw}`,
-    })),
+    ...response.events
+      .filter((event) => event.type === "tool-input-error")
+      .map((event) => ({
+        call: invalidCall(event),
+        error: `Invalid tool arguments: the input is not valid JSON. Received: ${event.raw}`,
+      })),
   ]
 }
 
@@ -131,11 +133,11 @@ export type CollectResult<Event> = "object" extends keyof FinishOf<Event>
   : Collected
 
 /** Run a stream from `stream` or `loop` to the end and fold its events into the final result. */
-export function collect<Event extends LLMEvent, E, R>(
+export function collect<Event extends StreamEvent, E, R>(
   events: Stream.Stream<Event, E, R>,
 ): Effect.Effect<CollectResult<Event>, E | AIError, R>
 export function collect<E, R>(
-  events: Stream.Stream<LLMEvent, E, R>,
+  events: Stream.Stream<StreamEvent, E, R>,
 ): Effect.Effect<Collected & { readonly object?: unknown }, E | AIError, R> {
   return Effect.suspend(() => {
     const steps: TextResponse[] = []
@@ -151,7 +153,7 @@ export function collect<E, R>(
     const close = (finish: FinishDetails, usage: Usage | undefined) => {
       steps.push(ResponseFold.result(step.message, usage ?? step.usage, finish))
       assistant = messages.push(step.message) - 1
-      invalid = step.events.filter(LLMEvent.is.toolInputError).map(invalidCall)
+      invalid = step.events.filter((event) => event.type === "tool-input-error").map(invalidCall)
       step = ResponseFold.empty()
     }
     return Stream.runForEach(events, (event) =>
