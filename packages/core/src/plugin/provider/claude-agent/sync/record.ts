@@ -2,7 +2,12 @@ export * as SessionRecord from "./record.js"
 
 import { Effect, Option, Schema } from "effect"
 
-const Checkpoint = Schema.Struct({ hash: Schema.String, claudeMessageID: Schema.optional(Schema.String) })
+const Checkpoint = Schema.Struct({
+  hash: Schema.String,
+  // Absent on records saved before it; those compare by `hash` until their next save.
+  stable: Schema.optional(Schema.String),
+  claudeMessageID: Schema.optional(Schema.String),
+})
 export type Checkpoint = typeof Checkpoint.Type
 const Record = Schema.Struct({
   claudeSessionID: Schema.String,

@@ -555,6 +555,8 @@ function message(input: Exclude<LLMRequest["messages"][number], ToolMessage>): L
   }
 }
 
+export const TOOL_MEDIA_ATTACHED = "Media attached in the following user message."
+
 function toolMessage(input: ToolMessage) {
   const media: UserContent = []
   const content = input.content.flatMap((part) => {
@@ -572,10 +574,7 @@ function toolMessage(input: ToolMessage) {
     })
     return toolResultPart({
       ...part,
-      result:
-        value.length === 0
-          ? { type: "text", value: "Media attached in the following user message." }
-          : { ...part.result, value },
+      result: value.length === 0 ? { type: "text", value: TOOL_MEDIA_ATTACHED } : { ...part.result, value },
     })
   })
   return {

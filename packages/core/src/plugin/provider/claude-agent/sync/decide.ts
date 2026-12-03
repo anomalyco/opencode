@@ -11,7 +11,7 @@ export function decide(prompt: LanguageModelV3Prompt, record?: SessionRecord.Rec
 
   let matched = 0
   while (matched < saved.length && matched < groups.length) {
-    if (saved[matched]!.hash !== groups[matched]!.hash) break
+    if (!Fingerprint.same(saved[matched]!, groups[matched]!)) break
     matched++
   }
   if (matched === 0) return { kind: "fresh", start: 0 } as const
@@ -42,7 +42,7 @@ export function boundary(prompt: LanguageModelV3Prompt, record?: SessionRecord.R
     // Undo can resubmit identical input; keep the current user group for the new turn.
     if (i === groups.length - 1 && group.role === "user") break
     const checkpoint = history[i]
-    if (!checkpoint || checkpoint.hash !== group.hash) break
+    if (!checkpoint || !Fingerprint.same(checkpoint, group)) break
     for (const message of prompt.slice(group.start, group.end)) {
       if (message.role === "system") continue
       for (const part of message.content) {

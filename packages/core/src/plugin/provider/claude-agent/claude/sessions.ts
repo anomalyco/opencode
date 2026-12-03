@@ -377,6 +377,7 @@ export function registry() {
       if (!fork) return 0
       const history = boundary.history.map((checkpoint) => ({
         hash: checkpoint.hash,
+        stable: checkpoint.stable,
         claudeMessageID: checkpoint.claudeMessageID ? fork.messages.get(checkpoint.claudeMessageID) : undefined,
       }))
       entry.record = { claudeSessionID: fork.sessionID, history }

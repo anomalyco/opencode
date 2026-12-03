@@ -1,8 +1,10 @@
 import { describe, expect, test } from "bun:test"
-import type { LanguageModelV3Prompt } from "@ai-sdk/provider"
+import type { LanguageModelV3Prompt, LanguageModelV3ToolResultOutput } from "@ai-sdk/provider"
+import { TOOL_MEDIA_ATTACHED } from "@opencode/core/aisdk"
 import { Fingerprint } from "@opencode/core/plugin/provider/claude-agent/sync/fingerprint"
 import { SyncDecision } from "@opencode/core/plugin/provider/claude-agent/sync/decide"
 import { CatchUp } from "@opencode/core/plugin/provider/claude-agent/sync/catch-up"
+import { IMAGE_REMOVED } from "@opencode/core/session/model-request"
 
 const user = (text: string): LanguageModelV3Prompt[number] => ({ role: "user", content: [{ type: "text", text }] })
 const assistant = (text: string): LanguageModelV3Prompt[number] => ({
@@ -231,5 +233,79 @@ describe("history reconciliation", () => {
       { type: "text", text: "Continue" },
       { type: "image", source: { type: "base64", media_type: "image/png", data: "BQY=" } },
     ])
+  })
+
+  test("images replaced by their placeholder are not a history change, but any other edit still is", () => {
+    const removed = { type: "text" as const, text: IMAGE_REMOVED }
+    const call: LanguageModelV3Prompt[number] = {
+      role: "assistant",
+      content: [{ type: "tool-call", toolCallId: "a", toolName: "shot", input: {} }],
+    }
+    const result = (output: LanguageModelV3ToolResultOutput): LanguageModelV3Prompt[number] => ({
+      role: "tool",
+      content: [{ type: "tool-result", toolCallId: "a", toolName: "shot", output }],
+    })
+    const media: LanguageModelV3Prompt[number] = {
+      role: "user",
+      content: [
+        { type: "text", text: "Attached media from tool result:" },
+        { type: "file", mediaType: "image/png", data: "AQI=" },
+      ],
+    }
+    const pasted = (image: boolean): LanguageModelV3Prompt[number] => ({
+      role: "user",
+      content: [
+        { type: "text", text: "See this" },
+        image ? { type: "file", mediaType: "image/png", data: "AQI=" } : removed,
+      ],
+    })
+    // As lowered for the provider before and after `boundImages` replaced both images.
+    const sent = [
+      ...past,
+      pasted(true),
+      assistant("Seen"),
+      call,
+      result({ type: "text", value: TOOL_MEDIA_ATTACHED }),
+      media,
+      assistant("Done"),
+    ]
+    const cut = [
+      ...past,
+      pasted(false),
+      assistant("Seen"),
+      call,
+      result({ type: "content", value: [removed] }),
+      assistant("Done"),
+    ]
+    const saved = {
+      claudeSessionID: "claude-a",
+      history: Fingerprint.groups(sent).map((group, i) => ({ ...group, claudeMessageID: `m${i}` })),
+    }
+
+    expect(SyncDecision.decide([...cut, user("Next")], saved)).toEqual({ kind: "continue", start: 7 })
+    expect(SyncDecision.boundary([...cut, user("Next")], saved)?.start).toBe(7)
+    expect(
+      SyncDecision.decide([...cut.slice(0, 3), assistant("Edited"), ...cut.slice(4), user("Next")], saved).kind,
+    ).toBe("changed")
+
+    // A tool result's own text still counts.
+    const withText = (images: boolean) =>
+      Fingerprint.groups([
+        call,
+        result({
+          type: "content",
+          value: images ? [{ type: "text", text: "Saved" }] : [{ type: "text", text: "Saved" }, removed],
+        }),
+        ...(images ? [media] : []),
+      ]).map((group) => group.stable)
+    expect(withText(false)).toEqual(withText(true))
+    expect(withText(true)).not.toEqual(
+      Fingerprint.groups([call, result({ type: "content", value: [removed] })]).map((group) => group.stable),
+    )
+
+    // Records saved before the stable hash keep comparing by the full hash.
+    const old = { claudeSessionID: "claude-a", history: Fingerprint.groups(sent).map(({ hash }) => ({ hash })) }
+    expect(SyncDecision.decide([...sent, user("Next")], old)).toEqual({ kind: "continue", start: 8 })
+    expect(SyncDecision.decide([...cut, user("Next")], old).kind).toBe("changed")
   })
 })
