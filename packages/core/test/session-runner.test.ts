@@ -3844,6 +3844,35 @@ describe("SessionRunnerLLM", () => {
     expect((yield* s.messages).filter((message) => message.type === "compaction")).toHaveLength(2)
   })
 
+  scenario("summarizes an answered exchange after a checkpoint with no retained text", function* (s) {
+    yield* s.runPrompt("Earlier work")
+    yield* s.llm.push(TestLLM.text("## Objective\n- Earlier checkpoint", "first-checkpoint"))
+    const first = yield* s.session.compact({ sessionID })
+    yield* s.resume
+    expect((yield* s.context).find((message) => message.id === first.id)?.metadata?.keepID).toBeUndefined()
+
+    yield* s.llm.push(TestLLM.text("Answer B", "answer-b"))
+    yield* s.runPrompt("Question B")
+    s.requests.length = 0
+    yield* s.llm.push(TestLLM.text("## Objective\n- Updated checkpoint", "second-checkpoint"))
+    const marker = yield* s.session.compact({ sessionID })
+    yield* s.resume
+
+    expect(s.requests).toHaveLength(1)
+    const request = JSON.stringify(s.requests[0].messages)
+    expect(request).toContain("Question B")
+    expect(request).toContain("Answer B")
+    const context = yield* s.context
+    expect(context.find((message) => message.id === marker.id)).toMatchObject({
+      type: "compaction",
+      status: "completed",
+      summary: "## Objective\n- Updated checkpoint",
+    })
+    expect(context.find((message) => message.id === marker.id)?.metadata?.keepID).toBeUndefined()
+    expect(JSON.stringify(context)).not.toContain("Question B")
+    expect(JSON.stringify(context)).not.toContain("Answer B")
+  })
+
   scenario("keeps unanswered questions after a checkpoint through another compaction", function* (s) {
     yield* s.runPrompt("Earlier work")
     yield* s.llm.push(TestLLM.text("## Objective\n- Earlier checkpoint", "first-checkpoint"))

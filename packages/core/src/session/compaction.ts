@@ -1106,7 +1106,13 @@ const recentStart = (
   const latestUser = entries.findLastIndex((entry) => entry.message.type === "user")
   const latestReply = entries.findLastIndex((entry, index) => index < latestUser && entry.message.type === "assistant")
   // Checkpoints are not recent-text entries. Their presence still gives an unanswered batch a prefix to summarize.
-  if (latestUser >= 0 && latestReply < 0 && previous) return 0
+  if (
+    latestUser >= 0 &&
+    latestReply < 0 &&
+    previous &&
+    !entries.some((entry, index) => index > latestUser && entry.message.type === "assistant")
+  )
+    return 0
   // Without an earlier reply or checkpoint, leave a prefix to summarize rather than keeping all the history.
   const exchange =
     latestReply < 0 ? latestUser : entries.findIndex((entry, index) => index > latestReply && entry.message.type === "user")
