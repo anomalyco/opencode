@@ -1313,7 +1313,7 @@ declare module "opencode:plugin" {
   export type CommandUpdated = _Event1<"command.updated", unknown>
 
   export type ConfigAgentEncoded = {
-    model?: string | {
+    model?: ConfigModelShort | {
       providerID: string
       model: string
       variant?: string
@@ -1336,7 +1336,7 @@ declare module "opencode:plugin" {
     template: string
     description?: string
     agent?: string
-    model?: string | {
+    model?: ConfigModelShort | {
       providerID: string
       model: string
       variant?: string
@@ -1370,7 +1370,7 @@ declare module "opencode:plugin" {
   export type ConfigInfoEncoded = {
     $schema?: string
     shell?: string
-    model?: string | {
+    model?: ConfigModelShort | {
       providerID: string
       model: string
       variant?: string
@@ -1386,7 +1386,7 @@ declare module "opencode:plugin" {
     automations?: boolean
     permissions?: PermissionRuleset
     policies?: Array<{
-      action: "provider.use" | "tool.use" | "integration.connect" | "integration.use" | "mcp.use" | "skill.use" | "plugin.use" | "websearch.use"
+      action: "provider.use" | "tool.use" | "experimental.tool.auto" | "experimental.permission.save" | "integration.connect" | "integration.use" | "mcp.use" | "skill.use" | "plugin.use" | "websearch.use"
       resource: string
       effect: "allow" | "deny"
     }>
@@ -1458,7 +1458,7 @@ declare module "opencode:plugin" {
       google_ai_plan?: boolean
       browser_stream_tunnel?: boolean
       video_generate?: boolean | {
-        model?: string | {
+        model?: ConfigModelShort | {
           providerID: string
           model: string
           variant?: string
@@ -1466,7 +1466,7 @@ declare module "opencode:plugin" {
       }
       part_rows?: boolean
       image_generate?: boolean | {
-        model?: string | {
+        model?: ConfigModelShort | {
           providerID: string
           model: string
           variant?: string
@@ -1475,7 +1475,7 @@ declare module "opencode:plugin" {
       subagent_depth?: number
       location_idle_timeout?: string | false
       policies?: Array<{
-        action: "provider.use" | "tool.use" | "integration.connect" | "integration.use" | "mcp.use" | "skill.use" | "plugin.use" | "websearch.use"
+        action: "provider.use" | "tool.use" | "experimental.tool.auto" | "experimental.permission.save" | "integration.connect" | "integration.use" | "mcp.use" | "skill.use" | "plugin.use" | "websearch.use"
         resource: string
         effect: "allow" | "deny"
       }>
@@ -1552,6 +1552,8 @@ declare module "opencode:plugin" {
   }
 
   export type ConfigModelSettings = Record<string, unknown>
+
+  export type ConfigModelShort = string
 
   export type ConfigModelVariantSettings = Record<string, unknown>
 
@@ -3379,7 +3381,6 @@ declare module "opencode:plugin" {
     native?: SessionMessageNative
     cost?: MoneyUSD
     tokens?: TokenUsageInfo
-    contextTokens?: number
     error?: SessionStructuredError
     retry?: SessionMessageAssistantRetry
   }
@@ -3784,7 +3785,6 @@ declare module "opencode:plugin" {
     native?: SessionMessageNative
     cost: MoneyUSD
     tokens: TokenUsageInfo
-    contextTokens?: number
     snapshot?: SnapshotID
     files?: RelativePath[]
   }>
@@ -3798,7 +3798,6 @@ declare module "opencode:plugin" {
     native?: SessionMessageNative
     cost?: MoneyUSD
     tokens?: TokenUsageInfo
-    contextTokens?: number
     snapshot?: SnapshotID
     files?: RelativePath[]
   }>
@@ -4707,8 +4706,13 @@ declare module "opencode:plugin" {
         tunnel: (input?: {}) => Promise<boolean>
       }
       config: {
-        update: (input: {
-          shell: string | null
+        update: (input?: {
+          shell?: string | null
+          agents?: {
+            title?: {
+              model?: ConfigModelShort | null
+            }
+          }
         }) => Promise<void>
       }
       file: {

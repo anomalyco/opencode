@@ -19,16 +19,20 @@ import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import { ExitCode, makeHandle, ProcessId } from "effect/process/ChildProcessSpawner"
 import { TestClock } from "effect/testing"
 import { Config } from "@opencode/core/config"
+import { Document, Info } from "@opencode/schema/config"
+import { ConfigToolOutput } from "@opencode/schema/config/tool-output"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { EnvironmentHost } from "@opencode/core/environment/host"
-import { Environment, makeMemoryDriver } from "@opencode/core/environment/index"
+import { Environment, EnvironmentDriver, makeMemoryDriver } from "@opencode/core/environment/index"
 import { EnvironmentPath } from "@opencode/core/environment/path"
 import { FileAccess } from "@opencode/core/file-access"
 import { Flag } from "@opencode/core/flag"
 import { Location } from "@opencode/core/location"
+import { Machine } from "@opencode/core/machine/index"
 import { PersistentPty } from "@opencode/core/persistent-pty"
 import { AbsolutePath } from "@opencode/core/schema"
 import { Shell } from "@opencode/core/shell"
+import { ShellCapture } from "@opencode/core/shell/capture"
 import { Workspace } from "@opencode/core/workspace"
 import { CrossSpawnSpawner } from "@opencode/util/cross-spawn-spawner"
 import { LayerNode } from "@opencode/util/effect/layer-node"
@@ -37,6 +41,7 @@ import { Global } from "@opencode/util/global"
 import { hostEnvironmentLayer } from "./fixture/environment"
 import { tempGlobalLayer } from "./fixture/global"
 import { location, tempLocationLayer } from "./fixture/location"
+import { makeWorker } from "./fixture/machine-worker"
 import { disabledPersistentPtyLayer } from "./fixture/persistent-pty"
 import { tmpdirScoped } from "./fixture/tmpdir"
 import { it } from "./lib/effect"
@@ -279,7 +284,9 @@ describe("Shell unified lifecycle and remote output capture", () => {
           expect(res.info.status).toBe("exited")
           expect(res.info.exit).toBe(0)
           expect(res.capture?.truncated).toBe(true)
-          expect(res.capture?.output).toContain(`\n\n[lines 26-615 of 640 cut (590 KB); full output saved to ${info.file}]\n\n`)
+          expect(res.capture?.output).toContain(
+            `\n\n[lines 26-615 of 640 cut (590 KB); full output saved to ${info.file}]\n\n`,
+          )
 
           // Streaming used chunked write + append (bounded chunks, never buffering the whole 640 KiB before writing).
           const writeOps = writes.filter((w) => w.op === "write")
@@ -1083,6 +1090,563 @@ describe("Shell unified lifecycle and remote output capture", () => {
         yield* TestClock.adjust("2 hours")
         expect(reads).toBe(0)
       }).pipe(Effect.provide(layer))
+    }),
+  )
+})
+
+describe("Shell worker-owned remote output files", () => {
+  const fsCalls = (received: ReadonlyArray<Machine.ToWorker>, call: Machine.FileCall["call"]) =>
+    received.filter((m): m is Machine.FileCall => m.type === "fs" && m.call === call)
+
+  const connectWorker = (name = "gpu", system?: Parameters<typeof makeWorker>[2]) =>
+    Effect.gen(function* () {
+      const machine = Machine.make(Environment.ID.make(name))
+      const worker = yield* makeWorker(machine, undefined, system)
+      yield* worker.restore
+      return { machine, worker }
+    })
+
+  it.effect("reads 0-byte and small worker-owned output files with zero output frames and minimal fs.read RPCs", () =>
+    Effect.gen(function* () {
+      const { machine, worker } = yield* connectWorker()
+
+      yield* Effect.gen(function* () {
+        const shell = yield* Shell.Service
+
+        const empty = yield* shell.create({ command: "true", cwd: "/work", environment: machine.environment })
+        expect(worker.runs[0]?.outputFile).toBe(`/home/worker/.cache/opencode/shell/${empty.id}.out`)
+        yield* worker.runs[0]!.exit(0)
+        expect((yield* shell.result(empty)).capture).toEqual({ output: "(no output)", truncated: false })
+        expect(fsCalls(worker.received, "read")).toHaveLength(0)
+
+        const small = yield* shell.create({ command: "echo hi", cwd: "/work", environment: machine.environment })
+        yield* worker.runs[1]!.print("hello\nworld\n")
+        yield* worker.runs[1]!.exit(0)
+        expect((yield* shell.result(small)).capture).toEqual({ output: "hello\nworld\n", truncated: false })
+        expect(fsCalls(worker.received, "read")).toHaveLength(1)
+
+        expect(worker.emitted.filter((m) => m.type === "output")).toEqual([])
+        expect(fsCalls(worker.received, "write")).toEqual([])
+        expect(fsCalls(worker.received, "append")).toEqual([])
+        expect(fsCalls(worker.received, "stat")).toEqual([])
+      }).pipe(Effect.provide(shellLayer()))
+    }),
+  )
+
+  it.effect(
+    "truncates large worker-owned output files in two head/tail reads and removes the file on shell.remove",
+    () =>
+      Effect.gen(function* () {
+        const { machine, worker } = yield* connectWorker()
+
+        yield* Effect.gen(function* () {
+          const shell = yield* Shell.Service
+          const line = `${"a".repeat(1023)}\n`
+          const big = yield* shell.create({ command: "big-build", cwd: "/work", environment: machine.environment })
+          yield* worker.runs[0]!.print(line.repeat(640))
+          yield* worker.runs[0]!.exit(0)
+
+          const bigRes = yield* shell.result(big)
+          expect(bigRes.capture?.truncated).toBe(true)
+          expect(bigRes.capture?.output).toContain(
+            `\n\n[lines 26-615 of 640 cut (590 KB); full output saved to ${big.file}]\n\n`,
+          )
+          expect(fsCalls(worker.received, "read")).toHaveLength(2)
+          expect(fsCalls(worker.received, "stat")).toEqual([])
+
+          const bigPath = EnvironmentPath.parse(big.file)!.path
+          expect(yield* Environment.exists(machine.environment.files, bigPath)).toBe(true)
+          yield* shell.remove(big.id)
+          expect(yield* Environment.exists(machine.environment.files, bigPath)).toBe(false)
+        }).pipe(Effect.provide(shellLayer()))
+      }),
+  )
+
+  it.effect("surfaces mid-run worker outputError alongside the written prefix", () =>
+    Effect.gen(function* () {
+      const { machine, worker } = yield* connectWorker()
+
+      yield* Effect.gen(function* () {
+        const shell = yield* Shell.Service
+        const failed = yield* shell.create({ command: "fill-disk", cwd: "/work", environment: machine.environment })
+        yield* worker.runs[0]!.print("kept\n")
+        yield* worker.runs[0]!.failOutput("No space left on device")
+        yield* worker.runs[0]!.print("discarded\n")
+        yield* worker.runs[0]!.exit(1)
+
+        const failedRes = yield* shell.result(failed)
+        expect(failedRes.info.exit).toBe(1)
+        expect(failedRes.capture?.output).toBe(
+          `kept\n\n[output file ${failed.file} stopped early: No space left on device]`,
+        )
+      }).pipe(Effect.provide(shellLayer()))
+    }),
+  )
+
+  it.effect(
+    "caps configured tool_output.max_bytes at MAX_RESULT_BYTES so oversized remote files truncate cleanly",
+    () =>
+      Effect.gen(function* () {
+        const { machine, worker } = yield* connectWorker()
+        const customConfig = Config.node.replace(
+          Config.testLayer([
+            new Document({
+              type: "document",
+              info: new Info({
+                tool_output: new ConfigToolOutput.Info({
+                  max_bytes: ShellCapture.MAX_RESULT_BYTES * 2,
+                  max_lines: 1_000_000,
+                }),
+              }),
+            }),
+          ]),
+        )
+
+        yield* Effect.gen(function* () {
+          const shell = yield* Shell.Service
+          const huge = yield* shell.create({ command: "huge-output", cwd: "/work", environment: machine.environment })
+          const payload = Buffer.alloc(ShellCapture.MAX_RESULT_BYTES + 32, 120)
+          payload.write("HEAD_MARKER\n", 0)
+          payload.write("\nTAIL_MARKER", payload.length - 12)
+          yield* worker.runs[0]!.print(payload)
+          yield* worker.runs[0]!.exit(0)
+
+          const res = yield* shell.result(huge)
+          expect(res.capture?.truncated).toBe(true)
+          expect(res.capture?.output.startsWith("HEAD_MARKER\n")).toBe(true)
+          expect(res.capture?.output.endsWith("TAIL_MARKER")).toBe(true)
+          expect(fsCalls(worker.received, "read")).toHaveLength(2)
+        }).pipe(Effect.provide(shellLayer([customConfig])))
+      }),
+  )
+
+  it.effect("polls live shell.output in one fs.read RTT and zero RTTs once caught up after exit", () =>
+    Effect.gen(function* () {
+      const { machine, worker } = yield* connectWorker()
+
+      yield* Effect.gen(function* () {
+        const shell = yield* Shell.Service
+        const info = yield* shell.create({ command: "stream", cwd: "/work", environment: machine.environment })
+        const run = worker.runs[0]!
+
+        yield* run.print("part-1\n")
+        const page1 = yield* shell.output(info.id, { cursor: 0, limit: 64 })
+        expect(page1).toEqual({ output: "part-1\n", cursor: 7, size: 7, truncated: false })
+        expect(fsCalls(worker.received, "read")).toHaveLength(1)
+        expect(fsCalls(worker.received, "stat")).toEqual([])
+
+        yield* run.print("part-2\n")
+        const page2 = yield* shell.output(info.id, { cursor: page1.cursor, limit: 64 })
+        expect(page2).toEqual({ output: "part-2\n", cursor: 14, size: 14, truncated: false })
+        expect(fsCalls(worker.received, "read")).toHaveLength(2)
+        expect(fsCalls(worker.received, "stat")).toEqual([])
+
+        yield* run.exit(0)
+        yield* shell.wait(info.id)
+        const caughtUp = yield* shell.output(info.id, { cursor: page2.cursor, limit: 64 })
+        expect(caughtUp).toEqual({ output: "", cursor: 14, size: 14, truncated: false })
+        expect(fsCalls(worker.received, "read")).toHaveLength(2)
+      }).pipe(Effect.provide(shellLayer()))
+    }),
+  )
+
+  it.effect(
+    "returns actual file size when probing a running or exited file-backed command at Number.MAX_SAFE_INTEGER",
+    () =>
+      Effect.gen(function* () {
+        const { machine, worker } = yield* connectWorker()
+
+        yield* Effect.gen(function* () {
+          const shell = yield* Shell.Service
+          const info = yield* shell.create({ command: "tail-probe", cwd: "/work", environment: machine.environment })
+          const run = worker.runs[0]!
+
+          expect(yield* shell.output(info.id, { cursor: Number.MAX_SAFE_INTEGER })).toEqual({
+            output: "",
+            cursor: 0,
+            size: 0,
+            truncated: false,
+          })
+
+          yield* run.print("first\nsecond")
+          expect(yield* shell.output(info.id, { cursor: Number.MAX_SAFE_INTEGER })).toEqual({
+            output: "",
+            cursor: 12,
+            size: 12,
+            truncated: false,
+          })
+          expect(yield* shell.output(info.id, { cursor: Number.MAX_SAFE_INTEGER, limit: 0 })).toEqual({
+            output: "",
+            cursor: 12,
+            size: 12,
+            truncated: false,
+          })
+          expect(fsCalls(worker.received, "read").at(-1)).toMatchObject({ range: { offset: 0, length: 0 } })
+
+          // While transiently offline on a running command, tail-seek preserves lastSize rather than MAX_SAFE_INTEGER.
+          yield* worker.cut
+          expect(yield* shell.output(info.id, { cursor: Number.MAX_SAFE_INTEGER })).toEqual({
+            output: "",
+            cursor: 12,
+            size: 12,
+            truncated: false,
+          })
+          expect(yield* shell.output(info.id, { cursor: Number.MAX_SAFE_INTEGER, limit: 0 })).toEqual({
+            output: "",
+            cursor: 12,
+            size: 12,
+            truncated: false,
+          })
+          yield* worker.restore
+
+          yield* run.exit(0)
+          yield* shell.wait(info.id)
+          expect(yield* shell.output(info.id, { cursor: Number.MAX_SAFE_INTEGER })).toEqual({
+            output: "",
+            cursor: 12,
+            size: 12,
+            truncated: false,
+          })
+
+          // Even after the output file is deleted, tail-seek after exit reports finalBytes rather than MAX_SAFE_INTEGER.
+          yield* machine.environment.files.remove(EnvironmentPath.parse(info.file)!.path)
+          expect(yield* shell.output(info.id, { cursor: Number.MAX_SAFE_INTEGER })).toEqual({
+            output: "",
+            cursor: 12,
+            size: 12,
+            truncated: false,
+          })
+        }).pipe(Effect.provide(shellLayer()))
+      }),
+  )
+
+  it.effect("preserves a mid-stream cursor and reports full cut size when an exited output file is deleted", () =>
+    Effect.gen(function* () {
+      const { machine, worker } = yield* connectWorker()
+
+      yield* Effect.gen(function* () {
+        const shell = yield* Shell.Service
+        const line = `${"a".repeat(1023)}\n`
+        const deleted = yield* shell.create({
+          command: "big-deleted",
+          cwd: "/work",
+          environment: machine.environment,
+        })
+        yield* worker.runs[0]!.print(line.repeat(640))
+        yield* worker.runs[0]!.exit(0)
+        yield* shell.wait(deleted.id)
+
+        const firstPage = yield* shell.output(deleted.id, { cursor: 0, limit: 10_000 })
+        expect(firstPage.cursor).toBe(10_000)
+        yield* machine.environment.files.remove(EnvironmentPath.parse(deleted.file)!.path)
+
+        expect(yield* shell.output(deleted.id, { cursor: 10_000, limit: 64 })).toEqual({
+          output: "",
+          cursor: 10_000,
+          size: 10_000,
+          truncated: false,
+        })
+        expect(yield* shell.output(deleted.id, { cursor: 10_000, limit: 0 })).toEqual({
+          output: "",
+          cursor: 10_000,
+          size: 655_360,
+          truncated: false,
+        })
+
+        const deletedRes = yield* shell.result(deleted)
+        expect(deletedRes.capture?.truncated).toBe(true)
+        expect(deletedRes.capture?.output).toBe(
+          `[640 KB cut; full output saved to ${deleted.file}]\n\n[output file ${deleted.file} stopped early: output file not found]`,
+        )
+      }).pipe(Effect.provide(shellLayer()))
+    }),
+  )
+
+  it.effect(
+    "pauses a mid-stream shell.output cursor across a transient disconnect and resumes without duplicating bytes",
+    () =>
+      Effect.gen(function* () {
+        const { machine, worker } = yield* connectWorker()
+
+        yield* Effect.gen(function* () {
+          const shell = yield* Shell.Service
+          const payload = "A".repeat(10_000) + "B".repeat(5_000)
+          const transient = yield* shell.create({
+            command: "offline-resume",
+            cwd: "/work",
+            environment: machine.environment,
+          })
+          yield* worker.runs[0]!.print(payload)
+          yield* worker.runs[0]!.exit(0)
+          yield* shell.wait(transient.id)
+
+          const head = yield* shell.output(transient.id, { cursor: 0, limit: 10_000 })
+          expect(head).toEqual({ output: "A".repeat(10_000), cursor: 10_000, size: 15_000, truncated: false })
+
+          yield* worker.cut
+          const offlinePoll = yield* Effect.forkChild(
+            shell.output(transient.id, { cursor: head.cursor, limit: 10_000 }),
+            { startImmediately: true },
+          )
+          yield* Effect.yieldNow
+          for (const delay of ["100 millis", "200 millis", "400 millis", "800 millis"] as const) {
+            yield* TestClock.adjust(delay)
+            yield* Effect.yieldNow
+          }
+          const paused = yield* Fiber.join(offlinePoll)
+          expect(paused).toEqual({ output: "", cursor: 10_000, size: 10_000, truncated: false })
+
+          yield* worker.restore
+          const rest = yield* shell.output(transient.id, { cursor: paused.cursor, limit: 10_000 })
+          expect(rest).toEqual({ output: "B".repeat(5_000), cursor: 15_000, size: 15_000, truncated: false })
+        }).pipe(Effect.provide(shellLayer()))
+      }),
+  )
+
+  it.effect("falls back to spawner and ShellCapture when the connected worker lacks output-file capability", () =>
+    Effect.gen(function* () {
+      const { machine, worker } = yield* connectWorker("gpu", {
+        os: "linux",
+        home: "/home/worker",
+        capabilities: [],
+      })
+
+      yield* Effect.gen(function* () {
+        const shell = yield* Shell.Service
+        const info = yield* shell.create({
+          command: "legacy-build",
+          cwd: "/work",
+          metadata: { background: true },
+          environment: machine.environment,
+        })
+        expect(worker.runs).toHaveLength(1)
+        expect(worker.runs[0]?.outputFile).toBeUndefined()
+
+        yield* worker.runs[0]!.print("from legacy worker\n")
+        yield* worker.runs[0]!.exit(0)
+        const res = yield* shell.result(info)
+        expect(res.capture).toEqual({ output: "from legacy worker\n", truncated: false })
+        expect(worker.emitted.some((m) => m.type === "output")).toBe(true)
+        expect(fsCalls(worker.received, "write").length + fsCalls(worker.received, "append").length).toBeGreaterThan(0)
+      }).pipe(Effect.provide(shellLayer()))
+    }),
+  )
+
+  it.effect("heals fs.read across a drained worker restart right after exit", () =>
+    Effect.gen(function* () {
+      const { machine, worker } = yield* connectWorker()
+
+      yield* Effect.gen(function* () {
+        const shell = yield* Shell.Service
+        const info = yield* shell.create({ command: "make", cwd: "/work", environment: machine.environment })
+        yield* worker.runs[0]!.print("recovered after drain restart\n")
+        yield* worker.runs[0]!.exit(0)
+        yield* shell.wait(info.id)
+        yield* worker.cut
+
+        const reading = yield* Effect.forkChild(shell.result(info), { startImmediately: true })
+        yield* Effect.yieldNow
+        yield* TestClock.adjust("50 millis")
+        yield* worker.restart
+        yield* TestClock.adjust("50 millis")
+        const res = yield* Fiber.join(reading)
+        expect(res.capture).toEqual({ output: "recovered after drain restart\n", truncated: false })
+      }).pipe(Effect.provide(shellLayer()))
+    }),
+  )
+
+  it.effect("reports offline read error after retry budget when machine stays disconnected", () =>
+    Effect.gen(function* () {
+      const { machine, worker } = yield* connectWorker()
+
+      yield* Effect.gen(function* () {
+        const shell = yield* Shell.Service
+        const info = yield* shell.create({ command: "make", cwd: "/work", environment: machine.environment })
+        yield* worker.runs[0]!.print("unreachable\n")
+        yield* worker.runs[0]!.exit(0)
+        yield* shell.wait(info.id)
+        yield* worker.cut
+
+        const reading = yield* Effect.forkChild(shell.result(info), { startImmediately: true })
+        yield* Effect.yieldNow
+        for (const delay of ["100 millis", "200 millis", "400 millis", "800 millis"] as const) {
+          yield* TestClock.adjust(delay)
+          yield* Effect.yieldNow
+        }
+        const res = yield* Fiber.join(reading)
+        expect(res.capture?.output).toContain(
+          `[output file ${info.file} stopped early: gpu is offline, command not sent]`,
+        )
+      }).pipe(Effect.provide(shellLayer()))
+    }),
+  )
+
+  it.effect("reports missing output file immediately without retry sleep and terminates shell.output paging", () =>
+    Effect.gen(function* () {
+      const { machine, worker } = yield* connectWorker()
+
+      yield* Effect.gen(function* () {
+        const shell = yield* Shell.Service
+        const info = yield* shell.create({ command: "make", cwd: "/work", environment: machine.environment })
+        yield* worker.runs[0]!.print("deleted\n")
+        yield* worker.runs[0]!.exit(0)
+        yield* shell.wait(info.id)
+        yield* machine.environment.files.remove(EnvironmentPath.parse(info.file)!.path)
+
+        expect(yield* shell.output(info.id, { cursor: 0, limit: 64 })).toEqual({
+          output: "",
+          cursor: 0,
+          size: 0,
+          truncated: false,
+        })
+        const res = yield* shell.result(info)
+        expect(res.capture?.output).toContain(`[output file ${info.file} stopped early: output file not found]`)
+      }).pipe(Effect.provide(shellLayer()))
+    }),
+  )
+
+  it.effect("cancels in-flight offline retry sleep immediately when shell is removed", () =>
+    Effect.gen(function* () {
+      const { machine, worker } = yield* connectWorker()
+
+      yield* Effect.gen(function* () {
+        const shell = yield* Shell.Service
+        const info = yield* shell.create({ command: "make", cwd: "/work", environment: machine.environment })
+        yield* worker.runs[0]!.print("cancelled\n")
+        yield* worker.runs[0]!.exit(0)
+        yield* shell.wait(info.id)
+        yield* worker.cut
+
+        const reading = yield* Effect.forkChild(shell.result(info), { startImmediately: true })
+        yield* Effect.yieldNow
+        yield* shell.remove(info.id)
+        expect((yield* Fiber.join(reading)).info.id).toBe(info.id)
+      }).pipe(Effect.provide(shellLayer()))
+    }),
+  )
+
+  it.effect("marks command lost on mid-run worker restart while preserving pre-crash output", () =>
+    Effect.gen(function* () {
+      const { machine, worker } = yield* connectWorker()
+
+      yield* Effect.gen(function* () {
+        const shell = yield* Shell.Service
+        const crashed = yield* shell.create({ command: "make", cwd: "/work", environment: machine.environment })
+        yield* worker.runs[0]!.print("before worker crash\n")
+        yield* worker.restart
+
+        const res = yield* shell.result(crashed)
+        expect(res.info.status).toBe("exited")
+        expect(res.capture).toEqual({
+          output: "before worker crash\n",
+          truncated: false,
+          killed: "gpu's worker restarted, the process was lost",
+        })
+      }).pipe(Effect.provide(shellLayer()))
+    }),
+  )
+
+  it.effect("reports offline error on a running command without poisoning later reads after reconnect", () =>
+    Effect.gen(function* () {
+      const { machine, worker } = yield* connectWorker()
+
+      yield* Effect.gen(function* () {
+        const shell = yield* Shell.Service
+        const withOutput = yield* shell.create({ command: "build-1", cwd: "/work", environment: machine.environment })
+        const silent = yield* shell.create({ command: "build-2", cwd: "/work", environment: machine.environment })
+        yield* worker.runs[0]!.print("written before cut\n")
+        yield* worker.cut
+
+        const offlineWithOutput = yield* shell.result(withOutput, { wait: 0 })
+        expect(offlineWithOutput.info.status).toBe("running")
+        expect(offlineWithOutput.capture?.output).toContain(
+          `[output file ${withOutput.file} stopped early: gpu is offline, command not sent]`,
+        )
+
+        const offlineSilent = yield* shell.result(silent, { wait: 0 })
+        expect(offlineSilent.info.status).toBe("running")
+        expect(offlineSilent.capture?.output).toContain(
+          `[output file ${silent.file} stopped early: gpu is offline, command not sent]`,
+        )
+
+        yield* worker.restore
+        yield* worker.runs[0]!.exit(0)
+        yield* worker.runs[1]!.exit(0)
+
+        expect((yield* shell.result(withOutput)).capture).toEqual({
+          output: "written before cut\n",
+          truncated: false,
+        })
+        expect((yield* shell.result(silent)).capture).toEqual({
+          output: "(no output)",
+          truncated: false,
+        })
+      }).pipe(Effect.provide(shellLayer()))
+    }),
+  )
+
+  it.effect("keeps lazy driver scope open while file-backed command runs and releases on exit", () =>
+    Effect.gen(function* () {
+      const { machine, worker } = yield* connectWorker("wrk_lazy_file")
+      let active = 0
+      let releases = 0
+      const baseDriver: Environment.Driver = {
+        spawner: machine.environment.spawner,
+        spawnToFile: machine.environment.spawnToFile,
+        overrides: machine.environment.files,
+        options: { path: path.posix, shell: "sh", home: machine.environment.home },
+      }
+      const lazyDriver = EnvironmentDriver.lazy(
+        Effect.acquireRelease(
+          Effect.sync(() => {
+            active++
+            return baseDriver
+          }),
+          () =>
+            Effect.sync(() => {
+              active--
+              releases++
+            }),
+        ),
+        { module: "Workspace", spawnDescription: "failed to wake", options: baseDriver.options },
+      )
+      const lazyEnv = Environment.workspace(Workspace.ID.make("wrk_lazy_file"), lazyDriver)
+
+      yield* Effect.gen(function* () {
+        const shell = yield* Shell.Service
+        const info = yield* shell.create({ command: "build", cwd: "/work", environment: lazyEnv })
+
+        expect(active).toBeGreaterThanOrEqual(1)
+        const releasesBeforeExit = releases
+
+        yield* worker.runs[0]!.print("from lazy workspace\n")
+        yield* worker.runs[0]!.exit(0)
+        yield* shell.wait(info.id)
+        expect(active).toBe(0)
+        expect(releases).toBeGreaterThan(releasesBeforeExit)
+
+        const res = yield* shell.result(info)
+        expect(res.capture).toEqual({ output: "from lazy workspace\n", truncated: false })
+        expect(active).toBe(0)
+      }).pipe(Effect.provide(shellLayer()))
+    }),
+  )
+
+  it.effect("falls back to project-scoped /tmp when remote POSIX home is /", () =>
+    Effect.gen(function* () {
+      const { machine, worker } = yield* connectWorker("gpu", { os: "linux", home: "/" })
+
+      yield* Effect.gen(function* () {
+        const shell = yield* Shell.Service
+        const loc = yield* Location.Service
+        const info = yield* shell.create({ command: "build", cwd: "/work", environment: machine.environment })
+
+        const expectedPath = `/tmp/opencode-shell-${loc.project.id}/${info.id}.out`
+        expect(EnvironmentPath.parse(info.file)).toEqual({ environment: machine.environment.id, path: expectedPath })
+        expect(worker.runs[0]?.outputFile).toBe(expectedPath)
+        yield* worker.runs[0]!.exit(0)
+        yield* shell.wait(info.id)
+      }).pipe(Effect.provide(shellLayer()))
     }),
   )
 })

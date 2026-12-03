@@ -302,9 +302,19 @@ export const makeMachineLink = Effect.gen(function* () {
           // The request ended as a WebSocket: the HTTP server would otherwise log every link the home closes as aborted.
           yield* HttpMiddleware.withLoggerDisabled(Effect.void)
           const socket = yield* Socket.fromWebSocket(Effect.succeed(transport))
-          const link = yield* Link.serve(carrier(yield* socket.reader, transport)).pipe(
-            // A stranger gives up its place with its connection: the time to answer a close is for machines.
-            Effect.onError(() => Effect.sync(() => drop(transport))),
+          const state = { helloRefused: false }
+          const link = yield* Link.serve(
+            carrier(yield* socket.reader, transport),
+            {},
+            {
+              helloRefused: () => {
+                state.helloRefused = true
+              },
+            },
+          ).pipe(
+            // A stranger gives up its place with its connection: the time to answer a close is for machines, and for a
+            // paired worker reading `hello-refused`.
+            Effect.onError(() => (state.helloRefused ? Effect.void : Effect.sync(() => drop(transport)))),
           )
           return { transport, link }
         }),
