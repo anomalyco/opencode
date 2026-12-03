@@ -9,6 +9,7 @@ import {
   fromBytes,
   globalNames,
   Host,
+  type Run,
   // Code Mode exports its own Runtime type.
   Runtime as Language,
   type Snapshot,
@@ -284,7 +285,7 @@ export function make<
           picked.flatMap((extension) =>
             Object.entries(extension.globals).map(([name, value]) => [
               name,
-              extensionValue(extension, name, value, hooks),
+              extensionValue(extension, name, value, hooks, run),
             ]),
           ),
         ),
@@ -331,32 +332,33 @@ const extensionValue = <R>(
   label: string,
   value: unknown,
   hooks: ToolRuntime.Hooks<R>,
+  run: Run,
 ): unknown => {
   if (value instanceof Host.Fn) {
-    const observing = observeHooks(extension, label, hooks)
+    const observing = observeHooks(extension, label, hooks, run)
     const made = lowered(value) as Host.Fn<unknown>
     return observing === undefined ? made : Host.observe(made, observing)
   }
   if (value instanceof Host.DurableFn) {
-    const observing = observeHooks(extension, label, hooks)
+    const observing = observeHooks(extension, label, hooks, run)
     const made = lowered(value) as Host.DurableFn<unknown>
     return observing === undefined ? made : Host.observe(made, observing)
   }
   if (value instanceof Host.Namespace) {
-    const observing = observeHooks(extension, label, hooks)
+    const observing = observeHooks(extension, label, hooks, run)
     const made = lowered(value) as Host.Namespace<unknown>
     return observing === undefined ? made : Host.observe(made, observing)
   }
   if (typeof value === "function") {
     const plain = extensionPlain(value)
-    const observing = observeHooks(extension, label, hooks)
+    const observing = observeHooks(extension, label, hooks, run)
     return observing === undefined ? plain : Host.observe(plain, observing)
   }
   if (typeof value !== "object" || value === null) return value
   const prototype = Object.getPrototypeOf(value)
   if (prototype !== Object.prototype && prototype !== null) return value
   return Object.fromEntries(
-    Object.entries(value).map(([key, item]) => [key, extensionValue(extension, `${label}.${key}`, item, hooks)]),
+    Object.entries(value).map(([key, item]) => [key, extensionValue(extension, `${label}.${key}`, item, hooks, run)]),
   )
 }
 
@@ -365,6 +367,7 @@ const observeHooks = <R>(
   extension: Extension,
   label: string,
   hooks: ToolRuntime.Hooks<R>,
+  run: Run,
 ): Host.ObserveHooks<R> | undefined => {
   const before = hooks["extension.before"]
   const after = hooks["extension.after"]
@@ -384,7 +387,9 @@ const observeHooks = <R>(
     return made
   }
   return {
-    ...(before === undefined ? {} : { before: (call: Host.ObservedCall) => before(invocation(call)) }),
+    ...(before === undefined
+      ? {}
+      : { before: (call: Host.ObservedCall) => ToolRuntime.beforeOnce(run, call.key, before)!(invocation(call)) }),
     ...(after === undefined
       ? {}
       : { after: (call: Host.ObservedCall, result: Host.CallResult) => after(invocation(call), result) }),
