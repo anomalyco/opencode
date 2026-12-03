@@ -148,36 +148,24 @@ pub fn view<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> El {
     let alternate = Bind::SubmitAlternate.chord().map_or_else(String::new, opencode_ui::keymap::base::sentence);
     let other_enter = key_words(st.question_submit.other());
     let mut rows = interface_rows(s, p);
-    rows.extend([
-        (
-            "settings-shared-side-panel",
-            setting(
-                p,
-                "settings-shared-side-panel",
-                t!("settings.general.row.sharedSidePanel.title"),
-                t!("settings.general.row.sharedSidePanel.description"),
-                switch(p, "shared-side-panel-switch", st.shared_side_panel).on_press(|s: &mut H| toggle_shared_side_panel(s)),
-            ),
-        ),
-        (
+    rows.push((
+        "settings-language",
+        setting(
+            p,
             "settings-language",
-            setting(
+            t!("settings.general.row.language.title"),
+            t!("settings.general.row.language.description"),
+            select(
+                s,
                 p,
-                "settings-language",
+                "settings-language-select",
                 t!("settings.general.row.language.title"),
-                t!("settings.general.row.language.description"),
-                select(
-                    s,
-                    p,
-                    "settings-language-select",
-                    t!("settings.general.row.language.title"),
-                    opencode_i18n::locales().iter().map(|l| (l.id().to_owned(), l.label().to_owned())).collect(),
-                    opencode_i18n::locale().id(),
-                    pick_language,
-                ),
+                opencode_i18n::locales().iter().map(|l| (l.id().to_owned(), l.label().to_owned())).collect(),
+                opencode_i18n::locale().id(),
+                pick_language,
             ),
         ),
-    ]);
+    ));
     rows.extend(start_rows(s, p));
     rows.extend([
         (
@@ -208,6 +196,17 @@ pub fn view<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> El {
                 t!("settings.general.row.followUpBehavior.title"),
                 &t!("settings.general.row.followUpBehavior.description", keybind = alternate),
                 choice(s, p, "settings-follow-up-behavior-select", t!("settings.general.row.followUpBehavior.title"), st.follow_up, pick_follow_up),
+            ),
+        ),
+        // Moved below Follow-up behavior (`packages/app/src/settings/general/general.tsx:327-337`, `opencode#67951`).
+        (
+            "settings-shared-side-panel",
+            setting(
+                p,
+                "settings-shared-side-panel",
+                t!("settings.general.row.sharedSidePanel.title"),
+                t!("settings.general.row.sharedSidePanel.description"),
+                switch(p, "shared-side-panel-switch", st.shared_side_panel).on_press(|s: &mut H| toggle_shared_side_panel(s)),
             ),
         ),
         // `QuestionSubmitKeySetting` (`settings/general/general.tsx:140-168`): each choice is
