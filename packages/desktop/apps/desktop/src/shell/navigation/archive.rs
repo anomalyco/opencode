@@ -1,0 +1,133 @@
+//! Auto-archive sweep and removal-selection helper for New navigation
+//! (`packages/app/src/shell/navigation/archive.ts`, `opencode#67795`).
+
+use std::collections::{HashMap, HashSet};
+
+use opencode_feature_settings::new_navigation::AutoArchive;
+use opencode_kit::servers::ServerKey;
+use rune::Tx;
+
+use super::groups::nav_key;
+use super::view_model::{ListView, NavSession, Row, Status, collect_input, project};
+use crate::App;
+
+const DAY_MS: i64 = 24 * 60 * 60 * 1000;
+/// `AUTO_ARCHIVE_INTERVAL` (`model.ts`): 15 minutes between periodic auto-archive sweeps.
+const AUTO_ARCHIVE_INTERVAL_S: f64 = 15.0 * 60.0;
+
+fn auto_archive_days(setting: AutoArchive) -> Option<i64> {
+    match setting {
+        AutoArchive::Never => None,
+        AutoArchive::Days7 => Some(7),
+        AutoArchive::Days30 => Some(30),
+    }
+}
+
+/// Roots inactive for longer than `auto_archive` whose entire family is idle and not pinned, open, or selected.
+pub fn auto_archive_candidates(
+    sessions: &[NavSession],
+    auto_archive: AutoArchive,
+    now_ms: i64,
+    keep: &HashSet<String>,
+) -> Vec<(ServerKey, String)> {
+    let Some(days) = auto_archive_days(auto_archive) else { return Vec::new() };
+    let cutoff = now_ms.saturating_sub(days.saturating_mul(DAY_MS));
+    let mut children: HashMap<String, Vec<usize>> = HashMap::new();
+    for (i, s) in sessions.iter().enumerate() {
+        if let Some(pid) = &s.parent_id {
+            children.entry(nav_key(&s.server, pid)).or_default().push(i);
+        }
+    }
+    let mut out = Vec::new();
+    for (idx, root) in sessions.iter().enumerate() {
+        if root.parent_id.is_some() || root.archived {
+            continue;
+        }
+        let mut stack = vec![idx];
+        let mut seen = HashSet::new();
+        let mut eligible = true;
+        while let Some(cur) = stack.pop() {
+            let s = &sessions[cur];
+            if !seen.insert(s.key.clone()) {
+                continue;
+            }
+            if s.activity >= cutoff
+                || matches!(s.status, Status::Approval | Status::Question | Status::Working)
+                || keep.contains(&s.key)
+            {
+                eligible = false;
+                break;
+            }
+            if let Some(kids) = children.get(&s.key) {
+                stack.extend(kids.iter().copied());
+            }
+        }
+        if eligible {
+            out.push((root.server.clone(), root.id.clone()));
+        }
+    }
+    out
+}
+
+/// What UID to select when `uid` leaves the list: the next row at `<= depth`, else the one before.
+pub fn next_after_removal(view: &ListView, uid: &str) -> Option<String> {
+    let idx = view.order.iter().position(|u| u == uid)?;
+    let mut depths: HashMap<&str, usize> = HashMap::new();
+    for sec in &view.sections {
+        for row in &sec.rows {
+            let d = match row { Row::Draft(_) => 0, Row::Session(s) => s.depth };
+            depths.insert(row.uid(), d);
+        }
+    }
+    let depth = depths.get(uid).copied().unwrap_or(0);
+    view.order[idx + 1..]
+        .iter()
+        .find(|u| depths.get(u.as_str()).copied().unwrap_or(0) <= depth)
+        .cloned()
+        .or_else(|| idx.checked_sub(1).and_then(|i| view.order.get(i).cloned()))
+}
+
+/// If `uid` is the currently selected row, moves selection to the next surviving row first.
+pub fn select_next_if_current(s: &mut App, uid: &str, tx: &mut Tx) {
+    if s.nav_current().as_deref() != Some(uid) {
+        return;
+    }
+    let input = collect_input(s);
+    let view = project(&input, &s.settings.new_navigation);
+    if let Some(next_uid) = next_after_removal(&view, uid) {
+        s.select_tab(&next_uid, tx);
+    }
+}
+
+/// Periodic New navigation housekeeping: resurfaces replied hidden sessions and runs auto-archive.
+pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
+    if !s.settings.new_navigation_enabled() {
+        return false;
+    }
+    let mut changed = super::hide::prune_replied(s);
+    let setting = s.settings.new_navigation.auto_archive;
+    if setting == AutoArchive::Never || !s.persists() {
+        return changed;
+    }
+    let last = super::state(s).last_auto_archive;
+    if last > 0.0 && now - last < AUTO_ARCHIVE_INTERVAL_S {
+        return changed;
+    }
+    super::state_mut(s).last_auto_archive = now;
+    let input = collect_input(s);
+    let mut keep: HashSet<String> = input.pins.iter().cloned().collect();
+    if let Some(sel) = &input.selected {
+        keep.insert(sel.clone());
+    }
+    for t in &s.tabs {
+        if !t.is_draft() {
+            keep.insert(nav_key(&t.server, &t.id));
+        }
+    }
+    let candidates = auto_archive_candidates(&input.sessions, setting, *s.now_ms, &keep);
+    for (srv, id) in candidates {
+        crate::servers::runtime::with_server(s, &srv, |s| s.archive_session(&id, tx));
+        changed = true;
+    }
+    changed
+}

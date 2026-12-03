@@ -95,12 +95,16 @@ pub struct NavSession {
     pub title: String,
     pub project_id: Option<String>,
     pub project_name: String,
+    pub branch: Option<String>,
+    pub worktree: Option<String>,
+    pub running_children: usize,
     pub status: Status,
     pub request_since: Option<i64>,
     pub run_since: Option<i64>,
     pub activity: i64,
     pub archived: bool,
     pub hidden: bool,
+    pub hidden_at: Option<i64>,
 }
 
 #[derive(Clone, Debug)]
@@ -186,6 +190,7 @@ pub struct SessionRow {
     pub pinned: bool,
     pub selected: bool,
     pub archived: bool,
+    pub hidden_until_reply: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -333,7 +338,8 @@ pub fn project(input: &ViewInput, settings: &NavigationSettings) -> ListView {
     let requests = family_requests(&input.sessions, settings.subagents);
     let parent_of = |s: &NavSession| s.parent_id.as_ref().map(|pid| nav_key(&s.server, pid));
     let needs_you = |s: &NavSession| requests.contains_key(&s.key);
-    let active = |s: &NavSession| needs_you(s) || (!s.archived && !s.hidden);
+    let is_hidden = |s: &NavSession| s.hidden || super::hide::is_hidden_until_reply(s, s.hidden_at);
+    let active = |s: &NavSession| needs_you(s) || (!s.archived && !is_hidden(s));
     let status_of = |s: &NavSession| requests.get(&s.key).map_or(s.status, |r| r.kind);
     let listed = |s: &NavSession| settings.subagents || s.parent_id.is_none();
 
@@ -404,6 +410,7 @@ pub fn project(input: &ViewInput, settings: &NavigationSettings) -> ListView {
             pinned: pin_set.contains(s.key.as_str()),
             selected: input.selected.as_deref() == Some(s.key.as_str()),
             archived: zones.get(s.key.as_str()) == Some(&Zone::Archived),
+            hidden_until_reply: !s.archived && super::hide::is_hidden_until_reply(s, s.hidden_at),
         })
     };
 
@@ -644,6 +651,15 @@ pub fn collect_input(s: &App) -> ViewInput {
             let project_id = project.map(|p| p.id.clone()).or_else(|| (!info.project.is_empty()).then(|| info.project.clone()));
             let project_name = project.map(|p| p.name.clone()).unwrap_or_else(|| opencode_kit::path::basename(&info.directory).to_owned());
             let hidden = crate::session_menu::preferences::hidden(&here, &info.id);
+            let hidden_at = crate::session_menu::preferences::hidden_at(&here, &info.id);
+            let worktree = project
+                .filter(|p| p.directory != info.directory)
+                .map(|_| opencode_kit::path::basename(&info.directory).to_owned());
+            let running_children = s
+                .sessions
+                .iter()
+                .filter(|c| c.parent.as_deref() == Some(info.id.as_str()) && s.running.contains(&c.id))
+                .count();
             NavSession {
                 key,
                 uid,
@@ -653,12 +669,16 @@ pub fn collect_input(s: &App) -> ViewInput {
                 title: info.title.clone(),
                 project_id,
                 project_name,
+                branch: None,
+                worktree,
+                running_children,
                 status: st,
                 request_since: matches!(st, Status::Approval | Status::Question).then_some(info.updated),
                 run_since: (st == Status::Working).then_some(info.updated),
                 activity: s.recent_page.time(info),
                 archived: info.archived.is_some(),
                 hidden,
+                hidden_at,
             }
         })
         .collect();

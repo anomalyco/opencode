@@ -5,6 +5,7 @@
 //! either app is in the other. Windows share the set; a deleted session's entries go.
 
 use std::cell::RefCell;
+use std::collections::BTreeMap;
 
 use opencode_kit::servers::ServerKey;
 use serde_json::{Value, json};
@@ -31,16 +32,28 @@ pub enum Kind {
 struct Prefs {
     hidden: Vec<String>,
     muted: Vec<String>,
+    /// `sessionKey -> activity_ms` for New navigation's Hide until reply (`opencode#67795`).
+    hidden_until_reply: BTreeMap<String, i64>,
 }
 
 impl Prefs {
     fn from_json(v: &Value) -> Prefs {
         let list = |k: &str| v[k].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect();
-        Prefs { hidden: list("hidden"), muted: list("muted") }
+        let hidden_until_reply = v["hiddenUntilReply"]
+            .as_object()
+            .into_iter()
+            .flatten()
+            .filter_map(|(k, val)| Some((k.clone(), val.as_i64()?)))
+            .collect();
+        Prefs { hidden: list("hidden"), muted: list("muted"), hidden_until_reply }
     }
 
     fn to_json(&self) -> Value {
-        json!({ "hidden": self.hidden, "muted": self.muted })
+        json!({
+            "hidden": self.hidden,
+            "muted": self.muted,
+            "hiddenUntilReply": self.hidden_until_reply,
+        })
     }
 
     fn apply(&mut self, kind: Kind, k: &str, on: bool) -> bool {
@@ -57,6 +70,18 @@ impl Prefs {
             list.retain(|x| x != k);
         }
         true
+    }
+
+    fn hide_until_reply(&mut self, k: &str, at: i64) -> bool {
+        if self.hidden_until_reply.get(k) == Some(&at) {
+            return false;
+        }
+        self.hidden_until_reply.insert(k.to_owned(), at);
+        true
+    }
+
+    fn show_again(&mut self, k: &str) -> bool {
+        self.hidden_until_reply.remove(k).is_some()
     }
 }
 
@@ -75,6 +100,8 @@ enum Event<'a> {
     HydrateBoot(Prefs),
     HydrateReady(Prefs),
     Set(Kind, &'a str, bool),
+    HideUntilReply(&'a str, i64),
+    ShowAgain(&'a str),
 }
 
 impl State {
@@ -118,6 +145,54 @@ impl State {
                 *self = Self::Ready { prefs, generation };
                 return out;
             }
+            (Self::Booted { mut prefs, generation }, Event::HideUntilReply(k, at)) => {
+                if prefs.hide_until_reply(k, at) {
+                    let value = prefs.to_json();
+                    *self = Self::BootedDirty { prefs, generation: generation + 1 };
+                    return Some(value);
+                }
+                *self = Self::Booted { prefs, generation };
+            }
+            (Self::BootedDirty { mut prefs, mut generation }, Event::HideUntilReply(k, at)) => {
+                let out = prefs.hide_until_reply(k, at).then(|| {
+                    generation += 1;
+                    prefs.to_json()
+                });
+                *self = Self::BootedDirty { prefs, generation };
+                return out;
+            }
+            (Self::Ready { mut prefs, mut generation }, Event::HideUntilReply(k, at)) => {
+                let out = prefs.hide_until_reply(k, at).then(|| {
+                    generation += 1;
+                    prefs.to_json()
+                });
+                *self = Self::Ready { prefs, generation };
+                return out;
+            }
+            (Self::Booted { mut prefs, generation }, Event::ShowAgain(k)) => {
+                if prefs.show_again(k) {
+                    let value = prefs.to_json();
+                    *self = Self::BootedDirty { prefs, generation: generation + 1 };
+                    return Some(value);
+                }
+                *self = Self::Booted { prefs, generation };
+            }
+            (Self::BootedDirty { mut prefs, mut generation }, Event::ShowAgain(k)) => {
+                let out = prefs.show_again(k).then(|| {
+                    generation += 1;
+                    prefs.to_json()
+                });
+                *self = Self::BootedDirty { prefs, generation };
+                return out;
+            }
+            (Self::Ready { mut prefs, mut generation }, Event::ShowAgain(k)) => {
+                let out = prefs.show_again(k).then(|| {
+                    generation += 1;
+                    prefs.to_json()
+                });
+                *self = Self::Ready { prefs, generation };
+                return out;
+            }
             (state, _) => {
                 *self = state;
             }
@@ -139,6 +214,15 @@ impl State {
                 Kind::Hidden => prefs.hidden.iter().any(|x| x == k),
                 Kind::Muted => prefs.muted.iter().any(|x| x == k),
             },
+        }
+    }
+
+    fn hidden_at(&self, k: &str) -> Option<i64> {
+        match self {
+            Self::Waiting => None,
+            Self::Booted { prefs, .. } | Self::BootedDirty { prefs, .. } | Self::Ready { prefs, .. } => {
+                prefs.hidden_until_reply.get(k).copied()
+            }
         }
     }
 }
@@ -212,8 +296,36 @@ pub fn update(host: &mut dyn SessionMenuHost, kind: Kind, server: &ServerKey, id
     }
 }
 
+/// Timestamp (ms) at which `(server, id)` was hidden until reply, if any (`opencode#67795`).
+pub fn hidden_at(server: &ServerKey, id: &str) -> Option<i64> {
+    PREFS.with_borrow(|state| state.hidden_at(&session_key(server.as_str(), id)))
+}
+
+/// Hides `(server, id)` until its next reply after `activity_ms` (`hideUntilReply`, `opencode#67795`).
+pub fn hide_until_reply(host: &mut dyn SessionMenuHost, server: &ServerKey, id: &str, activity_ms: i64) {
+    poll(host);
+    let k = session_key(server.as_str(), id);
+    if let Some(value) = PREFS.with_borrow_mut(|state| state.step(Event::HideUntilReply(&k, activity_ms))) {
+        host.storage_write_json(NAMESPACE, KEY, &value);
+        poll(host);
+        host.touch_peers();
+    }
+}
+
+/// Clears any Hide-until-reply mark on `(server, id)` (`showAgain`, `opencode#67795`).
+pub fn show_again(host: &mut dyn SessionMenuHost, server: &ServerKey, id: &str) {
+    poll(host);
+    let k = session_key(server.as_str(), id);
+    if let Some(value) = PREFS.with_borrow_mut(|state| state.step(Event::ShowAgain(&k))) {
+        host.storage_write_json(NAMESPACE, KEY, &value);
+        poll(host);
+        host.touch_peers();
+    }
+}
+
 /// A deleted session's preferences go (`forget`).
 pub fn forget(host: &mut dyn SessionMenuHost, server: &ServerKey, id: &str) {
     update(host, Kind::Hidden, server, id, false);
     update(host, Kind::Muted, server, id, false);
+    show_again(host, server, id);
 }

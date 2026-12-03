@@ -1,0 +1,45 @@
+//! Hide-until-reply tracking and automatic resurfacing on reply
+//! (`packages/app/src/shell/navigation/hide.ts`, `opencode#67795`).
+
+use super::view_model::{NavSession, Status, collect_input};
+use crate::{App, Route};
+
+/// The agent replied after `hidden_at`: a request arrived, or activity moved on and it is no longer working.
+pub fn replied_since(session: &NavSession, hidden_at: i64) -> bool {
+    session.request_since.is_some_and(|t| t > hidden_at)
+        || (session.activity > hidden_at && session.status != Status::Working)
+}
+
+pub fn is_hidden_until_reply(session: &NavSession, hidden_at: Option<i64>) -> bool {
+    hidden_at.is_some_and(|at| !replied_since(session, at))
+}
+
+/// Clears `hiddenUntilReply` for sessions that have replied and marks them unread unless selected.
+pub fn prune_replied(s: &mut App) -> bool {
+    if !s.settings.new_navigation_enabled() {
+        return false;
+    }
+    let input = collect_input(s);
+    let mut resurfaced = Vec::new();
+    for ses in &input.sessions {
+        if let Some(at) = ses.hidden_at
+            && replied_since(ses, at)
+        {
+            resurfaced.push((ses.server.clone(), ses.id.clone()));
+        }
+    }
+    if resurfaced.is_empty() {
+        return false;
+    }
+    let selected = match &*s.route {
+        Route::Session { server, id } => Some((server.clone(), id.clone())),
+        _ => None,
+    };
+    for (srv, id) in resurfaced {
+        crate::session_menu::preferences::show_again(s, &srv, &id);
+        if selected.as_ref() != Some(&(srv.clone(), id.clone())) {
+            crate::session_menu::unread::set(s, &srv, &id, true);
+        }
+    }
+    true
+}

@@ -2,8 +2,10 @@
 //! list, Customize menu, and Tabs integration (`packages/app/src/shell/navigation/*`,
 //! `opencode#67793`, `opencode#67795`).
 
+pub mod archive;
 pub mod customize;
 pub mod groups;
+pub mod hide;
 pub mod layout_editor;
 pub mod list;
 pub mod migrate;
@@ -26,6 +28,7 @@ pub struct NavState {
     pub expanded: HashMap<String, usize>,
     pub filters: view_model::Filters,
     pub layout_editor: Option<RowLayout>,
+    pub last_auto_archive: f64,
 }
 
 pub(crate) fn state(s: &App) -> &NavState {
@@ -53,5 +56,8 @@ impl Feature<App> for NewNavigationFeature {
                 })
                 .with_dismiss(|s, tx| layout_editor::close(s, tx)),
         );
+        builder.schedule(crate::tick::stage::REACT_SHELL, "new_navigation.poll", |s, now, tx| {
+            archive::poll(s, now, tx)
+        });
     }
 }
