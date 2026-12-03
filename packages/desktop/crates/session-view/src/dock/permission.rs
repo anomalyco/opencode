@@ -24,8 +24,8 @@ const CODE: TextStyle = TextStyle::new(13.0, 440.0).mono().lh(20.0).tracking(-0.
 /// The icon's column; the title and everything under it start past it and the gap.
 const ICON_W: f32 = 20.0;
 const INDENT: f32 = ICON_W + 8.0;
-/// A long list of patterns scrolls inside the dock past this height.
-const PATTERNS_MAX_H: f32 = 320.0;
+/// A long list of patterns scrolls inside the dock past this height (`message-part.css:1748`, `opencode#68043`).
+const PATTERNS_MAX_H: f32 = 240.0;
 /// The tool's arguments scroll past this (`permission-input`'s `max-height`).
 const INPUT_MAX_H: f32 = 160.0;
 
