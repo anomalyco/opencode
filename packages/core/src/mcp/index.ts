@@ -686,16 +686,20 @@ export const layer = (options?: Options) =>
         return entry.config.type === "local" ? [key(cwd), key()] : [key()]
       })
 
-      const load = Effect.fnUntraced(function* (name: ServerName, entry: ServerEntry) {
-        if (entry.config.disabled || !resilient) return
+      const readSaved = Effect.fnUntraced(function* (name: ServerName, entry: ServerEntry) {
+        if (entry.config.disabled || !resilient) return undefined
         const credential = yield* selectCredential(name, entry)
         for (const key of yield* savedKeys(entry, credential?.id)) {
           const saved = Option.getOrUndefined(McpResilience.decodeSaved(yield* kv.get(key)))
-          if (!saved) continue
-          if (advance(entry, { _tag: "Loaded", retained: { tools: saved.tools, instructions: saved.instructions } }))
-            return yield* bus.publish(McpEvent.ToolsChanged, { server: name })
-          return
+          if (saved) return { tools: saved.tools, instructions: saved.instructions }
         }
+        return undefined
+      })
+
+      const load = Effect.fnUntraced(function* (name: ServerName, entry: ServerEntry) {
+        const saved = yield* readSaved(name, entry)
+        if (saved && advance(entry, { _tag: "Loaded", retained: saved }))
+          yield* bus.publish(McpEvent.ToolsChanged, { server: name })
       })
 
       // Capture the listing and its credential identity before writing, so a later reconnect cannot save one
@@ -744,11 +748,13 @@ export const layer = (options?: Options) =>
       })
 
       // Runs under the server lock. Another account's tools never carry over, even when the new start ends in
-      // needs_auth; only a listing saved for the new credential stands in until it connects.
+      // needs_auth; swap directly to a listing saved for the new credential (or none) in one step.
       const switchCredential = Effect.fnUntraced(function* (name: ServerName, entry: ServerEntry) {
         yield* entry.connection.stop
-        if (advance(entry, { _tag: "Reset" })) yield* bus.publish(McpEvent.ToolsChanged, { server: name })
-        yield* load(name, entry)
+        const previous = McpLifecycle.retained(entry.phase)
+        const saved = yield* readSaved(name, entry)
+        advance(entry, { _tag: "Retain", retained: saved })
+        if (previous !== undefined || saved !== undefined) yield* bus.publish(McpEvent.ToolsChanged, { server: name })
         yield* entry.connection.start
       })
 
