@@ -68,7 +68,7 @@ test("mention a session by title, send its stable token, and open its own tab", 
   await view.editor.fill("Compare with @Auth")
   await expect(suggestions.locator('[data-suggestion-id^="session:"]')).toHaveCount(5)
   await view.editor.pressSequentially(" mid")
-  await suggestions.getByRole("button", { name: /Auth middleware/ }).click()
+  await suggestions.getByRole("option", { name: /Auth middleware/ }).click()
   await expect(view.editor.locator('[data-mention="session"]')).toHaveText("@Auth middleware")
   // The mention's context menu copies the ID it stands for; the rest of the editor keeps the native menu.
   await view.editor.locator('[data-mention="session"]').click({ button: "right" })
@@ -113,13 +113,14 @@ test("a bare @ lists sessions, and a multi-word title matches while file search 
   })
 
   const suggestions = page.locator('[data-component="composer-suggestions"]')
+  const list = page.getByRole("listbox", { name: "Context", exact: true })
   const files = await holdRoute(page, (url) => url.pathname === "/api/fs/find")
 
   // A bare @ offers only this project's sessions.
   await view.editor.pressSequentially("Compare with @")
-  await expect(suggestions.getByRole("button", { name: /HOME/ })).toBeVisible()
-  await expect(suggestions.getByRole("button", { name: /OPENCODE CONSOLE/ })).toBeVisible()
-  await expect(suggestions.getByRole("button", { name: /HOME elsewhere/ })).toHaveCount(0)
+  await expect(suggestions.getByRole("option", { name: /HOME/ })).toBeVisible()
+  await expect(suggestions.getByRole("option", { name: /OPENCODE CONSOLE/ })).toBeVisible()
+  await expect(suggestions.getByRole("option", { name: /HOME elsewhere/ })).toHaveCount(0)
 
   // Typed matches rank this project first, then the exact title, a title start and a later word, ahead of recency.
   await view.editor.pressSequentially("home")
@@ -136,8 +137,13 @@ test("a bare @ lists sessions, and a multi-word title matches while file search 
   await view.editor.pressSequentially("open")
   await files.arrived
   await view.editor.pressSequentially(" con")
-  await expect(suggestions.getByRole("button", { name: /HOME/ })).toHaveCount(0)
-  await expect(suggestions.locator("[data-suggestion-id][data-active]")).toContainText("OPENCODE CONSOLE")
+  await expect(suggestions.getByRole("option", { name: /HOME/ })).toHaveCount(0)
+  const active = list.getByRole("option", { selected: true })
+  await expect(active).toHaveAccessibleName("OPENCODE CONSOLE SessionMentionSearch")
+  await expect(active).toHaveAttribute("id", /.+/)
+  await expect(view.editor).toHaveAttribute("aria-controls", (await list.getAttribute("id"))!)
+  await expect(view.editor).toHaveAttribute("aria-activedescendant", (await active.getAttribute("id"))!)
+  await expect(view.editor).toBeFocused()
   await view.editor.press("Enter")
   await expect(view.editor.locator('[data-mention="session"]')).toHaveText("@OPENCODE CONSOLE")
   files.release()
@@ -151,12 +157,48 @@ test("a bare @ lists sessions, and a multi-word title matches while file search 
 
   // A space after a full title ends a typed mention, so the rest stays prose.
   await view.editor.pressSequentially("@home")
-  await expect(suggestions.getByRole("button", { name: /^HOME SessionMentionSearch$/ })).toBeVisible()
+  await expect(suggestions.getByRole("option", { name: /^HOME SessionMentionSearch$/ })).toBeVisible()
   await view.editor.pressSequentially(" now")
   await expect(suggestions).toBeHidden()
   await view.editor.press("Enter")
   await expect.poll(() => prompts.length).toBe(2)
   expect(prompts[1]?.text).toBe("@home now")
+})
+
+test("keeps file suggestions with spaces addressable when asynchronous results change", async ({ page }) => {
+  const { editor } = await openSession(page, {
+    name: "ComposerFileAccessibility",
+    findFiles: ({ query }) => (query === "plan" ? ["docs/plan notes.md"] : ["src/review notes.ts"]),
+  })
+
+  const list = page.getByRole("listbox", { name: "Context", exact: true })
+  const plan = list.getByRole("option", { name: "docs/plan notes.md", exact: true })
+  const review = list.getByRole("option", { name: "src/review notes.ts", exact: true })
+
+  await editor.fill("@plan")
+  await expect(plan).toHaveAttribute("aria-selected", "true")
+  await expect(plan).toHaveAttribute("id", /^\S+$/)
+  await expect(editor).toHaveAttribute("aria-activedescendant", (await plan.getAttribute("id"))!)
+
+  const files = await holdRoute(page, /\/api\/fs\/find\?/)
+
+  try {
+    await editor.fill("@review")
+    await files.arrived
+    await expect(editor).not.toHaveAttribute("aria-activedescendant")
+    files.release()
+    await expect(review).toHaveAttribute("aria-selected", "true")
+    await expect(plan).toHaveCount(0)
+    await expect(review).toHaveAttribute("id", /^\S+$/)
+    await expect(editor).toHaveAttribute("aria-activedescendant", (await review.getAttribute("id"))!)
+    await editor.press("Enter")
+    await expect(editor.locator('[data-mention="file"]')).toHaveText("@src/review notes.ts")
+    await expect(editor).toBeFocused()
+    await expect(editor).not.toHaveAttribute("aria-activedescendant")
+    await expect(list).toBeHidden()
+  } finally {
+    files.release()
+  }
 })
 
 test("closing the @ menu aborts its session search", async ({ page }) => {
@@ -1071,7 +1113,7 @@ test.describe("touch keyboard", () => {
     await slash.tap()
     await expect(suggestions).toBeVisible()
     // Focusing the editor programmatically leaves the caret wherever the browser puts it, so move it to the end first.
-    await expect(suggestions.getByRole("textbox", { name: "Commands", exact: true })).toBeFocused()
+    await expect(suggestions.getByRole("combobox", { name: "Commands", exact: true })).toBeFocused()
     await view.editor.focus()
     await page.keyboard.press("End")
     await page.keyboard.type(" now")
@@ -1374,6 +1416,113 @@ test("lists OpenCode's free models in the model picker however old they are", as
   await expect(models.locator('[data-option-key="opencode:new-paid"]')).toBeVisible()
   await expect(models.locator('[data-option-key="opencode:big-pickle"]')).toBeVisible()
   await expect(models.locator('[data-option-key="opencode:old-paid"]')).toHaveCount(0)
+})
+
+test("exposes inline command suggestions and their active option without moving editor focus", async ({ page }) => {
+  const { editor } = await openSession(page, {
+    name: "ComposerCommandAccessibility",
+    commands: [
+      { name: "init", description: "Initialize project" },
+      { name: "review", description: "Review changes" },
+    ],
+  })
+
+  const list = page.getByRole("listbox", { name: "Commands", exact: true })
+  const init = list.getByRole("option", { name: "/init Initialize project", exact: true })
+  const review = list.getByRole("option", { name: "/review Review changes", exact: true })
+
+  await editor.fill("/")
+  await expect(init).toHaveAttribute("aria-selected", "true")
+  await expect(editor).toHaveRole("textbox")
+  await expect(editor).toHaveAttribute("aria-multiline", "true")
+  await expect(editor).toHaveAttribute("aria-autocomplete", "list")
+  await expect(editor).toHaveAttribute("aria-haspopup", "listbox")
+  await expect(list).toHaveAttribute("id", /.+/)
+  await expect(init).toHaveAttribute("id", /.+/)
+  await expect(editor).toHaveAttribute("aria-controls", (await list.getAttribute("id"))!)
+  await expect(editor).toHaveAttribute("aria-activedescendant", (await init.getAttribute("id"))!)
+  await expect(init).toHaveAttribute("tabindex", "-1")
+  await editor.press("ArrowDown")
+  await expect(review).toHaveAttribute("aria-selected", "true")
+  await expect(init).toHaveAttribute("aria-selected", "false")
+  await expect(editor).toHaveAttribute("aria-activedescendant", (await review.getAttribute("id"))!)
+  await expect(editor).toBeFocused()
+
+  await editor.fill("/rev")
+  await expect(review).toHaveAttribute("aria-selected", "true")
+  await expect(init).toHaveCount(0)
+  await expect(editor).toHaveAttribute("aria-activedescendant", (await review.getAttribute("id"))!)
+  await editor.fill("/no-such-command")
+  await expect(list.getByRole("option")).toHaveCount(0)
+  await expect(editor).not.toHaveAttribute("aria-activedescendant")
+
+  await editor.fill("/review")
+  await expect(review).toHaveAttribute("aria-selected", "true")
+  await editor.press("Tab")
+  await expect(list).toBeHidden()
+  await expect(editor).toHaveText("/review ")
+  await expect(editor).toBeFocused()
+  await expect(editor).not.toHaveAttribute("aria-controls")
+  await expect(editor).not.toHaveAttribute("aria-activedescendant")
+
+  await editor.fill("/rev")
+  await expect(review).toHaveAttribute("aria-selected", "true")
+  await editor.press("Escape")
+  await expect(list).toBeHidden()
+  await expect(editor).toHaveText("/rev")
+  await expect(editor).toBeFocused()
+  await expect(editor).not.toHaveAttribute("aria-activedescendant")
+})
+
+test("connects command menu search to its active option and preserves the draft on completion or dismissal", async ({
+  page,
+}) => {
+  const { editor } = await openSession(page, {
+    name: "ComposerCommandSearchAccessibility",
+    commands: [
+      { name: "init", description: "Initialize project" },
+      { name: "review", description: "Review changes" },
+    ],
+  })
+
+  const composer = page.locator('[data-component="composer"]')
+  const search = page.getByRole("combobox", { name: "Commands", exact: true })
+  const list = page.getByRole("listbox", { name: "Commands", exact: true })
+  const init = list.getByRole("option", { name: "/init Initialize project", exact: true })
+  const review = list.getByRole("option", { name: "/review Review changes", exact: true })
+
+  await editor.fill("keep me")
+  await composer.getByRole("button", { name: "Add images and files" }).click()
+  await page.getByRole("menuitem", { name: "Commands /", exact: true }).click()
+  await expect(search).toBeFocused()
+  await expect(search).toHaveAttribute("aria-expanded", "true")
+  await expect(search).toHaveAttribute("aria-autocomplete", "list")
+  await expect(init).toHaveAttribute("aria-selected", "true")
+  await expect(search).toHaveAttribute("aria-controls", (await list.getAttribute("id"))!)
+  await expect(search).toHaveAttribute("aria-activedescendant", (await init.getAttribute("id"))!)
+  await expect(editor).not.toHaveAttribute("aria-controls")
+  await expect(editor).not.toHaveAttribute("aria-activedescendant")
+  await search.press("ArrowDown")
+  await expect(review).toHaveAttribute("aria-selected", "true")
+  await expect(search).toHaveAttribute("aria-activedescendant", (await review.getAttribute("id"))!)
+  await search.fill("no-such-command")
+  await expect(list.getByRole("option")).toHaveCount(0)
+  await expect(search).not.toHaveAttribute("aria-activedescendant")
+  await search.fill("review")
+  await expect(review).toHaveAttribute("aria-selected", "true")
+  await expect(search).toHaveAttribute("aria-activedescendant", (await review.getAttribute("id"))!)
+  await search.press("Enter")
+  await expect(list).toBeHidden()
+  await expect(editor).toHaveText("/review keep me")
+  await expect(editor).toBeFocused()
+
+  await composer.getByRole("button", { name: "Add images and files" }).click()
+  await page.getByRole("menuitem", { name: "Commands /", exact: true }).click()
+  await expect(search).toBeFocused()
+  await search.press("Escape")
+  await expect(list).toBeHidden()
+  await expect(editor).toHaveText("/review keep me")
+  await expect(editor).toBeFocused()
 })
 
 test("lists slash commands in their built-in order", async ({ page }) => {
