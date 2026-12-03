@@ -293,7 +293,7 @@ describe("agent()", () => {
       const requests = yield* h.llm.requests()
       const parent = requests.find((request) => request.model.id === "build")!
       const child = requests.find((request) => request.model.id === "reviewer")!
-      expect(JSON.stringify(parent.system)).toContain("## agent() and llm() in Code Mode")
+      expect(JSON.stringify(parent.system)).toContain("await agent(")
       expect(JSON.stringify(child.system)).toContain("## llm() in Code Mode")
       expect(JSON.stringify(child.system)).not.toContain("await agent(")
     }),
