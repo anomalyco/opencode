@@ -1,8 +1,8 @@
 {
   "version": "7",
   "dialect": "sqlite",
-  "id": "5a81eade-f8b4-4702-8730-c0b0dc7196c7",
-  "prevIds": ["d5c53a68-3b66-446e-a262-948aaaca20c5"],
+  "id": "3796b71a-48da-4dc5-8567-7bf621aba2a0",
+  "prevIds": ["5a81eade-f8b4-4702-8730-c0b0dc7196c7"],
   "ddl": [
     {
       "name": "account_state",
@@ -78,6 +78,10 @@
     },
     {
       "name": "instruction_state",
+      "entityType": "tables"
+    },
+    {
+      "name": "session_image_budget",
       "entityType": "tables"
     },
     {
@@ -1500,6 +1504,46 @@
     },
     {
       "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "name": "session_id",
+      "entityType": "columns",
+      "table": "session_image_budget"
+    },
+    {
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "name": "epoch",
+      "entityType": "columns",
+      "table": "session_image_budget"
+    },
+    {
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "name": "message_id",
+      "entityType": "columns",
+      "table": "session_image_budget"
+    },
+    {
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "name": "image",
+      "entityType": "columns",
+      "table": "session_image_budget"
+    },
+    {
+      "type": "text",
       "notNull": false,
       "autoincrement": false,
       "default": null,
@@ -2323,6 +2367,17 @@
       "onUpdate": "NO ACTION",
       "onDelete": "CASCADE",
       "nameExplicit": false,
+      "name": "fk_session_image_budget_session_id_session_v2_id_fk",
+      "entityType": "fks",
+      "table": "session_image_budget"
+    },
+    {
+      "columns": ["session_id"],
+      "tableTo": "session_v2",
+      "columnsTo": ["id"],
+      "onUpdate": "NO ACTION",
+      "onDelete": "CASCADE",
+      "nameExplicit": false,
       "name": "fk_session_inbox_session_id_session_v2_id_fk",
       "entityType": "fks",
       "table": "session_inbox"
@@ -2409,6 +2464,13 @@
       "name": "instruction_entry_pk",
       "entityType": "pks",
       "table": "instruction_entry"
+    },
+    {
+      "columns": ["session_id", "epoch", "message_id", "image"],
+      "nameExplicit": false,
+      "name": "session_image_budget_pk",
+      "entityType": "pks",
+      "table": "session_image_budget"
     },
     {
       "columns": ["message_id", "ordinal"],

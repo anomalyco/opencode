@@ -6,14 +6,19 @@ import { Money } from "@opencode/schema/money"
 import { Session } from "@opencode/schema/session"
 import type { SessionRequestKind } from "@opencode/plugin/effect/session"
 import { Location } from "@opencode/core/location"
+import { Database } from "@opencode/core/database/database"
 import { PluginHooks } from "@opencode/core/plugin/hooks"
 import { Project } from "@opencode/core/project"
+import { ProjectTable } from "@opencode/core/project/sql"
 import { AbsolutePath } from "@opencode/core/schema"
 import { SessionModelRequest } from "@opencode/core/session/model-request"
 import { SessionModelTransport } from "@opencode/core/session/model-transport"
+import { SessionMessage } from "@opencode/core/session/message"
+import { SessionImageBudgetTable, SessionTable } from "@opencode/core/session/sql"
 import { SessionRunnerModel } from "@opencode/core/session/runner/model"
 import { DateTime, Effect, Stream } from "effect"
 import { HttpClientRequest, HttpClientResponse } from "effect/http"
+import { eq } from "drizzle-orm"
 import { testEffect } from "./lib/effect"
 import { PluginTestLayer } from "./plugin/fixture"
 
@@ -40,7 +45,117 @@ const transport = SessionModelTransport.Service.of({
   closeAll: Effect.void,
 })
 
+const transcript = (messages: Array<SessionMessage.Info>) =>
+  SessionModelRequest.baseTranscript({
+    agent: Agent.Info.make(Agent.Info.default(Agent.ID.make("build"))),
+    model,
+    tools: { definitions: [], execute: () => Effect.die("unused tool execution") },
+    initial: [],
+    messages,
+  })
+
 describe("SessionModelRequest HTTP hooks", () => {
+  it.effect("retains the image cut across request service instances after undo", () =>
+    Effect.gen(function* () {
+      const db = (yield* Database.Service).db
+      yield* db
+        .insert(ProjectTable)
+        .values({ id: Project.ID.global, worktree: AbsolutePath.make("/project"), sandboxes: [] })
+        .onConflictDoNothing()
+        .run()
+      yield* db
+        .insert(SessionTable)
+        .values({
+          id: session.id,
+          project_id: session.projectID,
+          slug: "image-budget",
+          directory: "/project",
+          version: "test",
+        })
+        .run()
+      const stored = Array.from({ length: 9 }, (_, i) =>
+        SessionMessage.User.make({
+          id: SessionMessage.ID.make(`msg_image_${i}`),
+          type: "user",
+          text: "",
+          time: { created: DateTime.makeUnsafe(i) },
+          files: [
+            {
+              source: { type: "inline" },
+              data: "a".repeat(3 * 1024 * 1024),
+              mime: i < 4 ? "image/gif" : "image/png",
+              name: `${i}`,
+            },
+          ],
+        }),
+      )
+      const base = transcript(stored)
+      const images = base.messages
+      const input = {
+        session,
+        agent: Agent.ID.make("build"),
+        model: { ...model, capabilities: { ...model.capabilities, input: ["text", "image"] } },
+        system: [],
+        messages: images,
+        imageBudget: base.imageBudget,
+      }
+      const requests = yield* SessionModelRequest.Service.pipe(Effect.provide(SessionModelRequest.layer))
+      const first = yield* requests.primary(input)
+      expect(first.request.messages.filter((message) => message.content[0]?.type === "text")).toHaveLength(4)
+      expect(
+        yield* db
+          .select()
+          .from(SessionImageBudgetTable)
+          .where(eq(SessionImageBudgetTable.session_id, session.id))
+          .all(),
+      ).toHaveLength(4)
+
+      const reloaded = yield* SessionModelRequest.Service.pipe(Effect.provide(SessionModelRequest.layer))
+      const afterUndo = yield* reloaded.primary({ ...input, messages: images.slice(0, 6) })
+      expect(afterUndo.request.messages.slice(0, 4)).toEqual(first.request.messages.slice(0, 4))
+      expect(afterUndo.request.messages.slice(4).every((message) => message.content[0]?.type === "media")).toBe(true)
+
+      const shorter = transcript([stored[0]!, { ...stored[0]!, id: SessionMessage.ID.make("msg_reattached") }])
+      const shortened = yield* reloaded.primary({
+        ...input,
+        messages: shorter.messages,
+        imageBudget: shorter.imageBudget,
+      })
+      expect(shortened.request.messages[0]?.content[0]?.type).toBe("text")
+      expect(shortened.request.messages[1]?.content[0]?.type).toBe("media")
+
+      const hooks = yield* PluginHooks.Service
+      const unregister = yield* hooks.register("session", "context", (event) =>
+        Effect.sync(() => {
+          event.messages = event.messages.slice(4)
+        }),
+      )
+      const hooked = yield* reloaded.primary(input)
+      expect(hooked.request.messages.every((message) => message.content[0]?.type === "media")).toBe(true)
+      yield* unregister.dispose
+      const filtered = yield* reloaded.primary({
+        ...input,
+        model: SessionRunnerModel.resolved(OpenAIChat.route.model({ id: "vision", provider: "xai" }), {
+          capabilities: input.model.capabilities,
+          cost: [],
+          limit: model.limit,
+        }),
+      })
+      expect(filtered.request.messages).toEqual(first.request.messages)
+      const isolated = yield* reloaded.generate({ ...input, messages: images.slice(0, 3), imageBudget: undefined })
+      expect(isolated.request.messages.every((message) => message.content[0]?.type === "media")).toBe(true)
+
+      const compacted = yield* reloaded.primary({
+        ...input,
+        messages: images.slice(0, 6),
+        imageBudget: { ...base.imageBudget, epoch: "msg_budget_compaction" },
+      })
+      expect(compacted.request.messages.every((message) => message.content[0]?.type === "media")).toBe(true)
+      const fallback = yield* reloaded.primary({ ...input, messages: images.slice(0, 6) })
+      expect(fallback.request.messages).toEqual(afterUndo.request.messages)
+    }).pipe(Effect.provideService(SessionModelTransport.Service, transport)),
+  )
+
   it.effect("passes declared freeform formats through for the AI package to match against the model", () =>
     Effect.gen(function* () {
       const inputSchema = { type: "object", properties: { value: { type: "string" } }, required: ["value"] }

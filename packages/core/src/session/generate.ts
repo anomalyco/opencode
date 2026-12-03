@@ -108,6 +108,7 @@ export const generate = Effect.fn("SessionGenerate.generate")(function* (input: 
             model,
             tools: input.output === undefined ? selection.tools : outputTools(input.output),
             system: [...transcript.system, ...(input.system === undefined ? [] : [SystemPart.make(input.system)])],
+            imageBudget: transcript.imageBudget,
             messages: [
               ...transcript.messages,
               ...(history.instructionUpdate ? [Message.system(history.instructionUpdate)] : []),
