@@ -11,9 +11,8 @@ import { ConfigCommandPlugin } from "@opencode/core/config/plugin/command"
 import { ConfigPolicyPlugin } from "@opencode/core/config/plugin/policy"
 import { ConfigProviderPlugin } from "@opencode/core/config/plugin/provider"
 import { ConfigReferencePlugin } from "@opencode/core/config/plugin/reference"
-import { ConfigCompatibilityPlugin } from "@opencode/core/config/plugin/compatibility"
 import { ConfigSkillPlugin } from "@opencode/core/config/plugin/skill"
-import { ConfigWebSearchPlugin } from "@opencode/core/config/plugin/websearch"
+import { ConfigObservers } from "@opencode/core/config/plugin/observers"
 import { Bus } from "@opencode/core/bus"
 import { Integration } from "@opencode/core/integration"
 import { Plugin } from "@opencode/core/plugin"
@@ -74,7 +73,7 @@ describe("config plugin reloads", () => {
               const plugins = yield* Plugin.Service
               const skills = yield* Skill.Service
               const host = yield* PluginHost.make(plugins, "test")
-              yield* ConfigCompatibilityPlugin.Plugin.effect(host)
+              yield* ConfigSkillPlugin.CompatibilityPlugin.effect(host)
               expect(yield* skills.list()).toEqual([])
 
               // Finish startup by observing an ordinary config reload before creating the root.
@@ -396,7 +395,7 @@ describe("config plugin reloads", () => {
           yield* ConfigSkillPlugin.Plugin.effect(host)
           yield* ConfigPolicyPlugin.Plugin.effect(host)
           yield* ConfigReferencePlugin.Plugin.effect(host)
-          yield* ConfigWebSearchPlugin.Plugin.effect(host)
+          yield* ConfigObservers.websearch.effect(host)
           yield* ConfigProviderPlugin.Plugin.effect(host)
         }),
       )

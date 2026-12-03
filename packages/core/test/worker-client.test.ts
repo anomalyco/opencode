@@ -135,6 +135,13 @@ describe("EnvironmentDriver.lazy", () => {
       })
       const fileErr = yield* Environment.makeFiles(failing).stat("/x").pipe(Effect.flip)
       expect(fileErr._tag).toBe("Environment.Failed")
+      expect(fileErr._tag === "Environment.Failed" && fileErr.transient).toBeUndefined()
+      const closedDriver = EnvironmentDriver.lazy(Effect.fail(new Link.Closed()), {
+        module: "TestDriver",
+        spawnDescription: "closed",
+      })
+      const closedErr = yield* Environment.makeFiles(closedDriver).stat("/x").pipe(Effect.flip)
+      expect(closedErr._tag === "Environment.Failed" && closedErr.transient).toBe(true)
       const spawnErr = yield* failing.spawner.spawn(ChildProcess.make("echo", ["hi"])).pipe(Effect.flip)
       expect(spawnErr._tag).toBe("PlatformError")
       expect(spawnErr.message).toContain("failed to connect")
@@ -246,6 +253,19 @@ describe("WorkerClient.dial", () => {
       yield* run.exit(0)
       expect(yield* Stream.mkString(Stream.decodeText(proc.all))).toBe("from pull\n")
       expect(yield* proc.exitCode).toBe(ChildProcessSpawner.ExitCode(0))
+
+      const fileProc = yield* env.spawnToFile!({
+        command: "/bin/echo",
+        args: ["to file"],
+        cwd: "/project",
+        env: {},
+        outputFile: "/project/cmd.out",
+      }).pipe(Scope.provide(driverScope))
+      expect(fileProc).toBeDefined()
+      yield* worker.runs[1]!.print("to file\n")
+      yield* worker.runs[1]!.exit(0)
+      expect(yield* fileProc!.exit).toEqual({ code: 0, bytes: 8, lines: 1 })
+      expect(utf8.decode((yield* env.files.read("/project/cmd.out")).bytes)).toBe("to file\n")
 
       yield* Scope.close(driverScope, Exit.void)
       expect((yield* env.files.stat("/project/app.ts").pipe(Effect.flip))._tag).toBe("Environment.Failed")
@@ -541,6 +561,16 @@ describe("WorkerClient.fromWebSocket", () => {
       expect(over.a.lastCloseCode).toBe(4008)
       expect(over.a.listenerCount()).toBe(0)
 
+      // Frames shorter than Noise's 16-byte tag (including 0-byte frames) close with 4008 and cannot grow the queue.
+      for (const length of [0, 15]) {
+        const under = makeMockWebSocketPair(1)
+        const underCarrier = yield* WorkerClient.fromWebSocket(under.a)
+        under.a.deliverRaw(new Uint8Array(length))
+        expect(yield* underCarrier.receive.pipe(Effect.flip)).toEqual(new Link.Closed())
+        expect(under.a.lastCloseCode).toBe(4008)
+        expect(under.a.listenerCount()).toBe(0)
+      }
+
       // Closing while still CONNECTING fails with Link.Closed and immediately detaches listeners.
       const dying = makeMockWebSocketPair(0)
       const dyingFiber = yield* Effect.forkChild(WorkerClient.fromWebSocket(dying.a), { startImmediately: true })
@@ -555,6 +585,55 @@ describe("WorkerClient.fromWebSocket", () => {
       expect(stalled.a.readyState).toBe(3)
       expect(stalled.a.lastCloseCode).toBe(1000)
       expect(stalled.a.listenerCount()).toBe(0)
+    }),
+  )
+
+  it.effect("handles throwing socket.send and socket.close without defecting", () =>
+    Effect.gen(function* () {
+      const sendThrows = makeMockWebSocketPair(1)
+      const calls = { close: 0 }
+      const brokenSocket: WorkerClient.WebSocketLike = {
+        get readyState() {
+          return sendThrows.a.readyState
+        },
+        send() {
+          throw new Error("socket already reset")
+        },
+        close(code) {
+          calls.close += 1
+          sendThrows.a.close(code)
+          throw new Error("close also threw")
+        },
+        addEventListener: sendThrows.a.addEventListener,
+        removeEventListener: sendThrows.a.removeEventListener,
+      }
+
+      const innerScope = yield* Scope.fork(yield* Effect.scope)
+      const carrier = yield* WorkerClient.fromWebSocket(brokenSocket).pipe(Scope.provide(innerScope))
+      yield* carrier.send(new Uint8Array(32))
+      expect(sendThrows.a.lastCloseCode).toBe(1000)
+      expect(sendThrows.a.listenerCount()).toBe(0)
+      expect(yield* carrier.receive.pipe(Effect.flip)).toEqual(new Link.Closed())
+      yield* Scope.close(innerScope, Exit.void)
+      expect(calls.close).toBe(1)
+
+      // Throwing close during scope teardown on an open socket is also swallowed cleanly.
+      const closeThrows = makeMockWebSocketPair(1)
+      const closeOnlyBroken: WorkerClient.WebSocketLike = {
+        get readyState() {
+          return closeThrows.a.readyState
+        },
+        send: closeThrows.a.send,
+        close() {
+          throw new Error("close failed on teardown")
+        },
+        addEventListener: closeThrows.a.addEventListener,
+        removeEventListener: closeThrows.a.removeEventListener,
+      }
+      const teardownScope = yield* Scope.fork(yield* Effect.scope)
+      yield* WorkerClient.fromWebSocket(closeOnlyBroken).pipe(Scope.provide(teardownScope))
+      yield* Scope.close(teardownScope, Exit.void)
+      expect(closeThrows.a.listenerCount()).toBe(0)
     }),
   )
 })

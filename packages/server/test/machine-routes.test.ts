@@ -1,5 +1,12 @@
 import { expect } from "bun:test"
-import { isConflictError, isForbiddenError, isInvalidRequestError, OpenCode } from "@opencode/client"
+import {
+  isConflictError,
+  isForbiddenError,
+  isInvalidRequestError,
+  isMachineNotFoundError,
+  isServiceUnavailableError,
+  OpenCode,
+} from "@opencode/client"
 import { Identity } from "@opencode/core/machine/identity"
 import { Machine } from "@opencode/core/machine/index"
 import { Iroh } from "@opencode/core/machine/iroh"
@@ -7,7 +14,7 @@ import loadBinding from "@opencode/core/machine/iroh-binding"
 import { Join } from "@opencode/core/machine/join"
 import { Link } from "@opencode/core/machine/link"
 import { MACHINE_LINK_PATH } from "@opencode/protocol/groups/machine"
-import { Cause, Effect, Option, Queue } from "effect"
+import { Cause, Effect, Option, Queue, Stream } from "effect"
 import { HttpServer } from "effect/http"
 import { randomBytes } from "node:crypto"
 import { tmpdirScoped } from "../../core/test/fixture/tmpdir"
@@ -60,6 +67,7 @@ const dial = Effect.fnUntraced(function* (url: URL) {
   return {
     receive: Queue.take(messages).pipe(Effect.mapError(() => new Link.Closed())),
     send: (message: Uint8Array) => Effect.sync(() => socket.send(new Uint8Array(message))),
+    close: () => socket.close(),
   }
 })
 
@@ -81,9 +89,14 @@ it.live("adds, invites, lists, protects paired machines, and removes machines", 
           body: JSON.stringify({ name: "gpu", reach }),
         }),
         fetch(`${server.base}/api/experimental/machine/gpu`, { method: "DELETE" }),
+        fetch(`${server.base}/api/experimental/machine/gpu/update`, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({}),
+        }),
       ]),
     )
-    expect(responses.map((response) => response.status)).toEqual([401, 401, 401])
+    expect(responses.map((response) => response.status)).toEqual([401, 401, 401, 401])
 
     expect(yield* Effect.promise(() => server.api.experimental.machine.list())).toEqual([])
 
@@ -97,6 +110,16 @@ it.live("adds, invites, lists, protects paired machines, and removes machines", 
     expect(isInvalidRequestError(invalid)).toBe(true)
     expect(invalid).toMatchObject({ _tag: "InvalidRequestError", kind: "invalid_name", field: "name" })
 
+    // Oversized reach URLs exceeding Join.MAX_LENGTH (4096) return 400 InvalidRequestError without creating a machine.
+    const tooLong = yield* Effect.promise(() =>
+      server.api.experimental.machine
+        .add({ name: "gpu", reach: [{ type: "url", url: "wss://example.com/" + "a".repeat(4_000) }] })
+        .catch((error) => error),
+    )
+    expect(isInvalidRequestError(tooLong)).toBe(true)
+    expect(tooLong).toMatchObject({ kind: "join_too_long", field: "reach" })
+    expect(yield* Effect.promise(() => server.api.experimental.machine.list())).toEqual([])
+
     // Adding creates the machine and returns a join string whose expiry and reach match Join.decode.
     const first = yield* Effect.promise(() => server.api.experimental.machine.add({ name: "gpu", reach }))
     const decoded = Option.getOrThrow(Join.decode(first.join))
@@ -106,7 +129,7 @@ it.live("adds, invites, lists, protects paired machines, and removes machines", 
     expect(decoded.reach).toEqual([{ type: "iroh" }, ...reach])
     expect(first.reach).toEqual(decoded.reach)
     expect(yield* Effect.promise(() => server.api.experimental.machine.list())).toEqual([
-      { id: "gpu", online: false, paired: false },
+      { id: "gpu", status: { type: "unpaired" } },
     ])
 
     // Adding an unpaired machine again issues a fresh join string.
@@ -135,8 +158,9 @@ it.live("adds, invites, lists, protects paired machines, and removes machines", 
         yield* Effect.gen(function* () {
           while (true) {
             const listed = yield* Effect.promise(() => server.api.experimental.machine.list())
-            if (listed[0].online) {
-              expect(listed[0].connection).toEqual({ kind: "websocket" })
+            const status = listed[0].status
+            if (status.type === "online") {
+              expect(status.connection).toEqual({ type: "websocket" })
               return
             }
             yield* Effect.sleep("10 millis")
@@ -176,6 +200,163 @@ it.live("adds, invites, lists, protects paired machines, and removes machines", 
   }),
 )
 
+it.live("updates a connected machine's worker and maps each failure to a declared error", () =>
+  Effect.gen(function* () {
+    const server = yield* start(true)
+    const reach = [{ type: "url" as const, url: server.link.href }]
+    const invite = Option.getOrThrow(
+      Join.decode((yield* Effect.promise(() => server.api.experimental.machine.add({ name: "gpu", reach }))).join),
+    )
+    const legacyInvite = Option.getOrThrow(
+      Join.decode((yield* Effect.promise(() => server.api.experimental.machine.add({ name: "legacy", reach }))).join),
+    )
+    // Added and never joined, so it has no connection to send an update on.
+    yield* Effect.promise(() => server.api.experimental.machine.add({ name: "laptop", reach }))
+    const failure = (input: { name: string; version?: string }) =>
+      Effect.promise(() =>
+        server.api.experimental.machine.update(input).then(
+          () => undefined,
+          (error) => error,
+        ),
+      )
+
+    yield* Effect.scoped(
+      Effect.gen(function* () {
+        const socket = yield* dial(server.link)
+        const linked = yield* Link.connect(socket, {
+          home: invite.home,
+          identity: Identity.fromSeed(randomBytes(32)),
+          secret: invite.secret,
+        })
+        linked.send({
+          type: "hello",
+          protocol: 3,
+          os: "linux",
+          arch: "x64",
+          home: "/home/worker",
+          instance: Machine.Instance.make(crypto.randomUUID()),
+          processes: [],
+          version: "0.2.0",
+        })
+        const legacySocket = yield* dial(server.link)
+        const legacyLinked = yield* Link.connect(legacySocket, {
+          home: legacyInvite.home,
+          identity: Identity.fromSeed(randomBytes(32)),
+          secret: legacyInvite.secret,
+        })
+        legacyLinked.send({
+          type: "hello",
+          protocol: 3,
+          os: "linux",
+          arch: "x64",
+          home: "/home/worker",
+          instance: Machine.Instance.make(crypto.randomUUID()),
+          processes: [],
+        })
+        // A worker on 0.2.0 that has no 9.9.9 to update to, and whose link drops when asked for 6.6.6.
+        yield* linked.messages.pipe(
+          Stream.runForEach((message) =>
+            Effect.sync(() => {
+              if (message.type !== "update") return
+              if (message.version === "6.6.6") return socket.close()
+              if (message.version === "9.9.9")
+                return linked.send({
+                  type: "update",
+                  ...(message.req === undefined ? {} : { req: message.req }),
+                  ok: false,
+                  reason: "not-found",
+                  message: "no release 9.9.9",
+                })
+              linked.send({
+                type: "update",
+                ...(message.req === undefined ? {} : { req: message.req }),
+                ok: true,
+                state: message.version === "0.2.0" ? "up-to-date" : "downloading",
+                runningProcesses: 1,
+                activeForwards: 0,
+              })
+            }),
+          ),
+          Effect.forkScoped,
+        )
+        // Polls the list over HTTP until both workers' hellos have been served, yielding between rounds so the
+        // in-process link handshakes get the event loop.
+        const listed = yield* Effect.gen(function* () {
+          while (true) {
+            const machines = yield* Effect.promise(() => server.api.experimental.machine.list())
+            if (machines.filter((machine) => machine.status.type === "online").length === 2) return machines
+            yield* Effect.sleep("10 millis")
+          }
+        }).pipe(Effect.timeout("3 seconds"))
+        expect(listed.find((machine) => machine.id === "gpu")?.status).toEqual({
+          type: "online",
+          os: "linux",
+          arch: "x64",
+          version: "0.2.0",
+          connection: { type: "websocket" },
+        })
+
+        expect(
+          yield* Effect.promise(() => server.api.experimental.machine.update({ name: "gpu", version: "0.3.0" })),
+        ).toEqual({ machine: "gpu", version: "0.3.0", state: "downloading", runningProcesses: 1, activeForwards: 0 })
+        expect(
+          yield* Effect.promise(() => server.api.experimental.machine.update({ name: "gpu", mode: "force" })),
+        ).toEqual({
+          machine: "gpu",
+          version: Machine.WORKER_VERSION,
+          state: "up-to-date",
+        })
+        expect(
+          yield* Effect.promise(() =>
+            server.api.experimental.machine.update({ name: "gpu", version: Machine.WORKER_VERSION, mode: "force" }),
+          ),
+        ).toEqual({
+          machine: "gpu",
+          version: Machine.WORKER_VERSION,
+          state: "up-to-date",
+          runningProcesses: 1,
+          activeForwards: 0,
+        })
+
+        const refused = yield* failure({ name: "gpu", version: "9.9.9" })
+        expect(isConflictError(refused)).toBe(true)
+        expect(refused).toMatchObject({ resource: "gpu", message: "gpu's worker did not update: no release 9.9.9" })
+
+        // A pre-0.2.0 worker (no hello.version) fails with 409 ConflictError without dropping its link.
+        const unsupported = yield* failure({ name: "legacy" })
+        expect(isConflictError(unsupported)).toBe(true)
+        expect(unsupported.message).toContain("worker predates remote updates")
+        expect(
+          (yield* Effect.promise(() => server.api.experimental.machine.list())).find(
+            (machine) => machine.id === "legacy",
+          )?.status.type,
+        ).toBe("online")
+
+        const invalid = yield* failure({ name: "gpu", version: "latest" })
+        expect(isInvalidRequestError(invalid)).toBe(true)
+        expect(invalid).toMatchObject({ kind: "invalid_version", field: "version" })
+
+        // The link drops after the worker receives the request and before it replies.
+        const lost = yield* failure({ name: "gpu", version: "6.6.6" })
+        expect(isServiceUnavailableError(lost)).toBe(true)
+        expect(lost).toMatchObject({
+          service: "gpu",
+          message: "Lost connection to gpu; the update may or may not have started.",
+        })
+      }),
+    )
+
+    const offline = yield* failure({ name: "laptop", version: "0.3.0" })
+    expect(isServiceUnavailableError(offline)).toBe(true)
+    expect(offline).toMatchObject({ service: "laptop" })
+    expect(offline.message).toContain("laptop is offline")
+
+    const missing = yield* failure({ name: "unknown" })
+    expect(isMachineNotFoundError(missing)).toBe(true)
+    expect(missing).toMatchObject({ machine: "unknown" })
+  }),
+)
+
 it.live("rejects every machine management route with 403 ForbiddenError while machines are off", () =>
   Effect.gen(function* () {
     const server = yield* start(false)
@@ -185,6 +366,7 @@ it.live("rejects every machine management route with 403 ForbiddenError while ma
           server.api.experimental.machine.list(),
           server.api.experimental.machine.add({ name: "gpu", reach: [] }),
           server.api.experimental.machine.remove({ name: "gpu" }),
+          server.api.experimental.machine.update({ name: "gpu" }),
         ].map((call) =>
           call.then(
             () => undefined,
@@ -193,6 +375,6 @@ it.live("rejects every machine management route with 403 ForbiddenError while ma
         ),
       ),
     )
-    expect(results.map(isForbiddenError)).toEqual([true, true, true])
+    expect(results.map(isForbiddenError)).toEqual([true, true, true, true])
   }),
 )

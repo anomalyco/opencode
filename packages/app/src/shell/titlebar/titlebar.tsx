@@ -25,12 +25,19 @@ import { SidebarInbox } from "@/shell/titlebar/inbox"
 import { SidebarCustomized, type SidebarStripGrouping } from "@/shell/titlebar/sidebar-customized"
 import { RecentSessions } from "@/shell/titlebar/recent-sessions"
 import { createNavigationSwitch } from "@/shell/tabs/navigation-switch"
-import { useAutomationSource } from "@/automations/source"
+import { createNavigationGroups } from "@/shell/navigation/groups"
+import {
+  createNavigationGroupsPrune,
+  createNavigationWindow,
+  NavigationAnnouncer,
+  NavigationSessions,
+} from "@/shell/navigation/sidebar"
+import { NavigationTabs } from "@/shell/navigation/tabs"
 import { makeEventListener } from "@solid-primitives/event-listener"
 import { createMediaQuery } from "@solid-primitives/media"
 import { readSessionTabsRemovedDetail, SESSION_TABS_REMOVED_EVENT } from "@/shell/titlebar/session-events"
 import { useGlobal } from "@/runtime/server/runtime"
-import { ServerConnection } from "@/runtime/server/registry"
+import { ServerConnection, useServers } from "@/runtime/server/registry"
 import { tabKey, useTabs, type Tab } from "@/shell/tabs/tabs"
 import type { ComposerState } from "@/composer/persistence"
 import "./titlebar.css"
@@ -88,7 +95,6 @@ function SidebarAction(props: {
   icon: string
   label: string
   keybind: string[]
-  count?: number
   pressed?: boolean
   current?: boolean
   onClick: () => void
@@ -107,14 +113,6 @@ function SidebarAction(props: {
     >
       <Icon name={props.icon} class="shrink-0" />
       <span class="min-w-0 truncate">{props.label}</span>
-      <Show when={props.count}>
-        <span
-          class="ms-auto text-[12px] tabular-nums"
-          classList={{ "group-hover:hidden group-focus-visible:hidden": props.keybind.length > 0 }}
-        >
-          {props.count}
-        </span>
-      </Show>
       <Show when={props.keybind.length > 0}>
         <div class="ms-auto hidden shrink-0 group-hover:block group-focus-visible:block" aria-hidden="true">
           <Keybind keys={props.keybind} variant="neutral" dir="ltr" />
@@ -267,6 +265,7 @@ export function Titlebar(props: { verticalTabs?: { mount?: HTMLElement } }) {
           {(_) => {
             const layout = useLayout()
             const global = useGlobal()
+            const servers = useServers()
 
             const projectNavigation = useProjectNavigation()
 
@@ -359,8 +358,8 @@ export function Titlebar(props: { verticalTabs?: { mount?: HTMLElement } }) {
                   const selection = layout.home.selection()
 
                   const conn =
-                    global.servers.list().find((item) => ServerConnection.key(item) === selection.server) ??
-                    global.servers.list()[0]
+                    servers.visible.find((item) => ServerConnection.key(item) === selection.server) ??
+                    servers.visible[0]
 
                   const projects = conn ? global.serverCtx(ServerConnection.key(conn))?.projects : undefined
 
@@ -398,7 +397,7 @@ export function Titlebar(props: { verticalTabs?: { mount?: HTMLElement } }) {
                 tabMenu={grouped?.tabMenu}
                 tabMuted={grouped?.tabMuted}
                 leading={grouped?.leading}
-                tabs={tabsStore}
+                tabs={tabs.visible}
                 currentTab={currentTab()}
                 onNavigate={(tab, el) => {
                   onNavigate?.()
@@ -415,10 +414,13 @@ export function Titlebar(props: { verticalTabs?: { mount?: HTMLElement } }) {
               />
             )
 
-            const homeLabel = () =>
-              language.t(settings.appearance.navigationPrototype() ? "sidebar.sessions" : "home.title")
+            const homeLabel = () => {
+              if (settings.appearance.navigationPrototype()) return language.t("sidebar.sessions")
 
-            const automations = useAutomationSource()
+              if (settings.appearance.homeSearch()) return language.t("navigation.allSessions")
+
+              return language.t("home.title")
+            }
 
             const toggleAutomations = () =>
               tabs.toggleAutomations({ automations: layout.route().type === "automations", current: currentTab() })
@@ -547,7 +549,6 @@ export function Titlebar(props: { verticalTabs?: { mount?: HTMLElement } }) {
                   icon="clock"
                   label={language.t("automations.title")}
                   keybind={command.keybindParts("automations.open")}
-                  count={automations.active()}
                   pressed={layout.route().type === "automations"}
                   onClick={toggleAutomations}
                 />
@@ -580,8 +581,8 @@ export function Titlebar(props: { verticalTabs?: { mount?: HTMLElement } }) {
                 category: language.t("command.category.session"),
                 keybind: "mod+shift+f",
                 onSelect: async () => {
-                  // The navigation prototype searches on Home, whose search field takes focus when it opens.
-                  if (settings.appearance.navigationPrototype()) {
+                  // Without a search dialog, search is on Home, whose search field takes focus when it opens.
+                  if (settings.appearance.homeSearch()) {
                     if (layout.route().type !== "home") return void toggleHome()
 
                     return void command.trigger("session.search")
@@ -594,7 +595,9 @@ export function Titlebar(props: { verticalTabs?: { mount?: HTMLElement } }) {
             ])
 
             command.register("tabs", () => {
-              const current = currentTab()
+              // The Inbox lists sessions in place of tabs, so the shortcuts that close or reopen tabs do nothing there.
+              const tabbed = settings.appearance.tabLayout() !== "inbox"
+              const current = tabbed ? currentTab() : undefined
 
               const closeCurrent = () => {
                 if (current === tabs.preview()) {
@@ -629,14 +632,14 @@ export function Titlebar(props: { verticalTabs?: { mount?: HTMLElement } }) {
                   keybind: "mod+alt+w",
                   onSelect: closeCurrent,
                 },
-                {
+                tabbed && {
                   id: "tab.reopenClosed",
                   category: language.t("command.category.file"),
                   title: language.t("command.tab.reopenClosed"),
                   keybind: "mod+shift+t",
                   onSelect: () => tabsStoreActions.reopenClosedTab(),
                 },
-              ].filter((v) => v !== undefined)
+              ].filter((v) => !!v)
             })
 
             // A draft registers this command under the same key and shadows it while mounted, searching projects in place.
@@ -731,6 +734,18 @@ export function Titlebar(props: { verticalTabs?: { mount?: HTMLElement } }) {
                     const pinnedTop = createPinnedLeading("horizontal")
                     const pinnedSide = createPinnedLeading("vertical")
                     const grouped = createAutoTabSections({ hidden: pins.holds, currentTab })
+                    // New navigation's manual groups, one store shared by its tabs and its Sessions list.
+                    const navigationGroups = createNavigationGroups()
+                    createNavigationGroupsPrune(navigationGroups)
+                    const newNavigation = () => settings.general.newNavigation()
+
+                    // One source, auto-archive and live region per window while New navigation is on, in both modes.
+                    const navigationWindow = createMemo(() =>
+                      newNavigation() ? untrack(createNavigationWindow) : undefined,
+                    )
+
+                    // The Sessions list brings its own New session and Search rows in place of the sidebar actions.
+                    const navigationSessions = () => newNavigation() && settings.navigation.get().mode === "sessions"
 
                     const pinMenu = (tab: Tab) => {
                       const ref = pins.refOf(tab)
@@ -740,7 +755,7 @@ export function Titlebar(props: { verticalTabs?: { mount?: HTMLElement } }) {
 
                     const listPins = {
                       content: () => (
-                        <Show when={pins.state.items.length > 0}>
+                        <Show when={pins.visibleItems().length > 0}>
                           <PinnedArea orientation="vertical" />
                         </Show>
                       ),
@@ -765,7 +780,7 @@ export function Titlebar(props: { verticalTabs?: { mount?: HTMLElement } }) {
                         sections={grouped.vertical()}
                         hidden={pins.holds}
                         tabContextMenu={pinMenu}
-                        tabs={tabsStore}
+                        tabs={tabs.visible}
                         currentTab={currentTab()}
                         onNavigate={(tab, el) => {
                           tabs.select(tab)
@@ -794,7 +809,7 @@ export function Titlebar(props: { verticalTabs?: { mount?: HTMLElement } }) {
                               ? (tab) => <TabAddToGroupMenuItems tab={tab} />
                               : undefined
                           }
-                          tabs={tabsStore}
+                          tabs={tabs.visible}
                           currentTab={currentTab()}
                           onNavigate={(tab, el) => {
                             tabs.select(tab)
@@ -822,6 +837,9 @@ export function Titlebar(props: { verticalTabs?: { mount?: HTMLElement } }) {
                           "ps-3.5": windows() && !props.verticalTabs,
                         }}
                       >
+                        <Show when={navigationWindow()}>
+                          {(navigation) => <NavigationAnnouncer navigation={navigation()} />}
+                        </Show>
                         <Show when={(windows() || linux()) && !hideVerticalTitlebar()}>
                           <WindowsAppMenu command={command} platform={platform} />
                         </Show>
@@ -892,7 +910,7 @@ export function Titlebar(props: { verticalTabs?: { mount?: HTMLElement } }) {
                                 <Show when={preparing() || currentStatus.loading()}>
                                   <ActivityRing />
                                 </Show>
-                                <span class="shrink-0 text-v2-text-text-muted">{tabsStore.length}</span>
+                                <span class="shrink-0 text-v2-text-text-muted">{tabs.visible.length}</span>
                               </MobileDrawerTrigger>
                               <MobileDrawerContent>
                                 <MobileDrawerLabel class="sr-only">{language.t("titlebar.tabs")}</MobileDrawerLabel>
@@ -900,7 +918,7 @@ export function Titlebar(props: { verticalTabs?: { mount?: HTMLElement } }) {
                                   <div data-slot="mobile-tabs-drawer-list">
                                     <TitlebarTabStrip
                                       orientation="vertical"
-                                      tabs={tabsStore}
+                                      tabs={tabs.visible}
                                       currentTab={currentTab()}
                                       onNavigate={(tab) => {
                                         tabs.select(tab)
@@ -975,28 +993,39 @@ export function Titlebar(props: { verticalTabs?: { mount?: HTMLElement } }) {
                             when={props.verticalTabs}
                             fallback={
                               <>
-                                <Show when={prototype() && pins.state.items.length > 0}>
-                                  <PinnedArea orientation="horizontal" />
-                                </Show>
-                                <TitlebarTabStrip
-                                  leading={prototype() ? pinnedTop() : undefined}
-                                  sections={prototype() ? grouped.horizontal() : undefined}
-                                  hidden={prototype() ? pins.holds : undefined}
-                                  tabContextMenu={prototype() ? pinMenu : undefined}
-                                  tabs={tabsStore}
-                                  currentTab={currentTab()}
-                                  onNavigate={(tab, el) => {
-                                    tabs.select(tab)
-                                    el?.scrollIntoView({ behavior: "instant" })
-                                  }}
-                                  onClose={(tab) => {
-                                    const index = tabsStore.findIndex((item) => tabKey(item) === tabKey(tab))
+                                <Show
+                                  when={!newNavigation()}
+                                  fallback={
+                                    <NavigationTabs
+                                      position="top"
+                                      currentTab={currentTab()}
+                                      groups={navigationGroups}
+                                    />
+                                  }
+                                >
+                                  <Show when={prototype() && pins.visibleItems().length > 0}>
+                                    <PinnedArea orientation="horizontal" />
+                                  </Show>
+                                  <TitlebarTabStrip
+                                    leading={prototype() ? pinnedTop() : undefined}
+                                    sections={prototype() ? grouped.horizontal() : undefined}
+                                    hidden={prototype() ? pins.holds : undefined}
+                                    tabContextMenu={prototype() ? pinMenu : undefined}
+                                    tabs={tabs.visible}
+                                    currentTab={currentTab()}
+                                    onNavigate={(tab, el) => {
+                                      tabs.select(tab)
+                                      el?.scrollIntoView({ behavior: "instant" })
+                                    }}
+                                    onClose={(tab) => {
+                                      const index = tabsStore.findIndex((item) => tabKey(item) === tabKey(tab))
 
-                                    if (index !== -1) tabsStoreActions.closeTab(index)
-                                  }}
-                                  onCloseTabs={(items, keep) => tabsStoreActions.closeTabs(items.map(tabKey), keep)}
-                                  onReorder={(keys) => tabsStoreActions.reorder(keys)}
-                                />
+                                      if (index !== -1) tabsStoreActions.closeTab(index)
+                                    }}
+                                    onCloseTabs={(items, keep) => tabsStoreActions.closeTabs(items.map(tabKey), keep)}
+                                    onReorder={(keys) => tabsStoreActions.reorder(keys)}
+                                  />
+                                </Show>
                                 <RecentlyClosedTabsMenu
                                   onNewTab={openNewTab}
                                   tooltip={
@@ -1048,39 +1077,67 @@ export function Titlebar(props: { verticalTabs?: { mount?: HTMLElement } }) {
                                             <WindowsAppMenu command={command} platform={platform} />
                                           </div>
                                         </Show>
-                                        <Show when={actionInSidebarHeader()} fallback={<div class="flex-1" />}>
+                                        <Show
+                                          when={actionInSidebarHeader() && !navigationSessions()}
+                                          fallback={<div class="flex-1" />}
+                                        >
                                           <div class="min-w-0 flex-1">{firstSidebarAction()}</div>
                                         </Show>
                                         <SidebarToggle handoff="out" />
                                       </div>
                                     </Show>
-                                    <div class="flex w-full shrink-0 flex-col gap-[3px]">
-                                      <Show when={!actionInSidebarHeader()}>{firstSidebarAction()}</Show>
+                                    <Show when={!navigationSessions()}>
+                                      <div class="flex w-full shrink-0 flex-col gap-[3px]">
+                                        <Show when={!actionInSidebarHeader()}>{firstSidebarAction()}</Show>
+                                        <Show
+                                          when={settings.appearance.navigationPrototype()}
+                                          fallback={
+                                            <>
+                                              {searchButton(true)}
+                                              {automationsButton(true)}
+                                              <Show when={projectNavigation()} fallback={newSessionButton()}>
+                                                {settingsButton()}
+                                              </Show>
+                                            </>
+                                          }
+                                        >
+                                          {homeButton(true)}
+                                          {automationsButton(true)}
+                                          {settingsButton()}
+                                        </Show>
+                                      </div>
                                       <Show
-                                        when={settings.appearance.navigationPrototype()}
-                                        fallback={
-                                          <>
-                                            {searchButton(true)}
-                                            {automationsButton(true)}
-                                            <Show when={projectNavigation()} fallback={newSessionButton()}>
-                                              {settingsButton()}
-                                            </Show>
-                                          </>
-                                        }
+                                        when={isGroupedSidebarList()}
+                                        fallback={<div class="h-4 w-full shrink-0" aria-hidden="true" />}
                                       >
-                                        {homeButton(true)}
-                                        {automationsButton(true)}
-                                        {settingsButton()}
+                                        <VerticalTabGroupsControls />
                                       </Show>
-                                    </div>
-                                    <Show
-                                      when={isGroupedSidebarList()}
-                                      fallback={<div class="h-4 w-full shrink-0" aria-hidden="true" />}
-                                    >
-                                      <VerticalTabGroupsControls />
                                     </Show>
                                     <div class="flex min-h-0 flex-1 flex-col gap-1">
                                       <Switch fallback={defaultVerticalTabStrip()}>
+                                        <Match when={navigationSessions() && navigationWindow()}>
+                                          {(navigation) => (
+                                            <NavigationSessions
+                                              navigation={navigation()}
+                                              groups={navigationGroups}
+                                              onNewSession={openNewTab}
+                                              actions={
+                                                <>
+                                                  {homeButton(true)}
+                                                  {automationsButton(true)}
+                                                  {settingsButton()}
+                                                </>
+                                              }
+                                            />
+                                          )}
+                                        </Match>
+                                        <Match when={newNavigation()}>
+                                          <NavigationTabs
+                                            position="side"
+                                            currentTab={currentTab()}
+                                            groups={navigationGroups}
+                                          />
+                                        </Match>
                                         <Match when={prototype() && settings.appearance.navigation() === "list"}>
                                           <RecentSessions
                                             organize={{

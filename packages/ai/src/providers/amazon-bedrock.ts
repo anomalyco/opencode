@@ -11,7 +11,6 @@ export type Config = RequestOptions & {
   readonly apiKey?: string
   /** `sigv4` ignores `apiKey` fallbacks from the environment; `bearer` requires a token. */
   readonly auth?: "bearer" | "sigv4"
-  readonly headers?: Record<string, string>
   /** Static SigV4 credentials. When omitted the AWS default credential chain resolves them per request. */
   readonly credentials?: BedrockCredentials
   /** Shared config profile for the default credential chain. */
@@ -73,8 +72,10 @@ export const model: ProviderPackage.Model<Settings, BedrockConverse.OptionsInput
     baseURL,
     credentials,
     topP,
-    headers: headers === undefined ? undefined : { ...headers },
-    http: body === undefined ? undefined : { body: { ...body } },
+    http: {
+      headers: headers === undefined ? undefined : { ...headers },
+      body: body === undefined ? undefined : { ...body },
+    },
     providerOptions,
     profile,
     region,

@@ -8,6 +8,20 @@ import { persisted } from "@/runtime/persistence/storage"
 import { Persistence } from "@/runtime/persistence/schema"
 import { usePlatform } from "@/runtime/platform/platform"
 import { ScopedKey, type ServerScope } from "@/runtime/server/scope"
+import {
+  AUTO_ARCHIVES,
+  DEFAULT_NAVIGATION,
+  GROUP_BYS,
+  ITEM_FORMS,
+  NAVIGATION_MODES,
+  ROW_ACTIONS,
+  ROW_DETAILS,
+  ROW_ITEMS,
+  SHOW_COUNTS,
+  TAB_POSITIONS,
+  type NavigationSettings,
+} from "@/shell/navigation/model"
+import { normalizeLayout } from "@/shell/navigation/row-layout"
 
 export type Settings = typeof settingsSchema.Type
 
@@ -134,6 +148,8 @@ const generalSchema = Persistence.struct({
   questionComposer: Persistence.optional(Schema.Boolean),
   // The redesigned session timeline, off until it ships.
   newTimeline: Persistence.optional(Schema.Boolean),
+  // Flatten Code Mode scripts into native rows in the New timeline, off until it ships.
+  newCodeModeTimeline: Persistence.optional(Schema.Boolean),
   // Browser-style session tab grouping across vertical and horizontal tabs.
   tabGroups: Persistence.optional(Schema.Boolean),
   // One side panel open state for every session tab, instead of one per tab.
@@ -180,6 +196,34 @@ const workspacesSchema = Persistence.struct({
   ),
 })
 
+const rowItemsSchema = Persistence.array(Schema.Literals(ROW_ITEMS))
+
+// The New navigation experiment. Every field is optional and decodes on its own, so one bad value falls back to its
+// default (`DEFAULT_NAVIGATION`) without resetting the rest.
+const navigationSchema = Persistence.struct({
+  enabled: Persistence.optional(Schema.Boolean),
+  seeded: Persistence.optional(Schema.Boolean),
+  mode: Persistence.optional(Schema.Literals(NAVIGATION_MODES)),
+  tabPosition: Persistence.optional(Schema.Literals(TAB_POSITIONS)),
+  // "manual" was a Group by choice before groups always showed first; it reads as Don't group.
+  groupBy: Persistence.optional(Schema.Literals([...GROUP_BYS, "manual"])),
+  rowDetails: Persistence.optional(Schema.Literals(ROW_DETAILS)),
+  rowLayout: Persistence.optional(
+    Persistence.struct({
+      line1: rowItemsSchema,
+      line2: rowItemsSchema,
+      hidden: rowItemsSchema,
+      forms: Persistence.struct({ branch: Schema.Literals(ITEM_FORMS), server: Schema.Literals(ITEM_FORMS) }),
+    }),
+  ),
+  show: Persistence.optional(Schema.Literals(SHOW_COUNTS)),
+  rowActions: Persistence.optional(Persistence.array(Schema.Literals(ROW_ACTIONS))),
+  subagents: Persistence.optional(Schema.Boolean),
+  archived: Persistence.optional(Schema.Boolean),
+  runningAtBottom: Persistence.optional(Schema.Boolean),
+  autoArchive: Persistence.optional(Schema.Literals(AUTO_ARCHIVES)),
+})
+
 const notificationsSchema = Persistence.struct({
   agent: Schema.Boolean,
   permissions: Schema.Boolean,
@@ -211,6 +255,7 @@ export const settingsSchema = Persistence.struct({
   workspaces: workspacesSchema,
   notifications: notificationsSchema,
   sounds: soundsSchema,
+  navigation: Persistence.optional(navigationSchema),
 })
 
 function storedTimelineCategory(category: TimelineCategory) {
@@ -351,6 +396,35 @@ export function recentSessionsAvailable(platform: "web" | "desktop", channel: Im
   return platform === "desktop" && (channel === "local" || channel === "dev")
 }
 
+/**
+ * Local and dev builds, and any dev server (`bun dev`, which sets no channel), offer the New navigation experiment, on
+ * desktop and web alike: unlike the Recent and Consolidated prototypes it needs nothing desktop-only.
+ */
+export function newNavigationAvailable(channel: ImportMetaEnv["VITE_OPENCODE_CHANNEL"], dev = false) {
+  return channel === "local" || channel === "dev" || dev
+}
+
+/** Stored New navigation settings over their defaults, with row actions in their fixed order. */
+export function resolveNavigation(stored: Settings["navigation"]): NavigationSettings {
+  const rowActions = stored?.rowActions ?? DEFAULT_NAVIGATION.rowActions
+
+  return {
+    enabled: stored?.enabled ?? DEFAULT_NAVIGATION.enabled,
+    seeded: stored?.seeded ?? DEFAULT_NAVIGATION.seeded,
+    mode: stored?.mode ?? DEFAULT_NAVIGATION.mode,
+    tabPosition: stored?.tabPosition ?? DEFAULT_NAVIGATION.tabPosition,
+    groupBy: stored?.groupBy === "manual" ? "none" : (stored?.groupBy ?? DEFAULT_NAVIGATION.groupBy),
+    rowDetails: stored?.rowDetails ?? DEFAULT_NAVIGATION.rowDetails,
+    rowLayout: stored?.rowLayout && normalizeLayout(stored.rowLayout),
+    show: stored?.show ?? DEFAULT_NAVIGATION.show,
+    rowActions: ROW_ACTIONS.filter((action) => rowActions.includes(action)),
+    subagents: stored?.subagents ?? DEFAULT_NAVIGATION.subagents,
+    archived: stored?.archived ?? DEFAULT_NAVIGATION.archived,
+    runningAtBottom: stored?.runningAtBottom ?? DEFAULT_NAVIGATION.runningAtBottom,
+    autoArchive: stored?.autoArchive ?? DEFAULT_NAVIGATION.autoArchive,
+  }
+}
+
 /** Only local and dev builds offer the question dock that answers from the composer. */
 export function questionComposerAvailable(channel: ImportMetaEnv["VITE_OPENCODE_CHANNEL"]) {
   return channel === "local" || channel === "dev"
@@ -370,18 +444,34 @@ export const { use: useSettings, provider: SettingsProvider } = createSimpleCont
   name: "Settings",
   gate: false,
   init: () => {
-    const [store, setStore, , ready] = persisted({ key: "settings.v3" }, settingsPersistence, defaultSettings)
+    const [store, setStore, , ready] = persisted({ key: "settings.v3", sync: true }, settingsPersistence, defaultSettings)
 
     const prototypes = recentSessionsAvailable(usePlatform().platform, import.meta.env.VITE_OPENCODE_CHANNEL)
 
     const questionComposer = questionComposerAvailable(import.meta.env.VITE_OPENCODE_CHANNEL)
 
+    // Fixture builds offer it too, so e2e can switch it on. It stays off until switched on.
+    const navigationAvailable =
+      newNavigationAvailable(import.meta.env.VITE_OPENCODE_CHANNEL, import.meta.env.DEV) ||
+      import.meta.env.VITE_OPENCODE_TEST_FIXTURES === "1"
+
+    const navigation = createMemo(() => resolveNavigation(store.navigation))
+
     const sidebarOrganizeOptions: SidebarOrganize[] = prototypes
       ? ["list", "customize", "recent", "consolidated"]
       : ["list", "customize"]
 
+    const newNavigation = createMemo(() => navigationAvailable && navigation().enabled)
+
+    // While New navigation is on, Tab groups, Organize vertical sidebar and the Inbox layout read as off, here and in
+    // `tabGroups` and `tabLayout`, so their readers need no check. Their stored values stay for when it turns off.
     const sidebarOrganize = createMemo(() =>
-      resolveSidebarOrganize(store.general?.sidebarOrganize, sidebarOrganizeOptions),
+      newNavigation() ? "list" : resolveSidebarOrganize(store.general?.sidebarOrganize, sidebarOrganizeOptions),
+    )
+
+    const tabGroups = withFallback(
+      () => store.general?.tabGroups,
+      import.meta.env.DEV && import.meta.env.VITE_OPENCODE_TEST_FIXTURES !== "1",
     )
 
     const showCustomAgents = withFallback(
@@ -468,10 +558,11 @@ export const { use: useSettings, provider: SettingsProvider } = createSimpleCont
         setNewTimeline(value: boolean) {
           setStore("general", "newTimeline", value)
         },
-        tabGroups: withFallback(
-          () => store.general?.tabGroups,
-          import.meta.env.DEV && import.meta.env.VITE_OPENCODE_TEST_FIXTURES !== "1",
-        ),
+        newCodeModeTimeline: withFallback(() => store.general?.newCodeModeTimeline, false),
+        setNewCodeModeTimeline(value: boolean) {
+          setStore("general", "newCodeModeTimeline", value)
+        },
+        tabGroups: createMemo(() => !newNavigation() && tabGroups()),
         setTabGroups(value: boolean) {
           setStore("general", "tabGroups", value)
         },
@@ -488,6 +579,9 @@ export const { use: useSettings, provider: SettingsProvider } = createSimpleCont
         setQuestionComposer(value: boolean) {
           setStore("general", "questionComposer", value)
         },
+        newNavigationAvailable: navigationAvailable,
+        /** The New navigation experiment is on: switched on and offered by this build. */
+        newNavigation,
         sidebarOrganizeOptions,
         sidebarOrganize,
         setSidebarOrganize(value: SidebarOrganize) {
@@ -515,6 +609,14 @@ export const { use: useSettings, provider: SettingsProvider } = createSimpleCont
       visibility: {
         customAgents: showCustomAgents,
       },
+      navigation: {
+        /** Every New navigation setting, defaults filled in. Read the effective switch with `general.newNavigation()`. */
+        get: navigation,
+        set(value: Partial<NavigationSettings>) {
+          // Whole values per key from a fresh copy, so a list replaces the stored one and never aliases a constant.
+          setStore("navigation", (current) => ({ ...current, ...structuredClone(unwrap(value)) }))
+        },
+      },
       appearance: {
         fontSize: withFallback(() => store.appearance?.fontSize, defaultSettings.appearance.fontSize),
         setFontSize(value: number) {
@@ -537,6 +639,11 @@ export const { use: useSettings, provider: SettingsProvider } = createSimpleCont
           const stored = store.appearance?.tabLayout ?? defaultSettings.appearance.tabLayout
           const prototype = sidebarOrganize() === "consolidated"
 
+          // New navigation places itself: Tabs at the top use the titlebar row, everything else the sidebar.
+          if (newNavigation()) {
+            return navigation().mode === "tabs" && navigation().tabPosition === "top" ? "horizontal" : "vertical"
+          }
+
           if (prototype && (store.appearance?.navigation === "list" || stored === "inbox")) return "vertical"
 
           return stored
@@ -548,6 +655,10 @@ export const { use: useSettings, provider: SettingsProvider } = createSimpleCont
         },
         /** The navigation prototype (Experimental → Consolidated): pinned sessions and groups, and Tabs or List. */
         navigationPrototype: createMemo(() => sidebarOrganize() === "consolidated"),
+        /** Search lives on Home and the sidebar has no Search button: the prototype, and New navigation's Sessions. */
+        homeSearch: createMemo(
+          () => sidebarOrganize() === "consolidated" || (newNavigation() && navigation().mode === "sessions"),
+        ),
         navigation: createMemo(() =>
           sidebarOrganize() === "consolidated" && store.appearance?.navigation === "list" ? "list" : "tabs",
         ),

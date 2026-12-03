@@ -1,5 +1,5 @@
-import { Message } from "@opencode/ai/effect"
-import { LLMClient, RequestExecutor } from "@opencode/ai/route"
+import { AI, Message } from "@opencode/ai/effect"
+import { RequestExecutor } from "@opencode/ai/route"
 import { Agent } from "@opencode/core/agent"
 import { Credential } from "@opencode/core/credential"
 import { Integration } from "@opencode/core/integration"
@@ -84,15 +84,15 @@ const fixture = Effect.fn(function* () {
       system: [],
       messages: [Message.user("Hello")],
     })
-    return yield* LLMClient.stream(prepared.request, prepared.options).pipe(
+    return yield* AI.stream(prepared.request, prepared.options).pipe(
       Stream.runCollect,
-      Effect.provide(LLMClient.layer.pipe(Layer.provide(RequestExecutor.layer), Layer.fresh)),
+      Effect.provide(AI.layer.pipe(Layer.provide(RequestExecutor.layer), Layer.fresh)),
       Effect.provideService(HttpClient.HttpClient, http),
     )
   }).pipe(Effect.provide(SessionModelRequest.layer), Effect.provide(ModelResolver.layer))
   const stop = Effect.gen(function* () {
     replies.push(Response.json({ message: "Conversation complete", error: {} }, { status: 400 }))
-    expect((yield* send).find((event) => event.type === "finish")?.reason.normalized).toBe("stop")
+    expect((yield* send).find((event) => event.type === "finish")?.reason).toBe("stop")
   })
   const status = (attemptID: Integration.AttemptID) =>
     integrations.oauth
@@ -227,9 +227,7 @@ it.live("uses environment tokens rather than the account identifier and bypasses
           type: "env",
           name: "SNOWFLAKE_CORTEX_TOKEN",
         })
-        expect((yield* test.providers.get(providerID))?.package).toBe(
-          "@opencode/ai/providers/openai-compatible",
-        )
+        expect((yield* test.providers.get(providerID))?.package).toBe("@opencode/ai/providers/openai-compatible")
         expect(yield* test.hooks.has("aisdk", "sdk", providerID)).toBe(false)
 
         yield* test.stop

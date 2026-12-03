@@ -1,14 +1,13 @@
 import { describe, expect, test } from "bun:test"
 import path from "path"
-import { Effect, Layer, Sink, Stream } from "effect"
+import { Effect, Fiber, Layer, Sink, Stream } from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import { ExitCode, makeHandle, ProcessId } from "effect/process/ChildProcessSpawner"
 import { Agent } from "@opencode/core/agent"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { Database } from "@opencode/core/database/database"
-import { Environments } from "@opencode/core/environment/environments"
+import { Environments } from "@opencode/core/environments"
 import { Environment, makeMemoryDriver } from "@opencode/core/environment/index"
-import { EnvironmentUnavailable } from "@opencode/core/environment/unavailable"
 import { WorkspaceConnector } from "@opencode/core/environment/workspace-connector"
 import { EnvironmentPath } from "@opencode/core/environment/path"
 import { FileAccess } from "@opencode/core/file-access"
@@ -17,6 +16,8 @@ import { InstructionDiscovery } from "@opencode/core/instruction-discovery"
 import { Location } from "@opencode/core/location"
 import { Machines } from "@opencode/core/machine/machines"
 import { Permission } from "@opencode/core/permission"
+import { PermissionPolicy } from "@opencode/core/permission/policy"
+import { PermissionSaved } from "@opencode/core/permission/saved"
 import { PersistentPty } from "@opencode/core/persistent-pty"
 import { Project } from "@opencode/core/project"
 import { ToolSearch } from "@opencode/core/tool/search"
@@ -28,6 +29,7 @@ import { InstructionState } from "@opencode/core/session/instruction-state"
 import { SessionSchema } from "@opencode/core/session/schema"
 import { SessionTable } from "@opencode/core/session/sql"
 import { Shell } from "@opencode/core/shell"
+import { ShellPermissions } from "@opencode/core/shell/permissions"
 import { toSessionError } from "@opencode/core/session/to-session-error"
 import { Workspace } from "@opencode/core/workspace"
 import { WorkspaceDriver } from "@opencode/core/workspace/driver"
@@ -39,6 +41,7 @@ import { disabledPersistentPtyLayer } from "./fixture/persistent-pty"
 import { location } from "./fixture/location"
 import { tmpdirScoped } from "./fixture/tmpdir"
 import { testEffect } from "./lib/effect"
+import { eventually } from "./lib/eventually"
 import { readInitial } from "./lib/instructions"
 
 const bytes = (value: string) => new TextEncoder().encode(value)
@@ -106,6 +109,7 @@ const buildLayer = (options: {
       FileAccess.node,
       Machines.node,
       Permission.node,
+      PermissionSaved.node,
       SessionCwdInstructions.node,
       Shell.node,
       Workspace.node,
@@ -139,6 +143,7 @@ const buildLayer = (options: {
         ? [
             Permission.node.replace(
               Layer.mock(Permission.Service, {
+                allows: () => Effect.succeed(false),
                 assert: (input) =>
                   Effect.fail(
                     new Permission.BlockedError({
@@ -157,6 +162,29 @@ const buildLayer = (options: {
   )
 
 const it = testEffect(Layer.empty)
+
+const invocation = (sessionID: SessionSchema.ID, tag: string) => ({
+  sessionID,
+  agent: Agent.ID.make("build"),
+  messageID: SessionMessage.ID.make(`msg_${tag}`),
+  id: Tool.CallID.make(`call_${tag}`),
+})
+
+const seedSession = (directory: string, id: SessionSchema.ID, permission: Permission.Ruleset) =>
+  Effect.gen(function* () {
+    const db = (yield* Database.Service).db
+    yield* db
+      .insert(ProjectTable)
+      .values({ id: Project.ID.global, worktree: AbsolutePath.make(directory), sandboxes: [] })
+      .onConflictDoNothing()
+      .run()
+      .pipe(Effect.orDie)
+    yield* db
+      .insert(SessionTable)
+      .values({ id, project_id: Project.ID.global, directory, slug: id, version: "test", permission })
+      .run()
+      .pipe(Effect.orDie)
+  })
 
 describe("Environments", () => {
   it.live("resolves local to the server host and fails loudly for removed machines", () =>
@@ -223,17 +251,18 @@ describe("Environments", () => {
 
         const wrkID = yield* workspaces.create({ provider: "fake" })
         const wrkEnvID = Environment.ID.make(wrkID)
-        expect(yield* environments.ready(wrkEnvID)).toBe(false)
+        expect(yield* environments.availability(wrkEnvID)).toEqual({ _tag: "Cold" })
         const sandbox = yield* environments.get(wrkEnvID)
         expect(calls).toEqual([])
 
-        // Unknown-kind cold resolution narrows to the exact path instead of widening to parent (e.g. wrk_...:/*).
+        // Unknown-kind cold resolution narrows to the exact path and omits save so "always" never persists a dead rule.
         const coldUnknown = yield* access.resolve({ path: `${wrkID}:/workspace` })
-        expect(coldUnknown.externalDirectory).toMatchObject({
+        expect(coldUnknown.externalDirectory).toEqual({
           action: "external_directory",
+          directory: AbsolutePath.make("/workspace"),
           resource: `${wrkID}:/workspace`,
-          save: `${wrkID}:/workspace`,
         })
+        expect(FileAccess.externalDirectoryRequest([coldUnknown])?.save).toBeUndefined()
         expect(calls).toEqual([])
 
         // Explicit file kind uses the file's directory glob without waking the sandbox.
@@ -250,7 +279,7 @@ describe("Environments", () => {
         yield* target.environment.files.mkdir("/workspace")
         yield* target.environment.files.write("/workspace/hello.txt", bytes("from sandbox"))
         expect(calls).toEqual(["create", "connect"])
-        expect(yield* environments.ready(wrkEnvID)).toBe(true)
+        expect(yield* environments.availability(wrkEnvID)).toEqual({ _tag: "Ready" })
         expect(text((yield* sandbox.files.read("/workspace/hello.txt")).bytes)).toBe("from sandbox")
 
         // Once warm, unknown-kind resolution detects directories cleanly.
@@ -292,6 +321,39 @@ describe("Environments", () => {
     }),
   )
 
+  it.live("does not wake a cold sandbox Location when resolving or denying external paths", () =>
+    Effect.gen(function* () {
+      const tmp = yield* tmpdirScoped()
+      const calls: string[] = []
+      const wrkID = Workspace.ID.make("wrk_cold_location")
+      const layer = buildLayer({
+        directory: AbsolutePath.make("/workspace/app"),
+        dataDirectory: tmp.path,
+        workspaceID: wrkID,
+        driver: makeSandboxDriver(calls),
+        denyExternal: true,
+      })
+
+      yield* Effect.gen(function* () {
+        const workspaces = yield* Workspace.Service
+        const access = yield* FileAccess.Service
+        yield* workspaces.create({ id: wrkID, provider: "fake" })
+
+        const resolved = yield* access.resolve({ path: "/outside/target" })
+        expect(resolved.externalDirectory).toEqual({
+          action: "external_directory",
+          directory: AbsolutePath.make("/outside/target"),
+          resource: "/outside/target",
+        })
+        const denied = yield* access
+          .authorizeRead("../secret.txt", invocation(SessionSchema.ID.make("ses_cold_loc_deny"), "cold_loc"))
+          .pipe(Effect.flip)
+        expect(denied._tag).toBe("Permission.BlockedError")
+        expect(calls).toEqual([])
+      }).pipe(Effect.provide(layer))
+    }),
+  )
+
   it.live("does not provision a cold sandbox when authorizeRead is denied", () =>
     Effect.gen(function* () {
       const tmp = yield* tmpdirScoped()
@@ -321,6 +383,63 @@ describe("Environments", () => {
     }),
   )
 
+  it.live("enforces warm scoped external_directory rules and single-prompt cold approvals", () =>
+    Effect.gen(function* () {
+      const tmp = yield* tmpdirScoped()
+      const driver = makeMemoryDriver()
+      const files = Environment.makeFiles(driver)
+      yield* files.mkdir("/outside/secrets")
+      yield* files.mkdir("/outside/gated")
+      yield* files.mkdir("/outside/prompted")
+      yield* files.write("/outside/prompted/ok.txt", bytes("ok"))
+
+      const calls: string[] = []
+      const layer = buildLayer({ directory: AbsolutePath.make(tmp.path), driver: makeSandboxDriver(calls, driver) })
+      yield* Effect.gen(function* () {
+        const workspaces = yield* Workspace.Service
+        const access = yield* FileAccess.Service
+        const permission = yield* Permission.Service
+        const saved = yield* PermissionSaved.Service
+        const [denyWrk, askWrk, promptWrk] = yield* Effect.all(
+          Array.from({ length: 3 }, () => workspaces.create({ provider: "fake" })),
+        )
+
+        // Pre-allowed cold paths still enforce warm scoped deny and ask rules once stat resolves the directory glob.
+        const scoped = SessionSchema.ID.make("ses_cold_scoped")
+        yield* seedSession(tmp.path, scoped, [
+          { action: "*", resource: "*", effect: "allow" },
+          { action: "external_directory", resource: `${denyWrk}:/outside/secrets/*`, effect: "deny" },
+          { action: "external_directory", resource: `${askWrk}:/outside/gated/*`, effect: "ask" },
+        ])
+        expect(
+          yield* access.authorizeRead(`${denyWrk}:/outside/secrets`, invocation(scoped, "deny")).pipe(Effect.flip),
+        ).toMatchObject({ _tag: "Permission.BlockedError", resources: [`${denyWrk}:/outside/secrets/*`] })
+        expect(
+          yield* access
+            .authorizeRead(`${askWrk}:/outside/gated`, invocation(scoped, "ask"))
+            .pipe(Effect.provideService(Permission.Unattended, []), Effect.flip),
+        ).toMatchObject({ _tag: "Permission.BlockedError", resources: [`${askWrk}:/outside/gated/*`] })
+
+        // Cold prompt omits save (no dead exact-path rule), prompts before waking, and does not re-prompt once woken.
+        const prompted = SessionSchema.ID.make("ses_cold_prompt")
+        yield* seedSession(tmp.path, prompted, [
+          { action: "*", resource: "*", effect: "allow" },
+          { action: "external_directory", resource: "*", effect: "ask" },
+        ])
+        const beforeCalls = calls.length
+        const okFiber = yield* access
+          .authorizeRead(`${promptWrk}:/outside/prompted/ok.txt`, invocation(prompted, "prompt_ok"))
+          .pipe(Effect.forkScoped)
+        const [coldReq] = yield* eventually(permission.list(), (list) => list.length === 1)
+        expect(calls.length).toBe(beforeCalls)
+        expect([coldReq.resources, coldReq.save]).toEqual([[`${promptWrk}:/outside/prompted/ok.txt`], undefined])
+        yield* permission.reply({ requestID: coldReq.id, reply: "always" })
+        expect((yield* Fiber.join(okFiber)).resource).toBe(`${promptWrk}:/outside/prompted/ok.txt`)
+        expect(yield* saved.list({ projectID: Project.ID.global })).toEqual([])
+      }).pipe(Effect.provide(layer))
+    }),
+  )
+
   it.live("confines a sandboxed workspace Location so local:/ cannot escape to the host", () =>
     Effect.gen(function* () {
       const tmp = yield* tmpdirScoped()
@@ -340,6 +459,9 @@ describe("Environments", () => {
           // Stays inside the sandbox environment instead of jumping to the server host.
           expect(target.environment.id).toBe(Environment.ID.make(wrkID))
         }
+        const machineShaped = yield* access.resolve({ path: "gpu:/secret", kind: "file" })
+        expect(machineShaped.environment.id).toBe(Environment.ID.make(wrkID))
+        expect(machineShaped.resource).toBe("./gpu:/secret")
       }).pipe(Effect.provide(layer))
     }),
   )
@@ -359,10 +481,13 @@ describe("Environments", () => {
         const localPrefixed = yield* access.resolve({ path: "local:/x", kind: "file" })
         expect(localPrefixed.environment.id).toBe(Environment.localID)
         expect(`${localPrefixed.absolute}`).toBe(path.join(tmp.path, "local:/x"))
+        // Reserved prefixes stay escaped so a saved rule from when `machines` was off never collides when it turns on.
+        expect(localPrefixed.resource).toBe("./local:/x")
 
         const wrkPrefixed = yield* access.resolve({ path: "wrk_other:/x", kind: "file" })
         expect(wrkPrefixed.environment.id).toBe(Environment.localID)
         expect(`${wrkPrefixed.absolute}`).toBe(path.join(tmp.path, "wrk_other:/x"))
+        expect(wrkPrefixed.resource).toBe("./wrk_other:/x")
         expect(calls).toEqual([])
       }).pipe(Effect.provide(layer))
     }),
@@ -555,7 +680,7 @@ describe("Environments", () => {
           // Once a real operation opens and drops at keepWarm: 0, cached home still resolves `~` with no extra connect.
           yield* sandbox.files.mkdir("/workspace")
           expect(calls).toEqual(["create", "connect"])
-          expect(yield* environments.ready(wrkEnvID)).toBe(false)
+          expect(yield* environments.availability(wrkEnvID)).toEqual({ _tag: "Cold" })
           expect(yield* access.locate(`${wrkID}:~/sub/file.ts`)).toEqual({
             absolute: AbsolutePath.make("/home/worker/sub/file.ts"),
             environment: { id: wrkEnvID },
@@ -605,7 +730,7 @@ describe("Environments", () => {
         directory: AbsolutePath.make("/"),
         dataDirectory: tmp.path,
         driver: makeSandboxDriver(calls),
-        environment: Environment.local(EnvironmentUnavailable.spawner),
+        environment: Environment.bare(),
       })
 
       yield* Effect.gen(function* () {
@@ -619,5 +744,161 @@ describe("Environments", () => {
         expect(calls).toEqual([])
       }).pipe(Effect.provide(layer))
     }),
+  )
+
+  it.live("resolves ~/foo in a sandbox Location against sandbox home and never leaks host Global.Path.home", () =>
+    Effect.gen(function* () {
+      const tmp = yield* tmpdirScoped()
+      const wrkID = Workspace.ID.make("wrk_sandbox_home")
+      const withHome = Environment.workspace(wrkID, {
+        ...makeMemoryDriver(),
+        options: { home: Effect.succeed("/home/sandbox") },
+      })
+      const withHomeLayer = buildLayer({
+        directory: AbsolutePath.make("/workspace"),
+        dataDirectory: tmp.path,
+        workspaceID: wrkID,
+        driver: makeSandboxDriver([]),
+        environment: withHome,
+      })
+
+      yield* Effect.gen(function* () {
+        const access = yield* FileAccess.Service
+        const file = yield* access.resolve({ path: "~/notes.md", kind: "file" })
+        expect(`${file.absolute}`).toBe("/home/sandbox/notes.md")
+        expect(file.resource).toBe("/home/sandbox/notes.md")
+        expect(file.externalDirectory).toMatchObject({
+          directory: "/home/sandbox",
+          resource: "/home/sandbox/*",
+        })
+
+        const cwd = yield* access.resolve({ path: ".", kind: "directory" })
+        const requests = yield* ShellPermissions.requests(access, {
+          command: "cd ~/sub",
+          program: "sh",
+          target: cwd,
+          policy: Effect.succeed(PermissionPolicy.empty),
+        })
+        expect(requests).toMatchObject([{ action: "external_directory", resources: ["/home/sandbox/sub/*"] }])
+
+        // Unexpanded ~other must never read host /etc/passwd or silently resolve under /workspace.
+        const otherErr = yield* ShellPermissions.requests(access, {
+          command: "cd ~other/sub",
+          program: "sh",
+          target: cwd,
+          policy: Effect.succeed(PermissionPolicy.empty),
+        }).pipe(Effect.flip)
+        expect(otherErr).toBeInstanceOf(Environment.Failed)
+        expect((otherErr as Environment.Failed).cause).toBeInstanceOf(EnvironmentPath.NotAbsolute)
+      }).pipe(Effect.provide(withHomeLayer))
+
+      const withoutHomeLayer = buildLayer({
+        directory: AbsolutePath.make("/workspace"),
+        dataDirectory: tmp.path,
+        workspaceID: Workspace.ID.make("wrk_sandbox_no_home"),
+        driver: makeSandboxDriver([]),
+        environment: Environment.workspace(Workspace.ID.make("wrk_sandbox_no_home"), makeMemoryDriver()),
+      })
+
+      yield* Effect.gen(function* () {
+        const access = yield* FileAccess.Service
+        for (const tilde of ["~", "~/notes.md"]) {
+          const err = yield* access.resolve({ path: tilde, kind: "file" }).pipe(Effect.flip)
+          expect(err.cause).toBeInstanceOf(EnvironmentPath.NotAbsolute)
+        }
+        const cwd = yield* access.resolve({ path: ".", kind: "directory" })
+        const shellErr = yield* ShellPermissions.requests(access, {
+          command: "cd ~/sub",
+          program: "sh",
+          target: cwd,
+          policy: Effect.succeed(PermissionPolicy.empty),
+        }).pipe(Effect.flip)
+        expect(shellErr).toBeInstanceOf(Environment.Failed)
+        expect((shellErr as Environment.Failed).cause).toBeInstanceOf(EnvironmentPath.NotAbsolute)
+      }).pipe(Effect.provide(withoutHomeLayer))
+    }),
+  )
+
+  it.live("keeps unprefixed internal and external paths case-sensitive in a Linux sandbox Location", () =>
+    Effect.gen(function* () {
+      const tmp = yield* tmpdirScoped()
+      const linuxID = Workspace.ID.make("wrk_linux_case")
+      const linuxDriver = makeMemoryDriver()
+      const linuxEnv = Environment.workspace(linuxID, linuxDriver)
+      yield* linuxEnv.files.mkdir("/outside/public")
+      yield* linuxEnv.files.mkdir("/outside/PUBLIC")
+
+      yield* Effect.gen(function* () {
+        const workspaces = yield* Workspace.Service
+        const access = yield* FileAccess.Service
+        const saved = yield* PermissionSaved.Service
+        yield* workspaces.create({ id: linuxID, provider: "fake" })
+        const sessionID = SessionSchema.ID.make("ses_linux_case")
+        const ctx = invocation(sessionID, "linux")
+        yield* seedSession("/workspace", sessionID, [
+          { action: "*", resource: "*", effect: "ask" },
+          { action: "read", resource: "src/public/*", effect: "allow" },
+        ])
+        yield* saved.add({
+          projectID: Project.ID.global,
+          action: "external_directory",
+          resources: ["/outside/public/*"],
+        })
+        yield* saved.add({ projectID: Project.ID.global, action: "read", resources: ["/outside/public/*"] })
+
+        expect((yield* access.authorizeRead("src/public/ok.ts", ctx)).resource).toBe("src/public/ok.ts")
+        expect((yield* access.authorizeRead("/outside/public/ok.ts", ctx)).resource).toBe("/outside/public/ok.ts")
+        for (const blocked of ["src/PUBLIC/secret.ts", "/outside/PUBLIC/secret.ts"]) {
+          expect(
+            yield* access
+              .authorizeRead(blocked, ctx)
+              .pipe(Effect.provideService(Permission.Unattended, []), Effect.flip),
+          ).toBeInstanceOf(Permission.BlockedError)
+        }
+      }).pipe(
+        Effect.provide(
+          buildLayer({
+            directory: AbsolutePath.make("/workspace"),
+            dataDirectory: tmp.path,
+            workspaceID: linuxID,
+            driver: makeSandboxDriver([], linuxDriver),
+            environment: linuxEnv,
+          }),
+        ),
+      )
+    }),
+  )
+
+  it.live(
+    "reports has=false and Unavailable for non-existent and destroyed workspace IDs without waking cold ones",
+    () =>
+      Effect.gen(function* () {
+        const tmp = yield* tmpdirScoped()
+        const calls: string[] = []
+        const layer = buildLayer({ directory: AbsolutePath.make(tmp.path), driver: makeSandboxDriver(calls) })
+
+        yield* Effect.gen(function* () {
+          const environments = yield* Environments.Service
+          const workspaces = yield* Workspace.Service
+
+          const ghost = Environment.ID.make("wrk_ghost")
+          expect(yield* environments.has(ghost)).toBe(false)
+          const ghostAvail = yield* environments.availability(ghost)
+          expect(ghostAvail._tag).toBe("Unavailable")
+          if (ghostAvail._tag === "Unavailable") expect(ghostAvail.error).toBeInstanceOf(Workspace.NotFound)
+
+          const wrkID = yield* workspaces.create({ provider: "fake" })
+          const wrkEnvID = Environment.ID.make(wrkID)
+          expect(yield* environments.has(wrkEnvID)).toBe(true)
+          expect(yield* environments.availability(wrkEnvID)).toEqual({ _tag: "Cold" })
+          expect(calls).toEqual([])
+
+          yield* workspaces.destroy(wrkID)
+          expect(yield* environments.has(wrkEnvID)).toBe(false)
+          const destroyedAvail = yield* environments.availability(wrkEnvID)
+          expect(destroyedAvail._tag).toBe("Unavailable")
+          if (destroyedAvail._tag === "Unavailable") expect(destroyedAvail.error).toBeInstanceOf(Workspace.NotFound)
+        }).pipe(Effect.provide(layer))
+      }),
   )
 })

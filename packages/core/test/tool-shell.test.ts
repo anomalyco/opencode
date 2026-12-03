@@ -12,7 +12,10 @@ import { makeGlobalNode, makeLocationNode } from "@opencode/util/effect/app-node
 import { filesystem } from "@opencode/util/effect/app-node-platform"
 import { Database } from "@opencode/core/database/database"
 import { Bus } from "@opencode/core/bus"
+import { CodeModeAgents } from "@opencode/core/codemode/agents"
 import { CodeModeCatalog } from "@opencode/core/codemode/catalog"
+import { CodeModeJob } from "@opencode/core/codemode/job"
+import { CodeModeTool } from "@opencode/core/codemode/tool"
 import { Config } from "@opencode/core/config"
 import { Environment } from "@opencode/core/environment/index"
 import { FSUtil } from "@opencode/util/fs-util"
@@ -291,6 +294,30 @@ const withSession = <A, E, R>(directory: string, body: (registry: Tool.Interface
       return yield* body(registry)
     }).pipe(Effect.provide(locationLayer), Effect.ensuring(locations.invalidate(location)))
   })
+
+// Runs a full Code Mode script as a job, as a session drain does, so the script's own timeout and background apply.
+const runScript = (
+  registry: Tool.Interface,
+  id: string,
+  input: { code: string; timeout?: number; background?: boolean },
+) =>
+  Effect.gen(function* () {
+    const sessions = yield* Session.Service
+    const jobs = yield* CodeModeJob.make(yield* Job.Service, sessions.synthetic, yield* Effect.scope)
+    return yield* executeTool(
+      registry,
+      { sessionID, ...toolIdentity, call: { type: "tool-call", id, name: "execute", input } },
+      { mode: { full: true, agents: false }, services: yield* CodeModeTool.services },
+    ).pipe(Effect.provideService(CodeModeJob.Current, jobs))
+  })
+
+// A script can move to the background before its shell has started, so wait for the command to be running.
+const runningShell = (command: string) =>
+  Shell.Service.use((shell) => shell.list()).pipe(
+    Effect.map((list) => list.find((info) => info.command === command)),
+    Effect.repeat({ until: (info) => info !== undefined, schedule: Schedule.spaced("20 millis") }),
+    Effect.map((info) => info!),
+  )
 
 const withScanner = <A, E, R>(
   body: (registry: Tool.Interface, fixture: { active: string; outside: string }) => Effect.Effect<A, E, R>,
@@ -947,7 +974,7 @@ describe("ShellTool", () => {
             const text = truncated.content.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("\n")
             const shell = JSON.parse(result.output.output)
             expect(text).toStartWith(
-              `{"exitCode":3,"outputPath":${JSON.stringify(shell.outputPath)},"wallTimeSeconds":${shell.wallTimeSeconds},"output":"`,
+              `{"exitCode":3,"fullOutputPath":${JSON.stringify(shell.fullOutputPath)},"wallTimeSeconds":${shell.wallTimeSeconds},"output":"`,
             )
           }),
         )
@@ -955,7 +982,7 @@ describe("ShellTool", () => {
     { timeout: 15_000 },
   )
 
-  codeModeIt.live("runs parallel Code Mode shells with the long default and notifies after a shorter timeout", () =>
+  codeModeIt.live("gives Code Mode shells no timeout or background parameter", () =>
     withTempDir((tmp) => {
       reset()
       return withSession(tmp.path, (registry) =>
@@ -967,13 +994,39 @@ describe("ShellTool", () => {
             (namespace) => namespace.entries,
           )
           expect(pinned.map((entry) => entry.path)).toEqual(["shell"])
-          expect(pinned[0]!.line).toContain("600000")
           expect(pinned[0]!.line).toContain("Execute a shell command and return its output.")
-          // No background parameter in Code Mode.
-          expect(pinned[0]!.line).not.toContain("background?: boolean")
+          expect(pinned[0]!.line).toContain("Commands run until they exit.")
+          expect(pinned[0]!.line).not.toContain("timeout?:")
+          expect(pinned[0]!.line).not.toContain("background?:")
+          expect(pinned[0]!.line).not.toContain("after their timeout move to the background")
           expect(pinned[0]!.line).not.toContain("Background commands return immediately")
           expect(pinned[0]!.line).toContain("A result without shellID is final")
           expect(pinned[0]!.line).toContain("there are no separate stdout or stderr fields")
+        }),
+      )
+    }),
+  )
+
+  codeModeIt.live("drops a timeout a Code Mode shell call still passes and runs the command", () =>
+    withTempDir((tmp) => {
+      reset()
+      return withSession(tmp.path, (registry) =>
+        Effect.gen(function* () {
+          const result = yield* runScript(registry, "call-dropped-timeout", {
+            code: `return await tools.shell({ command: ${JSON.stringify(helloCommand)}, timeout: 5000 })`,
+          })
+          expect(result.status).toBe("completed")
+          expect(JSON.parse(result.output.output)).toMatchObject({ exitCode: 0, output: "hello" })
+        }),
+      )
+    }),
+  )
+
+  codeModeIt.live("runs Code Mode shells until they exit, moving only the script to the background", () =>
+    withTempDir((tmp) => {
+      reset()
+      return withSession(tmp.path, (registry) =>
+        Effect.gen(function* () {
           const timeouts: number[] = []
           const hooks = yield* PluginHooks.Service
           yield* hooks.register("shell", "create.before", (event) =>
@@ -988,41 +1041,73 @@ describe("ShellTool", () => {
             Effect.forkScoped({ startImmediately: true }),
           )
           const quick = JSON.stringify({ command: bodyExitCommand })
-          const long = JSON.stringify({ command: progressOverflowCommand(6, "release"), timeout: 10 })
-          const result = yield* executeTool(registry, {
-            sessionID,
-            ...toolIdentity,
-            call: {
-              type: "tool-call",
-              id: "call-parallel-shells",
-              name: "execute",
-              input: { code: `return await Promise.all([tools.shell(${quick}), tools.shell(${long})])` },
-            },
-          }).pipe(Effect.timeout("3 seconds"))
+          const long = JSON.stringify({ command: progressOverflowCommand(6, "release") })
+          const result = yield* runScript(registry, "call-parallel-shells", {
+            code: `return await Promise.all([tools.shell(${quick}), tools.shell(${long})])`,
+            timeout: 300,
+          }).pipe(Effect.timeout("5 seconds"))
           expect(result.status).toBe("completed")
-          const [completed, running] = JSON.parse(result.output.output)
-          expect(completed).toEqual({
-            output: "body",
-            exitCode: 7,
-            wallTimeSeconds: expect.any(Number),
-          })
-          expect(running).toEqual({
-            output: expect.stringContaining("did not finish within its timeout of 0.01 seconds"),
-            exitCode: null,
-            shellID: expect.stringMatching(/^sh_/),
-            pid: expect.any(Number),
-            outputPath: expect.any(String),
-            wallTimeSeconds: expect.any(Number),
-          })
-          expect(timeouts.toSorted((a, b) => a - b)).toEqual([10, 600_000])
+          const jobID = String(result.metadata?.jobID)
+          expect(result.output.output).toBe(`Script ${jobID} is still running; its result will arrive in this session.`)
+          const running = yield* runningShell(progressOverflowCommand(6, "release"))
           // A script's shell names the execute call, the one clients have in the transcript.
-          const shell = yield* Shell.Service
-          expect((yield* shell.get(running.shellID)).metadata.callID).toBe("call-parallel-shells")
+          expect(running.metadata.callID).toBe("call-parallel-shells")
           yield* Effect.promise(() => Bun.write(path.join(tmp.path, "release"), ""))
-          expect((yield* Fiber.join(notice)).valueOrUndefined?.data.item.payload).toMatchObject({
-            text: expect.stringContaining("xxxxxx"),
-            metadata: { source: "shell", shellID: running.shellID, state: "completed", exit: 0 },
+          // The shell finished inside the script, so the script's result holds its final output.
+          const payload = (yield* Fiber.join(notice)).valueOrUndefined?.data.item.payload
+          expect(payload).toMatchObject({
+            text: expect.stringMatching(/\{"exitCode":0,"wallTimeSeconds":[\d.]+,"output":"xxxxxx"\}\]/),
+            metadata: { source: "codemode", jobID, state: "completed" },
           })
+          expect(timeouts).toEqual([0, 0])
+        }),
+      )
+    }),
+  )
+
+  codeModeIt.live("runs a multi-line command from an input block exactly, in a script and in an automation", () =>
+    withTempDir((tmp) => {
+      reset()
+      return withSession(tmp.path, (registry) =>
+        Effect.gen(function* () {
+          const text = ['echo "$HOME" `date` ${x} C:\\temp', "EOF", "  last"].join("\n")
+          // A heredoc inside the block needs a different tag than the block's own.
+          const command = isWindows ? ["[Console]::Out.Write(@'", text, "'@)"] : ["cat <<'TXT'", text, "TXT"]
+          const script = [
+            "// @input: cmd <<'END'",
+            ...command,
+            "END",
+            "return (await tools.shell({ command: inputs.cmd })).output",
+          ].join("\n")
+          // Input blocks are a full Code Mode feature, which needs the session's services.
+          const services = yield* CodeModeTool.services
+          const result = yield* executeTool(
+            registry,
+            {
+              sessionID,
+              ...toolIdentity,
+              call: { type: "tool-call", id: "call-block-shell", name: "execute", input: { code: script } },
+            },
+            { mode: { full: true, agents: false }, services },
+          )
+          expect(result.status).toBe("completed")
+          expect(result.output.output.trimEnd()).toBe(text)
+          const automation = yield* registry.check({
+            code: script,
+            tools: ["shell"],
+            bindings: {},
+            mode: { full: true, agents: false },
+            services,
+            policy: Permission.Policy.fromRules([{ action: "*", resource: "*", effect: "allow" }]),
+            limits: { timeoutMs: 30_000, maxOutputBytes: 32 * 1024 },
+            context: {
+              sessionID,
+              ...toolIdentity,
+              progress: () => Effect.void,
+              automation: { id: Automation.ID.make("aut_shell_block") },
+            },
+          })
+          expect(automation).toMatchObject({ ok: true, value: result.output.output })
         }),
       )
     }),
@@ -1293,7 +1378,7 @@ describe("ShellTool", () => {
         Effect.andThen(
           Effect.sync(() => {
             expect(assertions.map((item) => item.action)).toEqual(["external_directory", "shell"])
-            expect(assertions[0]?.resources[0]).toStartWith(os.homedir().replaceAll("\\", "/"))
+            expect(assertions[0]?.resources[0]).toStartWith(Global.Path.home.replaceAll("\\", "/"))
           }),
         ),
       )
@@ -1463,15 +1548,15 @@ describe("ShellTool", () => {
                 truncated: true,
               })
               expect(settled.output).toEqual({
-                output: expect.stringContaining(`full output saved to ${settled.output.outputPath}]`),
-                outputPath: expect.any(String),
+                output: expect.stringContaining(`full output saved to ${settled.output.fullOutputPath}]`),
+                fullOutputPath: expect.any(String),
                 exitCode: 3,
                 wallTimeSeconds: expect.any(Number),
               })
               expect(settled.content).toEqual([
                 Expected.text(
                   expect.stringMatching(
-                    /output-end[^]*\[showing the last 50 KB of line 1 \(51 KB\); full output saved to [^\]]+\]$/,
+                    /^output-start[^]*\n\n\[part of line 1 of 1 cut \(1 KB\); full output saved to [^\]]+\]\n\n[^]*output-end$/,
                   ),
                 ),
                 { type: "text", text: "Exit code: 3" },
@@ -1513,7 +1598,7 @@ describe("ShellTool", () => {
           expect(result.output).toEqual({
             shellID: id,
             pid: info.pid,
-            outputPath: info.file,
+            fullOutputPath: info.file,
             exitCode: null,
             output: expect.any(String),
             wallTimeSeconds: expect.any(Number),
@@ -1644,6 +1729,64 @@ describe("ShellTool", () => {
     }),
   )
 
+  it.live("still emits a cancelled notice for non-worker sessions torn down via Job.cancelSession", () =>
+    withTempDir((tmp) => {
+      reset()
+      return withSession(tmp.path, (registry) =>
+        Effect.gen(function* () {
+          const bus = yield* Bus.Service
+          const admitted = yield* bus.subscribe(SessionEvent.InboxEnqueued).pipe(
+            Stream.filter((event) => event.data.sessionID === sessionID && event.data.item.type === "synthetic"),
+            Stream.runHead,
+            Effect.forkScoped({ startImmediately: true }),
+          )
+          const result = yield* executeTool(
+            registry,
+            call({ command: progressOverflowCommand(0, "release"), background: true }),
+          )
+          const id = ID.make(String(result.metadata?.shellID))
+          const jobs = yield* Job.Service
+          const shell = yield* Shell.Service
+          yield* jobs.cancelSession(sessionID)
+          expect((yield* shell.wait(id)).status).toBe("killed")
+          const notice = yield* Fiber.join(admitted)
+          expect(notice._tag).toBe("Some")
+          if (notice._tag !== "Some" || notice.value.data.item.type !== "synthetic") return
+          expect(notice.value.data.item.payload.text).toContain("Cancelled")
+          expect(notice.value.data.item.payload.metadata).toMatchObject({ shellID: id, state: "cancelled" })
+        }),
+      )
+    }),
+  )
+
+  it.live("suppresses background cancel notices for worker sessions torn down via Job.cancelSession", () =>
+    withTempDir((tmp) => {
+      reset()
+      return withSession(tmp.path, (registry) =>
+        Effect.gen(function* () {
+          yield* Effect.acquireRelease(
+            Effect.sync(() => CodeModeAgents.openWorker(sessionID)),
+            () => Effect.sync(() => CodeModeAgents.releaseWorker(sessionID)),
+          )
+          const result = yield* executeTool(
+            registry,
+            call({ command: progressOverflowCommand(0, "release"), background: true }),
+          )
+          const id = ID.make(String(result.metadata?.shellID))
+          const jobs = yield* Job.Service
+          const shell = yield* Shell.Service
+          const sessions = yield* Session.Service
+          yield* jobs.cancelSession(sessionID)
+          expect((yield* shell.wait(id)).status).toBe("killed")
+          yield* Effect.yieldNow
+          yield* Effect.yieldNow
+          expect(yield* jobs.pendingBackground).toEqual([])
+          expect(yield* sessions.inbox(sessionID)).toEqual([])
+        }),
+      )
+    }),
+  )
+
   // Runs a program the way an automation does: no model, and the automation named on each tool call.
   const runAutomationCode = (registry: Tool.Interface, code: string) =>
     Effect.gen(function* () {
@@ -1734,10 +1877,10 @@ describe("ShellTool", () => {
         expect(settled.metadata).toMatchObject({ exit: 0, truncated: true })
         const content = settled.content?.[0]
         if (!content || content.type !== "text") throw new Error("Expected text content")
-        expect(content.text).not.toContain("one")
         // Windows shells emit CRLF; the assertion targets line limits, not line endings.
-        expect(content.text.replaceAll("\r\n", "\n")).toStartWith("two\nthree")
-        expect(content.text).toContain("full output saved to ")
+        expect(content.text.replaceAll("\r\n", "\n")).toMatch(
+          /^one\n\n\[line 2 of 3 cut \(\d+ bytes\); full output saved to [^\]]+\]\n\nthree$/,
+        )
       })
     }),
   )
@@ -1755,45 +1898,49 @@ describe("ShellTool", () => {
       return content.text
     })
 
-  it.live("drops the partial first line so the truncation note counts only whole lines", () =>
+  it.live("keeps whole lines at both ends so the truncation note counts only whole lines", () =>
     withTempDir((tmp) => {
       reset()
       const lines = Array.from({ length: 10 }, (_, index) => `${index + 1}`.padEnd(10 * 1024, "x"))
       return truncatedText(tmp.path, lines.join("\n") + "\n", "call-long-lines").pipe(
         Effect.andThen((text) =>
           Effect.sync(() => {
-            expect(text).toStartWith(`7xxx`)
-            expect(text).toContain(`${lines[9]}\n\n[showing lines 7-10 of 10; full output saved to `)
+            expect(text).toStartWith(`${lines[0]}\n${lines[1]}\n\n[lines 3-8 of 10 cut (60 KB); full output saved to `)
+            expect(text).toEndWith(`]\n\n${lines[8]}\n${lines[9]}`)
           }),
         ),
       )
     }),
   )
 
-  it.live("says how much of a single long line is shown", () =>
+  it.live("keeps the start and end of a single long line", () =>
     withTempDir((tmp) => {
       reset()
       return truncatedText(tmp.path, "head\n" + "x".repeat(200 * 1024), "call-long-line").pipe(
         Effect.andThen((text) =>
           Effect.sync(() => {
-            expect(text).toStartWith("x".repeat(ToolOutput.MAX_BYTES) + "\n\n")
-            expect(text).toContain("[showing the last 50 KB of line 2 (200 KB); full output saved to ")
+            expect(text).toStartWith(
+              `head\n${"x".repeat(ToolOutput.MAX_BYTES / 2 - 5)}\n\n[part of line 2 of 2 cut (150 KB); `,
+            )
+            expect(text).toEndWith(`]\n\n${"x".repeat(ToolOutput.MAX_BYTES / 2)}`)
           }),
         ),
       )
     }),
   )
 
-  it.live("starts the truncated view on a whole UTF-8 character", () =>
+  it.live("cuts both ends on whole UTF-8 characters", () =>
     withTempDir((tmp) => {
       reset()
-      // The window starts on the last byte of the three-byte euro sign.
-      const contents = "a".repeat(100) + "€" + "b".repeat(ToolOutput.MAX_BYTES - 1)
+      // Each euro sign straddles a cut: the start ends on its first byte, the end starts on its last two.
+      const contents = "a".repeat(ToolOutput.MAX_BYTES / 2 - 1) + "€b€" + "c".repeat(ToolOutput.MAX_BYTES / 2 - 2)
       return truncatedText(tmp.path, contents, "call-utf8-cut").pipe(
         Effect.andThen((text) =>
           Effect.sync(() => {
-            expect(text).toStartWith("b".repeat(ToolOutput.MAX_BYTES - 1) + "\n\n")
-            expect(text).not.toContain("\uFFFD")
+            expect(text).toStartWith(
+              "a".repeat(ToolOutput.MAX_BYTES / 2 - 1) + "\n\n[part of line 1 of 1 cut (7 bytes); ",
+            )
+            expect(text).toEndWith("]\n\n" + "c".repeat(ToolOutput.MAX_BYTES / 2 - 2))
           }),
         ),
       )
@@ -1807,8 +1954,9 @@ describe("ShellTool", () => {
       return truncatedText(tmp.path, lines.join("\n") + "\n", "call-many-lines").pipe(
         Effect.andThen((text) =>
           Effect.sync(() => {
-            expect(text).toStartWith("line 501\n")
-            expect(text).toContain("line 2500\n\n[showing lines 501-2500 of 2500; full output saved to ")
+            expect(text).toStartWith("line 1\n")
+            expect(text).toContain("line 1000\n\n[lines 1001-1500 of 2500 cut (5 KB); full output saved to ")
+            expect(text).toEndWith("]\n\nline 1501\n" + lines.slice(1501).join("\n"))
           }),
         ),
       )

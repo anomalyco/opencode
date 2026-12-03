@@ -2,14 +2,36 @@ export * as Machine from "./index.js"
 
 export {
   type Connection,
-  ConnectionInfo,
+  describeRefusal,
   type Interface,
+  InvalidVersion,
   make,
   NotSent,
+  Offline,
   PeerFailed,
   type PeerRequest,
   ProcessLost,
+  Refusal,
   rules,
+  type Status,
   Unknown,
+  UpdateFailed,
+  type UpdateOptions,
+  UpdateResult,
+  UpdateTimeout,
 } from "./driver.js"
-export { FileCall, FromWorker, Hello, Instance, PeerCall, PeerLink, ProcessID, Signal, ToWorker } from "./wire.js"
+export {
+  FileCall,
+  FromWorker,
+  Hello,
+  Instance,
+  PeerCall,
+  PeerLink,
+  ProcessID,
+  Signal,
+  ToWorker,
+  UpdateMode,
+  UpdateState,
+  Version,
+  WORKER_VERSION,
+} from "./wire.js"

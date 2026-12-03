@@ -75,7 +75,11 @@
   gap: 16px;
 }
 
-.settings-nav > .settings-back {
+.settings-nav-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
   margin-block-end: 28px;
 }
 
@@ -1037,7 +1041,7 @@
     height: auto;
   }
 
-  .settings-nav > .settings-back,
+  .settings-nav > .settings-nav-header,
   .settings-sidebar .settings-nav-groups[data-slot="tabs-v2-list"] {
     display: none;
   }
@@ -1515,11 +1519,13 @@
 .settings-models-group-header {
   display: flex;
   align-items: center;
+  gap: 8px;
   height: 28px;
 }
 
 .settings-models-group-trigger {
   display: flex;
+  min-width: 0;
   align-items: center;
   gap: 4px;
   height: 28px;
@@ -1794,6 +1800,35 @@
   white-space: nowrap;
 }
 
+.settings-models-preferences {
+  margin-bottom: 12px;
+}
+
+.settings-models .settings-models-preferences [data-slot="settings-row-copy"] {
+  gap: 8px;
+}
+
+.settings-models .settings-models-preferences [data-slot="settings-row-title"] {
+  font-weight: var(--font-weight-medium);
+}
+
+.settings-models-title-control {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+/* A row toggles when pressed and when a drag from another row crosses it. */
+.settings-models[data-model-paint] [data-component="settings-row"]:has([data-model-paint-key]),
+.settings-models[data-model-paint] .search-list-row[data-model-paint-key] {
+  cursor: pointer;
+  user-select: none;
+}
+
+.settings-models[data-model-paint="painting"] {
+  user-select: none;
+}
+
 .settings-models-status {
   display: flex;
   flex-direction: column;
@@ -1880,6 +1915,10 @@
   flex: 1;
   align-items: flex-start;
   gap: 10px;
+}
+
+.settings-server-connection[data-server-hidden="true"] .settings-servers-lead {
+  opacity: 0.6;
 }
 
 .settings-servers-copy {

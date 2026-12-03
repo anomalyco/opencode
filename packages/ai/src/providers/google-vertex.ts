@@ -219,8 +219,7 @@ function config({ accessToken, apiKey, baseURL, body, headers, location, project
   return {
     ...(apiKey === undefined ? { accessToken: accessToken } : { apiKey: apiKey }),
     baseURL,
-    headers,
-    http: body === undefined ? undefined : { body },
+    http: { headers, body },
     location,
     project,
     providerOptions,

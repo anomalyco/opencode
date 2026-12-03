@@ -20,10 +20,9 @@ import { WorktreeTable } from "./worktree/sql.js"
 import { canonical, DirectoryUnavailableError } from "./worktree/directory.js"
 import type { EffectDrizzleSqlite } from "./database/drizzle.js"
 import { ProjectTable } from "./project/sql.js"
-import { CrossSpawnSpawner } from "@opencode/util/cross-spawn-spawner"
 import { AppProcess } from "@opencode/util/process"
-import { ChildProcess, ChildProcessSpawner } from "effect/process"
-import { EnvironmentUnavailable } from "./environment/unavailable.js"
+import { ChildProcess } from "effect/process"
+import { EnvironmentHost } from "./environment/host.js"
 import { WorktreeStrategies } from "./worktree/strategies.js"
 
 export type { Strategy, Editor } from "./worktree/strategies.js"
@@ -113,8 +112,8 @@ const layer = Layer.effect(
     const db = database.db
     const bus = yield* Bus.Service
     const processService = yield* AppProcess.Service
-    const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
-    const local = spawner !== EnvironmentUnavailable.spawner
+    const host = yield* EnvironmentHost.Service
+    const local = host.available
     const locations = yield* LocationServiceMap.Service
     const unavailable = () => new Worktree.OperationError({ message: "Worktrees require a local environment" })
     const project = Effect.fnUntraced(function* (projectID: Project.ID) {
@@ -348,7 +347,7 @@ const layer = Layer.effect(
 export const node: LayerNode.Provider<Service, never, typeof Node.tags.values.global> = Node.makeGlobalNode({
   service: Service,
   layer,
-  deps: [FSUtil.node, Bus.node, Database.node, AppProcess.node, CrossSpawnSpawner.node, LocationServiceMap.node],
+  deps: [FSUtil.node, Bus.node, Database.node, AppProcess.node, EnvironmentHost.node, LocationServiceMap.node],
 })
 
 function operationError(strategy: StrategyID, operation: string, error: unknown) {
