@@ -42,7 +42,7 @@ const ExecuteFile = Schema.Struct({
 
 const ExecuteCall = Schema.Struct({
   tool: Schema.String,
-  status: Schema.Literals(["running", "completed", "error"]),
+  status: Schema.Literals(["running", "completed", "error", "interrupted"]),
   input: Schema.optionalKey(Schema.Record(Schema.String, Schema.Json)),
 })
 
@@ -407,8 +407,9 @@ function progressHooks(record: (update: (items: Array<ExecuteCall>) => void) => 
   const settle = (call: object, result: CodeMode.CallResult) => {
     const index = rows.get(call)
     if (index === undefined) return Effect.void
+    const status = result.status === "success" ? "completed" : result.status === "interrupted" ? "interrupted" : "error"
     return record((items) => {
-      items[index] = { ...items[index], status: result.status === "success" ? "completed" : "error" }
+      items[index] = { ...items[index], status }
     })
   }
   return {

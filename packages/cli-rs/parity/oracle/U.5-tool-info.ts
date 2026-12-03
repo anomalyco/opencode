@@ -209,6 +209,7 @@ const helpers = {
       { tool: "x", status: "weird" },
       "bad",
       { tool: "glob", status: "running" },
+      { tool: "shell", status: "interrupted", input: { command: "rg foo" } },
     ],
     "not an array",
   ].map((input) => ({ input, expected: executeCalls(input).map(executeCallSummary) })),
