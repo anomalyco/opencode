@@ -437,7 +437,8 @@ fn arm<S: TimelineHost>(s: &S, clock: f64, tx: &mut rune::Tx) {
 /// take its one slot once the old are out ([`WordMorph`]), so it changes width only out of sight.
 pub fn row<S: TimelineHost>(s: &S, p: &Pal, session: &str, live: bool, words: &'static str, drum_key: Option<&str>) -> El {
     let reduced = s.reduced_motion();
-    let on = live && !reduced;
+    // Activity/loading shimmers stay animated under reduced motion (`text-shimmer.css`, `opencode#67976`).
+    let on = live;
     let Some(key) = drum_key else {
         return rune::row().w(width(words)).h(LINE).center_y().child(label(s, p, session, on, words));
     };
@@ -507,10 +508,8 @@ fn label_str<S: TimelineHost>(s: &S, p: &Pal, session: &str, on: bool, words: &s
 /// is reduced, in the label's own ink, as Desktop's `data-motion="reduce"` shows the text it
 /// shimmers (`text-shimmer.css`: the base layer whole, the shimmer layer `color: inherit`).
 pub fn shimmer<S: TimelineHost>(s: &S, p: &Pal, words: &str, font: TextStyle, since: f64) -> El {
+    // Activity/loading shimmers stay animated under reduced motion (`text-shimmer.css`, `opencode#67976`).
     let (weak, strong) = colors(p);
-    if s.reduced_motion() {
-        return rune::row().child(text(words.to_owned()).key("label").font(font).color(p.text));
-    }
     let base = text(words.to_owned()).key("label").font(font).color(weak);
     let lit = weak.mix(strong, s.knobs().get(&WORKING_INTENSITY));
     let w = rune::text::measure(words, &[], font, None).0;

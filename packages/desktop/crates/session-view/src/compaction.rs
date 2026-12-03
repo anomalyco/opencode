@@ -242,7 +242,8 @@ fn quiet_view<S: TimelineHost>(s: &S, p: &Pal, c: &Compaction, run: Run) -> El {
     let open = expandable && s.expanded().contains(&key);
     // Shutting, the summary stays mounted under the row's clip until the fold lands.
     let shutting = expandable && !open && crate::disclosure::is_shutting(s, &key);
-    let lit = running && !s.reduced_motion();
+    // Keep active compaction indicator animated under reduced motion (`session-compaction.css:192-200`, `opencode#67976`).
+    let lit = running;
     let words = quiet_label(s, p, running, open, start);
     let (over, under) = space(s, run);
     let mut divider = divider_bar(quiet_line(s, p, lit, start, false), words, quiet_line(s, p, lit, start, true), (over, under))
