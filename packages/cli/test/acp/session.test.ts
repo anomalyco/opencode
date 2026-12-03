@@ -30,7 +30,15 @@ describe("acp session lifecycle over the wire", () => {
         loadSession: true,
         mcpCapabilities: { http: true, sse: false },
         promptCapabilities: { embeddedContext: true, image: true },
-        sessionCapabilities: { additionalDirectories: {}, close: {}, delete: {}, fork: {}, list: {}, resume: {} },
+        sessionCapabilities: {
+          additionalDirectories: {},
+          close: {},
+          delete: {},
+          fork: {},
+          list: {},
+          resume: {},
+          title: {},
+        },
         _meta: { "opencode/child-session-updates": true },
       },
       agentInfo: { name: "OpenCode" },
@@ -120,6 +128,33 @@ describe("acp session lifecycle over the wire", () => {
       messageId: "msg_0",
       content: { type: "text", text: "message 0" },
     })
+  })
+
+  test("renames sessions through session/set_title and reports the stored title", async () => {
+    await using acp = await startSession()
+    acp.server.sessions.set("ses_listed", makeSession("ses_listed"))
+
+    expect(
+      await acp.requestExt("session/set_title", { sessionId: acp.sessionId, title: "  Fix the login bug  " }),
+    ).toEqual({ title: "Fix the login bug" })
+    expect(acp.server.sessions.get(acp.sessionId)?.title).toBe("Fix the login bug")
+    expect(
+      (await acp.waitForUpdate((item) => item.update.sessionUpdate === "session_info_update")).update,
+    ).toMatchObject({ sessionUpdate: "session_info_update", title: "Fix the login bug" })
+
+    expect(await acp.requestExt("session/set_title", { sessionId: "ses_listed", title: "Named from the list" })).toEqual(
+      { title: "Named from the list" },
+    )
+    const listed = await acp.request("session/list", {})
+    expect(listed.sessions.find((session) => session.sessionId === "ses_listed")?.title).toBe("Named from the list")
+
+    expect(await rpcError(acp.requestExt("session/set_title", { sessionId: acp.sessionId, title: "   " }))).toMatchObject({
+      code: -32602,
+      data: { field: "title" },
+    })
+    expect(
+      await rpcError(acp.requestExt("session/set_title", { sessionId: "ses_missing", title: "Missing" })),
+    ).toMatchObject({ code: -32602, data: { sessionId: "ses_missing" } })
   })
 
   test("publishes a session's commands after the response that attaches it", async () => {

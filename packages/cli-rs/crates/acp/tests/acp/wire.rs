@@ -523,6 +523,7 @@ impl Server {
                 None => not_found(id),
             },
             ("PATCH", ["api", "session", id]) => {
+                let title = body.get("title").cloned();
                 let mut state = self.state();
                 match state.sessions.get_mut(*id) {
                     Some(session) => {
@@ -530,6 +531,10 @@ impl Server {
                             if let Some(value) = body.get(key) {
                                 session[key] = value.clone();
                             }
+                        }
+                        if let Some(title) = &title {
+                            session["title"] = title.clone();
+                            self.send(&[durable_event("session.renamed", json!({ "sessionID": *id, "title": title }))]);
                         }
                         no_content()
                     }

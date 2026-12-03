@@ -32,7 +32,15 @@ async fn initialize_advertises_capabilities_and_offers_terminal_auth_only_when_a
                 "loadSession": true,
                 "mcpCapabilities": { "http": true, "sse": false },
                 "promptCapabilities": { "embeddedContext": true, "image": true },
-                "sessionCapabilities": { "additionalDirectories": {}, "close": {}, "delete": {}, "fork": {}, "list": {}, "resume": {} },
+                "sessionCapabilities": {
+                    "additionalDirectories": {},
+                    "close": {},
+                    "delete": {},
+                    "fork": {},
+                    "list": {},
+                    "resume": {},
+                    "title": {}
+                },
                 "_meta": { "opencode/child-session-updates": true },
             },
             "agentInfo": { "name": "OpenCode" },
@@ -63,6 +71,50 @@ async fn initialize_advertises_capabilities_and_offers_terminal_auth_only_when_a
         &json!({ "code": -32602, "data": { "methodId": "missing" } }),
     );
     assert_eq!(acp.request("initialize", json!({ "protocolVersion": 99 })).await.unwrap()["protocolVersion"], json!(1));
+}
+
+#[tokio::test]
+async fn renames_sessions_through_set_title_and_reports_the_stored_title() {
+    let acp = start_session(WireOptions::default(), json!({})).await;
+    acp.server.state().sessions.insert("ses_listed".to_owned(), make_session("ses_listed", "/workspace"));
+
+    let renamed = acp
+        .request("session/set_title", json!({ "sessionId": acp.session_id, "title": "  Fix the login bug  " }))
+        .await
+        .expect("set_title");
+    assert_eq!(renamed, json!({ "title": "Fix the login bug" }));
+    assert_eq!(
+        acp.server.state().sessions.get(acp.session_id.as_str()).expect("session")["title"],
+        json!("Fix the login bug")
+    );
+    let update = acp
+        .wait_for_update("the renamed session_info_update", |item| {
+            item["update"]["sessionUpdate"] == json!("session_info_update")
+        })
+        .await;
+    assert_matches(&update["update"], &json!({ "sessionUpdate": "session_info_update", "title": "Fix the login bug" }));
+
+    let listed = acp
+        .request("session/set_title", json!({ "sessionId": "ses_listed", "title": "Named from the list" }))
+        .await
+        .expect("set_title");
+    assert_eq!(listed, json!({ "title": "Named from the list" }));
+    let list = acp.request("session/list", json!({})).await.expect("session/list");
+    assert_eq!(
+        list["sessions"]
+            .as_array()
+            .expect("sessions")
+            .iter()
+            .find(|session| session["sessionId"] == json!("ses_listed"))
+            .expect("listed")["title"],
+        json!("Named from the list")
+    );
+
+    let empty = error(acp.request("session/set_title", json!({ "sessionId": acp.session_id, "title": "   " })).await);
+    assert_matches(&empty, &json!({ "code": -32602, "data": { "field": "title" } }));
+    let missing =
+        error(acp.request("session/set_title", json!({ "sessionId": "ses_missing", "title": "Missing" })).await);
+    assert_matches(&missing, &json!({ "code": -32602, "data": { "sessionId": "ses_missing" } }));
 }
 
 #[tokio::test]

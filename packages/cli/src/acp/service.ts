@@ -49,6 +49,9 @@ import type { ACPTurn } from "./turn"
 
 const AuthMethodID = "opencode-login"
 
+// The pinned ACP SDK does not yet type the standard title capability.
+const titleCapability = { title: {} } as const
+
 export interface Interface {
   readonly initialize: (input: InitializeRequest) => Effect.Effect<InitializeResponse>
   readonly authenticate: (input: AuthenticateRequest) => Effect.Effect<AuthenticateResponse, ACPError.Failure>
@@ -63,9 +66,20 @@ export interface Interface {
     input: SetSessionConfigOptionRequest,
   ) => Effect.Effect<SetSessionConfigOptionResponse, ACPError.Failure>
   readonly setSessionMode: (input: SetSessionModeRequest) => Effect.Effect<SetSessionModeResponse, ACPError.Failure>
+  readonly setTitle: (input: SetTitleRequest) => Effect.Effect<SetTitleResponse, ACPError.Failure>
   readonly prompt: (input: PromptRequest, signal: AbortSignal) => Effect.Effect<PromptResponse, ACPError.Failure>
   readonly steer: (input: ACPTurn.SteeringRequest) => Effect.Effect<ACPTurn.SteeringResponse, ACPError.Failure>
   readonly cancel: (input: CancelNotification) => Effect.Effect<void>
+}
+
+// The pinned ACP SDK does not yet type session/set_title.
+export interface SetTitleRequest {
+  readonly sessionId: string
+  readonly title: string
+}
+
+export interface SetTitleResponse {
+  readonly title: string
 }
 
 export function make(input: {
@@ -146,7 +160,15 @@ export function make(input: {
           loadSession: true,
           mcpCapabilities: { http: true, sse: false },
           promptCapabilities: { embeddedContext: true, image: true },
-          sessionCapabilities: { additionalDirectories: {}, close: {}, delete: {}, fork: {}, list: {}, resume: {} },
+          sessionCapabilities: {
+            additionalDirectories: {},
+            close: {},
+            delete: {},
+            fork: {},
+            list: {},
+            resume: {},
+            ...titleCapability,
+          },
           _meta: { [ACPCapabilities.ChildSessionUpdates]: true },
         },
         authMethods: [authMethod],
@@ -273,6 +295,14 @@ export function make(input: {
       const attached = yield* input.sessions.require(params.sessionId)
       yield* withReload(attached, select(attached, "mode", params.modeId))
       return {}
+    }),
+    setTitle: Effect.fnUntraced(function* (params) {
+      const sessionID = yield* ACPClient.decodeSessionID(params.sessionId)
+      const title = params.title.trim()
+      if (title === "")
+        return yield* new ACPError.InvalidRequestError({ message: "Title must not be empty", field: "title" })
+      yield* input.client.session.update({ sessionID, title }).pipe(Effect.catch(ACPClient.classify))
+      return { title }
     }),
     prompt: (params, signal) =>
       Effect.suspend(() => {
