@@ -17,7 +17,14 @@ import { SessionMessageUpdater } from "./message-updater.js"
 import { SessionInbox } from "./inbox.js"
 import { InstructionState } from "./instruction-state.js"
 import { SessionBlob } from "./blob.js"
-import { SessionInboxTable, SessionMessageTable, SessionPartTable, SessionTable, type SessionPartData } from "./sql.js"
+import {
+  SessionImageBudgetTable,
+  SessionInboxTable,
+  SessionMessageTable,
+  SessionPartTable,
+  SessionTable,
+  type SessionPartData,
+} from "./sql.js"
 import { SessionStored } from "./stored.js"
 import { InstructionEntry } from "./instruction-entry.js"
 import type { SQLiteUpdateSetSource } from "drizzle-orm/sqlite-core/query-builders/update"
@@ -197,6 +204,13 @@ const projectFork = Effect.fn("SessionProjector.projectFork")(function* (
     yield* InstructionEntry.initialize(db, event.data.sessionID, event.data.instructionEntries, event.created)
 
   const forkedID = (seq: number) => SessionMessage.ID.make(`${SessionMessage.ID.fromEvent(event.id)}_${seq}`)
+  const budget = yield* db
+    .select()
+    .from(SessionImageBudgetTable)
+    .where(eq(SessionImageBudgetTable.session_id, event.data.parentID))
+    .all()
+    .pipe(Effect.orDie)
+  const copiedIDs = new Map<string, SessionMessage.ID>()
   // The child stores the parent's inline media as blobs; the parent's rows are never rewritten.
   const media = yield* SessionBlob.ForkMedia
   let cursor = -1
@@ -220,6 +234,7 @@ const projectFork = Effect.fn("SessionProjector.projectFork")(function* (
       .all()
       .pipe(Effect.orDie)
     if (rows.length === 0) break
+    if (budget.length > 0) rows.forEach((row) => copiedIDs.set(row.id, forkedID(row.seq)))
 
     const values = yield* Effect.forEach(rows, (row) =>
       Effect.gen(function* () {
@@ -316,6 +331,18 @@ const projectFork = Effect.fn("SessionProjector.projectFork")(function* (
 
     cursor = rows.at(-1)!.seq
   }
+  const inherited = budget.flatMap((row) => {
+    const messageID = copiedIDs.get(row.message_id)
+    const epoch = row.epoch === "" ? "" : copiedIDs.get(row.epoch)
+    return messageID && epoch !== undefined
+      ? [{ ...row, session_id: event.data.sessionID, message_id: messageID, epoch }]
+      : []
+  })
+  yield* Effect.forEach(
+    DatabaseBatch.insertBatches(SessionImageBudgetTable, inherited),
+    (batch) => db.insert(SessionImageBudgetTable).values(batch).run().pipe(Effect.orDie),
+    { discard: true },
+  )
   if (copiedSeq !== undefined) yield* Bus.reserveSequence(db, event.data.sessionID, copiedSeq)
   if (event.data.instructions)
     yield* InstructionState.initialize(db, event.data.sessionID, event.durable.seq, event.data.instructions)

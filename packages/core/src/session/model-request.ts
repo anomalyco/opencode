@@ -32,9 +32,13 @@ import type { Agent } from "@opencode/schema/agent"
 import type { Model } from "@opencode/schema/model"
 import type { Content } from "@opencode/schema/tool"
 import { Cause, Context, Effect, Layer, Result, Stream } from "effect"
+import { and, eq } from "drizzle-orm"
+import { createHash } from "node:crypto"
 import { HttpClientRequest, HttpClientResponse } from "effect/http"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
 import { App } from "../app.js"
+import { Database } from "../database/database.js"
+import { DatabaseBatch } from "../database/batch.js"
 import { Instructions } from "../instructions/index.js"
 import { Permission } from "../permission.js"
 import { PluginHooks } from "../plugin/hooks.js"
@@ -47,6 +51,8 @@ import { SessionSchema } from "./schema.js"
 import { SessionSystemPrompt } from "./system-prompt.js"
 import { toLLMMessages } from "./runner/to-llm-message.js"
 import type { SessionMessage } from "./message.js"
+import { SessionImageBudgetTable } from "./sql.js"
+import { SessionImageBudget } from "./image-budget.js"
 
 const IMAGE_BYTES_TRIGGER = 25 * 1024 * 1024 // 25 MiB
 const IMAGE_BYTES_TARGET = 15 * 1024 * 1024 // 15 MiB
@@ -91,6 +97,8 @@ export interface Input {
   readonly webSocket?: "session"
   /** Prompt size, measured by the provider or estimated. The default output limit leaves room for it. */
   readonly inputTokens?: { readonly measured: number; readonly estimated: number }
+  /** Absent for requests that do not replay Session history. */
+  readonly imageBudget?: SessionImageBudget.History
 }
 
 /** The default output limit: the catalog limit, fitted to the room the prompt leaves in the context window. */
@@ -110,10 +118,48 @@ export const baseTranscript = (input: {
   readonly tools: Tool.Snapshot
   readonly initial: ReadonlyArray<Instructions.Rendered>
   readonly messages: ReadonlyArray<SessionMessage.Info>
+  readonly imageEpoch?: string
 }) => {
   const providerMetadataKey = input.model.model.route.providerMetadataKey ?? input.model.model.provider
+  const origins = new Map<string, SessionImageBudget.Origin>()
+  const messages = input.messages.flatMap((message) =>
+    toLLMMessages([message], input.model.ref, providerMetadataKey).map((item, index): SessionRequestMessage => {
+      const native =
+        message.type === "compaction" && message.status === "completed" && message.native?.messages !== undefined
+      const images = item.content.some((part) =>
+        part.type === "media"
+          ? part.media.mediaType.toLowerCase().startsWith("image/")
+          : part.type === "tool-result" &&
+            part.result.type === "content" &&
+            part.result.value.some(
+              (content) => content.type === "file" && content.mime.toLowerCase().startsWith("image/"),
+            ),
+      )
+      const canonical =
+        images && native
+          ? Message.make({ ...item, id: `${message.id}:window:${index}` })
+          : images && item.role === "tool"
+            ? Message.make({ ...item, id: message.id })
+            : item
+      const locator = SessionImageBudget.locator(canonical)
+      if (locator) origins.set(locator, { messageID: message.id, key: native ? `window:${index}` : "" })
+      for (const part of canonical.content) {
+        if (part.type !== "tool-result") continue
+        const locator = SessionImageBudget.locator(canonical, part.id)
+        if (!locator) continue
+        origins.set(locator, {
+          messageID: message.id,
+          key: native ? `window:${index}:tool:${part.id}` : `tool:${part.id}`,
+        })
+      }
+      return message.metadata === undefined || item.id !== message.id
+        ? canonical
+        : { ...canonical, metadata: message.metadata }
+    }),
+  )
   return {
     providerMetadataKey,
+    imageBudget: { epoch: input.imageEpoch ?? SessionImageBudget.epoch(input.messages), origins },
     system: [
       SystemPart.make(
         input.agent.system
@@ -126,12 +172,7 @@ export const baseTranscript = (input: {
       },
     ].filter((part) => part.text.length > 0),
     // Hooks read each stored message's metadata on the messages built from it; `prepare` strips it before the request.
-    messages: input.messages.flatMap((message) =>
-      toLLMMessages([message], input.model.ref, providerMetadataKey).map(
-        (item): SessionRequestMessage =>
-          message.metadata === undefined || item.id !== message.id ? item : { ...item, metadata: message.metadata },
-      ),
-    ),
+    messages,
   }
 }
 
@@ -171,20 +212,55 @@ const mediaBytes = (media: Media.Asset) => {
 }
 
 /** Replaces media with the returned text; messages without replacements are returned unchanged. */
-const replaceMedia = (
-  messages: LLMRequest["messages"],
-  replace: (media: { mime: string; name: string | undefined; bytes: () => number }) => string | undefined,
-) => {
-  const media = (part: MediaPart) => {
-    const text = replace({ mime: part.media.mediaType, name: part.filename, bytes: () => mediaBytes(part.media) })
+interface RequestMedia {
+  readonly mime: string
+  readonly name: string | undefined
+  readonly bytes: () => number
+  readonly locator: string | undefined
+  readonly fingerprint: () => string
+}
+
+const replaceMedia = (messages: LLMRequest["messages"], replace: (media: RequestMedia) => string | undefined) => {
+  const media = (message: Message, part: MediaPart) => {
+    const text = replace({
+      mime: part.media.mediaType,
+      name: part.filename,
+      bytes: () => mediaBytes(part.media),
+      locator: SessionImageBudget.locator(message),
+      fingerprint: () =>
+        createHash("sha256")
+          .update(part.media.mediaType.toLowerCase())
+          .update("\0")
+          .update(
+            part.media.source.type === "base64"
+              ? Buffer.from(part.media.source.data, "base64")
+              : part.media.source.type === "bytes"
+                ? part.media.source.data
+                : JSON.stringify(part.media.source),
+          )
+          .digest("hex"),
+    })
     return text === undefined ? part : TextPart.make(text)
   }
-  const toolResult = (part: ToolResultPart) => {
+  const toolResult = (message: Message, part: ToolResultPart) => {
     if (part.result.type !== "content") return part
     const result = part.result
     const value = result.value.map((item): Content => {
       if (item.type !== "file") return item
-      const text = replace({ mime: item.mime, name: item.name, bytes: () => item.uri.length })
+      const text = replace({
+        mime: item.mime,
+        name: item.name,
+        bytes: () => item.uri.length,
+        locator: SessionImageBudget.locator(message, part.id),
+        fingerprint: () => {
+          const data = /^data:[^,]*;base64,(.*)$/s.exec(item.uri)?.[1]
+          return createHash("sha256")
+            .update(item.mime.toLowerCase())
+            .update("\0")
+            .update(data === undefined ? item.uri : Buffer.from(data, "base64"))
+            .digest("hex")
+        },
+      })
       return text === undefined ? item : { type: "text", text }
     })
     return value.every((item, index) => item === result.value[index]) ? part : { ...part, result: { ...result, value } }
@@ -194,18 +270,18 @@ const replaceMedia = (
       case "system":
         return message
       case "user": {
-        const content = message.content.map((part) => (part.type === "media" ? media(part) : part))
+        const content = message.content.map((part) => (part.type === "media" ? media(message, part) : part))
         return sameParts(content, message.content) ? message : new UserMessage({ ...message, content })
       }
       case "assistant": {
         const content = message.content.map((part) => {
-          if (part.type === "media") return media(part)
-          return part.type === "tool-result" ? toolResult(part) : part
+          if (part.type === "media") return media(message, part)
+          return part.type === "tool-result" ? toolResult(message, part) : part
         })
         return sameParts(content, message.content) ? message : new AssistantMessage({ ...message, content })
       }
       case "tool": {
-        const content = message.content.map(toolResult)
+        const content = message.content.map((part) => toolResult(message, part))
         return sameParts(content, message.content) ? message : new ToolMessage({ ...message, content })
       }
     }
@@ -221,7 +297,7 @@ export const unsupportedParts = (
   provider?: string,
 ) => replaceMedia(messages, (media) => unsupportedMedia(media.mime, media.name, capabilities, provider))
 
-export const boundImages = (messages: LLMRequest["messages"]) => {
+export const boundImages = (messages: LLMRequest["messages"], removed?: (media: RequestMedia) => void) => {
   const isImage = (mime: string) => mime.toLowerCase().startsWith("image/")
   const sizes = messages.flatMap((message) =>
     message.content.flatMap((part) => {
@@ -246,8 +322,10 @@ export const boundImages = (messages: LLMRequest["messages"]) => {
 
   let index = 0
   return replaceMedia(messages, (media) => {
-    if (!isImage(media.mime)) return
-    return index++ < cut ? IMAGE_REMOVED : undefined
+    if (!media.mime.toLowerCase().startsWith("image/")) return
+    if (index++ >= cut) return
+    removed?.(media)
+    return IMAGE_REMOVED
   })
 }
 
@@ -269,6 +347,7 @@ export const layer = Layer.effect(
     const hooks = yield* PluginHooks.Service
     const transport = yield* SessionModelTransport.Service
     const app = yield* App.Service
+    const db = (yield* Database.Service).db
     const prepare = Effect.fn("SessionModelRequest.prepare")(function* <
       S extends SessionRequest & { tools?: Definitions },
     >(kind: SessionRequestKind, input: Input, shape: (draft: SessionRequest, tools: Definitions) => Effect.Effect<S>) {
@@ -320,6 +399,62 @@ export const layer = Layer.effect(
       ) as GenerationOptionsFields
       const providerOptions = Object.fromEntries(entries.filter(([k]) => !Object.hasOwn(GenerationOptions.fields, k)))
       const affinity = SessionAffinity.get(session)
+      const history = input.imageBudget
+      const previous = history
+        ? yield* db
+            .select()
+            .from(SessionImageBudgetTable)
+            .where(
+              and(eq(SessionImageBudgetTable.session_id, session.id), eq(SessionImageBudgetTable.epoch, history.epoch)),
+            )
+            .all()
+            .pipe(Effect.orDie)
+        : []
+      const removed = new Map<string, Set<string>>()
+      for (const row of previous) {
+        const images = removed.get(row.message_id) ?? new Set<string>()
+        images.add(row.image)
+        removed.set(row.message_id, images)
+      }
+      const identify = (media: RequestMedia) => {
+        if (!media.mime.toLowerCase().startsWith("image/") || media.locator === undefined) return
+        const origin = history?.origins.get(media.locator)
+        return origin && { messageID: origin.messageID, image: SessionImageBudget.key(origin, media.fingerprint()) }
+      }
+      const replaceRemoved = (media: RequestMedia) => {
+        if (!media.mime.toLowerCase().startsWith("image/") || media.locator === undefined) return
+        const origin = history?.origins.get(media.locator)
+        const images = origin && removed.get(origin.messageID)
+        // Do not hash payloads in messages that have never had an image removed.
+        if (!images) return
+        return images.has(SessionImageBudget.key(origin, media.fingerprint())) ? IMAGE_REMOVED : undefined
+      }
+      const added: Array<typeof SessionImageBudgetTable.$inferInsert> = []
+      // Hooks can read stored metadata, but it must never reach the provider.
+      const stripped = shaped.messages.map((message) => {
+        const { metadata, ...rest } = message
+        return metadata === undefined ? message : Message.make(rest)
+      })
+      // Apply remembered replacements before filtering: a different model must not change removal notes to errors.
+      const bounded = boundImages(
+        unsupportedParts(replaceMedia(stripped, replaceRemoved), model.capabilities, model.model.provider),
+        (media) => {
+          const image = identify(media)
+          if (!image || !history) return
+          const images = removed.get(image.messageID) ?? new Set<string>()
+          if (images.has(image.image)) return
+          images.add(image.image)
+          removed.set(image.messageID, images)
+          added.push({ session_id: session.id, epoch: history.epoch, message_id: image.messageID, image: image.image })
+        },
+      )
+      yield* Effect.forEach(
+        DatabaseBatch.insertBatches(SessionImageBudgetTable, added),
+        (batch) => db.insert(SessionImageBudgetTable).values(batch).onConflictDoNothing().run().pipe(Effect.orDie),
+        { discard: true },
+      )
+      // Identical copies in one message/tool result share an identity; replace them together on the first request too.
+      const messages = added.length === 0 ? bounded : replaceMedia(bounded, replaceRemoved)
       const base = ai.request({
         model: model.model,
         http: {
@@ -339,17 +474,7 @@ export const layer = Layer.effect(
         affinity: /^ses_[0-9a-f]{64}$/.test(affinity) ? affinity.slice(4) : affinity,
         cache: model.cache?.ttl === undefined ? undefined : { ttl: model.cache.ttl },
         system: shaped.system,
-        // Strip the stored metadata hooks could read, so it never reaches the provider.
-        messages: boundImages(
-          unsupportedParts(
-            shaped.messages.map((message) => {
-              const { metadata, ...rest } = message
-              return metadata === undefined ? message : Message.make(rest)
-            }),
-            model.capabilities,
-            model.model.provider,
-          ),
-        ),
+        messages,
         tools: Array.from(hooked, ([name, t]) => ({ ...t, name })),
         toolChoice: input.toolChoice,
         ...generation,
@@ -476,5 +601,5 @@ export const layer = Layer.effect(
 export const node = makeLocationNode({
   service: Service,
   layer,
-  deps: [PluginHooks.node, SessionModelTransport.node, App.node],
+  deps: [PluginHooks.node, SessionModelTransport.node, App.node, Database.node],
 })

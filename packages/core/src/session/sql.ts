@@ -83,6 +83,21 @@ export const SessionTable = sqliteTable(
   ],
 )
 
+/** Request-only image removals, retained across undo and separately for each replayable history window. */
+export const SessionImageBudgetTable = sqliteTable(
+  "session_image_budget",
+  {
+    session_id: text()
+      .$type<SessionSchema.ID>()
+      .notNull()
+      .references(() => SessionTable.id, { onDelete: "cascade" }),
+    epoch: text().notNull(),
+    message_id: text().$type<SessionMessage.ID>().notNull(),
+    image: text().notNull(),
+  },
+  (table) => [primaryKey({ columns: [table.session_id, table.epoch, table.message_id, table.image] })],
+)
+
 export const SessionMessageTable = sqliteTable(
   "session_message",
   {

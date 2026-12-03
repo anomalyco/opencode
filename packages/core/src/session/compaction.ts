@@ -34,6 +34,7 @@ import { SessionEvent } from "./event.js"
 import { SessionHistory } from "./history.js"
 import type { SessionMessage } from "./message.js"
 import { SessionModelRequest } from "./model-request.js"
+import { SessionImageBudget } from "./image-budget.js"
 import { SessionRunnerModel } from "./runner/model.js"
 import { SessionRunnerRetry } from "./runner/retry.js"
 import { toLLMMessages } from "./runner/to-llm-message.js"
@@ -891,6 +892,7 @@ export const layer = Layer.effect(
         model: context.model,
         tools: context.tools,
         system: base.system,
+        imageBudget: base.imageBudget,
         messages: base.messages,
         webSocket,
         inputTokens: { measured: budget, estimated: 0 },
@@ -1051,6 +1053,7 @@ const transcript = (context: SessionContext.Loaded, messages: ReadonlyArray<Sess
     model: context.model,
     tools: context.tools,
     initial: context.initial,
+    imageEpoch: SessionImageBudget.epoch(context.messages),
     messages,
   })
 
