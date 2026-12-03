@@ -280,6 +280,69 @@ describe("SessionRunCoordinator", () => {
     }),
   )
 
+  it.effect("drops a settlement wake when no drainable work remains", () =>
+    Effect.gen(function* () {
+      const started = yield* Deferred.make<void>()
+      const gate = yield* Deferred.make<void>()
+      const failure = new Error("failed")
+      let drains = 0
+      let checks = 0
+      const coordinator = yield* SessionRunCoordinator.make({
+        drain: () =>
+          Effect.sync(() => ++drains).pipe(
+            Effect.andThen(Deferred.succeed(started, undefined)),
+            Effect.andThen(Deferred.await(gate)),
+            Effect.andThen(Effect.fail(failure)),
+          ),
+        remaining: () => Effect.sync(() => ++checks).pipe(Effect.as(false)),
+      })
+
+      yield* coordinator.wake("session")
+      yield* Deferred.await(started)
+      yield* coordinator.wake("session")
+      yield* Deferred.succeed(gate, undefined)
+      yield* coordinator.awaitIdle("session")
+
+      expect(drains).toBe(1)
+      expect(checks).toBe(1)
+      expect(yield* coordinator.active).toEqual(new Set())
+    }),
+  )
+
+  it.effect("a settlement-window interrupt during the remaining check drops the wake", () =>
+    Effect.gen(function* () {
+      const started = yield* Deferred.make<void>()
+      const gate = yield* Deferred.make<void>()
+      const checking = yield* Deferred.make<void>()
+      const release = yield* Deferred.make<void>()
+      const failure = new Error("failed")
+      let drains = 0
+      const coordinator = yield* SessionRunCoordinator.make({
+        drain: () =>
+          Effect.sync(() => ++drains).pipe(
+            Effect.andThen(Deferred.succeed(started, undefined)),
+            Effect.andThen(Deferred.await(gate)),
+            Effect.andThen(Effect.fail(failure)),
+          ),
+        remaining: () =>
+          Deferred.succeed(checking, undefined).pipe(Effect.andThen(Deferred.await(release)), Effect.as(true)),
+      })
+
+      yield* coordinator.wake("session")
+      yield* Deferred.await(started)
+      yield* coordinator.wake("session")
+      yield* Deferred.succeed(gate, undefined)
+      yield* Deferred.await(checking)
+      // The owner has exited and settlement is checking the doorbell.
+      expect(yield* coordinator.interrupt("session")).toBe(false)
+      yield* Deferred.succeed(release, undefined)
+      yield* coordinator.awaitIdle("session")
+
+      expect(drains).toBe(1)
+      expect(yield* coordinator.active).toEqual(new Set())
+    }),
+  )
+
   it.effect("interrupts active execution and clears its pending wake", () =>
     Effect.gen(function* () {
       const started = yield* Deferred.make<void>()

@@ -135,10 +135,13 @@ export const make = <Key, E, Reason = never>(options: {
       Effect.gen(function* () {
         const wake = execution.pendingWake
         execution.pendingWake = undefined
-        // Wakes admitted while the check runs are new work and start a successor regardless;
-        // a wake claimed by a settlement-window interrupt is not restored.
-        const remaining = wake !== undefined && !execution.claimed ? yield* hasRemaining(key) : false
-        const next = execution.pendingWake ?? (remaining ? wake : undefined)
+        // A failing check must not strand the key with an unresolved `done`; fall back to the
+        // pre-check behavior of honoring the recorded wake.
+        const remaining =
+          wake === undefined ? false : yield* hasRemaining(key).pipe(Effect.catchCause(() => Effect.succeed(true)))
+        // Re-read both after the check: a wake admitted meanwhile is new work and starts a
+        // successor regardless, while a wake claimed by a settlement-window interrupt is dropped.
+        const next = execution.pendingWake ?? (remaining && !execution.claimed ? wake : undefined)
         execution.pendingWake = undefined
         if (next) start(key, false, next)
         else executions.delete(key)
