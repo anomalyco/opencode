@@ -130,7 +130,8 @@ const advance = (entry: ServerEntry, transition: McpLifecycle.Transition) => {
   if (updated !== previous) McpLifecycle.settle(previous)
   const hadRetained = McpLifecycle.retained(previous) !== undefined
   const hasRetained = McpLifecycle.retained(updated) !== undefined
-  if (hadRetained && !hasRetained) entry.tagged = undefined
+  if ((hadRetained && !hasRetained) || transition._tag === "Reset" || transition._tag === "Disabled")
+    entry.tagged = undefined
   return hadRetained !== hasRetained
 }
 
