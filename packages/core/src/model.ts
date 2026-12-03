@@ -2,11 +2,13 @@ import { Model } from "@opencode/schema/model"
 import { Provider } from "./provider.js"
 import type { DeepMutable } from "./schema.js"
 import { Context, Effect, Layer, Stream } from "effect"
+import { and, desc, isNotNull, isNull } from "drizzle-orm"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
 import { Bus } from "./bus.js"
 import { State } from "./state.js"
 import { Location } from "./location.js"
-import { SessionStore } from "./session/store.js"
+import { Database } from "./database/database.js"
+import { SessionTable } from "./session/sql.js"
 import { freeze } from "immer"
 import { AISDKNative } from "./aisdk-native.js"
 
@@ -98,7 +100,7 @@ const layer = Layer.effect(
     const providers = yield* Provider.Service
     const bus = yield* Bus.Service
     const location = yield* Location.Service
-    const sessions = yield* SessionStore.Service
+    const { db } = yield* Database.Service
     const disableFree = ["1", "true"].includes(process.env.OPENCODE_DISABLE_FREE_MODELS?.toLowerCase() ?? "")
     let input: Provider.Snapshot | undefined
     const state: State.Interface<Data, Editor> = State.create<Data, Editor>({
@@ -311,16 +313,26 @@ const layer = Layer.effect(
       ),
       default: Effect.fn("Model.default")(function* () {
         const value = yield* read()
-        const enabled = (providerID: Provider.ID, modelID: ID) => {
-          const model = value.byProvider.get(providerID)?.get(modelID)
+        const enabled = (selected: { providerID: string; modelID: string } | undefined) => {
+          const model =
+            selected && value.byProvider.get(Provider.ID.make(selected.providerID))?.get(ID.make(selected.modelID))
           return model?.enabled ? model : undefined
         }
-        const requested = value.data.defaultModel
-        const configured = requested && enabled(requested.providerID, requested.modelID)
+        const configured = enabled(value.data.defaultModel)
         if (configured) return configured
-        // Without a configured default, follow the last top-level Session used on this server, across all projects.
-        const recent = yield* sessions.recentModel()
-        return (recent && enabled(recent.providerID, recent.id)) ?? value.available.find(supportsText)
+        // Without a configured default, follow the last unarchived top-level Session, across all projects.
+        const recent = yield* db
+          .select({ model: SessionTable.model })
+          .from(SessionTable)
+          .where(and(isNull(SessionTable.parent_id), isNull(SessionTable.time_archived), isNotNull(SessionTable.model)))
+          .orderBy(desc(SessionTable.time_updated))
+          .limit(1)
+          .get()
+          .pipe(Effect.orDie)
+        return (
+          enabled(recent?.model ? { providerID: recent.model.providerID, modelID: recent.model.id } : undefined) ??
+          value.available.find(supportsText)
+        )
       }),
       small: Effect.fn("Model.small")(function* (providerID) {
         const value = yield* read()
@@ -342,12 +354,16 @@ const layer = Layer.effect(
 export const node = makeLocationNode({
   service: Service,
   layer,
-  deps: [Provider.node, Bus.node, Location.node, SessionStore.node],
+  deps: [Provider.node, Bus.node, Location.node, Database.node],
 })
 
 // Signed out, only free OpenCode models are enabled. Clients default to the first available model, so keep
 // these free models ahead of each new free launch instead of letting release order pick the default.
-const PREFERRED_FREE = ["big-pickle", "deepseek-v4.1-flash-free", "muse-spark-1.3-contributor-free"]
+const PREFERRED_FREE = [
+  "big-pickle",
+  "deepseek-v4.1-flash-free",
+  "muse-spark-1.3-contributor-free",
+]
 
 function preferFree(models: Info[]) {
   const freeOnly = models.every(
