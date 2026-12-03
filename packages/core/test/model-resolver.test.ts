@@ -292,6 +292,39 @@ describe("ModelResolver", () => {
     ),
   )
 
+  it.effect("signs AI SDK Bedrock credentials that name no region in the environment's region", () =>
+    withConfigEnv({ AWS_REGION: "eu-west-1" }, () =>
+      Effect.gen(function* () {
+        const signed = Effect.fnUntraced(function* (packageName: string, modelID: string) {
+          const resolved = yield* ModelResolver.fromCatalogModel(
+            model(Provider.aisdk(packageName), {
+              modelID,
+              settings: { accessKeyId: "AKIDEXAMPLE", secretAccessKey: "secret" },
+            }),
+          )
+          const headers = yield* Auth.fromAuthentication(resolved.api.auth).apply({
+            request: ai.request({ model: resolved, prompt: "Hello" }),
+            method: "POST",
+            url: `${String(resolved.api.baseURL)}/model`,
+            body: "{}",
+            headers: Headers.empty,
+          })
+          return { baseURL: resolved.api.baseURL, authorization: headers.authorization }
+        })
+
+        const converse = yield* signed("@ai-sdk/amazon-bedrock", "anthropic.claude-sonnet-4-6")
+        const mantle = yield* signed("@ai-sdk/amazon-bedrock/mantle", "openai.gpt-oss-120b")
+
+        expect(converse.baseURL).toBe("https://bedrock-runtime.eu-west-1.amazonaws.com")
+        expect(converse.authorization).toMatch(/^AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE\/\d+\/eu-west-1\/bedrock\//)
+        expect(mantle.baseURL).toBe("https://bedrock-mantle.eu-west-1.api.aws/v1")
+        expect(mantle.authorization).toMatch(
+          /^AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE\/\d+\/eu-west-1\/bedrock-mantle\//,
+        )
+      }),
+    ),
+  )
+
   it.effect("uses the API modelID instead of the catalog ID for native OpenAI routes", () =>
     Effect.gen(function* () {
       const catalog = model(Provider.aisdk("@ai-sdk/openai"), {

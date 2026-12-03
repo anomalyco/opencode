@@ -67,17 +67,18 @@ describe("Provider.make", () => {
         apiKey: "fixture",
         baseURL: "https://override.test/v1",
         headers: { "x-source": "test" },
-        query: { v: "2" },
         body: { extra: true },
         user: "someone",
+        query: { v: "2" },
       }).model("m", { api: "responses" })
       expect(model.api.baseURL).toBe("https://override.test/v1")
       expect(model.options).toMatchObject({
         http: { headers: { "x-source": "test" }, body: { extra: true } },
-        providerOptions: { user: "someone" },
+        // As before, `query` is not a connection setting.
+        providerOptions: { user: "someone", query: { v: "2" } },
       })
       const calls = yield* sent(ai.generate(ai.request({ model, prompt: "hi" })))
-      expect(calls[0]?.url).toBe("https://override.test/v1/responses?v=2")
+      expect(calls[0]?.url).toBe("https://override.test/v1/responses")
       expect(calls[0]?.headers.get("authorization")).toBe("Bearer fixture")
       expect(calls[0]?.headers.get("x-source")).toBe("test")
     }),

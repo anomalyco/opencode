@@ -92,7 +92,6 @@ describe("Decision", () => {
           baseURL: "https://typesafe.test/v1/",
           headers: { "x-default": "yes" },
           body: { deployment: "test" },
-          query: { api: "v1" },
         }).model("jev-latest", { api: "system-one" }),
         input: [
           { type: "text", text: "Ticket:" },
@@ -114,7 +113,7 @@ describe("Decision", () => {
         client((input) =>
           Effect.gen(function* () {
             const request = yield* HttpClientRequest.toWeb(input.request).pipe(Effect.orDie)
-            expect(request.url).toBe("https://typesafe.test/v1/systemone?api=v1&trace=1")
+            expect(request.url).toBe("https://typesafe.test/v1/systemone?trace=1")
             expect(request.headers.get("authorization")).toBe("Bearer test")
             expect(request.headers.get("x-default")).toBe("yes")
             expect(request.headers.get("x-request")).toBe("yes")
@@ -562,7 +561,6 @@ describe("Decision", () => {
         model: Google.google({
           apiKey: "google-key",
           baseURL: "https://google.test/v1beta",
-          query: { trace: "1" },
         }).model("gemini-decision-1", { api: "google-decisions" }),
         input: [
           { type: "text", text: "Ticket:" },
@@ -594,7 +592,7 @@ describe("Decision", () => {
         ),
         Effect.provide(
           client((input) => {
-            expect(input.request.url).toBe("https://google.test/v1beta/decisions?trace=1")
+            expect(input.request.url).toBe("https://google.test/v1beta/decisions")
             expect(input.request.headers["x-goog-api-key"]).toBe("google-key")
             expect(JSON.parse(input.text)).toEqual({
               labels: { team: "support" },

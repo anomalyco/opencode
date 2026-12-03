@@ -840,7 +840,6 @@ describe("Image", () => {
           baseURL: "https://generativelanguage.test/v1beta/",
           headers: { "x-default": "yes" },
           body: { labels: { deployment: "test" } },
-          query: { api: "v1" },
         }).model("any-model-id", { api: "google-images" }),
         prompt: "A robot tending a rooftop garden",
         aspect: "16:9",
@@ -948,7 +947,7 @@ describe("Image", () => {
               Effect.gen(function* () {
                 const request = yield* HttpClientRequest.toWeb(input.request).pipe(Effect.orDie)
                 expect(request.url).toBe(
-                  "https://generativelanguage.test/v1beta/models/any-model-id:generateContent?api=v1&trace=1",
+                  "https://generativelanguage.test/v1beta/models/any-model-id:generateContent?trace=1",
                 )
                 expect(request.headers.get("x-goog-api-key")).toBe("test")
                 expect(request.headers.get("x-default")).toBe("yes")

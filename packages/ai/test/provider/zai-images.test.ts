@@ -15,7 +15,6 @@ describe("Z.ai Images", () => {
           baseURL: "https://api.z.ai.test/api/paas/v4",
           headers: { "x-default": "yes" },
           body: { configured: true, quality: "configured" },
-          query: { trace: "default" },
         }).model("glm-image", { api: "zai-images" }),
         prompt: "A red circle on a white background",
         providerOptions: {
