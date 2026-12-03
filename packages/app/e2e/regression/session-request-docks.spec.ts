@@ -482,6 +482,7 @@ test("scrolls a long permission resource list within the dock", async ({ page })
 
   const size = await list.evaluate((element) => ({ client: element.clientHeight, scroll: element.scrollHeight }))
   expect(size.scroll).toBeGreaterThan(size.client)
+  expect(size.client).toBeLessThanOrEqual(240)
 
   await list.evaluate((element) => element.scrollTo({ top: element.scrollHeight }))
   await expect(list.getByText("echo step-40", { exact: true })).toBeInViewport()
