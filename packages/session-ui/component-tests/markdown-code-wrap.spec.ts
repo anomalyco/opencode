@@ -92,3 +92,28 @@ test("the fill behind code block actions stays inside the block's border", async
   expect(fill.top - box.y).toBeGreaterThanOrEqual(1)
   expect(box.x + box.width - fill.right).toBeGreaterThanOrEqual(1)
 })
+
+test.describe("on a touch screen", () => {
+  test.use({ hasTouch: true, isMobile: true, viewport: { width: 412, height: 839 } })
+
+  // Without hover the actions always show, so a wrapped first line must break before them instead of under them.
+  test("code keeps clear of the always-shown block actions", async ({ mount, page }) => {
+    const root = await mount("components-markdown--long-code-lines")
+    await expect(root.locator('[data-component="markdown"]')).toHaveAttribute("data-markdown-ready", "")
+    expect(await page.evaluate(() => matchMedia("(hover: hover)").matches)).toBe(false)
+    const block = root.locator('[data-component="markdown-code"]').nth(0)
+    const toolbar = block.locator('[data-slot="markdown-code-toolbar"]')
+    await expect(toolbar).toHaveCSS("opacity", "1")
+
+    await block.locator('[data-slot="markdown-wrap-button"] button').tap()
+    await expect(block.locator(":scope > pre")).toHaveCSS("white-space", "pre-wrap")
+    const box = (await toolbar.boundingBox())!
+    const lines = await block.locator(":scope > pre code").evaluate((code) => {
+      const range = document.createRange()
+      range.selectNodeContents(code)
+      return [...range.getClientRects()].map((rect) => ({ top: rect.top, bottom: rect.bottom, right: rect.right }))
+    })
+    const covered = lines.filter((line) => line.bottom > box.y && line.top < box.y + box.height && line.right > box.x)
+    expect(covered).toEqual([])
+  })
+})
