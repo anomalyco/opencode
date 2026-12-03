@@ -194,11 +194,13 @@ pub fn tree_row_in(p: &Pal, name: &str, depth: u32, expanded: Option<bool>, file
         Some(open) => row().expanded(open),
         None => row(),
     };
+    // Official `packages/gui-plugins/src/file/pierre-tree.tsx:50,86`: long labels keep their
+    // natural unwrapped width (`flex: 1 0 auto; max-width: none; overflow: visible; white-space: nowrap`)
+    // so deeply nested rows scroll sideways instead of clipping to zero width.
     base.w_full()
         .h(ROW_H)
         .pl(8.0 + depth as f32 * INDENT)
         .pr(8.0)
-        .gap(6.0)
         .center_y()
         .radius(6.0)
         .fill(if selected { p.pressed } else { Color::TRANSPARENT })
@@ -208,16 +210,14 @@ pub fn tree_row_in(p: &Pal, name: &str, depth: u32, expanded: Option<bool>, file
         .label(name.to_owned())
         .level(depth + 1)
         .focus_selected(selected)
-        .child(lead)
         .child(
-            text(name.to_owned())
-                .font(font)
-                .color(if selected { p.text } else { p.muted })
-                .grow(1.0)
-                .shrink()
-                .min_w(0.0)
-                .truncate_fade(),
+            row()
+                .gap(6.0)
+                .center_y()
+                .child(lead)
+                .child(text(name.to_owned()).font(font).color(if selected { p.text } else { p.muted })),
         )
+        .child(el().grow(1.0))
 }
 
 /// A file's change letter at a row's end (`file-tree-v2-change`).

@@ -314,9 +314,10 @@ fn workspace(app: &App, p: &Pal, a: &NodeArgs, sid: &str, kinds: Rc<HashMap<Stri
                 kinds_xor,
             )
         };
+        let width_bits = crate::files::view::tree_width_bits("files-tree", sid);
         return rune::memo(
             "files-workspace-tree",
-            (p.theme, p.generation, p.dark, opencode_i18n::locale().id(), session_view::scroller::device_scale().to_bits(), sid, selected.as_deref(), tree_hash),
+            (p.theme, p.generation, p.dark, opencode_i18n::locale().id(), session_view::scroller::device_scale().to_bits(), sid, selected.as_deref(), tree_hash, width_bits),
             || crate::files::view::workspace_tree_view::<App>(p, sid, ws, selected.as_deref(), Some(kinds)),
         );
     }
@@ -384,8 +385,8 @@ fn change_tree(app: &App, p: &Pal, sid: &str, kinds: Rc<HashMap<String, String>>
                 // (`packages/gui-plugins/src/review/panel.tsx:473`, `file/pierre-tree.tsx:37, 79`).
                 let row = chrome::tree_row_in(&pal, node.name.as_str(), tr.depth, dir.then(|| sr.tree.is_expanded(tr.id)), glyph, on, chrome::PIERRE)
                     .position_in_set(i + 1, count)
-                    .children((!dir).then(|| kinds.get(tr.id).and_then(|k| letter(&pal, k))).flatten())
-                    .children(sr.folder_label(tr.id).map(|label| text(label).font(MONO_COUNT).color(pal.faint)));
+                    .children((!dir).then(|| kinds.get(tr.id).and_then(|k| letter(&pal, k).map(|l| l.ml(6.0)))).flatten())
+                    .children(sr.folder_label(tr.id).map(|label| text(label).font(MONO_COUNT).color(pal.faint).ml(6.0)));
                 let row = if dir {
                     let sid = sid_rows.clone();
                     row.on_press_tx(move |s: &mut App, tx: &mut Tx| {
@@ -401,8 +402,9 @@ fn change_tree(app: &App, p: &Pal, sid: &str, kinds: Rc<HashMap<String, String>>
             },
         )
         .virtual_rows_version(version);
-    // Desktop's Pierre tree scrolls itself, with its own bar (`session-review-v2.css:213-220`;
-    // `--trees-fg` muted on `bg-base`, `gui-plugins/src/file/pierre-tree.tsx:36-38`).
+    let list = crate::files::view::attach_tree_width::<App>("review-tree", sid, version, list);
+    // Desktop's Pierre tree scrolls itself on both axes, with its own bar (`session-review-v2.css:213-220`;
+    // `--trees-fg` muted on `bg-base`, `gui-plugins/src/file/pierre-tree.tsx:36-50`).
     crate::files::view::tree_scroll::<App>(p, "review-tree", sid, list)
 }
 

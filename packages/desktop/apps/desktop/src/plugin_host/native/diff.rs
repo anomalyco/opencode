@@ -440,6 +440,7 @@ pub fn tree_version(app: &App, session: &str) -> u64 {
         }
         sr.highlighted_filter_path.hash(&mut h);
     }
+    crate::files::view::tree_width_bits("review-tree", session).hash(&mut h);
     h.finish()
 }
 

@@ -94,6 +94,7 @@ pub fn surfaces_version(app: &App) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut h = std::hash::DefaultHasher::new();
     epoch().hash(&mut h);
+    crate::files::view::tree_width_generation().hash(&mut h);
     crate::updater::revision(app).hash(&mut h);
     app.plugins.titlebar_hover.hash(&mut h);
     app.plugins.titlebar_drops.hash(&mut h);

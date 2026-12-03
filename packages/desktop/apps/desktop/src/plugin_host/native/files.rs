@@ -484,6 +484,7 @@ pub fn tree_version(app: &App, session: &str) -> u64 {
         }
         expanded_xor.hash(&mut h);
     }
+    crate::files::view::tree_width_bits("files-tree", session).hash(&mut h);
     h.finish()
 }
 

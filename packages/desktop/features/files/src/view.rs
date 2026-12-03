@@ -249,13 +249,14 @@ pub fn workspace_tree_view<H: FilesHost + 'static>(
                         ops::open_workspace_file_or_page(s, &id_dbl, false, tx);
                     });
                 }
-                let r = r.children(status.map(|st| chrome::change_letter(&pal, st)));
+                let r = r.children(status.map(|st| chrome::change_letter(&pal, st).ml(6.0)));
                 attach_open_in_context::<H>(r, id_ctx)
             },
         )
         .virtual_rows_version(version);
-    // Desktop's Pierre tree scrolls itself, with its own bar (`--trees-fg` muted on `bg-base`,
-    // `gui-plugins/src/file/pierre-tree.tsx:36-38`).
+    let list = attach_tree_width::<H>("files-tree", session_id, version, list);
+    // Desktop's Pierre tree scrolls itself on both axes, with its own bar (`--trees-fg` muted
+    // on `bg-base`, `gui-plugins/src/file/pierre-tree.tsx:36-50`).
     tree_scroll::<H>(p, "files-tree", session_id, list)
 }
 
@@ -408,18 +409,133 @@ pub fn filtered_files_view<H: FilesHost + 'static>(
     col().w_full().grow(1.0).min_h(0.0).child(scroll)
 }
 
-/// A Pierre tree's scroller keyed `key` with the tree's bar, in a box that takes the padding a
-/// caller gives it: Desktop pads above the scroller (`[data-file-tree-virtualized-root]`'s
-/// `padding-block-start: 4px`), so the bar's track starts with the rows. `sid` is the session
-/// whose tree it is: [`page_tree`] reads where that tree's scroller is.
+/// High-water measured width of a virtualized tree's current row set (matching Desktop's
+/// `PierreTreeState::widest` in `packages/gui-plugins/src/file/pierre-tree-machine.ts`):
+/// because `.virtual_rows` mounts only on-screen rows, a wide row that scrolls out vertically
+/// keeps the list's width steady until the visible row set itself changes, so horizontal
+/// scrolling never snaps back.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+enum TreeWidthState {
+    #[default]
+    Unmeasured,
+    Measured { version: u64, widest: f32 },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum TreeWidthEvent {
+    SyncVersion(u64),
+    LaidOut { version: u64, list_w: f32, viewport_w: f32 },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TreeWidthEffect {
+    None,
+    Widen,
+}
+
+impl TreeWidthState {
+    fn step(&mut self, event: TreeWidthEvent) -> TreeWidthEffect {
+        match (*self, event) {
+            (Self::Measured { version, .. }, TreeWidthEvent::SyncVersion(next)) if version == next => {
+                TreeWidthEffect::None
+            }
+            (_, TreeWidthEvent::SyncVersion(next)) => {
+                *self = Self::Measured { version: next, widest: 0.0 };
+                TreeWidthEffect::None
+            }
+            (
+                Self::Measured { version, widest },
+                TreeWidthEvent::LaidOut { version: v, list_w, viewport_w },
+            ) if version == v
+                && viewport_w > 0.0
+                && list_w > (viewport_w - opencode_ui::scroller::TREE_GUTTER).max(0.0) + 0.5
+                && list_w > widest + 0.5 =>
+            {
+                *self = Self::Measured { version, widest: list_w };
+                TreeWidthEffect::Widen
+            }
+            _ => TreeWidthEffect::None,
+        }
+    }
+
+    fn min_width(self, version: u64) -> f32 {
+        match self {
+            Self::Measured { version: v, widest } if v == version => widest,
+            _ => 0.0,
+        }
+    }
+
+    fn bits(self) -> u32 {
+        match self {
+            Self::Measured { widest, .. } => widest.to_bits(),
+            Self::Unmeasured => 0,
+        }
+    }
+}
+
+/// Applies the measured high-water `min_w` for `(key, sid)`'s current visible row set `version`
+/// and watches its laid-out width so deeply nested rows that scroll out vertically keep the
+/// tree's scrollable width steady (matching `packages/gui-plugins/src/file/pierre-tree.tsx:291-298`).
+pub fn attach_tree_width<H: 'static>(key: &str, sid: &str, version: u64, list: El) -> El {
+    let slot = scroll_slot(key, sid);
+    let min_w = TREE_WIDTHS.with_borrow_mut(|m| {
+        let st = m.entry(slot.clone()).or_default();
+        st.step(TreeWidthEvent::SyncVersion(version));
+        st.min_width(version)
+    });
+    let list = if min_w > 0.0 { list.min_w(min_w) } else { list };
+    list.on_layout_tx(move |_: &mut H, r, tx| {
+        let vp_w = TREE_VIEWPORT_W.with_borrow(|m| m.get(&slot).copied().unwrap_or(0.0));
+        let widened = TREE_WIDTHS.with_borrow_mut(|m| {
+            let st = m.entry(slot.clone()).or_default();
+            st.step(TreeWidthEvent::LaidOut { version, list_w: r[2], viewport_w: vp_w }) == TreeWidthEffect::Widen
+        });
+        if widened {
+            TREE_WIDTH_GEN.set(TREE_WIDTH_GEN.get().wrapping_add(1));
+        } else {
+            tx.live_only();
+        }
+    })
+}
+
+/// The current high-water width bits for `(key, sid)`, for tree memo and dependency stamps.
+pub fn tree_width_bits(key: &str, sid: &str) -> u32 {
+    let slot = scroll_slot(key, sid);
+    TREE_WIDTHS.with_borrow(|m| m.get(&slot).map_or(0, |st| st.bits()))
+}
+
+/// Monotonic generation bumped only when a virtualized tree widens past its previous high-water
+/// width, so host surface memos pick up the new `min_w` without rebuilding on normal scrolls.
+pub fn tree_width_generation() -> u64 {
+    TREE_WIDTH_GEN.get()
+}
+
+/// A Pierre tree's scroller keyed `key` with the tree's bars on both axes, in a box that takes
+/// the padding a caller gives it: Desktop pads above the scroller
+/// (`[data-file-tree-virtualized-root]`'s `padding-block-start: 4px`) and sets `overflow-x: auto`
+/// (`packages/gui-plugins/src/file/pierre-tree.tsx:48-50`), so the track starts with the rows and
+/// deeply nested trees scroll sideways with a matching horizontal bar. `sid` is the session whose
+/// tree it is: [`page_tree`] reads where that tree's scroller is.
 pub fn tree_scroll<H: 'static>(p: &Pal, key: &str, sid: &str, rows: El) -> El {
     let watched = scroll_slot(key, sid);
+    let vp_slot = watched.clone();
     let viewport = col()
         .w_full()
         .grow(1.0)
         .min_h(0.0)
-        .on_scroll_offset(move |at: ScrollPos| TREE_SCROLLS.with_borrow_mut(|m| drop(m.insert(watched.clone(), [at.offset[1], at.viewport[1], at.max[1]]))));
+        .on_layout_tx(move |_: &mut H, r, tx| {
+            tx.live_only();
+            TREE_VIEWPORT_W.with_borrow_mut(|m| {
+                let _ = m.insert(vp_slot.clone(), r[2]);
+            });
+        })
+        .on_scroll_offset(move |at: ScrollPos| {
+            TREE_SCROLLS.with_borrow_mut(|m| {
+                let _ = m.insert(watched.clone(), [at.offset[1], at.viewport[1], at.max[1]]);
+            });
+        });
     let scroll = opencode_ui::scroller::scroller(key)
+        .scroll_xy()
         .bar(opencode_ui::scroller::Bar::Tree { fg: p.muted, bg: p.bg_base })
         .build::<H>(p, viewport, rows);
     col().w_full().grow(1.0).min_h(0.0).child(scroll)
@@ -429,6 +545,12 @@ thread_local! {
     /// Each tree scroller's last offset, viewport height and end, by key and session, for
     /// [`page_tree`].
     static TREE_SCROLLS: std::cell::RefCell<HashMap<String, [f32; 3]>> = std::cell::RefCell::default();
+    /// Each tree scroller's last measured viewport width, by key and session.
+    static TREE_VIEWPORT_W: std::cell::RefCell<HashMap<String, f32>> = std::cell::RefCell::default();
+    /// Each virtualized tree's high-water width state for its current visible row set.
+    static TREE_WIDTHS: std::cell::RefCell<HashMap<String, TreeWidthState>> = std::cell::RefCell::default();
+    /// Bumped whenever any tree widens past its high-water width.
+    static TREE_WIDTH_GEN: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
 fn scroll_slot(key: &str, sid: &str) -> String {
