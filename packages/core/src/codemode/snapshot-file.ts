@@ -16,6 +16,8 @@ export const RETENTION = Duration.days(7)
 
 const EXTENSION = ".snapshot"
 const TEMPORARY = ".tmp"
+/** A temporary file younger than this may belong to a write in another process, so a sweep leaves it alone. */
+const TEMPORARY_GRACE = Duration.hours(1)
 const MAGIC_BYTES = new TextEncoder().encode(MAGIC)
 const VERSION_OFFSET = MAGIC_BYTES.length
 const LENGTH_OFFSET = VERSION_OFFSET + 1
@@ -60,7 +62,7 @@ export interface Interface {
   /** A missing or unreadable file is none; a damaged one is deleted before returning none. */
   readonly read: (runID: string) => Effect.Effect<Option.Option<Snapshot>>
   readonly remove: (runID: string) => Effect.Effect<void>
-  /** Deletes snapshots `keep` rejects, snapshots older than `maxAge`, and leftover temporary files. */
+  /** Deletes snapshots `keep` rejects, snapshots older than `maxAge`, and stale temporary files. */
   readonly sweep: (options: SweepOptions) => Effect.Effect<void>
 }
 
@@ -111,11 +113,10 @@ const layer = Layer.effect(
       const target = file(runID)
       const info = yield* fs.stat(target).pipe(Effect.catch(() => Effect.undefined))
       if (!info) return Option.none<Snapshot>()
-      const content =
-        info.size > ByteSize.bytes(MAX_BYTES)
-          ? undefined
-          : yield* fs.readFile(target).pipe(Effect.catch(() => Effect.undefined))
-      if (!content) return yield* discard(target)
+      if (info.size > ByteSize.bytes(MAX_BYTES)) return yield* discard(target)
+      // A read that fails for a temporary reason is not damage, so the file stays for a later attempt.
+      const content = yield* fs.readFile(target).pipe(Effect.catch(() => Effect.undefined))
+      if (!content) return Option.none<Snapshot>()
       const snapshot = parse(content)
       if (snapshot) return Option.some(snapshot)
       return yield* discard(target)
@@ -126,23 +127,28 @@ const layer = Layer.effect(
       yield* fs.remove(file(runID), { force: true }).pipe(Effect.ignore)
     })
 
+    const removeIfExpired = (target: string, cutoff: number) =>
+      Effect.gen(function* () {
+        const info = yield* fs.stat(target)
+        const mtime = Option.getOrUndefined(info.mtime)
+        if (mtime && mtime.getTime() >= cutoff) return
+        yield* fs.remove(target, { force: true })
+      }).pipe(Effect.ignore)
+
     const sweep = Effect.fn("CodeModeSnapshotFile.sweep")(function* (options: SweepOptions) {
-      const cutoff = Date.now() - Duration.toMillis(options.maxAge ?? RETENTION)
+      const now = Date.now()
+      const cutoff = now - Duration.toMillis(options.maxAge ?? RETENTION)
+      const temporaryCutoff = now - Duration.toMillis(TEMPORARY_GRACE)
       const names = yield* fs.readDirectory(directory).pipe(Effect.orElseSucceed(() => [] as Array<string>))
       yield* Effect.forEach(
         names,
         (name) => {
           const target = path.join(directory, name)
-          if (name.endsWith(TEMPORARY)) return fs.remove(target, { force: true }).pipe(Effect.ignore)
+          if (name.endsWith(TEMPORARY)) return removeIfExpired(target, temporaryCutoff)
           if (!name.endsWith(EXTENSION)) return Effect.void
           if (!options.keep(name.slice(0, -EXTENSION.length)))
             return fs.remove(target, { force: true }).pipe(Effect.ignore)
-          return Effect.gen(function* () {
-            const info = yield* fs.stat(target)
-            const mtime = Option.getOrUndefined(info.mtime)
-            if (mtime && mtime.getTime() >= cutoff) return
-            yield* fs.remove(target, { force: true })
-          }).pipe(Effect.ignore)
+          return removeIfExpired(target, cutoff)
         },
         { concurrency: 8, discard: true },
       )

@@ -1,5 +1,5 @@
 import { describe, expect } from "bun:test"
-import { mkdir, readFile, readdir, stat, utimes, writeFile } from "node:fs/promises"
+import { lstat, mkdir, readFile, readdir, stat, symlink, truncate, utimes, writeFile } from "node:fs/promises"
 import path from "node:path"
 import { Duration, Effect, Exit, Option } from "effect"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
@@ -94,6 +94,11 @@ describe("CodeModeSnapshotFile", () => {
           expect(Option.isNone(yield* store.read("run_bad"))).toBe(true)
           expect(yield* exists(file)).toBe(false)
         }
+
+        yield* store.write("run_bad", header("run_bad"), Uint8Array.of(1, 2, 3))
+        yield* Effect.promise(() => truncate(file, CodeModeSnapshotFile.MAX_BYTES + 1))
+        expect(Option.isNone(yield* store.read("run_bad"))).toBe(true)
+        expect(yield* exists(file)).toBe(false)
       }),
     ),
   )
@@ -122,7 +127,7 @@ describe("CodeModeSnapshotFile", () => {
     ),
   )
 
-  it.live("sweeps unkept, expired and temporary files", () =>
+  it.live("sweeps unkept and expired files and only old temporary files", () =>
     withStore((store, root) =>
       Effect.gen(function* () {
         yield* Effect.forEach(
@@ -130,21 +135,49 @@ describe("CodeModeSnapshotFile", () => {
           (runID) => store.write(runID, header(runID), Uint8Array.of(1)),
           { discard: true },
         )
-        yield* Effect.promise(() => writeFile(path.join(root, "run_partial.tmp"), "partial"))
+        const partial = path.join(root, "run_partial.tmp")
+        const writing = path.join(root, "run_writing.tmp")
+        yield* Effect.promise(() => writeFile(partial, "partial"))
+        yield* Effect.promise(() => writeFile(writing, "being written"))
         yield* Effect.promise(() => writeFile(path.join(root, "notes.txt"), "not a snapshot"))
-        const expired = new Date(Date.now() - Duration.toMillis(Duration.days(8)))
+        const now = Date.now()
+        const expired = new Date(now - Duration.toMillis(Duration.days(8)))
+        const oldTemporary = new Date(now - Duration.toMillis(Duration.hours(2)))
         yield* Effect.promise(() => utimes(snapshot(root, "run_expired"), expired, expired))
+        yield* Effect.promise(() => utimes(partial, oldTemporary, oldTemporary))
 
         yield* store.sweep({ keep: (runID) => runID !== "run_drop" })
 
         expect(yield* exists(snapshot(root, "run_keep"))).toBe(true)
         expect(yield* exists(snapshot(root, "run_drop"))).toBe(false)
         expect(yield* exists(snapshot(root, "run_expired"))).toBe(false)
-        expect(yield* exists(path.join(root, "run_partial.tmp"))).toBe(false)
+        expect(yield* exists(partial)).toBe(false)
+        expect(yield* exists(writing)).toBe(true)
         expect(yield* exists(path.join(root, "notes.txt"))).toBe(true)
       }),
     ),
   )
+
+  describe.skipIf(process.platform === "win32")("unreadable files", () => {
+    it.live("keeps a file it could not read", () =>
+      withStore((store, root) =>
+        Effect.gen(function* () {
+          const target = path.join(root, "target")
+          yield* Effect.promise(() => mkdir(target, { recursive: true }))
+          yield* Effect.promise(() => symlink(target, snapshot(root, "run_unreadable")))
+          expect(Option.isNone(yield* store.read("run_unreadable"))).toBe(true)
+          expect(
+            yield* Effect.promise(() =>
+              lstat(snapshot(root, "run_unreadable")).then(
+                () => true,
+                () => false,
+              ),
+            ),
+          ).toBe(true)
+        }),
+      ),
+    )
+  })
 
   describe.skipIf(process.platform === "win32")("permissions", () => {
     it.live("keeps the snapshot directory and file private to the user", () =>
