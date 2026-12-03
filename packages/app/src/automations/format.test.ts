@@ -3,14 +3,17 @@ import type { AutomationInfo } from "@opencode/client/promise"
 import { dict } from "@/runtime/i18n/en"
 import { triggerLabel } from "./format"
 
+// SAFETY: triggerLabel reads only the language's intl() and t() for cron triggers.
 const language = {
   intl: () => "en-US",
   t: (key: keyof typeof dict, params: Record<string, string | number> = {}) =>
     dict[key].replace(/\{\{(\w+)\}\}/g, (_, name: string) => String(params[name])),
-} as unknown as Parameters<typeof triggerLabel>[1]
+} as Parameters<typeof triggerLabel>[1]
 
-const label = (cron: string) =>
-  triggerLabel({ trigger: { type: "cron", cron, tz: "UTC" }, tz: "UTC" } as unknown as AutomationInfo, language)
+// SAFETY: triggerLabel reads only the trigger of a cron automation.
+const row = (cron: string) => ({ trigger: { type: "cron", cron, tz: "UTC" }, tz: "UTC" }) as AutomationInfo
+
+const label = (cron: string) => triggerLabel(row(cron), language)
 
 test("labels minute lists that cover the whole hour as an interval", () => {
   expect(label("0,15,30,45 * * * *")).toBe("Every 15 minutes")
