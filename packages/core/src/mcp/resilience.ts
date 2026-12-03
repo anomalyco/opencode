@@ -27,8 +27,18 @@ export const nextRetry = (previous: Retry | undefined, now: number): Retry => {
   const failures = (previous?.failures ?? 0) + 1
   return {
     failures,
-    retryAt: now + Math.min(BACKOFF_MS * 2 ** Math.min(failures - 1, 5), MAX_BACKOFF_MS),
+    retryAt: now + Math.min(BACKOFF_MS * 2 ** (failures - 1), MAX_BACKOFF_MS),
   }
+}
+
+const COLD_START_BACKOFF_MS = 2_000
+const COLD_START_RETRIES = 6
+
+/** Backoff for a server that never connected: 2s, 8s, 32s, 128s, 512s, 2048s, then no more retries. */
+export const nextColdStartRetry = (previous: Retry | undefined, now: number): Retry | undefined => {
+  const failures = (previous?.failures ?? 0) + 1
+  if (failures > COLD_START_RETRIES) return undefined
+  return { failures, retryAt: now + COLD_START_BACKOFF_MS * 4 ** (failures - 1) }
 }
 
 export const SAVED_PREFIX = "mcp/tools/"

@@ -207,12 +207,8 @@ export const SessionQuestionDockClassic: Component<{
 
   const answerLabel = () => (props.composer ? language.t("ui.question.custom.placeholder") : customLabel())
 
-  // A typed answer stays in the composer's field, faint, after another answer is picked.
-  const unchosen = () => !!props.composer && !on() && !!input().trim()
-
   const customChosen = () => on() && !!input().trim()
 
-  // The composer's field and its mark show only when the question takes a typed answer.
   const allowCustom = () => !props.composer || question()?.custom === true
 
   const problemText = (value: QuestionProblem) => {
@@ -231,8 +227,6 @@ export const SessionQuestionDockClassic: Component<{
 
     return questionProblem(spec, form.draft(form.tab()))
   })
-
-  const markShown = () => store.editing || !!input().trim()
 
   const activeOption = () => store.activeOption
 
@@ -410,7 +404,10 @@ export const SessionQuestionDockClassic: Component<{
       el,
       "keydown",
       (event) => {
-        if (!guarding || event.ctrlKey || event.metaKey || MODIFIER_KEYS.has(event.key)) return
+        if (!guarding || MODIFIER_KEYS.has(event.key)) return
+
+        // Shortcuts pass, except Cmd/Ctrl+Enter, which sends a chat draft and would also send the question.
+        if ((event.ctrlKey || event.metaKey) && event.key !== "Enter") return
 
         const now = performance.now()
 
@@ -491,8 +488,7 @@ export const SessionQuestionDockClassic: Component<{
 
       if (active === undefined) return highlight(step > 0 ? 0 : size - 1)
 
-      // Down from the last answer goes on to the field, or wraps to the first without one; Up from the first wraps to
-      // the last.
+      // Down from the last answer goes on to the field, or wraps without one; Up from the first wraps to the last.
       if (active + step === size) {
         if (!allowCustom()) return highlight(0)
 
@@ -678,7 +674,7 @@ export const SessionQuestionDockClassic: Component<{
 
     if (store.editing && !props.composer) commitCustom()
 
-    // An answer the server would reject stays on its question with the reason, and sending goes back to the first one.
+    // Sending from the last question goes back to the first one the server would reject.
     if (props.composer) {
       const spec = question()
 
@@ -770,7 +766,7 @@ export const SessionQuestionDockClassic: Component<{
       aria-label={answerLabel()}
       aria-describedby={props.composer ? questionID : undefined}
       placeholder={answerLabel()}
-      data-unchosen={unchosen() || undefined}
+      data-unchosen={(props.composer && !on() && !!input().trim()) || undefined}
       value={input()}
       disabled={sending()}
       onFocus={() => {
@@ -970,7 +966,7 @@ export const SessionQuestionDockClassic: Component<{
               <button
                 type="button"
                 data-slot="question-custom-mark"
-                data-shown={markShown() || undefined}
+                data-shown={store.editing || !!input().trim() || undefined}
                 role={multi() ? "checkbox" : "radio"}
                 aria-checked={customChosen()}
                 aria-label={answerLabel()}

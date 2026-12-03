@@ -1,5 +1,6 @@
 import { Effect, Option, Schema } from "effect"
 import { Tool } from "@opencode/schema/tool"
+import { Api } from "../api.js"
 import { Route } from "../route/client.js"
 import { Auth } from "../route/auth.js"
 import { Endpoint } from "../route/endpoint.js"
@@ -1417,6 +1418,15 @@ export const route = Route.make({
   protocol,
   endpoint: Endpoint.path(PATH, { baseURL: DEFAULT_BASE_URL }),
   auth: Auth.none,
+  transport: httpTransport,
+})
+
+/** The Chat Completions API, which any host binds with its own base URL and auth. */
+export const api = Api.http({
+  name: "chat-completions",
+  kind: "language",
+  protocol,
+  path: PATH,
   transport: httpTransport,
 })
 

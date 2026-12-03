@@ -41,7 +41,7 @@ import { TestLLM } from "@opencode/ai/testing"
 describe("public exports", () => {
   test("modality, provider, and protocol entrypoints load first in a fresh process", async () => {
     const results = await Promise.all(
-      ["image", "video", "speech", "transcription", "providers", "protocols"].map(async (entry) => {
+      ["image", "video", "speech", "transcription", "providers", "protocols", "internal", "internal/protocols"].map(async (entry) => {
         const child = Bun.spawn(
           [process.execPath, "-e", `await import(${JSON.stringify(`${import.meta.dir}/../src/${entry}.ts`)})`],
           { stderr: "pipe" },
@@ -109,6 +109,16 @@ describe("public exports", () => {
     expect(Route.make).toBeFunction()
     expect(Protocol.make).toBeFunction()
     expect(WebSocketTransport.makeDirect).toBeFunction()
+  })
+
+  test("internal entrypoints expose what other workspace packages use", async () => {
+    const internal = await import("@opencode/ai/internal")
+    const protocols = await import("@opencode/ai/internal/protocols")
+    expect(internal.RequestExecutor).toBe(RequestExecutor)
+    expect(internal.WebSocketTransport).toBe(WebSocketTransport)
+    expect(protocols.OpenAIChat).toBe(OpenAIChat)
+    expect(protocols.OpenAIResponses).toBe(OpenAIResponses)
+    expect(protocols.AnthropicMessages).toBe(AnthropicMessages)
   })
 
   test("provider barrels expose user-facing facades", async () => {

@@ -129,6 +129,7 @@ export const make = Effect.gen(function* () {
         call,
         progress: (update) => publisher.progress(call.id, update),
         cancel: cancel.effect,
+        handoff: input.handoffPrepared,
       })
     }
 

@@ -1,5 +1,6 @@
 import { Effect, Schema } from "effect"
 import { Base64 } from "effect/encoding"
+import { Api } from "../api.js"
 import { Protocol } from "../route/protocol.js"
 import { AssistantMessage, StreamEvent, type LLMRequest, ToolResultPart } from "../schema/index.js"
 import { OpenResponses } from "./open-responses.js"
@@ -246,5 +247,14 @@ export const protocol = Protocol.make({
 })
 
 export const httpTransport = OpenResponses.httpTransport
+
+export const api = Api.http({
+  name: "responses",
+  kind: "language",
+  protocol,
+  path: OpenResponses.PATH,
+  // Meta Responses does not support WebSocket upgrades; always use HTTP/SSE.
+  transport: httpTransport,
+})
 
 export * as MetaResponses from "./meta-responses.js"

@@ -1,4 +1,5 @@
 import { Effect, Schema } from "effect"
+import { Api } from "../api.js"
 import { Protocol } from "../route/protocol.js"
 import type { LanguageModelCompatibility, LLMRequest, Capabilities } from "../schema/index.js"
 import { OpenAIChat } from "./openai-chat.js"
@@ -66,6 +67,16 @@ export const protocol = Protocol.make({
   id: "zai-chat",
   body: { schema: Body, from: fromRequest },
   stream: OpenAIChat.protocol.stream,
+})
+
+/** Z.AI's Chat Completions dialect. */
+export const api = Api.http({
+  name: "chat-completions",
+  kind: "language",
+  protocol,
+  path: OpenAIChat.PATH,
+  framing: OpenAIChat.framing,
+  capabilities,
 })
 
 export * as ZAIChat from "./zai-chat.js"
