@@ -33,10 +33,11 @@ export function generateSyntax(theme: ResolvedThemeTokens, owner: NativeResource
     rule(["keyword"], syntax.keyword, { italic: true }),
     rule(["keyword.import", "string.escape", "string.regexp", "tag.attribute", "keyword.export"], syntax.keyword),
     rule(["operator", "keyword.operator", "punctuation.delimiter", "keyword.conditional.ternary"], syntax.operator),
-    // Calls are function-colored so a bash command reads apart from its arguments (flags and values stay
-    // variable-colored), as calls do in every other grammar.
-    rule(["variable", "variable.parameter", "property", "parameter", "field"], syntax.variable),
-    rule(["variable.member", "function.call", "function.method.call", "function", "constructor"], syntax.function),
+    rule(
+      ["variable", "variable.parameter", "function.method.call", "function.call", "property", "parameter", "field"],
+      syntax.variable,
+    ),
+    rule(["variable.member", "function", "constructor"], syntax.function),
     rule(["type", "module", "class", "namespace"], syntax.type),
     rule(["type.definition"], syntax.type, { bold: true }),
     rule(["punctuation", "punctuation.bracket"], syntax.punctuation),
