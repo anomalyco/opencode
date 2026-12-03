@@ -1,12 +1,15 @@
+import fs from "node:fs/promises"
+import path from "node:path"
 import { describe, expect, spyOn } from "bun:test"
 import { InMemoryTransport, type JSONRPCMessage } from "@modelcontextprotocol/client"
 import { McpClient } from "@opencode/core/mcp/client"
 import { Cause, Clock, Effect, Exit, Fiber, Layer, Queue, Stream } from "effect"
 import { TestClock } from "effect/testing"
 import { hostEnvironmentLayer } from "../fixture/environment"
+import { tmpdirScoped } from "../fixture/tmpdir"
 import { testEffect } from "../lib/effect"
 import { serve } from "./fixture/http"
-import { remote, until, world } from "./harness"
+import { remote, stdio, until, world } from "./harness"
 
 const it = testEffect(hostEnvironmentLayer)
 
@@ -457,5 +460,53 @@ describe("MCP event subscriptions", () => {
         yield* server.opened
         expect(streams).toEqual([null, "j1"])
       }),
+  )
+
+  testEffect(Layer.empty).live("revive a dropped server when they open", () =>
+    Effect.gen(function* () {
+      const pids = path.join((yield* tmpdirScoped()).path, "pids")
+      const started = Effect.promise(() => fs.readFile(pids, "utf8")).pipe(
+        Effect.map((text) => text.trim().split("\n").map(Number)),
+      )
+      const place = yield* (yield* world).open({
+        servers: { fixture: stdio({ era: "modern", events: true }, { pids }) },
+        flags: "mcp_resilience",
+      })
+      yield* place.settled("fixture")
+      for (const pid of yield* started) process.kill(pid, "SIGKILL")
+      yield* until("the dropped connection", place.status("fixture"), (status) => status?.status === "failed")
+
+      yield* place.mcp.subscribe("fixture", { name: "job.finished" })
+      yield* until("the revived connection", place.status("fixture"), (status) => status?.status === "connected")
+      expect(yield* started).toHaveLength(2)
+    }),
+  )
+
+  testEffect(Layer.empty).live("end as unavailable on a server that needs sign-in", () =>
+    Effect.gen(function* () {
+      const denied = { value: false }
+      const server = yield* serve({ era: "modern", events: true })
+      server.intercept((_, body) =>
+        denied.value && body?.method === "tools/call" ? new Response(null, { status: 401 }) : undefined,
+      )
+      const place = yield* (yield* world).open({
+        servers: { fixture: remote(server.url, { oauth: undefined }) },
+        flags: "mcp_resilience",
+      })
+      yield* place.settled("fixture")
+      denied.value = true
+      yield* place.mcp.callTool({ server: "fixture", name: "echo" }).pipe(Effect.flip)
+      expect((yield* place.status("fixture"))?.status).toBe("needs_auth")
+
+      const sub = yield* place.mcp.subscribe("fixture", { name: "job.finished" })
+      expect(
+        yield* until(
+          "the subscription to end",
+          place.mcp.subscriptions().pipe(Effect.map((all) => all.find((item) => item.id === sub.id)?.status)),
+          (status) => status?.status === "ended",
+        ),
+      ).toEqual({ status: "ended", reason: "unavailable" })
+      expect(server.seen.methods).not.toContain("events/stream")
+    }),
   )
 })

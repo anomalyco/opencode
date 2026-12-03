@@ -81,7 +81,7 @@ const traces: ReadonlyArray<readonly [string, Row, ReadonlyArray<Op>]> = [
     [{ _tag: "Refuse" }, { _tag: "Call", at: 0 }],
   ],
   [
-    "a subscription waits out a connection that needs a sign-in",
+    "a subscription ends on a connection that needs a sign-in",
     { era: "modern", pool: false },
     [{ _tag: "Refuse" }, { _tag: "Call", at: 0 }, { _tag: "Subscribe", at: 0 }],
   ],
@@ -245,6 +245,10 @@ function scenario(row: Row, ops: ReadonlyArray<Op>) {
     yield* check(server, live, model, fault)
     for (const step of ops) {
       yield* apply(step)
+      // Only the user can sign in again, so a subscription on a server that needs it ends instead of waiting.
+      for (const item of model)
+        if (item._tag === "Open" && item.status === "needs_auth" && item.follow._tag === "Live")
+          item.follow = { _tag: "Ended", since: item.follow.since }
       yield* check(server, live, model, fault)
     }
     for (const place of live) if (place) yield* place.close
