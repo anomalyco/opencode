@@ -116,6 +116,7 @@ The `providers` object is keyed by the provider ID used in model references, suc
 | `headers` | String-valued HTTP headers added to requests. |
 | `body` | JSON fields merged into request bodies. |
 | `models` | Models to add or override, keyed by the OpenCode model ID. |
+| `discovery` | Read an OpenAI-compatible model list from `settings.baseURL`. Requires `experimental.gateway_models`. |
 
 ## Endpoint
 
@@ -598,7 +599,7 @@ LM Studio and vLLM also have built-in local discovery. Their default endpoints a
 
 LM Studio discovers language models from `/api/v1/models`. vLLM checks `/health` before reading `/v1/models`; its
 discovery cannot infer tool support, so discovered vLLM models start with tools disabled. For another OpenAI-compatible
-runtime, use the [custom provider](#custom) recipe and list its models explicitly.
+runtime, use the [custom provider](#custom) recipe and list its models explicitly or enable [gateway model discovery](#gateway-model-discovery).
 
 ## Gateways
 
@@ -652,6 +653,36 @@ The configuration key becomes the provider prefix and each `models` key becomes 
   },
 }
 ```
+
+### Gateway model discovery
+
+Set `discovery: true` to populate a custom provider from its OpenAI-compatible model list. Enable the experimental
+`gateway_models` flag, then open `/models` to select a discovered model without adding a `models` map.
+
+```jsonc title="opencode.jsonc"
+{
+  "$schema": "https://opencode.ai/config.json",
+  "experimental": { "gateway_models": true },
+  "providers": {
+    "gateway": {
+      "discovery": true,
+      "env": ["GATEWAY_API_KEY"],
+      "package": "@opencode/ai/providers/openai-compatible",
+      "settings": { "baseURL": "https://gateway.example.com/v1" },
+    },
+  },
+}
+```
+
+OpenCode requests `GET https://gateway.example.com/v1/models` using the provider's connected key or environment
+credential, falling back to `settings.apiKey`, and includes configured provider headers. Each `data[].id` becomes a
+model ID, including IDs containing `/`.
+
+- Discovery runs in the background and refreshes every ten minutes, on configuration changes, and on account switches.
+- Failed refreshes keep the last successful list for the same endpoint and credentials. Changing either clears it.
+- Explicitly configured models remain available and their overrides take precedence.
+- The standard model list contains IDs, not capabilities, limits, or prices. New models use custom-model defaults;
+  configure model overrides for those details or set `disabled: true` for non-chat models.
 
 ## Errors
 

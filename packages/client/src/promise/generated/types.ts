@@ -2811,6 +2811,7 @@ export type ConfigEntry =
             env?: Array<string>
             package?: string
             compatibility?: ProviderCompatibility
+            discovery?: boolean
             settings?: ConfigProviderSettings
             headers?: { [x: string]: string }
             body?: { [x: string]: JsonValue }
@@ -2856,6 +2857,7 @@ export type ConfigEntry =
           portable_shell_scanner?: boolean
           codemode_vm?: boolean
           all_flags?: boolean
+          gateway_models?: boolean
           todo?: boolean
           media_blob?: boolean
           artifacts?: boolean

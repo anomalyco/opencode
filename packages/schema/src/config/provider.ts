@@ -117,6 +117,10 @@ export class Info extends Schema.Class<Info>("Config.Provider")({
   package: Schema.String.pipe(optional),
   // Defaults for every model of this provider; model compatibility overrides individual fields.
   compatibility: ProviderCompatibility.pipe(optional),
+  discovery: Schema.Boolean.annotate({
+    description:
+      "Discover models from the OpenAI-compatible /models endpoint at settings.baseURL. Requires experimental.gateway_models.",
+  }).pipe(optional),
   ...Overlays,
   models: Schema.Record(Schema.String, ModelConfig).pipe(optional),
 }) {}
