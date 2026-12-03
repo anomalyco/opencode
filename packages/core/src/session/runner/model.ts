@@ -10,6 +10,7 @@ import { Agent } from "../../agent.js"
 import { ModelResolver } from "../../model-resolver.js"
 import { PluginHooks } from "../../plugin/hooks.js"
 import { SessionSchema } from "../schema.js"
+import { SessionStore } from "../store.js"
 
 export class ModelNotSelectedError extends Schema.TaggedError<ModelNotSelectedError>()(
   "SessionRunnerModel.ModelNotSelectedError",
@@ -40,12 +41,7 @@ export interface Interface {
     session: SessionSchema.Info,
     available: () => Effect.Effect<ReadonlyArray<Model.Info>>,
   ) => Effect.Effect<
-    {
-      readonly info: Model.Info
-      readonly variant: Model.VariantID | undefined
-      /** Selected by the server default, which can change; the runner pins it on the Session's first step. */
-      readonly fallback?: true
-    },
+    { readonly info: Model.Info; readonly variant: Model.VariantID | undefined },
     ModelNotSelectedError | ModelUnavailableError
   >
   /** Availability is sampled lazily for each explicitly selected model resolution. */
@@ -89,6 +85,7 @@ const layer = Layer.effect(
     const resolver = yield* ModelResolver.Service
     const agents = yield* Agent.Service
     const hooks = yield* PluginHooks.Service
+    const store = yield* SessionStore.Service
     // Location plugins populate and filter the catalog asynchronously during layer startup.
     const select = Effect.fn("SessionRunnerModel.select")(function* (
       session: SessionSchema.Info,
@@ -106,8 +103,16 @@ const layer = Layer.effect(
       const agent = (yield* agents.select(session.agent)).info?.model
       const preferred = agent && (yield* find(agent))
       if (preferred) return { info: preferred, variant: agent.variant }
+      // The server default follows the latest Session used anywhere, so a Session without a model stays on the model
+      // its last step ran on instead of moving to a newer default mid-conversation.
+      const [last] = yield* store
+        .messages({ sessionID: session.id, type: "assistant", limit: 1 })
+        .pipe(Effect.orElseSucceed(() => []))
+      const ran = last?.type === "assistant" ? last.model : undefined
+      const previous = ran && (yield* find(ran))
+      if (previous) return { info: previous, variant: ran.variant }
       const info = yield* resolver.fallback()
-      if (info) return { info, variant: undefined, fallback: true as const }
+      if (info) return { info, variant: undefined }
       return yield* new ModelNotSelectedError({ sessionID: session.id })
     })
     return Service.of({
@@ -139,5 +144,5 @@ const layer = Layer.effect(
 export const node = makeLocationNode({
   service: Service,
   layer,
-  deps: [ModelResolver.node, Agent.node, PluginHooks.node],
+  deps: [ModelResolver.node, Agent.node, PluginHooks.node, SessionStore.node],
 })

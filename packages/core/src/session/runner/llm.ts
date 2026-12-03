@@ -2,9 +2,8 @@ export * as SessionRunnerLLM from "./llm.js"
 
 import { Message } from "@opencode/ai/effect"
 import { and, desc, eq, inArray, sql } from "drizzle-orm"
-import { Cause, Effect, Exit, FiberMap, Layer, Option } from "effect"
+import { Cause, Effect, Exit, FiberMap, Layer } from "effect"
 import { Database } from "../../database/database.js"
-import { Model } from "../../model.js"
 import { Bus } from "../../bus.js"
 import { CodeModeAgents } from "../../codemode/agents.js"
 import { Environment } from "../../environment/index.js"
@@ -34,7 +33,6 @@ import { makeLocationNode } from "@opencode/util/effect/app-node"
 import { aiClient } from "../../effect/app-node-platform.js"
 import { StepFailedError } from "../error.js"
 import { SessionRunnerRetry } from "./retry.js"
-import { SessionRunnerModel } from "./model.js"
 import { SessionStep } from "./step.js"
 import { PersistentPty } from "../../persistent-pty/index.js"
 import { ToolOutput } from "../../tool-output.js"
@@ -55,8 +53,6 @@ const layer = Layer.effect(
     const lifecycle = yield* LocationLifecycle.Service
     const store = yield* SessionStore.Service
     const context = yield* SessionContext.Service
-    const models = yield* Model.Service
-    const runnerModels = yield* SessionRunnerModel.Service
     const modelTransport = yield* SessionModelTransport.Service
     const db = (yield* Database.Service).db
     const inbox = yield* SessionInbox.Service
@@ -236,14 +232,7 @@ const layer = Layer.effect(
       const selected = yield* context.select(sessionID)
       // A blocked initial instruction baseline must leave admitted input pending.
       yield* InstructionState.prepare(db, bus, selected.instructions, sessionID)
-      if (selected.session.model !== undefined) return selected
-      // The server default follows the latest Session used anywhere, so pin it on the first step. Otherwise picking
-      // another model elsewhere would move this Session mid-conversation. An agent's model keeps applying per step.
-      const chosen = yield* runnerModels.select(selected.session, models.available).pipe(Effect.option)
-      if (Option.isNone(chosen) || !chosen.value.fallback) return selected
-      const model = Model.Ref.make({ providerID: chosen.value.info.providerID, id: chosen.value.info.id })
-      yield* bus.publish(SessionEvent.ModelSelected, { sessionID, model })
-      return { ...selected, session: { ...selected.session, model } }
+      return selected
     })
 
     /** Owns logical Step policy; each attempt owns its streaming, tools, and durable settlement. */
@@ -480,8 +469,6 @@ export const node = makeLocationNode({
     Environments.node,
     aiClient,
     SessionContext.node,
-    SessionRunnerModel.node,
-    Model.node,
     SessionModelTransport.node,
     SessionStore.node,
     SessionInbox.node,
