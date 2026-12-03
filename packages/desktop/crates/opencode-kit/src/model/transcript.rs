@@ -258,7 +258,21 @@ impl Transcript {
                         a.model = model.or(a.model.take());
                         a.agent = agent.or(a.agent.take());
                     }
-                    None => self.messages.push(Message::Assistant(Assistant { id: mid, created: started, model, agent, ..Default::default() })),
+                    None => {
+                        // Settle any orphan open assistant step and clear retry on the latest assistant
+                        // (`packages/client/src/solid/data.ts:1163-1167`, `opencode#68113`).
+                        if let Some(Message::Assistant(prev)) =
+                            self.messages.iter_mut().rev().find(|m| matches!(m, Message::Assistant(a) if a.completed.is_none()))
+                        {
+                            prev.completed = Some(now);
+                        }
+                        if let Some(Message::Assistant(latest)) =
+                            self.messages.iter_mut().rev().find(|m| matches!(m, Message::Assistant(_)))
+                        {
+                            latest.retry = None;
+                        }
+                        self.messages.push(Message::Assistant(Assistant { id: mid, created: started, model, agent, ..Default::default() }));
+                    }
                 }
             }
             "session.step.first-token" => {
