@@ -148,6 +148,8 @@ pub struct Info {
     pub title: String,
     pub lines: Vec<String>,
     pub diff: Option<String>,
+    /// `(label, file, diff)` for each file when a request edits more than one.
+    pub files: Vec<(String, String, String)>,
     pub patch: Option<String>,
     /// The file the diff belongs to, for its highlighting.
     pub file: Option<String>,
@@ -163,12 +165,15 @@ pub fn info(request: &Request, format_path: &dyn Fn(&str) -> String, mono: bool)
         &request.metadata,
         format_path,
     );
+    let files: Vec<(String, String, String)> =
+        info.files.into_iter().map(|(file, diff)| (format_path(&file), file, diff)).collect();
     if !mono {
         return Info {
             icon: info.icon.to_owned(),
             title: info.title,
             lines: info.lines,
             diff: info.diff,
+            files,
             patch: info.patch,
             file: info.file,
         };
@@ -176,13 +181,16 @@ pub fn info(request: &Request, format_path: &dyn Fn(&str) -> String, mono: bool)
     Info {
         icon: mono_prefix(info.icon, true),
         title: info.title,
-        lines: info
-            .diff
-            .or(info.patch)
-            .into_iter()
-            .chain(info.lines.iter().map(|line| mono_prefix(line, true)))
-            .collect(),
+        lines: if files.is_empty() {
+            info.diff.or(info.patch).into_iter().collect::<Vec<_>>()
+        } else {
+            files.into_iter().flat_map(|(label, _, diff)| [label, diff]).collect()
+        }
+        .into_iter()
+        .chain(info.lines.iter().map(|line| mono_prefix(line, true)))
+        .collect(),
         diff: None,
+        files: Vec::new(),
         patch: None,
         file: None,
     }
@@ -339,23 +347,33 @@ pub fn paint(app: &App, root: &View, body: &Body<'_>) -> Painted {
         );
         // A diff draws as the scrollback draws an edit, a patch as highlighted text; narrow, both stay text.
         if let Some(diff) = &info.diff {
-            if width >= 40 {
-                let syntax = body.run.syntax.clone().unwrap_or_default();
-                let filetype = info.file.as_deref().and_then(crate::tools::filetype);
-                let look = crate::tools::diff_look(&body.run.block, theme.text);
-                let diff = opencode_ui::diff::view_with(
-                    app,
-                    &look,
-                    &syntax,
-                    diff,
-                    opentui::widget::DiffView::Unified,
-                    filetype,
-                    WrapMode::Word,
-                    0,
-                );
-                content.add(&diff.shrink(0.0));
+            let shown = if info.files.is_empty() {
+                vec![(None, info.file.as_deref(), diff.as_str())]
             } else {
-                content.add(&line(diff.clone(), theme.text));
+                info.files.iter().map(|(label, file, diff)| (Some(label), Some(file.as_str()), diff.as_str())).collect()
+            };
+            for (label, file, diff) in shown {
+                if let Some(label) = label {
+                    content.add(&line(label.clone(), theme.muted));
+                }
+                if width >= 40 {
+                    let syntax = body.run.syntax.clone().unwrap_or_default();
+                    let filetype = file.and_then(crate::tools::filetype);
+                    let look = crate::tools::diff_look(&body.run.block, theme.text);
+                    let diff = opencode_ui::diff::view_with(
+                        app,
+                        &look,
+                        &syntax,
+                        diff,
+                        opentui::widget::DiffView::Unified,
+                        filetype,
+                        WrapMode::Word,
+                        0,
+                    );
+                    content.add(&diff.shrink(0.0));
+                } else {
+                    content.add(&line(diff.to_owned(), theme.text));
+                }
             }
         } else if let Some(patch) = &info.patch {
             match &body.run.syntax {

@@ -8,6 +8,8 @@ export type PermissionPresentation = {
   title: string
   lines: string[]
   diff?: string
+  /** Every file's own diff when a request edits more than one file. */
+  files?: { file: string; diff: string }[]
   patch?: string
   file?: string
 }
@@ -31,13 +33,18 @@ export function permissionPresentation(
 
   if (action === "edit") {
     const file = text(input.path) || resources[0] || ""
-    const first = dict(Array.isArray(metadata.files) ? metadata.files[0] : undefined)
-    const diff = text(first.patch) || text(first.diff) || text(metadata.diff) || undefined
+    const entries = (Array.isArray(metadata.files) ? metadata.files : []).map(dict)
+    const files = entries.flatMap((entry) => {
+      const diff = text(entry.patch) || text(entry.diff)
+      return diff ? [{ file: text(entry.file), diff }] : []
+    })
+    const diff = files[0]?.diff || text(metadata.diff) || undefined
     return {
       icon: "→",
-      title: `Edit ${formatPath(file)}`,
+      title: entries.length > 1 ? `Edit ${entries.length} files` : `Edit ${formatPath(file)}`,
       lines: [],
       diff,
+      files: files.length > 1 ? files : undefined,
       patch: diff ? undefined : text(input.patchText) || undefined,
       file,
     }

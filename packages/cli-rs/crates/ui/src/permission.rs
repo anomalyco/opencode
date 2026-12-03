@@ -11,6 +11,8 @@ pub struct Presentation {
     pub title: String,
     pub lines: Vec<String>,
     pub diff: Option<String>,
+    /// `(file, diff)` for each file when a request edits more than one.
+    pub files: Vec<(String, String)>,
     pub patch: Option<String>,
     pub file: Option<String>,
 }
@@ -42,14 +44,25 @@ pub fn presentation(
     match ToolKind::of(action) {
         ToolKind::Edit => {
             let file = or(path, &first);
-            let files = metadata.get("files").and_then(Value::as_array);
-            let changed = dict(files.and_then(|files| files.first()).unwrap_or(&Value::Null));
-            let diff = some(or(&or(&text(&changed, "patch"), &text(&changed, "diff")), &text(&metadata, "diff")));
+            let entries = metadata.get("files").and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default();
+            let files: Vec<(String, String)> = entries
+                .iter()
+                .map(dict)
+                .filter_map(|entry| {
+                    some(or(&text(&entry, "patch"), &text(&entry, "diff"))).map(|diff| (text(&entry, "file"), diff))
+                })
+                .collect();
+            let diff = files.first().map(|(_, diff)| diff.clone()).or_else(|| some(text(&metadata, "diff")));
             Presentation {
                 icon: "→",
-                title: format!("Edit {}", format_path(&file)),
+                title: if entries.len() > 1 {
+                    format!("Edit {} files", entries.len())
+                } else {
+                    format!("Edit {}", format_path(&file))
+                },
                 patch: if diff.is_some() { None } else { EditInput(input).patch_text().non_empty().map(str::to_owned) },
                 diff,
+                files: if files.len() > 1 { files } else { Vec::new() },
                 file: Some(file),
                 ..Presentation::default()
             }
@@ -190,4 +203,36 @@ fn wildcard_directory(value: &str) -> String {
 
 fn dict(value: &Value) -> Map<String, Value> {
     value.as_object().cloned().unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::presentation;
+
+    fn edit(metadata: serde_json::Value) -> super::Presentation {
+        presentation("edit", &["src/a.ts".to_owned()], None, &json!({}), &metadata, &|value| value.to_owned())
+    }
+
+    #[test]
+    fn multi_file_edit_keeps_every_file_diff() {
+        let info = edit(json!({
+            "diff": "combined",
+            "files": [{ "file": "src/a.ts", "patch": "a-diff" }, { "file": "src/b.ts", "patch": "b-diff" }],
+        }));
+        assert_eq!(info.title, "Edit 2 files");
+        assert_eq!(
+            info.files,
+            vec![("src/a.ts".to_owned(), "a-diff".to_owned()), ("src/b.ts".to_owned(), "b-diff".to_owned())]
+        );
+    }
+
+    #[test]
+    fn single_file_edit_keeps_title_and_diff() {
+        let info = edit(json!({ "files": [{ "file": "src/a.ts", "patch": "a-diff" }] }));
+        assert_eq!(info.title, "Edit src/a.ts");
+        assert_eq!(info.diff.as_deref(), Some("a-diff"));
+        assert!(info.files.is_empty());
+    }
 }

@@ -497,6 +497,39 @@ test("form review scrolls from the first answer to the last", async () => {
   }
 })
 
+test("multi-file edit permission shows every file's diff under its path", async () => {
+  const app = await testRender(
+    () => (
+      <RunPermissionBody
+        request={{
+          ...permission,
+          action: "edit",
+          resources: ["/project/src/a.ts", "/project/src/b.ts"],
+          metadata: {
+            files: [
+              { file: "/project/src/a.ts", patch: "@@ -1 +1 @@\n-one\n+FIRST_DIFF\n", additions: 1, deletions: 1 },
+              { file: "/project/src/b.ts", patch: "@@ -1 +1 @@\n-two\n+SECOND_DIFF\n", additions: 1, deletions: 1 },
+            ],
+          },
+        }}
+        directory={() => "/project"}
+        theme={RUN_THEME_FALLBACK.footer}
+        block={RUN_THEME_FALLBACK.block}
+        onReply={() => {}}
+      />
+    ),
+    { width: 100, height: 30 },
+  )
+  try {
+    await settle(app)
+    const frame = app.captureCharFrame()
+    for (const text of ["Edit 2 files", "src/a.ts", "FIRST_DIFF", "src/b.ts", "SECOND_DIFF"])
+      expect(frame).toContain(text)
+  } finally {
+    app.renderer.destroy()
+  }
+})
+
 test("long permission paths, diffs and persistent scopes remain keyboard accessible", async () => {
   const app = await testRender(
     () => (
