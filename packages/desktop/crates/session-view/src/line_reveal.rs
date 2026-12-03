@@ -217,53 +217,6 @@ pub fn poll<S: TimelineHost>(s: &mut S, now: f64, tx: &mut Tx) -> bool {
         if Some(v) == version { usize::MAX } else { s.transcript_changed_from(&sid, v).unwrap_or(0) }
     });
     let step_dt = drip_step(s.display_hz());
-    // Fast read-only check: while the agent is thinking, running tools, or pausing between batches,
-    // every live text part is already caught up; bail before touching `line_hold_mut()` so
-    // `Tracked::DerefMut` doesn't invalidate the timeline region on every poll.
-    let mut needs_work = false;
-    let mut live_count = 0usize;
-    {
-        let hold = s.line_hold();
-        s.with_transcript(&sid, |t| {
-            for m in t.messages.iter().rev().take_while(|m| !matches!(**m, opencode_kit::model::Message::User { .. })) {
-                let opencode_kit::model::Message::Assistant(a) = m else { continue };
-                for (i, part) in a.parts.iter().enumerate() {
-                    let opencode_kit::model::Part::Text { text } = part else { continue };
-                    if text.trim().is_empty() {
-                        continue;
-                    }
-                    let existing = hold.drip.iter().find(|(k, _)| k.part == i && k.message == a.id && k.session == sid);
-                    match existing {
-                        None if live => {
-                            needs_work = true;
-                            return;
-                        }
-                        None => continue,
-                        Some((_, d)) => {
-                            live_count += 1;
-                            let len = text.len();
-                            if !live
-                                || instant
-                                || len != d.last_len
-                                || d.shown < len
-                                || d.cursor < len as f64
-                                || matches!(d.phase, DripPhase::Done)
-                            {
-                                needs_work = true;
-                                return;
-                            }
-                        }
-                    }
-                }
-            }
-        });
-        if !needs_work && hold.drip.len() != live_count {
-            needs_work = true;
-        }
-    }
-    if !needs_work {
-        return false;
-    }
     let mut hold = std::mem::take(s.line_hold_mut());
     let mut changed = false;
     let mut next = f64::INFINITY;
