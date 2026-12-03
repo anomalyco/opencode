@@ -388,6 +388,38 @@ test.describe("New question UI", () => {
     await expect(list).toHaveAttribute("aria-activedescendant", (await option(/Wide/).getAttribute("id"))!)
   })
 
+  test("keeps a typed answer when another is picked and unchecks it from the keyboard", async ({ mount, page }) => {
+    const { component, dock, field, option } = await mountComposer(mount)
+
+    const mark = (role: "radio" | "checkbox") => dock.getByRole(role, { name: "Type your answer…", exact: true })
+
+    await field.click()
+    await page.keyboard.type("Later")
+    await expect(mark("radio")).toHaveAttribute("aria-checked", "true")
+    await page.keyboard.press("ArrowUp")
+    await page.keyboard.press("1")
+    await expect(option(/Focused/)).toHaveAttribute("aria-selected", "true")
+    await expect(field).toHaveValue("Later")
+    await expect(mark("radio")).toHaveAttribute("aria-checked", "false")
+
+    await page.keyboard.press("Enter")
+    await page.keyboard.press("Space")
+    await field.click()
+    await page.keyboard.type("Notes")
+    await page.keyboard.press("Shift+Tab")
+    await expect(mark("checkbox")).toBeFocused()
+    await page.keyboard.press("Space")
+    await expect(mark("checkbox")).toHaveAttribute("aria-checked", "false")
+    await expect(field).toHaveValue("Notes")
+
+    await dock.getByRole("button", { name: "Questions 6", exact: true }).click()
+    await page.keyboard.type("Nothing to review yet")
+    await page.keyboard.press("Enter")
+    await expect(component.locator("output")).toHaveText(
+      'Answered locally: {"layout":"focused","details":["files"],"empty":"Nothing to review yet"}',
+    )
+  })
+
   test("dismisses with Escape and gives focus back to the chat draft", async ({ mount, page }) => {
     const { component, list } = await mountComposer(mount)
 
