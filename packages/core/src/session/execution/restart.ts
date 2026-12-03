@@ -33,7 +33,7 @@ import { SessionStore } from "../store.js"
 import { SessionInboxTable } from "../sql.js"
 import { ShellResult } from "../../shell/result.js"
 import { Tool } from "../../tool.js"
-import { normalizeContent, settle } from "../../tool/runtime.js"
+import { settle } from "../../tool/runtime.js"
 import { SubagentCompletion } from "../subagent-completion.js"
 import { SubagentJob } from "../subagent-job.js"
 
@@ -54,24 +54,14 @@ const contentText = (content: Tool.Result["content"]) =>
     ? content
     : (content ?? []).flatMap((part) => (part.type === "text" ? [part.text] : [])).join("\n\n")
 
-// The notice a taken-over call sends once its wait settles, shaped by the tool when it says how.
+// The notice a taken-over call sends once its wait settles.
 const durableNotice = (input: {
-  tool: Tool.Info
   recovery: Extract<Job.Recovery, { kind: "durable" }>
   jobID: string
   state: "completed" | "cancelled" | "error"
   result?: Tool.Result
   error?: string
 }) => {
-  const phases = Tool.durablePhases(input.tool.execute)
-  if (phases?.notice)
-    return phases.notice({
-      data: input.recovery.data,
-      jobID: input.jobID,
-      state: input.state,
-      ...(input.result === undefined ? {} : { result: input.result }),
-      ...(input.error === undefined ? {} : { error: input.error }),
-    })
   const body = input.result
     ? contentText(input.result.content)
     : (input.error ?? (input.state === "cancelled" ? "The call was cancelled." : "The call finished."))
@@ -486,20 +476,6 @@ export const layer = (options?: Options) =>
               ),
           },
         }
-        if (input.publish) {
-          const moved = phases.background
-            ? yield* phases.background(data, context)
-            : { content: DURABLE_BACKGROUND, metadata: { status: "running" } }
-          const content = normalizeContent(moved.content)
-          yield* bus.publish(SessionEvent.Tool.Success, {
-            sessionID: input.session.id,
-            assistantMessageID: input.recovery.assistantMessageID,
-            id: input.recovery.callID,
-            content: isReadonlyArrayNonEmpty(content) ? content : [{ type: "text", text: DURABLE_BACKGROUND }],
-            metadata: moved.metadata ?? { status: "running" },
-            executed: input.executed === true,
-          })
-        }
         const settled = yield* Deferred.make<Tool.Result>()
         const info = yield* jobs.start({
           id: input.jobID,
@@ -517,6 +493,16 @@ export const layer = (options?: Options) =>
           }),
           cancel: Effect.suspend(() => phases.cancel(data)).pipe(Effect.ignore, Effect.asVoid),
         })
+        // Only once the job row exists, so a crash before this leaves a job for the next server to wait on again.
+        if (input.publish)
+          yield* bus.publish(SessionEvent.Tool.Success, {
+            sessionID: input.session.id,
+            assistantMessageID: input.recovery.assistantMessageID,
+            id: input.recovery.callID,
+            content: [{ type: "text", text: DURABLE_BACKGROUND }],
+            metadata: { status: "running" },
+            executed: input.executed === true,
+          })
         const notificationID = info.notificationID
         if (notificationID !== undefined)
           yield* Effect.gen(function* () {
@@ -524,7 +510,6 @@ export const layer = (options?: Options) =>
             if (!current || current.status === "running") return
             const result = (yield* Deferred.isDone(settled)) ? yield* Deferred.await(settled) : undefined
             const notice = durableNotice({
-              tool,
               recovery: input.recovery,
               jobID: info.id,
               state: current.status,
