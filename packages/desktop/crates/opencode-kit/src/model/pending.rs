@@ -70,6 +70,8 @@ pub struct Field {
     pub options: Vec<FieldOption>,
     pub custom: bool,
     pub required: bool,
+    pub min_items: Option<usize>,
+    pub max_items: Option<usize>,
 }
 
 /// `permission.asked`'s payload or one entry of `GET /session/:id/permission`.
@@ -137,6 +139,12 @@ pub fn parse_form(v: &Value) -> Option<Pending> {
                 .collect(),
             custom: f["custom"].as_bool().unwrap_or(false),
             required: f["required"].as_bool().unwrap_or(false),
+            min_items: (f["type"].as_str() == Some("multiselect"))
+                .then(|| f["minItems"].as_u64().and_then(|n| usize::try_from(n).ok()))
+                .flatten(),
+            max_items: (f["type"].as_str() == Some("multiselect"))
+                .then(|| f["maxItems"].as_u64().and_then(|n| usize::try_from(n).ok()))
+                .flatten(),
         })
         .collect();
     Some(Pending::Form { id, session: s(&v["sessionID"]), directory, title: s(&v["title"]), fields })

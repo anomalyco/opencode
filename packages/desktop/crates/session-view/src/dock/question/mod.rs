@@ -53,6 +53,8 @@ pub struct Dock {
     keyboard: bool,
     /// Highlighted preset option index in composer mode (`activeOption`, `opencode#66825`).
     active_option: Option<usize>,
+    /// Question tab index whose answer failed validation and displays its problem (`opencode#67999`).
+    checked: Option<usize>,
 }
 
 impl Dock {
@@ -212,6 +214,43 @@ pub fn has_custom(f: &Field) -> bool {
 
 fn count(f: &Field) -> usize {
     rows(f).len() + has_custom(f) as usize
+}
+
+/// Why a question's answer would be rejected by the server (`questionProblem`, `question-machine.ts:21-25`, `opencode#67999`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Problem {
+    Required,
+    Min(usize),
+    Max(usize),
+}
+
+pub(super) fn problem<S: DockHost>(s: &S, f: &Form, tab: usize) -> Option<Problem> {
+    let field = &f.fields[tab];
+    let k = f.key(tab);
+    let d = s.dock();
+    let picks_len = d.picks.get(&k).map_or(0, Vec::len);
+    let custom_len = usize::from(d.custom_on(&k) && d.typed.get(&k).is_some_and(|t| !t.text.trim().is_empty()));
+    let count = picks_len + custom_len;
+    if count == 0 {
+        if !field.required {
+            return None;
+        }
+        return Some(match field.min_items {
+            Some(min) if min > 1 => Problem::Min(min),
+            _ => Problem::Required,
+        });
+    }
+    if let Some(min) = field.min_items
+        && count < min
+    {
+        return Some(Problem::Min(min));
+    }
+    if let Some(max) = field.max_items
+        && count > max
+    {
+        return Some(Problem::Max(max));
+    }
+    None
 }
 
 /// The question form the open session waits on.
@@ -471,19 +510,44 @@ fn jump<S: DockHost>(s: &mut S, f: &Form, tab: usize, tx: &mut Tx) {
 fn next<S: DockHost>(s: &mut S, f: &Form, tx: &mut Tx) {
     let (tab, _) = place(s, f);
     commit_typing(s, f, tab);
-    if !f.last(tab) {
-        stop_typing(s, f, tab);
-        return jump(s, f, tab + 1, tx);
-    }
-    // Unanswered questions that may be skipped are left out, as Desktop does; a required one is
-    // where the reply goes next instead.
-    if s.dock().answer(&f.id, &f.fields).is_none() {
-        let gap = (0..f.fields.len()).find(|&t| !answered(s, f, t) && (f.fields[t].required || f.fields.len() == 1));
-        if let Some(t) = gap && t != tab {
-            stop_typing(s, f, tab);
-            jump(s, f, t, tx);
+    if !classic(s) {
+        // Validate the current question before advancing, and on the last question jump back to the
+        // first failing question (`session-question-dock-classic.tsx:677-700`, `opencode#67999`).
+        if problem(s, f, tab).is_some() {
+            dock(s, f).checked = Some(tab);
+            tx.instant();
+            return;
         }
-        return;
+        if !f.last(tab) {
+            dock(s, f).checked = None;
+            stop_typing(s, f, tab);
+            return jump(s, f, tab + 1, tx);
+        }
+        if let Some(bad) = (0..f.fields.len()).find(|&t| problem(s, f, t).is_some()) {
+            dock(s, f).checked = Some(bad);
+            if bad != tab {
+                stop_typing(s, f, tab);
+                jump(s, f, bad, tx);
+            }
+            tx.instant();
+            return;
+        }
+        dock(s, f).checked = None;
+    } else {
+        if !f.last(tab) {
+            stop_typing(s, f, tab);
+            return jump(s, f, tab + 1, tx);
+        }
+        // Unanswered questions that may be skipped are left out, as Desktop does; a required one is
+        // where the reply goes next instead.
+        if s.dock().answer(&f.id, &f.fields).is_none() {
+            let gap = (0..f.fields.len()).find(|&t| !answered(s, f, t) && (f.fields[t].required || f.fields.len() == 1));
+            if let Some(t) = gap && t != tab {
+                stop_typing(s, f, tab);
+                jump(s, f, t, tx);
+            }
+            return;
+        }
     }
     stop_typing(s, f, tab);
     s.dock_submit_form(&f.id);

@@ -63,10 +63,25 @@ pub fn face<S: DockHost>(s: &S, p: &Pal) -> Option<Vec<El>> {
     let live = !super::busy(s, &f);
 
     let text_of = if field.description.is_empty() { &field.title } else { &field.description };
-    let question = readable(p, text(text_of.clone()).key("q-text").font(QUESTION).color(p.text).wrap_anywhere());
+    // Render question prompt as Markdown when it contains formatting/paragraphs, keeping single-line
+    // headers crisp (`session-question-dock-classic.tsx:7`, `question-answer-composer.css:48-68`, `opencode#67999`).
+    let has_md = text_of.contains('\n') || text_of.contains('`') || text_of.contains("**") || text_of.contains("- ");
+    let question = if has_md {
+        readable(p, col().key("q-text").w_full().child(crate::timeline::parts::markdown_view::<S>(p, text_of, 1.0, false)))
+    } else {
+        readable(p, text(text_of.clone()).key("q-text").font(QUESTION).color(p.text).wrap_anywhere())
+    };
+    let prob = (s.dock().checked == Some(tab)).then(|| problem(s, &f, tab)).flatten().map(|err| {
+        let msg = match err {
+            Problem::Required => opencode_i18n::t!("session.question.problem.required").to_owned(),
+            Problem::Min(n) => opencode_i18n::plural!("session.question.problem.min", n),
+            Problem::Max(n) => opencode_i18n::plural!("session.question.problem.max", n),
+        };
+        text(msg).key("q-problem").role("alert").font(QUESTION).color(p.danger).wrap()
+    });
     // `question-details`: first 16 pt line centred on the 28 pt header controls (`padding-block-start: 6px`).
     let details = crate::scroller::scroller(format!("q-details-{tab}"))
-        .hidden(col().w_full().shrink().min_h(0.0).pt(6.0), question);
+        .hidden(col().w_full().shrink().min_h(0.0).pt(6.0).gap(4.0), col().w_full().gap(4.0).child(question).children(prob));
     let details = match max {
         Some(m) => details.max_h(((m - 120.0) * 0.45).max(48.0)),
         None => details,
@@ -312,21 +327,34 @@ pub fn face<S: DockHost>(s: &S, p: &Pal) -> Option<Vec<El>> {
     let advance_label = if last { opencode_i18n::t!("ui.promptInput.send") } else { opencode_i18n::t!("ui.common.next") };
     let advance_btn = composer_advance_button::<S>(p, last, advance_label, &submit, live);
 
-    let mut footer = row()
-        .key("question-footer")
-        .w_full()
-        .mt(8.0)
-        .padding(8.0)
-        .gap(4.0)
-        .items_end()
-        .radius(12.0)
-        .fill(if p.dark { p.layer1 } else { p.bg_base })
-        .elevate(p.raised)
-        .transition(fade())
-        .children(custom_mark)
-        .child(input_wrap)
-        .child(row().key("q-actions").child(advance_btn));
-    if live {
+    // Hide the custom answer field & card chrome when this question only accepts preset options
+    // (`allowCustom`, `question-answer-composer.css:70-75`, `opencode#67999`).
+    let allow_custom = has_custom(field);
+    let mut footer = if allow_custom {
+        row()
+            .key("question-footer")
+            .w_full()
+            .mt(8.0)
+            .padding(8.0)
+            .gap(4.0)
+            .items_end()
+            .radius(12.0)
+            .fill(if p.dark { p.layer1 } else { p.bg_base })
+            .elevate(p.raised)
+            .transition(fade())
+            .children(custom_mark)
+            .child(input_wrap)
+            .child(row().key("q-actions").child(advance_btn))
+    } else {
+        row()
+            .key("question-footer")
+            .w_full()
+            .mt(8.0)
+            .justify_end()
+            .transition(fade())
+            .child(row().key("q-actions").child(advance_btn))
+    };
+    if live && allow_custom {
         // Clicking empty space on the composer card (padding, gutter) focuses `q-input` at the
         // end and selects any kept draft (`session-question-dock-classic.tsx:700`).
         footer = footer
@@ -506,11 +534,18 @@ pub fn key<S: DockHost>(s: &mut S, ev: &KeyEvent, tx: &mut Tx) -> bool {
                     reveal_option(tab, 0, tx);
                 }
                 Some(i) if i + 1 >= n => {
-                    // Down from the last answer moves into the composer field (`session-question-dock-classic.tsx:422-427`).
-                    let d = dock(s, &f);
-                    (d.active_option, d.keyboard) = (None, true);
-                    enter_field(s, &f, tab);
-                    tx.focus("q-input", false);
+                    if !has_custom(field) {
+                        // Without a custom field, Down from the last answer wraps to the first (`opencode#67999`).
+                        let d = dock(s, &f);
+                        (d.focus, d.active_option, d.keyboard) = (0, Some(0), true);
+                        reveal_option(tab, 0, tx);
+                    } else {
+                        // Down from the last answer moves into the composer field (`session-question-dock-classic.tsx:422-427`).
+                        let d = dock(s, &f);
+                        (d.active_option, d.keyboard) = (None, true);
+                        enter_field(s, &f, tab);
+                        tx.focus("q-input", false);
+                    }
                 }
                 Some(i) => {
                     let d = dock(s, &f);
@@ -564,8 +599,14 @@ pub fn key<S: DockHost>(s: &mut S, ev: &KeyEvent, tx: &mut Tx) -> bool {
         && !matches!(t.as_str(), " " | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9")
     {
         tx.instant();
+        let k = f.key(tab);
+        let multi = f.multi(tab);
         let d = dock(s, &f);
         (d.active_option, d.keyboard) = (None, true);
+        d.custom.insert(k.clone());
+        if !multi {
+            d.picks.remove(&k);
+        }
         enter_field(s, &f, tab);
         let edit = s.dock_mut().typed_mut(&f.id, &f.fields[tab].key);
         let end = edit.text.len();
@@ -614,7 +655,7 @@ pub(super) fn land<S: DockHost>(s: &mut S, f: &Form, tab: usize, tx: &mut Tx) {
     let n = rows(&f.fields[tab]).len();
     let k = f.key(tab);
     let has_typed = s.dock().custom_on(&k) && s.dock().typed.get(&k).is_some_and(|t| !t.text.is_empty());
-    if n == 0 || has_typed {
+    if has_custom(&f.fields[tab]) && (n == 0 || has_typed) {
         dock(s, f).active_option = None;
         enter_field(s, f, tab);
         tx.focus("q-input", false);
