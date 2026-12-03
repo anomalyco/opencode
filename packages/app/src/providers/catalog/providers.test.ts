@@ -5,6 +5,9 @@ import { createRoot, createSignal } from "solid-js"
 // request queue's 60 s headers timeout aborts those reads, the draft stays `loading`, so the composer holds its send
 // forever (Enter does nothing). The catalogs must load again even while the connection still reports "connected" and
 // no reconnect event arrives.
+//
+// The hook reads the app's server contexts, so these two modules stand in for them. The package unit runner isolates
+// each file, which keeps the process-global mocks from reaching another test.
 
 const [status, setStatus] = createSignal<"connected" | "reconnecting">("connected")
 
@@ -53,6 +56,13 @@ const data = {
   },
 }
 
+// Yields microtasks until a condition holds, so a load chain with one more await does not need another fixed loop.
+async function flush(condition: () => boolean) {
+  for (let i = 0; i < 100 && !condition(); i++) await Promise.resolve()
+
+  expect(condition()).toBe(true)
+}
+
 mock.module("@/runtime/server/current", () => ({ useData: () => data }))
 
 mock.module("@/runtime/server/client", () => ({ useServerSDK: () => ({ connection: { status } }) }))
@@ -65,6 +75,10 @@ afterEach(() => {
 })
 
 test("a draft whose catalog read timed out loads the catalog again without reconnecting", async () => {
+  providerReads = 0
+  modelReads = 0
+  providersReady = false
+  modelsReady = false
   jest.useFakeTimers()
 
   const root = createRoot((dispose) => {
@@ -74,20 +88,18 @@ test("a draft whose catalog read timed out loads the catalog again without recon
   })
 
   try {
-    for (let i = 0; i < 5; i++) await Promise.resolve()
+    await flush(() => providerReads === 1 && modelReads === 1)
 
-    expect(providerReads).toBe(1)
-    expect(modelReads).toBe(1)
     expect(root.catalog.ready()).toBe(false)
 
-    // The 60 s request timeout has passed; the connection is still "connected" as far as the app knows.
-    jest.advanceTimersByTime(65_000)
+    // The retry is waiting on its backoff timer; the connection still reports "connected".
+    await flush(() => jest.getTimerCount() === 1)
 
-    for (let i = 0; i < 5; i++) await Promise.resolve()
+    jest.advanceTimersByTime(65_000)
+    await flush(() => root.catalog.ready())
 
     expect(providerReads).toBeGreaterThan(1)
     expect(modelReads).toBeGreaterThan(1)
-    expect(root.catalog.ready()).toBe(true)
   } finally {
     root.dispose()
   }
