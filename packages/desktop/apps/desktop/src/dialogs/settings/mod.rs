@@ -630,6 +630,14 @@ impl SettingsHost for App {
         }
     }
 
+    fn open_navigation_layout_editor(&mut self, tx: &mut Tx) {
+        crate::shell::navigation::layout_editor::open(self, tx);
+    }
+
+    fn migrate_new_navigation(&mut self) {
+        crate::shell::navigation::migrate::run(self);
+    }
+
     fn on_settings_changed(&mut self) {
         crate::background_notice::sync_keep_running(self.settings.keep_service_running);
         if !self.window.id.is_empty() {

@@ -335,7 +335,7 @@ impl App {
     /// Search sessions (⇧⌘F): opens the session palette, or under Consolidated opens Home with
     /// its inline search field focused (`titlebar.tsx`'s `session.search.dialog`).
     pub fn open_session_search(&mut self, tx: &mut Tx) {
-        if !self.settings.navigation_prototype() {
+        if !self.settings.home_search() {
             return open_session_search(self, tx);
         }
         if self.route != crate::Route::Home || self.settings_open() {

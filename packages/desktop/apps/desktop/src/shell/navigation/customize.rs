@@ -29,10 +29,9 @@ fn build_menu(s: &App, projects: &[NavProject], servers: &[NavServer]) -> Menu {
         group_sub = group_sub.item(Item::new(format!("navc:group:{}", g.name()), g.label()).checked(nav.group_by == g));
     }
 
-    let cur_detail = if nav.row_details == RowDetails::Compact { RowDetails::Compact } else { RowDetails::Detailed };
     let mut detail_sub = Menu::new(t!("navigation.setting.rowDetails.title")).min_width(172.0);
-    for d in RowDetails::CHOICES {
-        detail_sub = detail_sub.item(Item::new(format!("navc:detail:{}", d.name()), d.label()).checked(cur_detail == d));
+    for d in RowDetails::ALL {
+        detail_sub = detail_sub.item(Item::new(format!("navc:detail:{}", d.name()), d.label()).checked(nav.row_details == d));
     }
 
     let mut filter_sub = Menu::new(t!("navigation.customize.filter")).min_width(180.0);
@@ -88,6 +87,10 @@ fn handle_pick(s: &mut App, picked: &str, tx: &mut Tx) {
     }
     if let Some(d) = rest.strip_prefix("detail:") {
         let next = RowDetails::parse(Some(d));
+        if next == RowDetails::Custom {
+            super::layout_editor::open(s, tx);
+            return;
+        }
         s.change_settings(|x| x.new_navigation.row_details = next);
         return;
     }

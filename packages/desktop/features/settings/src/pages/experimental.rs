@@ -36,6 +36,9 @@ fn toggle_new_code_mode_timeline(s: &mut dyn SettingsHost) {
 
 fn toggle_new_navigation(s: &mut dyn SettingsHost, tx: &mut Tx) {
     let enable = !s.settings().new_navigation.enabled;
+    if enable && !s.settings().new_navigation.seeded {
+        s.migrate_new_navigation();
+    }
     change_settings(s, |x| {
         if enable && !x.new_navigation.seeded {
             x.new_navigation = crate::new_navigation::seed(

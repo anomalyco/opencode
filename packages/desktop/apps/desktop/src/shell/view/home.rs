@@ -65,7 +65,7 @@ pub(super) fn scoped(s: &App) -> bool {
 /// pick from the projects column does by pressing outside it. An inline search filters the list
 /// in place, so its query carries over to the new project.
 pub(super) fn picked(s: &mut App, tx: &mut Tx) {
-    if scoped(s) && !s.settings.navigation_prototype() && !s.search.text.is_empty() {
+    if scoped(s) && !s.settings.home_search() && !s.search.text.is_empty() {
         s.clear_home_search(false, tx);
     }
 }
@@ -228,7 +228,7 @@ fn sessions_column(s: &App, p: &Pal, selected: Option<&model::Project>, tier: Ti
             list = list.child(el().key(format!("end-{title}")).w_full().h(23.0));
         }
     }
-    let filtering = s.settings.navigation_prototype() && !s.search.text.trim().is_empty();
+    let filtering = s.settings.home_search() && !s.search.text.trim().is_empty();
     if count == 0 && filtering && !s.home_search_loading() {
         let query = s.search.text.trim();
         list = list.child(text(t!("home.sessions.search.noResults", query = query)).key("home-search-empty").font(UI).color(p.muted).px(8.0).pt(24.0));

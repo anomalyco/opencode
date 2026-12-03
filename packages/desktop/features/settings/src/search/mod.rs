@@ -243,8 +243,14 @@ pub fn index(s: &dyn SettingsHost) -> Vec<Entry> {
         if s.settings().new_navigation.mode == crate::new_navigation::NavMode::Tabs {
             add(Page::General, "settings-navigation-tab-position", key!("navigation.setting.tabPosition.title"), Some(key!("navigation.page.title")), Some(key!("navigation.setting.tabPosition.description")), "top side tabs position");
         } else {
-            add(Page::General, "settings-navigation-group-by", key!("navigation.setting.groupBy.title"), Some(key!("navigation.page.title")), Some(key!("navigation.setting.groupBy.description")), "group status project server manual");
-            add(Page::General, "settings-navigation-row-details", key!("navigation.setting.rowDetails.title"), Some(key!("navigation.page.title")), Some(key!("navigation.setting.rowDetails.description")), "compact detailed row details");
+            add(Page::General, "settings-navigation-group-by", key!("navigation.setting.groupBy.title"), Some(key!("navigation.page.title")), Some(key!("navigation.setting.groupBy.description")), "group status project server");
+            add(Page::General, "settings-navigation-row-details", key!("navigation.setting.rowDetails.title"), Some(key!("navigation.page.title")), Some(key!("navigation.setting.rowDetails.description")), "compact detailed custom row details layout");
+            add(Page::General, "settings-navigation-show", key!("navigation.setting.show.title"), Some(key!("navigation.page.title")), Some(key!("navigation.setting.show.description")), "show count sessions week all");
+            add(Page::General, "settings-navigation-row-actions", key!("navigation.setting.rowActions.title"), Some(key!("navigation.page.title")), Some(key!("navigation.setting.rowActions.description")), "hover actions archive pin read hide");
+            add(Page::General, "settings-navigation-subagents", key!("navigation.setting.subagents.title"), Some(key!("navigation.page.title")), Some(key!("navigation.setting.subagents.description")), "subagents children nested");
+            add(Page::General, "settings-navigation-archived", key!("navigation.setting.archived.title"), Some(key!("navigation.page.title")), Some(key!("navigation.setting.archived.description")), "archived hidden sessions");
+            add(Page::General, "settings-navigation-runningAtBottom", key!("navigation.setting.runningAtBottom.title"), Some(key!("navigation.page.title")), Some(key!("navigation.setting.runningAtBottom.description")), "running working bottom shelf");
+            add(Page::General, "settings-navigation-auto-archive", key!("navigation.setting.autoArchive.title"), Some(key!("navigation.page.title")), Some(key!("navigation.setting.autoArchive.description")), "auto archive days inactive");
         }
     }
     if proto {

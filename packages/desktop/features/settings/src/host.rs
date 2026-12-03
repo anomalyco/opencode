@@ -574,6 +574,11 @@ pub trait SettingsHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback +
     }
     /// Invoked after persisted settings change so sibling windows can sync live (`opencode#67759`).
     fn on_settings_changed(&mut self) {}
+    /// Opens the New navigation Row layout editor dialog (`settings-page.tsx:41-47`, `opencode#67795`).
+    fn open_navigation_layout_editor(&mut self, _tx: &mut Tx) {}
+    /// Migrates legacy tab groups, pin folders, and Recent pins into `navigation.groups` /
+    /// `navigation.pins` on New navigation's first enable (`experimental.tsx:29-65`, `opencode#67795`).
+    fn migrate_new_navigation(&mut self) {}
     /// Whether this window is a dedicated popped-out Settings window (`platform.settingsWindow`).
     fn is_settings_window(&self) -> bool {
         false

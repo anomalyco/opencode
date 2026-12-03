@@ -4,7 +4,7 @@
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
 
-use opencode_feature_settings::new_navigation::{GroupBy, NavigationSettings, RowsPerGroup, ShowCount};
+use opencode_feature_settings::new_navigation::{GroupBy, NavigationSettings, ShowCount};
 use opencode_i18n::t;
 use opencode_kit::servers::ServerKey;
 
@@ -242,18 +242,13 @@ pub struct ListView {
     pub filtered_out: bool,
 }
 
-pub fn more_step(kind: SectionKind, settings: &NavigationSettings) -> usize {
-    if kind == SectionKind::Group {
-        return match settings.rows_per_group {
-            RowsPerGroup::N3 => 3,
-            RowsPerGroup::N5 => 5,
-            RowsPerGroup::N10 => 10,
-            RowsPerGroup::All => usize::MAX / 4,
-        };
-    }
+pub fn more_step(_kind: SectionKind, settings: &NavigationSettings) -> usize {
     match settings.show {
+        ShowCount::N5 => 5,
+        ShowCount::N10 => 10,
         ShowCount::N30 => 30,
-        _ => 10,
+        ShowCount::Week => 10,
+        ShowCount::All => usize::MAX / 4,
     }
 }
 
@@ -419,11 +414,7 @@ pub fn project(input: &ViewInput, settings: &NavigationSettings) -> ListView {
             out.push(Entry { row: make_row(cur, depth), parent });
             if let Some(kids) = children.get(&cur.key) {
                 let mut sorted = kids.clone();
-                if settings.group_by == GroupBy::Manual {
-                    sorted.sort_by(cmp_manual);
-                } else {
-                    sorted.sort_by(cmp_recent);
-                }
+                sorted.sort_by(cmp_recent);
                 for child in sorted.into_iter().rev() {
                     stack.push((child, depth + 1, Some(cur.key.clone())));
                 }
@@ -477,13 +468,35 @@ pub fn project(input: &ViewInput, settings: &NavigationSettings) -> ListView {
         Spec { id: "pinned".into(), kind: SectionKind::Pinned, heading: Some(SectionHeading::Pinned), entries: pinned_entries },
     ];
 
+    // User-created manual groups always show first, regardless of GroupBy (`model.ts:12`, `opencode#67795`).
+    let group_ids: HashSet<&str> = input.groups.groups.iter().map(|g| g.id.as_str()).collect();
+    for g in &input.groups.groups {
+        let mut members: Vec<&NavSession> = body_sessions
+            .iter()
+            .copied()
+            .filter(|s| input.groups.membership.get(&s.key).map(String::as_str) == Some(g.id.as_str()))
+            .collect();
+        members.sort_by(cmp_manual);
+        specs.push(Spec {
+            id: format!("group:{}", g.id),
+            kind: SectionKind::Group,
+            heading: Some(SectionHeading::Group(g.clone())),
+            entries: members.into_iter().flat_map(&flatten).collect(),
+        });
+    }
+    let ungrouped_sessions: Vec<&NavSession> = body_sessions
+        .iter()
+        .copied()
+        .filter(|s| input.groups.membership.get(&s.key).is_none_or(|gid| !group_ids.contains(gid.as_str())))
+        .collect();
+
     match settings.group_by {
         GroupBy::None => {
-            specs.push(Spec { id: "main".into(), kind: SectionKind::Main, heading: None, entries: build_entries(body_sessions, cmp_recent) });
+            specs.push(Spec { id: "main".into(), kind: SectionKind::Main, heading: None, entries: build_entries(ungrouped_sessions, cmp_recent) });
         }
         GroupBy::Status => {
             let (mut attn, mut run, mut rec) = (Vec::new(), Vec::new(), Vec::new());
-            for s in body_sessions {
+            for s in ungrouped_sessions {
                 if requests.contains_key(&s.key) {
                     attn.push(s);
                 } else if status_of(s) == Status::Working {
@@ -499,20 +512,9 @@ pub fn project(input: &ViewInput, settings: &NavigationSettings) -> ListView {
             specs.push(Spec { id: "status:running".into(), kind: SectionKind::Group, heading: Some(SectionHeading::Status(StatusBucket::Running)), entries: build_entries(run, cmp_started) });
             specs.push(Spec { id: "status:recent".into(), kind: SectionKind::Group, heading: Some(SectionHeading::Status(StatusBucket::Recent)), entries: build_entries(rec, cmp_recent) });
         }
-        GroupBy::Manual => {
-            let group_ids: HashSet<&str> = input.groups.groups.iter().map(|g| g.id.as_str()).collect();
-            for g in &input.groups.groups {
-                let mut members: Vec<&NavSession> = body_sessions.iter().copied().filter(|s| input.groups.membership.get(&s.key).map(String::as_str) == Some(g.id.as_str())).collect();
-                members.sort_by(cmp_manual);
-                specs.push(Spec { id: format!("group:{}", g.id), kind: SectionKind::Group, heading: Some(SectionHeading::Group(g.clone())), entries: members.into_iter().flat_map(&flatten).collect() });
-            }
-            let mut ungrouped: Vec<&NavSession> = body_sessions.iter().copied().filter(|s| input.groups.membership.get(&s.key).is_none_or(|gid| !group_ids.contains(gid.as_str()))).collect();
-            ungrouped.sort_by(cmp_manual);
-            specs.push(Spec { id: "main".into(), kind: SectionKind::Main, heading: None, entries: ungrouped.into_iter().flat_map(&flatten).collect() });
-        }
         GroupBy::Project => {
             let mut buckets: HashMap<String, (usize, String, Vec<&NavSession>)> = HashMap::new();
-            for s in body_sessions {
+            for s in ungrouped_sessions {
                 let (bid, rank, name) = match &s.project_id {
                     Some(pid) => {
                         let name = input.projects.iter().find(|p| p.server == s.server && p.id == *pid).map_or_else(|| s.project_name.clone(), |p| p.name.clone());
@@ -530,7 +532,7 @@ pub fn project(input: &ViewInput, settings: &NavigationSettings) -> ListView {
         }
         GroupBy::Server => {
             let mut buckets: HashMap<String, (usize, String, Vec<&NavSession>)> = HashMap::new();
-            for s in body_sessions {
+            for s in ungrouped_sessions {
                 let rank = input.servers.iter().position(|srv| srv.key == s.server).unwrap_or(input.servers.len());
                 let name = input.servers.get(rank).map_or_else(|| s.server.as_str().to_owned(), |srv| srv.name.clone());
                 buckets.entry(format!("server:{}", s.server.as_str())).or_insert_with(|| (rank, name, Vec::new())).2.push(s);
@@ -589,17 +591,9 @@ fn finish(item: Spec, input: &ViewInput, settings: &NavigationSettings) -> Secti
 fn limited(item: &Spec, input: &ViewInput, settings: &NavigationSettings) -> Vec<Row> {
     let extra = input.expanded.get(&item.id).copied().unwrap_or(0);
     let (count_limit, since_limit) = match item.kind {
-        SectionKind::Group => {
-            let base = match settings.rows_per_group {
-                RowsPerGroup::N3 => 3,
-                RowsPerGroup::N5 => 5,
-                RowsPerGroup::N10 => 10,
-                RowsPerGroup::All => usize::MAX / 2,
-            };
-            (base.saturating_add(extra), i64::MIN)
-        }
-        SectionKind::Main => {
+        SectionKind::Group | SectionKind::Main => {
             let base = match settings.show {
+                ShowCount::N5 => 5,
                 ShowCount::N10 => 10,
                 ShowCount::N30 => 30,
                 ShowCount::Week | ShowCount::All => usize::MAX / 2,

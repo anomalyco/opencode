@@ -15,6 +15,7 @@ mod interface_mode;
 mod mode_card;
 mod navigation_mode;
 pub mod new_navigation;
+pub mod row_layout;
 pub mod jobs;
 pub mod pages;
 mod rows;
@@ -417,7 +418,14 @@ impl Settings {
 
     /// Experimental › Organize vertical sidebar › Consolidated (`navigationPrototype`, `settings/model.tsx`).
     pub fn navigation_prototype(&self) -> bool {
-        self.sidebar_organize.effective() == Organize::Consolidated
+        !self.new_navigation_enabled() && self.sidebar_organize.effective() == Organize::Consolidated
+    }
+
+    /// Search lives on Home and the sidebar has no Search button: Consolidated prototype, or New
+    /// navigation's Sessions mode (`settings/model.tsx:659`, `opencode#67795`).
+    pub fn home_search(&self) -> bool {
+        self.navigation_prototype()
+            || (self.new_navigation_enabled() && self.new_navigation.mode == crate::new_navigation::NavMode::Sessions)
     }
 
     /// The navigation prototype's List, else Tabs (`navigation`, `settings/model.tsx`).

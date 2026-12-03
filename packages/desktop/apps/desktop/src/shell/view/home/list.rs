@@ -62,7 +62,7 @@ impl App {
     /// search has text, its matches grouped the same way (`search.ts`'s `groups`), preserving
     /// Flow automation folding and hover-held order (`ours.md` §5.8).
     pub(crate) fn home_groups(&self, selected: Option<&Project>) -> Vec<Group<'_>> {
-        if self.settings.navigation_prototype() && !self.search.text.trim().is_empty() {
+        if self.settings.home_search() && !self.search.text.trim().is_empty() {
             return self.home_groups_in(self.home_search_results(selected));
         }
         self.home_groups_in(self.home_roots(selected).collect())

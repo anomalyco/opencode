@@ -5,10 +5,8 @@ use opencode_i18n::t;
 use serde_json::{Value, json};
 
 use crate::prefs::{Navigation, Organize, TabGrouping};
+use crate::row_layout::RowLayout;
 use crate::types::TabLayout;
-
-/// Maximum number of inline row action buttons (`MAX_ROW_ACTIONS = 2`).
-pub const MAX_ROW_ACTIONS: usize = 2;
 
 /// Whether this build offers the New navigation experiment (local, dev, and PR verification builds,
 /// matching `question_composer_available` in `prefs.rs` and `newNavigationAvailable` in `settings/model.tsx`).
@@ -70,11 +68,10 @@ pub enum GroupBy {
     Status,
     Project,
     Server,
-    Manual,
 }
 
 impl GroupBy {
-    pub const ALL: [Self; 5] = [Self::None, Self::Status, Self::Project, Self::Server, Self::Manual];
+    pub const ALL: [Self; 4] = [Self::None, Self::Status, Self::Project, Self::Server];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -82,7 +79,6 @@ impl GroupBy {
             Self::Status => "status",
             Self::Project => "project",
             Self::Server => "server",
-            Self::Manual => "manual",
         }
     }
 
@@ -92,16 +88,15 @@ impl GroupBy {
             Self::Status => t!("navigation.setting.groupBy.status"),
             Self::Project => t!("navigation.setting.groupBy.project"),
             Self::Server => t!("navigation.setting.groupBy.server"),
-            Self::Manual => t!("navigation.setting.groupBy.manual"),
         }
     }
 
+    /// Parses persisted `groupBy`; legacy `"manual"` maps to `None` (`settings/model.tsx:416`).
     pub fn parse(v: Option<&str>) -> Self {
         match v {
             Some("status") => Self::Status,
             Some("project") => Self::Project,
             Some("server") => Self::Server,
-            Some("manual") => Self::Manual,
             _ => Self::None,
         }
     }
@@ -116,7 +111,7 @@ pub enum RowDetails {
 }
 
 impl RowDetails {
-    pub const CHOICES: [Self; 2] = [Self::Compact, Self::Detailed];
+    pub const ALL: [Self; 3] = [Self::Compact, Self::Detailed, Self::Custom];
 
     pub fn name(self) -> &'static str {
         match self { Self::Compact => "compact", Self::Detailed => "detailed", Self::Custom => "custom" }
@@ -137,39 +132,45 @@ impl RowDetails {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ShowCount {
-    N10,
+    N5,
     #[default]
+    N10,
     N30,
     Week,
     All,
 }
 
 impl ShowCount {
+    pub const ALL: [Self; 5] = [Self::N5, Self::N10, Self::N30, Self::Week, Self::All];
+
     pub fn name(self) -> &'static str {
-        match self { Self::N10 => "10", Self::N30 => "30", Self::Week => "week", Self::All => "all" }
+        match self {
+            Self::N5 => "5",
+            Self::N10 => "10",
+            Self::N30 => "30",
+            Self::Week => "week",
+            Self::All => "all",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::N5 => t!("navigation.setting.show.5"),
+            Self::N10 => t!("navigation.setting.show.10"),
+            Self::N30 => t!("navigation.setting.show.30"),
+            Self::Week => t!("navigation.setting.show.week"),
+            Self::All => t!("navigation.setting.show.all"),
+        }
     }
 
     pub fn parse(v: Option<&str>) -> Self {
-        match v { Some("10") => Self::N10, Some("week") => Self::Week, Some("all") => Self::All, _ => Self::N30 }
-    }
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum RowsPerGroup {
-    N3,
-    #[default]
-    N5,
-    N10,
-    All,
-}
-
-impl RowsPerGroup {
-    pub fn name(self) -> &'static str {
-        match self { Self::N3 => "3", Self::N5 => "5", Self::N10 => "10", Self::All => "all" }
-    }
-
-    pub fn parse(v: Option<&str>) -> Self {
-        match v { Some("3") => Self::N3, Some("10") => Self::N10, Some("all") => Self::All, _ => Self::N5 }
+        match v {
+            Some("5") => Self::N5,
+            Some("30") => Self::N30,
+            Some("week") => Self::Week,
+            Some("all") => Self::All,
+            _ => Self::N10,
+        }
     }
 }
 
@@ -193,6 +194,15 @@ impl RowAction {
         }
     }
 
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Archive => t!("navigation.rowAction.archive"),
+            Self::Pin => t!("navigation.rowAction.pin"),
+            Self::MarkRead => t!("navigation.rowAction.markRead"),
+            Self::HideUntilReply => t!("navigation.rowAction.hideUntilReply"),
+        }
+    }
+
     pub fn parse(v: &str) -> Option<Self> {
         match v {
             "archive" => Some(Self::Archive),
@@ -204,13 +214,20 @@ impl RowAction {
     }
 }
 
-/// Normalizes row actions to canonical `ROW_ACTIONS` order, deduplicated and capped at `MAX_ROW_ACTIONS`.
+/// Normalizes row actions to canonical `ROW_ACTIONS` order, deduplicated (`settings/model.tsx:420`).
 pub fn normalize_row_actions(actions: &[RowAction]) -> Vec<RowAction> {
-    RowAction::ALL
-        .into_iter()
-        .filter(|a| actions.contains(a))
-        .take(MAX_ROW_ACTIONS)
-        .collect()
+    RowAction::ALL.into_iter().filter(|a| actions.contains(a)).collect()
+}
+
+/// Toggles `action` in `list`, preserving canonical `ROW_ACTIONS` order (`row-actions.tsx:8-14`).
+pub fn toggle_row_action(list: &[RowAction], action: RowAction, on: bool) -> Vec<RowAction> {
+    if list.contains(&action) == on {
+        return list.to_vec();
+    }
+    if !on {
+        return list.iter().copied().filter(|&a| a != action).collect();
+    }
+    RowAction::ALL.into_iter().filter(|&a| a == action || list.contains(&a)).collect()
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -222,8 +239,18 @@ pub enum AutoArchive {
 }
 
 impl AutoArchive {
+    pub const ALL: [Self; 3] = [Self::Never, Self::Days7, Self::Days30];
+
     pub fn name(self) -> &'static str {
         match self { Self::Never => "never", Self::Days7 => "7", Self::Days30 => "30" }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Never => t!("navigation.setting.autoArchive.never"),
+            Self::Days7 => t!("navigation.setting.autoArchive.7"),
+            Self::Days30 => t!("navigation.setting.autoArchive.30"),
+        }
     }
 
     pub fn parse(v: Option<&str>) -> Self {
@@ -231,7 +258,7 @@ impl AutoArchive {
     }
 }
 
-/// Persisted under `settings.v3` -> `navigation` (`NavigationSettings`, `contract.ts:87-109`).
+/// Persisted under `settings.v3` -> `navigation` (`NavigationSettings`, `model.ts:81-109`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NavigationSettings {
     pub enabled: bool,
@@ -240,8 +267,8 @@ pub struct NavigationSettings {
     pub tab_position: TabPosition,
     pub group_by: GroupBy,
     pub row_details: RowDetails,
+    pub row_layout: Option<RowLayout>,
     pub show: ShowCount,
-    pub rows_per_group: RowsPerGroup,
     pub row_actions: Vec<RowAction>,
     pub subagents: bool,
     pub archived: bool,
@@ -258,8 +285,8 @@ impl Default for NavigationSettings {
             tab_position: TabPosition::Side,
             group_by: GroupBy::None,
             row_details: RowDetails::Compact,
-            show: ShowCount::N30,
-            rows_per_group: RowsPerGroup::N5,
+            row_layout: None,
+            show: ShowCount::N10,
             row_actions: vec![RowAction::Archive],
             subagents: false,
             archived: false,
@@ -270,9 +297,17 @@ impl Default for NavigationSettings {
 }
 
 impl NavigationSettings {
+    pub fn shown_layout(&self) -> Option<RowLayout> {
+        match self.row_details {
+            RowDetails::Compact => None,
+            RowDetails::Detailed => Some(RowLayout::default()),
+            RowDetails::Custom => Some(self.row_layout.clone().unwrap_or_default()),
+        }
+    }
+
     pub fn to_json(&self) -> Value {
         let actions: Vec<&str> = normalize_row_actions(&self.row_actions).into_iter().map(RowAction::name).collect();
-        json!({
+        let mut obj = json!({
             "enabled": self.enabled,
             "seeded": self.seeded,
             "mode": self.mode.name(),
@@ -280,13 +315,16 @@ impl NavigationSettings {
             "groupBy": self.group_by.name(),
             "rowDetails": self.row_details.name(),
             "show": self.show.name(),
-            "rowsPerGroup": self.rows_per_group.name(),
             "rowActions": actions,
             "subagents": self.subagents,
             "archived": self.archived,
             "runningAtBottom": self.running_at_bottom,
             "autoArchive": self.auto_archive.name(),
-        })
+        });
+        if let Some(layout) = &self.row_layout {
+            obj["rowLayout"] = layout.to_json();
+        }
+        obj
     }
 
     pub fn from_json(v: &Value) -> Self {
@@ -305,8 +343,8 @@ impl NavigationSettings {
             tab_position: TabPosition::parse(v["tabPosition"].as_str()),
             group_by: GroupBy::parse(v["groupBy"].as_str()),
             row_details: RowDetails::parse(v["rowDetails"].as_str()),
+            row_layout: RowLayout::from_json(&v["rowLayout"]),
             show: ShowCount::parse(v["show"].as_str()),
-            rows_per_group: RowsPerGroup::parse(v["rowsPerGroup"].as_str()),
             row_actions: actions,
             subagents: v["subagents"].as_bool().unwrap_or(d.subagents),
             archived: v["archived"].as_bool().unwrap_or(d.archived),

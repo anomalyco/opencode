@@ -44,7 +44,7 @@ pub(super) fn field(s: &App, p: &Pal, selected: Option<&model::Project>, width: 
                 }),
         );
     if !s.search.text.is_empty() {
-        let (size, glyph) = if s.settings.navigation_prototype() { (24.0, 16.0) } else { (20.0, 20.0) };
+        let (size, glyph) = if s.settings.home_search() { (24.0, 16.0) } else { (20.0, 20.0) };
         field = field.child(
             row()
                 .key("search-clear")

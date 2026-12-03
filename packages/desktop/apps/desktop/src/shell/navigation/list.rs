@@ -63,15 +63,9 @@ pub fn view(s: &App, p: &Pal) -> El {
             action_btn(p, "nav-new", &ic::EDIT, t!("command.session.new"), false)
                 .on_press_tx(|s: &mut App, tx: &mut Tx| s.new_session(tx)),
         )
+        // Under New navigation Sessions mode, Home hosts inline search (`homeSearch`, `opencode#67795`).
         .child(
-            action_btn(p, "nav-search", &ic::MAGNIFYING_GLASS, t!("navigation.search.placeholder"), false)
-                .on_press_tx(|s: &mut App, tx: &mut Tx| {
-                    s.close_settings();
-                    s.open_session_search(tx);
-                }),
-        )
-        .child(
-            action_btn(p, "nav-home", home_glyph, t!("home.title"), home_active)
+            action_btn(p, "nav-home", home_glyph, t!("navigation.allSessions"), home_active)
                 .on_press_tx(|s: &mut App, tx: &mut Tx| {
                     s.toggle_home(tx);
                 }),
@@ -420,7 +414,7 @@ fn inline_actions(p: &Pal, sr: &SessionRow, actions: &[RowAction]) -> Option<El>
         return None;
     }
     let mut bar = row().gap(2.0).center_y().group_opacity(0.0, 1.0);
-    for &act in actions.iter().take(2) {
+    for &act in actions {
         let (srv, id, pinned, archived) = (sr.session.server.clone(), sr.session.id.clone(), sr.pinned, sr.archived);
         let (glyph, label) = match act {
             RowAction::Archive => (&ic::ARCHIVE, if archived { t!("navigation.rowAction.undo.archive") } else { t!("navigation.rowAction.archive") }),

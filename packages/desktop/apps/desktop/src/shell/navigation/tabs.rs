@@ -136,7 +136,7 @@ pub fn vertical(s: &App, p: &Pal) -> El {
         body = body.child(tab_strip::section_strip(s, p, "nav-tabs-ungrouped", &ungrouped, false));
     } else if doc.groups.is_empty() && pins::visible_items(s).is_empty() {
         body = body.child(
-            row().key("nav-tabs-empty").w_full().py(24.0).center().child(text(t!("navigation.empty.noTabs")).font(GROUP_HEAD).color(p.faint)),
+            row().key("nav-tabs-empty").w_full().py(24.0).center().child(text(t!("navigation.empty.title")).font(GROUP_HEAD).color(p.faint)),
         );
     }
     opencode_ui::scroller::scroller("nav-tabs-scroll").hidden(col().w_full().grow(1.0).shrink().min_h(0.0), body)

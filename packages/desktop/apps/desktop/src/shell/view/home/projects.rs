@@ -326,7 +326,7 @@ impl App {
 /// The focused server's name, when the picker names it in place of "All projects": under
 /// Consolidated, with several servers and no project chosen (`scopedServer`, opencode#66265).
 fn scoped_server(s: &App, selected: Option<&model::Project>) -> Option<String> {
-    if selected.is_some() || !s.settings.navigation_prototype() {
+    if selected.is_some() || !s.settings.home_search() {
         return None;
     }
     let servers = &s.kernel.slots.get(&crate::projects::HOME_STATE).servers;

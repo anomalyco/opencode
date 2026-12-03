@@ -1,15 +1,19 @@
-//! New navigation experiment runtime, manual groups, Sessions list, Customize menu, and Tabs
-//! integration (`packages/app/src/shell/navigation/*`, `opencode#67793`).
+//! New navigation experiment runtime, manual groups, migration, Row layout editor, Sessions
+//! list, Customize menu, and Tabs integration (`packages/app/src/shell/navigation/*`,
+//! `opencode#67793`, `opencode#67795`).
 
 pub mod customize;
 pub mod groups;
+pub mod layout_editor;
 pub mod list;
+pub mod migrate;
 pub mod tabs;
 pub mod view_model;
 
 use std::collections::{HashMap, HashSet};
 
-use opencode_kernel::{Feature, KernelBuilder, Slot};
+use opencode_feature_settings::row_layout::RowLayout;
+use opencode_kernel::{Feature, KernelBuilder, OverlayRegistration, Slot};
 
 use crate::App;
 
@@ -21,6 +25,7 @@ pub struct NavState {
     pub collapsed: HashSet<String>,
     pub expanded: HashMap<String, usize>,
     pub filters: view_model::Filters,
+    pub layout_editor: Option<RowLayout>,
 }
 
 pub(crate) fn state(s: &App) -> &NavState {
@@ -40,5 +45,13 @@ impl Feature<App> for NewNavigationFeature {
 
     fn register(&self, builder: &mut KernelBuilder<App>) {
         builder.register_slot(&NEW_NAV);
+        builder.register_overlay(
+            OverlayRegistration::<App>::new(layout_editor::OVERLAY_ID)
+                .with_render(crate::overlays::layer::ACTION_DIALOG, |s, cx| {
+                    let p = crate::palette::pal(s.dark(cx));
+                    layout_editor::view(s, p, cx)
+                })
+                .with_dismiss(|s, tx| layout_editor::close(s, tx)),
+        );
     }
 }
