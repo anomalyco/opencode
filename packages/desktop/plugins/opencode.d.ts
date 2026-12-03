@@ -214,7 +214,10 @@ type OfficeSignature = "zip" | "compound" | "other" | "unreadable";
 type UpdaterPhase = "disabled" | "idle" | "checking" | "up-to-date" | "downloading" | "ready" | "download-required" | "installed" | "installing" | "error";
 
 /** What a `UiEvent` reports. */
-type UiEventKind = "press" | "middle-press" | "hover" | "submit" | "change" | "select" | "visible-rows" | "pointer-down" | "pointer-move" | "pointer-up" | "scroll" | "key-down" | "key-up";
+type UiEventKind = "press" | "middle-press" | "hover" | "submit" | "change" | "select" | "visible-rows" | "pointer-down" | "pointer-move" | "pointer-up" | "scroll" | "key-down" | "key-up" | "drag" | "link";
+
+/** A pointer drag gesture's phase (`onDrag`). */
+type DragPhase = "down" | "move" | "up";
 
 /** A kind of menu entry. */
 type MenuEntryKind = "item" | "group" | "separator";
@@ -302,19 +305,9 @@ type HttpResponseType = "text" | "bytes";
 
 // Opaque host types -------------------------------------------------------------------------------
 
-/** A literal color from `ui.hex("#RRGGBB")` or `ui.hex("#RRGGBBAA")`. Prefer a `SemanticToken`: a literal color does not follow the theme. */
-interface HexColor {
-    readonly __opencodeBrand: "HexColor";
-}
-
 /** An element a `ui.*` constructor built. Pass it to a parent or return it from a render. */
 interface UiNode {
     readonly __opencodeBrand: "UiNode";
-}
-
-/** An event handler `view.Handler` made. It may be `async` and `await` Promises. */
-interface UiHandler {
-    readonly __opencodeBrand: "UiHandler";
 }
 
 /** An image the host holds, for `ui.image` and `ui.surface`. */
@@ -334,17 +327,23 @@ interface PluginHalf {
 
 // Aliases, records and host objects ---------------------------------------------------------------
 
-/** A semantic token, or a literal color from `ui.hex`. */
+/** A literal `#RRGGBB` or `#RRGGBBAA` color string (or validated via `ui.hex(...)`). Prefer a `SemanticToken`: a literal color does not follow the theme. */
+type HexColor = `#${string}`;
+
+/** A semantic token, or a literal `#RRGGBB` / `#RRGGBBAA` hex color. */
 type Color = SemanticToken | HexColor;
 
 /** The name of one of the app's icons, such as `"circle-check"`, `file:<name>` for the type icon of a file so named, or `<plugin>:<name>` for an icon declared by another plugin. A plugin's own `icons/<name>.svg` files go by their file name and win over the app's wherever that plugin names an icon: its `ui.*` nodes and every icon field it hands the host (a settings page, composer pill, titlebar item, session panel tab, closed tab, launcher, mobile view, or code block action). Each is a sanitized SVG document whose `viewBox` (or `width` and `height`) frames safe vector geometry and optional SMIL animation elements (`animate`, `animateTransform`, `set`, held on frame 0 under reduced motion) drawn with `currentColor`. Malformed, oversized, or disallowed SVGs fall back to a default icon. */
 type IconName = string;
 
 /** A memo's version. The host rebuilds the memo only when it changes. */
-type MemoVersion = string | number | boolean;
+type MemoVersion = string | number | boolean | null | undefined;
 
-/** A length in logical points, or `"full"` to fill the parent. */
-type UiSize = number | "full";
+/** A length in logical points, `"full"` to fill the parent, or a percentage string such as `"50%"`. */
+type UiSize = number | "full" | `${number}%`;
+
+/** An event handler function passed to an `on*` property (plain JS function or wrapped with `view.Handler`). May be `async` and `await` Promises. */
+type UiHandler = (event: UiEvent) => void;
 
 /** A scheduled task handle returned by `task.spawn`, `task.defer`, or `task.delay`. */
 interface TaskHandle {
@@ -368,7 +367,7 @@ interface ScriptSignal<T extends unknown[] = []> {
     Connect(callback: (...args: T) => void): Connection;
     /** Calls `callback` on the next fire only. */
     Once(callback: (...args: T) => void): Connection;
-    /** Yields until the next fire and returns its values. Async: returns a Promise (call with `await` from an async handler, task or signal callback). */
+    /** Resolves on the next fire with its values. Async: returns a Promise (call with `await` from an async handler, task or signal callback). */
     Wait(): Promise<T extends [] ? void : T extends [infer Single] ? Single : T>;
     /** Fires the signal, adds 1 to its version and asks the window to redraw. */
     Fire(...args: T): void;
@@ -404,8 +403,13 @@ interface Live<T> {
     readonly Changed: Signal<[LiveState]>;
 }
 
-/** What a render callback receives first. Render callbacks must not yield. */
+/** What a render callback receives first. Render callbacks must be synchronous. */
 interface View {
+    /**
+     * True when the active color scheme is dark.
+     * @since 1.15
+     */
+    readonly dark: boolean;
     /**
      * True when reduced motion is enabled by system preference, app setting, or `--reduced-motion`.
      * @since 1.14
@@ -413,8 +417,8 @@ interface View {
     readonly reducedMotion: boolean;
     /** Returns the subtree `build` returns, and calls `build` again only when `version` changes. An unchanged frame costs no script call. Keep `key` unique within the render. */
     Memo(key: string, version: MemoVersion, build: () => UiNode | null | undefined): UiNode | null;
-    /** Wraps `callback` for an `on*` property. The handler may be `async`, so it may `await` `Async` methods and `task.wait`. */
-    Handler(callback: (event: UiEvent) => void): UiHandler;
+    /** Identity helper wrapping `callback` for an `on*` property. Plain JS functions may also be passed directly. The handler may be `async`, so it may `await` `Async` methods and `task.wait`. */
+    Handler(callback: UiHandler): UiHandler;
 }
 
 /** What a handler receives. */
@@ -543,6 +547,36 @@ interface UiEvent {
      * @since 1.15
      */
     cancelled?: boolean;
+    /**
+     * Link target for an `onLink` event from `ui.rich`.
+     * @since 1.15
+     */
+    href?: string;
+    /**
+     * Drag gesture phase (`down`, `move`, or `up`) for `onDrag`.
+     * @since 1.15
+     */
+    phase?: DragPhase;
+    /**
+     * Maximum horizontal scroll offset in logical points for `onScroll`.
+     * @since 1.15
+     */
+    maxX?: number;
+    /**
+     * Maximum vertical scroll offset in logical points for `onScroll`.
+     * @since 1.15
+     */
+    maxY?: number;
+    /**
+     * Normalized horizontal drag fraction in `[0, 1]` for `onDrag`.
+     * @since 1.15
+     */
+    fx?: number;
+    /**
+     * Normalized vertical fraction in `[0, 1]` for `onScroll` and `onDrag`.
+     * @since 1.15
+     */
+    fy?: number;
 }
 
 /** A host-owned text field's content: typing, IME, selection and undo stay in the host and survive a hot reload. */
@@ -682,6 +716,41 @@ interface UiPin {
     bottom?: number;
 }
 
+/** A 2D coordinate or offset (`origin`, `offset`, `pressOffset`). */
+interface UiPoint {
+    /** Horizontal component. */
+    x?: number;
+    /** Vertical component. */
+    y?: number;
+}
+
+/** A styled inline text segment for `ui.rich`. */
+interface UiRichSegment {
+    /** Segment text. */
+    text: string | number;
+    /** Text color override. */
+    color?: Color;
+    /** Renders in bold weight. */
+    bold?: boolean;
+    /** Explicit font weight (overrides `bold`). */
+    weight?: FontWeight;
+    /** Renders in italic style. */
+    italic?: boolean;
+    /** Renders in the monospace code font. */
+    mono?: boolean;
+    /** Font size override in points. */
+    size?: number;
+    /** Underline: `true` uses the segment's color, or pass a `Color`. */
+    underline?: boolean | Color;
+    /** Strikethrough: `true` uses the segment's color, or pass a `Color`. */
+    strike?: boolean | Color;
+    /** Non-empty link target delivered to `onLink` as `event.href`. */
+    href?: string;
+}
+
+/** An entry in `ui.rich`'s segment list (`null`, `undefined`, and `false` are skipped). */
+type UiRichItem = string | number | UiRichSegment | false | null | undefined;
+
 /** A container's props: `ui.box`, `ui.row` and `ui.col`. */
 interface UiBoxProps {
     /** Identity among siblings across renders, and the anchor key for popovers and menus. */
@@ -764,8 +833,43 @@ interface UiBoxProps {
     center?: boolean;
     /** Children wrap onto more lines. */
     wrap?: boolean;
+    /**
+     * Divides children into `cols` equal-width columns.
+     * @since 1.15
+     */
+    cols?: number;
+    /**
+     * Positive width-to-height aspect ratio.
+     * @since 1.15
+     */
+    aspect?: number;
     /** Background. */
     fill?: Color;
+    /**
+     * Gradient color stops (2 to 16 colors, spread evenly).
+     * @since 1.15
+     */
+    gradient?: Color[];
+    /**
+     * Linear gradient angle in CSS degrees (`0` bottom-to-top, `90` left-to-right, `180` top-to-bottom).
+     * @since 1.15
+     */
+    angle?: number;
+    /**
+     * Radial gradient radius in logical points (switches `gradient` from linear to radial).
+     * @since 1.15
+     */
+    radial?: number;
+    /**
+     * Radial gradient center x in normalized coordinates (`0` to `1`, defaults to `0.5`).
+     * @since 1.15
+     */
+    cx?: number;
+    /**
+     * Radial gradient center y in normalized coordinates (`0` to `1`, defaults to `0.5`).
+     * @since 1.15
+     */
+    cy?: number;
     /** Background under the pointer. */
     hover?: Color;
     /** Background while pressed. */
@@ -776,20 +880,40 @@ interface UiBoxProps {
     border?: Color;
     /** Border width. Defaults to 1 when `border` is set. */
     borderWidth?: number;
+    /**
+     * Outline color drawn outside the border without taking layout space.
+     * @since 1.15
+     */
+    outline?: Color;
+    /**
+     * Outline width in logical points. Defaults to 1 when `outline` is set.
+     * @since 1.15
+     */
+    outlineWidth?: number;
     /** Corner radius. */
     radius?: number;
     /** Per-corner radii: top-left, top-right, bottom-right, bottom-left. */
     corners?: number[];
     /** A shadow from the app's elevation scale. */
     shadow?: Elevation;
-    /** Clips children to the box. */
-    clip?: boolean;
+    /**
+     * Raises the element above siblings during paint.
+     * @since 1.15
+     */
+    raise?: boolean;
+    /** Clips children to the box (`true` for soft clip, or a non-negative corner radius in logical points). */
+    clip?: boolean | number;
     /** Scrolls vertical overflow. */
     scrollY?: boolean;
     /** Scrolls horizontal overflow. */
     scrollX?: boolean;
     /** With `scrollY`: stays scrolled to the bottom as content grows, as a log or a chat does, until the reader scrolls up. */
     stickBottom?: boolean;
+    /**
+     * Locks touch drag scrolling to `"x"` or `"y"`.
+     * @since 1.15
+     */
+    dragAxis?: "x" | "y";
     /** Takes keyboard focus. */
     focusable?: boolean;
     /** Takes no presses. */
@@ -802,14 +926,94 @@ interface UiBoxProps {
     onMiddlePress?: UiHandler;
     /** Runs as the pointer enters and leaves. */
     onHover?: UiHandler;
-    /** How hover and press fills change. */
-    hoverTransition?: HoverTransition;
+    /**
+     * Runs when a scrollable container (`scrollY` / `scrollX`) scrolls.
+     * @since 1.15
+     */
+    onScroll?: UiHandler;
+    /**
+     * Runs during pointer drag gestures (`phase`, `dx`, `dy`).
+     * @since 1.15
+     */
+    onDrag?: UiHandler;
+    /**
+     * Runs when an inline link inside `ui.rich` is activated (`event.href`).
+     * @since 1.15
+     */
+    onLink?: UiHandler;
+    /** How hover and press fills change: `"default"`, `"instant"`, or a duration in seconds (`0` to `60`). */
+    hoverTransition?: HoverTransition | number;
     /** Starts a hover group: descendants with `hoverGroupColor` or `revealOnHover` react while this box is hovered. */
     hoverGroup?: boolean;
     /** The text or icon color while the nearest hover group is hovered. */
     hoverGroupColor?: Color;
     /** Shows only while the nearest hover group is hovered or focused. */
     revealOnHover?: boolean;
+    /**
+     * Uniform non-negative visual scale factor.
+     * @since 1.15
+     */
+    scale?: number;
+    /**
+     * Visual rotation in degrees.
+     * @since 1.15
+     */
+    rotate?: number;
+    /**
+     * Transform origin in normalized coordinates (defaults to `{ x: 0.5, y: 0.5 }`).
+     * @since 1.15
+     */
+    origin?: UiPoint;
+    /**
+     * Visual translation offset in logical points (`{ x, y }`).
+     * @since 1.15
+     */
+    offset?: UiPoint;
+    /**
+     * Positive uniform scale factor while pressed.
+     * @since 1.15
+     */
+    pressScale?: number;
+    /**
+     * Visual translation offset in logical points while pressed (`{ x, y }`).
+     * @since 1.15
+     */
+    pressOffset?: UiPoint;
+    /**
+     * Spring bounce for `scale` changes: `true` for the default bouncy spring, or a number in `[0, 1)`.
+     * @since 1.15
+     */
+    bounce?: boolean | number;
+    /**
+     * Continuous animation loop: `"spin:<s>"`, `"slide:<s>:<dx>:<dy>"`, or `"blink:<s>:<low>"`.
+     * @since 1.15
+     */
+    loop?: string;
+    /**
+     * Presence enter transition parts separated by spaces (`fade`, `scale`, `blur`, `slide-up`, `slide-down`, `slide-left`, `slide-right`, `spring:<secs>[:<bounce>]`, or `none`).
+     * @since 1.15
+     */
+    enter?: string;
+    /**
+     * Presence exit transition parts separated by spaces (`fade`, `scale`, `blur`, `slide-up`, `slide-down`, `slide-left`, `slide-right`, `spring:<secs>[:<bounce>]`, or `none`).
+     * @since 1.15
+     */
+    exit?: string;
+    /**
+     * Animates layout bounds changes (suppressed under reduced motion).
+     * @since 1.15
+     */
+    layout?: boolean;
+    /**
+     * Matched-geometry transition identifier shared across states.
+     * @since 1.15
+     */
+    matched?: string;
+    /**
+     * Crops the element during a matched-geometry transition.
+     * @since 1.15
+     */
+    matchedCrop?: boolean;
     /** The default text and icon color for descendants. */
     color?: Color;
 }
@@ -896,8 +1100,43 @@ interface UiFrameProps {
     center?: boolean;
     /** Children wrap onto more lines. */
     wrap?: boolean;
+    /**
+     * Divides children into `cols` equal-width columns.
+     * @since 1.15
+     */
+    cols?: number;
+    /**
+     * Positive width-to-height aspect ratio.
+     * @since 1.15
+     */
+    aspect?: number;
     /** Background. */
     fill?: Color;
+    /**
+     * Gradient color stops (2 to 16 colors, spread evenly).
+     * @since 1.15
+     */
+    gradient?: Color[];
+    /**
+     * Linear gradient angle in CSS degrees (`0` bottom-to-top, `90` left-to-right, `180` top-to-bottom).
+     * @since 1.15
+     */
+    angle?: number;
+    /**
+     * Radial gradient radius in logical points (switches `gradient` from linear to radial).
+     * @since 1.15
+     */
+    radial?: number;
+    /**
+     * Radial gradient center x in normalized coordinates (`0` to `1`, defaults to `0.5`).
+     * @since 1.15
+     */
+    cx?: number;
+    /**
+     * Radial gradient center y in normalized coordinates (`0` to `1`, defaults to `0.5`).
+     * @since 1.15
+     */
+    cy?: number;
     /** Background under the pointer. */
     hover?: Color;
     /** Background while pressed. */
@@ -908,20 +1147,40 @@ interface UiFrameProps {
     border?: Color;
     /** Border width. Defaults to 1 when `border` is set. */
     borderWidth?: number;
+    /**
+     * Outline color drawn outside the border without taking layout space.
+     * @since 1.15
+     */
+    outline?: Color;
+    /**
+     * Outline width in logical points. Defaults to 1 when `outline` is set.
+     * @since 1.15
+     */
+    outlineWidth?: number;
     /** Corner radius. */
     radius?: number;
     /** Per-corner radii: top-left, top-right, bottom-right, bottom-left. */
     corners?: number[];
     /** A shadow from the app's elevation scale. */
     shadow?: Elevation;
-    /** Clips children to the box. */
-    clip?: boolean;
+    /**
+     * Raises the element above siblings during paint.
+     * @since 1.15
+     */
+    raise?: boolean;
+    /** Clips children to the box (`true` for soft clip, or a non-negative corner radius in logical points). */
+    clip?: boolean | number;
     /** Scrolls vertical overflow. */
     scrollY?: boolean;
     /** Scrolls horizontal overflow. */
     scrollX?: boolean;
     /** With `scrollY`: stays scrolled to the bottom as content grows, as a log or a chat does, until the reader scrolls up. */
     stickBottom?: boolean;
+    /**
+     * Locks touch drag scrolling to `"x"` or `"y"`.
+     * @since 1.15
+     */
+    dragAxis?: "x" | "y";
     /** Takes keyboard focus. */
     focusable?: boolean;
     /** Takes no presses. */
@@ -934,14 +1193,94 @@ interface UiFrameProps {
     onMiddlePress?: UiHandler;
     /** Runs as the pointer enters and leaves. */
     onHover?: UiHandler;
-    /** How hover and press fills change. */
-    hoverTransition?: HoverTransition;
+    /**
+     * Runs when a scrollable container (`scrollY` / `scrollX`) scrolls.
+     * @since 1.15
+     */
+    onScroll?: UiHandler;
+    /**
+     * Runs during pointer drag gestures (`phase`, `dx`, `dy`).
+     * @since 1.15
+     */
+    onDrag?: UiHandler;
+    /**
+     * Runs when an inline link inside `ui.rich` is activated (`event.href`).
+     * @since 1.15
+     */
+    onLink?: UiHandler;
+    /** How hover and press fills change: `"default"`, `"instant"`, or a duration in seconds (`0` to `60`). */
+    hoverTransition?: HoverTransition | number;
     /** Starts a hover group: descendants with `hoverGroupColor` or `revealOnHover` react while this box is hovered. */
     hoverGroup?: boolean;
     /** The text or icon color while the nearest hover group is hovered. */
     hoverGroupColor?: Color;
     /** Shows only while the nearest hover group is hovered or focused. */
     revealOnHover?: boolean;
+    /**
+     * Uniform non-negative visual scale factor.
+     * @since 1.15
+     */
+    scale?: number;
+    /**
+     * Visual rotation in degrees.
+     * @since 1.15
+     */
+    rotate?: number;
+    /**
+     * Transform origin in normalized coordinates (defaults to `{ x: 0.5, y: 0.5 }`).
+     * @since 1.15
+     */
+    origin?: UiPoint;
+    /**
+     * Visual translation offset in logical points (`{ x, y }`).
+     * @since 1.15
+     */
+    offset?: UiPoint;
+    /**
+     * Positive uniform scale factor while pressed.
+     * @since 1.15
+     */
+    pressScale?: number;
+    /**
+     * Visual translation offset in logical points while pressed (`{ x, y }`).
+     * @since 1.15
+     */
+    pressOffset?: UiPoint;
+    /**
+     * Spring bounce for `scale` changes: `true` for the default bouncy spring, or a number in `[0, 1)`.
+     * @since 1.15
+     */
+    bounce?: boolean | number;
+    /**
+     * Continuous animation loop: `"spin:<s>"`, `"slide:<s>:<dx>:<dy>"`, or `"blink:<s>:<low>"`.
+     * @since 1.15
+     */
+    loop?: string;
+    /**
+     * Presence enter transition parts separated by spaces (`fade`, `scale`, `blur`, `slide-up`, `slide-down`, `slide-left`, `slide-right`, `spring:<secs>[:<bounce>]`, or `none`).
+     * @since 1.15
+     */
+    enter?: string;
+    /**
+     * Presence exit transition parts separated by spaces (`fade`, `scale`, `blur`, `slide-up`, `slide-down`, `slide-left`, `slide-right`, `spring:<secs>[:<bounce>]`, or `none`).
+     * @since 1.15
+     */
+    exit?: string;
+    /**
+     * Animates layout bounds changes (suppressed under reduced motion).
+     * @since 1.15
+     */
+    layout?: boolean;
+    /**
+     * Matched-geometry transition identifier shared across states.
+     * @since 1.15
+     */
+    matched?: string;
+    /**
+     * Crops the element during a matched-geometry transition.
+     * @since 1.15
+     */
+    matchedCrop?: boolean;
     /** The default text and icon color for descendants. */
     color?: Color;
     /** Stack direction: `"col"` (default), `"row"` or `"box"`. */
@@ -975,7 +1314,7 @@ interface UiFrameProps {
     onContextMenu?: UiHandler;
 }
 
-/** Text styling: `ui.text` and `ui.shimmer`. */
+/** Text styling: `ui.text`, `ui.rich`, and `ui.shimmer`. */
 interface UiTextProps {
     /** Identity among siblings across renders, and the anchor key for popovers and menus. */
     key?: string;
@@ -1073,6 +1412,16 @@ interface UiTextProps {
     selectable?: boolean;
     /** Alignment within its box. */
     textAlign?: Align;
+    /**
+     * Maximum number of visible text lines before truncating.
+     * @since 1.15
+     */
+    maxLines?: number;
+    /**
+     * Runs when an inline link inside `ui.rich` is activated (`event.href`).
+     * @since 1.15
+     */
+    onLink?: UiHandler;
     /** The color while the nearest hover group is hovered. */
     hoverGroupColor?: Color;
     /** Shows only while the nearest hover group is hovered. */
@@ -2517,8 +2866,43 @@ interface UiListboxProps {
     center?: boolean;
     /** Children wrap onto more lines. */
     wrap?: boolean;
+    /**
+     * Divides children into `cols` equal-width columns.
+     * @since 1.15
+     */
+    cols?: number;
+    /**
+     * Positive width-to-height aspect ratio.
+     * @since 1.15
+     */
+    aspect?: number;
     /** Background. */
     fill?: Color;
+    /**
+     * Gradient color stops (2 to 16 colors, spread evenly).
+     * @since 1.15
+     */
+    gradient?: Color[];
+    /**
+     * Linear gradient angle in CSS degrees (`0` bottom-to-top, `90` left-to-right, `180` top-to-bottom).
+     * @since 1.15
+     */
+    angle?: number;
+    /**
+     * Radial gradient radius in logical points (switches `gradient` from linear to radial).
+     * @since 1.15
+     */
+    radial?: number;
+    /**
+     * Radial gradient center x in normalized coordinates (`0` to `1`, defaults to `0.5`).
+     * @since 1.15
+     */
+    cx?: number;
+    /**
+     * Radial gradient center y in normalized coordinates (`0` to `1`, defaults to `0.5`).
+     * @since 1.15
+     */
+    cy?: number;
     /** Background under the pointer. */
     hover?: Color;
     /** Background while pressed. */
@@ -2529,20 +2913,40 @@ interface UiListboxProps {
     border?: Color;
     /** Border width. Defaults to 1 when `border` is set. */
     borderWidth?: number;
+    /**
+     * Outline color drawn outside the border without taking layout space.
+     * @since 1.15
+     */
+    outline?: Color;
+    /**
+     * Outline width in logical points. Defaults to 1 when `outline` is set.
+     * @since 1.15
+     */
+    outlineWidth?: number;
     /** Corner radius. */
     radius?: number;
     /** Per-corner radii: top-left, top-right, bottom-right, bottom-left. */
     corners?: number[];
     /** A shadow from the app's elevation scale. */
     shadow?: Elevation;
-    /** Clips children to the box. */
-    clip?: boolean;
+    /**
+     * Raises the element above siblings during paint.
+     * @since 1.15
+     */
+    raise?: boolean;
+    /** Clips children to the box (`true` for soft clip, or a non-negative corner radius in logical points). */
+    clip?: boolean | number;
     /** Scrolls vertical overflow. */
     scrollY?: boolean;
     /** Scrolls horizontal overflow. */
     scrollX?: boolean;
     /** With `scrollY`: stays scrolled to the bottom as content grows, as a log or a chat does, until the reader scrolls up. */
     stickBottom?: boolean;
+    /**
+     * Locks touch drag scrolling to `"x"` or `"y"`.
+     * @since 1.15
+     */
+    dragAxis?: "x" | "y";
     /** Takes keyboard focus. */
     focusable?: boolean;
     /** Takes no presses. */
@@ -2555,14 +2959,94 @@ interface UiListboxProps {
     onMiddlePress?: UiHandler;
     /** Runs as the pointer enters and leaves. */
     onHover?: UiHandler;
-    /** How hover and press fills change. */
-    hoverTransition?: HoverTransition;
+    /**
+     * Runs when a scrollable container (`scrollY` / `scrollX`) scrolls.
+     * @since 1.15
+     */
+    onScroll?: UiHandler;
+    /**
+     * Runs during pointer drag gestures (`phase`, `dx`, `dy`).
+     * @since 1.15
+     */
+    onDrag?: UiHandler;
+    /**
+     * Runs when an inline link inside `ui.rich` is activated (`event.href`).
+     * @since 1.15
+     */
+    onLink?: UiHandler;
+    /** How hover and press fills change: `"default"`, `"instant"`, or a duration in seconds (`0` to `60`). */
+    hoverTransition?: HoverTransition | number;
     /** Starts a hover group: descendants with `hoverGroupColor` or `revealOnHover` react while this box is hovered. */
     hoverGroup?: boolean;
     /** The text or icon color while the nearest hover group is hovered. */
     hoverGroupColor?: Color;
     /** Shows only while the nearest hover group is hovered or focused. */
     revealOnHover?: boolean;
+    /**
+     * Uniform non-negative visual scale factor.
+     * @since 1.15
+     */
+    scale?: number;
+    /**
+     * Visual rotation in degrees.
+     * @since 1.15
+     */
+    rotate?: number;
+    /**
+     * Transform origin in normalized coordinates (defaults to `{ x: 0.5, y: 0.5 }`).
+     * @since 1.15
+     */
+    origin?: UiPoint;
+    /**
+     * Visual translation offset in logical points (`{ x, y }`).
+     * @since 1.15
+     */
+    offset?: UiPoint;
+    /**
+     * Positive uniform scale factor while pressed.
+     * @since 1.15
+     */
+    pressScale?: number;
+    /**
+     * Visual translation offset in logical points while pressed (`{ x, y }`).
+     * @since 1.15
+     */
+    pressOffset?: UiPoint;
+    /**
+     * Spring bounce for `scale` changes: `true` for the default bouncy spring, or a number in `[0, 1)`.
+     * @since 1.15
+     */
+    bounce?: boolean | number;
+    /**
+     * Continuous animation loop: `"spin:<s>"`, `"slide:<s>:<dx>:<dy>"`, or `"blink:<s>:<low>"`.
+     * @since 1.15
+     */
+    loop?: string;
+    /**
+     * Presence enter transition parts separated by spaces (`fade`, `scale`, `blur`, `slide-up`, `slide-down`, `slide-left`, `slide-right`, `spring:<secs>[:<bounce>]`, or `none`).
+     * @since 1.15
+     */
+    enter?: string;
+    /**
+     * Presence exit transition parts separated by spaces (`fade`, `scale`, `blur`, `slide-up`, `slide-down`, `slide-left`, `slide-right`, `spring:<secs>[:<bounce>]`, or `none`).
+     * @since 1.15
+     */
+    exit?: string;
+    /**
+     * Animates layout bounds changes (suppressed under reduced motion).
+     * @since 1.15
+     */
+    layout?: boolean;
+    /**
+     * Matched-geometry transition identifier shared across states.
+     * @since 1.15
+     */
+    matched?: string;
+    /**
+     * Crops the element during a matched-geometry transition.
+     * @since 1.15
+     */
+    matchedCrop?: boolean;
     /** The default text and icon color for descendants. */
     color?: Color;
     /** Stack direction: `"col"` (default), `"row"` or `"box"`. */
@@ -2678,8 +3162,43 @@ interface UiOptionProps {
     center?: boolean;
     /** Children wrap onto more lines. */
     wrap?: boolean;
+    /**
+     * Divides children into `cols` equal-width columns.
+     * @since 1.15
+     */
+    cols?: number;
+    /**
+     * Positive width-to-height aspect ratio.
+     * @since 1.15
+     */
+    aspect?: number;
     /** Background. */
     fill?: Color;
+    /**
+     * Gradient color stops (2 to 16 colors, spread evenly).
+     * @since 1.15
+     */
+    gradient?: Color[];
+    /**
+     * Linear gradient angle in CSS degrees (`0` bottom-to-top, `90` left-to-right, `180` top-to-bottom).
+     * @since 1.15
+     */
+    angle?: number;
+    /**
+     * Radial gradient radius in logical points (switches `gradient` from linear to radial).
+     * @since 1.15
+     */
+    radial?: number;
+    /**
+     * Radial gradient center x in normalized coordinates (`0` to `1`, defaults to `0.5`).
+     * @since 1.15
+     */
+    cx?: number;
+    /**
+     * Radial gradient center y in normalized coordinates (`0` to `1`, defaults to `0.5`).
+     * @since 1.15
+     */
+    cy?: number;
     /** Background under the pointer. */
     hover?: Color;
     /** Background while pressed. */
@@ -2693,20 +3212,40 @@ interface UiOptionProps {
     border?: Color;
     /** Border width. Defaults to 1 when `border` is set. */
     borderWidth?: number;
+    /**
+     * Outline color drawn outside the border without taking layout space.
+     * @since 1.15
+     */
+    outline?: Color;
+    /**
+     * Outline width in logical points. Defaults to 1 when `outline` is set.
+     * @since 1.15
+     */
+    outlineWidth?: number;
     /** Corner radius. */
     radius?: number;
     /** Per-corner radii: top-left, top-right, bottom-right, bottom-left. */
     corners?: number[];
     /** A shadow from the app's elevation scale. */
     shadow?: Elevation;
-    /** Clips children to the box. */
-    clip?: boolean;
+    /**
+     * Raises the element above siblings during paint.
+     * @since 1.15
+     */
+    raise?: boolean;
+    /** Clips children to the box (`true` for soft clip, or a non-negative corner radius in logical points). */
+    clip?: boolean | number;
     /** Scrolls vertical overflow. */
     scrollY?: boolean;
     /** Scrolls horizontal overflow. */
     scrollX?: boolean;
     /** With `scrollY`: stays scrolled to the bottom as content grows, as a log or a chat does, until the reader scrolls up. */
     stickBottom?: boolean;
+    /**
+     * Locks touch drag scrolling to `"x"` or `"y"`.
+     * @since 1.15
+     */
+    dragAxis?: "x" | "y";
     /** Takes keyboard focus. */
     focusable?: boolean;
     /** Takes no presses. */
@@ -2719,14 +3258,94 @@ interface UiOptionProps {
     onMiddlePress?: UiHandler;
     /** Runs as the pointer enters and leaves. */
     onHover?: UiHandler;
-    /** How hover and press fills change. */
-    hoverTransition?: HoverTransition;
+    /**
+     * Runs when a scrollable container (`scrollY` / `scrollX`) scrolls.
+     * @since 1.15
+     */
+    onScroll?: UiHandler;
+    /**
+     * Runs during pointer drag gestures (`phase`, `dx`, `dy`).
+     * @since 1.15
+     */
+    onDrag?: UiHandler;
+    /**
+     * Runs when an inline link inside `ui.rich` is activated (`event.href`).
+     * @since 1.15
+     */
+    onLink?: UiHandler;
+    /** How hover and press fills change: `"default"`, `"instant"`, or a duration in seconds (`0` to `60`). */
+    hoverTransition?: HoverTransition | number;
     /** Starts a hover group: descendants with `hoverGroupColor` or `revealOnHover` react while this box is hovered. */
     hoverGroup?: boolean;
     /** The text or icon color while the nearest hover group is hovered. */
     hoverGroupColor?: Color;
     /** Shows only while the nearest hover group is hovered or focused. */
     revealOnHover?: boolean;
+    /**
+     * Uniform non-negative visual scale factor.
+     * @since 1.15
+     */
+    scale?: number;
+    /**
+     * Visual rotation in degrees.
+     * @since 1.15
+     */
+    rotate?: number;
+    /**
+     * Transform origin in normalized coordinates (defaults to `{ x: 0.5, y: 0.5 }`).
+     * @since 1.15
+     */
+    origin?: UiPoint;
+    /**
+     * Visual translation offset in logical points (`{ x, y }`).
+     * @since 1.15
+     */
+    offset?: UiPoint;
+    /**
+     * Positive uniform scale factor while pressed.
+     * @since 1.15
+     */
+    pressScale?: number;
+    /**
+     * Visual translation offset in logical points while pressed (`{ x, y }`).
+     * @since 1.15
+     */
+    pressOffset?: UiPoint;
+    /**
+     * Spring bounce for `scale` changes: `true` for the default bouncy spring, or a number in `[0, 1)`.
+     * @since 1.15
+     */
+    bounce?: boolean | number;
+    /**
+     * Continuous animation loop: `"spin:<s>"`, `"slide:<s>:<dx>:<dy>"`, or `"blink:<s>:<low>"`.
+     * @since 1.15
+     */
+    loop?: string;
+    /**
+     * Presence enter transition parts separated by spaces (`fade`, `scale`, `blur`, `slide-up`, `slide-down`, `slide-left`, `slide-right`, `spring:<secs>[:<bounce>]`, or `none`).
+     * @since 1.15
+     */
+    enter?: string;
+    /**
+     * Presence exit transition parts separated by spaces (`fade`, `scale`, `blur`, `slide-up`, `slide-down`, `slide-left`, `slide-right`, `spring:<secs>[:<bounce>]`, or `none`).
+     * @since 1.15
+     */
+    exit?: string;
+    /**
+     * Animates layout bounds changes (suppressed under reduced motion).
+     * @since 1.15
+     */
+    layout?: boolean;
+    /**
+     * Matched-geometry transition identifier shared across states.
+     * @since 1.15
+     */
+    matched?: string;
+    /**
+     * Crops the element during a matched-geometry transition.
+     * @since 1.15
+     */
+    matchedCrop?: boolean;
     /** The default text and icon color for descendants. */
     color?: Color;
     /** Stack direction: `"col"` (default), `"row"` or `"box"`. */
@@ -4325,7 +4944,7 @@ interface UiVirtualListProps {
     rowVersions?: MemoVersion[];
     /** `false`: the list has no scroll of its own. It sits in a scrolling column (`scrollY: true` on an ancestor), under or among other content, and builds the rows that column shows. Defaults to `true`: the list is its own scroll. */
     scrollY?: boolean;
-    /** Builds row `index`, from 0 (0-based). It must not yield. */
+    /** Builds row `index`, from 0 (0-based). Must be synchronous. */
     renderRow: (index: number) => UiNode;
     /** A stable identity for row `index`, so rows keep their state as the list changes. Defaults to the index. */
     rowKey?: (index: number) => string;
@@ -4333,6 +4952,11 @@ interface UiVirtualListProps {
     gap?: number;
     /** Runs as the visible rows change, with `event.first` and `event.last`. */
     onVisibleRows?: UiHandler;
+    /**
+     * Runs when the virtual list scrolls (`event.y`, `event.maxY`, `event.fy`).
+     * @since 1.15
+     */
+    onScroll?: UiHandler;
     /**
      * 0-based row index to scroll into view (matching `renderRow` and `onVisibleRows`). When changed to a valid index in `0..count - 1`, the host scrolls that row into view.
      * @since 1.15
@@ -5779,7 +6403,7 @@ interface ProcessHandle {
     Write(text: string, close?: boolean): boolean;
     /** Kills it. `Exited` follows. */
     Kill(): void;
-    /** Yields until it exits. Async: returns a Promise (call with `await` from an async handler, task or signal callback). */
+    /** Resolves when the process exits. Async: returns a Promise (call with `await` from an async handler, task or signal callback). */
     WaitAsync(): Promise<ProcessExit>;
     /** Fires with each chunk of output, line-buffered. */
     readonly Output: Signal<[ProcessStream, string]>;
@@ -5791,7 +6415,7 @@ interface ProcessHandle {
 interface StoreValue<T> {
     /** The value, or the default. */
     Get(): T;
-    /** Saves a new value. It must be plain data: `null | undefined`, booleans, numbers, strings and tables of them. Setting the value it already holds writes nothing. */
+    /** Saves a new value. It must be plain data: `null | undefined`, booleans, numbers, strings, arrays and plain objects of them. Setting the value it already holds writes nothing. */
     Set(value: T): void;
     /** Changes with every `Set`: put it in a memo's version. */
     Version(): number;
@@ -6717,13 +7341,13 @@ interface CommandSpec {
     follows?: string;
     /** Also offers it as a slash command. */
     slash?: CommandSlash;
-    /** Keeps it out of the palette. The keybind still works. A function makes it reactive: the host calls it as it lists commands, and again only once something it read changes. Keep it cheap, and don't yield. */
+    /** Keeps it out of the palette. The keybind still works. A function makes it reactive: the host calls it as it lists commands, and again only once something it read changes. Keep it cheap and synchronous. */
     hidden?: boolean | (() => boolean);
     /** Also lists it under Suggested. */
     suggested?: boolean;
     /** Lists it when the palette opens without a query. */
     featured?: boolean;
-    /** False takes it out of the palette and the slash list and turns its keybind off, and `Commands.Run` declines it. Defaults to true. A function makes it reactive, as Desktop's command accessor is: the host calls it as it lists commands or matches a key, and again only once something it read changes (`Layout.Narrow`, the routed session, a store value). Keep it cheap, and don't yield. */
+    /** False takes it out of the palette and the slash list and turns its keybind off, and `Commands.Run` declines it. Defaults to true. A function makes it reactive, as Desktop's command accessor is: the host calls it as it lists commands or matches a key, and again only once something it read changes (`Layout.Narrow`, the routed session, a store value). Keep it cheap and synchronous. */
     enabled?: boolean | (() => boolean);
     /** The keybind also fires while a text field has focus. */
     editable?: boolean;
@@ -6843,15 +7467,15 @@ interface PanelSpec {
     fallback?: boolean;
     /** Its view in a narrow window: a switcher tab or a More drawer row. Without one, a narrow window doesn't offer it. */
     mobile?: PanelMobileView;
-    /** False withdraws the panel: no tab, launcher or narrow view. Defaults to true. A function offers it per session, as Desktop's panel accessor does (`session.project` for Session details): the host calls it with the routed session as it lists panels, and again only once something it read changes. Keep it cheap, and don't yield. */
+    /** False withdraws the panel: no tab, launcher or narrow view. Defaults to true. A function offers it per session, as Desktop's panel accessor does (`session.project` for Session details): the host calls it with the routed session as it lists panels, and again only once something it read changes. Keep it cheap and synchronous. */
     enabled?: boolean | ((sessionId: string) => boolean);
     /** The pane a new tab opens in beside none of the plugin's others. Defaults to `side`. */
     pane?: PanelPane;
     /** What Recently closed lists for its closed tab. */
     closed?: ClosedTab;
-    /** Asks for the wider session minimum while it returns true. Read on every layout: keep it cheap, and don't yield. */
+    /** Asks for the wider session minimum while it returns true. Read on every layout: keep it cheap and synchronous. */
     isWide?: () => boolean;
-    /** Its tab's title in a session, instead of `title`, such as a count that changes. Keep it cheap, and don't yield. */
+    /** Its tab's title in a session, instead of `title`, such as a count that changes. Keep it cheap and synchronous. */
     tabTitle?: (sessionId: string) => string;
     /** Makes it an instance panel: lists the session's tabs from the stored instance ids in `open`. A tab's key is `<plugin>:<instance>`; a panel without `list` has one tab, `<plugin>:<id>`. */
     list?: (sessionId: string, open: string[]) => PanelTab[];
@@ -6863,7 +7487,7 @@ interface PanelSpec {
     onClose?: (props: PanelProps) => void;
     /** Runs as the tab becomes selected. */
     onFocus?: (props: PanelProps) => void;
-    /** What Recently closed keeps of a tab as it closes, instead of `closed`; `null | undefined` keeps nothing. Keep it cheap, and don't yield. */
+    /** What Recently closed keeps of a tab as it closes, instead of `closed`; `null | undefined` keeps nothing. Keep it cheap and synchronous. */
     closedTab?: (props: PanelProps) => ClosedTab | null | undefined;
     /** Brings a tab back from Recently closed with its `ClosedTab.data`. Without it, the tab's key opens again. */
     restore?: (props: PanelProps, data?: string) => void;
@@ -7008,7 +7632,7 @@ interface LinkHandlerSpec {
     id: string;
     /** Higher wins. Defaults to 0. */
     priority?: number;
-    /** Whether it opens the link. It must not yield. */
+    /** Whether it opens the link. Must be synchronous. */
     match: (link: Link) => boolean;
     /** Opens a link `match` accepted. */
     open: (link: Link) => void;
@@ -7084,7 +7708,7 @@ interface ComposerPillSpec {
     id: string;
     /** Ascending order among plugin pills. */
     order?: number;
-    /** What it shows above this session's composer, or `null | undefined` for nothing. It must not yield. */
+    /** What it shows above this session's composer, or `null | undefined` for nothing. Must be synchronous. */
     show: (props: ComposerPillProps) => ComposerPillView | null | undefined;
     /** Content for the popover the pill opens. The host owns the capsule and the popover's frame (its width, a 4 pt inset, placement, focus and dismissal); everything inside, any heading included, is yours. */
     renderMenu?: (view: View, props: ComposerPillProps) => UiNode | null | undefined;
@@ -7405,7 +8029,7 @@ interface ServerSourceSpec {
     connect?: (id: string) => boolean | Promise<boolean>;
     /** Runs when the event stream of a `managed` entry drops, so the plugin can reach it again, for example through a new tunnel. */
     reconnect?: (id: string) => void;
-    /** Runs before the host forgets an entry that Settings › Servers removes. Raise an error to keep the entry. */
+    /** Runs before the host forgets an entry that Settings › Servers removes. Throw an error to keep the entry. */
     remove?: (id: string) => void;
 }
 
@@ -7478,7 +8102,7 @@ interface McpToolSpec {
     description: string;
     /** Its arguments' JSON Schema. */
     inputSchema: Record<string, any>;
-    /** Runs it, as a task, and returns its result: a string, a table sent as JSON, or an `McpImage`. Raise an error to fail. It may yield (call `...Async` methods): the call answers when it returns, or fails after 30 seconds. */
+    /** Runs it, as a task, and returns its result: a string, a plain object sent as JSON, or an `McpImage`. Throw an error to fail. It may be `async` (calling `...Async` methods with `await`): the call answers when it settles, or fails after 30 seconds. */
     call: (args: Record<string, any>, context: McpCallContext) => any;
 }
 
@@ -8702,7 +9326,7 @@ interface ModelsService {
 interface ServerService {
     /** Sends a request with a JSON body, off the UI thread. Pass `options.server` to target any connected server. Async: returns a Promise (call with `await` from an async handler, task or signal callback). */
     RequestAsync(method: HttpMethod, path: string, body?: any, options?: ServerRequestOptions): Promise<ServerResponse>;
-    /** A GET of `path`, cached until `version` changes. Safe in a render: it never yields, and the window redraws when the answer lands. With `items`, a list's answer comes split into `items` off the UI thread instead of decoded into `json`. Since 1.14, pass `options` (or an options table as the 3rd argument) with `server` to target any connected server. */
+    /** A GET of `path`, cached until `version` changes. Safe in a render: it is synchronous, and the window redraws when the answer lands. With `items`, a list's answer comes split into `items` off the UI thread instead of decoded into `json`. Since 1.14, pass `options` (or an options object as the 3rd argument) with `server` to target any connected server. */
     Resource(path: string, version: MemoVersion, items?: boolean, options?: ServerResourceOptions): Resource;
     /** Drops this plugin's cached reads whose path starts with `prefix`. */
     Invalidate(prefix: string): void;
@@ -8764,7 +9388,7 @@ interface HttpService {
 interface ProcessService {
     /** Starts a process. A program that cannot start still returns a handle, whose `Exited` fires with the error. */
     Spawn(spec: ProcessSpec): ProcessHandle;
-    /** Starts a process and yields until it exits, with all its output. Async: returns a Promise (call with `await` from an async handler, task or signal callback). */
+    /** Starts a process and resolves when it exits, with all its output. Async: returns a Promise (call with `await` from an async handler, task or signal callback). */
     RunAsync(spec: ProcessSpec): Promise<ProcessOutput>;
 }
 
@@ -8845,22 +9469,22 @@ interface DialogService {
      */
     AnyOpen(): boolean;
     /**
-     * Opens a confirmation dialog and yields until the user confirms (true) or cancels/dismisses (false). Async: returns a Promise (call with `await` from an async handler, task or signal callback).
+     * Opens a confirmation dialog and resolves with true when confirmed or false when cancelled/dismissed. Async: returns a Promise (call with `await` from an async handler, task or signal callback).
      * @since 1.14
      */
     ConfirmAsync(opts: DialogConfirmSpec): Promise<boolean>;
     /**
-     * Opens an alert dialog and yields until dismissed. Async: returns a Promise (call with `await` from an async handler, task or signal callback).
+     * Opens an alert dialog and resolves when dismissed. Async: returns a Promise (call with `await` from an async handler, task or signal callback).
      * @since 1.14
      */
     AlertAsync(opts: DialogAlertSpec): Promise<void>;
     /**
-     * Opens a text prompt dialog and yields until submitted (the entered text) or cancelled (`null | undefined`). Async: returns a Promise (call with `await` from an async handler, task or signal callback).
+     * Opens a text prompt dialog and resolves with the entered text when submitted or `null | undefined` when cancelled. Async: returns a Promise (call with `await` from an async handler, task or signal callback).
      * @since 1.14
      */
     PromptAsync(opts: DialogPromptSpec): Promise<string | null>;
     /**
-     * Opens a selection dialog and yields until an option is chosen (its value) or cancelled (`null | undefined`). Async: returns a Promise (call with `await` from an async handler, task or signal callback).
+     * Opens a selection dialog and resolves with the chosen option's value or `null | undefined` when cancelled. Async: returns a Promise (call with `await` from an async handler, task or signal callback).
      * @since 1.14
      */
     SelectAsync(opts: DialogSelectSpec): Promise<string | null>;
@@ -8902,7 +9526,7 @@ interface TabsService {
 
 /** The app's own menus. The window half only: `ctx.GetService("Menu")`. */
 interface MenuService {
-    /** Opens a menu beside an element or at window coordinates (with optional nested submenus) and yields until it closes. Returns the picked item's id, or `null | undefined`. Async: returns a Promise (call with `await` from an async handler, task or signal callback). */
+    /** Opens a menu beside an element or at window coordinates (with optional nested submenus) and resolves when it closes with the picked item's id, or `null | undefined`. Async: returns a Promise (call with `await` from an async handler, task or signal callback). */
     OpenAsync(spec: MenuOpenSpec): Promise<string | null>;
 }
 
@@ -9056,7 +9680,7 @@ interface AppService {
      */
     HostWindowCount(): number;
     /**
-     * This plugin's user-configured options table from `opencode.json`, or an empty table when unset.
+     * This plugin's user-configured options object from `opencode.json`, or an empty object when unset.
      * @since 1.15
      */
     PluginOptions(): Record<string, any>;
@@ -9447,9 +10071,9 @@ interface OfficeService {
 interface UpdaterService {
     /** Where it stands; `null | undefined` when no updater runs in this build. Read in a render, it redraws as it moves. */
     State(): UpdaterState | null;
-    /** Checks for a newer version now, joining a check already running, and resumes with the state the check settled on: `up-to-date`, `ready`, `download-required`, `error`, or the work under way. Async: returns a Promise (call with `await` from an async handler, task or signal callback). */
+    /** Checks for a newer version now, joining a check already running, and resolves with the state the check settled on: `up-to-date`, `ready`, `download-required`, `error`, or the work under way. Async: returns a Promise (call with `await` from an async handler, task or signal callback). */
     CheckAsync(): Promise<UpdaterState>;
-    /** Restarts into the ready version, or opens a required download's page: resumes with `null | undefined` once it handed off (a restart then quits the app on its own), else why it could not. Async: returns a Promise (call with `await` from an async handler, task or signal callback). */
+    /** Restarts into the ready version, or opens a required download's page: resolves with `null | undefined` once it handed off (a restart then quits the app on its own), else why it could not. Async: returns a Promise (call with `await` from an async handler, task or signal callback). */
     InstallAsync(): Promise<string | null>;
     /** Fires with each new state. */
     readonly StateChanged: Signal<[UpdaterState | undefined]>;
@@ -9811,6 +10435,124 @@ interface SecretsService {
 
 // Plugin contexts ---------------------------------------------------------------------------------
 
+/** Lazy host services available in the window half (`const { Server, I18n } = ctx.services`). The app half alone has: Askpass. */
+interface WindowServices {
+    /** The sessions the app holds. */
+    readonly Sessions: SessionsService;
+    /** The server's model catalog. */
+    readonly Models: ModelsService;
+    /** The OpenCode server this window works with: the server of the session or draft it shows, so a panel in a tab from another server talks to that server. A path that starts with `local:` goes to the app's own server. In the app half, the app's own server. */
+    readonly Server: ServerService;
+    /** The servers the app lists. */
+    readonly Servers: ServersService;
+    /** HTTP requests off the UI thread. */
+    readonly Http: HttpService;
+    /** Child processes the host supervises. */
+    readonly Process: ProcessService;
+    /** Values the host saves for this plugin in the app's database. Both halves and every window share one copy. Every value is in memory before the plugin's setup runs, so a read never waits and has the saved value. A `Set` changes the value at once; it reaches the disk within 250 ms, and always when a window hides or closes and when the app quits. Names starting `rune.` are the host's own. */
+    readonly Store: StoreService;
+    /** Typed values plugins share. A plugin may provide only ids under its own id. */
+    readonly Contracts: ContractsService;
+    /** The plugin console. `console.log`, `console.info`, `console.debug`, `console.warn`, and `console.error` write here too. */
+    readonly Console: ConsoleService;
+    /** Short messages in a corner of the window. From the app half, in the focused window. */
+    readonly Toast: ToastService;
+    /** This plugin's popovers. The host places them, moves focus and closes them. */
+    readonly Popover: PopoverService;
+    /** This plugin's modal dialogs and host prompt helpers. */
+    readonly Dialog: DialogService;
+    /**
+     * This window's open session and draft tabs across all connected servers.
+     * @since 1.14
+     */
+    readonly Tabs: TabsService;
+    /** The app's own menus. */
+    readonly Menu: MenuService;
+    /** Panels, settings and drafts in this window. */
+    readonly Layout: LayoutService;
+    /** Routes local links to the plugins that handle them. */
+    readonly Links: LinksService;
+    /** Published commands, as the palette runs them. */
+    readonly Commands: CommandsService;
+    /** The theme and the user's appearance settings. */
+    readonly Theme: ThemeService;
+    /** The running app. */
+    readonly App: AppService;
+    /** The clipboard, the system browser and file manager, and the clock. */
+    readonly System: SystemService;
+    /** System notifications that follow the user's notification settings. */
+    readonly Notifications: NotificationsService;
+    /** Files in the workspace and the apps that open them. */
+    readonly Workspace: WorkspaceService;
+    /** Session changes for `ui.diffView` and read-only workspace change summaries. */
+    readonly Diff: DiffService;
+    /** Terminal sessions on the server, for `ui.terminalSurface`. */
+    readonly Terminal: TerminalService;
+    /** Pages in this window's embedded browser, each a tab of a session's side region. */
+    readonly Browser: BrowserService;
+    /** The active session's or draft's composer. */
+    readonly Composer: ComposerService;
+    /** Office documents laid out and drawn by the host, each on a thread of its own. */
+    readonly Office: OfficeService;
+    /** The app's own updates (Desktop's `Updater` IPC). The host checks, downloads and verifies on its own schedule; a plugin draws where it stands and asks for a check or the install. */
+    readonly Updater: UpdaterService;
+    /** Developer diagnostics. Local and beta builds only, except `Get` of an experiment and `HeapSnapshotAsync`; elsewhere the rest return `null | undefined`. */
+    readonly Diagnostics: DiagnosticsService;
+    /** Display sleep. */
+    readonly Power: PowerService;
+    /** QR codes. */
+    readonly Qr: QrService;
+    /** Images for `ui.image`: loaded from a source or handed over, decoded off the UI thread by the window's image cache (PNG and APNG, JPEG, GIF, WebP, BMP, ICO, AVIF, ICNS and SVG). */
+    readonly Images: ImagesService;
+    /**
+     * Native hardware-accelerated video playback controllers for `ui.video`. Handles are released automatically when the plugin disposes or reloads.
+     * @since 1.14
+     */
+    readonly Video: VideoService;
+    /**
+     * Bidirectional audio: clip and in-memory buffer playback, cross-platform system TTS, and supervised microphone capture.
+     * @since 1.14
+     */
+    readonly Audio: AudioService;
+    /** The plugin's own messages in the interface language, and numbers, dates and lists written the way the app writes them. A plugin's catalogs are `locales/<id>.json` in its folder: flat objects of message keys, the app's format. */
+    readonly I18n: I18nService;
+    /**
+     * Client WebSocket connections off the UI thread.
+     * @since 1.14
+     */
+    readonly WebSocket: WebSocketService;
+    /**
+     * Server plugin inventory and package update administration.
+     * @since 1.14
+     */
+    readonly Plugins: PluginsService;
+    /**
+     * Isolated live web surfaces owned by this plugin (parity with Desktop's `ctx.embeds.View`). Each embed runs in a private context with no access to user cookies, history, extensions or workspace files, and is closed automatically on plugin dispose or reload.
+     * @since 1.14
+     */
+    readonly Embeds: EmbedsService;
+    /**
+     * Floating and auxiliary Rune windows contributed by this plugin through `ctx.AddWindow`.
+     * @since 1.14
+     */
+    readonly Windows: WindowsService;
+    /**
+     * Read-only session timeline turns, visible message anchor tracking, and programmatic scroll navigation.
+     * @since 1.15
+     */
+    readonly Timeline: TimelineService;
+    /**
+     * Inline draft line comments unified with the host's code and diff comment store.
+     * @since 1.15
+     */
+    readonly Comments: CommentsService;
+    /**
+     * OS-backed encrypted secret storage (macOS Keychain, Windows Credential Manager, Linux Secret Service), namespaced per plugin (`opencode.plugin.<id>`) at the API boundary. Fail-closed: never falls back to plaintext files. Keys must match `[A-Za-z0-9._-]` (1..128 bytes, no leading `-`), and values are capped uniformly at 2560 bytes.
+     * @since 1.15
+     */
+    readonly Secrets: SecretsService;
+}
+
 /** What a plugin half's setup function receives. The window half's: see `plugin.defineWindow`. */
 interface WindowContext {
     /** The plugin's id. */
@@ -9825,6 +10567,8 @@ interface WindowContext {
     CreateEditor(initial?: string): Editor;
     /** Carries plain data across a hot reload: the host calls `save` on the old code and `load` on the new. */
     BindHotState(save: () => any, load: (state: any) => void): void;
+    /** Lazy host services map: destructure services (`const { Server, I18n } = ctx.services`) without eagerly initializing unused ones. The app half alone has: Askpass. */
+    readonly services: WindowServices;
     /** Returns a host service by name; each overload narrows the type. The app half alone has: Askpass. */
     GetService(name: "Sessions"): SessionsService;
     /** Returns a host service by name; each overload narrows the type. The app half alone has: Askpass. */
@@ -9984,6 +10728,69 @@ interface WindowContext {
     readonly FocusChanged: Signal<[boolean]>;
 }
 
+/** Lazy host services available in the app half (`const { Server, I18n } = ctx.services`). The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images, Video, Audio, Embeds, Windows, Timeline, Comments. */
+interface AppServices {
+    /** The sessions the app holds. */
+    readonly Sessions: SessionsService;
+    /** The server's model catalog. */
+    readonly Models: ModelsService;
+    /** The OpenCode server this window works with: the server of the session or draft it shows, so a panel in a tab from another server talks to that server. A path that starts with `local:` goes to the app's own server. In the app half, the app's own server. */
+    readonly Server: ServerService;
+    /** The servers the app lists. */
+    readonly Servers: ServersService;
+    /** HTTP requests off the UI thread. */
+    readonly Http: HttpService;
+    /** Child processes the host supervises. */
+    readonly Process: ProcessService;
+    /** Values the host saves for this plugin in the app's database. Both halves and every window share one copy. Every value is in memory before the plugin's setup runs, so a read never waits and has the saved value. A `Set` changes the value at once; it reaches the disk within 250 ms, and always when a window hides or closes and when the app quits. Names starting `rune.` are the host's own. */
+    readonly Store: StoreService;
+    /** Typed values plugins share. A plugin may provide only ids under its own id. */
+    readonly Contracts: ContractsService;
+    /** The plugin console. `console.log`, `console.info`, `console.debug`, `console.warn`, and `console.error` write here too. */
+    readonly Console: ConsoleService;
+    /** Short messages in a corner of the window. From the app half, in the focused window. */
+    readonly Toast: ToastService;
+    /** The theme and the user's appearance settings. */
+    readonly Theme: ThemeService;
+    /** The running app. */
+    readonly App: AppService;
+    /** The clipboard, the system browser and file manager, and the clock. */
+    readonly System: SystemService;
+    /** System notifications that follow the user's notification settings. */
+    readonly Notifications: NotificationsService;
+    /** Files in the workspace and the apps that open them. */
+    readonly Workspace: WorkspaceService;
+    /** Terminal sessions on the server, for `ui.terminalSurface`. */
+    readonly Terminal: TerminalService;
+    /** The app's own updates (Desktop's `Updater` IPC). The host checks, downloads and verifies on its own schedule; a plugin draws where it stands and asks for a check or the install. */
+    readonly Updater: UpdaterService;
+    /** Developer diagnostics. Local and beta builds only, except `Get` of an experiment and `HeapSnapshotAsync`; elsewhere the rest return `null | undefined`. */
+    readonly Diagnostics: DiagnosticsService;
+    /** Display sleep. */
+    readonly Power: PowerService;
+    /** QR codes. */
+    readonly Qr: QrService;
+    /** Credential prompts from child processes such as `ssh`. */
+    readonly Askpass: AskpassService;
+    /** The plugin's own messages in the interface language, and numbers, dates and lists written the way the app writes them. A plugin's catalogs are `locales/<id>.json` in its folder: flat objects of message keys, the app's format. */
+    readonly I18n: I18nService;
+    /**
+     * Client WebSocket connections off the UI thread.
+     * @since 1.14
+     */
+    readonly WebSocket: WebSocketService;
+    /**
+     * Server plugin inventory and package update administration.
+     * @since 1.14
+     */
+    readonly Plugins: PluginsService;
+    /**
+     * OS-backed encrypted secret storage (macOS Keychain, Windows Credential Manager, Linux Secret Service), namespaced per plugin (`opencode.plugin.<id>`) at the API boundary. Fail-closed: never falls back to plaintext files. Keys must match `[A-Za-z0-9._-]` (1..128 bytes, no leading `-`), and values are capped uniformly at 2560 bytes.
+     * @since 1.15
+     */
+    readonly Secrets: SecretsService;
+}
+
 /** What a plugin half's setup function receives. The app half's: see `plugin.defineApp`. */
 interface AppContext {
     /** The plugin's id. */
@@ -9996,6 +10803,8 @@ interface AppContext {
     CreateSignal<T extends unknown[] = any[]>(): ScriptSignal<T>;
     /** Carries plain data across a hot reload: the host calls `save` on the old code and `load` on the new. */
     BindHotState(save: () => any, load: (state: any) => void): void;
+    /** Lazy host services map: destructure services (`const { Server, I18n } = ctx.services`) without eagerly initializing unused ones. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images, Video, Audio, Embeds, Windows, Timeline, Comments. */
+    readonly services: AppServices;
     /** Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images, Video, Audio, Embeds, Windows, Timeline, Comments. */
     GetService(name: "Sessions"): SessionsService;
     /** Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images, Video, Audio, Embeds, Windows, Timeline, Comments. */
@@ -10070,30 +10879,36 @@ interface AppContext {
 /** `require("@opencode/ui")`: declarative node constructors. Nodes build host elements directly; there is no virtual DOM. */
 interface UiLibrary {
     /** A container with no direction of its own: children stack on top of each other. */
-    box(props: UiBoxProps, children?: (UiNode | null | undefined | false)[]): UiNode;
-    box(style: UiBoxProps, props?: UiBoxProps, children?: (UiNode | null | undefined | false)[]): UiNode;
+    box(props: UiBoxProps, children?: (UiNode | string | number | null | undefined | false)[]): UiNode;
+    box(style: UiBoxProps, props?: UiBoxProps, children?: (UiNode | string | number | null | undefined | false)[]): UiNode;
     /** A horizontal stack. */
-    row(props: UiBoxProps, children?: (UiNode | null | undefined | false)[]): UiNode;
-    row(style: UiBoxProps, props?: UiBoxProps, children?: (UiNode | null | undefined | false)[]): UiNode;
+    row(props: UiBoxProps, children?: (UiNode | string | number | null | undefined | false)[]): UiNode;
+    row(style: UiBoxProps, props?: UiBoxProps, children?: (UiNode | string | number | null | undefined | false)[]): UiNode;
     /** A vertical stack. */
-    col(props: UiBoxProps, children?: (UiNode | null | undefined | false)[]): UiNode;
-    col(style: UiBoxProps, props?: UiBoxProps, children?: (UiNode | null | undefined | false)[]): UiNode;
+    col(props: UiBoxProps, children?: (UiNode | string | number | null | undefined | false)[]): UiNode;
+    col(style: UiBoxProps, props?: UiBoxProps, children?: (UiNode | string | number | null | undefined | false)[]): UiNode;
     /** A layout container whose border takes room in layout, snapped to device pixels at every display scale as a CSS `border-box` border does. */
-    frame(props: UiFrameProps, children?: (UiNode | null | undefined | false)[]): UiNode;
-    frame(style: UiFrameProps, props?: UiFrameProps, children?: (UiNode | null | undefined | false)[]): UiNode;
+    frame(props: UiFrameProps, children?: (UiNode | string | number | null | undefined | false)[]): UiNode;
+    frame(style: UiFrameProps, props?: UiFrameProps, children?: (UiNode | string | number | null | undefined | false)[]): UiNode;
     /** Flexible space in a stack. */
     spacer(props?: UiSpacerProps): UiNode;
     /** A 1 px rule, laid out as a 1px CSS border is: one device pixel up to 1.5x, two at 2x. A box whose height counts its border holds it beside its content. */
     divider(props?: UiDividerProps): UiNode;
     /** Text. Values after the props fill `{1}`, `{2}`... in `content`, written straight into the text: `ui.text("{1} / {2}", VALUE, read, write)`. Other braces stay as they are. */
-    text(content: string, props?: UiTextProps, ...args: (string | number)[]): UiNode;
-    text(content: string, style: UiTextProps, props: UiTextProps, ...args: (string | number)[]): UiNode;
+    text(content: string | number, props?: UiTextProps, ...args: (string | number)[]): UiNode;
+    text(content: string | number, style: UiTextProps, props: UiTextProps, ...args: (string | number)[]): UiNode;
+    /**
+     * Inline rich text with styled spans, strikethroughs, and links (`onLink`).
+     * @since 1.15
+     */
+    rich(items: UiRichItem[], props?: UiTextProps): UiNode;
+    rich(items: UiRichItem[], style: UiTextProps, props?: UiTextProps): UiNode;
     /** One of the app's icons. */
     icon(name: IconName, props?: UiIconProps): UiNode;
     icon(name: IconName, style: UiIconProps, props: UiIconProps): UiNode;
     /** An image the host holds, or loads from `src`. While it loads its box shows the `placeholder`; `fallback` takes its place when it fails (a site's letter in place of its icon). */
-    image(props: UiImageProps, fallback?: UiNode | (UiNode | null | undefined | false)[]): UiNode;
-    image(style: UiImageProps, props: UiImageProps, fallback?: UiNode | (UiNode | null | undefined | false)[]): UiNode;
+    image(props: UiImageProps, fallback?: UiNode | (UiNode | string | number | null | undefined | false)[]): UiNode;
+    image(style: UiImageProps, props: UiImageProps, fallback?: UiNode | (UiNode | string | number | null | undefined | false)[]): UiNode;
     /** A native video player bound to a `Video` handle or `src` (HTTP/HTTPS URL, server path, plugin file, or workspace file), with optional playback props, poster image, and native controls. */
     video(props: UiVideoProps): UiNode;
     /**
@@ -10127,12 +10942,12 @@ interface UiLibrary {
      * A listbox container (`role="listbox"`) of selectable `ui.option` rows.
      * @since 1.12
      */
-    listbox(props?: UiListboxProps, children?: (UiNode | null | undefined | false)[]): UiNode;
+    listbox(props?: UiListboxProps, children?: (UiNode | string | number | null | undefined | false)[]): UiNode;
     /**
      * One selectable option row (`role="option"`) inside a `ui.listbox`.
      * @since 1.12
      */
-    option(props?: UiOptionProps, children?: (UiNode | null | undefined | false)[]): UiNode;
+    option(props?: UiOptionProps, children?: (UiNode | string | number | null | undefined | false)[]): UiNode;
     /**
      * Desktop's select dropdown control.
      * @since 1.12
@@ -10156,7 +10971,7 @@ interface UiLibrary {
     /** A settings row: title and description beside a control. */
     settingsRow(props: UiSettingsRowProps, control?: UiNode): UiNode;
     /** A card of settings rows. */
-    settingsList(props: UiSettingsListProps, rows: (UiNode | null | undefined | false)[]): UiNode;
+    settingsList(props: UiSettingsListProps, rows: (UiNode | string | number | null | undefined | false)[]): UiNode;
     /** A popover row that opens a nested popover. */
     flyoutRow(props: UiFlyoutRowProps): UiNode;
     /** The app's dialog header: title, description and close button. Its close button closes this plugin's dialog, as Esc does. */
@@ -10165,22 +10980,22 @@ interface UiLibrary {
      * Wraps `children[0]` (trigger) and shows rich `UiNode` `children[1]` in a floating tooltip surface while hovered or while `open` is true.
      * @since 1.14
      */
-    tooltip(props: UiTooltipProps, children: (UiNode | null | undefined | false)[]): UiNode;
+    tooltip(props: UiTooltipProps, children: (UiNode | string | number | null | undefined | false)[]): UiNode;
     /**
      * Wraps children as a draggable item matched to `ui.dropZone` targets in the same `group`.
      * @since 1.15
      */
-    dragItem(props: UiDragItemProps, children?: (UiNode | null | undefined | false)[]): UiNode;
+    dragItem(props: UiDragItemProps, children?: (UiNode | string | number | null | undefined | false)[]): UiNode;
     /**
      * Drop target accepting items from `ui.dragItem` sources in the same `group`, with before/inside/after placement.
      * @since 1.15
      */
-    dropZone(props: UiDropZoneProps, children?: (UiNode | null | undefined | false)[]): UiNode;
+    dropZone(props: UiDropZoneProps, children?: (UiNode | string | number | null | undefined | false)[]): UiNode;
     /**
      * Two panes separated by a pointer- and keyboard-resizable divider.
      * @since 1.15
      */
-    splitPane(props: UiSplitPaneProps, children: (UiNode | null | undefined | false)[]): UiNode;
+    splitPane(props: UiSplitPaneProps, children: (UiNode | string | number | null | undefined | false)[]): UiNode;
     /**
      * An inline syntax-highlighted code snippet without requiring a workspace file. Native: the host renders it.
      * @since 1.15
@@ -10199,11 +11014,11 @@ interface UiLibrary {
     /** A highlighted file. Native: the host renders it. */
     codeView(props: UiCodeViewProps): UiNode;
     /** Changes, split or unified. Native: the host renders it. */
-    diffView(props: UiDiffViewProps, children?: (UiNode | null | undefined | false)[]): UiNode;
+    diffView(props: UiDiffViewProps, children?: (UiNode | string | number | null | undefined | false)[]): UiNode;
     /** A folder's file tree. Native: the host renders it. */
     fileTree(props: UiFileTreeProps): UiNode;
     /** A resizable sidebar at a panel's start or end, its children stacked in it. Native: the host renders it. */
-    panelSidebar(props: UiPanelSidebarProps, children?: (UiNode | null | undefined | false)[]): UiNode;
+    panelSidebar(props: UiPanelSidebarProps, children?: (UiNode | string | number | null | undefined | false)[]): UiNode;
     /** The app's Open in split button for a path. Native: the host renders it. */
     openInButton(props: UiOpenInButtonProps): UiNode;
     /** A Word document's pages or a deck's slides, fit to the pane's width, with zoom controls. Native: the host renders it. */
@@ -10267,6 +11082,15 @@ declare const console: {
     debug(...args: any[]): void;
 };
 
+/** Schedules `callback` after `ms` milliseconds on the host frame clock and returns a timer id. */
+declare function setTimeout<A extends unknown[] = []>(callback: (...args: A) => unknown, ms?: number, ...args: A): number;
+/** Cancels a timer scheduled by `setTimeout` (or `setInterval`). */
+declare function clearTimeout(id?: number | null): void;
+/** Schedules `callback` repeatedly every `ms` milliseconds on the host frame clock and returns a timer id. */
+declare function setInterval<A extends unknown[] = []>(callback: (...args: A) => unknown, ms?: number, ...args: A): number;
+/** Cancels a repeating timer scheduled by `setInterval` (or `setTimeout`). */
+declare function clearInterval(id?: number | null): void;
+
 /** CommonJS module object for plugin entrypoints and local modules. */
 declare var module: { exports: any };
 declare var exports: any;
@@ -10274,6 +11098,7 @@ declare var exports: any;
 /** Loads a built-in host module (`@opencode/*`, `@rune/*`) or a local plugin module (`@self/*`, `./...`). */
 declare function require(id: "@opencode/plugin"): PluginLibrary;
 declare function require(id: "@opencode/ui"): UiLibrary;
+declare function require(id: "@rune/ui"): UiLibrary;
 declare function require(id: "@rune/signal"): RuneSignalLibrary;
 declare function require(id: string): any;
 
@@ -10283,6 +11108,11 @@ declare module "@opencode/plugin" {
 }
 
 declare module "@opencode/ui" {
+    const ui: UiLibrary;
+    export = ui;
+}
+
+declare module "@rune/ui" {
     const ui: UiLibrary;
     export = ui;
 }

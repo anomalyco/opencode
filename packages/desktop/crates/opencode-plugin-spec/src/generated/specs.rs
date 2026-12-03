@@ -50,13 +50,13 @@ pub struct CommandSpec {
     pub follows: Option<String>,
     /// Also offers it as a slash command.
     pub slash: Option<CommandSlash>,
-    /// Keeps it out of the palette. The keybind still works. A function makes it reactive: the host calls it as it lists commands, and again only once something it read changes. Keep it cheap, and don't yield.
+    /// Keeps it out of the palette. The keybind still works. A function makes it reactive: the host calls it as it lists commands, and again only once something it read changes. Keep it cheap and synchronous.
     pub hidden: Option<bool>,
     /// Also lists it under Suggested.
     pub suggested: Option<bool>,
     /// Lists it when the palette opens without a query.
     pub featured: Option<bool>,
-    /// False takes it out of the palette and the slash list and turns its keybind off, and `Commands.Run` declines it. Defaults to true. A function makes it reactive, as Desktop's command accessor is: the host calls it as it lists commands or matches a key, and again only once something it read changes (`Layout.Narrow`, the routed session, a store value). Keep it cheap, and don't yield.
+    /// False takes it out of the palette and the slash list and turns its keybind off, and `Commands.Run` declines it. Defaults to true. A function makes it reactive, as Desktop's command accessor is: the host calls it as it lists commands or matches a key, and again only once something it read changes (`Layout.Narrow`, the routed session, a store value). Keep it cheap and synchronous.
     pub enabled: Option<bool>,
     /// The keybind also fires while a text field has focus.
     pub editable: Option<bool>,
@@ -128,7 +128,7 @@ pub struct PanelSpec {
     pub fallback: Option<bool>,
     /// Its view in a narrow window: a switcher tab or a More drawer row. Without one, a narrow window doesn't offer it.
     pub mobile: Option<PanelMobileView>,
-    /// False withdraws the panel: no tab, launcher or narrow view. Defaults to true. A function offers it per session, as Desktop's panel accessor does (`session.project` for Session details): the host calls it with the routed session as it lists panels, and again only once something it read changes. Keep it cheap, and don't yield.
+    /// False withdraws the panel: no tab, launcher or narrow view. Defaults to true. A function offers it per session, as Desktop's panel accessor does (`session.project` for Session details): the host calls it with the routed session as it lists panels, and again only once something it read changes. Keep it cheap and synchronous.
     pub enabled: Option<bool>,
     /// The pane a new tab opens in beside none of the plugin's others. Defaults to `side`.
     pub pane: Option<PanelPane>,

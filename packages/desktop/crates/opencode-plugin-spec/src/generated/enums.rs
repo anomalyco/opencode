@@ -118,7 +118,7 @@ string_enum! {
         ServerAdd = "server.add",
         /// The menu of each server row in Settings › Servers. `run` receives the row's server key.
         ServerRow = "server.row",
-        /// A timeline message's action and context menu. `when`, `enabled`, and `run` receive the message id (and optional context table `{ sessionId, messageId, role, text }`).
+        /// A timeline message's action and context menu. `when`, `enabled`, and `run` receive the message id (and optional context object `{ sessionId, messageId, role, text }`).
         SessionMessage = "session.message",
     }
 }
@@ -714,6 +714,22 @@ string_enum! {
         KeyDown = "key-down",
         /// A key went up while a `ui.surface` had keyboard focus.
         KeyUp = "key-up",
+        /// A pointer drag gesture updated on an element with `onDrag`.
+        Drag = "drag",
+        /// An inline link inside `ui.rich` was activated (`href` holds its target).
+        Link = "link",
+    }
+}
+
+string_enum! {
+    /// A pointer drag gesture's phase (`onDrag`).
+    pub enum DragPhase {
+        /// The pointer pressed down to start the drag.
+        Down = "down",
+        /// The pointer moved during the drag.
+        Move = "move",
+        /// The pointer was released to end the drag.
+        Up = "up",
     }
 }
 

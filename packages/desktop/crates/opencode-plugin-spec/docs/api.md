@@ -11,7 +11,7 @@ Contract versions are `MAJOR.MINOR`. This is contract `1.15`.
 - A plugin names the contract it targets in plugin.toml: `contract = "1.0"`.
 - Minor versions (1.1, 1.2, …) only add: new optional properties on `ui.*` nodes and specs, new semantic tokens (each with a 1.0 fallback token), new services, methods, signals, contribution kinds and enum values. A plugin that targets 1.0 runs unchanged on every 1.x host.
 - A host runs a plugin whose contract has the same major version. When the plugin targets a newer minor version than the host, the host still loads it and logs one warning in the console.
-- Unknown optional keys in a `ui.*` props table or a spec table log one warning per key in the console and fall back to the default. They never raise an error.
+- Unknown optional keys in a `ui.*` props object or a spec object log one warning per key in the console and fall back to the default. They never throw an error.
 - A deprecated property, method or token carries `@deprecated` in opencode.d.ts and in the docs, and keeps working for the whole 1.x line. Only contract 2.0 can remove it.
 - Names never change meaning within a major version: a token, enum value or method keeps its behavior and its type.
 
@@ -68,6 +68,7 @@ What a plugin half's setup function receives.
 | `CreateSignal` | `<T extends unknown[] = []>() => ScriptSignal<T>` | A signal this plugin fires itself. |
 | `CreateEditor` | `(initial?: string) => Editor` | A host-owned text field's content. The n-th editor a setup creates is the same field after a hot reload. |
 | `BindHotState` | `(save: () => any, load: (state: any) => void) => void` | Carries plain data across a hot reload: the host calls `save` on the old code and `load` on the new. |
+| `services` | `WindowServices` | Lazy host services map for destructuring (`const { Server, I18n } = ctx.services`). |
 | `GetService` | `(name) => <Name>Service` | One of: [`Sessions`](#sessions), [`Models`](#models), [`Server`](#server), [`Servers`](#servers), [`Http`](#http), [`Process`](#process), [`Store`](#store), [`Contracts`](#contracts), [`Console`](#console), [`Toast`](#toast), [`Popover`](#popover), [`Dialog`](#dialog), [`Tabs`](#tabs), [`Menu`](#menu), [`Layout`](#layout), [`Links`](#links), [`Commands`](#commands), [`Theme`](#theme), [`App`](#app), [`System`](#system), [`Notifications`](#notifications), [`Workspace`](#workspace), [`Diff`](#diff), [`Terminal`](#terminal), [`Browser`](#browser), [`Composer`](#composer), [`Office`](#office), [`Updater`](#updater), [`Diagnostics`](#diagnostics), [`Power`](#power), [`Qr`](#qr), [`Images`](#images), [`Video`](#video), [`Audio`](#audio), [`I18n`](#i18n), [`WebSocket`](#websocket), [`Plugins`](#plugins), [`Embeds`](#embeds), [`Windows`](#windows), [`Timeline`](#timeline), [`Comments`](#comments), [`Secrets`](#secrets). |
 | `AddCommand` | `(spec: CommandSpec) => Contribution` | Adds a command to the palette, its keybind and its slash command. |
 | `AddPanel` | `(spec: PanelSpec) => Contribution` | Adds a panel: tabs in the session's side region. |
@@ -99,6 +100,7 @@ What a plugin half's setup function receives.
 | `contract` | `string` | The contract version the host implements, such as `"1.0"`. |
 | `CreateSignal` | `<T extends unknown[] = []>() => ScriptSignal<T>` | A signal this plugin fires itself. |
 | `BindHotState` | `(save: () => any, load: (state: any) => void) => void` | Carries plain data across a hot reload: the host calls `save` on the old code and `load` on the new. |
+| `services` | `AppServices` | Lazy host services map for destructuring (`const { Server, I18n } = ctx.services`). |
 | `GetService` | `(name) => <Name>Service` | One of: [`Sessions`](#sessions), [`Models`](#models), [`Server`](#server), [`Servers`](#servers), [`Http`](#http), [`Process`](#process), [`Store`](#store), [`Contracts`](#contracts), [`Console`](#console), [`Toast`](#toast), [`Theme`](#theme), [`App`](#app), [`System`](#system), [`Notifications`](#notifications), [`Workspace`](#workspace), [`Terminal`](#terminal), [`Updater`](#updater), [`Diagnostics`](#diagnostics), [`Power`](#power), [`Qr`](#qr), [`Askpass`](#askpass), [`I18n`](#i18n), [`WebSocket`](#websocket), [`Plugins`](#plugins), [`Secrets`](#secrets). |
 | `AddMenubarItem` | `(spec: MenubarItemSpec) => Contribution` | Adds an item to the app menu bar. |
 | `AddServerSource` | `(spec: ServerSourceSpec) => ServerSource` | Adds a source of servers. Add it in the app half so every window shares one list. |
@@ -107,7 +109,7 @@ What a plugin half's setup function receives.
 
 ## Contributions
 
-Every `Add*` method returns a handle the host withdraws with the plugin half. Callbacks run on the UI thread; render callbacks (`render`, `label`, `show`, `match`) must be synchronous and must not yield, and event/command handlers may be `async` and `await` Promises.
+Every `Add*` method returns a handle the host withdraws with the plugin half. Callbacks run on the UI thread; render callbacks (`render`, `label`, `show`, `match`) must be synchronous, and event/command handlers may be `async` and `await` Promises.
 
 | Kind | Method | Halves | Spec | Desktop's name |
 |---|---|---|---|---|
@@ -133,7 +135,7 @@ Every `Add*` method returns a handle the host withdraws with the plugin half. Ca
 
 ## Services
 
-Get one with `ctx.GetService("Name")`. Methods named `…Async` return a `Promise<T>`: call them with `await` from an async handler, a task or a signal callback, never from a render.
+Get one with `ctx.GetService("Name")` or destructure lazily from `ctx.services` (`const { Server, I18n } = ctx.services`). Methods named `…Async` return a `Promise<T>`: call them with `await` from an async handler, a task or a signal callback, never from a render.
 
 ### Sessions
 
@@ -167,7 +169,7 @@ The OpenCode server this window works with: the server of the session or draft i
 | Member | Type | Description |
 |---|---|---|
 | `.RequestAsync` | `(method: HttpMethod, path: string, body?: any, options?: ServerRequestOptions) => Promise<ServerResponse>` | Sends a request with a JSON body, off the UI thread. Pass `options.server` to target any connected server. Async (`Promise`). |
-| `.Resource` | `(path: string, version: MemoVersion, items?: boolean, options?: ServerResourceOptions) => Resource` | A GET of `path`, cached until `version` changes. Safe in a render: it never yields, and the window redraws when the answer lands. With `items`, a list's answer comes split into `items` off the UI thread instead of decoded into `json`. Since 1.14, pass `options` (or an options table as the 3rd argument) with `server` to target any connected server. |
+| `.Resource` | `(path: string, version: MemoVersion, items?: boolean, options?: ServerResourceOptions) => Resource` | A GET of `path`, cached until `version` changes. Safe in a render: it is synchronous, and the window redraws when the answer lands. With `items`, a list's answer comes split into `items` off the UI thread instead of decoded into `json`. Since 1.14, pass `options` (or an options object as the 3rd argument) with `server` to target any connected server. |
 | `.Invalidate` | `(prefix: string) => void` | Drops this plugin's cached reads whose path starts with `prefix`. |
 | `.OnEvent` | `(prefix: string, options?: ServerEventOptions) => Signal<[ServerEvent]>` | A signal for server events whose type starts with `prefix`. Fires for the window's active server by default; since 1.14, pass `options.server` for a specific connected server or `*` for all connected servers. |
 | `.EncodeUri` | `(text: string) => string` | Percent-encodes text for a path or query. |
@@ -207,7 +209,7 @@ Child processes the host supervises. Halves: window, app.
 | Member | Type | Description |
 |---|---|---|
 | `.Spawn` | `(spec: ProcessSpec) => ProcessHandle` | Starts a process. A program that cannot start still returns a handle, whose `Exited` fires with the error. |
-| `.RunAsync` | `(spec: ProcessSpec) => Promise<ProcessOutput>` | Starts a process and yields until it exits, with all its output. Async (`Promise`). |
+| `.RunAsync` | `(spec: ProcessSpec) => Promise<ProcessOutput>` | Starts a process and resolves when it exits, with all its output. Async (`Promise`). |
 
 ### Store
 
@@ -274,10 +276,10 @@ This plugin's modal dialogs and host prompt helpers. Halves: window.
 | `.Close` | `() => void` | Closes this plugin's open dialog. |
 | `.IsOpen` | `(id: string) => boolean` | Whether a dialog is open. |
 | `.AnyOpen` | `() => boolean` | Whether any modal dialog (host or plugin) is currently open. Since 1.15. |
-| `.ConfirmAsync` | `(opts: DialogConfirmSpec) => Promise<boolean>` | Opens a confirmation dialog and yields until the user confirms (true) or cancels/dismisses (false). Async (`Promise`). Since 1.14. |
-| `.AlertAsync` | `(opts: DialogAlertSpec) => Promise<void>` | Opens an alert dialog and yields until dismissed. Async (`Promise`). Since 1.14. |
-| `.PromptAsync` | `(opts: DialogPromptSpec) => Promise<string \| null>` | Opens a text prompt dialog and yields until submitted (the entered text) or cancelled (`null \| undefined`). Async (`Promise`). Since 1.14. |
-| `.SelectAsync` | `(opts: DialogSelectSpec) => Promise<string \| null>` | Opens a selection dialog and yields until an option is chosen (its value) or cancelled (`null \| undefined`). Async (`Promise`). Since 1.14. |
+| `.ConfirmAsync` | `(opts: DialogConfirmSpec) => Promise<boolean>` | Opens a confirmation dialog and resolves with true when confirmed or false when cancelled/dismissed. Async (`Promise`). Since 1.14. |
+| `.AlertAsync` | `(opts: DialogAlertSpec) => Promise<void>` | Opens an alert dialog and resolves when dismissed. Async (`Promise`). Since 1.14. |
+| `.PromptAsync` | `(opts: DialogPromptSpec) => Promise<string \| null>` | Opens a text prompt dialog and resolves with the entered text when submitted or `null \| undefined` when cancelled. Async (`Promise`). Since 1.14. |
+| `.SelectAsync` | `(opts: DialogSelectSpec) => Promise<string \| null>` | Opens a selection dialog and resolves with the chosen option's value or `null \| undefined` when cancelled. Async (`Promise`). Since 1.14. |
 
 ### Tabs
 
@@ -298,7 +300,7 @@ The app's own menus. Halves: window.
 
 | Member | Type | Description |
 |---|---|---|
-| `.OpenAsync` | `(spec: MenuOpenSpec) => Promise<string \| null>` | Opens a menu beside an element or at window coordinates (with optional nested submenus) and yields until it closes. Returns the picked item's id, or `null \| undefined`. Async (`Promise`). |
+| `.OpenAsync` | `(spec: MenuOpenSpec) => Promise<string \| null>` | Opens a menu beside an element or at window coordinates (with optional nested submenus) and resolves when it closes with the picked item's id, or `null \| undefined`. Async (`Promise`). |
 
 ### Layout
 
@@ -380,7 +382,7 @@ The running app. Halves: window, app.
 | `.ReducedMotionChanged` | `Signal<[boolean]>` | Fires when the effective reduced-motion preference changes. Since 1.14. |
 | `.CliCommand` | `() => CliCommand \| null` | Returns the OpenCode CLI command and prefix arguments resolved by the host, or `null \| undefined` when unavailable. Since 1.15. |
 | `.HostWindowCount` | `() => number` | Number of currently open main host windows. Since 1.15. |
-| `.PluginOptions` | `() => Record<string, any>` | This plugin's user-configured options table from `opencode.json`, or an empty table when unset. Since 1.15. |
+| `.PluginOptions` | `() => Record<string, any>` | This plugin's user-configured options object from `opencode.json`, or an empty object when unset. Since 1.15. |
 | `.PluginDataDir` | `() => string` | Per-plugin persistent data directory (`<data>/plugin-data/<id>`), strictly scoped to this plugin. Since 1.15. |
 | `.TempDir` | `() => string` | Per-plugin scratch temporary directory, strictly scoped to this plugin and cleaned up on app exit. Since 1.15. |
 | `.SetBadge` | `(count?: number) => void` | Sets the app's dock/taskbar badge count, or clears this plugin's badge when `null \| undefined` or <= 0. Safe no-op on unsupported platforms. Since 1.15. |
@@ -543,8 +545,8 @@ The app's own updates (Desktop's `Updater` IPC). The host checks, downloads and 
 | Member | Type | Description |
 |---|---|---|
 | `.State` | `() => UpdaterState \| null` | Where it stands; `null \| undefined` when no updater runs in this build. Read in a render, it redraws as it moves. |
-| `.CheckAsync` | `() => Promise<UpdaterState>` | Checks for a newer version now, joining a check already running, and resumes with the state the check settled on: `up-to-date`, `ready`, `download-required`, `error`, or the work under way. Async (`Promise`). |
-| `.InstallAsync` | `() => Promise<string \| null>` | Restarts into the ready version, or opens a required download's page: resumes with `null \| undefined` once it handed off (a restart then quits the app on its own), else why it could not. Async (`Promise`). |
+| `.CheckAsync` | `() => Promise<UpdaterState>` | Checks for a newer version now, joining a check already running, and resolves with the state the check settled on: `up-to-date`, `ready`, `download-required`, `error`, or the work under way. Async (`Promise`). |
+| `.InstallAsync` | `() => Promise<string \| null>` | Restarts into the ready version, or opens a required download's page: resolves with `null \| undefined` once it handed off (a restart then quits the app on its own), else why it could not. Async (`Promise`). |
 | `.StateChanged` | `Signal<[UpdaterState \| undefined]>` | Fires with each new state. |
 
 ### Diagnostics
@@ -757,7 +759,8 @@ OS-backed encrypted secret storage (macOS Keychain, Windows Credential Manager, 
 | `ui.frame((props: UiFrameProps, children?: UiNode[]) => UiNode) & ((style: UiFrameProps, props?: UiFrameProps, children?: UiNode[]) => UiNode)` | layout | [`UiFrameProps`](#uiframeprops) | A layout container whose border takes room in layout, snapped to device pixels at every display scale as a CSS `border-box` border does. |
 | `ui.spacer(props?: UiSpacerProps) => UiNode` | layout | [`UiSpacerProps`](#uispacerprops) | Flexible space in a stack. |
 | `ui.divider(props?: UiDividerProps) => UiNode` | layout | [`UiDividerProps`](#uidividerprops) | A 1 px rule, laid out as a 1px CSS border is: one device pixel up to 1.5x, two at 2x. A box whose height counts its border holds it beside its content. |
-| `ui.text((content: string, props?: UiTextProps, ...args: (string \| number)[]) => UiNode) & ((content: string, style: UiTextProps, props: UiTextProps, ...args: (string \| number)[]) => UiNode)` | content | [`UiTextProps`](#uitextprops) | Text. Values after the props fill `{1}`, `{2}`... in `content`, written straight into the text: `ui.text("{1} / {2}", VALUE, read, write)`. Other braces stay as they are. |
+| `ui.text((content: string \| number, props?: UiTextProps, ...args: (string \| number)[]) => UiNode) & ((content: string \| number, style: UiTextProps, props: UiTextProps, ...args: (string \| number)[]) => UiNode)` | content | [`UiTextProps`](#uitextprops) | Text. Values after the props fill `{1}`, `{2}`... in `content`, written straight into the text: `ui.text("{1} / {2}", VALUE, read, write)`. Other braces stay as they are. |
+| `ui.rich((items: UiRichItem[], props?: UiTextProps) => UiNode) & ((items: UiRichItem[], style: UiTextProps, props?: UiTextProps) => UiNode)` | content | [`UiTextProps`](#uitextprops) | Inline rich text with styled spans, strikethroughs, and links (`onLink`). Since 1.15. |
 | `ui.icon((name: IconName, props?: UiIconProps) => UiNode) & ((name: IconName, style: UiIconProps, props: UiIconProps) => UiNode)` | content | [`UiIconProps`](#uiiconprops) | One of the app's icons. |
 | `ui.image((props: UiImageProps, fallback?: UiNode \| UiNode[]) => UiNode) & ((style: UiImageProps, props: UiImageProps, fallback?: UiNode \| UiNode[]) => UiNode)` | content | [`UiImageProps`](#uiimageprops) | An image the host holds, or loads from `src`. While it loads its box shows the `placeholder`; `fallback` takes its place when it fails (a site's letter in place of its icon). |
 | `ui.video(props: UiVideoProps) => UiNode` | content | [`UiVideoProps`](#uivideoprops) | A native video player bound to a `Video` handle or `src` (HTTP/HTTPS URL, server path, plugin file, or workspace file), with optional playback props, poster image, and native controls. |
@@ -985,7 +988,7 @@ A host menu a menu item joins.
 | `"session.panel"` | The + menu before the side panel's tabs, and the New tab view. |
 | `"server.add"` | The Add server menu in Settings › Servers. |
 | `"server.row"` | The menu of each server row in Settings › Servers. `run` receives the row's server key. |
-| `"session.message"` | A timeline message's action and context menu. `when`, `enabled`, and `run` receive the message id (and optional context table `{ sessionId, messageId, role, text }`). Since 1.14. |
+| `"session.message"` | A timeline message's action and context menu. `when`, `enabled`, and `run` receive the message id (and optional context object `{ sessionId, messageId, role, text }`). Since 1.14. |
 
 ### MenubarMenu
 
@@ -1461,6 +1464,18 @@ What a `UiEvent` reports.
 | `"scroll"` | A wheel or trackpad scroll over a `ui.surface`. Since 1.14. |
 | `"key-down"` | A key went down while a `ui.surface` had keyboard focus. Since 1.14. |
 | `"key-up"` | A key went up while a `ui.surface` had keyboard focus. Since 1.14. |
+| `"drag"` | A pointer drag gesture updated on an element with `onDrag`. Since 1.15. |
+| `"link"` | An inline link inside `ui.rich` was activated (`href` holds its target). Since 1.15. |
+
+### DragPhase
+
+A pointer drag gesture's phase (`onDrag`).
+
+| Value | Meaning |
+|---|---|
+| `"down"` | The pointer pressed down to start the drag. |
+| `"move"` | The pointer moved during the drag. |
+| `"up"` | The pointer was released to end the drag. |
 
 ### MenuEntryKind
 
@@ -1755,13 +1770,13 @@ How `Http.FetchAsync` returns the response body.
 
 ### HexColor
 
-A literal color from `ui.hex("#RRGGBB")` or `ui.hex("#RRGGBBAA")`. Prefer a `SemanticToken`: a literal color does not follow the theme.
+A literal `#RRGGBB` or `#RRGGBBAA` color string (or validated via `ui.hex(...)`). Prefer a `SemanticToken`: a literal color does not follow the theme.
 
-Opaque: the host owns it, and JavaScript sees no fields.
+`` type HexColor = `#${string}` ``
 
 ### Color
 
-A semantic token, or a literal color from `ui.hex`.
+A semantic token, or a literal `#RRGGBB` / `#RRGGBBAA` hex color.
 
 `type Color = SemanticToken | HexColor`
 
@@ -1775,13 +1790,13 @@ The name of one of the app's icons, such as `"circle-check"`, `file:<name>` for 
 
 A memo's version. The host rebuilds the memo only when it changes.
 
-`type MemoVersion = string | number | boolean`
+`type MemoVersion = string | number | boolean | null | undefined`
 
 ### UiSize
 
-A length in logical points, or `"full"` to fill the parent.
+A length in logical points, `"full"` to fill the parent, or a percentage string such as `"50%"`.
 
-`type UiSize = number | "full"`
+`` type UiSize = number | "full" | `${number}%` ``
 
 ### UiNode
 
@@ -1791,9 +1806,9 @@ Opaque: the host owns it, and JavaScript sees no fields.
 
 ### UiHandler
 
-An event handler `view.Handler` made. It may be `async` and `await` Promises.
+An event handler function passed to an `on*` property (plain JS function or wrapped with `view.Handler`). May be `async` and `await` Promises.
 
-Opaque: the host owns it, and JavaScript sees no fields.
+`type UiHandler = (event: UiEvent) => void`
 
 ### ImageId
 
@@ -1839,7 +1854,7 @@ A signal a plugin fires itself, from `ctx.CreateSignal()`. Its version counts fi
 |---|---|---|
 | `.Connect` | `(callback: (...args: T) => void) => Connection` | Calls `callback` on every fire; the callback may be `async` and `await` Promises. |
 | `.Once` | `(callback: (...args: T) => void) => Connection` | Calls `callback` on the next fire only. |
-| `.Wait` | `() => Promise<T extends [] ? void : T extends [infer Single] ? Single : T>` | Yields until the next fire and returns its values. Async (`Promise`). |
+| `.Wait` | `() => Promise<T extends [] ? void : T extends [infer Single] ? Single : T>` | Resolves on the next fire with its values. Async (`Promise`). |
 | `.Fire` | `(...args: T) => void` | Fires the signal, adds 1 to its version and asks the window to redraw. |
 | `.Version` | `() => number` | How many times the signal fired. |
 
@@ -1874,13 +1889,14 @@ A contract another plugin provides, followed live. Written `Live<T>`.
 
 ### View
 
-What a render callback receives first. Render callbacks must not yield.
+What a render callback receives first. Render callbacks must be synchronous.
 
 | Member | Type | Description |
 |---|---|---|
+| `.dark` | `boolean` | True when the active color scheme is dark. Since 1.15. |
 | `.reducedMotion` | `boolean` | True when reduced motion is enabled by system preference, app setting, or `--reduced-motion`. Since 1.14. |
 | `.Memo` | `(key: string, version: MemoVersion, build: () => UiNode \| null \| undefined) => UiNode \| null` | Returns the subtree `build` returns, and calls `build` again only when `version` changes. An unchanged frame costs no script call. Keep `key` unique within the render. |
-| `.Handler` | `(callback: (event: UiEvent) => void) => UiHandler` | Wraps `callback` for an `on*` property. The handler may be `async`, so it may `await` `Async` methods and `task.wait`. |
+| `.Handler` | `(callback: UiHandler) => UiHandler` | Identity helper wrapping `callback` for an `on*` property. Plain JS functions may also be passed directly. The handler may be `async`, so it may `await` `Async` methods and `task.wait`. |
 
 ### UiEvent
 
@@ -1920,6 +1936,12 @@ What a handler receives.
 | `placement` | `DropPlacement \| undefined` | Drop placement (`before`, `inside`, or `after`) for `ui.dropZone`. Since 1.15. |
 | `size` | `number \| undefined` | Updated first-pane size in logical points for `ui.splitPane` `onResize`. Since 1.15. |
 | `cancelled` | `boolean \| undefined` | True when a drag gesture ended via cancellation (Escape or focus loss). Since 1.15. |
+| `href` | `string \| undefined` | Link target for an `onLink` event from `ui.rich`. Since 1.15. |
+| `phase` | `DragPhase \| undefined` | Drag gesture phase (`down`, `move`, or `up`) for `onDrag`. Since 1.15. |
+| `maxX` | `number \| undefined` | Maximum horizontal scroll offset in logical points for `onScroll`. Since 1.15. |
+| `maxY` | `number \| undefined` | Maximum vertical scroll offset in logical points for `onScroll`. Since 1.15. |
+| `fx` | `number \| undefined` | Normalized horizontal drag fraction in `[0, 1]` for `onDrag`. Since 1.15. |
+| `fy` | `number \| undefined` | Normalized vertical fraction in `[0, 1]` for `onScroll` and `onDrag`. Since 1.15. |
 
 ### Editor
 
@@ -1994,6 +2016,38 @@ Offsets from the parent's edges for an out-of-flow node. Give one or two per axi
 | `right` | `number \| undefined` | From the right edge. |
 | `bottom` | `number \| undefined` | From the bottom edge. |
 
+### UiPoint
+
+A 2D coordinate or offset (`origin`, `offset`, `pressOffset`).
+
+| Field | Type | Description |
+|---|---|---|
+| `x` | `number \| undefined` | Horizontal component. |
+| `y` | `number \| undefined` | Vertical component. |
+
+### UiRichSegment
+
+A styled inline text segment for `ui.rich`.
+
+| Field | Type | Description |
+|---|---|---|
+| `text` | `string \| number` | Segment text. |
+| `color` | `Color \| undefined` | Text color override. |
+| `bold` | `boolean \| undefined` | Renders in bold weight. |
+| `weight` | `FontWeight \| undefined` | Explicit font weight (overrides `bold`). |
+| `italic` | `boolean \| undefined` | Renders in italic style. |
+| `mono` | `boolean \| undefined` | Renders in the monospace code font. |
+| `size` | `number \| undefined` | Font size override in points. |
+| `underline` | `boolean \| Color \| undefined` | Underline: `true` uses the segment's color, or pass a `Color`. |
+| `strike` | `boolean \| Color \| undefined` | Strikethrough: `true` uses the segment's color, or pass a `Color`. |
+| `href` | `string \| undefined` | Non-empty link target delivered to `onLink` as `event.href`. |
+
+### UiRichItem
+
+An entry in `ui.rich`'s segment list (`null`, `undefined`, and `false` are skipped).
+
+`type UiRichItem = string | number | UiRichSegment | false | null | undefined`
+
 ### UiBoxProps
 
 A container's props: `ui.box`, `ui.row` and `ui.col`.
@@ -2007,29 +2061,56 @@ Also takes every field of [`UiLayoutProps`](#uilayoutprops).
 | `justify` | `UiJustify \| undefined` | How children sit along the axis. |
 | `center` | `boolean \| undefined` | Centers children on both axes. |
 | `wrap` | `boolean \| undefined` | Children wrap onto more lines. |
+| `cols` | `number \| undefined` | Divides children into `cols` equal-width columns. Since 1.15. |
+| `aspect` | `number \| undefined` | Positive width-to-height aspect ratio. Since 1.15. |
 | `fill` | `Color \| undefined` | Background. |
+| `gradient` | `Color[] \| undefined` | Gradient color stops (2 to 16 colors, spread evenly). Since 1.15. |
+| `angle` | `number \| undefined` | Linear gradient angle in CSS degrees (`0` bottom-to-top, `90` left-to-right, `180` top-to-bottom). Since 1.15. |
+| `radial` | `number \| undefined` | Radial gradient radius in logical points (switches `gradient` from linear to radial). Since 1.15. |
+| `cx` | `number \| undefined` | Radial gradient center x in normalized coordinates (`0` to `1`, defaults to `0.5`). Since 1.15. |
+| `cy` | `number \| undefined` | Radial gradient center y in normalized coordinates (`0` to `1`, defaults to `0.5`). Since 1.15. |
 | `hover` | `Color \| undefined` | Background under the pointer. |
 | `press` | `Color \| undefined` | Background while pressed. |
 | `selected` | `boolean \| undefined` | Draws the `surface-selected` fill and reports the selected state to assistive technology. |
 | `border` | `Color \| undefined` | Border color. |
 | `borderWidth` | `number \| undefined` | Border width. Defaults to 1 when `border` is set. |
+| `outline` | `Color \| undefined` | Outline color drawn outside the border without taking layout space. Since 1.15. |
+| `outlineWidth` | `number \| undefined` | Outline width in logical points. Defaults to 1 when `outline` is set. Since 1.15. |
 | `radius` | `number \| undefined` | Corner radius. |
 | `corners` | `number[] \| undefined` | Per-corner radii: top-left, top-right, bottom-right, bottom-left. |
 | `shadow` | `Elevation \| undefined` | A shadow from the app's elevation scale. |
-| `clip` | `boolean \| undefined` | Clips children to the box. |
+| `raise` | `boolean \| undefined` | Raises the element above siblings during paint. Since 1.15. |
+| `clip` | `boolean \| number \| undefined` | Clips children to the box (`true` for soft clip, or a non-negative corner radius in logical points). |
 | `scrollY` | `boolean \| undefined` | Scrolls vertical overflow. |
 | `scrollX` | `boolean \| undefined` | Scrolls horizontal overflow. |
 | `stickBottom` | `boolean \| undefined` | With `scrollY`: stays scrolled to the bottom as content grows, as a log or a chat does, until the reader scrolls up. |
+| `dragAxis` | `"x" \| "y" \| undefined` | Locks touch drag scrolling to `"x"` or `"y"`. Since 1.15. |
 | `focusable` | `boolean \| undefined` | Takes keyboard focus. |
 | `disabled` | `boolean \| undefined` | Takes no presses. |
 | `onPress` | `UiHandler \| undefined` | Runs on a press. |
 | `menuTrigger` | `boolean \| undefined` | Its `onPress` opens a menu, as Kobalte's `Menu.Trigger` does: a mouse runs it as the button goes down, and that press's release runs nothing. A key, a screen reader's Invoke or a tap run it on the click. Contract 1.1; a 1.0 host ignores it with one warning and opens on the click. |
 | `onMiddlePress` | `UiHandler \| undefined` | Runs on a middle click, as a browser's `auxclick`: a tab closes, a row opens in the background. A `middle-press` event, with the modifier keys. |
 | `onHover` | `UiHandler \| undefined` | Runs as the pointer enters and leaves. |
-| `hoverTransition` | `HoverTransition \| undefined` | How hover and press fills change. |
+| `onScroll` | `UiHandler \| undefined` | Runs when a scrollable container (`scrollY` / `scrollX`) scrolls. Since 1.15. |
+| `onDrag` | `UiHandler \| undefined` | Runs during pointer drag gestures (`phase`, `dx`, `dy`). Since 1.15. |
+| `onLink` | `UiHandler \| undefined` | Runs when an inline link inside `ui.rich` is activated (`event.href`). Since 1.15. |
+| `hoverTransition` | `HoverTransition \| number \| undefined` | How hover and press fills change: `"default"`, `"instant"`, or a duration in seconds (`0` to `60`). |
 | `hoverGroup` | `boolean \| undefined` | Starts a hover group: descendants with `hoverGroupColor` or `revealOnHover` react while this box is hovered. |
 | `hoverGroupColor` | `Color \| undefined` | The text or icon color while the nearest hover group is hovered. |
 | `revealOnHover` | `boolean \| undefined` | Shows only while the nearest hover group is hovered or focused. |
+| `scale` | `number \| undefined` | Uniform non-negative visual scale factor. Since 1.15. |
+| `rotate` | `number \| undefined` | Visual rotation in degrees. Since 1.15. |
+| `origin` | `UiPoint \| undefined` | Transform origin in normalized coordinates (defaults to `{ x: 0.5, y: 0.5 }`). Since 1.15. |
+| `offset` | `UiPoint \| undefined` | Visual translation offset in logical points (`{ x, y }`). Since 1.15. |
+| `pressScale` | `number \| undefined` | Positive uniform scale factor while pressed. Since 1.15. |
+| `pressOffset` | `UiPoint \| undefined` | Visual translation offset in logical points while pressed (`{ x, y }`). Since 1.15. |
+| `bounce` | `boolean \| number \| undefined` | Spring bounce for `scale` changes: `true` for the default bouncy spring, or a number in `[0, 1)`. Since 1.15. |
+| `loop` | `string \| undefined` | Continuous animation loop: `"spin:<s>"`, `"slide:<s>:<dx>:<dy>"`, or `"blink:<s>:<low>"`. Since 1.15. |
+| `enter` | `string \| undefined` | Presence enter transition parts separated by spaces (`fade`, `scale`, `blur`, `slide-up`, `slide-down`, `slide-left`, `slide-right`, `spring:<secs>[:<bounce>]`, or `none`). Since 1.15. |
+| `exit` | `string \| undefined` | Presence exit transition parts separated by spaces (`fade`, `scale`, `blur`, `slide-up`, `slide-down`, `slide-left`, `slide-right`, `spring:<secs>[:<bounce>]`, or `none`). Since 1.15. |
+| `layout` | `boolean \| undefined` | Animates layout bounds changes (suppressed under reduced motion). Since 1.15. |
+| `matched` | `string \| undefined` | Matched-geometry transition identifier shared across states. Since 1.15. |
+| `matchedCrop` | `boolean \| undefined` | Crops the element during a matched-geometry transition. Since 1.15. |
 | `color` | `Color \| undefined` | The default text and icon color for descendants. |
 
 ### UiFrameProps
@@ -2050,7 +2131,7 @@ Also takes every field of [`UiBoxProps`](#uiboxprops).
 
 ### UiTextProps
 
-Text styling: `ui.text` and `ui.shimmer`.
+Text styling: `ui.text`, `ui.rich`, and `ui.shimmer`.
 
 Also takes every field of [`UiLayoutProps`](#uilayoutprops).
 
@@ -2069,6 +2150,8 @@ Also takes every field of [`UiLayoutProps`](#uilayoutprops).
 | `fadeOut` | `boolean \| undefined` | Fades out at the end when it does not fit, instead of an ellipsis. |
 | `selectable` | `boolean \| undefined` | The user can select and copy it. |
 | `textAlign` | `Align \| undefined` | Alignment within its box. |
+| `maxLines` | `number \| undefined` | Maximum number of visible text lines before truncating. Since 1.15. |
+| `onLink` | `UiHandler \| undefined` | Runs when an inline link inside `ui.rich` is activated (`event.href`). Since 1.15. |
 | `hoverGroupColor` | `Color \| undefined` | The color while the nearest hover group is hovered. |
 | `revealOnHover` | `boolean \| undefined` | Shows only while the nearest hover group is hovered. |
 
@@ -2619,10 +2702,11 @@ Also takes every field of [`UiLayoutProps`](#uilayoutprops).
 | `version` | `MemoVersion` | Change it when rows change. While it stays the same, scrolling builds only rows that enter the view. |
 | `rowVersions` | `MemoVersion[] \| undefined` | Each row's own version, beside `version`: a row is built again when `version` or its own changes, so opening one row rebuilds that row alone. |
 | `scrollY` | `boolean \| undefined` | `false`: the list has no scroll of its own. It sits in a scrolling column (`scrollY: true` on an ancestor), under or among other content, and builds the rows that column shows. Defaults to `true`: the list is its own scroll. |
-| `renderRow` | `(index: number) => UiNode` | Builds row `index`, from 0 (0-based). It must not yield. |
+| `renderRow` | `(index: number) => UiNode` | Builds row `index`, from 0 (0-based). Must be synchronous. |
 | `rowKey` | `((index: number) => string) \| undefined` | A stable identity for row `index`, so rows keep their state as the list changes. Defaults to the index. |
 | `gap` | `number \| undefined` | Space between rows. |
 | `onVisibleRows` | `UiHandler \| undefined` | Runs as the visible rows change, with `event.first` and `event.last`. |
+| `onScroll` | `UiHandler \| undefined` | Runs when the virtual list scrolls (`event.y`, `event.maxY`, `event.fy`). Since 1.15. |
 | `scrollToIndex` | `number \| undefined` | 0-based row index to scroll into view (matching `renderRow` and `onVisibleRows`). When changed to a valid index in `0..count - 1`, the host scrolls that row into view. Since 1.15. |
 
 ### UiTerminalSurfaceProps
@@ -3130,7 +3214,7 @@ A process the host supervises. The host kills it when the plugin half that start
 | `.Running` | `() => boolean` | It has not exited. |
 | `.Write` | `(text: string, close?: boolean) => boolean` | Writes to its stdin, then closes stdin when `close` is true. False when stdin is closed. |
 | `.Kill` | `() => void` | Kills it. `Exited` follows. |
-| `.WaitAsync` | `() => Promise<ProcessExit>` | Yields until it exits. Async (`Promise`). |
+| `.WaitAsync` | `() => Promise<ProcessExit>` | Resolves when the process exits. Async (`Promise`). |
 | `.Output` | `Signal<[ProcessStream, string]>` | Fires with each chunk of output, line-buffered. |
 | `.Exited` | `Signal<[ProcessExit]>` | Fires once as it exits. |
 
@@ -3141,7 +3225,7 @@ A value the host saves for this plugin with the app's state. Written `StoreValue
 | Member | Type | Description |
 |---|---|---|
 | `.Get` | `() => T` | The value, or the default. |
-| `.Set` | `(value: T) => void` | Saves a new value. It must be plain data: `null \| undefined`, booleans, numbers, strings and tables of them. Setting the value it already holds writes nothing. |
+| `.Set` | `(value: T) => void` | Saves a new value. It must be plain data: `null \| undefined`, booleans, numbers, strings, arrays and plain objects of them. Setting the value it already holds writes nothing. |
 | `.Version` | `() => number` | Changes with every `Set`: put it in a memo's version. |
 | `.Changed` | `Signal<[T]>` | Fires with the new value, also when another window sets it. |
 
@@ -3846,10 +3930,10 @@ A command in the palette, with an optional keybind and slash command. Published 
 | `bind` | `string \| undefined` | The default keybind, such as `"mod+shift+t"`. |
 | `follows` | `string \| undefined` | The id of the command whose keybind this one shares, such as `"tab.close"`: Settings > Shortcuts lists that one and leaves this one out, unless the user has bound this one itself (Desktop's `follows`). Since 1.7. |
 | `slash` | `CommandSlash \| undefined` | Also offers it as a slash command. |
-| `hidden` | `boolean \| (() => boolean) \| undefined` | Keeps it out of the palette. The keybind still works. A function makes it reactive: the host calls it as it lists commands, and again only once something it read changes. Keep it cheap, and don't yield. |
+| `hidden` | `boolean \| (() => boolean) \| undefined` | Keeps it out of the palette. The keybind still works. A function makes it reactive: the host calls it as it lists commands, and again only once something it read changes. Keep it cheap and synchronous. |
 | `suggested` | `boolean \| undefined` | Also lists it under Suggested. |
 | `featured` | `boolean \| undefined` | Lists it when the palette opens without a query. |
-| `enabled` | `boolean \| (() => boolean) \| undefined` | False takes it out of the palette and the slash list and turns its keybind off, and `Commands.Run` declines it. Defaults to true. A function makes it reactive, as Desktop's command accessor is: the host calls it as it lists commands or matches a key, and again only once something it read changes (`Layout.Narrow`, the routed session, a store value). Keep it cheap, and don't yield. |
+| `enabled` | `boolean \| (() => boolean) \| undefined` | False takes it out of the palette and the slash list and turns its keybind off, and `Commands.Run` declines it. Defaults to true. A function makes it reactive, as Desktop's command accessor is: the host calls it as it lists commands or matches a key, and again only once something it read changes (`Layout.Narrow`, the routed session, a store value). Keep it cheap and synchronous. |
 | `editable` | `boolean \| undefined` | The keybind also fires while a text field has focus. |
 | `requiresSession` | `boolean \| undefined` | Offered only while a session is open. |
 | `run` | `(input?: string) => any` | Runs it (may be `async`). `input` is the slash command's arguments. Return `false` synchronously to decline the key, so it reaches its target; any other return handles it. |
@@ -3939,17 +4023,17 @@ A panel: tabs in a session's side region. Desktop's plugin API calls it `Panel`.
 | `first` | `boolean \| undefined` | Its tab sits at the front of the strip. |
 | `fallback` | `boolean \| undefined` | Its tab is selected when the selected tab closes. |
 | `mobile` | `PanelMobileView \| undefined` | Its view in a narrow window: a switcher tab or a More drawer row. Without one, a narrow window doesn't offer it. |
-| `enabled` | `boolean \| ((sessionId: string) => boolean) \| undefined` | False withdraws the panel: no tab, launcher or narrow view. Defaults to true. A function offers it per session, as Desktop's panel accessor does (`session.project` for Session details): the host calls it with the routed session as it lists panels, and again only once something it read changes. Keep it cheap, and don't yield. |
+| `enabled` | `boolean \| ((sessionId: string) => boolean) \| undefined` | False withdraws the panel: no tab, launcher or narrow view. Defaults to true. A function offers it per session, as Desktop's panel accessor does (`session.project` for Session details): the host calls it with the routed session as it lists panels, and again only once something it read changes. Keep it cheap and synchronous. |
 | `pane` | `PanelPane \| undefined` | The pane a new tab opens in beside none of the plugin's others. Defaults to `side`. |
 | `closed` | `ClosedTab \| undefined` | What Recently closed lists for its closed tab. |
-| `isWide` | `(() => boolean) \| undefined` | Asks for the wider session minimum while it returns true. Read on every layout: keep it cheap, and don't yield. |
-| `tabTitle` | `((sessionId: string) => string) \| undefined` | Its tab's title in a session, instead of `title`, such as a count that changes. Keep it cheap, and don't yield. |
+| `isWide` | `(() => boolean) \| undefined` | Asks for the wider session minimum while it returns true. Read on every layout: keep it cheap and synchronous. |
+| `tabTitle` | `((sessionId: string) => string) \| undefined` | Its tab's title in a session, instead of `title`, such as a count that changes. Keep it cheap and synchronous. |
 | `list` | `((sessionId: string, open: string[]) => PanelTab[]) \| undefined` | Makes it an instance panel: lists the session's tabs from the stored instance ids in `open`. A tab's key is `<plugin>:<instance>`; a panel without `list` has one tab, `<plugin>:<id>`. |
 | `render` | `(view: View, props: PanelProps) => UiNode \| null \| undefined` | Draws a tab's content. |
 | `label` | `((view: View, props: PanelTabLabelProps) => UiNode \| null \| undefined) \| undefined` | Draws the tab's label in the strip, instead of its icon and title. |
 | `onClose` | `((props: PanelProps) => void) \| undefined` | Runs after the tab leaves the strip. |
 | `onFocus` | `((props: PanelProps) => void) \| undefined` | Runs as the tab becomes selected. |
-| `closedTab` | `((props: PanelProps) => ClosedTab \| null \| undefined) \| undefined` | What Recently closed keeps of a tab as it closes, instead of `closed`; `null \| undefined` keeps nothing. Keep it cheap, and don't yield. |
+| `closedTab` | `((props: PanelProps) => ClosedTab \| null \| undefined) \| undefined` | What Recently closed keeps of a tab as it closes, instead of `closed`; `null \| undefined` keeps nothing. Keep it cheap and synchronous. |
 | `restore` | `((props: PanelProps, data?: string) => void) \| undefined` | Brings a tab back from Recently closed with its `ClosedTab.data`. Without it, the tab's key opens again. |
 
 ### SettingSpec
@@ -4054,7 +4138,7 @@ Opens local links it matches. The matching handler with the highest priority win
 |---|---|---|
 | `id` | `string` | Its id within the plugin. |
 | `priority` | `number \| undefined` | Higher wins. Defaults to 0. |
-| `match` | `(link: Link) => boolean` | Whether it opens the link. It must not yield. |
+| `match` | `(link: Link) => boolean` | Whether it opens the link. Must be synchronous. |
 | `open` | `(link: Link) => void` | Opens a link `match` accepted. |
 | `exists` | `((link: Link) => boolean) \| undefined` | Whether the target exists, so text renders as a link. It must not read file contents. |
 
@@ -4122,7 +4206,7 @@ A pill in the row above a session's composer. Desktop's plugin API calls it `Com
 |---|---|---|
 | `id` | `string` | Its id within the plugin. |
 | `order` | `number \| undefined` | Ascending order among plugin pills. |
-| `show` | `(props: ComposerPillProps) => ComposerPillView \| null \| undefined` | What it shows above this session's composer, or `null \| undefined` for nothing. It must not yield. |
+| `show` | `(props: ComposerPillProps) => ComposerPillView \| null \| undefined` | What it shows above this session's composer, or `null \| undefined` for nothing. Must be synchronous. |
 | `renderMenu` | `((view: View, props: ComposerPillProps) => UiNode \| null \| undefined) \| undefined` | Content for the popover the pill opens. The host owns the capsule and the popover's frame (its width, a 4 pt inset, placement, focus and dismissal); everything inside, any heading included, is yours. |
 | `run` | `((props: ComposerPillProps) => void) \| undefined` | Runs on a click when the pill has no menu. |
 
@@ -4312,7 +4396,7 @@ A source of servers, such as SSH hosts or WSL distributions. Add it in the app h
 | `cover` | `((view: View, props: ServerCoverProps) => UiNode \| null \| undefined) \| undefined` | Draws over a session or draft tab of an entry that is not `ready`, such as a disconnected SSH host's Reconnect panel. The tab stays mounted under it. Window halves only. |
 | `connect` | `((id: string) => boolean) \| undefined` | Starts or signs in to an entry that is not ready (may be `async`). Home's Authenticate and a signed-out tab's Sign in run it. Return true once it is ready. The host gives up after 120 seconds. |
 | `reconnect` | `((id: string) => void) \| undefined` | Runs when the event stream of a `managed` entry drops, so the plugin can reach it again, for example through a new tunnel. |
-| `remove` | `((id: string) => void) \| undefined` | Runs before the host forgets an entry that Settings › Servers removes. Raise an error to keep the entry. |
+| `remove` | `((id: string) => void) \| undefined` | Runs before the host forgets an entry that Settings › Servers removes. Throw an error to keep the entry. |
 
 ### ServerSource
 
@@ -4374,7 +4458,7 @@ A tool on the app's client MCP server, named `<plugin>_<name>`. Desktop's plugin
 | `name` | `string` | Its name within the plugin. |
 | `description` | `string` | What it does, for the model. |
 | `inputSchema` | `Record<string, any>` | Its arguments' JSON Schema. |
-| `call` | `(args: Record<string, any>, context: McpCallContext) => any` | Runs it, as a task, and returns its result: a string, a table sent as JSON, or an `McpImage`. Raise an error to fail. It may yield (call `...Async` methods): the call answers when it returns, or fails after 30 seconds. |
+| `call` | `(args: Record<string, any>, context: McpCallContext) => any` | Runs it, as a task, and returns its result: a string, a plain object sent as JSON, or an `McpImage`. Throw an error to fail. It may be `async` (calling `...Async` methods with `await`): the call answers when it settles, or fails after 30 seconds. |
 
 ### McpImage
 

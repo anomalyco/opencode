@@ -7,7 +7,7 @@
       "A plugin names the contract it targets in plugin.toml: `contract = \"1.0\"`.",
       "Minor versions (1.1, 1.2, …) only add: new optional properties on `ui.*` nodes and specs, new semantic tokens (each with a 1.0 fallback token), new services, methods, signals, contribution kinds and enum values. A plugin that targets 1.0 runs unchanged on every 1.x host.",
       "A host runs a plugin whose contract has the same major version. When the plugin targets a newer minor version than the host, the host still loads it and logs one warning in the console.",
-      "Unknown optional keys in a `ui.*` props table or a spec table log one warning per key in the console and fall back to the default. They never raise an error.",
+      "Unknown optional keys in a `ui.*` props object or a spec object log one warning per key in the console and fall back to the default. They never throw an error.",
       "A deprecated property, method or token carries `@deprecated` in opencode.d.ts and in the docs, and keeps working for the whole 1.x line. Only contract 2.0 can remove it.",
       "Names never change meaning within a major version: a token, enum value or method keeps its behavior and its type."
     ]
@@ -120,7 +120,7 @@
       { "value": "session.panel", "doc": "The + menu before the side panel's tabs, and the New tab view." },
       { "value": "server.add", "doc": "The Add server menu in Settings › Servers." },
       { "value": "server.row", "doc": "The menu of each server row in Settings › Servers. `run` receives the row's server key." },
-      { "value": "session.message", "since": "1.14", "doc": "A timeline message's action and context menu. `when`, `enabled`, and `run` receive the message id (and optional context table `{ sessionId, messageId, role, text }`)." }
+      { "value": "session.message", "since": "1.14", "doc": "A timeline message's action and context menu. `when`, `enabled`, and `run` receive the message id (and optional context object `{ sessionId, messageId, role, text }`)." }
     ] },
     { "name": "MenubarMenu", "rust": true, "doc": "A submenu of the app menu bar.", "values": [
       { "value": "app", "doc": "The app menu." },
@@ -390,7 +390,14 @@
       { "value": "pointer-up", "since": "1.14", "doc": "A pointer button went up on a `ui.surface`." },
       { "value": "scroll", "since": "1.14", "doc": "A wheel or trackpad scroll over a `ui.surface`." },
       { "value": "key-down", "since": "1.14", "doc": "A key went down while a `ui.surface` had keyboard focus." },
-      { "value": "key-up", "since": "1.14", "doc": "A key went up while a `ui.surface` had keyboard focus." }
+      { "value": "key-up", "since": "1.14", "doc": "A key went up while a `ui.surface` had keyboard focus." },
+      { "value": "drag", "since": "1.15", "doc": "A pointer drag gesture updated on an element with `onDrag`." },
+      { "value": "link", "since": "1.15", "doc": "An inline link inside `ui.rich` was activated (`href` holds its target)." }
+    ] },
+    { "name": "DragPhase", "rust": true, "doc": "A pointer drag gesture's phase (`onDrag`).", "values": [
+      { "value": "down", "doc": "The pointer pressed down to start the drag." },
+      { "value": "move", "doc": "The pointer moved during the drag." },
+      { "value": "up", "doc": "The pointer was released to end the drag." }
     ] },
     { "name": "MenuEntryKind", "rust": true, "doc": "A kind of menu entry.", "values": [
       { "value": "item", "doc": "A row the user can pick. The default." },
@@ -544,13 +551,13 @@
   ],
   "types": [
     { "name": "SemanticToken", "kind": "tokens", "doc": "A theme color by meaning. The host resolves it for the current theme and color scheme." },
-    { "name": "HexColor", "kind": "opaque", "doc": "A literal color from `ui.hex(\"#RRGGBB\")` or `ui.hex(\"#RRGGBBAA\")`. Prefer a `SemanticToken`: a literal color does not follow the theme." },
-    { "name": "Color", "kind": "alias", "type": "SemanticToken | HexColor", "doc": "A semantic token, or a literal color from `ui.hex`." },
+    { "name": "HexColor", "kind": "alias", "type": "`#${string}`", "doc": "A literal `#RRGGBB` or `#RRGGBBAA` color string (or validated via `ui.hex(...)`). Prefer a `SemanticToken`: a literal color does not follow the theme." },
+    { "name": "Color", "kind": "alias", "type": "SemanticToken | HexColor", "doc": "A semantic token, or a literal `#RRGGBB` / `#RRGGBBAA` hex color." },
     { "name": "IconName", "kind": "alias", "type": "string", "doc": "The name of one of the app's icons, such as `\"circle-check\"`, `file:<name>` for the type icon of a file so named, or `<plugin>:<name>` for an icon declared by another plugin. A plugin's own `icons/<name>.svg` files go by their file name and win over the app's wherever that plugin names an icon: its `ui.*` nodes and every icon field it hands the host (a settings page, composer pill, titlebar item, session panel tab, closed tab, launcher, mobile view, or code block action). Each is a sanitized SVG document whose `viewBox` (or `width` and `height`) frames safe vector geometry and optional SMIL animation elements (`animate`, `animateTransform`, `set`, held on frame 0 under reduced motion) drawn with `currentColor`. Malformed, oversized, or disallowed SVGs fall back to a default icon." },
-    { "name": "MemoVersion", "kind": "alias", "type": "string | number | boolean", "doc": "A memo's version. The host rebuilds the memo only when it changes." },
-    { "name": "UiSize", "kind": "alias", "type": "number | \"full\"", "doc": "A length in logical points, or `\"full\"` to fill the parent." },
+    { "name": "MemoVersion", "kind": "alias", "type": "string | number | boolean | nil", "doc": "A memo's version. The host rebuilds the memo only when it changes." },
+    { "name": "UiSize", "kind": "alias", "type": "number | \"full\" | `${number}%`", "doc": "A length in logical points, `\"full\"` to fill the parent, or a percentage string such as `\"50%\"`." },
     { "name": "UiNode", "kind": "opaque", "doc": "An element a `ui.*` constructor built. Pass it to a parent or return it from a render." },
-    { "name": "UiHandler", "kind": "opaque", "doc": "An event handler `view.Handler` made. It may be `async` and `await` Promises." },
+    { "name": "UiHandler", "kind": "alias", "type": "(event: UiEvent) -> ()", "doc": "An event handler function passed to an `on*` property (plain JS function or wrapped with `view.Handler`). May be `async` and `await` Promises." },
     { "name": "ImageId", "kind": "opaque", "doc": "An image the host holds, for `ui.image` and `ui.surface`." },
     { "name": "VideoId", "kind": "opaque", "doc": "A video playback handle from the `Video` service, for `ui.video`." },
     { "name": "PluginHalf", "kind": "opaque", "doc": "What `plugin.defineWindow` and `plugin.defineApp` return. Export it from the entry module (`module.exports = ...`)." },
@@ -566,7 +573,7 @@
     { "name": "ScriptSignal", "kind": "object", "generics": "T...", "doc": "A signal a plugin fires itself, from `ctx.CreateSignal()`. Its version counts fires: put it in a memo's version.", "members": [
       { "name": "Connect", "kind": "method", "sig": "(callback: (T...) -> ()) -> Connection", "doc": "Calls `callback` on every fire; the callback may be `async` and `await` Promises." },
       { "name": "Once", "kind": "method", "sig": "(callback: (T...) -> ()) -> Connection", "doc": "Calls `callback` on the next fire only." },
-      { "name": "Wait", "kind": "method", "sig": "() -> T...", "yields": true, "doc": "Yields until the next fire and returns its values." },
+      { "name": "Wait", "kind": "method", "sig": "() -> T...", "yields": true, "doc": "Resolves on the next fire with its values." },
       { "name": "Fire", "kind": "method", "sig": "(T...) -> ()", "doc": "Fires the signal, adds 1 to its version and asks the window to redraw." },
       { "name": "Version", "kind": "method", "sig": "() -> number", "doc": "How many times the signal fired." }
     ] },
@@ -584,10 +591,11 @@
       { "name": "Generation", "kind": "method", "sig": "() -> number", "doc": "Changes on every state change and every new value: put it in a memo's version." },
       { "name": "Changed", "kind": "signal", "payload": "LiveState", "doc": "Fires on every state change and every new value." }
     ] },
-    { "name": "View", "kind": "object", "doc": "What a render callback receives first. Render callbacks must not yield.", "members": [
+    { "name": "View", "kind": "object", "doc": "What a render callback receives first. Render callbacks must be synchronous.", "members": [
+      { "name": "dark", "kind": "field", "type": "boolean", "since": "1.15", "doc": "True when the active color scheme is dark." },
       { "name": "reducedMotion", "kind": "field", "type": "boolean", "since": "1.14", "doc": "True when reduced motion is enabled by system preference, app setting, or `--reduced-motion`." },
       { "name": "Memo", "kind": "method", "sig": "(key: string, version: MemoVersion, build: () -> UiNode?) -> UiNode?", "doc": "Returns the subtree `build` returns, and calls `build` again only when `version` changes. An unchanged frame costs no script call. Keep `key` unique within the render." },
-      { "name": "Handler", "kind": "method", "sig": "(callback: (event: UiEvent) -> ()) -> UiHandler", "doc": "Wraps `callback` for an `on*` property. The handler may be `async`, so it may `await` `Async` methods and `task.wait`." }
+      { "name": "Handler", "kind": "method", "sig": "(callback: UiHandler) -> UiHandler", "doc": "Identity helper wrapping `callback` for an `on*` property. Plain JS functions may also be passed directly. The handler may be `async`, so it may `await` `Async` methods and `task.wait`." }
     ] },
     { "name": "UiEvent", "kind": "record", "rust": true, "doc": "What a handler receives.", "fields": [
       { "name": "kind", "type": "UiEventKind", "doc": "What happened." },
@@ -621,7 +629,13 @@
       { "name": "group", "type": "string?", "since": "1.15", "doc": "Drag-and-drop group name for `ui.dragItem` and `ui.dropZone`." },
       { "name": "placement", "type": "DropPlacement?", "since": "1.15", "doc": "Drop placement (`before`, `inside`, or `after`) for `ui.dropZone`." },
       { "name": "size", "type": "number?", "since": "1.15", "doc": "Updated first-pane size in logical points for `ui.splitPane` `onResize`." },
-      { "name": "cancelled", "type": "boolean?", "since": "1.15", "doc": "True when a drag gesture ended via cancellation (Escape or focus loss)." }
+      { "name": "cancelled", "type": "boolean?", "since": "1.15", "doc": "True when a drag gesture ended via cancellation (Escape or focus loss)." },
+      { "name": "href", "type": "string?", "since": "1.15", "doc": "Link target for an `onLink` event from `ui.rich`." },
+      { "name": "phase", "type": "DragPhase?", "since": "1.15", "doc": "Drag gesture phase (`down`, `move`, or `up`) for `onDrag`." },
+      { "name": "maxX", "type": "number?", "since": "1.15", "doc": "Maximum horizontal scroll offset in logical points for `onScroll`." },
+      { "name": "maxY", "type": "number?", "since": "1.15", "doc": "Maximum vertical scroll offset in logical points for `onScroll`." },
+      { "name": "fx", "type": "number?", "since": "1.15", "doc": "Normalized horizontal drag fraction in `[0, 1]` for `onDrag`." },
+      { "name": "fy", "type": "number?", "since": "1.15", "doc": "Normalized vertical fraction in `[0, 1]` for `onScroll` and `onDrag`." }
     ] },
     { "name": "Editor", "kind": "object", "doc": "A host-owned text field's content: typing, IME, selection and undo stay in the host and survive a hot reload.", "members": [
       { "name": "Text", "kind": "method", "sig": "() -> string", "doc": "The field's text." },
@@ -682,35 +696,79 @@
       { "name": "right", "type": "number?", "doc": "From the right edge." },
       { "name": "bottom", "type": "number?", "doc": "From the bottom edge." }
     ] },
+    { "name": "UiPoint", "kind": "record", "doc": "A 2D coordinate or offset (`origin`, `offset`, `pressOffset`).", "fields": [
+      { "name": "x", "type": "number?", "doc": "Horizontal component." },
+      { "name": "y", "type": "number?", "doc": "Vertical component." }
+    ] },
+    { "name": "UiRichSegment", "kind": "record", "doc": "A styled inline text segment for `ui.rich`.", "fields": [
+      { "name": "text", "type": "string | number", "doc": "Segment text." },
+      { "name": "color", "type": "Color?", "doc": "Text color override." },
+      { "name": "bold", "type": "boolean?", "doc": "Renders in bold weight." },
+      { "name": "weight", "type": "FontWeight?", "doc": "Explicit font weight (overrides `bold`)." },
+      { "name": "italic", "type": "boolean?", "doc": "Renders in italic style." },
+      { "name": "mono", "type": "boolean?", "doc": "Renders in the monospace code font." },
+      { "name": "size", "type": "number?", "doc": "Font size override in points." },
+      { "name": "underline", "type": "(boolean | Color)?", "doc": "Underline: `true` uses the segment's color, or pass a `Color`." },
+      { "name": "strike", "type": "(boolean | Color)?", "doc": "Strikethrough: `true` uses the segment's color, or pass a `Color`." },
+      { "name": "href", "type": "string?", "doc": "Non-empty link target delivered to `onLink` as `event.href`." }
+    ] },
+    { "name": "UiRichItem", "kind": "alias", "type": "string | number | UiRichSegment | false | nil", "doc": "An entry in `ui.rich`'s segment list (`null`, `undefined`, and `false` are skipped)." },
     { "name": "UiBoxProps", "kind": "record", "extends": ["UiLayoutProps"], "doc": "A container's props: `ui.box`, `ui.row` and `ui.col`.", "fields": [
       { "name": "gap", "type": "number?", "doc": "Space between children." },
       { "name": "align", "type": "UiAlign?", "doc": "How children sit across the axis." },
       { "name": "justify", "type": "UiJustify?", "doc": "How children sit along the axis." },
       { "name": "center", "type": "boolean?", "doc": "Centers children on both axes." },
       { "name": "wrap", "type": "boolean?", "doc": "Children wrap onto more lines." },
+      { "name": "cols", "type": "integer?", "since": "1.15", "doc": "Divides children into `cols` equal-width columns." },
+      { "name": "aspect", "type": "number?", "since": "1.15", "doc": "Positive width-to-height aspect ratio." },
       { "name": "fill", "type": "Color?", "doc": "Background." },
+      { "name": "gradient", "type": "{ Color }?", "since": "1.15", "doc": "Gradient color stops (2 to 16 colors, spread evenly)." },
+      { "name": "angle", "type": "number?", "since": "1.15", "doc": "Linear gradient angle in CSS degrees (`0` bottom-to-top, `90` left-to-right, `180` top-to-bottom)." },
+      { "name": "radial", "type": "number?", "since": "1.15", "doc": "Radial gradient radius in logical points (switches `gradient` from linear to radial)." },
+      { "name": "cx", "type": "number?", "since": "1.15", "doc": "Radial gradient center x in normalized coordinates (`0` to `1`, defaults to `0.5`)." },
+      { "name": "cy", "type": "number?", "since": "1.15", "doc": "Radial gradient center y in normalized coordinates (`0` to `1`, defaults to `0.5`)." },
       { "name": "hover", "type": "Color?", "doc": "Background under the pointer." },
       { "name": "press", "type": "Color?", "doc": "Background while pressed." },
       { "name": "selected", "type": "boolean?", "doc": "Draws the `surface-selected` fill and reports the selected state to assistive technology." },
       { "name": "border", "type": "Color?", "doc": "Border color." },
       { "name": "borderWidth", "type": "number?", "doc": "Border width. Defaults to 1 when `border` is set." },
+      { "name": "outline", "type": "Color?", "since": "1.15", "doc": "Outline color drawn outside the border without taking layout space." },
+      { "name": "outlineWidth", "type": "number?", "since": "1.15", "doc": "Outline width in logical points. Defaults to 1 when `outline` is set." },
       { "name": "radius", "type": "number?", "doc": "Corner radius." },
       { "name": "corners", "type": "{ number }?", "doc": "Per-corner radii: top-left, top-right, bottom-right, bottom-left." },
       { "name": "shadow", "type": "Elevation?", "doc": "A shadow from the app's elevation scale." },
-      { "name": "clip", "type": "boolean?", "doc": "Clips children to the box." },
+      { "name": "raise", "type": "boolean?", "since": "1.15", "doc": "Raises the element above siblings during paint." },
+      { "name": "clip", "type": "(boolean | number)?", "doc": "Clips children to the box (`true` for soft clip, or a non-negative corner radius in logical points)." },
       { "name": "scrollY", "type": "boolean?", "doc": "Scrolls vertical overflow." },
       { "name": "scrollX", "type": "boolean?", "doc": "Scrolls horizontal overflow." },
       { "name": "stickBottom", "type": "boolean?", "doc": "With `scrollY`: stays scrolled to the bottom as content grows, as a log or a chat does, until the reader scrolls up." },
+      { "name": "dragAxis", "type": "(\"x\" | \"y\")?", "since": "1.15", "doc": "Locks touch drag scrolling to `\"x\"` or `\"y\"`." },
       { "name": "focusable", "type": "boolean?", "doc": "Takes keyboard focus." },
       { "name": "disabled", "type": "boolean?", "doc": "Takes no presses." },
       { "name": "onPress", "type": "UiHandler?", "doc": "Runs on a press." },
       { "name": "menuTrigger", "type": "boolean?", "doc": "Its `onPress` opens a menu, as Kobalte's `Menu.Trigger` does: a mouse runs it as the button goes down, and that press's release runs nothing. A key, a screen reader's Invoke or a tap run it on the click. Contract 1.1; a 1.0 host ignores it with one warning and opens on the click." },
       { "name": "onMiddlePress", "type": "UiHandler?", "doc": "Runs on a middle click, as a browser's `auxclick`: a tab closes, a row opens in the background. A `middle-press` event, with the modifier keys." },
       { "name": "onHover", "type": "UiHandler?", "doc": "Runs as the pointer enters and leaves." },
-      { "name": "hoverTransition", "type": "HoverTransition?", "doc": "How hover and press fills change." },
+      { "name": "onScroll", "type": "UiHandler?", "since": "1.15", "doc": "Runs when a scrollable container (`scrollY` / `scrollX`) scrolls." },
+      { "name": "onDrag", "type": "UiHandler?", "since": "1.15", "doc": "Runs during pointer drag gestures (`phase`, `dx`, `dy`)." },
+      { "name": "onLink", "type": "UiHandler?", "since": "1.15", "doc": "Runs when an inline link inside `ui.rich` is activated (`event.href`)." },
+      { "name": "hoverTransition", "type": "(HoverTransition | number)?", "doc": "How hover and press fills change: `\"default\"`, `\"instant\"`, or a duration in seconds (`0` to `60`)." },
       { "name": "hoverGroup", "type": "boolean?", "doc": "Starts a hover group: descendants with `hoverGroupColor` or `revealOnHover` react while this box is hovered." },
       { "name": "hoverGroupColor", "type": "Color?", "doc": "The text or icon color while the nearest hover group is hovered." },
       { "name": "revealOnHover", "type": "boolean?", "doc": "Shows only while the nearest hover group is hovered or focused." },
+      { "name": "scale", "type": "number?", "since": "1.15", "doc": "Uniform non-negative visual scale factor." },
+      { "name": "rotate", "type": "number?", "since": "1.15", "doc": "Visual rotation in degrees." },
+      { "name": "origin", "type": "UiPoint?", "since": "1.15", "doc": "Transform origin in normalized coordinates (defaults to `{ x: 0.5, y: 0.5 }`)." },
+      { "name": "offset", "type": "UiPoint?", "since": "1.15", "doc": "Visual translation offset in logical points (`{ x, y }`)." },
+      { "name": "pressScale", "type": "number?", "since": "1.15", "doc": "Positive uniform scale factor while pressed." },
+      { "name": "pressOffset", "type": "UiPoint?", "since": "1.15", "doc": "Visual translation offset in logical points while pressed (`{ x, y }`)." },
+      { "name": "bounce", "type": "(boolean | number)?", "since": "1.15", "doc": "Spring bounce for `scale` changes: `true` for the default bouncy spring, or a number in `[0, 1)`." },
+      { "name": "loop", "type": "string?", "since": "1.15", "doc": "Continuous animation loop: `\"spin:<s>\"`, `\"slide:<s>:<dx>:<dy>\"`, or `\"blink:<s>:<low>\"`." },
+      { "name": "enter", "type": "string?", "since": "1.15", "doc": "Presence enter transition parts separated by spaces (`fade`, `scale`, `blur`, `slide-up`, `slide-down`, `slide-left`, `slide-right`, `spring:<secs>[:<bounce>]`, or `none`)." },
+      { "name": "exit", "type": "string?", "since": "1.15", "doc": "Presence exit transition parts separated by spaces (`fade`, `scale`, `blur`, `slide-up`, `slide-down`, `slide-left`, `slide-right`, `spring:<secs>[:<bounce>]`, or `none`)." },
+      { "name": "layout", "type": "boolean?", "since": "1.15", "doc": "Animates layout bounds changes (suppressed under reduced motion)." },
+      { "name": "matched", "type": "string?", "since": "1.15", "doc": "Matched-geometry transition identifier shared across states." },
+      { "name": "matchedCrop", "type": "boolean?", "since": "1.15", "doc": "Crops the element during a matched-geometry transition." },
       { "name": "color", "type": "Color?", "doc": "The default text and icon color for descendants." }
     ] },
     { "name": "UiFrameProps", "kind": "record", "extends": ["UiBoxProps"], "doc": "`ui.frame` props: a layout container whose border takes layout space snapped to device pixels (`box-sizing: border-box`).", "fields": [
@@ -722,7 +780,7 @@
       { "name": "onKey", "type": "UiHandler?", "since": "1.7", "doc": "Runs as a key or chord `keys` names is pressed, with its name in `event.keyName`." },
       { "name": "onContextMenu", "type": "UiHandler?", "since": "1.15", "doc": "Runs on secondary click (right-click) with window coordinates `{ x, y }`." }
     ] },
-    { "name": "UiTextProps", "kind": "record", "extends": ["UiLayoutProps"], "doc": "Text styling: `ui.text` and `ui.shimmer`.", "fields": [
+    { "name": "UiTextProps", "kind": "record", "extends": ["UiLayoutProps"], "doc": "Text styling: `ui.text`, `ui.rich`, and `ui.shimmer`.", "fields": [
       { "name": "size", "type": "number?", "doc": "Font size in points. Defaults to 13." },
       { "name": "weight", "type": "FontWeight?", "doc": "Weight." },
       { "name": "lineHeight", "type": "number?", "doc": "Line height in points." },
@@ -736,6 +794,8 @@
       { "name": "fadeOut", "type": "boolean?", "doc": "Fades out at the end when it does not fit, instead of an ellipsis." },
       { "name": "selectable", "type": "boolean?", "doc": "The user can select and copy it." },
       { "name": "textAlign", "type": "Align?", "doc": "Alignment within its box." },
+      { "name": "maxLines", "type": "integer?", "since": "1.15", "doc": "Maximum number of visible text lines before truncating." },
+      { "name": "onLink", "type": "UiHandler?", "since": "1.15", "doc": "Runs when an inline link inside `ui.rich` is activated (`event.href`)." },
       { "name": "hoverGroupColor", "type": "Color?", "doc": "The color while the nearest hover group is hovered." },
       { "name": "revealOnHover", "type": "boolean?", "doc": "Shows only while the nearest hover group is hovered." }
     ] },
@@ -1034,10 +1094,11 @@
       { "name": "version", "type": "MemoVersion", "doc": "Change it when rows change. While it stays the same, scrolling builds only rows that enter the view." },
       { "name": "rowVersions", "type": "{ MemoVersion }?", "doc": "Each row's own version, beside `version`: a row is built again when `version` or its own changes, so opening one row rebuilds that row alone." },
       { "name": "scrollY", "type": "boolean?", "doc": "`false`: the list has no scroll of its own. It sits in a scrolling column (`scrollY: true` on an ancestor), under or among other content, and builds the rows that column shows. Defaults to `true`: the list is its own scroll." },
-      { "name": "renderRow", "type": "(index: number) -> UiNode", "doc": "Builds row `index`, from 0 (0-based). It must not yield." },
+      { "name": "renderRow", "type": "(index: number) -> UiNode", "doc": "Builds row `index`, from 0 (0-based). Must be synchronous." },
       { "name": "rowKey", "type": "((index: number) -> string)?", "doc": "A stable identity for row `index`, so rows keep their state as the list changes. Defaults to the index." },
       { "name": "gap", "type": "number?", "doc": "Space between rows." },
       { "name": "onVisibleRows", "type": "UiHandler?", "doc": "Runs as the visible rows change, with `event.first` and `event.last`." },
+      { "name": "onScroll", "type": "UiHandler?", "since": "1.15", "doc": "Runs when the virtual list scrolls (`event.y`, `event.maxY`, `event.fy`)." },
       { "name": "scrollToIndex", "type": "integer?", "since": "1.15", "doc": "0-based row index to scroll into view (matching `renderRow` and `onVisibleRows`). When changed to a valid index in `0..count - 1`, the host scrolls that row into view." }
     ] },
     { "name": "UiTerminalSurfaceProps", "kind": "record", "extends": ["UiLayoutProps"], "doc": "`ui.terminalSurface` props. Native: the VT parser, scrollback, glyph grid, IME and PTY stream stay in the host.", "fields": [
@@ -1327,13 +1388,13 @@
       { "name": "Running", "kind": "method", "sig": "() -> boolean", "doc": "It has not exited." },
       { "name": "Write", "kind": "method", "sig": "(text: string, close: boolean?) -> boolean", "doc": "Writes to its stdin, then closes stdin when `close` is true. False when stdin is closed." },
       { "name": "Kill", "kind": "method", "sig": "() -> ()", "doc": "Kills it. `Exited` follows." },
-      { "name": "WaitAsync", "kind": "method", "sig": "() -> ProcessExit", "yields": true, "doc": "Yields until it exits." },
+      { "name": "WaitAsync", "kind": "method", "sig": "() -> ProcessExit", "yields": true, "doc": "Resolves when the process exits." },
       { "name": "Output", "kind": "signal", "payload": "ProcessStream, string", "doc": "Fires with each chunk of output, line-buffered." },
       { "name": "Exited", "kind": "signal", "payload": "ProcessExit", "doc": "Fires once as it exits." }
     ] },
     { "name": "StoreValue", "kind": "object", "generics": "T", "doc": "A value the host saves for this plugin with the app's state.", "members": [
       { "name": "Get", "kind": "method", "sig": "() -> T", "doc": "The value, or the default." },
-      { "name": "Set", "kind": "method", "sig": "(value: T) -> ()", "doc": "Saves a new value. It must be plain data: `null | undefined`, booleans, numbers, strings and tables of them. Setting the value it already holds writes nothing." },
+      { "name": "Set", "kind": "method", "sig": "(value: T) -> ()", "doc": "Saves a new value. It must be plain data: `null | undefined`, booleans, numbers, strings, arrays and plain objects of them. Setting the value it already holds writes nothing." },
       { "name": "Version", "kind": "method", "sig": "() -> number", "doc": "Changes with every `Set`: put it in a memo's version." },
       { "name": "Changed", "kind": "signal", "payload": "T", "doc": "Fires with the new value, also when another window sets it." }
     ] },
@@ -1749,10 +1810,10 @@
       { "name": "bind", "type": "string?", "doc": "The default keybind, such as `\"mod+shift+t\"`." },
       { "name": "follows", "type": "string?", "since": "1.7", "doc": "The id of the command whose keybind this one shares, such as `\"tab.close\"`: Settings > Shortcuts lists that one and leaves this one out, unless the user has bound this one itself (Desktop's `follows`)." },
       { "name": "slash", "type": "CommandSlash?", "doc": "Also offers it as a slash command." },
-      { "name": "hidden", "type": "(boolean | (() -> boolean))?", "doc": "Keeps it out of the palette. The keybind still works. A function makes it reactive: the host calls it as it lists commands, and again only once something it read changes. Keep it cheap, and don't yield." },
+      { "name": "hidden", "type": "(boolean | (() -> boolean))?", "doc": "Keeps it out of the palette. The keybind still works. A function makes it reactive: the host calls it as it lists commands, and again only once something it read changes. Keep it cheap and synchronous." },
       { "name": "suggested", "type": "boolean?", "doc": "Also lists it under Suggested." },
       { "name": "featured", "type": "boolean?", "doc": "Lists it when the palette opens without a query." },
-      { "name": "enabled", "type": "(boolean | (() -> boolean))?", "doc": "False takes it out of the palette and the slash list and turns its keybind off, and `Commands.Run` declines it. Defaults to true. A function makes it reactive, as Desktop's command accessor is: the host calls it as it lists commands or matches a key, and again only once something it read changes (`Layout.Narrow`, the routed session, a store value). Keep it cheap, and don't yield." },
+      { "name": "enabled", "type": "(boolean | (() -> boolean))?", "doc": "False takes it out of the palette and the slash list and turns its keybind off, and `Commands.Run` declines it. Defaults to true. A function makes it reactive, as Desktop's command accessor is: the host calls it as it lists commands or matches a key, and again only once something it read changes (`Layout.Narrow`, the routed session, a store value). Keep it cheap and synchronous." },
       { "name": "editable", "type": "boolean?", "doc": "The keybind also fires while a text field has focus." },
       { "name": "requiresSession", "type": "boolean?", "doc": "Offered only while a session is open." },
       { "name": "run", "type": "(input: string?) -> ...any", "doc": "Runs it (may be `async`). `input` is the slash command's arguments. Return `false` synchronously to decline the key, so it reaches its target; any other return handles it." }
@@ -1812,17 +1873,17 @@
       { "name": "first", "type": "boolean?", "doc": "Its tab sits at the front of the strip." },
       { "name": "fallback", "type": "boolean?", "doc": "Its tab is selected when the selected tab closes." },
       { "name": "mobile", "type": "PanelMobileView?", "doc": "Its view in a narrow window: a switcher tab or a More drawer row. Without one, a narrow window doesn't offer it." },
-      { "name": "enabled", "type": "(boolean | ((sessionId: string) -> boolean))?", "doc": "False withdraws the panel: no tab, launcher or narrow view. Defaults to true. A function offers it per session, as Desktop's panel accessor does (`session.project` for Session details): the host calls it with the routed session as it lists panels, and again only once something it read changes. Keep it cheap, and don't yield." },
+      { "name": "enabled", "type": "(boolean | ((sessionId: string) -> boolean))?", "doc": "False withdraws the panel: no tab, launcher or narrow view. Defaults to true. A function offers it per session, as Desktop's panel accessor does (`session.project` for Session details): the host calls it with the routed session as it lists panels, and again only once something it read changes. Keep it cheap and synchronous." },
       { "name": "pane", "type": "PanelPane?", "doc": "The pane a new tab opens in beside none of the plugin's others. Defaults to `side`." },
       { "name": "closed", "type": "ClosedTab?", "doc": "What Recently closed lists for its closed tab." },
-      { "name": "isWide", "type": "(() -> boolean)?", "doc": "Asks for the wider session minimum while it returns true. Read on every layout: keep it cheap, and don't yield." },
-      { "name": "tabTitle", "type": "((sessionId: string) -> string)?", "doc": "Its tab's title in a session, instead of `title`, such as a count that changes. Keep it cheap, and don't yield." },
+      { "name": "isWide", "type": "(() -> boolean)?", "doc": "Asks for the wider session minimum while it returns true. Read on every layout: keep it cheap and synchronous." },
+      { "name": "tabTitle", "type": "((sessionId: string) -> string)?", "doc": "Its tab's title in a session, instead of `title`, such as a count that changes. Keep it cheap and synchronous." },
       { "name": "list", "type": "((sessionId: string, open: { string }) -> { PanelTab })?", "doc": "Makes it an instance panel: lists the session's tabs from the stored instance ids in `open`. A tab's key is `<plugin>:<instance>`; a panel without `list` has one tab, `<plugin>:<id>`." },
       { "name": "render", "type": "(view: View, props: PanelProps) -> UiNode?", "doc": "Draws a tab's content." },
       { "name": "label", "type": "((view: View, props: PanelTabLabelProps) -> UiNode?)?", "doc": "Draws the tab's label in the strip, instead of its icon and title." },
       { "name": "onClose", "type": "((props: PanelProps) -> ())?", "doc": "Runs after the tab leaves the strip." },
       { "name": "onFocus", "type": "((props: PanelProps) -> ())?", "doc": "Runs as the tab becomes selected." },
-      { "name": "closedTab", "type": "((props: PanelProps) -> ClosedTab?)?", "doc": "What Recently closed keeps of a tab as it closes, instead of `closed`; `null | undefined` keeps nothing. Keep it cheap, and don't yield." },
+      { "name": "closedTab", "type": "((props: PanelProps) -> ClosedTab?)?", "doc": "What Recently closed keeps of a tab as it closes, instead of `closed`; `null | undefined` keeps nothing. Keep it cheap and synchronous." },
       { "name": "restore", "type": "((props: PanelProps, data: string?) -> ())?", "doc": "Brings a tab back from Recently closed with its `ClosedTab.data`. Without it, the tab's key opens again." }
     ] },
     { "name": "SettingSpec", "kind": "record", "rust": true, "doc": "A row in Settings › Plugins, under this plugin.", "fields": [
@@ -1887,7 +1948,7 @@
     { "name": "LinkHandlerSpec", "kind": "record", "rust": true, "official": "LinkHandler", "doc": "Opens local links it matches. The matching handler with the highest priority wins.", "fields": [
       { "name": "id", "type": "string", "doc": "Its id within the plugin." },
       { "name": "priority", "type": "integer?", "doc": "Higher wins. Defaults to 0." },
-      { "name": "match", "type": "(link: Link) -> boolean", "doc": "Whether it opens the link. It must not yield." },
+      { "name": "match", "type": "(link: Link) -> boolean", "doc": "Whether it opens the link. Must be synchronous." },
       { "name": "open", "type": "(link: Link) -> ()", "doc": "Opens a link `match` accepted." },
       { "name": "exists", "type": "((link: Link) -> boolean)?", "doc": "Whether the target exists, so text renders as a link. It must not read file contents." }
     ] },
@@ -1925,7 +1986,7 @@
     { "name": "ComposerPillSpec", "kind": "record", "rust": true, "official": "ComposerPill", "doc": "A pill in the row above a session's composer.", "fields": [
       { "name": "id", "type": "string", "doc": "Its id within the plugin." },
       { "name": "order", "type": "integer?", "doc": "Ascending order among plugin pills." },
-      { "name": "show", "type": "(props: ComposerPillProps) -> ComposerPillView?", "doc": "What it shows above this session's composer, or `null | undefined` for nothing. It must not yield." },
+      { "name": "show", "type": "(props: ComposerPillProps) -> ComposerPillView?", "doc": "What it shows above this session's composer, or `null | undefined` for nothing. Must be synchronous." },
       { "name": "renderMenu", "type": "((view: View, props: ComposerPillProps) -> UiNode?)?", "doc": "Content for the popover the pill opens. The host owns the capsule and the popover's frame (its width, a 4 pt inset, placement, focus and dismissal); everything inside, any heading included, is yours." },
       { "name": "run", "type": "((props: ComposerPillProps) -> ())?", "doc": "Runs on a click when the pill has no menu." }
     ] },
@@ -2045,7 +2106,7 @@
       { "name": "cover", "type": "((view: View, props: ServerCoverProps) -> UiNode?)?", "doc": "Draws over a session or draft tab of an entry that is not `ready`, such as a disconnected SSH host's Reconnect panel. The tab stays mounted under it. Window halves only." },
       { "name": "connect", "type": "((id: string) -> boolean)?", "doc": "Starts or signs in to an entry that is not ready (may be `async`). Home's Authenticate and a signed-out tab's Sign in run it. Return true once it is ready. The host gives up after 120 seconds." },
       { "name": "reconnect", "type": "((id: string) -> ())?", "doc": "Runs when the event stream of a `managed` entry drops, so the plugin can reach it again, for example through a new tunnel." },
-      { "name": "remove", "type": "((id: string) -> ())?", "doc": "Runs before the host forgets an entry that Settings › Servers removes. Raise an error to keep the entry." }
+      { "name": "remove", "type": "((id: string) -> ())?", "doc": "Runs before the host forgets an entry that Settings › Servers removes. Throw an error to keep the entry." }
     ] },
     { "name": "ServerSource", "kind": "object", "doc": "A server source a plugin added.", "members": [
       { "name": "SetEntries", "kind": "method", "sig": "(entries: { ServerEntry }, ready: boolean) -> ()", "doc": "Replaces its entries. Once `ready`, the list is complete and the host forgets servers it no longer lists." },
@@ -2077,7 +2138,7 @@
       { "name": "name", "type": "string", "doc": "Its name within the plugin." },
       { "name": "description", "type": "string", "doc": "What it does, for the model." },
       { "name": "inputSchema", "type": "{ [string]: any }", "doc": "Its arguments' JSON Schema." },
-      { "name": "call", "type": "(args: { [string]: any }, context: McpCallContext) -> any", "doc": "Runs it, as a task, and returns its result: a string, a table sent as JSON, or an `McpImage`. Raise an error to fail. It may yield (call `...Async` methods): the call answers when it returns, or fails after 30 seconds." }
+      { "name": "call", "type": "(args: { [string]: any }, context: McpCallContext) -> any", "doc": "Runs it, as a task, and returns its result: a string, a plain object sent as JSON, or an `McpImage`. Throw an error to fail. It may be `async` (calling `...Async` methods with `await`): the call answers when it settles, or fails after 30 seconds." }
     ] },
     { "name": "McpImage", "kind": "record", "rust": true, "doc": "An MCP tool result with an image: a text part and the image.", "fields": [
       { "name": "text", "type": "string", "doc": "The text part, such as JSON metadata." },
@@ -2445,7 +2506,7 @@
     ] },
     { "name": "Server", "halves": ["window", "app"], "doc": "The OpenCode server this window works with: the server of the session or draft it shows, so a panel in a tab from another server talks to that server. A path that starts with `local:` goes to the app's own server. In the app half, the app's own server.", "members": [
       { "name": "RequestAsync", "kind": "method", "sig": "(method: HttpMethod, path: string, body: any?, options: ServerRequestOptions?) -> ServerResponse", "yields": true, "doc": "Sends a request with a JSON body, off the UI thread. Pass `options.server` to target any connected server." },
-      { "name": "Resource", "kind": "method", "sig": "(path: string, version: MemoVersion, items: boolean?, options: ServerResourceOptions?) -> Resource", "doc": "A GET of `path`, cached until `version` changes. Safe in a render: it never yields, and the window redraws when the answer lands. With `items`, a list's answer comes split into `items` off the UI thread instead of decoded into `json`. Since 1.14, pass `options` (or an options table as the 3rd argument) with `server` to target any connected server." },
+      { "name": "Resource", "kind": "method", "sig": "(path: string, version: MemoVersion, items: boolean?, options: ServerResourceOptions?) -> Resource", "doc": "A GET of `path`, cached until `version` changes. Safe in a render: it is synchronous, and the window redraws when the answer lands. With `items`, a list's answer comes split into `items` off the UI thread instead of decoded into `json`. Since 1.14, pass `options` (or an options object as the 3rd argument) with `server` to target any connected server." },
       { "name": "Invalidate", "kind": "method", "sig": "(prefix: string) -> ()", "doc": "Drops this plugin's cached reads whose path starts with `prefix`." },
       { "name": "OnEvent", "kind": "method", "sig": "(prefix: string, options: ServerEventOptions?) -> Signal<ServerEvent>", "doc": "A signal for server events whose type starts with `prefix`. Fires for the window's active server by default; since 1.14, pass `options.server` for a specific connected server or `*` for all connected servers." },
       { "name": "EncodeUri", "kind": "method", "sig": "(text: string) -> string", "doc": "Percent-encodes text for a path or query." },
@@ -2470,7 +2531,7 @@
     ] },
     { "name": "Process", "halves": ["window", "app"], "doc": "Child processes the host supervises.", "members": [
       { "name": "Spawn", "kind": "method", "sig": "(spec: ProcessSpec) -> ProcessHandle", "doc": "Starts a process. A program that cannot start still returns a handle, whose `Exited` fires with the error." },
-      { "name": "RunAsync", "kind": "method", "sig": "(spec: ProcessSpec) -> ProcessOutput", "yields": true, "doc": "Starts a process and yields until it exits, with all its output." }
+      { "name": "RunAsync", "kind": "method", "sig": "(spec: ProcessSpec) -> ProcessOutput", "yields": true, "doc": "Starts a process and resolves when it exits, with all its output." }
     ] },
     { "name": "Store", "halves": ["window", "app"], "doc": "Values the host saves for this plugin in the app's database. Both halves and every window share one copy. Every value is in memory before the plugin's setup runs, so a read never waits and has the saved value. A `Set` changes the value at once; it reaches the disk within 250 ms, and always when a window hides or closes and when the app quits. Names starting `rune.` are the host's own.", "members": [
       { "name": "Value", "kind": "method", "generics": "T", "sig": "(name: string, default: T) -> StoreValue<T>", "doc": "A global value." },
@@ -2507,10 +2568,10 @@
       { "name": "Close", "kind": "method", "sig": "() -> ()", "doc": "Closes this plugin's open dialog." },
       { "name": "IsOpen", "kind": "method", "sig": "(id: string) -> boolean", "doc": "Whether a dialog is open." },
       { "name": "AnyOpen", "kind": "method", "sig": "() -> boolean", "since": "1.15", "doc": "Whether any modal dialog (host or plugin) is currently open." },
-      { "name": "ConfirmAsync", "kind": "method", "sig": "(opts: DialogConfirmSpec) -> boolean", "yields": true, "since": "1.14", "doc": "Opens a confirmation dialog and yields until the user confirms (true) or cancels/dismisses (false)." },
-      { "name": "AlertAsync", "kind": "method", "sig": "(opts: DialogAlertSpec) -> ()", "yields": true, "since": "1.14", "doc": "Opens an alert dialog and yields until dismissed." },
-      { "name": "PromptAsync", "kind": "method", "sig": "(opts: DialogPromptSpec) -> string?", "yields": true, "since": "1.14", "doc": "Opens a text prompt dialog and yields until submitted (the entered text) or cancelled (`null | undefined`)." },
-      { "name": "SelectAsync", "kind": "method", "sig": "(opts: DialogSelectSpec) -> string?", "yields": true, "since": "1.14", "doc": "Opens a selection dialog and yields until an option is chosen (its value) or cancelled (`null | undefined`)." }
+      { "name": "ConfirmAsync", "kind": "method", "sig": "(opts: DialogConfirmSpec) -> boolean", "yields": true, "since": "1.14", "doc": "Opens a confirmation dialog and resolves with true when confirmed or false when cancelled/dismissed." },
+      { "name": "AlertAsync", "kind": "method", "sig": "(opts: DialogAlertSpec) -> ()", "yields": true, "since": "1.14", "doc": "Opens an alert dialog and resolves when dismissed." },
+      { "name": "PromptAsync", "kind": "method", "sig": "(opts: DialogPromptSpec) -> string?", "yields": true, "since": "1.14", "doc": "Opens a text prompt dialog and resolves with the entered text when submitted or `null | undefined` when cancelled." },
+      { "name": "SelectAsync", "kind": "method", "sig": "(opts: DialogSelectSpec) -> string?", "yields": true, "since": "1.14", "doc": "Opens a selection dialog and resolves with the chosen option's value or `null | undefined` when cancelled." }
     ] },
     { "name": "Tabs", "halves": ["window"], "since": "1.14", "doc": "This window's open session and draft tabs across all connected servers.", "members": [
       { "name": "List", "kind": "method", "sig": "() -> { TabInfo }", "since": "1.14", "doc": "All open tabs in strip order." },
@@ -2521,7 +2582,7 @@
       { "name": "Changed", "kind": "signal", "payload": "()", "since": "1.14", "doc": "Fires when the tab list, order, titles, or active tab changes." }
     ] },
     { "name": "Menu", "halves": ["window"], "doc": "The app's own menus.", "members": [
-      { "name": "OpenAsync", "kind": "method", "sig": "(spec: MenuOpenSpec) -> string?", "yields": true, "doc": "Opens a menu beside an element or at window coordinates (with optional nested submenus) and yields until it closes. Returns the picked item's id, or `null | undefined`." }
+      { "name": "OpenAsync", "kind": "method", "sig": "(spec: MenuOpenSpec) -> string?", "yields": true, "doc": "Opens a menu beside an element or at window coordinates (with optional nested submenus) and resolves when it closes with the picked item's id, or `null | undefined`." }
     ] },
     { "name": "Layout", "halves": ["window"], "doc": "Panels, settings and drafts in this window.", "members": [
       { "name": "OpenPanel", "kind": "method", "sig": "(panelId: string, options: OpenPanelOptions?) -> ()", "doc": "Opens or selects one of this plugin's panels, or another plugin's via `<pluginId>:<panelId>`." },
@@ -2578,7 +2639,7 @@
       { "name": "ReducedMotionChanged", "kind": "signal", "payload": "boolean", "since": "1.14", "doc": "Fires when the effective reduced-motion preference changes." },
       { "name": "CliCommand", "kind": "method", "sig": "() -> CliCommand?", "since": "1.15", "doc": "Returns the OpenCode CLI command and prefix arguments resolved by the host, or `null | undefined` when unavailable." },
       { "name": "HostWindowCount", "kind": "method", "sig": "() -> integer", "since": "1.15", "doc": "Number of currently open main host windows." },
-      { "name": "PluginOptions", "kind": "method", "sig": "() -> { [string]: any }", "since": "1.15", "doc": "This plugin's user-configured options table from `opencode.json`, or an empty table when unset." },
+      { "name": "PluginOptions", "kind": "method", "sig": "() -> { [string]: any }", "since": "1.15", "doc": "This plugin's user-configured options object from `opencode.json`, or an empty object when unset." },
       { "name": "PluginDataDir", "kind": "method", "sig": "() -> string", "since": "1.15", "doc": "Per-plugin persistent data directory (`<data>/plugin-data/<id>`), strictly scoped to this plugin." },
       { "name": "TempDir", "kind": "method", "sig": "() -> string", "since": "1.15", "doc": "Per-plugin scratch temporary directory, strictly scoped to this plugin and cleaned up on app exit." },
       { "name": "SetBadge", "kind": "method", "sig": "(count: integer?) -> ()", "since": "1.15", "doc": "Sets the app's dock/taskbar badge count, or clears this plugin's badge when `null | undefined` or <= 0. Safe no-op on unsupported platforms." },
@@ -2696,8 +2757,8 @@
     ] },
     { "name": "Updater", "halves": ["window", "app"], "doc": "The app's own updates (Desktop's `Updater` IPC). The host checks, downloads and verifies on its own schedule; a plugin draws where it stands and asks for a check or the install.", "members": [
       { "name": "State", "kind": "method", "sig": "() -> UpdaterState?", "doc": "Where it stands; `null | undefined` when no updater runs in this build. Read in a render, it redraws as it moves." },
-      { "name": "CheckAsync", "kind": "method", "sig": "() -> UpdaterState", "yields": true, "doc": "Checks for a newer version now, joining a check already running, and resumes with the state the check settled on: `up-to-date`, `ready`, `download-required`, `error`, or the work under way." },
-      { "name": "InstallAsync", "kind": "method", "sig": "() -> string?", "yields": true, "doc": "Restarts into the ready version, or opens a required download's page: resumes with `null | undefined` once it handed off (a restart then quits the app on its own), else why it could not." },
+      { "name": "CheckAsync", "kind": "method", "sig": "() -> UpdaterState", "yields": true, "doc": "Checks for a newer version now, joining a check already running, and resolves with the state the check settled on: `up-to-date`, `ready`, `download-required`, `error`, or the work under way." },
+      { "name": "InstallAsync", "kind": "method", "sig": "() -> string?", "yields": true, "doc": "Restarts into the ready version, or opens a required download's page: resolves with `null | undefined` once it handed off (a restart then quits the app on its own), else why it could not." },
       { "name": "StateChanged", "kind": "signal", "payload": "UpdaterState?", "doc": "Fires with each new state." }
     ] },
     { "name": "Diagnostics", "halves": ["window", "app"], "doc": "Developer diagnostics. Local and beta builds only, except `Get` of an experiment and `HeapSnapshotAsync`; elsewhere the rest return `null | undefined`.", "members": [
@@ -2835,7 +2896,8 @@
     { "name": "frame", "category": "layout", "sig": "((props: UiFrameProps, children: { UiNode }?) -> UiNode) & ((style: UiFrameProps, props: UiFrameProps?, children: { UiNode }?) -> UiNode)", "props": "UiFrameProps", "doc": "A layout container whose border takes room in layout, snapped to device pixels at every display scale as a CSS `border-box` border does." },
     { "name": "spacer", "category": "layout", "sig": "(props: UiSpacerProps?) -> UiNode", "props": "UiSpacerProps", "doc": "Flexible space in a stack." },
     { "name": "divider", "category": "layout", "sig": "(props: UiDividerProps?) -> UiNode", "props": "UiDividerProps", "doc": "A 1 px rule, laid out as a 1px CSS border is: one device pixel up to 1.5x, two at 2x. A box whose height counts its border holds it beside its content." },
-    { "name": "text", "category": "content", "sig": "((content: string, props: UiTextProps?, ...string | number) -> UiNode) & ((content: string, style: UiTextProps, props: UiTextProps, ...string | number) -> UiNode)", "props": "UiTextProps", "doc": "Text. Values after the props fill `{1}`, `{2}`... in `content`, written straight into the text: `ui.text(\"{1} / {2}\", VALUE, read, write)`. Other braces stay as they are." },
+    { "name": "text", "category": "content", "sig": "((content: string | number, props: UiTextProps?, ...string | number) -> UiNode) & ((content: string | number, style: UiTextProps, props: UiTextProps, ...string | number) -> UiNode)", "props": "UiTextProps", "doc": "Text. Values after the props fill `{1}`, `{2}`... in `content`, written straight into the text: `ui.text(\"{1} / {2}\", VALUE, read, write)`. Other braces stay as they are." },
+    { "name": "rich", "category": "content", "since": "1.15", "sig": "((items: { UiRichItem }, props: UiTextProps?) -> UiNode) & ((items: { UiRichItem }, style: UiTextProps, props: UiTextProps?) -> UiNode)", "props": "UiTextProps", "doc": "Inline rich text with styled spans, strikethroughs, and links (`onLink`)." },
     { "name": "icon", "category": "content", "sig": "((name: IconName, props: UiIconProps?) -> UiNode) & ((name: IconName, style: UiIconProps, props: UiIconProps) -> UiNode)", "props": "UiIconProps", "doc": "One of the app's icons." },
     { "name": "image", "category": "content", "sig": "((props: UiImageProps, fallback: (UiNode | { UiNode })?) -> UiNode) & ((style: UiImageProps, props: UiImageProps, fallback: (UiNode | { UiNode })?) -> UiNode)", "props": "UiImageProps", "doc": "An image the host holds, or loads from `src`. While it loads its box shows the `placeholder`; `fallback` takes its place when it fails (a site's letter in place of its icon)." },
     { "name": "video", "category": "content", "sig": "(props: UiVideoProps) -> UiNode", "props": "UiVideoProps", "doc": "A native video player bound to a `Video` handle or `src` (HTTP/HTTPS URL, server path, plugin file, or workspace file), with optional playback props, poster image, and native controls." },

@@ -521,20 +521,6 @@ pub fn map(fields: impl IntoIterator<Item = (&'static str, Data)>) -> Data {
     Data::Map(fields.into_iter().filter(|(_, v)| *v != Data::Nil).map(|(k, v)| (k.to_owned(), v)).collect())
 }
 
-#[derive(Clone, Copy)]
-struct CtxVmId(u64);
-
-/// Active VM id for `ctx`, cached once per VM in `Session` user data so cross-VM pin lookups
-/// (e.g. a `Server.Resource` read during reload before `Half::adopt`) never index stale slots.
-fn ctx_vm_id(ctx: &mut HostCtx<'_>) -> Option<u64> {
-    if let Some(id) = ctx.get_user_data::<CtxVmId>() {
-        return Some(id.0);
-    }
-    let vm_id = JsVal::pin(ctx, Val::UNDEFINED)?.vm_id();
-    ctx.set_user_data(CtxVmId(vm_id));
-    Some(vm_id)
-}
-
 /// A cached server read (`Server.Resource`): its ticket, and the answer's text and JSON as pinned
 /// JS values, built once per answer generation.
 #[derive(Default)]
@@ -563,13 +549,12 @@ pub fn resource_value(ctx: &mut HostCtx<'_>, r: &mut Resource) -> JsResult<Val> 
         ctx.obj_set(out, k, empty);
         return Ok(out);
     };
-    let vm_id = ctx_vm_id(ctx);
+    let vm_id = ctx.vm_id();
     let (text_val, decoded_val) = match &r.value {
         Some((g, text, decoded))
             if *g == body.generation
-                && vm_id.is_some_and(|id| {
-                    decoded.vm_id() == id && text.as_ref().is_none_or(|t| t.vm_id() == id)
-                }) =>
+                && decoded.vm_id() == vm_id
+                && text.as_ref().is_none_or(|t| t.vm_id() == vm_id) =>
         {
             (text.as_ref().map_or(Val::UNDEFINED, |t| t.val(ctx)), decoded.val(ctx))
         }

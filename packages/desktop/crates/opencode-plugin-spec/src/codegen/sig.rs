@@ -1,7 +1,7 @@
 //! Reads the canonical contract type strings contract.json uses: signatures, optionals,
 //! function types, named type references, and TypeScript declaration mapping.
 
-pub const BUILTINS: [&str; 9] = ["string", "number", "boolean", "any", "nil", "buffer", "integer", "unknown", "never"];
+pub const BUILTINS: [&str; 12] = ["string", "number", "boolean", "any", "nil", "buffer", "integer", "unknown", "never", "Promise", "false", "true"];
 
 pub struct Param {
     /// None for a bare type or a pack (`T...`, `...any`).
@@ -14,23 +14,24 @@ pub struct Sig {
     pub ret: String,
 }
 
-/// Splits `s` on `sep` outside brackets and string literals.
+/// Splits `s` on `sep` outside brackets and string/template literals.
 pub fn split_top(s: &str, sep: char) -> Vec<String> {
     let mut parts = Vec::new();
     let mut depth = 0i32;
-    let mut quoted = false;
+    let mut quote: Option<char> = None;
     let mut current = String::new();
     let chars: Vec<char> = s.chars().collect();
     for (i, &c) in chars.iter().enumerate() {
-        match c {
-            '"' => quoted = !quoted,
-            '(' | '{' | '<' | '[' if !quoted => depth += 1,
-            ')' | '}' | ']' if !quoted => depth -= 1,
+        match (quote, c) {
+            (Some(q), ch) if ch == q => quote = None,
+            (None, '"' | '`') => quote = Some(c),
+            (None, '(' | '{' | '<' | '[') => depth += 1,
+            (None, ')' | '}' | ']') => depth -= 1,
             // `->` and `=>` are not closing brackets.
-            '>' if !quoted && i > 0 && chars[i - 1] != '-' && chars[i - 1] != '=' => depth -= 1,
+            (None, '>') if i > 0 && chars[i - 1] != '-' && chars[i - 1] != '=' => depth -= 1,
             _ => {}
         }
-        if c == sep && depth == 0 && !quoted {
+        if c == sep && depth == 0 && quote.is_none() {
             parts.push(current.trim().to_owned());
             current.clear();
         } else {
@@ -46,13 +47,16 @@ pub fn split_top(s: &str, sep: char) -> Vec<String> {
 /// The index of the bracket that closes the one at `open`.
 fn closing(s: &str, open: usize) -> Option<usize> {
     let mut depth = 0i32;
-    let mut quoted = false;
+    let mut quote: Option<char> = None;
     for (i, c) in s.char_indices().skip_while(|(i, _)| *i < open) {
-        if c == '"' {
-            quoted = !quoted;
+        if let Some(q) = quote {
+            if c == q {
+                quote = None;
+            }
             continue;
         }
-        if quoted {
+        if c == '"' || c == '`' {
+            quote = Some(c);
             continue;
         }
         match c {
@@ -119,20 +123,27 @@ pub fn is_function(ty: &str) -> bool {
     is_function_raw(inner)
 }
 
-/// The named types a type string refers to, without parameter names or string literals.
+/// The named types a type string refers to, without parameter names or string/template literals.
 pub fn identifiers(ty: &str) -> Vec<String> {
     let mut out = Vec::new();
-    let mut quoted = false;
+    let mut quote: Option<char> = None;
     let chars: Vec<char> = ty.chars().collect();
     let mut i = 0;
     while i < chars.len() {
         let c = chars[i];
-        if c == '"' {
-            quoted = !quoted;
+        if let Some(q) = quote {
+            if c == q {
+                quote = None;
+            }
             i += 1;
             continue;
         }
-        if !quoted && (c.is_ascii_alphabetic() || c == '_') {
+        if c == '"' || c == '`' {
+            quote = Some(c);
+            i += 1;
+            continue;
+        }
+        if c.is_ascii_alphabetic() || c == '_' {
             let start = i;
             while i < chars.len() && (chars[i].is_ascii_alphanumeric() || chars[i] == '_') {
                 i += 1;
@@ -153,19 +164,26 @@ pub fn identifiers(ty: &str) -> Vec<String> {
 /// True when a rendered TS type has a top-level arrow `=>`.
 fn has_top_arrow(ts: &str) -> bool {
     let mut depth = 0i32;
-    let mut quoted = false;
+    let mut quote: Option<u8> = None;
     let bytes = ts.as_bytes();
     for i in 0..bytes.len() {
-        match bytes[i] {
-            b'"' => quoted = !quoted,
-            b'(' | b'{' | b'[' | b'<' if !quoted => depth += 1,
-            b')' | b'}' | b']' if !quoted => depth -= 1,
-            b'>' if !quoted && i > 0 && bytes[i - 1] == b'=' => {
+        let b = bytes[i];
+        if let Some(q) = quote {
+            if b == q {
+                quote = None;
+            }
+            continue;
+        }
+        match b {
+            b'"' | b'`' => quote = Some(b),
+            b'(' | b'{' | b'[' | b'<' => depth += 1,
+            b')' | b'}' | b']' => depth -= 1,
+            b'>' if i > 0 && bytes[i - 1] == b'=' => {
                 if depth == 0 {
                     return true;
                 }
             }
-            b'>' if !quoted && (i == 0 || bytes[i - 1] != b'-') => depth -= 1,
+            b'>' if i == 0 || bytes[i - 1] != b'-' => depth -= 1,
             _ => {}
         }
     }

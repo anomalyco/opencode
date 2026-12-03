@@ -10,6 +10,9 @@ declare namespace ui {
     type Event = UiEvent;
     type LayoutProps = UiLayoutProps;
     type Pin = UiPin;
+    type Point = UiPoint;
+    type RichSegment = UiRichSegment;
+    type RichItem = UiRichItem;
     type BoxProps = UiBoxProps;
     type FrameProps = UiFrameProps;
     type TextProps = UiTextProps;

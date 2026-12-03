@@ -8,10 +8,7 @@
     "noEmit": true,
     "strict": false,
     "lib": ["ES2022"],
-    "types": [],
-    "paths": {
-      "@opencode/*": ["./types/*"]
-    }
+    "types": []
   },
   "include": [
     "opencode.d.ts",

@@ -1,15 +1,17 @@
-//! The `ctx` a plugin half's setup receives: `GetService`, `CreateSignal`, `CreateEditor`,
-//! `BindHotState`, the `Add*` contribution methods of its half, and its `Disposing` signal.
-//! Spec decoding and contribution storage delegate to `opencode_plugin_runtime::contribs`.
+//! The `ctx` a plugin half's setup receives: `GetService`, lazy `services`, `CreateSignal`,
+//! `CreateEditor`, `BindHotState`, the `Add*` contribution methods of its half, and its
+//! `Disposing` signal. Spec decoding and contribution storage delegate to
+//! `opencode_plugin_runtime::contribs`.
 
 use std::rc::Rc;
+use std::sync::OnceLock;
 
 use opencode_plugin_runtime::contribs::allowed;
 use opencode_plugin_runtime::js::{
     Data, HostCtx, JsError, JsObj, JsResult, Val, arg_fn, arg_opt_bool, arg_opt_str, arg_str,
     arg_val, call_fn_val, method,
 };
-use opencode_plugin_spec::{self as spec, ContributionKind};
+use opencode_plugin_spec::{self as spec, ContributionKind, Half as SpecHalf, ServiceName};
 
 use crate::plugin_host::icons::intern;
 use crate::plugin_host::plugin::{Contribs, Kind};
@@ -25,6 +27,66 @@ return (function(make, redraw) {
   };
 });
 "#;
+
+/// Installs a lazy `ctx.services` getter whose per-service properties call `GetService(name)`
+/// on first access and self-replace with the cached service object, so destructuring
+/// (`const { Server, Layout, I18n } = ctx.services`) never eagerly boots unused services.
+const LAZY_SERVICES_JS: &str = r#"
+return (function(ctx, namesCsv, getService) {
+  Object.defineProperty(ctx, "services", {
+    enumerable: false,
+    configurable: true,
+    get() {
+      const names = namesCsv.split(",");
+      const out = Object.create(null);
+      for (let i = 0; i < names.length; i++) {
+        const key = names[i];
+        if (!key) continue;
+        Object.defineProperty(out, key, {
+          enumerable: false,
+          configurable: true,
+          get() {
+            const svc = getService(key);
+            Object.defineProperty(out, key, {
+              value: svc,
+              enumerable: false,
+              writable: false,
+              configurable: true,
+            });
+            return svc;
+          },
+        });
+      }
+      Object.defineProperty(ctx, "services", {
+        value: out,
+        enumerable: false,
+        writable: false,
+        configurable: true,
+      });
+      return out;
+    },
+  });
+});
+"#;
+
+fn service_names_csv(kind: Kind) -> &'static str {
+    static WINDOW: OnceLock<String> = OnceLock::new();
+    static APP: OnceLock<String> = OnceLock::new();
+    let (slot, target) = match kind {
+        Kind::Window => (&WINDOW, SpecHalf::Window),
+        Kind::App => (&APP, SpecHalf::App),
+    };
+    slot.get_or_init(|| {
+        ServiceName::ALL
+            .iter()
+            .copied()
+            .filter(|s| s.halves().contains(&target))
+            .filter(|s| cfg!(feature = "office") || *s != ServiceName::Office)
+            .map(ServiceName::as_str)
+            .collect::<Vec<_>>()
+            .join(",")
+    })
+}
 
 /// Builds the `ctx` JS object for VM `vmx`.
 pub fn build(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, hot: &JsObj) -> JsResult<Val> {
@@ -44,10 +106,20 @@ pub fn build(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, hot: &JsObj) -> JsResult<Val>
     ctx.obj_set(obj, k_contract, v_contract);
 
     let v = vmx.clone();
-    method(ctx, obj, "GetService", move |ctx, args| {
-        let name = arg_str(ctx, args, 0)?;
-        services::get(ctx, &v, &name)
+    let get_service = ctx.new_local_fn("GetService", move |ctx, args| {
+        let name = arg_str(ctx, args, 0).map_err(|e| e.to_val(ctx))?;
+        services::get(ctx, &v, &name).map_err(|e| e.to_val(ctx))
     });
+    let k_get_service = ctx.key("GetService");
+    ctx.obj_set(obj, k_get_service, get_service);
+
+    let names_csv = ctx.new_str(service_names_csv(half.kind));
+    opencode_plugin_runtime::chunk::eval_call(
+        ctx,
+        "=ctx.services",
+        LAZY_SERVICES_JS,
+        &[obj, names_csv, get_service],
+    )?;
 
     // A plugin's own signal is how it says what it draws changed: each fire redraws its
     // surfaces, as `Contribution.Refresh` does (`crate::plugin_host::poll`).

@@ -80,7 +80,7 @@ pub fn definitions(c: &Contract) -> Result<String, String> {
         jsdoc(&mut o, 1, &format!("{}{native}", n.doc), n.since.as_deref(), None);
         for overload in split_top(&n.sig, '&') {
             let s = parse_sig(unwrap_parens(&overload))?;
-            let params = sig::ts_params(&s.params).replace("UiNode[]", "(UiNode | null | undefined | false)[]");
+            let params = sig::ts_params(&s.params).replace("UiNode[]", "(UiNode | string | number | null | undefined | false)[]");
             o.line(&format!("    {}({params}): {};", n.name, sig::ts_return(&s.ret, false, false)));
         }
     }
@@ -139,6 +139,15 @@ pub fn definitions(c: &Contract) -> Result<String, String> {
     o.line("    debug(...args: any[]): void;");
     o.line("};");
     o.blank();
+    o.line("/** Schedules `callback` after `ms` milliseconds on the host frame clock and returns a timer id. */");
+    o.line("declare function setTimeout<A extends unknown[] = []>(callback: (...args: A) => unknown, ms?: number, ...args: A): number;");
+    o.line("/** Cancels a timer scheduled by `setTimeout` (or `setInterval`). */");
+    o.line("declare function clearTimeout(id?: number | null): void;");
+    o.line("/** Schedules `callback` repeatedly every `ms` milliseconds on the host frame clock and returns a timer id. */");
+    o.line("declare function setInterval<A extends unknown[] = []>(callback: (...args: A) => unknown, ms?: number, ...args: A): number;");
+    o.line("/** Cancels a repeating timer scheduled by `setInterval` (or `setTimeout`). */");
+    o.line("declare function clearInterval(id?: number | null): void;");
+    o.blank();
     o.line("/** CommonJS module object for plugin entrypoints and local modules. */");
     o.line("declare var module: { exports: any };");
     o.line("declare var exports: any;");
@@ -146,6 +155,7 @@ pub fn definitions(c: &Contract) -> Result<String, String> {
     o.line("/** Loads a built-in host module (`@opencode/*`, `@rune/*`) or a local plugin module (`@self/*`, `./...`). */");
     o.line("declare function require(id: \"@opencode/plugin\"): PluginLibrary;");
     o.line("declare function require(id: \"@opencode/ui\"): UiLibrary;");
+    o.line("declare function require(id: \"@rune/ui\"): UiLibrary;");
     o.line("declare function require(id: \"@rune/signal\"): RuneSignalLibrary;");
     o.line("declare function require(id: string): any;");
     o.blank();
@@ -155,6 +165,11 @@ pub fn definitions(c: &Contract) -> Result<String, String> {
     o.line("}");
     o.blank();
     o.line("declare module \"@opencode/ui\" {");
+    o.line("    const ui: UiLibrary;");
+    o.line("    export = ui;");
+    o.line("}");
+    o.blank();
+    o.line("declare module \"@rune/ui\" {");
     o.line("    const ui: UiLibrary;");
     o.line("    export = ui;");
     o.line("}");
@@ -206,15 +221,26 @@ fn object(o: &mut Out, name: &str, generics: Option<&str>, docs: &str, members: 
 
 fn context(o: &mut Out, c: &Contract, half: &str) -> Result<(), String> {
     let name = context_type(half);
+    let services_type = if half == "app" { "AppServices" } else { "WindowServices" };
     let other = if half == "app" { "window" } else { "app" };
+    let missing: Vec<&str> = c.services.iter().filter(|s| !s.halves.iter().any(|h| h == half)).map(|s| s.name.as_str()).collect();
+    let note = if missing.is_empty() { String::new() } else { format!(" The {other} half alone has: {}.", missing.join(", ")) };
+    jsdoc(o, 0, &format!("Lazy host services available in the {half} half (`const {{ Server, I18n }} = ctx.services`).{note}"), None, None);
+    o.line(&format!("interface {services_type} {{"));
+    for s in c.services_for(half) {
+        jsdoc(o, 1, &s.doc, s.since.as_deref(), None);
+        o.line(&format!("    readonly {}: {};", s.name, s.type_name()));
+    }
+    o.line("}");
+    o.blank();
     let members: Vec<&Member> = c.context.members.iter().filter(|m| m.halves.is_empty() || m.halves.iter().any(|h| h == half)).collect();
     jsdoc(o, 0, &format!("{} The {half} half's: see `plugin.define{}`.", c.context.doc, if half == "app" { "App" } else { "Window" }), None, None);
     o.line(&format!("interface {name} {{"));
     for m in members {
         member(o, m, m.name == "CreateSignal")?;
     }
-    let missing: Vec<&str> = c.services.iter().filter(|s| !s.halves.iter().any(|h| h == half)).map(|s| s.name.as_str()).collect();
-    let note = if missing.is_empty() { String::new() } else { format!(" The {other} half alone has: {}.", missing.join(", ")) };
+    jsdoc(o, 1, &format!("Lazy host services map: destructure services (`const {{ Server, I18n }} = ctx.services`) without eagerly initializing unused ones.{note}"), None, None);
+    o.line(&format!("    readonly services: {services_type};"));
     for s in c.services_for(half) {
         jsdoc(o, 1, &format!("Returns a host service by name; each overload narrows the type.{note}"), s.since.as_deref(), None);
         o.line(&format!("    GetService(name: \"{}\"): {};", s.name, s.type_name()));
@@ -330,10 +356,7 @@ pub fn tsconfig() -> String {
     "noEmit": true,
     "strict": false,
     "lib": ["ES2022"],
-    "types": [],
-    "paths": {
-      "@opencode/*": ["./types/*"]
-    }
+    "types": []
   },
   "include": [
     "opencode.d.ts",

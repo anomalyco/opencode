@@ -100,6 +100,8 @@ return (function(ui, dispatch, wrapRow, state) {
     onPress: true,
     onMiddlePress: true,
     onHover: true,
+    onDrag: true,
+    onLink: true,
     onChange: true,
     onSubmit: true,
     onScroll: true,
