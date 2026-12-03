@@ -370,6 +370,18 @@ export function Prompt(props: PromptProps) {
     extmarkToPart: new Map(),
     interrupt: 0,
   })
+  // A single escape arms the interrupt for five seconds. The arm belongs to the run it was
+  // pressed in, so leaving that run clears it and the next run starts unarmed.
+  createEffect(
+    on(
+      status,
+      (value) => {
+        if (value !== "running") setStore("interrupt", 0)
+      },
+      { defer: true },
+    ),
+  )
+
   const history = usePromptHistory(() => ({ ...unwrap(store.prompt), mode: store.mode }))
   let disposed = false
   let pasteQueue = Promise.resolve()
@@ -742,6 +754,7 @@ export function Prompt(props: PromptProps) {
     forgetRestoredSessionPrompt(stashSessionID)
     history.reset()
     input.extmarks.clear()
+    setStore("interrupt", 0)
     setStore("prompt", emptyPrompt())
     setStore("extmarkToPart", new Map())
     input.clear()
