@@ -672,6 +672,33 @@ async fn late_snapshots_preserve_live_activity() {
 }
 
 #[tokio::test(flavor = "local")]
+async fn terminal_or_new_step_clears_a_completed_assistants_retry() {
+    for terminal in ["session.execution.interrupted", "session.step.started"] {
+        let data = data(handler(|_: Req| async { ok(json!({ "data": [] })) }), Options::default());
+        let step = |msg| {
+            json!({ "sessionID": SESSION, "assistantMessageID": msg, "started": 1,
+            "agent": "build", "model": {"providerID": "p", "id": "m"} })
+        };
+        let error = json!({ "type": "provider.transport", "message": "Disconnected" });
+        let failed = json!({ "sessionID": SESSION, "assistantMessageID": "msg_a", "error": error });
+        let mut retry = failed.clone();
+        retry["attempt"] = 2.into();
+        retry["at"] = 2000.into();
+        emit(&data, durable("session.step.started", "evt_1", 1, step("msg_a")));
+        emit(&data, durable("session.step.failed", "evt_2", 2, failed));
+        emit(&data, durable("session.retry.scheduled", "evt_3", 3, retry));
+        assert_eq!(message(&data, SESSION, "msg_a")["retry"]["attempt"], 2);
+        let payload = if terminal == "session.step.started" {
+            step("msg_b")
+        } else {
+            json!({"sessionID": SESSION,"reason":"user"})
+        };
+        emit(&data, durable(terminal, "evt_4", 4, payload));
+        assert!(message(&data, SESSION, "msg_a")["retry"].is_null(), "{terminal}");
+    }
+}
+
+#[tokio::test(flavor = "local")]
 async fn adds_running_sessions_created_while_disconnected_to_their_family() {
     let mut root = session(0);
     root["id"] = "ses_root".into();

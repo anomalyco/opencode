@@ -714,11 +714,11 @@ impl State {
             return;
         }
         if let Some(current) = transcript.active_assistant() {
-            current.retry = None;
             current.time.completed = Some(event.created);
             let id = current.id.clone();
             self.message_changed(session, &id);
         }
+        self.clear_retry(session);
         let assistant = SessionMessageAssistant {
             id: data.assistant_message_id.clone(),
             r#type: tag::Assistant,
@@ -958,9 +958,14 @@ impl State {
         });
     }
 
-    /// Clears the retry notice of the active assistant message.
+    /// A failed stream can retry after its assistant message has already completed.
     pub(crate) fn clear_retry(&mut self, session: &SessionID) {
-        let Some(current) = self.transcript_mut(session).active_assistant() else { return };
+        let Some(current) = self.transcript_mut(session).items.iter_mut().rev().find_map(|message| match message {
+            SessionMessageInfo::Assistant(assistant) => Some(assistant),
+            _ => None,
+        }) else {
+            return;
+        };
         if current.retry.take().is_some() {
             let id = current.id.clone();
             self.message_changed(session, &id);
