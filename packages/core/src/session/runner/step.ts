@@ -45,6 +45,8 @@ interface Input {
   readonly isLocationClosed: () => boolean
   /** Why the execution is being interrupted, once it is: `"user"` when someone stopped it. */
   readonly interruption?: () => "user" | "shutdown" | undefined
+  /** Records that the step is about to stop the execution itself, so it settles as that stop rather than teardown. */
+  readonly stopReason?: (reason: "user") => Effect.Effect<void>
   /** Whether this server is handing its process daemon over to the next one (see `PersistentPty.handoffPrepared`). */
   readonly handoffPrepared?: () => boolean
   readonly sessionID: SessionSchema.ID
@@ -336,6 +338,8 @@ export const make = Effect.gen(function* () {
         if (Exit.isFailure(stream)) return yield* Effect.failCause(stream.cause)
         if (tools.declines.length > 0) {
           if (input.isLocationClosed()) return Outcome.Completed({ needsContinuation: true })
+          // A decline is the user stopping the turn, not a shutdown: it must release the claim, not resume on restart.
+          if (input.stopReason) yield* input.stopReason("user")
           return yield* Effect.interrupt
         }
         if (tools.interrupted && tools.failure) return yield* Effect.failCause(tools.failure)
