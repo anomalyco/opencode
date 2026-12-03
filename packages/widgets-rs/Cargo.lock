@@ -1425,9 +1425,9 @@ dependencies = [
 
 [[package]]
 name = "pin-project-lite"
-version = "0.2.18"
+version = "0.2.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c938015719552d665fd0553b90d96cd7ff58e83e4c061ca99e6bb78865a72752"
+checksum = "f120c8d5021b34abd2f2ffd7ee96687cbcd6c54a3e68d86b6169f4a5cd480ffe"
 
 [[package]]
 name = "plain"
@@ -1484,9 +1484,9 @@ checksum = "3d595e54a326bc53c1c197b32d295e14b169e3cfeaa8dc82b529f947fba6bcf5"
 
 [[package]]
 name = "psychoscript"
-version = "0.1.3"
+version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "adb662245d78ec40ac70e21589e0d6c593474d42f5683a97a0578448c7421195"
+checksum = "438ead6a81641761669e43aff4db3fd71c2454c4a718ab35bff61ed30579cb34"
 dependencies = [
  "fixed_decimal",
  "icu_calendar",
@@ -1531,9 +1531,9 @@ dependencies = [
 
 [[package]]
 name = "psychoscript-mobile"
-version = "0.2.0"
+version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "aa733d134824dfd39267b502efa21fdff76ede4012bde65d73c0a8c0e4a5d0ac"
+checksum = "a92c1d1f9b4f28562bfa00f59ac30a1e19e4076f857b6f30b5622f8bcf819d76"
 dependencies = [
  "libc",
  "psychoscript",

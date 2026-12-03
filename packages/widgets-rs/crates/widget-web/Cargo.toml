@@ -17,7 +17,7 @@ default = ["language"]
 language = ["dep:psychoscript", "dep:serde", "dep:url", "dep:web-time", "dep:ryu-js"]
 
 [dependencies]
-psychoscript = { version = "0.1", optional = true }
+psychoscript = { version = "0.2", optional = true }
 serde = { version = "1", optional = true }
 serde_json = { version = "1", features = ["preserve_order"] }
 url = { version = "2.5", optional = true }

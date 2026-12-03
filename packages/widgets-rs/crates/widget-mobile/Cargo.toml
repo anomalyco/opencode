@@ -34,7 +34,7 @@ path = "src/bin/uniffi-bindgen-swift.rs"
 required-features = ["cli"]
 
 [dependencies]
-psychoscript = "0.1"
+psychoscript = "0.2"
 psychoscript-gpu.workspace = true
 psychoscript-mobile.workspace = true
 uniffi = "0.32"

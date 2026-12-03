@@ -8,7 +8,7 @@ publish = false
 description = "OpenCode widgets' binary wire format (the host's encoder from PsychoScript values, and a bounds-checked decoder) and the wgsl shorthand every native host draws"
 
 [dependencies]
-psychoscript = "0.1"
+psychoscript = "0.2"
 # GPU batches (`Arg`, `Batch`) and their replay, for the `wgsl` shorthand.
 psychoscript-gpu.workspace = true
 serde = { version = "1", features = ["derive"] }
