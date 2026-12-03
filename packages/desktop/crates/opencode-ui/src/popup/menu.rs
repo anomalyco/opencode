@@ -1,7 +1,7 @@
 //! Pure, host-independent menu data types ([`Menu`], [`Item`]) and native [`PopupMenu`]
 //! conversion.
 
-use rune::{Align, Icon, PopupItem, PopupMenu, Side, TextStyle};
+use rune::{Align, Icon, PopupEntry, PopupItem, PopupMenu, Side, TextStyle};
 use crate::popover::{self, MENU};
 
 use super::{GROUP, MAX_H, MIN_W, SELECT_MAX_H, SELECT_MIN_W};
@@ -503,6 +503,15 @@ impl Menu {
         }
     }
 
+    /// Converts a Rune [`PopupMenu`] (such as a text-field or selection context menu delivered via
+    /// `App::on_popup_menu`) into a drawn [`Menu`], preserving item enablement, checks, localized
+    /// shortcut labels, separators, and nested submenus.
+    pub fn from_popup_menu(label: impl Into<String>, popup: &PopupMenu) -> Menu {
+        let mut menu = convert_popup_entries(Menu::new(label), popup.entries(), "");
+        menu.selected = popup.selected_id().map(str::to_owned);
+        menu
+    }
+
     pub(super) fn item_at(&self, n: usize) -> Option<&Item> {
         match self.entries.get(n)? {
             Entry::Item(i) => Some(i),
@@ -568,4 +577,29 @@ pub(super) fn hug_width(menu: &Menu) -> f32 {
     // `w-max` with no border (`menu.css:6-18`: the ring is the box shadow, outside the box). A label
     // as wide as its text fits: text fades only past half a point over.
     rows.fold(0.0, f32::max) + menu.item_inset.unwrap_or(MENU.pad_l) + menu.item_end.unwrap_or(MENU.pad_r) + 2.0 * MENU.inset
+}
+
+fn convert_popup_entries(mut menu: Menu, entries: &[PopupEntry], prefix: &str) -> Menu {
+    for (idx, entry) in entries.iter().enumerate() {
+        match entry {
+            PopupEntry::Item(item) => {
+                let mut row = Item::new(item.id(), item.title()).enabled(item.is_enabled()).checked(item.is_checked());
+                if let Some(shortcut) = item.key_equivalent_shortcut() {
+                    let raw = shortcut.to_string();
+                    let label = raw.parse::<rune::Chord>().ok().map(crate::keymap::base::label).unwrap_or(raw);
+                    row = row.shortcut(label);
+                }
+                menu = menu.item(row);
+            }
+            PopupEntry::Separator => menu = menu.separator(),
+            PopupEntry::Submenu { title, menu: sub, enabled } => {
+                let sub_id = format!("{prefix}sub-{idx}");
+                let sub_prefix = format!("{sub_id}-");
+                let converted = convert_popup_entries(Menu::new(title.clone()), sub.entries(), &sub_prefix);
+                menu = menu.submenu_enabled(sub_id, title.clone(), *enabled, converted);
+            }
+            _ => {}
+        }
+    }
+    menu
 }

@@ -11,6 +11,78 @@ use crate::App;
 
 pub type Popup = opencode_ui::popup::Popup<App>;
 
+/// Monotonic token distinguishing the currently open Rune fallback pop-up menu
+/// (`App::on_popup_menu`) from an earlier one closed while opening a replacement, so a stale
+/// dismissal callback never cancels a freshly opened menu.
+pub(crate) static FALLBACK_SEQ: opencode_kernel::Slot<u64> = opencode_kernel::Slot::new();
+
+/// Renders Rune's built-in pop-up and context menus (text-field Cut/Copy/Paste/Select All and
+/// spellcheck menus, selectable-text Copy menus, default link/image menus) in-window on platforms
+/// without native OS pop-up menus (Linux).
+pub(crate) fn on_rune_popup_menu(s: &mut App, req: rune::PopupMenuRequest, tx: &mut rune::Tx) {
+    if req.menu().entries().is_empty() {
+        tx.resolve_popup_menu(None);
+        return;
+    }
+    let enriched = with_default_edit_shortcuts(req.menu());
+    let mut menu = Menu::from_popup_menu(rune::labels::label(rune::Label::ContextMenu), &enriched);
+    if req.min_width() > 0.0 {
+        menu = menu.min_width(req.min_width());
+    }
+    let anchor = match req.anchor() {
+        PopupAnchor::Key(key) => PopupAnchor::Key(key.clone()),
+        PopupAnchor::Point(..) => PopupAnchor::Point(req.point().x, req.point().y),
+    };
+    let seq = s.kernel.slots.untracked(&FALLBACK_SEQ).wrapping_add(1).max(1);
+    *s.kernel.slots.get_mut(&FALLBACK_SEQ) = seq;
+    tx.instant();
+    open_drawn(s, menu, anchor, tx, move |s: &mut App, picked: Option<&str>, tx: &mut rune::Tx| {
+        if *s.kernel.slots.untracked(&FALLBACK_SEQ) == seq {
+            *s.kernel.slots.get_mut(&FALLBACK_SEQ) = 0;
+            tx.resolve_popup_menu(picked);
+        }
+    });
+}
+
+/// Fills in standard platform shortcut labels on Rune's built-in edit items (`cut`, `copy`,
+/// `paste`, `select-all`, `undo`, `redo`) when a field menu did not attach its own.
+fn with_default_edit_shortcuts(popup: &PopupMenu) -> PopupMenu {
+    let mut out = PopupMenu::new();
+    for entry in popup.entries() {
+        match entry {
+            rune::PopupEntry::Item(item) => {
+                let item = if item.key_equivalent_shortcut().is_none() {
+                    let spec = match item.id() {
+                        "undo" => Some("mod+z"),
+                        "redo" => Some(if cfg!(target_os = "windows") { "ctrl+y" } else { "mod+shift+z" }),
+                        "cut" => Some("mod+x"),
+                        "copy" => Some("mod+c"),
+                        "paste" => Some("mod+v"),
+                        "select-all" => Some("mod+a"),
+                        _ => None,
+                    };
+                    match spec.and_then(|s| s.parse::<rune::Shortcut>().ok()) {
+                        Some(keys) => item.clone().key_equivalent(keys),
+                        None => item.clone(),
+                    }
+                } else {
+                    item.clone()
+                };
+                out = out.item(item);
+            }
+            rune::PopupEntry::Separator => out = out.separator(),
+            rune::PopupEntry::Submenu { title, menu, enabled } => {
+                out = out.submenu_enabled(title.clone(), with_default_edit_shortcuts(menu), *enabled);
+            }
+            _ => {}
+        }
+    }
+    if let Some(id) = popup.selected_id() {
+        out = out.selected(id);
+    }
+    out
+}
+
 #[allow(unused_imports)]
 pub use opencode_ui::popup::{
     Align, Item, Menu, MenuButton, NATIVE, PRESS_ON_DOWN, PopupAnchor, PopupItem, PopupMenu, Side,

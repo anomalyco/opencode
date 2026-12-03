@@ -278,7 +278,8 @@ pub fn build() -> Kernel<App> {
         .register_slot(&crate::servers::health::HEALTH_WAKE)
         .register_slot(&crate::plugin_host::native::embeds::EMBEDS)
         .register_slot(&crate::plugin_host::aux_windows::AUX_MANAGER)
-        .register_slot(&crate::plugin_host::aux_windows::AUX_HOST);
+        .register_slot(&crate::plugin_host::aux_windows::AUX_HOST)
+        .register_slot(&crate::popup::FALLBACK_SEQ);
     #[cfg(feature = "stories")]
     b.register_slot(&crate::stories::prototypes::status_activity::LAB);
     let kernel = b.build();

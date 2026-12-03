@@ -236,6 +236,9 @@ pub(crate) fn rune_app(spec: AppSpec<App>) -> rune::App<App> {
             .resize_sync(rune::ResizeSync::On)
             .playground(stories::playground())
             .on_ime(|s, ime, _| s.panels_ime(ime))
+            // On platforms without native pop-up menus (Linux), render Rune's text-field,
+            // selection, link, and pop-up menus with the app's themed drawn popup menu.
+            .on_popup_menu(popup::on_rune_popup_menu)
             .on_open_url(deep_links::open)
             // The page's server's copy of the session data moves into the window whose turn it is.
             .turn_scope(servers::runtime::enter, servers::runtime::leave)
