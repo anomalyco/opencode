@@ -373,6 +373,14 @@
   color: var(--v2-text-text-faint);
 }
 
+.settings-about-links {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+}
+
 .settings-about-legal {
   width: 109.2px;
   height: 19.2px;
