@@ -2074,6 +2074,37 @@ test("projects background user shell metadata from durable shell data", () => {
   }
 })
 
+test("marks a live user shell that runs in the sandbox", () => {
+  const setup = activityFixture(() => Response.json({ data: {} }))
+  try {
+    setup.emit({
+      id: "evt_sandbox_shell",
+      created: 1,
+      type: "session.shell.started",
+      durable: { aggregateID: "ses_sandbox", seq: 1, version: 1 },
+      data: {
+        sessionID: "ses_sandbox",
+        shell: {
+          id: "sh_sandbox",
+          status: "running",
+          command: "uname -sr",
+          cwd: "/project",
+          shell: "/bin/sh",
+          file: "/project/shell.out",
+          metadata: { sessionID: "ses_sandbox" },
+          sandbox: "mxc",
+          time: { started: 1 },
+        },
+      },
+    })
+    expect(setup.data.session.message.list("ses_sandbox")).toMatchObject([
+      { type: "shell", shellID: "sh_sandbox", sandbox: "mxc" },
+    ])
+  } finally {
+    setup.dispose()
+  }
+})
+
 function modelInfo(name: string): ModelInfo {
   return {
     id: "chat",

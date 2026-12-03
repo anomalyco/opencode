@@ -378,6 +378,8 @@ import type {
   ConfigShellsOutput,
   ExperimentalConfigUpdateInput,
   ExperimentalConfigUpdateOutput,
+  ExperimentalSandboxGetInput,
+  ExperimentalSandboxGetOutput,
 } from "./types.js"
 import { ClientError } from "./client-error.js"
 
@@ -2197,10 +2199,25 @@ export function make(options: ClientOptions) {
             {
               method: "PATCH",
               path: `/api/experimental/config`,
-              body: { shell: input?.["shell"], agents: input?.["agents"] },
+              query: { location: input?.["location"] },
+              body: { shell: input?.["shell"], agents: input?.["agents"], experimental: input?.["experimental"] },
               successStatus: 204,
               declaredStatuses: [400, 401, 404],
               empty: true,
+            },
+            requestOptions,
+          ),
+      },
+      sandbox: {
+        get: (input?: ExperimentalSandboxGetInput, requestOptions?: RequestOptions) =>
+          request<ExperimentalSandboxGetOutput>(
+            {
+              method: "GET",
+              path: `/api/experimental/sandbox`,
+              query: { location: input?.["location"] },
+              successStatus: 200,
+              declaredStatuses: [400, 401, 404],
+              empty: false,
             },
             requestOptions,
           ),

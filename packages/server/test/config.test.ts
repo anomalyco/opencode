@@ -99,6 +99,57 @@ it.live("updates the global shell without replacing unrelated JSONC", () =>
   }),
 )
 
+it.live("turns the global sandbox off and on without losing its settings", () =>
+  Effect.gen(function* () {
+    const tmp = yield* Effect.acquireDisposable(Effect.promise(() => tmpdir("opencode-config-sandbox-")))
+    const global = path.join(tmp.path, "global")
+    const config = path.join(global, "opencode.jsonc")
+    yield* Effect.promise(() => fs.mkdir(global, { recursive: true }))
+    yield* Effect.promise(() =>
+      fs.writeFile(
+        config,
+        `{
+  // keep this comment
+  "experimental": { "sandbox": { "backend": "mxc", "image": "example.com/image:1" } }
+}
+`,
+      ),
+    )
+    const server = yield* startServer(global)
+    const patch = (enabled: boolean) =>
+      Effect.promise(() => {
+        const url = new URL("/api/experimental/config", server.base)
+        url.searchParams.set("location[directory]", tmp.path)
+        return fetch(url, {
+          method: "PATCH",
+          headers: { ...server.headers, "content-type": "application/json" },
+          body: JSON.stringify({ experimental: { sandbox: { enabled } } }),
+        })
+      })
+    // The patched location reloads before the response, so its status reflects the change at once.
+    const status = Effect.promise(async () => {
+      const url = new URL("/api/experimental/sandbox", server.base)
+      url.searchParams.set("location[directory]", tmp.path)
+      const response = await fetch(url, { headers: server.headers })
+      return { status: response.status, body: await response.json() }
+    })
+
+    expect((yield* patch(false)).status).toBe(204)
+    const disabled = yield* Effect.promise(() => fs.readFile(config, "utf8"))
+    expect(disabled).toContain("// keep this comment")
+    expect(disabled).toContain('"image": "example.com/image:1"')
+    expect(disabled).toContain('"enabled": false')
+    expect(yield* status).toMatchObject({ status: 200, body: { data: { enabled: false, source: config } } })
+
+    expect((yield* patch(true)).status).toBe(204)
+    expect(yield* Effect.promise(() => fs.readFile(config, "utf8"))).not.toContain('"enabled"')
+    expect(yield* status).toMatchObject({
+      status: 200,
+      body: { data: { enabled: true, source: config, policy: { backend: "mxc", image: "example.com/image:1" } } },
+    })
+  }),
+)
+
 it.live("updates and clears the global title agent model without replacing unrelated JSONC", () =>
   Effect.gen(function* () {
     const tmp = yield* Effect.acquireDisposable(Effect.promise(() => tmpdir("opencode-config-title-model-")))

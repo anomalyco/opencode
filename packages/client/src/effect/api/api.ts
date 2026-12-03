@@ -48,6 +48,7 @@ import type { Vcs } from "@opencode/schema/vcs"
 import type { WebSearch } from "@opencode/schema/websearch"
 import type { UsageLimits } from "@opencode/schema/usage-limits"
 import type { Config } from "@opencode/schema/config"
+import type { Sandbox } from "@opencode/schema/sandbox"
 
 export type ServerInfoOutput = {
   readonly version: string
@@ -3174,8 +3175,10 @@ export interface ConfigApi<E = never> {
 }
 
 export type ExperimentalConfigUpdateInput = {
+  readonly location?: { readonly directory?: string | undefined } | undefined
   readonly shell?: string | null | undefined
   readonly agents?: { readonly title?: { readonly model?: string | null | undefined } | undefined } | undefined
+  readonly experimental?: { readonly sandbox?: { readonly enabled: boolean } | undefined } | undefined
 }
 export type ExperimentalConfigUpdateOutput = void
 export type ExperimentalConfigUpdateOperation<E = never> = (
@@ -3184,6 +3187,18 @@ export type ExperimentalConfigUpdateOperation<E = never> = (
 
 export interface ExperimentalConfigApi<E = never> {
   readonly update: ExperimentalConfigUpdateOperation<E>
+}
+
+export type ExperimentalSandboxGetInput = {
+  readonly location?: { readonly directory?: string | undefined } | undefined
+}
+export type ExperimentalSandboxGetOutput = { readonly location: Location.PublicRef; readonly data: Sandbox.Status }
+export type ExperimentalSandboxGetOperation<E = never> = (
+  input?: ExperimentalSandboxGetInput,
+) => Effect.Effect<ExperimentalSandboxGetOutput, E>
+
+export interface ExperimentalSandboxApi<E = never> {
+  readonly get: ExperimentalSandboxGetOperation<E>
 }
 
 /** @deprecated Use `ExperimentalSessionStatsInput`. Removed in the next minor. */
@@ -3434,6 +3449,7 @@ export interface AppApi<E = never> {
     readonly usage: ExperimentalUsageApi<E>
     readonly flag: ExperimentalFlagApi<E>
     readonly config: ExperimentalConfigApi<E>
+    readonly sandbox: ExperimentalSandboxApi<E>
   }
   readonly message: MessageApi<E>
   readonly model: ModelApi<E>

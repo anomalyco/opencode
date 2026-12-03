@@ -125,6 +125,15 @@ describe("Config.Entry", () => {
     expect(() => decode({ experimental: { sandbox: { backend: "mxc", containment: "aci" } } })).toThrow()
     expect(() => decode({ experimental: { sandbox: { backend: "mxc", ui: { clipboard: "some" } } } })).toThrow()
   })
+  test("patches the shell or the sandbox independently", () => {
+    const decode = Schema.decodeUnknownSync(Config.Patch)
+    const encode = Schema.encodeSync(Config.Patch)
+    expect(encode(decode({ experimental: { sandbox: { enabled: false } } }))).toEqual({
+      experimental: { sandbox: { enabled: false } },
+    })
+    expect(encode(decode({ shell: null }))).toEqual({ shell: null })
+    expect(() => decode({ experimental: { sandbox: {} } })).toThrow()
+  })
   test("round-trips canonical provider IDs without changing config keys", () => {
     const input = { providers: { "console-anthropic": { canonical: "anthropic" } } }
     const decoded = Schema.decodeUnknownSync(Config.Info)(input)

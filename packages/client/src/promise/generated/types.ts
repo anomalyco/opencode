@@ -444,6 +444,25 @@ export type ConfigModelReasoning =
 
 export type ConfigShellOption = { path: string; name: string; acceptable: boolean }
 
+export type SandboxMount = { host: string; guest?: string }
+
+export type SandboxNetwork = {
+  egress: {
+    default: "allow" | "deny"
+    allow: Array<{
+      to?: Array<{ cidr: string; except?: Array<string> }>
+      ports?: Array<{ port?: number; end_port?: number; protocol?: "tcp" | "udp" | "icmp" | "any" }>
+    }>
+    deny: Array<{
+      to?: Array<{ cidr: string; except?: Array<string> }>
+      ports?: Array<{ port?: number; end_port?: number; protocol?: "tcp" | "udp" | "icmp" | "any" }>
+    }>
+  }
+  ingress: { default: "allow" | "deny"; host_loopback: "allow" | "deny" }
+}
+
+export type SandboxUi = { disable: boolean; clipboard: "none" | "read" | "write" | "all"; injection: boolean }
+
 export type LocationPublicRef = { directory: AbsolutePath }
 
 export type FileSystemWrite = { path: AbsolutePath }
@@ -1172,6 +1191,21 @@ export type ConfigModelCapabilities = {
   output?: Array<string>
   temperature?: boolean
   reasoning?: ConfigModelReasoning
+}
+
+export type SandboxPolicy = {
+  backend: SandboxBackend
+  containment: "microvm" | "processcontainer"
+  image?: string
+  shell: string
+  mount: SandboxMount
+  readonly_paths: Array<string>
+  denied_paths: Array<string>
+  pass_env: Array<string>
+  environment: Array<string>
+  network: SandboxNetwork
+  ui?: SandboxUi
+  launcher?: string
 }
 
 export type SessionMessageLocationSwitched = {
@@ -2538,6 +2572,8 @@ export type PushDevice = {
   sessions: { [x: string]: PushBell }
   time: { created: number; updated: number }
 }
+
+export type SandboxStatus = { enabled: boolean; source?: AbsolutePath; policy?: SandboxPolicy; problems: Array<string> }
 
 export type SessionInboxMove = {
   id: SessionMessageID
@@ -5439,11 +5475,19 @@ export type ConfigGetOutput = Array<ConfigEntry>
 export type ConfigShellsOutput = Array<ConfigShellOption>
 
 export type ExperimentalConfigUpdateInput = {
+  readonly location?: { readonly directory?: string | undefined } | undefined
   readonly shell?: string | null | undefined
   readonly agents?: { readonly title?: { readonly model?: string | null } } | undefined
+  readonly experimental?: { readonly sandbox?: { readonly enabled: boolean } } | undefined
 }
 
 export type ExperimentalConfigUpdateOutput = void
+
+export type ExperimentalSandboxGetInput = {
+  readonly location?: { readonly directory?: string | undefined } | undefined
+}
+
+export type ExperimentalSandboxGetOutput = { location: LocationPublicRef; data: SandboxStatus }
 
 /** @deprecated Use `ExperimentalSessionStatsInput`. Removed in the next minor. */
 export type SessionStatsInput = ExperimentalSessionStatsInput

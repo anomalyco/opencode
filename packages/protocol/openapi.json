@@ -18349,7 +18349,33 @@
       "patch": {
         "tags": ["config"],
         "operationId": "experimental.config.update",
-        "parameters": [],
+        "parameters": [
+          {
+            "name": "location",
+            "in": "query",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "directory": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "description": "Absolute path of the directory."
+                }
+              },
+              "additionalProperties": false
+            },
+            "required": false,
+            "style": "deepObject",
+            "explode": true,
+            "description": "Location to run the request in, sent as location[directory]. Omit to use the server's default location."
+          }
+        ],
         "security": [],
         "responses": {
           "204": {
@@ -18386,7 +18412,7 @@
             }
           }
         },
-        "description": "Patch supported fields in the highest-precedence global configuration document.",
+        "description": "Patch supported fields in the highest-precedence global configuration document. The requested location reloads its configuration before the response; other locations follow their file watchers.",
         "summary": "Update global configuration",
         "requestBody": {
           "content": {
@@ -18398,6 +18424,94 @@
           },
           "required": true
         }
+      }
+    },
+    "/api/experimental/sandbox": {
+      "get": {
+        "tags": ["sandbox"],
+        "operationId": "experimental.sandbox.get",
+        "parameters": [
+          {
+            "name": "location",
+            "in": "query",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "directory": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "description": "Absolute path of the directory."
+                }
+              },
+              "additionalProperties": false
+            },
+            "required": false,
+            "style": "deepObject",
+            "explode": true,
+            "description": "Location to run the request in, sent as location[directory]. Omit to use the server's default location."
+          }
+        ],
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "location": {
+                      "$ref": "#/components/schemas/Location.PublicRef"
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/Sandbox.Status"
+                    }
+                  },
+                  "required": ["location", "data"],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "InvalidRequestError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InvalidRequestErrorEncoded"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "UnauthorizedError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnauthorizedErrorEncoded"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "LocationNotFoundError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LocationNotFoundErrorEncoded"
+                }
+              }
+            }
+          }
+        },
+        "description": "Experimental: may change without compatibility guarantees. Return whether shell commands at the location run in a sandbox, the config file that decides it, the effective policy, and the problems that fail sandboxed commands before launch.",
+        "summary": "Get sandbox status"
       }
     }
   },
@@ -20618,6 +20732,23 @@
                     ]
                   }
                 },
+                "additionalProperties": false
+              }
+            },
+            "additionalProperties": false
+          },
+          "experimental": {
+            "type": "object",
+            "properties": {
+              "sandbox": {
+                "type": "object",
+                "properties": {
+                  "enabled": {
+                    "type": "boolean",
+                    "description": "Turn the sandbox on or off while keeping its other settings in the global configuration"
+                  }
+                },
+                "required": ["enabled"],
                 "additionalProperties": false
               }
             },
@@ -26801,6 +26932,180 @@
       "Sandbox.Backend": {
         "type": "string",
         "enum": ["mxc"]
+      },
+      "Sandbox.Mount": {
+        "type": "object",
+        "properties": {
+          "host": {
+            "type": "string",
+            "description": "Absolute host directory shared read-write with the sandbox"
+          },
+          "guest": {
+            "type": "string"
+          }
+        },
+        "required": ["host"],
+        "additionalProperties": false,
+        "description": "Host directory shared read-write with the sandbox"
+      },
+      "Sandbox.Network": {
+        "type": "object",
+        "properties": {
+          "egress": {
+            "type": "object",
+            "properties": {
+              "default": {
+                "type": "string",
+                "enum": ["allow", "deny"]
+              },
+              "allow": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/Config.Sandbox.NetworkRuleEncoded"
+                }
+              },
+              "deny": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/Config.Sandbox.NetworkRuleEncoded"
+                }
+              }
+            },
+            "required": ["default", "allow", "deny"],
+            "additionalProperties": false
+          },
+          "ingress": {
+            "type": "object",
+            "properties": {
+              "default": {
+                "type": "string",
+                "enum": ["allow", "deny"]
+              },
+              "host_loopback": {
+                "type": "string",
+                "enum": ["allow", "deny"]
+              }
+            },
+            "required": ["default", "host_loopback"],
+            "additionalProperties": false
+          }
+        },
+        "required": ["egress", "ingress"],
+        "additionalProperties": false,
+        "description": "Effective network policy"
+      },
+      "Sandbox.Policy": {
+        "type": "object",
+        "properties": {
+          "backend": {
+            "$ref": "#/components/schemas/Sandbox.Backend"
+          },
+          "containment": {
+            "type": "string",
+            "enum": ["microvm", "processcontainer"]
+          },
+          "image": {
+            "type": "string"
+          },
+          "shell": {
+            "type": "string",
+            "description": "Shell that runs each command line: a guest shell for microvm containment, a host executable for processcontainer"
+          },
+          "mount": {
+            "$ref": "#/components/schemas/Sandbox.Mount"
+          },
+          "readonly_paths": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "denied_paths": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "pass_env": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Host environment variables passed through to the sandboxed command"
+          },
+          "environment": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Names of the environment variables the config sets in the sandbox; values are withheld"
+          },
+          "network": {
+            "$ref": "#/components/schemas/Sandbox.Network"
+          },
+          "ui": {
+            "$ref": "#/components/schemas/Sandbox.Ui"
+          },
+          "launcher": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "backend",
+          "containment",
+          "shell",
+          "mount",
+          "readonly_paths",
+          "denied_paths",
+          "pass_env",
+          "environment",
+          "network"
+        ],
+        "additionalProperties": false
+      },
+      "Sandbox.Status": {
+        "type": "object",
+        "properties": {
+          "enabled": {
+            "type": "boolean",
+            "description": "Whether shell commands at the location run in the sandbox"
+          },
+          "source": {
+            "$ref": "#/components/schemas/AbsolutePath"
+          },
+          "policy": {
+            "$ref": "#/components/schemas/Sandbox.Policy"
+          },
+          "problems": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Problems that fail sandboxed commands before launch. Commands never fall back to the host."
+          }
+        },
+        "required": ["enabled", "problems"],
+        "additionalProperties": false
+      },
+      "Sandbox.Ui": {
+        "type": "object",
+        "properties": {
+          "disable": {
+            "type": "boolean",
+            "description": "Whether the sandboxed process is denied all window (win32k) access"
+          },
+          "clipboard": {
+            "type": "string",
+            "enum": ["none", "read", "write", "all"],
+            "description": "Clipboard access the sandboxed process keeps"
+          },
+          "injection": {
+            "type": "boolean",
+            "description": "Whether the sandboxed process may inject synthetic input"
+          }
+        },
+        "required": ["disable", "clipboard", "injection"],
+        "additionalProperties": false
       },
       "ServerInfo": {
         "type": "object",
@@ -35500,6 +35805,10 @@
     {
       "name": "config",
       "description": "Location-scoped configuration routes."
+    },
+    {
+      "name": "sandbox",
+      "description": "Experimental sandbox routes."
     }
   ]
 }

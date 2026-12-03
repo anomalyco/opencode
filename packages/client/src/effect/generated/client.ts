@@ -374,6 +374,8 @@ import type {
   ConfigShellsOutput,
   ExperimentalConfigUpdateInput,
   ExperimentalConfigUpdateOutput,
+  ExperimentalSandboxGetInput,
+  ExperimentalSandboxGetOutput,
 } from "../api/api.js"
 import { ClientError } from "./client-error.js"
 
@@ -2314,13 +2316,23 @@ const adaptGroupConfig = (raw: RawClient["server.config"]) => ({
 
 const EndpointExperimentalConfigUpdate = (raw: RawClient["server.config"]) => (input?: ExperimentalConfigUpdateInput) =>
   preserveEffect<ExperimentalConfigUpdateOutput>()(
-    raw["config.update"]({ payload: { shell: input?.["shell"], agents: input?.["agents"] } }).pipe(
-      Effect.mapError(mapClientError),
-    ),
+    raw["config.update"]({
+      query: { location: input?.["location"] },
+      payload: { shell: input?.["shell"], agents: input?.["agents"], experimental: input?.["experimental"] },
+    }).pipe(Effect.mapError(mapClientError)),
   )
 
 const adaptGroupExperimentalConfig = (raw: RawClient["server.config"]) => ({
   update: EndpointExperimentalConfigUpdate(raw),
+})
+
+const EndpointExperimentalSandboxGet = (raw: RawClient["server.sandbox"]) => (input?: ExperimentalSandboxGetInput) =>
+  preserveEffect<ExperimentalSandboxGetOutput>()(
+    raw["sandbox.get"]({ query: { location: input?.["location"] } }).pipe(Effect.mapError(mapClientError)),
+  )
+
+const adaptGroupExperimentalSandbox = (raw: RawClient["server.sandbox"]) => ({
+  get: EndpointExperimentalSandboxGet(raw),
 })
 
 const adaptClient = (raw: RawClient) => {
@@ -2342,6 +2354,7 @@ const adaptClient = (raw: RawClient) => {
       usage: adaptGroupExperimentalUsage(raw["server.usage"]),
       flag: adaptGroupExperimentalFlag(raw["server.flag"]),
       config: adaptGroupExperimentalConfig(raw["server.config"]),
+      sandbox: adaptGroupExperimentalSandbox(raw["server.sandbox"]),
     },
     message: adaptGroupMessage(raw["server.message"]),
     model: adaptGroupModel(raw["server.model"]),

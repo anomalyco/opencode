@@ -714,7 +714,8 @@ exits, so only writes to the shared `mount` directory persist. The sandbox runs 
 ```
 
 - `backend` - Sandbox backend. Only `"mxc"` is supported.
-- `enabled` - Set to `false` to keep these settings but run shell commands on the host.
+- `enabled` - Set to `false` to keep these settings but run shell commands on the host. The TUI's
+  [`/sandbox`](/cli/tui#sandbox) command sets it in your global config.
 - `containment` - `"microvm"` or `"processcontainer"`. Defaults to `"microvm"`.
 - `image` - `microvm` only. The image the microVM runs, including its registry host, for example
   `docker.io/library/alpine:3` rather than `alpine:3`. Defaults to `public.ecr.aws/docker/library/alpine:3`. MXC pulls
@@ -758,6 +759,8 @@ OpenCode runs commands with the `wxc-exec` executor from the
 Install both when you use OpenCode as a library; a development checkout already has them. A compiled OpenCode cannot
 load them, so extract `mxc-release-binaries.zip` from an [MXC release](https://github.com/microsoft/mxc/releases) and
 set `MXC_BIN_DIR` to the extracted directory.
+
+In the TUI, [`/sandbox`](/cli/tui#sandbox) shows whether the sandbox is on and its policy, and turns it on or off.
 
 ### Deprecated policies
 
