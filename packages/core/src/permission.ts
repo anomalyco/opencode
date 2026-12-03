@@ -3,7 +3,7 @@ export * as Permission from "./permission.js"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
 import { isRecord } from "@opencode/util/record"
 import path from "node:path"
-import { Context, Deferred, Effect, Layer, Option, Schema, Scope } from "effect"
+import { Context, Deferred, Effect, Layer, Option, Schema, Scope, Stream } from "effect"
 import { Permission } from "@opencode/schema/permission"
 import type { Tool } from "@opencode/schema/tool"
 import { Bus } from "./bus.js"
@@ -14,6 +14,8 @@ import { Machines } from "./machine/machines.js"
 import { ManagedPolicy } from "./managed-policy.js"
 import { Agent } from "./agent.js"
 import { SessionErrors } from "./session/error.js"
+import { SessionEvent } from "./session/event.js"
+import { InteractionSettlement } from "./session/interaction-settlement.js"
 import { SessionSchema } from "./session/schema.js"
 import { SessionStore } from "./session/store.js"
 import { PermissionPolicy } from "./permission/policy.js"
@@ -462,6 +464,14 @@ const layer = Layer.effect(
     const forSession = Effect.fn("Permission.forSession")(function* (sessionID: SessionSchema.ID) {
       return Array.from(pending.values(), (item) => item.request).filter((request) => request.sessionID === sessionID)
     })
+
+    // Standalone asks have no awaiting fiber, so a Session delete must reject them at the owner.
+    yield* bus.subscribe(SessionEvent.Deleted).pipe(
+      Stream.runForEach((event) =>
+        InteractionSettlement.settle({ sessionID: event.data.sessionID, permission: { forSession, reply } }),
+      ),
+      Effect.forkScoped({ startImmediately: true }),
+    )
 
     return Service.of({ ask, assert, assertNotDenied, allows, reply, get, forSession, list, nested, close })
   }),
