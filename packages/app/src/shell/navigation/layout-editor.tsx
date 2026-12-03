@@ -50,6 +50,9 @@ const SAMPLES = [
   pinned?: boolean
 }[]
 
+/** A session timeline in outline beside the preview rows: a prompt, the reply's lines and a tool call. */
+const TIMELINE = ["user", "92%", "84%", "60%", "tool", "88%", "72%", "user", "90%", "48%"]
+
 const SECTION: Section = {
   id: "preview",
   kind: "main",
@@ -187,9 +190,34 @@ export function NavigationLayoutDialog(props: { layout: RowLayout; onSave: (layo
             role="group"
             aria-label={language.t("navigation.layout.preview")}
             inert
-            class="flex w-[280px] flex-col self-center border-x border-v2-border-border-muted bg-v2-background-bg-deep px-[3px] py-4 [mask-image:linear-gradient(to_bottom,transparent,black_24px,black_calc(100%-24px),transparent)]"
+            class="flex border-x border-v2-border-border-muted bg-v2-background-bg-deep [mask-image:linear-gradient(to_bottom,transparent,black_24px,black_calc(100%-24px),transparent)]"
           >
-            <For each={rows}>{(row) => <NavigationSessionRow ctx={ctx()} row={row} section={SECTION} />}</For>
+            <div class="flex w-[280px] shrink-0 flex-col px-[3px] py-4">
+              <For each={rows}>{(row) => <NavigationSessionRow ctx={ctx()} row={row} section={SECTION} />}</For>
+            </div>
+            <div
+              aria-hidden="true"
+              class="flex min-w-0 flex-1 flex-col gap-3 border-s border-v2-border-border-muted bg-v2-background-bg-base px-5 py-6"
+            >
+              <For each={TIMELINE}>
+                {(block) => (
+                  <Show
+                    when={block !== "tool" && block !== "user" ? block : undefined}
+                    fallback={
+                      block === "user" ? (
+                        <span class="h-7 w-2/5 self-end rounded-[8px] bg-v2-background-bg-layer-02" />
+                      ) : (
+                        <span class="h-8 w-full rounded-[6px] border border-v2-border-border-muted" />
+                      )
+                    }
+                  >
+                    {(width) => (
+                      <span class="h-2 rounded-full bg-v2-background-bg-layer-02" style={{ width: width() }} />
+                    )}
+                  </Show>
+                )}
+              </For>
+            </div>
           </div>
 
           <DragDropProvider
