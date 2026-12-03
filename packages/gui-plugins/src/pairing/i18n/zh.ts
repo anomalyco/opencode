@@ -24,4 +24,10 @@ export default {
   error: "无法更新配对信息。请重试。",
   expires: "{{time}} 后过期",
   refresh: "刷新配对码",
+  edit: "编辑",
+  "address.label": "配对地址",
+  "address.placeholder": "https://computer.example.com",
+  "address.invalid": "请输入不含用户名、密码、查询参数或片段的 HTTPS 地址。",
+  "address.save": "保存",
+  "address.use": "使用地址",
 }
