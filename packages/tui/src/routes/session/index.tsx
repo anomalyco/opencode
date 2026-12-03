@@ -801,7 +801,7 @@ export function Session(props: {
     runPendingAction(inboxID, async () => {
       const restored = await restorePrompt(message)
       if (!(await requestPending("cancel", inboxID, failureLabel))) return
-      return { composer: appendToSessionPrompt(sessionID, restored, renderer.widthMethod) }
+      return { composer: appendToSessionPrompt(sessionID, restored, renderer.widthMethod, { redoable: false }) }
     })
   const openQueuedPrompts = () =>
     dialog.replace(() => (

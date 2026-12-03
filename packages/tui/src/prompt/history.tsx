@@ -70,8 +70,8 @@ export function appendPrompt(prompt: PromptInfo, following: PromptInfo, widthMet
 }
 
 /**
- * Removes a prompt an undo or revert appended, leaving anything typed after it. `at` is where
- * {@link appendPrompt} put it; when the text before it changed, its first later match is used.
+ * Removes a prompt an undo or revert appended, leaving anything typed after it. It only removes the
+ * text when it is still where {@link appendPrompt} put it, so edited prompts are left alone.
  * Chips and pasted text inside the removed range go with it, and later ranges shift left.
  */
 export function removePrompt(
@@ -80,15 +80,10 @@ export function removePrompt(
   at: number,
   widthMethod: WidthMethod,
 ): PromptInfo {
-  if (!removed.text) return prompt
-  const index =
-    prompt.text.slice(at, at + removed.text.length) === removed.text
-      ? at
-      : prompt.text.indexOf(removed.text, Math.max(0, at - 2))
-  if (index < 0) return prompt
-  const end = index + removed.text.length
-  const separator = index === at && at >= 2 && prompt.text.slice(at - 2, at) === "\n\n"
-  const start = separator ? at - 2 : index
+  if (!removed.text || prompt.text.slice(at, at + removed.text.length) !== removed.text) return prompt
+  const end = at + removed.text.length
+  const separator = at >= 2 && prompt.text.slice(at - 2, at) === "\n\n"
+  const start = separator ? at - 2 : at
   const prefix = prompt.text.slice(0, start)
   const suffix = prompt.text.slice(end)
   const joiner = prefix && suffix && !prefix.endsWith("\n") && !suffix.startsWith("\n") ? "\n\n" : ""

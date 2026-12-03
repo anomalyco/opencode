@@ -54,4 +54,22 @@ describe("prompt draft stash", () => {
     clearRestoredSessionPrompt("ses_redo", "wcwidth")
     expect(takeDraft("ses_redo")?.prompt.text).toBe("notes\n\nbravo")
   })
+
+  test("a stale redo record leaves later text alone", () => {
+    saveDraft("ses_stale", draft(""))
+    appendToSessionPrompt("ses_stale", { ...emptyPrompt(), text: "fix tests" }, "wcwidth")
+    takeDraft("ses_stale")
+
+    saveDraft("ses_stale", draft("please fix tests again"))
+    appendToSessionPrompt("ses_stale", { ...emptyPrompt(), text: "other" }, "wcwidth")
+    clearRestoredSessionPrompt("ses_stale", "wcwidth")
+    expect(takeDraft("ses_stale")?.prompt.text).toBe("please fix tests again")
+  })
+
+  test("a restore that cannot be redone leaves no record", () => {
+    saveDraft("ses_no_redo", draft(""))
+    appendToSessionPrompt("ses_no_redo", { ...emptyPrompt(), text: "alpha" }, "wcwidth", { redoable: false })
+    clearRestoredSessionPrompt("ses_no_redo", "wcwidth")
+    expect(takeDraft("ses_no_redo")?.prompt.text).toBe("alpha")
+  })
 })
