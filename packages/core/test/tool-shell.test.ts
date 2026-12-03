@@ -2492,6 +2492,24 @@ describe("ShellTool", () => {
     }),
   )
 
+  // Without full_codemode a call never waits across a restart, so its command is not kept past the exited cap.
+  fakeDaemonIt.live("does not retain a shell the shell tool starts without full_codemode", () =>
+    withTempDir((tmp) => {
+      reset()
+      return withSession(tmp.path, (registry) =>
+        Effect.gen(function* () {
+          const jobs = yield* Job.Service
+          const settled = yield* executeTool(registry, call({ command: "work", background: true }, "call-unretained"))
+          const info = yield* Shell.Service.use((shell) => shell.get(ID.make(String(settled.metadata?.shellID))))
+          const found = fake?.processes.find((item) => item.pipe?.output_path === info.file)
+          expect(found?.pipe?.metadata).toMatchObject({ id: info.id })
+          expect(found?.pipe?.metadata).not.toHaveProperty("retain")
+          yield* jobs.cancel(info.id)
+        }),
+      )
+    }),
+  )
+
   fakeDaemonIt.live("keeps a background daemon command's job across a Location reload and reports how it ended", () =>
     withTempDir((tmp) =>
       Effect.gen(function* () {

@@ -292,9 +292,10 @@ const layer = Layer.effect(
       const { handoff, nested, ...rest } = context
       const phases = Tool.durablePhases(tool.execute)
       // A direct durable call runs its phases here, to save its data on the running part for a restarted server to
-      // wait on. Nested and Code Mode calls run the durable execute itself, which cancels on any failure.
+      // wait on. Nested and Code Mode calls, and every call without full_codemode, run the durable execute itself,
+      // which cancels on any failure.
       const runnable =
-        phases === undefined || context.codemode === true || nested === true
+        phases === undefined || context.codemode === true || nested === true || !flags.current().full_codemode.enabled
           ? tool
           : { ...tool, execute: (decoded: unknown, call: Tool.Context) => runDurable(phases, decoded, call, handoff) }
       const execution = yield* execute(runnable, input, { ...rest, tool: calls(reachable, context) }).pipe(
