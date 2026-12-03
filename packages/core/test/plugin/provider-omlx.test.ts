@@ -14,14 +14,14 @@ import { PluginTestLayer } from "./fixture"
 const it = testEffect(Layer.merge(PluginTestLayer, Config.testLayer()))
 const providerID = Provider.ID.make("omlx")
 
-const serve = (admin: unknown) =>
+const serve = (status: unknown) =>
   Effect.acquireRelease(
     Effect.sync(() =>
       Bun.serve({
         port: 0,
         fetch: (request) => {
-          if (new URL(request.url).pathname === "/admin/api/models")
-            return admin === undefined ? new Response(null, { status: 401 }) : Response.json(admin)
+          if (new URL(request.url).pathname === "/v1/models/status")
+            return status === undefined ? new Response(null, { status: 401 }) : Response.json(status)
           return Response.json({
             object: "list",
             data: [
@@ -46,8 +46,8 @@ describe("OmlxPlugin", () => {
     Effect.gen(function* () {
       const server = yield* serve({
         models: [
-          { id: "Qwen3.8-27B", reasoning_levels: ["off", "low", "xhigh"] },
-          { id: "text-only-MLX-4bit", reasoning_levels: ["high"], settings: { model_alias: "text-only" } },
+          { id: "Qwen3.8-27B", reasoning_levels: ["off", "low", "xhigh"], max_tokens: 32_768 },
+          { id: "text-only-MLX-4bit", model_alias: "text-only", reasoning_levels: ["high"], max_tokens: null },
           { id: "Unrelated", reasoning_levels: null },
         ],
       })
@@ -61,7 +61,7 @@ describe("OmlxPlugin", () => {
       )
       expect(model).toMatchObject({
         capabilities: { tools: true, input: ["text", "image"], output: ["text"] },
-        limit: { context: 262_144 },
+        limit: { context: 262_144, output: 32_768 },
       })
       expect(model?.variants.map((variant) => [variant.id, variant.settings?.reasoningEffort])).toEqual([
         ["off", "off"],
@@ -70,6 +70,7 @@ describe("OmlxPlugin", () => {
       ])
       expect(yield* models.get(providerID, Model.ID.make("text-only"))).toMatchObject({
         capabilities: { input: ["text"] },
+        limit: { output: 32_000 },
       })
       // `/v1/models` lists this model under its alias.
       expect((yield* models.get(providerID, Model.ID.make("text-only")))?.variants).toMatchObject([
@@ -79,7 +80,7 @@ describe("OmlxPlugin", () => {
     }).pipe(Effect.scoped),
   )
 
-  it.live("lists models without variants when the admin API refuses", () =>
+  it.live("lists models without variants when the model status refuses", () =>
     Effect.gen(function* () {
       const server = yield* serve(undefined)
       const models = yield* Model.Service

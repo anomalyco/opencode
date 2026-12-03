@@ -15,19 +15,17 @@ const RemoteModel = Schema.Struct({
 
 const Response = Schema.Struct({ data: Schema.Array(RemoteModel) })
 
-// oMLX reads the levels each model's chat template accepts and reports them only on its admin API.
-const AdminResponse = Schema.Struct({
-  models: Schema.Array(
-    Schema.Struct({
-      id: Schema.String,
-      reasoning_levels: Schema.NullOr(Schema.Array(Schema.String)).pipe(Schema.optional),
-      // `/v1/models` lists an aliased model under its alias.
-      settings: Schema.NullOr(Schema.Struct({ model_alias: Schema.NullOr(Schema.String).pipe(Schema.optional) })).pipe(
-        Schema.optional,
-      ),
-    }),
-  ),
+// oMLX's model status reports the levels each model's chat template accepts and its effective output limit. It
+// accepts the same API keys as inference, sub keys included.
+const ModelStatus = Schema.Struct({
+  id: Schema.String,
+  // `/v1/models` lists an aliased model under its alias.
+  model_alias: Schema.NullOr(Schema.String).pipe(Schema.optional),
+  reasoning_levels: Schema.NullOr(Schema.Array(Schema.String)).pipe(Schema.optional),
+  max_tokens: Schema.NullOr(Schema.Int).pipe(Schema.optional),
 })
+
+const StatusResponse = Schema.Struct({ models: Schema.Array(ModelStatus) })
 
 export const make = createLocalProviderPlugin({
   id: "opencode.provider.omlx",
@@ -37,20 +35,15 @@ export const make = createLocalProviderPlugin({
   discover: (client) =>
     Effect.gen(function* () {
       const response = yield* client.getJson("/v1/models", Response)
-      // The admin API is undocumented and may require a signed-in session, so models are listed without reasoning
-      // levels when it doesn't answer.
-      const admin = yield* client.getJson("/admin/api/models", AdminResponse).pipe(
-        Effect.map(
-          (result) =>
-            new Map(
-              result.models.map((model) => [model.settings?.model_alias || model.id, model.reasoning_levels ?? []]),
-            ),
-        ),
-        Effect.orElseSucceed(() => new Map<string, readonly string[]>()),
+      // Unlike `/v1/models`, the status needs a key even when oMLX allows inference without one, so models are still
+      // listed, without its details, when it refuses.
+      const status = yield* client.getJson("/v1/models/status", StatusResponse).pipe(
+        Effect.map((result) => new Map(result.models.map((model) => [model.model_alias || model.id, model]))),
+        Effect.orElseSucceed(() => new Map<string, typeof ModelStatus.Type>()),
       )
       return response.data
         .filter((model) => model.owned_by === providerID && model.id.length > 0)
-        .map((model) => ({ ...model, reasoning: admin.get(model.id) ?? [] }))
+        .map((model) => ({ ...model, status: status.get(model.id) }))
         .toSorted((a, b) => a.id.localeCompare(b.id))
     }),
   // oMLX returns tool calls through each model's chat template; discovery doesn't report templates without them.
@@ -59,7 +52,8 @@ export const make = createLocalProviderPlugin({
     tools: true,
     vision: item.model_type === "vlm",
     context: item.max_model_len,
-    reasoning: item.reasoning,
+    output: item.status?.max_tokens,
+    reasoning: item.status?.reasoning_levels ?? [],
   }),
 })
 

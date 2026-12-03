@@ -18,6 +18,7 @@ export type LocalModel = {
   readonly tools?: boolean
   readonly vision?: boolean
   readonly context?: number | null
+  readonly output?: number | null
   /** Decision models answer typed questions through the host's System One endpoint (`/v1/systemone`). */
   readonly type?: "chat" | "decision"
   /** Reasoning effort levels the server accepts, each offered as a variant. */
@@ -90,6 +91,7 @@ export function createLocalProviderPlugin<Discovered>(input: {
                 output: ["text"],
               }
               if (typeof spec.context === "number" && spec.context > 0) model.limit.context = spec.context
+              if (typeof spec.output === "number" && spec.output > 0) model.limit.output = spec.output
               if (spec.reasoning?.length)
                 model.variants = [
                   ...Variant.resolve({ ...model, package: "@opencode/ai/providers/openai-compatible" }, [
