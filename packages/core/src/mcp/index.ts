@@ -113,8 +113,8 @@ type ServerEntry = {
   tagged?: { readonly source: ReadonlyArray<McpClient.Tool>; readonly tools: ReadonlyArray<Tool> }
   // Set when a remote server is registered as an OAuth integration; the credential lives in the global store.
   integrationID?: Integration.ID
-  // The credential that authenticated this connection, not whichever account is current when a save completes.
-  credentialID?: string
+  // The credential that authenticated this connection (null for anonymous, undefined before first selection).
+  credentialID?: string | null
   registration?: State.Registration
 }
 
@@ -630,9 +630,10 @@ export const layer = (options?: Options) =>
         if (entry.config.type !== "remote" || !entry.integrationID) return undefined
         const rows = yield* credentials.list(entry.integrationID)
         const credential = rows.at(-1)
+        const selected = credential?.id ?? null
         const previous = entry.credentialID
-        entry.credentialID = credential?.id
-        if (clear && previous !== undefined && credential?.id !== previous && advance(entry, { _tag: "Retain" }))
+        entry.credentialID = selected
+        if (clear && previous !== undefined && selected !== previous && advance(entry, { _tag: "Retain" }))
           yield* bus.publish(McpEvent.ToolsChanged, { server: name })
         return credential
       })
@@ -665,7 +666,7 @@ export const layer = (options?: Options) =>
       const reauthenticate = Effect.fnUntraced(function* (name: ServerName, entry: ServerEntry) {
         if (entries.get(name) !== entry || !McpLifecycle.needsAuth(entry.phase)) return
         const previous = entry.credentialID
-        if ((yield* selectCredential(name, entry))?.id === previous) return
+        if (((yield* selectCredential(name, entry))?.id ?? null) === previous) return
         yield* switchCredential(name, entry)
       })
 
@@ -711,7 +712,7 @@ export const layer = (options?: Options) =>
           tools,
           instructions: entry.connection.client?.instructions,
         })
-        const keys = yield* savedKeys(entry, entry.credentialID)
+        const keys = yield* savedKeys(entry, entry.credentialID ?? undefined)
         // Connection callbacks are ordered. Awaiting both writes keeps a later skills/tools change from overtaking them.
         yield* Effect.forEach(keys, (key) => kv.set(key, value), { discard: true })
       })
