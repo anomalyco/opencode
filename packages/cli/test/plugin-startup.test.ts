@@ -23,11 +23,13 @@ test("fails instead of returning silently when plugins never finish loading", as
       waitForPlugins(
         client(async () => ({ data: [] })),
         "/project",
+        "100 millis",
       ),
     ),
   )
   expect(error).toBeInstanceOf(PluginsNotLoadedError)
-}, 10_000)
+  expect(error.message).toContain("/project")
+})
 
 test("leaves a failed request to the read that follows", async () => {
   const exit = await Effect.runPromiseExit(
