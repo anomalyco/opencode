@@ -95,6 +95,9 @@ export type ToolDescription = {
 }
 
 const defaultSearchLimit = 10
+/** The first results by rank get their signature and up to 500 characters of description; the rest a one-line summary. */
+const detailedResults = 3
+const searchPageBytes = 16 * 1024
 const PositiveInt = Schema.Int.check(Schema.isGreaterThan(0))
 const NonNegativeInt = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))
 const SearchInput = Schema.Struct({
@@ -106,12 +109,13 @@ const SearchInput = Schema.Struct({
 const SearchItem = Schema.Struct({
   path: Schema.String,
   description: Schema.String,
-  signature: Schema.String,
+  signature: Schema.optionalKey(Schema.String),
 })
 const SearchOutput = Schema.Struct({
   items: Schema.Array(SearchItem),
   remaining: NonNegativeInt,
   next: Schema.NullOr(Schema.Struct({ offset: NonNegativeInt })),
+  note: Schema.optionalKey(Schema.String),
 })
 export const toolExpression = (path: string) =>
   "tools" +
@@ -468,26 +472,41 @@ const makeSearchTool = (searchIndex: ReadonlyArray<SearchEntry>): Tool => ({
           : [lookup.paths.get(pathQuery), lookup.expressions.get(trimmed)]
               .filter((entry): entry is SearchEntry => entry !== undefined && inScope(entry))
               .toSorted((left, right) => left.position - right.position)[0]
-      if (exact !== undefined) {
-        return {
-          items: [{ ...exact.description, path: toolExpression(exact.description.path) }],
-          remaining: 0,
-          next: null,
-        }
+      // An exact-path lookup is that tool alone, at rank 0.
+      const ranked = exact !== undefined ? [exact] : rank(scoped, pathQuery, searchIndex)
+      const start = exact !== undefined ? 0 : offset
+      const candidates = ranked
+        .slice(start, start + (request.limit ?? defaultSearchLimit))
+        .map((entry, index) => searchItem(entry.description, start + index))
+      // Whole items fill the page up to its byte cap; an item over the cap on its own is returned alone.
+      const items: Array<typeof SearchItem.Type> = []
+      let bytes = 2
+      for (const item of candidates) {
+        const size = Buffer.byteLength(JSON.stringify(item)) + (items.length > 0 ? 1 : 0)
+        if (items.length > 0 && bytes + size > searchPageBytes) break
+        items.push(item)
+        bytes += size
       }
-      const ranked = rank(scoped, pathQuery, searchIndex)
-      const items = ranked.slice(offset, offset + (request.limit ?? defaultSearchLimit)).map(({ description }) => ({
-        ...description,
-        path: toolExpression(description.path),
-      }))
-      const remaining = Math.max(0, ranked.length - offset - items.length)
+      const remaining = Math.max(0, ranked.length - start - items.length)
       return {
         items,
         remaining,
-        next: remaining > 0 ? { offset: offset + items.length } : null,
+        next: remaining > 0 ? { offset: start + items.length } : null,
+        ...(bytes > searchPageBytes
+          ? { note: `This result is ${bytes} bytes, over the 16 KiB page cap, so it is returned alone.` }
+          : {}),
       }
     }),
 })
+
+const searchItem = (description: ToolDescription, position: number): typeof SearchItem.Type => {
+  const path = toolExpression(description.path)
+  if (position < detailedResults)
+    return { path, description: truncate(description.description, 500), signature: description.signature }
+  return { path, description: truncate(description.description.split("\n", 1)[0]!.trim(), 300) }
+}
+
+const truncate = (text: string, limit: number) => (text.length > limit ? text.slice(0, limit - 3) + "..." : text)
 
 /** Exact callable signature of the built-in `search` function, for host-owned instructions. */
 export const searchSignature = (() => {

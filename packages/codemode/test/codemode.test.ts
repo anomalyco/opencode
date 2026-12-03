@@ -102,7 +102,8 @@ describe("CodeMode host failure boundary", () => {
 
     expect(result.ok ? undefined : result.error).toStrictEqual({
       kind: "InvalidToolOutput",
-      message: "Error: Invalid output from tool 'host.call': SchemaError(Expected string\n  at [\"value\"])\n    at <program>:1:14",
+      message:
+        "Error: Invalid output from tool 'host.call': SchemaError(Expected string\n  at [\"value\"])\n    at <program>:1:14",
       location: { line: 1, column: 14 },
     })
   })
@@ -1079,6 +1080,90 @@ describe("CodeMode public contract", () => {
         })
       }
     }
+  })
+
+  test("search details the top 3 results and summarizes the rest", async () => {
+    const description = `${"a".repeat(400)}\n${"b".repeat(400)}`
+    const runtime = CodeMode.make({
+      tools: {
+        many: Object.fromEntries(
+          Array.from({ length: 5 }, (_, index) => [
+            `tool${index}`,
+            Tool.make({
+              description: index === 4 ? "c".repeat(400) : description,
+              input: Schema.Struct({ id: Schema.String }),
+              output: Schema.String,
+              execute: () => Effect.succeed("ok"),
+            }),
+          ]),
+        ),
+      },
+    })
+
+    const browse = await Effect.runPromise(runtime.execute(`return search({})`))
+    expect(browse.ok ? browse.value : browse.error).toStrictEqual({
+      items: [
+        ...[0, 1, 2].map((index) => ({
+          path: `tools.many.tool${index}`,
+          description: description.slice(0, 497) + "...",
+          signature: `tools.many.tool${index}({\n  id: string,\n}): Promise<string>`,
+        })),
+        { path: "tools.many.tool3", description: "a".repeat(297) + "..." },
+        { path: "tools.many.tool4", description: "c".repeat(297) + "..." },
+      ],
+      remaining: 0,
+      next: null,
+    })
+
+    const later = await Effect.runPromise(runtime.execute(`return search({ offset: 3 })`))
+    expect(later.ok ? later.value : later.error).toMatchObject({
+      items: [{ path: "tools.many.tool3" }, { path: "tools.many.tool4" }],
+    })
+    if (later.ok)
+      expect((later.value as { items: Array<object> }).items.every((item) => !("signature" in item))).toBe(true)
+  })
+
+  test("search pages whole results up to 16 KiB and returns an oversized one alone", async () => {
+    const wide = (fields: number) =>
+      Tool.make({
+        description: "Wide tool",
+        input: Schema.Struct(
+          Object.fromEntries(
+            Array.from({ length: fields }, (_, index) => [`field_${index}_${"x".repeat(80)}`, Schema.String]),
+          ),
+        ),
+        output: Schema.String,
+        execute: () => Effect.succeed("ok"),
+      })
+    const runtime = CodeMode.make({
+      tools: { wide: { a: wide(70), b: wide(70), c: wide(70) }, huge: { one: wide(200) } },
+    })
+
+    const page = await Effect.runPromise(runtime.execute(`return search({ namespace: "wide" })`))
+    expect(page.ok ? page.value : page.error).toMatchObject({
+      items: [{ path: "tools.wide.a" }, { path: "tools.wide.b" }],
+      remaining: 1,
+      next: { offset: 2 },
+    })
+    if (page.ok) {
+      expect(Buffer.byteLength(JSON.stringify((page.value as { items: unknown }).items))).toBeLessThanOrEqual(16 * 1024)
+      expect(page.value).not.toHaveProperty("note")
+    }
+
+    const alone = await Effect.runPromise(runtime.execute(`return search("tools.huge.one")`))
+    expect(alone.ok).toBe(true)
+    if (alone.ok) {
+      const value = alone.value as { items: Array<{ signature: string }>; note: string }
+      const bytes = Buffer.byteLength(JSON.stringify(value.items))
+      expect(bytes).toBeGreaterThan(16 * 1024)
+      expect(value.items[0]!.signature).toEndWith("}): Promise<string>")
+      expect(value.note).toBe(`This result is ${bytes} bytes, over the 16 KiB page cap, so it is returned alone.`)
+    }
+  })
+
+  test("search's signature marks the item signature and note optional", () => {
+    expect(CodeMode.searchSignature).toContain("signature?: string")
+    expect(CodeMode.searchSignature).toContain("note?: string")
   })
 
   test("ignores offset for exact tool paths", async () => {
