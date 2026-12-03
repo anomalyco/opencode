@@ -1,48 +1,48 @@
 import path from "path"
 
-export const VERSION = "15.2.0"
-// SHA-256 of each release asset, from the `<asset>.sha256` files published with ripgrep 15.2.0. Release assets
+export const VERSION = "16.0.0"
+// SHA-256 of each release asset, from the `<asset>.sha256` files published with ripgrep 16.0.0. Release assets
 // can be replaced after publication, so a download is only written and run when it matches the pinned hash.
 export const PLATFORM = {
   "arm64-darwin": {
     platform: "aarch64-apple-darwin",
     extension: "tar.gz",
-    sha256: "3750b2e93f37e0c692657da574d7019a101c0084da05a790c83fd335bad973e4",
+    sha256: "5a145656d5067144001bfce6648767fd3254599aa736f1ffdb7fb907760b8ca1",
   },
   "arm64-linux": {
     platform: "aarch64-unknown-linux-gnu",
     extension: "tar.gz",
-    sha256: "a740b91c82eaf9914cfedd353572f2791cbe0162c84101ee0951058f4dcbc90d",
+    sha256: "0b0bddcfaf42be1f3c56bf929d70defd1a2d96f2577aecbd7029a3734ddb4740",
   },
   "arm64-linux-musl": {
     platform: "aarch64-unknown-linux-musl",
     extension: "tar.gz",
-    sha256: "800b1e7206afe799dfb5a6901f23147cfaabe0e52210538100f61e86e1740915",
+    sha256: "374f1886be881e8e8683d7107278f7af1b6017fda75eb97de71f5783f42b0110",
   },
   "x64-darwin": {
     platform: "x86_64-apple-darwin",
     extension: "tar.gz",
-    sha256: "af7825fcc69a2afc7a7aea55fc9af90e26421d8f20fe59df32e233c0b8a231c1",
+    sha256: "aa9183b0e0bfac03c5818895ad18b75001c402d230063898abfe5a58cd413caa",
   },
   "x64-linux": {
     platform: "x86_64-unknown-linux-musl",
     extension: "tar.gz",
-    sha256: "33e15bcf1624b25cdd2a55813a47a2f95dbe126268203e76aa6a585d1e7b149c",
+    sha256: "54268ab4643c00a290a29b0086066d64b3f56236dd805ec64629a86f9bd29fd0",
   },
   "arm64-win32": {
     platform: "aarch64-pc-windows-msvc",
     extension: "zip",
-    sha256: "e4abca10c3a64ebea742667dd7009449d49403db5460dd6873e389fa2945360f",
+    sha256: "3302ede09745d33ca2b287bf3c6434c54cb35c3b408a7d3a265939961add5a1a",
   },
   "ia32-win32": {
     platform: "i686-pc-windows-msvc",
     extension: "zip",
-    sha256: "9bf73bdb3fda9ad4b0235e1295b02c717031c986afa4d7c05dd0af8b74010a95",
+    sha256: "13516d80b8851949e5929b27accfa07b5df2228791f93f8422a6c7a25b7b2980",
   },
   "x64-win32": {
     platform: "x86_64-pc-windows-msvc",
     extension: "zip",
-    sha256: "71b2fef860abe467217a538ff31de02f5258807c0129f771846f87bd029aafc5",
+    sha256: "f418ae83e63046a94a7b5f3a44bf3a169f66e689164856ecee02547131c73931",
   },
 } as const
 
