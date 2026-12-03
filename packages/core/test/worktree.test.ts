@@ -667,7 +667,7 @@ describe("Worktree", () => {
       const linked = abs(`${input.root.path}-linked`)
       yield* input.db
         .insert(WorktreeTable)
-        .values({ project_id: input.projectID, directory: linked, strategy: "git" })
+        .values({ project_id: input.projectID, directory: linked, strategy: Worktree.StrategyID.make("git") })
         .run()
         .pipe(Effect.orDie)
       const worktree = yield* fixtureWorktree()
