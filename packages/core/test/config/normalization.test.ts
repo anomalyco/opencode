@@ -835,6 +835,35 @@ describe("ConfigNormalize", () => {
     expect(result.encoded.providers).not.toHaveProperty(["untouched", "compatibility"])
   })
 
+  test("declares the Anthropic cache format for Claude models on legacy OpenAI-compatible providers", () => {
+    const result = normalized({
+      provider: {
+        gateway: {
+          npm: "@ai-sdk/openai-compatible",
+          options: { baseURL: "https://gateway.test/v1" },
+          models: {
+            "claude-sonnet-5-5": {},
+            sonnet: { id: "anthropic/claude-sonnet-5-5" },
+            reasoning: { id: "claude-opus-5-5", interleaved: { field: "reasoning_details" } },
+            "gpt-6.1": {},
+          },
+        },
+        anthropic: { models: { "claude-sonnet-5-5": {} } },
+      },
+    })
+    expect(result.encoded.providers).toMatchObject({
+      gateway: {
+        models: {
+          "claude-sonnet-5-5": { compatibility: { cacheFormat: "anthropic" } },
+          sonnet: { compatibility: { cacheFormat: "anthropic" } },
+          reasoning: { compatibility: { cacheFormat: "anthropic", reasoningField: "reasoning_details" } },
+        },
+      },
+    })
+    expect(result.encoded.providers).not.toHaveProperty(["gateway", "models", "gpt-6.1", "compatibility"])
+    expect(result.encoded.providers).not.toHaveProperty(["anthropic", "models", "claude-sonnet-5-5", "compatibility"])
+  })
+
   test("invalid legacy provider overlays skip only that provider", () => {
     const result = normalized({
       provider: {

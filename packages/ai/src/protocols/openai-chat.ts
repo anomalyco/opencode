@@ -203,6 +203,7 @@ export const OpenAIChatMessage = Schema.Union([
     role: Schema.Literal("tool"),
     tool_call_id: Schema.String,
     content: Schema.Union([Schema.String, Schema.Array(OpenAIChatTextContent)]),
+    cache_control: Schema.optional(OpenAIChatCacheControl),
   }),
 ]).pipe(Schema.toTaggedUnion("role"))
 type OpenAIChatMessage = Schema.Schema.Type<typeof OpenAIChatMessage>
@@ -396,6 +397,7 @@ interface LoweringOptions {
 
 type MessageLoweringOptions = LoweringOptions & {
   readonly providerMetadataKey: string
+  readonly cacheControlAtMessageLevel?: boolean
   readonly custom: ReadonlyMap<string, OpenAIFreeform.Custom>
 }
 
@@ -599,7 +601,7 @@ const lowerAssistantMessage = Effect.fnUntraced(function* (
   return { ...result, [field]: reasoningText }
 })
 
-const lowerToolMessages = Effect.fnUntraced(function* (message: ToolMessage, options: LoweringOptions) {
+const lowerToolMessages = Effect.fnUntraced(function* (message: ToolMessage, options: MessageLoweringOptions) {
   const messages: OpenAIChatMessage[] = []
   const attachments: OpenAIChatUserContent[] = []
   for (const part of message.content) {
@@ -609,6 +611,7 @@ const lowerToolMessages = Effect.fnUntraced(function* (message: ToolMessage, opt
           options.toolCallID?.(part.id) ?? part.id,
           ProviderShared.toolResultText(part),
           options.cacheControl?.(part.cache),
+          options.cacheControlAtMessageLevel === true,
         ),
       )
       continue
@@ -616,7 +619,12 @@ const lowerToolMessages = Effect.fnUntraced(function* (message: ToolMessage, opt
     const content: ReadonlyArray<Tool.Content> = part.result.value
     const text = content.filter((item) => item.type === "text").map((item) => item.text)
     messages.push(
-      toolMessage(options.toolCallID?.(part.id) ?? part.id, text.join("\n"), options.cacheControl?.(part.cache)),
+      toolMessage(
+        options.toolCallID?.(part.id) ?? part.id,
+        text.join("\n"),
+        options.cacheControl?.(part.cache),
+        options.cacheControlAtMessageLevel === true,
+      ),
     )
     const files = content.filter((item) => item.type === "file")
     attachments.push(...(yield* Effect.forEach(files, (item) => lowerMedia(ProviderShared.toolFileMedia(item)))))
@@ -624,12 +632,23 @@ const lowerToolMessages = Effect.fnUntraced(function* (message: ToolMessage, opt
   return { messages, attachments }
 })
 
-// Chat cache breakpoints belong on text content parts, not on the message itself.
-const toolMessage = (toolCallID: string, text: string, cacheControl: OpenAIChatCacheControl | undefined) => ({
-  role: "tool" as const,
-  tool_call_id: toolCallID,
-  content: cacheControl === undefined ? text : [{ type: "text" as const, text, cache_control: cacheControl }],
-})
+// Chat cache breakpoints belong on text content parts, not on the message itself. Some gateways that translate
+// Chat into Anthropic Messages only read a tool result's marker from the tool message, so they opt in to that.
+const toolMessage = (
+  toolCallID: string,
+  text: string,
+  cacheControl: OpenAIChatCacheControl | undefined,
+  atMessageLevel: boolean,
+) => {
+  if (cacheControl === undefined) return { role: "tool" as const, tool_call_id: toolCallID, content: text }
+  if (atMessageLevel)
+    return { role: "tool" as const, tool_call_id: toolCallID, content: text, cache_control: cacheControl }
+  return {
+    role: "tool" as const,
+    tool_call_id: toolCallID,
+    content: [{ type: "text" as const, text, cache_control: cacheControl }],
+  }
+}
 
 const lowerMessage = Effect.fnUntraced(function* (
   message: UserMessage | AssistantMessage,
@@ -893,7 +912,12 @@ export const fromRequest = Effect.fn("OpenAIChat.fromRequest")(function* (
   const hasHistory = hasToolHistory(request.messages)
   const hasActiveTools = definitions.length > 0
   const custom = OpenAIFreeform.tools(request)
-  const lowering = { ...options, cacheControl: options.cacheControl ?? declaredCacheControl(request), custom }
+  const lowering = {
+    ...options,
+    cacheControl: options.cacheControl ?? declaredCacheControl(request),
+    cacheControlAtMessageLevel: request.model.compatibility?.cacheControlAtMessageLevel,
+    custom,
+  }
   return {
     model: request.model.id,
     messages: yield* lowerMessages(request, lowering),

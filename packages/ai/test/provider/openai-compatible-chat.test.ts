@@ -187,6 +187,39 @@ describe("OpenAI-compatible Chat route", () => {
     }),
   )
 
+  it.effect("places a tool result's cache marker on the tool message when the model opts in", () =>
+    Effect.gen(function* () {
+      const prepare = (cacheControlAtMessageLevel: boolean | undefined) =>
+        compileRequest(
+          ai.request({
+            model: OpenAICompatibleChat.route
+              .with({ provider: "custom", endpoint: { baseURL: "https://api.custom.test/v1" } })
+              .model({
+                id: "claude-sonnet-5",
+                compatibility: { cacheFormat: "anthropic", cacheControlAtMessageLevel },
+              }),
+            messages: [
+              Message.user("Read the file."),
+              Message.assistant([ToolCallPart.make({ id: "call_1", name: "read", input: {} })]),
+              Message.tool({ id: "call_1", name: "read", result: "file contents", resultType: "text" }),
+            ],
+          }),
+        )
+
+      expect((yield* prepare(true)).body.messages.at(-1)).toMatchObject({
+        role: "tool",
+        tool_call_id: "call_1",
+        content: "file contents",
+        cache_control: { type: "ephemeral" },
+      })
+      expect((yield* prepare(undefined)).body.messages.at(-1)).toMatchObject({
+        role: "tool",
+        tool_call_id: "call_1",
+        content: [{ type: "text", text: "file contents", cache_control: { type: "ephemeral" } }],
+      })
+    }),
+  )
+
   it.effect("configures the max tokens request field", () =>
     Effect.gen(function* () {
       const compatible = OpenAICompatibleChat.route

@@ -2564,6 +2564,7 @@ declare module "opencode:plugin" {
     supportsPromptCacheKey?: boolean
     streamUsage?: boolean
     cacheFormat?: ModelCacheFormat
+    cacheControlAtMessageLevel?: boolean
     supportsThinkingBlockBinding?: boolean
     supportsEffortUpdates?: boolean
     supportsSystemUpdates?: boolean
@@ -2942,6 +2943,7 @@ declare module "opencode:plugin" {
     supportsPromptCacheKey?: boolean
     streamUsage?: boolean
     cacheFormat?: ModelCacheFormat
+    cacheControlAtMessageLevel?: boolean
     mediaInput?: ModelMediaInput
   }
 

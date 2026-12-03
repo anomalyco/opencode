@@ -173,7 +173,7 @@ describe("ConfigProviderPlugin.Plugin", () => {
     }),
   )
 
-  it.effect("carries a configured provider cache format to the runtime model", () =>
+  it.effect("carries a configured provider cache format and marker placement to the runtime model", () =>
     Effect.gen(function* () {
       const models = yield* Model.Service
       yield* addPlugin([
@@ -184,7 +184,7 @@ describe("ConfigProviderPlugin.Plugin", () => {
               litellm: {
                 package: "@opencode/ai/providers/openai-compatible",
                 settings: { baseURL: "https://litellm.test/v1" },
-                compatibility: { cacheFormat: "anthropic" },
+                compatibility: { cacheFormat: "anthropic", cacheControlAtMessageLevel: true },
                 models: { "claude-sonnet-5": {} },
               },
             },
@@ -193,8 +193,11 @@ describe("ConfigProviderPlugin.Plugin", () => {
       ])
 
       const model = required(yield* models.get(Provider.ID.make("litellm"), Model.ID.make("claude-sonnet-5")))
-      expect(model.compatibility).toEqual({ cacheFormat: "anthropic" })
-      expect((yield* ModelResolver.fromCatalogModel(model)).compatibility?.cacheFormat).toBe("anthropic")
+      expect(model.compatibility).toEqual({ cacheFormat: "anthropic", cacheControlAtMessageLevel: true })
+      expect((yield* ModelResolver.fromCatalogModel(model)).compatibility).toMatchObject({
+        cacheFormat: "anthropic",
+        cacheControlAtMessageLevel: true,
+      })
     }),
   )
 
