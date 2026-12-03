@@ -64,7 +64,7 @@ const DENIED = new Set([
 ]);
 
 // Strict UTF-8 decoder for percent-decoded byte sequences (rejects overlong, surrogate, and
-// truncated sequences, matching Luau's `utf8.codes` strictness).
+// truncated sequences, matching strict UTF-8 codepoint validation).
 function decodeUtf8Strict(bytes) {
     let out = "";
     let i = 0;

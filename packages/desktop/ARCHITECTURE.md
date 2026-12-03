@@ -77,13 +77,14 @@ Shell kernel, UI foundation, headless runtime, platform utilities, and embeddabl
 | `crates/project-icon` | `project-icon` | Procedural CPU-shaded project icons and custom icon loader |
 | `crates/rune-drive` | `rune-drive` | OpenCode Drive's simulation frontend endpoint (`OPENCODE_DRIVE`) for any `rune::Runtime`: a headless wall-clock host, the protocol's handshake and `ui.*` requests over WebSocket, the element tree as `ui.state`/`ui.snapshot`, and offscreen pixels as `ui.captureImage` (the image surface) |
 | `crates/rune-parts` | `rune-parts` | Generative UI (```` ```ui ````) outline catalog, parser, checker, HTML renderer, and optional Rune `view` feature (`skills/rune-ui/SKILL.md`) |
-| `crates/rune-psychoscript` | `rune-psychoscript` | App-agnostic pure-Rust PsychoScript (JS) scripting engine for Rune UIs: direct `rune::El` builders (`@rune/ui`), native Promises, async task scheduling, and hot reload (`#![forbid(unsafe_code)]`, zero `opencode-*` dependencies) |
 | `crates/session-view` | `session-view` | Embeddable virtualized session timeline built on `opencode-ui` (`TimelineHost` + composable sub-traits in `traits.rs`, `ViewState`, `examples/read_only.rs`; re-exports core `opencode-ui` modules for embedder compatibility; free of desktop shell assumptions) |
 | `crates/tar-zst` | `tar-zst` | Pure-Rust (`#![forbid(unsafe_code)]`) streaming `.tar.zst` unpacker (ustar/PAX/GNU, bounded 8 MiB zstd window, traversal and symlink-chain confinement) shared by the updater and Windows setup |
 | `crates/terminal` | `terminal` | Ghostty-VT (`libghostty-vt`) terminal core and PTY WebSocket worker |
 | `crates/update-delta` | `update-delta` | Pure-Rust (`#![forbid(unsafe_code)]`) `ocpatch-v1` (`bidiff`/`bipatch` + Zstd) bundle delta applier (default) and CI patch generator (`--features cli`) |
 | `crates/ureq-web` | `ureq-web` | `wasm32` `ureq`-compatible HTTP shim over browser `fetch` / synchronous `XMLHttpRequest` |
 | `crates/win-install` | `win-install` | Windows per-user install identity, shortcuts, uninstall/URL-scheme registration, and exe resource embedding |
+
+> Note: `rune-psychoscript` (the app-agnostic pure-Rust PsychoScript JS engine for Rune UIs) lives upstream in `anomalyco/rune` alongside `rune`, `rune-kit`, etc., and is consumed via `[workspace.dependencies]`.
 
 ### Tier 4: `apps/`
 
@@ -227,7 +228,6 @@ flowchart TB
       I18N["opencode-i18n"]
       SPEC["opencode-plugin-spec"]
       PARTS["rune-parts"]
-      PSYCHO["rune-psychoscript"]
       DELTA["update-delta"]
       WIN["win-install"]
     end
@@ -258,7 +258,6 @@ flowchart TB
   CV --> KIT
   PR --> PLAT
   PR --> SPEC
-  PR --> PSYCHO
   STOR --> KIT
   STOR --> SEARCH
   STOR --> SRVS
@@ -291,8 +290,7 @@ pwsh scripts/guardrails.ps1   # Windows PowerShell
    - `opencode-code-view`: no `session-view`, `opencode-storage`, `terminal`, `browser-pane`, `office-preview`, or `opencode-runtime`.
    - `opencode-search`: strictly headless; no `session-view`, `opencode-ui`, `opencode-code-view`, `opencode-storage`, `terminal`, `browser-pane`, `office-preview`, `opencode-runtime`, or transitive `rune` / `rune-*` crates.
    - `opencode-plugin-runtime`: `App`-independent; no `session-view`, `opencode-storage`, `terminal`, `browser-pane`, or `office-preview`.
-   - `rune-psychoscript`: app-agnostic (upstreamable to `anomalyco/rune`); no `opencode-*`, `session-view`, `terminal`, `browser-pane`, or `office-preview`.
-3. **Core crate `#![forbid(unsafe_code)]` (Rule 3):** `crates/opencode-kernel`, `crates/opencode-platform`, `crates/opencode-plugin-spec`, `crates/opencode-runtime`, `crates/opencode-search`, `crates/opencode-ui`, and `crates/rune-psychoscript` must declare `#![forbid(unsafe_code)]` in `src/lib.rs` (outside comments).
+3. **Core crate `#![forbid(unsafe_code)]` (Rule 3):** `crates/opencode-kernel`, `crates/opencode-platform`, `crates/opencode-plugin-spec`, `crates/opencode-runtime`, `crates/opencode-search`, and `crates/opencode-ui` must declare `#![forbid(unsafe_code)]` in `src/lib.rs` (outside comments).
 4. **`apps/desktop/src/` root breadth (Rule 4):** at most `10` tracked top-level `.rs` files in `apps/desktop/src/`; domains live in subfolders.
 5. **`struct App` effective field-count ratchet (Rule 5):** `pub struct App` in `apps/desktop/src/app.rs` is capped at `<= 94` effective fields (`APP_FIELD_CEILING = 94`; ceilings only go down), expanding plain field-cluster wrapper structs in `apps/desktop/src/shell/app_state.rs` (and any other `apps/desktop/src` struct holding `Tracked<...>` fields) so moving fields into wrappers cannot bypass the ceiling. New per-window feature state belongs in `opencode_kernel::StateSlots` or a Psychoscript JS plugin.
 6. **Unified web library (Rule 6):** verified from `cargo metadata` — `opencode-web` (`apps/web/Cargo.toml`) must have a direct normal dependency on `opencode-desktop` and must not duplicate any `features/*` dependencies.

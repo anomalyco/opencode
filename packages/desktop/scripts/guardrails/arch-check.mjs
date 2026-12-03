@@ -29,7 +29,6 @@ const CORE_FORBID_UNSAFE = [
   "crates/opencode-runtime/src/lib.rs",
   "crates/opencode-search/src/lib.rs",
   "crates/opencode-ui/src/lib.rs",
-  "crates/rune-psychoscript/src/lib.rs",
 ];
 
 const FEATURE_UNSAFE_ALLOWLIST = new Set(["egg", "office", "open-in", "updater"]);
@@ -78,12 +77,6 @@ const CORE_ISOLATION = {
   "opencode-plugin-runtime": new Set([
     "session-view",
     "opencode-storage",
-    "terminal",
-    "browser-pane",
-    "office-preview",
-  ]),
-  "rune-psychoscript": new Set([
-    "session-view",
     "terminal",
     "browser-pane",
     "office-preview",
@@ -255,14 +248,6 @@ for (const src of [...wsMeta.values()].sort((a, b) => a.name.localeCompare(b.nam
       const forbidden = CORE_ISOLATION[src.name];
       if (forbidden && forbidden.has(dst.name)) {
         const msg = `${src.manifestRel}: ${src.name} must not depend on ${dst.name} (resolved via ${chain})`;
-        if (!checkException(exceptions, "isolation", src.name, dst.name, msg)) {
-          errors.push(msg);
-        }
-      }
-
-      // Rule 2b (app-agnostic): rune-psychoscript must stay free of opencode-* crates
-      if (src.name === "rune-psychoscript" && dst.name.startsWith("opencode-")) {
-        const msg = `${src.manifestRel}: rune-psychoscript must stay app-agnostic and free of opencode-* dependencies (found ${dst.name} via ${chain})`;
         if (!checkException(exceptions, "isolation", src.name, dst.name, msg)) {
           errors.push(msg);
         }

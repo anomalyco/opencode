@@ -1,5 +1,6 @@
 # Written by scripts/guardrails/engine-revision.mjs --write: the engine's inputs at this ENGINE_REVISION.
 # Inputs: apps/browser-engine, crates/browser-policy, crates/browser-pane/src/device.rs
+# same-revision: doc comments only in apps/browser-engine/src/wire.rs and crates/browser-policy/src/agent.rs
 revision 33
 0a006ceedcb72b86a2aa4d7497ff9a21fddfd428 apps/browser-engine/Cargo.lock
 931b2a947cc75a343a0577a9e903596a6c147ee0 apps/browser-engine/Cargo.toml
@@ -72,11 +73,11 @@ d70dc28e9dda7c5760247976664746bec58ee6e5 apps/browser-engine/src/preview/scheme.
 22bbf947174b9a06c22390d9b0a1f28c249bf0e9 apps/browser-engine/src/profile.rs
 30a86347290c311e7d8829600cf6b093fe3ae53e apps/browser-engine/src/prompts.rs
 1091c7a9688596360ddf3099af143e5d5a3905c7 apps/browser-engine/src/tab_client.rs
-11117445732e686db8a2b578ad33b5d300cce808 apps/browser-engine/src/wire.rs
+3a785f7f36127a755f84d7c32f693479083ccb94 apps/browser-engine/src/wire.rs
 895c3e81fa9b2bb3d89ec8e0566987aa87883279 apps/browser-engine/win/engine.exe.manifest
 9b0a94467948a9200609963e2e66a80ffba78482 crates/browser-pane/src/device.rs
 1703019419e7c515d72c1c0d40fb524d92e98339 crates/browser-policy/Cargo.toml
-921a88c1c3b9e9eb13c018d28b17a191b73f7917 crates/browser-policy/src/agent.rs
+74744afa9faf7203f0b5b94f89b1cbf7c4d9255d crates/browser-policy/src/agent.rs
 4cb4cd306aa43a13e2fcd7b7eaa389b50671fff9 crates/browser-policy/src/app_links.rs
 93dfbd8cd79155a4703c98828f2de470a637f9fa crates/browser-policy/src/cdp.rs
 9bad0b96b79d0c10a9bfeaeaf8a0ad6998d7418b crates/browser-policy/src/download.rs

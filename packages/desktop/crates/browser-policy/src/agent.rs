@@ -63,7 +63,7 @@ fn strip_ascii_prefix<'a>(input: &'a str, prefix: &str) -> Option<&'a str> {
 }
 
 /// Validates a DevTools Protocol call issued exclusively by Rune's typed Rust `experimental.browser`
-/// executors (never exposed to untrusted Luau plugins or raw `browser_cdp`). Extends [`check_cdp`]
+/// executors (never exposed to untrusted plugins or raw `browser_cdp`). Extends [`check_cdp`]
 /// with read-only diagnostics, hit-testing, drag interception, and profiling while strictly
 /// forbidding `userGesture: true`, raw filesystem paths (`DOM.setFileInputFiles`,
 /// `Input.dispatchDragEvent` with `files`), cookie mutations, `Browser.*`, and `Extensions.*`.

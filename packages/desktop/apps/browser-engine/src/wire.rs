@@ -302,7 +302,7 @@ pub enum HostMsg {
     /// Marks a tab as agent-driven (cancels native file choosers, skips `beforeunload`, rejects HTTP auth).
     SetAgentDriven { tab_id: u64, agent_driven: bool },
     /// Typed CDP call issued strictly by Rune's native Rust `experimental.browser` executors
-    /// (`browser_policy::check_typed_cdp`), never exposed to untrusted Luau plugins.
+    /// (`browser_policy::check_typed_cdp`), never exposed to untrusted plugins.
     TypedCdpCall {
         tab_id: u64,
         request_id: u64,
