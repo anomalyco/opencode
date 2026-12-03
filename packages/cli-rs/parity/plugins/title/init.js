@@ -1,11 +1,19 @@
+// @ts-check
 // The P0b title plugin for opencode-native, script side: `/p0btitle` and `/p0blong` set the terminal title, and
 // `/p0brun` and `/p0btwice` run their input with `sh -c`, once or twice at once. How each program ended becomes the
 // title, which a terminal's title log keeps where a later toast replaces an earlier one, and a toast.
 import { define, spawn } from "opencode:plugin"
-import type { CommandSpec, Host } from "opencode:plugin"
+/** @import { CommandSpec, Host } from "opencode:plugin" */
 
 export default define((setup) => {
-  const command = (name: string, title: string, slash: string, args?: boolean): CommandSpec => ({
+  /**
+   * @param {string} name
+   * @param {string} title
+   * @param {string} slash
+   * @param {boolean} [args]
+   * @returns {CommandSpec}
+   */
+  const command = (name, title, slash, args) => ({
     name,
     title,
     group: "Sample",
@@ -13,7 +21,11 @@ export default define((setup) => {
     palette: true,
     arguments: args,
   })
-  const report = (host: Host, message: string) => {
+  /**
+   * @param {Host} host
+   * @param {string} message
+   */
+  const report = (host, message) => {
     host.setTitle(message)
     host.toast({ variant: "info", message })
   }
@@ -24,7 +36,11 @@ export default define((setup) => {
     host.setTitle("p0b long " + "é".repeat(3000))
   })
   // Each run is a task of its own, so the second of `/p0btwice` asks while the first program runs.
-  const run = (name: string, times: number) => {
+  /**
+   * @param {string} name
+   * @param {number} times
+   */
+  const run = (name, times) => {
     setup.command(command("p0b." + name, "Run a program", name, true), (host, input) => {
       for (let i = 0; i < times; i++) {
         spawn(async () => {
