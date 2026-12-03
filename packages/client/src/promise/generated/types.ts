@@ -109,6 +109,7 @@ export type SessionMessageToolStateRunning = {
   status: "running"
   input: { [x: string]: JsonValue }
   metadata: { [x: string]: JsonValue }
+  data?: JsonValue
 }
 
 export type ToolTextContent = { type: "text"; text: string }
@@ -176,6 +177,7 @@ export type SessionMessageToolStateRunning1 = {
   status: "running"
   input: { [x: string]: any }
   metadata: { [x: string]: JsonValue }
+  data?: JsonValue
 }
 
 export type ModelType =
@@ -1743,6 +1745,16 @@ export type SessionToolCalled = {
   }
 }
 
+export type SessionToolDurable = {
+  id: EventID
+  created: number
+  metadata?: { [x: string]: any }
+  type: "session.tool.durable"
+  durable: { aggregateID: string; seq: EventSeq; version: 1 }
+  location?: LocationRef
+  data: { sessionID: SessionID; assistantMessageID: SessionMessageID; id: string; data: JsonValue }
+}
+
 export type SessionRetryScheduled = {
   id: EventID
   created: number
@@ -3171,6 +3183,7 @@ export type SessionEventDurable =
   | SessionToolInputStarted
   | SessionToolInputEnded
   | SessionToolCalled
+  | SessionToolDurable
   | SessionToolSuccess
   | SessionToolFailed
   | SessionRetryScheduled
@@ -3233,6 +3246,7 @@ export type V2Event =
   | SessionToolInputDelta
   | SessionToolInputEnded
   | SessionToolCalled
+  | SessionToolDurable
   | SessionToolProgress
   | SessionToolSuccess
   | SessionToolFailed
@@ -4805,6 +4819,7 @@ export type EventSubscribeInput = {
         | "session.tool.input.delta"
         | "session.tool.input.ended"
         | "session.tool.called"
+        | "session.tool.durable"
         | "session.tool.progress"
         | "session.tool.success"
         | "session.tool.failed"
