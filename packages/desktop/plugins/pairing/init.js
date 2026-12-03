@@ -46,6 +46,69 @@ function remoteAddress(urls) {
     return null;
 }
 
+// Validates a user-typed pairing address (`packages/gui-plugins/src/pairing/remote.ts::parseAddress`,
+// `opencode#67733`): HTTPS only, no username/password/query/fragment, trailing slashes stripped.
+// Empty string returns `{ address: null }` (return to remote access); invalid returns `null`.
+function parseAddress(value) {
+    const trimmed = typeof value === "string" ? value.trim() : "";
+    if (trimmed === "") {
+        return { address: null };
+    }
+    if (/[\s?#]/.test(trimmed)) {
+        return null;
+    }
+    const m = trimmed.match(/^https:\/\/([^/]+)(\/.*)?$/i);
+    if (!m) {
+        return null;
+    }
+    const authority = m[1];
+    const path = m[2] || "";
+    if (!authority || authority.includes("@")) {
+        return null;
+    }
+    let host = "";
+    let port = "";
+    if (authority.startsWith("[")) {
+        const end = authority.indexOf("]");
+        if (end <= 1) {
+            return null;
+        }
+        host = authority.slice(0, end + 1).toLowerCase();
+        const rest = authority.slice(end + 1);
+        if (rest !== "") {
+            if (!/^:\d+$/.test(rest)) {
+                return null;
+            }
+            const num = Number(rest.slice(1));
+            if (num < 1 || num > 65535) {
+                return null;
+            }
+            port = num === 443 ? "" : `:${num}`;
+        }
+    } else {
+        const idx = authority.lastIndexOf(":");
+        let rawHost = authority;
+        if (idx !== -1) {
+            const rawPort = authority.slice(idx + 1);
+            if (!/^\d+$/.test(rawPort)) {
+                return null;
+            }
+            const num = Number(rawPort);
+            if (num < 1 || num > 65535) {
+                return null;
+            }
+            rawHost = authority.slice(0, idx);
+            port = num === 443 ? "" : `:${num}`;
+        }
+        if (!rawHost || /[^a-zA-Z0-9.-]/.test(rawHost) || rawHost.startsWith(".") || rawHost.endsWith(".") || rawHost.includes("..")) {
+            return null;
+        }
+        host = rawHost.toLowerCase();
+    }
+    const cleanPath = path.replace(/\/+$/, "");
+    return { address: `https://${host}${port}${cleanPath}` };
+}
+
 function countdown(seconds) {
     return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
 }
@@ -56,10 +119,29 @@ module.exports = plugin.defineWindow((ctx) => {
     const Layout = ctx.GetService("Layout");
     const Server = ctx.GetService("Server");
     const System = ctx.GetService("System");
+    const Store = ctx.GetService("Store");
     const Qr = ctx.GetService("Qr");
     const Contracts = ctx.GetService("Contracts");
     const live = Contracts.Use("pairing");
     const rev = ctx.CreateSignal();
+    // Persists the custom HTTPS pairing address across sessions (`index.ts:8-9`, `opencode#67733`).
+    const addressStore = Store.Value("address", { url: null });
+    const addressEditor = ctx.CreateEditor("");
+    let editing = false;
+    let invalid = false;
+    let lastKind = "";
+
+    function savedAddress() {
+        const v = addressStore.Get();
+        return v && typeof v.url === "string" && v.url.length > 0 ? v.url : null;
+    }
+
+    addressEditor.Changed.Connect(() => {
+        if (invalid) {
+            invalid = false;
+        }
+        rev.Fire();
+    });
 
     function api() {
         if (live.State() !== "active") {
@@ -150,6 +232,8 @@ module.exports = plugin.defineWindow((ctx) => {
             delete calls[attempt];
         } else if (t === "open-dialog") {
             Dialog.Open("pair");
+        } else if (t === "store-address") {
+            addressStore.Set({ url: effect.address ?? null });
         } else if (t === "wait") {
             timer(attempt, effect.delay, { type: "wait.ended", kind: effect.kind, attempt });
         } else if (t === "read-remote") {
@@ -321,7 +405,7 @@ module.exports = plugin.defineWindow((ctx) => {
         if (state) {
             return;
         }
-        state = machine.create(true);
+        state = machine.create(true, savedAddress());
         follow();
         rev.Fire();
     }
@@ -333,7 +417,7 @@ module.exports = plugin.defineWindow((ctx) => {
     });
 
     function version() {
-        return `${live.Generation()}|${rev.Version()}`;
+        return `${live.Generation()}|${rev.Version()}|${addressEditor.Version()}`;
     }
 
     function pairRow(v, disabled) {
@@ -449,9 +533,32 @@ module.exports = plugin.defineWindow((ctx) => {
     }
 
     function close() {
+        editing = false;
+        invalid = false;
         Dialog.Close();
         dispatch({ type: "dialog.closed" });
         dispatchCopy({ type: "reset" });
+    }
+
+    function openEditor() {
+        addressEditor.SetText((state && state.address) || "");
+        invalid = false;
+        editing = true;
+        addressEditor.Focus();
+        rev.Fire();
+    }
+
+    function saveAddress() {
+        const parsed = parseAddress(addressEditor.Text());
+        if (!parsed) {
+            invalid = true;
+            rev.Fire();
+            return;
+        }
+        editing = false;
+        invalid = false;
+        dispatchCopy({ type: "reset" });
+        dispatch({ type: "address.saved", address: parsed.address });
     }
 
     function dialogBody(v) {
@@ -460,6 +567,18 @@ module.exports = plugin.defineWindow((ctx) => {
             return null;
         }
         const d = s.dialog;
+        const kind =
+            d.status === "code" || d.status === "turning-on" || d.status === "tunnel"
+                ? d.status === "code"
+                    ? "loading"
+                    : "setup"
+                : d.status;
+        // Another phase of the dialog, such as Try again setting up remote access, leaves the editor.
+        if (kind !== lastKind) {
+            lastKind = kind;
+            editing = false;
+            invalid = false;
+        }
         function refreshBtn(disabled) {
             return ui.button({
                 key: "pairing-refresh",
@@ -472,14 +591,64 @@ module.exports = plugin.defineWindow((ctx) => {
                 }),
             });
         }
+        function addressEditorView() {
+            const items = [
+                ui.field({
+                    key: "pairing-address-input",
+                    editor: addressEditor,
+                    w: "full",
+                    dir: "ltr",
+                    size: "large",
+                    label: I18n.T("address.label"),
+                    placeholder: I18n.T("address.placeholder"),
+                    invalid,
+                    onSubmit: v.Handler(saveAddress),
+                }),
+            ];
+            if (invalid) {
+                items.push(
+                    ui.text(I18n.T("address.invalid"), {
+                        key: "pairing-address-error",
+                        size: 12,
+                        weight: "regular",
+                        lineHeight: 16,
+                        color: "status-danger",
+                        role: "alert",
+                        wrap: true,
+                    })
+                );
+            }
+            items.push(
+                ui.row({ w: "full", gap: 8, align: "center" }, [
+                    ui.spacer(),
+                    ui.button({
+                        key: "pairing-address-cancel",
+                        text: I18n.T("common.cancel"),
+                        variant: "ghost",
+                        onPress: v.Handler(() => {
+                            editing = false;
+                            invalid = false;
+                            rev.Fire();
+                        }),
+                    }),
+                    ui.button({
+                        key: "pairing-address-save",
+                        text: I18n.T("address.save"),
+                        variant: "neutral",
+                        onPress: v.Handler(saveAddress),
+                    }),
+                ])
+            );
+            return ui.col({ key: "pairing-address-editor", w: "full", gap: 8 }, items);
+        }
         const body = [];
         const url = d.status === "ready" ? d.url : null;
         const copyView = copy.view(copyState, url);
         if (d.status === "ready") {
-            // The QR code carries the remote address as `opencode pair --remote` prints it,
+            // The QR code carries the pairing address as `opencode pair --remote` / `--url` prints it,
             // {"code","urls"} JSON, which the app's scanner reads. Scanners expect dark modules on
             // a light quiet zone, so the code keeps black on white in every theme (`page.tsx`).
-            const qr = Qr.Encode(`{"code":"${d.code}","urls":["${d.tunnel}"]}`);
+            const qr = Qr.Encode(JSON.stringify({ code: d.code, urls: [d.address] }));
             body.push(
                 frame({ fill: "bg-base", role: "img", label: I18n.T("qr") }, [
                     ui.box({ w: 320, h: 320, fill: ui.hex("#ffffff") }, [
@@ -487,34 +656,44 @@ module.exports = plugin.defineWindow((ctx) => {
                     ]),
                 ])
             );
-            body.push(
-                ui.row({ w: "full", gap: 8, align: "center", wrap: true }, [
-                    // Desktop marks this countdown role="timer" (page.tsx), but Rune's bridge rejects that
-                    // role until https://github.com/anomalyco/rune/pull/1089 is in the pin, and the dialog stopped
-                    // drawing as a code arrived. Plain text until then: read, never announced as it ticks.
-                    ui.text(I18n.T("expires", { time: countdown(machine.remaining(s, System.Now())) }), {
-                        size: 12,
-                        weight: "regular",
-                        lineHeight: 16,
-                        tabular: true,
-                        color: "text-muted",
-                    }),
-                    ui.spacer(),
-                    ui.row({ gap: 8, align: "center" }, [
-                        refreshBtn(d.refreshing != null),
-                        ui.button({
-                            key: "pairing-copy-link",
-                            text: I18n.T(copyView.label),
-                            icon: copyView.icon,
-                            variant: "neutral",
-                            disabled: copyView.disabled,
-                            onPress: v.Handler(() => {
-                                dispatchCopy({ type: "copy.requested", url: d.url });
-                            }),
+            if (editing) {
+                body.push(addressEditorView());
+            } else {
+                body.push(
+                    ui.row({ w: "full", gap: 8, align: "center", wrap: true }, [
+                        // Desktop marks this countdown role="timer" (page.tsx), but Rune's bridge rejects that
+                        // role until https://github.com/anomalyco/rune/pull/1089 is in the pin, and the dialog stopped
+                        // drawing as a code arrived. Plain text until then: read, never announced as it ticks.
+                        ui.text(I18n.T("expires", { time: countdown(machine.remaining(s, System.Now())) }), {
+                            size: 12,
+                            weight: "regular",
+                            lineHeight: 16,
+                            tabular: true,
+                            color: "text-muted",
                         }),
-                    ]),
-                ])
-            );
+                        ui.spacer(),
+                        ui.row({ gap: 8, align: "center" }, [
+                            ui.button({
+                                key: "pairing-edit-address",
+                                text: I18n.T("edit"),
+                                variant: "ghost",
+                                onPress: v.Handler(openEditor),
+                            }),
+                            refreshBtn(d.refreshing != null),
+                            ui.button({
+                                key: "pairing-copy-link",
+                                text: I18n.T(copyView.label),
+                                icon: copyView.icon,
+                                variant: "neutral",
+                                disabled: copyView.disabled,
+                                onPress: v.Handler(() => {
+                                    dispatchCopy({ type: "copy.requested", url: d.url });
+                                }),
+                            }),
+                        ]),
+                    ])
+                );
+            }
         } else if (d.status === "code" || d.status === "turning-on" || d.status === "tunnel") {
             const inner = [ui.loader({ size: 20 })];
             if (d.status !== "code") {
@@ -544,16 +723,29 @@ module.exports = plugin.defineWindow((ctx) => {
             body.push(
                 frame({ gap: 12 }, [
                     ui.text(I18n.T("setup.error"), ALERT_CENTER),
-                    ui.button({
-                        key: "pairing-retry",
-                        text: I18n.T("retry"),
-                        variant: "neutral",
-                        onPress: v.Handler(() => {
-                            dispatch({ type: "retry" });
+                    // Remote access failed, so an address that already reaches this computer is the other way to pair.
+                    ui.row({ gap: 8, align: "center", wrap: true }, [
+                        ui.button({
+                            key: "pairing-use-address",
+                            text: I18n.T("address.use"),
+                            variant: "ghost",
+                            disabled: editing,
+                            onPress: v.Handler(openEditor),
                         }),
-                    }),
+                        ui.button({
+                            key: "pairing-retry",
+                            text: I18n.T("retry"),
+                            variant: "neutral",
+                            onPress: v.Handler(() => {
+                                dispatch({ type: "retry" });
+                            }),
+                        }),
+                    ]),
                 ])
             );
+            if (editing) {
+                body.push(addressEditorView());
+            }
         } else if (d.status === "code-error") {
             // A failed code fetch hides the link, so the way to try again stays next to the error.
             body.push(
@@ -637,6 +829,8 @@ module.exports = plugin.defineWindow((ctx) => {
         size: "normal",
         render: (v) => v.Memo("dialog", version(), () => dialogBody(v)),
         onDismiss: () => {
+            editing = false;
+            invalid = false;
             dispatch({ type: "dialog.closed" });
             dispatchCopy({ type: "reset" });
         },

@@ -10,3 +10,7 @@ app = "app.js"
 [[stores]]
 name = "keepScreenActive"
 scope = "global"
+
+[[stores]]
+name = "address"
+scope = "global"

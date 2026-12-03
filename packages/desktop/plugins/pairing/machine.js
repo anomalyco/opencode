@@ -25,10 +25,11 @@ machine.readDelay = function (failures) {
     return Math.min(2 ** Math.min(failures, 5), 30);
 };
 
-machine.create = function (server) {
+machine.create = function (server, address) {
     return {
         issued: 0,
         server,
+        address: typeof address === "string" && address.length > 0 ? address : null,
         remote: { status: "pending" },
         screen: { status: "pending" },
         dialog: { status: "closed" },
@@ -104,9 +105,19 @@ function change(s, out, enabled, restart) {
     return out;
 }
 
+function fetchAddressCode(s, out, address) {
+    abortDialog(s, out);
+    const attempt = nextAttempt(s);
+    s.dialog = { status: "code", attempt, address };
+    out.push({ type: "fetch-code", attempt, timeout: machine.CODE_TIMEOUT });
+    return out;
+}
+
 function setUp(s, out) {
     const r = s.remote;
-    if (r.status === "failed") {
+    if (r.status === "inactive") {
+        return toDialog(s, out, { status: "unavailable" });
+    } else if (r.status === "failed") {
         return toDialog(s, out, { status: "failed", tunnelFailed: false });
     } else if (r.status === "ready" && r.enabled) {
         return startTunnel(s, out);
@@ -116,28 +127,35 @@ function setUp(s, out) {
     return toDialog(s, out, { status: "turning-on" });
 }
 
-// Moves an open dialog to the phase that follows from remote access and the server.
+// Moves an open dialog to the phase that follows from remote access and the server
+// (`packages/gui-plugins/src/pairing/machine.ts`, `opencode#67733`).
 function settle(s, out) {
     const d = s.dialog;
     const r = s.remote;
     if (d.status === "closed") {
         return out;
     }
-    // Pending main is still starting; an app half that went away keeps pairing from turning on.
-    if (!s.server || r.status === "inactive") {
+    // Codes and the tunnel address come from the local server.
+    if (!s.server) {
         return toDialog(s, out, { status: "unavailable" });
     }
     if (d.status === "tunnel" || d.status === "code" || d.status === "ready" || d.status === "code-error") {
+        // A chosen address needs only the server.
+        if (s.address != null) {
+            return out;
+        }
         if (r.status === "failed") {
             return toDialog(s, out, { status: "failed", tunnelFailed: false });
         } else if (r.status === "changing" || (r.status === "ready" && !r.enabled)) {
             return setUp(s, out);
         }
-        // The code needs only the server.
+        // Main going away or restarting is a suspension: the code needs only the server.
         return out;
     }
     if (d.status === "failed") {
-        if (r.status === "changing") {
+        if (r.status === "inactive") {
+            return toDialog(s, out, { status: "unavailable" });
+        } else if (r.status === "changing") {
             return toDialog(s, out, { status: "turning-on" });
         } else if (r.status === "failed") {
             return toDialog(s, out, { status: "failed", tunnelFailed: false });
@@ -146,6 +164,9 @@ function settle(s, out) {
             return startTunnel(s, out);
         }
         return out;
+    }
+    if (s.address != null) {
+        return fetchAddressCode(s, out, s.address);
     }
     return setUp(s, out);
 }
@@ -182,8 +203,8 @@ function currentCode(s, attempt) {
     return false;
 }
 
-function tunnelOf(s) {
-    return s.dialog.tunnel || "";
+function addressOf(s) {
+    return s.dialog.address || "";
 }
 
 // One setting's read, with its retries: `remote` or `screen`.
@@ -298,13 +319,28 @@ machine.step = function (s, e) {
         }
         s.dialog = { status: "turning-on" };
         const out = [{ type: "open-dialog" }];
-        // Every pairing goes through remote access, so opening the dialog tries again after a failure.
-        if (s.remote.status === "failed") {
+        // Pairing through remote access tries it again after a failure; a chosen address never touches it.
+        if (s.remote.status === "failed" && s.address == null) {
             change(s, out, true, false);
         }
         return settle(s, out);
     } else if (t === "dialog.closed") {
         return toDialog(s, [], { status: "closed" });
+    } else if (t === "address.saved") {
+        if (d.status === "closed") {
+            return [];
+        }
+        const next = typeof e.address === "string" && e.address.length > 0 ? e.address : null;
+        const pairing = d.status === "code" || d.status === "ready" || d.status === "code-error";
+        if (pairing && next === s.address) {
+            return [];
+        }
+        const out = [];
+        abortDialog(s, out);
+        out.push({ type: "store-address", address: next });
+        s.address = next;
+        s.dialog = { status: "turning-on" };
+        return settle(s, out);
     } else if (t === "retry") {
         if (d.status !== "failed") {
             return [];
@@ -322,7 +358,7 @@ machine.step = function (s, e) {
             return [];
         }
         const a = nextAttempt(s);
-        s.dialog = { status: "code", attempt: a, tunnel: e.tunnel };
+        s.dialog = { status: "code", attempt: a, address: e.tunnel };
         return [
             { type: "abort", attempt: e.attempt },
             { type: "fetch-code", attempt: a, timeout: machine.CODE_TIMEOUT },
@@ -355,14 +391,14 @@ machine.step = function (s, e) {
         if (!currentCode(s, e.attempt)) {
             return [];
         }
-        const tunnel = tunnelOf(s);
+        const address = addressOf(s);
         if (t === "code.failed") {
-            s.dialog = { status: "code-error", tunnel };
+            s.dialog = { status: "code-error", address };
         } else {
-            const base = tunnel.replace(/\/+$/, "");
+            const base = address.replace(/\/+$/, "");
             s.dialog = {
                 status: "ready",
-                tunnel,
+                address,
                 code: e.code,
                 url: `${base}/auth/connect/${e.code}`,
                 expiresIn: e.expiresIn,
@@ -374,7 +410,7 @@ machine.step = function (s, e) {
     } else if (t === "code.refresh") {
         if (d.status === "code-error") {
             const a = nextAttempt(s);
-            s.dialog = { status: "code", attempt: a, tunnel: d.tunnel };
+            s.dialog = { status: "code", attempt: a, address: d.address };
             return [{ type: "fetch-code", attempt: a, timeout: machine.CODE_TIMEOUT }];
         } else if (d.status === "ready" && d.refreshing == null) {
             return refresh(s);
