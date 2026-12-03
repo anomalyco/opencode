@@ -3,8 +3,10 @@ export * as SessionTitle from "./title.js"
 import { isDeepStrictEqual } from "node:util"
 import { AI, Message, SystemPart } from "@opencode/ai/effect"
 import type { Agent } from "@opencode/schema/agent"
-import { Context, Data, DateTime, Effect, Layer, Stream } from "effect"
+import { Context, Data, DateTime, Effect, Fiber, Layer, Ref, Stream } from "effect"
+import { and, desc, eq } from "drizzle-orm"
 import { Database } from "../database/database.js"
+import { EventTable } from "../event/sql.js"
 import { Bus } from "../bus.js"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
 import { isExactRootFallback } from "@opencode/util/session-title-fallback"
@@ -56,6 +58,24 @@ export const layer = Layer.effect(
     const context = yield* SessionContext.Service
     const store = yield* SessionStore.Service
     const db = (yield* Database.Service).db
+
+    // Renames are tracked by event sequence because a rename to the current text leaves the title value unchanged.
+    const latestRenameSequence = Effect.fnUntraced(function* (sessionID: SessionSchema.ID) {
+      const row = yield* db
+        .select({ seq: EventTable.seq })
+        .from(EventTable)
+        .where(
+          and(
+            eq(EventTable.aggregate_id, sessionID),
+            eq(EventTable.type, Bus.versionedType(SessionEvent.Renamed.type, SessionEvent.Renamed.durable.version)),
+          ),
+        )
+        .orderBy(desc(EventTable.seq))
+        .limit(1)
+        .get()
+        .pipe(Effect.orDie)
+      return row?.seq ?? -1
+    })
 
     const attempt = Effect.fn("SessionTitle.attempt")(function* (input: {
       readonly session: SessionSchema.Info
@@ -147,27 +167,51 @@ export const layer = Layer.effect(
             Effect.orElseSucceed(() => messagePrompt(firstUser.text, currentTitle)),
           )
         : messagePrompt(firstUser.text)
-      const selection = yield* context.selectTitle(session)
-      if (!selection) return
-      const title =
-        (yield* attempt({ session, agent: selection.agent, text, model: selection.selected })) ??
-        (selection.primary && !isDeepStrictEqual(selection.selected.ref, selection.primary.ref)
-          ? yield* attempt({ session, agent: selection.agent, text, model: selection.primary })
-          : undefined)
-      if (!title) return
-      const expectedSequence = (yield* Bus.latestSequence(db, sessionID)) + 1
-      const current = yield* store.get(sessionID)
-      if (!current || current.title !== session.title || current.title === truncate(title)) return
-      yield* bus
-        .publish(
-          SessionEvent.Renamed,
-          {
-            sessionID: session.id,
-            title: truncate(title),
-          },
-          { commit: (sequence) => (sequence === expectedSequence ? Effect.void : Effect.fail(new TitleChanged())) },
-        )
-        .pipe(Effect.catchTag("SessionTitle.TitleChanged", () => Effect.void))
+      const renameBasis = yield* latestRenameSequence(sessionID)
+      // A Bus that persists events records renames in the event table; one that does not only exposes them live, so watch both.
+      const renamedWhileGenerating = yield* Ref.make(false)
+      const watchingRenames = yield* bus.subscribe(SessionEvent.Renamed).pipe(
+        Stream.filter((event) => event.data.sessionID === sessionID),
+        Stream.runForEach(() => Ref.set(renamedWhileGenerating, true)),
+        Effect.forkChild({ startImmediately: true }),
+      )
+      yield* Effect.gen(function* () {
+        const selection = yield* context.selectTitle(session)
+        if (!selection) return
+        const title =
+          (yield* attempt({ session, agent: selection.agent, text, model: selection.selected })) ??
+          (selection.primary && !isDeepStrictEqual(selection.selected.ref, selection.primary.ref)
+            ? yield* attempt({ session, agent: selection.agent, text, model: selection.primary })
+            : undefined)
+        if (!title) return
+        const renamed =
+          (yield* Ref.get(renamedWhileGenerating)) || (yield* latestRenameSequence(sessionID)) !== renameBasis
+        if (renamed) return
+        const expectedSequence = (yield* Bus.latestSequence(db, sessionID)) + 1
+        const current = yield* store.get(sessionID)
+        if (!current || current.title !== session.title || current.title === truncate(title)) return
+        yield* bus
+          .publish(
+            SessionEvent.Renamed,
+            {
+              sessionID: session.id,
+              title: truncate(title),
+            },
+            {
+              commit: (sequence) =>
+                Effect.gen(function* () {
+                  const latestRename = yield* latestRenameSequence(sessionID)
+                  if (
+                    (yield* Ref.get(renamedWhileGenerating)) ||
+                    (renameBasis < latestRename && latestRename < sequence)
+                  )
+                    return yield* Effect.fail(new TitleChanged())
+                  if (sequence !== expectedSequence) return yield* Effect.fail(new TitleChanged())
+                }),
+            },
+          )
+          .pipe(Effect.catchTag("SessionTitle.TitleChanged", () => Effect.void))
+      }).pipe(Effect.ensuring(Fiber.interrupt(watchingRenames)))
     })
     return Service.of({ generate })
   }),

@@ -34,6 +34,7 @@ import { App } from "@opencode/core/app"
 import { Model } from "@opencode/core/model"
 import { Provider } from "@opencode/core/provider"
 import { AbsolutePath } from "@opencode/core/schema"
+import { Event } from "@opencode/schema/event"
 import { Money } from "@opencode/schema/money"
 import { Deferred, Effect, Fiber, Layer, Schema, Stream } from "effect"
 import { testEffect } from "./lib/effect"
@@ -105,26 +106,31 @@ const smallModels = Layer.mock(Model.Service, {
   small: () => Effect.succeed(selectedSmall),
   get: (_providerID, modelID) => Effect.succeed(modelID === selectedPrimary?.id ? selectedPrimary : undefined),
 })
-const it = testEffect(
-  AppNodeBuilder.build(
-    LayerNode.group([
-      Database.node,
-      Bus.node,
-      SessionProjector.node,
-      SessionStore.node,
-      Agent.node,
-      PluginHooks.node,
-      SessionTitle.node,
-    ]),
-    [
-      aiClient.replace(client),
-      Model.node.replace(smallModels),
-      SessionRunnerModel.node.replace(models),
-      Location.node.replace(Location.boundNode({ directory: AbsolutePath.make("/project") })),
-      PluginSupervisor.node.replace(Layer.empty),
-    ],
-  ),
-)
+const makeIt = (persist: boolean) =>
+  testEffect(
+    AppNodeBuilder.build(
+      LayerNode.group([
+        Database.node,
+        Bus.node,
+        SessionProjector.node,
+        SessionStore.node,
+        Agent.node,
+        PluginHooks.node,
+        SessionTitle.node,
+      ]),
+      [
+        Bus.node.replace(Bus.configured({ persist })),
+        aiClient.replace(client),
+        Model.node.replace(smallModels),
+        SessionRunnerModel.node.replace(models),
+        Location.node.replace(Location.boundNode({ directory: AbsolutePath.make("/project") })),
+        PluginSupervisor.node.replace(Layer.empty),
+      ],
+    ),
+  )
+
+const it = makeIt(false)
+const itPersisted = makeIt(true)
 
 const insertSession = (id: Session.ID, title?: string, created?: number, model?: Model.Ref) =>
   Effect.gen(function* () {
@@ -733,6 +739,73 @@ it.effect("does not rename after a failed title stream", () =>
     const store = yield* SessionStore.Service
     expect(requests).toHaveLength(1)
     expect((yield* store.get(sessionID))?.title).toBeUndefined()
+  }),
+)
+
+it.effect("preserves a manual rename to the same title completed while generation is in flight", () =>
+  Effect.gen(function* () {
+    yield* enableTitleAgent
+    const sessionID = Session.ID.make("ses_title_manual_rename_same")
+    yield* insertSession(sessionID, "Same title")
+    yield* prompt(sessionID, "Generate this title")
+    const started = yield* Deferred.make<void>()
+    const release = yield* Deferred.make<void>()
+    titleStream = () =>
+      Stream.unwrap(
+        Deferred.succeed(started, undefined).pipe(
+          Effect.andThen(Deferred.await(release)),
+          Effect.as(successfulTitle()),
+        ),
+      )
+    const title = yield* SessionTitle.Service
+    const fiber = yield* title.generate(sessionID).pipe(Effect.forkScoped)
+    yield* Deferred.await(started)
+    const events = yield* Bus.Service
+    yield* events.publish(SessionEvent.Renamed, { sessionID, title: "Same title" })
+    yield* Deferred.succeed(release, undefined)
+    yield* Fiber.join(fiber)
+
+    const store = yield* SessionStore.Service
+    expect(requests).toHaveLength(1)
+    expect((yield* store.get(sessionID))?.title).toBe("Same title")
+  }),
+)
+
+itPersisted.effect("preserves a same-title rename written by another process while generation is in flight", () =>
+  Effect.gen(function* () {
+    yield* enableTitleAgent
+    const sessionID = Session.ID.make("ses_title_manual_rename_same_persisted")
+    yield* insertSession(sessionID, "Same title")
+    yield* prompt(sessionID, "Generate this title")
+    const started = yield* Deferred.make<void>()
+    const release = yield* Deferred.make<void>()
+    titleStream = () =>
+      Stream.unwrap(
+        Deferred.succeed(started, undefined).pipe(
+          Effect.andThen(Deferred.await(release)),
+          Effect.as(successfulTitle()),
+        ),
+      )
+    const title = yield* SessionTitle.Service
+    const fiber = yield* title.generate(sessionID).pipe(Effect.forkScoped)
+    yield* Deferred.await(started)
+    // Replay writes the event row without notifying this process, like a rename from another process.
+    const bus = yield* Bus.Service
+    const { db } = yield* Database.Service
+    yield* bus.replay({
+      id: Event.ID.create(),
+      created: Date.now(),
+      type: Bus.versionedType(SessionEvent.Renamed.type, SessionEvent.Renamed.durable.version),
+      seq: (yield* Bus.latestSequence(db, sessionID)) + 1,
+      aggregateID: sessionID,
+      data: { sessionID, title: "Same title" },
+    })
+    yield* Deferred.succeed(release, undefined)
+    yield* Fiber.join(fiber)
+
+    const store = yield* SessionStore.Service
+    expect(requests).toHaveLength(1)
+    expect((yield* store.get(sessionID))?.title).toBe("Same title")
   }),
 )
 
