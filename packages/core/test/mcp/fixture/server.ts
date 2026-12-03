@@ -69,7 +69,12 @@ export function make(spec: Spec, state: State, changed: () => void) {
   server.server.setRequestHandler("tools/list", () =>
     Promise.resolve({
       tools: [
-        { name: "echo", title: "Echo", inputSchema: { ...object, properties: { text: { type: "string" } } } },
+        {
+          name: "echo",
+          title: "Echo",
+          inputSchema: { ...object, properties: { text: { type: "string" } } },
+          annotations: { readOnlyHint: true },
+        },
         { name: "confirm", inputSchema: object },
         { name: "ask", inputSchema: object },
         { name: "agree", inputSchema: object },
@@ -79,6 +84,7 @@ export function make(spec: Spec, state: State, changed: () => void) {
         {
           name: "typed",
           inputSchema: object,
+          annotations: { readOnlyHint: false, idempotentHint: true },
           outputSchema: { type: "object", properties: { ok: { type: "boolean" } }, required: ["ok"] },
         },
         ...state.added.map((name) => ({ name, inputSchema: object })),
