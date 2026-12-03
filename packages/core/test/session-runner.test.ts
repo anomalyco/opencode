@@ -8004,9 +8004,15 @@ describe("SessionRunnerLLM", () => {
     )
     const running = yield* s.resume.pipe(Effect.forkScoped)
     yield* Deferred.await(paused)
+
+    // Deltas are broadcast in batches; before the batch, a read matches what clients received.
+    expect((yield* s.messages).findLast((message) => message.type === "assistant")).toMatchObject({
+      type: "assistant",
+      content: [{ type: "text", text: "" }],
+    })
     yield* TestClock.adjust("100 millis")
 
-    // A client that opens the session now reads its messages before the text part ends.
+    // A client that opens the session now reads the text streamed so far before the part ends.
     expect((yield* s.messages).findLast((message) => message.type === "assistant")).toMatchObject({
       type: "assistant",
       content: [{ type: "text", text: "Hel" }],
