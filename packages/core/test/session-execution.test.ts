@@ -3115,3 +3115,101 @@ function shellNotices(store: SessionStore.Interface, sessionID: Session.ID) {
       ),
     )
 }
+
+describe("SessionExecution failed drain settlement", () => {
+  it.effect("does not publish a phantom success after a failed coalesced turn", () =>
+    Effect.gen(function* () {
+      const database = yield* Database.Service
+      const bus = yield* Bus.Service
+      const inbox = yield* SessionInbox.Service
+      const sessionID = Session.ID.make("ses_f8_phantom_wake")
+      yield* seedSessions(database, [sessionID])
+      const started = yield* Deferred.make<void>()
+      const gate = yield* Deferred.make<void>()
+      const events: string[] = []
+      yield* bus
+        .subscribe([SessionEvent.Execution.Started, SessionEvent.Execution.Failed, SessionEvent.Execution.Succeeded])
+        .pipe(
+          Stream.runForEach((event) => Effect.sync(() => void events.push(event.type))),
+          Effect.forkScoped({ startImmediately: true }),
+        )
+      const failure = new AIError({
+        reason: new TransportError({ message: "Invalid request", transport: "http", operation: "request" }),
+      })
+      let drains = 0
+      const context = yield* buildExecution(yield* Scope.fork(yield* Effect.scope), () =>
+        Effect.gen(function* () {
+          drains++
+          if (drains > 1) return
+          yield* Deferred.succeed(started, undefined)
+          yield* Deferred.await(gate)
+          // The drain promotes the coalesced input at its between-turns boundary, then the
+          // turn the promoted input started fails. The wake from its admission was already
+          // served by this drain, so nothing is left for a successor to run.
+          yield* inbox.promote(sessionID, "input")
+          return yield* Effect.fail(failure)
+        }),
+      )
+      const execution = Context.get(context, SessionExecution.Service)
+      yield* execution.wake(sessionID)
+      yield* Deferred.await(started)
+      yield* inbox.admit({
+        id: SessionMessage.ID.create(),
+        sessionID,
+        item: { type: "synthetic", payload: { text: "Second turn" }, delivery: "steer" },
+      })
+      yield* execution.wake(sessionID)
+      yield* Deferred.succeed(gate, undefined)
+      yield* execution.awaitIdle(sessionID)
+
+      expect(events).toEqual([SessionEvent.Execution.Started.type, SessionEvent.Execution.Failed.type])
+      expect(drains).toBe(1)
+    }),
+  )
+
+  it.effect("re-arms a queued prompt when the follow-up steering drain fails", () =>
+    Effect.gen(function* () {
+      const database = yield* Database.Service
+      const inbox = yield* SessionInbox.Service
+      const sessionID = Session.ID.make("ses_failed_followup_queue")
+      yield* seedSessions(database, [sessionID])
+      yield* seedInbox(database, sessionID, ["steer"])
+
+      const firstStarted = yield* Deferred.make<void>()
+      const firstGate = yield* Deferred.make<void>()
+      const drains: Array<{ promotable?: SessionInbox.Promotable; promoted: number | undefined }> = []
+      const failure = new AIError({
+        reason: new TransportError({ message: "down", transport: "http", operation: "request" }),
+      })
+      const scope = yield* Scope.make()
+      yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void))
+      const context = yield* buildExecution(scope, (input) =>
+        Effect.gen(function* () {
+          // One boundary like the runner's entry: steers first, a queued prompt only when none is left.
+          const promoted = yield* inbox.promote(sessionID, input.promotable ?? "input")
+          drains.push({ promotable: input.promotable, promoted })
+          if (drains.length === 1) {
+            yield* Deferred.succeed(firstStarted, undefined)
+            yield* Deferred.await(firstGate)
+          }
+          return yield* Effect.fail(failure)
+        }),
+      )
+      const execution = Context.get(context, SessionExecution.Service)
+      yield* execution.resume(sessionID).pipe(Effect.forkScoped)
+      yield* Deferred.await(firstStarted)
+
+      // A steer and a queued prompt arrive during the first step. The step fails, and the
+      // follow-up drain spends its wake on the steer before failing too: only a third drain can
+      // deliver the queued prompt.
+      yield* seedInbox(database, sessionID, ["steer", "queue"])
+      yield* execution.wake(sessionID)
+      yield* Deferred.succeed(firstGate, undefined)
+      yield* execution.awaitIdle(sessionID)
+
+      expect(yield* SessionInbox.has(database.db, sessionID, "queue")).toBe(false)
+      expect(drains.map((drain) => drain.promotable)).toEqual(["input", "input", "input"])
+      expect(drains.map((drain) => drain.promoted)).toEqual([1, 1, 1])
+    }),
+  )
+})

@@ -104,6 +104,11 @@ export const make = <Key, E, Reason = never>(options: {
   readonly settled?: (key: Key, exit: Exit.Exit<void, E>, reason?: Reason) => Effect.Effect<void>
   /** Defaults to an in-memory doorbell, for callers without durable state. */
   readonly doorbell?: Doorbell<Key>
+  /**
+   * Silences the doorbell when nothing is left for it to drain, atomically with that check, and
+   * returns whether it did. Settlement asks after a failed execution before starting a successor.
+   */
+  readonly silenceIdle?: (key: Key) => Effect.Effect<boolean>
 }): Effect.Effect<Coordinator<Key, E, Reason>, never, Scope.Scope> =>
   Effect.gen(function* () {
     const executions = new Map<Key, Execution<E, Reason>>()
@@ -227,7 +232,19 @@ export const make = <Key, E, Reason = never>(options: {
       execution.owner = undefined
       Deferred.doneUnsafe(execution.claimed, Exit.succeed(true))
       const teardown = Exit.isFailure(exit) && Cause.hasInterrupts(exit.cause) && !execution.stopping
-      return (teardown ? Effect.succeed(undefined) : successor(key, execution)).pipe(
+      // A failed drain may already have taken the work its doorbell rang for: with nothing left to
+      // drain, a successor would only publish an empty turn over the failure.
+      const failed = Exit.isFailure(exit) && Cause.hasFails(exit.cause) && !Cause.hasInterrupts(exit.cause)
+      const next = successor(key, execution).pipe(
+        Effect.flatMap((next) =>
+          next === undefined || !failed || options.silenceIdle === undefined
+            ? Effect.succeed(next)
+            : options
+                .silenceIdle(key)
+                .pipe(Effect.flatMap((silenced) => (silenced ? successor(key, execution) : Effect.succeed(next)))),
+        ),
+      )
+      return (teardown ? Effect.succeed(undefined) : next).pipe(
         Effect.catchCause((cause) =>
           Effect.logError("Failed to check the doorbell after an execution", cause).pipe(Effect.as(undefined)),
         ),

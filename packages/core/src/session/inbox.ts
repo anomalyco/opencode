@@ -539,6 +539,20 @@ export function plan(pending: ReadonlyArray<Promotion>, reach: Reach): Boundary 
   return reach === "steer" ? { _tag: "Parked" } : { _tag: "Control", item: queued }
 }
 
+/** The reach a drain with this scope plans its boundaries with. */
+export const reachOf = (scope: Promotable): Reach => (scope === "steer" ? "control" : "input")
+
+/** Whether a drain has work at this boundary. */
+export const drainable = (boundary: Boundary) => boundary._tag === "Control" || boundary._tag === "Promote"
+
+/** The item this boundary handles first, if any. */
+export const head = (boundary: Boundary): Promotion | undefined =>
+  boundary._tag === "Control" ? boundary.item : boundary._tag === "Promote" ? boundary.items[0] : undefined
+
+/** Whether this boundary's first item has no doorbell ring of its own: a control item or a queued prompt. */
+export const unwoken = (boundary: Boundary) =>
+  boundary._tag === "Control" || (boundary._tag === "Promote" && boundary.items[0].delivery === "queue")
+
 const kind = (type: Item["type"]): "prompt" | "control" => {
   switch (type) {
     case "user":

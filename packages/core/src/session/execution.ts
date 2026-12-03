@@ -121,6 +121,21 @@ export const layer = Layer.effect(
           box.scope = force || taken === undefined ? "input" : taken
         }),
     })
+    // Clears a ringing doorbell when the inbox has nothing for it to drain, in one transaction so an
+    // admission either lands before the check (and keeps it ringing) or rings again after it.
+    const silenceIdle = (sessionID: SessionSchema.ID) =>
+      db
+        .transaction(() =>
+          Effect.gen(function* () {
+            const scope = yield* SessionDoorbell.peek(db, sessionID)
+            if (scope === undefined) return false
+            const boundary = yield* SessionInbox.boundary(db, sessionID, SessionInbox.reachOf(scope))
+            if (SessionInbox.drainable(boundary)) return false
+            yield* SessionDoorbell.silence(db, sessionID)
+            return true
+          }),
+        )
+        .pipe(Effect.orDie)
     // The report coordinator is built first so the run coordinator's hooks can use it, while its
     // poke and draining dependencies bind late to the coordinator the hooks belong to.
     const holder: {
@@ -212,7 +227,25 @@ export const layer = Layer.effect(
           return box.scope
         }).pipe((effect) => logLifecycle(sessionID, effect)),
       drain: (sessionID, force, promotable, continued) =>
-        drain(sessionID, continued ? { _tag: "Continue", step: 1 } : { _tag: "Fresh", forced: force }, promotable),
+        Effect.gen(function* () {
+          const reach = SessionInbox.reachOf(promotable)
+          const before = yield* SessionInbox.boundary(db, sessionID, reach)
+          const exit = yield* drain(
+            sessionID,
+            continued ? { _tag: "Continue", step: 1 } : { _tag: "Fresh", forced: force },
+            promotable,
+          ).pipe(Effect.exit)
+          if (Exit.isFailure(exit) && Cause.hasFails(exit.cause) && !Cause.hasInterrupts(exit.cause)) {
+            // A failed drain that consumed work can leave a control item or a queued prompt behind
+            // with no ring of its own, so settlement would end the busy period and strand it. Ring
+            // for it; an untouched head would only repeat what just failed.
+            const after = yield* SessionInbox.boundary(db, sessionID, reach)
+            if (SessionInbox.head(before)?.id !== SessionInbox.head(after)?.id && SessionInbox.unwoken(after))
+              yield* SessionDoorbell.ring(db, sessionID, promotable)
+          }
+          return yield* exit
+        }),
+      silenceIdle,
       // One terminal observation per busy period, covering every coalesced drain.
       settled: (sessionID, exit, reason) =>
         reportLifecycle(
