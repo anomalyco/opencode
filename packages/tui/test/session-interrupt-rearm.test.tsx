@@ -26,7 +26,7 @@ test("an escape armed during one run does not interrupt the next run", async () 
   for (const id of [undefined, session.id]) takeDraft(id)
   const calls: string[] = []
   const prompts: string[] = []
-  const app = await createAppFixture({
+  await using app = await createAppFixture({
     width: 100,
     height: 30,
     config: { animations: false, tabs: { enabled: false } },
