@@ -2,25 +2,25 @@
   "generated_at": "2026-12-03",
   "upstream_repo": "anomalyco/opencode",
   "upstream_reference_base": "f6e0c2d0833ffe772035f221fed923e1cd5fb408",
-  "upstream_head": "673594b7c2f7759916e03995fc6caf5ed77fc451",
+  "upstream_head": "1242ee522d7f3e02255140fd53bd8927b3b5a8af",
   "upstream_pre_window_base": "3751be8138ebcf33343eb3f3d011b32fc814103c",
   "rune_desktop_repo": "anomalyco/opencode-rune",
-  "rune_desktop_head": "fb81fe25c9",
-  "post_1114_commit_count": 1146,
-  "post_1114_in_ledger": 411,
-  "post_1114_skipped": 735,
+  "rune_desktop_head": "f3e9c4b90c",
+  "post_1114_commit_count": 1149,
+  "post_1114_in_ledger": 412,
+  "post_1114_skipped": 737,
   "post_1114_skipped_breakdown": {
     "test-only": 49,
     "ci-bench-deps": 40,
     "docs-site-data": 122,
     "tui-only": 41,
-    "cli-acp-only": 32,
-    "server-core-ai-codemode-internal": 451
+    "cli-acp-only": 33,
+    "server-core-ai-codemode-internal": 452
   },
   "pre_1114_carryover_rows": 15,
-  "total_ledger_rows": 432,
+  "total_ledger_rows": 433,
   "status_counts": {
-    "have it": 318,
+    "have it": 319,
     "not applicable": 112,
     "differs on purpose": 1,
     "partly": 1,
@@ -11179,6 +11179,32 @@
         "plugins/pairing/locales/en.json"
       ],
       "status_evidence": "PR #2258 (dev fb81fe25c9) adds the global address store, machine.js address state / address.saved / fetchAddressCode, parseAddress HTTPS validation, inline address editor in ready and failed dialog states, and English locale strings.",
+      "depends_on": "none",
+      "risks": "none",
+      "workstream": "UPSTREAM"
+    },
+    {
+      "id": "UP-412",
+      "window": "post-1120",
+      "pr": 67840,
+      "sha": "0145e023b7",
+      "title": "fix(app): keep line breaks in question dock text",
+      "merged": "2026-12-03",
+      "packages": [
+        "session-ui"
+      ],
+      "main_files": [
+        "packages/session-ui/src/components/question-prompt.css"
+      ],
+      "summary": "Adds white-space: pre-wrap on question dock text so multi-line question text keeps explicit line breaks instead of collapsing them in HTML.",
+      "size": "XS",
+      "status": "have it",
+      "rune_files": [
+        "crates/opencode-kit/src/model/pending.rs",
+        "crates/session-view/src/dock/question/classic.rs",
+        "crates/session-view/src/dock/question/composer.rs"
+      ],
+      "status_evidence": "[verified-hunks] Holds by construction in Rune: crates/opencode-kit/src/model/pending.rs:123-124 preserves field.title and field.description verbatim, and crates/session-view/src/dock/question/{classic.rs:75-77,composer.rs:65-66} render text_of via rune::text(...).wrap_anywhere(), which natively preserves newline line breaks without HTML whitespace collapsing.",
       "depends_on": "none",
       "risks": "none",
       "workstream": "UPSTREAM"
