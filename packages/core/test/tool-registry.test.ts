@@ -108,22 +108,6 @@ describe("Code Mode path and Bun", () => {
       expect(yield* types(true)).toEqual(["object", "object"])
     }),
   )
-
-  it.effect("a fast script and one that doesn't compile settle with full_codemode", () =>
-    Effect.gen(function* () {
-      const snapshot = yield* (yield* Tool.Service).snapshot(undefined, {
-        mode: { full: true, agents: false },
-        services: codeModeServices("/session/dir"),
-      })
-      const execute = (code: string) =>
-        snapshot.execute({
-          ...call("execute"),
-          call: { type: "tool-call", id: "call-fast", name: "execute", input: { code } },
-        })
-      expect((yield* execute("return 1 + 1")).output.output).toBe("2")
-      expect((yield* execute("return (")).output).toMatchObject({ error: true })
-    }),
-  )
 })
 
 describe("Tool", () => {

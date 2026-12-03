@@ -305,11 +305,15 @@ describe("execute as a durable tool", () => {
   test("a wait or cancel during a slow save neither loses the run nor leaves its snapshot", async () => {
     const memory = CodeModeSnapshots.memory()
     let gate = Promise.withResolvers<void>()
+    let writing = Promise.withResolvers<void>()
     const store: CodeModeSnapshots.Interface = {
       ...memory,
       write: (...args) =>
         Effect.andThen(
-          Effect.promise(() => gate.promise),
+          Effect.promise(() => {
+            writing.resolve()
+            return gate.promise
+          }),
           memory.write(...args),
         ),
     }
@@ -321,7 +325,7 @@ describe("execute as a durable tool", () => {
     await shell.waited()
     shell.reset()
     const suspending = run(CodeModeTool.suspend(waited.runID), store)
-    await Bun.sleep(5)
+    await writing.promise
     const wait = runExit(phases.wait(waited, context), store)
     await Bun.sleep(5)
     gate.resolve()
@@ -331,12 +335,13 @@ describe("execute as a durable tool", () => {
     expect(Option.isSome(await run(store.read(waited.runID), store))).toBe(true)
 
     gate = Promise.withResolvers<void>()
+    writing = Promise.withResolvers<void>()
     const cancelled = startData(
       await run(phases.start({ code: "return await tools.sh({ value: 6 })" }, context), store),
     )
     await shell.waited()
     const suspended = run(CodeModeTool.suspend(cancelled.runID), store)
-    await Bun.sleep(5)
+    await writing.promise
     const cancel = run(phases.cancel(cancelled), store)
     await Bun.sleep(5)
     gate.resolve()

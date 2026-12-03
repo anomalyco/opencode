@@ -290,38 +290,45 @@ export const suspend: (
   "CodeModeTool.suspend",
 )(function* (runID: string) {
   const run = runs.get(runID)
-  if (run?.program === undefined || run.saving !== undefined) return false
+  const program = run?.program
+  if (run === undefined || program === undefined || run.saving !== undefined) return false
   const store = yield* CodeModeSnapshots.Service
   const version = yield* fingerprint
   const saving = yield* Deferred.make<LocalRun | undefined>()
-  // Set before the run stops, so its waiter learns whether it was saved or continues here.
-  run.saving = saving
-  const outcome = yield* run.program.suspend().pipe(Effect.onError(() => Effect.sync(() => (run.saving = undefined))))
-  if (outcome.ok !== "suspended") {
-    run.saving = undefined
-    return false
-  }
-  const written = yield* Effect.exit(
-    store.write(
-      runID,
-      {
-        fingerprint: version,
-        runID,
-        sessionID: run.sessionID,
-        state: Schema.encodeSync(RunState)(run.state()) as Schema.Json,
-      },
-      CodeMode.toBytes(outcome.state),
-    ),
+  // Uninterruptible, so a waiter or cancel blocked on `saving` always learns how the save ended.
+  const saved = yield* Effect.uninterruptible(
+    Effect.gen(function* () {
+      // Set before the run stops, so its waiter learns whether it was saved or continues here.
+      run.saving = saving
+      const outcome = yield* program.suspend().pipe(Effect.onError(() => Effect.sync(() => (run.saving = undefined))))
+      if (outcome.ok !== "suspended") {
+        run.saving = undefined
+        return false
+      }
+      const written = yield* Effect.exit(
+        store.write(
+          runID,
+          {
+            fingerprint: version,
+            runID,
+            sessionID: run.sessionID,
+            state: Schema.encodeSync(RunState)(run.state()) as Schema.Json,
+          },
+          CodeMode.toBytes(outcome.state),
+        ),
+      )
+      if (Exit.isFailure(written) && run.relaunch !== undefined) {
+        // Nothing was saved: the run goes on here, and its waiter waits on it.
+        yield* Deferred.succeed(saving, yield* run.relaunch(outcome.state))
+        return false
+      }
+      forget(runID, run)
+      yield* Deferred.succeed(saving, undefined)
+      return Exit.isSuccess(written)
+    }),
   )
-  if (Exit.isFailure(written) && run.relaunch !== undefined) {
-    // Nothing was saved: the run goes on here, and its waiter waits on it.
-    yield* Deferred.succeed(saving, yield* run.relaunch(outcome.state))
-    return false
-  }
-  forget(runID, run)
-  yield* Deferred.succeed(saving, undefined)
   yield* Fiber.await(run.fiber)
-  return Exit.isSuccess(written)
+  return saved
 })
 
 export const create = (
