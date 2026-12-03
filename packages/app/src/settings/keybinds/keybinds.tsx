@@ -4,6 +4,7 @@ import { makeEventListener } from "@solid-primitives/event-listener"
 import { Button } from "@opencode/ui/button"
 import { Icon } from "@opencode/ui/icon"
 import { IconButton } from "@opencode/ui/icon-button"
+import { toaster } from "@opencode/ui/toast"
 import { showToast } from "@/shell/notifications/toast"
 import fuzzysort from "fuzzysort"
 import { Predicate } from "effect"
@@ -31,6 +32,7 @@ import {
   transitionKeybindCapture,
   type KeybindCaptureEffect,
   type KeybindCaptureEvent,
+  type KeybindConflict,
   type RecordedKeyInput,
 } from "./machine"
 
@@ -140,14 +142,16 @@ function isEditableTarget(target: EventTarget | null) {
   )
 }
 
-// Each combo of a keybind as its strokes' signatures.
-function chords(config: string | undefined) {
+// Each combo of a keybind as its raw string and strokes' signatures.
+function combos(config: string | undefined) {
   if (!config || config === "none") return []
 
   return config
     .split(",")
-    .map((combo) => chordStrokes(combo).map(signature))
-    .filter((chord) => chord.length > 0)
+    .map((raw) => raw.trim())
+    .filter(Boolean)
+    .map((raw) => ({ raw, chord: chordStrokes(raw).map(signature) }))
+    .filter((entry) => entry.chord.length > 0)
 }
 
 function signature(stroke: string) {
@@ -266,8 +270,17 @@ function filteredFor(
   return out
 }
 
-// What the recording driver holds between effects: the release of the shortcut suspension.
-type CaptureDriver = { release?: () => void }
+type KeybindToast = {
+  title: string
+  description: string
+  actions?: { label: string; onClick: () => void }[]
+}
+
+// What the recording driver holds between effects: the release of the shortcut suspension and any active conflict toast.
+type CaptureDriver = {
+  release?: () => void
+  conflictToast?: { id: number; description: string }
+}
 
 export function createKeybindSettingsController(
   input: {
@@ -278,7 +291,8 @@ export function createKeybindSettingsController(
       keybinds: Pick<SettingsContext["keybinds"], "all" | "get" | "set" | "resetAll">
     }
     target?: Document
-    notify?: (toast: { title: string; description: string }) => void
+    notify?: (toast: KeybindToast) => number | void
+    dismiss?: (id: number) => void
     /** Whether the Shortcuts page shows; hiding it ends a recording. */
     active?: () => boolean
   },
@@ -311,19 +325,34 @@ export function createKeybindSettingsController(
   }
 
   const used = createMemo(() =>
-    Array.from(list().keys()).flatMap((id) => chords(effective(id)).map((chord) => ({ id, title: title(id), chord }))),
+    Array.from(list().keys()).map((id) => ({ id, title: title(id), entries: combos(effective(id)) })),
   )
 
-  // The commands a chord would clash with, other than the one being recorded.
-  const conflicts = (keybind: string, id: string) => {
-    const chord = chords(keybind)[0]
+  // The commands a chord would clash with, other than the one being recorded, and each one's value if overridden.
+  const conflicts = (keybind: string, id: string): KeybindConflict[] => {
+    const chord = combos(keybind)[0]?.chord
 
     if (!chord) return []
 
-    return [...new Set(used().flatMap((item) => (item.id !== id && clashes(chord, item.chord) ? [item.title] : [])))]
+    const found: KeybindConflict[] = []
+
+    for (const item of used()) {
+      if (item.id === id) continue
+
+      if (!item.entries.some((entry) => clashes(chord, entry.chord))) continue
+      const remaining = item.entries.filter((entry) => !clashes(chord, entry.chord)).map((entry) => entry.raw)
+      found.push({
+        id: item.id,
+        title: item.title,
+        nextValue: remaining.length > 0 ? remaining.join(",") : "none",
+      })
+    }
+
+    return found
   }
 
-  const notify = input.notify ?? ((toast: { title: string; description: string }) => showToast(toast))
+  const notify = input.notify ?? ((toast: KeybindToast) => showToast(toast))
+  const dismiss = input.dismiss ?? (input.notify ? undefined : (id: number) => toaster.dismiss(id))
   const pageActive = () => input.active?.() ?? true
 
   const driver: CaptureDriver = {}
@@ -343,6 +372,12 @@ export function createKeybindSettingsController(
     if (!id) return []
 
     return conflicts(keybind, id)
+  }
+
+  function dismissConflictToast() {
+    if (!driver.conflictToast) return
+    dismiss?.(driver.conflictToast.id)
+    driver.conflictToast = undefined
   }
 
   function run(effect: KeybindCaptureEffect) {
@@ -373,13 +408,27 @@ export function createKeybindSettingsController(
       return
     }
 
-    notify({
-      title: language.t("settings.shortcuts.conflict.title"),
-      description: language.t("settings.shortcuts.conflict.description", {
-        keybind: formatKeybind(effect.keybind, language.t),
-        titles: effect.conflictTitles.join(", "),
-      }),
+    if (effect.type === "notify.conflict.dismiss") return dismissConflictToast()
+
+    const description = language.t("settings.shortcuts.conflict.description", {
+      keybind: formatKeybind(effect.keybind, language.t),
+      titles: effect.conflictTitles.join(", "),
     })
+
+    if (driver.conflictToast && driver.conflictToast.description !== description) dismissConflictToast()
+
+    const toastId = notify({
+      title: language.t("settings.shortcuts.conflict.title"),
+      description,
+      actions: [
+        {
+          label: language.t("settings.shortcuts.conflict.override"),
+          onClick: () => dispatch({ type: "conflict.overridden", id: effect.id, keybind: effect.keybind }),
+        },
+      ],
+    })
+
+    if (Predicate.isNumber(toastId)) driver.conflictToast = { id: toastId, description }
   }
 
   const handle = (event: KeyboardEvent) => {
@@ -409,7 +458,7 @@ export function createKeybindSettingsController(
 
     const prefix = selectCapturePrefix(untrack(captureState))
 
-    return { kind: "stroke", stroke, conflictTitles: conflictsFor(prefix ? `${prefix} ${stroke}` : stroke) }
+    return { kind: "stroke", stroke, conflicts: conflictsFor(prefix ? `${prefix} ${stroke}` : stroke) }
   }
 
   const target = input.target ?? (typeof document !== "undefined" ? document : undefined)

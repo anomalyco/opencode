@@ -1111,6 +1111,30 @@ test("the new session shortcut waits for a shortcut recording, then leaves setti
   await expect(page.locator('[data-titlebar-tab][data-active="true"]')).toHaveCount(1)
 })
 
+test("shortcut conflict toast offers Override to reassign the shortcut", async ({ page }) => {
+  const { settings } = await open(page)
+  await settings.getByRole("tab", { name: "Shortcuts", exact: true }).click()
+
+  const openSettings = settings.locator('[data-keybind-id="settings.open"]')
+  const newTab = settings.locator('[data-keybind-id="tab.new"]')
+  await expect(openSettings).toHaveText("Ctrl+,")
+
+  await newTab.click()
+  await expect(newTab).toHaveText("Press keys")
+  await page.keyboard.press("Control+,")
+
+  const toast = page.locator(".toast-v2").filter({ hasText: "Shortcut already in use" })
+  await expect(toast).toBeVisible()
+  await expect(toast).toContainText("Ctrl+, is already assigned to Open settings.")
+  await expect(newTab).toHaveText("Press keys")
+  await expect(openSettings).toHaveText("Ctrl+,")
+
+  await toast.getByRole("button", { name: "Override", exact: true }).click()
+  await expect(newTab).toHaveText("Ctrl+,")
+  await expect(openSettings).toHaveText("Unassigned")
+  await expect(toast).toBeHidden()
+})
+
 test("single extension rows stay aligned when switching tabs", async ({ page }) => {
   const { settings } = await open(page, {
     mcp: [{ name: "demo-mcp", status: { status: "connected" } }],

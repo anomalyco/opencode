@@ -1530,6 +1530,7 @@ export const dict = {
   "settings.shortcuts.reset.toast.description": "Keyboard shortcuts have been reset to defaults.",
   "settings.shortcuts.conflict.title": "Shortcut already in use",
   "settings.shortcuts.conflict.description": "{{keybind}} is already assigned to {{titles}}.",
+  "settings.shortcuts.conflict.override": "Override",
   "settings.shortcuts.unassigned": "Unassigned",
   "settings.shortcuts.pressKeys": "Press keys",
   "settings.shortcuts.unbind": "Unbind",

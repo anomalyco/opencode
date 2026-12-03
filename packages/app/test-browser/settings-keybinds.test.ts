@@ -5,7 +5,9 @@ import { createKeybindSettingsController } from "../src/settings/keybinds/keybin
 function setup(overrides: Record<string, string> = {}, plugins?: ReadonlySet<string>, active?: () => boolean) {
   const changes: [string, string][] = []
   const suppression: boolean[] = []
-  const notifications: { title: string; description?: string }[] = []
+  const notifications: { title: string; description?: string; actions?: { label: string; onClick: () => void }[] }[] =
+    []
+  const dismissed: number[] = []
   let resets = 0
   let controller: ReturnType<typeof createKeybindSettingsController>
 
@@ -41,6 +43,7 @@ function setup(overrides: Record<string, string> = {}, plugins?: ReadonlySet<str
           },
         },
         notify: (toast) => notifications.push(toast),
+        dismiss: (id) => dismissed.push(id),
         active,
       },
       {
@@ -63,6 +66,7 @@ function setup(overrides: Record<string, string> = {}, plugins?: ReadonlySet<str
     changes,
     suppression,
     notifications,
+    dismissed,
     resets: () => resets,
     dispose,
   }
@@ -181,6 +185,45 @@ describe("keybind settings controller", () => {
     expect(state.suppression).toEqual([false, true, false, true])
 
     search.remove()
+    state.dispose()
+  })
+
+  test("conflict toast offers Override, which reassigns the shortcut and unbinds the conflicting command", () => {
+    const state = setup()
+
+    state.controller.capture.toggle("session.beta")
+    document.dispatchEvent(modKey("a"))
+    expect(state.changes).toEqual([])
+    expect(state.notifications).toHaveLength(1)
+    expect(state.notifications[0]?.actions?.map((action) => action.label)).toEqual([
+      "settings.shortcuts.conflict.override",
+    ])
+
+    state.notifications[0]?.actions?.[0]?.onClick()
+    expect(state.changes).toEqual([
+      ["session.alpha", "none"],
+      ["session.beta", "mod+a"],
+    ])
+    expect(state.controller.capture.active()).toBeNull()
+    expect(state.controller.capture.extendable("session.beta")).toBe(true)
+    expect(state.suppression).toEqual([false, true])
+    expect(state.dismissed).toEqual([1])
+
+    state.dispose()
+  })
+
+  test("overriding one combo of a multi-combo shortcut keeps its other combos", () => {
+    const state = setup({ "session.alpha": "mod+a,mod+u" })
+
+    state.controller.capture.toggle("session.beta")
+    document.dispatchEvent(modKey("a"))
+    state.notifications[0]?.actions?.[0]?.onClick()
+
+    expect(state.changes).toEqual([
+      ["session.alpha", "mod+u"],
+      ["session.beta", "mod+a"],
+    ])
+
     state.dispose()
   })
 
