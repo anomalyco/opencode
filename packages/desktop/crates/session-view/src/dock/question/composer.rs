@@ -512,6 +512,26 @@ pub fn key<S: DockHost>(s: &mut S, ev: &KeyEvent, tx: &mut Tx) -> bool {
         }
         return true;
     }
+    // Typing starts the custom answer, as typing anywhere starts the chat draft. Numbers and Space still pick
+    // (`packages/app/src/session/requests/session-question-dock-classic.tsx:451-457`, `opencode#67989`).
+    if let Key::Text(t) = &ev.key
+        && has_custom(field)
+        && t.chars().count() == 1
+        && !t.chars().any(char::is_control)
+        && !matches!(t.as_str(), " " | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9")
+    {
+        tx.instant();
+        let d = dock(s, &f);
+        (d.active_option, d.keyboard) = (None, true);
+        enter_field(s, &f, tab);
+        let edit = s.dock_mut().typed_mut(&f.id, &f.fields[tab].key);
+        let end = edit.text.len();
+        edit.set_selection(end, end);
+        edit.key(ev, None);
+        edit.mark_edited();
+        tx.focus("q-input", false);
+        return true;
+    }
     let digit = match &ev.key {
         Key::Text(t) if t.chars().count() == 1 => t.chars().next().and_then(|c| c.to_digit(10)).filter(|d| *d >= 1).map(|d| d as usize - 1),
         _ => None,
