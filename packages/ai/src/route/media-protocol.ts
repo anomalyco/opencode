@@ -89,9 +89,11 @@ export interface Started<Token> {
   readonly snapshot: Snapshot
 }
 
-/** A follow-up call's inputs: the decoded token. */
+/** A follow-up call's inputs: the decoded token and the model that polls it. */
 export interface PollContext<Token> {
   readonly token: Token
+  /** The polling model, for protocols one API serves under several providers (metadata keys, asset refs). */
+  readonly model: { readonly id: string; readonly provider: ProviderID }
   /**
    * What an authenticated download of `url` needs, for result URLs that only download with the API key: the headers a
    * GET would send (deployment headers plus auth) and the caller's scoped middleware. Spread it into `Media.url`. URLs

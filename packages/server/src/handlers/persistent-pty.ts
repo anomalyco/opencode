@@ -88,6 +88,7 @@ export const PersistentPtyHandler = HttpApiBuilder.group(Api, "server.experiment
       .handle("automation.get", (ctx) => automation.get(ctx.params.automationID))
       .handle("automation.pause", (ctx) => automation.pause(ctx.params.automationID))
       .handle("automation.resume", (ctx) => automation.resume(ctx.params.automationID))
+      .handle("automation.run", (ctx) => automation.run(ctx.params.automationID))
       .handle("automation.delete", (ctx) => automation.remove(ctx.params.automationID))
       .handle(
         "persistentPty.read",

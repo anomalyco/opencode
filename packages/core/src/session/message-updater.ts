@@ -330,6 +330,15 @@ export function update(adapter: Adapter, event: SessionEvent.DurableEvent) {
           },
         )
       },
+      "session.tool.durable": (event) => {
+        return adapter.updateAssistantPart(
+          event.data.assistantMessageID,
+          { type: "tool", callID: event.data.id },
+          (match) => {
+            if (match.state.status === "running") match.state.data = castDraft(event.data.data)
+          },
+        )
+      },
       "session.tool.called": (event) => {
         return adapter.updateAssistantPart(
           event.data.assistantMessageID,

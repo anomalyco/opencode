@@ -1091,7 +1091,9 @@ export const SessionQuestionDockClassic: Component<{
           onPointerMove={(event) => {
             if (!props.composer || (!event.movementX && !event.movementY)) return
 
-            // The highlight follows the pointer, as in the model picker.
+            // The highlight follows the pointer, as in the model picker, but not while the answer field has focus: the
+            // submit key there sends the typed answer, not the answer under the pointer.
+            if (answerFieldFocused()) return
             const row = event.target instanceof Element ? event.target.closest('[data-slot="question-option"]') : null
             const index = row instanceof HTMLDivElement ? optsRef.indexOf(row) : -1
 

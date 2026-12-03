@@ -1175,7 +1175,7 @@ const program = Effect.gen(function* () {
 The shared fields are `prompt`, `start`, `end`, `references`, `duration`, `aspect`, `resolution` and `sound`;
 everything else is provider-specific and goes under `providerOptions`, typed from the selected model. A request only
 fails before sending when its protocol has no way to express it, such as a reference video on xAI. `sound` is the
-exception: on models whose sound can't be switched (MiniMax H3 and Gemini Omni always have it, Hailuo never does) it
+exception: on models whose sound can't be switched (MiniMax H3 and Gemini Omni always have it) it
 isn't sent, and the model's own behavior applies. Values the provider
 may reject, like an unsupported duration or too many references, go to the provider, and its error comes back typed.
 
@@ -1214,18 +1214,14 @@ Provider notes:
   `omni_reference_task_type`, `return_last_frame` and the rest go into the body as-is. `cancel` sends `DELETE`, which
   only cancels a queued task: Ark refuses it for a running one and deletes the record of a finished one. Video URLs
   expire 24 hours after the task finished.
-- **MiniMax** (`MiniMax.configure(...).video(id)`, or `@opencode/ai/providers/minimax/videos`) serves two APIs and picks
-  one by model family: Hailuo and `*-01` models use v1, everything else (H3) uses v2. Video builds its `/v1` and `/v2`
-  paths on the API host, so a `baseURL` shared with images or chat (`https://api.minimax.cn/v1`) loses its trailing
+- **MiniMax** (`MiniMax.configure(...).video(id)`, or `@opencode/ai/providers/minimax/videos`) uses the v2 video API
+  (H3 and later models). Video builds its `/v2` paths on the API host, so a `baseURL` shared with images or chat (`https://api.minimax.cn/v1`) loses its trailing
   `/v1`, and a bare host (`https://api.minimax.io`) works as is. On H3, `start`, `end` and `references` become `content[]` items with `first_frame`, `last_frame` and `reference_image` /
   `reference_video` / `reference_audio` roles, MiniMax file refs become `mm_file://` URLs, `aspect: "auto"` becomes
   `ratio: "adaptive"`, and `resolution` is uppercased (`480P`, `2K`). H3 requires `resolution` and `duration`, plus a
   `ratio` for text-only prompts; nothing is filled in, so MiniMax rejects a request without them. H3 always has sound
-  and has no field for it, so `sound` isn't sent. On Hailuo, `start` and `end` map to `first_frame_image` and
-  `last_frame_image`, image references to `subject_reference`, and the result looks up the file's download URL, which
-  expires after one hour. Hailuo is always silent, so `sound` isn't sent; it has no aspect field, so an explicit
-  `aspect` and video or audio references fail before sending. Cancel works on H3 (only while queued); Hailuo has no cancel. Native fields
-  such as `extra.prompt_expansion_mode` (H3), `prompt_optimizer` (Hailuo) and `callback_url` go under `providerOptions`.
+  and has no field for it, so `sound` isn't sent. Cancel works only while a task is queued. Native fields such as
+  `extra.prompt_expansion_mode` and `callback_url` go under `providerOptions`.
 - **Google** (`Google.video("gemini-omni-1.2-flash")`) starts a background Gemini Omni interaction. Omni has no
   role field for media, so `start`, `end` and `references` go into `input` in that order (images, plus video
   references), and `generation_config.video_config.task` is set to `image_to_video` for frames only or

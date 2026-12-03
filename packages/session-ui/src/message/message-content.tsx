@@ -1222,7 +1222,6 @@ export function AssistantTextContent(props: {
       <div
         data-slot="text-part-copy-wrapper"
         data-keep-copy-visible={props.keepCopyVisible ? "" : undefined}
-        data-interrupted={interrupted() ? "" : undefined}
       >
         <MessageActionButton
           copied={copy.copied()}

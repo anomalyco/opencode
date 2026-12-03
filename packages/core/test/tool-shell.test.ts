@@ -55,6 +55,7 @@ import { Permission } from "@opencode/core/permission"
 import { PermissionSaved } from "@opencode/core/permission/saved"
 import { Plugin } from "@opencode/core/plugin"
 import { PluginSupervisor } from "@opencode/core/plugin/supervisor"
+import { RipgrepBinary } from "@opencode/core/ripgrep/binary"
 import { Shell } from "@opencode/core/shell"
 import { ShellSelect } from "@opencode/core/shell/select"
 import { ShellResult } from "@opencode/core/shell/result"
@@ -170,6 +171,7 @@ const shellPluginSupervisor = makeLocationNode({
     Job.node,
     Location.node,
     Shell.node,
+    RipgrepBinary.node,
     Shell.daemonNode,
     ShellSelect.node,
     Bus.node,
@@ -190,8 +192,20 @@ const nodes = LayerNode.group([
   FSUtil.node,
   Global.node,
 ])
+// Stands in for the rg the search tools resolve, so no command downloads one.
+const ripgrepDirectory = path.join(os.tmpdir(), "opencode-shell-test-ripgrep")
+const ripgrep = RipgrepBinary.node.replace(
+  Layer.succeed(
+    RipgrepBinary.Service,
+    RipgrepBinary.Service.of({
+      filepath: Effect.succeed(path.join(ripgrepDirectory, "rg")),
+      installed: Effect.succeed(path.join(ripgrepDirectory, "rg")),
+    }),
+  ),
+)
 const daemonReplacements = [
   SessionExecution.node.replace(executionNode),
+  ripgrep,
   Permission.node.replace(permission),
   Global.node.replace(tempGlobalLayer),
   offlineModels,
@@ -245,6 +259,7 @@ const permissionIt = testEffect(
     Global.node.replace(tempGlobalLayer),
     PluginSupervisor.node.replace(shellPluginSupervisor),
     PersistentPty.node.replace(disabledPersistentPtyLayer),
+    ripgrep,
     offlineModels,
   ]).pipe(Layer.provide(noFlagOverrides)),
 )
@@ -1581,6 +1596,25 @@ describe("ShellTool", () => {
   )
 
   productionIt.live(
+    "appends the ripgrep directory to PATH",
+    () =>
+      withTempDir((tmp) => {
+        reset()
+        return withSession(tmp.path, (registry) =>
+          Effect.gen(function* () {
+            const command = isWindows ? "[Console]::Out.Write($env:PATH)" : 'printf %s "$PATH"'
+            const settled = yield* executeTool(registry, call({ command }))
+
+            expect(settled.status).toBe("completed")
+            const part = settled.content?.[0]
+            expect(part?.type === "text" ? part.text.split(path.delimiter).at(-1) : undefined).toBe(ripgrepDirectory)
+          }),
+        )
+      }),
+    { timeout: 15_000 },
+  )
+
+  productionIt.live(
     "preserves an outer AI_AGENT marker in agent shell commands",
     () =>
       withTempDir((tmp) => {
@@ -1809,6 +1843,7 @@ describe("ShellTool", () => {
             Job.node,
             Location.node,
             Shell.node,
+            RipgrepBinary.node,
             Shell.daemonNode,
             ShellSelect.node,
             Bus.node,
@@ -2099,6 +2134,38 @@ describe("ShellTool", () => {
           // Cancelling stops the command and keeps it, output file included.
           expect((yield* shell.wait(id)).status).toBe("killed")
           expect(yield* shell.list()).toEqual([])
+        }),
+      )
+    }),
+  )
+
+  it.live("releases a cancelled background job's shell, so eviction still bounds retained shells", () =>
+    withTempDir((tmp) => {
+      reset()
+      return withSession(tmp.path, (registry) =>
+        Effect.gen(function* () {
+          const jobs = yield* Job.Service
+          const shell = yield* Shell.Service
+          const quiet = isWindows ? "[Console]::Out.Write('x')" : "printf x"
+          const result = yield* executeTool(
+            registry,
+            call({ command: progressOverflowCommand(0, "release"), background: true }, "call-cancelled-retain"),
+          )
+          const cancelled = ID.make(String(result.metadata?.shellID))
+          yield* jobs.cancel(cancelled)
+          expect((yield* shell.wait(cancelled)).status).toBe("killed")
+          // The tool's shells are retained, but this job's shell was released when it was cancelled, so newer
+          // unretained completions take it past the cap.
+          yield* Effect.forEach(
+            Array.from({ length: 26 }),
+            () =>
+              Effect.gen(function* () {
+                const info = yield* shell.create({ command: quiet, timeout: 0 })
+                yield* shell.wait(info.id)
+              }),
+            { concurrency: 4 },
+          )
+          expect(yield* shell.get(cancelled).pipe(Effect.flip)).toBeInstanceOf(Shell.NotFoundError)
         }),
       )
     }),

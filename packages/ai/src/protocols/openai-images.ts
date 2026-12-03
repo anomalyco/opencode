@@ -7,6 +7,7 @@ import {
   type ImageEvent,
   type ImageRequest,
 } from "../image.js"
+import { Api } from "../api.js"
 import { Media } from "../media.js"
 import { classifyProviderFailure } from "../provider-error.js"
 import { Framing } from "../route/framing.js"
@@ -435,8 +436,17 @@ export const model = (
   )
 }
 
+/** The API any host of this format binds with its own base URL and auth. */
+export const api = Api.http({
+  name: "openai-images",
+  kind: "image",
+  protocol,
+  path: ({ request }) => (isEdit(request) ? EDIT_PATH : PATH),
+})
+
 export const OpenAIImages = {
   protocol,
   model,
   pixelSize,
+  api,
 } as const

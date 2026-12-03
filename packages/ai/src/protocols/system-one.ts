@@ -8,6 +8,7 @@ import {
   type DecisionQuestion,
   type DecisionRequest,
 } from "../decision.js"
+import { Api } from "../api.js"
 import type { Media } from "../media.js"
 import { DecisionRoute } from "../route/decision.js"
 import { Endpoint } from "../route/endpoint.js"
@@ -323,6 +324,14 @@ export const route = DecisionRoute.make({
   endpoint: Endpoint.path("/systemone", { baseURL: DEFAULT_BASE_URL }),
 })
 
+/** The API any host of this format binds with its own base URL and auth. */
+export const api = Api.http({
+  name: "system-one",
+  kind: "decision",
+  protocol,
+  path: "/systemone",
+})
+
 export const SystemOne = {
   Answer,
   Response,
@@ -332,4 +341,5 @@ export const SystemOne = {
   toResponse,
   protocol,
   route,
+  api,
 } as const
