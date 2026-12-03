@@ -175,6 +175,8 @@ it.live("pairing links sign in browsers with a cookie and API clients with a tok
       password: "secret",
       app: { version: "test-version" },
       database: { path: ":memory:" },
+      models: { fetch: false },
+      fs: { filewatcher: false },
     })
     const base = HttpServer.formatAddress(server.address)
     const request = (pathname: string, init?: RequestInit) =>
@@ -226,6 +228,42 @@ it.live("pairing links sign in browsers with a cookie and API clients with a tok
     ).toBe(200)
     expect((yield* request(`/auth/connect/${client.code}`)).status).toBe(401)
     expect((yield* request("/auth/connect/unknown")).status).toBe(401)
+  }),
+)
+
+it.live("an experimental.server.pair deny stops issuing and redeeming pairing codes", () =>
+  Effect.gen(function* () {
+    const server = yield* ServerProcess.start<never, never>({
+      hostname: "127.0.0.1",
+      port: 0,
+      password: "secret",
+      app: { version: "test-version" },
+      database: { path: ":memory:" },
+      models: { fetch: false },
+      fs: { filewatcher: false },
+      config: {
+        project: false,
+        content: JSON.stringify({ policies: [{ action: "experimental.server.pair", resource: "*", effect: "deny" }] }),
+      },
+    })
+    const base = HttpServer.formatAddress(server.address)
+    const request = (pathname: string, init?: RequestInit) =>
+      Effect.promise(() => fetch(new URL(pathname, base), { redirect: "manual", ...init }))
+    const message = "Blocked by configuration policy: device pairing is turned off"
+
+    const pair = yield* request("/api/pair", {
+      method: "POST",
+      headers: { authorization: `Basic ${btoa("opencode:secret")}` },
+    })
+    expect(pair.status).toBe(403)
+    expect(yield* Effect.promise(() => pair.json())).toMatchObject({ message })
+
+    const client = yield* request("/auth/connect/anything")
+    expect(client.status).toBe(403)
+    expect(yield* Effect.promise(() => client.json())).toMatchObject({ message })
+    const browser = yield* request("/auth/connect/anything", { headers: { accept: "text/html" } })
+    expect(browser.status).toBe(403)
+    expect(yield* Effect.promise(() => browser.text())).toBe(message)
   }),
 )
 

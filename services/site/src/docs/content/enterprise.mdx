@@ -145,6 +145,24 @@ To also require a person's approval for every shell command, add these statement
 - `experimental.permission.save` turns off **Allow always** and ignores saved approvals.
 - `experimental.tool.auto` makes every shell command ask, even where an agent's rules allow it.
 
+### Device pairing
+
+`opencode pair` and the TUI's `/pair` print single-use links that sign another device in to the user's OpenCode
+server, such as a phone or a browser. To turn pairing off, add this statement.
+
+```jsonc
+{
+  "policies": [{ "action": "experimental.server.pair", "resource": "*", "effect": "deny" }],
+}
+```
+
+While it's denied, the server refuses to create pairing links and to redeem links it already created, with
+`Blocked by configuration policy: device pairing is turned off`.
+
+This turns off a convenience, not access. The server password still signs a device in, users can read it with
+`opencode service get password`, and devices that already paired stay signed in until their session expires, up to
+30 days. To sign every device out, change the password with `opencode service set password <password>`.
+
 ### Remote access
 
 The background service listens on `127.0.0.1` and requires a password it generates on first start. Remote access is
@@ -191,5 +209,6 @@ The Console rule that limits members to approved MCP servers covers only the ser
 | `websearch.use`                                                                | 2.2.6    |
 | `tool.use` for the built-in browser                                            | 2.4.0    |
 | `experimental.tool.auto`, `experimental.permission.save`                       | 2.4.4    |
+| `experimental.server.pair`                                                     | 2.4.5    |
 
 Older clients ignore these statements.
