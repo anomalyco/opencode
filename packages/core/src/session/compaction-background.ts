@@ -23,7 +23,7 @@ export const collect = (jobs: Pick<Job.Interface, "runningBackground">, sessionI
     Effect.map((running) =>
       running
         .flatMap((recovery): OutstandingItem[] => {
-          if (recovery.kind === "subagent" || recovery.sessionID !== sessionID) return []
+          if (recovery.kind === "subagent" || recovery.kind === "durable" || recovery.sessionID !== sessionID) return []
           if (recovery.kind === "shell")
             return [
               {

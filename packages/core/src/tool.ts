@@ -32,6 +32,7 @@ import { isRecord } from "@opencode/util/record"
 import { Context, Effect, Exit, Layer, Option, Ref, Result, Schema, SchemaIssue, Stream, Types } from "effect"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
 import type { Agent } from "./agent.js"
+import { Bus } from "./bus.js"
 import { CodeModeCatalog } from "./codemode/catalog.js"
 import { CodeModeJob } from "./codemode/job.js"
 import { CodeModeTool } from "./codemode/tool.js"
@@ -40,6 +41,7 @@ import { Image } from "./image.js"
 import { Permission } from "./permission.js"
 import { PermissionPolicy } from "./permission/policy.js"
 import { PluginHooks } from "./plugin/hooks.js"
+import { SessionEvent } from "./session/event.js"
 import { SessionMessage } from "./session/message.js"
 import { SessionSchema } from "./session/schema.js"
 import { State } from "./state.js"
@@ -127,7 +129,10 @@ export interface CheckInput {
 
 /** A local execution result after hooks and content normalization. */
 /** A call's context before `tool.call` is bound to it. */
-type Call = Omit<Tool.Context, "tool">
+type Call = Omit<Tool.Context, "tool"> & {
+  /** Another call from inside this one, which has no running part of its own. */
+  readonly nested?: boolean
+}
 
 export interface NormalizedResult extends Tool.Result {
   readonly content: ReadonlyArray<Tool.Content>
@@ -144,6 +149,8 @@ export interface Snapshot {
     readonly progress?: (update: Tool.Metadata) => Effect.Effect<void>
     /** Completes when the user asks the call to stop; see `Tool.Context.cancel`. */
     readonly cancel?: Effect.Effect<void>
+    /** Whether this server is handing its work over; see `Tool.Context.handoff`. */
+    readonly handoff?: () => boolean
     /** Surviving request definitions, keyed by the names advertised after session context hooks. */
     readonly definitions?: ReadonlyMap<string, ToolDefinition>
   }) => Effect.Effect<NormalizedResult, Tool.Error>
@@ -158,6 +165,7 @@ const layer = Layer.effect(
     const image = yield* Image.Service
     const permission = yield* Permission.Service
     const flags = yield* Flag.Service
+    const bus = yield* Bus.Service
 
     type NormalizedItem = Tool.Content | "decode" | "size"
     const normalizeImages = Effect.fnUntraced(function* (content: ReadonlyArray<Tool.Content>) {
@@ -276,7 +284,25 @@ const layer = Layer.effect(
         "session.id": context.sessionID,
         "gen_ai.agent.name": context.agent,
       })
-      const execution = yield* execute(tool, input, { ...context, tool: calls(reachable, context) }).pipe(
+      const execution = yield* execute(tool, input, {
+        ...context,
+        tool: calls(reachable, context),
+        // A direct durable call saves its data on the running part, for a restarted server to wait on. Code Mode
+        // saves its own durable calls.
+        ...(Tool.durablePhases(tool.execute) === undefined || context.codemode === true || context.nested === true
+          ? {}
+          : {
+              durable: (data: Schema.Json) =>
+                bus
+                  .publish(SessionEvent.Tool.Durable, {
+                    sessionID: context.sessionID,
+                    assistantMessageID: context.messageID,
+                    id: context.id,
+                    data,
+                  })
+                  .pipe(Effect.asVoid),
+            }),
+      }).pipe(
         Effect.map((value) => Result.succeed(value)),
         Effect.catchTag("Tool.Error", (failure) => Effect.succeed(Result.fail(failure))),
       )
@@ -312,6 +338,7 @@ const layer = Layer.effect(
           return yield* run(tools, found.registration, found.id, input, {
             ...parent,
             id,
+            nested: true,
             // Progress belongs to the outer call, and a stop is its to handle.
             progress: () => Effect.void,
             cancel: undefined,
@@ -630,6 +657,7 @@ const layer = Layer.effect(
                 id: Tool.CallID.make(input.call.id),
                 progress: input.progress ?? (() => Effect.void),
                 cancel: input.cancel,
+                handoff: input.handoff,
               }
               const context: Tool.Context = { ...call, tool: calls(reachable, call) }
               const initialName = input.definitions?.get(input.call.name)?.name ?? input.call.name
@@ -845,5 +873,5 @@ function namespaceError(name: string) {
 export const node = makeLocationNode({
   service: Service,
   layer,
-  deps: [PluginHooks.node, Image.node, Permission.node, Flag.node],
+  deps: [PluginHooks.node, Image.node, Permission.node, Flag.node, Bus.node],
 })

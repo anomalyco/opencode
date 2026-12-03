@@ -208,6 +208,7 @@ function recoveryTitle(job: Active, recovery: Recovery): string | null {
   if (recovery.kind === "shell") return recovery.command
   if (recovery.kind === "subagent") return recovery.description
   if (recovery.kind === "codemode") return "Code Mode script"
+  if (recovery.kind === "durable") return recovery.name
   return recovery.path
 }
 

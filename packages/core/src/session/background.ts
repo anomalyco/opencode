@@ -42,25 +42,32 @@ export const outstanding = Effect.fnUntraced(function* (
   const owned = yield* Effect.filter(yield* jobs.runningBackground, (recovery) =>
     descends(store, parents, recovery.kind === "subagent" ? recovery.parentSessionID : recovery.sessionID, sessionID),
   )
-  const items: OutstandingItem[] = owned.map((recovery) => {
-    if (recovery.kind === "codemode") return recovery
+  const items: OutstandingItem[] = owned.flatMap((recovery): OutstandingItem[] => {
+    // A taken-over durable call has no listed shape yet; its notice still arrives when it settles.
+    if (recovery.kind === "durable") return []
+    if (recovery.kind === "codemode") return [recovery]
     if (recovery.kind === "shell")
-      return {
-        kind: "shell" as const,
-        sessionID: recovery.sessionID,
-        shellID: recovery.shellID,
-        command: recovery.command,
-      }
+      return [
+        {
+          kind: "shell" as const,
+          sessionID: recovery.sessionID,
+          shellID: recovery.shellID,
+          command: recovery.command,
+        },
+      ]
     if (recovery.kind === "image")
-      return { kind: "image" as const, sessionID: recovery.sessionID, path: recovery.path, model: recovery.model }
-    if (recovery.kind === "video") return { kind: "video" as const, sessionID: recovery.sessionID, path: recovery.path }
-    return {
-      kind: "subagent" as const,
-      sessionID: recovery.parentSessionID,
-      childSessionID: recovery.childSessionID,
-      agent: recovery.agent,
-      description: recovery.description,
-    }
+      return [{ kind: "image" as const, sessionID: recovery.sessionID, path: recovery.path, model: recovery.model }]
+    if (recovery.kind === "video")
+      return [{ kind: "video" as const, sessionID: recovery.sessionID, path: recovery.path }]
+    return [
+      {
+        kind: "subagent" as const,
+        sessionID: recovery.parentSessionID,
+        childSessionID: recovery.childSessionID,
+        agent: recovery.agent,
+        description: recovery.description,
+      },
+    ]
   })
   if (!active || active.size === 0) return items
   const children = new Set(items.flatMap((item) => (item.kind === "subagent" ? [item.childSessionID] : [])))

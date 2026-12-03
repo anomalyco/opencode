@@ -41,6 +41,16 @@ function toItem(input: {
       time,
       ...(title !== undefined ? { title } : {}),
     }
+  if (recovery.kind === "durable")
+    return {
+      kind: "tool",
+      id: input.id,
+      sessionID: recovery.sessionID,
+      status: input.status,
+      ...(title !== undefined ? { title } : {}),
+      time,
+      tool: recovery.name,
+    }
   if (recovery.kind === "shell") {
     return {
       kind: "shell",

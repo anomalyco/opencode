@@ -31,6 +31,15 @@ const subagent = {
 }
 
 const CodeMode = Schema.Struct({ kind: Schema.Literal("codemode"), sessionID: SessionSchema.ID, jobID: Schema.String })
+// A durable call a restarted server took over: its data is enough to wait on it again in any process.
+const Durable = Schema.Struct({
+  kind: Schema.Literal("durable"),
+  sessionID: SessionSchema.ID,
+  assistantMessageID: SessionMessage.ID,
+  callID: Schema.String,
+  name: Schema.String,
+  data: Schema.Json,
+})
 export const OutstandingItem = Schema.Union([
   Shell,
   Image,
@@ -42,6 +51,7 @@ export type OutstandingItem = typeof OutstandingItem.Type
 
 export const RecoverySchema = Schema.Union([
   CodeMode,
+  Durable,
   Shell,
   Image,
   Schema.Struct({
