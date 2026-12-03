@@ -1,5 +1,7 @@
 import { describe, expect, test } from "bun:test"
+import { once } from "node:events"
 import { EOL } from "node:os"
+import { PassThrough } from "node:stream"
 import { rawRequest, resolveOperation, writeBody } from "./api"
 
 describe("api request resolution", () => {
@@ -37,14 +39,15 @@ describe("api request resolution", () => {
 
 describe("api response output", () => {
   test("writes streamed chunks before the response ends", async () => {
+    const output = new PassThrough()
     const written: string[] = []
-    const encoder = new TextEncoder()
+    output.on("data", (chunk: Buffer) => written.push(chunk.toString()))
     let controller!: ReadableStreamDefaultController<Uint8Array>
-    const body = new ReadableStream<Uint8Array>({ start: (value) => void (controller = value) })
-    const done = writeBody(body, (chunk) => written.push(typeof chunk === "string" ? chunk : new TextDecoder().decode(chunk)))
+    const done = writeBody(new ReadableStream<Uint8Array>({ start: (value) => void (controller = value) }), output)
 
-    controller.enqueue(encoder.encode('data: {"type":"server.connected"}\n\n'))
-    await Bun.sleep(10)
+    const first = once(output, "data")
+    controller.enqueue(new TextEncoder().encode('data: {"type":"server.connected"}\n\n'))
+    await first
     expect(written).toEqual(['data: {"type":"server.connected"}\n\n'])
 
     controller.close()
@@ -53,10 +56,26 @@ describe("api response output", () => {
   })
 
   test("ends output with a newline", async () => {
+    const output = new PassThrough()
     const written: string[] = []
-    await writeBody(new Response('{"ok":true}').body, (chunk) =>
-      written.push(typeof chunk === "string" ? chunk : new TextDecoder().decode(chunk)),
-    )
+    output.on("data", (chunk: Buffer) => written.push(chunk.toString()))
+    await writeBody(new Response('{"ok":true}').body, output)
     expect(written.join("")).toBe('{"ok":true}' + EOL)
+  })
+
+  test("stops reading a stream that never ends once the output closes", async () => {
+    const output = new PassThrough()
+    const cancelled = Promise.withResolvers<void>()
+    const body = new ReadableStream<Uint8Array>({
+      start: (controller) => controller.enqueue(new TextEncoder().encode("data: first\n\n")),
+      cancel: () => cancelled.resolve(),
+    })
+    const first = once(output, "data")
+    const done = writeBody(body, output)
+
+    await first
+    output.destroy()
+    await done
+    await cancelled.promise
   })
 })
