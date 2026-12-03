@@ -76,6 +76,8 @@ export interface SnapshotOptions {
   /** What runs Code Mode's agent() and llm() with `mode.agents`. */
   readonly agents?: Context.Context<CodeModeTool.Agents>
   readonly tools?: Policy
+  /** Tools only this request offers, directly and outside the agent's permission rules. */
+  readonly extra?: ReadonlyArray<Tool.Info>
 }
 
 export interface Interface extends State.Transformable<Editor> {
@@ -227,6 +229,7 @@ const layer = Layer.effect(
         ...(afterEvent.result.output === undefined ? {} : { output: afterEvent.result.output }),
         content: afterContent,
         ...(afterEvent.result.metadata === undefined ? {} : { metadata: afterEvent.result.metadata }),
+        ...(execution.value.endsTurn && { endsTurn: true }),
       }
     })
 
@@ -365,8 +368,10 @@ const layer = Layer.effect(
             }
             direct.set(name, tool)
           }
+          const extra = new Map(options?.extra?.map((tool) => [tool.name, ToolDefinition.make(definition(tool))]))
+          for (const tool of options?.extra ?? []) direct.set(tool.name, tool)
           // Every tool this request offers, directly or inside Code Mode, which a call's `tool.call` may reach.
-          const reachable = new Map([...direct, ...codemodeEntries])
+          const reachable = new Map([...codemodeEntries, ...direct])
           const codemode = !codeModeEnabled
             ? undefined
             : (() => {
@@ -412,7 +417,7 @@ const layer = Layer.effect(
             definitions: [
               ...Array.from(direct)
                 .sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0))
-                .map(([name]) => data.definitions.get(name)!),
+                .map(([name]) => extra.get(name) ?? data.definitions.get(name)!),
               ...(codemode ? [codemode.definition] : []),
             ],
             execute: Effect.fnUntraced(function* (input: Parameters<Snapshot["execute"]>[0]) {
