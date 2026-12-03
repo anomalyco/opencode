@@ -600,17 +600,22 @@ export function fromPromise(plugin: Plugin) {
                       }),
                     update: (id, update) =>
                       editor.update(id, (tool) => {
+                        const original = tool.execute
+                        const wrapped = promiseExecutor(original)
                         const value: Info = {
                           ...tool,
-                          execute: promiseExecutor(tool.execute),
+                          execute: wrapped,
                         }
                         update(value)
                         Object.assign(tool, value, {
                           output: value.output,
                           freeform: value.freeform,
                           options: value.options,
-                          execute: (input: Parameters<Info["execute"]>[0], context: Tool.Context) =>
-                            executePromiseTool(value, input, context),
+                          execute:
+                            value.execute === wrapped
+                              ? original
+                              : (input: Parameters<Info["execute"]>[0], context: Tool.Context) =>
+                                  executePromiseTool(value, input, context),
                         })
                       }),
                     remove: editor.remove,
