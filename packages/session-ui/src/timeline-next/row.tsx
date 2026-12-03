@@ -299,11 +299,13 @@ export function createNextTimelineRowRenderer(input: {
     const messages = input.projection.assistantMessagesByParent().get(messageID)
 
     if (
-      messages?.some((message) =>
-        message.content.some(
-          (content) =>
-            content.type === "tool" && (content.state.status === "streaming" || content.state.status === "running"),
-        ),
+      messages?.some(
+        (message) =>
+          (message.time.completed === undefined && !message.error) ||
+          message.content.some(
+            (content) =>
+              content.type === "tool" && (content.state.status === "streaming" || content.state.status === "running"),
+          ),
       )
     )
       return null
