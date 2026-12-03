@@ -145,7 +145,7 @@ const connect = Effect.fnUntraced(function* (directory: string) {
   const producer = yield* eventProducer(types)
   const connection = yield* McpClient.connect({
     server: "ci",
-    config: { type: "attached", transport: producer.client, protocol: "2026-07-28" },
+    target: { type: "attached", transport: producer.client, protocol: "2026-07-28" },
     directory,
     events: true,
   }).pipe(Effect.provide(hostEnvironmentLayer))
@@ -682,7 +682,7 @@ it.effect("records a failed code run, moves past its event and stays active", ()
     expect(yield* f.settled(watch.id, (row) => row.lastOutcome === "failed")).toMatchObject({
       status: "active",
       runCount: 0,
-      lastOutput: "Error: bad build",
+      lastOutput: "Error: bad build\n    at <program>:1:49",
     })
     const { db } = yield* Database.Service
     expect((yield* db.select().from(AutomationTable).get())?.event_position?.cursor).toBe("one")

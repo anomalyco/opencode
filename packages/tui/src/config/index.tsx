@@ -292,6 +292,7 @@ export function resolve(
   options: { terminalSuspend: boolean; environment?: Readonly<Record<string, string | undefined>> },
 ): Resolved {
   const tabsMode = input.tabs?.mode ?? (input.tabs?.enabled === undefined ? "auto" : input.tabs.enabled ? "on" : "off")
+  const environment = options.environment ?? process.env
   const keybinds: TuiKeybind.KeybindOverrides = { ...input.keybinds }
   if (!options.terminalSuspend) {
     keybinds["terminal.suspend"] = "none"
@@ -330,7 +331,9 @@ export function resolve(
     tabs: {
       ...input.tabs,
       mode: tabsMode,
-      enabled: tabsMode === "on" || (tabsMode === "auto" && (options.environment ?? process.env).HERDR_ENV !== "1"),
+      // herdr sets HERDR_ENV; Herdr.app (herdr-core) panes set HC_TERMINAL_ID instead.
+      enabled:
+        tabsMode === "on" || (tabsMode === "auto" && environment.HERDR_ENV !== "1" && !environment.HC_TERMINAL_ID),
       scope: input.tabs?.scope ?? "cwd",
       layout: input.tabs?.layout ?? "horizontal",
       indicators: input.tabs?.indicators ?? "status",
@@ -397,6 +400,12 @@ export function useCursorStyle() {
 export function useNewDesigns() {
   const config = useConfig()
   return () => config.data.experimental?.["new-designs"] !== false
+}
+
+/** Reactive accessor for the temporary "session-find" experiment. */
+export function useSessionFindExperiment() {
+  const config = useConfig()
+  return () => config.data.experimental?.["session-find"] === true
 }
 
 /** Reactive accessor for the temporary "client-mcp" experiment. */

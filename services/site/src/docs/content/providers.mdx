@@ -18,11 +18,11 @@ Run `/connect`, choose a provider, and enter its credentials. Then run `/models`
 ## Go
 
 [OpenCode Go](/console/go) is an optional subscription for coding models tested by the OpenCode team. Subscribe in the
-[console](https://opencode.ai/console), copy your API key, then connect it as **OpenCode Go**.
+[console](https://opencode.ai/console), then connect your **OpenCode** account.
 
 ```text
 /connect
-# Select OpenCode Go, then paste your API key.
+# Select OpenCode, then sign in with your OpenCode account.
 /models
 ```
 
@@ -56,6 +56,26 @@ enabled.
   "plugins": ["-opencode.provider.openai-context-caps"],
 }
 ```
+
+## Claude Agent
+
+Use your Claude plan or another Claude Code login. Claude Agent runs Claude Code on your machine, so install Claude Code
+2.1.248 or later and sign in first.
+
+```bash
+claude auth login
+```
+
+Then connect **Claude Agent** and choose a model. The model list comes from Claude Code. Effort levels are variants, such
+as `claude-agent/opus#high`.
+
+```text
+/connect
+# Select Claude Agent.
+/models
+```
+
+See [Claude Agent](/claude-agent) for details.
 
 ## Custom
 
@@ -164,7 +184,8 @@ Both fields can also be set on a model or variant when only part of a provider's
 
 ## Timeouts
 
-HTTP requests wait up to five minutes for response headers and up to fifteen minutes between streamed response chunks.
+HTTP requests wait up to five minutes for response headers (ten minutes for Gemini and DeepSeek models) and up to
+fifteen minutes between streamed response chunks.
 Set the provider's `settings.headerTimeout` or `settings.chunkTimeout` to a number of milliseconds to change a limit,
 or to `false` to disable it. `settings.timeout` additionally bounds the whole request from send until the response
 completes; it has no default. These configuration settings apply provider-wide, not per model or variant. On a
@@ -647,6 +668,9 @@ ID before changing packages.
 | Bedrock does not appear | Provide a profile or another supported AWS credential-chain input. `AWS_REGION` by itself only selects a region. |
 | Ollama has no models | Confirm the server exposes `/api/tags` and `/api/show` at the path derived from `baseURL`, and that `/api/show` reports the `completion` capability. |
 | Copilot has no models | Confirm the active OAuth account has Copilot Chat access. A failed model sync is logged as `failed to sync GitHub Copilot models`. |
+| `Claude Code is not installed` | Install Claude Code, or set `OPENCODE_CLAUDE_PATH` to its path. |
+| `Claude Code is not logged in` | Run `claude auth login`, then connect Claude Agent again. With `configDir`, run the command the error shows for that folder. |
+| `Claude Code ... is too old` | Run `claude update`. |
 
 V2 rejects the retired provider IDs with a direct replacement. Use `azure/<model>` instead of
 `azure-cognitive-services/<model>`, and `google-vertex/<model>` instead of `google-vertex-anthropic/<model>`.

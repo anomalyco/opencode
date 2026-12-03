@@ -1,12 +1,13 @@
 import { describe, expect, test } from "bun:test"
 import { Content } from "@opencode/schema/tool"
 import { Effect, Schema, Stream } from "effect"
-import { ai, LLMEvent, LLMResponse, toDefinitions, ToolCallPart, ToolChoice, ToolOutput } from "../src/effect.js"
-import { Auth, LLMClient } from "../src/route.js"
+import { AI, ai, StreamEvent, ToolCallPart, ToolOutput } from "../src/effect.js"
+import { LLMResponse } from "../src/schema/index.js"
+import { Auth } from "../src/route.js"
 import * as AnthropicMessages from "../src/protocols/anthropic-messages.js"
 import * as OpenAIChat from "../src/protocols/openai-chat.js"
 import * as OpenAIResponses from "../src/protocols/openai-responses.js"
-import { ToolFailure, tool, type ToolExecuteContext } from "../src/tool.js"
+import { toDefinitions, ToolFailure, tool, type ToolExecuteContext } from "../src/tool.js"
 import { ToolRuntime } from "../src/tool-runtime.js"
 import { it } from "./lib/effect.js"
 import * as TestToolRuntime from "./lib/tool-runtime.js"
@@ -21,7 +22,6 @@ const Json = Schema.fromJsonString(Schema.Unknown)
 const decodeJson = Schema.decodeUnknownSync(Json)
 
 const baseRequest = ai.request({
-  id: "req_1",
   model,
   prompt: "Use the tool.",
 })
@@ -33,7 +33,7 @@ test("dispatches namespaced calls by qualified identity", async () => {
     name: "crm.lookup",
     description: "Look up a customer.",
     input: Schema.Struct({}),
-    success: Schema.String,
+    output: Schema.String,
     execute: (_, value) => {
       context = value
       return Effect.succeed("customer")
@@ -56,7 +56,7 @@ const get_weather = tool({
   name: "get_weather",
   description: "Get current weather for a city.",
   input: Schema.Struct({ city: Schema.String }),
-  success: Schema.Struct({ temperature: Schema.Number, condition: Schema.String }),
+  output: Schema.Struct({ temperature: Schema.Number, condition: Schema.String }),
   execute: ({ city }) =>
     Effect.gen(function* () {
       if (city === "FAIL")
@@ -69,10 +69,10 @@ const schema_only_weather = tool({
   name: "get_weather",
   description: "Get current weather for a city.",
   input: Schema.Struct({ city: Schema.String }),
-  success: Schema.Struct({ temperature: Schema.Number, condition: Schema.String }),
+  output: Schema.Struct({ temperature: Schema.Number, condition: Schema.String }),
 })
 
-describe("LLMClient tools", () => {
+describe("AI tools", () => {
   it.effect("uses the selected model route when adding runtime tools", () =>
     Effect.gen(function* () {
       const layer = scriptedResponses([
@@ -110,7 +110,7 @@ describe("LLMClient tools", () => {
         request: {
           ...baseRequest,
           maxTokens: 50,
-          toolChoice: ToolChoice.make("auto"),
+          toolChoice: { type: "auto" },
         },
         tools: [get_weather],
       }).pipe(Stream.runCollect, Effect.provide(layer))
@@ -157,7 +157,7 @@ describe("LLMClient tools", () => {
         ),
       )
 
-      const result = events.find(LLMEvent.is.toolResult)
+      const result = events.find((event) => event.type === "tool-result")
       expect(result).toMatchObject({
         type: "tool-result",
         id: "call_1",
@@ -176,7 +176,7 @@ describe("LLMClient tools", () => {
         name: "projected",
         description: "Project an encoded success.",
         input: Schema.Struct({ prefix: Schema.String }),
-        success: Schema.Struct({ count: Schema.NumberFromString }),
+        output: Schema.Struct({ count: Schema.NumberFromString }),
         execute: () => Effect.succeed({ count: 2 }),
         toModelOutput: (result) => {
           calls.push(result)
@@ -186,14 +186,14 @@ describe("LLMClient tools", () => {
 
       const dispatched = yield* ToolRuntime.dispatch(
         [projected],
-        LLMEvent.toolCall({ id: "call_projected", name: "projected", input: { prefix: "count" } }),
+        StreamEvent.toolCall({ id: "call_projected", name: "projected", input: { prefix: "count" } }),
       )
 
       expect(calls).toEqual([{ id: "call_projected", input: { prefix: "count" }, output: { count: "2" } }])
       expect(dispatched.result).toEqual({ type: "text", value: "count:2" })
       expect(dispatched.output).toEqual({ structured: { count: "2" }, content: [{ type: "text", text: "count:2" }] })
       expect(dispatched.events).toEqual([
-        LLMEvent.toolResult({
+        StreamEvent.toolResult({
           id: "call_projected",
           name: "projected",
           result: { type: "text", value: "count:2" },
@@ -209,17 +209,17 @@ describe("LLMClient tools", () => {
         name: "text",
         description: "Return text.",
         input: Schema.Struct({}),
-        success: Schema.String,
+        output: Schema.String,
         execute: () => Effect.succeed("hello"),
       })
       const providerMetadata = { google: { thoughtSignature: "provider_sig" } }
       const dispatched = yield* ToolRuntime.dispatch(
         [text],
-        LLMEvent.toolCall({ id: "call_1", name: "text", input: {}, providerMetadata }),
+        StreamEvent.toolCall({ id: "call_1", name: "text", input: {}, providerMetadata }),
       )
 
       expect(dispatched.events).toEqual([
-        LLMEvent.toolResult({
+        StreamEvent.toolResult({
           id: "call_1",
           name: "text",
           result: { type: "text", value: "hello" },
@@ -230,10 +230,10 @@ describe("LLMClient tools", () => {
 
       const failed = yield* ToolRuntime.dispatch(
         [],
-        LLMEvent.toolCall({ id: "call_2", name: "missing", input: {}, providerMetadata }),
+        StreamEvent.toolCall({ id: "call_2", name: "missing", input: {}, providerMetadata }),
       )
       expect(failed.events).toEqual([
-        LLMEvent.toolResult({
+        StreamEvent.toolResult({
           id: "call_2",
           name: "missing",
           result: {
@@ -252,35 +252,36 @@ describe("LLMClient tools", () => {
         name: "text",
         description: "Return text.",
         input: Schema.Struct({}),
-        success: Schema.String,
+        output: Schema.String,
         execute: () => Effect.succeed("hello"),
       })
       const json = tool({
         name: "json",
         description: "Return JSON.",
         input: Schema.Struct({}),
-        success: Schema.Struct({ ok: Schema.Boolean }),
+        output: Schema.Struct({ ok: Schema.Boolean }),
         execute: () => Effect.succeed({ ok: true }),
       })
 
       expect(
-        (yield* ToolRuntime.dispatch([text], LLMEvent.toolCall({ id: "call_text", name: "text", input: {} }))).output,
+        (yield* ToolRuntime.dispatch([text], StreamEvent.toolCall({ id: "call_text", name: "text", input: {} })))
+          .output,
       ).toEqual({ structured: "hello", content: [{ type: "text", text: "hello" }] })
       expect(
-        (yield* ToolRuntime.dispatch([json], LLMEvent.toolCall({ id: "call_json", name: "json", input: {} }))).output,
+        (yield* ToolRuntime.dispatch([json], StreamEvent.toolCall({ id: "call_json", name: "json", input: {} })))
+          .output,
       ).toEqual({ structured: { ok: true }, content: [] })
     }),
   )
 
-  it.effect("can retain model media while redacting duplicated structured payloads", () =>
+  it.effect("sends model media while keeping the encoded result", () =>
     Effect.gen(function* () {
       const image = tool({
         name: "image",
         description: "Return an image.",
         input: Schema.Struct({}),
-        success: Schema.Struct({ mime: Schema.String, data: Schema.String }),
+        output: Schema.Struct({ mime: Schema.String, data: Schema.String }),
         execute: () => Effect.succeed({ mime: "image/png", data: "AAECAw==" }),
-        toStructuredOutput: (output) => ({ mime: output.mime }),
         toModelOutput: ({ output }) => [
           { type: "file", uri: `data:${output.mime};base64,${output.data}`, mime: output.mime },
         ],
@@ -288,11 +289,11 @@ describe("LLMClient tools", () => {
 
       const dispatched = yield* ToolRuntime.dispatch(
         [image],
-        LLMEvent.toolCall({ id: "call_image", name: "image", input: {} }),
+        StreamEvent.toolCall({ id: "call_image", name: "image", input: {} }),
       )
 
       expect(dispatched.output).toEqual({
-        structured: { mime: "image/png" },
+        structured: { mime: "image/png", data: "AAECAw==" },
         content: [{ type: "file", uri: "data:image/png;base64,AAECAw==", mime: "image/png" }],
       })
     }),
@@ -360,14 +361,14 @@ describe("LLMClient tools", () => {
         name: "remote",
         description: "Return a remote file.",
         input: Schema.Struct({}),
-        success: Schema.Struct({ ok: Schema.Boolean }),
+        output: Schema.Struct({ ok: Schema.Boolean }),
         execute: () => Effect.succeed({ ok: true }),
         toModelOutput: () => [{ type: "file", uri: "https://example.test/image.png", mime: "image/png" }],
       })
 
       const dispatched = yield* ToolRuntime.dispatch(
         [remote],
-        LLMEvent.toolCall({ id: "call_remote", name: "remote", input: {} }),
+        StreamEvent.toolCall({ id: "call_remote", name: "remote", input: {} }),
       )
 
       expect(dispatched.output).toEqual({
@@ -386,7 +387,7 @@ describe("LLMClient tools", () => {
     const [typed] = toDefinitions([get_weather])
     const schema = { type: "object", properties: { result: { type: "string" } } } as const
     const [dynamic] = toDefinitions([
-      tool({ name: "dynamic", description: "Dynamic tool.", input: { type: "object" }, outputSchema: schema }),
+      tool({ name: "dynamic", description: "Dynamic tool.", input: { type: "object" }, output: schema }),
     ])
 
     expect(typed?.outputSchema).toMatchObject({
@@ -426,7 +427,7 @@ describe("LLMClient tools", () => {
         ),
       )
 
-      expect(events.find(LLMEvent.is.toolResult)).toMatchObject({
+      expect(events.find((event) => event.type === "tool-result")).toMatchObject({
         type: "tool-result",
         id: "call_1",
         name: "screenshot",
@@ -453,12 +454,12 @@ describe("LLMClient tools", () => {
 
       const dispatched = yield* ToolRuntime.dispatch(
         [eventful],
-        LLMEvent.toolCall({ id: "call_1", name: "eventful", input: {} }),
+        StreamEvent.toolCall({ id: "call_1", name: "eventful", input: {} }),
       )
 
       expect(dispatched.result).toEqual(callerOwned)
       expect(dispatched.events).toEqual([
-        LLMEvent.toolResult({
+        StreamEvent.toolResult({
           id: "call_1",
           name: "eventful",
           result: callerOwned,
@@ -480,13 +481,13 @@ describe("LLMClient tools", () => {
 
       const dispatched = yield* ToolRuntime.dispatch(
         [dynamic],
-        LLMEvent.toolCall({ id: "call_1", name: "dynamic", input: {} }),
+        StreamEvent.toolCall({ id: "call_1", name: "dynamic", input: {} }),
       )
 
       expect(dispatched.result).toEqual({ type: "json", value: malformed })
       expect(dispatched.output).toEqual({ structured: malformed, content: [] })
       expect(dispatched.events).toEqual([
-        LLMEvent.toolResult({
+        StreamEvent.toolResult({
           id: "call_1",
           name: "dynamic",
           result: { type: "json", value: malformed },
@@ -510,8 +511,8 @@ describe("LLMClient tools", () => {
         ),
       )
 
-      expect(events.filter(LLMEvent.is.finish)).toHaveLength(1)
-      expect(events.find(LLMEvent.is.toolResult)).toMatchObject({ type: "tool-result", id: "call_1" })
+      expect(events.filter((event) => event.type === "finish")).toHaveLength(1)
+      expect(events.find((event) => event.type === "tool-result")).toMatchObject({ type: "tool-result", id: "call_1" })
     }),
   )
 
@@ -522,7 +523,7 @@ describe("LLMClient tools", () => {
         name: "contextual",
         description: "Capture tool context.",
         input: Schema.Struct({ value: Schema.String }),
-        success: Schema.Struct({ ok: Schema.Boolean }),
+        output: Schema.Struct({ ok: Schema.Boolean }),
         execute: (_params, ctx) =>
           Effect.sync(() => {
             context = ctx
@@ -540,7 +541,7 @@ describe("LLMClient tools", () => {
         ),
       )
 
-      expect(events.some(LLMEvent.is.toolResult)).toBe(true)
+      expect(events.some((event) => event.type === "tool-result")).toBe(true)
       expect(context).toEqual({ id: "call_ctx", name: "contextual" })
     }),
   )
@@ -552,14 +553,14 @@ describe("LLMClient tools", () => {
       ])
 
       const events = Array.from(
-        yield* LLMClient.stream({ ...baseRequest, tools: toDefinitions([schema_only_weather]) }).pipe(
+        yield* AI.stream({ ...baseRequest, tools: toDefinitions([schema_only_weather]) }).pipe(
           Stream.runCollect,
           Effect.provide(layer),
         ),
       )
 
-      expect(events.find(LLMEvent.is.toolCall)).toMatchObject({ type: "tool-call", id: "call_1" })
-      expect(events.find(LLMEvent.is.toolResult)).toBeUndefined()
+      expect(events.find((event) => event.type === "tool-call")).toMatchObject({ type: "tool-call", id: "call_1" })
+      expect(events.find((event) => event.type === "tool-result")).toBeUndefined()
     }),
   )
 
@@ -718,8 +719,8 @@ describe("LLMClient tools", () => {
         ),
       )
 
-      expect(events.filter(LLMEvent.is.toolResult)).toHaveLength(1)
-      expect(events.find(LLMEvent.is.toolResult)).toMatchObject({
+      expect(events.filter((event) => event.type === "tool-result")).toHaveLength(1)
+      expect(events.find((event) => event.type === "tool-result")).toMatchObject({
         type: "tool-result",
         id: "call_1",
         name: "missing_tool",
@@ -745,7 +746,7 @@ describe("LLMClient tools", () => {
         ),
       )
 
-      expect(events.filter(LLMEvent.is.toolResult)).toEqual([
+      expect(events.filter((event) => event.type === "tool-result")).toEqual([
         expect.objectContaining({
           id: "call_1",
           name: "get_weather",
@@ -769,7 +770,7 @@ describe("LLMClient tools", () => {
         ),
       )
 
-      expect(events.filter(LLMEvent.is.toolResult)).toEqual([
+      expect(events.filter((event) => event.type === "tool-result")).toEqual([
         expect.objectContaining({
           id: "call_1",
           name: "get_weather",
@@ -822,9 +823,9 @@ describe("LLMClient tools", () => {
         ),
       )
 
-      expect(events.filter(LLMEvent.is.finish)).toHaveLength(1)
-      expect(events.filter(LLMEvent.is.stepStart).map((event) => event.index)).toEqual([0, 1])
-      expect(events.filter(LLMEvent.is.stepFinish).map((event) => event.index)).toEqual([0, 1])
+      expect(events.filter((event) => event.type === "finish")).toHaveLength(1)
+      expect(events.filter((event) => event.type === "step-start").map((event) => event.index)).toEqual([0, 1])
+      expect(events.filter((event) => event.type === "step-finish").map((event) => event.index)).toEqual([0, 1])
     }),
   )
 
@@ -881,8 +882,10 @@ describe("LLMClient tools", () => {
       )
 
       expect(streams).toBe(1)
-      expect(events.filter(LLMEvent.is.toolResult).filter((event) => event.result.type === "error")).toEqual([])
-      expect(events.filter(LLMEvent.is.toolCall)).toEqual([
+      expect(
+        events.filter((event) => event.type === "tool-result").filter((event) => event.result.type === "error"),
+      ).toEqual([])
+      expect(events.filter((event) => event.type === "tool-call")).toEqual([
         {
           type: "tool-call",
           id: "srvtoolu_abc",
@@ -918,7 +921,7 @@ describe("LLMClient tools", () => {
         ),
       )
 
-      const results = events.filter(LLMEvent.is.toolResult)
+      const results = events.filter((event) => event.type === "tool-result")
       expect(results).toHaveLength(2)
       expect(results.map((event) => event.id).toSorted()).toEqual(["c1", "c2"])
     }),

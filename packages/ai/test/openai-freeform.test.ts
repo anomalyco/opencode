@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { LLMEvent, ToolDefinition } from "../src/effect.js"
+import { StreamEvent, ToolDefinition } from "../src/effect.js"
 import { OpenAIFreeform } from "../src/protocols/openai-freeform.js"
 import { ToolStream } from "../src/protocols/utils/tool-stream.js"
 
@@ -78,7 +78,9 @@ describe("OpenAI freeform tools", () => {
     expect(closed.events).toEqual([])
     expect(JSON.parse(closed.tools.ctc_1?.input ?? "")).toEqual({ code: "different" })
     expect(
-      OpenAIFreeform.close(tools, ["ctc_1"], customs, "openai").events.filter(LLMEvent.is.toolInputDelta),
+      OpenAIFreeform.close(tools, ["ctc_1"], customs, "openai").events.filter(
+        (event) => event.type === "tool-input-delta",
+      ),
     ).toHaveLength(1)
   })
 

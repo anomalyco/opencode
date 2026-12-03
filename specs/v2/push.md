@@ -1,27 +1,29 @@
 # Push Notification Format
 
-Status: **Current contract.** Core builds these messages in `packages/core/src/push/watcher.ts` and `sender.ts`. This document is for anyone writing a phone client.
+Status: **Current contract.** Core builds these messages in `packages/core/src/push/watcher.ts`, `packages/core/src/plugin/host.ts` (for plugins) and `sender.ts`. This document is for anyone writing a phone client.
 
 ## The Message
 
 A phone registers with `PUT /api/experimental/push/device/:deviceID`. The server then sends each notification through the relay as an encrypted box. Inside the box is one JSON object, the message. The relay never sees it.
 
+The callback URL a phone registers must be on a relay the server allows: OpenCode's own two, plus any https origins its owner lists, separated by commas, in `OPENCODE_EXPERIMENTAL_PUSH_RELAYS`. An app that runs its own relay asks the owner to add it.
+
 Every message has `v` and `type`. A message that shows a notification has this envelope:
 
-| Key         | Sent                                  | Meaning                                                                                                                         |
-| ----------- | ------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
-| `v`         | always                                | Format version, `1`.                                                                                                            |
-| `type`      | always                                | `permission`, `form` or `turn`. A `clear` has [its own shape](#clear).                                                          |
-| `id`        | always                                | The notification's name. A later message with the same `id` replaces it, and a `clear` removes it.                              |
-| `time`      | always                                | When the event happened, in ms since the epoch.                                                                                 |
-| `sessionID` | when it is about a session            | The top-level session: the one to open on tap, and the one bells apply to.                                                      |
-| `directory` | when it is about a session            | The folder that session works in.                                                                                               |
-| `attention` | when it asks the person for something | `true`: the notification waits for an answer, as a permission or a form does. Phones whose level is `attention` get only these. |
-| `title`     | always                                | A plain title to fall back on. Today the session's title, or "OpenCode".                                                        |
-| `body`      | always                                | Plain text to fall back on, at most 200 Unicode code points and never empty.                                                    |
-| `data`      | always                                | Facts for the app to build its own text from, different for each type.                                                          |
+| Key         | Sent                       | Meaning                                                                                                                                                                |
+| ----------- | -------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `v`         | always                     | Format version, `1`.                                                                                                                                                   |
+| `type`      | always                     | `permission`, `form`, `turn` or `plugin`. A `clear` has [its own shape](#clear).                                                                                       |
+| `id`        | always                     | The notification's name. A later message with the same `id` replaces it, and a `clear` removes it.                                                                     |
+| `time`      | always                     | When the event happened, in ms since the epoch.                                                                                                                        |
+| `sessionID` | when it is about a session | The session to open on tap, and the one bells apply to. The top-level session, except in a `plugin` message.                                                           |
+| `directory` | when it is about a session | The folder that session works in.                                                                                                                                      |
+| `attention` | when it needs the person   | `true`: the notification needs the person, as a permission or a form does; a server plugin may also set or clear it. Phones whose level is `attention` get only these. |
+| `title`     | always                     | A plain title to fall back on. Today the session's title or "OpenCode", unless a plugin set its own.                                                                   |
+| `body`      | always                     | Plain text to fall back on, at most 200 Unicode code points and never empty.                                                                                           |
+| `data`      | always                     | Facts for the app to build its own text from, different for each type.                                                                                                 |
 
-`id` is opaque and unique only within one server, so a phone paired with several servers keeps each server's notifications and clears apart. Today it is a permission, form or session id, but an app only compares it with other `id`s; the ids to reply with and open are in `sessionID` and `data`.
+`id` is opaque and unique only within one server, so a phone paired with several servers keeps each server's notifications and clears apart. Today it is a permission, form or session id, or one a plugin picked, but an app only compares it with other `id`s; the ids to reply with and open are in `sessionID` and `data`.
 
 `title` and `body` are always a usable notification on their own. An app shows them when it doesn't understand a message's `type` or `v`. The server's own phrases are English; text it copies, such as a form's question or a provider's error, is in whatever language it was written. A message without `body`, as a `clear` is, is never shown.
 
@@ -160,6 +162,10 @@ A finished turn sends nothing while one of the session's own subagents is still 
 | `error.retryAfterMs` | on failure, when there is one         | How long the provider asked to wait before trying again, in ms, counted from when it answered, shortly before `time`.                                                                    |
 | `background`         | when background work is still running | How many background jobs are still running under the session and its subagents, by kind: `shell`, `subagent`, `codemode`, `image` or `video`. Each one starts another turn when it ends. |
 | `truncated`          | when something in `data` was cut      | `true`. See [Size](#size).                                                                                                                                                               |
+
+## Plugin
+
+Sent by a server plugin. The plugin picks `id`, `body`, `attention` and optionally `title`. `sessionID` is the session it named, which can be a subagent's, and bells are looked up on that exact session. `data` is `{}` unless a server plugin's hook replaced it, and is cut like any other `data` (see [Size](#size)). A phone shows it as its plain `title` and `body`, and the plugin clears it.
 
 ## Clear
 

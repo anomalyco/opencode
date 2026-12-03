@@ -75,35 +75,35 @@ test("inspects event and timer automations and manages the selected row", async 
     automations,
     seed: {
       theme: { id: "oc-2", scheme: "dark" },
-      settings: { general: { automations: true }, appearance: { tabLayout: "vertical", sidebarOpen: true } },
+      settings: { appearance: { tabLayout: "vertical", sidebarOpen: true } },
     },
   })
   await page.goto(sessionHref("ses_release"))
   const nav = page.getByRole("button", { name: "Automations", exact: true })
   await nav.click()
-  await expect(page.getByRole("button", { name: /Morning release brief/ })).toContainText("Weekdays at 9:00 AM")
   const detail = page.getByRole("article")
+  await expect(page.getByRole("button", { name: /Morning release brief/ })).toContainText("Weekdays at 9:00 AM")
+  await page.getByRole("button", { name: /Morning release brief/ }).click()
+  await expect(detail).toContainText("Weekdays at 9:00 AM")
   await page.getByRole("button", { name: /Release health watch/ }).click()
   await expect(detail.getByRole("heading", { name: "Release health watch" })).toBeVisible()
   await expect(detail.getByText("deployment.finished from deployments", { exact: true })).toBeVisible()
-  await expect(
-    detail
-      .getByRole("term")
-      .filter({ hasText: /^Runs on$/ })
-      .locator("+ dd"),
-  ).toHaveText("release-runner-03")
-  await expect(detail.getByText('environment = "staging"', { exact: true })).toBeVisible()
+  await expect(detail.getByText("release-runner-03")).toHaveCount(0)
+  await detail.getByText("deployment.finished from deployments", { exact: true }).hover()
+  await expect(page.getByRole("tooltip")).toContainText('environment = "staging"')
   await expect(detail.getByText("Next run")).toHaveCount(0)
   await expect(
-    detail.getByText("Wakes the creating session only when the code returns send", { exact: false }),
+    detail.getByText("Runs a script and messages the session if it returns send", { exact: false }),
   ).toBeVisible()
   await expect(detail.getByText(`${directory}/release`, { exact: true })).toBeVisible()
   await expect(detail.getByText("Deployment status: succeeded", { exact: true })).toBeVisible()
   await page.screenshot({ path: test.info().outputPath("automation-inspector.png"), animations: "disabled" })
+  await expect(nav).toHaveText("Automations")
   await detail.getByRole("button", { name: "Pause", exact: true }).click()
-  await expect(nav).toContainText("2")
+  await expect(detail.getByRole("button", { name: "Resume", exact: true })).toBeVisible()
+  await expect(nav).toHaveText("Automations")
   await detail.getByRole("button", { name: "Resume", exact: true }).click()
-  await expect(nav).toContainText("3")
+  await expect(detail.getByRole("button", { name: "Pause", exact: true })).toBeVisible()
   await detail.getByRole("button", { name: "Delete", exact: true }).click()
   await page.getByRole("dialog").getByRole("button", { name: "Delete", exact: true }).click()
   await expect(page.getByRole("button", { name: /Release health watch/ })).toHaveCount(0)
@@ -112,19 +112,14 @@ test("inspects event and timer automations and manages the selected row", async 
   await expect(detail.getByRole("button", { name: "Release notes" })).toBeVisible()
   await page.getByRole("button", { name: /Nightly smoke test/ }).click()
   await expect(detail.getByText("bun run test:smoke --reporter=dot", { exact: true })).toBeVisible()
-  await expect(detail.getByText("Doesn’t wake a session", { exact: false })).toBeVisible()
   await page.getByRole("button", { name: /Documentation review/ }).click()
-  await expect(detail.getByText("Send a prompt to a new reviewer subagent")).toBeVisible()
+  await expect(detail.getByText("Sends a prompt to a new reviewer subagent")).toBeVisible()
   await page.getByRole("button", { name: "New automation" }).click()
-  await expect(page.locator('[data-component="composer-editor"]')).toHaveText(/\/automation/)
-})
-
-test("hides every automation entry point while the experimental setting is off", async ({ page }) => {
-  await mockWorkspace(page, { name: "Off", commands: [{ name: "automation" }] })
-  await page.goto("/automations")
-  await expect(page.getByText("Turn on Automations in Settings → Experimental.")).toBeVisible()
-  await expect(page.getByRole("button", { name: "Automations", exact: true })).toHaveCount(0)
-  await expect(page.getByRole("button", { name: "New automation" })).toHaveCount(0)
+  const editor = page.locator('[data-component="composer-editor"]')
+  await expect(editor).toHaveText("/automation Summarize open PRs every weekday at 9 AM")
+  await expect
+    .poll(() => page.evaluate(() => window.getSelection()?.toString() ?? ""))
+    .toBe("Summarize open PRs every weekday at 9 AM")
 })
 
 test("keeps the entry for an empty server and withdraws New automation when the server removes its command", async ({
@@ -135,7 +130,6 @@ test("keeps the entry for an empty server and withdraws New automation when the 
   const { push, directory } = await mockWorkspace(page, {
     name: "Empty",
     commands: () => (enabled ? [{ name: "automation" }] : []),
-    seed: { settings: { general: { automations: true } } },
   })
 
   await page.goto("/automations")
@@ -177,7 +171,6 @@ test("manages a watch outside open locations and opens the recipient instead of 
       { id: "ses_child", title: "Research notes", parentID: "ses_parent" },
     ],
     seed: {
-      settings: { general: { automations: true } },
       storage: {
         "opencode.window.browser.dat:tabs": [
           {
@@ -247,7 +240,6 @@ test("keeps identically keyed automations on separate servers and starts the dra
     ),
   )
   await seed(page, {
-    settings: { general: { automations: true } },
     servers: [REMOTE_SERVER],
     usedProjects: { local: ["proj_shared"], [REMOTE_SERVER]: ["proj_shared"] },
   })
@@ -256,7 +248,7 @@ test("keeps identically keyed automations on separate servers and starts the dra
   const detail = page.getByRole("article")
   await expect(detail.getByText("Remote project", { exact: true })).toBeVisible()
   await expect(detail.getByText("Created by")).toHaveCount(0)
-  await expect(detail.getByRole("button", { name: "ses_notes" })).toBeVisible()
+  await expect(detail.getByRole("button", { name: "another session" })).toBeVisible()
   const directory = "/projects/remote/worktrees/docs"
   await expect(detail.getByText(directory, { exact: true })).toBeVisible()
   await page.getByRole("button", { name: "New automation" }).click()

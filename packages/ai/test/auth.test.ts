@@ -8,7 +8,6 @@ import { LanguageModel } from "../src/schema/index.js"
 import { it } from "./lib/effect.js"
 
 const request = ai.request({
-  id: "req_auth",
   model: LanguageModel.make({ id: "fake-model", provider: "fake", route: OpenAIChat.route }),
   prompt: "hello",
 })

@@ -1,6 +1,5 @@
 import { Effect } from "effect"
-import { ai, DecisionClient, DecisionModel, type DecisionModelRoute, type DecisionRequestInput } from "../src/effect.js"
-import type { Service } from "../src/decision-client.js"
+import { ai, AI, DecisionModel, type DecisionModelRoute, type DecisionRequestInput } from "../src/effect.js"
 import { Baseten, OpenAI, OpenCode, OpenRouter, TypeSafeAI } from "../src/providers.js"
 
 type Requirements<T> = T extends Effect.Effect<infer _A, infer _E, infer R> ? R : never
@@ -18,12 +17,12 @@ const request = ai.decision.request({
   ],
 })
 
-const result = DecisionClient.generate(request)
+const result = ai.decision.generate(request)
 type Answers = Success<typeof result>["answers"]
 type Topic = Exclude<Answers[0], { readonly type: "error" }>
 type Choice = Assert<Equal<Topic["choice"], "billing" | true>>
 type Name = Assert<Equal<Answers[2]["name"], "refund">>
-type ClientRequirements = Assert<Equal<Requirements<typeof result>, Service>>
+type ClientRequirements = Assert<Equal<Requirements<typeof result>, AI.Service>>
 void (true satisfies Choice)
 void (true satisfies Name)
 void (true satisfies ClientRequirements)

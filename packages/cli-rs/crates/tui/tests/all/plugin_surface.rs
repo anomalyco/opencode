@@ -1342,19 +1342,19 @@ thread_local! {
     static DIALOG_SEEN: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
 }
 
-/// The dialog probe's carriers: linked, and Luau.
+/// The dialog probe's carriers: linked and Script.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum DialogCarrier {
     Linked,
-    #[cfg(luau)]
-    Luau,
+    #[cfg(script)]
+    Script,
 }
 
 fn dialog_carriers() -> Vec<DialogCarrier> {
     vec![
         DialogCarrier::Linked,
-        #[cfg(luau)]
-        DialogCarrier::Luau,
+        #[cfg(script)]
+        DialogCarrier::Script,
     ]
 }
 
@@ -1429,34 +1429,40 @@ fn dialog_probe(setup: &mut abi::Setup) -> Result<(), String> {
     Ok(())
 }
 
-/// [`dialog_probe`] in Luau, which records in its storage.
-#[cfg(luau)]
-const DIALOG_LUAU: &str = r#"local plugin = require("@opencode/plugin")
-local function text(text) return { type = "text", spans = { { text = text } } } end
-local function record(host, line)
-    local seen = host:storageGet("seen") or {}
-    table.insert(seen, line)
-    host:storageSet("seen", seen)
-end
-return plugin.define(function(setup)
-    setup:storageKey("seen")
-    setup:command({ name = "dlg.open" }, function(host)
-        host:dialog({ type = "surface", surface = "ask", title = "Ask" })
-        host:focus("name")
-    end)
-    setup:command({ name = "dlg.outside", scope = { route = "pg" } }, function(host) host:focus("outside") end)
-    setup:command({ name = "dlg.blur" }, function(host) host:blur() end)
-    setup:surface({ name = "pg", place = { type = "route", name = "pg" } }, function()
-        return { type = "box", children = { text("dialog page"), { type = "input", id = "outside" } } }
-    end)
-    setup:surface({ name = "ask", place = { type = "dialog", name = "ask" } }, function()
-        return { type = "box", children = { text("dialog body"), { type = "input", id = "name" } } }
-    end, function(host, event)
-        if event.type == "change" then record(host, "change " .. event.text) end
-        if event.type == "closed" then record(host, "closed " .. event.surface) end
-        return "pass"
-    end)
-end)
+/// [`dialog_probe`] in psychoscript, which records in its storage.
+#[cfg(script)]
+const DIALOG_SCRIPT: &str = r#"import { define } from "opencode:plugin"
+const text = (text: string) => ({ type: "text", spans: [{ text }] })
+function record(host: { storageGet(k: string): string[] | undefined; storageSet(k: string, v: string[]): void }, line: string) {
+  const seen = host.storageGet("seen") ?? []
+  seen.push(line)
+  host.storageSet("seen", seen)
+}
+export default define((setup) => {
+  setup.storageKey("seen")
+  setup.command({ name: "dlg.open" }, (host) => {
+    host.dialog({ type: "surface", surface: "ask", title: "Ask" })
+    host.focus("name")
+  })
+  setup.command({ name: "dlg.outside", scope: { route: "pg" } }, (host) => host.focus("outside"))
+  setup.command({ name: "dlg.blur" }, (host) => host.blur())
+  setup.surface({ name: "pg", place: { type: "route", name: "pg" } }, () => ({
+    type: "box",
+    children: [text("dialog page"), { type: "input", id: "outside" }],
+  }))
+  setup.surface(
+    { name: "ask", place: { type: "dialog", name: "ask" } },
+    () => ({
+      type: "box",
+      children: [text("dialog body"), { type: "input", id: "name" }],
+    }),
+    (host, event) => {
+      if (event.type === "change") record(host, "change " + event.text)
+      if (event.type === "closed") record(host, "closed " + event.surface)
+      return "pass"
+    },
+  )
+})
 "#;
 
 /// The TUI on the probe's route, on `carrier`.
@@ -1466,13 +1472,13 @@ fn dialog_open(carrier: DialogCarrier) -> Harness {
         support::mount_still(80, 24, Deps { route: Route::Home, ..support::deps(Arc::new(support::empty())) });
     let definition = match carrier {
         DialogCarrier::Linked => abi::Plugin { id: "test.dlg", setup: dialog_probe }.into(),
-        #[cfg(luau)]
-        DialogCarrier::Luau => {
-            let sources = opencode_plugin::luau::Sources::from_files([
+        #[cfg(script)]
+        DialogCarrier::Script => {
+            let sources = opencode_plugin::script::Sources::from_files([
                 ("plugin.toml", "id = \"test.dlg\""),
-                ("init.luau", DIALOG_LUAU),
+                ("init.ts", DIALOG_SCRIPT),
             ]);
-            opencode_plugin::luau::define(&sources, None).unwrap().0
+            opencode_plugin::script::define(&sources, None).unwrap().0
         }
     };
     opencode_tui::plugins::host::add(&harness.tui, definition);
@@ -1490,12 +1496,12 @@ fn dialog_turns(harness: &Harness) {
 }
 
 /// What the probe's handler recorded.
-#[cfg_attr(not(luau), allow(unused_variables))]
+#[cfg_attr(not(script), allow(unused_variables))]
 fn dialog_seen(harness: &Harness, carrier: DialogCarrier) -> Vec<String> {
     match carrier {
         DialogCarrier::Linked => DIALOG_SEEN.with_borrow(Vec::clone),
-        #[cfg(luau)]
-        DialogCarrier::Luau => {
+        #[cfg(script)]
+        DialogCarrier::Script => {
             let stored = opencode_plugin::Host::storage_read(&*harness.tui, "plugin.test.dlg.seen");
             stored.and_then(|json| serde_json::from_str(&json).ok()).unwrap_or_default()
         }
