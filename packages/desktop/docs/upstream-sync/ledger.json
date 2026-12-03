@@ -2,26 +2,26 @@
   "generated_at": "2026-12-04",
   "upstream_repo": "anomalyco/opencode",
   "upstream_reference_base": "f6e0c2d0833ffe772035f221fed923e1cd5fb408",
-  "upstream_head": "34bf182e0a14640e2ea5504c94416ff2da692338",
+  "upstream_head": "ca18a9d1faddf0c2b7938a0ecc18c1507320abdf",
   "upstream_pre_window_base": "3751be8138ebcf33343eb3f3d011b32fc814103c",
   "rune_desktop_repo": "anomalyco/opencode-rune",
-  "rune_desktop_head": "484bba85cc",
-  "post_1114_commit_count": 1174,
-  "post_1114_in_ledger": 422,
-  "post_1114_skipped": 752,
+  "rune_desktop_head": "c157e22662",
+  "post_1114_commit_count": 1208,
+  "post_1114_in_ledger": 434,
+  "post_1114_skipped": 774,
   "post_1114_skipped_breakdown": {
-    "test-only": 50,
-    "ci-bench-deps": 41,
-    "docs-site-data": 124,
-    "tui-only": 41,
-    "cli-acp-only": 40,
-    "server-core-ai-codemode-internal": 456
+    "test-only": 53,
+    "ci-bench-deps": 42,
+    "docs-site-data": 126,
+    "tui-only": 42,
+    "cli-acp-only": 41,
+    "server-core-ai-codemode-internal": 470
   },
   "pre_1114_carryover_rows": 15,
-  "total_ledger_rows": 443,
+  "total_ledger_rows": 455,
   "status_counts": {
-    "have it": 329,
-    "not applicable": 112,
+    "have it": 338,
+    "not applicable": 115,
     "differs on purpose": 1,
     "partly": 1,
     "missing": 0
@@ -11424,7 +11424,7 @@
       "rune_files": [
         "crates/session-view/src/dock/question/composer.rs"
       ],
-      "status_evidence": "PR #2302 (dev 0ed2a35f01) handles non-1-9/non-Space Key::Text in composer::key by focusing q-input with caret at end and inserting the typed character.",
+      "status_evidence": "PR #2302 (dev 0ed2a35f01) + PR #2316 (dev c157e22662) handle non-1-9/non-Space Key::Text in composer::key by marking d.custom, clearing single-select picks, focusing q-input at end, and inserting the typed character.",
       "depends_on": "none",
       "risks": "none",
       "workstream": "UPSTREAM"
@@ -11480,7 +11480,324 @@
         "features/settings/src/pages/worktrees.rs",
         "features/settings/src/jobs.rs"
       ],
-      "status_evidence": "PR #2305 (dev 4f0bb5d125) adds workspace.status.unchecked, Inspection.unchecked, /api/fs/list 404 checkout detection, and bulk-delete blocking on unchecked worktrees.",
+      "status_evidence": "PR #2305 (dev 4f0bb5d125) + PR #2317 (dev 35ad0a8111) add workspace.status.unchecked, Inspection.unchecked, /api/fs/list 404 detection against p.directory (project_worktree), and bulk-delete blocking on unchecked worktrees.",
+      "depends_on": "none",
+      "risks": "none",
+      "workstream": "UPSTREAM"
+    },
+    {
+      "id": "UP-423",
+      "window": "post-1120",
+      "pr": 67976,
+      "sha": "5ee699e779",
+      "title": "feat(ui): keep activity and loading indicators animated under reduced motion",
+      "merged": "2026-12-03",
+      "packages": [
+        "ui",
+        "app"
+      ],
+      "main_files": [
+        "packages/app/src/index.css",
+        "packages/app/src/home/sessions/view.css",
+        "packages/app/src/shell/search-list.css"
+      ],
+      "summary": "Keeps active session spinners, working indicators, and loading pulse animations running when prefers-reduced-motion is enabled instead of freezing them.",
+      "size": "XS",
+      "status": "have it",
+      "rune_files": [
+        "crates/session-view/src/working.rs",
+        "crates/session-view/src/compaction.rs",
+        "crates/session-view/src/tools/mod.rs"
+      ],
+      "status_evidence": "PR #2312 (dev c3c4df128e) keeps spinner, working status pulse, compaction indicator, and running tool animations active under reduced_motion.",
+      "depends_on": "none",
+      "risks": "none",
+      "workstream": "UPSTREAM"
+    },
+    {
+      "id": "UP-424",
+      "window": "post-1120",
+      "pr": 67999,
+      "sha": "5ba736b73e",
+      "title": "fix(app): check answers and render Markdown in the New question UI",
+      "merged": "2026-12-03",
+      "packages": [
+        "app"
+      ],
+      "main_files": [
+        "packages/app/src/runtime/i18n/en.ts",
+        "packages/app/src/session/requests/question-machine.ts",
+        "packages/app/src/session/requests/question-answer-composer.css",
+        "packages/app/src/session/requests/session-question-dock-classic.tsx"
+      ],
+      "summary": "Validates required/minItems/maxItems question answers with inline alert messages and jump-to-first-problem, renders question prompts as Markdown, and hides custom-input chrome when custom answers are disabled.",
+      "size": "M",
+      "status": "have it",
+      "rune_files": [
+        "crates/opencode-i18n/locales/official/en.json",
+        "crates/opencode-kit/src/model/pending.rs",
+        "crates/session-view/src/dock/question/mod.rs",
+        "crates/session-view/src/dock/question/composer.rs"
+      ],
+      "status_evidence": "PR #2316 (dev c157e22662) adds session.question.{number,problem.*} i18n keys, Field::{min_items,max_items}, Problem validation in next(), Markdown prompt rendering, and allow_custom footer handling.",
+      "depends_on": "none",
+      "risks": "none",
+      "workstream": "UPSTREAM"
+    },
+    {
+      "id": "UP-425",
+      "window": "post-1120",
+      "pr": 67995,
+      "sha": "cb0fa62ee4",
+      "title": "feat(session-ui): show sent time tooltip on response duration",
+      "merged": "2026-12-03",
+      "packages": [
+        "session-ui"
+      ],
+      "main_files": [
+        "packages/session-ui/src/message/relative-time.ts",
+        "packages/session-ui/src/message/message-content.tsx",
+        "packages/session-ui/src/components/message-part.css"
+      ],
+      "summary": "Adds a hover tooltip on the assistant response duration showing relative age and local date/time when the response completed.",
+      "size": "S",
+      "status": "have it",
+      "rune_files": [
+        "crates/session-view/src/timeline/parts.rs",
+        "crates/session-view/src/timeline/tail.rs"
+      ],
+      "status_evidence": "PR #2315 (dev 553f08b288) adds relative_age and sent_time_tooltip in reply_meta and attaches .help(tip).help_above() to the duration item in meta_row.",
+      "depends_on": "none",
+      "risks": "none",
+      "workstream": "UPSTREAM"
+    },
+    {
+      "id": "UP-426",
+      "window": "post-1120",
+      "pr": 68028,
+      "sha": "f3c24be398",
+      "title": "fix(core): durable tool API follow-ups",
+      "merged": "2026-12-03",
+      "packages": [
+        "core",
+        "plugin"
+      ],
+      "main_files": [
+        "packages/plugin/src/promise/adapter.ts"
+      ],
+      "summary": "Server-side TypeScript @opencode/plugin durable tool adapter adjustments (resume callback and abort handling).",
+      "size": "XS",
+      "status": "not applicable",
+      "rune_files": [],
+      "status_evidence": "[verified-hunks] Server-side JS/TS @opencode/plugin promise adapter only; Rune desktop does not run or embed packages/plugin/src/promise/adapter.ts.",
+      "depends_on": "none",
+      "risks": "none",
+      "workstream": "N/A"
+    },
+    {
+      "id": "UP-427",
+      "window": "post-1120",
+      "pr": 67926,
+      "sha": "d418ec4b7d",
+      "title": "feat(core): make MCP resilience always-on and remove mcp_resilience flag",
+      "merged": "2026-12-03",
+      "packages": [
+        "core",
+        "client"
+      ],
+      "main_files": [
+        "packages/client/src/promise/generated/types.ts"
+      ],
+      "summary": "Removes the server-side mcp_resilience experimental flag and regenerates client OpenAPI types.",
+      "size": "XS",
+      "status": "not applicable",
+      "rune_files": [],
+      "status_evidence": "Server-side core flag removal; Rune never read or exposed mcp_resilience.",
+      "depends_on": "none",
+      "risks": "none",
+      "workstream": "N/A"
+    },
+    {
+      "id": "UP-428",
+      "window": "post-1120",
+      "pr": 68008,
+      "sha": "929ab4252a",
+      "title": "fix(app): ignore Cmd/Ctrl+Enter that sends a chat draft as a question arrives",
+      "merged": "2026-12-03",
+      "packages": [
+        "app"
+      ],
+      "main_files": [
+        "packages/app/src/session/requests/question-answer-composer.css",
+        "packages/app/src/session/requests/session-question-dock-classic.tsx"
+      ],
+      "summary": "Prevents a Cmd/Ctrl+Enter pressed in the chat composer from submitting a newly arriving question dock.",
+      "size": "XS",
+      "status": "have it",
+      "rune_files": [
+        "crates/session-view/src/dock/question/composer.rs"
+      ],
+      "status_evidence": "PR #2316 (dev c157e22662) covers the #68008 arrival guard alongside #67999; Rune routes question::key only when focus is already inside the dock (focus_in_dock).",
+      "depends_on": "none",
+      "risks": "none",
+      "workstream": "UPSTREAM"
+    },
+    {
+      "id": "UP-429",
+      "window": "post-1120",
+      "pr": 68044,
+      "sha": "20828e9f1c",
+      "title": "fix(session-ui): left-align an interrupted reply's copy footer",
+      "merged": "2026-12-03",
+      "packages": [
+        "session-ui"
+      ],
+      "main_files": [
+        "packages/session-ui/src/components/message-part.css",
+        "packages/session-ui/src/message/message-content.tsx"
+      ],
+      "summary": "Removes flex-end right alignment on interrupted reply copy footers so Copy, meta, and Interrupted stay left-aligned.",
+      "size": "XS",
+      "status": "have it",
+      "rune_files": [
+        "crates/session-view/src/timeline/tail.rs"
+      ],
+      "status_evidence": "PR #2315 (dev 553f08b288) removes rune::spacer() and right-pinning justify_end() on interrupted reply footers in timeline/tail.rs.",
+      "depends_on": "none",
+      "risks": "none",
+      "workstream": "UPSTREAM"
+    },
+    {
+      "id": "UP-430",
+      "window": "post-1120",
+      "pr": 68034,
+      "sha": "ea18497b52",
+      "title": "feat(app): run an automation now from the automations list",
+      "merged": "2026-12-03",
+      "packages": [
+        "app",
+        "client",
+        "core"
+      ],
+      "main_files": [
+        "packages/app/src/automations/model.ts",
+        "packages/app/src/automations/route.tsx",
+        "packages/app/src/automations/view.tsx",
+        "packages/app/src/runtime/i18n/en.ts",
+        "packages/client/src/promise/generated/client.ts"
+      ],
+      "summary": "Adds a Run now button to the automation inspector for active non-event automations backed by POST /api/experimental/automation/:id/run.",
+      "size": "S",
+      "status": "have it",
+      "rune_files": [
+        "crates/opencode-kit/src/client/automations.rs",
+        "apps/desktop/src/surfaces/automations/source.rs",
+        "apps/desktop/src/surfaces/automations/detail.rs",
+        "crates/opencode-i18n/locales/official/en.json"
+      ],
+      "status_evidence": "PR #2310 (dev ce1cff213) adds Server::run_automation, Operation::Run, automations.action.runNow, and the Run now button for active non-event automations.",
+      "depends_on": "none",
+      "risks": "none",
+      "workstream": "UPSTREAM"
+    },
+    {
+      "id": "UP-431",
+      "window": "post-1120",
+      "pr": 68043,
+      "sha": "d11a212d63",
+      "title": "fix(app): scroll long permission resource lists in the dock",
+      "merged": "2026-12-03",
+      "packages": [
+        "app",
+        "session-ui"
+      ],
+      "main_files": [
+        "packages/app/src/session/requests/session-permission-dock.tsx",
+        "packages/session-ui/src/components/message-part.css"
+      ],
+      "summary": "Caps permission pattern list height at 240 px with vertical scrolling so long resource lists do not overflow the dock.",
+      "size": "XS",
+      "status": "have it",
+      "rune_files": [
+        "crates/session-view/src/dock/permission.rs"
+      ],
+      "status_evidence": "PR #2318 (dev e4595e6b82) caps PATTERNS_MAX_H at 240.0 on the existing permission-patterns scroller.",
+      "depends_on": "none",
+      "risks": "none",
+      "workstream": "UPSTREAM"
+    },
+    {
+      "id": "UP-432",
+      "window": "post-1120",
+      "pr": 68045,
+      "sha": "c46c0624b1",
+      "title": "feat(core): durable tool calls survive a server restart",
+      "merged": "2026-12-03",
+      "packages": [
+        "core",
+        "schema",
+        "protocol",
+        "client"
+      ],
+      "main_files": [
+        "packages/client/src/effect/api/api.ts",
+        "packages/client/src/promise/generated/types.ts",
+        "packages/schema/src/session-event.ts",
+        "packages/schema/src/session-message.ts"
+      ],
+      "summary": "Adds server-side session.tool.durable event and ToolStateRunning.data for resuming durable tool calls after server restart.",
+      "size": "XS",
+      "status": "not applicable",
+      "rune_files": [],
+      "status_evidence": "Server-side restart persistence and generated client types only; zero UI changes and Rune SSE ignores unknown event types.",
+      "depends_on": "none",
+      "risks": "none",
+      "workstream": "N/A"
+    },
+    {
+      "id": "UP-433",
+      "window": "post-1120",
+      "pr": 68052,
+      "sha": "4688075be3",
+      "title": "fix(app): keep cron text for minute lists that skip part of the hour",
+      "merged": "2026-12-03",
+      "packages": [
+        "app"
+      ],
+      "main_files": [
+        "packages/app/src/automations/format.ts"
+      ],
+      "summary": "Requires minute-list cron schedules to span the entire 60-minute hour (minutes.length * step === 60) before rendering as Every N minutes.",
+      "size": "XS",
+      "status": "have it",
+      "rune_files": [
+        "apps/desktop/src/surfaces/automations/format.rs"
+      ],
+      "status_evidence": "[verified-hunks] Holds by construction: apps/desktop/src/surfaces/automations/format.rs:185-197 (even_step(&minutes, 60)) already enforces values[0] == 0 && cycle.is_multiple_of(step) && values.len() == (cycle / step) as usize.",
+      "depends_on": "none",
+      "risks": "none",
+      "workstream": "UPSTREAM"
+    },
+    {
+      "id": "UP-434",
+      "window": "post-1120",
+      "pr": 68029,
+      "sha": "ca18a9d1fa",
+      "title": "fix(app): send the typed answer instead of the hovered option in the New question UI",
+      "merged": "2026-12-03",
+      "packages": [
+        "app"
+      ],
+      "main_files": [
+        "packages/app/src/session/requests/session-question-dock-classic.tsx"
+      ],
+      "summary": "Ignores pointer hover over preset options while the custom answer input has focus so pressing submit sends the typed answer.",
+      "size": "XS",
+      "status": "have it",
+      "rune_files": [
+        "crates/session-view/src/dock/question/composer.rs"
+      ],
+      "status_evidence": "[verified-hunks] Holds by construction: composer.rs on_hover_change guards !editing(s, &f, tab), active_option() returns None when editing_here, typed_key() calls next() directly on Enter::Submit, and enter_answer() skips select() when q-input is focused.",
       "depends_on": "none",
       "risks": "none",
       "workstream": "UPSTREAM"
