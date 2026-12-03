@@ -68,7 +68,13 @@ export const CodeMode = Schema.Struct({ kind: Schema.tag("codemode"), ...Base })
   identifier: "Job.CodeMode",
 })
 
-export const Info = Schema.Union([Shell, Subagent, Image, Video, CodeMode]).pipe(
+/** A durable tool call a restarted server took over and waits on in the background. */
+export interface Tool extends Schema.Schema.Type<typeof Tool> {}
+export const Tool = Schema.Struct({ kind: Schema.tag("tool"), ...Base, tool: Schema.String }).annotate({
+  identifier: "Job.Tool",
+})
+
+export const Info = Schema.Union([Shell, Subagent, Image, Video, CodeMode, Tool]).pipe(
   Schema.toTaggedUnion("kind"),
   Schema.annotate({ identifier: "Job.Info" }),
 )

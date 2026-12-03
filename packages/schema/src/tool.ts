@@ -51,6 +51,16 @@ export interface Context {
   readonly automation?: { readonly id: Automation.ID }
   /** Calls other tools from inside this one. */
   readonly tool: Calls
+  /**
+   * Saves a durable execute's data on its running call, so a new process can `wait` on it after a restart. Present
+   * only for a direct call whose execute is durable.
+   */
+  readonly durable?: (data: Schema.Json) => Effect.Effect<void>
+  /**
+   * Whether this server is handing its work to the next one. A durable call then stays running for that process to
+   * take over instead of being cancelled.
+   */
+  readonly handoff?: () => boolean
 }
 
 export interface Calls {
@@ -182,6 +192,24 @@ export interface DurableOptions<
   readonly start: (input: Input, context: Context) => Effect.Effect<Data, Error>
   readonly wait: (data: Data, context: Context) => Effect.Effect<Result<Output>, Error>
   readonly cancel: (data: Data) => Effect.Effect<void, Error>
+  /**
+   * What a call reports when a new process takes it over, before its `wait` runs there: its work is moved to the
+   * background. Defaults to a short notice.
+   */
+  readonly background?: (
+    data: Data,
+    context: Context,
+  ) => Effect.Effect<Pick<Result<Output>, "content" | "metadata">, Error>
+  /**
+   * The background-result notice a new process sends once a call it took over settles. Defaults to the wait's content.
+   */
+  readonly notice?: (input: {
+    readonly data: Data
+    readonly jobID: string
+    readonly state: "completed" | "cancelled" | "error"
+    readonly result?: Result<Output>
+    readonly error?: string
+  }) => { readonly text: string; readonly description?: string; readonly metadata?: Metadata }
 }
 
 /** An execute whose work survives a Code Mode suspend and reconnects through its JSON data. */
@@ -201,7 +229,9 @@ export const idempotent = <Input, Output extends ValueSchema<any> | undefined = 
 
 /**
  * A direct call runs `start` then `wait` in the same process, and `cancel` when `wait` fails, dies or is interrupted
- * after `start` returned. A Code Mode call runs the phases durably: a suspend detaches the work, and resume waits on it again.
+ * after `start` returned, unless the server is handing its work over: then the call stays running and the next process
+ * waits on the data saved when `start` returned. A Code Mode call runs the phases durably: a suspend detaches the work,
+ * and resume waits on it again.
  */
 export const durable = <
   Input,
@@ -212,14 +242,21 @@ export const durable = <
 ): Durable<Input, Output, Data> =>
   Object.assign(
     (input: Input, context: Context) =>
-      // Nothing between start returning and wait running can be interrupted, so started work is always waited on
-      // or cancelled.
+      // Nothing between start returning and wait running can be interrupted, so started work is always waited on,
+      // saved for the next process, or cancelled.
       Effect.uninterruptibleMask((restore) =>
         Effect.flatMap(restore(Effect.suspend(() => options.start(input, context))), (data) =>
-          restore(Effect.suspend(() => options.wait(data, context))).pipe(
-            Effect.onExit((exit) =>
-              Exit.isSuccess(exit) ? Effect.void : Effect.ignoreCause(Effect.suspend(() => options.cancel(data))),
-            ),
+          Effect.flatMap(
+            Effect.suspend(() => context.durable?.(data) ?? Effect.void),
+            () =>
+              restore(Effect.suspend(() => options.wait(data, context))).pipe(
+                Effect.onExit((exit) =>
+                  // A handoff leaves the work for the next process, which waits on the saved data.
+                  Exit.isSuccess(exit) || context.handoff?.() === true
+                    ? Effect.void
+                    : Effect.ignoreCause(Effect.suspend(() => options.cancel(data))),
+                ),
+              ),
           ),
         ),
       ),
