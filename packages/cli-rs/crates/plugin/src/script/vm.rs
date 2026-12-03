@@ -32,6 +32,20 @@ pub(crate) fn made() -> usize {
     MADE.with(std::cell::Cell::get)
 }
 
+thread_local! {
+    static IDLE_HEAP: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Runs `start` with each activation it starts measuring its heap at its waits for the host, so `heap_bytes` reads an
+/// idle heap. Activations don't measure otherwise: psychoscript measures again once a run allocated a sixteenth of what
+/// it last measured, which for a plugin's small heap is nearly every call.
+pub(crate) fn measuring_idle_heap<R>(start: impl FnOnce() -> R) -> R {
+    IDLE_HEAP.set(true);
+    let started = start();
+    IDLE_HEAP.set(false);
+    started
+}
+
 const OUTPUT: usize = 64 << 10;
 // Carrier 1 MiB source cap plus headroom for synthetic `opencode:entry`.
 const MAX_SOURCE_BYTES: usize = crate::source::SOURCES as usize + 4096;
@@ -69,8 +83,7 @@ impl Compiled {
                 continue;
             }
             let text = sources.text(path)?;
-            // `Source::new` would pick TypeScript from a `.ts` name; a plugin's sources compile as JavaScript.
-            list.push(Source { typescript: false, ..Source::new(path, text) });
+            list.push(Source::new(path, text));
             files.push((path.to_owned(), text.to_owned()));
         }
         list.push(Source::host(ENTRY_MODULE, entry_source(entry)));
@@ -246,6 +259,7 @@ impl Activation {
 
         let runtime = Runtime::make()
             .offload(false)
+            .measure_heap(IDLE_HEAP.get())
             .limits(limits)
             .modules(modules(prelude))
             .globals(move |_| (*public_globals).clone())
@@ -439,6 +453,8 @@ fn typescript_refusal(diag: &Diagnostic) -> Option<String> {
 
 pub(crate) fn format_diagnostic(id: &str, diag: &Diagnostic, slice_ms: u64, memory: usize) -> String {
     let raw = diag.message_lossy();
+    // psychoscript ends a diagnostic's message with its stack, as Node prints an uncaught error.
+    let (head, stack) = raw.find("\n    at ").map_or((raw.as_str(), ""), |at| (&raw[..at], &raw[at + 1..]));
     let body = match &diag.kind {
         DiagnosticKind::SliceExceeded => format!("used over {slice_ms} ms of CPU: stopped by the script budget"),
         DiagnosticKind::MemoryLimitExceeded => {
@@ -449,9 +465,9 @@ pub(crate) fn format_diagnostic(id: &str, diag: &Diagnostic, slice_ms: u64, memo
             };
             format!("out of memory: an allocation went past its {cap} script heap cap")
         }
-        _ => strip_location_suffix(&raw, diag.module.as_deref(), diag.location).to_owned(),
+        _ => strip_location_suffix(head, diag.module.as_deref(), diag.location).to_owned(),
     };
-    let frames = diag.stack_lossy().map(|s| parse_stack_frames(&s)).unwrap_or_default();
+    let frames = parse_stack_frames(stack);
     let loc = diag
         .location
         .map(|(line, col)| {
