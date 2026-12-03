@@ -1,14 +1,14 @@
 import { describe, expect } from "bun:test"
 import { Effect, Layer, Schema } from "effect"
 import type { HttpClientResponse } from "effect/http"
-import { ai, ImageClient, ImageModel, ImageResponse, Media, type ImageRequest } from "../src/effect.js"
+import { AI, ai, ImageModel, ImageResponse, Media, type ImageRequest } from "../src/effect.js"
 import { Google } from "../src/providers.js"
 import { Auth, MediaProtocol } from "../src/route.js"
 import { it } from "./lib/effect.js"
 import { dynamicResponse, json, observe, settle, type Call } from "./lib/http.js"
 
 const layer = (handler: Parameters<typeof dynamicResponse>[0]) =>
-  ImageClient.layer.pipe(Layer.provideMerge(dynamicResponse(handler)))
+  AI.layer.pipe(Layer.provideMerge(dynamicResponse(handler)))
 
 // No shipped image protocol is queued, so this test-only one exercises the job calls over the real route machinery.
 const route = MediaProtocol.identity({ id: "test-queued-image", name: "Queued Image", provider: "test" })

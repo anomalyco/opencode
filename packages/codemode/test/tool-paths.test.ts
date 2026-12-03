@@ -111,14 +111,18 @@ describe("callable namespaces", () => {
 
   test("an unknown tool names the closest match", async () => {
     const diagnostic = await failure(runtime, `return await tools.issues["get-list"]({})`)
-    expect(diagnostic.message).toBe("Unknown tool 'issues.get-list'. Did you mean tools.issues.list?")
+    expect(diagnostic.message).toBe(
+      "Error: Unknown tool 'issues.get-list'. Did you mean tools.issues.list?\n    at <program>:1:14",
+    )
   })
 
   test("a namespace without its own tool stays non-callable", async () => {
     const nested = CodeMode.make({ tools: { "issues.list": echo("List issues", "list") } })
     const diagnostic = await failure(nested, `return await tools.issues({})`)
     expect(diagnostic.kind).toBe("UnknownTool")
-    expect(diagnostic.message).toBe("Tool 'issues' is not callable, it is a namespace. Did you mean tools.issues.list?")
+    expect(diagnostic.message).toBe(
+      "Error: Tool 'issues' is not callable, it is a namespace. Did you mean tools.issues.list?\n    at <program>:1:14",
+    )
     expect(diagnostic.suggestions).toEqual(["Use search to find available tools."])
   })
 
@@ -130,7 +134,7 @@ describe("callable namespaces", () => {
     })
     const diagnostic = await failure(nested, `return await tools.issues({})`)
     expect(diagnostic.message).toBe(
-      "Tool 'issues' is not callable, it is a namespace. Did you mean tools.issues.issues, tools.issues.archive, or tools.issues.create?",
+      "Error: Tool 'issues' is not callable, it is a namespace. Did you mean tools.issues.issues, tools.issues.archive, or tools.issues.create?\n    at <program>:1:14",
     )
     expect(diagnostic.suggestions).toEqual([`2 more under 'issues'. Use search({ namespace: "issues" }) to list them.`])
   })
@@ -516,7 +520,7 @@ describe("unknown tool calls reject their promise", () => {
   test("an unhandled rejection keeps its diagnostic", async () => {
     const unknown = await failure(runtime, `return await tools.shop.shows({})`)
     expect(unknown.kind).toBe("UnknownTool")
-    expect(unknown.message).toBe("Unknown tool 'shop.shows'. Did you mean tools.shop.show?")
+    expect(unknown.message).toBe("Error: Unknown tool 'shop.shows'. Did you mean tools.shop.show?\n    at <program>:1:14")
     expect(unknown.suggestions).toEqual(["Use search to find available tools."])
   })
 

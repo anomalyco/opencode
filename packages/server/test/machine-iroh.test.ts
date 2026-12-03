@@ -1,7 +1,11 @@
 import { expect } from "bun:test"
 import { NodeHttpServer } from "@effect/platform-node"
-import { OpenCode } from "@opencode/client"
+import { isInvalidRequestError, OpenCode } from "@opencode/client"
+import { Database } from "@opencode/core/database/database"
 import { Environment } from "@opencode/core/environment/index"
+import { KV } from "@opencode/core/kv"
+import { Frames } from "@opencode/core/machine/frames"
+import { MachineTable } from "@opencode/core/machine/sql"
 import { Identity } from "@opencode/core/machine/identity"
 import { Iroh } from "@opencode/core/machine/iroh"
 import loadBinding from "@opencode/core/machine/iroh-binding"
@@ -300,4 +304,62 @@ it.live("never imports Iroh while machines are off, or on with no machines", () 
     yield* Effect.promise(() => on.api.experimental.machine.list())
     expect([off.state.loads, on.state.loads]).toEqual([0, 0])
   }),
+)
+
+it.live("rejects oversized reach URLs with 400 before mutating MachineTable or KV", () =>
+  Effect.gen(function* () {
+    const server = yield* home(true)
+    const db = Context.get(server.context, Database.Service).db
+    const kv = Context.get(server.context, KV.Service)
+
+    // Both a huge URL and a borderline URL pushed past Join.MAX_LENGTH by the prepended { type: 'iroh' } entry fail cleanly.
+    for (const [repeat, expectedLoads] of [
+      [4_000, 0],
+      [2_875, 1],
+    ] as const) {
+      const reach = [{ type: "url" as const, url: "wss://example.com/" + "a".repeat(repeat) }]
+      const error = yield* Effect.promise(() =>
+        server.api.experimental.machine.add({ name: "gpu", reach }).catch((err) => err),
+      )
+      expect(isInvalidRequestError(error)).toBe(true)
+      expect(error).toMatchObject({ kind: "join_too_long", field: "reach" })
+      expect(server.state.loads).toBe(expectedLoads)
+      expect(yield* db.select().from(MachineTable).all().pipe(Effect.orDie)).toEqual([])
+      expect((yield* kv.scan({ prefix: "machine.invite:" })).entries).toEqual([])
+    }
+  }),
+)
+
+it.live(
+  "finishes the Iroh stream before closing with 1008 when hello is refused, so the worker reads hello-refused",
+  () =>
+    Effect.gen(function* () {
+      const server = yield* home(true)
+      const added = yield* Effect.promise(() => server.api.experimental.machine.add({ name: "gpu", reach: [] }))
+      const join = Option.getOrThrow(Join.decode(added.join))
+      const dial = yield* workerEndpoint(server.state.endpoint!)
+      const worker = yield* dial(join.home)
+      const dialed = yield* Link.dial(worker.carrier, {
+        home: join.home,
+        identity: Identity.fromSeed(randomBytes(32)),
+        secret: join.secret,
+      })
+      yield* Frames.write(
+        worker.carrier,
+        dialed.send,
+        new TextEncoder().encode(JSON.stringify({ type: "hello", protocol: 2 })),
+      )
+      // Wait until the home's APPLICATION_CLOSE(1008) arrives first: without finishing the stream, Quinn drops any
+      // unread open stream as ConnectionLost(ApplicationClosed(1008)) before the worker reads the hint.
+      expect(yield* Effect.promise(() => worker.connection.closed())).toContain("1008")
+      const hint = JSON.parse(new TextDecoder().decode(yield* Frames.read(worker.carrier, dialed.receive)))
+      expect(hint).toEqual({
+        type: "hello-refused",
+        reason: "protocol-mismatch",
+        minProtocol: 3,
+        maxProtocol: 3,
+        recommendedVersion: "0.2.0",
+      })
+      expect(yield* worker.carrier.receive.pipe(Effect.flip)).toEqual(new Link.Closed())
+    }),
 )

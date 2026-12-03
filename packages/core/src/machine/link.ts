@@ -7,7 +7,7 @@ import { Identity } from "./identity.js"
 import { Machine } from "./index.js"
 import { Machines } from "./machines.js"
 import { Noise } from "./noise.js"
-import { FromWorker, Hello, ToWorker } from "./wire.js"
+import { FromWorker, Hello, ToWorker, WORKER_VERSION } from "./wire.js"
 
 // The handshake that opens a link between the home (the OpenCode server) and a machine that connects to it: a worker
 // today, any client later. The side that opens the connection calls `dial`; the home calls `accept`. Both end holding
@@ -80,6 +80,11 @@ export interface ServeOptions {
    * called during the handshake: a link cut before its hello cannot be resumed.
    */
   readonly persist?: (state: Resumable | undefined) => void
+  /**
+   * Called once `hello-refused` has been handed to the carrier, so an endpoint that drops refused handshakes at once
+   * can close gracefully when an authenticated worker's hello was rejected and let the hint reach it.
+   */
+  readonly helloRefused?: () => void
 }
 
 /** The carrier ended: the connection under it closed. */
@@ -217,6 +222,25 @@ const serveWith = Effect.fnUntraced(function* (
   if (parsed._tag === "Rejected") {
     yield* logRefusal(accepted.machine, parsed.reason)
     yield* refused(accepted.machine, parsed.reason)
+    // Tells a worker on another protocol which protocols this home speaks and, when it is the older one, a version it
+    // would serve, so it can update itself. Best effort: the refusal stands whether or not this reaches it.
+    if (parsed.reason.type === "protocol-mismatch") {
+      const sent = yield* toWorker
+        .encode({
+          type: "hello-refused",
+          reason: "protocol-mismatch",
+          minProtocol: PROTOCOL,
+          maxProtocol: PROTOCOL,
+          ...(parsed.reason.worker < parsed.reason.server ? { recommendedVersion: WORKER_VERSION } : {}),
+        })
+        .pipe(
+          Effect.flatMap((bytes) => Frames.write(carrier, accepted.ciphers.send, bytes)),
+          Effect.as(true),
+          Effect.timeout(DEADLINE),
+          Effect.orElseSucceed(() => false),
+        )
+      if (sent) options.helloRefused?.()
+    }
     return yield* new Refused()
   }
   return yield* open(carrier, { ...accepted, hello: parsed.hello }, options)
@@ -278,7 +302,8 @@ const open = Effect.fnUntraced(function* (
  * Runs `accept`'s handshake, then requires the worker's first message to be a valid hello, all inside the same ten
  * seconds. Returns the machine the handshake proved, which the hello cannot change, and a `Connection` for the driver:
  * the caller serves it with `Machines.connect(machine, connection)` in the scope the link's fibers live in, and closes
- * that scope and the carrier once it returns. Anything else before that is `Refused`, as with `accept`.
+ * that scope and the carrier once it returns. Anything else before that is `Refused`, as with `accept`, except that a
+ * paired worker whose hello fails with a protocol mismatch is sent a best-effort `hello-refused` hint first.
  */
 export const serve = Effect.fn("Link.serve")(function* (
   carrier: Carrier,

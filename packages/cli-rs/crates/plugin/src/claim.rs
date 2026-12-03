@@ -590,7 +590,7 @@ impl Core {
     ) -> Result<(), crate::reconcile::Refused> {
         let owner = self.claim.owner.clone();
         let act: Act = Rc::new(move |action| crate::node::act(&owner, action));
-        let slot = |_: &View, path: &str| {
+        let slot = |path: &str| {
             log::warn!("claim {} cannot show slot {path}: a part has no slots", self.id.surface);
             None
         };

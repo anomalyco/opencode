@@ -5,6 +5,8 @@ import { useLanguage } from "@/runtime/i18n/language"
 import { SettingsList } from "@/settings/list"
 import { useSettings } from "@/settings/model"
 import { SettingsRow } from "@/settings/row"
+import { seedNavigation } from "@/shell/navigation/seed"
+import { createCustomizedSubagents } from "@/shell/titlebar/sidebar-customized"
 import "@/settings/settings.css"
 
 export const experimentalSettingsAvailable = true
@@ -12,6 +14,29 @@ export const experimentalSettingsAvailable = true
 export const SettingsExperimental: Component = () => {
   const language = useLanguage()
   const settings = useSettings()
+
+  const customizedSubagents = createCustomizedSubagents()
+
+  // The first enable seeds from the current layout, read before the switch hides it. It never runs again.
+  const setNewNavigation = (enabled: boolean) => {
+    const current = settings.navigation.get()
+
+    if (!enabled || current.seeded) return settings.navigation.set({ enabled })
+
+    // TODO(new-navigation): move tab groups and recent pins into `navigation.groups` and `navigation.pins` per the
+    // plan's seeding table.
+    settings.navigation.set(
+      seedNavigation({
+        tabLayout: settings.appearance.tabLayout(),
+        sidebarOrganize: settings.general.sidebarOrganize(),
+        tabGroups: settings.general.tabGroups(),
+        prototypeNavigation: settings.appearance.navigation(),
+        prototypeGrouping: settings.appearance.tabGrouping(),
+        customizeSubagents: customizedSubagents(),
+        current,
+      }),
+    )
+  }
 
   return (
     <>
@@ -29,34 +54,48 @@ export const SettingsExperimental: Component = () => {
       <div class="settings-tab-body">
         <div class="settings-section">
           <SettingsList>
-            <SettingsRow
-              title={language.t("settings.experimental.row.tabGroups.title")}
-              description={language.t("settings.experimental.row.tabGroups.description")}
-            >
-              <div data-action="settings-tab-groups">
-                <Switch
-                  checked={settings.general.tabGroups()}
-                  onChange={(checked) => settings.general.setTabGroups(checked)}
-                  hideLabel
-                >
-                  {language.t("settings.experimental.row.tabGroups.title")}
-                </Switch>
-              </div>
-            </SettingsRow>
-            <SettingsRow
-              title={language.t("settings.experimental.row.sidebarOrganize.title")}
-              description={language.t("settings.experimental.row.sidebarOrganize.description")}
-            >
-              <Select
-                data-action="settings-sidebar-organize"
-                options={settings.general.sidebarOrganizeOptions}
-                current={settings.general.sidebarOrganize()}
-                label={(mode) => language.t(`settings.experimental.sidebarOrganize.${mode}`)}
-                onSelect={(mode) => mode && settings.general.setSidebarOrganize(mode)}
-                placement="bottom-end"
-                gutter={6}
-              />
-            </SettingsRow>
+            <Show when={settings.general.newNavigationAvailable}>
+              <SettingsRow
+                title={language.t("navigation.experiment.title")}
+                description={language.t("navigation.experiment.description")}
+              >
+                <div data-action="settings-new-navigation">
+                  <Switch checked={settings.general.newNavigation()} onChange={setNewNavigation} hideLabel>
+                    {language.t("navigation.experiment.title")}
+                  </Switch>
+                </div>
+              </SettingsRow>
+            </Show>
+            <Show when={!settings.general.newNavigation()}>
+              <SettingsRow
+                title={language.t("settings.experimental.row.tabGroups.title")}
+                description={language.t("settings.experimental.row.tabGroups.description")}
+              >
+                <div data-action="settings-tab-groups">
+                  <Switch
+                    checked={settings.general.tabGroups()}
+                    onChange={(checked) => settings.general.setTabGroups(checked)}
+                    hideLabel
+                  >
+                    {language.t("settings.experimental.row.tabGroups.title")}
+                  </Switch>
+                </div>
+              </SettingsRow>
+              <SettingsRow
+                title={language.t("settings.experimental.row.sidebarOrganize.title")}
+                description={language.t("settings.experimental.row.sidebarOrganize.description")}
+              >
+                <Select
+                  data-action="settings-sidebar-organize"
+                  options={settings.general.sidebarOrganizeOptions}
+                  current={settings.general.sidebarOrganize()}
+                  label={(mode) => language.t(`settings.experimental.sidebarOrganize.${mode}`)}
+                  onSelect={(mode) => mode && settings.general.setSidebarOrganize(mode)}
+                  placement="bottom-end"
+                  gutter={6}
+                />
+              </SettingsRow>
+            </Show>
             <SettingsRow
               title={language.t("settings.experimental.row.newTimeline.title")}
               description={language.t("settings.experimental.row.newTimeline.description")}
@@ -68,6 +107,21 @@ export const SettingsExperimental: Component = () => {
                   hideLabel
                 >
                   {language.t("settings.experimental.row.newTimeline.title")}
+                </Switch>
+              </div>
+            </SettingsRow>
+            <SettingsRow
+              title={language.t("settings.experimental.row.newCodeModeTimeline.title")}
+              description={language.t("settings.experimental.row.newCodeModeTimeline.description")}
+            >
+              <div data-action="settings-new-code-mode-timeline">
+                <Switch
+                  checked={settings.general.newTimeline() && settings.general.newCodeModeTimeline()}
+                  disabled={!settings.general.newTimeline()}
+                  onChange={(checked) => settings.general.setNewCodeModeTimeline(checked)}
+                  hideLabel
+                >
+                  {language.t("settings.experimental.row.newCodeModeTimeline.title")}
                 </Switch>
               </div>
             </SettingsRow>

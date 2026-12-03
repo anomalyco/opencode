@@ -5,7 +5,6 @@ import {
   KiloPlugin,
   LLMGatewayPlugin,
   NvidiaPlugin,
-  OpenRouterPlugin,
   ZenmuxPlugin,
 } from "./provider/attribution.js"
 import { AzurePlugin } from "./provider/azure.js"
@@ -17,6 +16,7 @@ import { DatabricksPlugin } from "./provider/databricks.js"
 import { DigitalOceanPlugin } from "./provider/digitalocean.js"
 import { GithubCopilotPlugin } from "./provider/github-copilot.js"
 import { GitLabPlugin } from "./provider/gitlab.js"
+import { GoogleAIPlanPlugin } from "./provider/google-ai-plan.js"
 import { GoogleVertexPlugin } from "./provider/google-vertex.js"
 import { LMStudioPlugin } from "./provider/lmstudio.js"
 import { ModalPlugin } from "./provider/modal.js"
@@ -24,6 +24,7 @@ import { NeonPlugin } from "./provider/neon.js"
 import { OllamaPlugin } from "./provider/ollama.js"
 import { OpenAIPlugin } from "./provider/openai.js"
 import { OpenAIContextCapsPlugin } from "./provider/openai-context-caps.js"
+import { OpenRouterPlugin } from "./provider/openrouter.js"
 import { SnowflakeCortexPlugin } from "./provider/snowflake-cortex.js"
 import { OpencodePlugin } from "./provider/opencode.js"
 import { PoePlugin } from "./provider/poe.js"
@@ -44,6 +45,7 @@ export const ProviderPlugins: PluginInternal.InternalPlugin[] = [
   DigitalOceanPlugin,
   GithubCopilotPlugin,
   GitLabPlugin,
+  GoogleAIPlanPlugin,
   GoogleVertexPlugin,
   KiloPlugin,
   LLMGatewayPlugin,

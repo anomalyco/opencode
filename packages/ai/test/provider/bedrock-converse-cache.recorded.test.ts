@@ -1,7 +1,6 @@
 import { describe, expect } from "bun:test"
 import { Effect } from "effect"
-import { ai, CacheHint } from "../../src/effect.js"
-import { LLMClient } from "../../src/route.js"
+import { AI, ai, CacheHint } from "../../src/effect.js"
 import { AmazonBedrock } from "../../src/providers.js"
 import { LARGE_CACHEABLE_SYSTEM } from "../recorded-scenarios.js"
 import { recordedTests } from "../recorded-test.js"
@@ -18,7 +17,6 @@ const model = AmazonBedrock.configure({
 }).model(process.env.BEDROCK_CACHE_MODEL_ID ?? "us.anthropic.claude-haiku-4-5-20251001-v1:0")
 
 const cacheRequest = ai.request({
-  id: "recorded_bedrock_cache",
   model,
   system: [{ type: "text", text: LARGE_CACHEABLE_SYSTEM, cache: new CacheHint({ type: "ephemeral" }) }],
   prompt: "Say hi.",
@@ -41,7 +39,7 @@ const recorded = recordedTests({
 describe("Bedrock Converse cache recorded", () => {
   recorded.effect.with("writes then reads cachePoint on identical second call", { tags: ["cache"] }, () =>
     Effect.gen(function* () {
-      const first = yield* LLMClient.generate(cacheRequest)
+      const first = yield* AI.generate(cacheRequest)
       expect(first.usage?.cacheWriteInputTokens ?? 0).toBeGreaterThan(0)
       expect(first.usage?.inputTokens).toBe(
         (first.usage?.nonCachedInputTokens ?? 0) +
@@ -49,7 +47,7 @@ describe("Bedrock Converse cache recorded", () => {
           (first.usage?.cacheWriteInputTokens ?? 0),
       )
 
-      const second = yield* LLMClient.generate(cacheRequest)
+      const second = yield* AI.generate(cacheRequest)
       expect(second.usage?.cacheReadInputTokens ?? 0).toBeGreaterThan(0)
       expect(second.usage?.inputTokens).toBe(
         (second.usage?.nonCachedInputTokens ?? 0) +

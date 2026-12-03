@@ -1,6 +1,7 @@
 import { Database } from "@opencode/core/database/database"
 import { ModelsDev } from "@opencode/core/models-dev"
 import { PersistentPty } from "@opencode/core/persistent-pty"
+import { PushList } from "@opencode/core/push/list"
 import { Schema } from "effect"
 import type { LayerNodePlatform } from "@opencode/util/effect/app-node-platform"
 
@@ -53,17 +54,22 @@ export const AppOptions = Schema.Struct({
       fff: Schema.optional(Schema.Boolean),
     }),
   ),
+  /** Experimental: may change without compatibility guarantees. */
+  experimental: Schema.optional(
+    Schema.Struct({
+      push: Schema.optional(PushList.Options),
+    }),
+  ),
 })
 export type AppOptions = typeof AppOptions.Type
 
 /** The HTTP listener in front of the application: where it binds, who may call it, and which origins it trusts. */
-export const HttpListenerOptions = Schema.Struct({
+const HttpListenerOptions = Schema.Struct({
   hostname: Schema.optional(Schema.String),
   port: Schema.optional(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0), Schema.isLessThanOrEqualTo(65_535))),
   password: Schema.optional(Schema.String),
   cors: Schema.optional(Schema.Array(Schema.String)),
 })
-export type HttpListenerOptions = typeof HttpListenerOptions.Type
 
 export const ServerOptions = Schema.Struct({
   ...AppOptions.fields,

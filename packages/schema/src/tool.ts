@@ -79,6 +79,11 @@ export interface Options<
         readonly description?: string
         readonly input?: CMInput
         readonly output?: CMOutput
+        /**
+         * Safe to interrupt at a Code Mode suspend and run again on resume with the same key. Set it only for tools
+         * whose execution has no side effects, or whose repeated execution is harmless.
+         */
+        readonly idempotent?: boolean
       }
   /** @deprecated Use `codemode.pinned` instead. Removed in the next minor. */
   readonly pinned?: boolean

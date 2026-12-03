@@ -46,8 +46,8 @@ describe("MiniMax Video recorded", () => {
 
         const response = yield* ai.video.result(model, job.id)
         expect(response.videos).toHaveLength(1)
-        expect(response.video.source.type).toBe("url")
-        expect(response.video.info?.durationSeconds).toBe(4)
+        expect(response.videos[0].source.type).toBe("url")
+        expect(response.videos[0].info?.durationSeconds).toBe(4)
         expect(response.usage).toEqual({ type: "seconds", seconds: 4 })
         expect(response.providerMetadata?.minimax).toMatchObject({ model: "MiniMax-H3-Lite", resolution: "480P" })
       }),
@@ -74,8 +74,8 @@ describe("MiniMax Video recorded", () => {
         // The task names a file; the result looks up its one-hour download URL.
         const response = yield* ai.video.result(model, job.id)
         expect(response.videos).toHaveLength(1)
-        expect(response.video.source.type).toBe("url")
-        expect(response.video.expiresAt).toBeGreaterThan(0)
+        expect(response.videos[0].source.type).toBe("url")
+        expect(response.videos[0].expiresAt).toBeGreaterThan(0)
         expect(response.providerMetadata?.minimax).toMatchObject({ taskId: job.id })
       }),
     { timeout: 15 * 60 * 1000 },

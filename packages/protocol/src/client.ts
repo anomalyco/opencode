@@ -118,7 +118,6 @@ export const effectOmitEndpoints = new Set([
   "fs.read",
   "fs.write",
   "media.get",
-  "blob.get",
   "artifacts.view",
   "skill.file",
   "pty.connect",
