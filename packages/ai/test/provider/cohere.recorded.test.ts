@@ -7,7 +7,7 @@ import { recordedTests } from "../recorded-test.js"
 import { generateResponse } from "../lib/response.js"
 
 const recorded = recordedTests({ prefix: "cohere", provider: "cohere", requires: ["COHERE_API_KEY"] })
-const cohere = Cohere.configure({ apiKey: process.env.COHERE_API_KEY ?? "fixture" })
+const cohere = Cohere.cohere({ apiKey: process.env.COHERE_API_KEY ?? "fixture" })
 
 recorded.effect(
   "streams native text and usage",
@@ -77,7 +77,7 @@ recorded.effect(
     Effect.gen(function* () {
       const response = yield* generateResponse(
         ai.request({
-          model: cohere.chat("command-a-reasoning-08-2025"),
+          model: cohere.model("command-a-reasoning-08-2025", { api: "chat-completions" }),
           prompt: "What is 17 times 23? Answer briefly.",
           providerOptions: { reasoningEffort: "high" },
           maxTokens: 2048,

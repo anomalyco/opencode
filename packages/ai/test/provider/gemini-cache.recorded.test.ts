@@ -5,7 +5,7 @@ import * as Google from "../../src/providers/google.js"
 import { LARGE_CACHEABLE_SYSTEM } from "../recorded-scenarios.js"
 import { recordedTests } from "../recorded-test.js"
 
-const model = Google.configure({
+const model = Google.google({
   apiKey: process.env.GOOGLE_GENERATIVE_AI_API_KEY ?? process.env.GEMINI_API_KEY ?? "fixture",
 }).model("gemini-2.5-flash")
 

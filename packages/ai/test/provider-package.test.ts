@@ -1,10 +1,15 @@
 import { describe, expect, test } from "bun:test"
 import { model } from "@opencode/ai/providers/openai"
-import { ai } from "../src/effect.js"
+import { Effect } from "effect"
+import { Api } from "../src/api.js"
+import { ai, type LanguageModel } from "../src/effect.js"
 import { Endpoint } from "../src/route/endpoint.js"
 
 const configuration = (provider: string, message: string) =>
   expect.objectContaining({ _tag: "ProviderConfiguration", provider, message })
+
+// Building a model reads nothing; reading its base URL checks the settings and surfaces a bad one as a typed error.
+const failure = (selected: LanguageModel) => Effect.runPromise(Api.resolveBaseURL(selected).pipe(Effect.flip))
 
 describe("provider package entrypoints", () => {
   test("maps Alibaba API entrypoints onto explicit regional routes", async () => {
@@ -21,12 +26,12 @@ describe("provider package entrypoints", () => {
       headers: { "x-test": "fixture" },
       body: { extension: true },
     }
-    const routes = ["alibaba-chat", "alibaba-chat", "alibaba-messages", "alibaba-responses"]
+    const routes = ["chat-completions", "chat-completions", "messages", "responses"]
     modules.forEach((module, index) => {
       const model = module.model("qwen3.8-max", settings)
       expect(model.provider).toBe("alibaba")
-      expect(model.route.id).toBe(routes[index])
-      expect(model.route.endpoint.baseURL).toBe(
+      expect(model.api.name).toBe(routes[index])
+      expect(model.api.baseURL).toBe(
         `https://llm-fixture.eu-central-1.maas.aliyuncs.com/${index === 2 ? "apps/anthropic/v1" : "compatible-mode/v1"}`,
       )
       expect(model.options?.http?.headers).toEqual(settings.headers)
@@ -47,12 +52,12 @@ describe("provider package entrypoints", () => {
       headers: { "x-application": "fixture" },
       body: { future_option: true },
     }
-    const routes = ["moonshot-chat", "moonshot-chat", "moonshot-messages", "moonshot-responses"]
+    const routes = ["chat-completions", "chat-completions", "messages", "responses"]
     modules.forEach((module, index) => {
       const selected = module.model("kimi-k3", settings)
       expect(selected.provider).toBe("moonshotai")
-      expect(selected.route.id).toBe(routes[index])
-      expect(selected.route.endpoint.baseURL).toBe(settings.baseURL)
+      expect(selected.api.name).toBe(routes[index])
+      expect(selected.api.baseURL).toBe(settings.baseURL)
       expect(selected.options?.http?.headers).toEqual(settings.headers)
       expect(selected.options?.http?.body).toEqual(settings.body)
     })
@@ -88,9 +93,9 @@ describe("provider package entrypoints", () => {
     for (const [provider, baseURL, protocol, module] of providers) {
       const selected = module.model("gpt-5.4", settings)
       expect(selected.provider).toBe(provider)
-      expect(selected.route.id).toBe(`${provider}-responses`)
-      expect(selected.route.protocol).toBe(protocol)
-      expect(selected.route.endpoint).toMatchObject({ baseURL, path: "/responses" })
+      expect(selected.api.name).toBe("responses")
+      expect(selected.api.protocol.id).toBe(protocol)
+      expect(selected.api).toMatchObject({ baseURL, path: "/responses" })
       expect(selected.options?.http?.headers).toEqual(settings.headers)
       expect(selected.options?.http?.body).toEqual(settings.body)
       expect(selected.options?.providerOptions).toEqual({
@@ -98,7 +103,7 @@ describe("provider package entrypoints", () => {
         store: false,
         include: ["reasoning.encrypted_content"],
       })
-      expect(module.model("gpt-5.4", { ...settings, baseURL: "https://gateway.test/v1" }).route.endpoint.baseURL).toBe(
+      expect(module.model("gpt-5.4", { ...settings, baseURL: "https://gateway.test/v1" }).api.baseURL).toBe(
         "https://gateway.test/v1",
       )
     }
@@ -112,12 +117,12 @@ describe("provider package entrypoints", () => {
     const settings = { apiKey: "fixture", headers: { "x-test": "fixture" }, body: { future_option: true } }
     const routes = [
       ["cohere-chat", "https://api.cohere.com/v2"],
-      ["cohere-chat-completions", "https://api.cohere.ai/compatibility/v1"],
+      ["chat-completions", "https://api.cohere.ai/compatibility/v1"],
     ]
     modules.forEach((module, index) => {
       const selected = module.model("command-a-03-2025", settings)
       expect(selected.provider).toBe("cohere")
-      expect([selected.route.id, selected.route.endpoint.baseURL]).toEqual(routes[index])
+      expect([selected.api.name, selected.api.baseURL]).toEqual(routes[index])
       expect(selected.options?.http?.headers).toEqual(settings.headers)
       expect(selected.options?.http?.body).toEqual(settings.body)
     })
@@ -136,12 +141,12 @@ describe("provider package entrypoints", () => {
       headers: { "x-application": "opencode" },
       body: { service_tier: "priority" },
     }
-    const routes = ["minimax-messages", "minimax-messages", "minimax-chat", "minimax-responses"]
+    const routes = ["messages", "messages", "chat-completions", "responses"]
     modules.forEach((module, index) => {
       const selected = module.model("MiniMax-M3", settings)
       expect(selected.provider).toBe("minimax")
-      expect(selected.route.id).toBe(routes[index])
-      expect(selected.route.endpoint.baseURL).toBe(settings.baseURL)
+      expect(selected.api.name).toBe(routes[index])
+      expect(selected.api.baseURL).toBe(settings.baseURL)
       expect(selected.options?.http?.headers).toEqual(settings.headers)
       expect(selected.options?.http?.body).toEqual(settings.body)
     })
@@ -157,12 +162,12 @@ describe("provider package entrypoints", () => {
       import("@opencode/ai/providers/zai-coding-plan/responses"),
     ])
     const routes = [
-      "zai-chat",
-      "zai-chat",
-      "zai-coding-chat",
-      "zai-coding-chat",
-      "zai-coding-messages",
-      "zai-coding-responses",
+      "chat-completions",
+      "chat-completions",
+      "chat-completions",
+      "chat-completions",
+      "messages",
+      "responses",
     ]
     const settings = {
       apiKey: "fixture",
@@ -173,8 +178,8 @@ describe("provider package entrypoints", () => {
     modules.forEach((module, index) => {
       const selected = module.model("glm-5.3", settings)
       expect(selected.provider).toBe(index < 2 ? "zai" : "zai-coding-plan")
-      expect(selected.route.id).toBe(routes[index])
-      expect(selected.route.endpoint.baseURL).toBe(settings.baseURL)
+      expect(selected.api.name).toBe(routes[index])
+      expect(selected.api.baseURL).toBe(settings.baseURL)
       expect(selected.options?.http?.headers).toEqual(settings.headers)
       expect(selected.options?.http?.body).toEqual(settings.body)
     })
@@ -191,28 +196,33 @@ describe("provider package entrypoints", () => {
     }
     const deepinfra = DeepInfra.model("google/gemma-3-27b-it", settings)
 
-    expect(deepinfra.route.id).toBe("deepinfra-chat")
-    expect(deepinfra.route.endpoint.baseURL).toBe("https://provider.example.test/v1/openai")
+    expect(deepinfra.api.name).toBe("chat-completions")
+    expect(deepinfra.api.baseURL).toBe("https://provider.example.test/v1/openai")
     expect(deepinfra.options?.providerOptions).toEqual({ reasoningEffort: "high" })
     expect(deepinfra.options?.http?.headers).toEqual(settings.headers)
     expect(deepinfra.options?.http?.body).toEqual(settings.body)
   })
 
   test("maps Cloudflare package settings onto provider-owned models", async () => {
-    const modules = await Promise.all([
+    const [gateway, workers] = await Promise.all([
       import("@opencode/ai/providers/cloudflare-ai-gateway"),
       import("@opencode/ai/providers/cloudflare-workers-ai"),
     ])
-    for (const provider of modules) {
-      const selected = provider.model("provider-model", {
+    const cases = [
+      [gateway.model, gateway.cloudflareAIGateway],
+      [workers.model, workers.cloudflareWorkersAI],
+    ] as const
+    for (const [entrypoint, provider] of cases) {
+      const configured = provider({ accountId: "account", apiKey: "fixture" })
+      const selected = entrypoint("provider-model", {
         accountId: "account",
         apiKey: "fixture",
         headers: { "x-application": "opencode" },
         body: { custom: true },
         reasoningEffort: "high",
       })
-      expect(selected.provider).toBe(provider.id)
-      expect(selected.route.endpoint.baseURL).toBe(provider.baseURL({ accountId: "account" }))
+      expect(selected.provider).toBe(configured.id)
+      expect(selected.api.baseURL).toBe(configured.model("provider-model").api.baseURL)
       expect(selected.options?.http?.headers).toMatchObject({ "x-application": "opencode" })
       expect(selected.options?.http?.body).toEqual({ custom: true })
       expect(selected.options?.providerOptions).toEqual({ reasoningEffort: "high" })
@@ -238,7 +248,7 @@ describe("provider package entrypoints", () => {
     })
 
     for (const selected of [openrouter, xai]) {
-      expect(selected.route.endpoint.baseURL).toBe(settings.baseURL)
+      expect(selected.api.baseURL).toBe(settings.baseURL)
       expect(selected.options?.http?.headers).toEqual(settings.headers)
       expect(selected.options?.http?.body).toEqual(settings.body)
     }
@@ -255,7 +265,7 @@ describe("provider package entrypoints", () => {
       unrelatedInheritedSetting: true,
     })
 
-    expect(selected.route.id).toBe("openai-responses")
+    expect(selected.api.name).toBe("responses")
     expect(selected.options?.http?.headers).toEqual({ "x-application": "opencode" })
     expect(selected.options?.http?.body).toEqual({ service_tier: "priority" })
   })
@@ -273,8 +283,8 @@ describe("provider package entrypoints", () => {
     })
 
     expect(String(selected.provider)).toBe("example")
-    expect(selected.route.id).toBe("openai-compatible-responses")
-    expect(selected.route.endpoint).toMatchObject({
+    expect(selected.api.name).toBe("responses")
+    expect(selected.api).toMatchObject({
       baseURL: "https://responses.example.test/v1",
       path: "/responses",
     })
@@ -299,14 +309,14 @@ describe("provider package entrypoints", () => {
     })
 
     expect(String(selected.provider)).toBe("example")
-    expect(selected.route.id).toBe("anthropic-compatible-messages")
-    expect(selected.route.protocol).toBe("anthropic-messages")
-    expect(selected.route.providerMetadataKey).toBe("example")
-    expect(selected.route.endpoint).toMatchObject({
+    expect(selected.api.name).toBe("messages")
+    expect(selected.api.protocol.id).toBe("anthropic-messages")
+    expect(selected.api.metadataKey).toBe("example")
+    expect(selected.api).toMatchObject({
       baseURL: "https://messages.example.test/v1",
     })
     expect(
-      Endpoint.render(selected.route.endpoint, {
+      Endpoint.render(selected.api, {
         request: ai.request({ model: selected, prompt: "Hello" }),
         body: {},
       }).toString(),
@@ -323,36 +333,41 @@ describe("provider package entrypoints", () => {
       thinking: { type: "adaptive" },
     })
 
-    expect(selected.route.id).toBe("anthropic-messages")
+    expect(selected.api.name).toBe("messages")
     expect(selected.options?.providerOptions).toEqual({ thinking: { type: "adaptive" } })
   })
 
-  test("requires an Anthropic-compatible base URL at runtime", async () => {
+  test("requires an Anthropic-compatible base URL when the URL is read", async () => {
     const AnthropicCompatible = await import("@opencode/ai/providers/anthropic-compatible")
-    expect(() =>
-      // oxlint-disable-next-line no-restricted-globals -- This test intentionally bypasses static required-option checks.
-      Reflect.apply(AnthropicCompatible.model, undefined, ["compatible-model", { apiKey: "fixture" }]),
-    ).toThrow(configuration("anthropic-compatible", "Anthropic-compatible providers require a baseURL"))
+    // oxlint-disable-next-line no-restricted-globals -- This test intentionally bypasses static required-option checks.
+    const selected = Reflect.apply(AnthropicCompatible.model, undefined, ["compatible-model", { apiKey: "fixture" }])
+    expect(await failure(selected)).toEqual(
+      configuration("anthropic-compatible", "Anthropic-compatible providers require a baseURL"),
+    )
   })
 
-  test("rejects conflicting Anthropic-compatible auth settings at runtime", async () => {
+  test("rejects conflicting Anthropic-compatible auth settings when the URL is read", async () => {
     const Anthropic = await import("@opencode/ai/providers/anthropic")
     const AnthropicCompatible = await import("@opencode/ai/providers/anthropic-compatible")
-    expect(() =>
-      // oxlint-disable-next-line no-restricted-globals -- This test intentionally passes a statically invalid option combination.
-      Reflect.apply(AnthropicCompatible.model, undefined, [
-        "compatible-model",
-        {
-          apiKey: "fixture",
-          authToken: "token",
-          baseURL: "https://messages.example.test/v1",
-        },
-      ]),
-    ).toThrow(configuration("anthropic-compatible", "Anthropic-compatible apiKey cannot be combined with authToken"))
-    expect(() =>
-      // oxlint-disable-next-line no-restricted-globals -- This test intentionally passes a statically invalid option combination.
-      Reflect.apply(Anthropic.model, undefined, ["claude-sonnet-4-6", { apiKey: "fixture", authToken: "token" }]),
-    ).toThrow(configuration("anthropic", "Anthropic apiKey cannot be combined with authToken"))
+    expect(
+      await failure(
+        // oxlint-disable-next-line no-restricted-globals -- This test intentionally passes a statically invalid option combination.
+        Reflect.apply(AnthropicCompatible.model, undefined, [
+          "compatible-model",
+          {
+            apiKey: "fixture",
+            authToken: "token",
+            baseURL: "https://messages.example.test/v1",
+          },
+        ]),
+      ),
+    ).toEqual(configuration("anthropic-compatible", "Anthropic-compatible apiKey cannot be combined with authToken"))
+    expect(
+      await failure(
+        // oxlint-disable-next-line no-restricted-globals -- This test intentionally passes a statically invalid option combination.
+        Reflect.apply(Anthropic.model, undefined, ["claude-sonnet-4-6", { apiKey: "fixture", authToken: "token" }]),
+      ),
+    ).toEqual(configuration("anthropic", "Anthropic apiKey cannot be combined with authToken"))
   })
 
   test("maps legacy OpenAI organization and project settings to headers", () => {
@@ -382,12 +397,12 @@ describe("provider package entrypoints", () => {
     const responses = AzureResponses.model("deployment", settings)
     const chat = AzureChat.model("deployment", settings)
 
-    expect(Azure.model("deployment", settings).route.id).toBe("azure-openai-responses")
-    expect(responses.route.id).toBe("azure-openai-responses")
-    expect(responses.route.endpoint.baseURL).toBe("https://opencode-test.openai.azure.com/openai/v1")
+    expect(Azure.model("deployment", settings).api.name).toBe("responses")
+    expect(responses.api.name).toBe("responses")
+    expect(responses.api.baseURL).toBe("https://opencode-test.openai.azure.com/openai/v1")
     expect(responses.options?.http?.headers).toEqual({ "x-application": "opencode" })
     expect(responses.options?.http?.body).toEqual({ service_tier: "priority" })
-    expect(chat.route.id).toBe("azure-openai-chat")
+    expect(chat.api.name).toBe("chat-completions")
   })
 
   test("constructs Azure deployment URLs and preserves custom gateway URLs", async () => {
@@ -403,12 +418,20 @@ describe("provider package entrypoints", () => {
       baseURL: "https://gateway.example/azure/",
     })
 
-    expect(deployment.route.endpoint).toMatchObject({
+    expect(deployment.api).toMatchObject({
       baseURL: "https://opencode-test.openai.azure.com/openai/deployments/custom-deployment",
       query: { "api-version": "2025-01-01-preview" },
     })
-    expect(gateway.route.endpoint.baseURL).toBe("https://gateway.example/azure")
-    expect(gateway.route.endpoint.query).toBeUndefined()
+    expect(
+      Endpoint.render(deployment.api, {
+        request: ai.request({ model: deployment, prompt: "Hello" }),
+        body: {},
+      }).toString(),
+    ).toBe(
+      "https://opencode-test.openai.azure.com/openai/deployments/custom-deployment/responses?api-version=2025-01-01-preview",
+    )
+    expect(gateway.api.baseURL).toBe("https://gateway.example/azure")
+    expect(gateway.api.query).toBeUndefined()
   })
 
   test("maps Google package settings onto the Gemini model", async () => {
@@ -422,8 +445,8 @@ describe("provider package entrypoints", () => {
       thinkingConfig: { thinkingBudget: 1_024 },
     })
 
-    expect(selected.route.id).toBe("gemini")
-    expect(selected.route.endpoint.baseURL).toBe("https://generativelanguage.test/v1beta")
+    expect(selected.api.name).toBe("gemini")
+    expect(selected.api.baseURL).toBe("https://generativelanguage.test/v1beta")
     expect(selected.options?.http?.headers).toEqual({ "x-application": "opencode" })
     expect(selected.options?.http?.body).toEqual({ safetySettings: [] })
     expect(selected.options?.providerOptions).toEqual({ thinkingConfig: { thinkingBudget: 1_024 } })
@@ -433,10 +456,12 @@ describe("provider package entrypoints", () => {
       thinkingLevel: "low",
       store: true,
     })
-    expect(interactions.route.id).toBe("google-interactions")
-    expect(interactions.route.endpoint.baseURL).toBe("https://generativelanguage.test/v1beta")
+    expect(interactions.api.name).toBe("interactions")
+    expect(interactions.api.baseURL).toBe("https://generativelanguage.test/v1beta")
     expect(interactions.options?.providerOptions).toEqual({ thinkingLevel: "low", store: true })
-    expect(Google.configure().interactions("gemini-3.8-flash").route.protocol).toBe("google-interactions")
+    expect(Google.google().model("gemini-3.8-flash", { api: "interactions" }).api.protocol.id).toBe(
+      "google-interactions",
+    )
   })
 
   test("selects Vertex entrypoints with the same model contract", async () => {
@@ -465,9 +490,9 @@ describe("provider package entrypoints", () => {
       project: "vertex-project",
     })
 
-    expect(gemini.route.id).toBe("google-vertex-gemini")
-    expect(gemini.route.protocol).toBe("gemini")
-    expect(gemini.route.endpoint.baseURL).toBe("https://aiplatform.googleapis.com/v1/publishers/google")
+    expect(gemini.api.name).toBe("gemini")
+    expect(gemini.api.protocol.id).toBe("gemini")
+    expect(gemini.api.baseURL).toBe("https://aiplatform.googleapis.com/v1/publishers/google")
     expect(gemini.options?.http?.headers).toEqual({ "x-application": "opencode" })
     expect(gemini.options?.http?.body).toEqual({ safetySettings: [] })
     expect(
@@ -475,22 +500,22 @@ describe("provider package entrypoints", () => {
         accessToken: "fixture",
         location: "eu",
         project: "vertex-project",
-      }).route.endpoint.baseURL,
+      }).api.baseURL,
     ).toBe("https://aiplatform.eu.rep.googleapis.com/v1beta1/projects/vertex-project/locations/eu/publishers/google")
-    expect(messages.route.id).toBe("google-vertex-messages")
-    expect(messages.route.protocol).toBe("anthropic-messages")
-    expect(messages.route.endpoint.baseURL).toBe(
+    expect(messages.api.name).toBe("messages")
+    expect(messages.api.protocol.id).toBe("anthropic-messages")
+    expect(messages.api.baseURL).toBe(
       "https://aiplatform.googleapis.com/v1/projects/vertex-project/locations/global/publishers/anthropic/models",
     )
-    expect(chat.route.id).toBe("google-vertex-chat")
-    expect(chat.route.protocol).toBe("openai-chat")
-    expect(chat.route.endpoint).toMatchObject({
+    expect(chat.api.name).toBe("chat-completions")
+    expect(chat.api.protocol.id).toBe("openai-chat")
+    expect(chat.api).toMatchObject({
       baseURL: "https://aiplatform.googleapis.com/v1/projects/vertex-project/locations/global/endpoints/openapi",
       path: "/chat/completions",
     })
-    expect(responses.route.id).toBe("google-vertex-responses")
-    expect(responses.route.protocol).toBe("open-responses")
-    expect(responses.route.endpoint).toMatchObject({
+    expect(responses.api.name).toBe("responses")
+    expect(responses.api.protocol.id).toBe("open-responses")
+    expect(responses.api).toMatchObject({
       baseURL: "https://aiplatform.googleapis.com/v1/projects/vertex-project/locations/global/endpoints/openapi",
       path: "/responses",
     })
@@ -511,9 +536,9 @@ describe("provider package entrypoints", () => {
       thinkingLevel: "low",
       store: false,
     })
-    expect(selected.route.id).toBe("google-vertex-interactions")
-    expect(selected.route.protocol).toBe("google-interactions")
-    expect(selected.route.endpoint).toMatchObject({
+    expect(selected.api.name).toBe("interactions")
+    expect(selected.api.protocol.id).toBe("google-interactions")
+    expect(selected.api).toMatchObject({
       baseURL: "https://aiplatform.googleapis.com/v1beta1/projects/vertex-project/locations/global",
       path: "/interactions",
       query: { alt: "sse" },
@@ -523,64 +548,71 @@ describe("provider package entrypoints", () => {
     expect(selected.options?.providerOptions).toEqual({ thinkingLevel: "low", store: false })
   })
 
-  test("rejects conflicting Vertex auth settings at runtime", async () => {
+  test("rejects conflicting Vertex auth settings when the URL is read", async () => {
     const GoogleVertex = await import("@opencode/ai/providers/google-vertex")
     const GoogleVertexChat = await import("@opencode/ai/providers/google-vertex/chat")
     const GoogleVertexMessages = await import("@opencode/ai/providers/google-vertex/messages")
     const GoogleVertexResponses = await import("@opencode/ai/providers/google-vertex/responses")
     const Providers = await import("@opencode/ai/providers")
-    expect(() =>
-      // oxlint-disable-next-line no-restricted-globals -- This test intentionally passes a statically invalid option combination.
-      Reflect.apply(GoogleVertex.model, undefined, [
-        "gemini-3.5-flash",
-        { accessToken: "token", apiKey: "fixture", project: "vertex-project" },
-      ]),
-    ).toThrow(configuration("google-vertex", "Google Vertex apiKey cannot be combined with accessToken or auth"))
-    // oxlint-disable-next-line no-restricted-globals -- This test intentionally passes a statically invalid option combination.
-    const configured = Reflect.apply(GoogleVertex.configure, undefined, [
-      { accessToken: "token", auth: {}, project: "vertex-project" },
-    ])
-    expect(() => configured.model("gemini-3.5-flash")).toThrow(
-      configuration("google-vertex", "Google Vertex accessToken cannot be combined with auth"),
-    )
-    expect(() =>
-      // oxlint-disable-next-line no-restricted-globals -- This test intentionally passes an unsupported authentication option.
-      Reflect.apply(GoogleVertexMessages.model, undefined, [
-        "claude-sonnet-4-6",
-        { apiKey: "fixture", project: "vertex-project" },
-      ]),
-    ).toThrow(configuration("google-vertex", "Google Vertex Messages does not support API keys"))
-    expect(() =>
-      // oxlint-disable-next-line no-restricted-globals -- This test intentionally passes an unsupported authentication option.
-      Reflect.apply(Providers.GoogleVertexMessages.configure, undefined, [
-        { apiKey: "fixture", project: "vertex-project" },
-      ]),
-    ).toThrow(configuration("google-vertex", "Google Vertex Messages does not support API keys"))
-    expect(() =>
-      // oxlint-disable-next-line no-restricted-globals -- This test intentionally passes an unsupported authentication option.
-      Reflect.apply(GoogleVertexChat.model, undefined, [
-        "deepseek-ai/deepseek-v3.2-maas",
-        { apiKey: "fixture", project: "vertex-project" },
-      ]),
-    ).toThrow(configuration("google-vertex", "Google Vertex Chat does not support API keys"))
-    expect(() =>
-      // oxlint-disable-next-line no-restricted-globals -- This test intentionally passes an unsupported authentication option.
-      Reflect.apply(Providers.GoogleVertexChat.configure, undefined, [
-        { apiKey: "fixture", project: "vertex-project" },
-      ]),
-    ).toThrow(configuration("google-vertex", "Google Vertex Chat does not support API keys"))
-    expect(() =>
-      // oxlint-disable-next-line no-restricted-globals -- This test intentionally passes an unsupported authentication option.
-      Reflect.apply(GoogleVertexResponses.model, undefined, [
-        "xai/grok-4.20-reasoning",
-        { apiKey: "fixture", project: "vertex-project" },
-      ]),
-    ).toThrow(configuration("google-vertex", "Google Vertex Responses does not support API keys"))
-    expect(() =>
-      // oxlint-disable-next-line no-restricted-globals -- This test intentionally passes an unsupported authentication option.
-      Reflect.apply(Providers.GoogleVertexResponses.configure, undefined, [
-        { apiKey: "fixture", project: "vertex-project" },
-      ]),
-    ).toThrow(configuration("google-vertex", "Google Vertex Responses does not support API keys"))
+    expect(
+      await failure(
+        // oxlint-disable-next-line no-restricted-globals -- This test intentionally passes a statically invalid option combination.
+        Reflect.apply(GoogleVertex.model, undefined, [
+          "gemini-3.5-flash",
+          { accessToken: "token", apiKey: "fixture", project: "vertex-project" },
+        ]),
+      ),
+    ).toEqual(configuration("google-vertex", "Google Vertex apiKey cannot be combined with accessToken or auth"))
+    expect(
+      await failure(
+        // oxlint-disable-next-line no-restricted-globals -- This test intentionally passes an unsupported authentication option.
+        Reflect.apply(GoogleVertexMessages.model, undefined, [
+          "claude-sonnet-4-6",
+          { apiKey: "fixture", project: "vertex-project" },
+        ]),
+      ),
+    ).toEqual(configuration("google-vertex", "Google Vertex Messages does not support API keys"))
+    expect(
+      await failure(
+        // oxlint-disable-next-line no-restricted-globals -- This test intentionally passes an unsupported authentication option.
+        Reflect.apply(Providers.GoogleVertex.googleVertex, undefined, [
+          { apiKey: "fixture", project: "vertex-project" },
+        ]).model("claude-sonnet-4-6", { api: "messages" }),
+      ),
+    ).toEqual(configuration("google-vertex", "Google Vertex Messages does not support API keys"))
+    expect(
+      await failure(
+        // oxlint-disable-next-line no-restricted-globals -- This test intentionally passes an unsupported authentication option.
+        Reflect.apply(GoogleVertexChat.model, undefined, [
+          "deepseek-ai/deepseek-v3.2-maas",
+          { apiKey: "fixture", project: "vertex-project" },
+        ]),
+      ),
+    ).toEqual(configuration("google-vertex", "Google Vertex Chat does not support API keys"))
+    expect(
+      await failure(
+        // oxlint-disable-next-line no-restricted-globals -- This test intentionally passes an unsupported authentication option.
+        Reflect.apply(Providers.GoogleVertex.googleVertex, undefined, [
+          { apiKey: "fixture", project: "vertex-project" },
+        ]).model("deepseek-ai/deepseek-v3.2-maas", { api: "chat-completions" }),
+      ),
+    ).toEqual(configuration("google-vertex", "Google Vertex Chat does not support API keys"))
+    expect(
+      await failure(
+        // oxlint-disable-next-line no-restricted-globals -- This test intentionally passes an unsupported authentication option.
+        Reflect.apply(GoogleVertexResponses.model, undefined, [
+          "xai/grok-4.20-reasoning",
+          { apiKey: "fixture", project: "vertex-project" },
+        ]),
+      ),
+    ).toEqual(configuration("google-vertex", "Google Vertex Responses does not support API keys"))
+    expect(
+      await failure(
+        // oxlint-disable-next-line no-restricted-globals -- This test intentionally passes an unsupported authentication option.
+        Reflect.apply(Providers.GoogleVertex.googleVertex, undefined, [
+          { apiKey: "fixture", project: "vertex-project" },
+        ]).model("xai/grok-4.20-reasoning", { api: "responses" }),
+      ),
+    ).toEqual(configuration("google-vertex", "Google Vertex Responses does not support API keys"))
   })
 })

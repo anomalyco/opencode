@@ -1,9 +1,9 @@
-import { ai } from "../../src/effect.js"
-import { GoogleVertexInteractions } from "../../src/providers.js"
+import { ai, LanguageModel } from "../../src/effect.js"
+import { GoogleVertex } from "../../src/providers/google-vertex.js"
 import { Auth } from "../../src/route/auth.js"
 import { model } from "../../src/providers/google-vertex/interactions.js"
 
-const selected = GoogleVertexInteractions.configure({ project: "project" }).model("gemini-3.8-flash")
+const selected = GoogleVertex.googleVertex({ project: "project" }).model("gemini-3.8-flash", { api: "interactions" })
 
 ai.request({
   model: selected,
@@ -18,12 +18,10 @@ ai.request({
   providerOptions: { store: "yes" },
 })
 
-GoogleVertexInteractions.configure({ auth: Auth.bearer("token"), project: "project" })
-GoogleVertexInteractions.configure({ apiKey: "key" })
+LanguageModel.update(selected, { api: selected.api.with({ auth: Auth.bearer("token") }) })
+GoogleVertex.googleVertex({ apiKey: "key" })
 // @ts-expect-error API keys and OAuth credentials are mutually exclusive.
-GoogleVertexInteractions.configure({ apiKey: "key", accessToken: "token" })
-// @ts-expect-error API keys and auth overrides are mutually exclusive.
-GoogleVertexInteractions.configure({ apiKey: "key", auth: Auth.bearer("token") })
+GoogleVertex.googleVertex({ apiKey: "key", accessToken: "token" })
 model("gemini-3.8-flash", { project: "project", thinkingLevel: "low" })
 // @ts-expect-error Package settings also reject conflicting credentials.
 model("gemini-3.8-flash", { apiKey: "key", accessToken: "token" })

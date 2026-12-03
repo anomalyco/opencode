@@ -1,8 +1,8 @@
 import { expect } from "bun:test"
 import { ConfigProvider, Effect } from "effect"
 import { Headers } from "effect/http"
-import { AI, ai, Message } from "../../src/effect.js"
-import { Auth } from "../../src/route.js"
+import { AI, ai, LanguageModel, Message } from "../../src/effect.js"
+import { Auth } from "../../src/route/auth.js"
 import { OpenAI, Venice } from "../../src/providers.js"
 import { compileRequest } from "../../src/route/client.js"
 import { Endpoint } from "../../src/route/endpoint.js"
@@ -11,25 +11,25 @@ import { fixedResponse } from "../lib/http.js"
 import { sseEvents } from "../lib/sse.js"
 import { generateResponse } from "../lib/response.js"
 
-const model = Venice.configure({ apiKey: "fixture" }).chat("fixture-model")
+const model = Venice.venice({ apiKey: "fixture" }).model("fixture-model")
 const frame = (delta: Record<string, unknown>, finish_reason: string | null = null) => ({
   choices: [{ delta, finish_reason }],
 })
 
 it.effect("Venice owns its endpoint, environment auth, aliases, and SDK-compatible prompt default", () =>
   Effect.gen(function* () {
-    expect(Venice.provider.model).toBe(Venice.provider.chat)
-    const selected = Venice.chat("qwen3-6-27b")
+    const selected = Venice.venice().model("qwen3-6-27b")
+    expect(selected.api.name).toBe("chat-completions")
     const request = ai.request({ model: selected, prompt: "Hello", affinity: "session-123" })
     const compiled = yield* compileRequest(request)
-    const url = Endpoint.render(selected.route.endpoint, { request, body: compiled.body }).toString()
+    const url = Endpoint.render(selected.api, { request, body: compiled.body }).toString()
     expect(url).toBe("https://api.venice.ai/api/v1/chat/completions")
     expect(selected.provider).toBe("venice")
     expect(compiled.body.venice_parameters).toEqual({ include_venice_system_prompt: false })
     expect(compiled.body.prompt_cache_key).toBe("session-123")
     expect(compiled.body.store).toBeUndefined()
     expect(compiled.body.stream_options).toEqual({ include_usage: true })
-    const headers = yield* selected.route.auth.apply({
+    const headers = yield* selected.api.auth.apply({
       request,
       method: "POST",
       url,
@@ -37,12 +37,12 @@ it.effect("Venice owns its endpoint, environment auth, aliases, and SDK-compatib
       headers: Headers.empty,
     })
     expect(headers.authorization).toBe("Bearer fixture")
-    const custom = Venice.configure({
+    const base = Venice.venice({
       baseURL: "https://gateway.example/v1",
       queryParams: { deployment: "private" },
-      auth: Auth.header("x-key", "fixture"),
-    }).chat("qwen3-6-27b")
-    expect(Endpoint.render(custom.route.endpoint, { request, body: compiled.body }).toString()).toBe(
+    }).model("qwen3-6-27b")
+    const custom = LanguageModel.update(base, { api: base.api.with({ auth: Auth.header("x-key", "fixture") }) })
+    expect(Endpoint.render(custom.api, { request, body: compiled.body }).toString()).toBe(
       "https://gateway.example/v1/chat/completions?deployment=private",
     )
   }).pipe(Effect.provide(ConfigProvider.layer(ConfigProvider.fromEnv({ env: { VENICE_API_KEY: "fixture" } })))),
@@ -52,9 +52,7 @@ it.effect("Venice lowers typed options, model defaults, and explicit reasoning o
   Effect.gen(function* () {
     const compiled = yield* compileRequest(
       ai.request({
-        model: Venice.configure({ apiKey: "fixture", providerOptions: { reasoningEffort: "low" } }).model(
-          "qwen3-6-27b",
-        ),
+        model: Venice.venice({ apiKey: "fixture", reasoningEffort: "low" }).model("qwen3-6-27b"),
         prompt: "Hello",
         maxTokens: 200,
         topK: 20,
@@ -184,7 +182,12 @@ it.effect("Venice preserves opaque-only reasoning and does not eat an incomplete
 )
 
 it.effect("Venice encrypted trailers do not change the base OpenAI Chat protocol", () =>
-  AI.generate(ai.request({ model: OpenAI.configure({ apiKey: "fixture" }).chat("gpt-4o"), prompt: "Hello" })).pipe(
+  AI.generate(
+    ai.request({
+      model: OpenAI.openai({ apiKey: "fixture" }).model("gpt-4o", { api: "chat-completions" }),
+      prompt: "Hello",
+    }),
+  ).pipe(
     Effect.provide(
       fixedResponse(
         sseEvents(

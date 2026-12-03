@@ -1,7 +1,7 @@
 import { expect } from "bun:test"
 import { Effect, Schema } from "effect"
 import { AI, ai, Message } from "../../src/effect.js"
-import { Anthropic, GoogleVertexMessages } from "../../src/providers/index.js"
+import { Anthropic, GoogleVertex } from "../../src/providers/index.js"
 import { testEffect } from "../lib/effect.js"
 import { dynamicResponse, fixedResponse } from "../lib/http.js"
 import { sseEvents } from "../lib/sse.js"
@@ -84,7 +84,7 @@ for (const fixture of [
     Effect.gen(function* () {
       const result = yield* AI.generate(
         ai.request({
-          model: Anthropic.configure({ apiKey: "test" }).model("claude-opus-4-6"),
+          model: Anthropic.anthropic({ apiKey: "test" }).model("claude-opus-4-6"),
           prompt: "hello",
         }),
       )
@@ -140,7 +140,7 @@ testEffect(
   Effect.gen(function* () {
     const result = yield* AI.generate(
       ai.request({
-        model: Anthropic.configure({ apiKey: "test" }).model("claude-opus-4-6"),
+        model: Anthropic.anthropic({ apiKey: "test" }).model("claude-opus-4-6"),
         prompt: "hello",
       }),
     )
@@ -157,8 +157,8 @@ testEffect(
 )
 
 for (const model of [
-  Anthropic.configure({ apiKey: "test" }).model("claude-opus-4-6"),
-  GoogleVertexMessages.configure({ accessToken: "test", project: "test" }).model("claude-opus-4-6"),
+  Anthropic.anthropic({ apiKey: "test" }).model("claude-opus-4-6"),
+  GoogleVertex.googleVertex({ accessToken: "test", project: "test" }).model("claude-opus-4-6", { api: "messages" }),
 ]) {
   for (const summary of ["Summary of the conversation", null]) {
     const block = { type: "compaction", content: summary }
@@ -259,7 +259,7 @@ for (const events of [
     () =>
       Effect.gen(function* () {
         const error = yield* AI.generate(
-          ai.request({ model: Anthropic.configure({ apiKey: "test" }).model("claude-opus-4-6"), prompt: "hello" }),
+          ai.request({ model: Anthropic.anthropic({ apiKey: "test" }).model("claude-opus-4-6"), prompt: "hello" }),
         ).pipe(Effect.flip)
         expect(error.reason._tag).toBe("InvalidProviderOutput")
         expect(error.reason.http?.status).toBe(200)

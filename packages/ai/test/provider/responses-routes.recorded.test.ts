@@ -21,21 +21,24 @@ for (const item of [
   {
     provider: "openrouter",
     env: "OPENROUTER_API_KEY",
-    model: OpenRouter.configure({ apiKey: process.env.OPENROUTER_API_KEY ?? "fixture" }).responses(
-      "openai/gpt-5.4-mini",
-    ),
+    model: OpenRouter.openrouter({ apiKey: process.env.OPENROUTER_API_KEY ?? "fixture" }).model("openai/gpt-5.4-mini", {
+      api: "responses",
+    }),
   },
   {
     provider: "digitalocean",
     env: "DIGITAL_OCEAN_OFFICIAL_API_KEY",
-    model: DigitalOcean.configure({ apiKey: process.env.DIGITAL_OCEAN_OFFICIAL_API_KEY ?? "fixture" }).responses(
+    model: DigitalOcean.digitalocean({ apiKey: process.env.DIGITAL_OCEAN_OFFICIAL_API_KEY ?? "fixture" }).model(
       "openai-gpt-5.4-mini",
+      { api: "responses" },
     ),
   },
   {
     provider: "venice",
     env: "VENICE_API_KEY",
-    model: Venice.configure({ apiKey: process.env.VENICE_API_KEY ?? "fixture" }).responses("openai-gpt-54-mini"),
+    model: Venice.venice({ apiKey: process.env.VENICE_API_KEY ?? "fixture" }).model("openai-gpt-54-mini", {
+      api: "responses",
+    }),
   },
 ]) {
   const recorded = recordedTests({

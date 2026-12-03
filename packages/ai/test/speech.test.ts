@@ -22,21 +22,23 @@ const collect = <E, R>(stream: Stream.Stream<SpeechEvent, E, R>) =>
     Effect.map((events) => Array.from(events)),
   )
 
-const openai = OpenAI.configure({ apiKey: "test", baseURL: "https://openai.test/v1" }).speech("gpt-4o-mini-tts")
-const elevenlabs = ElevenLabs.configure({ apiKey: "test", baseURL: "https://elevenlabs.test" }).speech(
+const openai = OpenAI.openai({ apiKey: "test", baseURL: "https://openai.test/v1" }).model("gpt-4o-mini-tts", {
+  api: "openai-speech",
+})
+const elevenlabs = ElevenLabs.elevenlabs({ apiKey: "test", baseURL: "https://elevenlabs.test" }).model(
   "eleven_flash_v2_5",
+  { api: "elevenlabs-speech" },
 )
-const cartesia = Cartesia.configure({ apiKey: "test", baseURL: "https://cartesia.test" }).speech("sonic-3")
-const google = Google.configure({ apiKey: "test", baseURL: "https://google.test/v1beta" }).speech(
-  "gemini-2.5-flash-preview-tts",
-)
-const google38 = Google.configure({ apiKey: "test", baseURL: "https://google.test/v1beta" }).speech(
-  "gemini-3.8-flash-tts",
-)
-const google38Lite = Google.configure({ apiKey: "test", baseURL: "https://google.test/v1beta" }).speech(
-  "gemini-3.8-flash-lite-tts",
-)
-const deepgram = Deepgram.configure({ apiKey: "test", baseURL: "https://deepgram.test" }).speech("aura-2-thalia-en")
+const cartesia = Cartesia.cartesia({ apiKey: "test", baseURL: "https://cartesia.test" }).model("sonic-3", {
+  api: "cartesia-speech",
+})
+const googleProvider = Google.google({ apiKey: "test", baseURL: "https://google.test/v1beta" })
+const google = googleProvider.model("gemini-2.5-flash-preview-tts", { api: "google-speech" })
+const google38 = googleProvider.model("gemini-3.8-flash-tts", { api: "google-speech" })
+const google38Lite = googleProvider.model("gemini-3.8-flash-lite-tts", { api: "google-speech" })
+const deepgram = Deepgram.deepgram({ apiKey: "test", baseURL: "https://deepgram.test" }).model("aura-2-thalia-en", {
+  api: "deepgram-speech",
+})
 const voice = "JBFqnCBsd6RMkjVDRZzb"
 
 describe("Speech", () => {

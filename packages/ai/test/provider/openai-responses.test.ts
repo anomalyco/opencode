@@ -17,13 +17,9 @@ import {
   TransportError,
   Usage,
 } from "../../src/effect.js"
-import {
-  Auth,
-  RequestExecutor,
-  WebSocketTransport,
-  type ChannelCreate,
-  type ChannelObservation,
-} from "../../src/route.js"
+import { Auth } from "../../src/route/auth.js"
+import { RequestExecutor } from "../../src/route/executor.js"
+import { WebSocketTransport, type ChannelCreate, type ChannelObservation } from "../../src/route/transport/index.js"
 import { compileRequest } from "../../src/route/client.js"
 import * as Azure from "../../src/providers/azure.js"
 import * as OpenAI from "../../src/providers/openai.js"
@@ -40,11 +36,18 @@ import { dynamicResponse, fixedResponse } from "../lib/http.js"
 import { sseEvents } from "../lib/sse.js"
 import { generateResponse } from "../lib/response.js"
 
-const model = OpenAIResponses.route
-  .with({ endpoint: { baseURL: "https://api.openai.test/v1/" }, auth: Auth.bearer("test") })
-  .model({ id: "gpt-4.1-mini" })
+const model = LanguageModel.make({
+  id: "gpt-4.1-mini",
+  provider: "openai",
+  api: OpenAIResponses.api.with({
+    baseURL: "https://api.openai.test/v1/",
+    auth: Auth.bearer("test"),
+    metadataKey: "openai",
+    options: { providerOptions: { store: false, include: ["reasoning.encrypted_content"] } },
+  }),
+})
 
-const xaiModel = XAI.configure({ apiKey: "test", baseURL: "https://api.x.ai/v1" }).responses("grok-4.5")
+const xaiModel = XAI.xai({ apiKey: "test", baseURL: "https://api.x.ai/v1" }).model("grok-4.5")
 
 const baseChannelObserve = (_create: ChannelCreate, frame: string): Effect.Effect<ChannelObservation, AIError> => {
   const event = ProviderShared.decodeJson(frame)
@@ -432,12 +435,10 @@ describe("OpenAI Responses route", () => {
     Effect.gen(function* () {
       const prepared = yield* compileRequest({
         ...request,
-        model: OpenAIResponses.route
-          .with({ endpoint: { baseURL: "https://api.openai.test/v1/" }, auth: Auth.bearer("test") })
-          .model({ id: "gpt-4.1-mini" }),
+        model,
       })
 
-      expect(prepared.route).toBe("openai-responses")
+      expect(prepared.api).toBe("responses")
       expect(prepared.protocol).toBe("openai-responses")
       expect(prepared.metadata).toEqual({ transport: "http-json" })
       expect(prepared.body).toMatchObject({
@@ -492,11 +493,11 @@ describe("OpenAI Responses route", () => {
       })
       const response = yield* generateResponse(
         ai.request({
-          model: OpenAI.configure({
+          model: OpenAI.openai({
             baseURL: "https://api.openai.test/v1/",
             apiKey: "test",
-            http: { headers: { "openai-beta": "custom-protocol" } },
-          }).responses("gpt-4.1-mini"),
+            headers: { "openai-beta": "custom-protocol" },
+          }).model("gpt-4.1-mini"),
           prompt: "Say hello.",
         }),
         { webSocket },
@@ -546,9 +547,7 @@ describe("OpenAI Responses route", () => {
         RequestExecutor.Service,
         RequestExecutor.Service.of({ execute: () => Effect.die("unexpected HTTP request") }),
       )
-      const model = OpenAI.configure({ baseURL: "https://api.openai.test/v1/", apiKey: "test" }).responses(
-        "gpt-4.1-mini",
-      )
+      const model = OpenAI.openai({ baseURL: "https://api.openai.test/v1/", apiKey: "test" }).model("gpt-4.1-mini")
 
       const errors = yield* Effect.forEach(["late", "mismatch"], (prompt) =>
         AI.generate(ai.request({ model, prompt }), { webSocket }).pipe(
@@ -585,9 +584,7 @@ describe("OpenAI Responses route", () => {
         RequestExecutor.Service,
         RequestExecutor.Service.of({ execute: () => Effect.die("unexpected HTTP request") }),
       )
-      const model = OpenAI.configure({ baseURL: "https://api.openai.test/v1/", apiKey: "test" }).responses(
-        "gpt-4.1-mini",
-      )
+      const model = OpenAI.openai({ baseURL: "https://api.openai.test/v1/", apiKey: "test" }).model("gpt-4.1-mini")
 
       const response = yield* AI.generate(ai.request({ model, prompt: "hi" }), { webSocket }).pipe(
         Effect.provide(AI.layer.pipe(Layer.provide(deps))),
@@ -1089,7 +1086,7 @@ describe("OpenAI Responses route", () => {
       const body = yield* Ref.make("")
       const response = yield* AI.generate(
         ai.request({
-          model: OpenAI.configure({ baseURL: "https://api.openai.test/v1/", apiKey: "test" }).responses("gpt-4.1-mini"),
+          model: OpenAI.openai({ baseURL: "https://api.openai.test/v1/", apiKey: "test" }).model("gpt-4.1-mini"),
           prompt: "Say hello.",
           http: {
             headers: { "x-request": "request" },
@@ -1154,7 +1151,7 @@ describe("OpenAI Responses route", () => {
       const body = yield* Ref.make("")
       yield* AI.generate(
         ai.request({
-          model: OpenAI.configure({ baseURL: "https://api.openai.test/v1/", apiKey: "test" }).responses("gpt-4.1-mini"),
+          model: OpenAI.openai({ baseURL: "https://api.openai.test/v1/", apiKey: "test" }).model("gpt-4.1-mini"),
           prompt: "Say \uD800hello \u{1F600}.",
           http: { body: { metadata: { source: "overlay\uDC00" } } },
         }),
@@ -1235,15 +1232,14 @@ describe("OpenAI Responses route", () => {
         RequestExecutor.Service,
         RequestExecutor.Service.of({ execute: () => Effect.die("unexpected HTTP request") }),
       )
+      const entra = Azure.azure({ resourceName: "opencode-test" }).model("deployment")
       const cases = [
         {
-          model: Azure.configure({ resourceName: "opencode-test", apiKey: "azure-key" }).responses("deployment"),
+          model: Azure.azure({ resourceName: "opencode-test", apiKey: "azure-key" }).model("deployment"),
           headers: { "api-key": "azure-key", authorization: undefined },
         },
         {
-          model: Azure.configure({ resourceName: "opencode-test", auth: Auth.bearer("entra-token") }).responses(
-            "deployment",
-          ),
+          model: LanguageModel.update(entra, { api: entra.api.with({ auth: Auth.bearer("entra-token") }) }),
           headers: { "api-key": undefined, authorization: "Bearer entra-token" },
         },
       ]
@@ -1281,25 +1277,23 @@ describe("OpenAI Responses route", () => {
     Effect.gen(function* () {
       const cases = [
         {
-          model: Azure.configure({
+          model: Azure.azure({
             resourceName: "opencode-test",
             apiKey: "azure-key",
             apiVersion: "2025-04-01-preview",
-          }).responses("deployment"),
+          }).model("deployment"),
           url: "https://opencode-test.openai.azure.com/openai/v1/responses?api-version=2025-04-01-preview",
         },
         {
-          model: Azure.configure({
+          model: Azure.azure({
             resourceName: "opencode-test",
             apiKey: "azure-key",
             useDeploymentBasedUrls: true,
-          }).responses("deployment"),
+          }).model("deployment"),
           url: "https://opencode-test.openai.azure.com/openai/deployments/deployment/responses?api-version=v1",
         },
         {
-          model: Azure.configure({ baseURL: "https://gateway.example/azure", apiKey: "azure-key" }).responses(
-            "deployment",
-          ),
+          model: Azure.azure({ baseURL: "https://gateway.example/azure", apiKey: "azure-key" }).model("deployment"),
           url: "https://gateway.example/azure/responses",
         },
       ]
@@ -1370,7 +1364,7 @@ describe("OpenAI Responses route", () => {
 
       yield* AI.stream(
         ai.request({
-          model: OpenAI.configure({ baseURL: "https://api.openai.test/v1/", apiKey: "test" }).responses("gpt-4.1-mini"),
+          model: OpenAI.openai({ baseURL: "https://api.openai.test/v1/", apiKey: "test" }).model("gpt-4.1-mini"),
           prompt: "Say hello.",
         }),
         { webSocket },
@@ -1413,9 +1407,7 @@ describe("OpenAI Responses route", () => {
       const errors = yield* Effect.forEach(events, (event) =>
         AI.generate(
           ai.request({
-            model: OpenAI.configure({ baseURL: "https://api.openai.test/v1/", apiKey: "test" }).responses(
-              "gpt-4.1-mini",
-            ),
+            model: OpenAI.openai({ baseURL: "https://api.openai.test/v1/", apiKey: "test" }).model("gpt-4.1-mini"),
             prompt: "Say hello.",
           }),
           {
@@ -1480,9 +1472,7 @@ describe("OpenAI Responses route", () => {
             close: Effect.void,
           }),
       })
-      const model = OpenAI.configure({ baseURL: "https://api.openai.test/v1/", apiKey: "test" }).responses(
-        "gpt-4.1-mini",
-      )
+      const model = OpenAI.openai({ baseURL: "https://api.openai.test/v1/", apiKey: "test" }).model("gpt-4.1-mini")
 
       const errors = yield* Effect.forEach(["first", "second"], (prompt) =>
         AI.generate(ai.request({ model, prompt }), { webSocket }).pipe(
@@ -1538,7 +1528,7 @@ describe("OpenAI Responses route", () => {
       yield* AI.generate({
         ...request,
         model: LanguageModel.update(model, {
-          route: model.route.with({ endpoint: { query: { "api-version": "v1" } } }),
+          api: model.api.with({ query: { "api-version": "v1" } }),
         }),
       }).pipe(
         Effect.provide(
@@ -1560,11 +1550,11 @@ describe("OpenAI Responses route", () => {
     Effect.gen(function* () {
       yield* AI.generate({
         ...request,
-        model: Azure.configure({
+        model: Azure.azure({
           baseURL: "https://opencode-test.openai.azure.com/openai/",
           apiKey: "azure-key",
-          http: { headers: { authorization: "Bearer stale" } },
-        }).responses("gpt-4.1-mini"),
+          headers: { authorization: "Bearer stale" },
+        }).model("gpt-4.1-mini"),
       }).pipe(
         Effect.provide(
           dynamicResponse((input) =>
@@ -1586,7 +1576,7 @@ describe("OpenAI Responses route", () => {
   it.effect("loads OpenAI default auth from Effect Config", () =>
     AI.generate({
       ...request,
-      model: OpenAI.configure({ baseURL: "https://api.openai.test/v1/" }).responses("gpt-4.1-mini"),
+      model: OpenAI.openai({ baseURL: "https://api.openai.test/v1/" }).model("gpt-4.1-mini"),
     }).pipe(
       configEnv({ OPENAI_API_KEY: "env-key" }),
       Effect.provide(
@@ -1603,13 +1593,11 @@ describe("OpenAI Responses route", () => {
     ),
   )
 
-  it.effect("lets explicit auth override OpenAI default API key auth", () =>
-    AI.generate({
+  it.effect("lets explicit auth override OpenAI default API key auth", () => {
+    const oauth = OpenAI.openai({ baseURL: "https://api.openai.test/v1/" }).model("gpt-4.1-mini")
+    return AI.generate({
       ...request,
-      model: OpenAI.configure({
-        baseURL: "https://api.openai.test/v1/",
-        auth: Auth.bearer("oauth-token"),
-      }).responses("gpt-4.1-mini"),
+      model: LanguageModel.update(oauth, { api: oauth.api.with({ auth: Auth.bearer("oauth-token") }) }),
     }).pipe(
       Effect.provide(
         dynamicResponse((input) =>
@@ -1622,8 +1610,8 @@ describe("OpenAI Responses route", () => {
           }),
         ),
       ),
-    ),
-  )
+    )
+  })
 
   it.effect("prepares function call and function output input items", () =>
     Effect.gen(function* () {
@@ -1929,9 +1917,11 @@ describe("OpenAI Responses route", () => {
         { type: "function_call", call_id: "call_video", name: "record", arguments: "{}" },
         { type: "function_call_output", call_id: "call_video", output: [tool] },
       ]
-      const custom = OpenAICompatibleResponses.route
-        .with({ provider: "custom", endpoint: { baseURL: "https://provider.example/v1" } })
-        .model({ id: "video-model" })
+      const custom = LanguageModel.make({
+        id: "video-model",
+        provider: "custom",
+        api: OpenAICompatibleResponses.api.with({ baseURL: "https://provider.example/v1" }),
+      })
       expect(
         (yield* compileRequest(ai.request({ model: custom, messages }))).body.input,
         "unknown provider uses input_video for user and tool video",
@@ -1951,7 +1941,7 @@ describe("OpenAI Responses route", () => {
         ),
       )
 
-      const meta = Meta.configure({ apiKey: "test" }).responses("muse-spark-1.3")
+      const meta = Meta.meta({ apiKey: "test" }).model("muse-spark-1.3")
       const metaRequest = ai.request({
         model: meta,
         messages: [
@@ -2053,7 +2043,7 @@ describe("OpenAI Responses route", () => {
 
   it.effect("sends the cache TTL as prompt_cache_options, or prompt_cache_retention for 24h", () =>
     Effect.gen(function* () {
-      const model = OpenAI.configure({ baseURL: "https://api.openai.test/v1/", apiKey: "test" })
+      const model = OpenAI.openai({ baseURL: "https://api.openai.test/v1/", apiKey: "test" })
       const options = yield* compileRequest(
         ai.request({ model: model.model("gpt-5.6"), prompt: "hi", cache: { ttl: "30m" } }),
       )
@@ -2075,7 +2065,7 @@ describe("OpenAI Responses route", () => {
     Effect.gen(function* () {
       const prepared = yield* compileRequest(
         ai.request({
-          model: OpenAI.configure({ baseURL: "https://api.openai.test/v1/", apiKey: "test" }).model("gpt-5.2"),
+          model: OpenAI.openai({ baseURL: "https://api.openai.test/v1/", apiKey: "test" }).model("gpt-5.2"),
           prompt: "think",
           affinity: "session_123",
           presencePenalty: 0.25,
@@ -2218,7 +2208,7 @@ describe("OpenAI Responses route", () => {
       // `reasoning.encrypted_content` automatically.
       const prepared = yield* compileRequest(
         ai.request({
-          model: OpenAI.configure({ baseURL: "https://api.openai.test/v1/", apiKey: "test" }).responses("gpt-5.2"),
+          model: OpenAI.openai({ baseURL: "https://api.openai.test/v1/", apiKey: "test" }).model("gpt-5.2"),
           prompt: "hi",
         }),
       )
@@ -2233,7 +2223,7 @@ describe("OpenAI Responses route", () => {
     Effect.gen(function* () {
       const prepared = yield* compileRequest(
         ai.request({
-          model: OpenAI.configure({ baseURL: "https://api.openai.test/v1/", apiKey: "test" }).responses("gpt-5.2"),
+          model: OpenAI.openai({ baseURL: "https://api.openai.test/v1/", apiKey: "test" }).model("gpt-5.2"),
           prompt: "hi",
           providerOptions: { include: [] },
         }),
@@ -2247,7 +2237,7 @@ describe("OpenAI Responses route", () => {
     Effect.gen(function* () {
       const prepared = yield* compileRequest(
         ai.request({
-          model: OpenAI.configure({
+          model: OpenAI.openai({
             baseURL: "https://api.openai.test/v1/",
             apiKey: "test",
           }).model("gpt-4.1-mini"),

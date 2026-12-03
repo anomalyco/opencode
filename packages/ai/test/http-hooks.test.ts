@@ -5,7 +5,7 @@ import { join } from "node:path"
 import { Effect, Layer } from "effect"
 import { HttpClientRequest, HttpClientResponse } from "effect/http"
 import { AI, AIError, StreamEvent, Media, Message, type FetchMiddleware } from "../src/index.js"
-import { RequestExecutor } from "../src/route.js"
+import { RequestExecutor } from "../src/route/executor.js"
 import { AssemblyAI, OpenAI, XAI } from "../src/providers.js"
 import { handlerLayer } from "./lib/http.js"
 import { sseEvents } from "./lib/sse.js"
@@ -15,14 +15,17 @@ import { sseEvents } from "./lib/sse.js"
 // Adding a method to the client fails "lists every method" until it is listed here: as a provider call, with a way to
 // call it, or as a local helper.
 
-const openai = OpenAI.configure({ apiKey: "test", baseURL: "https://openai.test/v1" })
-const video = XAI.configure({ apiKey: "test", baseURL: "https://xai.test/v1" }).video("grok-imagine-video-1.5")
-const transcription = AssemblyAI.configure({ apiKey: "test", baseURL: "https://assemblyai.test" }).transcription(
+const openai = OpenAI.openai({ apiKey: "test", baseURL: "https://openai.test/v1" })
+const video = XAI.xai({ apiKey: "test", baseURL: "https://xai.test/v1" }).model("grok-imagine-video-1.5", {
+  api: "xai-video",
+})
+const transcription = AssemblyAI.assemblyai({ apiKey: "test", baseURL: "https://assemblyai.test" }).model(
   "universal-2",
+  { api: "assemblyai-transcription" },
 )
 const audio = Media.bytes(Uint8Array.from([0x49, 0x44, 0x33, 1, 2, 3]), "audio/mpeg")
-const image = openai.image("gpt-image-2")
-const chat = { model: openai.chat("gpt-4o-mini"), prompt: "Hello" }
+const image = openai.model("gpt-image-2", { api: "openai-images" })
+const chat = { model: openai.model("gpt-4o-mini", { api: "chat-completions" }), prompt: "Hello" }
 
 type Client = ReturnType<typeof AI.make>
 type Call = (ai: Client, middleware: FetchMiddleware) => Promise<unknown> | AsyncIterable<unknown>
@@ -34,7 +37,7 @@ const providerCalls: Record<string, Call> = {
   stream: (ai, middleware) => ai.stream(chat, { middleware }),
   loop: (ai, middleware) => ai.loop(chat, { middleware }),
   compact: (ai, middleware) =>
-    ai.compact(ai.request({ model: openai.responses("gpt-5"), prompt: "Hello" }), { middleware }),
+    ai.compact(ai.request({ model: openai.model("gpt-5"), prompt: "Hello" }), { middleware }),
   "image.generate": (ai, middleware) => ai.image.generate({ model: image, prompt: "A lighthouse" }, { middleware }),
   "image.stream": (ai, middleware) => ai.image.stream({ model: image, prompt: "A lighthouse" }, { middleware }),
   "image.start": (ai, middleware) => ai.image.start({ model: image, prompt: "A lighthouse" }, { middleware }),
@@ -44,22 +47,31 @@ const providerCalls: Record<string, Call> = {
   "decision.generate": (ai, middleware) =>
     ai.decision.generate(
       {
-        model: openai.decision("gpt-6-luna"),
+        model: openai.model("gpt-6-luna", { api: "openai-decisions" }),
         input: "Is this a greeting? hello",
         questions: [{ name: "greeting", type: "choice", instructions: "Greeting?", choices: [{ value: true }] }],
       },
       { middleware },
     ),
   "embedding.generate": (ai, middleware) =>
-    ai.embedding.generate({ model: openai.embedding("text-embedding-3-small"), values: ["hello"] }, { middleware }),
+    ai.embedding.generate(
+      { model: openai.model("text-embedding-3-small", { api: "openai-embeddings" }), values: ["hello"] },
+      { middleware },
+    ),
   "video.start": (ai, middleware) => ai.video.start({ model: video, prompt: "A balloon" }, { middleware }),
   "video.status": (ai, middleware) => ai.video.status(video, "job", { middleware }),
   "video.result": (ai, middleware) => ai.video.result(video, "job", { middleware }),
   "video.cancel": (ai, middleware) => ai.video.cancel(video, "job", { middleware }),
   "experimental.speech.generate": (ai, middleware) =>
-    ai.experimental.speech.generate({ model: openai.speech("gpt-4o-mini-tts"), text: "Hello" }, { middleware }),
+    ai.experimental.speech.generate(
+      { model: openai.model("gpt-4o-mini-tts", { api: "openai-speech" }), text: "Hello" },
+      { middleware },
+    ),
   "experimental.speech.stream": (ai, middleware) =>
-    ai.experimental.speech.stream({ model: openai.speech("gpt-4o-mini-tts"), text: "Hello" }, { middleware }),
+    ai.experimental.speech.stream(
+      { model: openai.model("gpt-4o-mini-tts", { api: "openai-speech" }), text: "Hello" },
+      { middleware },
+    ),
   "experimental.transcription.generate": (ai, middleware) =>
     ai.experimental.transcription.generate({ model: transcription, audio }, { middleware }),
   "experimental.transcription.stream": (ai, middleware) =>

@@ -17,13 +17,13 @@ import {
 import { fixedResponse } from "./lib/http.js"
 import { sseEvents } from "./lib/sse.js"
 
-const chatRoute = OpenAIChat.route
-const responsesRoute = OpenAIResponses.route
+const chatApi = OpenAIChat.api
+const responsesApi = OpenAIResponses.api
 
 describe("llm constructors", () => {
   test("normalizes recursive tool namespaces", () => {
     const request = ai.request({
-      model: LanguageModel.make({ id: "fake-model", provider: "fake", route: responsesRoute }),
+      model: LanguageModel.make({ id: "fake-model", provider: "fake", api: responsesApi }),
       prompt: "Hello",
       tools: [
         {
@@ -70,7 +70,7 @@ describe("llm constructors", () => {
 
   test("normalizes ergonomic input into a plain request", () => {
     const request = ai.request({
-      model: LanguageModel.make({ id: "fake-model", provider: "fake", route: chatRoute }),
+      model: LanguageModel.make({ id: "fake-model", provider: "fake", api: chatApi }),
       system: "You are concise.",
       prompt: "Say hello.",
     })
@@ -86,7 +86,7 @@ describe("llm constructors", () => {
 
   test("edits requests with a spread or by passing them back to ai.request", () => {
     const base = ai.request({
-      model: LanguageModel.make({ id: "fake-model", provider: "fake", route: chatRoute }),
+      model: LanguageModel.make({ id: "fake-model", provider: "fake", api: chatApi }),
       prompt: "Say hello.",
     })
     const updated = {
@@ -128,11 +128,13 @@ describe("llm constructors", () => {
       model: LanguageModel.make({
         id: "fake-model",
         provider: "fake",
-        route: chatRoute.with({
-          maxTokens: 100,
-          temperature: 1,
-          providerOptions: { store: false, metadata: { model: true } },
-          http: { body: { metadata: { model: true } }, headers: { "x-shared": "model" }, query: { model: "1" } },
+        api: chatApi.with({
+          options: {
+            maxTokens: 100,
+            temperature: 1,
+            providerOptions: { store: false, metadata: { model: true } },
+            http: { body: { metadata: { model: true } }, headers: { "x-shared": "model" }, query: { model: "1" } },
+          },
         }),
       }),
       prompt: "Say hello.",
@@ -155,10 +157,10 @@ describe("llm constructors", () => {
     const base = LanguageModel.make({
       id: "fake-model",
       provider: "fake",
-      route: chatRoute,
+      api: chatApi,
     })
     const updated = LanguageModel.update(base, {
-      route: responsesRoute,
+      api: responsesApi,
       options: { maxTokens: 20 },
       compatibility: { sanitizer: "gemini", requireFinishReason: false },
     })
@@ -166,7 +168,7 @@ describe("llm constructors", () => {
 
     expect(updated).toBeInstanceOf(LanguageModel)
     expect(String(updated.id)).toBe("fake-model")
-    expect(updated.route).toBe(responsesRoute)
+    expect(updated.api).toBe(responsesApi)
     expect(updated.options?.maxTokens).toBe(20)
     expect(updated.compatibility).toEqual({ sanitizer: "gemini", requireFinishReason: false })
     expect(updatedInput.options).toBe(updated.options)
@@ -176,8 +178,10 @@ describe("llm constructors", () => {
   })
 
   test("carries model defaults and compatibility through route model selection", () => {
-    const model = chatRoute.model({
+    const model = LanguageModel.make({
       id: "kimi-k2",
+      provider: "openai",
+      api: chatApi,
       options: {
         maxTokens: 1_024,
         stop: ["END"],
@@ -198,7 +202,7 @@ describe("llm constructors", () => {
   })
 
   test("reads tool choice strings only as modes", () => {
-    const model = LanguageModel.make({ id: "fake-model", provider: "fake", route: chatRoute })
+    const model = LanguageModel.make({ id: "fake-model", provider: "fake", api: chatApi })
     const choose = (toolChoice: LLM.LLMRequestInput["toolChoice"]) =>
       ai.request({ model, prompt: "Use tools if needed.", toolChoice }).toolChoice
 
@@ -225,7 +229,7 @@ describe("llm constructors", () => {
       { type: "text", text: "Use parameterized SQL.", cache: new CacheHint({ type: "ephemeral" }) },
     ])
     const request = ai.request({
-      model: LanguageModel.make({ id: "fake-model", provider: "fake", route: chatRoute }),
+      model: LanguageModel.make({ id: "fake-model", provider: "fake", api: chatApi }),
       system: "Initial operator prompt.",
       messages: [Message.user("Review this."), update],
     })
@@ -240,7 +244,9 @@ describe("llm constructors", () => {
   })
 
   test("generates and streams from input or a prebuilt request", async () => {
-    const model = OpenAI.configure({ apiKey: "test", baseURL: "https://openai.test/v1" }).chat("gpt-4o-mini")
+    const model = OpenAI.openai({ apiKey: "test", baseURL: "https://openai.test/v1" }).model("gpt-4o-mini", {
+      api: "chat-completions",
+    })
     const layer = fixedResponse(
       sseEvents({ choices: [{ delta: { content: "Hello" } }] }, { choices: [{ delta: {}, finish_reason: "stop" }] }),
     )

@@ -1,16 +1,19 @@
 import { describe, expect } from "bun:test"
 import { Effect, Schema } from "effect"
 import { HttpClientRequest } from "effect/http"
-import { ai, StreamEvent, Message, ToolDefinition } from "../../src/effect.js"
+import { ai, LanguageModel, StreamEvent, Message, ToolDefinition } from "../../src/effect.js"
 import { GoogleInteractions } from "../../src/protocols/google-interactions.js"
 import { Google } from "../../src/providers.js"
-import { Auth, RequestExecutor } from "../../src/route.js"
+import { Auth } from "../../src/route/auth.js"
+import { RequestExecutor } from "../../src/route/executor.js"
 import { compileRequest } from "../../src/testing.js"
 import { recordedTests } from "../recorded-test.js"
 import { weatherTool, weatherToolName } from "../recorded-scenarios.js"
 import { generateResponse } from "../lib/response.js"
 
-const model = Google.configure({ apiKey: process.env.GEMINI_API_KEY ?? "fixture" }).interactions("gemini-3.8-flash")
+const model = Google.google({ apiKey: process.env.GEMINI_API_KEY ?? "fixture" }).model("gemini-3.8-flash", {
+  api: "interactions",
+})
 const recorded = recordedTests({
   prefix: "google-interactions",
   provider: "google",
@@ -18,12 +21,16 @@ const recorded = recordedTests({
   requires: ["GEMINI_API_KEY"],
 })
 const InteractionMetadata = Schema.Struct({ interactionId: Schema.String })
-const updating = GoogleInteractions.route
-  .with({ auth: Auth.header("x-goog-api-key", process.env.GEMINI_API_KEY ?? "fixture") })
-  .model({
-    id: "gemini-4-neon",
-    capabilities: { systemUpdates: true, tools: { updates: ["add", "remove", "replace"] } },
-  })
+const updating = LanguageModel.make({
+  id: "gemini-4-neon",
+  provider: "google",
+  api: GoogleInteractions.api.with({
+    baseURL: GoogleInteractions.DEFAULT_BASE_URL,
+    auth: Auth.header("x-goog-api-key", process.env.GEMINI_API_KEY ?? "fixture"),
+    metadataKey: "google",
+  }),
+  capabilities: { systemUpdates: true, tools: { updates: ["add", "remove", "replace"] } },
+})
 const forecastTool = ToolDefinition.make({
   name: "get_forecast",
   description: "Get the weather forecast for a city.",

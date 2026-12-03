@@ -20,10 +20,10 @@ const weather = ToolDefinition.make({
 })
 
 for (const api of ["chat", "messages", "responses"] as const) {
-  const model = Moonshot.configure({
+  const model = Moonshot.moonshot({
     apiKey,
-    providerOptions: api === "messages" ? { effort: "low" } : { reasoningEffort: "low" },
-  })[api]("kimi-k3")
+    ...(api === "messages" ? { effort: "low" } : { reasoningEffort: "low" }),
+  }).model("kimi-k3", { api: api === "chat" ? "chat-completions" : api })
   const recorded = recordedTests({
     prefix: `moonshot-${api}`,
     provider: "moonshot",

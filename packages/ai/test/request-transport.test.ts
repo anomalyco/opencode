@@ -2,14 +2,14 @@ import { describe, expect, test } from "bun:test"
 import { Effect, Layer } from "effect"
 import { AI, Message } from "../src/index.js"
 import { OpenAI } from "../src/providers.js"
-import { RequestExecutor } from "../src/route.js"
+import { RequestExecutor } from "../src/route/executor.js"
 import { handlerLayer } from "./lib/http.js"
 import { sseEvents } from "./lib/sse.js"
 
-const openai = OpenAI.configure({
+const openai = OpenAI.openai({
   apiKey: "test",
   baseURL: "https://openai.test/v1",
-  http: { headers: { "x-shared": "provider" } },
+  headers: { "x-shared": "provider" },
 })
 
 const chatBody = sseEvents(
@@ -37,7 +37,7 @@ describe("request transport fields", () => {
     const recorder = recording(() => new Response(chatBody, { headers: { "content-type": "text/event-stream" } }))
 
     const response = await ai.generate({
-      model: openai.chat("gpt-4o-mini"),
+      model: openai.model("gpt-4o-mini", { api: "chat-completions" }),
       prompt: "Say hello.",
       http: { fetch: recorder.fetch, headers: { "x-shared": "call" }, query: { trace: "1" } },
     })
@@ -58,7 +58,7 @@ describe("request transport fields", () => {
     )
 
     const response = await ai.image.generate({
-      model: openai.image("gpt-image-1"),
+      model: openai.model("gpt-image-1", { api: "openai-images" }),
       prompt: "A lighthouse",
       http: { fetch: recorder.fetch, headers: { "x-call": "yes" } },
     })

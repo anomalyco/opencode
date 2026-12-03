@@ -5,9 +5,9 @@ import { Google } from "../../src/providers.js"
 import { recordedTests } from "../recorded-test.js"
 import { queuedPoll } from "./queued-recording.js"
 
-const model = Google.configure({
+const model = Google.google({
   apiKey: process.env.GOOGLE_GENERATIVE_AI_API_KEY ?? "fixture",
-}).video("gemini-omni-1.2-flash")
+}).model("gemini-omni-1.2-flash", { api: "google-interactions-video" })
 
 const recorded = recordedTests({
   prefix: "google-interactions-video",

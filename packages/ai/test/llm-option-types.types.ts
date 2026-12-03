@@ -4,14 +4,14 @@ import {
   type AssistantMessage,
   Message,
   type Finish,
-  type LanguageModel,
+  LanguageModel,
   type LanguageModelProviderOptions,
   type ProviderOptions,
   type RequestOptions,
 } from "../src/effect.js"
 import type { Service } from "../src/ai.js"
 import { AI } from "../src/index.js"
-import { OpenAIChat } from "../src/protocols.js"
+import { OpenAIChat } from "../src/protocols/openai-chat.js"
 
 interface ExampleOptions {
   readonly [key: string]: unknown
@@ -20,9 +20,11 @@ interface ExampleOptions {
 
 type ExampleProviderOptions = ProviderOptions & ExampleOptions
 
-const model = OpenAIChat.route
-  .with({ endpoint: { baseURL: "https://example.com/v1" } })
-  .model<ExampleProviderOptions>({ id: "example" })
+const model = LanguageModel.make<ExampleProviderOptions>({
+  id: "example",
+  provider: "openai",
+  api: OpenAIChat.api.with({ baseURL: "https://example.com/v1" }),
+})
 
 type Requirements<T> = T extends Effect.Effect<infer _A, infer _E, infer R> ? R : never
 type Success<T> = T extends Effect.Effect<infer A, infer _E, infer _R> ? A : never

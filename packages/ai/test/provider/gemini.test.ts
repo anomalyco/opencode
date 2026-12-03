@@ -13,8 +13,9 @@ import {
   ToolDefinition,
   Usage,
   MediaPart,
+  LanguageModel,
 } from "../../src/effect.js"
-import { Auth } from "../../src/route.js"
+import { Auth } from "../../src/route/auth.js"
 import { compileRequest } from "../../src/route/client.js"
 import * as Gemini from "../../src/protocols/gemini.js"
 import { Google } from "../../src/providers.js"
@@ -23,19 +24,17 @@ import { dynamicResponse, fixedResponse } from "../lib/http.js"
 import { sseEvents, sseRaw } from "../lib/sse.js"
 import { generateResponse } from "../lib/response.js"
 
-const model = Gemini.route
-  .with({
-    endpoint: { baseURL: "https://generativelanguage.test/v1beta/" },
-    auth: Auth.header("x-goog-api-key", "test"),
-  })
-  .model({ id: "gemini-2.5-flash" })
+const geminiApi = Gemini.api.with({
+  baseURL: "https://generativelanguage.test/v1beta/",
+  auth: Auth.header("x-goog-api-key", "test"),
+  metadataKey: "google",
+})
 
-const gemini3 = Gemini.route
-  .with({
-    endpoint: { baseURL: "https://generativelanguage.test/v1beta/" },
-    auth: Auth.header("x-goog-api-key", "test"),
-  })
-  .model({ id: "gemini-3-flash-preview" })
+const geminiModel = (id: string) => LanguageModel.make({ id, provider: "google", api: geminiApi })
+
+const model = geminiModel("gemini-2.5-flash")
+
+const gemini3 = geminiModel("gemini-3-flash-preview")
 
 const request = ai.request({
   model,
@@ -305,12 +304,7 @@ describe("Gemini route", () => {
       const legacy = yield* compileRequest(ai.request({ model, messages }))
       const older = yield* compileRequest(
         ai.request({
-          model: Gemini.route
-            .with({
-              endpoint: { baseURL: "https://generativelanguage.test/v1beta/" },
-              auth: Auth.header("x-goog-api-key", "test"),
-            })
-            .model({ id: "gemini-1.5-flash" }),
+          model: geminiModel("gemini-1.5-flash"),
           messages,
         }),
       )
@@ -339,12 +333,7 @@ describe("Gemini route", () => {
     Effect.gen(function* () {
       const prepared = yield* compileRequest(
         ai.request({
-          model: Gemini.route
-            .with({
-              endpoint: { baseURL: "https://generativelanguage.test/v1beta/" },
-              auth: Auth.header("x-goog-api-key", "test"),
-            })
-            .model({ id: "gemma-3-27b-it" }),
+          model: geminiModel("gemma-3-27b-it"),
           messages: [
             Message.assistant([ToolCallPart.make({ id: "call_1", name: "lookup", input: { query: "weather" } })]),
             Message.tool({ id: "call_1", name: "lookup", result: "done", resultType: "text" }),
@@ -640,7 +629,7 @@ describe("Gemini route", () => {
 
       const interactions = yield* compileRequest(
         ai.request({
-          model: Google.configure({ apiKey: "test" }).interactions("gemini-3-flash-preview"),
+          model: Google.google({ apiKey: "test" }).model("gemini-3-flash-preview", { api: "interactions" }),
           messages,
         }),
       )
@@ -2001,12 +1990,7 @@ describe("Gemini route", () => {
 
 describe("Gemini response continuation", () => {
   const continuedRequest = ai.request({
-    model: Gemini.route
-      .with({
-        endpoint: { baseURL: "https://generativelanguage.test/v1beta/" },
-        auth: Auth.header("x-goog-api-key", "test"),
-      })
-      .model({ id: "gemini-test" }),
+    model: geminiModel("gemini-test"),
     prompt: "Count.",
     tools: [ToolDefinition.make({ name: "lookup", description: "Lookup data", inputSchema: { type: "object" } })],
   })
