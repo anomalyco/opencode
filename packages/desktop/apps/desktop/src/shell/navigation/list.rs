@@ -121,7 +121,7 @@ pub fn view(s: &App, p: &Pal) -> El {
                     row()
                         .key("nav-clear-filters")
                         .role("button")
-                        .label_static(t!("navigation.customize.clearFilters"))
+                        .label_static(t!("navigation.filter.clear"))
                         .h(26.0)
                         .px(10.0)
                         .radius(6.0)
@@ -134,7 +134,7 @@ pub fn view(s: &App, p: &Pal) -> El {
                             tx.instant();
                             super::state_mut(s).filters = Filters::default();
                         })
-                        .child(text(t!("navigation.customize.clearFilters")).font(UI_SMALL).color(p.text)),
+                        .child(text(t!("navigation.filter.clear")).font(UI_SMALL).color(p.text)),
                 ),
         );
     } else {

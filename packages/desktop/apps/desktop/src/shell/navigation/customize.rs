@@ -1,7 +1,7 @@
-//! Customize sessions menu for New navigation's Sessions sidebar
-//! (`packages/app/src/shell/navigation/customize-menu.tsx`, `opencode#67793`).
+//! Filter sessions menu for New navigation's Sessions sidebar
+//! (`packages/app/src/shell/navigation/filter-menu.tsx`, `opencode#67978`).
 
-use opencode_feature_settings::new_navigation::{GroupBy, NavigationSettings, RowDetails};
+use opencode_feature_settings::new_navigation::NavigationSettings;
 use opencode_i18n::t;
 use opencode_kit::servers::ServerKey;
 use opencode_ui::focus::FocusExt;
@@ -14,7 +14,7 @@ use super::groups::nav_key;
 use super::view_model::{Filters, NavProject, NavServer, Status};
 use crate::App;
 
-const ANCHOR: &str = "navigation-customize";
+const ANCHOR: &str = "navigation-filter";
 const BADGE_FONT: TextStyle = TextStyle::new(10.0, 500.0).lh(14.0);
 
 fn build_menu(s: &App, projects: &[NavProject], servers: &[NavServer]) -> Menu {
@@ -24,77 +24,48 @@ fn build_menu(s: &App, projects: &[NavProject], servers: &[NavServer]) -> Menu {
     let defaults = NavigationSettings::default();
     let is_default = nav.group_by == defaults.group_by && nav.row_details == defaults.row_details && filters.is_empty();
 
-    let mut group_sub = Menu::new(t!("navigation.setting.groupBy.title")).min_width(172.0);
-    for g in GroupBy::ALL {
-        group_sub = group_sub.item(Item::new(format!("navc:group:{}", g.name()), g.label()).checked(nav.group_by == g));
-    }
+    let mut menu = Menu::new(t!("navigation.filter.title"))
+        .align(Align::End)
+        .min_width(180.0)
+        .gap(4.0);
 
-    let mut detail_sub = Menu::new(t!("navigation.setting.rowDetails.title")).min_width(172.0);
-    for d in RowDetails::ALL {
-        detail_sub = detail_sub.item(Item::new(format!("navc:detail:{}", d.name()), d.label()).checked(nav.row_details == d));
-    }
-
-    let mut filter_sub = Menu::new(t!("navigation.customize.filter")).min_width(180.0);
+    menu = menu.group(t!("navigation.setting.groupBy.status"));
     for st in Status::ALL {
-        filter_sub = filter_sub.item(
-            Item::new(format!("navc:fstatus:{}", st.name()), st.label())
+        menu = menu.item(
+            Item::new(format!("navf:status:{}", st.name()), st.label())
                 .checked(filters.status.contains(&st)),
         );
     }
-    filter_sub = filter_sub.separator();
+    menu = menu.separator().group(t!("navigation.setting.groupBy.project"));
     for proj in projects {
         let pk = nav_key(&proj.server, &proj.id);
-        filter_sub = filter_sub.item(
-            Item::new(format!("navc:fproj:{pk}"), proj.name.clone())
+        menu = menu.item(
+            Item::new(format!("navf:proj:{pk}"), proj.name.clone())
                 .checked(filters.project.contains(&pk)),
         );
     }
-    filter_sub = filter_sub.item(
-        Item::new("navc:fproj:none", t!("navigation.section.noProject"))
+    menu = menu.item(
+        Item::new("navf:proj:none", t!("navigation.section.noProject"))
             .checked(filters.project.iter().any(|x| x == "none")),
     );
     if servers.len() > 1 {
-        filter_sub = filter_sub.separator();
+        menu = menu.separator().group(t!("navigation.setting.groupBy.server"));
         for srv in servers {
-            filter_sub = filter_sub.item(
-                Item::new(format!("navc:fsrv:{}", srv.key.as_str()), srv.name.clone())
+            menu = menu.item(
+                Item::new(format!("navf:srv:{}", srv.key.as_str()), srv.name.clone())
                     .checked(filters.server.contains(&srv.key)),
             );
         }
     }
-    filter_sub = filter_sub
+    menu
         .separator()
-        .item(Item::new("navc:clear", t!("navigation.customize.clearFilters")).enabled(active > 0));
-
-    Menu::new(t!("navigation.customize.title"))
-        .align(Align::End)
-        .min_width(200.0)
-        .gap(4.0)
-        .submenu("navc:sub:group", t!("navigation.setting.groupBy.title"), group_sub)
-        .submenu("navc:sub:detail", t!("navigation.setting.rowDetails.title"), detail_sub)
-        .submenu("navc:sub:filter", t!("navigation.customize.filter"), filter_sub)
-        .separator()
-        .item(Item::new("navc:more", t!("navigation.customize.moreSettings")))
-        .item(Item::new("navc:reset", t!("navigation.customize.resetView")).enabled(!is_default))
+        .item(Item::new("navf:clear", t!("navigation.filter.clear")).enabled(active > 0))
+        .item(Item::new("navf:reset", t!("navigation.filter.resetView")).enabled(!is_default))
 }
 
-fn handle_pick(s: &mut App, picked: &str, tx: &mut Tx) {
-    let Some(rest) = picked.strip_prefix("navc:") else { return };
-    if let Some(g) = rest.strip_prefix("group:") {
-        let next = GroupBy::parse(Some(g));
-        s.change_settings(|x| x.new_navigation.group_by = next);
-        return;
-    }
-    if let Some(d) = rest.strip_prefix("detail:") {
-        let next = RowDetails::parse(Some(d));
-        if next == RowDetails::Custom {
-            super::layout_editor::open(s, tx);
-            return;
-        }
-        s.change_settings(|x| x.new_navigation.row_details = next);
-        return;
-    }
-    if let Some(st) = rest.strip_prefix("fstatus:").and_then(Status::parse) {
+fn handle_pick(s: &mut App, picked: &str) {
+    let Some(rest) = picked.strip_prefix("navf:") else { return };
+    if let Some(st) = rest.strip_prefix("status:").and_then(Status::parse) {
         let f = &mut super::state_mut(s).filters.status;
         if let Some(i) = f.iter().position(|x| *x == st) {
             f.remove(i);
@@ -103,7 +74,7 @@ fn handle_pick(s: &mut App, picked: &str, tx: &mut Tx) {
         }
         return;
     }
-    if let Some(pk) = rest.strip_prefix("fproj:") {
+    if let Some(pk) = rest.strip_prefix("proj:") {
         let f = &mut super::state_mut(s).filters.project;
         if let Some(i) = f.iter().position(|x| x == pk) {
             f.remove(i);
@@ -112,7 +83,7 @@ fn handle_pick(s: &mut App, picked: &str, tx: &mut Tx) {
         }
         return;
     }
-    if let Some(sk) = rest.strip_prefix("fsrv:") {
+    if let Some(sk) = rest.strip_prefix("srv:") {
         let key = ServerKey::new(sk);
         let f = &mut super::state_mut(s).filters.server;
         if let Some(i) = f.iter().position(|x| *x == key) {
@@ -124,10 +95,6 @@ fn handle_pick(s: &mut App, picked: &str, tx: &mut Tx) {
     }
     match rest {
         "clear" => super::state_mut(s).filters = Filters::default(),
-        "more" => {
-            tx.instant();
-            s.open_settings_at(crate::settings::pages::Page::General);
-        }
         "reset" => {
             let defaults = NavigationSettings::default();
             s.change_settings(|x| {
@@ -140,15 +107,15 @@ fn handle_pick(s: &mut App, picked: &str, tx: &mut Tx) {
     }
 }
 
-/// Sliders icon button opening the Customize sessions menu, with active filter count badge.
+/// Sliders icon button opening the Filter sessions menu, with active filter count badge.
 pub fn button(s: &App, p: &Pal, projects: Vec<NavProject>, servers: Vec<NavServer>) -> El {
     let active = super::state(s).filters.active_count();
     let open = s.popup.open_at(ANCHOR);
     let btn = el()
         .key(ANCHOR)
         .role("button")
-        .label_static(t!("navigation.customize.title"))
-        .help(t!("navigation.customize.title"))
+        .label_static(t!("navigation.filter.title"))
+        .help(t!("navigation.filter.title"))
         .expanded(open)
         .size(24.0, 24.0)
         .radius(4.0)
@@ -162,14 +129,14 @@ pub fn button(s: &App, p: &Pal, projects: Vec<NavProject>, servers: Vec<NavServe
             popup::open(s, menu, ANCHOR, tx, |s: &mut App, picked, tx| {
                 if let Some(id) = picked {
                     tx.instant();
-                    handle_pick(s, id, tx);
+                    handle_pick(s, id);
                 }
             });
         })
         .child(icon(&ic::SLIDERS, 14.0).color(if open { p.icon } else { p.icon_muted }));
 
     let badge = (active > 0).then(|| {
-        el().key("navigation-customize-badge")
+        el().key("navigation-filter-badge")
             .pin(None, Some(-2.0), Some(-2.0), None)
             .min_w(14.0)
             .h(14.0)
@@ -179,5 +146,5 @@ pub fn button(s: &App, p: &Pal, projects: Vec<NavProject>, servers: Vec<NavServe
             .center()
             .child(text(active.to_string()).font(BADGE_FONT).color(p.on_fill))
     });
-    el().key("navigation-customize-wrap").size(24.0, 24.0).child(btn).children(badge)
+    el().key("navigation-filter-wrap").size(24.0, 24.0).child(btn).children(badge)
 }
