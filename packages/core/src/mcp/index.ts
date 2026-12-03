@@ -8,6 +8,7 @@ import type { Transport } from "@modelcontextprotocol/client"
 import { createHash } from "node:crypto"
 import { isDeepStrictEqual } from "node:util"
 import {
+  Cause,
   Clock,
   Context,
   Effect,
@@ -130,7 +131,12 @@ const advance = (entry: ServerEntry, transition: McpLifecycle.Transition) => {
   if (updated !== previous) McpLifecycle.settle(previous)
   const hadRetained = McpLifecycle.retained(previous) !== undefined
   const hasRetained = McpLifecycle.retained(updated) !== undefined
-  if ((hadRetained && !hasRetained) || transition._tag === "Reset" || transition._tag === "Disabled")
+  if (
+    (hadRetained && !hasRetained) ||
+    transition._tag === "ClearRetained" ||
+    transition._tag === "Reset" ||
+    transition._tag === "Disabled"
+  )
     entry.tagged = undefined
   return hadRetained !== hasRetained
 }
@@ -343,6 +349,7 @@ export const followEvents = (
   server: ServerName,
   input: Parameters<Interface["follow"]>[1],
   open: Effect.Effect<McpClient.Events, Error>,
+  wake?: Effect.Effect<void>,
 ) =>
   Stream.callback<EventUpdate, Error>((queue) =>
     Effect.gen(function* () {
@@ -353,51 +360,62 @@ export const followEvents = (
         position = next
         return moved ? Queue.offer(queue, { type: "position", position }) : Effect.void
       }
-      yield* Stream.unwrap(
-        open.pipe(
-          Effect.map((events) =>
-            events.stream({ name: input.name, arguments: input.arguments, cursor: position.cursor }),
+      let step = yield* Schedule.toStep(reopen)
+      while (true) {
+        let activated = false
+        const exit = yield* Stream.unwrap(
+          open.pipe(
+            Effect.map((events) =>
+              events.stream({ name: input.name, arguments: input.arguments, cursor: position.cursor }),
+            ),
           ),
-        ),
-      ).pipe(
-        Stream.tap((message) => {
-          if (message.type === "error")
-            return Effect.logWarning("mcp event stream error", { server, name: input.name, code: message.error.code })
-          // A cursor is kept and sent back on every reopen, so a server can't make it arbitrarily large.
-          if ((message.cursor?.length ?? 0) > MAX_CURSOR)
-            return Effect.fail(
-              new EventsUnavailableError({ server, message: "The MCP server sent an oversized event cursor." }),
-            )
-          if (message.type === "heartbeat") return move({ ...position, cursor: message.cursor })
-          if (message.type === "active") {
-            gap ||= message.cursor !== null && message.truncated
-            position = { ...position, cursor: message.cursor }
-            return Queue.offer(queue, { type: "position", position })
-          }
-          // A server replaying from an older cursor can send an event again; the last ones are remembered.
-          if (position.seen.includes(message.eventId)) return move({ ...position, cursor: message.cursor })
-          position = { cursor: message.cursor, seen: [...position.seen, message.eventId].slice(-SEEN_EVENTS) }
-          const update = {
-            type: "event" as const,
-            event: message,
-            position,
-            ...(gap ? { truncated: true as const } : {}),
-          }
-          gap = false
-          return Queue.offer(queue, update)
-        }),
-        // Stream.retry resets on output. Only a confirmed open resets the delay, not a failed attempt.
-        Stream.filter((message) => message.type === "active"),
-        Stream.concat(Stream.fail(new Error(`MCP server ${server} closed the event stream`))),
-        Stream.tapError((error) => (isEnded(error) ? Effect.void : Queue.offer(queue, { type: "pending" }))),
-        Stream.retry(
-          reopen.pipe(
-            Schedule.setInputType<Error>(),
-            Schedule.while(({ input }) => !isEnded(input)),
-          ),
-        ),
-        Stream.runDrain,
-      )
+        ).pipe(
+          Stream.tap((message) => {
+            if (message.type === "error")
+              return Effect.logWarning("mcp event stream error", {
+                server,
+                name: input.name,
+                code: message.error.code,
+              })
+            // A cursor is kept and sent back on every reopen, so a server can't make it arbitrarily large.
+            if ((message.cursor?.length ?? 0) > MAX_CURSOR)
+              return Effect.fail(
+                new EventsUnavailableError({ server, message: "The MCP server sent an oversized event cursor." }),
+              )
+            if (message.type === "heartbeat") return move({ ...position, cursor: message.cursor })
+            if (message.type === "active") {
+              activated = true
+              gap ||= message.cursor !== null && message.truncated
+              position = { ...position, cursor: message.cursor }
+              return Queue.offer(queue, { type: "position", position })
+            }
+            // A server replaying from an older cursor can send an event again; the last ones are remembered.
+            if (position.seen.includes(message.eventId)) return move({ ...position, cursor: message.cursor })
+            position = { cursor: message.cursor, seen: [...position.seen, message.eventId].slice(-SEEN_EVENTS) }
+            const update = {
+              type: "event" as const,
+              event: message,
+              position,
+              ...(gap ? { truncated: true as const } : {}),
+            }
+            gap = false
+            return Queue.offer(queue, update)
+          }),
+          Stream.concat(Stream.fail(new Error(`MCP server ${server} closed the event stream`))),
+          Stream.runDrain,
+          Effect.exit,
+        )
+        if (Exit.isSuccess(exit)) return
+        if (Cause.hasInterruptsOnly(exit.cause)) return yield* Effect.failCause(exit.cause)
+        const error = Cause.squash(exit.cause)
+        if (!(error instanceof Error) || isEnded(error)) return yield* Effect.failCause(exit.cause)
+        yield* Queue.offer(queue, { type: "pending" })
+        // Only a confirmed open resets the backoff delay, not a failed attempt.
+        if (activated) step = yield* Schedule.toStep(reopen)
+        const [, delay] = yield* step(yield* Clock.currentTimeMillis, undefined).pipe(Effect.orDie)
+        const sleep = Effect.sleep(delay)
+        yield* wake ? Effect.raceFirst(sleep, wake) : sleep
+      }
     }),
   )
 
@@ -459,8 +477,7 @@ export const layer = (options?: Options) =>
                       server: name,
                       message: "The MCP server was removed or disabled.",
                     })
-                  // Nothing else revives a dropped server unless a tool is called, so each open takes a due retry.
-                  if (McpLifecycle.retry(entry.phase)) yield* transition(revive(entry).pipe(locks.withLock(name)))
+                  yield* ensureReady(name, entry)
                   const client = entry.connection.client
                   if (!client) return yield* Effect.fail(new Error(`MCP server ${name} is not connected`))
                   const events = client.events
@@ -471,6 +488,12 @@ export const layer = (options?: Options) =>
                     })
                   return events
                 }),
+                // Wake waiting subscriptions as soon as the server connects instead of sleeping out the backoff timer.
+                bus.subscribe(McpEvent.StatusChanged).pipe(
+                  Stream.filter((event) => event.data.server === name && entries.get(name)?.connection.client !== undefined),
+                  Stream.runHead,
+                  Effect.asVoid,
+                ),
               ),
             ),
           ),
@@ -588,27 +611,32 @@ export const layer = (options?: Options) =>
         if (!entry) return yield* new NotFoundError({ server: name })
         return entry
       })
-      const connected = Effect.fnUntraced(function* (name: ServerName) {
-        const entry = yield* requireServer(name)
-        yield* entry.startup.await
+      const ensureReady = Effect.fnUntraced(function* (name: ServerName, entry: ServerEntry) {
         if (McpLifecycle.retry(entry.phase)) yield* transition(revive(entry).pipe(locks.withLock(name)))
         else if (McpLifecycle.needsAuth(entry.phase))
           yield* transition(reauthenticate(name, entry).pipe(locks.withLock(name)))
+      })
+
+      const connected = Effect.fnUntraced(function* (name: ServerName) {
+        const entry = yield* requireServer(name)
+        yield* entry.startup.await
+        yield* ensureReady(name, entry)
         return { entry, client: entry.connection.client }
       })
 
       // The credential one start connects with: the integration's latest, or none. Read it once per start and
-      // pass the result along, so anything keyed on it and the provider it builds agree on the account.
-      const selectCredential = (entry: ServerEntry) =>
-        entry.config.type === "remote" && entry.integrationID
-          ? credentials.list(entry.integrationID).pipe(
-              Effect.map((rows) => {
-                const credential = rows.at(-1)
-                entry.credentialID = credential?.id
-                return credential
-              }),
-            )
-          : Effect.succeed(undefined)
+      // pass the result along, so anything keyed on it and the provider it builds agree on the account. If another
+      // process switched accounts, drop the previous account's retained tools at the source.
+      const selectCredential = Effect.fnUntraced(function* (name: ServerName, entry: ServerEntry) {
+        if (entry.config.type !== "remote" || !entry.integrationID) return undefined
+        const rows = yield* credentials.list(entry.integrationID)
+        const credential = rows.at(-1)
+        const previous = entry.credentialID
+        entry.credentialID = credential?.id
+        if (previous !== undefined && credential?.id !== previous && advance(entry, { _tag: "ClearRetained" }))
+          yield* bus.publish(McpEvent.ToolsChanged, { server: name })
+        return credential
+      })
 
       const connectProvider = Effect.fnUntraced(function* (
         name: ServerName,
@@ -638,7 +666,7 @@ export const layer = (options?: Options) =>
       const reauthenticate = Effect.fnUntraced(function* (name: ServerName, entry: ServerEntry) {
         if (entries.get(name) !== entry || !McpLifecycle.needsAuth(entry.phase)) return
         const previous = entry.credentialID
-        if ((yield* selectCredential(entry))?.id === previous) return
+        if ((yield* selectCredential(name, entry))?.id === previous) return
         yield* switchCredential(name, entry)
       })
 
@@ -660,7 +688,7 @@ export const layer = (options?: Options) =>
 
       const load = Effect.fnUntraced(function* (name: ServerName, entry: ServerEntry) {
         if (entry.config.disabled || !resilient) return
-        const credential = yield* selectCredential(entry)
+        const credential = yield* selectCredential(name, entry)
         for (const key of yield* savedKeys(entry, credential?.id)) {
           const saved = Option.getOrUndefined(McpResilience.decodeSaved(yield* kv.get(key)))
           if (!saved) continue
@@ -822,7 +850,7 @@ export const layer = (options?: Options) =>
           (config.type === "remote" || environment.local === true)
         const base: Omit<McpConnection.Input, "endpointLoads" | "shared" | "spec"> = {
           authProvider: Effect.suspend(() =>
-            selectCredential(entry).pipe(Effect.flatMap((credential) => connectProvider(name, entry, credential))),
+            selectCredential(name, entry).pipe(Effect.flatMap((credential) => connectProvider(name, entry, credential))),
           ),
           elicitation,
           environment,
@@ -903,7 +931,7 @@ export const layer = (options?: Options) =>
                 spec,
                 select: Effect.gen(function* () {
                   if (spec.target.type === "remote") {
-                    const credential = yield* selectCredential(entry)
+                    const credential = yield* selectCredential(name, entry)
                     return {
                       key: McpPool.key({ ...spec, config: spec.target.config, credential: credential?.id }),
                       authProvider: connectProvider(name, entry, credential),

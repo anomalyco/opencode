@@ -35,6 +35,7 @@ export type Transition =
   | { readonly _tag: "Settled" }
   | { readonly _tag: "Loaded"; readonly retained: McpResilience.Retained }
   | { readonly _tag: "Retain"; readonly retained?: McpResilience.Retained }
+  | { readonly _tag: "ClearRetained" }
   | { readonly _tag: "Reset" }
   | { readonly _tag: "Disabled" }
   | { readonly _tag: "NeedsAuth"; readonly error: string; readonly retained?: McpResilience.Retained }
@@ -74,6 +75,21 @@ export const next = (phase: Phase, transition: Transition): Phase => {
       return phase
     case "Retain":
       return { _tag: "Idle", retained: transition.retained }
+    case "ClearRetained":
+      switch (phase._tag) {
+        case "Starting":
+          return { ...phase, retained: undefined }
+        case "Idle":
+          return { _tag: "Idle" }
+        case "Failed":
+          return { ...phase, retained: undefined }
+        case "NeedsAuth":
+          return { _tag: "NeedsAuth", error: phase.error }
+        case "Disabled":
+          return phase
+        default:
+          return absurd<Phase>(phase)
+      }
     case "Reset":
       return { _tag: "Idle" }
     case "Disabled":
