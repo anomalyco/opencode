@@ -37,6 +37,7 @@ import { SessionStep } from "./step.js"
 import { PersistentPty } from "../../persistent-pty/index.js"
 import { ToolOutput } from "../../tool-output.js"
 import { Plugin } from "../../plugin.js"
+import { PluginBackground } from "../../plugin/background.js"
 import { PluginHooks } from "../../plugin/hooks.js"
 import { MAX_STEPS_PROMPT } from "./max-steps.js"
 
@@ -60,6 +61,7 @@ const layer = Layer.effect(
     const plugins = yield* Plugin.Service
     const hooks = yield* PluginHooks.Service
     const jobs = yield* Job.Service
+    const pluginBackground = yield* PluginBackground.Service
     const title = yield* SessionTitle.Service
     const steps = yield* SessionStep.make
     const cwd = yield* SessionCwd.make
@@ -184,6 +186,10 @@ const layer = Layer.effect(
                 // The Session would go idle; a plugin may admit input to keep this execution working.
                 yield* restore(
                   SessionBackground.outstanding(jobs, store, sessionID).pipe(
+                    Effect.zipWith(
+                      SessionBackground.pluginTasks(pluginBackground, store, sessionID),
+                      (background, tasks) => [...background, ...tasks],
+                    ),
                     Effect.flatMap((background) =>
                       hooks.trigger("session", "experimental.idle", { sessionID, background }),
                     ),
@@ -475,6 +481,7 @@ export const node = makeLocationNode({
     SessionCompaction.node,
     Plugin.node,
     PluginHooks.node,
+    PluginBackground.node,
     Job.node,
     SessionTitle.node,
     Snapshot.node,

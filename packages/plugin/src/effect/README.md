@@ -147,6 +147,19 @@ yield *
   )
 ```
 
+Work a plugin runs outside the Session, such as a remote benchmark, is registered as a background task. It stays in
+`event.background` as `kind: "plugin"` until the plugin completes, fails, or cancels it. Registering does not wake the
+Session: settle the task and send a synthetic message when the external work finishes. Without that wake-up, `/goal`
+pauses after its wait limit instead of waiting forever. Unloading the plugin removes its tasks.
+
+```ts
+const task = yield * ctx.background.register({ sessionID, description: "Remote GPU benchmark" })
+
+// Later, when the external worker reports back:
+yield * task.complete
+yield * ctx.session.synthetic({ sessionID, text: "Remote GPU benchmark finished." })
+```
+
 A continuation runs inside the same execution, so a loop that is still going when the server restarts is resumed by
 restart recovery and the hook keeps running. Persist your own state if the loop should come back paused. A hook that
 fails, fails the execution like any other session hook, so handle errors from slow or remote work such as a judge model

@@ -348,6 +348,19 @@ export function fromPromise(plugin: Plugin) {
                 host.aisdk.hook(name, (event) => Effect.promise(() => Promise.resolve(callback(event))), options),
               ),
           },
+          background: {
+            register: (input) =>
+              run(
+                Schema.decodeUnknownEffect(Session.ID)(input.sessionID).pipe(
+                  Effect.flatMap((sessionID) => host.background.register({ ...input, sessionID })),
+                ),
+              ).then((task) => ({
+                id: task.id,
+                complete: () => run(task.complete),
+                fail: (error?: unknown) => run(task.fail(error)),
+                cancel: () => run(task.cancel),
+              })),
+          },
           command: {
             list: adaptApiMethod(CommandEndpoints["command.list"], host.command.list),
             transform: (callback) =>

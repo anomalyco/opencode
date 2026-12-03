@@ -1,5 +1,5 @@
 import { describe, expect } from "bun:test"
-import { Deferred, Effect, Layer, Option, Schedule, Schema, Stream } from "effect"
+import { Context, Deferred, Effect, Layer, Option, Schedule, Schema, Stream } from "effect"
 import { AIError, InvalidRequestError, LanguageModel, type LLMRequest } from "@opencode/ai/effect"
 import { OpenAIChat } from "@opencode/ai/protocols/openai-chat"
 import { TestLLM } from "@opencode/ai/testing"
@@ -12,6 +12,7 @@ import { KV } from "@opencode/core/kv"
 import { LocationServiceMap } from "@opencode/core/location-service-map"
 import { Model } from "@opencode/core/model"
 import { GoalPlugin } from "@opencode/core/plugin/goal"
+import { PluginBackground } from "@opencode/core/plugin/background"
 import { PluginHost } from "@opencode/core/plugin/host"
 import { Provider } from "@opencode/core/provider"
 import { AbsolutePath } from "@opencode/core/schema"
@@ -210,6 +211,79 @@ describe("goal plugin", () => {
       yield* sessions.wait(session.id)
       expect(verdicts.asked()).toBe(1)
       expect(yield* goal(session.id)).toMatchObject({ status: "complete" })
+    }),
+  )
+
+  it.live("waits for a plugin background task and resumes when its notice arrives", () =>
+    Effect.gen(function* () {
+      const session = yield* project()
+      const sessions = yield* Session.Service
+      const background = yield* (yield* LocationServiceMap.Service)
+        .contextEffect(session.location)
+        .pipe(Effect.map((context) => Context.get(context, PluginBackground.Service)))
+      const verdicts = reviewer('{"verdict":"done","reason":"The benchmark passed."}')
+      yield* serve(verdicts.respond)
+      const task = yield* background.register({
+        pluginID: "test.bench",
+        sessionID: session.id,
+        description: "Remote GPU benchmark",
+      })
+
+      yield* sessions.command({ sessionID: session.id, command: "goal", text: "Benchmark the kernel" })
+      yield* sessions.wait(session.id)
+
+      // The plugin task is still running, so the reviewer is not asked and the goal does not stall.
+      expect(verdicts.asked()).toBe(0)
+      expect(yield* goal(session.id)).toMatchObject({ status: "active", rounds: 0 })
+
+      // Completing the task does not wake the Session by itself.
+      yield* task.complete
+      yield* sessions.wait(session.id)
+      expect(verdicts.asked()).toBe(0)
+
+      // The plugin's synthetic message wakes the Session and the goal evaluates normally.
+      yield* sessions.synthetic({ sessionID: session.id, text: "Remote GPU benchmark finished: 1.2x faster." })
+      yield* sessions.wait(session.id)
+      expect(verdicts.asked()).toBe(1)
+      expect(yield* goal(session.id)).toMatchObject({ status: "complete", reason: "The benchmark passed." })
+    }),
+  )
+
+  it.live("keeps waiting while other plugin tasks remain active", () =>
+    Effect.gen(function* () {
+      const session = yield* project()
+      const sessions = yield* Session.Service
+      const background = yield* (yield* LocationServiceMap.Service)
+        .contextEffect(session.location)
+        .pipe(Effect.map((context) => Context.get(context, PluginBackground.Service)))
+      const verdicts = reviewer('{"verdict":"done","reason":"Both benchmarks passed."}')
+      yield* serve(verdicts.respond)
+      const first = yield* background.register({
+        pluginID: "test.bench",
+        sessionID: session.id,
+        description: "Benchmark A",
+      })
+      const second = yield* background.register({
+        pluginID: "test.bench",
+        sessionID: session.id,
+        description: "Benchmark B",
+      })
+
+      yield* sessions.command({ sessionID: session.id, command: "goal", text: "Benchmark both kernels" })
+      yield* sessions.wait(session.id)
+      expect(verdicts.asked()).toBe(0)
+
+      yield* first.complete
+      yield* sessions.synthetic({ sessionID: session.id, text: "Benchmark A finished." })
+      yield* sessions.wait(session.id)
+      expect(verdicts.asked()).toBe(0)
+      expect(yield* goal(session.id)).toMatchObject({ status: "active", rounds: 0 })
+
+      yield* second.cancel
+      yield* sessions.synthetic({ sessionID: session.id, text: "Benchmark B was cancelled." })
+      yield* sessions.wait(session.id)
+      expect(verdicts.asked()).toBe(1)
+      expect(yield* goal(session.id)).toMatchObject({ status: "complete", reason: "Both benchmarks passed." })
     }),
   )
 

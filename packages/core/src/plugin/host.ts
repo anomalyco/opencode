@@ -6,7 +6,7 @@ import { EventManifest } from "@opencode/schema/event-manifest"
 import type { Event } from "@opencode/schema/event"
 import { ServerConfig } from "@opencode/schema/mcp"
 import { App } from "../app.js"
-import { Clock, Effect, Schema, Stream } from "effect"
+import { Clock, Effect, Option, Schema, Scope, Stream } from "effect"
 import { Agent } from "../agent.js"
 import { Artifact } from "../artifact.js"
 import { AISDK } from "../aisdk.js"
@@ -41,6 +41,7 @@ import { WorktreeStrategies } from "../worktree/strategies.js"
 import { Generate } from "../generate.js"
 import { Permission } from "../permission.js"
 import { PluginHooks } from "./hooks.js"
+import { PluginBackground } from "./background.js"
 import type { Interface } from "../plugin.js"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 
@@ -54,7 +55,11 @@ const isRpcType = (type: string): type is RpcEvent["type"] => type.startsWith("r
 const isRpcEvent = (event: Event.Payload): event is RpcEvent => isRpcType(event.type)
 const isPublicEvent = (event: Event.Payload): event is EventManifest.ServerEvent | RpcEvent =>
   EventManifest.isServer(event) || isRpcEvent(event)
-export const make = Effect.fn("PluginHost.make")(function* (plugin: Pick<Interface, "list">, pluginID: string) {
+export const make = Effect.fn("PluginHost.make")(function* (
+  plugin: Pick<Interface, "list">,
+  pluginID: string,
+  activation?: Scope.Scope,
+) {
   const app = yield* App.Service
   const agents = yield* Agent.Service
   const artifacts = yield* Artifact.Service
@@ -79,6 +84,10 @@ export const make = Effect.fn("PluginHost.make")(function* (plugin: Pick<Interfa
   const generateText = (input: Generate.TextInput) => generate.text(input).pipe(Effect.map((text) => ({ text })))
   const permission = yield* Permission.Service
   const hooks = yield* PluginHooks.Service
+  const pluginBackground =
+    Option.getOrUndefined(yield* Effect.serviceOption(PluginBackground.Service)) ?? (yield* PluginBackground.make)
+  // Callers that do not activate the plugin themselves, such as tests, fall back to their own scope.
+  const backgroundScope = activation ?? (yield* Scope.Scope)
   const pushList = yield* PushList.Service
   const pushSender = yield* PushSender.Service
   const sessions = yield* Session.Service
@@ -174,6 +183,10 @@ export const make = Effect.fn("PluginHost.make")(function* (plugin: Pick<Interfa
             remove: (id) => editor.remove(Agent.ID.make(id)),
           })
         }),
+    },
+    background: {
+      register: (input) =>
+        pluginBackground.register({ ...input, pluginID }).pipe(Effect.provideService(Scope.Scope, backgroundScope)),
     },
     aisdk: {
       hook: (name, callback, options) => {
@@ -707,6 +720,7 @@ export const requirements = LayerNode.group([
   Generate.node,
   Permission.node,
   PluginHooks.node,
+  PluginBackground.node,
   Session.node,
   InstructionEntry.node,
   PersistentPty.node,

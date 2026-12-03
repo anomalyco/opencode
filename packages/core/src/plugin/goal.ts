@@ -147,12 +147,18 @@ export const Plugin = define({
       if (goal.boot !== boot())
         return yield* settle(sessionID, goal, "paused", "The server restarted while the goal was active")
       // The Session's own running subagent, image, video or script wakes it with its notice, and the hook runs again then. A
-      // grandchild reports to its own parent, so it would never wake this Session.
+      // plugin background task is listed until the plugin settles it; the plugin wakes the Session when its external work
+      // finishes. Without that notice, WAIT_LIMIT pauses the goal instead of leaving it waiting forever. A grandchild
+      // reports to its own parent, so it would never wake this Session.
       if (
         background.some(
           (work) =>
-            (work.kind === "subagent" || work.kind === "image" || work.kind === "video" || work.kind === "codemode") &&
-            work.sessionID === sessionID,
+            work.sessionID === sessionID &&
+            (work.kind === "subagent" ||
+              work.kind === "image" ||
+              work.kind === "video" ||
+              work.kind === "codemode" ||
+              work.kind === "plugin"),
         )
       )
         return
