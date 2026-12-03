@@ -5,6 +5,7 @@ import { Config } from "@opencode/core/config"
 import { Database } from "@opencode/core/database/database"
 import { Document, Info } from "@opencode/schema/config"
 import { ConfigPolicy } from "@opencode/schema/config/policy"
+import { SessionEvent } from "@opencode/schema/session-event"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import path from "node:path"
@@ -764,6 +765,18 @@ describe("Permission", () => {
       yield* Fiber.join(fiber)
       expect(yield* service.list()).toEqual([])
       expect(yield* service.get(request.id)).toBeUndefined()
+    }),
+  )
+
+  it.effect("declines a deleted session's pending requests", () =>
+    Effect.gen(function* () {
+      yield* setup()
+      const { service, fiber, request } = yield* waitForRequest()
+      const bus = yield* Bus.Service
+      yield* bus.publish(SessionEvent.Deleted, { sessionID: request.sessionID })
+      const exit = yield* Fiber.await(fiber)
+      expect(exit._tag).toBe("Failure")
+      expect(yield* service.list()).toEqual([])
     }),
   )
 

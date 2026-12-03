@@ -3,8 +3,9 @@ export * as Permission from "./permission.js"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
 import { isRecord } from "@opencode/util/record"
 import path from "node:path"
-import { Context, Deferred, Effect, Layer, Option, Schema, Scope } from "effect"
+import { Context, Deferred, Effect, Layer, Option, Schema, Scope, Stream } from "effect"
 import { Permission } from "@opencode/schema/permission"
+import { SessionEvent } from "@opencode/schema/session-event"
 import type { Tool } from "@opencode/schema/tool"
 import { Bus } from "./bus.js"
 import { Config } from "./config.js"
@@ -189,20 +190,41 @@ const layer = Layer.effect(
     const parents = new Map<string, Tool.CallID>()
     let closed = false
 
-    const close = Effect.gen(function* () {
+    const decline = (items: ReadonlyArray<Pending>) =>
+      Effect.forEach(
+        items,
+        (item) =>
+          bus
+            .publish(Permission.Event.Replied, {
+              sessionID: item.request.sessionID,
+              requestID: item.request.id,
+              reply: "reject",
+            })
+            .pipe(
+              Effect.ensuring(Deferred.fail(item.deferred, new DeclinedError())),
+              Effect.ensuring(Effect.sync(() => pending.delete(item.request.id))),
+            ),
+        { discard: true },
+      ).pipe(Effect.uninterruptible)
+
+    const close = Effect.sync(() => {
       closed = true
-      yield* Effect.forEach(Array.from(pending.values()), (item) =>
-        bus
-          .publish(Permission.Event.Replied, {
-            sessionID: item.request.sessionID,
-            requestID: item.request.id,
-            reply: "reject",
-          })
-          .pipe(Effect.ensuring(Deferred.fail(item.deferred, new DeclinedError()))),
-      )
-      pending.clear()
-    }).pipe(Effect.uninterruptible)
+    }).pipe(Effect.andThen(Effect.suspend(() => decline(Array.from(pending.values())))))
     yield* Effect.addFinalizer(() => close)
+
+    // A deleted session, or one moved to another location, can no longer answer its requests here.
+    yield* bus.subscribe([SessionEvent.Deleted, SessionEvent.Moved]).pipe(
+      Stream.runForEach((event) =>
+        event.type === SessionEvent.Moved.type &&
+        event.data.location.directory === location.directory &&
+        event.data.location.workspaceID === location.workspaceID
+          ? Effect.void
+          : Effect.suspend(() =>
+              decline(Array.from(pending.values()).filter((item) => item.request.sessionID === event.data.sessionID)),
+            ),
+      ),
+      Effect.forkScoped({ startImmediately: true }),
+    )
 
     const savedPolicy = Effect.fnUntraced(function* () {
       return PermissionPolicy.fromRules(

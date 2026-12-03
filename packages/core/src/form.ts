@@ -1,9 +1,11 @@
 export * as Form from "./form.js"
 
 import { Form } from "@opencode/schema/form"
-import { Cache, Context, Deferred, Duration, Effect, Exit, Layer, Option, Schema } from "effect"
+import { SessionEvent } from "@opencode/schema/session-event"
+import { Cache, Context, Deferred, Duration, Effect, Exit, Layer, Option, Schema, Stream } from "effect"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
 import { Bus } from "./bus.js"
+import { Location } from "./location.js"
 
 const RETENTION = Duration.minutes(10)
 
@@ -225,6 +227,24 @@ export const layer = Layer.effect(
       ),
     )
     yield* Effect.addFinalizer(() => close)
+
+    // A deleted session, or one moved to another location, can no longer answer its forms here.
+    const location = yield* Effect.serviceOption(Location.Service)
+    yield* bus.subscribe([SessionEvent.Deleted, SessionEvent.Moved]).pipe(
+      Stream.runForEach((event) =>
+        event.type === SessionEvent.Moved.type &&
+        Option.isSome(location) &&
+        event.data.location.directory === location.value.directory &&
+        event.data.location.workspaceID === location.value.workspaceID
+          ? Effect.void
+          : list({ sessionID: event.data.sessionID }).pipe(
+              Effect.flatMap((pending) =>
+                Effect.forEach(pending, (form) => cancel(form.id).pipe(Effect.ignore), { discard: true }),
+              ),
+            ),
+      ),
+      Effect.forkScoped({ startImmediately: true }),
+    )
 
     return Service.of({ create, ask, get, list, state, reply, cancel, close })
   }),

@@ -5,6 +5,7 @@ import { LayerNode } from "@opencode/util/effect/layer-node"
 import { Bus } from "@opencode/core/bus"
 import { Form } from "@opencode/core/form"
 import { SessionSchema } from "@opencode/core/session/schema"
+import { SessionEvent } from "@opencode/schema/session-event"
 import { testEffect } from "./lib/effect"
 
 const forms = AppNodeBuilder.build(LayerNode.group([Bus.node, Form.node]))
@@ -352,6 +353,28 @@ describe("Form", () => {
       yield* unsubscribe
       yield* service.reply({ id: formID, answer: { name: "Ava" } })
       expect(yield* service.state(formID)).toEqual({ status: "answered", answer: { name: "Ava" } })
+    }),
+  )
+  it.effect("cancels a deleted session's pending forms", () =>
+    Effect.gen(function* () {
+      const service = yield* Form.Service
+      const bus = yield* Bus.Service
+      const cancelled = yield* Deferred.make<string>()
+      const unsubscribe = yield* bus.listen((event) =>
+        event.type === Form.Event.Cancelled.type
+          ? Deferred.succeed(cancelled, (event.data as { readonly id: string }).id).pipe(Effect.asVoid)
+          : Effect.void,
+      )
+      yield* Effect.addFinalizer(() => unsubscribe)
+      const other = Form.ID.create("frm_other")
+      yield* service.create(input)
+      yield* service.create({ ...input, id: other, sessionID: SessionSchema.ID.make("ses_other") })
+
+      yield* bus.publish(SessionEvent.Deleted, { sessionID: input.sessionID })
+
+      expect(yield* Deferred.await(cancelled)).toBe(formID)
+      expect(yield* service.state(formID)).toEqual({ status: "cancelled" })
+      expect((yield* service.list()).map((form) => form.id)).toEqual([other])
     }),
   )
 })
