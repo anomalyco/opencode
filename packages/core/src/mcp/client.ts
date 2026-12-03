@@ -989,6 +989,48 @@ export const connect = Effect.fnUntraced(function* (options: ConnectOptions) {
         changed.resources = callback
       },
     }
+    // On a modern connection list changes arrive on the `subscriptions/listen` stream the SDK opened during connect,
+    // which it never reopens. Held for the connection's life like the event list listen below: a listen the server
+    // ends or drops, or that failed to open, is reopened after the same backoff, then each list is relisted to catch
+    // changes missed while it was closed. A refusal is not retried.
+    const kinds = (["tools", "prompts", "resources"] as const).filter(
+      (kind) => client.getServerCapabilities()?.[kind]?.listChanged,
+    )
+    if (connection.modern && kinds.length > 0) {
+      const opened = { subscription: client.autoOpenedSubscription }
+      yield* Effect.acquireRelease(
+        Effect.suspend(() => {
+          const subscription = opened.subscription
+          opened.subscription = undefined
+          if (subscription) return Effect.succeed(subscription)
+          return Effect.tryPromise({
+            try: (signal) =>
+              client.listen(Object.fromEntries(kinds.map((kind) => [`${kind}ListChanged`, true])), {
+                timeout: catalog.timeout,
+                signal,
+              }),
+            catch: (error) => error,
+          }).pipe(Effect.tap(() => Effect.sync(() => kinds.forEach((kind) => changed[kind]()))))
+        }),
+        (subscription) => Effect.sync(() => void subscription.close().catch(() => {})),
+        { interruptible: true },
+      ).pipe(
+        Effect.flatMap((subscription) => Effect.promise(() => subscription.closed)),
+        Effect.scoped,
+        Effect.andThen(Effect.fail(new Error("the server closed the listen stream"))),
+        Effect.tapError((error) =>
+          Effect.logWarning("MCP list change listener stopped", { server, error: describe(error) }),
+        ),
+        Effect.retry(
+          reopen.pipe(
+            Schedule.setInputType<unknown>(),
+            Schedule.while(({ input }) => !(input instanceof ProtocolError)),
+          ),
+        ),
+        Effect.ignore,
+        Effect.forkScoped,
+      )
+    }
     // A server whose event types change at runtime says so on a `subscriptions/listen` stream; relisting keeps each
     // type's mirrored headers current. Open streams keep running.
     const settings = client.getServerCapabilities()?.extensions?.[EVENTS]
