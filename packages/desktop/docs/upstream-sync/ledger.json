@@ -1,26 +1,26 @@
 {
-  "generated_at": "2026-12-03",
+  "generated_at": "2026-12-04",
   "upstream_repo": "anomalyco/opencode",
   "upstream_reference_base": "f6e0c2d0833ffe772035f221fed923e1cd5fb408",
-  "upstream_head": "d540cd6159912f39275801bcf3750e4864934832",
+  "upstream_head": "37c71eb0f660491e4a7def1d8d780e9340b03b5c",
   "upstream_pre_window_base": "3751be8138ebcf33343eb3f3d011b32fc814103c",
   "rune_desktop_repo": "anomalyco/opencode-rune",
-  "rune_desktop_head": "a98b3c5c94",
-  "post_1114_commit_count": 1161,
-  "post_1114_in_ledger": 414,
-  "post_1114_skipped": 747,
+  "rune_desktop_head": "e6fe809efa",
+  "post_1114_commit_count": 1166,
+  "post_1114_in_ledger": 417,
+  "post_1114_skipped": 749,
   "post_1114_skipped_breakdown": {
     "test-only": 50,
     "ci-bench-deps": 40,
     "docs-site-data": 124,
     "tui-only": 41,
-    "cli-acp-only": 38,
+    "cli-acp-only": 40,
     "server-core-ai-codemode-internal": 454
   },
   "pre_1114_carryover_rows": 15,
-  "total_ledger_rows": 435,
+  "total_ledger_rows": 438,
   "status_counts": {
-    "have it": 321,
+    "have it": 324,
     "not applicable": 112,
     "differs on purpose": 1,
     "partly": 1,
@@ -11253,6 +11253,98 @@
         "features/settings/src/pages/general.rs"
       ],
       "status_evidence": "PR #2287 (dev a98b3c5c94) moves settings-shared-side-panel below settings-follow-up-behavior in features/settings/src/pages/general.rs.",
+      "depends_on": "none",
+      "risks": "none",
+      "workstream": "UPSTREAM"
+    },
+    {
+      "id": "UP-415",
+      "window": "post-1120",
+      "pr": 67795,
+      "sha": "f2975e462c",
+      "title": "feat(app): New navigation settings, archive, row layout and Home search",
+      "merged": "2026-12-03",
+      "packages": [
+        "app"
+      ],
+      "main_files": [
+        "packages/app/src/shell/navigation/model.ts",
+        "packages/app/src/shell/navigation/row-layout.ts",
+        "packages/app/src/shell/navigation/layout-editor.tsx",
+        "packages/app/src/shell/navigation/settings-page.tsx",
+        "packages/app/src/shell/navigation/migrate.ts",
+        "packages/app/src/shell/navigation/archive.ts",
+        "packages/app/src/shell/navigation/hide.ts",
+        "packages/app/src/shell/state/session-preferences.ts",
+        "packages/app/src/home/route.tsx"
+      ],
+      "summary": "Adds full New navigation Sessions settings, Row layout model and editor modal, first-enable migration from tab groups and pins, unified ShowCount with manual groups first, Home inline search integration, auto-archive sweep, and Hide until reply with automatic resurfacing on reply.",
+      "size": "XL",
+      "status": "have it",
+      "rune_files": [
+        "features/settings/src/row_layout.rs",
+        "features/settings/src/new_navigation.rs",
+        "features/settings/src/pages/sidebar_nav.rs",
+        "features/session-menu/src/preferences.rs",
+        "apps/desktop/src/shell/navigation/{layout_editor,migrate,archive,hide,list,view_model,mod}.rs",
+        "apps/desktop/src/shell/view/home.rs",
+        "crates/opencode-i18n/locales/official/en.json"
+      ],
+      "status_evidence": "PR #2290 (dev 94f80701a4, Part 1) lands settings UI/search, RowLayout model/editor, first-enable migration, Home search, and i18n keys. PR #2295 (dev faa40fa779, Part 2) lands hiddenUntilReply persistence, hide.rs auto-resurface, archive.rs 15-minute auto-archive and selection advance, and custom RowLayout rendering.",
+      "depends_on": "none",
+      "risks": "none",
+      "workstream": "UPSTREAM"
+    },
+    {
+      "id": "UP-416",
+      "window": "post-1120",
+      "pr": 67972,
+      "sha": "7765fbe494",
+      "title": "fix(app): remove gap between session search bar buttons",
+      "merged": "2026-12-03",
+      "packages": [
+        "app"
+      ],
+      "main_files": [
+        "packages/app/src/session/timeline/search-bar.tsx"
+      ],
+      "summary": "Wraps the previous, next, and close buttons in the session timeline search bar in a zero-gap flex group so the outer 8 px bar gap does not separate them.",
+      "size": "XS",
+      "status": "have it",
+      "rune_files": [
+        "features/find/src/view.rs"
+      ],
+      "status_evidence": "PR #2294 (dev b92086bba5) wraps steps and close_btn in row().key(\"find-actions\").center_y() in features/find/src/view.rs.",
+      "depends_on": "none",
+      "risks": "none",
+      "workstream": "UPSTREAM"
+    },
+    {
+      "id": "UP-417",
+      "window": "post-1120",
+      "pr": 67967,
+      "sha": "37c71eb0f6",
+      "title": "feat(ui): add Console icons to the catalog",
+      "merged": "2026-12-03",
+      "packages": [
+        "ui",
+        "app",
+        "session-ui",
+        "plugin"
+      ],
+      "main_files": [
+        "packages/ui/src/icons/catalog.ts",
+        "packages/plugin/src/gui/icon-name.ts",
+        "packages/app/src/settings/servers/unavailable.tsx",
+        "packages/session-ui/src/components/session-review.tsx"
+      ],
+      "summary": "Adds Console icons to the UI icon catalog and switches the review comment menu trigger from dot-grid to outline-dots and server-unavailable retry from refresh alias to outline-rotate-clockwise.",
+      "size": "XS",
+      "status": "have it",
+      "rune_files": [
+        "features/annotations/src/line_comments/view.rs"
+      ],
+      "status_evidence": "PR #2296 (dev e6fe809efa) replaces retired DOT_GRID on the review comment menu trigger with rune_theme_opencode::icons::OUTLINE_DOTS (features/settings/src/pages/servers/unavailable.rs already uses equivalent ic::REFRESH).",
       "depends_on": "none",
       "risks": "none",
       "workstream": "UPSTREAM"
