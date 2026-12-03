@@ -8072,6 +8072,36 @@ describe("SessionRunnerLLM", () => {
     yield* Fiber.interrupt(running)
   })
 
+  scenario("includes the text streamed so far when the session is read mid-stream", function* (s) {
+    const paused = yield* Deferred.make<void>()
+    yield* s.admit("Check before running a command")
+    yield* s.llm.push(
+      Stream.concat(
+        Stream.fromIterable([
+          StreamEvent.textStart({ id: "text" }),
+          StreamEvent.textDelta({ id: "text", text: "Hel" }),
+        ]),
+        Stream.fromEffect(Deferred.succeed(paused, undefined)).pipe(Stream.flatMap(() => Stream.never)),
+      ),
+    )
+    const running = yield* s.resume.pipe(Effect.forkScoped)
+    yield* Deferred.await(paused)
+
+    // Deltas are broadcast in batches; before the batch, a read matches what clients received.
+    expect((yield* s.messages).findLast((message) => message.type === "assistant")).toMatchObject({
+      type: "assistant",
+      content: [{ type: "text", text: "" }],
+    })
+    yield* TestClock.adjust("100 millis")
+
+    // A client that opens the session now reads the text streamed so far before the part ends.
+    expect((yield* s.messages).findLast((message) => message.type === "assistant")).toMatchObject({
+      type: "assistant",
+      content: [{ type: "text", text: "Hel" }],
+    })
+    yield* Fiber.interrupt(running)
+  })
+
   for (const kind of fragmentKinds) {
     scenario(
       kind === "tool input"
