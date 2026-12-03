@@ -30,7 +30,6 @@ export const ROW_ACTIONS = ["archive", "pin", "markRead", "hideUntilReply"] as c
 export type RowAction = (typeof ROW_ACTIONS)[number]
 
 /** Two actions still leave room for a title in a 280px sidebar. */
-export const MAX_ROW_ACTIONS = 2
 
 export const AUTO_ARCHIVES = ["never", "7", "30"] as const
 
@@ -91,7 +90,7 @@ export type NavigationSettings = {
   /** The Custom layout; absent until the layout editor saves one. */
   rowLayout?: RowLayout
   show: ShowCount
-  /** At most `MAX_ROW_ACTIONS`, in `ROW_ACTIONS` order. The settings accessor normalizes stored values. */
+  /** In `ROW_ACTIONS` order. The settings accessor normalizes stored values. */
   rowActions: RowAction[]
   /** On: children nest under their parent. Off: children are hidden and the root carries their requests. */
   subagents: boolean

@@ -65,14 +65,14 @@
 
 /*
  * Inline row actions take the status mark's place while the pointer or focus is on the row. Behind them the row's own
- * fill fades in, so the title fades out under the buttons instead of being cut. The fade widens with a second button.
+ * fill fades in, so the title fades out under the buttons instead of being cut. The fade widens with more buttons.
  */
 [data-slot="navigation-row"] {
   --navigation-row-fill: transparent;
   --navigation-row-fade: 16px;
 }
 
-[data-slot="navigation-row"]:has(> [data-slot="navigation-row-actions"][data-count="2"]) {
+[data-slot="navigation-row"]:has(> [data-slot="navigation-row-actions"]:not([data-count="1"])) {
   --navigation-row-fade: 24px;
 }
 

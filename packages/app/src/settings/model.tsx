@@ -13,7 +13,6 @@ import {
   DEFAULT_NAVIGATION,
   GROUP_BYS,
   ITEM_FORMS,
-  MAX_ROW_ACTIONS,
   NAVIGATION_MODES,
   ROW_ACTIONS,
   ROW_DETAILS,
@@ -404,7 +403,7 @@ export function newNavigationAvailable(channel: ImportMetaEnv["VITE_OPENCODE_CHA
   return channel === "local" || channel === "dev" || dev
 }
 
-/** Stored New navigation settings over their defaults, with at most two row actions in their fixed order. */
+/** Stored New navigation settings over their defaults, with row actions in their fixed order. */
 export function resolveNavigation(stored: Settings["navigation"]): NavigationSettings {
   const rowActions = stored?.rowActions ?? DEFAULT_NAVIGATION.rowActions
 
@@ -417,7 +416,7 @@ export function resolveNavigation(stored: Settings["navigation"]): NavigationSet
     rowDetails: stored?.rowDetails ?? DEFAULT_NAVIGATION.rowDetails,
     rowLayout: stored?.rowLayout && normalizeLayout(stored.rowLayout),
     show: stored?.show ?? DEFAULT_NAVIGATION.show,
-    rowActions: ROW_ACTIONS.filter((action) => rowActions.includes(action)).slice(0, MAX_ROW_ACTIONS),
+    rowActions: ROW_ACTIONS.filter((action) => rowActions.includes(action)),
     subagents: stored?.subagents ?? DEFAULT_NAVIGATION.subagents,
     archived: stored?.archived ?? DEFAULT_NAVIGATION.archived,
     runningAtBottom: stored?.runningAtBottom ?? DEFAULT_NAVIGATION.runningAtBottom,

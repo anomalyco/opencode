@@ -2,15 +2,13 @@ import { For, Show } from "solid-js"
 import { Icon } from "@opencode/ui/icon"
 import { IconButton } from "@opencode/ui/icon-button"
 import { useLanguage } from "@/runtime/i18n/language"
-import { MAX_ROW_ACTIONS, ROW_ACTIONS, type NavigationKey, type RowAction, type SessionRow } from "./model"
+import { ROW_ACTIONS, type NavigationKey, type RowAction, type SessionRow } from "./model"
 
-/** At most `MAX_ROW_ACTIONS`, in `ROW_ACTIONS` order: turning one more on leaves `list` as it is. */
+/** Kept in `ROW_ACTIONS` order. */
 export function toggleRowAction(list: RowAction[], action: RowAction, on: boolean) {
   if (list.includes(action) === on) return list
 
   if (!on) return list.filter((item) => item !== action)
-
-  if (list.length >= MAX_ROW_ACTIONS) return list
 
   return ROW_ACTIONS.filter((item) => item === action || list.includes(item))
 }

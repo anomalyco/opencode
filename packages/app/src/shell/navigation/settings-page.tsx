@@ -20,7 +20,6 @@ import {
   AUTO_ARCHIVES,
   DEFAULT_ROW_LAYOUT,
   GROUP_BYS,
-  MAX_ROW_ACTIONS,
   NAVIGATION_MODES,
   ROW_ACTIONS,
   ROW_DETAILS,
@@ -260,15 +259,13 @@ function AdvancedSection() {
   )
 }
 
-/** Row actions as a multi-select: the settings select's trigger over checkboxes, in fixed order, at most two on. */
+/** Row actions as a multi-select: the settings select's trigger over checkboxes, in fixed order. */
 function RowActionsPicker() {
   const language = useLanguage()
 
   const settings = useSettings()
 
   const list = () => settings.navigation.get().rowActions
-
-  const full = () => list().length >= MAX_ROW_ACTIONS
 
   const value = () =>
     list().length === 0
@@ -304,19 +301,12 @@ function RowActionsPicker() {
                 data-action={`settings-navigation-row-action-${action}`}
                 closeOnSelect={false}
                 checked={list().includes(action)}
-                disabled={!list().includes(action) && full()}
                 onChange={(on) => settings.navigation.set({ rowActions: toggleRowAction(list(), action, on) })}
               >
                 {language.t(`navigation.rowAction.${action}`)}
               </Menu.CheckboxItem>
             )}
           </For>
-          <Show when={full()}>
-            <Menu.Separator />
-            <div class="px-3 py-1.5 text-[11px] leading-4 text-v2-text-text-faint">
-              {language.t("navigation.setting.rowActions.limit")}
-            </div>
-          </Show>
         </Menu.Content>
       </Menu.Portal>
     </Menu>

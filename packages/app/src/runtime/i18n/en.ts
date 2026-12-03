@@ -1110,7 +1110,6 @@ export const dict = {
   "navigation.setting.show.all": "All",
   "navigation.setting.rowActions.title": "Row actions",
   "navigation.setting.rowActions.description": "Choose which actions appear when you hover a session",
-  "navigation.setting.rowActions.limit": "Up to two",
   "navigation.setting.rowActions.none": "None",
   "navigation.setting.subagents.title": "Subagents",
   "navigation.setting.subagents.description": "Show subagent sessions under their parent",

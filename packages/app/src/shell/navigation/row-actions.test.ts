@@ -13,10 +13,13 @@ describe("toggleRowAction", () => {
     expect(toggleRowAction(["pin"], "pin", false)).toEqual([])
   })
 
-  test("a third one returns the list unchanged", () => {
-    const list: RowAction[] = ["archive", "pin"]
-
-    expect(toggleRowAction(list, "markRead", true)).toBe(list)
+  test("all four can be on", () => {
+    expect(toggleRowAction(["archive", "pin", "hideUntilReply"], "markRead", true)).toEqual([
+      "archive",
+      "pin",
+      "markRead",
+      "hideUntilReply",
+    ])
   })
 
   test("nothing to change returns the same array", () => {

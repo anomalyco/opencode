@@ -312,10 +312,12 @@ describe("New navigation settings", () => {
     })
   })
 
-  test("keeps at most two row actions in their fixed order", () => {
+  test("keeps row actions in their fixed order", () => {
     expect(resolveNavigation({ rowActions: ["hideUntilReply", "markRead", "pin", "archive"] }).rowActions).toEqual([
       "archive",
       "pin",
+      "markRead",
+      "hideUntilReply",
     ])
   })
 
