@@ -331,6 +331,36 @@ describe("SessionProjector", () => {
     }),
   )
 
+  it.effect("keeps a running execution's busy time when a revert commits during it", () =>
+    Effect.gen(function* () {
+      // Started at 30, after the newest terminal at 20, and not ended yet.
+      const db = yield* seedSession({ idle_outcome: "interrupted", time_idle: 20, time_busy: 30 })
+      const bus = yield* Bus.Service
+      const boundary = SessionMessage.ID.make("msg_second_turn")
+      yield* db
+        .insert(SessionMessageTable)
+        .values([
+          idleRow(SessionMessage.ID.make("msg_idle_succeeded"), 0, "succeeded", DateTime.makeUnsafe(10)),
+          assistantRow(boundary, 1000),
+          idleRow(SessionMessage.ID.make("msg_idle_interrupted"), 1001, "interrupted", DateTime.makeUnsafe(20)),
+        ])
+        .run()
+        .pipe(Effect.orDie)
+
+      yield* bus.publish(SessionEvent.RevertEvent.Staged, {
+        sessionID,
+        revert: { messageID: boundary, files: [] },
+      })
+      yield* bus.publish(SessionEvent.RevertEvent.Committed, { sessionID, to: boundary })
+
+      const after = yield* db.select().from(SessionTable).where(eq(SessionTable.id, sessionID)).get().pipe(Effect.orDie)
+      if (!after) return yield* Effect.die("Session row missing")
+      expect(fromRow(after).outcome).toBe("succeeded")
+      expect(fromRow(after).time.idle).toEqual(DateTime.makeUnsafe(10))
+      expect(fromRow(after).time.busy).toEqual(DateTime.makeUnsafe(30))
+    }),
+  )
+
   it.effect("orders projected messages and context by durable aggregate sequence", () =>
     Effect.gen(function* () {
       yield* seedSession()

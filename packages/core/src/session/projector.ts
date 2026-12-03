@@ -873,15 +873,22 @@ function latestTerminal(db: DatabaseService, sessionID: SessionSchema.ID) {
  * the newest one left instead of keeping the outcome it reverted away.
  */
 function terminalSummary(terminal: Terminal | undefined, advance: boolean) {
-  if (!terminal) return { idle_outcome: null, time_idle: null, time_busy: null }
+  // A start after the last terminal is an execution still running, which a revert commit can land during.
+  const running = sql`${SessionTable.time_busy} > coalesce(${SessionTable.time_idle}, -1)`
+  if (!terminal)
+    return {
+      idle_outcome: null,
+      time_idle: null,
+      time_busy: sql`case when ${running} then ${SessionTable.time_busy} else null end`,
+    }
   return {
     idle_outcome: terminal.outcome,
     // Unread uses a strict timestamp comparison, so a new terminal must advance even within one millisecond.
     time_idle: advance
       ? sql`max(${terminal.time}, coalesce(${SessionTable.time_idle} + 1, ${terminal.time}))`
       : terminal.time,
-    // A start after the newest terminal belonged to an execution whose messages no longer survive.
-    time_busy: sql`min(coalesce(${SessionTable.time_busy}, ${terminal.time}), ${terminal.time})`,
+    // Otherwise a start after the newest terminal belonged to an execution whose messages no longer survive.
+    time_busy: sql`case when ${running} then ${SessionTable.time_busy} else min(coalesce(${SessionTable.time_busy}, ${terminal.time}), ${terminal.time}) end`,
   }
 }
 
