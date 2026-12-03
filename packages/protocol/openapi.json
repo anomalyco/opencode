@@ -24622,6 +24622,9 @@
           "cacheFormat": {
             "$ref": "#/components/schemas/Model.CacheFormat"
           },
+          "requireSignature": {
+            "type": "boolean"
+          },
           "supportsThinkingBlockBinding": {
             "type": "boolean"
           },
@@ -25970,6 +25973,9 @@
           },
           "cacheFormat": {
             "$ref": "#/components/schemas/Model.CacheFormat"
+          },
+          "requireSignature": {
+            "type": "boolean"
           },
           "mediaInput": {
             "$ref": "#/components/schemas/Model.MediaInput"

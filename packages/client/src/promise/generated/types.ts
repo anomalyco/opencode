@@ -760,6 +760,7 @@ export type ModelCompatibility = {
   supportsPromptCacheKey?: boolean
   streamUsage?: boolean
   cacheFormat?: ModelCacheFormat
+  requireSignature?: boolean
   supportsThinkingBlockBinding?: boolean
   supportsEffortUpdates?: boolean
   supportsSystemUpdates?: boolean
@@ -775,6 +776,7 @@ export type ProviderCompatibility = {
   supportsPromptCacheKey?: boolean
   streamUsage?: boolean
   cacheFormat?: ModelCacheFormat
+  requireSignature?: boolean
   mediaInput?: ModelMediaInput
 }
 
