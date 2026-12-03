@@ -112,3 +112,23 @@ symlinks("watches a target that was missing at startup", async () => {
     await rm(dir, { recursive: true, force: true })
   }
 })
+
+symlinks("watches one directory when the config directory is reached through a symlinked folder", async () => {
+  const dir = await root()
+  try {
+    const real = path.join(dir, "dotfiles")
+    const alias = path.join(dir, "config")
+    await mkdir(real, { recursive: true })
+    await symlink(real, alias)
+    const file = path.join(alias, "cli.json")
+    await writeFile(path.join(real, "cli.json"), "{}")
+    expect(fileWatchDirs(file)).toEqual([alias])
+
+    // A dangling link to a sibling in the same physical directory is still one directory.
+    await rm(path.join(real, "cli.json"))
+    await symlink("other.json", path.join(real, "cli.json"))
+    expect(fileWatchDirs(file)).toEqual([alias])
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
