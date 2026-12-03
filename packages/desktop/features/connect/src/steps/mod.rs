@@ -360,6 +360,7 @@ fn build_no_models_layout(p: &Pal, pending: bool, open_again: Option<El>, refres
         .key("connect-no-models")
         .role("status")
         .px(8.0)
+        .pt(8.0)
         .gap(20.0)
         .child(
             col()
