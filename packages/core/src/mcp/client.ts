@@ -525,7 +525,8 @@ export const connect = Effect.fnUntraced(function* (options: ConnectOptions) {
     // Some servers answer a method they don't implement with a 404 that carries a JSON-RPC method-not-found error.
     const expired =
       (error.status === 404 && Option.isNone(decodeMethodNotFound(body))) ||
-      (error.status === 400 && body.includes("Bad Request: Server not initialized"))
+      (error.status === 400 &&
+        (body.includes("Bad Request: Server not initialized") || body.includes("No valid session ID provided")))
     if (!expired) return new Error(explain(error))
     if (!session.reported) {
       session.reported = true
