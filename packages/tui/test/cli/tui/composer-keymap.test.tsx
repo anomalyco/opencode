@@ -1,4 +1,5 @@
 /** @jsxImportSource @opentui/solid */
+import { TextAttributes } from "@opentui/core"
 import { testRender } from "@opentui/solid"
 import { afterAll, expect, test } from "bun:test"
 import { createSignal, onMount, Show } from "solid-js"
@@ -35,9 +36,9 @@ const shells = [shell("sh-a", "bun test"), shell("sh-b", "bun dev"), shell("sh-c
 async function renderComposer(
   defaultTab: "subagents" | "shell",
   keybinds: Partial<TuiKeybind.Keybinds>,
-  focusedTextarea = false,
-  open = () => true,
+  options: { focusedTextarea?: boolean; open?: () => boolean; shellEntries?: typeof shells } = {},
 ) {
+  const shellEntries = options.shellEntries ?? shells
   const events = createEventStream()
   const interrupted: string[] = []
   const removed: string[] = []
@@ -61,13 +62,13 @@ async function renderComposer(
       const requestDirectory = url.searchParams.get("location[directory]") ?? directory
       return json({
         location: { directory: requestDirectory, project: { id: "proj_test", directory: requestDirectory } },
-        data: shells,
+        data: shellEntries,
       })
     }
     const shellID = url.pathname.match(/^\/api\/shell\/([^/]+)$/)?.[1]
     if (shellID && request.method === "GET") {
       viewed.push(shellID)
-      return json({ location: { directory }, data: shells.find((shell) => shell.id === shellID) })
+      return json({ location: { directory }, data: shellEntries.find((shell) => shell.id === shellID) })
     }
     if (url.pathname.endsWith("/output")) {
       return json({ location: { directory }, data: { output: "", cursor: 0, size: 0, truncated: false } })
@@ -100,11 +101,16 @@ async function renderComposer(
     })
     return (
       <>
-        {focusedTextarea && <textarea focused={true} initialValue="draft" />}
+        {options.focusedTextarea && <textarea focused={true} initialValue="draft" />}
         {/* Mirrors the app, which keys the session route by sessionID and remounts it on navigation. */}
         <Show when={route.data.type === "session" ? route.data.sessionID : undefined} keyed>
           {(sessionID) => (
-            <Composer sessionID={sessionID} open={open()} defaultTab={defaultTab} onClose={() => closed++} />
+            <Composer
+              sessionID={sessionID}
+              open={options.open?.() ?? true}
+              defaultTab={defaultTab}
+              onClose={() => closed++}
+            />
           )}
         </Show>
       </>
@@ -219,7 +225,7 @@ test("the inactive subagent filter only changes with its toggle", async () => {
 
 test("a closed composer does not list subagents", async () => {
   const [open, setOpen] = createSignal(false)
-  const composer = await renderComposer("subagents", {}, false, open)
+  const composer = await renderComposer("subagents", {}, { open })
   try {
     expect(composer.listReads()).toBe(0)
 
@@ -257,6 +263,9 @@ test("disabled shell bindings have no component fallbacks", async () => {
     expect(composer.viewed).toEqual([])
 
     composer.app.mockInput.pressArrow("down")
+    composer.dispatch("composer.shell.kill")
+    expect(composer.removed).toEqual([])
+    composer.dispatch("composer.shell.down")
     composer.dispatch("composer.shell.kill")
     await wait(() => composer.removed.length === 1)
     expect(composer.removed).toEqual(["sh-a"])
@@ -299,12 +308,52 @@ test("shell list shows one line per command", async () => {
   }
 })
 
+test("the shell list highlights a lone command only after hover or navigation", async () => {
+  const [open, setOpen] = createSignal(true)
+  const composer = await renderComposer("shell", {}, { open, shellEntries: shells.slice(0, 1) })
+  const { app } = composer
+  const highlighted = () =>
+    app
+      .captureSpans()
+      .lines.flatMap((line) => line.spans)
+      .some((span) => span.text.includes("bun test") && (span.attributes & TextAttributes.BOLD) !== 0)
+
+  try {
+    const row = app
+      .captureCharFrame()
+      .split("\n")
+      .findIndex((line) => line.includes("bun test"))
+    expect(row).toBeGreaterThan(0)
+    expect(highlighted()).toBe(false)
+
+    await app.mockMouse.moveTo(5, row)
+    await app.renderOnce()
+    expect(highlighted()).toBe(true)
+    await app.mockMouse.moveTo(5, row - 1)
+    await app.renderOnce()
+    expect(highlighted()).toBe(false)
+
+    app.mockInput.pressArrow("down")
+    await app.renderOnce()
+    expect(highlighted()).toBe(true)
+    setOpen(false)
+    await app.renderOnce()
+    setOpen(true)
+    await app.renderOnce()
+    expect(app.captureCharFrame()).toContain("bun test")
+    expect(highlighted()).toBe(false)
+  } finally {
+    app.renderer.destroy()
+  }
+})
+
 test("configured composer bindings work with a focused textarea", async () => {
-  const composer = await renderComposer("subagents", { "composer.shell.kill": "ctrl+u" }, true)
+  const composer = await renderComposer("subagents", { "composer.shell.kill": "ctrl+u" }, { focusedTextarea: true })
   try {
     composer.app.mockInput.pressArrow("right")
     await composer.app.renderOnce()
     expect(composer.app.captureCharFrame()).toContain("bun test")
+    composer.app.mockInput.pressArrow("down")
     composer.app.mockInput.pressKey("u", { ctrl: true })
     await wait(() => composer.removed.length === 1)
     expect(composer.removed).toEqual(["sh-a"])
@@ -325,8 +374,9 @@ test("ctrl+c closes the active composer", async () => {
 })
 
 test("shell output respects a configured binding with a focused textarea", async () => {
-  const composer = await renderComposer("shell", { "composer.shell.select": "ctrl+o" }, true)
+  const composer = await renderComposer("shell", { "composer.shell.select": "ctrl+o" }, { focusedTextarea: true })
   try {
+    composer.app.mockInput.pressArrow("down")
     composer.app.mockInput.pressEnter()
     await composer.app.renderOnce()
     expect(composer.viewed).toEqual([])

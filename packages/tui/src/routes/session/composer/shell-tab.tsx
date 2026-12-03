@@ -1,5 +1,4 @@
-import { createMemo, For, Show, createEffect, onMount, onCleanup } from "solid-js"
-import { createStore } from "solid-js/store"
+import { createMemo, createSignal, For, Show, createEffect, onMount, onCleanup } from "solid-js"
 import { TextAttributes, ScrollBoxRenderable } from "@opentui/core"
 import { useData } from "../../../context/data"
 import { useClient } from "../../../context/client"
@@ -21,23 +20,34 @@ export function ShellTab(props: { sessionID: string }) {
     data.shell.listBySession(props.sessionID).filter((shell) => shell.status === "running"),
   )
 
-  const [store, setStore] = createStore({ selected: 0 })
+  const [selected, setSelected] = createSignal(-1)
+  const [hovered, setHovered] = createSignal<string>()
   let scroll: ScrollBoxRenderable | undefined
 
-  const selectedEntry = createMemo(() => entries()[store.selected])
+  const activeIndex = createMemo(() => {
+    const id = hovered()
+    const index = id === undefined ? -1 : entries().findIndex((entry) => entry.id === id)
+    return index === -1 ? selected() : index
+  })
+  const selectedEntry = createMemo(() => entries()[activeIndex()])
 
-  const open = () => {
-    const entry = selectedEntry()
+  const open = (entry = selectedEntry()) => {
     if (entry) dialog.replace(() => <DialogShellOutput shell={entry} location={entry.location} />)
   }
 
   createEffect(() => {
-    if (store.selected >= entries().length) setStore("selected", Math.max(0, entries().length - 1))
+    if (!composer.active("shell")) {
+      setSelected(-1)
+      setHovered(undefined)
+      return
+    }
+    if (selected() >= entries().length) setSelected(entries().length - 1)
   })
 
   createEffect(() => {
+    const index = selected()
     if (!scroll) return
-    const target = scroll.getChildren()[store.selected]
+    const target = scroll.getChildren()[index]
     if (!target) return
     const y = target.y - scroll.y
     if (y >= scroll.height || y < 0) {
@@ -71,11 +81,13 @@ export function ShellTab(props: { sessionID: string }) {
         title: "Previous shell",
         group: "Composer",
         run() {
-          if (store.selected === 0) {
+          const index = activeIndex()
+          if (index === 0 || !entries().length) {
             composer.close()
             return
           }
-          setStore("selected", (prev) => prev - 1)
+          setHovered(undefined)
+          setSelected(Math.max(0, index - 1))
         },
       },
       {
@@ -85,14 +97,16 @@ export function ShellTab(props: { sessionID: string }) {
         run() {
           const list = entries()
           if (list.length === 0) return
-          setStore("selected", (prev) => (prev + 1) % list.length)
+          const index = activeIndex()
+          setHovered(undefined)
+          setSelected((index + 1) % list.length)
         },
       },
       {
         id: "composer.shell.select",
         title: "View shell output",
         group: "Composer",
-        run: open,
+        run: () => open(),
       },
       {
         id: "composer.shell.kill",
@@ -116,7 +130,7 @@ export function ShellTab(props: { sessionID: string }) {
         <Show when={entries().length > 0} fallback={<text fg={theme.text.muted}> No shell commands</text>}>
           <For each={entries()}>
             {(shell, index) => {
-              const active = createMemo(() => index() === store.selected)
+              const active = createMemo(() => index() === activeIndex())
               return (
                 <box
                   flexDirection="row"
@@ -125,11 +139,9 @@ export function ShellTab(props: { sessionID: string }) {
                   backgroundColor={
                     active() ? theme.background.action.primary.focused : theme.background.action.primary.base
                   }
-                  onMouseMove={() => setStore("selected", index())}
-                  onMouseUp={() => {
-                    setStore("selected", index())
-                    open()
-                  }}
+                  onMouseMove={() => setHovered(shell.id)}
+                  onMouseOut={() => setHovered((id) => (id === shell.id ? undefined : id))}
+                  onMouseUp={() => open(shell)}
                 >
                   <text
                     fg={active() ? theme.text.action.primary.focused : theme.text.action.primary.base}
