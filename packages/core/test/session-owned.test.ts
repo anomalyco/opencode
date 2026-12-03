@@ -121,6 +121,22 @@ const setup = Effect.fnUntraced(function* (options?: {
           .pipe(Effect.orDie)
         wakes.push({ sessionID: id, pending: pending.map((item) => item.id), enqueued: events.length })
       }),
+    poke: (id) =>
+      Effect.gen(function* () {
+        const pending = yield* SessionInbox.list(database.db, id)
+        const events = yield* database.db
+          .select({ id: EventTable.id })
+          .from(EventTable)
+          .where(
+            and(
+              eq(EventTable.aggregate_id, id),
+              eq(EventTable.type, Bus.versionedType(SessionEvent.InboxEnqueued.type, 1)),
+            ),
+          )
+          .all()
+          .pipe(Effect.orDie)
+        wakes.push({ sessionID: id, pending: pending.map((item) => item.id), enqueued: events.length })
+      }),
   })
   const services = Layer.mergeAll(
     Layer.succeed(PluginHooks.Service, hooks),
@@ -640,6 +656,8 @@ describe("Session-owned handles", () => {
               yield* coordinator.run(id)
             }),
           wake: coordinator.wake,
+          // The in-memory doorbell never hears SQLite rings, so a poke rings it.
+          poke: (sessionID) => coordinator.wake(sessionID),
           awaitIdle: coordinator.awaitIdle,
           interrupt: (id, options) =>
             Effect.sync(() => void interrupts.push({ sessionID: id, options })).pipe(

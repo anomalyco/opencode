@@ -1,8 +1,8 @@
 {
   "version": "7",
   "dialect": "sqlite",
-  "id": "5a81eade-f8b4-4702-8730-c0b0dc7196c7",
-  "prevIds": ["d5c53a68-3b66-446e-a262-948aaaca20c5"],
+  "id": "ae215ada-e035-4ba5-a002-066952562c46",
+  "prevIds": ["5a81eade-f8b4-4702-8730-c0b0dc7196c7"],
   "ddl": [
     {
       "name": "account_state",
@@ -1552,16 +1552,6 @@
       "type": "integer",
       "notNull": true,
       "autoincrement": false,
-      "default": "false",
-      "generated": null,
-      "name": "wake_on_restart",
-      "entityType": "columns",
-      "table": "session_inbox"
-    },
-    {
-      "type": "integer",
-      "notNull": true,
-      "autoincrement": false,
       "default": null,
       "generated": null,
       "name": "enqueued_seq",
@@ -2095,6 +2085,16 @@
       "default": "0",
       "generated": null,
       "name": "resume_attempts",
+      "entityType": "columns",
+      "table": "session_v2"
+    },
+    {
+      "type": "text",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "name": "doorbell",
       "entityType": "columns",
       "table": "session_v2"
     },
@@ -2979,6 +2979,20 @@
       "where": "\"session_v2\".\"time_suspended\" is not null",
       "origin": "manual",
       "name": "session_v2_time_suspended_idx",
+      "entityType": "indexes",
+      "table": "session_v2"
+    },
+    {
+      "columns": [
+        {
+          "value": "id",
+          "isExpression": false
+        }
+      ],
+      "isUnique": false,
+      "where": "\"session_v2\".\"doorbell\" IS NOT NULL",
+      "origin": "manual",
+      "name": "session_v2_doorbell_idx",
       "entityType": "indexes",
       "table": "session_v2"
     },

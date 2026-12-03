@@ -1,6 +1,6 @@
 import { describe, expect } from "bun:test"
 import path from "path"
-import { sql } from "drizzle-orm"
+import { eq, sql } from "drizzle-orm"
 import { AI, LanguageModel } from "@opencode/ai/effect"
 import { OpenAIChat } from "@opencode/ai/internal/protocols"
 import { TestLLM } from "@opencode/ai/testing"
@@ -320,6 +320,17 @@ const claims = (app: { readonly database: Database.Interface }) =>
     .pipe(
       Effect.orDie,
       Effect.map((rows) => Object.fromEntries(rows.map((row) => [row.id, row.claimed !== null]))),
+    )
+
+const doorbellOf = (app: { readonly database: Database.Interface }, sessionID: Session.ID) =>
+  app.database.db
+    .select({ doorbell: SessionTable.doorbell })
+    .from(SessionTable)
+    .where(eq(SessionTable.id, sessionID))
+    .get()
+    .pipe(
+      Effect.orDie,
+      Effect.map((row) => row?.doorbell ?? null),
     )
 
 const waitForReports = Effect.fnUntraced(function* (
@@ -675,6 +686,8 @@ describe("subagent idle reports end to end", () => {
         expect(pending).toMatchObject([{ type: "synthetic", payload: { metadata: { childID: child } } }])
         expect(yield* next.jobs.pendingBackground).toEqual([])
         expect(yield* next.store.listSuspended()).toEqual([])
+        // The admission rang the parent's doorbell in its own transaction, before the acknowledgement.
+        expect(yield* doorbellOf(next, h.parent.id)).toBe("steer")
         const parked = yield* next.sessions.create({ location: h.location })
         yield* next.sessions.synthetic({
           sessionID: parked.id,

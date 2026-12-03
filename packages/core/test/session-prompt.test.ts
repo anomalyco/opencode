@@ -24,6 +24,7 @@ import { SessionMessage } from "@opencode/core/session/message"
 import { SessionProjector } from "@opencode/core/session/projector"
 import { SessionExecution } from "@opencode/core/session/execution"
 import { SessionInbox } from "@opencode/core/session/inbox"
+import { SessionDoorbell } from "@opencode/core/session/doorbell"
 import {
   BlobRefTable,
   BlobTable,
@@ -72,6 +73,10 @@ const execution = Layer.succeed(
         return activeSessions.delete(sessionID)
       }),
     wake: (sessionID) =>
+      Effect.sync(() => {
+        wakeCalls.push(sessionID)
+      }),
+    poke: (sessionID) =>
       Effect.sync(() => {
         wakeCalls.push(sessionID)
       }),
@@ -1012,16 +1017,19 @@ describe("Session.prompt", () => {
     Effect.gen(function* () {
       yield* setup
       const session = yield* Session.Service
+      const { db } = yield* Database.Service
       const input = {
         sessionID,
         id: messageID,
         text: "Recover committed prompt",
-        resume: false,
+        resume: true,
       }
+      // The first admission rang the doorbell, but its poke was lost before execution saw it.
       const first = yield* session.prompt(input)
+      expect(yield* SessionDoorbell.peek(db, sessionID)).toBe("input")
       wakeCalls.length = 0
 
-      const retried = yield* session.prompt({ ...input, resume: true })
+      const retried = yield* session.prompt(input)
 
       expect(retried).toEqual(first)
       expect(wakeCalls).toEqual([sessionID])

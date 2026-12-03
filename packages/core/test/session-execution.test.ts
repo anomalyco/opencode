@@ -21,6 +21,8 @@ import { SessionExecution } from "@opencode/core/session/execution"
 import { SessionRestart } from "@opencode/core/session/execution/restart"
 import { SessionEvent } from "@opencode/core/session/event"
 import { SessionInbox } from "@opencode/core/session/inbox"
+import { SessionDoorbell } from "@opencode/core/session/doorbell"
+import { CodeModeAgents } from "@opencode/core/codemode/agents"
 import { SessionMessage } from "@opencode/core/session/message"
 import { SessionRunner } from "@opencode/core/session/runner/index"
 import { SessionInboxTable, SessionTable } from "@opencode/core/session/sql"
@@ -2187,6 +2189,514 @@ describe("SessionRestart background recovery", () => {
   )
 })
 
+describe("SessionDoorbell", () => {
+  for (const settled of [false, true]) {
+    it.effect(
+      `a stop right after a report's acknowledgement keeps a ${settled ? "settled" : "stopping"} parent stopped`,
+      () =>
+        Effect.gen(function* () {
+          const database = yield* Database.Service
+          const base = yield* Job.Service
+          const parent = Session.ID.make(`ses_ack_stop_parent_${settled}`)
+          const child = Session.ID.make(`ses_ack_stop_child_${settled}`)
+          yield* seedSessions(database, [parent])
+          yield* seedSessions(database, [child], { parent_id: parent })
+          const holder: { execution?: SessionExecution.Interface } = {}
+          const stopped = yield* Deferred.make<void>()
+          // The user stops the parent between the report's acknowledgement and the parent's poke.
+          const jobs: Job.Interface = {
+            ...base,
+            completeBackground: (notificationID) =>
+              base.completeBackground(notificationID).pipe(
+                Effect.andThen(
+                  Effect.suspend(() => {
+                    const execution = holder.execution!
+                    return execution
+                      .interrupt(parent)
+                      .pipe(
+                        Effect.andThen(settled ? execution.awaitIdle(parent) : Effect.void),
+                        Effect.andThen(Deferred.succeed(stopped, undefined)),
+                      )
+                  }),
+                ),
+              ),
+          }
+          const started = yield* Deferred.make<void>()
+          const drained: Session.ID[] = []
+          const context = yield* buildExecution(
+            yield* Scope.fork(yield* Effect.scope),
+            ({ sessionID }) =>
+              Effect.sync(() => void drained.push(sessionID)).pipe(
+                Effect.andThen(
+                  sessionID === parent
+                    ? Deferred.succeed(started, undefined).pipe(Effect.andThen(Effect.never))
+                    : Effect.void,
+                ),
+              ),
+            undefined,
+            jobs,
+          )
+          const execution = Context.get(context, SessionExecution.Service)
+          holder.execution = execution
+          yield* execution.wake(parent)
+          yield* Deferred.await(started)
+          yield* jobs.start({
+            id: child,
+            type: "subagent",
+            recovery: {
+              kind: "subagent",
+              parentSessionID: parent,
+              childSessionID: child,
+              agent: "general",
+              description: "Inspect",
+            },
+            background: true,
+            run: execution.resume(child).pipe(Effect.as("")),
+          })
+          yield* Deferred.await(stopped)
+          yield* execution.awaitIdle(child)
+          yield* execution.awaitIdle(parent)
+
+          expect(drained.filter((id) => id === parent)).toHaveLength(1)
+          expect(yield* SessionInbox.list(database.db, parent)).toHaveLength(1)
+          expect(yield* doorbell(database, parent)).toBeNull()
+          yield* Context.get(context, SessionRestart.Service).resumeSuspendedSessions
+          yield* execution.awaitIdle(parent)
+          expect(drained.filter((id) => id === parent)).toHaveLength(1)
+        }),
+    )
+  }
+
+  it.effect("an interrupt with resume leaves the steer ringing for a crash before the successor claims", () =>
+    Effect.gen(function* () {
+      const database = yield* Database.Service
+      const base = yield* Job.Service
+      const inbox = yield* SessionInbox.Service
+      const sessionID = Session.ID.make("ses_resume_crash")
+      yield* seedSessions(database, [sessionID])
+      const images: Array<{ doorbell: SessionInbox.Promotable | null; ringing: boolean }> = []
+      const armed = { value: false }
+      // The successor's started hook reads the generation before it claims: the crash point.
+      const jobs: Job.Interface = {
+        ...base,
+        currentGeneration: (id) =>
+          Effect.gen(function* () {
+            if (id === sessionID && armed.value && images.length === 0)
+              images.push({
+                doorbell: yield* doorbell(database, sessionID),
+                ringing: (yield* SessionDoorbell.listRinging(database.db)).includes(sessionID),
+              })
+            return yield* base.currentGeneration(id)
+          }),
+      }
+      const started = yield* Deferred.make<void>()
+      const drains: Array<SessionInbox.Promotable | undefined> = []
+      const context = yield* buildExecution(
+        yield* Scope.fork(yield* Effect.scope),
+        (input) =>
+          Effect.suspend(() => {
+            drains.push(input.promotable)
+            if (drains.length > 1) return Effect.void
+            return Deferred.succeed(started, undefined).pipe(Effect.andThen(Effect.never))
+          }),
+        undefined,
+        jobs,
+      )
+      const execution = Context.get(context, SessionExecution.Service)
+      yield* execution.wake(sessionID)
+      yield* Deferred.await(started)
+      yield* inbox.admit({
+        id: SessionMessage.ID.create(),
+        sessionID,
+        item: { type: "synthetic", delivery: "steer", payload: SessionInbox.SyntheticPayload.make({ text: "report" }) },
+        wake: "steer",
+      })
+      armed.value = true
+      expect(yield* execution.interrupt(sessionID, { resume: true })).toBe(true)
+      yield* execution.awaitIdle(sessionID)
+
+      // A crash at that point restarts into Phase 4, which pokes every unclaimed ringing Session.
+      expect(images).toEqual([{ doorbell: "steer", ringing: true }])
+      expect(drains).toEqual(["input", "steer"])
+      expect(yield* doorbell(database, sessionID)).toBeNull()
+    }),
+  )
+
+  it.effect("a cancelled subagent persisted before a crash stays idle even when its doorbell rang", () =>
+    Effect.gen(function* () {
+      const database = yield* Database.Service
+      const jobs = yield* Job.Service
+      const parent = Session.ID.make("ses_cancel_ring_parent")
+      const child = Session.ID.make("ses_cancel_ring_child")
+      yield* seedSessions(database, [parent])
+      yield* seedSessions(database, [child], { parent_id: parent, time_suspended: Date.now(), doorbell: "steer" })
+      yield* seedInbox(database, child, ["steer"])
+      yield* jobs.start({
+        id: child,
+        type: "subagent",
+        recovery: {
+          kind: "subagent",
+          childSessionID: child,
+          parentSessionID: parent,
+          agent: "general",
+          description: "Inspect",
+        },
+        background: true,
+        run: Effect.never,
+      })
+      yield* jobs.cancel(child)
+      const scope = yield* Scope.fork(yield* Effect.scope)
+      const restarted = yield* Job.make.pipe(Scope.provide(scope))
+      const drained: Session.ID[] = []
+      const context = yield* buildExecution(
+        scope,
+        ({ sessionID }) => Effect.sync(() => void drained.push(sessionID)),
+        undefined,
+        restarted,
+      )
+      yield* Context.get(context, SessionRestart.Service).resumeSuspendedSessions
+      yield* Context.get(context, SessionExecution.Service).awaitIdle(parent)
+      yield* Context.get(context, SessionExecution.Service).awaitIdle(child)
+      expect(drained).toEqual([parent])
+      expect(yield* doorbell(database, child)).toBeNull()
+      expect((yield* claims(database))[child]).toBe(false)
+    }),
+  )
+
+  it.effect("a coalesced drain that fails does not leave a wake for the next boot", () =>
+    Effect.gen(function* () {
+      const database = yield* Database.Service
+      const inbox = yield* SessionInbox.Service
+      const sessionID = Session.ID.make("ses_failed_coalesced")
+      yield* seedSessions(database, [sessionID])
+      const started = yield* Deferred.make<void>()
+      const gate = yield* Deferred.make<void>()
+      let drains = 0
+      const context = yield* buildExecution(yield* Scope.fork(yield* Effect.scope), () =>
+        Effect.suspend(() => {
+          drains++
+          if (drains > 1)
+            return Effect.fail(
+              new AIError({ reason: new TransportError({ message: "down", transport: "http", operation: "request" }) }),
+            )
+          return Deferred.succeed(started, undefined).pipe(Effect.andThen(Deferred.await(gate)))
+        }),
+      )
+      const execution = Context.get(context, SessionExecution.Service)
+      yield* execution.wake(sessionID)
+      yield* Deferred.await(started)
+      yield* inbox.admit({
+        id: SessionMessage.ID.create(),
+        sessionID,
+        item: { type: "synthetic", delivery: "steer", payload: SessionInbox.SyntheticPayload.make({ text: "report" }) },
+        wake: "steer",
+      })
+      yield* execution.poke(sessionID)
+      yield* Deferred.succeed(gate, undefined)
+      yield* execution.awaitIdle(sessionID)
+      expect(drains).toBe(2)
+      expect(yield* doorbell(database, sessionID)).toBeNull()
+      expect((yield* claims(database))[sessionID]).toBe(false)
+
+      yield* Context.get(context, SessionRestart.Service).resumeSuspendedSessions
+      yield* execution.awaitIdle(sessionID)
+      expect(drains).toBe(2)
+    }),
+  )
+
+  it.effect("abandons the whole subtree under a deleted root", () =>
+    Effect.gen(function* () {
+      const database = yield* Database.Service
+      const child = Session.ID.make("ses_orphan_child")
+      const grandchild = Session.ID.make("ses_orphan_grandchild")
+      yield* seedSessions(database, [child], {
+        parent_id: Session.ID.make("ses_orphan_deleted_root"),
+        time_suspended: Date.now(),
+      })
+      yield* seedSessions(database, [grandchild], { parent_id: child, time_suspended: Date.now(), doorbell: "steer" })
+      yield* seedSubagentRow(database, { parent: child, child: grandchild, status: "running" })
+      const drained: Session.ID[] = []
+      const context = yield* buildExecution(yield* Scope.fork(yield* Effect.scope), ({ sessionID }) =>
+        Effect.sync(() => void drained.push(sessionID)),
+      )
+      yield* Context.get(context, SessionRestart.Service).resumeSuspendedSessions
+      yield* Context.get(context, SessionExecution.Service).awaitIdle(grandchild)
+      expect(drained).toEqual([])
+      expect(yield* claims(database)).toMatchObject({ [child]: false, [grandchild]: false })
+      expect(yield* doorbell(database, grandchild)).toBeNull()
+      expect(yield* (yield* Job.Service).pendingBackground).toEqual([])
+    }),
+  )
+
+  it.effect("abandons a dead agent() child with its subtree, dropping reports owed to it", () =>
+    Effect.gen(function* () {
+      const database = yield* Database.Service
+      const parent = Session.ID.make("ses_agent_parent")
+      const agent = Session.ID.make("ses_agent_child")
+      const running = Session.ID.make("ses_agent_running_grandchild")
+      const finished = Session.ID.make("ses_agent_finished_grandchild")
+      yield* seedSessions(database, [parent])
+      yield* seedSessions(database, [agent], {
+        parent_id: parent,
+        time_suspended: Date.now(),
+        metadata: { [CodeModeAgents.METADATA_KEY]: { childID: agent, structured: false } },
+      })
+      yield* seedSessions(database, [running], { parent_id: agent, time_suspended: Date.now() })
+      yield* seedSessions(database, [finished], { parent_id: agent })
+      yield* seedSubagentRow(database, { parent: agent, child: running, status: "running" })
+      yield* seedSubagentRow(database, { parent: agent, child: finished, status: "completed" })
+      const drained: Session.ID[] = []
+      const context = yield* buildExecution(yield* Scope.fork(yield* Effect.scope), ({ sessionID }) =>
+        Effect.sync(() => void drained.push(sessionID)),
+      )
+      const execution = Context.get(context, SessionExecution.Service)
+      yield* Context.get(context, SessionRestart.Service).resumeSuspendedSessions
+      yield* execution.awaitIdle(agent)
+      yield* execution.awaitIdle(running)
+      expect(drained).toEqual([])
+      expect(yield* claims(database)).toMatchObject({ [parent]: false, [agent]: false, [running]: false })
+      // A dead worker is read-only: reports owed to it are dropped, not admitted.
+      expect(yield* SessionInbox.list(database.db, agent)).toHaveLength(0)
+      expect(yield* doorbell(database, agent)).toBeNull()
+      expect(yield* (yield* Job.Service).pendingBackground).toEqual([])
+    }),
+  )
+
+  it.effect("prompting an archived Session rings and drains its doorbell while it stays archived", () =>
+    Effect.gen(function* () {
+      const database = yield* Database.Service
+      const bus = yield* Bus.Service
+      const inbox = yield* SessionInbox.Service
+      const sessionID = Session.ID.make("ses_archived_prompt")
+      yield* seedSessions(database, [sessionID])
+      yield* bus.publish(SessionEvent.Archived, { sessionID })
+      const drains: Array<SessionInbox.Promotable | undefined> = []
+      const context = yield* buildExecution(yield* Scope.fork(yield* Effect.scope), (input) =>
+        Effect.sync(() => void drains.push(input.promotable)),
+      )
+      const execution = Context.get(context, SessionExecution.Service)
+      // What `Session.prompt` does with the default `resume`: admit with an input wake, then poke.
+      yield* inbox
+        .admit({
+          id: SessionMessage.ID.create(),
+          sessionID,
+          item: { type: "synthetic", delivery: "steer", payload: SessionInbox.SyntheticPayload.make({ text: "hi" }) },
+          wake: "input",
+        })
+        .pipe(Effect.orDie)
+      expect(yield* doorbell(database, sessionID)).toBe("input")
+      expect(yield* SessionDoorbell.listRinging(database.db)).toContain(sessionID)
+      yield* execution.poke(sessionID)
+      yield* execution.awaitIdle(sessionID)
+      expect(drains).toEqual(["input"])
+      expect(yield* doorbell(database, sessionID)).toBeNull()
+      const row = yield* database.db
+        .select({ archived: SessionTable.time_archived })
+        .from(SessionTable)
+        .where(eq(SessionTable.id, sessionID))
+        .get()
+        .pipe(Effect.orDie)
+      expect(row?.archived).toEqual(expect.any(Number))
+    }),
+  )
+
+  it.effect("an idle Session stopped between admission and its poke stays stopped", () =>
+    Effect.gen(function* () {
+      const database = yield* Database.Service
+      const sessionID = Session.ID.make("ses_idle_stop_ringing")
+      yield* seedSessions(database, [sessionID])
+      // Admission rang the doorbell in its own transaction; the user stops before its poke lands.
+      yield* seedInbox(database, sessionID, ["steer"])
+      yield* SessionDoorbell.ring(database.db, sessionID, "steer")
+      const drained: Session.ID[] = []
+      const context = yield* buildExecution(yield* Scope.fork(yield* Effect.scope), ({ sessionID }) =>
+        Effect.sync(() => void drained.push(sessionID)),
+      )
+      const execution = Context.get(context, SessionExecution.Service)
+      expect(yield* execution.interrupt(sessionID)).toBe(false)
+      yield* execution.poke(sessionID)
+      yield* execution.awaitIdle(sessionID)
+      expect(drained).toEqual([])
+      expect(yield* doorbell(database, sessionID)).toBeNull()
+      expect(yield* SessionInbox.list(database.db, sessionID)).toHaveLength(1)
+    }),
+  )
+
+  it.effect("a second stop during slow cleanup silences work admitted since the first", () =>
+    Effect.gen(function* () {
+      const database = yield* Database.Service
+      const sessionID = Session.ID.make("ses_second_stop")
+      yield* seedSessions(database, [sessionID])
+      const started = yield* Deferred.make<void>()
+      const cleaning = yield* Deferred.make<void>()
+      const gate = yield* Deferred.make<void>()
+      const drains: Array<SessionInbox.Promotable | undefined> = []
+      const context = yield* buildExecution(yield* Scope.fork(yield* Effect.scope), (input) =>
+        Effect.suspend(() => {
+          drains.push(input.promotable)
+          return Deferred.succeed(started, undefined).pipe(
+            Effect.andThen(Effect.never),
+            Effect.onInterrupt(() => Deferred.succeed(cleaning, undefined).pipe(Effect.andThen(Deferred.await(gate)))),
+          )
+        }),
+      )
+      const execution = Context.get(context, SessionExecution.Service)
+      yield* execution.wake(sessionID)
+      yield* Deferred.await(started)
+      expect(yield* execution.interrupt(sessionID)).toBe(true)
+      yield* Deferred.await(cleaning)
+      // A prompt admitted during cleanup would start the next busy period, but the user stops again.
+      yield* seedInbox(database, sessionID, ["queue"])
+      yield* SessionDoorbell.ring(database.db, sessionID, "input")
+      yield* execution.poke(sessionID)
+      expect(yield* execution.interrupt(sessionID)).toBe(false)
+      yield* Deferred.succeed(gate, undefined)
+      yield* execution.awaitIdle(sessionID)
+      expect(drains).toEqual(["input"])
+      expect(yield* doorbell(database, sessionID)).toBeNull()
+    }),
+  )
+
+  for (const mode of ["stop", "resume", "prompt"] as const) {
+    it.effect(`a ${mode} landing before the start claims keeps the doorbell and stops its joiner`, () =>
+      Effect.gen(function* () {
+        const database = yield* Database.Service
+        const base = yield* Job.Service
+        const inbox = yield* SessionInbox.Service
+        const sessionID = Session.ID.make(`ses_stop_before_claim_${mode}`)
+        yield* seedSessions(database, [sessionID])
+        yield* seedInbox(database, sessionID, ["steer"])
+        yield* SessionDoorbell.ring(database.db, sessionID, "steer")
+        const holder: { execution?: SessionExecution.Interface } = {}
+        const armed = { value: true }
+        // The started hook reads the generation before its claim commits: the stop lands there.
+        const jobs: Job.Interface = {
+          ...base,
+          currentGeneration: (id) =>
+            Effect.suspend(() => {
+              if (id !== sessionID || !armed.value) return base.currentGeneration(id)
+              armed.value = false
+              const execution = holder.execution!
+              return execution.interrupt(sessionID, { resume: mode === "resume" }).pipe(
+                Effect.andThen(
+                  mode === "prompt"
+                    ? inbox
+                        .admit({
+                          id: SessionMessage.ID.create(),
+                          sessionID,
+                          item: {
+                            type: "synthetic",
+                            delivery: "queue",
+                            payload: SessionInbox.SyntheticPayload.make({ text: "next" }),
+                          },
+                          wake: "input",
+                        })
+                        .pipe(Effect.orDie, Effect.andThen(execution.poke(sessionID)))
+                    : Effect.void,
+                ),
+                Effect.andThen(base.currentGeneration(id)),
+              )
+            }),
+        }
+        const drains: Array<SessionInbox.Promotable | undefined> = []
+        const context = yield* buildExecution(
+          yield* Scope.fork(yield* Effect.scope),
+          (input) => Effect.sync(() => void drains.push(input.promotable)),
+          undefined,
+          jobs,
+        )
+        const execution = Context.get(context, SessionExecution.Service)
+        holder.execution = execution
+        yield* execution.poke(sessionID)
+        // Joins the unstarted execution before the stop lands.
+        const joiner = yield* execution
+          .resume(sessionID)
+          .pipe(Effect.exit, Effect.forkChild({ startImmediately: true }))
+        const exit = yield* Fiber.join(joiner)
+        expect(Exit.isFailure(exit) && Cause.hasInterrupts(exit.cause)).toBe(true)
+        yield* execution.awaitIdle(sessionID)
+        const expected: Record<typeof mode, SessionInbox.Promotable[]> = {
+          stop: [],
+          resume: ["steer"],
+          prompt: ["input"],
+        }
+        expect(drains).toEqual(expected[mode])
+        expect(yield* doorbell(database, sessionID)).toBeNull()
+        expect((yield* claims(database))[sessionID]).toBe(false)
+      }),
+    )
+  }
+
+  it.effect("abandons an idle agent() child's running grandchild without reviving the child", () =>
+    Effect.gen(function* () {
+      const database = yield* Database.Service
+      const parent = Session.ID.make("ses_idle_agent_parent")
+      const agent = Session.ID.make("ses_idle_agent_child")
+      const running = Session.ID.make("ses_idle_agent_running")
+      const finished = Session.ID.make("ses_idle_agent_finished")
+      yield* seedSessions(database, [parent])
+      yield* seedSessions(database, [agent], {
+        parent_id: parent,
+        metadata: { [CodeModeAgents.METADATA_KEY]: { childID: agent, structured: false } },
+      })
+      yield* seedSessions(database, [running], { parent_id: agent, time_suspended: Date.now() })
+      yield* seedSessions(database, [finished], { parent_id: agent })
+      yield* seedSubagentRow(database, { parent: agent, child: running, status: "running" })
+      yield* seedSubagentRow(database, { parent: agent, child: finished, status: "completed" })
+      const drained: Session.ID[] = []
+      const context = yield* buildExecution(yield* Scope.fork(yield* Effect.scope), ({ sessionID }) =>
+        Effect.sync(() => void drained.push(sessionID)),
+      )
+      const execution = Context.get(context, SessionExecution.Service)
+      yield* Context.get(context, SessionRestart.Service).resumeSuspendedSessions
+      yield* Effect.forEach([parent, agent, running], execution.awaitIdle, { discard: true })
+      expect(drained).toEqual([])
+      expect(yield* claims(database)).toMatchObject({ [parent]: false, [agent]: false, [running]: false })
+      // The idle agent() child is a dead worker too: the settled report owed to it is dropped.
+      expect(yield* SessionInbox.list(database.db, agent)).toHaveLength(0)
+      expect(yield* doorbell(database, agent)).toBeNull()
+      expect(yield* (yield* Job.Service).pendingBackground).toEqual([])
+    }),
+  )
+
+  it.effect("drops a follow-up Job on a dead worker but keeps workers this process holds open", () =>
+    Effect.gen(function* () {
+      const database = yield* Database.Service
+      const store = yield* SessionStore.Service
+      const parent = Session.ID.make("ses_followup_parent")
+      const agent = Session.ID.make("ses_followup_agent")
+      const open = Session.ID.make("ses_followup_open_worker")
+      const kept = Session.ID.make("ses_followup_kept_grandchild")
+      yield* seedSessions(database, [parent])
+      yield* seedSessions(database, [agent], {
+        parent_id: parent,
+        time_suspended: Date.now(),
+        metadata: { [CodeModeAgents.METADATA_KEY]: { childID: agent, structured: false } },
+      })
+      yield* seedSubagentRow(database, { parent, child: agent, status: "running" })
+      yield* seedSessions(database, [open], {
+        parent_id: parent,
+        metadata: { [CodeModeAgents.METADATA_KEY]: { childID: open, structured: false } },
+      })
+      yield* seedSessions(database, [kept], { parent_id: open, doorbell: "steer" })
+      CodeModeAgents.openWorker(open)
+      yield* Effect.addFinalizer(() => Effect.sync(() => CodeModeAgents.releaseWorker(open)))
+      const drained: Session.ID[] = []
+      const context = yield* buildExecution(yield* Scope.fork(yield* Effect.scope), ({ sessionID }) =>
+        Effect.sync(() => void drained.push(sessionID)),
+      )
+      const execution = Context.get(context, SessionExecution.Service)
+      yield* Context.get(context, SessionRestart.Service).resumeSuspendedSessions
+      yield* Effect.forEach([parent, agent, kept], execution.awaitIdle, { discard: true })
+      // The orphaned worker is closed and never resumed; the open worker's subtree still drains.
+      expect(drained).toEqual([kept])
+      expect(yield* claims(database)).toMatchObject({ [agent]: false })
+      expect(yield* (yield* Job.Service).pendingBackground).toEqual([])
+      expect(CodeModeAgents.isClosedWorker(agent, (yield* store.get(agent))?.metadata)).toBe(true)
+    }),
+  )
+})
+
 describe("SessionExecution interrupt continuation", () => {
   it.effect("resumes only steering input after an interrupt with continue", () =>
     Effect.gen(function* () {
@@ -2381,7 +2891,10 @@ function seedSessions(
   database: Database.Service["Service"],
   sessionIDs: ReadonlyArray<Session.ID>,
   values: Partial<
-    Pick<typeof SessionTable.$inferInsert, "time_suspended" | "resume_attempts" | "parent_id" | "permission">
+    Pick<
+      typeof SessionTable.$inferInsert,
+      "time_suspended" | "resume_attempts" | "parent_id" | "permission" | "doorbell" | "metadata"
+    >
   > = {},
 ) {
   return Effect.gen(function* () {
@@ -2407,6 +2920,47 @@ function seedSessions(
       .run()
       .pipe(Effect.orDie)
   })
+}
+
+function doorbell(database: Database.Service["Service"], sessionID: Session.ID) {
+  return database.db
+    .select({ doorbell: SessionTable.doorbell })
+    .from(SessionTable)
+    .where(eq(SessionTable.id, sessionID))
+    .get()
+    .pipe(
+      Effect.orDie,
+      Effect.map((row) => row?.doorbell ?? null),
+    )
+}
+
+/** An outbox row for a subagent Job, as a crash leaves it. */
+function seedSubagentRow(
+  database: Database.Service["Service"],
+  input: { readonly parent: Session.ID; readonly child: Session.ID; readonly status: Job.Status },
+) {
+  const recovery = {
+    kind: "subagent" as const,
+    parentSessionID: input.parent,
+    childSessionID: input.child,
+    agent: "general",
+    description: "Inspect",
+  }
+  return database.db
+    .insert(JobTable)
+    .values({
+      notification_id: SessionMessage.ID.create(),
+      id: input.child,
+      session_id: input.parent,
+      child_session_id: input.child,
+      kind: "subagent",
+      title: "Inspect",
+      status: input.status,
+      ...(input.status === "completed" ? { output: "done" } : {}),
+      recovery,
+    })
+    .run()
+    .pipe(Effect.orDie)
 }
 
 function claims(database: Database.Service["Service"]) {
@@ -2561,3 +3115,101 @@ function shellNotices(store: SessionStore.Interface, sessionID: Session.ID) {
       ),
     )
 }
+
+describe("SessionExecution failed drain settlement", () => {
+  it.effect("does not publish a phantom success after a failed coalesced turn", () =>
+    Effect.gen(function* () {
+      const database = yield* Database.Service
+      const bus = yield* Bus.Service
+      const inbox = yield* SessionInbox.Service
+      const sessionID = Session.ID.make("ses_f8_phantom_wake")
+      yield* seedSessions(database, [sessionID])
+      const started = yield* Deferred.make<void>()
+      const gate = yield* Deferred.make<void>()
+      const events: string[] = []
+      yield* bus
+        .subscribe([SessionEvent.Execution.Started, SessionEvent.Execution.Failed, SessionEvent.Execution.Succeeded])
+        .pipe(
+          Stream.runForEach((event) => Effect.sync(() => void events.push(event.type))),
+          Effect.forkScoped({ startImmediately: true }),
+        )
+      const failure = new AIError({
+        reason: new TransportError({ message: "Invalid request", transport: "http", operation: "request" }),
+      })
+      let drains = 0
+      const context = yield* buildExecution(yield* Scope.fork(yield* Effect.scope), () =>
+        Effect.gen(function* () {
+          drains++
+          if (drains > 1) return
+          yield* Deferred.succeed(started, undefined)
+          yield* Deferred.await(gate)
+          // The drain promotes the coalesced input at its between-turns boundary, then the
+          // turn the promoted input started fails. The wake from its admission was already
+          // served by this drain, so nothing is left for a successor to run.
+          yield* inbox.promote(sessionID, "input")
+          return yield* Effect.fail(failure)
+        }),
+      )
+      const execution = Context.get(context, SessionExecution.Service)
+      yield* execution.wake(sessionID)
+      yield* Deferred.await(started)
+      yield* inbox.admit({
+        id: SessionMessage.ID.create(),
+        sessionID,
+        item: { type: "synthetic", payload: { text: "Second turn" }, delivery: "steer" },
+      })
+      yield* execution.wake(sessionID)
+      yield* Deferred.succeed(gate, undefined)
+      yield* execution.awaitIdle(sessionID)
+
+      expect(events).toEqual([SessionEvent.Execution.Started.type, SessionEvent.Execution.Failed.type])
+      expect(drains).toBe(1)
+    }),
+  )
+
+  it.effect("re-arms a queued prompt when the follow-up steering drain fails", () =>
+    Effect.gen(function* () {
+      const database = yield* Database.Service
+      const inbox = yield* SessionInbox.Service
+      const sessionID = Session.ID.make("ses_failed_followup_queue")
+      yield* seedSessions(database, [sessionID])
+      yield* seedInbox(database, sessionID, ["steer"])
+
+      const firstStarted = yield* Deferred.make<void>()
+      const firstGate = yield* Deferred.make<void>()
+      const drains: Array<{ promotable?: SessionInbox.Promotable; promoted: number | undefined }> = []
+      const failure = new AIError({
+        reason: new TransportError({ message: "down", transport: "http", operation: "request" }),
+      })
+      const scope = yield* Scope.make()
+      yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void))
+      const context = yield* buildExecution(scope, (input) =>
+        Effect.gen(function* () {
+          // One boundary like the runner's entry: steers first, a queued prompt only when none is left.
+          const promoted = yield* inbox.promote(sessionID, input.promotable ?? "input")
+          drains.push({ promotable: input.promotable, promoted })
+          if (drains.length === 1) {
+            yield* Deferred.succeed(firstStarted, undefined)
+            yield* Deferred.await(firstGate)
+          }
+          return yield* Effect.fail(failure)
+        }),
+      )
+      const execution = Context.get(context, SessionExecution.Service)
+      yield* execution.resume(sessionID).pipe(Effect.forkScoped)
+      yield* Deferred.await(firstStarted)
+
+      // A steer and a queued prompt arrive during the first step. The step fails, and the
+      // follow-up drain spends its wake on the steer before failing too: only a third drain can
+      // deliver the queued prompt.
+      yield* seedInbox(database, sessionID, ["steer", "queue"])
+      yield* execution.wake(sessionID)
+      yield* Deferred.succeed(firstGate, undefined)
+      yield* execution.awaitIdle(sessionID)
+
+      expect(yield* SessionInbox.has(database.db, sessionID, "queue")).toBe(false)
+      expect(drains.map((drain) => drain.promotable)).toEqual(["input", "input", "input"])
+      expect(drains.map((drain) => drain.promoted)).toEqual([1, 1, 1])
+    }),
+  )
+})

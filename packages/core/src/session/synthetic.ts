@@ -10,7 +10,8 @@ import type { SessionStore } from "./store.js"
 export const make = (
   store: SessionStore.Interface,
   inbox: SessionInbox.Interface,
-  wake: (id: SessionSchema.ID) => Effect.Effect<void>,
+  /** Starts a drain for a doorbell the admission rang. */
+  poke: (id: SessionSchema.ID) => Effect.Effect<void>,
 ) =>
   Effect.fn("Session.synthetic")(function* (input: {
     sessionID: SessionSchema.ID
@@ -27,23 +28,25 @@ export const make = (
       .pipe(Effect.flatMap((session) => (session ? Effect.succeed(session) : new NotFoundError({ sessionID }))))
     yield* get
     const id = input.id ?? SessionMessage.ID.create()
+    const delivery = input.delivery ?? "steer"
     const admitted = yield* inbox
       .admit({
         id,
         sessionID,
         item: {
           type: "synthetic",
-          delivery: input.delivery ?? "steer",
+          delivery,
           payload: SessionInbox.SyntheticPayload.make({
             text: input.text,
             description: input.description,
             metadata: input.metadata,
           }),
         },
+        wake: input.resume === false ? undefined : delivery === "queue" ? "input" : "steer",
       })
       .pipe(
         Effect.catchTag("SessionInbox.LifecycleConflict", () => new SyntheticConflictError({ sessionID, inputID: id })),
       )
-    if (input.resume !== false && !(yield* get).revert) yield* wake(sessionID)
+    if (input.resume !== false && !(yield* get).revert) yield* poke(sessionID)
     return admitted
   }, Effect.uninterruptible)

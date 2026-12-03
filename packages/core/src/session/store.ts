@@ -1,6 +1,6 @@
 export * as SessionStore from "./store.js"
 
-import { and, asc, desc, eq, gt, isNotNull, isNull, lt, notInArray, or, sql, type SQL } from "drizzle-orm"
+import { and, asc, desc, eq, gt, isNotNull, isNull, lt, or, sql, type SQL } from "drizzle-orm"
 import { Context, Effect, Layer, Schema } from "effect"
 import { Project } from "@opencode/schema/project"
 import { Workspace } from "@opencode/schema/workspace"
@@ -12,7 +12,7 @@ import { MessageDecodeError } from "./error.js"
 import { SessionMessage } from "./message.js"
 import { Session } from "@opencode/schema/session"
 import { SessionMessageTable, SessionTable } from "./sql.js"
-import { SessionInbox } from "./inbox.js"
+import { JobTable } from "../job/sql.js"
 import { fromRow } from "./info.js"
 import { LiveToolMetadata } from "./runner/live-tool-metadata.js"
 
@@ -87,12 +87,25 @@ export interface Interface {
    * down mid-turn.
    */
   readonly claim: (sessionID: Session.ID) => Effect.Effect<void>
-  /** Releases the claim and resets resume accounting. Terminal events call this on commit. */
-  readonly release: (sessionID: Session.ID, wakeThroughSeq?: number) => Effect.Effect<void>
   /**
-   * Release abandoned claims when the child's parent was deleted.
+   * Releases the claim and resets resume accounting. Terminal events call this on commit. The
+   * doorbell is left alone: work recorded during settlement still needs a successor.
    */
-  readonly releaseOrphanedChildClaims: () => Effect.Effect<void>
+  readonly release: (sessionID: Session.ID) => Effect.Effect<void>
+  /**
+   * Abandons every Session nobody will drain again, with its whole subtree: children whose parent
+   * was deleted, and Code Mode workers (`agent()` and `agents.start()` children), idle or not,
+   * whose script died with the previous process (marked by `agentMarker`, the metadata key whose
+   * `childID` names the Session itself). Callers keep the workers they still hold open. Clears their claims and
+   * doorbells and deletes the still-running Job rows they own or are, so no Job resume revives
+   * them; settled reports stay for the caller to deliver without waking anyone. Sessions in `keep`
+   * and their subtrees are left alone. Returns the abandoned Session IDs that had state to clear or
+   * own Job rows.
+   */
+  readonly abandonSubtrees: (input: {
+    readonly agentMarker: string
+    readonly keep?: ReadonlySet<Session.ID>
+  }) => Effect.Effect<ReadonlyArray<Session.ID>>
   /**
    * Durably counts one more resume of an orphaned claim, returning the new
    * total — or undefined when the Session no longer exists.
@@ -266,10 +279,7 @@ const layer = Layer.effect(
           .run()
           .pipe(Effect.orDie)
       }),
-      release: Effect.fn("SessionStore.release")(function* (sessionID, wakeThroughSeq) {
-        // A terminal retires wakes this execution started with. A later admission may
-        // have rung the doorbell during settlement and still need a successor.
-        if (wakeThroughSeq !== undefined) yield* SessionInbox.retireWakes(db, sessionID, wakeThroughSeq)
+      release: Effect.fn("SessionStore.release")(function* (sessionID) {
         yield* db
           .update(SessionTable)
           .set({ time_suspended: null, resume_attempts: 0, time_updated: sql`${SessionTable.time_updated}` })
@@ -277,18 +287,53 @@ const layer = Layer.effect(
           .run()
           .pipe(Effect.orDie)
       }),
-      releaseOrphanedChildClaims: Effect.fn("SessionStore.releaseOrphanedChildClaims")(() =>
+      abandonSubtrees: Effect.fn("SessionStore.abandonSubtrees")((input) =>
         db
-          .update(SessionTable)
-          .set({ time_suspended: null, resume_attempts: 0, time_updated: sql`${SessionTable.time_updated}` })
-          .where(
-            and(
-              isNotNull(SessionTable.time_suspended),
-              notInArray(SessionTable.parent_id, db.select({ id: SessionTable.id }).from(SessionTable)),
-            ),
+          .transaction(() =>
+            Effect.gen(function* () {
+              const marker = `$.${input.agentMarker}.childID`
+              // One JSON parameter, so a large `keep` never meets SQLite's bind-variable limit.
+              const keep = JSON.stringify([...(input.keep ?? [])])
+              // Every Code Mode worker (agent() or agents.start() child) not in `keep` is dead after a
+              // restart, idle or not: its script and handle died with the previous process, so nothing
+              // under it may revive it.
+              const tree = sql`
+                WITH RECURSIVE dead_tree(id) AS (
+                  SELECT s.id FROM ${SessionTable} AS s
+                  WHERE s.id NOT IN (SELECT value FROM json_each(${keep}))
+                    AND ((s.parent_id IS NOT NULL AND s.parent_id NOT IN (SELECT id FROM ${SessionTable}))
+                      OR json_extract(s.metadata, ${marker}) = s.id)
+                  UNION
+                  SELECT child.id FROM ${SessionTable} AS child JOIN dead_tree ON child.parent_id = dead_tree.id
+                  WHERE child.id NOT IN (SELECT value FROM json_each(${keep}))
+                )
+              `
+              // Only Sessions with state to clear or reports owed to them count as abandoned: a
+              // long-finished agent() child is left untouched.
+              const rows = yield* db.all<{ id: Session.ID }>(sql`
+                ${tree}
+                SELECT s.id FROM ${SessionTable} AS s
+                WHERE s.id IN (SELECT id FROM dead_tree)
+                  AND (s.time_suspended IS NOT NULL OR s.resume_attempts <> 0 OR s.doorbell IS NOT NULL
+                    OR s.id IN (SELECT session_id FROM ${JobTable}))
+              `)
+              yield* db.run(sql`
+                ${tree}
+                UPDATE ${SessionTable}
+                SET time_suspended = NULL, resume_attempts = 0, doorbell = NULL, time_updated = time_updated
+                WHERE id IN (SELECT id FROM dead_tree)
+                  AND (time_suspended IS NOT NULL OR resume_attempts <> 0 OR doorbell IS NOT NULL)
+              `)
+              yield* db.run(sql`
+                ${tree}
+                DELETE FROM ${JobTable}
+                WHERE status = 'running'
+                  AND (session_id IN (SELECT id FROM dead_tree) OR child_session_id IN (SELECT id FROM dead_tree))
+              `)
+              return rows.map((row) => row.id)
+            }),
           )
-          .run()
-          .pipe(Effect.orDie, Effect.asVoid),
+          .pipe(Effect.orDie),
       ),
       countResume: Effect.fn("SessionStore.countResume")(function* (sessionID) {
         const row = yield* db

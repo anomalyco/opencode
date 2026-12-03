@@ -1161,7 +1161,8 @@ function projectSession(db: DatabaseService, event: SessionEvent.DurableEvent): 
           )
           .run()
           .pipe(Effect.orDie)
-        yield* setSession(db, event.data.sessionID, { revert: null, time_updated: event.created })
+        // The discarded history takes its owed drains with it; new work rings again.
+        yield* setSession(db, event.data.sessionID, { revert: null, doorbell: null, time_updated: event.created })
         yield* InstructionState.rewind(db, event.data.sessionID, boundary.seq)
         yield* SessionBlob.releaseFrom(db, event.data.sessionID, boundary.seq)
       })
