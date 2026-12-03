@@ -44,6 +44,13 @@ test("spells Messages variants for each provider", () => {
   ])
 
   expect(
+    resolve(model("@opencode/ai/providers/minimax/messages", "MiniMax-M4"), [{ type: "effort", values: ["low", "max"] }]),
+  ).toEqual([
+    { id: "low", settings: { thinking: { type: "adaptive" }, effort: "low" } },
+    { id: "max", settings: { thinking: { type: "adaptive" }, effort: "max" } },
+  ])
+
+  expect(
     resolve(model("@opencode/ai/providers/moonshot/messages", "k3"), [
       { type: "toggle" },
       { type: "effort", values: ["low", "high", "max"] },
