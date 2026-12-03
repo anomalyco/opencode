@@ -1,5 +1,6 @@
 import { Effect, Option, Schema } from "effect"
 import type { Content } from "@opencode/schema/tool"
+import { Api } from "../api.js"
 import { HttpTransport } from "../route/transport/index.js"
 import { Protocol } from "../route/protocol.js"
 import {
@@ -1642,5 +1643,14 @@ export const protocol = Protocol.make({
 })
 
 export const httpTransport = HttpTransport.sseJson.with<OpenResponsesBody>()
+
+/** The provider-neutral Responses baseline that Responses-compatible hosts serve. */
+export const api = Api.http({
+  name: "responses",
+  kind: "language",
+  protocol,
+  path: PATH,
+  transport: httpTransport,
+})
 
 export * as OpenResponses from "./open-responses.js"
