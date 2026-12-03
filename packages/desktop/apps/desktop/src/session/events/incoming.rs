@@ -334,7 +334,7 @@ fn reply(s: &mut App, m: Incoming, tx: &mut Tx) -> bool {
                 if s.queue.starts.has(&session) && s.unsent.state(&id) == Some(crate::send_failed::State::Failed) {
                     s.start_failed(&session, &id, &error, tx);
                 }
-            } else if s.queue.starts.is_cancelled(&session) {
+            } else if s.handle_cancelled_failed(&session) {
                 return false;
             } else if !s.start_failed(&session, &id, &error, tx) && !s.send_failed(&id, &error) {
                 status_toast::from_wire(s, error);

@@ -528,6 +528,24 @@ impl App {
         true
     }
 
+    /// A late `Incoming::SendFailed` for a start the user already cancelled (or that timed out):
+    /// the create request may have reached the server before failing, leaving an empty session
+    /// behind; removing one the server never made is harmless
+    /// (`packages/app/src/new-session/composer-adapter.ts:198-226`, `opencode#68093`).
+    pub(crate) fn handle_cancelled_failed(&mut self, session: &str) -> bool {
+        if !self.queue.starts.take_cancelled(session) {
+            return false;
+        }
+        if self.session(session).is_none() {
+            let id = session.to_owned();
+            self.job(move |srv| {
+                let _ = srv.delete_session(&id);
+                Box::new(|_, _| {})
+            });
+        }
+        true
+    }
+
     fn start_effects(&mut self, id: &str, effects: Vec<Effect>, tx: &mut Tx) {
         for effect in effects {
             match effect {
