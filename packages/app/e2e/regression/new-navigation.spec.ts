@@ -90,7 +90,7 @@ test("enabling New navigation from top tabs seeds top tabs", async ({ page }) =>
   const settings = await openSettings(page, "Preferences")
   const mode = settings.locator('[data-action="settings-navigation-mode"]')
   await expect(mode.getByRole("radio", { name: "Tabs", exact: true })).toBeChecked()
-  await expect(settings.locator('[data-action="settings-navigation-advanced"]')).toHaveCount(0)
+  await expect(settings.locator('[data-action="settings-navigation-show"]')).toHaveCount(0)
   await expect(settings.locator('[data-action="settings-navigation-tab-position"]')).toHaveText(/Top/)
 })
 
@@ -298,7 +298,6 @@ test("Show limits each project group, and All lifts the limit", async ({ page })
   await expect(rows).toHaveCount(5)
 
   const settings = await openSettings(page, "Preferences")
-  await settings.locator('[data-action="settings-navigation-advanced"]').click()
   await expect(settings.locator('[data-action="settings-navigation-show"]')).toHaveText(/5/)
   await expect(settings.getByText("Limit each group by count or by recent activity")).toBeVisible()
   await expect(settings.getByText("Rows per group", { exact: true })).toHaveCount(0)

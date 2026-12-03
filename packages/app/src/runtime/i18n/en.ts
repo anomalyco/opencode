@@ -1100,7 +1100,6 @@ export const dict = {
   "navigation.setting.rowDetails.compact": "Compact",
   "navigation.setting.rowDetails.detailed": "Detailed",
   "navigation.setting.rowDetails.custom": "Custom",
-  "navigation.setting.advanced.title": "Advanced",
   "navigation.setting.show.title": "Sessions to show",
   "navigation.setting.show.description": "Limit each group by count or by recent activity",
   "navigation.setting.show.5": "5",
