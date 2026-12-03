@@ -26,7 +26,37 @@ pub fn syntax_theme(theme: &Theme) -> Arc<SyntaxTheme> {
     })
 }
 
+/// The permission command row's variant: calls (`function.call`, `function.method.call`) read in the function
+/// color so the command name stands apart from its arguments. Fresh per theme; the shared table in `styles`
+/// stays untouched. Keep equal to TS `generateCommandRowSyntax` (packages/theme/src/tui/syntax.ts).
+fn command_row_styles(theme: &Theme) -> SyntaxTheme {
+    let mut styles = styles(theme);
+    for name in ["function.call", "function.method.call"] {
+        if let Some(mut style) = styles.get(name) {
+            style.fg = Some(theme.syntax.function);
+            styles.set(name, style);
+        }
+    }
+    styles
+}
+
+/// Cached like `syntax_theme`, but in its own slot so overriding calls never repaints shared views.
+pub fn command_row_syntax_theme(theme: &Theme) -> Arc<SyntaxTheme> {
+    COMMAND_ROW.with_borrow_mut(|shared| {
+        if let Some((_, syntax)) = shared.iter().find(|(kept, _)| kept == theme) {
+            return syntax.clone();
+        }
+        let syntax = Arc::new(command_row_styles(theme));
+        if shared.len() == 4 {
+            shared.remove(0);
+        }
+        shared.push((theme.clone(), syntax.clone()));
+        syntax
+    })
+}
+
 thread_local! {
+    static COMMAND_ROW: RefCell<Vec<(Theme, Arc<SyntaxTheme>)>> = const { RefCell::new(Vec::new()) };
     static SHARED: RefCell<Vec<(Theme, Arc<SyntaxTheme>)>> = const { RefCell::new(Vec::new()) };
 }
 

@@ -17,7 +17,7 @@ const commands = {
 function PermissionShellStory(props: { context: Plugin.Context }) {
   const dimensions = useTerminalDimensions()
   const theme = useTheme()
-  const { currentSyntax: syntax } = useThemes()
+  const { commandRowSyntax: syntax } = useThemes()
   const [shape, setShape] = createSignal<keyof typeof commands>("short")
 
   props.context.keymap.layer(() => ({

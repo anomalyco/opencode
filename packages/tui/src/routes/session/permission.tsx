@@ -166,7 +166,7 @@ export function PermissionPrompt(props: { request: PermissionRequest; directory?
             },
             pathFormatter.format,
           )
-          const { currentSyntax: syntax } = useThemes()
+          const { commandRowSyntax: syntax } = useThemes()
           const presentationBody = () =>
             props.request.action === "edit" ? (
               <EditBody file={current.file} diff={current.diff} patch={current.patch} />

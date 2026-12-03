@@ -22,7 +22,7 @@ await Bun.write(new URL("../fixtures/U.4d/corpus.json", import.meta.url), JSON.s
 
 function CommandLine(props: { command: string }) {
   const theme = useTheme()
-  const { currentSyntax: syntax } = useThemes()
+  const { commandRowSyntax: syntax } = useThemes()
   return (
     <ShellCommand command={props.command} muted={theme.text.muted} base={theme.text.base} syntaxStyle={syntax()} />
   )

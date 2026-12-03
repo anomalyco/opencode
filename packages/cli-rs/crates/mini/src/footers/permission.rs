@@ -383,7 +383,7 @@ pub fn paint(app: &App, root: &View, body: &Body<'_>) -> Painted {
             content.add(&line("No diff provided".to_owned(), theme.muted));
         } else {
             // A shell command draws as a highlighted command line; without a syntax theme, as plain lines.
-            match (&info.command, &body.run.syntax) {
+            match (&info.command, &body.run.command_syntax) {
                 (Some(command), Some(syntax)) => {
                     let row = opencode_ui::code::command(app, syntax, theme.muted, theme.text, command);
                     content.add(&row.width(Length::percent(100.0)).shrink(0.0));

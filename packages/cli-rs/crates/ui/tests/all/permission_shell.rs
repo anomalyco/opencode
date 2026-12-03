@@ -13,7 +13,7 @@ const CORPUS: &str = include_str!("../../../../parity/fixtures/U.4d/corpus.json"
 fn permission_shell_command_matches_typescript() {
     let corpus: serde_json::Map<String, serde_json::Value> = serde_json::from_str(CORPUS).unwrap();
     let theme = Catalog::default().load("opencode", ThemeMode::Dark).unwrap().theme;
-    let syntax = code::syntax_theme(&theme);
+    let syntax = code::command_row_syntax_theme(&theme);
     let mut failed = Vec::new();
     for (key, width, fixture) in [
         ("short", 60u16, "U.4d/short"),

@@ -21,7 +21,7 @@ function codes(node: Renderable): CodeRenderable[] {
 // render it too.
 function Fixture(props: { command: string }) {
   const theme = useTheme()
-  const { currentSyntax: syntax } = useThemes()
+  const { commandRowSyntax: syntax } = useThemes()
   return (
     <ShellCommand command={props.command} muted={theme.text.muted} base={theme.text.base} syntaxStyle={syntax()} />
   )

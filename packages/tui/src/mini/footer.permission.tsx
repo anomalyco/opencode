@@ -417,7 +417,7 @@ export function RunPermissionBody(props: {
                         when={info().patch}
                         fallback={
                           <Show
-                            when={!props.mono && info().command && props.block.syntax}
+                            when={!props.mono && info().command && props.block.commandSyntax}
                             fallback={
                               <box width="100%" flexDirection="column" flexShrink={0} gap={compact() ? 0 : 1}>
                                 <For each={info().lines}>
@@ -435,7 +435,7 @@ export function RunPermissionBody(props: {
                                 command={info().command!}
                                 muted={props.theme.muted}
                                 base={props.theme.text}
-                                syntaxStyle={props.block.syntax!}
+                                syntaxStyle={props.block.commandSyntax!}
                               />
                             </box>
                           </Show>

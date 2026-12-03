@@ -91,6 +91,8 @@ pub struct RunTheme {
     pub block: BlockTheme,
     /// Code and Markdown highlighting, quantized like the entries; `None` in mono.
     pub syntax: Option<Arc<SyntaxTheme>>,
+    /// The permission command row's variant of `syntax`: calls read in the function color; `None` in mono.
+    pub command_syntax: Option<Arc<SyntaxTheme>>,
     pub markdown: MarkdownColors,
 }
 
@@ -189,12 +191,14 @@ fn map(theme: &UiTheme, indexed: &[(u8, Color)], system: bool) -> RunTheme {
         }
     }
     let mut syntax = Arc::unwrap_or_clone(opencode_ui::code::syntax_theme(theme));
-    let names: Vec<String> = syntax.names().map(str::to_owned).collect();
-    for name in names {
-        if let Some(mut style) = syntax.get(&name) {
-            style.fg = style.fg.map(scrollback);
-            style.bg = style.bg.map(scrollback);
-            syntax.set(name, style);
+    let mut command_syntax = Arc::unwrap_or_clone(opencode_ui::code::command_row_syntax_theme(theme));
+    for name in syntax.names().map(str::to_owned).collect::<Vec<_>>() {
+        for theme_style in [&mut syntax, &mut command_syntax] {
+            if let Some(mut style) = theme_style.get(&name) {
+                style.fg = style.fg.map(scrollback);
+                style.bg = style.bg.map(scrollback);
+                theme_style.set(&name, style);
+            }
         }
     }
     let markdown = opencode_ui::markdown::colors(theme);
@@ -253,6 +257,7 @@ fn map(theme: &UiTheme, indexed: &[(u8, Color)], system: bool) -> RunTheme {
             diff_removed_line_number_bg: scrollback(theme.diff.line_number.background.removed),
         },
         syntax: Some(Arc::new(syntax)),
+        command_syntax: Some(Arc::new(command_syntax)),
         markdown: MarkdownColors {
             text: scrollback(markdown.text),
             heading: scrollback(markdown.heading),
@@ -319,6 +324,7 @@ pub fn mono(mode: ThemeMode) -> RunTheme {
             diff_removed_line_number_bg: bg,
         },
         syntax: None,
+        command_syntax: None,
         markdown: MarkdownColors {
             text: fg,
             heading: fg,

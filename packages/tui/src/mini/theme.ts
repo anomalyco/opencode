@@ -1,5 +1,5 @@
 import { RGBA, SyntaxStyle, type CliRenderer, type ColorInput, type TerminalColors } from "@opentui/core"
-import { generateSyntax, resolveThemeDocument, themeModes, type ResolvedTheme } from "@opencode/theme/tui"
+import { generateSyntax, generateCommandRowSyntax, resolveThemeDocument, themeModes, type ResolvedTheme } from "@opencode/theme/tui"
 import { allThemes, getOpenCodeTheme, isThemeSource, parseTheme, type ThemeDocumentSource } from "../theme"
 import { ansiToRgba } from "../theme/color"
 import { discoverThemes } from "../theme/discovery"
@@ -52,6 +52,7 @@ export type RunBlockTheme = {
   faint: ColorInput
   warning: ColorInput
   syntax?: SyntaxStyle
+  commandSyntax?: SyntaxStyle
   diffRemoved: ColorInput
   diffAddedBg: ColorInput
   diffRemovedBg: ColorInput
@@ -114,6 +115,7 @@ function map(
   theme: ResolvedTheme,
   indexed: RGBA[],
   syntax?: SyntaxStyle,
+  commandSyntax?: SyntaxStyle,
   system = false,
 ): RunTheme {
   // V1 system migration serializes colors; restore terminal defaults before quantizing scrollback.
@@ -126,13 +128,15 @@ function map(
     const value = exact(color)
     return value.a === 0 || value.intent !== "rgb" ? value : nearestIndexed(indexed, value)
   }
-  syntax?.getAllStyles().forEach((style, name) => {
-    syntax.registerStyle(name, {
-      ...style,
-      fg: style.fg && scrollback(style.fg),
-      bg: style.bg && scrollback(style.bg),
+  for (const styles of [syntax, commandSyntax]) {
+    styles?.getAllStyles().forEach((entry, name) => {
+      styles.registerStyle(name, {
+        ...entry,
+        fg: entry.fg && scrollback(entry.fg),
+        bg: entry.bg && scrollback(entry.bg),
+      })
     })
-  })
+  }
 
   return {
     background: RGBA.defaultBackground(theme.background.base),
@@ -182,6 +186,7 @@ function map(
       faint: scrollback(theme.text.faint),
       warning: scrollback(theme.text.feedback.warning.base),
       syntax,
+      commandSyntax,
       diffRemoved: scrollback(theme.diff.text.removed),
       diffAddedBg: scrollback(theme.diff.background.added),
       diffRemovedBg: scrollback(theme.diff.background.removed),
@@ -307,6 +312,7 @@ export async function resolveRunTheme(
       theme,
       indexed,
       renderer.isDestroyed ? undefined : generateSyntax(theme, renderer.nativeScene),
+      renderer.isDestroyed ? undefined : generateCommandRowSyntax(theme, renderer.nativeScene),
       name === "system" && resolved !== undefined,
     ),
     background: RGBA.defaultBackground(colors?.defaultBackground ?? theme.background.base),

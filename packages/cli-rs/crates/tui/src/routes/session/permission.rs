@@ -706,7 +706,7 @@ fn presentation_body(tui: &Tui, theme: &Theme, request: &PermissionRequest, curr
     if request.action == "shell"
         && let Some(command) = &current.command
     {
-        let syntax = opencode_ui::code::syntax_theme(theme);
+        let syntax = opencode_ui::code::command_row_syntax_theme(theme);
         return View::new(app).column().padding_edge(Edge::Left, 1).child(&opencode_ui::code::command(
             app,
             &syntax,

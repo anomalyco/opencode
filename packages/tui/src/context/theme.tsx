@@ -2,6 +2,7 @@ import { CliRenderEvents, SyntaxStyle, type TerminalColors } from "@opentui/core
 import { useRenderer } from "@opentui/solid"
 import {
   generateSyntax,
+  generateCommandRowSyntax,
   resolveThemeDocument,
   themeModes,
   type ResolvedTheme,
@@ -99,6 +100,7 @@ type Themes = {
   all: typeof allThemes
   has: typeof hasTheme
   currentSyntax: Accessor<SyntaxStyle>
+  commandRowSyntax: Accessor<SyntaxStyle>
   mode: Accessor<"dark" | "light">
   modes: Accessor<readonly ("dark" | "light")[]>
   supports(mode: "dark" | "light"): boolean
@@ -336,10 +338,12 @@ const themeContext = createSimpleContext({
     createEffect(() => renderer.setSelectionColors(tokens().background.selection, tokens().text.selection))
 
     const currentSyntax = createSyntaxStyleMemo(() => generateSyntax(tokens(), renderer.nativeScene))
+    const commandRowSyntax = createSyntaxStyleMemo(() => generateCommandRowSyntax(tokens(), renderer.nativeScene))
     const service: Themes = {
       current,
       currentTokens: tokens,
       currentSyntax,
+      commandRowSyntax,
       get selected() {
         return alias(store.active)
       },
