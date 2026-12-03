@@ -270,7 +270,7 @@ export function AutomationInspector(props: {
         </div>
 
         <div class="flex shrink-0 items-center gap-2">
-          <Show when={row().status === "active"}>
+          <Show when={row().status === "active" && !event()}>
             <Button type="button" variant="neutral" size="small" disabled={props.busy} onClick={props.onRunNow}>
               {t("automations.action.runNow")}
             </Button>

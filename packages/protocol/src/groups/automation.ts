@@ -75,7 +75,7 @@ export const AutomationEndpoints = [
     annotations(
       "run",
       "Run automation now",
-      "Run an active automation once now. Its schedule stays as it was, so a timer still runs at its next slot.",
+      "Run an active timer automation once now. Its schedule stays as it was, so it still runs at its next slot. Event automations run only when their event arrives.",
     ),
   ),
   HttpApiEndpoint.delete("automation.delete", "/api/experimental/automation/:automationID", {

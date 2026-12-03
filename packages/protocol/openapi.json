@@ -13656,7 +13656,7 @@
             }
           }
         },
-        "description": "Run an active automation once now. Its schedule stays as it was, so a timer still runs at its next slot. Experimental: may change without compatibility guarantees. Set automations to false in the directory's config to disable access.",
+        "description": "Run an active timer automation once now. Its schedule stays as it was, so it still runs at its next slot. Event automations run only when their event arrives. Experimental: may change without compatibility guarantees. Set automations to false in the directory's config to disable access.",
         "summary": "Run automation now"
       }
     },

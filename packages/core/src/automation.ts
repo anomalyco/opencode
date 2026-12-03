@@ -115,7 +115,7 @@ export interface Interface {
   ) => Effect.Effect<Info, NotFoundError | DisabledError>
   readonly pause: (id: ID) => Effect.Effect<Info, NotFoundError | DisabledError>
   readonly resume: (id: ID) => Effect.Effect<Info, NotFoundError | DisabledError>
-  /** Runs an active automation once now, leaving its schedule as it was. */
+  /** Runs an active timer automation once now, leaving its schedule as it was. Event watches can't run now. */
   readonly runNow: (id: ID) => Effect.Effect<Info, NotFoundError | DisabledError | InvalidError>
   readonly remove: (id: ID) => Effect.Effect<void, NotFoundError | DisabledError>
   /** Whether automations are enabled in the config of `directory`. */
@@ -1299,6 +1299,9 @@ const layer = Layer.effect(
         const row = yield* findVisible(id)
         if (row.status !== "active")
           return yield* new InvalidError({ reason: "Resume the automation before running it" })
+        // An event watch's action expects the event that triggered it.
+        if (row.trigger.type === "event")
+          return yield* new InvalidError({ reason: "An event automation runs only when its event arrives" })
         const now = yield* Clock.currentTimeMillis
         yield* runAction(row, now, undefined, true).pipe(
           Effect.catchCause((cause) => {
