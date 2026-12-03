@@ -215,18 +215,13 @@ export const clientSettings: Entry<SettingsRootTab>[] = [
         } satisfies Entry<SettingsRootTab>,
       ]
     : []),
-  // Matches questionComposerAvailable in settings/model.tsx.
-  ...(import.meta.env?.VITE_OPENCODE_CHANNEL === "local" || import.meta.env?.VITE_OPENCODE_CHANNEL === "dev"
-    ? [
-        {
-          tab: "experimental",
-          label: "settings.experimental.row.questionComposer.title",
-          target: "settings-question-composer",
-          description: "settings.experimental.row.questionComposer.description",
-          keywords: "question answers keyboard dock composer custom answer",
-        } satisfies Entry<SettingsRootTab>,
-      ]
-    : []),
+  {
+    tab: "experimental",
+    label: "settings.experimental.row.questionComposer.title",
+    target: "settings-question-composer",
+    description: "settings.experimental.row.questionComposer.description",
+    keywords: "question answers keyboard dock composer custom answer",
+  },
   {
     tab: "experimental",
     label: "settings.experimental.row.tabGroups.title",
