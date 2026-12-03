@@ -378,7 +378,7 @@ function Chip(
       data-item={props.item}
       data-dragging={draggable.isDragSource() ? "" : undefined}
       data-drop-target={droppable.isDropTarget() ? "" : undefined}
-      class="relative flex h-6 shrink-0 cursor-grab touch-none items-center gap-1 rounded-[6px] border border-v2-border-border-base bg-v2-background-bg-raised ps-1 pe-0.5 text-[12px] leading-4 font-medium text-v2-text-text-base shadow-xs select-none data-[dragging]:z-20 data-[dragging]:cursor-grabbing data-[dragging]:shadow-md"
+      class="relative flex h-6 shrink-0 touch-none items-center gap-1 rounded-[6px] border border-v2-border-border-base bg-v2-background-bg-raised ps-2 pe-0.5 text-[12px] leading-4 font-medium text-v2-text-text-base shadow-xs select-none data-[dragging]:z-20 data-[dragging]:shadow-md"
     >
       <Show when={droppable.isDropTarget()}>
         <span
@@ -386,7 +386,6 @@ function Chip(
           class="absolute -start-[5px] inset-y-0.5 w-0.5 rounded-full bg-v2-background-bg-accent"
         />
       </Show>
-      <Icon name="dot-grid" size="small" class="shrink-0 text-v2-icon-icon-faint" />
       <span>{label()}</span>
       <Show when={props.form}>
         {(form) => <span class="text-v2-text-text-faint">· {language.t(`navigation.layout.form.${form()}`)}</span>}
