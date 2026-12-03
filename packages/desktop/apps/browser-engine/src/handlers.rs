@@ -170,8 +170,9 @@ pub type FrameRing = Option<Arc<Mutex<crate::d3d_frames::TabFrames>>>;
 /// Linux: the tab's dmabufs; None when frames come as BGRA paints.
 #[cfg(target_os = "linux")]
 pub type FrameRing = Option<Arc<Mutex<crate::dmabuf_frames::TabFrames>>>;
+/// macOS: fallback repaint tracker for skipped transient resize `IOSurface`s.
 #[cfg(target_os = "macos")]
-pub type FrameRing = ();
+pub type FrameRing = Arc<Mutex<crate::frame_crop::RepaintNeed>>;
 
 /// Linux: where a tab reports frames that can't come the way they do.
 #[cfg(target_os = "linux")]
@@ -248,22 +249,41 @@ wrap_render_handler! {
             let id = self.frame_seq.fetch_add(1, Ordering::Relaxed) + 1;
             #[cfg(target_os = "macos")]
             {
-                let port = self.mach_port.load(Ordering::Relaxed);
-                unsafe {
-                    let _ = mach_tx::send_surface(
-                        port,
-                        self.tab_id,
-                        id,
-                        info.extra.coded_size.width as u32,
-                        info.extra.coded_size.height as u32,
-                        info.shared_texture_io_surface,
+                let tex_w = info.extra.coded_size.width.max(0) as u32;
+                let tex_h = info.extra.coded_size.height.max(0) as u32;
+                let kind = crate::frame_crop::classify(info, tex_w, tex_h);
+                if crate::frame_crop::trace_enabled() && kind != crate::frame_crop::PaintFrame::Full {
+                    eprintln!(
+                        "browser-frame tab={} id={} kind={kind:?} coded={}x{} content=({},{},{}x{})",
+                        self.tab_id, id, tex_w, tex_h,
+                        info.extra.content_rect.x, info.extra.content_rect.y,
+                        info.extra.content_rect.width, info.extra.content_rect.height,
                     );
+                }
+                let present = if kind == crate::frame_crop::PaintFrame::Full {
+                    crate::frame_crop::step_repaint(&mut self.frames.lock().unwrap(), crate::frame_crop::RepaintEvent::Delivered);
+                    true
+                } else {
+                    // macOS forwards IOSurfaces zero-copy without a crop pass: skip transient
+                    // padded/scaled frames until Chromium reallocates, failing open after retries.
+                    crate::frame_crop::step_repaint(
+                        &mut self.frames.lock().unwrap(),
+                        crate::frame_crop::RepaintEvent::SkippedTransient { now: std::time::Instant::now() },
+                    ) == crate::frame_crop::RepaintEffect::PresentFallback
+                };
+                if present {
+                    let port = self.mach_port.load(Ordering::Relaxed);
+                    unsafe {
+                        let _ = mach_tx::send_surface(
+                            port, self.tab_id, id, tex_w, tex_h, info.shared_texture_io_surface,
+                        );
+                    }
                 }
             }
             #[cfg(windows)]
             if let Some(ring) = &self.frames {
                 let handle = windows::Win32::Foundation::HANDLE(info.shared_texture_handle);
-                let copied = ring.lock().unwrap().copy(handle, id);
+                let copied = ring.lock().unwrap().copy(handle, info, id);
                 if let Some(f) = copied {
                     let _ = self.out_tx.send(EngineMsg::SharedFrame {
                         tab_id: self.tab_id,

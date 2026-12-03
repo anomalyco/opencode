@@ -179,6 +179,7 @@ fn apply_render_effect(
             // Gate render handler first so late in-flight Viz frames cannot reallocate GPU
             // slots or repopulate the desktop surface after release.
             t.awake.store(false, Ordering::Release);
+            t.screen_info_sync.step(crate::frame_crop::ScreenInfoEvent::Cleared);
             crate::input_fps::clear(id);
             t.host.set_focus(0);
             t.host.was_hidden(1);
@@ -191,6 +192,11 @@ fn apply_render_effect(
             if let Some(ring) = &t.frames {
                 let _ = ring.lock().unwrap().step(crate::dmabuf_frames::Event::Released);
             }
+            #[cfg(target_os = "macos")]
+            crate::frame_crop::step_repaint(
+                &mut t.frames.lock().unwrap(),
+                crate::frame_crop::RepaintEvent::Cleared,
+            );
             None
         }
     }

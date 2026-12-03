@@ -503,7 +503,7 @@ impl EngineManager {
             #[cfg(target_os = "linux")]
             None,
             #[cfg(target_os = "macos")]
-            (),
+            Arc::new(Mutex::new(crate::frame_crop::RepaintNeed::Idle)),
             #[cfg(target_os = "linux")]
             self.events.clone(),
             #[cfg(not(target_os = "linux"))]

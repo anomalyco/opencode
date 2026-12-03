@@ -33,6 +33,7 @@ mod cookies;
 mod diagnostics;
 mod favicon;
 mod frame_authority;
+mod frame_crop;
 mod find;
 mod input_fps;
 mod input_guard;
@@ -88,8 +89,7 @@ const IDLE_PUMP_DELAY: Duration = Duration::from_millis(50);
 const BUSY_PUMP_DELAY: Duration = MAX_PUMP_DELAY;
 #[cfg(target_os = "macos")]
 const BUSY_FOR: Duration = Duration::ZERO;
-/// Windows: while a tab waits for the app to free a frame texture, how often it looks (Linux
-/// repaints when the app's read arrives).
+/// Poll cadence while a Windows tab waits for the host's release fence to free a texture slot.
 const FRAME_RETRY: Duration = Duration::from_millis(2);
 
 /// What wakes the main thread.
@@ -572,7 +572,8 @@ pub fn run_browser(
         if quit_at.is_some_and(|at| at <= now) {
             break;
         }
-        let wake = [Some(pump_at.unwrap_or(now + cap)), quit_at, manager.waits_for_texture().then(|| now + FRAME_RETRY)]
+        let frame_wake = manager.next_frame_wake(now, FRAME_RETRY);
+        let wake = [Some(pump_at.unwrap_or(now + cap)), quit_at, frame_wake]
             .into_iter()
             .flatten()
             .min()
@@ -580,7 +581,7 @@ pub fn run_browser(
         #[cfg(windows)]
         high_res_timer.sync(
             now < busy_until
-                || manager.waits_for_texture()
+                || frame_wake.is_some_and(|at| at.saturating_duration_since(now) < Duration::from_millis(50))
                 || pump_at.is_some_and(|at| at.saturating_duration_since(now) < Duration::from_millis(50)),
         );
         let event = match rx.recv_timeout(wake.saturating_duration_since(now)) {

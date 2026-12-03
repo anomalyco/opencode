@@ -30,6 +30,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use cef::sys::cef_color_type_t;
 use cef::{AcceleratedPaintInfo, BrowserHost, ImplBrowserHost, PaintElementType};
 
+use crate::frame_crop::{FrameRect, PaintFrame, RepaintEffect, RepaintEvent, RepaintNeed, classify, step_repaint, trace_enabled};
 use crate::output::{Output, Paint};
 use crate::wire::EngineMsg;
 
@@ -79,12 +80,12 @@ impl Gpu {
 struct Source<'a> {
     gpu: &'a Gpu,
     image: egl::Image,
-    size: (u32, u32),
+    crop: FrameRect,
 }
 
 impl<'a> Source<'a> {
-    fn import(gpu: &'a Gpu, info: &AcceleratedPaintInfo) -> Result<Self, String> {
-        let size = (info.extra.coded_size.width as u32, info.extra.coded_size.height as u32);
+    fn import(gpu: &'a Gpu, info: &AcceleratedPaintInfo, crop: FrameRect) -> Result<Self, String> {
+        let size = (info.extra.coded_size.width.max(0) as u32, info.extra.coded_size.height.max(0) as u32);
         if info.plane_count != 1 || size.0 == 0 || size.1 == 0 {
             return Err(format!("CEF gave {} planes at {}x{}", info.plane_count, size.0, size.1));
         }
@@ -104,7 +105,7 @@ impl<'a> Source<'a> {
         if image.is_null() {
             return Err("EGL couldn't import Chromium's frame".into());
         }
-        Ok(Self { gpu, image, size })
+        Ok(Self { gpu, image, crop })
     }
 
     /// Runs `f` with the image bound as the read framebuffer. False when it can't be.
@@ -135,7 +136,7 @@ impl<'a> Source<'a> {
 
     /// The frame's pixels, top row first, BGRA.
     fn read_back(&self, frame_id: u64) -> Result<Paint, String> {
-        let (w, h) = self.size;
+        let (x, y, w, h) = (self.crop.x, self.crop.y, self.crop.width, self.crop.height);
         let mut bgra = vec![0u8; w as usize * h as usize * 4];
         let mut bgr = self.gpu.reads_bgra;
         let mut gl_err = egl::NO_ERROR;
@@ -144,7 +145,7 @@ impl<'a> Source<'a> {
             unsafe {
                 while (api.get_error)() != egl::NO_ERROR {}
                 let format = if bgr { egl::BGRA_EXT } else { egl::RGBA };
-                (api.read_pixels)(0, 0, w as i32, h as i32, format, egl::UNSIGNED_BYTE, bgra.as_mut_ptr().cast());
+                (api.read_pixels)(x as i32, y as i32, w as i32, h as i32, format, egl::UNSIGNED_BYTE, bgra.as_mut_ptr().cast());
                 gl_err = (api.get_error)();
                 // GLES 3 always accepts `RGBA/UNSIGNED_BYTE`, whereas `BGRA_EXT` can still fail
                 // with `GL_INVALID_OPERATION` on an EGLImage attachment even when the extension is
@@ -152,7 +153,7 @@ impl<'a> Source<'a> {
                 if bgr && gl_err != egl::NO_ERROR {
                     bgr = false;
                     while (api.get_error)() != egl::NO_ERROR {}
-                    (api.read_pixels)(0, 0, w as i32, h as i32, egl::RGBA, egl::UNSIGNED_BYTE, bgra.as_mut_ptr().cast());
+                    (api.read_pixels)(x as i32, y as i32, w as i32, h as i32, egl::RGBA, egl::UNSIGNED_BYTE, bgra.as_mut_ptr().cast());
                     gl_err = (api.get_error)();
                 }
             }
@@ -359,6 +360,7 @@ impl Buffers {
 
     /// Copies `source` into buffer `slot`, finished on the GPU when this returns.
     fn copy(&self, source: &Source, slot: usize) -> Result<(), String> {
+        let (sx, sy) = (source.crop.x as i32, source.crop.y as i32);
         let (w, h) = (self.size.0 as i32, self.size.1 as i32);
         let target = self.slots[slot].framebuffer;
         let mut gl_err = egl::NO_ERROR;
@@ -366,7 +368,7 @@ impl Buffers {
             // SAFETY: GL calls on the current context; the slot's framebuffer lives as long as it.
             unsafe {
                 (api.bind_framebuffer)(egl::DRAW_FRAMEBUFFER, target);
-                (api.blit_framebuffer)(0, 0, w, h, 0, 0, w, h, egl::COLOR_BUFFER_BIT, egl::NEAREST);
+                (api.blit_framebuffer)(sx, sy, sx + w, sy + h, 0, 0, w, h, egl::COLOR_BUFFER_BIT, egl::NEAREST);
                 gl_err = (api.get_error)();
                 (api.bind_framebuffer)(egl::DRAW_FRAMEBUFFER, 0);
             }
@@ -511,14 +513,35 @@ pub fn step(state: &mut State, event: Event) -> Vec<Effect> {
 pub struct TabFrames {
     gpu: Arc<Gpu>,
     state: State,
+    repaint: RepaintNeed,
 }
 
 impl TabFrames {
     pub fn new(gpu: Arc<Gpu>, read_back: bool) -> Self {
-        Self { gpu, state: if read_back { State::Readback } else { State::Empty } }
+        Self {
+            gpu,
+            state: if read_back { State::Readback } else { State::Empty },
+            repaint: RepaintNeed::Idle,
+        }
+    }
+
+    pub fn on_resize(&mut self) {
+        step_repaint(&mut self.repaint, RepaintEvent::Resized);
+    }
+
+    pub fn wake_at(&self, now: std::time::Instant, slot_retry: std::time::Duration) -> Option<std::time::Instant> {
+        self.repaint.wake_at(now, slot_retry)
+    }
+
+    pub fn poll_repaint(&mut self, now: std::time::Instant) -> bool {
+        step_repaint(&mut self.repaint, RepaintEvent::Poll { now, has_free_slot: true })
+            == RepaintEffect::Invalidate
     }
 
     pub fn step(&mut self, event: Event) -> Vec<Effect> {
+        if matches!(event, Event::Released | Event::ReadBack | Event::ProducerFailed(_)) {
+            step_repaint(&mut self.repaint, RepaintEvent::Cleared);
+        }
         step(&mut self.state, event)
     }
 
@@ -527,25 +550,61 @@ impl TabFrames {
         if matches!(self.state, State::Failed) {
             return Vec::new();
         }
+        let coded_w = info.extra.coded_size.width.max(0) as u32;
+        let coded_h = info.extra.coded_size.height.max(0) as u32;
+        let kind = classify(info, coded_w, coded_h);
+        if trace_enabled() && kind != PaintFrame::Full {
+            eprintln!(
+                "browser-frame id={} kind={kind:?} coded={}x{} content=({},{},{}x{}) has_src={} src={}x{}",
+                frame_id,
+                coded_w,
+                coded_h,
+                info.extra.content_rect.x,
+                info.extra.content_rect.y,
+                info.extra.content_rect.width,
+                info.extra.content_rect.height,
+                info.extra.has_source_size,
+                info.extra.source_size.width,
+                info.extra.source_size.height,
+            );
+        }
+        let (crop, was_fallback) = match kind {
+            PaintFrame::Full => (FrameRect { x: 0, y: 0, width: coded_w, height: coded_h }, false),
+            PaintFrame::Cropped(rect) => (rect, false),
+            PaintFrame::ScaledDrop => {
+                if step_repaint(&mut self.repaint, RepaintEvent::SkippedTransient { now: std::time::Instant::now() })
+                    != RepaintEffect::PresentFallback
+                {
+                    return Vec::new();
+                }
+                (FrameRect { x: 0, y: 0, width: coded_w, height: coded_h }, true)
+            }
+        };
         let gpu = self.gpu.clone();
-        let source = match Source::import(&gpu, info) {
+        let source = match Source::import(&gpu, info, crop) {
             Ok(source) => source,
             Err(e) => return self.step(Event::ProducerFailed(e)),
         };
+        let out_size = (source.crop.width, source.crop.height);
         let mut effects = Vec::new();
         match &self.state {
             State::Readback => {
                 return match source.read_back(frame_id) {
-                    Ok(paint) => vec![Effect::SendBgra(paint)],
+                    Ok(paint) => {
+                        if !was_fallback {
+                            step_repaint(&mut self.repaint, RepaintEvent::Delivered);
+                        }
+                        vec![Effect::SendBgra(paint)]
+                    }
                     Err(e) => self.step(Event::ProducerFailed(e)),
                 };
             }
             State::Failed => return Vec::new(),
-            State::Shared { buffers, .. } if buffers.size == source.size => {}
+            State::Shared { buffers, .. } if buffers.size == out_size => {}
             State::Shared { .. } | State::Empty => {
                 // The old buffers go first, so a resize never holds two sets.
                 self.state = State::Empty;
-                match Buffers::new(&gpu, source.size).and_then(|b| b.pool().map(|p| (b, p))) {
+                match Buffers::new(&gpu, out_size).and_then(|b| b.pool().map(|p| (b, p))) {
                     Ok((buffers, pool)) => effects.extend(self.step(Event::Made(buffers, pool))),
                     Err(e) => return self.step(Event::ProducerFailed(e)),
                 }
@@ -557,7 +616,12 @@ impl TabFrames {
             return effects;
         };
         match buffers.copy(&source, slot) {
-            Ok(()) => effects.extend(self.step(Event::Copied { slot, frame_id })),
+            Ok(()) => {
+                if !was_fallback {
+                    step_repaint(&mut self.repaint, RepaintEvent::Delivered);
+                }
+                effects.extend(self.step(Event::Copied { slot, frame_id }));
+            }
             Err(e) => return self.step(Event::ProducerFailed(e)),
         }
         effects

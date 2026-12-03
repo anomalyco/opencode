@@ -37,7 +37,7 @@ pub(crate) struct ManagedTab {
     pub(crate) preview: Option<Arc<PreviewGrant>>,
     #[cfg(target_os = "linux")]
     preview_spec: Option<PreviewSpec>,
-    view_state: Arc<Mutex<ViewRectState>>,
+    pub(super) view_state: Arc<Mutex<ViewRectState>>,
     pub(crate) snap: Arc<Mutex<TabSnapshot>>,
     pub(crate) cdp_id_map: Arc<Mutex<HashMap<i32, CdpPending>>>,
     pub(crate) cdp_ledger: Arc<Mutex<crate::cdp_ledger::EngineCdpLedger>>,
@@ -67,8 +67,8 @@ pub(crate) struct ManagedTab {
     /// Linux: whether it's currently visible in a desktop pane, to reopen it so on transport reset.
     #[cfg(target_os = "linux")]
     shown: bool,
-    #[cfg(any(windows, target_os = "linux"))]
     frames: FrameRing,
+    pub(crate) screen_info_sync: crate::frame_crop::ScreenInfoSync,
 }
 
 pub struct EngineManager {
@@ -275,7 +275,8 @@ impl EngineManager {
                         .map(|t| t.snap.lock().unwrap().clone())
                         .collect();
                     let _ = self.out_tx.send(EngineMsg::TabList { tabs: list });
-                    for t in self.tabs.values() {
+                    for t in self.tabs.values_mut() {
+                        t.screen_info_sync.step(crate::frame_crop::ScreenInfoEvent::Cleared);
                         #[cfg(windows)]
                         if let Some(ring) = &t.frames {
                             ring.lock().unwrap().forget_reads();
@@ -284,6 +285,11 @@ impl EngineManager {
                         if let Some(ring) = &t.frames {
                             let _ = ring.lock().unwrap().step(crate::dmabuf_frames::Event::Released);
                         }
+                        #[cfg(target_os = "macos")]
+                        crate::frame_crop::step_repaint(
+                            &mut t.frames.lock().unwrap(),
+                            crate::frame_crop::RepaintEvent::Cleared,
+                        );
                         if !tab_lifecycle && t.render_mode.is_awake() {
                             t.host.invalidate(PaintElementType::default());
                         }
@@ -498,26 +504,7 @@ impl EngineManager {
                 }
             }
             HostMsg::Resize { tab_id, width_pt, height_pt, scale } => {
-                if let Some(t) = self.tabs.get(&tab_id) {
-                    let changed = {
-                        let mut v = t.view_state.lock().unwrap();
-                        let d = (v.width_pt - width_pt).abs() > 0.5
-                            || (v.height_pt - height_pt).abs() > 0.5
-                            || (v.scale - scale).abs() > 0.01;
-                        if d {
-                            v.width_pt = width_pt.max(1.0);
-                            v.height_pt = height_pt.max(1.0);
-                            v.scale = scale.max(1.0);
-                        }
-                        d
-                    };
-                    if changed {
-                        t.host.notify_move_or_resize_started();
-                        t.host.notify_screen_info_changed();
-                        t.host.was_resized();
-                        self.on_tab_resize_extensions(tab_id, width_pt, height_pt);
-                    }
-                }
+                self.handle_resize_tab(tab_id, width_pt, height_pt, scale);
             }
             HostMsg::MouseMove { tab_id, x, y, mods, leave } => {
                 if let Some(t) = self.tabs.get(&tab_id) {
@@ -1137,7 +1124,7 @@ impl EngineManager {
         #[cfg(target_os = "linux")]
         let frames: FrameRing = self.transport.frames().map(|f| Arc::new(Mutex::new(f)));
         #[cfg(target_os = "macos")]
-        let frames: FrameRing = ();
+        let frames: FrameRing = Arc::new(Mutex::new(crate::frame_crop::RepaintNeed::Idle));
         #[cfg(any(windows, target_os = "linux"))]
         let shared_texture = frames.is_some();
         #[cfg(target_os = "macos")]
@@ -1425,8 +1412,8 @@ impl EngineManager {
                 awake,
                 #[cfg(target_os = "linux")]
                 shown: focused,
-                #[cfg(any(windows, target_os = "linux"))]
                 frames,
+                screen_info_sync: crate::frame_crop::ScreenInfoSync::Idle,
             },
         );
         self.on_tab_opened(tab_id, focused, is_popup);

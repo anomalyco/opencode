@@ -1,16 +1,57 @@
-//! Frame-pacing and Linux dmabuf recovery helpers for `EngineManager` (moved verbatim from
-//! `engine.rs` to keep `engine.rs` below the 1,500-line guardrail).
+//! Frame-pacing, resize repaint recovery, trailing screen-info sync, and Linux dmabuf recovery
+//! helpers for `EngineManager`.
 
 #[cfg(target_os = "linux")]
 use std::sync::atomic::Ordering;
+use std::time::{Duration, Instant};
 
-use cef::ImplBrowserHost;
-#[cfg(windows)]
-use cef::PaintElementType;
+use cef::{ImplBrowserHost, PaintElementType};
 
 use super::EngineManager;
+use crate::frame_crop::ScreenInfoEvent;
 
 impl EngineManager {
+    /// Applies a viewport resize to `tab_id`, avoiding duplicate `notify_screen_info_changed()`
+    /// roundtrips on constant-DPI drags while scheduling a trailing screen-info sync once settled.
+    pub(super) fn handle_resize_tab(&mut self, tab_id: u64, width_pt: f32, height_pt: f32, scale: f32) {
+        let Some(t) = self.tabs.get_mut(&tab_id) else {
+            return;
+        };
+        let (next_w, next_h, next_scale) = (width_pt.max(1.0), height_pt.max(1.0), scale.max(1.0));
+        let (changed, scale_changed) = {
+            let mut v = t.view_state.lock().unwrap();
+            let sc = (v.scale - next_scale).abs() > 0.01;
+            let d = (v.width_pt - next_w).abs() > 0.5 || (v.height_pt - next_h).abs() > 0.5 || sc;
+            if d {
+                v.width_pt = next_w;
+                v.height_pt = next_h;
+                v.scale = next_scale;
+            }
+            (d, sc)
+        };
+        if !changed {
+            return;
+        }
+        t.host.notify_move_or_resize_started();
+        if scale_changed {
+            t.screen_info_sync.step(ScreenInfoEvent::Cleared);
+            t.host.notify_screen_info_changed();
+        } else {
+            t.screen_info_sync.step(ScreenInfoEvent::Resized { now: Instant::now() });
+        }
+        #[cfg(any(windows, target_os = "linux"))]
+        if let Some(ring) = &t.frames {
+            ring.lock().unwrap().on_resize();
+        }
+        #[cfg(target_os = "macos")]
+        crate::frame_crop::step_repaint(
+            &mut t.frames.lock().unwrap(),
+            crate::frame_crop::RepaintEvent::Resized,
+        );
+        t.host.was_resized();
+        self.on_tab_resize_extensions(tab_id, width_pt, height_pt);
+    }
+
     /// Updates the display-matched off-screen frame rate on all live non-boosted tabs.
     pub(super) fn set_frame_rate(&self, fps: u32) {
         let Some(clamped) = crate::input_fps::set_pane_fps(fps) else { return };
@@ -21,25 +62,46 @@ impl EngineManager {
         }
     }
 
-    /// Whether a tab dropped a frame and waits for the app to free a texture (`poll_frames`).
-    pub fn waits_for_texture(&self) -> bool {
-        #[cfg(windows)]
-        return self.tabs.values().any(|t| t.frames.as_ref().is_some_and(|ring| ring.lock().unwrap().dropped));
-        // Linux: the app's read repaints the tab (`HostMsg::FrameRead`); nothing waits on a timer.
-        #[cfg(not(windows))]
-        false
+    /// Earliest instant at which the main loop must wake to service a slot-free retry, a
+    /// skipped-frame fallback repaint, or a trailing `notify_screen_info_changed()` settle tick.
+    pub fn next_frame_wake(&self, now: Instant, slot_retry: Duration) -> Option<Instant> {
+        self.tabs
+            .values()
+            .filter_map(|t| {
+                #[cfg(any(windows, target_os = "linux"))]
+                let frame_wake = t.frames.as_ref().and_then(|ring| ring.lock().unwrap().wake_at(now, slot_retry));
+                #[cfg(target_os = "macos")]
+                let frame_wake = t.frames.lock().unwrap().wake_at(now, slot_retry);
+                let screen_wake = t.screen_info_sync.wake_at();
+                match (frame_wake, screen_wake) {
+                    (Some(a), Some(b)) => Some(a.min(b)),
+                    (a, b) => a.or(b),
+                }
+            })
+            .min()
     }
 
-    /// Windows: repaints each tab that dropped a frame while the app had every one unread,
-    /// once it has read one.
+    /// Prunes retired shared textures, runs fallback repaints for tabs waiting on a free texture
+    /// slot or an unscaled post-resize frame, and flushes settled `notify_screen_info_changed()`.
     pub fn poll_frames(&mut self) {
-        crate::input_fps::relax(std::time::Instant::now());
-        #[cfg(windows)]
-        for t in self.tabs.values() {
-            let Some(ring) = &t.frames else { continue };
-            let mut ring = ring.lock().unwrap();
-            if ring.dropped && ring.has_free() {
-                ring.dropped = false;
+        let now = Instant::now();
+        crate::input_fps::relax(now);
+        for t in self.tabs.values_mut() {
+            if t.screen_info_sync.step(ScreenInfoEvent::Poll { now }) {
+                t.host.notify_screen_info_changed();
+            }
+            #[cfg(any(windows, target_os = "linux"))]
+            if let Some(ring) = &t.frames
+                && ring.lock().unwrap().poll_repaint(now)
+            {
+                t.host.invalidate(PaintElementType::default());
+            }
+            #[cfg(target_os = "macos")]
+            if crate::frame_crop::step_repaint(
+                &mut t.frames.lock().unwrap(),
+                crate::frame_crop::RepaintEvent::Poll { now, has_free_slot: true },
+            ) == crate::frame_crop::RepaintEffect::Invalidate
+            {
                 t.host.invalidate(PaintElementType::default());
             }
         }
