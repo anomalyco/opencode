@@ -193,16 +193,22 @@ pub fn turn_tail<S: TimelineHost>(s: &S, p: &Pal, t: &Transcript, run_key: &str,
         None => content.opacity(if shown { 1.0 } else { 0.0 }).opacity_motion(INSTANT),
     };
     if interrupted {
-        let tail = faded_interrupted(interrupted_tail(p, items, true).pin(Some(0.0), Some(copy_y), Some(0.0), None).justify_end(), true);
-        let copy_wrap = has_text.then(|| {
-            let items_row = row().key("reply-footer-items").h(COPY).gap(4.0).center_y().child(button.ml(COPY_AT.0));
-            footer_row(row().key("reply-footer").h(COPY).gap(4.0).center_y().child(items_row).pin(Some(0.0), Some(copy_y), None, None))
-        });
-        let lane = lane.children(copy_wrap).child(tail);
+        // Left-aligned copy + meta + Interrupted footer (`message-part.css:645`, `opencode#68044`).
+        let copy_el = has_text.then(|| footer_row(row().key("reply-footer-items").h(COPY).gap(4.0).center_y().child(button.ml(COPY_AT.0))));
+        let tail = faded_interrupted(interrupted_tail(p, items, false), true);
+        let combined = row()
+            .key("reply-footer")
+            .h(COPY)
+            .gap(4.0)
+            .center_y()
+            .children(copy_el)
+            .child(tail)
+            .pin(Some(0.0), Some(copy_y), Some(0.0), None);
+        let lane = lane.child(combined);
         return with_plugin_footer(lane, plugin_footer);
     }
     let lane = match fades {
-        Some(_) => lane.child(faded_interrupted(interrupted_tail(p, Vec::new(), false).pin(Some(0.0), Some(copy_y), Some(0.0), None).justify_end(), false).inert().a11y_hidden()),
+        Some(_) => lane.child(faded_interrupted(interrupted_tail(p, Vec::new(), false).pin(Some(0.0), Some(copy_y), Some(0.0), None), false).inert().a11y_hidden()),
         None => lane,
     };
     // Unified `reply-footer / reply-footer-items / copy` structure matching `settled_tail`, so
@@ -260,7 +266,8 @@ pub fn settled_tail<S: TimelineHost>(s: &S, p: &Pal, t: &Transcript, reply: Opti
             let b = b.ml(COPY_AT.0);
             if keep_copy { b } else { crate::style::hover_reveal(b) }
         });
-        wrapper.w_full().children(copy).child(rune::spacer()).child(interrupted_tail(p, items, false))
+        // Left-aligned interrupted reply copy footer (`message-part.css:645`, `opencode#68044`).
+        wrapper.w_full().children(copy).child(interrupted_tail(p, items, false))
     } else {
         let Some(button) = button else { return col() };
         let copy = button.ml(if sources.is_some() { 4.0 } else { COPY_AT.0 });
@@ -295,7 +302,7 @@ fn copy_button<S: TimelineHost>(s: &S, p: &Pal, session: &str, id: &str, enabled
 /// The trailing "Model · 3s · Interrupted" group on a stopped turn: meta reveals on hover while
 /// Interrupted stays pinned to the trailing edge. `ride` anchors the group's children to the
 /// trailing edge on the active lane.
-fn interrupted_tail(p: &Pal, items: Vec<(String, bool)>, ride: bool) -> El {
+fn interrupted_tail(p: &Pal, items: Vec<(String, bool, Option<String>)>, ride: bool) -> El {
     let mut end = row().key("tail").h(COPY).gap(4.0).center_y();
     if !items.is_empty() {
         let sep = crate::style::hover_reveal(text("\u{00b7}").key("sep-interrupted").font(META).color(p.faint));
@@ -310,14 +317,19 @@ fn interrupted_tail(p: &Pal, items: Vec<(String, bool)>, ride: bool) -> El {
     end.child(if ride { label.ride_trailing() } else { label })
 }
 
-/// The footer's "Model · 1s", faint, under the pointer only to assistive tech's silence.
-fn meta_row(p: &Pal, items: Vec<(String, bool)>) -> El {
+/// The footer's "Model · 1s", faint, with optional sent-time tooltip on duration (`opencode#67995`).
+fn meta_row(p: &Pal, items: Vec<(String, bool, Option<String>)>) -> El {
     let mut r = row().key("meta").h(COPY).gap(4.0).center_y().a11y_hidden();
-    for (k, (label, variant)) in items.into_iter().enumerate() {
+    for (k, (label, variant, tooltip)) in items.into_iter().enumerate() {
         if k > 0 && !variant {
             r = r.child(text("\u{00b7}").key(format!("sep{k}")).font(META).color(p.faint));
         }
-        r = r.child(text(label).key(format!("item{k}")).font(META).color(p.faint));
+        let item = text(label).key(format!("item{k}")).font(META).color(p.faint);
+        let item = match tooltip {
+            Some(tip) => item.help(tip).help_above(),
+            None => item,
+        };
+        r = r.child(item);
     }
     crate::style::hover_reveal(r)
 }
