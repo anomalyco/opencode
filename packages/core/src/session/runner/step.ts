@@ -177,6 +177,8 @@ export const make = Effect.gen(function* () {
       Effect.gen(function* () {
         const stream = yield* restore(providerStream).pipe(Effect.exit)
         const streamFailure = Option.getOrUndefined(Exit.findErrorOption(stream))
+        const streamDefect =
+          Exit.isFailure(stream) && Cause.hasDies(stream.cause) ? Cause.squash(stream.cause) : undefined
         const streamInterrupted = Exit.hasInterrupts(stream)
         // Cancelled before the start snapshot existed: record nothing, as when the capture preceded the request.
         if (
@@ -253,7 +255,11 @@ export const make = Effect.gen(function* () {
         const llmFailure =
           (streamFailure instanceof AIError ? streamFailure : undefined) ?? unknownFinish ?? contentFilterFailure
         const llmError =
-          contentFiltered ?? (llmFailure && !recorded.providerFailed ? toSessionError(llmFailure) : undefined)
+          contentFiltered ??
+          (llmFailure && !recorded.providerFailed ? toSessionError(llmFailure) : undefined) ??
+          // The publisher dies on an invariant violation in provider data, such as a repeated tool call id.
+          // Settle the assistant and its tools with that defect before the cause leaves the step.
+          (streamDefect !== undefined && recorded.outputStarted ? toSessionError(streamDefect) : undefined)
         const tokens = recorded.finish?.usage
         yield* Effect.annotateCurrentSpan({
           ...(firstOutputAt === undefined ? {} : { "opencode.llm.first_output_ms": firstOutputAt - started }),
