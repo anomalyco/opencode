@@ -547,6 +547,8 @@ export const make = (id: Environment.ID): Interface => {
       Effect.suspend(() => {
         const current = link()
         if (!current) return Effect.fail(platform("spawn")(notSent()))
+        // Before GA: remove this fallback to streamed output. Only workers that predate the "output-file" capability
+        // take it, and machines are unreleased, so there are none to support.
         if (input.outputFile !== undefined && !current.hello.capabilities?.includes("output-file"))
           return Effect.succeed(undefined)
         processes.set(processID, process)
@@ -828,6 +830,7 @@ export const make = (id: Environment.ID): Interface => {
         if (!Schema.is(Version)(version)) return Effect.fail(new InvalidVersion({ version }))
         const current = link()
         if (!current) return Effect.fail(notSent())
+        // Before GA: remove with the optional `Hello.version`; only workers that predate remote updates send none.
         if (current.hello.version === undefined)
           return Effect.fail(
             new UpdateFailed({

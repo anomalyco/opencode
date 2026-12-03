@@ -72,6 +72,8 @@ export const Hello = Schema.Struct({
   ),
   /** The peer links that are up: they outlive the worker's connection to the home. */
   links: Schema.optionalKey(Schema.Array(PeerLink)),
+  // Before GA: make this required. It is optional only for workers that predate remote updates, and machines are
+  // unreleased, so there are none to support.
   /** The worker's own version, so the home can tell it which one to run. */
   version: Schema.optionalKey(Schema.String),
   /** Optional protocol features this worker supports, such as `"output-file"`. */
