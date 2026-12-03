@@ -847,6 +847,44 @@ const insertMessage = Effect.fnUntraced(function* (
   )
 })
 
+type Terminal = {
+  outcome: NonNullable<SessionSchema.Info["outcome"]>
+  time: number
+}
+
+/** The newest terminal message, which owns the session summary. */
+function latestTerminal(db: DatabaseService, sessionID: SessionSchema.ID) {
+  return db
+    .select({
+      outcome: sql<NonNullable<SessionSchema.Info["outcome"]>>`json_extract(${SessionMessageTable.data}, '$.outcome')`,
+      time: SessionMessageTable.time_created,
+    })
+    .from(SessionMessageTable)
+    .where(and(eq(SessionMessageTable.session_id, sessionID), eq(SessionMessageTable.type, "idle")))
+    .orderBy(desc(SessionMessageTable.seq))
+    .limit(1)
+    .get()
+    .pipe(Effect.orDie)
+}
+
+/**
+ * Summary columns derived from the newest surviving terminal message. A
+ * committed revert removes terminal messages, so the summary has to follow
+ * the newest one left instead of keeping the outcome it reverted away.
+ */
+function terminalSummary(terminal: Terminal | undefined, advance: boolean) {
+  if (!terminal) return { idle_outcome: null, time_idle: null, time_busy: null }
+  return {
+    idle_outcome: terminal.outcome,
+    // Unread uses a strict timestamp comparison, so a new terminal must advance even within one millisecond.
+    time_idle: advance
+      ? sql`max(${terminal.time}, coalesce(${SessionTable.time_idle} + 1, ${terminal.time}))`
+      : terminal.time,
+    // A start after the newest terminal belonged to an execution whose messages no longer survive.
+    time_busy: sql`min(coalesce(${SessionTable.time_busy}, ${terminal.time}), ${terminal.time})`,
+  }
+}
+
 function projectIdle(
   db: DatabaseService,
   event:
@@ -857,17 +895,9 @@ function projectIdle(
   return Effect.gen(function* () {
     yield* run(db, event)
     if (event.type === SessionEvent.Execution.Interrupted.type && event.data.reason === "shutdown") return
-    const time = event.created
-    const outcome =
-      event.type === SessionEvent.Execution.Succeeded.type
-        ? "succeeded"
-        : event.type === SessionEvent.Execution.Failed.type
-          ? "failed"
-          : "interrupted"
+    const terminal = yield* latestTerminal(db, event.data.sessionID)
     yield* setSession(db, event.data.sessionID, {
-      // Unread uses a strict timestamp comparison, so every terminal must advance even within one millisecond.
-      time_idle: sql`max(${time}, coalesce(${SessionTable.time_idle} + 1, ${time}))`,
-      idle_outcome: outcome,
+      ...terminalSummary(terminal, true),
       time_updated: sql`${SessionTable.time_updated}`,
     })
   })
@@ -1158,7 +1188,13 @@ function projectSession(db: DatabaseService, event: SessionEvent.DurableEvent): 
           )
           .run()
           .pipe(Effect.orDie)
-        yield* setSession(db, event.data.sessionID, { revert: null, time_updated: event.created })
+        // The boundary took the terminal messages with it, so the summary follows the newest one left.
+        const terminal = yield* latestTerminal(db, event.data.sessionID)
+        yield* setSession(db, event.data.sessionID, {
+          ...terminalSummary(terminal, false),
+          revert: null,
+          time_updated: event.created,
+        })
         yield* InstructionState.rewind(db, event.data.sessionID, boundary.seq)
         yield* SessionBlob.releaseFrom(db, event.data.sessionID, boundary.seq)
       })
