@@ -689,6 +689,11 @@ impl<T: Clone + PartialEq + 'static> Select<T> {
         self.render();
     }
 
+    /// Asks `options` again for the current filter.
+    pub fn reload(&self) {
+        self.set_options((self.props().options)(&self.filter()));
+    }
+
     fn props(&self) -> &SelectProps<T> {
         &self.0.props
     }
