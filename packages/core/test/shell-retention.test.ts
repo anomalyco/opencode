@@ -12,6 +12,7 @@ import { Workspace } from "@opencode/core/workspace"
 import { Global } from "@opencode/util/global"
 import { PersistentPty } from "@opencode/core/persistent-pty"
 import { disabledPersistentPtyLayer } from "./fixture/persistent-pty"
+import { daemonShells, until } from "./fixture/shell-daemon"
 import { hostEnvironmentLayer } from "./fixture/environment"
 import { tempGlobalLayer } from "./fixture/global"
 import { location, tempLocationLayer } from "./fixture/location"
@@ -158,5 +159,86 @@ it.live("does not inherit host process.env when creating a shell in a workspace-
       TERM: "xterm-256color",
       OPENCODE_TERMINAL: "1",
     })
+  }),
+)
+
+// A suspended Code Mode call or a call waiting across a restart has not read its command's result yet, so the
+// exited cap must not take it from under them.
+it.live("keeps a retained shell past the exited limit until it is released", () =>
+  Effect.gen(function* () {
+    const env = yield* daemonShells()
+    yield* env.withShell(env.directory, (shell) =>
+      Effect.gen(function* () {
+        const complete = Effect.fnUntraced(function* (retain?: boolean) {
+          const info = yield* shell.create({
+            shell: "/bin/sh",
+            command: "echo hello",
+            timeout: 0,
+            ...(retain ? { retain: true } : {}),
+          })
+          const id = env.created().length
+          env.daemon.output(id, "hello\n")
+          env.daemon.exit(id, 0)
+          yield* shell.wait(info.id)
+          return info
+        })
+
+        const retained = yield* complete(true)
+        const others = yield* Effect.forEach(Array.from({ length: 26 }), () => complete())
+        // 26 unretained shells passed the cap: the oldest of them went, the retained one did not.
+        yield* until(() => !env.daemon.processes.some((process) => process.id === 2))
+        expect(yield* shell.get(others[0]!.id).pipe(Effect.flip)).toBeInstanceOf(Shell.NotFoundError)
+        expect(yield* shell.result(retained)).toMatchObject({
+          info: { status: "exited", exit: 0 },
+          capture: { output: "hello\n", truncated: false },
+        })
+
+        // Once released it counts again, and it is older than every shell after it.
+        yield* shell.release(retained.id)
+        expect(yield* shell.get(retained.id).pipe(Effect.flip)).toBeInstanceOf(Shell.NotFoundError)
+      }),
+    )
+  }),
+)
+
+it.live("keeps a retained shell and its flag across a server restart", () =>
+  Effect.gen(function* () {
+    const env = yield* daemonShells()
+    const retained = yield* env.withShell(env.directory, (shell) =>
+      Effect.gen(function* () {
+        const info = yield* shell.create({ shell: "/bin/sh", command: "echo kept", timeout: 0, retain: true })
+        const id = env.created().length
+        env.daemon.output(id, "kept\n")
+        env.daemon.exit(id, 0)
+        yield* shell.wait(info.id)
+        return info
+      }),
+    )
+    // The next server takes the finished command back from the daemon with its retained flag.
+    yield* env.withShell(env.directory, (shell) =>
+      Effect.gen(function* () {
+        expect(yield* shell.result(retained)).toMatchObject({
+          info: { status: "exited", exit: 0 },
+          capture: { output: "kept\n", truncated: false },
+        })
+        yield* Effect.forEach(
+          Array.from({ length: 26 }),
+          () =>
+            Effect.gen(function* () {
+              const info = yield* shell.create({ shell: "/bin/sh", command: "echo later", timeout: 0 })
+              const id = env.created().length
+              env.daemon.exit(id, 0)
+              yield* shell.wait(info.id)
+            }),
+          { discard: true },
+        )
+        yield* until(() => !env.daemon.processes.some((process) => process.id === 2))
+        expect(yield* shell.get(retained.id)).toMatchObject({ status: "exited" })
+        expect((yield* shell.result(retained)).capture).toMatchObject({ output: "kept\n" })
+
+        yield* shell.release(retained.id)
+        expect(yield* shell.get(retained.id).pipe(Effect.flip)).toBeInstanceOf(Shell.NotFoundError)
+      }),
+    )
   }),
 )

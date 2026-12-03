@@ -223,6 +223,8 @@ const notify = Effect.fnUntraced(function* (
 const finished = Effect.fnUntraced(function* (shell: Shell.Interface, info: ShellSchema.Info) {
   const result = yield* shell.result(info)
   if (!result.capture) return yield* new Shell.NotFoundError({ id: info.id })
+  // The call has read the final output, so the shell no longer needs to outlive the exited cap.
+  yield* shell.release(info.id).pipe(Effect.ignore)
   const completed = result.info.time.completed ?? (yield* Clock.currentTimeMillis)
   return {
     ...ShellResult.output(result),
@@ -527,6 +529,8 @@ export const Plugin = {
                   ...(background ? { background: true } : {}),
                 },
                 waited: timeoutBackgrounds,
+                // The call waits for the result, possibly in a later server after a restart.
+                retain: true,
                 toolCall: {
                   sessionID: context.sessionID,
                   assistantMessageID: context.messageID,
@@ -691,8 +695,11 @@ export const Plugin = {
       Effect.gen(function* () {
         yield* release(data.shellID)
         if (!Schema.is(ID)(data.shellID)) return
+        // A handed-over call is resumed by the next server, which still needs the finished command.
+        if (!data.automation && shell.handoffPrepared()) return
+        // The call is over without reading a result, so nothing needs the shell kept.
+        yield* shell.release(data.shellID).pipe(Effect.ignore)
         if (data.automation) return yield* shell.stop(data.shellID, "killed").pipe(Effect.ignore)
-        if (shell.handoffPrepared()) return
         // The job is the shell's ID. Without it here, as after a resume in another process, stop the shell itself.
         const job = yield* jobs.cancel(data.shellID).pipe(Effect.orElseSucceed(() => undefined))
         if (job === undefined) yield* shell.stop(data.shellID, "killed").pipe(Effect.ignore)

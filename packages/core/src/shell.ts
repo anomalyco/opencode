@@ -49,7 +49,8 @@ export class NotFoundError extends Schema.TaggedError<NotFoundError>()("Shell.No
 }) {}
 
 // Keep recent exited processes observable in memory. Evicting one past the cap keeps its output file;
-// the time-based sweep deletes files, including those left by restarts.
+// the time-based sweep deletes files, including those left by restarts. A retained shell waits for its call to
+// read the result, so it does not count against the cap; the time-based sweep still deletes its output file.
 const EXITED_LIMIT = 25
 export const RETENTION = Duration.days(7)
 export const DIRECTORY = "shell"
@@ -73,6 +74,9 @@ type CreateInput = Shell.CreateInput & {
   toolCall?: ToolCall
   // A call waits on the command; a restart moves it to the background and drops its timeout deadline.
   waited?: boolean
+  // Keep the finished command past the exited cap until `release`, so a call that has not read its result yet
+  // (one waiting across a restart, or a suspended Code Mode call) still finds it.
+  retain?: boolean
   // Where the working directory lives, and so where the command runs. The Location's own environment when unset.
   environment?: Environment.Interface
 }
@@ -87,6 +91,7 @@ const Stored = Schema.Struct({
   toolCall: Schema.optional(ToolCall),
   timeoutDeadline: Schema.optional(Schema.Number),
   stopReason: Schema.optional(Schema.Literals(["timeout", "killed"])),
+  retain: Schema.optional(Schema.Boolean),
 })
 type Stored = typeof Stored.Type
 const decodeStored = Schema.decodeUnknownOption(Stored)
@@ -110,6 +115,7 @@ type Run = {
   toolCall?: ToolCall
   timeoutDeadline?: number
   stopReason?: StopReason
+  retain?: boolean
   killed?: string
   done: Deferred.Deferred<Info, NotFoundError>
   timeoutFiber?: Fiber.Fiber<void>
@@ -123,6 +129,7 @@ type RunCreateInput = {
   readonly timeout: number
   readonly toolCall: ToolCall | undefined
   readonly waited: boolean
+  readonly retain: boolean | undefined
   readonly outputPath: string
 }
 
@@ -166,6 +173,8 @@ export interface Interface {
   readonly byToolCall: (call: ToolCall) => Effect.Effect<Shell.Info | undefined>
   readonly output: (id: Shell.ID, input?: Shell.OutputInput) => Effect.Effect<Shell.Output, NotFoundError>
   readonly remove: (id: Shell.ID) => Effect.Effect<void, NotFoundError>
+  // Clears a retained shell, so the exited cap may evict it now that its call has read the result.
+  readonly release: (id: Shell.ID) => Effect.Effect<void, NotFoundError>
   /** Runs `effect` until it ends or the server stops, outliving this Location (e.g. a job's completion notice). */
   readonly watch: DaemonInterface["watch"]
   /** Whether the server is handing its daemon commands over to the next one, which takes them over. */
@@ -242,6 +251,7 @@ interface Runs<E, Extra = {}> {
   readonly timeout: (run: Run, duration: number) => Effect.Effect<void>
   readonly stop: (run: Run, reason: StopReason) => Effect.Effect<void>
   readonly remove: (id: Shell.ID) => Effect.Effect<void>
+  readonly release: (id: Shell.ID) => Effect.Effect<void, NotFoundError>
 }
 
 export interface DaemonInterface {
@@ -282,7 +292,7 @@ const makeRunPool = <E, Extra = {}>(options: {
       }
     : undefined
 
-  const persisted = (run: Pick<Run, "info" | "toolCall" | "timeoutDeadline" | "stopReason">): Stored => ({
+  const persisted = (run: Pick<Run, "info" | "toolCall" | "timeoutDeadline" | "stopReason" | "retain">): Stored => ({
     id: run.info.id,
     command: run.info.command,
     shell: run.info.shell,
@@ -294,6 +304,7 @@ const makeRunPool = <E, Extra = {}>(options: {
     toolCall: run.toolCall,
     timeoutDeadline: run.timeoutDeadline,
     stopReason: run.stopReason,
+    ...(run.retain === true ? { retain: true } : {}),
   })
 
   const store = (run: Run) =>
@@ -328,11 +339,18 @@ const makeRunPool = <E, Extra = {}>(options: {
   const remove = (id: Shell.ID) => forget(id, true)
 
   const evict = Effect.fnUntraced(function* () {
-    while (exitOrder.length > EXITED_LIMIT) {
-      const oldest = exitOrder[0]
-      if (!oldest) break
-      yield* forget(oldest)
-    }
+    const evictable = exitOrder.filter((id) => runs.get(id)?.retain !== true)
+    for (const id of evictable.slice(0, evictable.length - EXITED_LIMIT)) yield* forget(id)
+  })
+
+  // A retained shell is only evictable once released, so releasing may take it (or others) past the cap now.
+  const release = Effect.fnUntraced(function* (id: Shell.ID) {
+    const run = runs.get(id)
+    if (!run) return yield* new NotFoundError({ id })
+    if (run.retain !== true) return
+    run.retain = false
+    yield* store(run)
+    yield* evict()
   })
 
   const finish = Effect.fnUntraced(function* (
@@ -444,6 +462,7 @@ const makeRunPool = <E, Extra = {}>(options: {
       info: input.info,
       toolCall: input.toolCall,
       timeoutDeadline: !input.waited && input.timeout > 0 ? input.info.time.started + input.timeout : undefined,
+      retain: input.retain,
       done: Deferred.makeUnsafe<Info, NotFoundError>(),
     }
     return yield* Effect.uninterruptibleMask((restore) =>
@@ -506,6 +525,7 @@ const makeRunPool = <E, Extra = {}>(options: {
         toolCall: stored.toolCall,
         timeoutDeadline: stored.timeoutDeadline,
         stopReason: stored.stopReason,
+        retain: stored.retain,
         ...(pipe.lifecycle.status === "failed" && !stored.stopReason
           ? { killed: `Command was killed: ${pipe.lifecycle.message}` }
           : {}),
@@ -543,6 +563,7 @@ const makeRunPool = <E, Extra = {}>(options: {
       timeout,
       stop,
       remove,
+      release,
     } satisfies Runs<E, Extra>,
     adopt,
     teardown,
@@ -702,7 +723,10 @@ const layer = () =>
 
       const locateRun = Effect.fnUntraced(function* (
         id: Shell.ID,
-      ): Effect.fn.Return<{ run: Run; pool: Pick<Runs<never>, "timeout" | "stop" | "remove"> }, NotFoundError> {
+      ): Effect.fn.Return<
+        { run: Run; pool: Pick<Runs<never>, "timeout" | "stop" | "remove" | "release"> },
+        NotFoundError
+      > {
         const local = spawned.runs.get(id)
         if (local) return { run: local, pool: spawned.runs }
         const hosted = daemonRuns?.get(id)
@@ -712,7 +736,7 @@ const layer = () =>
 
       const withRun = <A, E>(
         id: Shell.ID,
-        use: (run: Run, pool: Pick<Runs<never>, "timeout" | "stop" | "remove">) => Effect.Effect<A, E>,
+        use: (run: Run, pool: Pick<Runs<never>, "timeout" | "stop" | "remove" | "release">) => Effect.Effect<A, E>,
       ) =>
         Effect.gen(function* () {
           const found = yield* locateRun(id)
@@ -920,6 +944,7 @@ const layer = () =>
           timeout: invocation.timeout,
           toolCall: input.toolCall,
           waited: input.waited === true,
+          retain: input.retain,
           outputPath: storagePath,
         }
 
@@ -973,6 +998,7 @@ const layer = () =>
         ),
         output,
         remove: Effect.fn("Shell.remove")((id: Shell.ID) => withRun(id, (_run, pool) => pool.remove(id))),
+        release: Effect.fn("Shell.release")((id: Shell.ID) => withRun(id, (_run, pool) => pool.release(id))),
         watch: daemon.watch,
         handoffPrepared: daemon.handoffPrepared,
       })

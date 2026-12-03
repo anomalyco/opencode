@@ -113,6 +113,7 @@ const run = (id: Environment.ID, workspaceID?: Workspace.ID) =>
             timeout: () => Effect.void,
             stop: () => Effect.void,
             remove: () => Effect.void,
+            release: () => Effect.void,
           }),
         watch: () => Effect.void,
         handoffPrepared: () => false,
