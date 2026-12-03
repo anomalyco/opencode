@@ -63,13 +63,12 @@ export const configure = (input: Config = {}) => {
   const chat = (modelID: string | ModelID) =>
     chatRoute.with(defaults).model<ChatOptionsInput>({
       id: modelID,
-      compatibility: ZAIChat.compatibility,
       capabilities: ZAIChat.capabilities,
     })
   const messages = (modelID: string | ModelID) =>
     messagesRoute
       .with(defaults)
-      .model<MessagesOptionsInput>({ id: modelID, compatibility: { requireSignature: false } })
+      .model<MessagesOptionsInput>({ id: modelID, capabilities: { reasoning: { signature: false } } })
   const responses = (modelID: string | ModelID) =>
     responsesRoute.with(defaults).model<ResponsesOptionsInput>({ id: modelID })
   return { id, model: chat, chat, messages, responses, configure }

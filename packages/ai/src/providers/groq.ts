@@ -79,12 +79,11 @@ export const configure = (input: Config = {}) => {
     model: (modelID: string | ModelID) =>
       configured.model<ProviderOptions>({
         id: modelID,
-        compatibility: {
-          maxTokensField: "max_completion_tokens",
-          reasoningField: "reasoning",
-          requireReasoning: false,
+        capabilities: {
+          tools: { strict: false },
+          reasoning: { field: "reasoning", required: false },
+          output: { maxTokensField: "max_completion_tokens" },
         },
-        capabilities: { tools: { strict: false } },
       }),
     configure,
   }

@@ -54,11 +54,11 @@ export const configure = (input: Config = {}) => {
     model: (modelID: string | ModelID) =>
       configured.model<OpenAIProviderOptionsInput>({
         id: modelID,
-        compatibility: {
-          maxTokensField: "max_tokens",
-          reasoningField: "reasoning_content",
+        capabilities: {
+          cache: { affinity: true },
+          reasoning: { field: "reasoning_content" },
+          output: { maxTokensField: "max_tokens" },
         },
-        capabilities: { cache: { affinity: true } },
       }),
     embedding: (modelID: string | ModelID, providerOptions?: ProviderOptions) =>
       embeddingRoute.model({ id: modelID, providerOptions }),

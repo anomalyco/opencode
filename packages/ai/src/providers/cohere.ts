@@ -48,11 +48,11 @@ export const configure = (input: Config = {}) => {
     chat: (modelID: string | ModelID) =>
       chat.model<ChatOptionsInput>({
         id: modelID,
-        compatibility: {
-          maxTokensField: "max_tokens",
-          reasoningField: "reasoning_content",
+        capabilities: {
+          tools: { strict: false },
+          reasoning: { field: "reasoning_content" },
+          output: { maxTokensField: "max_tokens" },
         },
-        capabilities: { tools: { strict: false } },
       }),
     /** Embeddings through the OpenAI-compatible API; the native `/v2/embed` API is not wired up. */
     embedding: (modelID: string | ModelID, providerOptions?: Readonly<Record<string, unknown>>) =>

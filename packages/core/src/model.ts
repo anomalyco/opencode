@@ -1,4 +1,5 @@
 import { Model } from "@opencode/schema/model"
+import type { LanguageModel } from "@opencode/ai/effect"
 import { Provider } from "./provider.js"
 import type { DeepMutable } from "./schema.js"
 import { Context, Effect, Layer, Stream } from "effect"
@@ -360,6 +361,42 @@ export function compatibility(input: unknown): Compatibility | undefined {
   if (typeof input === "string") return { reasoningField: input }
   if (typeof input !== "object" || input === null || Array.isArray(input) || !("field" in input)) return undefined
   return typeof input.field === "string" ? { reasoningField: input.field } : undefined
+}
+
+/**
+ * Maps config and catalog `compatibility` onto the AI package's capabilities, over the runtime model's own. Each set
+ * key wins over the runtime value; `mediaInput` belongs to decision models and is not mapped here.
+ */
+export function runtimeCapabilities(base: LanguageModel["capabilities"], compatibility: Compatibility | undefined) {
+  if (compatibility === undefined) return base
+  const reasoning = defined({
+    field: compatibility.reasoningField,
+    required: compatibility.requireReasoning,
+    updates: compatibility.supportsEffortUpdates,
+    thinkingBlockBinding: compatibility.supportsThinkingBlockBinding,
+  })
+  const output = defined({
+    maxTokensField: compatibility.maxTokensField,
+    streamUsage: compatibility.streamUsage,
+    requireFinishReason: compatibility.requireFinishReason,
+  })
+  const cache = defined({ affinity: compatibility.supportsPromptCacheKey, format: compatibility.cacheFormat })
+  const messages = defined({ requireAssistantAfterTool: compatibility.requireAssistantAfterTool })
+  const system = defined({ updates: compatibility.supportsSystemUpdates })
+  return {
+    ...base,
+    ...(reasoning ? { reasoning: { ...base?.reasoning, ...reasoning } } : {}),
+    ...(output ? { output: { ...base?.output, ...output } } : {}),
+    ...(cache && base?.cache !== false ? { cache: { ...base?.cache, ...cache } } : {}),
+    ...(messages ? { messages: { ...base?.messages, ...messages } } : {}),
+    ...(system ? { system: { ...base?.system, ...system } } : {}),
+  } satisfies LanguageModel["capabilities"]
+}
+
+// The set fields of a group, or undefined when none are set, so an unset key never clears a runtime default.
+const defined = <Fields extends Record<string, unknown>>(fields: Fields) => {
+  const entries = Object.entries(fields).filter((entry) => entry[1] !== undefined)
+  return entries.length === 0 ? undefined : (Object.fromEntries(entries) as Partial<Fields>)
 }
 
 export function parse(input: string): { providerID: Provider.ID; modelID: ID } {

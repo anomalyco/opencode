@@ -86,7 +86,7 @@ const objectRoot = (schema: JsonSchema): JsonSchema => {
 const modelCompatibility = (schema: JsonSchema, model: LanguageModel): JsonSchema => {
   const root = objectRoot(schema)
   switch (
-    model.compatibility?.sanitizer ??
+    model.capabilities?.tools?.sanitizer ??
     model.route.sanitizer ??
     MODEL_NAMES.find(([name]) => name.test(model.id))?.[1]
   ) {

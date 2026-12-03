@@ -43,7 +43,6 @@ export const configure = (input: Config = {}) => {
   const chat = (modelID: string | ModelID) =>
     chatRoute.with(defaults).model<ChatOptionsInput>({
       id: modelID,
-      compatibility: ZAIChat.compatibility,
       capabilities: ZAIChat.capabilities,
     })
   const media = MediaRoute.deployment(input, defaults.auth)

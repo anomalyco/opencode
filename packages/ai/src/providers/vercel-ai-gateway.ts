@@ -231,14 +231,14 @@ export const configure = (input: Config = {}) => {
     messagesRoute.with(configured).model<ProviderOptionsInput>({
       id: modelID,
       // Recorded Gateway translations for non-Claude models return thinking with empty signatures.
-      compatibility: { requireSignature: modelID.startsWith("anthropic/") },
+      capabilities: { reasoning: { signature: modelID.startsWith("anthropic/") } },
     })
   const responses = (modelID: string | ModelID) =>
     responsesRoute.with(configured).model<ProviderOptionsInput>({ id: modelID })
   const chat = (modelID: string | ModelID) =>
     chatRoute
       .with(configured)
-      .model<ProviderOptionsInput>({ id: modelID, compatibility: { reasoningField: "reasoning" } })
+      .model<ProviderOptionsInput>({ id: modelID, capabilities: { reasoning: { field: "reasoning" } } })
   // Each family uses the API whose Gateway translation carries its reasoning state across turns.
   const model = (modelID: string | ModelID) => {
     if (/^(openai\/gpt-|spacexai\/grok-)/.test(modelID)) return responses(modelID)

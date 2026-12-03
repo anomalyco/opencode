@@ -83,7 +83,7 @@ describe("ModelResolver", () => {
         ModelResolver.fromCatalogModel(model("@opencode/ai/providers/anthropic", { compatibility })).pipe(
           Effect.map((resolved) => ({
             effort: resolved.capabilities?.reasoning?.updates,
-            system: resolved.capabilities?.systemUpdates,
+            system: resolved.capabilities?.system?.updates,
           })),
         )
       expect(yield* flags({ supportsEffortUpdates: true, supportsSystemUpdates: true })).toEqual({
@@ -92,6 +92,22 @@ describe("ModelResolver", () => {
       })
       expect(yield* flags({ supportsSystemUpdates: false })).toEqual({ effort: undefined, system: false })
       expect(yield* flags()).toEqual({ effort: undefined, system: undefined })
+    }),
+  )
+
+  it.effect("maps config compatibility onto the runtime capabilities without clearing their other defaults", () =>
+    Effect.gen(function* () {
+      const resolved = yield* ModelResolver.fromCatalogModel(
+        model("@opencode/ai/providers/moonshot/chat", {
+          compatibility: { maxTokensField: "max_completion_tokens", supportsPromptCacheKey: false },
+        }),
+      )
+      expect(resolved.capabilities).toMatchObject({
+        tools: { strict: false, sanitizer: "moonshot" },
+        cache: { affinity: false },
+        reasoning: { field: "reasoning_content" },
+        output: { maxTokensField: "max_completion_tokens" },
+      })
     }),
   )
 
@@ -516,11 +532,12 @@ describe("ModelResolver", () => {
       expect(resolved.route.id).toBe("openai-compatible-chat")
       expect(String(resolved.provider)).toBe("deepseek")
       expect(resolved.route.providerMetadataKey).toBe("deepseek")
-      expect(resolved.compatibility?.reasoningField).toBe("vendor_reasoning")
-      expect(resolved.compatibility?.requireReasoning).toBe(true)
-      expect(resolved.compatibility?.maxTokensField).toBe("max_completion_tokens")
-      expect(resolved.compatibility?.requireFinishReason).toBe(false)
-      expect(resolved.compatibility?.requireAssistantAfterTool).toBe(true)
+      expect(resolved.capabilities?.reasoning).toMatchObject({ field: "vendor_reasoning", required: true })
+      expect(resolved.capabilities?.output).toMatchObject({
+        maxTokensField: "max_completion_tokens",
+        requireFinishReason: false,
+      })
+      expect(resolved.capabilities?.messages?.requireAssistantAfterTool).toBe(true)
       expect(prepared.body).toMatchObject({ max_completion_tokens: 10 })
       expect(prepared.body).not.toHaveProperty("max_tokens")
       expect(resolved.route.endpoint.baseURL).toBe("https://compatible.example/v1")

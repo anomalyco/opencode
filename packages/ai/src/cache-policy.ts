@@ -236,7 +236,8 @@ export const placesMarkers = (request: LLMRequest) => {
 
 // A declared cache format overrides the route allowlist and its model-ID heuristics.
 const selectPolicy = (request: LLMRequest): CachePolicyObject => {
-  const format = request.model.compatibility?.cacheFormat
+  const cache = request.model.capabilities?.cache
+  const format = cache === false ? undefined : cache?.format
   const route = request.model.route.id
   const auto = isAuto(request.cache)
   if (format === "alibaba") return auto ? QWEN : { ...resolve(request.cache), tools: false }

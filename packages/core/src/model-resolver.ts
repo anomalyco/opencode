@@ -17,7 +17,7 @@ import { Context, Effect, Layer, Schema, Struct } from "effect"
 import { AISDK } from "./aisdk.js"
 import { Credential } from "./credential.js"
 import { Integration } from "./integration.js"
-import { Capabilities, Compatibility, ID, Info, Model, Ref, VariantID } from "./model.js"
+import { Capabilities, ID, Info, Model, Ref, VariantID } from "./model.js"
 import type { RuntimeInfo } from "./model.js"
 import { Npm } from "@opencode/util/npm"
 import { Provider } from "./provider.js"
@@ -250,16 +250,11 @@ const resolveCatalogModel = Effect.fn("ModelResolver.resolveCatalogModel")(funct
     try: () => {
       const runtime = module.model(resolved.modelID ?? resolved.id, settings)
       const timeouts = Provider.timeouts(configured, resolved.family)
-      const base = resolved.compatibility
-        ? capabilities(runtime.capabilities, resolved.compatibility)
-        : runtime.capabilities
+      const base = Model.runtimeCapabilities(runtime.capabilities, resolved.compatibility)
       return LanguageModel.update(runtime, {
         provider: resolved.canonical ?? resolved.providerID,
         // The catalog's freeform formats decide whether the AI package sends a tool as raw text, and with which grammar.
         capabilities: { ...base, tools: { ...base?.tools, freeform: model.capabilities.freeform ?? [] } },
-        compatibility: resolved.compatibility
-          ? Object.assign({}, runtime.compatibility, Struct.omit(resolved.compatibility, CAPABILITY_KEYS))
-          : runtime.compatibility,
         // Timeouts and body encoding are transport policy, so they land on the model's options instead of package settings.
         options: {
           ...runtime.options,
@@ -275,26 +270,6 @@ const resolveCatalogModel = Effect.fn("ModelResolver.resolveCatalogModel")(funct
     },
     catch: (cause) => constructionError(resolved, cause),
   })
-})
-
-// Config `compatibility` keys the AI package reads as model capabilities.
-const CAPABILITY_KEYS = [
-  "supportsPromptCacheKey",
-  "streamUsage",
-  "supportsEffortUpdates",
-  "supportsSystemUpdates",
-] as const
-
-const capabilities = (base: LanguageModel["capabilities"], compatibility: Compatibility) => ({
-  ...base,
-  ...("supportsPromptCacheKey" in compatibility && base?.cache !== false
-    ? { cache: { ...base?.cache, affinity: compatibility.supportsPromptCacheKey } }
-    : {}),
-  ...("streamUsage" in compatibility ? { streamUsage: compatibility.streamUsage } : {}),
-  ...("supportsEffortUpdates" in compatibility
-    ? { reasoning: { ...base?.reasoning, updates: compatibility.supportsEffortUpdates } }
-    : {}),
-  ...("supportsSystemUpdates" in compatibility ? { systemUpdates: compatibility.supportsSystemUpdates } : {}),
 })
 
 const gzipProviders = new Set<string>([Provider.ID.opencode, "opencode-go"])

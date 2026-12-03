@@ -207,39 +207,18 @@ export type LanguageModelMaxTokensFieldCompatibility = Schema.Schema.Type<
 export const LanguageModelCacheFormatCompatibility = Schema.Literals(["anthropic", "alibaba"])
 export type LanguageModelCacheFormatCompatibility = Schema.Schema.Type<typeof LanguageModelCacheFormatCompatibility>
 
-export class LanguageModelCompatibility extends Schema.Class<LanguageModelCompatibility>(
-  "AI.LanguageModelCompatibility",
-)({
-  sanitizer: Schema.optional(LanguageModelSanitizerCompatibility),
-  reasoningField: Schema.optional(Schema.String),
-  /** Require every assistant message to include its reasoning field, even when empty. */
-  requireReasoning: Schema.optional(Schema.Boolean),
-  maxTokensField: Schema.optional(LanguageModelMaxTokensFieldCompatibility),
-  requireFinishReason: Schema.optional(Schema.Boolean),
-  requireAssistantAfterTool: Schema.optional(Schema.Boolean),
-  /** Prompt-cache marker syntax the endpoint accepts. Overrides the route default; both send `cache_control`, and `alibaba` skips tool definitions. */
-  cacheFormat: Schema.optional(LanguageModelCacheFormatCompatibility),
-  zaiToolStream: Schema.optional(Schema.Boolean),
-  requireSignature: Schema.optional(Schema.Boolean),
-  /** Supports Anthropic's thinking-prefix mismatch controls. Overrides model-ID detection. */
-  supportsThinkingBlockBinding: Schema.optional(Schema.Boolean),
-}) {}
-
-export namespace LanguageModelCompatibility {
-  export type Input = LanguageModelCompatibility | ConstructorParameters<typeof LanguageModelCompatibility>[0]
-
-  /** Normalize model/upstream compatibility metadata without projecting requests. */
-  export const make = (input: Input) =>
-    input instanceof LanguageModelCompatibility ? input : new LanguageModelCompatibility(input)
-}
-
 /**
- * What the model accepts on its API: models.dev v2 `capabilities` in camelCase, with the API's own overrides merged in.
- * Unset fields keep the protocol default, which may still guess from the provider, base URL or model ID.
+ * What the model supports on its API and how that API behaves, grouped by topic: models.dev v2 `capabilities` in
+ * camelCase plus the host quirks a protocol adapts to, with the API's own overrides merged in. Unset fields keep the
+ * protocol default, which may still guess from the provider, base URL or model ID.
  */
 export interface Capabilities {
   readonly tools?: {
     readonly supported?: boolean
+    /** Tool schema sanitizer for the model family. Overrides the protocol and model-name defaults; `none` opts out. */
+    readonly sanitizer?: LanguageModelSanitizerCompatibility
+    /** OpenAI Chat: send Z.ai's `tool_stream` flag. Detected from the provider and model ID when unset. */
+    readonly stream?: boolean
     /** Accepts `strict` on function tools. OpenAI Chat detects it from the provider when unset. */
     readonly strict?: boolean
     readonly choice?: ReadonlyArray<"auto" | "none" | "required" | "tool">
@@ -268,6 +247,14 @@ export interface Capabilities {
     readonly budget?: { readonly min?: number; readonly max?: number }
     /** Accepts per-message effort updates. Detected from the model ID when unset. */
     readonly updates?: boolean
+    /** OpenAI Chat: assistant-message field that carries reasoning, such as `reasoning_content`. */
+    readonly field?: string
+    /** OpenAI Chat: every prior assistant message must include its reasoning field, even when empty. */
+    readonly required?: boolean
+    /** Anthropic Messages: thinking blocks must carry a signature. Detected from the provider when unset. */
+    readonly signature?: boolean
+    /** Anthropic Messages and Bedrock Converse: supports thinking-prefix mismatch controls. Detected from the model ID when unset. */
+    readonly thinkingBlockBinding?: boolean
   }
   readonly cache?:
     | false
@@ -278,6 +265,8 @@ export interface Capabilities {
          * this is true; other protocols omit it only when this is false. Session-affinity headers still flow regardless.
          */
         readonly affinity?: boolean
+        /** Prompt-cache marker syntax the endpoint accepts. Overrides the route default; both send `cache_control`, and `alibaba` skips tool definitions. */
+        readonly format?: LanguageModelCacheFormatCompatibility
         readonly explicit?:
           | true
           | {
@@ -287,16 +276,28 @@ export interface Capabilities {
               readonly minTokens?: number
             }
       }
-  readonly structuredOutput?: boolean
+  readonly output?: {
+    readonly structured?: boolean
+    /** OpenAI Chat: body field for the output token limit. Detected from the provider when unset. */
+    readonly maxTokensField?: LanguageModelMaxTokensFieldCompatibility
+    /** OpenAI Chat: accepts `stream_options.include_usage`. Defaults to true. */
+    readonly streamUsage?: boolean
+    /** OpenAI Chat: fail a stream that ends without `finish_reason`. Defaults to true. */
+    readonly requireFinishReason?: boolean
+  }
+  readonly messages?: {
+    /** OpenAI Chat: insert an assistant message between a tool result and the next user message. */
+    readonly requireAssistantAfterTool?: boolean
+  }
+  readonly system?: {
+    /** Accepts mid-conversation system messages. Anthropic Messages detects it from the model ID when unset. */
+    readonly updates?: boolean
+  }
   readonly temperature?: boolean
   readonly topP?: boolean
   readonly topK?: boolean
-  /** Accepts mid-conversation system messages. Anthropic Messages detects it from the model ID when unset. */
-  readonly systemUpdates?: boolean
   /** Accepts `store`. OpenAI Chat detects it from the provider when unset. */
   readonly store?: boolean
-  /** Accepts `stream_options.include_usage`. OpenAI Chat defaults to true. */
-  readonly streamUsage?: boolean
   readonly serviceTier?: ReadonlyArray<OpenString<"flex" | "priority" | "fast" | "ultrafast" | "standby">>
 }
 
@@ -329,7 +330,6 @@ export class LanguageModel<
   readonly route: AnyRoute<Compact>
   readonly options?: RequestOptions
   readonly capabilities?: Capabilities
-  readonly compatibility?: LanguageModelCompatibility
 
   constructor(input: LanguageModel.ConstructorInput<Compact>) {
     this.id = input.id
@@ -337,7 +337,6 @@ export class LanguageModel<
     this.route = input.route
     this.options = input.options
     this.capabilities = input.capabilities
-    this.compatibility = input.compatibility
   }
 
   static make<
@@ -351,8 +350,6 @@ export class LanguageModel<
       // The route's options are a preset under the model's own.
       options: mergeRequestOptions(input.route.options, input.options),
       capabilities: input.capabilities,
-      compatibility:
-        input.compatibility === undefined ? undefined : LanguageModelCompatibility.make(input.compatibility),
     })
   }
 
@@ -365,7 +362,6 @@ export class LanguageModel<
       route: model.route,
       options: model.options,
       capabilities: model.capabilities,
-      compatibility: model.compatibility,
     }
   }
 
@@ -398,16 +394,14 @@ export namespace LanguageModel {
     readonly route: AnyRoute<Compact>
     readonly options?: RequestOptions
     readonly capabilities?: Capabilities
-    readonly compatibility?: LanguageModelCompatibility
   }
 
   export type Input<Compact extends CompactionOperations | undefined = CompactionOperations | undefined> = Omit<
     ConstructorInput<Compact>,
-    "id" | "provider" | "compatibility"
+    "id" | "provider"
   > & {
     readonly id: string | ModelID
     readonly provider: string | ProviderID
-    readonly compatibility?: LanguageModelCompatibility.Input
   }
 }
 

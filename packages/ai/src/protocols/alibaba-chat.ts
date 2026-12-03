@@ -1,6 +1,6 @@
 import { Effect, Schema } from "effect"
 import { Protocol } from "../route/protocol.js"
-import type { LanguageModelCompatibility, Capabilities } from "../schema/index.js"
+import type { Capabilities } from "../schema/index.js"
 import { OpenAIChat } from "./openai-chat.js"
 import { JsonObject, ProviderShared } from "./shared.js"
 import { cacheControl } from "./utils/cache.js"
@@ -39,13 +39,11 @@ const Options = Schema.Struct({
 })
 export type OptionsInput = typeof Options.Type
 
-export const compatibility = {
-  maxTokensField: "max_completion_tokens",
-  reasoningField: "reasoning_content",
-  zaiToolStream: false,
-} satisfies LanguageModelCompatibility
-
-export const capabilities = { tools: { strict: false } } satisfies Capabilities
+export const capabilities = {
+  tools: { strict: false, stream: false },
+  reasoning: { field: "reasoning_content" },
+  output: { maxTokensField: "max_completion_tokens" },
+} satisfies Capabilities
 
 export const protocol = Protocol.make({
   id: "alibaba-chat",

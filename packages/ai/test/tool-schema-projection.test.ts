@@ -330,7 +330,9 @@ describe("tool schema projections", () => {
       expect(yield* parameters(union)).toEqual({ type: "object", ...union })
       expect(yield* parameters(exclusive)).toEqual({ type: "object", ...exclusive })
       expect(yield* parameters(object)).toEqual(object)
-      expect(yield* parameters({}, route.model({ id: "gpt-6-luna", compatibility: { sanitizer: "none" } }))).toEqual({
+      expect(
+        yield* parameters({}, route.model({ id: "gpt-6-luna", capabilities: { tools: { sanitizer: "none" } } })),
+      ).toEqual({
         type: "object",
       })
       expect(yield* parameters({ properties: { mode: { enum: ["fast"] } } }, route.model({ id: "kimi-k3" }))).toEqual({
@@ -340,7 +342,7 @@ describe("tool schema projections", () => {
     }),
   )
 
-  it.effect("selects tool schema handling from the model name unless compatibility is explicit", () =>
+  it.effect("selects tool schema handling from the model name unless capabilities are explicit", () =>
     Effect.gen(function* () {
       const route = OpenAIChat.route.with({
         endpoint: { baseURL: "https://api.openai.test/v1/" },
@@ -364,27 +366,31 @@ describe("tool schema projections", () => {
 
       expect(yield* parameters(route.model({ id: "google/Gemini-3.8-Flash" }))).toEqual(gemini)
       expect(
-        yield* parameters(route.model({ id: "my-tuned-endpoint", compatibility: { sanitizer: "gemini" } })),
+        yield* parameters(route.model({ id: "my-tuned-endpoint", capabilities: { tools: { sanitizer: "gemini" } } })),
       ).toEqual(gemini)
       expect(
-        yield* parameters(route.model({ id: "google/gemini-3.8-flash", compatibility: { sanitizer: "moonshot" } })),
+        yield* parameters(
+          route.model({ id: "google/gemini-3.8-flash", capabilities: { tools: { sanitizer: "moonshot" } } }),
+        ),
       ).toEqual(moonshot)
       expect(yield* parameters(route.model({ id: "moonshotai/Kimi-K3" }))).toEqual(moonshot)
       expect(
-        yield* parameters(route.model({ id: "google/gemini-3.8-flash", compatibility: { sanitizer: "none" } })),
+        yield* parameters(
+          route.model({ id: "google/gemini-3.8-flash", capabilities: { tools: { sanitizer: "none" } } }),
+        ),
       ).toEqual(original)
       expect(
-        yield* parameters(route.model({ id: "moonshotai/Kimi-K3", compatibility: { sanitizer: "none" } })),
+        yield* parameters(route.model({ id: "moonshotai/Kimi-K3", capabilities: { tools: { sanitizer: "none" } } })),
       ).toEqual(original)
       expect(yield* parameters(route.model({ id: "gpt-6-luna" }))).toEqual(original)
     }),
   )
 
-  it.effect("applies model compatibility without changing schema semantics", () =>
+  it.effect("applies model capabilities without changing schema semantics", () =>
     Effect.gen(function* () {
       const model = OpenAIChat.route
         .with({ endpoint: { baseURL: "https://api.openai.test/v1/" }, auth: Auth.bearer("test") })
-        .model({ id: "kimi-k2", compatibility: { sanitizer: "moonshot" } })
+        .model({ id: "kimi-k2", capabilities: { tools: { sanitizer: "moonshot" } } })
       const prepared = yield* compileRequest(
         ai.request({
           model,
