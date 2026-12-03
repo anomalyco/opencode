@@ -48,6 +48,8 @@ export type ExtensionInvocation = {
   readonly extension: string
   readonly name: string
   readonly args: ReadonlyArray<unknown>
+  /** The call's key, `<runId>:<callId>`: the same at both hooks, and across a suspended run's resumes. */
+  readonly key: string
 }
 
 /** How a call ended; `after` hooks observe it and cannot change it. */
@@ -716,8 +718,11 @@ export const globals = <R>(
 
   const durableFn = (name: string, tool: Tool<R>, durable: Durable<unknown, unknown, R>) =>
     Host.durableFn<Json, R>({
-      start: (args, call) =>
-        diagnosed(
+      start: (args, call) => {
+        // The data start returned, as soon as it exists: an interrupt before psychoscript saves it leaves the call
+        // running with nothing that will wait on or cancel it, since psychoscript only cancels calls that started.
+        let data: Json | undefined
+        return diagnosed(
           Effect.gen(function* () {
             const key = call.key
             const input = yield* Effect.try({ try: () => decode(name, tool, args), catch: (error) => error })
@@ -731,7 +736,9 @@ export const globals = <R>(
                 Effect.try({
                   try: (): Json => {
                     const text = JSON.stringify(raw)
-                    return text === undefined ? null : JSON.parse(text)
+                    const normalized: Json = text === undefined ? null : JSON.parse(text)
+                    data = normalized
+                    return normalized
                   },
                   catch: (cause) =>
                     toolRuntimeError("InvalidToolOutput", `Invalid start data from tool '${name}': ${cause}`),
@@ -748,7 +755,17 @@ export const globals = <R>(
                   })
             return yield* before === undefined ? observed : Effect.andThen(before(invocation), observed)
           }),
-        ),
+        ).pipe(
+          Effect.onExit((exit) => {
+            // A suspend detaches the call and its work is waited on at resume; only a real abort stops it here.
+            if (data === undefined || call.suspending() || Exit.isSuccess(exit)) return Effect.void
+            if (!Cause.hasInterruptsOnly(exit.cause)) return Effect.void
+            return Effect.ignoreCause(
+              failure((durable.cancel as (data: Json) => Effect.Effect<void, unknown, R>)(data)),
+            )
+          }),
+        )
+      },
       wait: (data, call) => {
         const key = call.key
         const wait = durable.wait as (data: Json, context: ToolContext) => Effect.Effect<unknown, unknown, R>

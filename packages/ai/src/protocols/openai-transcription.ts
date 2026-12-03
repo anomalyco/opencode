@@ -1,4 +1,5 @@
 import { Effect, Schema, SchemaGetter, Stream } from "effect"
+import { Api } from "../api.js"
 import { classifyProviderFailure } from "../provider-error.js"
 import { Framing } from "../route/framing.js"
 import { MediaProtocol } from "../route/media-protocol.js"
@@ -289,7 +290,16 @@ export const model = (input: MediaRoute.ModelInput) =>
     input,
   )
 
+/** The API any host of this format binds with its own base URL and auth. */
+export const api = Api.http({
+  name: "openai-transcription",
+  kind: "transcription",
+  protocol,
+  path: PATH,
+})
+
 export const OpenAITranscription = {
   protocol,
   model,
+  api,
 } as const

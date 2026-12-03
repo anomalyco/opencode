@@ -1,5 +1,5 @@
 import { AI, ai } from "@opencode/ai/effect"
-import { RequestExecutor } from "@opencode/ai/route"
+import { RequestExecutor } from "@opencode/ai/internal"
 import { Credential } from "@opencode/core/credential"
 import { Integration } from "@opencode/core/integration"
 import { Model } from "@opencode/core/model"

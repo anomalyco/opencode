@@ -150,6 +150,21 @@ testEffect(Layer.empty).effect("closes a process that finishes spawning after cl
   }),
 )
 
+testEffect(Layer.empty).effect("closes while the spawn never settles", () =>
+  Effect.gen(function* () {
+    const transport = yield* McpStdio.make({
+      server: "stuck",
+      command: "unused",
+      args: [],
+      cwd: import.meta.dir,
+      environment: {},
+    }).pipe(Effect.provide(spawnerLayer({ stdout: Stream.never, spawned: Effect.never })))
+    void transport.start()
+    yield* Effect.promise(() => transport.close())
+    expect(transport.pid).toBeNull()
+  }),
+)
+
 // A wrapper that exits on stdin EOF leaves a descendant that ignores SIGTERM and keeps the pipes.
 ;(process.platform === "win32"
   ? testEffect(hostEnvironmentLayer).effect.skip

@@ -59,25 +59,27 @@ pub(crate) struct Compiled {
 }
 
 impl Compiled {
-    /// Links and compiles all `.ts` (excluding `.d.ts`) and `.js` files in `sources` against `prelude`.
+    /// Links and compiles all `.js` files in `sources` against `prelude`, as plain JavaScript.
     pub(crate) fn new(sources: &crate::source::Sources, id: &str, entry: &str, prelude: &str) -> Result<Self, String> {
         let _ = sources.text(entry)?;
         let mut list = Vec::new();
         let mut files = Vec::new();
         for (path, _) in sources.files() {
-            if !path.ends_with(".js") && !(path.ends_with(".ts") && !path.ends_with(".d.ts")) {
+            if !path.ends_with(".js") {
                 continue;
             }
             let text = sources.text(path)?;
-            list.push(Source::new(path, text));
+            // `Source::new` would pick TypeScript from a `.ts` name; a plugin's sources compile as JavaScript.
+            list.push(Source { typescript: false, ..Source::new(path, text) });
             files.push((path.to_owned(), text.to_owned()));
         }
         list.push(Source::host(ENTRY_MODULE, entry_source(entry)));
         let rt = Runtime::make()
             .limits(Limits { max_source_bytes: Some(MAX_SOURCE_BYTES), ..Limits::default() })
             .modules(modules(prelude));
-        let compiled =
-            rt.compile(&Sources::new(ENTRY_MODULE, list)).map_err(|d| format_diagnostic(id, &d, 0, MEMORY))?;
+        let compiled = rt
+            .compile(&Sources::new(ENTRY_MODULE, list))
+            .map_err(|d| typescript_refusal(&d).unwrap_or_else(|| format_diagnostic(id, &d, 0, MEMORY)))?;
         Ok(Self { id: id.to_owned(), files: Arc::new(files), compiled })
     }
 
@@ -425,6 +427,14 @@ impl Activation {
             }
         }
     }
+}
+
+/// Refuses a `.js` plugin that imports a `.ts` module, as the manifest refuses a `.ts` entry. psychoscript names an
+/// import it cannot resolve (`Cannot resolve module "./lib/x.ts" from "init.js".`), and no `.ts` source is linked.
+fn typescript_refusal(diag: &Diagnostic) -> Option<String> {
+    let raw = diag.message_lossy();
+    let specifier = raw.strip_prefix("Cannot resolve module \"")?.split_once('"')?.0;
+    (specifier.ends_with(".ts") && !specifier.ends_with(".d.ts")).then(|| crate::source::javascript_only(specifier))
 }
 
 pub(crate) fn format_diagnostic(id: &str, diag: &Diagnostic, slice_ms: u64, memory: usize) -> String {

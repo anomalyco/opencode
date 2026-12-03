@@ -1385,7 +1385,7 @@ function ProviderSteps(props: { provider: string; controller: ProviderDialogCont
 
   function ConsoleNoModels(input: { body: Extract<ProviderDialogBody, { kind: "no-models" }> }) {
     return (
-      <div role="status" class={STEP_CLASS}>
+      <div role="status" class={`${STEP_CLASS} pt-2`}>
         <div>
           <p class="flex items-center gap-2 font-medium text-v2-text-text-base">
             <Icon name="circle-check" />

@@ -106,6 +106,11 @@ describe("funnel config", () => {
       target: "mobile",
       properties: { file: "apps.apple.com" },
     })
+    expect(downloadOf(new URL("https://apps.apple.com/app/hex-voice-dictation-keyboard/id6836837368"))).toEqual({
+      target: "hex",
+      properties: { file: "apps.apple.com" },
+    })
+    expect(downloadOf(new URL("https://apps.apple.com/app/id1"))?.target).toBe("mobile")
     expect(downloadOf(new URL("https://marketplace.visualstudio.com/items?itemName=sst-dev.opencode"))?.target).toBe(
       "ide",
     )

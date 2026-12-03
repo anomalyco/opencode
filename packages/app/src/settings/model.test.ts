@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test"
 import { Schema } from "effect"
 import { timelinePresets } from "@opencode/session-ui/timeline/detail"
 import { Persistence } from "@/runtime/persistence/schema"
-import { DEFAULT_NAVIGATION } from "@/shell/navigation/contract"
+import { DEFAULT_NAVIGATION } from "@/shell/navigation/model"
 import {
   settingsSchema,
   settingsPersistence,
@@ -271,6 +271,7 @@ describe("New navigation settings", () => {
         mode: "tabs",
         groupBy: "date",
         show: "week",
+        rowsPerGroup: "3",
         rowActions: ["pin", "bogus", "archive"],
         rowLayout: { line1: ["title", "bogus"], line2: [], hidden: [], forms: { branch: "icon", server: "name" } },
       },
@@ -281,16 +282,46 @@ describe("New navigation settings", () => {
       enabled: true,
       mode: "tabs",
       show: "week",
-      rowActions: ["archive", "pin"],
-      rowLayout: { line1: ["title"], line2: [], hidden: [], forms: { branch: "icon", server: "name" } },
+      rowActions: ["pin", "archive"],
+      rowLayout: {
+        line1: ["title"],
+        line2: [],
+        hidden: ["projectIcon", "time", "projectName", "branch", "worktree", "server", "subagents"],
+        forms: { branch: "icon", server: "name" },
+      },
     })
+    expect(settings.navigation).not.toHaveProperty("rowsPerGroup")
     expect(decode(encode(settings))).toEqual(settings)
   })
 
-  test("keeps at most two row actions in their fixed order", () => {
-    expect(resolveNavigation({ rowActions: ["hideUntilReply", "markRead", "pin", "archive"] }).rowActions).toEqual([
-      "archive",
+  test("normalizes a stored row layout", () => {
+    expect(
+      resolveNavigation({
+        rowLayout: {
+          line1: ["time", "time"],
+          line2: ["branch"],
+          hidden: ["title", "projectIcon", "projectName", "worktree", "server", "subagents"],
+          forms: { branch: "icon", server: "name" },
+        },
+      }).rowLayout,
+    ).toEqual({
+      line1: ["time", "title"],
+      line2: ["branch"],
+      hidden: ["projectIcon", "projectName", "worktree", "server", "subagents"],
+      forms: { branch: "icon", server: "name" },
+    })
+  })
+
+  test("reads the retired Group by Manual as Don't group", () => {
+    expect(resolveNavigation({ groupBy: "manual" }).groupBy).toBe("none")
+  })
+
+  test("keeps row actions in their fixed order", () => {
+    expect(resolveNavigation({ rowActions: ["archive", "pin", "markRead", "hideUntilReply"] }).rowActions).toEqual([
+      "markRead",
+      "hideUntilReply",
       "pin",
+      "archive",
     ])
   })
 

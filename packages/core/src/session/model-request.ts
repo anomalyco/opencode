@@ -18,7 +18,7 @@ import {
   UserMessage,
   TextPart,
 } from "@opencode/ai/effect"
-import type { StreamOptions } from "@opencode/ai/route"
+import type { StreamOptions } from "@opencode/ai/internal"
 import type {
   SessionCompaction,
   SessionContext,

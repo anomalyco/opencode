@@ -265,14 +265,36 @@ const layer = Layer.effect(
       const worktreeDirectory = yield* canonical(fs, input.directory)
       const stored = yield* ops.find(input.projectID, worktreeDirectory)
       if (!stored?.strategy) return yield* new InvalidDirectoryError({ directory: worktreeDirectory })
+      // Without the project checkout, or a repository the strategy can still find, git can neither check the worktree
+      // for changes nor remove it: like a dirty worktree, only a forced removal deletes the folder and its row.
+      const discard = Effect.fnUntraced(function* () {
+        if (!input.force)
+          return yield* new Worktree.OperationError({
+            message: `Cannot check ${worktreeDirectory} for changes because its repository is missing`,
+            forceRequired: true,
+          })
+        yield* fs
+          .remove(worktreeDirectory, { recursive: true, force: true })
+          .pipe(Effect.mapError((error) => new Worktree.OperationError({ message: error.message })))
+        yield* changed(input.projectID, yield* ops.remove(input.projectID, worktreeDirectory))
+      })
+      if (!(yield* fs.isDir(row.worktree))) return yield* discard()
       const settings = yield* load(row.worktree, current)
       const strategy = yield* getStrategy(stored.strategy, settings.strategies)
-      yield* strategy
+      const removed = yield* strategy
         .remove({
           directory: worktreeDirectory,
           force: input.force,
         })
-        .pipe(Effect.mapError((error) => operationError(strategy.id, "remove", error)))
+        .pipe(
+          Effect.as(true),
+          Effect.catchIf(
+            (error) => error instanceof DirectoryUnavailableError,
+            () => Effect.succeed(false),
+          ),
+          Effect.mapError((error) => operationError(strategy.id, "remove", error)),
+        )
+      if (!removed) return yield* discard()
       yield* changed(input.projectID, yield* ops.remove(input.projectID, worktreeDirectory))
     }, Effect.scoped)
 
@@ -281,14 +303,16 @@ const layer = Layer.effect(
       current?: WorktreeStrategies.Interface,
     ) {
       const row = yield* project(input.projectID)
-      const settings = yield* load(row.worktree, current)
+      if (!local) return yield* unavailable()
+      // A missing project checkout has no strategies to discover with; still prune the rows that are gone.
+      const settings = (yield* fs.isDir(row.worktree)) ? yield* load(row.worktree, current) : undefined
       const stored = yield* ops.list(input.projectID)
       const checked = yield* Effect.forEach(
         stored,
         (item) => fs.isDir(item.directory).pipe(Effect.map((exists) => ({ ...item, exists }))),
         { concurrency: "unbounded" },
       )
-      const strategies = Array.from(settings.strategies.values()).toReversed()
+      const strategies = settings ? Array.from(settings.strategies.values()).toReversed() : []
       const discovered = new Map<AbsolutePath, StoredInput>()
       // Unowned rows are checkout/discovery roots. Managed children are enumerated by their backend.
       const roots = new Set([

@@ -1061,6 +1061,7 @@ export const activeQuestionRequest = {
         { value: "terminal", label: "Terminal" },
         { value: "tasks", label: "Background tasks" },
       ],
+      custom: true,
     },
   ],
 } satisfies FormInfo

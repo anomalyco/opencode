@@ -1,4 +1,5 @@
 import { Effect, Schema } from "effect"
+import { Api } from "../api.js"
 import { classifyProviderFailure } from "../provider-error.js"
 import { Framing } from "../route/framing.js"
 import { MediaProtocol } from "../route/media-protocol.js"
@@ -176,7 +177,17 @@ export const model = (input: MediaRoute.ModelInput) =>
     input,
   )
 
+/** The API any host of this format binds with its own base URL and auth. */
+export const api = Api.http({
+  name: "cartesia-speech",
+  kind: "speech",
+  protocol,
+  path: ({ request }) => (usesSse(request) ? SSE_PATH : BYTES_PATH),
+  headers: { "Cartesia-Version": API_VERSION },
+})
+
 export const CartesiaSpeech = {
   protocol,
   model,
+  api,
 } as const

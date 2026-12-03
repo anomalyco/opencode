@@ -1,7 +1,7 @@
 import { expect } from "bun:test"
 import { AI, ai, Message } from "@opencode/ai/effect"
 import { OpenAI } from "@opencode/ai/providers"
-import { RequestExecutor, WebSocketTransport } from "@opencode/ai/route"
+import { RequestExecutor, WebSocketTransport } from "@opencode/ai/internal"
 import { SessionModelTransport } from "@opencode/core/session/model-transport"
 import { WebSocketConstructor } from "@opencode/core/effect/websocket-constructor"
 import { Session } from "@opencode/schema/session"

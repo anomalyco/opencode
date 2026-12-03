@@ -82,6 +82,7 @@ export function AutomationInspector(props: {
   busy: boolean
   context: string[]
   onTogglePause: () => void
+  onRunNow: () => void
   onFixInSession: () => void
   onOpenSession: (id: string) => void
   onDelete: () => void
@@ -269,6 +270,11 @@ export function AutomationInspector(props: {
         </div>
 
         <div class="flex shrink-0 items-center gap-2">
+          <Show when={row().status === "active" && !event()}>
+            <Button type="button" variant="neutral" size="small" disabled={props.busy} onClick={props.onRunNow}>
+              {t("automations.action.runNow")}
+            </Button>
+          </Show>
           <Show when={row().status !== "done"}>
             <Button type="button" variant="neutral" size="small" disabled={props.busy} onClick={props.onTogglePause}>
               {t(row().status === "paused" ? "automations.action.resume" : "automations.action.pause")}
