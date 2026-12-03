@@ -218,10 +218,36 @@ worktreeIt.live("creates, lists, and removes worktrees for the plugin's project"
         Effect.map((result) => JSON.parse(result.content?.[0]?.type === "text" ? result.content[0].text : "")),
       )
     const directory = path.join(parent.path, "task")
+    const resource = directory.replaceAll("\\", "/")
+
+    // Creating a worktree requires the same approval as removing one. Rejection leaves nothing behind.
+    approvals.rejectEdit = true
+    expect(yield* call("worktree_create", { name: "task" })).toMatchObject({
+      content: [{ type: "text", text: "Error: Keep this worktree\n    at <program>:1:14" }],
+      metadata: { error: true },
+    })
+    expect(yield* Effect.promise(() => Bun.file(directory).exists())).toBe(false)
+    expect(approvals.assertions).toMatchObject([
+      { action: "edit", resources: [resource], save: ["*"], sessionID: session.id },
+    ])
+    approvals.rejectEdit = false
+    approvals.assertions.length = 0
 
     expect(yield* run("worktree_create", { name: " task " })).toEqual({ directory })
     expect(yield* Effect.promise(() => fs.stat(directory).then((stat) => stat.isDirectory()))).toBe(true)
     expect((yield* run("worktree_list", {})).worktrees).toContainEqual({ directory, strategy: "git" })
+
+    // A taken name falls back to `<name>-2`, so the approval names the directory the create really uses
+    // rather than the one that was asked for.
+    const fallback = `${directory}-2`
+    approvals.assertions.length = 0
+    expect(yield* run("worktree_create", { name: "task" })).toEqual({ directory: fallback })
+    expect(approvals.assertions).toMatchObject([
+      { action: "edit", resources: [`${resource}-2`], save: ["*"], sessionID: session.id },
+    ])
+    expect((yield* Effect.promise(() => fs.readdir(parent.path))).toSorted()).toEqual(["task", "task-2"])
+    expect(yield* run("worktree_remove", { directory: fallback })).toEqual({ directory: fallback, removed: true })
+    approvals.assertions.length = 0
 
     // The project checkout is not a removable worktree.
     expect(yield* call("worktree_remove", { directory: location.directory })).toMatchObject({
@@ -271,7 +297,6 @@ worktreeIt.live("creates, lists, and removes worktrees for the plugin's project"
     })
     expect(yield* Effect.promise(() => Bun.file(path.join(directory, ".git")).exists())).toBe(false)
     // Permission resources always use forward slashes, including on Windows.
-    const resource = directory.replaceAll("\\", "/")
     expect(approvals.assertions).toMatchObject([
       { action: "edit", resources: [resource], save: ["*"], sessionID: session.id },
       { action: "edit", resources: [resource], save: ["*"], sessionID: session.id },

@@ -93,6 +93,12 @@ type Transaction = Parameters<Parameters<DatabaseClient["transaction"]>[0]>[0]
 
 export interface Interface {
   readonly list: (input: { projectID: Project.ID }) => Effect.Effect<List, Project.NotFoundError>
+  // The directory `create` would use for this name, including its `<name>-<n>` fallback, so a caller
+  // can authorize the real destination before anything is written.
+  readonly destination: (
+    input: { projectID: Project.ID; name: string },
+    current?: WorktreeStrategies.Interface,
+  ) => Effect.Effect<AbsolutePath, Error>
   // The plugin bridge supplies its registry so canonical-project setup can use registrations made so far.
   readonly create: (input: CreateInput, current?: WorktreeStrategies.Interface) => Effect.Effect<Info, Error>
   readonly remove: (input: RemoveInput, current?: WorktreeStrategies.Interface) => Effect.Effect<void, Error>
@@ -206,14 +212,9 @@ const layer = Layer.effect(
       return found
     })
 
-    const create = Effect.fn("Worktree.create")(function* (input: CreateInput, current?: WorktreeStrategies.Interface) {
-      const row = yield* project(input.projectID)
-      const settings = yield* load(row.worktree, current)
-      const selected = yield* getStrategy(settings.selected, settings.strategies)
-      const directory = input.directory ?? settings.directory
-      const sourceDirectory = yield* source(input.projectID, input.from ?? row.worktree)
-      yield* fs.makeDirectory(directory, { recursive: true }).pipe(Effect.orDie)
-      const name = input.name ?? Slug.create()
+    // `create` renames a name that is already taken to `<name>-<n>`, so whatever authorizes a
+    // destination has to resolve it here too instead of reimplementing the fallback.
+    const freeDirectory = Effect.fnUntraced(function* (directory: AbsolutePath, name: string) {
       let suffix = 1
       let worktreeDirectory = AbsolutePath.make(path.join(directory, name))
       while (yield* fs.existsSafe(worktreeDirectory)) {
@@ -221,6 +222,26 @@ const layer = Layer.effect(
         if (suffix > 10) return yield* new DestinationExistsError({ directory: worktreeDirectory })
         worktreeDirectory = AbsolutePath.make(path.join(directory, `${name}-${suffix}`))
       }
+      return worktreeDirectory
+    })
+
+    const destination = Effect.fn("Worktree.destination")(
+      function* (input: { projectID: Project.ID; name: string }, current?: WorktreeStrategies.Interface) {
+        const row = yield* project(input.projectID)
+        const settings = yield* load(row.worktree, current)
+        return yield* freeDirectory(settings.directory, input.name)
+      },
+      Effect.scoped,
+    )
+
+    const create = Effect.fn("Worktree.create")(function* (input: CreateInput, current?: WorktreeStrategies.Interface) {
+      const row = yield* project(input.projectID)
+      const settings = yield* load(row.worktree, current)
+      const selected = yield* getStrategy(settings.selected, settings.strategies)
+      const directory = input.directory ?? settings.directory
+      const sourceDirectory = yield* source(input.projectID, input.from ?? row.worktree)
+      yield* fs.makeDirectory(directory, { recursive: true }).pipe(Effect.orDie)
+      const worktreeDirectory = yield* freeDirectory(directory, input.name ?? Slug.create())
 
       const created = yield* selected
         .create({
@@ -338,6 +359,7 @@ const layer = Layer.effect(
         return yield* ops.list(input.projectID)
       }),
       create,
+      destination,
       remove,
       refresh,
     })
