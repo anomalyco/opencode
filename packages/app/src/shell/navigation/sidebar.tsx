@@ -25,6 +25,7 @@ import {
 import { createAutoArchive, createNavigationArchive } from "./archive"
 import type { NavigationGroupsStore } from "./groups"
 import { NavigationList } from "./list"
+import { NavigationFilterMenu } from "./filter-menu"
 import { NavigationRowActionButtons, toggleRowAction } from "./row-actions"
 import { createNavigationSource } from "./source"
 import { moreStep, navigationView } from "./view"
@@ -219,6 +220,14 @@ export function NavigationSessions(props: {
       groups={props.groups.groups()}
       loading={source.inbox.loading()}
       actions={props.actions}
+      filter={
+        <NavigationFilterMenu
+          filters={local.filters}
+          onFilters={(filters) => setLocal("filters", filters)}
+          projects={source.projects()}
+          servers={source.servers()}
+        />
+      }
       onOpen={open}
       onToggleSection={(id) => setState("collapsed", id, !state.collapsed[id])}
       onShowMore={(id) => {
