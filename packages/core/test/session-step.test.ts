@@ -24,7 +24,7 @@ import { ToolOutput } from "@opencode/core/tool-output"
 import { Money } from "@opencode/schema/money"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { asc, eq } from "drizzle-orm"
-import { Cause, Deferred, Effect, Exit, Fiber, Layer } from "effect"
+import { Cause, Deferred, Effect, Exit, Fiber, Layer, Option } from "effect"
 import { testEffect } from "./lib/effect"
 
 const it = testEffect(
@@ -390,6 +390,102 @@ it.live("classifies what a tool raises while the user's stop settles it: a defec
   Effect.gen(function* () {
     const { exit } = yield* stopTwoTools({ reason: "user", locationClosed: false, stopped: Effect.die("tool broke") })
     expect(Exit.isFailure(exit) && Cause.hasDies(exit.cause)).toBe(true)
+  }),
+)
+
+// A permission decline must stop the tools still running beside it, not wait for them to finish on their own.
+it.live("stops a running sibling tool when another tool's permission is declined", () =>
+  Effect.gen(function* () {
+    const db = (yield* Database.Service).db
+    const llm = yield* TestLLM.Test
+    const sessionID = Session.ID.create()
+    const assistantMessageID = SessionMessage.ID.create()
+    const steps = yield* SessionStep.make.pipe(
+      Effect.provide(
+        Layer.mock(Snapshot.Service)({
+          capture: () => Effect.succeed(undefined),
+          files: () => Effect.succeed([]),
+        }),
+      ),
+    )
+    yield* db
+      .insert(ProjectTable)
+      .values({ id: Project.ID.global, worktree: AbsolutePath.make("/project"), sandboxes: [] })
+      .onConflictDoNothing()
+      .run()
+    yield* db
+      .insert(SessionTable)
+      .values({ id: sessionID, project_id: Project.ID.global, slug: "step", directory: "/project", version: "test" })
+      .run()
+    const model = SessionRunnerModel.resolved(
+      LanguageModel.make({ id: "test-model", provider: "test", route: OpenAIChat.route }),
+      {
+        capabilities: { tools: true, input: ["text"], output: ["text"] },
+        limit: { context: 100_000, output: 1_000 },
+        cost: [],
+      },
+    )
+    yield* llm.push(
+      TestLLM.complete(
+        { reason: "tool-calls", usage: { inputTokens: 1, outputTokens: 1 } },
+        StreamEvent.toolCall({ id: "call-running", name: "test", input: {} }),
+        StreamEvent.toolCall({ id: "call-declined", name: "test", input: {} }),
+      ),
+    )
+    const running = yield* Deferred.make<void>()
+    let interrupted = false
+    const outcome = yield* steps
+      .attempt({
+        isLocationClosed: () => false,
+        sessionID,
+        assistantMessageID,
+        agent: Agent.defaultID,
+        model,
+        prepared: {
+          retry: () => Effect.void,
+          request: ai.request({ model: model.model, prompt: "Run two tools" }),
+          options: {},
+          // Like a shell command the user approved: it runs until something stops it.
+          executeTool: (input) =>
+            input.call.id === "call-running"
+              ? Deferred.succeed(running, undefined).pipe(
+                  Effect.andThen(Effect.never),
+                  Effect.onInterrupt(() =>
+                    Effect.sync(() => {
+                      interrupted = true
+                    }),
+                  ),
+                )
+              : Deferred.await(running).pipe(Effect.andThen(Effect.fail(new Permission.DeclinedError()))),
+        },
+        retry: () => Effect.succeed({ retry: false }),
+        recoverContinuation: true,
+        recoverOverflow: Effect.succeed(false),
+      })
+      .pipe(Effect.exit, Effect.timeoutOption("2 seconds"))
+    // The decline arrives while the sibling runs, so the step must stop it instead of waiting for it.
+    expect(Option.isSome(outcome)).toBe(true)
+    expect(interrupted).toBe(true)
+    expect(outcome.pipe(Option.match({ onNone: () => false, onSome: Exit.hasInterrupts }))).toBe(true)
+    const [message] = yield* SessionHistory.withParts(
+      db,
+      yield* db.select().from(SessionMessageTable).where(eq(SessionMessageTable.id, assistantMessageID)).all(),
+    )
+    expect(message?.data).toMatchObject({
+      error: { type: "aborted", message: "Step interrupted" },
+      content: [
+        {
+          type: "tool",
+          id: "call-running",
+          state: { status: "error", error: { type: "aborted", message: "Tool execution interrupted" } },
+        },
+        {
+          type: "tool",
+          id: "call-declined",
+          state: { status: "error", error: { type: "aborted", message: "The user declined this tool call" } },
+        },
+      ],
+    })
   }),
 )
 

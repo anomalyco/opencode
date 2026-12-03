@@ -5864,6 +5864,43 @@ describe("SessionRunnerLLM", () => {
           { id: "call-declined" },
           { error: { type: "aborted", message: "The user declined this tool call" } },
         ),
+        // The decline stops the sibling that was still running, so its wrapped decline settles as interrupted.
+        Expected.failedTool(
+          { id: "call-wrapped" },
+          { error: { type: "aborted", message: "Tool execution interrupted" } },
+        ),
+      ]),
+    ])
+  })
+
+  scenario("settles a decline a tool error wraps", function* (s) {
+    const registry = yield* Tool.Service
+    yield* transformTools(
+      registry,
+      {
+        wrapped: {
+          name: "wrapped",
+          description: "Fail with a decline attached to a tool error",
+          input: Schema.Struct({}),
+          output: Schema.Struct({}),
+          execute: () =>
+            Effect.fail(new Tool.Error({ message: "Wrapped decline", error: new Permission.DeclinedError() })),
+        },
+      },
+      { codemode: false },
+    )
+    yield* s.admit("Call wrapped")
+
+    yield* s.llm.push(TestLLM.toolCall("call-wrapped", "wrapped", {}))
+
+    const exit = yield* s.resume.pipe(Effect.exit)
+
+    expect(exit._tag).toBe("Failure")
+    if (exit._tag === "Failure") expect(Cause.hasInterruptsOnly(exit.cause)).toBe(true)
+    expect(s.requests).toHaveLength(1)
+    expect(yield* s.context).toMatchObject([
+      Expected.user("Call wrapped"),
+      Expected.assistant({}, [
         Expected.failedTool(
           { id: "call-wrapped" },
           { error: { type: "aborted", message: "The user declined this tool call" } },

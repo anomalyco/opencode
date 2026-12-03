@@ -189,7 +189,24 @@ export const make = Effect.gen(function* () {
         if (publisher.hasStarted()) yield* publisher.streamed()
         if (streamInterrupted) yield* stopTools
         const fibers = toolRuns.map((run) => run.fiber)
-        const joined = yield* restore(Fiber.awaitAll(fibers)).pipe(Effect.exit)
+        // Waiting for every tool hides a failure behind a sibling that keeps running, so a decline would leave the
+        // step waiting for that sibling instead of stopping it. Watch for the first failure and stop the rest.
+        const firstFailure =
+          fibers.length === 0
+            ? Effect.never
+            : Effect.raceAll(
+                fibers.map((fiber) =>
+                  Fiber.await(fiber).pipe(
+                    Effect.flatMap((exit) => (Exit.isFailure(exit) ? Effect.void : Effect.never)),
+                  ),
+                ),
+              )
+        const joined = yield* restore(
+          Effect.raceAll([
+            Fiber.awaitAll(fibers),
+            firstFailure.pipe(Effect.andThen(stopTools), Effect.andThen(Fiber.awaitAll(fibers))),
+          ]),
+        ).pipe(Effect.exit)
         if (!streamInterrupted && Exit.isFailure(joined)) yield* stopTools
         // Read each tool's exit once all have ended, so what they raised while stopping (a decline, a defect) counts.
         const exits = Exit.isSuccess(joined) ? joined.value : yield* Fiber.awaitAll(fibers)
