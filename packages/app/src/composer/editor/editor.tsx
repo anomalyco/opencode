@@ -50,7 +50,14 @@ import type {
 } from "../types"
 import type { ComposerEditorModel, ComposerSelectControl } from "./interaction"
 import { isAttachment, promptLength } from "../prompt-parts"
-import { editorMatchesPrompt, getCursorPosition, isEditorDomBlank, isPromptInlineBlank } from "./dom"
+import {
+  activeSuggestionOptionID,
+  editorMatchesPrompt,
+  getCursorPosition,
+  isEditorDomBlank,
+  isPromptInlineBlank,
+  suggestionOptionID,
+} from "./dom"
 import {
   INITIAL_EDITOR_SYNC_STATE,
   INPUT_PARSED,
@@ -109,6 +116,11 @@ export function ComposerEditor(props: ComposerEditorProps) {
   const state = props.controller.state
   const view = props.controller.view
   const suggestionsID = createUniqueId()
+
+  // Command and mention suggestions keep focus in the editor, which points at the active row; history has its own input.
+  const suggestionsOpen = () =>
+    !view.draftOnly && isComposerPopoverOpen(state) && state.popover.type !== "history" && !search()
+
   let composer: HTMLFormElement | undefined
   let content: HTMLDivElement | undefined
   let editor: HTMLDivElement | undefined
@@ -244,6 +256,7 @@ export function ComposerEditor(props: ComposerEditorProps) {
         <ComposerEditorPopover
           id={suggestionsID}
           emptyLabel={i18n.t("ui.promptInput.noMatchingItems")}
+          label={i18n.t(state.popover.type === "context" ? "ui.promptInput.context" : "ui.promptInput.commands")}
           items={props.controller.suggestions()}
           boundary={props.suggestionBoundary}
           activeID={composerPopoverActiveID(state)}
@@ -325,7 +338,17 @@ export function ComposerEditor(props: ComposerEditorProps) {
               role="textbox"
               aria-multiline="true"
               aria-label={i18n.t("ui.promptInput.label")}
-              aria-controls={state.popover.type === "history" ? suggestionsID : undefined}
+              aria-controls={state.popover.type === "history" || suggestionsOpen() ? suggestionsID : undefined}
+              aria-autocomplete={suggestionsOpen() ? "list" : undefined}
+              aria-activedescendant={
+                suggestionsOpen()
+                  ? activeSuggestionOptionID(
+                      suggestionsID,
+                      props.controller.suggestions(),
+                      composerPopoverActiveID(state),
+                    )
+                  : undefined
+              }
               dir={mode() === "normal" ? "auto" : "ltr"}
               contenteditable={!props.disabled && !props.readOnly}
               autocapitalize={mode() === "normal" ? "sentences" : "off"}
@@ -1273,6 +1296,8 @@ function ComposerEditorSelect(props: {
 function ComposerEditorPopover(props: {
   id?: string
   emptyLabel: string
+  /** The accessible name of the command and context suggestion list. */
+  label: string
   items: ComposerSuggestion[]
   activeID?: string
   history?: ComposerMode
@@ -1424,6 +1449,11 @@ function ComposerEditorPopover(props: {
                 aria-label={search().label}
                 placeholder={search().placeholder}
                 class="w-full bg-transparent text-[13px] leading-5 text-v2-text-text-base outline-none placeholder:text-v2-text-text-faint"
+                role="combobox"
+                aria-expanded="true"
+                aria-autocomplete="list"
+                aria-controls={listID}
+                aria-activedescendant={activeSuggestionOptionID(listID, props.items, props.activeID)}
                 onInput={(event) => search().onValueChange(event.currentTarget.value)}
                 onKeyDown={(event) => search().onKeyDown(event)}
                 onMouseDown={(event) => event.stopPropagation()}
@@ -1431,39 +1461,45 @@ function ComposerEditorPopover(props: {
             </div>
           )}
         </Show>
-        <Show
-          when={props.items.length > 0}
-          fallback={<div class="px-2 py-1 text-v2-text-text-muted">{props.emptyLabel}</div>}
-        >
-          <Key each={props.items} by="id">
-            {(item) => (
-              <button
-                type="button"
-                data-suggestion-id={item().id}
-                data-active={active(item().id) ? "" : undefined}
-                class="flex h-7 w-full shrink-0 items-center gap-2 rounded-md px-2 py-1 text-start"
-                classList={{ "bg-v2-overlay-simple-overlay-hover": active(item().id) }}
-                onPointerMove={(event) => {
-                  if (event.movementX || event.movementY) props.onActiveChange(item())
-                }}
-                onClick={() => props.onSelect(item())}
-              >
-                <div class="flex min-w-0 flex-1 items-center gap-2">
-                  <ComposerSuggestionIcon item={item()} />
-                  <bdi dir="auto" class="shrink-0 text-v2-text-text-base">
-                    {item().label}
-                  </bdi>
-                  <Show when={item().description}>
-                    <span class="min-w-0 truncate text-v2-text-text-muted">{item().description}</span>
+        <div id={listID} role="listbox" aria-label={props.label} class="flex flex-col">
+          <Show
+            when={props.items.length > 0}
+            fallback={<div class="px-2 py-1 text-v2-text-text-muted">{props.emptyLabel}</div>}
+          >
+            <Key each={props.items} by="id">
+              {(item, index) => (
+                <button
+                  id={suggestionOptionID(listID, index())}
+                  type="button"
+                  role="option"
+                  aria-selected={active(item().id)}
+                  tabindex={-1}
+                  data-suggestion-id={item().id}
+                  data-active={active(item().id) ? "" : undefined}
+                  class="flex h-7 w-full shrink-0 items-center gap-2 rounded-md px-2 py-1 text-start"
+                  classList={{ "bg-v2-overlay-simple-overlay-hover": active(item().id) }}
+                  onPointerMove={(event) => {
+                    if (event.movementX || event.movementY) props.onActiveChange(item())
+                  }}
+                  onClick={() => props.onSelect(item())}
+                >
+                  <div class="flex min-w-0 flex-1 items-center gap-2">
+                    <ComposerSuggestionIcon item={item()} />
+                    <bdi dir="auto" class="shrink-0 text-v2-text-text-base">
+                      {item().label}
+                    </bdi>
+                    <Show when={item().description}>
+                      <span class="min-w-0 truncate text-v2-text-text-muted">{item().description}</span>
+                    </Show>
+                  </div>
+                  <Show when={item().keybind?.length}>
+                    <span class="shrink-0 text-v2-text-text-muted">{item().keybind?.join("+")}</span>
                   </Show>
-                </div>
-                <Show when={item().keybind?.length}>
-                  <span class="shrink-0 text-v2-text-text-muted">{item().keybind?.join("+")}</span>
-                </Show>
-              </button>
-            )}
-          </Key>
-        </Show>
+                </button>
+              )}
+            </Key>
+          </Show>
+        </div>
       </Show>
     </div>
   )

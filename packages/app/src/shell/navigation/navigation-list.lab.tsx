@@ -357,14 +357,14 @@ function Surface(props: Args) {
           now={now}
           servers={servers}
           groups={groups}
-          customize={
+          filter={
             <IconButton
               variant="ghost-muted"
               size="small"
               icon={<Icon name="sliders" />}
-              aria-label={language.t("navigation.customize.title")}
+              aria-label={language.t("navigation.filter.title")}
               class="focus-visible:-outline-offset-2"
-              onClick={() => log("Customize")}
+              onClick={() => log("Filter")}
             />
           }
           onOpen={(key) => setState("selected", key)}

@@ -66,8 +66,8 @@ export type NavigationListProps = NavigationRowActions & {
   onShowMore: (id: string) => void
   onNewSession: () => void
   onClearFilters: () => void
-  /** The Customize button, at the end of the New session row. */
-  customize?: JSX.Element
+  /** The Filter button, at the end of the last action row (Settings). */
+  filter?: JSX.Element
   /** The shell's own sidebar buttons (All sessions, Automations, Settings), after New session. */
   actions?: JSX.Element
   /** Under the actions, such as an inline search field. */
@@ -84,7 +84,7 @@ export type NavigationGroupActions = {
 const NEEDS_YOU = new Set(["approval", "question", "unread", "failed"])
 
 /**
- * The New navigation Sessions list: New session (with Customize at its end) and no heading, then drafts,
+ * The New navigation Sessions list: New session and the shell's actions (with Filter at the end of the last), then drafts,
  * Pinned, the grouped list and Archived in one scroller; the Running shelf stays pinned to the bottom edge, like the
  * Inbox Working shelf. Renders a `ListView` only; every change goes back through the props.
  */
@@ -291,7 +291,7 @@ export function NavigationList(props: NavigationListProps) {
       onKeyDown={onKeyDown}
       onFocusIn={onFocusIn}
     >
-      <div class="flex w-full shrink-0 flex-col gap-[3px]">
+      <div class="relative flex w-full shrink-0 flex-col gap-[3px]">
         <div data-slot="navigation-new-session-row" class="relative flex w-full">
           <ListAction
             action="navigation-new-session"
@@ -300,11 +300,11 @@ export function NavigationList(props: NavigationListProps) {
             keybind={command.keybindParts("tab.new")}
             onClick={props.onNewSession}
           />
-          <Show when={props.customize}>
-            <div class="absolute inset-y-0 end-0 flex items-center pe-0.5">{props.customize}</div>
-          </Show>
         </div>
         {props.actions}
+        <Show when={props.filter}>
+          <div class="absolute end-0 bottom-0 flex h-7 items-center pe-0.5">{props.filter}</div>
+        </Show>
       </div>
       <Show when={props.search} fallback={<div class="h-2 w-full shrink-0" aria-hidden="true" />}>
         <div class="flex w-full shrink-0 flex-col py-2">{props.search}</div>
@@ -338,7 +338,7 @@ export function NavigationList(props: NavigationListProps) {
                   {language.t("navigation.empty.noMatch")}
                 </span>
                 <Button variant="ghost" size="small" onClick={() => props.onClearFilters()}>
-                  {language.t("navigation.customize.clearFilters")}
+                  {language.t("navigation.filter.clear")}
                 </Button>
               </div>
             </Match>
@@ -449,7 +449,7 @@ function SectionView(props: {
       data-kind={props.section.kind}
       aria-label={label() === undefined ? language.t("sidebar.sessions") : undefined}
       aria-labelledby={label() === undefined ? undefined : headerId}
-      class="flex shrink-0 flex-col gap-2"
+      class="flex shrink-0 flex-col"
     >
       <Show when={label()}>
         {(text) => (
@@ -474,7 +474,11 @@ function SectionView(props: {
               id={headerId}
               label={text()}
               leading={leading()}
-              count={props.section.total}
+              count={
+                ["status", "pinned", "group"].includes(props.section.heading?.type ?? "")
+                  ? undefined
+                  : props.section.total
+              }
               collapsible={props.section.collapsible}
               collapsed={props.section.collapsed}
               mark={props.section.collapsed ? props.section.hiddenMark : undefined}
@@ -550,7 +554,7 @@ function SectionHeader(props: {
   id: string
   label: string
   leading: JSX.Element
-  count: number
+  count?: number
   collapsible: boolean
   collapsed: boolean
   mark: "attention" | "unread" | undefined
@@ -581,7 +585,7 @@ function SectionHeader(props: {
         fallback={
           <div
             id={props.id}
-            class="flex h-6 min-w-0 flex-1 items-center gap-1.5 ps-2 text-[13px] leading-4 font-medium text-v2-text-text-muted"
+            class="flex h-6 min-w-0 flex-1 items-center gap-2 ps-2 text-[13px] leading-4 font-medium text-v2-text-text-muted"
             classList={{ "pe-2": !props.menu, "pe-8": !!props.menu }}
           >
             {leading()}
@@ -597,21 +601,11 @@ function SectionHeader(props: {
           onClick={() => props.onToggle()}
         >
           {leading()}
-          <span class="min-w-0 truncate" classList={{ "ms-0.5": !!props.leading }}>
+          <span class="min-w-0 truncate" classList={{ "ms-1": !!props.leading }}>
             {props.label}
           </span>
-          <span class="shrink-0 font-normal text-v2-text-text-faint tabular-nums">{props.count}</span>
-          <Show when={props.mark}>
-            {(value) => (
-              <span
-                aria-hidden="true"
-                class="size-1.5 shrink-0 rounded-full"
-                classList={{
-                  "bg-v2-background-bg-accent": value() === "unread",
-                  "bg-v2-state-fg-warning": value() === "attention",
-                }}
-              />
-            )}
+          <Show when={props.count !== undefined}>
+            <span class="shrink-0 font-normal text-v2-text-text-faint tabular-nums">{props.count}</span>
           </Show>
           <Icon
             name="fill-triangle-down"
@@ -619,6 +613,27 @@ function SectionHeader(props: {
             classList={{ "-rotate-90 rtl:rotate-90": props.collapsed }}
           />
         </button>
+      </Show>
+      <Show when={props.mark}>
+        {(value) => (
+          <span
+            aria-hidden="true"
+            data-slot="navigation-section-mark"
+            class="pointer-events-none absolute inset-y-0 end-2 flex w-4 items-center justify-center"
+            classList={{
+              "group-hover/header:opacity-0 group-focus-within/header:opacity-0 group-has-[[data-expanded]]/header:opacity-0":
+                !!props.menu,
+            }}
+          >
+            <span
+              class="size-[7px] rounded-full"
+              classList={{
+                "bg-v2-background-bg-accent": value() === "unread",
+                "bg-v2-state-fg-warning": value() === "attention",
+              }}
+            />
+          </span>
+        )}
       </Show>
       <Show when={props.menu}>
         {(items) => (

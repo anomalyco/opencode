@@ -282,7 +282,7 @@ describe("New navigation settings", () => {
       enabled: true,
       mode: "tabs",
       show: "week",
-      rowActions: ["archive", "pin"],
+      rowActions: ["pin", "archive"],
       rowLayout: {
         line1: ["title"],
         line2: [],
@@ -317,11 +317,11 @@ describe("New navigation settings", () => {
   })
 
   test("keeps row actions in their fixed order", () => {
-    expect(resolveNavigation({ rowActions: ["hideUntilReply", "markRead", "pin", "archive"] }).rowActions).toEqual([
-      "archive",
-      "pin",
+    expect(resolveNavigation({ rowActions: ["archive", "pin", "markRead", "hideUntilReply"] }).rowActions).toEqual([
       "markRead",
       "hideUntilReply",
+      "pin",
+      "archive",
     ])
   })
 

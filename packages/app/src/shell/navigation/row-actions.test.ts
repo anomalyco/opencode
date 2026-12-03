@@ -4,21 +4,21 @@ import { toggleRowAction } from "./row-actions"
 
 describe("toggleRowAction", () => {
   test("turning one on keeps ROW_ACTIONS order", () => {
-    expect(toggleRowAction(["markRead"], "archive", true)).toEqual(["archive", "markRead"])
-    expect(toggleRowAction(["archive"], "hideUntilReply", true)).toEqual(["archive", "hideUntilReply"])
+    expect(toggleRowAction(["markRead"], "archive", true)).toEqual(["markRead", "archive"])
+    expect(toggleRowAction(["archive"], "hideUntilReply", true)).toEqual(["hideUntilReply", "archive"])
   })
 
   test("turning one off removes it", () => {
-    expect(toggleRowAction(["archive", "pin"], "archive", false)).toEqual(["pin"])
+    expect(toggleRowAction(["pin", "archive"], "archive", false)).toEqual(["pin"])
     expect(toggleRowAction(["pin"], "pin", false)).toEqual([])
   })
 
   test("all four can be on", () => {
-    expect(toggleRowAction(["archive", "pin", "hideUntilReply"], "markRead", true)).toEqual([
-      "archive",
-      "pin",
+    expect(toggleRowAction(["hideUntilReply", "pin", "archive"], "markRead", true)).toEqual([
       "markRead",
       "hideUntilReply",
+      "pin",
+      "archive",
     ])
   })
 
