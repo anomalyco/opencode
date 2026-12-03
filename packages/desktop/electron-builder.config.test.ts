@@ -6,7 +6,7 @@ import os from "node:os"
 import path from "node:path"
 import { fileURLToPath, pathToFileURL } from "node:url"
 import type { Configuration } from "electron-builder"
-import { getConfig } from "./electron-builder.config"
+import { getConfig, writeUpdateConfig } from "./electron-builder.config"
 import { CLI_BINARIES, nodePtyPackage } from "./script/utils"
 import { verifyPreviewBinding } from "./script/preview-binding"
 
@@ -19,7 +19,7 @@ const channels = [
   { channel: "prod", appId: "ai.opencode.desktop", feed: "latest" },
 ] as const
 
-function load(channel: string, target?: string): Configuration {
+function load(channel: string, target?: string) {
   const previous = process.env.OPENCODE_CHANNEL
   const previousTarget = process.env.OPENCODE_TARGET
   process.env.OPENCODE_CHANNEL = channel
@@ -49,7 +49,7 @@ function trimFilter(dir: string, config: Configuration) {
 }
 
 test.each(channels)("channel identity for $channel", ({ channel, appId, feed }) => {
-  const config = load(channel)
+  const config = load(channel, "linux-x64")
   expect(config.appId).toBe(appId)
   // Every published channel updates from its own feed on the update service.
   expect(config.publish).toEqual({
@@ -79,6 +79,25 @@ test.each(channels)("channel identity for $channel", ({ channel, appId, feed }) 
   // fpm rejects flags after the first src=dest mapping, so the flag must come first.
   expect(config.rpm?.fpm?.[0]).toBe("--rpm-rpmbuild-define=_build_id_links none")
   expect(config.deb?.fpm).not.toContain("--rpm-rpmbuild-define=_build_id_links none")
+})
+
+test.each(channels)("writes the updater config for $channel release bundles", async ({ channel, feed }) => {
+  const resources = await mkdtemp(path.join(os.tmpdir(), "opencode-update-config-"))
+
+  try {
+    for (const target of ["windows-x64", "windows-arm64", "darwin-arm64"]) {
+      await writeUpdateConfig(resources, load(channel, target).publish)
+      expect(Bun.YAML.parse(await Bun.file(path.join(resources, "app-update.yml")).text()), target).toEqual({
+        provider: "generic",
+        url: `https://opencode.ai/update/api/${feed}/desktop/opencode/`,
+        channel: "latest",
+        updaterCacheDirName: "@opencodedesktop-updater",
+        useMultipleRangeRequest: target.startsWith("windows-") ? false : undefined,
+      })
+    }
+  } finally {
+    await rm(resources, { recursive: true, force: true })
+  }
 })
 
 test.each([
