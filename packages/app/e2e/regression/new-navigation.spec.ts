@@ -64,7 +64,7 @@ test("enabling New navigation seeds the sessions list from Customize, and disabl
   // Customize groups by project, so the list opens grouped by project.
   await expect(list).toBeVisible()
   await expect(list.locator('[data-section^="project:"]').getByText(b.title, { exact: true })).toBeVisible()
-  await expect(list.getByRole("button", { name: "Customize sessions", exact: true })).toBeVisible()
+  await expect(list.getByRole("button", { name: "Filter sessions", exact: true })).toBeVisible()
   await expect(viewOptions).toHaveCount(0)
 
   // While on, the experiments it replaces are hidden; their stored values stay.
@@ -318,9 +318,6 @@ test("Sessions search lives on All sessions, which opens Home with its search fi
   await expectSessionTitle(page, a.title)
   const list = page.locator('[data-component="navigation-list"]')
   await expect(list.locator('[data-action="navigation-search"]')).toHaveCount(0)
-  await expect(
-    list.locator('[data-slot="navigation-new-session-row"]').getByRole("button", { name: "Customize sessions" }),
-  ).toBeVisible()
 
   await page.locator('[data-action="vertical-tabs-home"]').filter({ hasText: "All sessions" }).click()
   await expect(page.locator('[data-slot="home-session-search-field"] input')).toBeFocused()

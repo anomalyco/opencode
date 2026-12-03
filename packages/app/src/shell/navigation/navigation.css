@@ -146,3 +146,24 @@
     color: HighlightText;
   }
 }
+
+/* Under a project heading the hidden avatar takes no room; holding the mod key brings its slot back for the number. */
+[data-slot="navigation-row"][data-under-project] [data-slot="project-avatar-slot"] {
+  width: 0;
+  margin-inline-end: -8px;
+}
+
+[data-shortcut-hints] [data-slot="navigation-row"][data-under-project] [data-slot="project-avatar-slot"] {
+  width: 16px;
+  margin-inline-end: 0;
+}
+
+/* Session names are regular weight in text-base; rows sit with no gap between them. */
+[data-slot="navigation-row"] [data-slot="tab-link"] {
+  font-weight: var(--font-weight-regular);
+  color: var(--v2-text-text-base);
+}
+
+[data-component="navigation-list"] [data-titlebar-tab-list][data-orientation="vertical"] {
+  gap: 0;
+}
