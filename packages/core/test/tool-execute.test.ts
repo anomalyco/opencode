@@ -1147,6 +1147,32 @@ it.effect("execute sends at most one progress update per 100 ms with the latest 
   }),
 )
 
+it.effect("execute spaces progress updates further apart as its rows grow past 100", () =>
+  Effect.gen(function* () {
+    const started = yield* Deferred.make<void>()
+    const progress: Array<Tool.Metadata> = []
+    const fiber = yield* progressCodeMode(started, Effect.sleep("250 millis"))
+      .execute(
+        { code: "for (let i = 0; i < 300; i++) await tools.step({}); await tools.wait({}); await tools.wait({})" },
+        { ...context, progress: (update) => Effect.sync(() => progress.push(update)) },
+      )
+      .pipe(Effect.forkChild({ startImmediately: true }))
+    yield* Deferred.await(started)
+    yield* Effect.yieldNow
+    yield* TestClock.adjust("100 millis")
+    expect(progress.map((update) => (update.toolCalls as unknown[]).length)).toEqual([1, 301])
+
+    // The first wait ends at 250 ms; with 301 rows the next update waits until 100 + 301 ms.
+    yield* TestClock.adjust("300 millis")
+    expect(progress).toHaveLength(2)
+    yield* TestClock.adjust("1 millis")
+    expect(progress.map((update) => (update.toolCalls as unknown[]).length)).toEqual([1, 301, 302])
+
+    yield* TestClock.adjust("1 second")
+    yield* Fiber.join(fiber)
+  }),
+)
+
 it.effect("execute interrupted right after a change sends the change it has not reported yet", () =>
   Effect.gen(function* () {
     const tmp = yield* Effect.promise(() => tmpdir())
