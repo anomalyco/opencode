@@ -322,7 +322,7 @@
   "rune.settings.developer.title": "Developer",
   "rune.settings.experimental.row.sidebarSections.description": "Select multiple side tabs with ⌘/⇧-click, run batch actions, and group them under minimal collapsible headers.",
   "rune.settings.experimental.row.sidebarSections.title": "Sidebar sections",
-  "rune.settings.experimental.row.readability.description": "Calmer contrast, narrower prose measure, and tuned typography for long reading sessions.",
+  "rune.settings.experimental.row.readability.description": "Narrower prose measure, calmer inline code, and tuned typography and table spacing.",
   "rune.settings.experimental.row.readability.title": "High-readability timeline",
   "rune.settings.experimental.row.smoothTimeline.description": "Ease pending and queued messages into place as they arrive.",
   "rune.settings.experimental.row.smoothTimeline.title": "Smooth timeline",

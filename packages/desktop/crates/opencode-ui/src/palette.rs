@@ -512,9 +512,7 @@ fn build(theme: usize, dark: bool, raised: bool, readable: bool) -> Pal {
             dot: c("grey-300"),
         },
     };
-    if readable {
-        crate::readability::calibrate(&mut pal);
-    }
+    pal.readable = readable;
     pal
 }
 
@@ -680,7 +678,7 @@ fn kit_from(p: &Pal) -> Kit {
     // The kit's controls ring in the app's `border-focus` (`assets/theme.json`), the same as
     // `crate::focus`, in the default theme too.
     k.c.border_focus = p.v2.border_focus;
-    if p.theme == 0 && !p.readable {
+    if p.theme == 0 {
         return k;
     }
     let c = &mut k.c;
