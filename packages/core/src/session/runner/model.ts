@@ -40,7 +40,12 @@ export interface Interface {
     session: SessionSchema.Info,
     available: () => Effect.Effect<ReadonlyArray<Model.Info>>,
   ) => Effect.Effect<
-    { readonly info: Model.Info; readonly variant: Model.VariantID | undefined },
+    {
+      readonly info: Model.Info
+      readonly variant: Model.VariantID | undefined
+      /** Selected by the server default, which can change; the runner pins it on the Session's first step. */
+      readonly fallback?: true
+    },
     ModelNotSelectedError | ModelUnavailableError
   >
   /** Availability is sampled lazily for each explicitly selected model resolution. */
@@ -102,7 +107,7 @@ const layer = Layer.effect(
       const preferred = agent && (yield* find(agent))
       if (preferred) return { info: preferred, variant: agent.variant }
       const info = yield* resolver.fallback()
-      if (info) return { info, variant: undefined }
+      if (info) return { info, variant: undefined, fallback: true as const }
       return yield* new ModelNotSelectedError({ sessionID: session.id })
     })
     return Service.of({

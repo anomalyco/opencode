@@ -242,6 +242,8 @@ const makeRunnerState = (compaction?: SessionRunnerModel.Resolved["compaction"])
     }).pipe(Effect.andThen(Deferred.succeed(barrier.release, undefined)), Effect.asVoid)
   return {
     currentModel: model,
+    // The server default a Session without a model selects. Unset, such Sessions run on currentModel unpinned.
+    defaultModel: undefined as LanguageModel | undefined,
     compaction,
     modelResolveHook: resolvesModel,
     systemBaseline: "Initial context",
@@ -354,19 +356,23 @@ const layer = Layer.unwrap(
       ),
     )
     const echoNode = makeLocationNode({ name: "test/session-runner-tools", layer: echo, deps: [Tool.node] })
+    const pick = (session: Session.Info) =>
+      session.model?.id === "replacement" ? replacementModel : session.model ? undefined : state.defaultModel
     const models = Layer.mock(SessionRunnerModel.Service)({
       select: (session) =>
         Effect.sync(() => {
-          const selected = session.model?.id === "replacement" ? replacementModel : state.currentModel
+          const fallback = session.model === undefined && state.defaultModel !== undefined
+          const selected = pick(session) ?? state.currentModel
           return {
             info: Model.Info.default(Provider.ID.make(selected.provider), Model.ID.make(selected.id)),
             variant: session.model?.variant,
+            ...(fallback ? { fallback: true as const } : {}),
           }
         }),
       resolve: (session) =>
         state.modelResolveHook.pipe(
           Effect.map(() => {
-            const selected = session.model?.id === "replacement" ? replacementModel : state.currentModel
+            const selected = pick(session) ?? state.currentModel
             return SessionRunnerModel.resolved(selected, {
               capabilities: { tools: true, input: ["text", "image"], output: ["text"] },
               cost: [],
@@ -2568,6 +2574,18 @@ describe("SessionRunnerLLM", () => {
     expect(Exit.isFailure(exit)).toBe(true)
     if (Exit.isFailure(exit)) expect(Cause.squash(exit.cause)).toBeInstanceOf(InstructionEntry.ValueTooLargeError)
     expect(yield* entries.list(sessionID)).toEqual([])
+  })
+
+  scenario("pins the server default on the first step so a later default does not move the Session", function* (s) {
+    s.defaultModel = model
+    yield* s.runPrompt("First")
+    // Another top-level Session's model becomes the server default.
+    s.defaultModel = replacementModel
+    yield* s.runPrompt("Second")
+
+    expect(s.requests.map((request) => request.model)).toEqual([model, model])
+    expect((yield* s.session.get(sessionID)).model).toMatchObject({ providerID: "fake", id: "fake-model" })
+    expect((yield* s.context).map((message) => message.type)).toEqual(["model-switched", "user", "user"])
   })
 
   scenario("keeps initial instructions and chronological updates after a model switch", function* (s) {
