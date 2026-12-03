@@ -1,9 +1,15 @@
 export * as EgressPolicy from "./egress-policy.js"
 
+import { readFileSync } from "node:fs"
 import { isIP, type Socket } from "node:net"
+import path from "node:path"
 import type { Browser } from "./rpc.js"
 
 export type AddressClass = "public" | "loopback" | "private" | "metadata" | "reserved"
+export type PinnableAddressClass = "public" | "loopback" | "private"
+
+/** Hard cap on sticky hostname->class pins before failing closed on new loopback/private targets. */
+export const DEFAULT_MAX_PINNED_HOSTS = 65_536
 
 export type ResolvedAddress = {
   readonly address: string
@@ -60,6 +66,12 @@ export interface AttachmentPolicyOptions {
   readonly reservedLocalPorts?: () => ReadonlySet<number>
   /** Explicit server policy permitting non-management private/RFC1918/ULA LAN targets. Default false. */
   readonly allowPrivateLan?: boolean
+  /** Shared sticky hostname -> address-class pin store (one per BrowserConnection, never evicted). */
+  readonly pinnedHosts?: Map<string, PinnableAddressClass>
+  /** Maximum pinned hostnames before failing closed on new loopback/private hosts. Defaults to 65,536. */
+  readonly maxPinnedHosts?: number
+  /** Override OS hosts file path (tests). Defaults to `/etc/hosts` or Windows `drivers/etc/hosts`. */
+  readonly hostsFilePath?: string
   /** Custom DNS resolver (tests). Defaults to Node's `dns.lookup(host, { all: true, verbatim: true })`. */
   readonly resolve?: Resolver
 }
@@ -75,6 +87,9 @@ export function makePolicy(options: AttachmentPolicyOptions = {}) {
   const granted = new Map<string, Set<number>>()
   const allowPrivateLan = options.allowPrivateLan ?? readAllowPrivateLanEnv()
   const reservedLocalPorts = options.reservedLocalPorts ?? (() => new Set<number>())
+  const pinnedHosts = options.pinnedHosts ?? new Map<string, PinnableAddressClass>()
+  const maxPinnedHosts = options.maxPinnedHosts ?? DEFAULT_MAX_PINNED_HOSTS
+  const hostsFilePath = options.hostsFilePath ?? defaultHostsFilePath()
 
   const isReservedPort = (port: number) => BLOCKED_MANAGEMENT_PORTS.has(port) || reservedLocalPorts().has(port)
 
@@ -132,14 +147,9 @@ export function makePolicy(options: AttachmentPolicyOptions = {}) {
             reason: `Access to protected local management port ${port} is blocked by egress policy.`,
           }
         }
-        if (isLoopbackHostName(normalized) || isGranted(normalized, port)) {
-          return { allowed: true, addressClass: cls }
-        }
-        return {
-          allowed: false,
-          addressClass: cls,
-          reason: `Blocked DNS rebinding: non-loopback host "${normalized}" resolved to loopback address ${address}.`,
-        }
+        // Any hostname that resolves exclusively to loopback is treated identically to localhost;
+        // DNS rebinding is prevented by single-class resolution and sticky class pinning in `resolveTarget`.
+        return { allowed: true, addressClass: cls }
       }
       if (cls === "private") {
         if (isReservedPort(port)) {
@@ -176,11 +186,55 @@ export function makePolicy(options: AttachmentPolicyOptions = {}) {
       if (resolved.length === 0) {
         throw new Error(`Could not resolve target host: ${normalized}`)
       }
-      // Every resolved address must pass policy so dual-record DNS responses cannot smuggle
-      // loopback, private, or metadata addresses behind a public record.
+      // Every resolved address must pass policy AND share a single uniform address class so
+      // dual-record DNS responses cannot smuggle loopback or private addresses beside a public record.
+      let uniformClass: PinnableAddressClass | undefined
       for (const candidate of resolved) {
         const decision = this.evaluateAddress(normalized, target.port, candidate.address)
         if (!decision.allowed) throw new EgressDeniedError(decision.reason)
+        if (
+          decision.addressClass !== "public" &&
+          decision.addressClass !== "loopback" &&
+          decision.addressClass !== "private"
+        ) {
+          throw new EgressDeniedError(`Access to ${decision.addressClass} address ${candidate.address} is blocked by egress policy.`)
+        }
+        if (uniformClass === undefined) {
+          uniformClass = decision.addressClass
+        } else if (uniformClass !== decision.addressClass) {
+          throw new EgressDeniedError(
+            `Blocked DNS rebinding: "${normalized}" returned mixed ${uniformClass} and ${decision.addressClass} addresses.`,
+          )
+        }
+      }
+      if (!uniformClass) throw new EgressDeniedError(`Could not classify resolved addresses for "${normalized}".`)
+
+      // Sticky address-class pinning for every non-literal, non-*.localhost hostname.
+      // Recorded synchronously right after lookup so concurrent resolutions cannot race classes,
+      // and never overridden by navigation grants.
+      if (!literal && !isLoopbackHostName(normalized)) {
+        const pinned = pinnedHosts.get(normalized)
+        if (pinned === undefined) {
+          if (pinnedHosts.size >= maxPinnedHosts) {
+            if (uniformClass === "loopback" || uniformClass === "private") {
+              throw new EgressDeniedError(
+                `Blocked egress: DNS pin table is full; refusing ${uniformClass} resolution for "${normalized}".`,
+              )
+            }
+          } else {
+            pinnedHosts.set(normalized, uniformClass)
+          }
+        } else if (pinned !== uniformClass) {
+          // Allow an intentional public -> loopback switch only when the server's OS hosts file
+          // explicitly maps this hostname to a loopback address.
+          if (pinned === "public" && uniformClass === "loopback" && hostsFileMapsToLoopback(normalized, hostsFilePath)) {
+            pinnedHosts.set(normalized, "loopback")
+          } else {
+            throw new EgressDeniedError(
+              `Blocked DNS rebinding: "${normalized}" resolved to ${pinned} earlier in this browser session and now resolves to ${uniformClass} (${resolved[0].address}). Reopen the browser pane to reset.`,
+            )
+          }
+        }
       }
       return resolved
     },
@@ -272,6 +326,41 @@ export function isLoopbackHostName(host: string) {
   if (normalized === "localhost" || normalized.endsWith(".localhost")) return true
   const literal = parseIpLiteral(normalized)
   return literal !== undefined && classifyIp(literal.address) === "loopback"
+}
+
+function defaultHostsFilePath() {
+  if (process.platform === "win32") {
+    const root = process.env.SystemRoot || process.env.windir || "C:\\Windows"
+    return path.join(root, "System32", "drivers", "etc", "hosts")
+  }
+  return "/etc/hosts"
+}
+
+/**
+ * Lazily checks whether the server's OS hosts file explicitly maps `normalizedHost` to a loopback
+ * IP (`127.0.0.0/8` or `::1`). Invoked only on a `public -> loopback` pin mismatch so the happy
+ * path performs zero filesystem I/O and hosts-file edits take effect immediately.
+ */
+export function hostsFileMapsToLoopback(normalizedHost: string, hostsPath: string = defaultHostsFilePath()): boolean {
+  let content: string
+  try {
+    content = readFileSync(hostsPath, "utf8")
+  } catch {
+    return false
+  }
+  for (const rawLine of content.split(/\r?\n/u)) {
+    const commentIndex = rawLine.indexOf("#")
+    const line = (commentIndex >= 0 ? rawLine.slice(0, commentIndex) : rawLine).trim()
+    if (!line) continue
+    const tokens = line.split(/\s+/u)
+    if (tokens.length < 2) continue
+    const ip = parseIpLiteral(tokens[0])
+    if (!ip || classifyIp(ip.address) !== "loopback") continue
+    for (let i = 1; i < tokens.length; i += 1) {
+      if (normalizeHost(tokens[i]) === normalizedHost) return true
+    }
+  }
+  return false
 }
 
 /**
