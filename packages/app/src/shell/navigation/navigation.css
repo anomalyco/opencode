@@ -146,3 +146,24 @@
     color: HighlightText;
   }
 }
+
+[data-slot="navigation-settings-advanced"] > [data-slot="collapsible-trigger"] {
+  width: fit-content;
+  height: 24px;
+  margin-block: 12px;
+  gap: 6px;
+  font-size: inherit;
+  font-weight: 530;
+  line-height: var(--line-height-compact);
+  letter-spacing: inherit;
+  color: var(--v2-text-text-base);
+
+  [data-slot="collapsible-arrow"] {
+    width: 16px;
+    opacity: 1;
+  }
+
+  &:dir(rtl):not([aria-expanded="true"]) [data-slot="collapsible-arrow-icon"] {
+    transform: rotate(90deg);
+  }
+}

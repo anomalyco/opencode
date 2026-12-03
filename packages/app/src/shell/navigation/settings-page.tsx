@@ -1,8 +1,8 @@
 import { For, Show, createUniqueId } from "solid-js"
 import { Schema } from "effect"
 import { Button } from "@opencode/ui/button"
+import { Collapsible } from "@opencode/ui/collapsible"
 import { useDialog } from "@opencode/ui/context/dialog"
-import { Icon } from "@opencode/ui/icon"
 import { Menu } from "@opencode/ui/menu"
 import { Select } from "@opencode/ui/select"
 import { Switch } from "@opencode/ui/switch"
@@ -15,6 +15,7 @@ import { useSettings } from "@/settings/model"
 import { SettingsRow } from "@/settings/row"
 import "@/settings/settings.css"
 import "@/settings/general/interface-mode.css"
+import "./navigation.css"
 import {
   AUTO_ARCHIVES,
   DEFAULT_ROW_LAYOUT,
@@ -121,9 +122,9 @@ export function NavigationSettingsSection() {
               </div>
             </SettingsRow>
           </Show>
+          <AdvancedSection />
         </SettingsList>
       </section>
-      <AdvancedSection />
     </>
   )
 }
@@ -176,13 +177,11 @@ const AdvancedState = Persistence.struct({ open: Schema.Boolean })
 
 const TOGGLES = ["subagents", "archived", "runningAtBottom"] as const
 
-/** Show, Rows per group, Row actions and the list toggles (Sessions), and Auto-archive, behind a disclosure. */
+/** Show, Row actions and the list toggles (Sessions), and Auto-archive, behind a disclosure at the end of the list. */
 function AdvancedSection() {
   const language = useLanguage()
 
   const settings = useSettings()
-
-  const id = createUniqueId()
 
   const [advanced, setAdvanced] = persisted(Persist.global("navigation.settings-advanced"), AdvancedState, {
     open: false,
@@ -191,83 +190,73 @@ function AdvancedSection() {
   const navigation = () => settings.navigation.get()
 
   return (
-    <section class="settings-section" data-slot="navigation-settings-advanced">
-      <button
-        type="button"
-        data-action="settings-navigation-advanced"
-        aria-expanded={advanced.open}
-        aria-controls={id}
-        class="flex h-6 w-fit items-center gap-1.5 rounded-[4px] text-start focus-visible:outline-offset-2"
-        onClick={() => setAdvanced("open", !advanced.open)}
-      >
-        <h3 class="settings-section-title">{language.t("navigation.setting.advanced.title")}</h3>
-        <Icon
-          name="chevron-down"
-          class="text-v2-icon-icon-muted transition-transform motion-reduce:transition-none"
-          classList={{ "-rotate-90 rtl:rotate-90": !advanced.open }}
-        />
-      </button>
-      <Show when={advanced.open}>
-        <div id={id} class="flex flex-col">
-          <SettingsList>
-            <Show when={navigation().mode === "sessions"}>
+    <Collapsible
+      variant="ghost"
+      data-slot="navigation-settings-advanced"
+      open={advanced.open}
+      onOpenChange={(open) => setAdvanced("open", open)}
+    >
+      <Collapsible.Trigger data-action="settings-navigation-advanced">
+        <span>{language.t("navigation.setting.advanced.title")}</span>
+        <Collapsible.Arrow />
+      </Collapsible.Trigger>
+      <Collapsible.Content>
+        <Show when={navigation().mode === "sessions"}>
+          <SettingsRow
+            title={language.t("navigation.setting.show.title")}
+            description={language.t("navigation.setting.show.description")}
+          >
+            <Select
+              data-action="settings-navigation-show"
+              options={[...SHOW_COUNTS]}
+              current={navigation().show}
+              label={(value) => language.t(`navigation.setting.show.${value}`)}
+              onSelect={(value) => value && settings.navigation.set({ show: value })}
+              placement="bottom-end"
+              gutter={6}
+            />
+          </SettingsRow>
+          <SettingsRow
+            title={language.t("navigation.setting.rowActions.title")}
+            description={language.t("navigation.setting.rowActions.description")}
+          >
+            <RowActionsPicker />
+          </SettingsRow>
+          <For each={TOGGLES}>
+            {(key) => (
               <SettingsRow
-                title={language.t("navigation.setting.show.title")}
-                description={language.t("navigation.setting.show.description")}
+                title={language.t(`navigation.setting.${key}.title`)}
+                description={language.t(`navigation.setting.${key}.description`)}
               >
-                <Select
-                  data-action="settings-navigation-show"
-                  options={[...SHOW_COUNTS]}
-                  current={navigation().show}
-                  label={(value) => language.t(`navigation.setting.show.${value}`)}
-                  onSelect={(value) => value && settings.navigation.set({ show: value })}
-                  placement="bottom-end"
-                  gutter={6}
-                />
-              </SettingsRow>
-              <SettingsRow
-                title={language.t("navigation.setting.rowActions.title")}
-                description={language.t("navigation.setting.rowActions.description")}
-              >
-                <RowActionsPicker />
-              </SettingsRow>
-              <For each={TOGGLES}>
-                {(key) => (
-                  <SettingsRow
-                    title={language.t(`navigation.setting.${key}.title`)}
-                    description={language.t(`navigation.setting.${key}.description`)}
+                <div data-action={`settings-navigation-${key}`}>
+                  <Switch
+                    checked={navigation()[key]}
+                    onChange={(value) => settings.navigation.set({ [key]: value })}
+                    hideLabel
                   >
-                    <div data-action={`settings-navigation-${key}`}>
-                      <Switch
-                        checked={navigation()[key]}
-                        onChange={(value) => settings.navigation.set({ [key]: value })}
-                        hideLabel
-                      >
-                        {language.t(`navigation.setting.${key}.title`)}
-                      </Switch>
-                    </div>
-                  </SettingsRow>
-                )}
-              </For>
-            </Show>
-            <SettingsRow
-              title={language.t("navigation.setting.autoArchive.title")}
-              description={language.t("navigation.setting.autoArchive.description")}
-            >
-              <Select
-                data-action="settings-navigation-auto-archive"
-                options={[...AUTO_ARCHIVES]}
-                current={navigation().autoArchive}
-                label={(value) => language.t(`navigation.setting.autoArchive.${value}`)}
-                onSelect={(value) => value && settings.navigation.set({ autoArchive: value })}
-                placement="bottom-end"
-                gutter={6}
-              />
-            </SettingsRow>
-          </SettingsList>
-        </div>
-      </Show>
-    </section>
+                    {language.t(`navigation.setting.${key}.title`)}
+                  </Switch>
+                </div>
+              </SettingsRow>
+            )}
+          </For>
+        </Show>
+        <SettingsRow
+          title={language.t("navigation.setting.autoArchive.title")}
+          description={language.t("navigation.setting.autoArchive.description")}
+        >
+          <Select
+            data-action="settings-navigation-auto-archive"
+            options={[...AUTO_ARCHIVES]}
+            current={navigation().autoArchive}
+            label={(value) => language.t(`navigation.setting.autoArchive.${value}`)}
+            onSelect={(value) => value && settings.navigation.set({ autoArchive: value })}
+            placement="bottom-end"
+            gutter={6}
+          />
+        </SettingsRow>
+      </Collapsible.Content>
+    </Collapsible>
   )
 }
 
