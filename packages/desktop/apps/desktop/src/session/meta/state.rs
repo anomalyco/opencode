@@ -61,7 +61,7 @@ impl Resolution {
             (Some(state), ResolutionEvent::Opened { .. }) => (Some(state), Effects::none()),
             (None, ResolutionEvent::Opened { known: true, .. }) => (Some(Resolution::Ready), Effects::none()),
             (None, ResolutionEvent::Opened { known: false, now }) => (Some(Resolution::Resolving { since: now }), Effects::one(WakeAt(now + TIMEOUT))),
-            (Some(Resolution::Resolving { .. } | Resolution::Unreachable), ResolutionEvent::Known) => (Some(Resolution::Ready), Effects::one(Repaint)),
+            (Some(Resolution::Resolving { .. } | Resolution::Unreachable | Resolution::NotFound), ResolutionEvent::Known) => (Some(Resolution::Ready), Effects::one(Repaint)),
             (_, ResolutionEvent::Missing) => (Some(Resolution::NotFound), Effects::one(Repaint)),
             (Some(Resolution::Unreachable), ResolutionEvent::Reconnected { now }) => (Some(Resolution::Resolving { since: now }), Effects::two(Repaint, WakeAt(now + TIMEOUT))),
             (Some(Resolution::Resolving { since }), ResolutionEvent::Tick { now }) if now - since >= TIMEOUT => (Some(Resolution::Unreachable), Effects::one(Repaint)),
@@ -127,8 +127,21 @@ pub fn opened(s: &mut App, id: &str, tx: &mut Tx) {
     run(s, effects, tx);
 }
 
+/// `id`'s server proved it exists (a pending start promoted, or a page landed): a tab waiting on
+/// it — or previously marked not-found by a race — recovers to ready.
+pub fn known(s: &mut App, id: &str, tx: &mut Tx) -> bool {
+    let server = server(s);
+    let effects = s.services.session_states.apply(&server, id, ResolutionEvent::Known);
+    run(s, effects, tx)
+}
+
 /// `id`'s server said it doesn't have it: a read answered 404, or it was deleted while open.
+/// A session still in `queue.starts` has not been created on the server yet, so a 404 does not
+/// mark its tab missing.
 pub fn missing(s: &mut App, id: &str, tx: &mut Tx) -> bool {
+    if s.queue.starts.has(id) {
+        return false;
+    }
     let server = server(s);
     let effects = s.services.session_states.apply(&server, id, ResolutionEvent::Missing);
     run(s, effects, tx)

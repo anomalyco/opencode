@@ -125,6 +125,7 @@ pub(crate) fn on_tab_closed(s: &mut App, server: &ServerKey, id: &str, was_shown
                 || matches!(&*s.route, Route::Session { server: srv, id: rid } if *srv == active_server && rid == sid)
                 || held_opening == Some(sid)
                 || s.running.iter().any(|r| r == sid)
+                || s.queue.starts.has(sid)
                 || other_shown.iter().any(|r| r == sid)
         };
         if kept_here(&id) {
@@ -279,7 +280,7 @@ fn sweep_current_server(s: &mut App, other_unreported: bool, full_rest: bool, is
         .chain(s.running.iter().map(String::as_str))
         .chain(other_shown.iter().map(String::as_str))
         .collect();
-    let kept = |id: &str| s.ancestors(id).any(|a| shown.contains(a));
+    let kept = |id: &str| s.queue.starts.has(id) || s.ancestors(id).any(|a| shown.contains(a));
     let gone: Vec<String> = if other_unreported {
         Vec::new()
     } else {

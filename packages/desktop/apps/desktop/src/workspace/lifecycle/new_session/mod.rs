@@ -284,10 +284,10 @@ impl Starts {
 pub const FAILED: &str = "Couldn't start the session";
 
 impl App {
-    /// Shows session `id`, which the server is about to create in the new-session page's
-    /// folder with the toolbar's agent and model, as the open page. It switches at once, as any
-    /// session opens; the caller adds the prompt. The draft's id, or None when no draft showed.
-    fn show_start(&mut self, id: &str, directory: &str, tx: &mut Tx) -> Option<String> {
+    /// Prepares session `id`'s provisional metadata and promotes the open draft tab before
+    /// registering the start in `queue.starts` and routing to it via `open_now`. Returns the
+    /// draft's id, or None when no draft showed.
+    fn prepare_start(&mut self, id: &str, directory: &str) -> Option<String> {
         let selection = self.selection();
         // The models the draft's agents were given go with the session
         // (`new-session/composer-adapter.ts` `choices: model.remembered()`).
@@ -308,22 +308,21 @@ impl App {
         info.project = self.project_for_session(&info).map(|p| p.id.clone()).unwrap_or_default();
         self.sessions.insert(0, info);
         // The draft's tab becomes the session's, where it stands.
-        let draft = self.promote_draft(id, directory);
-        self.open_now(id, tx);
-        draft
+        self.promote_draft(id, directory)
     }
 
     /// A start that can't journal (a fixture or a read-only window): the session shows, and a
     /// live one waits for the server's answer to the write already sent.
     pub(crate) fn start(&mut self, id: &str, tx: &mut Tx) {
         let directory = self.draft_dir().to_owned();
-        let draft = self.show_start(id, &directory, tx);
+        let draft = self.prepare_start(id, &directory);
         if self.live() {
             let held = self.unsent.latest_for_session(id).map(|pid| Held { id: pid.to_owned() });
             let due = *self.clock + SESSION_SECS;
             self.queue.starts.cancelled.remove(id);
             self.queue.starts.starts.insert(id.to_owned(), Start::Creating { directory, draft, created: false, held, reconcile: Reconcile::Idle, due });
         }
+        self.open_now(id, tx);
     }
 
     /// Send on the new-session page, live: the session shows and its start runs its phases,
@@ -346,10 +345,11 @@ impl App {
             if !self.enqueue_prompt(sent, Write::StartAs { session: id.to_owned(), directory: directory.clone(), prompt }) {
                 return false;
             }
-            let draft = self.show_start(id, &directory, tx);
+            let draft = self.prepare_start(id, &directory);
             let due = *self.clock + SESSION_SECS;
             self.queue.starts.cancelled.remove(id);
             self.queue.starts.starts.insert(id.to_owned(), Start::Creating { directory, draft, created: false, held: Some(held), reconcile: Reconcile::Idle, due });
+            self.open_now(id, tx);
             return true;
         }
         // Its row first: a start that has to wait keeps its words in the outbox from now on.
@@ -360,9 +360,12 @@ impl App {
         if !self.enqueue_prepared(sent, write) {
             return false;
         }
-        let draft = self.show_start(id, &directory, tx);
+        let draft = self.prepare_start(id, &directory);
         let now = *self.clock;
+        // Register in `queue.starts` before `open_now` so `open_now`'s pending-start guard skips
+        // server reads while the worktree or MCP setup is still running.
         let effects = self.queue.starts.step(id, Event::Begin { place, draft, held, toggling, now });
+        self.open_now(id, tx);
         self.start_effects(id, effects, tx);
         true
     }
@@ -616,6 +619,7 @@ impl App {
             }
             self.note_tab_titles();
         }
+        crate::session_state::known(self, id, tx);
         if let Source::Live { requests: Some(r), .. } = &*self.source {
             if !had_info {
                 r.send(Request::Info(id.to_owned())).ok();
@@ -624,6 +628,14 @@ impl App {
                 r.send(Request::Session(id.to_owned())).ok();
             }
             r.send(Request::Inbox(id.to_owned())).ok();
+            self.list_children(id);
+            self.window_opened(id);
+            if let Some(dir) = self.session(id).map(|i| i.directory.clone()) {
+                crate::subagents::shells::list(self, &dir);
+                self.prefetch_review_vcs(&dir);
+            }
+            self.ensure_session_worktrees(id, false);
+            crate::subagents::jobs::list(self, id);
         }
         self.read_requests(id);
         self.open_page(id, tx);

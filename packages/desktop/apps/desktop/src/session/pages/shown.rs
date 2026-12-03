@@ -17,7 +17,7 @@ impl crate::App {
             self.launch.shown_read = None;
         }
         let crate::Route::Session { id, server } = &*self.route else { return false };
-        if *server != *crate::servers::runtime::active(self) || !self.live() || self.pages.pool.is_none() || self.opening.is_some() || self.transcripts.contains_key(id) {
+        if *server != *crate::servers::runtime::active(self) || !self.live() || self.pages.pool.is_none() || self.opening.is_some() || self.transcripts.contains_key(id) || self.queue.starts.has(id) {
             return false;
         }
         if self.launch.shown_read.as_deref() == Some(id.as_str()) {
