@@ -133,6 +133,20 @@ fn plugin_check_reports_manifest_and_entry_errors() {
 }
 
 #[test]
+fn plugin_check_refuses_a_typescript_import_as_the_loader_does() {
+    let dir = opencode_util::temp::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join("lib")).unwrap();
+    std::fs::write(dir.path().join("plugin.toml"), "id = \"test.tsimport\"\ncontract = \"2.0\"\n").unwrap();
+    std::fs::write(dir.path().join("lib").join("x.ts"), "export const x = 1\n").unwrap();
+    std::fs::write(dir.path().join("init.js"), "import { x } from \"./lib/x.ts\"\nexport default () => x\n").unwrap();
+    let output = run_cli(&["plugin", "check", dir.path().to_str().unwrap()]);
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let expected = "script plugins are JavaScript: rename ./lib/x.ts to ./lib/x.js and remove its types";
+    assert!(stderr.contains(expected), "missing {expected:?} in:\n{stderr}");
+}
+
+#[test]
 fn plugin_check_accepts_init_js_and_custom_entry() {
     let dir = opencode_util::temp::tempdir().unwrap();
     std::fs::write(dir.path().join("plugin.toml"), "id = \"test.js\"\ncontract = \"2.0\"\n").unwrap();

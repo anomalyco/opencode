@@ -45,7 +45,7 @@ export default define((setup) => {
   })
 })
 "#;
-    let sources = Sources::from_files([("plugin.toml", "id = \"test.page\""), ("init.ts", init)]);
+    let sources = Sources::from_files([("plugin.toml", "id = \"test.page\""), ("init.js", init)]);
     let h = home(define(&sources, None).unwrap().0);
     h.tui.navigate(Route::Plugin { id: "test.page".into(), name: "page".into() });
     h.wait_for_all(&["cards built", "builds 1"]);
@@ -67,7 +67,7 @@ export default define((setup) => {
   setup.slot({ path: "home.footer" }, () => show(text("spinner claim")))
 })
 "#;
-    let sources = Sources::from_files([("plugin.toml", "id = \"test.spin\""), ("init.ts", init)]);
+    let sources = Sources::from_files([("plugin.toml", "id = \"test.spin\""), ("init.js", init)]);
     let h = home(define(&sources, None).unwrap().0);
     h.wait_for("spinner claim");
     _ = h.tui.keymap.dispatch("spin", None);
@@ -133,7 +133,7 @@ export default define((setup) => {
   })
 })
 "#;
-    let sources = Sources::from_files([("plugin.toml", "id = \"test.ask\""), ("init.ts", init)]);
+    let sources = Sources::from_files([("plugin.toml", "id = \"test.ask\""), ("init.js", init)]);
     let h = home(define(&sources, None).unwrap().0);
     frames(&h);
     let options = opencode_ui::dialog::DialogOptions::new(opencode_ui::dialog::DialogSize::Medium).key("host.approval");
