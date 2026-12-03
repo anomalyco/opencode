@@ -20,7 +20,7 @@ import type {
 import { Money } from "@opencode/schema/money"
 import { SessionID } from "@opencode/schema/session-id"
 import { absurd, Context, Effect, Layer, Schema, Stream } from "effect"
-import { RequestExecutor } from "@opencode/ai/route"
+import { RequestExecutor } from "@opencode/ai/internal"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
 import { aiClient, requestExecutor } from "./effect/app-node-platform.js"
 import { Integration } from "./integration.js"

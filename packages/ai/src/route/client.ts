@@ -13,7 +13,7 @@ import { normalizeToolHistory } from "../tool-history.js"
 import { sanitizeSurrogates } from "../utils/sanitize.js"
 import * as ProviderShared from "../protocols/shared.js"
 import { ToolSchemaProjection } from "../protocols/utils/tool-schema.js"
-import type { LanguageModelSanitizerCompatibility, ProtocolID, ProviderOptions } from "../schema/index.js"
+import type { Capabilities, LanguageModelSanitizerCompatibility, ProtocolID, ProviderOptions } from "../schema/index.js"
 import type { LLMRequestInput } from "../llm.js"
 import {
   AIError,
@@ -33,6 +33,7 @@ import {
   mergeGeneration,
   mergeRequestOptions,
   mergeProviderOptions,
+  mergeCapabilities,
   mergeTransport,
   type RequestOptions,
   withPartial,
@@ -63,6 +64,8 @@ export interface Route<
   readonly transport: Transport<Body, Prepared, unknown>
   /** Options every model built on this route starts from. */
   readonly options?: RequestOptions
+  /** Capabilities every model built on this route starts from, under the model's own. */
+  readonly capabilities?: Capabilities
   readonly body: RouteBody<Body>
   readonly supportsEffortUpdates?: (request: LLMRequest) => boolean
   readonly toolUpdates?: ToolUpdateEncoding
@@ -133,6 +136,10 @@ const makeRouteLanguageModel = <Options extends ProviderOptions, Compact extends
     ...mapped,
     provider,
     route,
+    capabilities:
+      route.capabilities === undefined
+        ? mapped.capabilities
+        : mergeCapabilities(route.capabilities, mapped.capabilities),
   })
 }
 
@@ -274,6 +281,8 @@ export interface MakeInput<Body, Frame, Event, State> {
   readonly headers?: (input: { readonly request: LLMRequest }) => Record<string, string>
   /** Options every model built on this route starts from. */
   readonly options?: RequestOptions
+  /** Capabilities every model built on this route starts from, under the model's own. */
+  readonly capabilities?: Capabilities
 }
 
 export interface MakeTransportInput<Body, Prepared, Frame, Event, State> {
@@ -296,6 +305,8 @@ export interface MakeTransportInput<Body, Prepared, Frame, Event, State> {
   readonly transport: Transport<Body, Prepared, Frame>
   /** Options every model built on this route starts from. */
   readonly options?: RequestOptions
+  /** Capabilities every model built on this route starts from, under the model's own. */
+  readonly capabilities?: Capabilities
 }
 
 const streamError = (route: string, message: string, cause: Cause.Cause<unknown>) => {
@@ -374,6 +385,7 @@ function makeFromTransport<Body, Prepared, Frame, Event, State>(
       headers: routeInput.headers,
       transport: routeInput.transport,
       options: routeInput.options,
+      capabilities: routeInput.capabilities,
       body: protocol.body,
       supportsEffortUpdates: protocol.supportsEffortUpdates,
       toolUpdates: protocol.toolUpdates,
@@ -537,6 +549,7 @@ export function make<Body, Prepared, Frame, Event, State>(
     headers: input.headers,
     transport: HttpTransport.httpJson({ framing: input.framing }),
     options: input.options,
+    capabilities: input.capabilities,
   })
 }
 

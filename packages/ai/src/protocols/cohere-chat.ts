@@ -1,4 +1,5 @@
 import { Effect, Schema, SchemaGetter } from "effect"
+import { Api } from "../api.js"
 import { Route } from "../route/client.js"
 import { Endpoint } from "../route/endpoint.js"
 import { Framing } from "../route/framing.js"
@@ -350,4 +351,14 @@ export const route = Route.make({
   endpoint: Endpoint.path("/chat", { baseURL: DEFAULT_BASE_URL }),
   framing: Framing.sse,
 })
+
+/** Cohere's native v2 Chat API. */
+export const api = Api.http({
+  name: "cohere-chat",
+  kind: "language",
+  protocol,
+  path: "/chat",
+  framing: Framing.sse,
+})
+
 export * as CohereChat from "./cohere-chat.js"

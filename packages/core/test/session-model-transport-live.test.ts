@@ -5,7 +5,7 @@ import {
   WebSocketTransport,
   type ChannelObservation,
   type WebSocketChannelExchange,
-} from "@opencode/ai/route"
+} from "@opencode/ai/internal"
 import { configure } from "@opencode/ai/providers/openai"
 import { SessionModelTransport } from "@opencode/core/session/model-transport"
 import { WebSocketConstructor } from "@opencode/core/effect/websocket-constructor"

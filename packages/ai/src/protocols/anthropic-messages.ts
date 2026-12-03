@@ -1,9 +1,10 @@
 import { Buffer } from "node:buffer"
 import { Effect, Option, Schema, SchemaGetter } from "effect"
 import { Tool } from "@opencode/schema/tool"
+import { Api } from "../api.js"
 import { Route } from "../route/client.js"
 import { Auth } from "../route/auth.js"
-import { Endpoint } from "../route/endpoint.js"
+import { Endpoint, type EndpointInput } from "../route/endpoint.js"
 import { Framing } from "../route/framing.js"
 import { Protocol } from "../route/protocol.js"
 import { Headers } from "effect/http"
@@ -1642,15 +1643,26 @@ function requiredBetaHeaders(
   return betas
 }
 
+const path = (input: EndpointInput<AnthropicMessagesBody>) =>
+  input.request.model.provider === "anthropic" ? `${PATH}?beta=true` : PATH
+
 export const route = Route.make({
   id: ADAPTER,
   provider: "anthropic",
   providerMetadataKey: "anthropic",
   protocol,
-  endpoint: Endpoint.path((input) => (input.request.model.provider === "anthropic" ? `${PATH}?beta=true` : PATH), {
-    baseURL: DEFAULT_BASE_URL,
-  }),
+  endpoint: Endpoint.path(path, { baseURL: DEFAULT_BASE_URL }),
   auth: Auth.none,
+  transport: transport<AnthropicMessagesBody>(),
+  headers: () => ({ "anthropic-version": "2023-06-01" }),
+})
+
+/** The Anthropic Messages API, which any host binds with its own base URL and auth. */
+export const api = Api.http({
+  name: "messages",
+  kind: "language",
+  protocol,
+  path,
   transport: transport<AnthropicMessagesBody>(),
   headers: () => ({ "anthropic-version": "2023-06-01" }),
 })

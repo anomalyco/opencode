@@ -4,7 +4,6 @@ import { Endpoint } from "../route/endpoint.js"
 import { MediaRoute } from "../route/media.js"
 import { ProviderID, type ModelID, type ProviderOptions, type RequestOptions } from "../schema/index.js"
 import { OpenAIChat } from "../protocols/openai-chat.js"
-import { OpenResponsesChannel } from "../protocols/open-responses-channel.js"
 import { XAIResponses } from "../protocols/xai-responses.js"
 import { XAIImages } from "../protocols/xai-images.js"
 import { XAIVideo } from "../protocols/xai-video.js"
@@ -33,8 +32,6 @@ export type Settings = ProviderPackage.Settings &
 export type { XAIImageOptions } from "../protocols/xai-images.js"
 export type { XAIVideoOptions } from "../protocols/xai-video.js"
 
-const RESPONSES_WEBSOCKET_ROTATE_AFTER_MS = 24 * 60 * 1000
-
 const responsesRoute = Route.make({
   compact: { endpoint: XAIResponses.compact },
   id: "xai-responses",
@@ -42,15 +39,7 @@ const responsesRoute = Route.make({
   providerMetadataKey: "xai",
   protocol: XAIResponses.protocol,
   endpoint: Endpoint.path("/responses", { baseURL }),
-  transport: OpenResponsesChannel.transport({
-    id: "xai-responses",
-    name: "xAI Responses",
-    rotateAfterMs: RESPONSES_WEBSOCKET_ROTATE_AFTER_MS,
-    // xAI continues a chain only from stored responses: with `store: false` (the route default) `previous_response_id`
-    // fails with "Response with id=… not found", so those steps are sent in full over the reused connection. It also
-    // rejects `instructions` next to `previous_response_id` and keeps the instructions of the response it continues.
-    continuation: ({ instructions: _instructions, ...request }) => (request.store === false ? undefined : request),
-  }),
+  transport: XAIResponses.transport,
   options: { providerOptions: { store: false, include: ["reasoning.encrypted_content"] } },
 })
 

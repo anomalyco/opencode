@@ -56,7 +56,7 @@ export interface Interface {
    * and every later start for that key skips straight to that.
    */
   readonly connection: (input: Input) => McpConnection.Connection
-  /** Prunes expired saved tool listings once for this pool. The caller decides whether resilience is enabled. */
+  /** Prunes expired saved tool listings once for this pool. */
   readonly maintenance: Effect.Effect<void>
   /** Serializes unshared remote endpoint handshakes across Locations on the same host. */
   readonly endpointLoads: KeyedMutex.KeyedMutex<string>

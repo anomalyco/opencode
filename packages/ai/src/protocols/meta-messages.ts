@@ -1,4 +1,5 @@
 import { Effect, Schema } from "effect"
+import { Api } from "../api.js"
 import { Protocol } from "../route/protocol.js"
 import { CacheTTL, type LLMRequest } from "../schema/index.js"
 import { AnthropicMessages } from "./anthropic-messages.js"
@@ -64,6 +65,15 @@ export const protocol = Protocol.make({
   stream: AnthropicMessages.protocol.stream,
   supportsEffortUpdates: AnthropicMessages.protocol.supportsEffortUpdates,
   toolUpdates: AnthropicMessages.protocol.toolUpdates,
+})
+
+/** Anthropic Messages with Meta's hosted tools. */
+export const api = Api.http({
+  name: "messages",
+  kind: "language",
+  protocol,
+  path: AnthropicMessages.PATH,
+  framing: AnthropicMessages.framing,
 })
 
 export * as MetaMessages from "./meta-messages.js"

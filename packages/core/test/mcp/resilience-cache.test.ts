@@ -37,7 +37,6 @@ describe("saved MCP tools", () => {
       const first = yield* (yield* worldWith({ database })).open({
         servers: { fixture: config },
         environment: fake.environment,
-        flags: "mcp_resilience",
       })
       yield* first.settled("fixture")
       const listed = yield* first.mcp.tools()
@@ -50,7 +49,6 @@ describe("saved MCP tools", () => {
         directory: DIRECTORIES[1],
         servers: { fixture: config },
         environment: fake.environment,
-        flags: "mcp_resilience",
       })
       // The second process has not listed yet: this came from the first process's saved fallback for a new directory.
       expect(yield* second.mcp.tools()).toEqual(listed)
@@ -85,7 +83,6 @@ describe("saved MCP tools", () => {
       const third = yield* (yield* worldWith({ database })).open({
         servers: { fixture: changed },
         environment: fake.environment,
-        flags: "mcp_resilience",
       })
       yield* drain
       expect(yield* third.mcp.tools()).toEqual([])
@@ -104,7 +101,6 @@ describe("saved MCP tools", () => {
       const first = yield* (yield* worldWith({ database })).open({
         servers: { fixture: config },
         environment: fake.environment,
-        flags: "mcp_resilience",
         clientInfo: { name: "opencode", version: "1.0.0" },
       })
       yield* first.settled("fixture")
@@ -125,7 +121,6 @@ describe("saved MCP tools", () => {
           }),
         },
         environment: fake.environment,
-        flags: "mcp_resilience",
         clientInfo: { name: "opencode", version: "2.0.0" },
       })
       expect(yield* upgraded.mcp.tools()).toEqual(listed)
@@ -139,7 +134,7 @@ describe("saved MCP tools", () => {
       const cache = yield* tmpdirScoped()
       const database = path.join(cache.path, "opencode.db")
       // Bootstrap the schema before inserting rows directly to exercise the next service's pruning pass.
-      yield* (yield* worldWith({ database })).open({ servers: {}, flags: "-mcp_resilience" })
+      yield* (yield* worldWith({ database })).open({ servers: {} })
       const now = yield* Clock.currentTimeMillis
       const sqlite = new BunSqlite(database)
       const insert = sqlite.query("INSERT INTO kv (key, value, time_created, time_updated) VALUES (?, ?, ?, ?)")
@@ -155,7 +150,7 @@ describe("saved MCP tools", () => {
       insert.run("mcp/tools/malformed", JSON.stringify({ nope: true }), now, now)
       insert.run("unrelated", JSON.stringify({ keep: true }), now, now)
 
-      yield* (yield* worldWith({ database })).open({ servers: {}, flags: "mcp_resilience" })
+      yield* (yield* worldWith({ database })).open({ servers: {} })
       const keys = () =>
         sqlite
           .query<{ key: string }, []>("SELECT key FROM kv")
@@ -240,7 +235,7 @@ describe("saved MCP tools", () => {
       })
       const places = yield* worldWith()
       const config = remote(server.url, { oauth: undefined })
-      const place = yield* places.open({ servers: { fixture: config }, flags: "mcp_resilience" })
+      const place = yield* places.open({ servers: { fixture: config } })
       expect((yield* place.settled("fixture")).status).toBe("needs_auth")
       const integrationID = (yield* place.mcp.servers())[0]?.integrationID
       if (!integrationID) return yield* Effect.die(new Error("fixture did not register OAuth"))
@@ -273,7 +268,7 @@ describe("saved MCP tools", () => {
     Effect.gen(function* () {
       const cache = yield* tmpdirScoped()
       const database = path.join(cache.path, "opencode.db")
-      yield* (yield* worldWith({ database })).open({ servers: {}, flags: "-mcp_resilience" })
+      yield* (yield* worldWith({ database })).open({ servers: {} })
       const now = yield* Clock.currentTimeMillis
       const sqlite = new BunSqlite(database)
       const expired = now - McpResilience.SAVED_TTL_MS - 1
@@ -287,7 +282,7 @@ describe("saved MCP tools", () => {
         )
       seed()
       const places = yield* worldWith({ database })
-      yield* places.open({ servers: {}, flags: "mcp_resilience" })
+      yield* places.open({ servers: {} })
       const keys = () =>
         sqlite
           .query<{ key: string }, []>("SELECT key FROM kv")
@@ -296,7 +291,7 @@ describe("saved MCP tools", () => {
       yield* until("the first pruning", Effect.sync(keys), (current) => !current.includes("mcp/tools/expired"))
 
       seed()
-      yield* places.open({ servers: {}, flags: "mcp_resilience" })
+      yield* places.open({ servers: {} })
       yield* drain
       expect(keys()).toContain("mcp/tools/expired")
       sqlite.close()

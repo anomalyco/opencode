@@ -432,7 +432,6 @@ export const layer = (options?: Options) =>
       const fetch = yield* FetchHttpClient.Fetch
       const pool = yield* McpPool.Service
       const kv = yield* KV.Service
-      const resilient = yield* Flag.enabled("mcp_resilience")
       const root = yield* Effect.scope
       const fork = yield* FiberSet.makeRuntime<never, void, never>()
       // Server scopes close in parallel on shutdown, so one slow server's stop grace does not delay
@@ -443,7 +442,7 @@ export const layer = (options?: Options) =>
       // connections closing with the Location publish nothing. Clients re-fetch on MCP events, which
       // would boot the Location straight back up.
       const callbacks = yield* FiberSet.makeRuntime<never, void, never>()
-      if (resilient) fork(pool.maintenance)
+      fork(pool.maintenance)
 
       const entries = new Map<ServerName, ServerEntry>()
       const attached = new Map<ServerName, AttachedEntry[]>()
@@ -687,7 +686,7 @@ export const layer = (options?: Options) =>
       })
 
       const readSaved = Effect.fnUntraced(function* (name: ServerName, entry: ServerEntry) {
-        if (entry.config.disabled || !resilient) return undefined
+        if (entry.config.disabled) return undefined
         const credential = yield* selectCredential(name, entry, false)
         for (const key of yield* savedKeys(entry, credential?.id)) {
           const saved = Option.getOrUndefined(McpResilience.decodeSaved(yield* kv.get(key)))
@@ -706,7 +705,7 @@ export const layer = (options?: Options) =>
       // connection's tools under another connection's key.
       const save = Effect.fnUntraced(function* (entry: ServerEntry) {
         const tools = entry.connection.tools
-        if (!tools || !resilient) return
+        if (!tools) return
         const value = McpResilience.encodeSaved({
           updated: yield* Clock.currentTimeMillis,
           tools,
@@ -723,7 +722,6 @@ export const layer = (options?: Options) =>
         entry: ServerEntry,
         snapshot?: McpConnection.Snapshot,
       ): McpResilience.Retained | undefined => {
-        if (!resilient) return undefined
         const kept = McpLifecycle.retained(entry.phase)
         const tools = snapshot ? snapshot.tools : (entry.connection.tools ?? kept?.tools ?? entry.tagged?.source)
         const instructions = snapshot
@@ -887,12 +885,20 @@ export const layer = (options?: Options) =>
               for (const kind of McpConnection.KINDS) yield* bus.publish(changes[kind], { server: name })
               yield* bus.publish(McpEvent.StatusChanged, { server: name })
             }),
-            failed: (failure) =>
+            failed: (failure, answered) =>
               Effect.gen(function* () {
                 const kept = McpLifecycle.retained(entry.phase)
+                const previous = McpLifecycle.retry(entry.phase)
+                const now = yield* Clock.currentTimeMillis
+                // A failed first start retries on later steps. A remote server that answered and refused, one that
+                // needs auth, or an invalid config would fail the same way again; a local process that exited may not.
                 const nextRetry = kept
-                  ? McpResilience.nextRetry(McpLifecycle.retry(entry.phase), yield* Clock.currentTimeMillis)
-                  : undefined
+                  ? McpResilience.nextRetry(previous, now)
+                  : failure.status === "failed" &&
+                      Result.isSuccess(entry.target) &&
+                      !(answered && entry.target.success.type === "remote")
+                    ? McpResilience.nextColdStartRetry(previous, now)
+                    : undefined
                 const toolsChanged = advance(entry, fail(failure, kept, nextRetry))
                 if (kept) yield* Effect.logWarning("mcp reconnect failed", { server: name, error: failure.error })
                 else yield* Effect.logWarning("mcp connect failed", { server: name, status: failure })
@@ -904,17 +910,9 @@ export const layer = (options?: Options) =>
               advance(entry, { _tag: "Settled" })
               return entry.startup.open
             }),
-            closed: (failure, snapshot) =>
-              Effect.gen(function* () {
-                if (resilient) return yield* drop(name, entry, failure, snapshot)
-                const toolsChanged = advance(entry, fail(failure))
-                yield* entry.connection.stop
-                if (toolsChanged) yield* bus.publish(McpEvent.ToolsChanged, { server: name })
-                yield* bus.publish(McpEvent.StatusChanged, { server: name })
-              }),
+            closed: (failure, snapshot) => drop(name, entry, failure, snapshot),
             // The connection performs the recovery itself, which is important when a pool owns that connection.
             expired: Effect.gen(function* () {
-              if (!resilient) return
               advance(entry, {
                 _tag: "Failed",
                 error: "MCP session expired",
@@ -1312,10 +1310,17 @@ export const layer = (options?: Options) =>
         }),
         awaitStartup: Effect.fn("MCP.awaitStartup")(function* () {
           const now = yield* Clock.currentTimeMillis
+          // Servers without retained tools have nothing a call could revive, so a due cold-start retry runs here.
+          for (const [name, entry] of entries) {
+            const retry = McpLifecycle.retry(entry.phase)
+            if (!McpLifecycle.retained(entry.phase) && retry && now >= retry.retryAt)
+              fork(revive(entry).pipe(locks.withLock(name)))
+          }
           yield* Effect.all(
             Array.from(entries.values()).flatMap((entry) => {
               const attempt = McpLifecycle.starting(entry.phase)
-              if (!attempt || attempt.retained) return []
+              // Background retries never hold a step; only a first start or a manual reconnect does.
+              if (!attempt || attempt.retained || attempt.retry) return []
               const remaining = attempt.started + STARTUP_GRACE_MS - now
               return remaining > 0 ? [attempt.settled.await.pipe(Effect.raceFirst(Effect.sleep(remaining)))] : []
             }),
