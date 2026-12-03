@@ -300,6 +300,25 @@ export interface Capabilities {
   readonly serviceTier?: ReadonlyArray<OpenString<"flex" | "priority" | "fast" | "ultrafast" | "standby">>
 }
 
+/** Capability layers merged in order: a later layer's fields replace an earlier one's, one level deep. */
+export const mergeCapabilities = (...layers: ReadonlyArray<Capabilities | undefined>): Capabilities | undefined => {
+  const defined = layers.filter((layer) => layer !== undefined)
+  if (defined.length === 0) return undefined
+  return defined.reduce<Capabilities>(
+    (merged, layer) =>
+      Object.fromEntries(
+        [...new Set([...Object.keys(merged), ...Object.keys(layer)])].flatMap((key) => {
+          const before = merged[key as keyof Capabilities]
+          const after = layer[key as keyof Capabilities]
+          if (after === undefined) return before === undefined ? [] : [[key, before]]
+          if (isRecord(before) && isRecord(after)) return [[key, { ...before, ...after }]]
+          return [[key, after]]
+        }),
+      ),
+    {},
+  )
+}
+
 export class LanguageModel<
   Options extends ProviderOptions = ProviderOptions,
   Compact extends CompactionOperations | undefined = CompactionOperations | undefined,
