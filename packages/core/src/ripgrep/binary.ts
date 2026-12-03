@@ -92,6 +92,9 @@ export namespace RipgrepBinary {
       const existing = Effect.gen(function* () {
         const system = yield* Effect.sync(() => which(executable))
         if (system && (yield* fs.isFile(system).pipe(Effect.orDie))) return system
+        // The Node build ships rg as an executable asset its prelude unpacks, like opencode-pty.
+        const shipped = process.env.OPENCODE_RIPGREP_PATH
+        if (shipped && (yield* fs.isFile(shipped).pipe(Effect.orDie))) return shipped
         if (bundled) return
         if (yield* fs.isFile(target).pipe(Effect.orDie)) return target
       })
