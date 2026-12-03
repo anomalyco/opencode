@@ -13,7 +13,7 @@ import {
   type Info,
   type Result,
 } from "@opencode/schema/tool"
-import { Effect, Exit, Option, Schema } from "effect"
+import { Effect, Exit, Fiber, Option, Schema } from "effect"
 import { permissionService } from "../lib/permission"
 import { noToolCalls } from "../lib/tool"
 
@@ -285,5 +285,153 @@ describe("execute as a durable tool", () => {
     expect(result.metadata.files).toEqual([
       { file: "a.txt", status: "modified", additions: 1, deletions: 0, patch: "+a" },
     ])
+  })
+
+  test("a script that ends before its wait, or doesn't compile, still settles on wait", async () => {
+    const store = CodeModeSnapshots.memory()
+    const { phases } = executeTool(registration("sh", durableTool), {})
+    // Something async between start and wait, as the registry's publish of the call's data.
+    const settle = (code: string) =>
+      run(
+        Effect.flatMap(phases.start({ code }, context), (data) =>
+          Effect.andThen(Effect.sleep(5), phases.wait(startData(data), context)),
+        ),
+        store,
+      )
+    expect((await settle("return 1 + 1")).output).toMatchObject({ output: "2" })
+    expect((await settle("return (")).output).toMatchObject({ error: true })
+  })
+
+  test("a wait or cancel during a slow save neither loses the run nor leaves its snapshot", async () => {
+    const memory = CodeModeSnapshots.memory()
+    let gate = Promise.withResolvers<void>()
+    let writing = Promise.withResolvers<void>()
+    const store: CodeModeSnapshots.Interface = {
+      ...memory,
+      write: (...args) =>
+        Effect.andThen(
+          Effect.promise(() => {
+            writing.resolve()
+            return gate.promise
+          }),
+          memory.write(...args),
+        ),
+    }
+    const shell = shellWork()
+    const tool = registration("sh", durableTool)
+    const { phases } = executeTool(tool, { durable: shell.durable })
+
+    const waited = startData(await run(phases.start({ code: "return await tools.sh({ value: 5 })" }, context), store))
+    await shell.waited()
+    shell.reset()
+    const suspending = run(CodeModeTool.suspend(waited.runID), store)
+    await writing.promise
+    const wait = runExit(phases.wait(waited, context), store)
+    gate.resolve()
+    expect(await suspending).toBe(true)
+    const exit = await wait
+    expect(Exit.isFailure(exit) && Exit.hasInterrupts(exit)).toBe(true)
+    expect(Option.isSome(await run(store.read(waited.runID), store))).toBe(true)
+
+    gate = Promise.withResolvers<void>()
+    writing = Promise.withResolvers<void>()
+    const cancelled = startData(
+      await run(phases.start({ code: "return await tools.sh({ value: 6 })" }, context), store),
+    )
+    await shell.waited()
+    const suspended = run(CodeModeTool.suspend(cancelled.runID), store)
+    await writing.promise
+    const cancel = run(phases.cancel(cancelled), store)
+    gate.resolve()
+    await Promise.all([suspended, cancel])
+    expect(Option.isNone(await run(store.read(cancelled.runID), store))).toBe(true)
+  })
+
+  test("a suspend interrupted during its save leaves no wait or cancel hanging", async () => {
+    const memory = CodeModeSnapshots.memory()
+    const gate = Promise.withResolvers<void>()
+    const writing = Promise.withResolvers<void>()
+    const store: CodeModeSnapshots.Interface = {
+      ...memory,
+      write: (...args) =>
+        Effect.andThen(
+          Effect.promise(() => {
+            writing.resolve()
+            return gate.promise
+          }),
+          memory.write(...args),
+        ),
+    }
+    const shell = shellWork()
+    const { phases } = executeTool(registration("sh", durableTool), { durable: shell.durable })
+    const waited = startData(await run(phases.start({ code: "return await tools.sh({ value: 7 })" }, context), store))
+    await shell.waited()
+    const fiber = Effect.runFork(
+      CodeModeTool.suspend(waited.runID).pipe(Effect.provideService(CodeModeSnapshots.Service, store)),
+    )
+    await writing.promise
+    const interrupted = Effect.runPromise(Fiber.interrupt(fiber))
+    const wait = runExit(phases.wait(waited, context), store)
+    const cancel = run(phases.cancel(waited), store)
+    gate.resolve()
+    await Promise.all([interrupted, cancel])
+    const exit = await wait
+    expect(Exit.isFailure(exit) && Exit.hasInterrupts(exit)).toBe(true)
+    expect(Option.isNone(await run(store.read(waited.runID), store))).toBe(true)
+  })
+
+  test("a run whose snapshot can't be written keeps running", async () => {
+    const memory = CodeModeSnapshots.memory()
+    const store: CodeModeSnapshots.Interface = { ...memory, write: () => Effect.die(new Error("disk full")) }
+    const first = slow()
+    const { phases } = executeTool(registration("slow", idempotent(unreached)), first.runner)
+    const data = startData(
+      await run(phases.start({ code: "const a = await tools.slow({ value: 1 }); return a.value + 1" }, context), store),
+    )
+    await first.called
+    expect(await run(CodeModeTool.suspend(data.runID), store)).toBe(false)
+    expect((await run(phases.wait(data, context), store)).output).toMatchObject({ output: "3" })
+  })
+
+  test("a cancel after a resumed run suspends again removes its snapshot", async () => {
+    const store = CodeModeSnapshots.memory()
+    const shell = shellWork()
+    const tool = registration("sh", durableTool)
+    const { phases } = executeTool(tool, { durable: shell.durable })
+    const data = startData(await run(phases.start({ code: "return await tools.sh({ value: 7 })" }, context), store))
+    await shell.waited()
+    await run(CodeModeTool.suspend(data.runID), store)
+    shell.reset()
+    const resumed = executeTool(tool, { durable: shell.durable })
+    const wait = runExit(resumed.phases.wait(data, context), store)
+    await shell.waited()
+    await run(CodeModeTool.suspend(data.runID), store)
+    expect(Exit.hasInterrupts(await wait)).toBe(true)
+    // A real cancel, from the call's saved data rather than the waiter that saw the suspend.
+    await run(resumed.phases.cancel({ ...data }), store)
+    expect(Option.isNone(await run(store.read(data.runID), store))).toBe(true)
+  })
+
+  test("a snapshot from another build or session is removed when it's found lost", async () => {
+    const store = CodeModeSnapshots.memory()
+    const shell = shellWork()
+    const tool = registration("sh", durableTool)
+    for (const [version, sessionID] of [
+      ["2.0.0", context.sessionID],
+      ["1.0.0", Session.ID.make("ses_other")],
+    ] as const) {
+      shell.reset()
+      const { phases } = executeTool(tool, { durable: shell.durable })
+      const data = startData(await run(phases.start({ code: "return await tools.sh({ value: 8 })" }, context), store))
+      await shell.waited()
+      await run(CodeModeTool.suspend(data.runID), store)
+      const exit = await runExit(
+        executeTool(tool, { durable: shell.durable }).phases.wait(data, { ...context, sessionID }),
+        store,
+        version,
+      )
+      expect(Exit.isFailure(exit) && Option.getOrUndefined(Exit.findErrorOption(exit))?.message).toContain("was lost")
+      expect(Option.isNone(await run(store.read(data.runID), store))).toBe(true)
+    }
   })
 })
