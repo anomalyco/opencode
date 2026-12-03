@@ -110,6 +110,7 @@ export function persistStore<T extends object>(input: {
 
   // A save while a transition is pending would serialize the store as it was before that transition's edits, so the
   // scheduled save waits for the commit. Forced flushes (page hide, disposal) still write what is committed.
+  // A forced flush during a transition reschedules this save (see `flush`).
   const save = () => {
     if (untrack(transitionPending)) {
       timer = setTimeout(save, delay)
@@ -125,6 +126,10 @@ export function persistStore<T extends object>(input: {
 
     if (!needsPersistFlush(current)) return
     dispatch({ type: "flushed", serialized: untrack(() => input.serialize(input.store)) })
+
+    // A forced flush during a pending transition wrote the store without that transition's edits, so it stays
+    // dirty and the scheduled save writes them once the transition commits.
+    if (current.status === "clean" && untrack(transitionPending)) dispatch(EDITED)
   }
 
   // SAFETY: Solid's setter overloads are too deep to spread generically; the wrapper only forwards its arguments.

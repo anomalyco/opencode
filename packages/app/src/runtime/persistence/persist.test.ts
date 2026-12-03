@@ -86,6 +86,52 @@ describe("persistStore", () => {
     dispose()
   })
 
+  test("saves a transition's edit after a forced flush while it was pending", async () => {
+    const writes: string[] = []
+    const [store, setStore] = createStore({ count: 0 })
+    const [key, setKey] = createSignal(0)
+    let set!: SetStoreFunction<{ count: number }>
+
+    const dispose = render(() => {
+      set = persistStore({
+        store,
+        setStore,
+        name: "state",
+        storage: {
+          getItem: () => null,
+          setItem: (_key: string, value: string) => {
+            writes.push(value)
+          },
+          removeItem: () => {},
+        } satisfies SyncStorage,
+        serialize: JSON.stringify,
+        deserialize: JSON.parse,
+        delay: 10,
+      }).setStore
+      const [resource] = createResource(key, (value) => (value === 0 ? "ready" : wait(60).then(() => "next")))
+
+      return createComponent(Suspense, {
+        fallback: "",
+        get children() {
+          return resource()
+        },
+      })
+    }, document.createElement("div"))
+
+    await wait(20)
+    set("count", 1)
+    void startTransition(() => {
+      setKey(1)
+      set("count", 2)
+    })
+    await wait(30)
+    flushPersisted()
+    expect(writes).toEqual([JSON.stringify({ count: 1 })])
+    await wait(80)
+    expect(writes.at(-1)).toBe(JSON.stringify({ count: 2 }))
+    dispose()
+  })
+
   test("marks the store dirty on set and writes once after the delay", async () => {
     const value = setup({})
     value.set("count", 1)
