@@ -360,10 +360,15 @@ impl TerminalService {
         let order = self.created.fetch_add(1, Ordering::Relaxed);
         let handle = spawn(id, order)?;
         let info = handle.info();
-        self.terminals
+        let mut terminals = self
+            .terminals
             .lock()
-            .map_err(|_| anyhow!("terminal registry lock poisoned"))?
-            .insert(id, Arc::new(handle));
+            .map_err(|_| anyhow!("terminal registry lock poisoned"))?;
+        // Exited records stay until terminated; free their finished threads.
+        for terminal in terminals.values() {
+            terminal.join_finished();
+        }
+        terminals.insert(id, Arc::new(handle));
         Ok(info)
     }
 
@@ -919,6 +924,18 @@ impl TerminalHandle {
             .send(make(reply_tx))
             .map_err(|_| anyhow!("terminal actor stopped"))?;
         await_reply(&reply_rx, &self.actor_done)
+    }
+
+    /// Joins the worker threads that already ended. Never waits: a terminal
+    /// that is shutting down holds the lock and joins them itself.
+    fn join_finished(&self) {
+        if let Ok(mut joins) = self.joins.try_lock()
+            && let Some(handles) = joins.as_mut()
+        {
+            for handle in handles.extract_if(.., |handle| handle.is_finished()) {
+                let _ = handle.join();
+            }
+        }
     }
 
     fn shutdown(&self) -> Result<()> {
