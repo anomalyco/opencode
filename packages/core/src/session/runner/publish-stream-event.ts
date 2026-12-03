@@ -112,6 +112,8 @@ export const createStreamEventPublisher = (bus: Pick<Bus.Interface, "publish">, 
     providerExecuted: boolean
     progress?: Tool.Metadata
     input?: InputExcerpt
+    /** Whether input deltas arrived, so a repeated start is no longer just a relay duplicate. */
+    received?: boolean
     malformed?: boolean
   }
   const tools = new Map<string, ToolState>()
@@ -305,7 +307,15 @@ export const createStreamEventPublisher = (bus: Pick<Bus.Interface, "publish">, 
     readonly name: string
     readonly providerExecuted?: boolean
   }) {
-    if (tools.has(event.id)) return yield* Effect.die(new Error(`Duplicate tool input start: ${event.id}`))
+    const open = tools.get(event.id)
+    if (open) {
+      if (open.name !== event.name)
+        return yield* Effect.die(new Error(`Tool input name changed for ${event.id}: ${open.name} -> ${event.name}`))
+      // A relay may repeat a block start before its input arrives. Ignore that duplicate so the
+      // deltas that follow continue the open call; a start after input began is still an invariant error.
+      if (!open.received && toolInput.has(event.id)) return open
+      return yield* Effect.die(new Error(`Duplicate tool input start: ${event.id}`))
+    }
     yield* startAssistant()
     const tool: ToolState = {
       name: event.name,
@@ -477,6 +487,7 @@ export const createStreamEventPublisher = (bus: Pick<Bus.Interface, "publish">, 
         if (tool.name !== event.name)
           return yield* Effect.die(new Error(`Tool input name changed for ${event.id}: ${tool.name} -> ${event.name}`))
         if (!toolInput.has(event.id)) return yield* Effect.die(new Error(`Tool input delta after end: ${event.id}`))
+        tool.received = true
         yield* toolInput.append(event.id, event.text)
         return
       }

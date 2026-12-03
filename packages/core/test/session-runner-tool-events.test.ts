@@ -73,6 +73,44 @@ const capture = (
   }
 }
 
+test("ignores a repeated tool input start before any input arrives", async () => {
+  const { published, publisher } = capture()
+  const start = StreamEvent.toolInputStart({ id: "call-repeat", name: "read" })
+  await Effect.runPromise(publisher.publish(start))
+  await Effect.runPromise(publisher.publish(start))
+  await Effect.runPromise(
+    publisher.publish(StreamEvent.toolInputDelta({ id: "call-repeat", name: "read", text: '{"path":"a"}' })),
+  )
+  await Effect.runPromise(publisher.publish(StreamEvent.toolInputEnd({ id: "call-repeat", name: "read" })))
+  await Effect.runPromise(
+    publisher.publish(StreamEvent.toolCall({ id: "call-repeat", name: "read", input: { path: "a" } })),
+  )
+
+  const types = published.map((event) => event.type)
+  expect(types.filter((type) => type === "session.tool.input.started.1")).toHaveLength(1)
+  expect(published.find((event) => event.type === "session.tool.input.ended.1")?.data).toMatchObject({
+    text: '{"path":"a"}',
+  })
+  expect(published.find((event) => event.type === "session.tool.called.1")?.data).toMatchObject({
+    input: { path: "a" },
+  })
+})
+
+test("rejects a repeated tool input start after input arrives", async () => {
+  const { publisher } = capture()
+  const start = StreamEvent.toolInputStart({ id: "call-repeat", name: "read" })
+  await Effect.runPromise(publisher.publish(start))
+  await Effect.runPromise(
+    publisher.publish(StreamEvent.toolInputDelta({ id: "call-repeat", name: "read", text: '{"path":"a"}' })),
+  )
+
+  const exit = await Effect.runPromiseExit(publisher.publish(start))
+  expect(Exit.isFailure(exit) && Cause.hasDies(exit.cause)).toBe(true)
+  if (!Exit.isFailure(exit)) return
+  const defect = Cause.squash(exit.cause)
+  expect(defect instanceof Error && defect.message).toBe("Duplicate tool input start: call-repeat")
+})
+
 const call = StreamEvent.toolCall({ id: "call-image", name: "read", input: { path: "pixel.png" } })
 const hostedResult = StreamEvent.toolResult({
   id: "call-image",
