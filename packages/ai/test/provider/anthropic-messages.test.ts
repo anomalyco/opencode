@@ -1092,7 +1092,19 @@ describe("Anthropic Messages route", () => {
         coding.with({ provider: "opencode-go" }).model({ id: "minimax-m3" }),
       )
 
-      for (const prepared of [codingPrepared, moonshotPrepared, qwenPrepared, minimaxPrepared]) {
+      const glmPrepared = yield* compileUnsignedReasoning(coding.with({ provider: "gateway" }).model({ id: "glm-4.6" }))
+      const deepseekPrepared = yield* compileUnsignedReasoning(
+        coding.with({ provider: "gateway" }).model({ id: "deepseek-v4-pro" }),
+      )
+
+      for (const prepared of [
+        codingPrepared,
+        moonshotPrepared,
+        qwenPrepared,
+        minimaxPrepared,
+        glmPrepared,
+        deepseekPrepared,
+      ]) {
         expect(prepared.body.messages).toEqual([
           {
             role: "assistant",

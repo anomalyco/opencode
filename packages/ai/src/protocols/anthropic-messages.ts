@@ -748,7 +748,13 @@ const requireThinkingSignature = (request: LLMRequest) => {
   )
     return false
   if (provider.includes("xiaomi") || model.includes("mimo") || baseURL.includes("xiaomimimo.com")) return false
-  if (model.startsWith("qwen") || model.startsWith("minimax-")) return false
+  if (
+    model.startsWith("qwen") ||
+    model.startsWith("minimax-") ||
+    model.startsWith("glm-") ||
+    model.startsWith("deepseek")
+  )
+    return false
   return true
 }
 
