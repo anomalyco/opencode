@@ -26,11 +26,17 @@ const REMOTE_READ_RETRY_DELAYS = [
 export const MAX_RESULT_BYTES = 64 * 1024 * 1024
 const MAX_REMOTE_READ_BYTES = MAX_RESULT_BYTES + 3
 
+export type OutputSlice = {
+  readonly bytes: Buffer
+  readonly size: number
+  readonly unreadable?: boolean
+}
+
 export type OutputStore = {
   readonly knownSize?: () => number | undefined
   readonly size: () => Effect.Effect<number>
   readonly read: (start: number, length: number) => Effect.Effect<Buffer>
-  readonly slice: (start: number, length: number) => Effect.Effect<{ readonly bytes: Buffer; readonly size: number }>
+  readonly slice: (start: number, length: number) => Effect.Effect<OutputSlice>
   readonly newlines: () => number | undefined
   readonly error: () => string | undefined
   readonly ensureFile: () => Effect.Effect<void>
@@ -118,10 +124,10 @@ export const readLocalRange = (file: string, start: number, length: number) =>
         (handle) => readHandle(handle, start, length),
       )
 
-export const sliceLocalRange = (file: string, start: number, length: number) =>
-  withLocalFile(
+export const sliceLocalRange = (file: string, start: number, length: number): Effect.Effect<OutputSlice> =>
+  withLocalFile<OutputSlice>(
     file,
-    () => ({ bytes: Buffer.alloc(0), size: 0 }),
+    () => ({ bytes: Buffer.alloc(0), size: 0, unreadable: true }),
     async (handle) => {
       const info = await handle.stat()
       const count = Math.max(0, Math.min(length, info.size - start))
@@ -191,10 +197,10 @@ export const createRemoteFileStore = (options: {
       }
     })
 
-  const slice = (start: number, length: number) =>
+  const slice = (start: number, length: number): Effect.Effect<OutputSlice> =>
     Effect.gen(function* () {
       const final = options.finalBytes()
-      if (removed) return { bytes: Buffer.alloc(0), size: 0 }
+      if (removed) return { bytes: Buffer.alloc(0), size: 0, unreadable: true }
       if (final !== undefined && (final === 0 || start >= final || length <= 0)) {
         return { bytes: Buffer.alloc(0), size: final }
       }
@@ -215,9 +221,9 @@ export const createRemoteFileStore = (options: {
       recordFailure(result.failure)
       if (!isTransientFileFailure(result.failure)) {
         lastSize = 0
-        return { bytes: Buffer.alloc(0), size: 0 }
+        return { bytes: Buffer.alloc(0), size: final ?? 0, unreadable: true }
       }
-      return { bytes: Buffer.alloc(0), size: final !== undefined || options.hasExited() ? 0 : lastSize }
+      return { bytes: Buffer.alloc(0), size: final ?? lastSize, unreadable: true }
     })
 
   return {
@@ -320,12 +326,14 @@ export const createCapture = Effect.fnUntraced(function* (
       newlines: () => (outputError === undefined ? newlines : undefined),
       error: () => outputError,
       read: (start: number, length: number) => readLocalRange(storagePath, start, length),
-      slice: (start: number, length: number) =>
-        outputError === undefined
-          ? readLocalRange(storagePath, start, Math.max(0, Math.min(length, size - start))).pipe(
-              Effect.map((bytes) => ({ bytes, size })),
-            )
-          : sliceLocalRange(storagePath, start, length),
+      slice: (start: number, length: number): Effect.Effect<OutputSlice> =>
+        outputError !== undefined
+          ? sliceLocalRange(storagePath, start, length)
+          : start >= size
+            ? Effect.succeed({ bytes: Buffer.alloc(0), size })
+            : sliceLocalRange(storagePath, start, Math.max(0, Math.min(length, size - start))).pipe(
+                Effect.map((res) => (res.unreadable ? { ...res, size } : { bytes: res.bytes, size })),
+              ),
       ensureFile: () => Effect.void,
       removeFile: () => removeLocalFile(storagePath),
       write: (chunk: Uint8Array) =>
@@ -429,27 +437,32 @@ export const createCapture = Effect.fnUntraced(function* (
   const readTail = (start: number, length: number) =>
     Buffer.concat(tail, tailBytes).subarray(start - tailOffset, start - tailOffset + length)
 
-  const read = (start: number, length: number) =>
+  const readRange = (
+    start: number,
+    length: number,
+  ): Effect.Effect<{ readonly bytes: Buffer; readonly unreadable?: boolean }> =>
     Effect.gen(function* () {
-      if (length <= 0 || start >= size) return Buffer.alloc(0)
-      if (start >= tailOffset) return readTail(start, length)
+      if (length <= 0 || start >= size) return { bytes: Buffer.alloc(0) }
+      if (start >= tailOffset) return { bytes: readTail(start, length) }
       const end = Math.min(size, start + length)
       yield* flush()
       if (flushedBytes >= end) {
         const res = yield* target.files.read(storagePath, { offset: start, length: end - start })
-        return Buffer.from(res.bytes)
+        return { bytes: Buffer.from(res.bytes) }
       }
       // Flush stopped early, so storagePath holds [0, flushedBytes) and tail holds [tailOffset, size) with
       // tailOffset <= flushedBytes. Snapshot the tail suffix before awaiting the remote read.
       const split = tailOffset
       const diskLength = split - start
-      if (diskLength <= 0) return readTail(start, end - start)
+      if (diskLength <= 0) return { bytes: readTail(start, end - start) }
       const suffix = readTail(split, end - split)
       const res = yield* target.files.read(storagePath, { offset: start, length: diskLength })
       const prefix = Buffer.from(res.bytes)
-      if (prefix.length < diskLength) return prefix
-      return Buffer.concat([prefix, suffix])
-    }).pipe(Effect.orElseSucceed(() => Buffer.alloc(0)))
+      if (prefix.length < diskLength) return { bytes: prefix }
+      return { bytes: Buffer.concat([prefix, suffix]) }
+    }).pipe(Effect.orElseSucceed(() => ({ bytes: Buffer.alloc(0), unreadable: true })))
+
+  const read = (start: number, length: number) => readRange(start, length).pipe(Effect.map((res) => res.bytes))
 
   return {
     knownSize: () => size,
@@ -457,8 +470,12 @@ export const createCapture = Effect.fnUntraced(function* (
     newlines: () => newlines,
     error: () => outputError,
     read,
-    slice: (start: number, length: number) =>
-      read(start, Math.max(0, Math.min(length, size - start))).pipe(Effect.map((bytes) => ({ bytes, size }))),
+    slice: (start: number, length: number): Effect.Effect<OutputSlice> =>
+      readRange(start, Math.max(0, Math.min(length, size - start))).pipe(
+        Effect.map((res) =>
+          res.unreadable ? { bytes: res.bytes, size, unreadable: true } : { bytes: res.bytes, size },
+        ),
+      ),
     ensureFile: () => flush(true),
     removeFile: () =>
       Effect.gen(function* () {

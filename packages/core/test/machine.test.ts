@@ -758,13 +758,22 @@ describe("machine update", () => {
         expect(ahead.sent).toEqual([{ type: "update", req: 1, version: Machine.WORKER_VERSION, mode: "force" }])
         Queue.offerUnsafe(ahead.replies, { type: "update", req: 1, ok: true, state: "downloading" })
         expect(yield* Fiber.join(rollback)).toEqual({ version: Machine.WORKER_VERSION, state: "downloading" })
-
-        const unversioned = yield* updatingWith(undefined)
-        const ask = yield* Effect.forkChild(unversioned.machine.update(), { startImmediately: true })
-        expect(unversioned.sent).toEqual([{ type: "update", req: 1, version: Machine.WORKER_VERSION, mode: "drain" }])
-        Queue.offerUnsafe(unversioned.replies, { type: "update", req: 1, ok: true, state: "up-to-date" })
-        expect(yield* Fiber.join(ask)).toEqual({ version: Machine.WORKER_VERSION, state: "up-to-date" })
       }),
+  )
+
+  it.effect("fails with unsupported UpdateFailed without sending an update when hello has no version", () =>
+    Effect.gen(function* () {
+      const unversioned = yield* updatingWith(undefined)
+      for (const options of [undefined, { version: "0.3.0", mode: "force" as const }]) {
+        const error = yield* unversioned.machine.update(options).pipe(Effect.flip)
+        expect(error).toBeInstanceOf(Machine.UpdateFailed)
+        expect(error).toMatchObject({ reason: "unsupported" })
+        expect(error.message).toContain("worker predates remote updates")
+      }
+      expect(unversioned.sent).toEqual([])
+      expect(unversioned.busy).toEqual([false])
+      expect(unversioned.machine.status()._tag).toBe("Connected")
+    }),
   )
 
   it.effect("fails after 30 seconds without an answer, and logs an answer that comes later", () =>

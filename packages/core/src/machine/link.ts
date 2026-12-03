@@ -80,6 +80,11 @@ export interface ServeOptions {
    * called during the handshake: a link cut before its hello cannot be resumed.
    */
   readonly persist?: (state: Resumable | undefined) => void
+  /**
+   * Called once `hello-refused` has been handed to the carrier, so an endpoint that drops refused handshakes at once
+   * can close gracefully when an authenticated worker's hello was rejected and let the hint reach it.
+   */
+  readonly helloRefused?: () => void
 }
 
 /** The carrier ended: the connection under it closed. */
@@ -219,8 +224,8 @@ const serveWith = Effect.fnUntraced(function* (
     yield* refused(accepted.machine, parsed.reason)
     // Tells a worker on another protocol which protocols this home speaks and, when it is the older one, a version it
     // would serve, so it can update itself. Best effort: the refusal stands whether or not this reaches it.
-    if (parsed.reason.type === "protocol-mismatch")
-      yield* toWorker
+    if (parsed.reason.type === "protocol-mismatch") {
+      const sent = yield* toWorker
         .encode({
           type: "hello-refused",
           reason: "protocol-mismatch",
@@ -230,9 +235,12 @@ const serveWith = Effect.fnUntraced(function* (
         })
         .pipe(
           Effect.flatMap((bytes) => Frames.write(carrier, accepted.ciphers.send, bytes)),
+          Effect.as(true),
           Effect.timeout(DEADLINE),
-          Effect.ignore,
+          Effect.orElseSucceed(() => false),
         )
+      if (sent) options.helloRefused?.()
+    }
     return yield* new Refused()
   }
   return yield* open(carrier, { ...accepted, hello: parsed.hello }, options)

@@ -115,7 +115,7 @@ export class InvalidVersion extends Schema.TaggedError<InvalidVersion>()("Machin
   }
 }
 
-/** A worker refused an update, for the `reason` it gave. */
+/** A worker refused an update for the `reason` it gave, or predates remote updates (`"unsupported"`). */
 export class UpdateFailed extends Schema.TaggedError<UpdateFailed>()("Machine.UpdateFailed", {
   machine: Environment.ID,
   reason: Schema.String,
@@ -210,10 +210,11 @@ export interface Interface {
   /** The peer links that are up, as the current connection's hello and messages since report them. */
   readonly links: () => ReadonlySet<PeerLink>
   /**
-   * Asks the worker on the current connection to update itself, and waits for its first answer. When `options.version`
-   * is absent and the worker already reports `WORKER_VERSION` or newer, returns `up-to-date` at once without sending
-   * an update. Progress after the first answer (draining, restarting) is only logged: a worker that restarts on the
-   * new version connects again with a new hello.
+   * Asks the worker on the current connection to update itself, and waits for its first answer. Fails with
+   * `UpdateFailed` (`reason: "unsupported"`) without sending anything when the worker reports no version in its hello
+   * (pre-0.2.0). When `options.version` is absent and the worker already reports `WORKER_VERSION` or newer, returns
+   * `up-to-date` at once without sending an update. Progress after the first answer (draining, restarting) is only
+   * logged: a worker that restarts on the new version connects again with a new hello.
    */
   readonly update: (
     options?: UpdateOptions,
@@ -819,11 +820,15 @@ export const make = (id: Environment.ID): Interface => {
         if (!Schema.is(Version)(version)) return Effect.fail(new InvalidVersion({ version }))
         const current = link()
         if (!current) return Effect.fail(notSent())
-        if (
-          options.version === undefined &&
-          current.hello.version !== undefined &&
-          atLeast(current.hello.version, WORKER_VERSION)
-        )
+        if (current.hello.version === undefined)
+          return Effect.fail(
+            new UpdateFailed({
+              machine: id,
+              reason: "unsupported",
+              detail: "worker predates remote updates; update opencode-worker on that machine manually once",
+            }),
+          )
+        if (options.version === undefined && atLeast(current.hello.version, WORKER_VERSION))
           return Effect.succeed({ version: current.hello.version, state: "up-to-date" })
         const updateID = ++req
         const reply = Deferred.makeUnsafe<UpdateReply, Unknown>()

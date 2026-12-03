@@ -735,8 +735,18 @@ const layer = () =>
         if (known !== undefined && cursor >= known) return { output: "", cursor: known, size: known, truncated: false }
         const start = Math.max(0, cursor)
         if (limit <= 0) {
-          const size = known ?? (yield* run.process.output.size())
-          return { output: "", cursor: cursor >= size ? size : start, size, truncated: false }
+          if (known !== undefined) return { output: "", cursor: start, size: known, truncated: false }
+          const sliced = yield* run.process.output.slice(0, 0)
+          if (sliced.unreadable) {
+            const end = start >= Number.MAX_SAFE_INTEGER ? sliced.size : start
+            return { output: "", cursor: end, size: end, truncated: false }
+          }
+          return {
+            output: "",
+            cursor: cursor >= sliced.size ? sliced.size : start,
+            size: sliced.size,
+            truncated: false,
+          }
         }
         // A UTF-8 character can straddle either edge by up to three bytes.
         const offset = Math.max(0, start - 3)
@@ -745,6 +755,11 @@ const layer = () =>
           offset,
           known === undefined ? want : Math.min(want, known - offset),
         )
+        if (sliced.unreadable) {
+          const end =
+            known !== undefined ? Math.min(start, known) : start >= Number.MAX_SAFE_INTEGER ? sliced.size : start
+          return { output: "", cursor: end, size: end, truncated: false }
+        }
         const size = sliced.size
         if (cursor >= size) return { output: "", cursor: size, size, truncated: false }
         const bytes = sliced.bytes
@@ -825,7 +840,10 @@ const layer = () =>
           const tail = endsRead[1]!
           const stoppedEarly = formatStoppedEarly()
           const ends = keepEnds(head, tail, tailFrom, size, maxBytes, maxLines)
-          const total = newlines === undefined ? undefined : newlines + (tail.at(-1) === 10 ? 0 : 1)
+          const total =
+            newlines === undefined || (size > 0 && tail.length === 0)
+              ? undefined
+              : newlines + (tail.at(-1) === 10 ? 0 : 1)
           return {
             output:
               [ends.start.toString(), cutNote(ends, total, info.file), ends.end.toString()]
@@ -1134,7 +1152,7 @@ const countNewlines = Effect.fnUntraced(function* (store: ShellCapture.OutputSto
   let count = 0
   for (let offset = 0; offset < size; offset += 256 * 1024) {
     const chunk = yield* store.read(offset, Math.min(256 * 1024, size - offset))
-    if (chunk.length === 0) break
+    if (chunk.length === 0) return undefined
     for (let index = chunk.indexOf(10); index !== -1; index = chunk.indexOf(10, index + 1)) count++
   }
   return count
@@ -1189,7 +1207,7 @@ function keepEnds(head: Buffer, tail: Buffer, tailFrom: number, size: number, ma
   const end = tail.subarray(from)
   // Whether the end starts inside a line, part of which was cut.
   const endCutsLine = end.length > 0 && tailFrom + from > 0 && tail[from - 1] !== 10
-  return { start, end, endCutsLine, cut: tailFrom + from - start.length }
+  return { start, end, endCutsLine, cut: Math.max(0, size - start.length - end.length) }
 }
 
 // "[lines 1001-2000 of 3000 cut (10 KB); …]", "part of …" when a cut falls inside a line, or only the size when the
@@ -1209,16 +1227,18 @@ function cutNote(ends: ReturnType<typeof keepEnds>, total: number | undefined, f
 // ends after a line break, or a whole character when that would drop more than half of it. `tailStart` is where the
 // kept end can start, so a line break just past the limit can join the start without overlapping it.
 function startEnd(bytes: Buffer, limit: number, count: number, whole: boolean, tailStart: number) {
+  const bound = Math.min(limit, bytes.length)
+  if (bound <= 0) return 0
   let end = 0
   for (let line = 0; line < count; line++) {
     const next = bytes.indexOf(10, end)
-    if (next === -1 || next >= limit) {
-      if (whole) return limit
-      if (bytes[limit] === 10 && limit + 1 < tailStart) return limit + 1
-      const lineEnd = bytes.lastIndexOf(10, limit - 1) + 1
-      if (lineEnd > limit / 2) return lineEnd
-      if (bytes[limit - 1] === 13 && bytes[limit] === 10) return limit - 1
-      return splitCharacter(bytes, limit, false)?.start ?? limit
+    if (next === -1 || next >= bound) {
+      if (whole) return bound
+      if (bytes[bound] === 10 && bound + 1 < tailStart) return bound + 1
+      const lineEnd = bytes.lastIndexOf(10, bound - 1) + 1
+      if (lineEnd > bound / 2) return lineEnd
+      if (bytes[bound - 1] === 13 && bytes[bound] === 10) return bound - 1
+      return splitCharacter(bytes, bound, false)?.start ?? bound
     }
     end = next + 1
   }
@@ -1228,15 +1248,17 @@ function startEnd(bytes: Buffer, limit: number, count: number, whole: boolean, t
 // Where the kept end of an output starts, at `from` or later in `bytes`: before its last `count` lines. A longer end
 // starts after a line break, or a whole character when that would drop more than half of it.
 function endStart(bytes: Buffer, from: number, count: number) {
-  if (count === 0) return bytes.length
+  const minFrom = Math.min(Math.max(0, from), bytes.length)
+  if (count === 0 || minFrom >= bytes.length) return bytes.length
   let start = bytes.length - (bytes.at(-1) === 10 ? 1 : 0)
   for (let line = 0; line < count; line++) {
     const previous = start > 0 ? bytes.lastIndexOf(10, start - 1) : -1
-    if (previous < from - 1) {
-      if (from === 0 || bytes[from - 1] === 10) return from
-      const lineStart = bytes.indexOf(10, from) + 1
-      if (lineStart > 0 && lineStart < bytes.length && lineStart - from < (bytes.length - from) / 2) return lineStart
-      return splitCharacter(bytes, from, false)?.end ?? from
+    if (previous < minFrom - 1) {
+      if (minFrom === 0 || bytes[minFrom - 1] === 10) return minFrom
+      const lineStart = bytes.indexOf(10, minFrom) + 1
+      if (lineStart > 0 && lineStart < bytes.length && lineStart - minFrom < (bytes.length - minFrom) / 2)
+        return lineStart
+      return splitCharacter(bytes, minFrom, false)?.end ?? minFrom
     }
     start = previous
   }
