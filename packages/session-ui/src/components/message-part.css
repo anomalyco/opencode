@@ -596,7 +596,7 @@
     }
 
     /* Pulls the glyph toward the reply's text edge. */
-    [data-component="tooltip-v2-trigger"]:first-child {
+    > [data-component="tooltip-v2-trigger"]:first-child {
       margin-inline-start: -2px;
     }
   }
@@ -663,6 +663,10 @@
       }
     }
   }
+}
+
+[data-slot="text-part-time-tooltip-muted"] {
+  color: var(--v2-text-text-faint);
 }
 
 [data-timeline-row="AssistantPart"][data-timeline-spacing="content"] [data-component="text-part"] {
