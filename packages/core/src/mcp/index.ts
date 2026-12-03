@@ -1330,7 +1330,8 @@ export const layer = (options?: Options) =>
           yield* Effect.all(
             Array.from(entries.values()).flatMap((entry) => {
               const attempt = McpLifecycle.starting(entry.phase)
-              if (!attempt || attempt.retained) return []
+              // Background retries never hold a step; only a first start or a manual reconnect does.
+              if (!attempt || attempt.retained || attempt.retry) return []
               const remaining = attempt.started + STARTUP_GRACE_MS - now
               return remaining > 0 ? [attempt.settled.await.pipe(Effect.raceFirst(Effect.sleep(remaining)))] : []
             }),

@@ -71,6 +71,36 @@ describe("MCP reconnect", () => {
     }),
   )
 
+  it.effect("does not hold a step for a cold-start retry that is still connecting", () =>
+    Effect.gen(function* () {
+      const fake = fakeStdio()
+      fake.state.broken = "docker is not running"
+      const place = yield* open(fake)
+      yield* place.settled("fixture")
+
+      fake.state.broken = undefined
+      const gate = yield* Deferred.make<void>()
+      yield* Effect.addFinalizer(() => Deferred.succeed(gate, undefined))
+      fake.state.gate = gate
+      yield* TestClock.adjust("2 seconds")
+      yield* place.mcpTool.flush
+      yield* until(
+        "the retry",
+        Effect.sync(() => fake.state.spawns),
+        (spawns) => spawns === 2,
+      )
+
+      const step = yield* place.mcpTool.flush.pipe(Effect.forkChild({ startImmediately: true }))
+      yield* until(
+        "the step to finish",
+        Effect.sync(() => step.pollUnsafe() !== undefined),
+        (done) => done,
+      )
+      yield* Deferred.succeed(gate, undefined)
+      yield* until("the revived connection", place.status("fixture"), (status) => status?.status === "connected")
+    }),
+  )
+
   it.effect("does not retry a first start the server answered and refused", () =>
     Effect.gen(function* () {
       const server = yield* serve({ era: "legacy" })
