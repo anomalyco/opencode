@@ -23714,9 +23714,6 @@
           },
           {
             "$ref": "#/components/schemas/Job.CodeMode"
-          },
-          {
-            "$ref": "#/components/schemas/Job.Tool"
           }
         ]
       },
@@ -23807,35 +23804,6 @@
           }
         },
         "required": ["started"],
-        "additionalProperties": false
-      },
-      "Job.Tool": {
-        "type": "object",
-        "properties": {
-          "kind": {
-            "type": "string",
-            "enum": ["tool"]
-          },
-          "id": {
-            "type": "string"
-          },
-          "sessionID": {
-            "$ref": "#/components/schemas/Session.ID"
-          },
-          "status": {
-            "$ref": "#/components/schemas/Job.Status"
-          },
-          "title": {
-            "type": "string"
-          },
-          "time": {
-            "$ref": "#/components/schemas/Job.Time"
-          },
-          "tool": {
-            "type": "string"
-          }
-        },
-        "required": ["kind", "id", "sessionID", "status", "time", "tool"],
         "additionalProperties": false
       },
       "Job.Video": {

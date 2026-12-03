@@ -56,7 +56,7 @@ const contentText = (content: Tool.Result["content"]) =>
 
 // The notice a taken-over call sends once its wait settles.
 const durableNotice = (input: {
-  recovery: Extract<Job.Recovery, { kind: "durable" }>
+  call: DurableCall
   jobID: string
   state: "completed" | "cancelled" | "error"
   result?: Tool.Result
@@ -66,18 +66,18 @@ const durableNotice = (input: {
     ? contentText(input.result.content)
     : (input.error ?? (input.state === "cancelled" ? "The call was cancelled." : "The call finished."))
   return {
-    description: input.recovery.name,
+    description: input.call.name,
     text: BackgroundResult.render(
-      `kind="tool" id="${input.jobID}" state="${input.state}" tool="${input.recovery.name}"`,
+      `kind="tool" id="${input.jobID}" state="${input.state}" tool="${input.call.name}"`,
       body,
     ),
     metadata: {
       source: "durable",
-      tool: input.recovery.name,
+      tool: input.call.name,
       jobID: input.jobID,
       state: input.state,
-      messageID: input.recovery.assistantMessageID,
-      callID: input.recovery.callID,
+      messageID: input.call.assistantMessageID,
+      callID: input.call.callID,
     },
   }
 }
@@ -92,9 +92,26 @@ export interface Options {
   readonly maxAttempts?: number
 }
 
+/**
+ * Tools whose durable calls a restarted server takes over from the data saved on their running part. Only tools listed
+ * here are taken over; shell has its own restart path.
+ */
+export const DurableTools = Context.Reference<ReadonlySet<string>>("@opencode/SessionRestart/DurableTools", {
+  defaultValue: () => new Set(),
+})
+
 const DEFAULT_MAX_ATTEMPTS = 10
 
 type Notices = Pick<Session.Interface, "synthetic">
+
+// A running call whose durable data a previous server saved.
+type DurableCall = {
+  readonly sessionID: SessionSchema.ID
+  readonly assistantMessageID: SessionMessage.ID
+  readonly callID: string
+  readonly name: string
+  readonly data: Schema.Json
+}
 
 export interface Interface {
   /**
@@ -131,6 +148,7 @@ export const layer = (options?: Options) =>
     Service,
     Effect.gen(function* () {
       const store = yield* SessionStore.Service
+      const durableTools = yield* DurableTools
       const execution = yield* SessionExecution.Service
       const bus = yield* Bus.Service
       const jobs = yield* Job.Service
@@ -172,31 +190,6 @@ export const layer = (options?: Options) =>
       const restartMessage = (background: Job.Background, recovery: Exclude<Job.Recovery, { kind: "subagent" }>) => {
         if (recovery.kind === "codemode") return CodeModeJob.notice(background)
         const state = background.status === "running" ? "cancelled" : background.status
-        if (recovery.kind === "durable") {
-          const text =
-            background.status === "running"
-              ? `${recovery.name} could not be resumed after the server restarted: its Location or tool is no longer available.`
-              : state === "completed"
-                ? (background.output ?? `${recovery.name} completed.`)
-                : state === "error"
-                  ? (background.error ?? `${recovery.name} failed.`)
-                  : `${recovery.name} was cancelled.`
-          return {
-            description: recovery.name,
-            text: BackgroundResult.render(
-              `kind="tool" id="${background.id}" state="${state}" tool="${recovery.name}"`,
-              text,
-            ),
-            metadata: {
-              source: "durable",
-              tool: recovery.name,
-              jobID: background.id,
-              state,
-              messageID: recovery.assistantMessageID,
-              callID: recovery.callID,
-            },
-          }
-        }
         if (recovery.kind === "shell") {
           const text =
             background.status === "running"
@@ -442,48 +435,40 @@ export const layer = (options?: Options) =>
         )
       })
 
-      // Takes over a durable call the previous server saved: its part reports that it moved to the background, and a
-      // background job waits on it again. The job carries the call's data, so a second restart runs the wait again.
+      // Takes over a durable call the previous server saved: a background job of this process waits on it again, then
+      // its part reports that the call moved to the background, and a notice tells the session how it ended.
       const takeOverDurable = Effect.fnUntraced(function* (input: {
         readonly session: SessionSchema.Info
         readonly tools: Tool.Interface
-        readonly recovery: Extract<Job.Recovery, { kind: "durable" }>
+        readonly call: DurableCall
         readonly notices: Notices
-        readonly jobID: string
-        readonly notificationID?: SessionMessage.ID
-        // False when the part already reported the move in an earlier process.
-        readonly publish: boolean
-        readonly executed?: boolean
+        readonly executed: boolean
       }) {
-        const tool = (yield* input.tools.list()).find((item) => item.id === input.recovery.name)
-        if (!tool) return false
+        const tool = (yield* input.tools.list()).find((item) => item.id === input.call.name)
+        if (!tool) return
         const phases = Tool.durablePhases(tool.execute)
-        if (phases === undefined) return false
-        const data = input.recovery.data
+        if (phases === undefined) return
+        const data = input.call.data
         const context: Tool.Context = {
           sessionID: input.session.id,
           agent: input.session.agent ?? Agent.defaultID,
-          messageID: input.recovery.assistantMessageID,
-          id: Tool.CallID.make(input.recovery.callID),
+          messageID: input.call.assistantMessageID,
+          id: Tool.CallID.make(input.call.callID),
           progress: () => Effect.void,
           // The wait runs outside a turn, so it cannot make nested calls.
           tool: {
             call: () =>
               Effect.fail(
-                new Tool.Error({
-                  message: `The recovered durable call ${input.recovery.name} cannot call other tools.`,
-                }),
+                new Tool.Error({ message: `The recovered durable call ${input.call.name} cannot call other tools.` }),
               ),
           },
         }
         const settled = yield* Deferred.make<Tool.Result>()
         const info = yield* jobs.start({
-          id: input.jobID,
+          id: input.call.callID,
           type: "durable",
-          title: input.recovery.name,
-          metadata: { sessionID: input.session.id, callID: input.recovery.callID },
-          recovery: input.recovery,
-          ...(input.notificationID === undefined ? {} : { notificationID: input.notificationID }),
+          title: input.call.name,
+          metadata: { sessionID: input.session.id, callID: input.call.callID },
           background: true,
           run: Effect.gen(function* () {
             const result = yield* Effect.suspend(() => phases.wait(data, context))
@@ -493,57 +478,46 @@ export const layer = (options?: Options) =>
           }),
           cancel: Effect.suspend(() => phases.cancel(data)).pipe(Effect.ignore, Effect.asVoid),
         })
-        // Only once the job row exists, so a crash before this leaves a job for the next server to wait on again.
-        if (input.publish)
-          yield* bus.publish(SessionEvent.Tool.Success, {
-            sessionID: input.session.id,
-            assistantMessageID: input.recovery.assistantMessageID,
-            id: input.recovery.callID,
-            content: [{ type: "text", text: DURABLE_BACKGROUND }],
-            metadata: { status: "running" },
-            executed: input.executed === true,
+        yield* bus.publish(SessionEvent.Tool.Success, {
+          sessionID: input.session.id,
+          assistantMessageID: input.call.assistantMessageID,
+          id: input.call.callID,
+          content: [{ type: "text", text: DURABLE_BACKGROUND }],
+          metadata: { status: "running" },
+          executed: input.executed,
+        })
+        yield* Effect.gen(function* () {
+          const current = (yield* jobs.wait({ id: info.id })).info
+          if (!current || current.status === "running") return
+          const result = (yield* Deferred.isDone(settled)) ? yield* Deferred.await(settled) : undefined
+          const notice = durableNotice({
+            call: input.call,
+            jobID: info.id,
+            state: current.status,
+            ...(result === undefined ? {} : { result }),
+            ...(current.error === undefined ? {} : { error: current.error }),
           })
-        const notificationID = info.notificationID
-        if (notificationID !== undefined)
-          yield* Effect.gen(function* () {
-            const current = (yield* jobs.wait({ id: info.id })).info
-            if (!current || current.status === "running") return
-            const result = (yield* Deferred.isDone(settled)) ? yield* Deferred.await(settled) : undefined
-            const notice = durableNotice({
-              recovery: input.recovery,
-              jobID: info.id,
-              state: current.status,
-              ...(result === undefined ? {} : { result }),
-              ...(current.error === undefined ? {} : { error: current.error }),
+          yield* input.notices
+            .synthetic({
+              sessionID: input.session.id,
+              description: notice.description,
+              text: notice.text,
+              metadata: notice.metadata,
             })
-            yield* input.notices
-              .synthetic({
-                id: notificationID,
-                sessionID: input.session.id,
-                description: notice.description,
-                text: notice.text,
-                ...(notice.metadata === undefined ? {} : { metadata: notice.metadata }),
-              })
-              // A deleted session has no one left to tell.
-              .pipe(Effect.catchTag("Session.NotFoundError", () => Effect.void))
-            yield* jobs.completeBackground(notificationID)
-          }).pipe(Effect.forkIn(scope, { startImmediately: true }), Effect.asVoid)
-        return true
+            // A deleted session has no one left to tell.
+            .pipe(Effect.catchTag("Session.NotFoundError", () => Effect.void))
+        }).pipe(Effect.forkIn(scope, { startImmediately: true }), Effect.asVoid)
       })
 
       // A durable call a restarted server left running: take it over as a background job of its session.
-      const recoverDurableCalls = Effect.fnUntraced(function* (
-        sessionID: SessionSchema.ID,
-        notices: Notices,
-        handled: ReadonlySet<string>,
-      ) {
+      const recoverDurableCalls = Effect.fnUntraced(function* (sessionID: SessionSchema.ID, notices: Notices) {
         const session = yield* store.get(sessionID)
         if (!session) return
         const calls = (yield* SessionHistory.incompleteAssistants(db, sessionID)).flatMap((message) =>
           message.type === "assistant"
             ? message.content.flatMap((part) =>
                 part.type === "tool" &&
-                part.name !== ShellTool.name &&
+                durableTools.has(part.name) &&
                 part.state.status === "running" &&
                 part.state.data !== undefined
                   ? [{ assistantMessageID: message.id, part, data: part.state.data }]
@@ -551,18 +525,16 @@ export const layer = (options?: Options) =>
               )
             : [],
         )
-        const pending = calls.filter((call) => !handled.has(call.part.id))
-        if (pending.length === 0) return
+        if (calls.length === 0) return
         yield* Effect.gen(function* () {
           const tools = yield* Tool.Service
           yield* Effect.forEach(
-            pending,
+            calls,
             (call) =>
               takeOverDurable({
                 session,
                 tools,
-                recovery: {
-                  kind: "durable",
+                call: {
                   sessionID,
                   assistantMessageID: call.assistantMessageID,
                   callID: call.part.id,
@@ -570,8 +542,6 @@ export const layer = (options?: Options) =>
                   data: call.data,
                 },
                 notices,
-                jobID: call.part.id,
-                publish: true,
                 executed: call.part.executed === true,
               }).pipe(
                 Effect.catch((error) =>
@@ -588,46 +558,6 @@ export const layer = (options?: Options) =>
           instances.provide(session),
           Effect.catchTag("FileSystem.DirectoryNotFoundError", () => Effect.void),
         )
-      })
-
-      // A durable job the previous server left running: wait on its saved call again, unless it already settled.
-      const recoverDurableJob = Effect.fnUntraced(function* (
-        background: Job.Background,
-        recovery: Extract<Job.Recovery, { kind: "durable" }>,
-        notices: Notices,
-        handled: Set<string>,
-      ) {
-        if (background.status !== "running") return yield* recoverToolJob(background, recovery)
-        const session = yield* store.get(recovery.sessionID)
-        if (!session) return yield* recoverToolJob(background, recovery)
-        const taken = yield* Effect.gen(function* () {
-          const tools = yield* Tool.Service
-          // A crash between taking the call over and settling its part leaves the part running: report the move now.
-          const part = (yield* SessionHistory.incompleteAssistants(db, recovery.sessionID)).flatMap((message) =>
-            message.type === "assistant"
-              ? message.content.flatMap((item) =>
-                  item.type === "tool" && item.id === recovery.callID && item.state.status === "running"
-                    ? [{ part: item, data: item.state.data }]
-                    : [],
-                )
-              : [],
-          )[0]
-          return yield* takeOverDurable({
-            session,
-            tools,
-            recovery: part?.data === undefined ? recovery : { ...recovery, data: part.data },
-            notices,
-            jobID: background.id,
-            notificationID: background.notificationID,
-            publish: part !== undefined,
-            executed: part?.part.executed === true,
-          })
-        }).pipe(
-          instances.provide(session),
-          Effect.catchTag("FileSystem.DirectoryNotFoundError", () => Effect.succeed(false)),
-        )
-        if (taken) handled.add(recovery.callID)
-        else yield* recoverToolJob(background, recovery)
       })
 
       const deliverSubagentSafe = Effect.fnUntraced(function* (
@@ -874,7 +804,6 @@ export const layer = (options?: Options) =>
           // Shell and tool outcomes first, then calls a killed server left unsettled, and only then recovered children,
           // whose first resume would otherwise fail their own unsettled shell calls.
           const reattached = new Set<string>()
-          const handled = new Set<string>()
           yield* Effect.forEach(
             pending,
             Effect.fnUntraced(function* (background) {
@@ -882,12 +811,6 @@ export const layer = (options?: Options) =>
               if (recovery.kind === "subagent" || !(yield* recoverable(background))) return
               if (recovery.kind === "shell") return yield* recoverShellJob(background, recovery, notices, reattached)
               if (recovery.kind === "video") return yield* recoverVideoJob(background, recovery, notices)
-              if (recovery.kind === "durable")
-                return yield* recoverDurableJob(background, recovery, notices, handled).pipe(
-                  Effect.catch((error) =>
-                    Effect.logWarning("failed to take over a durable tool job", { jobID: background.id, error }),
-                  ),
-                )
               yield* recoverToolJob(background, recovery)
             }),
             { discard: true },
@@ -901,7 +824,7 @@ export const layer = (options?: Options) =>
                     Effect.logWarning("failed to settle backgrounded shell calls", { sessionID, error }),
                   ),
                 ),
-                recoverDurableCalls(sessionID, notices, handled).pipe(
+                recoverDurableCalls(sessionID, notices).pipe(
                   Effect.catch((error) =>
                     Effect.logWarning("failed to take over durable tool calls", { sessionID, error }),
                   ),

@@ -1039,16 +1039,6 @@ export type JobCodeMode = {
   time: JobTime
 }
 
-export type JobTool = {
-  kind: "tool"
-  id: string
-  sessionID: SessionID
-  status: JobStatus
-  title?: string
-  time: JobTime
-  tool: string
-}
-
 export type FormStringField1 = {
   key: string
   title?: string
@@ -2481,7 +2471,7 @@ export type PersistentPtySnapshot = {
   cursor: { x: number; y: number }
 }
 
-export type JobInfo = JobShell | JobSubagent | JobImage | JobVideo | JobCodeMode | JobTool
+export type JobInfo = JobShell | JobSubagent | JobImage | JobVideo | JobCodeMode
 
 export type FormField1 =
   | FormStringField1
