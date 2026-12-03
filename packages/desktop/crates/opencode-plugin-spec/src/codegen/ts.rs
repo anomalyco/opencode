@@ -87,6 +87,10 @@ pub fn definitions(c: &Contract) -> Result<String, String> {
     for m in &c.ui_extras {
         member(&mut o, m, false)?;
     }
+    jsdoc(&mut o, 1, "JSX element factory (`__rune_jsx`): creates a UI node or invokes a function component.", None, None);
+    o.line("    h: typeof __rune_jsx;");
+    jsdoc(&mut o, 1, "JSX Fragment sentinel (`__rune_frag`, used by `<>...</>`).", None, None);
+    o.line("    readonly Fragment: typeof __rune_frag;");
     o.line("}");
     o.blank();
 
@@ -191,6 +195,51 @@ pub fn definitions(c: &Contract) -> Result<String, String> {
     o.line("    readonly prototype: AbortController;");
     o.line("    new (): AbortController;");
     o.line("};");
+    o.blank();
+    o.line("/** JSX Fragment sentinel (`<>...</>`). */");
+    o.line("declare const __rune_frag: unique symbol;");
+    o.line("/** JSX element factory lowered automatically from `.tsx` and `.jsx` files. */");
+    o.line("declare function __rune_jsx(");
+    o.line("    tag: string | typeof __rune_frag | ((props: any) => any),");
+    o.line("    props?: Record<string, any> | null,");
+    o.line("    ...children: any[]");
+    o.line("): UiNode;");
+    o.blank();
+    o.line("/** Ambient JSX type definitions for zero-build `.tsx` and `.jsx` PsychoScript plugins. */");
+    o.line("declare namespace JSX {");
+    o.line("    type Element = UiNode;");
+    o.line("    type ElementType =");
+    o.line("        | keyof IntrinsicElements");
+    o.line("        | ((props: any) => UiNode | UiNode[] | string | number | boolean | null | undefined);");
+    o.line("    interface IntrinsicAttributes {");
+    o.line("        key?: string | number;");
+    o.line("    }");
+    o.line("    interface ElementChildrenAttribute {");
+    o.line("        children: {};");
+    o.line("    }");
+    o.line("    type TextChild = string | number | boolean | null | undefined | TextChild[];");
+    o.line("    type RichChild = UiRichItem | boolean | null | undefined | RichChild[];");
+    o.line("    type Child = UiNode | string | number | boolean | null | undefined | Child[];");
+    o.line("    interface IntrinsicElements {");
+    for n in &c.nodes {
+        let entry = match n.name.as_str() {
+            "icon" => format!("{} & {{ children: IconName }}", n.props),
+            "text" | "shimmer" => format!("{} & {{ children?: TextChild }}", n.props),
+            "code" => format!(r#"Omit<{}, "content"> & {{ content?: string; children?: TextChild }}"#, n.props),
+            "rich" => format!("{} & {{ children?: RichChild }}", n.props),
+            _ if n.sig.contains("children:")
+                || n.sig.contains("rows:")
+                || n.sig.contains("control:")
+                || n.sig.contains("fallback:") =>
+            {
+                format!("{} & {{ children?: Child }}", n.props)
+            }
+            _ => n.props.clone(),
+        };
+        o.line(&format!("        {}: {entry};", n.name));
+    }
+    o.line("    }");
+    o.line("}");
     o.blank();
     o.line("/** CommonJS module object for plugin entrypoints and local modules. */");
     o.line("declare var module: { exports: any };");
@@ -405,6 +454,9 @@ pub fn tsconfig() -> String {
     "target": "ES2022",
     "module": "Preserve",
     "moduleResolution": "Bundler",
+    "jsx": "react",
+    "jsxFactory": "__rune_jsx",
+    "jsxFragmentFactory": "__rune_frag",
     "allowJs": true,
     "checkJs": false,
     "noEmit": true,
@@ -417,8 +469,12 @@ pub fn tsconfig() -> String {
     "types/**/*.d.ts",
     "*/*.js",
     "*/*/*.js",
+    "*/*.jsx",
+    "*/*/*.jsx",
     "*/*.ts",
-    "*/*/*.ts"
+    "*/*/*.ts",
+    "*/*.tsx",
+    "*/*/*.tsx"
   ]
 }
 "#

@@ -1,4 +1,4 @@
-//! Save-to-reload: a watcher over every PsychoScript plugin folder (`.js`, `.ts`, `.toml`,
+//! Save-to-reload: a watcher over every PsychoScript plugin folder (`.js`, `.jsx`, `.ts`, `.tsx`, `.toml`,
 //! `.json`, `.svg`). Its thread rereads the files a save changed and validates/compiles the modules among
 //! them off the UI thread; meanwhile the UI thread builds the next VM's base (`Script::prewarm`),
 //! and the poll after the compile only swaps the VM.
@@ -49,7 +49,7 @@ pub struct Watcher {
 }
 
 impl Watcher {
-    /// Watches `dirs` (plugin index, folder) for `.js`, `.ts`, `.toml`, `.json`, and `.svg` saves.
+    /// Watches `dirs` (plugin index, folder) for `.js`, `.jsx`, `.ts`, `.tsx`, `.toml`, `.json`, and `.svg` saves.
     pub fn spawn(dirs: Vec<(usize, PathBuf)>, waker: Option<rune::Waker>) -> Option<Watcher> {
         #[cfg(target_arch = "wasm32")]
         {

@@ -191,7 +191,7 @@ fn unreachable_manifest() -> Manifest {
 }
 
 impl Origin {
-    /// Assembles [`rune_psychoscript::Sources`] for the half starting at `entry` (default `init.js` or `init.ts`).
+    /// Assembles [`rune_psychoscript::Sources`] for the half starting at `entry` (default `init.js`, `init.ts`, `init.tsx`, or `init.jsx`).
     pub fn scripts(
         &self,
         files: &[(String, String)],
@@ -276,14 +276,18 @@ pub fn relative(root: &Path, path: &Path) -> Option<String> {
     Some(rel.join("/"))
 }
 
-/// Whether `path` is a runnable JavaScript or TypeScript module (skipping `.d.ts` declarations).
+/// Whether `path` is a runnable JavaScript, JSX, TypeScript, or TSX module (skipping `.d.ts`
+/// declarations).
 pub fn is_script(path: &str) -> bool {
-    path.ends_with(".js") || (path.ends_with(".ts") && !path.ends_with(".d.ts"))
+    path.ends_with(".js")
+        || path.ends_with(".jsx")
+        || path.ends_with(".tsx")
+        || (path.ends_with(".ts") && !path.ends_with(".d.ts"))
 }
 
-/// Whether a plugin runs from the file at `rel`: its manifest, JS/TS modules (`.js`, `.ts`,
-/// excluding `.d.ts`), JSON data and `locales/*.json` catalogs (plus `locales/fill/*.json`, see
-/// [`Catalogs`]), and `icons/*.svg` icons, outside hidden folders.
+/// Whether a plugin runs from the file at `rel`: its manifest, JS/JSX/TS/TSX modules (`.js`,
+/// `.jsx`, `.ts`, `.tsx`, excluding `.d.ts`), JSON data and `locales/*.json` catalogs (plus
+/// `locales/fill/*.json`, see [`Catalogs`]), and `icons/*.svg` icons, outside hidden folders.
 pub fn kept(rel: &str) -> bool {
     let mut parts: Vec<&str> = rel.split('/').collect();
     let Some(name) = parts.pop() else {
@@ -313,34 +317,37 @@ pub fn intern_icons(plugin: &str, files: &[(String, String)]) -> Vec<(String, St
 }
 
 /// The script sources of the half that starts at `entry` (defaults to `init.js`, falling back
-/// to `init.ts` when `init.js` is absent).
+/// to `init.ts` -> `init.tsx` -> `init.jsx` when `init.js` is absent).
 pub fn script_sources(
     files: &[(String, String)],
     folder: &str,
     entry: &str,
 ) -> rune_psychoscript::Sources {
+    const DEFAULT_ENTRIES: [&str; 4] = [
+        rune_psychoscript::ENTRY,
+        rune_psychoscript::ENTRY_TS,
+        rune_psychoscript::ENTRY_TSX,
+        rune_psychoscript::ENTRY_JSX,
+    ];
     let has = |p: &str| files.iter().any(|(path, _)| path == p);
-    let entry = if entry.is_empty()
-        || (entry == rune_psychoscript::ENTRY && !has(entry) && has(rune_psychoscript::ENTRY_TS))
-    {
-        if has(rune_psychoscript::ENTRY) {
-            rune_psychoscript::ENTRY
-        } else if has(rune_psychoscript::ENTRY_TS) {
-            rune_psychoscript::ENTRY_TS
-        } else {
-            rune_psychoscript::ENTRY
-        }
+    let entry = if entry.is_empty() || (entry == rune_psychoscript::ENTRY && !has(entry)) {
+        DEFAULT_ENTRIES
+            .iter()
+            .copied()
+            .find(|candidate| has(candidate))
+            .unwrap_or(rune_psychoscript::ENTRY)
     } else {
         entry
     };
-    let entry_is_ts = entry.ends_with(".ts") && !entry.ends_with(".d.ts");
+    let entry_is_ts =
+        entry.ends_with(".tsx") || (entry.ends_with(".ts") && !entry.ends_with(".d.ts"));
     files
         .iter()
         .filter(|(p, _)| {
             if entry_is_ts {
                 is_script(p) || p.ends_with(".json")
             } else {
-                p.ends_with(".js") || p.ends_with(".json")
+                p.ends_with(".js") || p.ends_with(".jsx") || p.ends_with(".json")
             }
         })
         .fold(rune_psychoscript::Sources::new(), |s, (p, text)| {

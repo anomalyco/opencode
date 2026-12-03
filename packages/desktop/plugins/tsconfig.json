@@ -3,6 +3,9 @@
     "target": "ES2022",
     "module": "Preserve",
     "moduleResolution": "Bundler",
+    "jsx": "react",
+    "jsxFactory": "__rune_jsx",
+    "jsxFragmentFactory": "__rune_frag",
     "allowJs": true,
     "checkJs": false,
     "noEmit": true,
@@ -15,7 +18,11 @@
     "types/**/*.d.ts",
     "*/*.js",
     "*/*/*.js",
+    "*/*.jsx",
+    "*/*/*.jsx",
     "*/*.ts",
-    "*/*/*.ts"
+    "*/*/*.ts",
+    "*/*.tsx",
+    "*/*/*.tsx"
   ]
 }

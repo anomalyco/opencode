@@ -1,12 +1,13 @@
 <#
 .SYNOPSIS
-  5-second scaffolder for OpenCode (Rune) PsychoScript plugins (.ts or .js).
+  5-second scaffolder for OpenCode (Rune) PsychoScript plugins (.ts, .tsx, or .js).
 
 .DESCRIPTION
   Thin PowerShell wrapper around scripts/new-plugin.mjs using Bun (preferred) or Node.js >= 18.
 
 .EXAMPLE
   pwsh scripts/new-plugin.ps1 hello-demo
+  pwsh scripts/new-plugin.ps1 hello-demo --tsx --dir .\my-plugins
   pwsh scripts/new-plugin.ps1 hello-demo --ts --dir .\my-plugins
 #>
 $ErrorActionPreference = 'Stop'

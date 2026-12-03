@@ -246,7 +246,10 @@ fn embed_js_plugins(manifest_dir: &std::path::Path, out: &std::path::Path) {
     }
 
     fn is_script(path: &str) -> bool {
-        path.ends_with(".js") || (path.ends_with(".ts") && !path.ends_with(".d.ts"))
+        path.ends_with(".js")
+            || path.ends_with(".jsx")
+            || path.ends_with(".tsx")
+            || (path.ends_with(".ts") && !path.ends_with(".d.ts"))
     }
 
     fn walk(root: &std::path::Path, dir: &std::path::Path, out: &mut Vec<(String, std::path::PathBuf)>) {

@@ -3,7 +3,7 @@
 // Runs on Bun or Node.js >= 18.
 //
 // Usage:
-//   bun scripts/new-plugin.mjs <name> [--ts|--js] [--dir <parent-dir>] [--force]
+//   bun scripts/new-plugin.mjs <name> [--ts|--tsx|--js] [--dir <parent-dir>] [--force]
 
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
@@ -48,10 +48,11 @@ function listBuiltinIds() {
 function usage() {
   return [
     "Usage:",
-    "  bun scripts/new-plugin.mjs <name> [--ts|--js] [--dir <parent-dir>] [--force]",
+    "  bun scripts/new-plugin.mjs <name> [--ts|--tsx|--js] [--dir <parent-dir>] [--force]",
     "",
     "Options:",
     "  --ts                 Generate a TypeScript plugin (init.ts, default)",
+    "  --tsx                Generate a zero-build TypeScript + JSX plugin (init.tsx)",
     "  --js                 Generate a JavaScript plugin (init.js)",
     "  --dir <parent-dir>   Parent directory to create <name>/ in (default: ./local-plugins)",
     "  --force              Overwrite an existing plugin directory or shadow a built-in plugin id",
@@ -59,6 +60,7 @@ function usage() {
     "",
     "Examples:",
     "  bun scripts/new-plugin.mjs hello-demo",
+    "  bun scripts/new-plugin.mjs hello-demo --tsx --dir ./my-plugins",
     "  bun scripts/new-plugin.mjs hello-demo --ts --dir ./my-plugins",
     "  bun scripts/new-plugin.mjs quick-note --js",
   ].join("\n");
@@ -77,6 +79,8 @@ function parseArgs(argv) {
       help = true;
     } else if (arg === "--ts") {
       lang = "ts";
+    } else if (arg === "--tsx") {
+      lang = "tsx";
     } else if (arg === "--js") {
       lang = "js";
     } else if (arg === "--force") {
@@ -384,24 +388,189 @@ export default plugin.defineWindow((ctx) => {
 `;
 }
 
+function makeInitTsx(id, title) {
+  return `import plugin from "@opencode/plugin";
+
+interface PluginState {
+  clicks: number;
+  status: "Ready" | "Working…";
+}
+
+interface StatBadgeProps {
+  label: string;
+  value: string;
+  tone?: Tone;
+}
+
+function StatBadge({ label, value, tone = "accent" }: StatBadgeProps): UiNode {
+  const accent: Color =
+    tone === "success"
+      ? "status-success"
+      : tone === "warning"
+        ? "status-warning"
+        : tone === "danger"
+          ? "status-danger"
+          : "text-interactive";
+  return (
+    <row
+      px={8}
+      py={4}
+      gap={6}
+      radius={6}
+      align="center"
+      fill="surface-1"
+      border="border-weak"
+      borderWidth={1}
+    >
+      <text size={11} color="text-weak">
+        {label}
+      </text>
+      <text size={11} weight="semibold" mono color={accent}>
+        {value}
+      </text>
+    </row>
+  );
+}
+
+export default plugin.defineWindow((ctx) => {
+  const { Layout, Toast } = ctx.services;
+  const changed = ctx.CreateSignal();
+  const state: PluginState = {
+    clicks: 0,
+    status: "Ready",
+  };
+
+  let resetTimer: number | null = null;
+
+  // Clean up pending timers automatically on hot reload or teardown.
+  task.signal.addEventListener(
+    "abort",
+    () => {
+      if (resetTimer !== null) {
+        clearTimeout(resetTimer);
+        resetTimer = null;
+      }
+    },
+    { once: true },
+  );
+
+  function triggerPing(): void {
+    state.clicks += 1;
+    state.status = "Working…";
+    changed.Fire();
+
+    if (resetTimer !== null) {
+      clearTimeout(resetTimer);
+    }
+    resetTimer = setTimeout(() => {
+      resetTimer = null;
+      if (task.signal.aborted) {
+        return;
+      }
+      state.status = "Ready";
+      changed.Fire();
+      Toast.Success(${JSON.stringify(title)}, \`Completed ping #\${state.clicks}\`);
+    }, 350);
+  }
+
+  ctx.AddCommand({
+    id: "open",
+    title: ${JSON.stringify(`Open ${title}`)},
+    description: ${JSON.stringify(`Opens the ${title} panel and shows a toast`)},
+    group: ${JSON.stringify(title)},
+    requiresSession: true,
+    run: () => {
+      Layout.OpenPanel("main");
+      Toast.Info(${JSON.stringify(title)}, "Panel opened");
+    },
+  });
+
+  ctx.AddPanel({
+    id: "main",
+    title: ${JSON.stringify(title)},
+    description: ${JSON.stringify(`Starter TSX panel for ${id}`)},
+    icon: "code",
+    render: (view) =>
+      view.Memo("panel-body", \`\${state.clicks}:\${state.status}\`, () => (
+        <col w="full" h="full" pad={16} gap={12}>
+          <row gap={8} align="center">
+            <icon size={16} color="text-interactive">
+              code
+            </icon>
+            <text size={16} weight="semibold" color="text-strong">
+              ${title}
+            </text>
+          </row>
+          <row gap={8} align="center">
+            <StatBadge label="Contract" value={ctx.contract} />
+            <StatBadge
+              label="Status"
+              value={state.status}
+              tone={state.status === "Ready" ? "success" : "warning"}
+            />
+            <StatBadge label="Pings" value={String(state.clicks)} />
+          </row>
+          <rich size={13} lineHeight={20} color="text-base" wrap>
+            {"Plugin "}
+            {{ text: ${JSON.stringify(id)}, mono: true, color: "text-interactive" }}
+            {" renders native zero-build JSX directly into Rune elements."}
+          </rich>
+          <row gap={8} align="center">
+            <button
+              key="${id}-ping"
+              text={\`Run ping (\${state.clicks})\`}
+              variant="contrast"
+              onPress={() => {
+                triggerPing();
+              }}
+            />
+            <button
+              key="${id}-log"
+              text="Log status"
+              variant="ghost"
+              onPress={() => {
+                console.log(\`[${id}] clicks=\${state.clicks} status=\${state.status}\`);
+                Toast.Info(${JSON.stringify(title)}, "Logged status to Plugin Inspector");
+              }}
+            />
+          </row>
+        </col>
+      )),
+  });
+
+  console.log(\`[${id}] loaded TSX plugin on contract \${ctx.contract}\`);
+});
+`;
+}
+
 function makeTsconfig(lang) {
   const isJs = lang === "js";
-  const cfg = {
-    compilerOptions: {
-      target: "ES2022",
-      module: "Preserve",
-      moduleResolution: "Bundler",
-      strict: true,
-      noEmit: true,
-      esModuleInterop: true,
-      allowJs: isJs,
-      checkJs: isJs,
-      lib: ["ES2022"],
-      types: [],
-    },
-    include: ["./opencode.d.ts", isJs ? "./init.js" : "./init.ts", isJs ? "./**/*.js" : "./**/*.ts"],
+  const isTsx = lang === "tsx";
+  const compilerOptions = {
+    target: "ES2022",
+    module: "Preserve",
+    moduleResolution: "Bundler",
+    ...(!isJs
+      ? {
+          jsx: "react",
+          jsxFactory: "__rune_jsx",
+          jsxFragmentFactory: "__rune_frag",
+        }
+      : {}),
+    strict: true,
+    noEmit: true,
+    esModuleInterop: true,
+    allowJs: isJs,
+    checkJs: isJs,
+    lib: ["ES2022"],
+    types: [],
   };
-  return JSON.stringify(cfg, null, 2);
+  const include = isJs
+    ? ["./opencode.d.ts", "./init.js", "./**/*.js"]
+    : isTsx
+      ? ["./opencode.d.ts", "./init.tsx", "./**/*.ts", "./**/*.tsx"]
+      : ["./opencode.d.ts", "./init.ts", "./**/*.ts", "./**/*.tsx"];
+  return JSON.stringify({ compilerOptions, include }, null, 2);
 }
 
 function quoteShellPath(p) {
@@ -472,16 +641,23 @@ function main() {
     }
   }
 
-  const entry = opts.lang === "ts" ? "init.ts" : "init.js";
-  const oppositeEntry = opts.lang === "ts" ? "init.js" : "init.ts";
+  const entry = opts.lang === "tsx" ? "init.tsx" : opts.lang === "ts" ? "init.ts" : "init.js";
   const title = toTitle(opts.name);
 
   mkdirSync(targetDir, { recursive: true });
-  rmSync(join(targetDir, oppositeEntry), { force: true });
+  for (const stale of ["init.ts", "init.tsx", "init.js", "init.jsx"]) {
+    if (stale !== entry) {
+      rmSync(join(targetDir, stale), { force: true });
+    }
+  }
   writeUtf8Lf(join(targetDir, "plugin.toml"), makeManifest(opts.name, title, entry, contractVersion));
   writeUtf8Lf(
     join(targetDir, entry),
-    opts.lang === "ts" ? makeInitTs(opts.name, title) : makeInitJs(opts.name, title),
+    opts.lang === "tsx"
+      ? makeInitTsx(opts.name, title)
+      : opts.lang === "ts"
+        ? makeInitTs(opts.name, title)
+        : makeInitJs(opts.name, title),
   );
   writeUtf8Lf(join(targetDir, "tsconfig.json"), makeTsconfig(opts.lang));
   copyFileSync(DTS_SOURCE, join(targetDir, "opencode.d.ts"));
