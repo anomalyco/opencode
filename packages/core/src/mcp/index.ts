@@ -241,6 +241,9 @@ const status = (entry: ServerEntry): Status => {
   }
 }
 
+const needsAuth = (entry: ServerEntry) =>
+  entry.phase._tag === "Failed" && entry.phase.failure.status === "needs_auth"
+
 // What a server reports while it has no live connection.
 const offline = (phase: Phase): Offline => {
   switch (phase._tag) {
@@ -704,6 +707,7 @@ export const layer = (options?: Options) =>
         const entry = yield* requireServer(name)
         yield* entry.startup.await
         if (entry.retry) yield* transition(revive(entry).pipe(locks.withLock(name)))
+        else if (needsAuth(entry)) yield* transition(reauthenticate(name, entry).pipe(locks.withLock(name)))
         return { entry, client: entry.connection.client }
       })
 
@@ -740,6 +744,15 @@ export const layer = (options?: Options) =>
         if (!entry.retry || entry.connection.client) return
         if ((yield* Clock.currentTimeMillis) < entry.retry.retryAt) return
         yield* entry.connection.start
+      })
+
+      // Credential events reach only this process, so a server waiting for sign-in also checks for an account another
+      // process selected. Runs under the server lock.
+      const reauthenticate = Effect.fnUntraced(function* (name: ServerName, entry: ServerEntry) {
+        if (entries.get(name) !== entry || !needsAuth(entry)) return
+        const previous = entry.credentialID
+        if ((yield* selectCredential(entry))?.id === previous) return
+        yield* switchCredential(name, entry)
       })
 
       const savedKeys = Effect.fnUntraced(function* (entry: ServerEntry, credentialID?: string) {
@@ -827,6 +840,15 @@ export const layer = (options?: Options) =>
         yield* retain(entry)
         entry.retry = undefined
         yield* entry.connection.stop
+        yield* entry.connection.start
+      })
+
+      // Runs under the server lock. Another account's tools never carry over, even when the new start ends in
+      // needs_auth; only a listing saved for the new credential stands in until it connects.
+      const switchCredential = Effect.fnUntraced(function* (name: ServerName, entry: ServerEntry) {
+        yield* entry.connection.stop
+        yield* dropRetained(name, entry)
+        yield* load(name, entry)
         yield* entry.connection.start
       })
 
@@ -1285,7 +1307,7 @@ export const layer = (options?: Options) =>
             const entry = entries.get(name)
             if (!entry || entry.integrationID !== integrationID) return
             if (disabled(entry.phase)) return
-            yield* restart(entry)
+            yield* switchCredential(name, entry)
           }).pipe(locks.withLock(name))
         })
       fork(
