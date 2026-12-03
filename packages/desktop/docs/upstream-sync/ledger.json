@@ -2,25 +2,25 @@
   "generated_at": "2026-12-04",
   "upstream_repo": "anomalyco/opencode",
   "upstream_reference_base": "f6e0c2d0833ffe772035f221fed923e1cd5fb408",
-  "upstream_head": "4c300d887d70347f74883a40e9a89079f25b774c",
+  "upstream_head": "52db6c52fe5f7e251d0b131e59ab279f08b0d835",
   "upstream_pre_window_base": "3751be8138ebcf33343eb3f3d011b32fc814103c",
   "rune_desktop_repo": "anomalyco/opencode-rune",
-  "rune_desktop_head": "f2f10e8757",
-  "post_1114_commit_count": 1220,
-  "post_1114_in_ledger": 436,
-  "post_1114_skipped": 784,
+  "rune_desktop_head": "bb295d3895",
+  "post_1114_commit_count": 1239,
+  "post_1114_in_ledger": 439,
+  "post_1114_skipped": 800,
   "post_1114_skipped_breakdown": {
     "test-only": 53,
-    "ci-bench-deps": 42,
+    "ci-bench-deps": 43,
     "docs-site-data": 128,
-    "tui-only": 42,
+    "tui-only": 44,
     "cli-acp-only": 41,
-    "server-core-ai-codemode-internal": 478
+    "server-core-ai-codemode-internal": 491
   },
   "pre_1114_carryover_rows": 15,
-  "total_ledger_rows": 457,
+  "total_ledger_rows": 460,
   "status_counts": {
-    "have it": 338,
+    "have it": 341,
     "not applicable": 117,
     "differs on purpose": 1,
     "partly": 1,
@@ -11855,6 +11855,83 @@
       "depends_on": "none",
       "risks": "none",
       "workstream": "N/A"
+    },
+    {
+      "id": "UP-437",
+      "window": "post-1120",
+      "pr": 68113,
+      "sha": "5d0e74eb0e",
+      "title": "fix(core): settle orphan assistant steps at non-step terminals",
+      "merged": "2026-12-03",
+      "packages": [
+        "core",
+        "client"
+      ],
+      "main_files": [
+        "packages/client/src/solid/data.ts",
+        "packages/core/src/session/message-updater.ts"
+      ],
+      "summary": "Settles an open orphan assistant step with event.created on the next session.step.started and clears retry state on latestAssistant even when already completed.",
+      "size": "XS",
+      "status": "have it",
+      "rune_files": [
+        "crates/opencode-kit/src/model/transcript.rs"
+      ],
+      "status_evidence": "PR #2336 (dev d64bd47b27) settles any open assistant step with Some(now) and clears latest assistant retry before appending a new assistant on session.step.started (session.execution.* already clears retry on latest assistant).",
+      "depends_on": "none",
+      "risks": "none",
+      "workstream": "UPSTREAM"
+    },
+    {
+      "id": "UP-438",
+      "window": "post-1120",
+      "pr": 68093,
+      "sha": "c9976dd6a4",
+      "title": "fix(app): discard a Session whose create fails after the draft timed out",
+      "merged": "2026-12-03",
+      "packages": [
+        "app"
+      ],
+      "main_files": [
+        "packages/app/src/new-session/composer-adapter.ts"
+      ],
+      "summary": "Deletes an orphaned empty session on the server when a create request rejects after its new-session attempt already aborted or timed out.",
+      "size": "XS",
+      "status": "have it",
+      "rune_files": [
+        "apps/desktop/src/workspace/lifecycle/new_session/mod.rs",
+        "apps/desktop/src/session/events/incoming.rs"
+      ],
+      "status_evidence": "PR #2338 (dev 5f308044ab) adds App::handle_cancelled_failed and wires it into late Incoming::SendFailed to quietly remove any orphaned server session via srv.delete_session.",
+      "depends_on": "none",
+      "risks": "none",
+      "workstream": "UPSTREAM"
+    },
+    {
+      "id": "UP-439",
+      "window": "post-1120",
+      "pr": 68102,
+      "sha": "d8d6444d5b",
+      "title": "fix(app): retry catalog reads after a timed-out request",
+      "merged": "2026-12-03",
+      "packages": [
+        "app"
+      ],
+      "main_files": [
+        "packages/app/src/providers/catalog/retry.ts",
+        "packages/app/src/providers/catalog/providers.ts",
+        "packages/app/src/providers/models/selection.tsx"
+      ],
+      "summary": "Keeps retrying provider, model, and agent catalog reads on timeouts, transport failures, and 5xx faults with 500 ms to 5 s backoff while connected, stopping on 4xx or malformed responses.",
+      "size": "S",
+      "status": "have it",
+      "rune_files": [
+        "features/connect/src/picker_reads.rs"
+      ],
+      "status_evidence": "PR #2339 (dev bb295d3895) adds is_retryable_catalog_error, 500 ms to 5 s uncapped backoff while connected, and connected check in CatalogEvent::Reply.",
+      "depends_on": "none",
+      "risks": "none",
+      "workstream": "UPSTREAM"
     }
   ],
   "browser_security_review": {
