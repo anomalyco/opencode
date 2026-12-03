@@ -9,6 +9,7 @@ import { Clock, Deferred, Effect, Fiber, Option, Schema, Stream, Struct } from "
 import { Agent } from "../../agent.js"
 import { Bus } from "../../bus.js"
 import { CodeModeAgents } from "../../codemode/agents.js"
+import { SessionStopping } from "../../session/stopping.js"
 import { CodeModeTool } from "../../codemode/tool.js"
 import { Environment } from "../../environment/index.js"
 import { Flag } from "../../flag.js"
@@ -178,7 +179,7 @@ const notify = Effect.fnUntraced(function* (
   // Worker teardown (`cancelSession`) cancels jobs without emitting cancel notices.
   if (input.worker && info.status === "cancelled" && !(yield* jobs.isCancelled(input.id))) return
   if (
-    CodeModeAgents.isStopping(input.sessionID) ||
+    SessionStopping.isStopping(input.sessionID) ||
     (input.worker && !CodeModeAgents.isOpenWorker(input.sessionID)) ||
     (input.isClosed !== undefined && (yield* input.isClosed()))
   ) {

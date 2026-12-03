@@ -2,6 +2,7 @@ export * as CodeModeWorker from "./codemode-worker.js"
 
 import { Cause, Deferred, Effect, Exit, Queue, Result, Scope } from "effect"
 import { CodeModeAgents } from "../../codemode/agents.js"
+import { SessionStopping } from "../../session/stopping.js"
 import type { SessionSchema } from "../../session/schema.js"
 
 type AskCommand = {
@@ -170,7 +171,7 @@ export const make = Effect.fn("CodeModeWorker.make")(function* (options: Options
     closing = finished
     epoch += 1
     CodeModeAgents.releaseWorker(options.id)
-    CodeModeAgents.markStopping(options.id)
+    SessionStopping.markStopping(options.id)
     if (activeCancel !== undefined) Deferred.doneUnsafe(activeCancel, Exit.void)
     Queue.offerUnsafe(queue, { kind: "close", done: handled })
     return Effect.uninterruptible(
@@ -184,7 +185,7 @@ export const make = Effect.fn("CodeModeWorker.make")(function* (options: Options
       }).pipe(
         Effect.ensuring(
           Effect.sync(() => {
-            CodeModeAgents.unmarkStopping(options.id)
+            SessionStopping.unmarkStopping(options.id)
             Deferred.doneUnsafe(finished, Exit.void)
           }),
         ),

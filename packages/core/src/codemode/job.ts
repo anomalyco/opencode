@@ -6,6 +6,7 @@ import { extension } from "mime-types"
 import { Flag } from "../flag.js"
 import { Job } from "../job.js"
 import { CodeModeAgents } from "./agents.js"
+import { SessionStopping } from "../session/stopping.js"
 import { BackgroundResult } from "../session/background-result.js"
 import type { Session } from "../session.js"
 import type { Tool } from "../tool.js"
@@ -113,7 +114,7 @@ export const make = Effect.fnUntraced(function* (
           const { info } = yield* jobs.wait({ id })
           // Session removal or worker teardown cancels the job and removes its outbox row.
           if (!info || info.status === "cancelled") return
-          if (CodeModeAgents.isStopping(sessionID) || (worker && !CodeModeAgents.isOpenWorker(sessionID))) {
+          if (SessionStopping.isStopping(sessionID) || (worker && !CodeModeAgents.isOpenWorker(sessionID))) {
             yield* jobs.completeBackground(notificationID)
             return
           }
