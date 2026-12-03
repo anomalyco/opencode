@@ -13,7 +13,7 @@ import {
   AIError,
   ContentPolicyError,
   InvalidProviderOutputError,
-  LLMEvent,
+  StreamEvent,
   ProviderID,
   Usage,
   type LLMRequest,
@@ -245,7 +245,7 @@ interface ParserState {
   readonly steps: Partial<Record<number, OutputStep>>
   readonly tools: ToolStream.State<number>
 }
-type StepResult = readonly [ParserState, ReadonlyArray<LLMEvent>]
+type StepResult = readonly [ParserState, ReadonlyArray<StreamEvent>]
 
 // =============================================================================
 // Request Body Construction
@@ -386,7 +386,7 @@ const fromRequest = Effect.fn("GoogleInteractions.fromRequest")(function* (reque
   const choice =
     request.toolChoice === undefined
       ? undefined
-      : yield* ProviderShared.matchToolChoice(ADAPTER, request.toolChoice, {
+      : ProviderShared.matchToolChoice(request.toolChoice, {
           auto: () => "auto" as const,
           none: () => "none" as const,
           required: () => "any" as const,
@@ -476,7 +476,7 @@ const mapUsage = (usage: RawUsage | undefined, key: string, continued: ParserSta
 const blockID = (state: ParserState, index: number) => (state.hop === 0 ? String(index) : `${state.hop}:${index}`)
 
 const onStart = Effect.fnUntraced(function* (state: ParserState, index: number, step: OutputStep) {
-  const events: LLMEvent[] = []
+  const events: StreamEvent[] = []
   let lifecycle = Lifecycle.start(state.lifecycle)
   let tools = state.tools
   const id = blockID(state, index)
@@ -503,7 +503,7 @@ const onStart = Effect.fnUntraced(function* (state: ParserState, index: number, 
       providerMetadata: metadata(state, step),
       input: step.arguments && Object.keys(step.arguments).length ? encodeJson(step.arguments) : "",
     })
-    events.push(LLMEvent.toolInputStart({ id: step.id, name: step.name, providerMetadata: metadata(state, step) }))
+    events.push(StreamEvent.toolInputStart({ id: step.id, name: step.name, providerMetadata: metadata(state, step) }))
   } else
     return yield* ProviderShared.eventError(ADAPTER, `Unsupported Interactions step: ${step.type}`, encodeJson(step))
   return [
@@ -522,7 +522,7 @@ const onDelta = Effect.fnUntraced(function* (state: ParserState, index: number, 
   const step = state.steps[index]
   if (!step)
     return yield* ProviderShared.eventError(ADAPTER, "Interactions delta without step.start", encodeJson(delta))
-  const events: LLMEvent[] = []
+  const events: StreamEvent[] = []
   if (delta.type === "text" && step.type === "model_output")
     return [
       { ...state, lifecycle: Lifecycle.textDelta(state.lifecycle, events, blockID(state, index), delta.text) },
@@ -571,7 +571,7 @@ const onDelta = Effect.fnUntraced(function* (state: ParserState, index: number, 
 const onStop = Effect.fnUntraced(function* (state: ParserState, index: number) {
   const step = state.steps[index]
   if (!step) return yield* ProviderShared.eventError(ADAPTER, "Interactions step.stop without step.start")
-  const events: LLMEvent[] = []
+  const events: StreamEvent[] = []
   if (step.type === "thought")
     return [
       {

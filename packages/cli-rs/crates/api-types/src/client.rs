@@ -320,7 +320,7 @@ pub fn session_synthetic(input: &SessionSyntheticInput) -> Call<SessionSynthetic
 
 /// `POST /api/session/:sessionID/shell` (`shell`)
 pub fn session_shell(input: &SessionShellInput) -> Call<()> {
-    let mut call = Call::new("POST", String::new(), Reply::Empty, 204, &[400, 401, 404, 503]);
+    let mut call = Call::new("POST", String::new(), Reply::Empty, 204, &[400, 401, 404, 409, 503]);
     call.path = format!("/api/session/{}/shell", call.param(&input.session_id));
     call.object();
     if let Some(value) = &input.id {
@@ -562,7 +562,7 @@ pub fn experimental_session_export(input: &ExperimentalSessionExportInput) -> Ca
 
 /// `POST /api/experimental/session/:sessionID/skill` (`skill`)
 pub fn experimental_session_skill(input: &ExperimentalSessionSkillInput) -> Call<()> {
-    let mut call = Call::new("POST", String::new(), Reply::Empty, 204, &[400, 401, 404, 502]);
+    let mut call = Call::new("POST", String::new(), Reply::Empty, 204, &[400, 401, 404, 409, 502]);
     call.path = format!("/api/experimental/session/{}/skill", call.param(&input.session_id));
     call.object();
     call.field("id", &input.id);
@@ -1855,6 +1855,20 @@ pub fn experimental_machine_remove(input: &ExperimentalMachineRemoveInput) -> Ca
     call
 }
 
+/// `POST /api/experimental/machine/:name/update` (`machine.update`)
+pub fn experimental_machine_update(input: &ExperimentalMachineUpdateInput) -> Call<ExperimentalMachineUpdateOutput> {
+    let mut call = Call::new("POST", String::new(), Reply::Data, 200, &[400, 401, 403, 404, 409, 503]);
+    call.path = format!("/api/experimental/machine/{}/update", call.param(&input.name));
+    call.object();
+    if let Some(value) = &input.version {
+        call.field("version", value);
+    }
+    if let Some(value) = &input.mode {
+        call.field("mode", value);
+    }
+    call
+}
+
 /// `GET /api/experimental/push` (`push.get`)
 pub fn experimental_push_get() -> Call<ExperimentalPushGetOutput> {
     Call::new("GET", "/api/experimental/push".to_owned(), Reply::Data, 200, &[400, 401])
@@ -2283,7 +2297,12 @@ pub fn config_shells() -> Call<ConfigShellsOutput> {
 pub fn experimental_config_update(input: &ExperimentalConfigUpdateInput) -> Call<()> {
     let mut call = Call::new("PATCH", "/api/experimental/config".to_owned(), Reply::Empty, 204, &[400, 401, 404]);
     call.object();
-    call.field("shell", &input.shell);
+    if let Some(value) = &input.shell {
+        call.field("shell", value);
+    }
+    if let Some(value) = &input.agents {
+        call.field("agents", value);
+    }
     call
 }
 
@@ -3242,6 +3261,14 @@ pub fn probe(name: &str, input: &serde_json::Value) -> Option<Result<Call<serde_
         "experimental.machine.remove" => Some((|| {
             Ok(experimental_machine_remove(&ExperimentalMachineRemoveInput { name: field(input, "name")? }).cast())
         })()),
+        "experimental.machine.update" => Some((|| {
+            Ok(experimental_machine_update(&ExperimentalMachineUpdateInput {
+                name: field(input, "name")?,
+                version: field(input, "version")?,
+                mode: field(input, "mode")?,
+            })
+            .cast())
+        })()),
         "experimental.push.get" => Some((|| Ok(experimental_push_get().cast()))()),
         "experimental.push.device.register" => Some((|| {
             Ok(experimental_push_device_register(&ExperimentalPushDeviceRegisterInput {
@@ -3436,7 +3463,11 @@ pub fn probe(name: &str, input: &serde_json::Value) -> Option<Result<Call<serde_
         "config.get" => Some((|| Ok(config_get(&ConfigGetInput { location: field(input, "location")? }).cast()))()),
         "config.shells" => Some((|| Ok(config_shells().cast()))()),
         "experimental.config.update" => Some((|| {
-            Ok(experimental_config_update(&ExperimentalConfigUpdateInput { shell: field(input, "shell")? }).cast())
+            Ok(experimental_config_update(&ExperimentalConfigUpdateInput {
+                shell: field(input, "shell")?,
+                agents: field(input, "agents")?,
+            })
+            .cast())
         })()),
         _ => None,
     }

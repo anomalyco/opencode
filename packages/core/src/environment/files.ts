@@ -26,6 +26,8 @@ export class WrongKind extends Schema.TaggedError<WrongKind>()("Environment.Wron
 export class Failed extends Schema.TaggedError<Failed>()("Environment.Failed", {
   path: Schema.String,
   cause: Schema.Defect(),
+  /** True when the failure came from a temporary link or transport drop rather than the target path itself. */
+  transient: Schema.optionalKey(Schema.Boolean),
 }) {}
 
 export interface FilesImpl {
@@ -53,12 +55,12 @@ export interface FilesImpl {
 
 export interface Files extends FilesImpl {
   /**
-   * Canonicalizes symlinks when the backend enforces host symlink containment (currently `EnvironmentLocal`).
+   * Canonicalizes symlinks when the backend enforces host symlink containment (currently `makeLocalDriver`).
    * Remote environments enforce isolation at the sandbox or worker boundary instead.
    */
   readonly realpath?: (path: string) => Effect.Effect<string, NotFound | Failed>
   /**
-   * Streams bytes over one open handle when the backend supports it (currently `EnvironmentLocal`).
+   * Streams bytes over one open handle when the backend supports it (currently `makeLocalDriver`).
    * Callers fall back to chunked `read` pagination when absent.
    */
   readonly stream?: (path: string, options?: StreamOptions) => Stream.Stream<Uint8Array, NotFound | WrongKind | Failed>

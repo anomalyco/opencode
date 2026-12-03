@@ -1,6 +1,6 @@
 import { describe, expect } from "bun:test"
 import { Effect } from "effect"
-import { ai, LLMEvent, Message, ToolRuntime } from "../../src/effect.js"
+import { ai, StreamEvent, Message, ToolRuntime } from "../../src/effect.js"
 import * as OpenAICompatible from "../../src/providers/openai-compatible.js"
 import { compileRequest } from "../../src/route/client.js"
 import { recordedTests } from "../recorded-test.js"
@@ -37,7 +37,7 @@ describe("Gemini OpenAI-compatible Chat recorded", () => {
           cache: "none",
         })
         const first = yield* generateResponse(request)
-        const calls = first.events.filter(LLMEvent.is.toolCall)
+        const calls = first.events.filter((event) => event.type === "tool-call")
         expect(calls.map((call) => call.input)).toEqual([{ city: "Paris" }, { city: "Tokyo" }])
         const extraContent = calls[0]?.providerMetadata?.google?.extraContent
         expect(extraContent).toEqual({ google: { thought_signature: expect.any(String) } })
@@ -60,7 +60,7 @@ describe("Gemini OpenAI-compatible Chat recorded", () => {
         )
 
         const second = yield* generateResponse(continuation)
-        expect(second.events.filter(LLMEvent.is.toolCall)).toHaveLength(0)
+        expect(second.events.filter((event) => event.type === "tool-call")).toHaveLength(0)
         expect(second.text).toMatch(/Paris/)
         expect(second.text).toMatch(/Tokyo/)
       }),

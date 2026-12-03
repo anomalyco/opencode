@@ -1,11 +1,12 @@
 # Code Mode agents
 
-Inside `execute`, two globals let one script run many model calls:
+Inside `execute`, `agent` and `llm` let one script run many model calls:
 
-| Global                    | What it does                                                                     | Cost                |
-| ------------------------- | -------------------------------------------------------------------------------- | ------------------- |
-| `agent(prompt, options?)` | Starts a subagent in its own child session, with tools, and waits for its result | A full subagent run |
-| `llm(prompt, options?)`   | One model call: no tools, no conversation history                                | One request         |
+| Call                      | What it does                                                                                   | Cost                |
+| ------------------------- | ---------------------------------------------------------------------------------------------- | ------------------- |
+| `agent(prompt, options?)` | Starts a subagent in its own child session, with tools, waits for its result, and closes it    | A full subagent run |
+| `agent.start(options?)`   | Starts a reusable worker handle for multi-turn `ask()` calls in one script, with clean closure | A full subagent run |
+| `llm(prompt, options?)`   | One model call: no tools, no conversation history                                              | One request         |
 
 Start agents only when the user asked for parallel agents, multi-agent work or a workflow. For anything else, describe what a script would do and roughly how many agents it would start, and ask. `llm()` is cheap enough to use whenever a script needs a model.
 
@@ -20,14 +21,51 @@ Options (anything else is an error):
 
 - `schema`: return a value checked against this schema instead of text. See Schemas.
 - `agent`: the subagent type, default `"general"`. Use `"explore"` for read-only research.
-- `model`: `"providerID/modelID"`. Omit it to use the agent's or the session's model.
-- `effort`: `"none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max"`. Use `"low"` for fast mechanical workers; omit to inherit.
+- `model`: `"providerID/modelID"`, or `"providerID/modelID#variant"` to pick a variant (for example `#low` for fast mechanical workers). Look ids and variants up with `tools.opencode.models`. Omit it to use the agent's or the session's model.
 - `label`: a short title for the child session and the progress row.
 - `retries`: 0 to 3 extra attempts after a failure that is not a usage or rate limit. Default 0.
 
 The child starts with no context: put everything it needs in the prompt (paths, what to look for, what to return). It gets the project's instructions files itself. Its result goes to your script, not to a person, so ask for data, not prose.
 
-Each child is a normal session the user can open. agent() rejects when the child fails, and stopping the script stops its children.
+Each child stays readable in history and the UI once closed, but cannot be prompted after it closes. `agent()` rejects when the child fails, and stopping or finishing the script stops its children and any background jobs they left running.
+
+## agent.start()
+
+Use `agent.start()` when one worker should keep its conversation history across several turns in the same script (for example implement, run tests in the script, and ask the same worker to fix failures):
+
+```js
+const worker = await agent.start({ agent: "general", label: "fix auth" })
+try {
+  await worker.ask("Implement the fix in src/auth.ts")
+  const check = await tools.shell({ command: "bun test test/auth.test.ts" })
+  if (check.exitCode !== 0) {
+    const verdict = await worker.ask(`Tests failed:\n${check.output}\nFix them.`, {
+      schema: {
+        type: "object",
+        properties: { fixed: { type: "boolean" }, summary: { type: "string" } },
+        required: ["fixed", "summary"],
+        additionalProperties: false,
+      },
+    })
+    return verdict
+  }
+  return { fixed: true, summary: "Tests passed on first try" }
+} finally {
+  await worker.close()
+}
+```
+
+Start options (anything else is an error): `agent`, `model`, `label`.
+
+Handle properties and methods:
+
+- `worker.id`: the child session ID.
+- `await worker.ask(message, { schema?, retries? })`: runs a turn on the worker's transcript and returns its reply (or a value checked against `schema`, scoped to that turn only). Multiple `ask()` calls on the same handle run one at a time in FIFO order.
+- `await worker.jobs()`: returns currently running background `shell` and `codemode` jobs owned by the worker (`{ id, kind, title, command?, status: "running", startedAt }`).
+- `await worker.stop()`: cancels the worker's active `ask()` turn and any queued `ask()` calls without closing the handle, so you can call `worker.ask()` again afterwards.
+- `await worker.close()`: idempotently closes the worker, cancels any background jobs and child sessions it started, and leaves its transcript readable in history and the UI, not promptable.
+
+Handles close automatically when `execute` returns, throws, times out, or is interrupted — put multi-turn `worker.ask()` calls in the same `execute` script.
 
 ## llm()
 
@@ -45,11 +83,11 @@ const label = await llm(`Is this a bug report or a feature request?\n\n${issue.b
 })
 ```
 
-Options: `schema`, `system`, `model`, `effort`, `label`, `retries`. Defaults to low reasoning effort when the model supports it; pass `effort: "high"` for harder steps. It sees only `system` and `prompt`, so include the text it should work on. Use it to classify, extract, summarize, deduplicate or judge text the script already has. If the step needs to read files or run commands, use agent().
+Options: `schema`, `system`, `model`, `label`, `retries`. Without a `#variant` it uses the model's `low` variant when it has one; pass `model: "providerID/modelID#high"` for harder steps. It sees only `system` and `prompt`, so include the text it should work on. Use it to classify, extract, summarize, deduplicate or judge text the script already has. If the step needs to read files or run commands, use `agent()` or `agent.start()`.
 
 ## Schemas
 
-With `schema`, the model must return a value that matches; agent() and llm() check it and give the model the exact problems to fix until it does, so the script gets a value it can use without parsing.
+With `schema`, the model must return a value that matches; `agent()`, `worker.ask()`, and `llm()` check it and give the model the exact problems to fix until it does, so the script gets a value it can use without parsing.
 
 ```js
 const Findings = {
@@ -119,13 +157,14 @@ Wait for every result first only when the next step needs all of them, such as d
 
 - **Fan out, then verify.** Finders return candidates; independent agents try to disprove each one; keep what survives. Verifiers that try to refute catch more than ones that confirm.
 - **Different lenses.** For one claim, ask a few agents to check it from different angles (correctness, security, does it reproduce) and take the majority.
-- **Several attempts, then judge.** Have a few agents solve the same problem different ways, then score them with llm() or an agent and keep the best.
+- **Several attempts, then judge.** Have a few agents solve the same problem different ways, then score them with `llm()` or an agent and keep the best.
+- **Iterative worker loop.** Start a worker with `agent.start()`, have it make a change, run tests in the script, and `ask()` the same worker to fix any failures before `close()`.
 - **Loop until nothing new.** Repeat a finding round until two rounds in a row find nothing you haven't seen. Deduplicate against everything seen, including rejected items, or the loop never ends.
-- **Cheap steps with llm().** Use llm() to triage, deduplicate or merge agent results instead of another agent.
+- **Cheap steps with llm().** Use `llm()` to triage, deduplicate or merge agent results instead of another agent.
 
 ## Rules of thumb
 
-- Put scouting, per-item pipelining, and writing final files in one `execute` call instead of bouncing intermediate results back to the main session between turns.
+- Put scouting, per-item pipelining, multi-turn `worker.ask()` loops, and writing final files in one `execute` call instead of bouncing intermediate results back to the main session between turns.
 - Keep each agent's task small and specific, with a clear result. One agent per file or per finding beats one agent for everything.
 - Agents that edit files at the same time can overwrite each other. Give them separate files, or have them return changes and apply them yourself.
 - Return the summary the user needs from the script, not every raw result: the script's return value is what you read next.

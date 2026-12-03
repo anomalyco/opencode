@@ -1,7 +1,8 @@
 import { expect, test } from "bun:test"
 import { ConfigProvider, Effect } from "effect"
 import { Headers } from "effect/http"
-import { ai, Auth, LLMClient, Message, ReasoningPart, ToolDefinition } from "../../src/effect.js"
+import { AI, ai, Message, ReasoningPart, ToolDefinition } from "../../src/effect.js"
+import { Auth } from "../../src/route.js"
 import { Alibaba } from "../../src/providers.js"
 import { compileRequest } from "../../src/route/client.js"
 import { Endpoint } from "../../src/route/endpoint.js"
@@ -279,10 +280,8 @@ it.effect("Alibaba preserves unsigned and signed Messages thinking without a bud
         messages: [
           Message.user("Hello"),
           Message.assistant([
-            ReasoningPart.make({ type: "reasoning", text: "unsigned" }),
-            ReasoningPart.make({
-              type: "reasoning",
-              text: "signed",
+            ReasoningPart.make("unsigned"),
+            ReasoningPart.make("signed", {
               providerMetadata: { alibaba: { signature: "opaque" } },
             }),
           ]),
@@ -305,7 +304,7 @@ it.effect("Alibaba preserves unsigned and signed Messages thinking without a bud
 )
 
 it.effect("Alibaba serializes Messages configuration, per-request controls, and final HTTP overlays", () =>
-  LLMClient.generate(
+  AI.generate(
     ai.request({
       model: Alibaba.configure({
         baseURL: "https://gateway.example/v1",

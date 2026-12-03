@@ -1,7 +1,6 @@
 import { expect } from "bun:test"
-import { LLMClient } from "../../src/route.js"
 import { Effect } from "effect"
-import { ai, LLMEvent, Media, Message, ToolDefinition } from "../../src/effect.js"
+import { AI, ai, StreamEvent, Media, Message, ToolDefinition } from "../../src/effect.js"
 import { ZAI } from "../../src/providers.js"
 import { recordedTests } from "../recorded-test.js"
 import { generateResponse } from "../lib/response.js"
@@ -14,7 +13,7 @@ recorded.effect.with(
   { tags: ["thinking", "model-specific", "error"] },
   () =>
     Effect.gen(function* () {
-      const error = yield* LLMClient.generate(
+      const error = yield* AI.generate(
         ai.request({
           model: ZAI.configure({ apiKey, providerOptions: { thinking: { type: "disabled" } } }).chat("glm-5.3"),
           prompt: "What is 173 multiplied by 219? Reply with only the final integer.",
@@ -101,7 +100,7 @@ recorded.effect.with(
       )
       expect(response.text.toLowerCase()).toContain("jiggling restroom prison")
       expect(response.finish.reason).toBe("stop")
-      expect(response.events.filter(LLMEvent.is.finish)).toHaveLength(1)
+      expect(response.events.filter((event) => event.type === "finish")).toHaveLength(1)
     }),
   120_000,
 )

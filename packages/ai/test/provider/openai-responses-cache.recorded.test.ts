@@ -1,7 +1,6 @@
 import { describe, expect } from "bun:test"
 import { Effect } from "effect"
-import { ai } from "../../src/effect.js"
-import { LLMClient } from "../../src/route.js"
+import { AI, ai } from "../../src/effect.js"
 import * as OpenAI from "../../src/providers/openai.js"
 import { LARGE_CACHEABLE_SYSTEM } from "../recorded-scenarios.js"
 import { recordedTests } from "../recorded-test.js"
@@ -46,20 +45,20 @@ const recorded = recordedTests({
 describe("OpenAI Responses cache recorded", () => {
   recorded.effect.with("reports cached_tokens on identical second call", { tags: ["cache"] }, () =>
     Effect.gen(function* () {
-      const first = yield* LLMClient.generate(cacheRequest)
+      const first = yield* AI.generate(cacheRequest)
       expect(first.usage?.cacheReadInputTokens ?? 0).toBeGreaterThanOrEqual(0)
 
-      const second = yield* LLMClient.generate(cacheRequest)
+      const second = yield* AI.generate(cacheRequest)
       expect(second.usage?.cacheReadInputTokens ?? 0).toBeGreaterThan(0)
     }),
   )
 
   recorded.effect.with("caches the system prompt on gpt-6.2-sol", { tags: ["cache"] }, () =>
     Effect.gen(function* () {
-      const first = yield* LLMClient.generate(frontierRequest)
+      const first = yield* AI.generate(frontierRequest)
       expect(first.usage?.cacheWriteInputTokens ?? 0).toBeGreaterThan(1024)
 
-      const second = yield* LLMClient.generate(frontierRequest)
+      const second = yield* AI.generate(frontierRequest)
       expect(second.usage?.cacheReadInputTokens ?? 0).toBeGreaterThan(1024)
     }),
   )

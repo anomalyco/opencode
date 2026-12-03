@@ -1,11 +1,11 @@
 import { expect, test } from "bun:test"
-import { LLMClient, LanguageModel, ToolDefinition, TextPart } from "@opencode/ai/effect"
+import { AI, LanguageModel, ToolDefinition, TextPart } from "@opencode/ai/effect"
 import { OpenAI } from "@opencode/ai/providers"
 import { Agent } from "@opencode/core/agent"
 import { Bus } from "@opencode/core/bus"
 import { Database } from "@opencode/core/database/database"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
-import { llmClient } from "@opencode/core/effect/app-node-platform"
+import { aiClient } from "@opencode/core/effect/app-node-platform"
 import { Instructions } from "@opencode/core/instructions/index"
 import { PluginHooks } from "@opencode/core/plugin/hooks"
 import { Location } from "@opencode/core/location"
@@ -41,7 +41,7 @@ const it = testEffect(
       SessionCompaction.node,
       SessionModelRequest.node,
       PluginHooks.node,
-      llmClient,
+      aiClient,
     ]),
     [
       Bus.node.replace(Bus.configured({ persist: true })),
@@ -272,7 +272,7 @@ it.live(
         tools: context.tools,
         ...SessionModelRequest.baseTranscript({ ...context, agent: context.agent.info }),
       })
-      const client = yield* LLMClient.Service
+      const client = yield* AI.Service
       yield* client.generate(prepared.request, prepared.options)
       expect(JSON.stringify(fixture.bodies[1])).toContain("encrypted_1")
       expect(JSON.stringify(fixture.bodies[1])).toContain("Current instructions")

@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test"
 import { Effect, Layer } from "effect"
-import { ai, AI, AIError, Generation, LanguageModel, LLMClient, LLMEvent, Media, RawEvent } from "@opencode/ai/effect"
+import { ai, AI, AIError, Generation, LanguageModel, StreamEvent, Media, RawEvent } from "@opencode/ai/effect"
 import { Speech, SpeechEvent } from "@opencode/ai/experimental"
 import { Route, Protocol, RequestExecutor, WebSocketTransport } from "@opencode/ai/route"
 import {
@@ -55,8 +55,8 @@ describe("public exports", () => {
   test("root exposes app-facing runtime APIs", async () => {
     const promise = await import("@opencode/ai")
     expect(ai.request).toBeFunction()
-    expect(LLMClient.Service).toBeFunction()
-    expect(LLMClient.layer).toBeDefined()
+    expect(AI.Service).toBeFunction()
+    expect(AI.layer).toBeDefined()
     expect(AIError).toBeFunction()
     expect(LanguageModel.make).toBeFunction()
     expect(Media.bytes).toBeFunction()
@@ -71,7 +71,6 @@ describe("public exports", () => {
     expect(promise.ai.video.start).toBeFunction()
     expect(Speech.generate).toBeFunction()
     expect(Speech.stream).toBeFunction()
-    expect(SpeechEvent.is.audioDelta).toBeFunction()
     expect(Generation).toBeFunction()
     expect(TestLLM.testLayer).toBeFunction()
     expect(TestLLM.Test.of).toBeFunction()
@@ -82,10 +81,10 @@ describe("public exports", () => {
 
   test("both entry points export the raw event type", async () => {
     const promise = await import("@opencode/ai")
-    const event: RawEvent = LLMEvent.raw({ data: { type: "ping" } })
+    const event: RawEvent = StreamEvent.raw({ data: { type: "ping" } })
     const promiseEvent: InstanceType<typeof promise.RawEvent> = event
     expect(RawEvent).toBe(promise.RawEvent)
-    expect(LLMEvent.is.raw(promiseEvent)).toBe(true)
+    expect(promiseEvent.type).toBe("raw")
   })
 
   test("AI.layerWith shares one executor across every client", async () => {
@@ -99,7 +98,6 @@ describe("public exports", () => {
     )
     await Effect.runPromise(
       Effect.gen(function* () {
-        yield* LLMClient.Service
         yield* AI.Service
         yield* RequestExecutor.Service
       }).pipe(Effect.provide(AI.layerWith(counting))),

@@ -409,7 +409,7 @@ export function HomeUtilityNav(props: {
           class="text-v2-text-text-faint [&>[data-slot=icon-svg]]:text-v2-icon-icon-muted"
           onClick={() => props.automations?.open()}
         >
-          <Icon name="clock" size="small" />
+          <Icon name="clock" />
           <span class={HOME_PROJECT_NAV_LABEL}>{props.language.t("automations.title")}</span>
         </HomeProjectNavButton>
       </Show>
