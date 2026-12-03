@@ -364,6 +364,14 @@ export function Prompt(props: PromptProps) {
     extmarkToPart: new Map(),
     interrupt: 0,
   })
+  // An armed interrupt belongs to the run it was pressed in: disarm it once that run stops.
+  let interruptTimer: ReturnType<typeof setTimeout> | undefined
+  const disarmInterrupt = () => {
+    clearTimeout(interruptTimer)
+    setStore("interrupt", 0)
+  }
+  createEffect(on(status, (value) => value !== "running" && disarmInterrupt(), { defer: true }))
+  onCleanup(() => clearTimeout(interruptTimer))
   const history = usePromptHistory(() => ({ ...unwrap(store.prompt), mode: store.mode }))
   let disposed = false
   let pasteQueue = Promise.resolve()
@@ -545,15 +553,14 @@ export function Prompt(props: PromptProps) {
 
           setStore("interrupt", store.interrupt + 1)
 
-          setTimeout(() => {
-            setStore("interrupt", 0)
-          }, 5000)
+          clearTimeout(interruptTimer)
+          interruptTimer = setTimeout(disarmInterrupt, 5000)
 
           if (store.interrupt >= 2) {
             void interrupt(props.sessionID).catch((error) =>
               toast.show({ message: errorMessage(error), variant: "error", duration: 5000 }),
             )
-            setStore("interrupt", 0)
+            disarmInterrupt()
           }
           dialog.clear()
         },
