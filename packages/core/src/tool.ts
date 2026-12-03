@@ -284,12 +284,16 @@ const layer = Layer.effect(
         "session.id": context.sessionID,
         "gen_ai.agent.name": context.agent,
       })
+      const { handoff, ...rest } = context
+      const durable = Tool.durablePhases(tool.execute) !== undefined
       const execution = yield* execute(tool, input, {
-        ...context,
+        ...rest,
         tool: calls(reachable, context),
+        // Only a durable execute decides what a handoff leaves running.
+        ...(durable && handoff !== undefined ? { handoff } : {}),
         // A direct durable call saves its data on the running part, for a restarted server to wait on. Code Mode
         // saves its own durable calls.
-        ...(Tool.durablePhases(tool.execute) === undefined || context.codemode === true || context.nested === true
+        ...(!durable || context.codemode === true || context.nested === true
           ? {}
           : {
               durable: (data: Schema.Json) =>
