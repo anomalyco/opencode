@@ -1,7 +1,7 @@
 import { Money } from "@opencode/schema/money"
 import { Agent } from "@opencode/schema/agent"
 import { Session } from "@opencode/core/session"
-import { OpenAIResponses } from "@opencode/ai/protocols/openai-responses"
+import { OpenAIResponses } from "@opencode/ai/internal/protocols"
 import { describe, expect } from "bun:test"
 import { DateTime, Effect } from "effect"
 import { Credential } from "@opencode/core/credential"

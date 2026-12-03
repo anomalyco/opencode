@@ -20,6 +20,8 @@
     "./effect": "./src/effect.ts",
     "./testing": "./src/testing.ts",
     "./experimental": "./src/experimental.ts",
+    "./internal": "./src/internal.ts",
+    "./internal/protocols": "./src/internal/protocols.ts",
     "./route": "./src/route.ts",
     "./providers": "./src/providers.ts",
     "./providers/alibaba": "./src/providers/alibaba.ts",

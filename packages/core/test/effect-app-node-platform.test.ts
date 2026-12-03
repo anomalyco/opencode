@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import type { BunPlugin } from "bun"
 import { join } from "node:path"
-import { WebSocketTransport } from "@opencode/ai/route"
+import { WebSocketTransport } from "@opencode/ai/internal"
 import { WebSocketConstructor } from "@opencode/core/effect/websocket-constructor"
 import { Effect } from "effect"
 import { Headers } from "effect/http"

@@ -236,7 +236,7 @@ export async function session(snapshots: "on" | "off", ttft: number) {
   // Loaded here, not at the top: the snapshot cases then load at git refs whose session and model
   // APIs differ, and the first session call (a warmup run) pays for the import.
   const { ai, LanguageModel } = await import("@opencode/ai/effect")
-  const { OpenAIChat } = await import("@opencode/ai/protocols/openai-chat")
+  const { OpenAIChat } = await import("@opencode/ai/internal/protocols")
   const { TestLLM } = await import("@opencode/ai/testing")
   const { LayerNode } = await import("@opencode/util/effect/layer-node")
   const { Money } = await import("@opencode/schema/money")
