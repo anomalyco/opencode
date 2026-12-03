@@ -495,7 +495,13 @@ test("restores dropped tool files from the server once they are shown again", as
 test("restoring dropped tool files keeps live progress made while the server read was in flight", async () => {
   const listeners = new Set<Parameters<CreateDataInput["event"]["listen"]>[0]>()
   const screenshot = `data:image/png;base64,${"A".repeat(4096)}`
-  const tool = (id: string, state: object) => ({ type: "tool", id, name: "execute", time: { created: 1, ran: 1 }, state })
+  const tool = (id: string, state: object) => ({
+    type: "tool",
+    id,
+    name: "execute",
+    time: { created: 1, ran: 1 },
+    state,
+  })
   const running = { status: "running", input: {}, metadata: {} }
   const assistant = (content: object[]) => ({
     id: "msg_assistant",
@@ -554,7 +560,11 @@ test("restoring dropped tool files keeps live progress made while the server rea
     read.resolve(
       Response.json({
         data: assistant([
-          tool("call_shot", { status: "completed", input: {}, content: [{ type: "file", uri: screenshot, mime: "image/png" }] }),
+          tool("call_shot", {
+            status: "completed",
+            input: {},
+            content: [{ type: "file", uri: screenshot, mime: "image/png" }],
+          }),
           tool("call_work", running),
         ]),
       }),
@@ -1941,6 +1951,55 @@ test.each([
     expect(setup.data.session.status("ses_refresh")).toBe(type === "session.execution.started" ? "running" : "idle")
   } finally {
     release.resolve()
+    setup.dispose()
+  }
+})
+
+test("clears retry from a completed assistant when a user interrupt leaves the backoff", async () => {
+  const setup = activityFixture(() => Response.json({ data: {} }))
+  try {
+    const sessionID = "ses_refresh"
+    const assistantMessageID = "msg_retry_after_output"
+    const model = { providerID: "provider", id: "model" }
+    setup.emit({
+      id: "evt_retry_start",
+      created: 1,
+      type: "session.step.started",
+      durable: { aggregateID: sessionID, seq: 1, version: 1 },
+      data: { sessionID, assistantMessageID, agent: "build", model, started: 1 },
+    } as OpenCodeEvent)
+    setup.emit({
+      id: "evt_retry_failed",
+      created: 2,
+      type: "session.step.failed",
+      durable: { aggregateID: sessionID, seq: 2, version: 1 },
+      data: { sessionID, assistantMessageID, error: { type: "provider.transport", message: "Disconnected" } },
+    } as OpenCodeEvent)
+    setup.emit({
+      id: "evt_retry_scheduled",
+      created: 3,
+      type: "session.retry.scheduled",
+      durable: { aggregateID: sessionID, seq: 3, version: 1 },
+      data: {
+        sessionID,
+        assistantMessageID,
+        attempt: 2,
+        at: 2_000,
+        error: { type: "provider.transport", message: "Disconnected" },
+      },
+    } as OpenCodeEvent)
+    expect(setup.data.session.message.get(sessionID, assistantMessageID)?.retry).toBeDefined()
+
+    setup.emit({
+      id: "evt_retry_interrupted",
+      created: 4,
+      type: "session.execution.interrupted",
+      durable: { aggregateID: sessionID, seq: 4, version: 1 },
+      data: { sessionID, reason: "user" },
+    } as OpenCodeEvent)
+
+    expect(setup.data.session.message.get(sessionID, assistantMessageID)?.retry).toBeUndefined()
+  } finally {
     setup.dispose()
   }
 })
