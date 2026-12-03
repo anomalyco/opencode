@@ -29,7 +29,7 @@ import { CodeMode } from "@opencode/codemode"
 import { Tool } from "@opencode/schema/tool"
 import { Identifier } from "@opencode/schema/identifier"
 import { isRecord } from "@opencode/util/record"
-import { Context, Effect, Exit, Layer, Option, Ref, Result, Schema, SchemaIssue, Stream, Types } from "effect"
+import { Cause, Context, Effect, Exit, Layer, Option, Ref, Result, Schema, SchemaIssue, Stream, Types } from "effect"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
 import type { Agent } from "./agent.js"
 import { Bus } from "./bus.js"
@@ -330,7 +330,8 @@ const layer = Layer.effect(
             (saved) =>
               restore(Effect.suspend(() => phases.wait(data, context))).pipe(
                 Effect.onExit((exit) =>
-                  Exit.isSuccess(exit) || (Exit.isSuccess(saved) && handoff?.() === true)
+                  Exit.isSuccess(exit) ||
+                  (Cause.hasInterruptsOnly(exit.cause) && Exit.isSuccess(saved) && handoff?.() === true)
                     ? Effect.void
                     : Effect.ignoreCause(Effect.suspend(() => phases.cancel(data))),
                 ),

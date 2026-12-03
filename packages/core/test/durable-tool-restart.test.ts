@@ -130,7 +130,7 @@ const makeWorld = (fullCodemode = true) =>
 const world = makeWorld()
 
 // A durable tool whose work outlives the process: `start` saves a token, and `wait` in any process settles on it.
-const fake = () => {
+const fake = (fails = false) => {
   const starts: string[] = []
   const waits: unknown[] = []
   const cancels: unknown[] = []
@@ -155,6 +155,7 @@ const fake = () => {
               wait: (data) =>
                 Effect.sync(() => waits.push(data)).pipe(
                   Effect.andThen(Deferred.await(gate)),
+                  Effect.andThen(fails ? Effect.die("wait failed") : Effect.void),
                   Effect.as({ content: `waited on ${data.token}` }),
                 ),
               cancel: (data) => Effect.sync(() => void cancels.push(data)),
@@ -517,4 +518,36 @@ describe("durable tool calls across a graceful restart", () => {
       }),
     )
   })
+
+  // Only an interrupt leaves a saved call for the next server: work whose wait failed, or that the user stopped, is
+  // cancelled even while the server hands off.
+  for (const ending of ["its wait fails", "the user stops it"] as const)
+    it.live(`cancels a saved durable call when ${ending} during a handoff`, () =>
+      Effect.gen(function* () {
+        const { llm, project, boot } = yield* world
+        const tool = fake(ending === "its wait fails")
+        let turns = 0
+        yield* llm.serve((request) =>
+          request.tools.some((item) => item.name === "fake_durable") && turns++ === 0
+            ? TestLLM.toolCall("call-durable", "fake_durable", {})
+            : TestLLM.text("Done", "done"),
+        )
+        const gate = yield* Deferred.make<void>()
+        const one = yield* boot(tool, { directory: AbsolutePath.make(project) }, gate)
+        yield* Effect.addFinalizer(() => Scope.close(one.scope, Exit.void))
+        const sessions = Context.get(one.app, Session.Service)
+        const session = yield* create(sessions, project)
+        yield* sessions.prompt({ sessionID: session.id, text: "run it" })
+        yield* until(() => tool.waits.length === 1)
+        expect(yield* toolParts(sessions, session.id)).toMatchObject([
+          { id: "call-durable", state: { status: "running", data: { token: "work-1" } } },
+        ])
+
+        expect(yield* Context.get(one.app, PersistentPty.Service).handoff()).not.toBeNull()
+        if (ending === "its wait fails") yield* Deferred.succeed(gate, undefined)
+        else yield* sessions.interrupt(session.id)
+        yield* until(() => tool.cancels.length > 0)
+        expect(tool.cancels).toEqual([{ token: "work-1" }])
+      }),
+    )
 })
