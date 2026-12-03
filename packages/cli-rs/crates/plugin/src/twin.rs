@@ -1128,7 +1128,7 @@ mod tests {
         let toml = "id = \"test.mini\"\nname = \"Mini\"\nversion = \"0.1.0\"\ncontract = \"2.0\"\n";
         std::fs::write(plugin.join("script/plugin.toml"), toml).unwrap();
         std::fs::write(
-            plugin.join("script/init.ts"),
+            plugin.join("script/init.js"),
             r#"import { define } from "opencode:plugin"
 export default define((setup) => {
   setup.command({ name: "mini.ping" }, (host) => {

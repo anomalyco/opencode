@@ -45,12 +45,13 @@ pub fn enabled() -> bool {
     !crate::turned_off(std::env::var_os("OPENCODE_PLUGIN_SCRIPT").as_deref())
 }
 
-/// Reads `plugin.toml` and every `.ts` (excluding `.d.ts`) and `.js` file in `dir`.
+/// Reads `plugin.toml` and every `.js` file in `dir`, and any `.ts` left so [`parse_manifest`] can refuse it.
 pub fn read(dir: &Path) -> Result<Sources, String> {
     Sources::read(dir)
 }
 
-/// Parses `plugin.toml`, defaulting `entry` to `init.ts` (or `init.js` when only `init.js` is present).
+/// Parses `plugin.toml`, defaulting `entry` to `init.js`. Script plugins are JavaScript: an `init.ts` entry is
+/// refused, naming the `init.js` to rename it to.
 pub fn parse_manifest(sources: &Sources) -> Result<Manifest, String> {
     Manifest::parse(sources)
 }

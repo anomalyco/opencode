@@ -25,7 +25,7 @@ use crate::client;
 use crate::current::{ChangedSlot, Current, Enter, EnterChanged, Slot};
 
 /// The host-provided `opencode:plugin` module source.
-pub(crate) const PRELUDE: &str = include_str!("prelude.ts");
+pub(crate) const PRELUDE: &str = include_str!("prelude.js");
 
 /// The most of one `console.*` line the log keeps, in bytes of the plugin's text.
 pub(crate) const PRINT: usize = 4 << 10;
