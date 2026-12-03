@@ -753,7 +753,7 @@ export const layer = (options?: Options) =>
         yield* entry.connection.stop
         const previous = McpLifecycle.retained(entry.phase)
         const saved = yield* readSaved(name, entry)
-        advance(entry, { _tag: "Retain", retained: saved })
+        advance(entry, saved ? { _tag: "Retain", retained: saved } : { _tag: "Reset" })
         if (previous !== undefined || saved !== undefined) yield* bus.publish(McpEvent.ToolsChanged, { server: name })
         yield* entry.connection.start
       })
