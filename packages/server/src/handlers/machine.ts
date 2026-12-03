@@ -28,7 +28,7 @@ import type { Machine } from "@opencode/schema/machine"
 import { makeGlobalNode } from "@opencode/util/effect/app-node"
 import { FSUtil } from "@opencode/util/fs-util"
 import { Global } from "@opencode/util/global"
-import { Clock, Context, Effect, Latch, Layer, Option, Schema, Scope, Semaphore, Stream } from "effect"
+import { Clock, Context, Effect, Latch, Layer, Option, Schedule, Schema, Scope, Semaphore, Stream } from "effect"
 import { HttpMiddleware, type HttpServerRequest, HttpServerResponse } from "effect/http"
 import { HttpApiSchema } from "effect/http-api"
 import { Socket } from "effect/socket"
@@ -56,6 +56,8 @@ const PING = "30 seconds"
 const CLOSING = "5 seconds"
 /** How long a stopping server gives every link at once to answer the close, so no peer can keep it from stopping. */
 const STOPPING = "1 second"
+/** How long a file read lost with its machine's link is asked again, every half second, before its response ends. */
+const RESUME = Schedule.max([Schedule.spaced("500 millis"), Schedule.during("15 seconds")])
 /**
  * Policy violation, the code RFC 6455 gives for hiding the reason. Every close the home makes carries it and no
  * reason: a refused handshake, a bad frame, a removed machine and a shutdown look the same.
@@ -462,8 +464,22 @@ export const makeMachine = Effect.gen(function* () {
           mime,
           size: probe.info.size,
           mtime: probe.info.mtimeMs > 0 ? Option.some(new Date(probe.info.mtimeMs)) : Option.none(),
-          // Headers are sent by then, so a machine lost mid-stream ends the response.
-          stream: (options) => Environment.stream(file.environment.files, file.absolute, options).pipe(Stream.orDie),
+          // Headers are sent by then: a read lost with the link is asked again once the machine is back, for up to
+          // RESUME, and a file that changed since the probe or a machine still gone ends the response short.
+          stream: (options) =>
+            Environment.readAhead(options, (offset, length) =>
+              file.environment.files.read(file.absolute, { offset, length }).pipe(
+                Effect.retry({
+                  while: (error) => error._tag === "Environment.Failed" && error.transient === true,
+                  schedule: RESUME,
+                }),
+                Effect.flatMap((result) =>
+                  result.info.size === probe.info.size && result.info.mtimeMs === probe.info.mtimeMs
+                    ? Effect.succeed(result.bytes)
+                    : Effect.die(new Error(`${text} changed while it was read`)),
+                ),
+              ),
+            ).pipe(Stream.orDie),
         },
         ContentHeaders.download({ path: name, mime }),
       )
