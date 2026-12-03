@@ -748,6 +748,8 @@ export const layer = (options?: Options) =>
           const { McpStdio } = await import("./stdio.js")
           return McpStdio.resolveCwd(location.directory, entry.config.cwd)
         })
+        // The client identity is left out: it carries the app version, so keeping it would discard every saved
+        // listing on upgrade, and it does not change which tools a server lists.
         const key = (cwd?: string) =>
           McpResilience.SAVED_PREFIX +
           Hash.sha256(
@@ -757,13 +759,13 @@ export const layer = (options?: Options) =>
                 ? McpPool.catalogKey({
                     config: entry.config,
                     credential: credentialID,
-                    clientInfo: options?.clientInfo,
+                    clientInfo: undefined,
                     skills,
                   })
                 : McpPool.catalogKey({
                     config: entry.config,
                     cwd,
-                    clientInfo: options?.clientInfo,
+                    clientInfo: undefined,
                     skills,
                   }),
             ]),

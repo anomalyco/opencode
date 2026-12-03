@@ -97,6 +97,38 @@ describe("saved MCP tools", () => {
     }),
   )
 
+  it.effect("keeps saved tools across an app upgrade", () =>
+    Effect.gen(function* () {
+      const fake = fakeStdio()
+      const cache = yield* tmpdirScoped()
+      const database = path.join(cache.path, "opencode.db")
+      const config = new ConfigMCP.Local({ type: "local", command: ["fake-mcp"], protocol: "legacy" })
+      const first = yield* (yield* worldWith({ database })).open({
+        servers: { fixture: config },
+        environment: fake.environment,
+        flags: "mcp_resilience",
+        clientInfo: { name: "opencode", version: "1.0.0" },
+      })
+      yield* first.settled("fixture")
+      const listed = yield* first.mcp.tools()
+      expect(listed.length).toBeGreaterThan(0)
+      yield* first.close
+
+      const gate = yield* Deferred.make<void>()
+      yield* Effect.addFinalizer(() => Deferred.succeed(gate, undefined))
+      fake.state.gate = gate
+      const upgraded = yield* (yield* worldWith({ database })).open({
+        servers: { fixture: config },
+        environment: fake.environment,
+        flags: "mcp_resilience",
+        clientInfo: { name: "opencode", version: "2.0.0" },
+      })
+      expect(yield* upgraded.mcp.tools()).toEqual(listed)
+      yield* Deferred.succeed(gate, undefined)
+      yield* upgraded.settled("fixture")
+    }),
+  )
+
   it.effect("prunes expired and malformed saved entries", () =>
     Effect.gen(function* () {
       const cache = yield* tmpdirScoped()
