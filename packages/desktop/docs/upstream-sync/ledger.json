@@ -2,25 +2,25 @@
   "generated_at": "2026-12-03",
   "upstream_repo": "anomalyco/opencode",
   "upstream_reference_base": "f6e0c2d0833ffe772035f221fed923e1cd5fb408",
-  "upstream_head": "c8bf9d5823563f798d2db51ad2a909084a698559",
+  "upstream_head": "d540cd6159912f39275801bcf3750e4864934832",
   "upstream_pre_window_base": "3751be8138ebcf33343eb3f3d011b32fc814103c",
   "rune_desktop_repo": "anomalyco/opencode-rune",
-  "rune_desktop_head": "c9516dd7d9",
-  "post_1114_commit_count": 1159,
-  "post_1114_in_ledger": 413,
-  "post_1114_skipped": 746,
+  "rune_desktop_head": "a98b3c5c94",
+  "post_1114_commit_count": 1161,
+  "post_1114_in_ledger": 414,
+  "post_1114_skipped": 747,
   "post_1114_skipped_breakdown": {
     "test-only": 50,
     "ci-bench-deps": 40,
-    "docs-site-data": 123,
+    "docs-site-data": 124,
     "tui-only": 41,
     "cli-acp-only": 38,
     "server-core-ai-codemode-internal": 454
   },
   "pre_1114_carryover_rows": 15,
-  "total_ledger_rows": 434,
+  "total_ledger_rows": 435,
   "status_counts": {
-    "have it": 320,
+    "have it": 321,
     "not applicable": 112,
     "differs on purpose": 1,
     "partly": 1,
@@ -11229,6 +11229,30 @@
         "features/connect/src/steps/mod.rs"
       ],
       "status_evidence": "PR #2253 (dev 9e8a925a4) adds .pt(8.0) to connect-no-models in build_no_models_layout matching ConsoleNoModels pt-2.",
+      "depends_on": "none",
+      "risks": "none",
+      "workstream": "UPSTREAM"
+    },
+    {
+      "id": "UP-414",
+      "window": "post-1120",
+      "pr": 67951,
+      "sha": "08410a6f5f",
+      "title": "feat(app): move Keep side panel open below Follow-up behavior",
+      "merged": "2026-12-03",
+      "packages": [
+        "app"
+      ],
+      "main_files": [
+        "packages/app/src/settings/general/general.tsx"
+      ],
+      "summary": "Moves the Keep side panel open (sharedSidePanel) switch on Settings > General from above Language to directly below Follow-up behavior.",
+      "size": "XS",
+      "status": "have it",
+      "rune_files": [
+        "features/settings/src/pages/general.rs"
+      ],
+      "status_evidence": "PR #2287 (dev a98b3c5c94) moves settings-shared-side-panel below settings-follow-up-behavior in features/settings/src/pages/general.rs.",
       "depends_on": "none",
       "risks": "none",
       "workstream": "UPSTREAM"
