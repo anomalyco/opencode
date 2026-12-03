@@ -2,12 +2,12 @@
   "generated_at": "2026-12-03",
   "upstream_repo": "anomalyco/opencode",
   "upstream_reference_base": "f6e0c2d0833ffe772035f221fed923e1cd5fb408",
-  "upstream_head": "fc0e68285091acd827ea3735f980987ee61cc87e",
+  "upstream_head": "390f1f3b205d401685b5359671701a809b2840c4",
   "upstream_pre_window_base": "3751be8138ebcf33343eb3f3d011b32fc814103c",
   "rune_desktop_repo": "anomalyco/opencode-rune",
-  "rune_desktop_head": "eef4702f78",
-  "post_1114_commit_count": 1156,
-  "post_1114_in_ledger": 412,
+  "rune_desktop_head": "9e8a925a41",
+  "post_1114_commit_count": 1157,
+  "post_1114_in_ledger": 413,
   "post_1114_skipped": 744,
   "post_1114_skipped_breakdown": {
     "test-only": 50,
@@ -18,9 +18,9 @@
     "server-core-ai-codemode-internal": 453
   },
   "pre_1114_carryover_rows": 15,
-  "total_ledger_rows": 433,
+  "total_ledger_rows": 434,
   "status_counts": {
-    "have it": 319,
+    "have it": 320,
     "not applicable": 112,
     "differs on purpose": 1,
     "partly": 1,
@@ -11205,6 +11205,30 @@
         "crates/session-view/src/dock/question/composer.rs"
       ],
       "status_evidence": "[verified-hunks] Holds by construction in Rune: crates/opencode-kit/src/model/pending.rs:123-124 preserves field.title and field.description verbatim, and crates/session-view/src/dock/question/{classic.rs:75-77,composer.rs:65-66} render text_of via rune::text(...).wrap_anywhere(), which natively preserves newline line breaks without HTML whitespace collapsing.",
+      "depends_on": "none",
+      "risks": "none",
+      "workstream": "UPSTREAM"
+    },
+    {
+      "id": "UP-413",
+      "window": "post-1120",
+      "pr": 67925,
+      "sha": "390f1f3b20",
+      "title": "fix(app): add top padding to the Console no-models step",
+      "merged": "2026-12-03",
+      "packages": [
+        "app"
+      ],
+      "main_files": [
+        "packages/app/src/providers/connect/dialog.tsx"
+      ],
+      "summary": "Adds pt-2 (8 px) top padding to the ConsoleNoModels step container in the provider connect dialog.",
+      "size": "XS",
+      "status": "have it",
+      "rune_files": [
+        "features/connect/src/steps/mod.rs"
+      ],
+      "status_evidence": "PR #2253 (dev 9e8a925a4) adds .pt(8.0) to connect-no-models in build_no_models_layout matching ConsoleNoModels pt-2.",
       "depends_on": "none",
       "risks": "none",
       "workstream": "UPSTREAM"
