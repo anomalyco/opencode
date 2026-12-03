@@ -1,8 +1,8 @@
 export * as SessionRestart from "./restart.js"
 
-import { Cause, Context, Deferred, Effect, Layer, Option, Schema } from "effect"
+import { Cause, Context, DateTime, Deferred, Effect, Layer, Option, Schema } from "effect"
 import { isReadonlyArrayNonEmpty } from "effect/Array"
-import { eq } from "drizzle-orm"
+import { and, asc, eq, lt, sql } from "drizzle-orm"
 import { makeGlobalNode } from "@opencode/util/effect/app-node"
 import { ID } from "@opencode/schema/shell"
 import { Agent } from "../../agent.js"
@@ -30,7 +30,7 @@ import { SessionHistory } from "../history.js"
 import { SessionMessage } from "../message.js"
 import { SessionSchema } from "../schema.js"
 import { SessionStore } from "../store.js"
-import { SessionInboxTable } from "../sql.js"
+import { SessionInboxTable, SessionMessageTable } from "../sql.js"
 import { ShellResult } from "../../shell/result.js"
 import { Tool } from "../../tool.js"
 import { settle } from "../../tool/runtime.js"
@@ -157,6 +157,9 @@ export const layer = (options?: Options) =>
       const db = (yield* Database.Service).db
       const scope = yield* Effect.scope
       const maxAttempts = options?.maxAttempts ?? DEFAULT_MAX_ATTEMPTS
+      // Shell messages created from now on belong to this server; only earlier ones can be orphans of a
+      // previous server. Without the cutoff the boot sweep could also take over a command this one just started.
+      const startedAt = Date.now()
 
       const wake = Effect.fnUntraced(function* (sessionID: SessionSchema.ID) {
         const owner = yield* store.get(sessionID)
@@ -430,6 +433,73 @@ export const layer = (options?: Options) =>
             // command that already finished, may even be done).
             if (reattached.has(info.id)) return
             yield* ShellTool.reattach({ shell, jobs, sessions: notices, sessionID, info })
+          }),
+          { discard: true },
+        )
+      })
+
+      // A user shell command (`POST /api/session/:id/shell`) has no Job row. The fiber that records its completion is
+      // in the session's process scope, so a restart interrupts it and leaves the row running. Take the command back
+      // from the daemon, then publish its terminal state and completion notice here.
+      const recoverUserShells = Effect.fnUntraced(function* () {
+        const rows = yield* db
+          .select()
+          .from(SessionMessageTable)
+          .where(
+            and(
+              eq(SessionMessageTable.type, "shell"),
+              lt(SessionMessageTable.time_created, startedAt),
+              sql`json_extract(${SessionMessageTable.data}, '$.status') = 'running'`,
+            ),
+          )
+          .orderBy(asc(SessionMessageTable.seq))
+          .all()
+          .pipe(Effect.orDie)
+        yield* Effect.forEach(
+          rows,
+          Effect.fnUntraced(function* (row) {
+            const message = SessionHistory.decodeMessageRowSync(row)
+            if (message.type !== "shell") return
+            const sessionID = row.session_id
+            const publish = Effect.fnUntraced(function* (
+              shell: Shell.Interface | undefined,
+              result: ShellResult.Result,
+            ) {
+              const output = shell
+                ? yield* shell
+                    .output(result.info.id, { limit: 1024 * 1024 })
+                    .pipe(Effect.catchTag("Shell.NotFoundError", () => Effect.succeed(ShellResult.unavailable)))
+                : ShellResult.unavailable
+              yield* bus.publish(SessionEvent.Shell.Ended, { sessionID, shell: result.info, output })
+              // Match the inline commit in `Session.shell`: admit the completion without waking an idle session.
+              yield* sessions.synthetic({ sessionID, ...ShellResult.userNotification(result), resume: false }).pipe(
+                Effect.catchTag("Session.NotFoundError", () => Effect.void),
+                Effect.orDie,
+              )
+            })
+            const shell = yield* shellOf(sessionID)
+            const info = shell ? yield* shell.get(message.shellID).pipe(Effect.option) : Option.none()
+            // The command finished during the restart, or its daemon no longer knows it: settle the row now.
+            if (!shell || Option.isNone(info)) {
+              const now = Date.now()
+              yield* publish(shell, {
+                info: {
+                  id: message.shellID,
+                  status: "killed",
+                  command: message.command,
+                  cwd: "",
+                  shell: "",
+                  file: "",
+                  metadata: {},
+                  time: { started: DateTime.toEpochMillis(message.time.created), completed: now },
+                },
+                capture: undefined,
+              })
+              return
+            }
+            const settle = Effect.flatMap(shell.result(info.value), (result) => publish(shell, result))
+            if (info.value.status === "running") yield* shell.watch(settle)
+            else yield* settle
           }),
           { discard: true },
         )
@@ -798,6 +868,7 @@ export const layer = (options?: Options) =>
                 Effect.uninterruptible,
               ),
           }
+          yield* recoverUserShells()
           const recoverable = Effect.fnUntraced(function* (background: Job.Background) {
             return (yield* jobs.get(background.id))?.status !== "running"
           })

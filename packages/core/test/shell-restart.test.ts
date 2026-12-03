@@ -265,4 +265,72 @@ describe("shell commands across a graceful restart", () => {
           yield* resumed.wait(session.id)
         }),
     )
+
+  // A user shell command (`POST /api/session/:id/shell`) has no Job row: the server that accepted it owns recording
+  // its completion. A restart must pick the command back up, or its transcript entry stays running forever.
+  it.live(
+    "settles a user shell command whose server restarted while it still ran",
+    () =>
+      Effect.gen(function* () {
+        const { daemon, llm, project, server } = yield* world
+
+        const first = yield* Scope.make()
+        const one = yield* server(first)
+        const sessions = Context.get(one, Session.Service)
+        const session = yield* sessions.create({ location: { directory: AbsolutePath.make(project) } })
+        yield* Plugin.Service.use((plugins) => plugins.awaitActivation).pipe(
+          Effect.provide(Context.get(one, LocationServiceMap.Service).get(session.location)),
+        )
+        yield* sessions
+          .shell({ sessionID: session.id, command: idleCommand })
+          .pipe(Effect.forkIn(first, { startImmediately: true }))
+        yield* until(() => daemon.processes.length === 1 && daemon.waiters(daemon.processes[0]!.id) > 0)
+        const command = daemon.processes[0]!
+        const shellID = String(command.pipe?.metadata.id)
+        expect(yield* sessions.context(session.id)).toMatchObject([{ type: "shell", shellID, status: "running" }])
+
+        // A graceful restart keeps the command running in the daemon, but the fiber waiting on it dies with server 1.
+        expect(yield* Context.get(one, PersistentPty.Service).handoff()).not.toBeNull()
+        yield* Scope.close(first, Exit.void)
+        expect(command.lifecycle.status).toBe("running")
+        expect(daemon.ops).not.toContain("signal")
+
+        const second = yield* Scope.make()
+        yield* Effect.addFinalizer(() => Scope.close(second, Exit.void))
+        const two = yield* server(second)
+        const resumed = Context.get(two, Session.Service)
+        yield* Context.get(two, SessionRestart.Service).resumeSuspendedSessions
+
+        // The command still runs: the restarted server must own recording its exit and its completion again.
+        daemon.output(command.id, "finished output\n")
+        daemon.exit(command.id, 0)
+        const settled = yield* Effect.gen(function* () {
+          while (true) {
+            const messages = yield* resumed.context(session.id)
+            if (messages.every((message) => message.type !== "shell" || message.status !== "running")) return messages
+            yield* Effect.sleep(5)
+          }
+        }).pipe(Effect.timeout("5 seconds"))
+        expect(settled).toMatchObject([
+          {
+            type: "shell",
+            shellID,
+            status: "exited",
+            exit: 0,
+            output: { output: expect.stringContaining("finished output") },
+            time: { completed: expect.anything() },
+          },
+        ])
+        expect(
+          (yield* resumed.inbox(session.id)).filter(
+            (item) => item.type === "synthetic" && item.payload.metadata?.shellID === shellID,
+          ),
+        ).toMatchObject([{ payload: { metadata: { source: "shell", shellID, state: "completed" } } }])
+        // Recording the completion must not start a turn, the same as the command's inline settlement.
+        yield* Effect.sleep(50)
+        yield* resumed.wait(session.id)
+        expect(yield* llm.requests()).toEqual([])
+      }),
+    30_000,
+  )
 })
