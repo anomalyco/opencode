@@ -341,13 +341,17 @@ export const connectProvider = Effect.fnUntraced(function* (input: {
   const fetchFn = yield* loggedFetch({ server: input.server })
   const run = Effect.runPromiseWith(yield* Effect.context())
   const read = credentials.get(id).pipe(Effect.map((row) => (row?.value.type === "oauth" ? row.value : undefined)))
-  const refresh = (stale: (current: Credential.OAuth, now: number) => boolean, resourceMetadataUrl?: URL) =>
+  // Only a refresh after a 401 signs out: one ahead of expiry that is rejected still sends the current token.
+  const refresh = (
+    stale: (current: Credential.OAuth, now: number) => boolean,
+    options: { readonly signOut: boolean; readonly resourceMetadataUrl?: URL },
+  ) =>
     credentials.refresh(id, {
       stale,
       refresh: (current) =>
-        exchange({ target: input.target, fetchFn, current, resourceMetadataUrl }).pipe(
+        exchange({ target: input.target, fetchFn, current, resourceMetadataUrl: options.resourceMetadataUrl }).pipe(
           Effect.tapError((error) =>
-            error instanceof RefreshRejected
+            options.signOut && error instanceof RefreshRejected
               ? Effect.logWarning("mcp oauth credential invalidated", { credentialID: id, reason: error.message }).pipe(
                   Effect.andThen(credentials.remove(id)),
                 )
@@ -369,7 +373,7 @@ export const connectProvider = Effect.fnUntraced(function* (input: {
           // 401 decides.
           const ahead =
             current?.refresh && metadataOf(current).discovery && due(current, yield* Clock.currentTimeMillis)
-          const value = ahead ? yield* refresh(due).pipe(Effect.orElseSucceed(() => current)) : current
+          const value = ahead ? yield* refresh(due, { signOut: false }).pipe(Effect.orElseSucceed(() => current)) : current
           presented = value?.access
           return presented
         }),
@@ -379,10 +383,10 @@ export const connectProvider = Effect.fnUntraced(function* (input: {
         Effect.gen(function* () {
           const rejected = presented
           if (!(yield* read)?.refresh) return yield* Effect.fail(refused())
-          const value = yield* refresh(
-            (current) => current.access === rejected,
-            extractWWWAuthenticateParams(context.response).resourceMetadataUrl,
-          ).pipe(
+          const value = yield* refresh((current) => current.access === rejected, {
+            signOut: true,
+            resourceMetadataUrl: extractWWWAuthenticateParams(context.response).resourceMetadataUrl,
+          }).pipe(
             Effect.catch((error) =>
               error instanceof RefreshRejected || error instanceof IssuerChanged
                 ? Effect.fail(refused())
