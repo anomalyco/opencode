@@ -374,6 +374,28 @@ test.describe("New question UI", () => {
     await expect(field).toHaveValue("a 2 columns")
   })
 
+  test("sends the typed answer, not the answer under the pointer, from the field", async ({ mount, page }) => {
+    const { component, dock, list, field, option } = await mountComposer(mount)
+
+    await field.click()
+    await page.keyboard.type("Keep my compact layout")
+
+    const wide = await option(/Wide/).boundingBox()
+
+    await page.mouse.move(wide!.x + 40, wide!.y + 10)
+    await page.mouse.move(wide!.x + 60, wide!.y + 12)
+    await expect(field).toBeFocused()
+    await expect(list).not.toHaveAttribute("aria-activedescendant")
+    await page.keyboard.press("ControlOrMeta+Enter")
+
+    await dock.getByRole("button", { name: "Question 6", exact: true }).click()
+    await page.keyboard.type("Nothing to review yet")
+    await page.keyboard.press("Enter")
+    await expect(component.locator("output")).toHaveText(
+      'Answered locally: {"layout":"Keep my compact layout","empty":"Nothing to review yet"}',
+    )
+  })
+
   test("returns Up from the first line of a typed answer to the answers", async ({ mount, page }) => {
     const { list, field, option } = await mountComposer(mount)
 
