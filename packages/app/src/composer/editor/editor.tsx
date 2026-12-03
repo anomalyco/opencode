@@ -37,6 +37,7 @@ import type { Upload } from "../attachments/uploads"
 import { CommentCard, commentCardTarget, quoteTooltip } from "@opencode/session-ui/comment-card"
 import { typeLabel } from "@opencode/session-ui/message-file"
 import { getFilename } from "@opencode/util/path"
+import { MarkdownList } from "@opencode/util/markdown-list"
 import { Skill } from "@opencode/schema/skill"
 import type {
   ComposerAgentPart,
@@ -50,7 +51,7 @@ import type {
 } from "../types"
 import type { ComposerEditorModel, ComposerSelectControl } from "./interaction"
 import { isAttachment, promptLength } from "../prompt-parts"
-import { editorMatchesPrompt, getCursorPosition, isEditorDomBlank, isPromptInlineBlank } from "./dom"
+import { editorMatchesPrompt, getCursorPosition, isEditorDomBlank, isPromptInlineBlank, setSelectionRange } from "./dom"
 import {
   INITIAL_EDITOR_SYNC_STATE,
   INPUT_PARSED,
@@ -409,6 +410,15 @@ export function ComposerEditor(props: ComposerEditorProps) {
               // with the line break Shift+Enter inserts. Only beforeinput is cancelled, so iOS still applies its
               // autocorrection and capitalization around the Return.
               onBeforeInput={(event) => {
+                if (event.inputType !== "insertParagraph" && event.inputType !== "insertLineBreak") return
+
+                // On a Markdown list item, the line break continues or ends the list instead.
+                if (mode() === "normal" && !event.isComposing && continueList(event.currentTarget)) {
+                  event.preventDefault()
+
+                  return
+                }
+
                 if (event.inputType !== "insertParagraph") return
                 event.preventDefault()
                 document.execCommand("insertLineBreak")
@@ -648,6 +658,34 @@ function renderComposerEditor(editor: HTMLDivElement, prompt: ComposerPrompt) {
   range.collapse(false)
   selection?.removeAllRanges()
   selection?.addRange(range)
+}
+
+// A line break on a Markdown list item continues or ends the list. The edit goes through execCommand like typing,
+// so native undo and the input handler that saves the draft both see it.
+function continueList(editor: HTMLDivElement) {
+  const cursor = getCursorPosition(editor)
+
+  if (cursor === undefined) return false
+
+  const text = parseComposerEditor(editor)
+    .map((part) => part.content)
+    .join("")
+
+  const edit = MarkdownList.newline(text, cursor)
+
+  if (!edit) return false
+
+  if (edit.type === "end") {
+    setSelectionRange(editor, cursor - edit.length, cursor)
+    document.execCommand("delete")
+
+    return true
+  }
+
+  document.execCommand("insertLineBreak")
+  document.execCommand("insertText", false, edit.marker)
+
+  return true
 }
 
 function parseComposerEditor(editor: HTMLDivElement) {

@@ -34,6 +34,7 @@ import { emptyPrompt, usePromptHistory, type ChipData, type PromptInfo, type Pro
 import { appendToSessionPrompt, registerComposer, saveDraft, takeDraft } from "./draft-stash"
 import { usePromptRestore } from "../../prompt/restore"
 import { Skill } from "@opencode/schema/skill"
+import { MarkdownList } from "@opencode/util/markdown-list"
 import { computePromptTraits } from "../../prompt/traits"
 import { expandPastedTextPlaceholders, expandTrackedPastedText } from "../../prompt/part"
 import { usePromptStash } from "../../prompt/stash"
@@ -1137,6 +1138,33 @@ export function Prompt(props: PromptProps) {
       ],
     }
   })
+
+  // The newline key on a Markdown list item continues or ends the list; anywhere else it falls through to the
+  // textarea's own newline.
+  Keymap.createLayer(() => ({
+    priority: 1,
+    target: inputTarget,
+    enabled: inputTarget() !== undefined && !disabled() && store.mode === "normal" && !auto()?.visible,
+    commands: [
+      {
+        id: "input.newline",
+        title: "Insert newline in input",
+        group: "Prompt",
+        run() {
+          const edit = MarkdownList.newline(
+            input.plainText,
+            input.editBuffer.cellOffsetToStringIndex(input.cursorOffset),
+          )
+          if (!edit) return false
+          if (edit.type === "continue") {
+            input.insertText(`\n${edit.marker}`)
+            return
+          }
+          for (let index = 0; index < edit.length; index++) input.deleteCharBackward()
+        },
+      },
+    ],
+  }))
 
   // Down also toggles the subagent picker; keep it moving through a multi-line prompt when history doesn't claim it.
   Keymap.createLayer(() => ({
