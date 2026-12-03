@@ -169,6 +169,29 @@ const snapshotOnAck = (file: string) =>
     ),
   })
 
+const snapshotBeforeSubagentStart = (file: string, captured: Deferred.Deferred<Session.ID>) =>
+  makeGlobalNode({
+    service: Job.Service,
+    deps: [Database.node],
+    layer: Layer.effect(
+      Job.Service,
+      Effect.gen(function* () {
+        const jobs = yield* Job.make
+        const database = yield* Database.Service
+        return Job.Service.of({
+          ...jobs,
+          start: (input) =>
+            Effect.gen(function* () {
+              if (input.recovery?.kind !== "subagent") return yield* jobs.start(input)
+              yield* database.db.run(sql`VACUUM INTO ${file}`).pipe(Effect.orDie)
+              yield* Deferred.succeed(captured, input.recovery.childSessionID)
+              return yield* Effect.never
+            }),
+        })
+      }),
+    ),
+  })
+
 type Response = ReturnType<typeof TestLLM.text>
 
 const script = (responses: Record<string, ReadonlyArray<Response>>) => {
@@ -187,7 +210,7 @@ const boot = (
     readonly global: Context.Context<Global.Service>
     readonly llm: Context.Context<AI.Service>
     readonly inbox?: InboxNode
-    readonly snapshotOnAck?: string
+    readonly jobNode?: typeof Job.node
   },
 ) =>
   Effect.gen(function* () {
@@ -200,7 +223,7 @@ const boot = (
         LayerNodePlatform.aiClient.replace(Layer.succeedContext(input.llm)),
         SessionRunnerModel.node.replace(modelLayer),
         ...(input.inbox ? [SessionInbox.node.replace(input.inbox)] : []),
-        ...(input.snapshotOnAck ? [Job.node.replace(snapshotOnAck(input.snapshotOnAck))] : []),
+        ...(input.jobNode ? [Job.node.replace(input.jobNode)] : []),
       ]),
       scope,
     )
@@ -272,7 +295,7 @@ const harness = Effect.fnUntraced(function* (input?: HarnessInput) {
     global: base.global,
     llm: base.llmContext,
     inbox: input?.inbox,
-    snapshotOnAck: input?.snapshotOnAck,
+    jobNode: input?.snapshotOnAck ? snapshotOnAck(input.snapshotOnAck) : undefined,
   })
   yield* prepareLocation(app, base.location)
   const registry = yield* Tool.Service.pipe(Effect.provide(app.locations.get(base.location)))
@@ -429,6 +452,49 @@ describe("Code Mode session jobs", () => {
 })
 
 describe("subagent idle reports end to end", () => {
+  e2e.live("preserves the child ID in a dispatch interrupted before the background job starts", () =>
+    Effect.gen(function* () {
+      const base = yield* setup()
+      const database = path.join(base.dir.path, "dispatch.sqlite")
+      const captured = yield* Deferred.make<Session.ID>()
+      const first = yield* boot(yield* Effect.scope, {
+        database: base.database,
+        global: base.global,
+        llm: base.llmContext,
+        jobNode: snapshotBeforeSubagentStart(database, captured),
+      })
+      yield* prepareLocation(first, base.location)
+      const parent = yield* first.sessions.create({
+        location: base.location,
+        title: "Dispatch recipient",
+        model: Model.Ref.make({ id: Model.ID.make("parent"), providerID: Provider.ID.make("test") }),
+      })
+      yield* base.llm.push(
+        TestLLM.toolCall("call-dispatch", SubagentTool.name, {
+          agent: "reviewer",
+          description: "dispatch review",
+          prompt: "review the dispatch fixture",
+        }),
+      )
+      yield* first.sessions.prompt({ sessionID: parent.id, text: "Delegate a review" })
+      const childID = yield* Deferred.await(captured)
+
+      const next = yield* boot(yield* Effect.scope, { database, global: base.global, llm: base.llmContext })
+      yield* prepareLocation(next, base.location)
+      expect((yield* next.sessions.get(childID)).parentID).toBe(parent.id)
+      expect(yield* next.sessions.inbox(childID)).toHaveLength(1)
+      expect(yield* next.jobs.pendingBackground).toEqual([])
+      yield* next.restart.resumeSuspendedSessions
+      yield* next.sessions.prompt({ sessionID: parent.id, text: "What happened to the review?", resume: false })
+      yield* next.execution.resume(parent.id)
+
+      const request = (yield* base.llm.requests()).filter((item) => item.model.id === "build").at(-1)
+      expect(JSON.stringify(request?.messages)).toContain(
+        `Tool execution interrupted: subagent (sessionID: ${childID})`,
+      )
+    }),
+  )
+
   e2e.live(
     "reports immediately with running background work and again after the shell exits",
     () =>

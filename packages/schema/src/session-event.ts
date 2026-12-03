@@ -532,6 +532,15 @@ export namespace Tool {
   })
   export type Called = typeof Called.Type
 
+  export const SessionLinked = Event.durable({
+    type: "session.tool.session.linked",
+    ...options,
+    schema: {
+      ...ToolBase,
+      childSessionID: SessionID,
+    },
+  })
+
   /** Live replacement metadata for a running tool. */
   export const Progress = Event.ephemeral({
     type: "session.tool.progress",
@@ -722,6 +731,7 @@ export const DurableDefinitions = Event.inventory(
   ...Definitions.filter((definition) => definition.durability === "durable"),
   UsageRecorded,
   MessageContentUpdated,
+  Tool.SessionLinked,
 )
 export const EphemeralDefinitions = Event.inventory(
   ...Definitions.filter((definition) => definition.durability === "ephemeral"),

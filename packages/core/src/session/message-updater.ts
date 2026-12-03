@@ -348,6 +348,11 @@ export function update(adapter: Adapter, event: SessionEvent.DurableEvent) {
           },
         )
       },
+      "session.tool.session.linked": (event) =>
+        adapter.updateAssistantPart(event.data.assistantMessageID, { type: "tool", callID: event.data.id }, (match) => {
+          if (match.state.status !== "running") return
+          match.state.metadata = { ...match.state.metadata, sessionID: event.data.childSessionID }
+        }),
       // Terminal tool events are self-contained; projection is a direct copy and
       // never reaches into ephemeral progress history.
       "session.tool.success": (event) => {
