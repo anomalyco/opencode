@@ -54,21 +54,32 @@ export const savedKey = (input: {
   Hash.sha256(
     canonicalJson(
       input.config.type === "remote"
-        ? [
-            input.workspaceID ?? null,
-            "remote",
-            input.config.url,
-            input.credential ?? null,
-            fingerprint(input.config.headers),
-            input.config.codemode !== false,
-          ]
-        : [
-            input.workspaceID ?? null,
-            "local",
-            input.config.command,
-            input.cwd ?? null,
-            fingerprint(input.config.environment),
-          ],
+        ? ({
+            workspaceID: input.workspaceID ?? null,
+            type: input.config.type,
+            url: input.config.url,
+            credential: input.credential ?? null,
+            headers: fingerprint(input.config.headers),
+            codemode: input.config.codemode !== false,
+            // Transport and enablement settings do not change which tools a server lists.
+            timeout: null,
+            protocol: null,
+            oauth: null,
+            disabled: null,
+            pool: null,
+          } satisfies Record<keyof Mcp.RemoteConfig | "workspaceID" | "credential", Schema.Json>)
+        : ({
+            workspaceID: input.workspaceID ?? null,
+            type: input.config.type,
+            command: input.config.command,
+            cwd: input.cwd ?? null,
+            environment: fingerprint(input.config.environment),
+            timeout: null,
+            protocol: null,
+            disabled: null,
+            pool: null,
+            codemode: null,
+          } satisfies Record<keyof Mcp.LocalConfig | "workspaceID", Schema.Json>),
     ),
   )
 
