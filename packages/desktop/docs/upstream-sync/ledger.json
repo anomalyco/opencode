@@ -5,23 +5,23 @@
   "upstream_head": "1855aa2465be117e0669aaa6e0dd9f3936c1a997",
   "upstream_pre_window_base": "3751be8138ebcf33343eb3f3d011b32fc814103c",
   "rune_desktop_repo": "anomalyco/opencode-rune",
-  "rune_desktop_head": "55c37c3107",
+  "rune_desktop_head": "5f8b98d99d",
   "post_1114_commit_count": 1138,
-  "post_1114_in_ledger": 409,
-  "post_1114_skipped": 729,
+  "post_1114_in_ledger": 410,
+  "post_1114_skipped": 728,
   "post_1114_skipped_breakdown": {
     "test-only": 49,
-    "ci-bench-deps": 41,
+    "ci-bench-deps": 40,
     "docs-site-data": 122,
     "tui-only": 41,
     "cli-acp-only": 32,
     "server-core-ai-codemode-internal": 444
   },
   "pre_1114_carryover_rows": 15,
-  "total_ledger_rows": 430,
+  "total_ledger_rows": 431,
   "status_counts": {
     "have it": 317,
-    "not applicable": 111,
+    "not applicable": 112,
     "differs on purpose": 1,
     "partly": 1,
     "missing": 0
@@ -11118,6 +11118,38 @@
       "depends_on": "none",
       "risks": "none",
       "workstream": "UPSTREAM"
+    },
+    {
+      "id": "UP-410",
+      "window": "post-1120",
+      "pr": 67894,
+      "sha": "1855aa2465",
+      "title": "chore(release): v2.4.4",
+      "merged": "2026-12-03",
+      "packages": [
+        "app",
+        "desktop",
+        "client",
+        "ui",
+        "session-ui",
+        "gui-plugins"
+      ],
+      "main_files": [
+        "CHANGELOG.md",
+        "bun.lock",
+        "package.json",
+        "packages/app/package.json",
+        "packages/desktop/package.json",
+        "packages/client/package.json"
+      ],
+      "summary": "Version bump release commit for official v2.4.4 updating package.json manifests, bun.lock, and CHANGELOG.md with zero code changes.",
+      "size": "XS",
+      "status": "not applicable",
+      "rune_files": [],
+      "status_evidence": "Release version bump and CHANGELOG.md commit only; zero runtime or UI code changed.",
+      "depends_on": "none",
+      "risks": "none",
+      "workstream": "N/A"
     }
   ],
   "browser_security_review": {
