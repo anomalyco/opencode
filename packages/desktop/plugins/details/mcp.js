@@ -99,7 +99,7 @@ function runToggle(env, directory, effect) {
                 return failed(done.error);
             }
         }
-        env.Server.Invalidate("/api/mcp");
+        env.invalidate();
         const listed = await env.Server.RequestAsync("GET", "/api/mcp" + loc);
         if (!listed.ok) {
             return failed(listed.error);
@@ -275,7 +275,7 @@ function runSignIn(env, s, effects) {
                 mcp.signInStep(env, { type: "sync.timed-out", syncAttempt });
             });
             task.spawn(async () => {
-                env.Server.Invalidate("/api/mcp");
+                env.invalidate();
                 const res = await env.Server.RequestAsync("GET", "/api/mcp" + env.location(s.directory));
                 if (res.ok) {
                     mcp.signInStep(env, { type: "sync.succeeded", syncAttempt });
@@ -291,7 +291,7 @@ function runSignIn(env, s, effects) {
             cancelHandle(s.sync);
             s.sync = null;
         } else if (effect.type === "refresh") {
-            env.Server.Invalidate("/api/mcp");
+            env.invalidate();
         } else if (effect.type === "open-external") {
             env.System.OpenExternal(effect.url);
         } else if (effect.type === "cancel") {

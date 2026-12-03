@@ -68,6 +68,8 @@ module.exports = plugin.defineWindow((ctx) => {
         signIn: { current: null },
         location: (directory) => lists.location(env, directory),
         servers: (json) => lists.servers(json),
+        // Every location's `/api/mcp`, keeping what the lists show until it reads again.
+        invalidate: () => lists.invalidate(env, "mcp", null),
         redraw,
     };
     env = {

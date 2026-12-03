@@ -127,6 +127,7 @@ function synced(env, directory, items) {
 // Drops cached reads for `service` at `directory` (or every directory when `directory` is null/empty)
 // so open popovers, drawers, and dialogs refresh on live SSE updates
 // (`packages/gui-plugins/src/details/server-panel.tsx:787-795`, `packages/client/src/solid/data.ts:1539, 1602-1606`).
+// Their parsed items stay on show, marked refreshing, until the new answer lands.
 lists.invalidate = function (env, service, directory) {
     const prefix = PATHS[service];
     if (prefix == null) {
@@ -134,14 +135,10 @@ lists.invalidate = function (env, service, directory) {
     }
     const target = directory != null && directory !== "" ? prefix + lists.location(env, directory) : prefix;
     env.Server.Invalidate(target);
-    if (target === prefix) {
-        for (const key of Object.keys(env.state.parsed)) {
-            if (key.startsWith(prefix)) {
-                delete env.state.parsed[key];
-            }
+    for (const [key, cached] of Object.entries(env.state.parsed)) {
+        if (target === prefix ? key.startsWith(prefix) : key === target) {
+            cached.refreshing = true;
         }
-    } else {
-        delete env.state.parsed[target];
     }
 };
 
@@ -154,13 +151,19 @@ lists.read = function (env, service, directory) {
         paths[directory] = path;
     }
     const res = env.Server.Resource(path, env.state.opens);
+    const cached = env.state.parsed[path];
     if (res.status === "error") {
+        delete env.state.parsed[path];
         return [{ kind: "failed" }, res.generation];
     }
     if (res.status === "loading" && res.generation === 0) {
+        // `Server.Invalidate` dropped the read, so it loads again from nothing: the rows it showed
+        // stay until the new answer lands rather than blinking to "Loading".
+        if (cached && cached.refreshing) {
+            return [{ kind: "ready", items: cached.items }, cached.generation];
+        }
         return [{ kind: "loading" }, 0];
     }
-    const cached = env.state.parsed[path];
     if (cached && cached.generation === res.generation) {
         return [{ kind: "ready", items: cached.items }, res.generation];
     }
