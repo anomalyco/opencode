@@ -1,4 +1,5 @@
 import type { Rpc } from "@opencode/schema/rpc"
+import type { SubscribeOptions } from "../shared-events.js"
 import type { make, RequestOptions } from "./generated/client.js"
 import { isRpcError, isRpcInternalError } from "./generated/types.js"
 import type { EventSubscribeOutput, LocationGetInput, RpcCallInput } from "./generated/types.js"
@@ -52,7 +53,7 @@ export interface RpcApi<Options = RpcCallOptions> {
 
 export function makeRpc(
   raw: ReturnType<typeof make>,
-  events: { subscribe(options?: Pick<RequestOptions, "signal">): AsyncIterable<EventSubscribeOutput> },
+  events: { subscribe(options: SubscribeOptions<`rpc.${string}`>): AsyncIterable<EventSubscribeOutput> },
 ): RpcApi {
   return (definition) => {
     const subscribe = (
@@ -67,7 +68,7 @@ export function makeRpc(
           const signal = options?.signal ? AbortSignal.any([controller.signal, options.signal]) : controller.signal
           const iterator = (async function* () {
             try {
-              for await (const published of events.subscribe({ signal })) {
+              for await (const published of events.subscribe({ signal, types: [type] })) {
                 if (signal.aborted) return
                 if (published.type !== type) continue
                 // SAFETY: The exact RPC type was selected above; Promise contracts require no client-side transform.
