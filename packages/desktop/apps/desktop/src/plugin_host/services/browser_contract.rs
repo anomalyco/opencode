@@ -120,12 +120,12 @@ mod native {
             Some((server, id)) => (id.trim().to_owned(), Some(server.trim().to_owned())),
             None => (raw.trim().to_owned(), None),
         };
-        let (id, server) = if let Some(s) = ctx.to_string_lossy(v) {
+        let (id, server) = if let Some(s) = ctx.as_str(v) {
             split(&s)
         } else if ctx.is_object(v) {
             let get_str = |ctx: &mut HostCtx<'_>, field: &str| -> Option<String> {
                 let k = ctx.key(field);
-                ctx.obj_get(v, k).and_then(|x| ctx.to_string_lossy(x))
+                ctx.obj_get(v, k).and_then(|x| ctx.as_str(x))
             };
             let named = get_str(ctx, "server");
             match get_str(ctx, "id").or_else(|| get_str(ctx, "sessionID")) {

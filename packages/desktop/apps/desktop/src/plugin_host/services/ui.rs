@@ -9,7 +9,7 @@ use std::rc::Rc;
 use opencode_plugin_spec as spec;
 
 use super::{
-    Completer, Data, HostCtx, JsError, JsFn, JsResult, Val, arg_data, arg_decode, arg_f64,
+    Completer, Data, DirectArgs, HostCtx, JsError, JsFn, JsResult, Val, arg_data, arg_decode, arg_f64,
     arg_opt_decode, arg_opt_str, arg_str, arg_val, async_method, data_to_val, method, with_app,
 };
 use crate::App;
@@ -344,13 +344,13 @@ fn buttons(ctx: &mut HostCtx<'_>, plugin: &Rc<str>, spec: Val) -> Vec<crate::sta
         if !ctx.is_object(action) {
             continue;
         }
-        if ctx.obj_get(action, k_reveal).and_then(|v| ctx.to_string_lossy(v)).is_some() {
+        if ctx.obj_get(action, k_reveal).and_then(|v| ctx.as_str(v)).is_some() {
             continue;
         }
-        let label = ctx.obj_get(action, k_label).and_then(|v| ctx.to_string_lossy(v)).unwrap_or_default();
-        let secondary = ctx.obj_get(action, k_variant).and_then(|v| ctx.to_string_lossy(v)).as_deref() == Some("secondary");
+        let label = ctx.obj_get(action, k_label).and_then(|v| ctx.as_str(v)).unwrap_or_default();
+        let secondary = ctx.obj_get(action, k_variant).and_then(|v| ctx.as_str(v)).as_deref() == Some("secondary");
         let run = ctx.obj_get(action, k_run).filter(|v| !v.is_nullish()).and_then(|v| JsFn::pin(ctx, v));
-        let url = ctx.obj_get(action, k_url).and_then(|v| ctx.to_string_lossy(v));
+        let url = ctx.obj_get(action, k_url).and_then(|v| ctx.as_str(v));
         out.push(crate::status_toast::PluginButton { label, secondary, plugin: plugin.clone(), run, url });
     }
     out
@@ -609,7 +609,7 @@ pub fn narrow(app: &App) -> bool {
     app.narrow()
 }
 
-fn dialog_confirm(ctx: &mut HostCtx<'_>, p: &Rc<str>, args: &[Val], done: Completer) -> JsResult<()> {
+fn dialog_confirm(ctx: &mut HostCtx<'_>, p: &Rc<str>, args: DirectArgs<'_>, done: Completer) -> JsResult<()> {
     let s: spec::DialogConfirmSpec = arg_decode(ctx, args, 0, "DialogConfirmSpec")?;
     cx::ask(
         p,
@@ -626,7 +626,7 @@ fn dialog_confirm(ctx: &mut HostCtx<'_>, p: &Rc<str>, args: &[Val], done: Comple
     Ok(())
 }
 
-fn dialog_alert(ctx: &mut HostCtx<'_>, p: &Rc<str>, args: &[Val], done: Completer) -> JsResult<()> {
+fn dialog_alert(ctx: &mut HostCtx<'_>, p: &Rc<str>, args: DirectArgs<'_>, done: Completer) -> JsResult<()> {
     let s: spec::DialogAlertSpec = arg_decode(ctx, args, 0, "DialogAlertSpec")?;
     cx::ask(
         p,
@@ -641,7 +641,7 @@ fn dialog_alert(ctx: &mut HostCtx<'_>, p: &Rc<str>, args: &[Val], done: Complete
     Ok(())
 }
 
-fn dialog_prompt(ctx: &mut HostCtx<'_>, p: &Rc<str>, args: &[Val], done: Completer) -> JsResult<()> {
+fn dialog_prompt(ctx: &mut HostCtx<'_>, p: &Rc<str>, args: DirectArgs<'_>, done: Completer) -> JsResult<()> {
     let s: spec::DialogPromptSpec = arg_decode(ctx, args, 0, "DialogPromptSpec")?;
     cx::ask(
         p,
@@ -660,7 +660,7 @@ fn dialog_prompt(ctx: &mut HostCtx<'_>, p: &Rc<str>, args: &[Val], done: Complet
     Ok(())
 }
 
-fn dialog_select(ctx: &mut HostCtx<'_>, p: &Rc<str>, args: &[Val], done: Completer) -> JsResult<()> {
+fn dialog_select(ctx: &mut HostCtx<'_>, p: &Rc<str>, args: DirectArgs<'_>, done: Completer) -> JsResult<()> {
     let s: spec::DialogSelectSpec = arg_decode(ctx, args, 0, "DialogSelectSpec")?;
     let options = s
         .options
@@ -764,7 +764,7 @@ fn build_menu_entries(
     menu
 }
 
-fn open_menu(ctx: &mut HostCtx<'_>, p: &Rc<str>, args: &[Val], done: Completer) -> JsResult<()> {
+fn open_menu(ctx: &mut HostCtx<'_>, p: &Rc<str>, args: DirectArgs<'_>, done: Completer) -> JsResult<()> {
     let s: spec::MenuOpenSpec = arg_decode(ctx, args, 0, "MenuOpenSpec")?;
     let anchor = if let Some(key) = s.anchor_key.filter(|k| !k.is_empty()) {
         crate::popup::PopupAnchor::Key(key)

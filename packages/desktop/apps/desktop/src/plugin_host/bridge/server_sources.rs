@@ -128,9 +128,7 @@ fn run(script: &Script, f: &JsFn, id: &str, settle: Option<Settle>, tx: &mut Tx)
         script.spawn_fn(f, &[Data::String(id.to_owned())], Some(tx)).ok();
         return;
     };
-    let settle = RefCell::new(Some(settle));
-    let id_owned = id.to_owned();
-    let wrapped = script.with_ctx(move |ctx| -> JsResult<(JsFn, JsFn)> {
+    let wrapped = script.with_ctx(|ctx| -> JsResult<(JsFn, JsFn)> {
         let wrapper = match ctx.get_user_data::<SourceRunner>() {
             Some(r) => r.0,
             None => {
@@ -141,10 +139,7 @@ fn run(script: &Script, f: &JsFn, id: &str, settle: Option<Settle>, tx: &mut Tx)
             }
         };
         let done_val = ctx.new_once_local_fn("server_source.done", move |_, args| {
-            let ready = args.get(0).as_bool().unwrap_or(false);
-            if let Some(s) = settle.borrow_mut().take() {
-                s(ready);
-            }
+            settle(args.get(0).as_bool().unwrap_or(false));
             Ok(Val::UNDEFINED)
         });
         let done = JsFn::pin(ctx, done_val).ok_or_else(|| JsError::runtime("server_source: failed to pin done callback"))?;
@@ -154,13 +149,7 @@ fn run(script: &Script, f: &JsFn, id: &str, settle: Option<Settle>, tx: &mut Tx)
         script
             .spawn_fn_with(
                 &wrapper,
-                {
-                    let f = f.clone();
-                    move |ctx| {
-                        let id_val = ctx.new_str(&id_owned);
-                        vec![f.val(ctx), id_val, done.val(ctx)]
-                    }
-                },
+                |ctx| vec![f.val(ctx), ctx.new_str(id), done.val(ctx)],
                 Some(tx),
             )
             .ok();

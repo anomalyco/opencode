@@ -7,7 +7,7 @@ use opencode_kit::client::PluginEndpoint;
 use opencode_kit::model::{PluginInfo, PluginSource, PluginState};
 
 use super::{
-    Completer, Data, HostCtx, JsResult, Val, arg_opt_str, arg_str_vec, async_method, map,
+    Completer, Data, DirectArgs, HostCtx, JsResult, Val, arg_opt_str, arg_str_vec, async_method, map,
 };
 use crate::App;
 use crate::plugin_host::cx;
@@ -64,7 +64,7 @@ fn run_on_server(
     }
 }
 
-fn list_plugins(ctx: &mut HostCtx<'_>, args: &[Val], done: Completer, app_half: bool) -> JsResult<()> {
+fn list_plugins(ctx: &mut HostCtx<'_>, args: DirectArgs<'_>, done: Completer, app_half: bool) -> JsResult<()> {
     let dir = arg_opt_str(ctx, args, 0)?;
     run_on_server(app_half, Data::List(Vec::new()), done, move |srv| {
         match srv.list_plugins(dir.as_deref()) {
@@ -77,7 +77,7 @@ fn list_plugins(ctx: &mut HostCtx<'_>, args: &[Val], done: Completer, app_half: 
     Ok(())
 }
 
-fn check_updates(ctx: &mut HostCtx<'_>, args: &[Val], done: Completer, app_half: bool) -> JsResult<()> {
+fn check_updates(ctx: &mut HostCtx<'_>, args: DirectArgs<'_>, done: Completer, app_half: bool) -> JsResult<()> {
     let target = arg_opt_str(ctx, args, 0)?;
     run_on_server(app_half, Data::List(Vec::new()), done, move |srv| {
         match srv.check_plugin_updates(target.as_deref()) {
@@ -90,7 +90,7 @@ fn check_updates(ctx: &mut HostCtx<'_>, args: &[Val], done: Completer, app_half:
     Ok(())
 }
 
-fn update_plugins(ctx: &mut HostCtx<'_>, args: &[Val], done: Completer, app_half: bool) -> JsResult<()> {
+fn update_plugins(ctx: &mut HostCtx<'_>, args: DirectArgs<'_>, done: Completer, app_half: bool) -> JsResult<()> {
     let targets = arg_str_vec(ctx, args, 0)?;
     if targets.is_empty() {
         done.complete(Data::Bool(false));

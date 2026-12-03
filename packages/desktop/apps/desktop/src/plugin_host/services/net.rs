@@ -8,8 +8,8 @@ use std::time::Duration;
 use opencode_plugin_spec as spec;
 
 use super::{
-    Completer, Data, HostCtx, JsError, JsResult, Val, arg_opt_i64, arg_str, arg_val, async_method,
-    bytes_of, data_to_val, json_to_data, lazy_signals, make_bytes, map, method,
+    Completer, Data, DirectArgs, HostCtx, JsError, JsResult, Val, arg_opt_i64, arg_str, arg_val,
+    async_method, bytes_of, data_to_val, json_to_data, lazy_signals, make_bytes, map, method,
 };
 use crate::App;
 use crate::plugin_host::cx;
@@ -36,14 +36,11 @@ return (function(rawFetch, take) {
 pub fn build(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, name: &str, obj: Val) -> JsResult<()> {
     match name {
         "Http" => {
-            let holder = ctx.new_object(1);
             let stash = vmx.half.bytes_stash.clone();
             let v_vm = vmx.clone();
-            async_method(ctx, holder, "raw", move |ctx, args, done| {
-                fetch(ctx, args, done, &stash, v_vm.vm.get())
-            })?;
-            let k_raw = ctx.key("raw");
-            let raw_fetch = ctx.obj_get(holder, k_raw).unwrap_or(Val::UNDEFINED);
+            let raw_fetch = ctx.async_fn("Http.FetchAsync", move |ctx, args, done| {
+                fetch(ctx, args, done, &stash, v_vm.vm.get()).map_err(|e| e.to_val(ctx))
+            });
 
             let stash = vmx.half.bytes_stash.clone();
             let take = ctx.new_local_fn("take_http_bytes", move |ctx, args| {
@@ -214,7 +211,7 @@ fn dispatch_server(
 }
 
 /// `Server.RequestAsync(method, path, body?, options?)`.
-fn request(ctx: &mut HostCtx<'_>, args: &[Val], done: Completer, app_half: bool) -> JsResult<()> {
+fn request(ctx: &mut HostCtx<'_>, args: DirectArgs<'_>, done: Completer, app_half: bool) -> JsResult<()> {
     let method = arg_str(ctx, args, 0)?;
     let path = arg_str(ctx, args, 1)?;
     let body_val = arg_val(args, 2);
@@ -359,7 +356,7 @@ fn finish_server_request(
 }
 
 /// `Server.PairAsync(options?)`: calls `POST /api/pair` on the target server.
-fn pair(ctx: &mut HostCtx<'_>, args: &[Val], done: Completer, app_half: bool) -> JsResult<()> {
+fn pair(ctx: &mut HostCtx<'_>, args: DirectArgs<'_>, done: Completer, app_half: bool) -> JsResult<()> {
     let (explicit_server, params) = decode_server_opts(ctx, arg_val(args, 0))?;
     let done = std::sync::Arc::new(std::sync::Mutex::new(Some(done)));
     let done_err = done.clone();
@@ -411,7 +408,7 @@ fn valid_rpc_segment(seg: &str) -> bool {
 }
 
 /// `Server.RpcAsync(rpcId, method, input?, options?)`: `POST /api/rpc/<rpcId>/<method>`.
-fn rpc(ctx: &mut HostCtx<'_>, args: &[Val], done: Completer, app_half: bool) -> JsResult<()> {
+fn rpc(ctx: &mut HostCtx<'_>, args: DirectArgs<'_>, done: Completer, app_half: bool) -> JsResult<()> {
     let rpc_id = arg_str(ctx, args, 0)?;
     let method = arg_str(ctx, args, 1)?;
     let input = arg_val(args, 2);
@@ -440,7 +437,7 @@ fn rpc(ctx: &mut HostCtx<'_>, args: &[Val], done: Completer, app_half: bool) -> 
 /// `Http.FetchAsync(request)`: any URL, off the UI thread; supports text and binary `Uint8Array` bodies.
 fn fetch(
     ctx: &mut HostCtx<'_>,
-    args: &[Val],
+    args: DirectArgs<'_>,
     done: Completer,
     stash: &opencode_plugin_runtime::bytes::ByteStash,
     vm: u64,
@@ -576,7 +573,7 @@ fn send(
     }
 }
 
-fn read_file(ctx: &mut HostCtx<'_>, args: &[Val], done: Completer) -> JsResult<()> {
+fn read_file(ctx: &mut HostCtx<'_>, args: DirectArgs<'_>, done: Completer) -> JsResult<()> {
     let path = arg_str(ctx, args, 0)?;
     crate::plugin_host::tasks::run(move || {
         done.complete(match std::fs::read_to_string(&path) {
@@ -587,7 +584,7 @@ fn read_file(ctx: &mut HostCtx<'_>, args: &[Val], done: Completer) -> JsResult<(
     Ok(())
 }
 
-fn save_download(ctx: &mut HostCtx<'_>, args: &[Val], done: Completer) -> JsResult<()> {
+fn save_download(ctx: &mut HostCtx<'_>, args: DirectArgs<'_>, done: Completer) -> JsResult<()> {
     let name = arg_str(ctx, args, 0)?;
     let content = arg_str(ctx, args, 1)?;
     let persists = cx::with_app(App::persists).unwrap_or(false);

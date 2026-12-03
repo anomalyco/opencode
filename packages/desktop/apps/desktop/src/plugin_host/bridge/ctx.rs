@@ -196,7 +196,7 @@ fn add(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, kind: ContributionKind, spec_val: V
     let id_key = ctx.key(if kind == ContributionKind::McpTool { "name" } else { "id" });
     let id = ctx
         .obj_get(spec_val, id_key)
-        .and_then(|v| ctx.to_string_lossy(v))
+        .and_then(|v| ctx.as_str(v))
         .unwrap_or_default();
     if id.is_empty() {
         return Err(JsError::runtime(format!("{}: the spec needs an id", kind.method())));

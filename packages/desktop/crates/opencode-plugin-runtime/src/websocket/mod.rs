@@ -542,7 +542,7 @@ fn connect(
                 return Ok(Val::bool(false));
             }
         }
-        if let Some(text) = ctx.to_string_lossy(data) {
+        if let Some(text) = ctx.as_str(data) {
             #[cfg(not(target_arch = "wasm32"))]
             {
                 return Ok(Val::bool(c.send(OutboundCmd::Text(text))));

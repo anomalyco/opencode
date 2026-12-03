@@ -149,9 +149,8 @@ pub fn lines_with_href(mut source_href: impl FnMut(&str, &str, u32) -> Option<St
 /// Runs `source` in `script`'s VM under its watchdog: as an expression first (`return (<source>)`),
 /// else as a statement block. Call inside the host's execution context if bindings read host state.
 pub fn eval_script(script: &Script, source: &str) -> Result<String, String> {
-    let src = source.to_owned();
     let f = script
-        .with_ctx(move |ctx| compile(ctx, &src))
+        .with_ctx(|ctx| compile(ctx, source))
         .ok_or_else(|| "the plugin has no VM".to_owned())??;
     script
         .eval_fn_with(&f, |_| Vec::new(), show)
@@ -189,7 +188,7 @@ pub fn show(ctx: &mut HostCtx<'_>, val: Val) -> String {
         return "null".to_owned();
     }
     if val.is_str() {
-        return format!("{:?}", ctx.to_string_lossy(val).unwrap_or_default());
+        return format!("{:?}", ctx.as_str(val).unwrap_or_default());
     }
     if let Some(bytes) = ctx.as_bytes(val) {
         return format!("Uint8Array({})", bytes.len());

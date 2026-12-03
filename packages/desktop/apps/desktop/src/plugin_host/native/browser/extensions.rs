@@ -16,7 +16,7 @@ use browser_extensions::review::{InstallEffect, InstallEvent};
 use browser_extensions::sources::{list_browser_extensions, list_chromium_sources};
 use browser_extensions::{ExtensionSource, InstallFailure, ProfileExtension, StoredExtension};
 use opencode_plugin_runtime::js::{
-    Completer, Data, HostCtx, JsError, JsResult, Val, arg_bool, arg_opt_bool, arg_opt_str,
+    Completer, Data, DirectArgs, HostCtx, JsError, JsResult, Val, arg_bool, arg_opt_bool, arg_opt_str,
     arg_str, arg_val, async_method, data_to_val, json_to_data, json_to_val, map, method,
     val_to_data,
 };
@@ -391,7 +391,7 @@ fn begin_stage(
     Some(generation)
 }
 
-fn stage_store(ctx: &mut HostCtx<'_>, args: &[Val], done: Completer) -> JsResult<()> {
+fn stage_store(ctx: &mut HostCtx<'_>, args: DirectArgs<'_>, done: Completer) -> JsResult<()> {
     require_builtin_user(ctx)?;
     let url = arg_str(ctx, args, 0)?;
     let stored = decode_stored(ctx, arg_val(args, 1));
@@ -413,7 +413,7 @@ fn stage_store(ctx: &mut HostCtx<'_>, args: &[Val], done: Completer) -> JsResult
     })
 }
 
-fn stage_browser(ctx: &mut HostCtx<'_>, args: &[Val], done: Completer) -> JsResult<()> {
+fn stage_browser(ctx: &mut HostCtx<'_>, args: DirectArgs<'_>, done: Completer) -> JsResult<()> {
     require_builtin_user(ctx)?;
     let browser_id = arg_str(ctx, args, 0)?;
     let profile_id = arg_str(ctx, args, 1)?;
@@ -438,7 +438,7 @@ fn stage_browser(ctx: &mut HostCtx<'_>, args: &[Val], done: Completer) -> JsResu
     })
 }
 
-fn stage_folder(ctx: &mut HostCtx<'_>, args: &[Val], done: Completer) -> JsResult<()> {
+fn stage_folder(ctx: &mut HostCtx<'_>, args: DirectArgs<'_>, done: Completer) -> JsResult<()> {
     require_builtin_user(ctx)?;
     let title = arg_str(ctx, args, 0)?;
     let stored = decode_stored(ctx, arg_val(args, 1));
@@ -466,7 +466,7 @@ fn stage_folder(ctx: &mut HostCtx<'_>, args: &[Val], done: Completer) -> JsResul
     })
 }
 
-fn approve_review(ctx: &mut HostCtx<'_>, args: &[Val], done: Completer) -> JsResult<()> {
+fn approve_review(ctx: &mut HostCtx<'_>, args: DirectArgs<'_>, done: Completer) -> JsResult<()> {
     require_builtin_user(ctx)?;
     let token = arg_str(ctx, args, 0)?;
     let mut stored = decode_stored(ctx, arg_val(args, 1));

@@ -13,8 +13,8 @@ use browser_pane::history::{
     HistoryStore, ImportEngine, PageVisit, read_profile_history_in, sweep_stale_import_dirs,
 };
 use opencode_plugin_runtime::js::{
-    Completer, Data, HostCtx, JsError, JsResult, Val, arg_opt_bool, arg_opt_str, arg_opt_u64,
-    arg_str, arg_u64, arg_val, async_method, data_to_val, make_bytes, map, method,
+    Completer, Data, DirectArgs, HostCtx, JsError, JsResult, Val, arg_opt_bool, arg_opt_str,
+    arg_opt_u64, arg_str, arg_u64, arg_val, data_to_val, make_bytes, map, method,
 };
 
 use super::{App, Dep, cx, scope, with_app};
@@ -160,11 +160,11 @@ pub(super) fn service_methods(ctx: &mut HostCtx<'_>, obj: Val) -> JsResult<()> {
                 }
                 let url = ctx
                     .obj_get(item, k_url)
-                    .and_then(|v| ctx.to_string_lossy(v))
+                    .and_then(|v| ctx.as_str(v))
                     .unwrap_or_default();
                 let title = ctx
                     .obj_get(item, k_title)
-                    .and_then(|v| ctx.to_string_lossy(v))
+                    .and_then(|v| ctx.as_str(v))
                     .unwrap_or_default();
                 if browser_pane::policy::destination_origin(&url).is_some() {
                     pairs.push((url, title));
@@ -320,10 +320,9 @@ pub(super) fn service_methods(ctx: &mut HostCtx<'_>, obj: Val) -> JsResult<()> {
         Ok(data_to_val(ctx, &out))
     });
 
-    let holder = ctx.new_object(1);
-    async_method(ctx, holder, "raw", import_profile_async)?;
-    let k_raw = ctx.key("raw");
-    let raw_import = ctx.obj_get(holder, k_raw).unwrap_or(Val::UNDEFINED);
+    let raw_import = ctx.async_fn("Browser.HistoryImportProfileAsync", |ctx, args, done| {
+        import_profile_async(ctx, args, done).map_err(|e| e.to_val(ctx))
+    });
     let wrapped = opencode_plugin_runtime::chunk::eval_call(
         ctx,
         "=Browser.HistoryImportProfileAsync",
@@ -335,7 +334,7 @@ pub(super) fn service_methods(ctx: &mut HostCtx<'_>, obj: Val) -> JsResult<()> {
     Ok(())
 }
 
-fn import_profile_async(ctx: &mut HostCtx<'_>, args: &[Val], done: Completer) -> JsResult<()> {
+fn import_profile_async(ctx: &mut HostCtx<'_>, args: DirectArgs<'_>, done: Completer) -> JsResult<()> {
     require_builtin_browser(ctx, "Browser.HistoryImportProfileAsync")?;
     let browser_id = arg_str(ctx, args, 0)?;
     let profile_id = arg_str(ctx, args, 1)?;

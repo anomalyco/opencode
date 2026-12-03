@@ -2,7 +2,7 @@
 //! `ReloadIgnoreCache`, `ClearCacheAsync`, `Favicon`) and conversation app-link review draining.
 
 use opencode_plugin_runtime::js::{
-    Completer, Data, HostCtx, JsError, JsResult, JsVal, Val, arg_bool, arg_opt_bool, arg_str,
+    Completer, Data, DirectArgs, HostCtx, JsError, JsResult, JsVal, Val, arg_bool, arg_opt_bool, arg_str,
     arg_u64, call_fn_val, data_to_val, map, method, record,
 };
 use rune::Tx;
@@ -78,7 +78,7 @@ pub(super) fn file_json(f: &browser_pane::DownloadFile) -> serde_json::Value {
 
 /// Reads a completed download of the page, off the UI thread: its text when it's UTF-8, else
 /// its bytes in base64, as Desktop's `files.get` hands a file over; at most 5 MiB, its limit.
-pub(super) fn read_file(ctx: &mut HostCtx<'_>, args: &[Val], done: Completer) -> JsResult<()> {
+pub(super) fn read_file(ctx: &mut HostCtx<'_>, args: DirectArgs<'_>, done: Completer) -> JsResult<()> {
     const MAX: u64 = 5 * 1024 * 1024;
     let id = arg_str(ctx, args, 0)?;
     let file_id = arg_str(ctx, args, 1)?;
@@ -345,7 +345,7 @@ pub(super) fn tab_methods(
     Ok(())
 }
 
-pub(super) fn clear_cache(ctx: &mut HostCtx<'_>, args: &[Val], done: Completer) -> JsResult<()> {
+pub(super) fn clear_cache(ctx: &mut HostCtx<'_>, args: DirectArgs<'_>, done: Completer) -> JsResult<()> {
     let id = arg_str(ctx, args, 0)?;
     let scope = scope::TabScope::capture(ctx);
     with_app("BrowserTab.ClearCacheAsync", |app| {

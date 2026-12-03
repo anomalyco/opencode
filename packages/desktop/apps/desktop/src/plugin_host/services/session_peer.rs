@@ -603,15 +603,15 @@ pub(super) fn build_models(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) -> Js
             }
             let provider = ctx
                 .obj_get(item, k_prov)
-                .and_then(|x| ctx.to_string_lossy(x))
+                .and_then(|x| ctx.as_str(x))
                 .ok_or_else(|| JsError::type_error("Models.SetBadges: missing providerId"))?;
             let model = ctx
                 .obj_get(item, k_mod)
-                .and_then(|x| ctx.to_string_lossy(x))
+                .and_then(|x| ctx.as_str(x))
                 .ok_or_else(|| JsError::type_error("Models.SetBadges: missing modelId"))?;
             let label = ctx
                 .obj_get(item, k_lbl)
-                .and_then(|x| ctx.to_string_lossy(x))
+                .and_then(|x| ctx.as_str(x))
                 .ok_or_else(|| JsError::type_error("Models.SetBadges: missing label"))?;
             let critical = ctx.obj_get(item, k_crit).and_then(Val::as_bool).unwrap_or(false);
             let left = ctx.obj_get_f64(item, k_left);

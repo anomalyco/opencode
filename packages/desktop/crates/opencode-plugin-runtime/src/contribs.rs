@@ -235,18 +235,17 @@ return (function(hot, contract) {
 });
 "#;
 
-/// Registers `@opencode/plugin`, `@opencode/ui`, and the per-VM async bridge in `host`'s VM,
+/// Registers `@opencode/plugin` and `@opencode/ui` in `host`'s VM,
 /// returning the pinned hot-state object shared with `ctx.BindHotState`.
 pub fn register_modules(host: &mut Host<'_>) -> JsResult<JsObj> {
-    crate::js::init_async_bridge(host)?;
     let (hot_obj, plugin_val) = {
-        let mut ctx = host.ctx();
+        let ctx = host.ctx();
         let hot_val = ctx.new_object(2);
-        let hot_obj = JsObj::pin(&mut ctx, hot_val)
+        let hot_obj = JsObj::pin(ctx, hot_val)
             .ok_or_else(|| JsError::runtime("register_modules: failed to pin hot-state object"))?;
         let contract_val = ctx.new_str(spec::CONTRACT);
         let plugin_val =
-            crate::chunk::eval_call(&mut ctx, "=@opencode/plugin", PLUGIN_MODULE, &[hot_val, contract_val])?;
+            crate::chunk::eval_call(ctx, "=@opencode/plugin", PLUGIN_MODULE, &[hot_val, contract_val])?;
         (hot_obj, plugin_val)
     };
     host.register_module("@opencode/plugin", plugin_val);
@@ -260,7 +259,7 @@ pub fn register_modules(host: &mut Host<'_>) -> JsResult<JsObj> {
 pub fn verify_module_half(ctx: &mut HostCtx<'_>, module: Val, kind: Kind) -> JsResult<()> {
     let want = if kind == Kind::Window { "window" } else { "app" };
     let key = ctx.key("__half");
-    let half = ctx.obj_get(module, key).and_then(|v| ctx.to_string_lossy(v));
+    let half = ctx.obj_get(module, key).and_then(|v| ctx.as_str(v));
     if half.as_deref() != Some(want) {
         let define = if kind == Kind::Window { "defineWindow" } else { "defineApp" };
         return Err(JsError::runtime(format!(

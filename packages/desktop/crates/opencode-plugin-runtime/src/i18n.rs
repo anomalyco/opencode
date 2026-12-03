@@ -271,7 +271,7 @@ pub fn clear_vm(script: &Script) {
     script.with_ctx(|ctx| {
         if let Some(clear) = ctx.get_user_data::<I18nClear>() {
             let f = clear.0.val(ctx);
-            let _ = ctx.call_fn_val(f, Val::UNDEFINED, &[]);
+            ctx.call_fn_val(f, Val::UNDEFINED, &[]).ok();
         }
     });
 }
@@ -315,7 +315,7 @@ impl Texts {
 fn number_format(ctx: &mut HostCtx<'_>, obj: Val) -> JsResult<spec::NumberFormat> {
     let pick_str = |ctx: &mut HostCtx<'_>, field: &str| -> Option<String> {
         let k = ctx.key(field);
-        ctx.obj_get(obj, k).and_then(|v| ctx.to_string_lossy(v))
+        ctx.obj_get(obj, k).and_then(|v| ctx.as_str(v))
     };
     let bad = |what: &str, v: &str| JsError::runtime(format!("NumberFormat: unknown {what} {v:?}"));
     let mut f = spec::NumberFormat::default();

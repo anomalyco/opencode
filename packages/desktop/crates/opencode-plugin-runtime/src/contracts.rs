@@ -178,7 +178,7 @@ fn split(
     if let Some(n) = v.as_f64() {
         return Data::Number(n);
     }
-    if let Some(s) = ctx.to_string_lossy(v) {
+    if let Some(s) = ctx.as_str(v) {
         return Data::String(s);
     }
     if let Some(bytes) = ctx.as_bytes(v) {

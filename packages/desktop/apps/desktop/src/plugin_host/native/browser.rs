@@ -17,8 +17,8 @@ use rune::time::Instant;
 use browser_pane::EngineStatus;
 #[cfg(not(target_arch = "wasm32"))]
 use opencode_plugin_runtime::js::{
-    Completer, Data, HostCtx, JsError, JsResult, Val, arg_decode, arg_opt_f64, arg_opt_str,
-    arg_str, arg_str_vec, arg_val, async_method, data_to_val, json_to_data, map, method,
+    Completer, Data, DirectArgs, HostCtx, JsError, JsResult, Val, arg_decode, arg_opt_f64,
+    arg_opt_str, arg_str, arg_str_vec, arg_val, data_to_val, json_to_data, map, method,
 };
 #[cfg(not(target_arch = "wasm32"))]
 use rune::{El, Ime, Tx, col};
@@ -320,10 +320,9 @@ pub fn build(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) -> JsResult<()> {
     cookies::service_methods(ctx, obj)?;
     extensions::service_methods(ctx, obj)?;
 
-    let holder = ctx.new_object(1);
-    async_method(ctx, holder, "open", open)?;
-    let k_open = ctx.key("open");
-    let raw_open = ctx.obj_get(holder, k_open).unwrap_or(Val::UNDEFINED);
+    let raw_open = ctx.async_fn("Browser.OpenAsync", |ctx, args, done| {
+        open(ctx, args, done).map_err(|e| e.to_val(ctx))
+    });
     let open_wrapped = opencode_plugin_runtime::chunk::eval_call(
         ctx,
         "=Browser.OpenAsync",
@@ -344,7 +343,7 @@ pub fn build(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) -> JsResult<()> {
 /// Opens the page on the next poll, in a new tab of its session's side region, and answers with
 /// its id (null without an engine for this platform).
 #[cfg(not(target_arch = "wasm32"))]
-fn open(ctx: &mut HostCtx<'_>, args: &[Val], done: Completer) -> JsResult<()> {
+fn open(ctx: &mut HostCtx<'_>, args: DirectArgs<'_>, done: Completer) -> JsResult<()> {
     let spec: opencode_plugin_spec::BrowserOpenSpec = arg_decode(ctx, args, 0, "BrowserOpenSpec")?;
     let scope = scope::TabScope::capture(ctx);
     with_app("Browser.OpenAsync", |app| {

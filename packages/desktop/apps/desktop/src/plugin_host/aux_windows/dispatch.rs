@@ -33,6 +33,73 @@ struct AuxTarget {
     parent: AppHandle<App>,
 }
 
+/// Explicit state machine tracking `@rune/ui` trampoline wrapping for a single VM.
+#[derive(Default)]
+enum WrapState {
+    #[default]
+    Unwrapped,
+    /// Non-empty stack of active render targets; the top frame is the current target.
+    Wrapped { frames: Vec<Option<AuxTarget>> },
+}
+
+enum WrapEvent {
+    Enter(Option<AuxTarget>),
+    Exit,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum UiPatch {
+    None,
+    Wrap,
+    Unwrap,
+}
+
+struct WrapEffects {
+    patch: UiPatch,
+    window_id: Option<String>,
+}
+
+impl WrapState {
+    fn active_target(&self) -> Option<&AuxTarget> {
+        match self {
+            Self::Unwrapped => None,
+            Self::Wrapped { frames } => frames.last().and_then(Option::as_ref),
+        }
+    }
+
+    fn step(&mut self, event: WrapEvent) -> WrapEffects {
+        match (std::mem::take(self), event) {
+            (Self::Unwrapped, WrapEvent::Enter(target)) => {
+                let window_id = target.as_ref().map(|t| t.window_id.clone());
+                *self = Self::Wrapped { frames: vec![target] };
+                WrapEffects { patch: UiPatch::Wrap, window_id }
+            }
+            (Self::Wrapped { mut frames }, WrapEvent::Enter(target)) => {
+                let window_id = target.as_ref().map(|t| t.window_id.clone());
+                frames.push(target);
+                *self = Self::Wrapped { frames };
+                WrapEffects { patch: UiPatch::None, window_id }
+            }
+            (Self::Wrapped { mut frames }, WrapEvent::Exit) => {
+                frames.pop();
+                if frames.is_empty() {
+                    *self = Self::Unwrapped;
+                    WrapEffects { patch: UiPatch::Unwrap, window_id: Some(String::new()) }
+                } else {
+                    let window_id = frames
+                        .last()
+                        .and_then(Option::as_ref)
+                        .map(|t| t.window_id.clone())
+                        .unwrap_or_default();
+                    *self = Self::Wrapped { frames };
+                    WrapEffects { patch: UiPatch::None, window_id: Some(window_id) }
+                }
+            }
+            (Self::Unwrapped, WrapEvent::Exit) => WrapEffects { patch: UiPatch::None, window_id: None },
+        }
+    }
+}
+
 /// Per-VM cached `@rune/ui` trampoline stored in `Session` user data so repeated auxiliary-window
 /// renders allocate zero new JS wrappers, closures, or pins.
 #[derive(Clone)]
@@ -42,7 +109,7 @@ struct AuxUiWrapCache {
     win_id_key: Key,
     orig_entries: UiEntries,
     wrapped_entries: UiEntries,
-    active_target: Rc<RefCell<Option<AuxTarget>>>,
+    wrap: Rc<RefCell<WrapState>>,
     targets: Rc<RefCell<HashMap<String, AuxTarget>>>,
 }
 
@@ -50,32 +117,6 @@ thread_local! {
     /// UI-thread queue of auxiliary-window JS callbacks waiting to execute on the parent `App`,
     /// keyed by `(plugin_id, window_id)` so cached `view.Memo`/`ui.each` callbacks survive reopen.
     static DISPATCH_QUEUE: RefCell<HashMap<WindowKey, Vec<DispatchedCall>>> = RefCell::new(HashMap::new());
-    /// Active `@rune/ui` wrap nesting depth per VM id.
-    static WRAP_DEPTH: RefCell<HashMap<u64, usize>> = RefCell::new(HashMap::new());
-}
-
-fn inc_depth(vm_id: u64) -> usize {
-    WRAP_DEPTH.with(|m| {
-        let mut map = m.borrow_mut();
-        let entry = map.entry(vm_id).or_insert(0);
-        let prev = *entry;
-        *entry = prev + 1;
-        prev
-    })
-}
-
-fn dec_depth(vm_id: u64) -> usize {
-    WRAP_DEPTH.with(|m| {
-        let mut map = m.borrow_mut();
-        let next = map.get_mut(&vm_id).map_or(0, |d| {
-            *d = d.saturating_sub(1);
-            *d
-        });
-        if next == 0 {
-            map.remove(&vm_id);
-        }
-        next
-    })
 }
 
 /// Drops any queued callbacks for a closed, reopened, or reaped auxiliary window.
@@ -88,7 +129,7 @@ pub(super) fn clear_dispatched(plugin_id: &str, window_id: &str) {
 
 /// Psychoscript JS helper that constructs wrapped `@rune/ui` constructors once per VM, routing
 /// every callback prop through `dispatch(winId, fn, ...args)` (capturing `state.windowId` at
-/// wrap time) and every `renderRow` through the Rust depth-guarded `wrapRow`. Skips non-node
+/// wrap time) and every `renderRow` through the Rust state-guarded `wrapRow`. Skips non-node
 /// helpers (`each`, `hex`) and forwards any number of arguments via JS rest parameters.
 const WRAP_UI_JS: &str = r#"
 return (function(ui, dispatch, wrapRow, state) {
@@ -195,6 +236,26 @@ fn get_ui_module(ctx: &mut HostCtx<'_>) -> Option<Val> {
     ctx.is_object(ui).then_some(ui)
 }
 
+fn collect_fn_entries(
+    ctx: &mut HostCtx<'_>,
+    obj: Val,
+    skip: impl Fn(&str) -> bool,
+) -> UiEntries {
+    let mut raw = Vec::new();
+    ctx.obj_for_each(obj, |name, v| {
+        if ctx.is_fn(v) && !skip(name) {
+            raw.push((name.to_owned(), v));
+        }
+    });
+    let mut pinned = Vec::with_capacity(raw.len());
+    for (name, v) in raw {
+        if let Some(f) = JsFn::pin(ctx, v) {
+            pinned.push((name, f));
+        }
+    }
+    Rc::new(pinned)
+}
+
 fn apply_ui_entries(ctx: &mut HostCtx<'_>, ui: Val, entries: &[(String, JsFn)]) {
     for (name, f) in entries {
         let val = f.val(ctx);
@@ -202,26 +263,77 @@ fn apply_ui_entries(ctx: &mut HostCtx<'_>, ui: Val, entries: &[(String, JsFn)]) 
     }
 }
 
-fn get_or_build_cache(ctx: &mut HostCtx<'_>, vm_id: u64) -> JsResult<Option<AuxUiWrapCache>> {
+fn apply_effects(
+    ctx: &mut HostCtx<'_>,
+    ui: &JsObj,
+    state: &JsObj,
+    win_id_key: Key,
+    orig: &UiEntries,
+    wrapped: &UiEntries,
+    effects: WrapEffects,
+) {
+    if let Some(win_id) = effects.window_id {
+        let state_val = state.val(ctx);
+        let win_val = ctx.new_str(&win_id);
+        ctx.obj_set(state_val, win_id_key, win_val);
+    }
+    match effects.patch {
+        UiPatch::None => {}
+        UiPatch::Wrap => {
+            let ui_val = ui.val(ctx);
+            apply_ui_entries(ctx, ui_val, wrapped);
+        }
+        UiPatch::Unwrap => {
+            let ui_val = ui.val(ctx);
+            apply_ui_entries(ctx, ui_val, orig);
+        }
+    }
+}
+
+fn apply_cache_effects(ctx: &mut HostCtx<'_>, cache: &AuxUiWrapCache, effects: WrapEffects) {
+    apply_effects(
+        ctx,
+        &cache.ui,
+        &cache.state,
+        cache.win_id_key,
+        &cache.orig_entries,
+        &cache.wrapped_entries,
+        effects,
+    );
+}
+
+struct WrapScope<'a, 'b> {
+    ctx: &'a mut HostCtx<'b>,
+    ui: &'a JsObj,
+    state: &'a JsObj,
+    win_id_key: Key,
+    orig: &'a UiEntries,
+    wrap: &'a RefCell<WrapState>,
+}
+
+impl Drop for WrapScope<'_, '_> {
+    fn drop(&mut self) {
+        let effects = self.wrap.borrow_mut().step(WrapEvent::Exit);
+        apply_effects(
+            self.ctx,
+            self.ui,
+            self.state,
+            self.win_id_key,
+            self.orig,
+            self.orig,
+            effects,
+        );
+    }
+}
+
+fn get_or_build_cache(ctx: &mut HostCtx<'_>) -> JsResult<Option<AuxUiWrapCache>> {
     if let Some(cached) = ctx.get_user_data::<AuxUiWrapCache>() {
         return Ok(Some(cached));
     }
     let Some(ui) = get_ui_module(ctx) else {
         return Ok(None);
     };
-    let mut raw_orig = Vec::new();
-    ctx.obj_for_each(ui, |name, v| {
-        if ctx.is_fn(v) && !matches!(name, "each" | "hex") {
-            raw_orig.push((name.to_owned(), v));
-        }
-    });
-    let mut orig_list = Vec::with_capacity(raw_orig.len());
-    for (name, v) in raw_orig {
-        if let Some(pinned) = JsFn::pin(ctx, v) {
-            orig_list.push((name, pinned));
-        }
-    }
-    let orig_entries: UiEntries = Rc::new(orig_list);
+    let orig_entries = collect_fn_entries(ctx, ui, |name| matches!(name, "each" | "hex"));
     let ui_obj = JsObj::pin(ctx, ui)
         .ok_or_else(|| JsError::runtime("aux_windows: @rune/ui is not an object"))?;
 
@@ -232,21 +344,21 @@ fn get_or_build_cache(ctx: &mut HostCtx<'_>, vm_id: u64) -> JsResult<Option<AuxU
     let state_obj = JsObj::pin(ctx, state_val)
         .ok_or_else(|| JsError::runtime("aux_windows: failed to pin trampoline state"))?;
 
-    let active_target: Rc<RefCell<Option<AuxTarget>>> = Rc::default();
+    let wrap: Rc<RefCell<WrapState>> = Rc::default();
     let targets: Rc<RefCell<HashMap<String, AuxTarget>>> = Rc::default();
     let wrapped_slot: Rc<RefCell<UiEntries>> = Rc::new(RefCell::new(Rc::new(Vec::new())));
 
-    let d_active = active_target.clone();
+    let d_wrap = wrap.clone();
     let d_targets = targets.clone();
     let dispatch = ctx.new_local_fn("aux_windows.dispatch", move |ctx, args| {
-        let win_id = ctx.to_string_lossy(args.get(0));
+        let win_id = ctx.as_str(args.get(0));
         let Some(func) = JsFn::pin(ctx, args.get(1)) else {
             return Ok(Val::UNDEFINED);
         };
         let target = win_id
             .as_deref()
             .and_then(|id| d_targets.borrow().get(id).cloned())
-            .or_else(|| d_active.borrow().clone());
+            .or_else(|| d_wrap.borrow().active_target().cloned());
         let Some(target) = target else {
             return Ok(Val::UNDEFINED);
         };
@@ -277,63 +389,25 @@ fn get_or_build_cache(ctx: &mut HostCtx<'_>, vm_id: u64) -> JsResult<Option<AuxU
     let row_state = state_obj.clone();
     let row_orig = orig_entries.clone();
     let row_wrapped = wrapped_slot.clone();
-    let row_active = active_target.clone();
+    let row_wrap = wrap.clone();
     let wrap_row = ctx.new_local_fn("aux_windows.wrapRow", move |ctx, args| {
         let Some(orig_row) = JsFn::pin(ctx, args.get(0)) else {
             return Err(ctx.type_error("renderRow must be a function"));
         };
-        let captured_target = row_active.borrow().clone();
+        let captured_target = row_wrap.borrow().active_target().cloned();
         let ui = row_ui.clone();
         let state = row_state.clone();
         let orig = row_orig.clone();
         let wrapped = row_wrapped.borrow().clone();
-        let active = row_active.clone();
+        let wrap = row_wrap.clone();
         let wrapped_row = ctx.new_local_fn("aux_windows.renderRow", move |ctx, args| {
-            struct RowGuard {
-                vm_id: u64,
-                active: Rc<RefCell<Option<AuxTarget>>>,
-                prev_target: Option<AuxTarget>,
-                armed: bool,
-            }
-            impl Drop for RowGuard {
-                fn drop(&mut self) {
-                    if self.armed {
-                        *self.active.borrow_mut() = self.prev_target.take();
-                        let _ = dec_depth(self.vm_id);
-                    }
-                }
-            }
-            let prev_target = std::mem::replace(&mut *active.borrow_mut(), captured_target.clone());
-            let mut guard = RowGuard {
-                vm_id,
-                active: active.clone(),
-                prev_target,
-                armed: true,
-            };
-            let state_val = state.val(ctx);
-            let prev_win = ctx
-                .obj_get(state_val, win_id_key)
-                .and_then(|v| ctx.to_string_lossy(v));
-            if let Some(ref t) = captured_target {
-                let w = ctx.new_str(&t.window_id);
-                ctx.obj_set(state_val, win_id_key, w);
-            }
-            let ui_val = ui.val(ctx);
-            if inc_depth(vm_id) == 0 {
-                apply_ui_entries(ctx, ui_val, &wrapped);
-            }
+            let effects = wrap.borrow_mut().step(WrapEvent::Enter(captured_target.clone()));
+            apply_effects(ctx, &ui, &state, win_id_key, &orig, &wrapped, effects);
+            let scope = WrapScope { ctx, ui: &ui, state: &state, win_id_key, orig: &orig, wrap: &wrap };
             let call_args: Vec<Val> = (0..args.len()).map(|i| args.get(i)).collect();
-            let orig_val = orig_row.val(ctx);
-            let result = ctx.call_fn_val(orig_val, Val::UNDEFINED, &call_args);
-            guard.armed = false;
-            *active.borrow_mut() = guard.prev_target.take();
-            let state_val = state.val(ctx);
-            let restored_win = ctx.new_str(prev_win.as_deref().unwrap_or(""));
-            ctx.obj_set(state_val, win_id_key, restored_win);
-            let ui_val = ui.val(ctx);
-            if dec_depth(vm_id) == 0 {
-                apply_ui_entries(ctx, ui_val, &orig);
-            }
+            let orig_val = orig_row.val(scope.ctx);
+            let result = scope.ctx.call_fn_val(orig_val, Val::UNDEFINED, &call_args);
+            drop(scope);
             result
         });
         Ok(wrapped_row)
@@ -345,19 +419,7 @@ fn get_or_build_cache(ctx: &mut HostCtx<'_>, vm_id: u64) -> JsResult<Option<AuxU
         WRAP_UI_JS,
         &[ui, dispatch, wrap_row, state_val],
     )?;
-    let mut raw_wrapped = Vec::new();
-    ctx.obj_for_each(wrapped_tbl, |name, v| {
-        if ctx.is_fn(v) {
-            raw_wrapped.push((name.to_owned(), v));
-        }
-    });
-    let mut built = Vec::with_capacity(raw_wrapped.len());
-    for (name, w) in raw_wrapped {
-        if let Some(pinned) = JsFn::pin(ctx, w) {
-            built.push((name, pinned));
-        }
-    }
-    let wrapped_entries: UiEntries = Rc::new(built);
+    let wrapped_entries = collect_fn_entries(ctx, wrapped_tbl, |_| false);
     *wrapped_slot.borrow_mut() = wrapped_entries.clone();
 
     let cache = AuxUiWrapCache {
@@ -366,7 +428,7 @@ fn get_or_build_cache(ctx: &mut HostCtx<'_>, vm_id: u64) -> JsResult<Option<AuxU
         win_id_key,
         orig_entries,
         wrapped_entries,
-        active_target,
+        wrap,
         targets,
     };
     ctx.set_user_data(cache.clone());
@@ -386,59 +448,33 @@ pub(super) fn with_ui_trampoline<R>(
     let Some(parent) = parent_app else {
         return f();
     };
-    let target = AuxTarget {
-        plugin_id,
-        window_id: window_id.clone(),
-        vm_id,
-        parent,
-    };
-    let prev_depth = inc_depth(vm_id);
-    let win_id = window_id.to_owned();
-    let active_state: Option<(AuxUiWrapCache, Option<AuxTarget>, Option<String>)> = script
-        .with_ctx(move |ctx: &mut HostCtx<'_>| -> JsResult<Option<(AuxUiWrapCache, Option<AuxTarget>, Option<String>)>> {
-            let Some(cache) = get_or_build_cache(ctx, vm_id)? else {
+    let target = AuxTarget { plugin_id, window_id, vm_id, parent };
+    let entered: Option<AuxUiWrapCache> = script
+        .with_ctx(|ctx| -> JsResult<Option<AuxUiWrapCache>> {
+            let Some(cache) = get_or_build_cache(ctx)? else {
                 return Ok(None);
             };
-            cache.targets.borrow_mut().insert(win_id.clone(), target.clone());
-            let prev_target = cache.active_target.borrow_mut().replace(target);
-            let state_val = cache.state.val(ctx);
-            let prev_win = ctx
-                .obj_get(state_val, cache.win_id_key)
-                .and_then(|v| ctx.to_string_lossy(v));
-            let win_val = ctx.new_str(&win_id);
-            ctx.obj_set(state_val, cache.win_id_key, win_val);
-            if prev_depth == 0 {
-                let ui_val = cache.ui.val(ctx);
-                apply_ui_entries(ctx, ui_val, &cache.wrapped_entries);
-            }
-            Ok(Some((cache, prev_target, prev_win)))
+            cache.targets.borrow_mut().insert(target.window_id.clone(), target.clone());
+            let effects = cache.wrap.borrow_mut().step(WrapEvent::Enter(Some(target)));
+            apply_cache_effects(ctx, &cache, effects);
+            Ok(Some(cache))
         })
         .and_then(Result::ok)
         .flatten();
 
     struct Restore<'a> {
         script: &'a Script,
-        vm_id: u64,
-        state: Option<(AuxUiWrapCache, Option<AuxTarget>, Option<String>)>,
+        cache: Option<AuxUiWrapCache>,
     }
     impl Drop for Restore<'_> {
         fn drop(&mut self) {
-            let next = dec_depth(self.vm_id);
-            if let Some((cache, prev_target, prev_win)) = self.state.take() {
-                *cache.active_target.borrow_mut() = prev_target;
-                let _ = self.script.with_ctx(move |ctx: &mut HostCtx<'_>| {
-                    let state_val = cache.state.val(ctx);
-                    let restored_win = ctx.new_str(prev_win.as_deref().unwrap_or(""));
-                    ctx.obj_set(state_val, cache.win_id_key, restored_win);
-                    if next == 0 {
-                        let ui_val = cache.ui.val(ctx);
-                        apply_ui_entries(ctx, ui_val, &cache.orig_entries);
-                    }
-                });
+            if let Some(cache) = self.cache.take() {
+                let effects = cache.wrap.borrow_mut().step(WrapEvent::Exit);
+                let _ = self.script.with_ctx(|ctx| apply_cache_effects(ctx, &cache, effects));
             }
         }
     }
-    let _guard = Restore { script, vm_id, state: active_state };
+    let _guard = Restore { script, cache: entered };
     f()
 }
 
@@ -474,7 +510,7 @@ pub(super) fn drain_dispatched(app: &mut App, plugin_id: &str, window_id: &str, 
         }
         let call_args = call.args;
         drop(cx::enter(app, || {
-            script.spawn_fn_with(&call.func, move |ctx| call_args.iter().map(|v| v.val(ctx)).collect(), Some(&mut *tx))
+            script.spawn_fn_with(&call.func, |ctx| call_args.iter().map(|v| v.val(ctx)).collect(), Some(&mut *tx))
         }));
         ran = true;
     }

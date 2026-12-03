@@ -12,8 +12,8 @@ use std::rc::Rc;
 use super::workspace::rename_with_retry;
 use super::workspace::resolve_local_workspace_root;
 use super::{
-    Completer, Data, HostCtx, JsError, JsResult, Val, arg_opt_i64, arg_str, arg_val, async_method,
-    bytes_of, make_bytes, map,
+    Completer, Data, DirectArgs, HostCtx, JsError, JsResult, Val, arg_opt_i64, arg_str, arg_val,
+    async_method, bytes_of, make_bytes, map,
 };
 use crate::App;
 use crate::plugin_host::cx;
@@ -46,14 +46,11 @@ pub fn build(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) -> JsResult<()> {
     }
 
     // Wrap Workspace.ReadBytesAsync so the stashed Vec<u8> returns as a native JS `Uint8Array`.
-    let holder = ctx.new_object(1);
     let stash = vmx.half.bytes_stash.clone();
     let v_vm = vmx.clone();
-    async_method(ctx, holder, "raw", move |ctx, args, done| {
-        read_bytes(ctx, args, done, &stash, v_vm.vm.get())
-    })?;
-    let k_raw = ctx.key("raw");
-    let raw_read = ctx.obj_get(holder, k_raw).unwrap_or(Val::UNDEFINED);
+    let raw_read = ctx.async_fn("Workspace.ReadBytesAsync", move |ctx, args, done| {
+        read_bytes(ctx, args, done, &stash, v_vm.vm.get()).map_err(|e| e.to_val(ctx))
+    });
 
     let stash = vmx.half.bytes_stash.clone();
     let take = ctx.new_local_fn("take_ws_bytes", move |ctx, args| {
@@ -103,7 +100,7 @@ fn require_writable_root() -> Result<String, String> {
     resolve_local_workspace_root()
 }
 
-fn create_dir(ctx: &mut HostCtx<'_>, args: &[Val], done: Completer) -> JsResult<()> {
+fn create_dir(ctx: &mut HostCtx<'_>, args: DirectArgs<'_>, done: Completer) -> JsResult<()> {
     let path = arg_str(ctx, args, 0)?;
     let recursive = opt_bool(ctx, arg_val(args, 1), "recursive", "CreateDirOptions")?;
     let root = match require_writable_root() {
@@ -159,7 +156,7 @@ fn create_dir_confined(root: &str, raw_path: &str, recursive: bool) -> Result<()
     }
 }
 
-fn delete_file(ctx: &mut HostCtx<'_>, args: &[Val], done: Completer) -> JsResult<()> {
+fn delete_file(ctx: &mut HostCtx<'_>, args: DirectArgs<'_>, done: Completer) -> JsResult<()> {
     let path = arg_str(ctx, args, 0)?;
     let recursive = opt_bool(ctx, arg_val(args, 1), "recursive", "DeleteFileOptions")?;
     let root = match require_writable_root() {
@@ -228,7 +225,7 @@ fn delete_confined(root: &str, raw_path: &str, recursive: bool) -> Result<(), St
     }
 }
 
-fn rename_file(ctx: &mut HostCtx<'_>, args: &[Val], done: Completer) -> JsResult<()> {
+fn rename_file(ctx: &mut HostCtx<'_>, args: DirectArgs<'_>, done: Completer) -> JsResult<()> {
     let from = arg_str(ctx, args, 0)?;
     let to = arg_str(ctx, args, 1)?;
     let overwrite = opt_bool(ctx, arg_val(args, 2), "overwrite", "RenameFileOptions")?;
@@ -309,7 +306,7 @@ fn rename_confined(root: &str, from: &str, to: &str, overwrite: bool) -> Result<
 
 fn read_bytes(
     ctx: &mut HostCtx<'_>,
-    args: &[Val],
+    args: DirectArgs<'_>,
     done: Completer,
     stash: &opencode_plugin_runtime::bytes::ByteStash,
     vm: u64,
@@ -368,7 +365,7 @@ fn read_bytes_confined(root: &str, rel: &str) -> Option<Vec<u8>> {
 
 fn save_file_as(
     ctx: &mut HostCtx<'_>,
-    args: &[Val],
+    args: DirectArgs<'_>,
     done: Completer,
     plugin: &Rc<str>,
 ) -> JsResult<()> {

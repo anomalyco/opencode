@@ -23,7 +23,7 @@ use std::rc::Rc;
 use opencode_plugin_runtime::js::{HostCtx, JsResult, Val};
 use opencode_plugin_runtime::ui_nodes;
 use rune::{KeyEvent, Tx};
-use rune_psychoscript::{Data, Host, HostNode, NodeArgs};
+use rune_psychoscript::{Data, HostNode, NodeArgs};
 
 use super::vm::Vmx;
 use crate::App;
@@ -106,7 +106,4 @@ pub fn build(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, name: &str, obj: Val) -> JsRe
     }
 }
 
-/// Kept for host-setup symmetry; all native async methods bind directly via `js::async_method`.
-pub fn asyncs(_host: &mut Host<'_>, _obj: Val) -> JsResult<()> {
-    Ok(())
-}
+

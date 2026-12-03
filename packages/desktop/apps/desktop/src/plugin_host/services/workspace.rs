@@ -11,7 +11,7 @@ use std::time::UNIX_EPOCH;
 use opencode_plugin_spec as spec;
 
 use super::{
-    Completer, Data, HostCtx, JsError, JsResult, JsVal, Val, arg_opt_decode, arg_opt_str, arg_str,
+    Completer, Data, DirectArgs, HostCtx, JsError, JsResult, JsVal, Val, arg_opt_decode, arg_opt_str, arg_str,
     arg_val, async_method, bytes_of, map, method,
 };
 use crate::App;
@@ -86,7 +86,7 @@ pub(super) fn resolve_local_workspace_root() -> Result<String, String> {
     .unwrap_or_else(|| Err("no active window".into()))
 }
 
-fn write_file(ctx: &mut HostCtx<'_>, args: &[Val], done: Completer) -> JsResult<()> {
+fn write_file(ctx: &mut HostCtx<'_>, args: DirectArgs<'_>, done: Completer) -> JsResult<()> {
     let path = arg_str(ctx, args, 0)?;
     let content = arg_val(args, 1);
     let bytes = bytes_of(ctx, content).ok_or_else(|| {
@@ -215,7 +215,7 @@ pub(super) fn rename_with_retry(src: &Path, dst: &Path) -> std::io::Result<()> {
     std::fs::rename(src, dst)
 }
 
-fn list_dir(ctx: &mut HostCtx<'_>, args: &[Val], done: Completer) -> JsResult<()> {
+fn list_dir(ctx: &mut HostCtx<'_>, args: DirectArgs<'_>, done: Completer) -> JsResult<()> {
     let rel = arg_opt_str(ctx, args, 0)?.unwrap_or_default();
     let Ok(root) = resolve_local_workspace_root() else {
         done.complete(Data::List(Vec::new()));
@@ -276,7 +276,7 @@ fn list_dir_confined(root: &str, rel: &str) -> Vec<Data> {
     rows.into_iter().map(|(_, _, item)| item).collect()
 }
 
-fn stat_path(ctx: &mut HostCtx<'_>, args: &[Val], done: Completer) -> JsResult<()> {
+fn stat_path(ctx: &mut HostCtx<'_>, args: DirectArgs<'_>, done: Completer) -> JsResult<()> {
     let path = arg_str(ctx, args, 0)?;
     let Ok(root) = resolve_local_workspace_root() else {
         done.complete(missing_stat());
@@ -366,7 +366,7 @@ fn try_live_find(
     Some(out)
 }
 
-fn search_files(ctx: &mut HostCtx<'_>, args: &[Val], done: Completer) -> JsResult<()> {
+fn search_files(ctx: &mut HostCtx<'_>, args: DirectArgs<'_>, done: Completer) -> JsResult<()> {
     let query = arg_str(ctx, args, 0)?;
     let opts: spec::SearchFilesOptions = arg_opt_decode(ctx, args, 1, "SearchFilesOptions")?;
     let limit = opts.limit.unwrap_or(100).clamp(1, 1000) as usize;
@@ -472,7 +472,7 @@ fn search_local_workspace(root: &str, query: &str, limit: usize) -> Vec<String> 
 
 fn pick_file(
     ctx: &mut HostCtx<'_>,
-    args: &[Val],
+    args: DirectArgs<'_>,
     done: Completer,
     plugin: &Rc<str>,
     is_window: bool,
@@ -507,7 +507,7 @@ fn pick_file(
 
 fn pick_directory(
     ctx: &mut HostCtx<'_>,
-    args: &[Val],
+    args: DirectArgs<'_>,
     done: Completer,
     plugin: &Rc<str>,
     is_window: bool,

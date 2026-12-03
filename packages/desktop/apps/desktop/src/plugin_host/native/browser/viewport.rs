@@ -91,7 +91,7 @@ fn decode(ctx: &mut HostCtx<'_>, obj: Val) -> JsResult<Device> {
     let height = dimension(ctx, "height")?;
     let prof_val = get(ctx, "profile");
     let prof_str = ctx
-        .to_string_lossy(prof_val)
+        .as_str(prof_val)
         .ok_or_else(|| JsError::runtime("invalid device profile"))?;
     let profile = match prof_str.as_str() {
         "phone" => Profile::Phone,
@@ -116,7 +116,7 @@ fn decode(ctx: &mut HostCtx<'_>, obj: Val) -> JsResult<Device> {
     let preset = if preset_val.is_nullish() {
         None
     } else {
-        ctx.to_string_lossy(preset_val)
+        ctx.as_str(preset_val)
     };
     Ok(Device { width, height, scale, profile, preset })
 }

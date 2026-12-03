@@ -139,9 +139,8 @@ pub fn run(app: &mut App, id: &str, input: Option<&str>, tx: &mut Tx) -> bool {
         fn drop(&mut self) { DECLINED.set(self.0); }
     }
     let restore = RestoreDeclined(DECLINED.replace(false));
-    let input_owned = input.map(str::to_owned);
     cx::enter(app, || {
-        script.spawn_fn_with(&wrap, move |ctx| vec![f.val(ctx), input_owned.as_deref().map_or(Val::UNDEFINED, |s| ctx.new_str(s))], Some(&mut *tx)).ok()
+        script.spawn_fn_with(&wrap, |ctx| vec![f.val(ctx), input.map_or(Val::UNDEFINED, |s| ctx.new_str(s))], Some(&mut *tx)).ok()
     });
     let declined = DECLINED.get();
     drop(restore);
@@ -249,11 +248,9 @@ fn tool_wrapper(ctx: &mut HostCtx<'_>) -> JsResult<JsFn> {
     if let Some(w) = ctx.get_user_data::<ToolWrapper>() {
         return Ok(w.0);
     }
-    let scopes = ctx.get_user_data::<ToolScopes>().unwrap_or_else(|| {
-        let s = ToolScopes::default();
-        ctx.set_user_data(s.clone());
-        s
-    });
+    let scopes = ctx
+        .with_user_data_or_default::<ToolScopes, _>(|s| s.clone())
+        .unwrap_or_default();
     let enter_scopes = scopes.clone();
     let enter = ctx.new_local_fn("opencode.tool.enter", move |ctx, args| {
         let id = arg_u64(args, 0).map_err(|e| e.to_val(ctx))?;
@@ -305,7 +302,7 @@ fn tool_result(ctx: &mut HostCtx<'_>, ok: bool, value: Val) -> McpResult {
         return McpResult::error(msg);
     }
     if value.is_str() {
-        return McpResult::text(ctx.to_string_lossy(value).unwrap_or_default());
+        return McpResult::text(ctx.as_str(value).unwrap_or_default());
     }
     let data = Data::from_val(ctx, value);
     if let (Some(text), Some(image), Some(mime)) = (data.get("text").as_str(), data.get("image").as_str(), data.get("mimeType").as_str()) {

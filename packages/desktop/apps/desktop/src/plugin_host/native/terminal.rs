@@ -7,7 +7,7 @@ use std::hash::{Hash, Hasher};
 use std::rc::Rc;
 
 use opencode_plugin_runtime::js::{
-    Completer, Data, HostCtx, JsError, JsResult, Val, arg_bool, arg_decode, arg_opt_bool,
+    Completer, Data, DirectArgs, HostCtx, JsError, JsResult, Val, arg_bool, arg_decode, arg_opt_bool,
     arg_opt_str, arg_str, arg_str_vec, arg_val, async_method, data_to_val, map, method,
 };
 use rune::{El, Ime, KeyEvent, Tx};
@@ -137,7 +137,7 @@ pub fn build(ctx: &mut HostCtx<'_>, _vmx: &Rc<Vmx>, obj: Val) -> JsResult<()> {
 
 /// Shows the session's terminal tab on the next poll (starting one when asked or it has none),
 /// then answers with its id and where a first terminal opens.
-fn open(ctx: &mut HostCtx<'_>, args: &[Val], done: Completer) -> JsResult<()> {
+fn open(ctx: &mut HostCtx<'_>, args: DirectArgs<'_>, done: Completer) -> JsResult<()> {
     let sid = arg_str(ctx, args, 0)?;
     let new = arg_opt_bool(args, 1)?;
     with_app("Terminal.OpenAsync", |app| {

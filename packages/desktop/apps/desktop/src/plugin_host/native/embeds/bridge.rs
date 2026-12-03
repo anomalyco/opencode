@@ -12,7 +12,7 @@ use base64::Engine as _;
 #[cfg(not(target_arch = "wasm32"))]
 use opencode_plugin_runtime::js::json_to_data;
 use opencode_plugin_runtime::js::{
-    Completer, Data, HostCtx, JsResult, Val, arg_i64, arg_str,
+    Completer, Data, DirectArgs, HostCtx, JsResult, Val, arg_i64, arg_str,
 };
 use opencode_plugin_spec::ColorSpec;
 #[cfg(not(target_arch = "wasm32"))]
@@ -380,7 +380,7 @@ pub fn take_messages(app: &mut App) -> Vec<(std::rc::Rc<str>, Option<u64>, Strin
 }
 
 /// Async handler for `Embeds.CaptureAsync(id) -> ImageId?`.
-pub fn capture_async(ctx: &mut HostCtx<'_>, args: &[Val], done: Completer) -> JsResult<()> {
+pub fn capture_async(ctx: &mut HostCtx<'_>, args: DirectArgs<'_>, done: Completer) -> JsResult<()> {
     let embed_id = arg_str(ctx, args, 0)?;
     #[cfg(target_arch = "wasm32")]
     {

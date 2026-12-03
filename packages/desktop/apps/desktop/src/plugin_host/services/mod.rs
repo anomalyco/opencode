@@ -40,16 +40,14 @@ use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 use std::rc::Rc;
 
-use rune_psychoscript::Host;
-
 #[allow(unused_imports)]
 pub use opencode_plugin_runtime::js::{
     self, Completer, Data, DirectArgs, HostCtx, JsError, JsFn, JsObj, JsResult, JsVal, Record,
     Val, arg_bool, arg_bytes, arg_data, arg_decode, arg_f64, arg_fn, arg_i64, arg_obj,
     arg_opt_bool, arg_opt_bytes, arg_opt_decode, arg_opt_f64, arg_opt_fn, arg_opt_i64,
-    arg_opt_str, arg_opt_u64, arg_str, arg_str_vec, arg_u64, arg_val, async_method,
-    bind_async_method, bytes_of, call_fn_val, data_to_val, fire_signal, json_to_data,
-    json_to_val, make_bytes, map, method, record, snapshot, val_to_data,
+    arg_opt_str, arg_opt_u64, arg_str, arg_str_vec, arg_u64, arg_val, async_method, bytes_of,
+    call_fn_val, data_to_val, fire_signal, json_to_data, json_to_val, make_bytes, map, method,
+    record, snapshot, val_to_data,
 };
 
 use super::cx::{self, Dep};
@@ -64,17 +62,7 @@ pub use store::store_version;
 pub use watch::{fire_watched, sync_editor_watches};
 pub(crate) use watch::SessionInputs;
 
-/// Services later packages bring, and which.
-const PENDING: &[(&str, &str)] = &[];
 
-/// Window-half-only services.
-const WINDOW_ONLY: &[&str] = &[
-    "Popover", "Dialog", "Menu", "Layout", "Links", "Commands", "Diff", "Office", "Browser",
-    "Embeds", "Windows", "Composer", "Images", "Tabs", "Video", "Audio", "Timeline", "Comments",
-];
-
-/// App-half-only services.
-const APP_ONLY: &[&str] = &["Askpass"];
 
 pub use opencode_plugin_runtime::contribs::Held;
 
@@ -107,24 +95,23 @@ pub fn reap(half: &Half, keep_vm: Option<u64>) {
 
 /// `ctx.GetService(name)`, built once per VM.
 pub fn get_service(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, name: &str) -> JsResult<Val> {
-    if ctx.with_user_data::<ServiceCache, _>(|_| ()).is_none() {
-        ctx.set_user_data(ServiceCache::default());
-    }
     let cached = ctx
         .with_user_data::<ServiceCache, _>(|c| c.0.get(name).cloned())
         .flatten();
     if let Some(found) = cached {
         return Ok(found.val(ctx));
     }
-    if vmx.half.kind == Kind::App && WINDOW_ONLY.contains(&name) {
-        return Err(JsError::runtime(format!(
-            "{name} is a window service: the app half has no window"
-        )));
-    }
-    if vmx.half.kind == Kind::Window && APP_ONLY.contains(&name) {
-        return Err(JsError::runtime(format!(
-            "{name} is an app service: get it in the app half (app.js)"
-        )));
+    if let Some(svc) = opencode_plugin_spec::ServiceName::parse(name) {
+        let half = match vmx.half.kind {
+            Kind::Window => opencode_plugin_spec::Half::Window,
+            Kind::App => opencode_plugin_spec::Half::App,
+        };
+        if !svc.halves().contains(&half) {
+            return Err(JsError::runtime(match vmx.half.kind {
+                Kind::App => format!("{name} is a window service: the app half has no window"),
+                Kind::Window => format!("{name} is an app service: get it in the app half (app.js)"),
+            }));
+        }
     }
     let obj = ctx.new_object(8);
     match name {
@@ -164,16 +151,10 @@ pub fn get_service(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, name: &str) -> JsResult
         "Windows" => super::aux_windows::build(ctx, vmx, obj)?,
         "Timeline" => timeline::build(ctx, vmx, obj)?,
         "Comments" => comments::build(ctx, vmx, obj)?,
-        _ => {
-            let why = PENDING.iter().find(|(n, _)| *n == name).map_or_else(
-                || format!("there is no service {name:?}"),
-                |(_, pkg)| format!("{name} isn't in this app yet ({pkg} brings it)"),
-            );
-            return Err(JsError::runtime(why));
-        }
+        _ => return Err(JsError::runtime(format!("there is no service {name:?}"))),
     }
     if let Some(pin) = JsObj::pin(ctx, obj) {
-        ctx.with_user_data_mut::<ServiceCache, _>(|c| {
+        ctx.with_user_data_or_default::<ServiceCache, _>(|c| {
             c.0.insert(name.to_owned(), pin);
         });
     }
@@ -182,13 +163,6 @@ pub fn get_service(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, name: &str) -> JsResult
 
 /// Alias matching `bridge::ctx`'s call site `services::get`.
 pub use get_service as get;
-
-/// Registers host-level async functions that require `&mut Host` during VM setup
-/// (`Process` runtime handles and native services).
-pub fn asyncs(host: &mut Host<'_>, obj: Val, half: &Rc<Half>) -> JsResult<()> {
-    process::asyncs(host, obj, half)?;
-    super::native::asyncs(host, obj)
-}
 
 /// A host signal: created via `vmx.script_signal`, pinned in `vmx.half.signals` under `name`.
 pub fn make_signal(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, name: &str) -> JsResult<Val> {
@@ -240,11 +214,8 @@ pub fn lazy_signals(
     service: &str,
     fields: &'static [&'static str],
 ) -> JsResult<()> {
-    let names = ctx.new_array(fields.len());
-    for &f in fields {
-        let s = ctx.new_str(f);
-        ctx.array_push(names, s);
-    }
+    let name_vals: Vec<Val> = fields.iter().map(|&f| ctx.new_str(f)).collect();
+    let names = ctx.new_array_from(&name_vals);
     let v = vmx.clone();
     let svc = service.to_owned();
     let make = ctx.new_local_fn("lazy_signal", move |ctx, args| {

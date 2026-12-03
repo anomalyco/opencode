@@ -2,8 +2,6 @@
 
 use std::rc::Rc;
 
-use rune_psychoscript::Host;
-
 use super::{Data, HostCtx, JsResult, JsVal, Val};
 use crate::plugin_host::cx;
 use crate::plugin_host::plugin::Half;
@@ -66,15 +64,8 @@ pub fn build(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) -> JsResult<()> {
         vmx.half.procs.clone(),
         move || v_vm.vm.get(),
         vmx.script_signal.clone(),
-        vmx.asyncs.clone(),
         || cx::with_app(|app| app.plugins.waker.clone()).flatten(),
     )
-}
-
-pub fn asyncs(host: &mut Host<'_>, obj: Val, half: &Rc<Half>) -> JsResult<()> {
-    opencode_plugin_runtime::process::service::asyncs(host, obj, &half.procs, |ctx| {
-        ctx.get_user_data::<Rc<Vmx>>().map(|v| v.vm.get())
-    })
 }
 
 pub fn drain(half: &Half, vm: u64) -> Vec<(JsVal, Data)> {

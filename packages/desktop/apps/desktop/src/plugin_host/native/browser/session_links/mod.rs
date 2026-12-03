@@ -166,7 +166,7 @@ fn opt_str_field(ctx: &HostCtx<'_>, obj: Val, key: opencode_plugin_runtime::js::
     if v.is_nullish() {
         return None;
     }
-    ctx.to_string_lossy(v).filter(|s| !s.is_empty())
+    ctx.as_str(v).filter(|s| !s.is_empty())
 }
 
 fn parse_visits(ctx: &mut HostCtx<'_>, val: Val) -> Vec<VisitInput> {

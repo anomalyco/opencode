@@ -3,7 +3,7 @@
 //! call them: never a third-party plugin, and never from an MCP tool's task.
 
 use opencode_plugin_runtime::js::{
-    Completer, HostCtx, JsError, JsResult, Val, arg_bool, arg_str, arg_str_vec, arg_val,
+    Completer, DirectArgs, HostCtx, JsError, JsResult, Val, arg_bool, arg_str, arg_str_vec, arg_val,
     async_method, method,
 };
 use rune::Tx;
@@ -79,7 +79,7 @@ pub(super) fn service_methods(ctx: &mut HostCtx<'_>, obj: Val) -> JsResult<()> {
     Ok(())
 }
 
-fn clear_profile_data(ctx: &mut HostCtx<'_>, _args: &[Val], done: Completer) -> JsResult<()> {
+fn clear_profile_data(ctx: &mut HostCtx<'_>, _args: DirectArgs<'_>, done: Completer) -> JsResult<()> {
     require_settings_caller(ctx, "Browser.ClearProfileDataAsync")?;
     with_app("Browser.ClearProfileDataAsync", |app| {
         app.later(Box::new(move |s: &mut App, _: &mut Tx| s.start_profile_clear(done)));
@@ -87,7 +87,7 @@ fn clear_profile_data(ctx: &mut HostCtx<'_>, _args: &[Val], done: Completer) -> 
     })
 }
 
-fn import_cookie_file(ctx: &mut HostCtx<'_>, args: &[Val], done: Completer) -> JsResult<()> {
+fn import_cookie_file(ctx: &mut HostCtx<'_>, args: DirectArgs<'_>, done: Completer) -> JsResult<()> {
     let title = arg_str(ctx, args, 0)?;
     require_settings_caller(ctx, "Browser.ImportCookieFileAsync")?;
     with_app("Browser.ImportCookieFileAsync", |app| {
@@ -98,7 +98,7 @@ fn import_cookie_file(ctx: &mut HostCtx<'_>, args: &[Val], done: Completer) -> J
     })
 }
 
-fn import_sign_ins(ctx: &mut HostCtx<'_>, args: &[Val], done: Completer) -> JsResult<()> {
+fn import_sign_ins(ctx: &mut HostCtx<'_>, args: DirectArgs<'_>, done: Completer) -> JsResult<()> {
     let source = arg_str(ctx, args, 0)?;
     let profile = arg_str(ctx, args, 1)?;
     let sites = if arg_val(args, 2).is_nullish() {
@@ -115,7 +115,7 @@ fn import_sign_ins(ctx: &mut HostCtx<'_>, args: &[Val], done: Completer) -> JsRe
     })
 }
 
-fn list_source_sites(ctx: &mut HostCtx<'_>, args: &[Val], done: Completer) -> JsResult<()> {
+fn list_source_sites(ctx: &mut HostCtx<'_>, args: DirectArgs<'_>, done: Completer) -> JsResult<()> {
     let source = arg_str(ctx, args, 0)?;
     let profile = arg_str(ctx, args, 1)?;
     require_settings_caller(ctx, "Browser.ListSourceSitesAsync")?;

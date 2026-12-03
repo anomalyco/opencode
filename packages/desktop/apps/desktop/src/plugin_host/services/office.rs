@@ -5,7 +5,7 @@
 use std::rc::Rc;
 
 use super::{
-    Completer, Data, HostCtx, JsError, JsResult, Val, arg_i64, arg_str, arg_val, async_method,
+    Completer, Data, DirectArgs, HostCtx, JsError, JsResult, Val, arg_i64, arg_str, arg_val, async_method,
     map, method,
 };
 use crate::App;
@@ -67,7 +67,7 @@ pub fn document_id(ctx: &mut HostCtx<'_>, doc: Val) -> JsResult<u64> {
 
 /// `Office.OpenAsync(path, directory, kind)`: reads the file through the window's server (from
 /// disk for a window without one), then opens it when it is a zip archive.
-fn open(ctx: &mut HostCtx<'_>, args: &[Val], done: Completer) -> JsResult<()> {
+fn open(ctx: &mut HostCtx<'_>, args: DirectArgs<'_>, done: Completer) -> JsResult<()> {
     let path = arg_str(ctx, args, 0)?;
     let directory = arg_str(ctx, args, 1)?;
     let kind = arg_str(ctx, args, 2)?;

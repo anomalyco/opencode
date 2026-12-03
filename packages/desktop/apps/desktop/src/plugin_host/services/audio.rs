@@ -7,8 +7,8 @@ use opencode_plugin_runtime::audio::{AudioSource, CaptureConfig};
 
 use super::video::{ResolvedMedia, resolve_media};
 use super::{
-    Completer, Data, HostCtx, JsError, JsResult, Val, arg_opt_u64, arg_str, arg_u64, arg_val,
-    async_method, bytes_of, make_bytes, make_signal, method, with_app,
+    Completer, Data, DirectArgs, HostCtx, JsError, JsResult, Val, arg_opt_u64, arg_str, arg_u64,
+    arg_val, async_method, bytes_of, make_bytes, make_signal, method, with_app,
 };
 use crate::plugin_host::cx;
 use crate::plugin_host::vm::Vmx;
@@ -99,21 +99,16 @@ pub fn build(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) -> JsResult<()> {
         list_input_devices(done)
     })?;
 
-    // Register ONE per-VM StartCapture and ONE per-VM StopCapture async bridge slot so repeated
-    // StartCaptureAsync calls allocate zero AsyncBridge slots, zero Rust closures, and zero evals.
-    let holder = ctx.new_object(2);
+    // Reuse one StartCapture and StopCapture async fn per VM so repeated StartCaptureAsync calls
+    // allocate zero new Rust closures and zero evals.
     let v_cap = vmx.clone();
-    async_method(ctx, holder, "rawStart", move |ctx, args, done| {
-        start_capture(ctx, args, done, &v_cap)
-    })?;
+    let raw_start = ctx.async_fn("Audio.StartCaptureAsync", move |ctx, args, done| {
+        start_capture(ctx, args, done, &v_cap).map_err(|e| e.to_val(ctx))
+    });
     let v_stop = vmx.clone();
-    async_method(ctx, holder, "rawStop", move |ctx, args, done| {
-        stop_capture(ctx, args, done, &v_stop)
-    })?;
-    let k_start_raw = ctx.key("rawStart");
-    let k_stop_raw = ctx.key("rawStop");
-    let raw_start = ctx.obj_get(holder, k_start_raw).unwrap_or(Val::UNDEFINED);
-    let raw_stop = ctx.obj_get(holder, k_stop_raw).unwrap_or(Val::UNDEFINED);
+    let raw_stop = ctx.async_fn("AudioCaptureHandle.StopAsync", move |ctx, args, done| {
+        stop_capture(ctx, args, done, &v_stop).map_err(|e| e.to_val(ctx))
+    });
 
     let plugin_take = vmx.half.id.clone();
     let take_buf = ctx.new_local_fn("take_capture_buf", move |ctx, args| {
@@ -188,7 +183,7 @@ fn remove_capture_level_signal(vmx: &Vmx, capture_id: u64) {
         .remove(&(vmx.vm.get(), format!("Audio.Capture.{capture_id}.Level")));
 }
 
-fn speak(ctx: &mut HostCtx<'_>, args: &[Val], done: Completer, vmx: &Rc<Vmx>) -> JsResult<()> {
+fn speak(ctx: &mut HostCtx<'_>, args: DirectArgs<'_>, done: Completer, vmx: &Rc<Vmx>) -> JsResult<()> {
     let text = arg_str(ctx, args, 0)?;
     let opts = arg_val(args, 1);
     let (mut voice, mut rate) = (None, None);
@@ -214,7 +209,7 @@ fn voices(done: Completer) -> JsResult<()> {
     Ok(())
 }
 
-fn play_file(ctx: &mut HostCtx<'_>, args: &[Val], done: Completer, vmx: &Rc<Vmx>) -> JsResult<()> {
+fn play_file(ctx: &mut HostCtx<'_>, args: DirectArgs<'_>, done: Completer, vmx: &Rc<Vmx>) -> JsResult<()> {
     let src = arg_str(ctx, args, 0)?;
     let volume = parse_volume(ctx, arg_val(args, 1));
     let plugin = vmx.half.id.clone();
@@ -236,7 +231,7 @@ fn play_file(ctx: &mut HostCtx<'_>, args: &[Val], done: Completer, vmx: &Rc<Vmx>
     Ok(())
 }
 
-fn play_bytes(ctx: &mut HostCtx<'_>, args: &[Val], done: Completer, vmx: &Rc<Vmx>) -> JsResult<()> {
+fn play_bytes(ctx: &mut HostCtx<'_>, args: DirectArgs<'_>, done: Completer, vmx: &Rc<Vmx>) -> JsResult<()> {
     let raw = arg_val(args, 0);
     let mime = arg_str(ctx, args, 1)?;
     let bytes = bytes_of(ctx, raw)
@@ -261,7 +256,7 @@ fn list_input_devices(done: Completer) -> JsResult<()> {
 
 fn start_capture(
     ctx: &mut HostCtx<'_>,
-    args: &[Val],
+    args: DirectArgs<'_>,
     done: Completer,
     vmx: &Rc<Vmx>,
 ) -> JsResult<()> {
@@ -285,7 +280,7 @@ fn start_capture(
 
 fn stop_capture(
     _ctx: &mut HostCtx<'_>,
-    args: &[Val],
+    args: DirectArgs<'_>,
     done: Completer,
     vmx: &Rc<Vmx>,
 ) -> JsResult<()> {

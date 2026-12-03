@@ -44,7 +44,6 @@ pub use contribs::Kind;
 pub use js::{
     arg_bool, arg_bytes, arg_data, arg_decode, arg_f64, arg_fn, arg_i64, arg_obj, arg_opt_bool,
     arg_opt_bytes, arg_opt_decode, arg_opt_f64, arg_opt_fn, arg_opt_i64, arg_opt_str, arg_opt_u64,
-    arg_str, arg_str_vec, arg_u64, arg_val, async_method, bind_async_method, bytes_of,
-    call_fn_val, data_to_val, fire_signal, host_async_method, init_async_bridge, json_to_data,
-    json_to_val, make_bytes, map, method, record, snapshot, val_to_data,
+    arg_str, arg_str_vec, arg_u64, arg_val, async_method, bytes_of, call_fn_val, data_to_val,
+    fire_signal, json_to_data, json_to_val, make_bytes, map, method, record, snapshot, val_to_data,
 };

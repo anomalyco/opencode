@@ -3,7 +3,7 @@
 //! `browser::poll` from the engine's reply, or fails after `DEVTOOLS_TIMEOUT`.
 
 use opencode_plugin_runtime::js::{
-    Completer, Data, HostCtx, JsResult, Val, arg_opt_str, arg_str, arg_val, map, val_to_data,
+    Completer, Data, DirectArgs, HostCtx, JsResult, arg_opt_str, arg_str, arg_val, map, val_to_data,
 };
 use rune::Tx;
 use rune::time::Instant;
@@ -12,7 +12,7 @@ use super::{App, DEVTOOLS_TIMEOUT, not_running, scope, with_app};
 
 /// Sends the allow-listed DevTools command on the next poll; `poll` answers it with `{ result }`,
 /// or with `{ error }` when the policy or engine refused it, isn't running, or took too long.
-pub(super) fn devtools(ctx: &mut HostCtx<'_>, args: &[Val], done: Completer) -> JsResult<()> {
+pub(super) fn devtools(ctx: &mut HostCtx<'_>, args: DirectArgs<'_>, done: Completer) -> JsResult<()> {
     let id = arg_str(ctx, args, 0)?;
     let cdp = arg_str(ctx, args, 1)?;
     let raw_params = arg_val(args, 2);
@@ -77,7 +77,7 @@ pub(super) fn devtools(ctx: &mut HostCtx<'_>, args: &[Val], done: Completer) -> 
 }
 
 /// The tab's site's cookie count (Site settings), answered by `poll` as a DevTools call is.
-pub(super) fn site_cookies(ctx: &mut HostCtx<'_>, args: &[Val], done: Completer) -> JsResult<()> {
+pub(super) fn site_cookies(ctx: &mut HostCtx<'_>, args: DirectArgs<'_>, done: Completer) -> JsResult<()> {
     let id = arg_str(ctx, args, 0)?;
     let scope = scope::TabScope::capture(ctx);
     with_app("BrowserTab.SiteCookiesAsync", |app| {
@@ -121,7 +121,7 @@ pub(super) fn site_cookies(ctx: &mut HostCtx<'_>, args: &[Val], done: Completer)
 }
 
 /// Clears the tab's site's storage and cookies (Site settings), answered by `poll` as a DevTools call is.
-pub(super) fn clear_site(ctx: &mut HostCtx<'_>, args: &[Val], done: Completer) -> JsResult<()> {
+pub(super) fn clear_site(ctx: &mut HostCtx<'_>, args: DirectArgs<'_>, done: Completer) -> JsResult<()> {
     let id = arg_str(ctx, args, 0)?;
     let scope = scope::TabScope::capture(ctx);
     with_app("BrowserTab.ClearSiteAsync", |app| {

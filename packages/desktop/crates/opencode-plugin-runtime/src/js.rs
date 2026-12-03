@@ -1,12 +1,10 @@
-//! Pure PsychoScript (JS) conversion, record-builder, async-bridge, snapshot-cache, and
+//! Pure PsychoScript (JS) conversion, record-builder, async-method, snapshot-cache, and
 //! resource-marshaling helpers shared across plugin services and hosts.
 
 #![forbid(unsafe_code)]
 
-use std::cell::RefCell;
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
-use std::rc::Rc;
 
 pub use rune_psychoscript::bridge::{DirectArgs, FnHandle, HostCtx, Key, Session, Val, ValHandle};
 pub use rune_psychoscript::{Completer, Data, Host, JsError, JsFn, JsObj, JsResult, JsVal, Record};
@@ -62,136 +60,19 @@ pub fn method(
     name: &str,
     f: impl Fn(&mut HostCtx<'_>, DirectArgs<'_>) -> JsResult<Val> + 'static,
 ) {
-    let key = ctx.key(name);
     let func = ctx.new_local_fn(name, move |ctx, args| f(ctx, args).map_err(|e| e.to_val(ctx)));
-    ctx.obj_set(obj, key, func);
+    ctx.obj_set_str(obj, name, func);
 }
 
-/// Attaches an async Promise-returning method `name` directly onto `obj` during [`Host`] setup.
-pub fn host_async_method(
-    host: &mut Host<'_>,
-    obj: Val,
-    name: &str,
-    f: impl Fn(&mut HostCtx<'_>, Vec<Val>, Completer) -> JsResult<()> + 'static,
-) -> JsResult<()> {
-    let func = host.async_function(name, f)?;
-    let ctx = host.ctx();
-    let key = ctx.key(name);
-    ctx.obj_set(obj, key, func);
-    Ok(())
-}
-
-type AsyncHandler = Rc<dyn Fn(&mut HostCtx<'_>, &[Val], Completer) -> JsResult<()>>;
-
-/// Per-VM async Promise bridge stored in `Session` user data so [`async_method`] can create
-/// Promise-returning methods from any `&mut HostCtx` without needing `&mut Host`.
-#[derive(Clone)]
-struct AsyncBridge {
-    bridge_fn: ValHandle,
-    handlers: Rc<RefCell<Vec<AsyncHandler>>>,
-}
-
-/// Installs the per-VM async bridge (idempotent). Called automatically by
-/// [`crate::contribs::register_modules`]. Returns the internal bridge JS function `Val`.
-pub fn init_async_bridge(host: &mut Host<'_>) -> JsResult<Val> {
-    if let Some(existing) = host.ctx().get_user_data::<AsyncBridge>() {
-        return Ok(host.ctx().get_val(existing.bridge_fn));
-    }
-    let handlers: Rc<RefCell<Vec<AsyncHandler>>> = Rc::default();
-    let dispatch = handlers.clone();
-    let bridge_val = host.async_function("__asyncBridge", move |ctx, args, done| {
-        let Some(slot) = args.first().and_then(|v| v.as_u32()) else {
-            return Err(JsError::runtime("async bridge missing handler slot"));
-        };
-        let handler = dispatch
-            .borrow()
-            .get(slot as usize)
-            .cloned()
-            .ok_or_else(|| JsError::runtime("async bridge handler missing"))?;
-        handler(ctx, &args[1..], done)
-    })?;
-    let ctx = host.ctx();
-    let bridge_fn = ctx.pin_val(bridge_val);
-    ctx.set_user_data(AsyncBridge { bridge_fn, handlers });
-    Ok(bridge_val)
-}
-
-/// Attaches an async Promise-returning method `name` to `obj` from any `&mut HostCtx` (requires
-/// [`init_async_bridge`] or [`crate::contribs::register_modules`] to have run on this VM).
+/// Attaches an async Promise-returning host method `name` directly onto JS object `obj`.
 pub fn async_method(
     ctx: &mut HostCtx<'_>,
     obj: Val,
     name: &str,
-    f: impl Fn(&mut HostCtx<'_>, &[Val], Completer) -> JsResult<()> + 'static,
+    f: impl Fn(&mut HostCtx<'_>, DirectArgs<'_>, Completer) -> JsResult<()> + 'static,
 ) -> JsResult<()> {
-    let bridge = ctx.get_user_data::<AsyncBridge>().ok_or_else(|| {
-        JsError::runtime("async_method requires init_async_bridge(host) during VM setup")
-    })?;
-    let bridge_val = ctx.get_val(bridge.bridge_fn);
-    async_method_with(ctx, bridge_val, obj, name, f)
-}
-
-/// Like [`async_method`], taking an explicit `bridge_fn` returned by [`init_async_bridge`].
-pub fn async_method_with(
-    ctx: &mut HostCtx<'_>,
-    bridge_fn: Val,
-    obj: Val,
-    name: &str,
-    f: impl Fn(&mut HostCtx<'_>, &[Val], Completer) -> JsResult<()> + 'static,
-) -> JsResult<()> {
-    let bridge = ctx.get_user_data::<AsyncBridge>().ok_or_else(|| {
-        JsError::runtime("async_method_with requires init_async_bridge(host) during VM setup")
-    })?;
-    let slot = {
-        let mut list = bridge.handlers.borrow_mut();
-        let idx = list.len() as u32;
-        list.push(Rc::new(f));
-        idx
-    };
-    let pinned_bridge = JsVal::pin(ctx, bridge_fn)
-        .ok_or_else(|| JsError::runtime("async_method_with: failed to pin bridge function"))?;
-    let key = ctx.key(name);
-    let func = ctx.new_local_fn(name, move |ctx, args| {
-        let mut call_args = Vec::with_capacity(args.len() + 1);
-        call_args.push(Val::from(slot));
-        for i in 0..args.len() {
-            call_args.push(args.get(i));
-        }
-        let target = pinned_bridge.val(ctx);
-        ctx.call_fn_val(target, Val::UNDEFINED, &call_args)
-    });
-    ctx.obj_set(obj, key, func);
-    Ok(())
-}
-
-/// Attaches a method `name` on `obj` that forwards to an existing Promise-returning `async_fn`
-/// with optional fixed leading arguments `prefix` (e.g. a handle id).
-pub fn bind_async_method(
-    ctx: &mut HostCtx<'_>,
-    obj: Val,
-    name: &str,
-    async_fn: Val,
-    prefix: &[Val],
-) -> JsResult<()> {
-    let pinned_fn = JsVal::pin(ctx, async_fn)
-        .ok_or_else(|| JsError::runtime("bind_async_method: failed to pin async_fn"))?;
-    let pinned_prefix: Vec<JsVal> = prefix
-        .iter()
-        .map(|&v| JsVal::pin(ctx, v).ok_or_else(|| JsError::runtime("bind_async_method: failed to pin prefix arg")))
-        .collect::<JsResult<_>>()?;
-    let key = ctx.key(name);
-    let func = ctx.new_local_fn(name, move |ctx, args| {
-        let mut call_args = Vec::with_capacity(pinned_prefix.len() + args.len());
-        for p in &pinned_prefix {
-            call_args.push(p.val(ctx));
-        }
-        for i in 0..args.len() {
-            call_args.push(args.get(i));
-        }
-        let target = pinned_fn.val(ctx);
-        ctx.call_fn_val(target, Val::UNDEFINED, &call_args)
-    });
-    ctx.obj_set(obj, key, func);
+    let func = ctx.async_fn(name, move |ctx, args, done| f(ctx, args, done).map_err(|e| e.to_val(ctx)));
+    ctx.obj_set_str(obj, name, func);
     Ok(())
 }
 
@@ -230,13 +111,7 @@ pub fn data_to_val(ctx: &mut HostCtx<'_>, d: &Data) -> Val {
 
 /// Extracts raw bytes from a JS `Uint8Array` / `ArrayBuffer` OR a UTF-8 JS `string`.
 pub fn bytes_of(ctx: &HostCtx<'_>, v: Val) -> Option<Vec<u8>> {
-    if let Some(bytes) = ctx.as_bytes(v) {
-        return Some(bytes.to_vec());
-    }
-    if let Some(s) = ctx.as_str(v) {
-        return Some(s.as_bytes().to_vec());
-    }
-    ctx.to_string_lossy(v).map(String::into_bytes)
+    ctx.as_bytes(v).or_else(|| ctx.as_str(v).map(String::into_bytes))
 }
 
 /// Creates a JS `Uint8Array` holding a copy of `bytes`.
@@ -252,7 +127,7 @@ pub fn arg_val(args: impl JsArgs, index: usize) -> Val {
 
 pub fn arg_str(ctx: &HostCtx<'_>, args: impl JsArgs, index: usize) -> JsResult<String> {
     let v = args.arg(index);
-    ctx.to_string_lossy(v)
+    ctx.as_str(v)
         .ok_or_else(|| JsError::type_error(format!("argument {} must be a string, got {}", index + 1, ctx.type_name(v))))
 }
 
@@ -261,7 +136,7 @@ pub fn arg_opt_str(ctx: &HostCtx<'_>, args: impl JsArgs, index: usize) -> JsResu
     if v.is_nullish() {
         return Ok(None);
     }
-    ctx.to_string_lossy(v)
+    ctx.as_str(v)
         .map(Some)
         .ok_or_else(|| JsError::type_error(format!("argument {} must be a string, got {}", index + 1, ctx.type_name(v))))
 }
@@ -393,7 +268,7 @@ pub fn arg_str_vec(ctx: &HostCtx<'_>, args: impl JsArgs, index: usize) -> JsResu
     let mut out = Vec::with_capacity(len);
     for i in 0..len {
         let item = ctx.array_get(v, i).unwrap_or(Val::UNDEFINED);
-        let s = ctx.to_string_lossy(item).ok_or_else(|| {
+        let s = ctx.as_str(item).ok_or_else(|| {
             JsError::type_error(format!("argument {}[{}] must be a string, got {}", index + 1, i, ctx.type_name(item)))
         })?;
         out.push(s);
@@ -415,9 +290,6 @@ pub fn snapshot(
     stamp: u64,
     build: impl FnOnce(&mut HostCtx<'_>) -> JsResult<Val>,
 ) -> JsResult<Val> {
-    if ctx.with_user_data::<Snapshots, _>(|_| ()).is_none() {
-        ctx.set_user_data(Snapshots::default());
-    }
     let hit = ctx
         .with_user_data::<Snapshots, _>(|s| {
             s.0.get(slot)
@@ -434,7 +306,7 @@ pub fn snapshot(
         ctx.with_user_data_mut::<Snapshots, _>(|s| { s.0.remove(slot); });
         return Ok(built);
     };
-    ctx.with_user_data_mut::<Snapshots, _>(|s| {
+    ctx.with_user_data_or_default::<Snapshots, _>(|s| {
         if s.0.len() >= 256 {
             s.0.clear();
         }
@@ -453,20 +325,17 @@ fn deep_copy_inner(ctx: &mut HostCtx<'_>, v: Val, depth: usize) -> Val {
         return v;
     }
     if let Some(bytes) = ctx.as_bytes(v) {
-        let copy = bytes.to_vec();
-        return ctx.new_bytes(&copy);
+        return ctx.new_bytes(&bytes);
     }
     if let Some(len) = ctx.array_len(v) {
         let mut items = Vec::with_capacity(len);
         for i in 0..len {
             items.push(ctx.array_get(v, i).unwrap_or(Val::UNDEFINED));
         }
-        let out = ctx.new_array(len);
-        for item in items {
-            let copied = deep_copy_inner(ctx, item, depth + 1);
-            ctx.array_push(out, copied);
+        for item in &mut items {
+            *item = deep_copy_inner(ctx, *item, depth + 1);
         }
-        return out;
+        return ctx.new_array_from(&items);
     }
     if ctx.is_object(v) {
         let mut fields = Vec::new();
@@ -492,12 +361,8 @@ pub fn json_to_val(ctx: &mut HostCtx<'_>, v: &serde_json::Value) -> Val {
         J::Number(n) => Val::num(n.as_f64().unwrap_or(0.0)),
         J::String(s) => ctx.new_str(s),
         J::Array(items) => {
-            let arr = ctx.new_array(items.len());
-            for item in items {
-                let elem = json_to_val(ctx, item);
-                ctx.array_push(arr, elem);
-            }
-            arr
+            let vals: Vec<Val> = items.iter().map(|item| json_to_val(ctx, item)).collect();
+            ctx.new_array_from(&vals)
         }
         J::Object(fields) => {
             let obj = ctx.new_object(fields.len());
@@ -567,12 +432,9 @@ pub fn resource_value(ctx: &mut HostCtx<'_>, r: &mut Resource) -> JsResult<Val> 
             };
             let dv = match &body.items {
                 Some(items) => {
-                    let pair = ctx.new_array(2);
                     let list_val = items_value(ctx, &items.list);
                     let rest_val = json_to_val(ctx, &items.rest);
-                    ctx.array_push(pair, list_val);
-                    ctx.array_push(pair, rest_val);
-                    pair
+                    ctx.new_array_from(&[list_val, rest_val])
                 }
                 None => match serde_json::from_str::<serde_json::Value>(&body.text) {
                     Ok(v) => json_to_val(ctx, &v),
@@ -627,19 +489,20 @@ pub fn split_items(text: &str) -> Option<Items> {
 }
 
 fn items_value(ctx: &mut HostCtx<'_>, items: &[Item]) -> Val {
-    let list = ctx.new_array(items.len());
-    for item in items {
-        let entry = record(ctx, 4, |e| {
-            e.str("id", &item.id);
-            e.str("kind", &item.kind);
-            if let Some(at) = item.created {
-                e.num("created", at);
-            }
-            e.str("text", &item.text);
-        });
-        ctx.array_push(list, entry);
-    }
-    list
+    let entries: Vec<Val> = items
+        .iter()
+        .map(|item| {
+            record(ctx, 4, |e| {
+                e.str("id", &item.id);
+                e.str("kind", &item.kind);
+                if let Some(at) = item.created {
+                    e.num("created", at);
+                }
+                e.str("text", &item.text);
+            })
+        })
+        .collect();
+    ctx.new_array_from(&entries)
 }
 
 /// A memo version hash off a JS value.
@@ -649,7 +512,7 @@ pub fn version_hash(ctx: &HostCtx<'_>, v: Val) -> u64 {
         (1u8, b).hash(&mut h);
     } else if let Some(n) = v.as_f64() {
         (2u8, n.to_bits()).hash(&mut h);
-    } else if let Some(s) = ctx.to_string_lossy(v) {
+    } else if let Some(s) = ctx.as_str(v) {
         (3u8, s.as_bytes()).hash(&mut h);
     } else {
         0u8.hash(&mut h);
