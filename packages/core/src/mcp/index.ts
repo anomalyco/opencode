@@ -571,20 +571,24 @@ export const layer = (options?: Options) =>
               followEvents(
                 name,
                 input,
-                Effect.suspend(() => {
+                Effect.gen(function* () {
                   const entry = entries.get(name)
                   if (!entry || disabled(entry.phase))
-                    return Effect.fail(
-                      new EventsUnavailableError({ server: name, message: "The MCP server was removed or disabled." }),
-                    )
+                    return yield* new EventsUnavailableError({
+                      server: name,
+                      message: "The MCP server was removed or disabled.",
+                    })
+                  // Nothing else revives a dropped server unless a tool is called, so each open takes a due retry.
+                  if (entry.retry) yield* transition(revive(entry).pipe(locks.withLock(name)))
                   const client = entry.connection.client
-                  if (!client) return Effect.fail(new Error(`MCP server ${name} is not connected`))
+                  if (!client) return yield* Effect.fail(new Error(`MCP server ${name} is not connected`))
                   const events = client.events
                   if (!events)
-                    return Effect.fail(
-                      new EventsUnavailableError({ server: name, message: "The MCP server offers no events." }),
-                    )
-                  return Effect.succeed(events)
+                    return yield* new EventsUnavailableError({
+                      server: name,
+                      message: "The MCP server offers no events.",
+                    })
+                  return events
                 }),
               ),
             ),
