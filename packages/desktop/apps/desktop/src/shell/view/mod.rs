@@ -72,6 +72,8 @@ pub fn app(s: &App, cx: &mut Cx<App>) -> El {
     }
     // macOS's Increase Contrast keeps the theme and draws its highlights as edges.
     crate::themes::set_raised_contrast(cx.system_increased_contrast());
+    let dilated = matches!(s.settings.text_renderer.mode(), Some(rune::FontSmoothing::On | rune::FontSmoothing::Windfoil));
+    opencode_ui::readability::set_frame(s.settings.readability(), dilated);
     s.appearance_state.motion.note_system(cx.system_reduced_motion());
     let p = pal(s.dark(cx));
     // Pages draw in the app's scheme, as Desktop's follow its `nativeTheme.themeSource`.

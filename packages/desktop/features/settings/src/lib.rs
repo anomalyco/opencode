@@ -17,6 +17,8 @@ mod navigation_mode;
 pub mod new_navigation;
 pub mod jobs;
 pub mod pages;
+mod rows;
+pub use rows::*;
 pub mod prefs;
 pub mod search;
 pub mod shell;
@@ -25,11 +27,8 @@ pub mod types;
 
 use std::collections::BTreeMap;
 
-use opencode_ui::popup::PopupHost;
-use rune::{Color, Direction, El, Key, KeyEvent, Shadow, TextStyle, Tx, col, row, rule, text};
-use rune_kit::Switch;
+use rune::{Color, Key, KeyEvent, Tx};
 use serde_json::{Value, json};
-use opencode_ui::palette::{Pal, kit};
 
 pub use host::{
     AboutInfo, CommandItem, HttpServer, PluginPageMeta, PluginSearchItem, PluginServerInfo, ProviderRow, ServerEntry, ServerKind, SettingsConfig, SettingsHost, build_channel,
@@ -109,6 +108,8 @@ pub struct Settings {
     pub sidebar_sections: Option<bool>,
     /// Smooth timeline motion (`smoothTimelineV2`, default false). Read [`Settings::smooth_timeline`].
     pub smooth_timeline: Option<bool>,
+    /// High-readability timeline (`readability`, default false): calibrated contrast, prose measure, and tuned typography.
+    pub readability: Option<bool>,
     /// Flatten Code Mode scripts into native rows (`newCodeModeTimeline`, `opencode#67515`).
     pub new_code_mode_timeline: Option<bool>,
     /// macOS: Option in the terminal is Meta (Esc and the key, for a shell's word motions) instead
@@ -201,6 +202,7 @@ impl Default for Settings {
             tab_groups: None,
             sidebar_sections: None,
             smooth_timeline: None,
+            readability: None,
             new_code_mode_timeline: None,
             terminal_option_meta: false,
             terminal_marks: Vec::new(),
@@ -244,6 +246,7 @@ impl Settings {
         if let Some(on) = self.question_composer { m.insert("questionComposer".into(), json!(on)); }
             if let Some(on) = self.sidebar_sections { m.insert("sidebarSections".into(), json!(on)); }
             if let Some(on) = self.smooth_timeline { m.insert("smoothTimelineV2".into(), json!(on)); }
+            if let Some(on) = self.readability { m.insert("readability".into(), json!(on)); }
             if let Some(on) = self.new_code_mode_timeline { m.insert("newCodeModeTimeline".into(), json!(on)); }
         }
         v
@@ -348,6 +351,7 @@ impl Settings {
             tab_groups: v["tabGroups"].as_bool(),
             sidebar_sections: v["sidebarSections"].as_bool(),
             smooth_timeline: v["smoothTimelineV2"].as_bool(),
+            readability: v["readability"].as_bool(),
             new_code_mode_timeline: v["newCodeModeTimeline"].as_bool(),
             terminal_option_meta: v["terminal"]["optionAsMeta"].as_bool().unwrap_or(false),
             terminal_marks: v["terminal"]["marks"]
@@ -645,155 +649,3 @@ pub fn poll(host: &mut dyn SettingsHost, now: f64, tx: &mut Tx) -> bool {
     changed
 }
 
-/// `.settings-section-title`: 13 on 16 at 530.
-const SECTION: TextStyle = TextStyle::new(13.0, 530.0).lh(16.0);
-/// `settings-row-description`: 13 on 20 at 440.
-const BODY: TextStyle = TextStyle::new(13.0, 440.0).lh(20.0);
-/// `settings-row-title`: 13 on 16 at 530, -0.04 tracking.
-const ROW_TITLE: TextStyle = TextStyle::new(13.0, 530.0).lh(16.0).tracking(-0.04);
-
-/// The Settings screen in a panel `size` points large (0 when not measured yet).
-pub fn page<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal, size: (f32, f32)) -> El {
-    shell::view(s, p, size)
-}
-
-/// `.settings-section`: its title, 16 above its list.
-pub fn section(p: &Pal, title: &str, list: El) -> El {
-    col().w_full().gap(16.0).child(text(title.to_owned()).font(SECTION).color(p.text)).child(list)
-}
-
-pub fn settings_card<'a, K: AsRef<str>, D: AsRef<str>>(p: &Pal, key: &str, items: impl IntoIterator<Item = (K, &'a str, D, El)>) -> El {
-    list(p, key, items.into_iter().map(|(k, title, description, control)| setting(p, k.as_ref(), title, description.as_ref(), control)).collect())
-}
-
-/// `[data-component="settings-list"]`: a `layer-01` card with 8 pt corners, 20 pt in from each
-/// side and a 0.5 pt `border-muted` ring inside; its rows split by `settings-row`'s 0.5 px
-/// `border-base` bottom border, which takes a device pixel.
-pub fn list(p: &Pal, key: &str, rows: Vec<El>) -> El {
-    let n = rows.len();
-    rows.into_iter().enumerate().fold(
-        col().key(key.to_owned()).w_full().px(20.0).radius(8.0).fill(p.layer1).box_shadow(Pal::ring_in(p.border_muted)),
-        |l, (i, r)| l.child(r).children((i + 1 < n).then(|| rule(0.5, p.border))),
-    )
-}
-
-/// `SettingsRow`: its title and description beside its control, the control centred on them.
-pub fn setting(p: &Pal, key: &str, title: &str, description: &str, control: El) -> El {
-    setting_at(p, key, title, description, control, true)
-}
-
-/// A row; its control centred on the text, or at its top (`SettingsRow align="start"`). A row
-/// settings search can reveal carries its `data-action` as `setting-<key>`.
-pub fn setting_at(p: &Pal, key: &str, title: &str, description: &str, control: El, centred: bool) -> El {
-    let about = (!description.is_empty()).then(|| text(description.to_owned()).key(format!("setting-{key}-about")).font(BODY).color(p.muted).wrap());
-    setting_row(p, key, title, about, control, centred)
-}
-
-thread_local! {
-    /// The page is 520 pt or narrower (`@container settings-panel (max-width: 520px)`): each
-    /// row's control wraps under its words, at the row's end.
-    static ROWS_WRAP: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-    /// The screen is under 800 pt (`@container settings-screen (max-width: 799px)`).
-    static COMPACT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-}
-
-/// Notes the page's width (`.settings-panel`'s, 0 at full size) for the rows this frame builds,
-/// and whether the window is at least 640 wide.
-pub(crate) fn note_panel_width(width: f32, sm: bool) {
-    ROWS_WRAP.set((width > 0.0 && width <= 520.0) || !sm);
-    COMPACT.set(width > 0.0);
-}
-
-/// The rows wrap their controls under their words (a page 520 wide or less, or a window under 640).
-pub fn rows_wrap() -> bool {
-    ROWS_WRAP.get()
-}
-
-/// The screen has the narrow layout: Back and the page menu over the page.
-pub fn compact() -> bool {
-    COMPACT.get()
-}
-
-/// A row whose description is built apart (a link after its words).
-pub fn setting_with(p: &Pal, key: &str, title: &str, about: El, control: El, centred: bool) -> El {
-    setting_row(p, key, title, Some(about), control, centred)
-}
-
-fn setting_row(p: &Pal, key: &str, title: &str, about: Option<El>, control: El, centred: bool) -> El {
-    let copy = col()
-        .grow(1.0)
-        .shrink()
-        .min_w(0.0)
-        .gap(8.0)
-        .child(text(title.to_owned()).key("title").font(ROW_TITLE).color(p.text).wrap())
-        // `margin-block: -3.5px` keeps its 20 pt lines on the title's 16 pt rhythm.
-        .children(about.map(|a| a.key("about").my(-3.5)));
-    if ROWS_WRAP.get() {
-        return col()
-            .key(format!("setting-{key}"))
-            .w_full()
-            .gap(16.0)
-            .py(20.0)
-            .child(copy.w_full())
-            .child(row().key("control").w_full().justify_end().child(control));
-    }
-    let r = row().key(format!("setting-{key}")).w_full().gap(16.0).py(20.0);
-    // `data-align="start"` is `align-items: flex-start` (`settings.css:819`): the control keeps
-    // its own height beside a taller description rather than stretching to it.
-    let r = if centred { r.center_y() } else { r.items_start() };
-    r.child(copy).child(row().key("control").justify_end().child(control))
-}
-
-/// `settings-row-description` text, for a description built apart.
-pub fn about(p: &Pal, words: &str) -> El {
-    text(words.to_owned()).font(BODY).color(p.muted)
-}
-
-/// `a.settings-link`: accent, its hover ink under the pointer, opening `url`.
-pub fn link<H: SettingsHost + 'static>(p: &Pal, key: &str, words: &str, url: &'static str) -> El {
-    text(words.to_owned())
-        .key(key.to_owned())
-        .font(BODY)
-        .color(p.accent)
-        .link(rune::Link::new(0..words.len(), url).role("link").label(words.to_owned()).hover(rune::LinkPaint::new().color(p.accent_hover)))
-        .on_link(|s: &mut H, href: &str, tx: &mut Tx| open_external(s, href, tx))
-}
-
-pub(crate) fn open_external(host: &mut dyn SettingsHost, url: &str, tx: &mut Tx) {
-    host.open_external(url, tx);
-}
-
-/// Desktop's switch in a settings row (`switch.css`, compact, as the web draws it), with the 4 pt
-/// padding a row gives it, named by the row's `title` and described by `about`.
-pub fn switch(p: &Pal, key: &str, on: bool) -> El {
-    Switch::new(on).web().build(kit(p)).key(key.to_owned()).padding(4.0).labelled_by("title").described_by("about")
-}
-
-/// `--v2-elevation-button-neutral`: a drop and the 0.5px ring outside the button, and in dark the
-/// 0.5px lit top edge (`theme.css`).
-pub(crate) fn neutral_lift(p: &Pal) -> [Shadow; 4] {
-    let (y, blur) = if p.dark { (1.0, 2.0) } else { (1.0, 1.5) };
-    let top = if p.dark { Shadow { y: -0.5, color: Color::WHITE.alpha(0.1), ..Shadow::default() } } else { Shadow::default() };
-    [Shadow { y, blur, color: p.q.neutral_shadow, ..Shadow::default() }, Pal::ring_out(p.q.neutral_ring), top, Shadow::default()]
-}
-
-/// `--v2-elevation-input` (`packages/ui/src/styles/tokens/theme.css:115-117, 235-238`): identical
-/// to `neutral_lift` in light; in dark, zero drop shadow, a 16% light 0.5px ring, and a 6% light top edge.
-pub(crate) fn input_lift(p: &Pal) -> [Shadow; 4] {
-    if !p.dark {
-        return neutral_lift(p);
-    }
-    [
-        Shadow::default(),
-        Pal::ring_out(Color::WHITE.alpha(0x29 as f32 / 255.0)),
-        Shadow { y: -0.5, color: Color::WHITE.alpha(0x0f as f32 / 255.0), ..Shadow::default() },
-        Shadow::default(),
-    ]
-}
-
-pub(crate) fn ui_direction() -> Direction {
-    match opencode_i18n::direction() {
-        opencode_i18n::Direction::Ltr => Direction::Ltr,
-        opencode_i18n::Direction::Rtl => Direction::Rtl,
-    }
-}

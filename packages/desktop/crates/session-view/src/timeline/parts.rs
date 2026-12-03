@@ -5,7 +5,7 @@ use crate::TimelineHost;
 use crate::focus::FocusExt as _;
 use crate::fold::Fold;
 use crate::palette::Pal;
-use crate::style::{BUBBLE, INSTANT};
+use crate::style::INSTANT;
 pub use crate::style::{BUBBLE_MAX, markdown_style, markdown_tinted, markdown_with_highlights, readable};
 
 /// Where a prompt's bubble sits in its run (see `user_bubble`), and where it lays out.
@@ -119,7 +119,7 @@ pub fn user_bubble<S: TimelineHost>(s: &S, p: &Pal, session: &str, id: &str, bod
     let fill = if pending { p.layer1 } else { p.layer2 };
     let mut bubble = col()
         .key("bubble")
-        .max_w(BUBBLE_MAX)
+        .max_w(crate::style::bubble_max())
         .shrink()
         .px(12.0)
         .py(8.0)
@@ -155,7 +155,7 @@ pub fn user_bubble<S: TimelineHost>(s: &S, p: &Pal, session: &str, id: &str, bod
     } else {
         Vec::new()
     };
-    let mut words = text(shown.clone()).key(format!("text-{id}")).font(BUBBLE).color(ink).wrap_anywhere().pills(badges).text_highlights(highlights);
+    let mut words = text(shown.clone()).key(format!("text-{id}")).font(crate::style::bubble_font(p.dark)).color(ink).wrap_anywhere().pills(badges).text_highlights(highlights);
     for r in paths.into_iter().chain(units) {
         words = words.isolate(r, rune::Direction::Ltr);
     }

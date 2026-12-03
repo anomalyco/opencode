@@ -99,7 +99,7 @@ fn line_insets(md: rune::TextStyle) -> (f32, f32) {
 /// Markdown's half-leading over and under its prose text at 14/22.4 (`line_insets(MD)`).
 /// 2 and 3.4 at 1x; 2.67 and 3.2 at 1.875x.
 pub(crate) fn prose_insets() -> (f32, f32) {
-    line_insets(crate::style::MD)
+    line_insets(crate::style::md_font(true))
 }
 
 fn atx_heading(line: &str) -> Option<rune::TextStyle> {
@@ -109,14 +109,14 @@ fn atx_heading(line: &str) -> Option<rune::TextStyle> {
     if !(1..=6).contains(&n) { return None; }
     let rest = &s[n..];
     if !rest.is_empty() && !rest.starts_with([' ', '\t']) { return None; }
-    Some(crate::style::MD_H[(n - 1).min(3)])
+    Some(crate::style::md_headings()[(n - 1).min(3)])
 }
 
 /// Top half-leading of `body`'s first line in points when it starts with text (rather than a
 /// fenced block), matching `text-box: trim-both text` (`timeline-next.css:425-428`).
 pub(crate) fn prose_top_inset(body: &str) -> f32 {
     let first = body.trim().lines().next().unwrap_or("");
-    if first.starts_with("```") || first.starts_with("~~~") { 0.0 } else { line_insets(atx_heading(first).unwrap_or(crate::style::MD)).0 }
+    if first.starts_with("```") || first.starts_with("~~~") { 0.0 } else { line_insets(atx_heading(first).unwrap_or_else(|| crate::style::md_font(true))).0 }
 }
 
 /// Bottom half-leading of `body`'s last line in points when it ends in text (rather than a
@@ -150,7 +150,7 @@ pub(crate) fn prose_bottom_trim(body: &str) -> f32 {
     if open_fence.is_some() {
         return 0.0;
     }
-    line_insets(atx_heading(last).unwrap_or(crate::style::MD)).1
+    line_insets(atx_heading(last).unwrap_or_else(|| crate::style::md_font(true))).1
 }
 
 /// Words. Every prose row trims its own bottom half-leading via `.mb(-prose_bottom_trim(body))`

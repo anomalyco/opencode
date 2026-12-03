@@ -322,6 +322,8 @@
   "rune.settings.developer.title": "Developer",
   "rune.settings.experimental.row.sidebarSections.description": "Select multiple side tabs with ⌘/⇧-click, run batch actions, and group them under minimal collapsible headers.",
   "rune.settings.experimental.row.sidebarSections.title": "Sidebar sections",
+  "rune.settings.experimental.row.readability.description": "Calmer contrast, narrower prose measure, and tuned typography for long reading sessions.",
+  "rune.settings.experimental.row.readability.title": "High-readability timeline",
   "rune.settings.experimental.row.smoothTimeline.description": "Ease pending and queued messages into place as they arrive.",
   "rune.settings.experimental.row.smoothTimeline.title": "Smooth timeline",
   "rune.settings.general.row.terminalMarks.description": "Starts {{shell}} with a script that marks each command, how it ended and the folder it ran in, so you can jump between them. Your profile isn't changed.",

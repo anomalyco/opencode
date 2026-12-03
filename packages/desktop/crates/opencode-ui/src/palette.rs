@@ -17,6 +17,8 @@ pub struct Pal {
     /// shows a highlight only as a faint wash, the app adds an edge in the text colour so it
     /// stands out at least 3:1.
     pub forced: bool,
+    /// High-readability timeline calibration active for this palette.
+    pub readable: bool,
     /// `themes::generation` when it was built: a plugin theme reloaded under the same index
     /// builds a new palette, and what memoizes on the theme keys on both.
     pub generation: u64,
@@ -313,7 +315,7 @@ pub fn token(dark: bool, name: &str) -> Option<Color> {
     })
 }
 
-fn build(theme: usize, dark: bool, raised: bool) -> Pal {
+fn build(theme: usize, dark: bool, raised: bool, readable: bool) -> Pal {
     let src = crate::themes::json(theme, THEME);
     let t = Theme::from_json(src.as_deref().unwrap_or(THEME), dark).unwrap_or_else(|e| panic!("{e}"));
     let c = |n: &str| t.color(n);
@@ -354,12 +356,13 @@ fn build(theme: usize, dark: bool, raised: bool) -> Pal {
         operator: c("syntax-operator"),
         regexp: t.try_color("syntax-regexp").unwrap_or(code_text_base),
     };
-    Pal {
+    let mut pal = Pal {
         dark,
         theme,
         // The contrast theme's highlights (edges where official has only a wash), also over any
         // theme when the system asks for more contrast.
         forced: raised || crate::themes::all().get(theme).is_some_and(|i| i.id == crate::themes::CONTRAST),
+        readable: false,
         generation: crate::themes::generation(),
         on_fill: Color::WHITE,
         dim: if themed { c("overlay-simple-overlay-scrim") } else { Color::BLACK.alpha(if dark { 0.5 } else { 0.25 }) },
@@ -508,7 +511,11 @@ fn build(theme: usize, dark: bool, raised: bool) -> Pal {
             focus: c("border-border-focus"),
             dot: c("grey-300"),
         },
+    };
+    if readable {
+        crate::readability::calibrate(&mut pal);
     }
+    pal
 }
 
 pub trait Elevate {
@@ -626,21 +633,22 @@ pub(crate) fn mix_lab(a: Color, b: Color, t: f32) -> Color {
 }
 /// The tokens for an appearance in this thread's theme (`themes::active`), built once each.
 pub fn pal(dark: bool) -> &'static Pal {
-    type PalKey = (usize, u64, bool, bool, bool);
-    static PALS: [[[OnceLock<Pal>; 2]; 2]; 2] = [const { [const { [const { OnceLock::new() }; 2] }; 2] }; 2];
+    type PalKey = (usize, u64, bool, bool, bool, bool);
+    static PALS: [[[[OnceLock<Pal>; 2]; 2]; 2]; 2] = [const { [const { [const { [const { OnceLock::new() }; 2] }; 2] }; 2] }; 2];
     static THEMED: Mutex<Vec<(PalKey, &'static Pal)>> = Mutex::new(Vec::new());
     let srgb = rune::theme::blends_srgb();
     let theme = crate::themes::active();
     let raised = crate::themes::raised_contrast();
+    let readable = crate::readability::active();
     if theme == 0 {
-        return PALS[dark as usize][srgb as usize][raised as usize].get_or_init(|| rune::theme::with_blend(srgb, || build(0, dark, raised)));
+        return PALS[dark as usize][srgb as usize][raised as usize][readable as usize].get_or_init(|| rune::theme::with_blend(srgb, || build(0, dark, raised, readable)));
     }
-    let key = (theme, crate::themes::generation(), dark, srgb, raised);
+    let key = (theme, crate::themes::generation(), dark, srgb, raised, readable);
     let mut themed = THEMED.lock().unwrap_or_else(|e| e.into_inner());
     if let Some((_, p)) = themed.iter().find(|(k, _)| *k == key) {
         return p;
     }
-    let p: &'static Pal = Box::leak(Box::new(rune::theme::with_blend(srgb, || build(theme, dark, raised))));
+    let p: &'static Pal = Box::leak(Box::new(rune::theme::with_blend(srgb, || build(theme, dark, raised, readable))));
     themed.push((key, p));
     p
 }
@@ -648,9 +656,9 @@ pub fn pal(dark: bool) -> &'static Pal {
 /// The one rune-kit Kit, for markdown, code, diffs and the odometer: OpenCode's kit, its
 /// colours taken from `p` in a chosen theme so it follows the theme (the default keeps it as is). Built once per theme, appearance and blend.
 pub fn kit(p: &Pal) -> &'static Kit {
-    type KitKey = (usize, u64, bool, bool);
+    type KitKey = (usize, u64, bool, bool, bool);
     static KITS: Mutex<Vec<(KitKey, &'static Kit)>> = Mutex::new(Vec::new());
-    let key = (p.theme, p.generation, p.dark, rune::theme::blends_srgb());
+    let key = (p.theme, p.generation, p.dark, rune::theme::blends_srgb(), p.readable);
     let mut kits = KITS.lock().unwrap_or_else(|e| e.into_inner());
     if let Some((_, k)) = kits.iter().find(|(k, _)| *k == key) {
         return k;
@@ -672,7 +680,7 @@ fn kit_from(p: &Pal) -> Kit {
     // The kit's controls ring in the app's `border-focus` (`assets/theme.json`), the same as
     // `crate::focus`, in the default theme too.
     k.c.border_focus = p.v2.border_focus;
-    if p.theme == 0 {
+    if p.theme == 0 && !p.readable {
         return k;
     }
     let c = &mut k.c;

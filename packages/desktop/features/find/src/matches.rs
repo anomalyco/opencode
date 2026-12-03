@@ -102,8 +102,9 @@ pub fn unfold_if_hidden(s: &mut dyn FindHost, sid: &str, row_key: &str, end_byte
     let end = shown.ceil_char_boundary(end_byte.min(shown.len()));
     let prefix = &shown[..end];
     let (_, measured_h) = session_view::fold::measure(prefix, wrap_w);
-    let hard_h = prefix.split('\n').count() as f32 * session_view::style::BUBBLE.line_px();
-    let clear = session_view::fold::SHOW as f32 * session_view::style::BUBBLE.line_px() - 40.0;
+    let bubble_lh = session_view::style::bubble_font(true).line_px();
+    let hard_h = prefix.split('\n').count() as f32 * bubble_lh;
+    let clear = session_view::fold::SHOW as f32 * bubble_lh - 40.0;
     if measured_h.max(hard_h) <= clear {
         return false;
     }

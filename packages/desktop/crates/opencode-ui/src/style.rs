@@ -29,6 +29,53 @@ pub const MD_H: [TextStyle; 4] = [
     TextStyle::new(14.0, 670.0).lh(21.0),
     TextStyle::new(14.0, 530.0).lh(21.0),
 ];
+
+/// Prose body font for the current readability mode.
+pub fn md_font(dark: bool) -> TextStyle {
+    if !crate::readability::active() {
+        return MD;
+    }
+    let weight = match (dark, crate::readability::dilated()) {
+        (true, true) => 410.0,
+        (true, false) => 430.0,
+        (false, _) => 440.0,
+    };
+    TextStyle::new(14.5, weight)
+        .lh(23.5)
+        .tracking(0.07)
+        .features("'cv05' 1")
+}
+
+/// Monotonic reply heading scale for the current readability mode.
+pub fn md_headings() -> [TextStyle; 4] {
+    if !crate::readability::active() {
+        return MD_H;
+    }
+    [
+        TextStyle::new(18.0, 630.0).lh(25.2).features("'cv05' 1"),
+        TextStyle::new(16.0, 610.0).lh(23.2).features("'cv05' 1"),
+        TextStyle::new(14.5, 600.0).lh(21.8).features("'cv05' 1"),
+        TextStyle::new(14.5, 550.0).lh(21.8).features("'cv05' 1"),
+    ]
+}
+
+/// User prompt bubble font for the current readability mode.
+pub fn bubble_font(dark: bool) -> TextStyle {
+    if !crate::readability::active() {
+        return BUBBLE;
+    }
+    let weight = match (dark, crate::readability::dilated()) {
+        (true, true) => 410.0,
+        (true, false) => 430.0,
+        (false, _) => 440.0,
+    };
+    TextStyle::new(14.5, weight).lh(22.5).tracking(0.05).features("'cv05' 1")
+}
+
+/// Maximum user prompt bubble width (520 pt in readability mode to keep ~70 CPL).
+pub fn bubble_max() -> f32 {
+    if crate::readability::active() { 520.0 } else { BUBBLE_MAX }
+}
 pub const CODE: TextStyle = TextStyle::new(13.0, 440.0).mono().lh(20.0);
 /// A tool's code (`--v2-font-family-code` at 440, tracking -0.04): a console's text, a shell's
 /// command, Execute's calls.
@@ -371,16 +418,17 @@ fn hit_bg(p: &Pal) -> Color {
 /// selection colour (`quote-highlight.css`).
 pub fn markdown_style(p: &Pal, color: Color, width: f32) -> MarkdownStyle {
     let k = crate::palette::kit(p);
-    let [h1, h2, h3, h4] = MD_H;
-    MarkdownStyle::from_kit(k)
+    let readable = p.readable;
+    let [h1, h2, h3, h4] = md_headings();
+    let mut md = MarkdownStyle::from_kit(k)
         .text(color)
         .muted(p.muted)
         .link(p.accent)
         .link_underline(Color::TRANSPARENT)
         .link_hover(p.accent_hover)
         .inline_code_bg(p.inline_code_bg)
-        .inline_code_font(1.0, 530.0)
-        .inline_code_pad(4.0)
+        .inline_code_font(if readable { 0.92 } else { 1.0 }, if readable { 400.0 } else { 530.0 })
+        .inline_code_pad(if readable { 3.5 } else { 4.0 })
         .code_block(p.code_bg, p.border)
         // Kit's default code margins are Desktop's: 12 over a block, 24 under it, so two blocks in a
         // row stand 24 apart (`markdown.css:486-488`, `pre { margin: 12px 0 24px }`).
@@ -392,11 +440,12 @@ pub fn markdown_style(p: &Pal, color: Color, width: f32) -> MarkdownStyle {
         // `border-inline-start: 0.5px solid border-base`, `padding-inline-start: 0.5rem`, `text-muted`.
         .quote(p.border, 0.5, 8.0, p.muted)
         .rule(Color::TRANSPARENT)
-        .body_font(MD)
+        .body_font(md_font(p.dark))
         .heading_font(1, h1)
         .heading_font(2, h2)
         .heading_font(3, h3)
-        .heading_font(4, h4)
+        .heading_font(4, h4);
+    let md = md
         .list(32.0, 8.0)
         .list_markers_outside(true)
         .list_nested_indent(16.0, 28.0)
@@ -418,7 +467,20 @@ pub fn markdown_style(p: &Pal, color: Color, width: f32) -> MarkdownStyle {
         // 8.5 pt); wider than that it scrolls sideways in the column (session-view's
         // `diagram::frame`), and it still opens full size to be read whole.
         .diagram_min_scale(DIAGRAM_MIN_SCALE)
-        .syntax_theme(p.syntax.syntax(rune_kit::syntax::SyntaxTheme::from_kit(k), p.diff_add, p.diff_del))
+        .syntax_theme(p.syntax.syntax(rune_kit::syntax::SyntaxTheme::from_kit(k), p.diff_add, p.diff_del));
+    if readable {
+        let table_w = match (p.dark, crate::readability::dilated()) {
+            (true, true) => 410.0,
+            (true, false) => 430.0,
+            (false, _) => 440.0,
+        };
+        md.strong_weight(600.0)
+            .prose_width(width.min(560.0))
+            .table_font(TextStyle::new(13.5, table_w).lh(20.5).tracking(0.03).features("'cv05' 1"))
+            .table_cell_padding(12.0, 9.0)
+    } else {
+        md
+    }
 }
 
 /// The least a diagram in a reply shrinks to fit the column: below it labels get too small to

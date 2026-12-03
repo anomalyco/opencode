@@ -26,6 +26,10 @@ fn toggle_smooth_timeline(s: &mut dyn SettingsHost) {
     change_settings(s, |x| x.smooth_timeline = Some(!x.smooth_timeline()));
 }
 
+fn toggle_readability(s: &mut dyn SettingsHost) {
+    change_settings(s, |x| x.readability = Some(!x.readability()));
+}
+
 fn toggle_new_code_mode_timeline(s: &mut dyn SettingsHost) {
     change_settings(s, |x| x.new_code_mode_timeline = Some(!x.new_code_mode_timeline()));
 }
@@ -133,6 +137,16 @@ pub fn view<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> El {
                 t!("rune.settings.experimental.row.smoothTimeline.title"),
                 t!("rune.settings.experimental.row.smoothTimeline.description"),
                 switch(p, "smooth-timeline-switch", st.smooth_timeline()).on_press(|s: &mut H| toggle_smooth_timeline(s)),
+            ),
+        ),
+        (
+            "settings-readability",
+            setting(
+                p,
+                "settings-readability",
+                t!("rune.settings.experimental.row.readability.title"),
+                t!("rune.settings.experimental.row.readability.description"),
+                switch(p, "readability-switch", st.readability()).on_press(|s: &mut H| toggle_readability(s)),
             ),
         ),
     ]);

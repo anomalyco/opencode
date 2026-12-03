@@ -12,7 +12,7 @@ use rune_theme_opencode::icons as ic;
 use crate::TimelineHost;
 use crate::focus::FocusExt;
 use crate::palette::Pal;
-use crate::style::{BUBBLE, BUBBLE_MAX, CONTENT_W, UI_MED};
+use crate::style::{CONTENT_W, UI_MED};
 
 /// iOS's `UserBubbleFold`, as Desktop: past 12 lines a prompt shows 8, so a fold always hides
 /// at least 5 lines and a prompt just past the limit never folds away a line or two.
@@ -69,13 +69,13 @@ pub fn text_width(viewport: f32, quotes: bool) -> f32 {
         return 342.0 - 24.0;
     }
     let row = (viewport - crate::style::sides()).clamp(0.0, crate::style::content_w());
-    (row * 0.82).min(BUBBLE_MAX) - 24.0
+    (row * 0.82).min(crate::style::bubble_max()) - 24.0
 }
 
 /// The size of prompt `text` wrapped at `width`, laid out as the bubble draws it: a long word
 /// with no spaces (a link) breaks inside itself.
 pub fn measure(text: &str, width: f32) -> (f32, f32) {
-    rune::text::measure_with(text, &[], BUBBLE, Some(width.max(1.0)), rune::text::RichLayoutOptions::new().wrap_anywhere())
+    rune::text::measure_with(text, &[], crate::style::bubble_font(true), Some(width.max(1.0)), rune::text::RichLayoutOptions::new().wrap_anywhere())
 }
 
 /// How many lines `text` lays out to at `width`: its hard line breaks at least, and its wrapped
@@ -87,7 +87,7 @@ pub fn lines(text: &str, width: f32) -> usize {
         return hard;
     }
     let (_, h) = measure(text, width);
-    hard.max((h / BUBBLE.line_px()).round() as usize)
+    hard.max((h / crate::style::bubble_font(true).line_px()).round() as usize)
 }
 
 /// A prompt's words, folded with the toggle under them when they run past [`OVER`] lines.
@@ -105,9 +105,9 @@ pub fn view<S: TimelineHost>(s: &S, p: &Pal, id: &str, shown: &str, words: El, f
     let closing = !open && crate::disclosure::is_shutting(s, &fold_key);
     let mut clip = col().key("fold").child(words);
     if closing {
-        clip = clip.max_h(SHOW as f32 * BUBBLE.line_px()).clip_soft(0.0);
+        clip = clip.max_h(SHOW as f32 * crate::style::bubble_font(true).line_px()).clip_soft(0.0);
     } else if !open {
-        clip = clip.max_h(SHOW as f32 * BUBBLE.line_px()).clip_fade(0.0, 0.0, 0.0, FADE);
+        clip = clip.max_h(SHOW as f32 * crate::style::bubble_font(true).line_px()).clip_fade(0.0, 0.0, 0.0, FADE);
     }
     vec![clip, toggle::<S>(p, id, open, fold.past)]
 }

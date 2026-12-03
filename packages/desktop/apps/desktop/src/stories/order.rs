@@ -124,4 +124,5 @@ pub(crate) const ORDER: &[&str] = &[
     "Home/Automation fold",
     "Shell/Automations",
     "Windows/Tab from another window",
+    "Prototypes/Readability",
 ];

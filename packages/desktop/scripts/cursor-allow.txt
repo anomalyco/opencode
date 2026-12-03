@@ -74,7 +74,7 @@ crates/session-view/src/timeline/parts.rs | link | 1 | a link in a user message:
 crates/session-view/src/tools/plain.rs | link | 1 | a URL in a tool's text: official's linked-text-link is a plain <a>, the arrow (packages/ui/src/styles/base.css:84): link_cursor(Cursor::Default) follows it
 crates/session-view/src/turn_errors.rs | link | 1 | Switch model, with the arrow (see its Default above)
 features/connect/src/welcome.rs | link | 1 | the usage link, with the arrow (see its Default above)
-features/settings/src/lib.rs | link | 1 | a.settings-link: packages/app/src/settings/settings.css:777 pointer
+features/settings/src/rows.rs | link | 1 | a.settings-link: packages/app/src/settings/settings.css:777 pointer
 features/settings/src/pages/about.rs | link | 3 | .settings-about-content a and .settings-about-link: packages/app/src/settings/settings.css:395 and :410 pointer
 features/settings/src/pages/about/notices.rs | link | 2 | a notice's name, with the arrow (see its Default above)
 features/settings/src/pages/appearance.rs | link | 1 | a.settings-link (the themes docs): packages/app/src/settings/settings.css:777 pointer
