@@ -531,7 +531,7 @@ describe("execute as a durable tool", () => {
     expect(calls.every((call: unknown) => call !== undefined)).toBe(true)
   })
 
-  test("a durable call that settles while its run suspends keeps its saved entry", async () => {
+  test("a durable call that settles as its run suspends gives its output files once", async () => {
     const store = CodeModeSnapshots.memory()
     const shell = shellWork()
     const tool = registration("sh", durableTool)
@@ -543,8 +543,64 @@ describe("execute as a durable tool", () => {
     const suspended = run(CodeModeTool.suspend(data.runID), store)
     shell.work.get(6)!.resolve(6)
     expect(await suspended).toBe(true)
+    // Whether the result made it into the saved run or the resume waits again, its file is kept once.
+    const result = await run(executeTool(tool, { durable: shell.durable }).phases.wait(data, context), store)
+    expect(result.output).toMatchObject({ output: "6", files: [{ name: "f6" }] })
+  })
+  test("a durable call that settles while its run suspends records its change and files only on resume", async () => {
+    const store = CodeModeSnapshots.memory()
+    const tool = registration("edit", durableTool)
+    let work = Promise.withResolvers<void>()
+    let waited = Promise.withResolvers<void>()
+    const durable: CodeModeTool.Durable = {
+      start: () => Effect.succeed({}),
+      // Not interruptible, so it can settle while the suspend stops the run.
+      wait: () =>
+        Effect.uninterruptible(
+          Effect.promise(() => {
+            waited.resolve()
+            return work.promise
+          }),
+        ).pipe(
+          Effect.as({
+            output: "Edited",
+            content: [
+              { type: "file" as const, uri: `data:text/plain;base64,${btoa("a")}`, mime: "text/plain", name: "a" },
+            ],
+            metadata: { files: [{ file: "a.txt", status: "modified", additions: 1, deletions: 0, patch: "+a" }] },
+          }),
+        ),
+      cancel: () => Effect.void,
+    }
+    const { phases } = executeTool(tool, { durable })
+    const data = startData(
+      await run(phases.start({ code: "await tools.edit({ value: 1 }); return 1" }, context), store),
+    )
+    await waited.promise
+    const suspended = run(CodeModeTool.suspend(data.runID), store)
+    // One tick in, the suspend has begun but not yet stopped the run: its wait settles and its result is dropped.
+    await Promise.resolve()
+    work.resolve()
+    expect(await suspended).toBe(true)
     const saved = Option.getOrThrow(await run(store.read(data.runID), store))
-    const state = saved.header.state as { durable: Record<string, unknown> }
-    expect(Object.values(state.durable)).toEqual([{ index: 0, input: { value: 6 } }])
+    const state = saved.header.state as {
+      diffs: { files: Array<unknown> }
+      files: Array<unknown>
+      durable: Record<string, unknown>
+    }
+    expect(state.diffs.files).toEqual([])
+    expect(state.files).toEqual([])
+    expect(Object.values(state.durable)).toEqual([{ index: 0, input: { value: 1 } }])
+
+    work = Promise.withResolvers<void>()
+    waited = Promise.withResolvers<void>()
+    const result = run(executeTool(tool, { durable }).phases.wait(data, context), store)
+    await waited.promise
+    work.resolve()
+    const settled = await result
+    expect(settled.metadata?.files).toEqual([
+      { file: "a.txt", status: "modified", additions: 1, deletions: 0, patch: "+a" },
+    ])
+    expect(settled.output.files).toEqual([expect.objectContaining({ name: "a" })])
   })
 })

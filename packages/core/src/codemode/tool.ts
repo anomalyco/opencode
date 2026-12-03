@@ -244,8 +244,6 @@ type LocalRun = {
   readonly relaunch?: (state: CodeMode.Snapshot) => Effect.Effect<LocalRun>
   /** Set while a suspend saves the run: the run continued here when the save failed, or undefined once saved. */
   saving?: Deferred.Deferred<LocalRun | undefined>
-  // Set while a suspend saves the run: a call that settles then runs again on resume and needs its durable entry.
-  readonly suspending?: { value: boolean }
 }
 
 const runs = new Map<string, LocalRun>()
@@ -297,18 +295,13 @@ export const suspend: (
   const store = yield* CodeModeSnapshots.Service
   const version = yield* fingerprint
   const saving = yield* Deferred.make<LocalRun | undefined>()
-  const suspending = run.suspending ?? { value: false }
   // Uninterruptible, so a waiter or cancel blocked on `saving` always learns how the save ended.
   const saved = yield* Effect.uninterruptible(
     Effect.gen(function* () {
       // Set before the run stops, so its waiter learns whether it was saved or continues here.
       run.saving = saving
-      suspending.value = true
-      const outcome = yield* program.suspend().pipe(Effect.onError(() => Effect.sync(() => (suspending.value = false))))
-      if (outcome.ok !== "suspended") {
-        suspending.value = false
-        return false
-      }
+      const outcome = yield* program.suspend()
+      if (outcome.ok !== "suspended") return false
       const written = yield* Effect.exit(
         store.write(
           runID,
@@ -368,7 +361,9 @@ export const create = (
       const calls: Array<ExecuteCall> = restored?.toolCalls.slice() ?? []
       const keys = new Map(Object.entries(restored?.rows ?? {}))
       const durableCalls = new Map(Object.entries(restored?.durable ?? {}))
-      const suspending = { value: false }
+      // Durable calls whose wait settled, until the program takes the result. A suspend drops it, and the resumed
+      // run waits again, so a result is recorded only then.
+      const settledCalls = new Map<string, { name: string; input: unknown; index: number; result: Result }>()
       const lock = Semaphore.makeUnsafe(1)
       // Each update replaces the last, so send at most one per 100 ms; a trailing one carries the latest rows.
       // A success drops a pending one when the scope closes, since the result carries the final rows.
@@ -463,31 +458,30 @@ export const create = (
                       Effect.gen(function* () {
                         const started = durableCalls.get(key)
                         const index = started?.index ?? (yield* Ref.getAndUpdate(callIndex, (index) => index + 1))
-                        const waited = yield* CodeModeDiffs.around(
-                          diffs,
-                          name,
-                          started?.input,
-                          durable.wait(name, tool, data, durableContext).pipe(
-                            Effect.provideService(Parent, context.id),
-                            Effect.mapError(
-                              (error) => new ToolFailure({ message: toSessionError(error).message, error }),
-                            ),
-                          ),
-                        ).pipe(
-                          // A suspend interrupts the wait, and the saved run still needs the call's entry.
-                          Effect.onExit((exit) =>
-                            Exit.hasInterrupts(exit) || suspending.value
-                              ? Effect.void
-                              : Effect.sync(() => durableCalls.delete(key)),
+                        const waited = yield* durable.wait(name, tool, data, durableContext).pipe(
+                          Effect.provideService(Parent, context.id),
+                          Effect.mapError(
+                            (error) => new ToolFailure({ message: toSessionError(error).message, error }),
                           ),
                         )
-                        yield* collect(index, waited)
+                        settledCalls.set(key, { name, input: started?.input, index, result: waited })
                         return resultValue(waited)
                       }),
                     cancel: (name, tool, data) =>
                       durable.cancel(name, tool, data, durableContext).pipe(Effect.provideService(Parent, context.id)),
                   },
-            hooks: progressHooks(record, keys),
+            hooks: durableHooks(progressHooks(record, keys), (call, result) =>
+              Effect.gen(function* () {
+                const settled = settledCalls.get(call.key)
+                settledCalls.delete(call.key)
+                // A suspend interrupts the wait, and the saved run still needs the call's entry.
+                if (result.status !== "interrupted") durableCalls.delete(call.key)
+                if (settled === undefined || result.status !== "success") return
+                // The name the program called, so a namespaced tool that happens to be named edit or write records nothing.
+                yield* CodeModeDiffs.around(diffs, settled.name, settled.input, Effect.succeed(settled.result))
+                yield* collect(settled.index, settled.result)
+              }),
+            ),
           }),
           // A failed or interrupted call keeps its last progress, so send pending rows before it settles.
           Effect.onError(() =>
@@ -540,7 +534,6 @@ export const create = (
         program: run,
         fiber: yield* Effect.forkDetach(settled),
         state,
-        suspending,
         relaunch: (snapshot) =>
           launch(runID, context, runtime(inventory).resume(snapshot, { extensions: runExtensions(mode) }), state()),
       }
@@ -674,6 +667,18 @@ export function jsonClone(value: unknown): Schema.Json {
     return JSON.parse(JSON.stringify(value ?? null)) ?? null
   } catch {
     return null
+  }
+}
+
+// Runs `settle` when a call really ends: psychoscript skips `tool.after` for a call a suspend detached.
+function durableHooks(
+  hooks: CodeMode.Hooks,
+  settle: (call: { readonly key: string }, result: CodeMode.CallResult) => Effect.Effect<void>,
+): CodeMode.Hooks {
+  const after = hooks["tool.after"]
+  return {
+    ...hooks,
+    "tool.after": (call, result) => Effect.andThen(settle(call, result), after?.(call, result) ?? Effect.void),
   }
 }
 
