@@ -19,6 +19,7 @@ import { AbsolutePath } from "@opencode/core/schema"
 import { Session } from "@opencode/core/session"
 import { SessionEvent } from "@opencode/core/session/event"
 import { SessionExecution } from "@opencode/core/session/execution"
+import { SessionMessage } from "@opencode/core/session/message"
 import { SessionMove } from "@opencode/core/session/move"
 import { SessionProjector } from "@opencode/core/session/projector"
 import { SessionRunner } from "@opencode/core/session/runner/index"
@@ -265,7 +266,7 @@ describe("Session.move", () => {
 
   for (const broken of [false, true]) {
     itWithInstance.live(
-      `uses the ${broken ? "broken" : "healthy discovery-disabled"} selected instance rather than the default Location`,
+      `moves an idle session directly with a ${broken ? "broken" : "healthy"} discovery-disabled selected instance`,
       () =>
         Effect.gen(function* () {
           const tmp = yield* tmpdirScoped()
@@ -331,11 +332,8 @@ describe("Session.move", () => {
 
           yield* session.move({ sessionID: created.id, directory: destination, delivery: "queue" })
 
-          expect((yield* session.get(created.id)).location.directory).toBe(broken ? destination : source.directory)
-          const inbox = yield* session.inbox(created.id)
-          expect(inbox[0]).toEqual(pending)
-          if (broken) expect(inbox).toEqual([pending])
-          if (!broken) expect(inbox.slice(1)).toMatchObject([{ type: "move", delivery: "queue" }])
+          expect((yield* session.get(created.id)).location.directory).toBe(destination)
+          expect(yield* session.inbox(created.id)).toEqual([pending])
         }),
       { timeout: 15_000 },
     )
@@ -474,40 +472,47 @@ describe("Session.move", () => {
       Effect.flatMap((tmp) =>
         Effect.gen(function* () {
           const session = yield* Session.Service
+          const bus = yield* Bus.Service
           const destination = AbsolutePath.make(tmp.path)
-          const source = path.join(tmp.path, "source")
+          const source = AbsolutePath.make(path.join(tmp.path, "source"))
           yield* Effect.promise(() => mkdir(source))
-          const created = yield* session.create({
-            location: Location.Ref.make({ directory: AbsolutePath.make(source) }),
-          })
-
-          yield* session.move({ sessionID: created.id, directory: destination })
-          expect((yield* session.get(created.id)).location.directory).toBe(AbsolutePath.make(source))
-          expect(yield* session.inbox(created.id)).toHaveLength(1)
+          const created = yield* session.create({ location: Location.Ref.make({ directory: source }) })
           const pending = yield* session.synthetic({
             sessionID: created.id,
             text: "Keep queued",
             delivery: "queue",
             resume: false,
           })
-          yield* session.move({ sessionID: created.id, directory: destination, delivery: "queue" })
-          expect(yield* session.inbox(created.id)).toHaveLength(3)
-
+          yield* bus.publish(SessionEvent.InboxEnqueued, {
+            inboxID: SessionMessage.ID.create(),
+            sessionID: created.id,
+            item: {
+              type: "move",
+              payload: {
+                location: Location.Ref.make({ directory: destination }),
+                projectID: Project.ID.global,
+              },
+              delivery: "steer",
+            },
+          })
           yield* Effect.promise(() => rm(source, { recursive: true }))
+
           yield* session.move({ sessionID: created.id, directory: destination })
 
           expect((yield* session.get(created.id)).location.directory).toBe(destination)
           expect(yield* session.inbox(created.id)).toEqual([pending])
 
+          // A second idle move is applied directly instead of parking another move row.
           yield* session.move({ sessionID: created.id, directory: destination })
-          expect(yield* session.inbox(created.id)).toHaveLength(2)
+          expect(yield* session.inbox(created.id)).toEqual([pending])
 
           yield* Effect.promise(() => mkdir(path.join(tmp.path, "other")))
           const steered = yield* session.create({
             location: Location.Ref.make({ directory: AbsolutePath.make(path.join(tmp.path, "other")) }),
           })
           yield* session.move({ sessionID: steered.id, directory: destination, delivery: "queue" })
-          expect(yield* session.inbox(steered.id)).toMatchObject([{ type: "move", delivery: "queue" }])
+          expect((yield* session.get(steered.id)).location.directory).toBe(destination)
+          expect(yield* session.inbox(steered.id)).toEqual([])
         }),
       ),
     ),
@@ -538,11 +543,8 @@ describe("Session.move", () => {
             yield* session.move({ sessionID: parent.id, directory: destination })
 
             for (const id of [parent.id, child.id, grandchild.id]) {
-              if (removed) expect((yield* session.get(id)).location.directory).toBe(destination)
-              else
-                expect(yield* session.inbox(id)).toMatchObject([
-                  { type: "move", payload: { location: { directory: destination } } },
-                ])
+              expect((yield* session.get(id)).location.directory).toBe(destination)
+              expect(yield* session.inbox(id)).toEqual([])
             }
             expect((yield* session.get(elsewhere.id)).location.directory).toBe(other)
             expect(yield* session.inbox(elsewhere.id)).toEqual([])

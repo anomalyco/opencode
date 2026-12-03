@@ -122,18 +122,21 @@ const layer = Layer.effect(
         const destination = yield* resolveDestination(session, input)
         // Probe outside the inbox lock so cancellation remains available during initialization.
         const unavailable = yield* sourceUnavailable(session)
+        // An idle Session applies the move directly; only an active execution needs the inbox handoff.
+        const active = yield* execution.isActive(input.sessionID)
         const item = SessionInbox.Item.make({
           type: "move",
           payload: destination,
           delivery: input.delivery ?? "steer",
         })
-        yield* admission.serialized(
+        const admitted = yield* admission.serialized(
           input.sessionID,
           Effect.gen(function* () {
             const latest = yield* get(input.sessionID)
-            // Only recover the placement we probed; active runners retain their step-boundary handoff.
+            // Recover directly when the source cannot run or the Session is idle; active runners retain
+            // their step-boundary handoff. Recheck activity because one can start while the source is probed.
             if (
-              unavailable &&
+              (unavailable || !active) &&
               latest.location.directory === session.location.directory &&
               latest.location.workspaceID === session.location.workspaceID &&
               !(yield* execution.isActive(input.sessionID))
@@ -143,8 +146,9 @@ const layer = Layer.effect(
               )
               const moved = [SessionEvent.Moved, { sessionID: input.sessionID, ...destination }] as const
               const first = cancellations[0]
-              if (!first) return yield* bus.publish(...moved).pipe(Effect.asVoid)
-              return yield* bus.publishAll([first, ...cancellations.slice(1), moved])
+              if (!first) yield* bus.publish(...moved).pipe(Effect.asVoid)
+              else yield* bus.publishAll([first, ...cancellations.slice(1), moved])
+              return false
             }
             yield* admission
               .admit({
@@ -153,9 +157,10 @@ const layer = Layer.effect(
                 item,
               })
               .pipe(Effect.orDie)
+            return true
           }),
         )
-        yield* execution.wake(input.sessionID)
+        if (admitted) yield* execution.wake(input.sessionID)
         const children = yield* store.list({ directory: session.location.directory, parentID: session.id })
         yield* Effect.forEach(
           children.filter((child) => child.location.workspaceID === session.location.workspaceID),
