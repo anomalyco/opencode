@@ -1094,8 +1094,6 @@ export const dict = {
   "navigation.setting.groupBy.status": "Status",
   "navigation.setting.groupBy.project": "Project",
   "navigation.setting.groupBy.server": "Server",
-  "navigation.setting.groupBy.manual": "Manual",
-  "navigation.setting.groupBy.manualHint": "Use “Add to group” on a session to make one.",
   "navigation.setting.rowDetails.title": "Row details",
   "navigation.setting.rowDetails.description": "Choose how much detail each session shows",
   "navigation.setting.rowDetails.compact": "Compact",

@@ -205,7 +205,8 @@ const navigationSchema = Persistence.struct({
   seeded: Persistence.optional(Schema.Boolean),
   mode: Persistence.optional(Schema.Literals(NAVIGATION_MODES)),
   tabPosition: Persistence.optional(Schema.Literals(TAB_POSITIONS)),
-  groupBy: Persistence.optional(Schema.Literals(GROUP_BYS)),
+  // "manual" was a Group by choice before groups always showed first; it reads as Don't group.
+  groupBy: Persistence.optional(Schema.Literals([...GROUP_BYS, "manual"])),
   rowDetails: Persistence.optional(Schema.Literals(ROW_DETAILS)),
   rowLayout: Persistence.optional(
     Persistence.struct({
@@ -412,7 +413,7 @@ export function resolveNavigation(stored: Settings["navigation"]): NavigationSet
     seeded: stored?.seeded ?? DEFAULT_NAVIGATION.seeded,
     mode: stored?.mode ?? DEFAULT_NAVIGATION.mode,
     tabPosition: stored?.tabPosition ?? DEFAULT_NAVIGATION.tabPosition,
-    groupBy: stored?.groupBy ?? DEFAULT_NAVIGATION.groupBy,
+    groupBy: stored?.groupBy === "manual" ? "none" : (stored?.groupBy ?? DEFAULT_NAVIGATION.groupBy),
     rowDetails: stored?.rowDetails ?? DEFAULT_NAVIGATION.rowDetails,
     rowLayout: stored?.rowLayout && normalizeLayout(stored.rowLayout),
     show: stored?.show ?? DEFAULT_NAVIGATION.show,

@@ -9,8 +9,8 @@ export const TAB_POSITIONS = ["top", "side"] as const
 
 export type TabPosition = (typeof TAB_POSITIONS)[number]
 
-/** Sessions list grouping. Tabs always group by hand (Manual) whatever this says. */
-export const GROUP_BYS = ["none", "status", "project", "server", "manual"] as const
+/** Sessions list grouping. Groups you make always show first, whatever this says; tabs only use those. */
+export const GROUP_BYS = ["none", "status", "project", "server"] as const
 
 export type GroupBy = (typeof GROUP_BYS)[number]
 
@@ -109,7 +109,7 @@ export const DEFAULT_NAVIGATION: NavigationSettings = {
   tabPosition: "side",
   groupBy: "none",
   rowDetails: "compact",
-  show: "10",
+  show: "week",
   rowActions: ["archive"],
   subagents: false,
   archived: false,
@@ -191,7 +191,7 @@ export type NavigationGroups = {
   groups: NavigationGroup[]
   /** Session key → group id. Membership lives on the session, so closing a tab keeps it. */
   membership: Record<NavigationKey, string>
-  /** Manual order across every session (Group by Manual and tab order inside groups). Missing keys go first. */
+  /** Manual order across every session (tab order inside groups). Missing keys go first. */
   order: NavigationKey[]
 }
 

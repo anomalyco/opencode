@@ -144,11 +144,12 @@ describe("navigationView", () => {
     all.forEach((item) => expect(item.more).toBe(0))
   })
 
-  test("Show defaults to 10, in the list and in each group", () => {
-    const app = section(view({}, { groupBy: "project" }).sections, `project:${key("app")}`)
+  test("Show defaults to the last 7 days", () => {
+    const result = view({}, { groupBy: "none" })
 
-    expect(DEFAULT_NAVIGATION.show).toBe("10")
-    expect(app?.rows).toHaveLength(10)
+    expect(DEFAULT_NAVIGATION.show).toBe("week")
+    expect(result.order).toHaveLength(28)
+    expect(result.order).not.toContain(key("loose"))
   })
 
   test("Show last 7 days limits each group by age", () => {
@@ -244,7 +245,7 @@ describe("navigationView", () => {
     expect(section(result.sections, "working")?.heading).toEqual({ type: "running" })
   })
 
-  test("Group by Manual shows empty groups and keeps the manual order", () => {
+  test("groups come first whatever Group by is, empty ones too, newest activity first inside", () => {
     const groups = {
       groups: [
         { id: "release", name: "Release", color: "blue" as const },
@@ -254,11 +255,11 @@ describe("navigationView", () => {
       order: [key("app-3"), key("app-1")],
     }
 
-    const result = view({ groups }, { groupBy: "manual", show: "all" })
+    const result = view({ groups }, { groupBy: "none", show: "all" })
 
     expect(result.sections.map((item) => item.id).slice(0, 3)).toEqual(["group:release", "group:empty", "main"])
-    // Sessions missing from the order go first, then yours.
-    expect(keys(section(result.sections, "group:release"))).toEqual([key("app-2"), key("app-3"), key("app-1")])
+    expect(keys(section(result.sections, "group:release"))).toEqual([key("app-1"), key("app-2"), key("app-3")])
+    expect(view({ groups }, { groupBy: "project", show: "all" }).sections[0]?.id).toBe("group:release")
     expect(section(result.sections, "group:empty")?.rows).toEqual([])
     expect(section(result.sections, "group:release")?.rows[0]).toMatchObject({ group: { id: "release" } })
     expect(keys(section(result.sections, "main"))).not.toContain(key("app-3"))
@@ -386,7 +387,10 @@ describe("navigationView", () => {
     expect(none.filteredOut).toBe(true)
     expect(none.empty).toBe(false)
 
-    const loose = view({ view: { filters: { ...EMPTY_FILTERS, project: ["none"] }, collapsed: {}, expanded: {} } })
+    const loose = view(
+      { view: { filters: { ...EMPTY_FILTERS, project: ["none"] }, collapsed: {}, expanded: {} } },
+      { show: "all" },
+    )
 
     expect(loose.order).toEqual([key("loose")])
   })

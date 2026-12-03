@@ -5,7 +5,6 @@ import {
   type ListView,
   type NavDraft,
   type NavigationFilters,
-  type NavigationGroup,
   type NavigationKey,
   type NavigationSettings,
   type NavSession,
@@ -21,7 +20,7 @@ import {
 
 /**
  * Where every session appears: drafts first, then Pinned, the grouped list, the Running shelf and Archived. Always last
- * activity first, except inside Group by Manual, which keeps your order. With Subagents off, children never show and
+ * activity first. Groups you made come first, each with its sessions, then Group by sorts the rest. With Subagents off, children never show and
  * their root carries their requests; with it on, they nest under it. Show limits the ungrouped list, or each headed
  * group when grouped; rows that need you, the selected row and the parents they nest under always show.
  */
@@ -79,7 +78,7 @@ export function navigationView(input: ViewInput, settings: NavigationSettings): 
 
   const children = Map.groupBy(shown.filter(attached), (session) => parentOf(session))
 
-  const compare = comparator(input, settings)
+  const compare = recent
 
   const open = new Set(input.open)
 
@@ -133,13 +132,33 @@ export function navigationView(input: ViewInput, settings: NavigationSettings): 
         : [],
     )
 
-  const grouped = groupedSpecs(
-    placed.filter((session) => !shelf.has(session.key)),
-    input,
-    settings,
-    request,
-    entries,
-  )
+  const unshelved = placed.filter((session) => !shelf.has(session.key))
+
+  const groupIDs = new Set(input.groups.groups.map((group) => group.id))
+
+  const groupOf = (session: NavSession) => {
+    const id = input.groups.membership[session.key]
+
+    return id !== undefined && groupIDs.has(id) ? id : undefined
+  }
+
+  const grouped = [
+    ...input.groups.groups.map((group) =>
+      spec(
+        `group:${group.id}`,
+        "group",
+        { type: "group", group },
+        entries(unshelved.filter((session) => groupOf(session) === group.id)),
+      ),
+    ),
+    ...groupedSpecs(
+      unshelved.filter((session) => groupOf(session) === undefined),
+      input,
+      settings,
+      request,
+      entries,
+    ),
+  ]
 
   const specs: Spec[] = [
     spec("drafts", "drafts", undefined, drafts),
@@ -328,27 +347,6 @@ function groupedSpecs(
     )
   }
 
-  if (settings.groupBy === "manual") {
-    const ids = new Set(input.groups.groups.map((group) => group.id))
-
-    return [
-      ...input.groups.groups.map((group: NavigationGroup) =>
-        spec(
-          `group:${group.id}`,
-          "group",
-          { type: "group", group },
-          entries(sessions.filter((session) => input.groups.membership[session.key] === group.id)),
-        ),
-      ),
-      spec(
-        "main",
-        "main",
-        undefined,
-        entries(sessions.filter((session) => !ids.has(input.groups.membership[session.key] ?? ""))),
-      ),
-    ]
-  }
-
   const bucketOf = bucketer(input, settings.groupBy)
 
   const tagged = sessions.map((session) => ({ session, bucket: bucketOf(session) }))
@@ -402,15 +400,6 @@ function bucketer(input: ViewInput, groupBy: "project" | "server"): (session: Na
       name,
     }
   }
-}
-
-/** Last activity first, always. Group by Manual keeps your order instead: sessions not yet ordered first, then yours. */
-function comparator(input: ViewInput, settings: NavigationSettings): Order {
-  if (settings.groupBy !== "manual") return recent
-
-  const manual = new Map(input.groups.order.map((key, index) => [key, index]))
-
-  return (a, b) => (manual.get(a.key) ?? -1) - (manual.get(b.key) ?? -1) || recent(a, b)
 }
 
 function projectFilterKey(server: string, projectID: string | undefined) {

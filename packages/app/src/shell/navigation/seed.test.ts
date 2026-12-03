@@ -7,7 +7,7 @@ const current: NavigationSettings = {
   ...DEFAULT_NAVIGATION,
   mode: "sessions",
   tabPosition: "side",
-  groupBy: "manual",
+  groupBy: "server",
   rowDetails: "custom",
   rowLayout: {
     line1: ["title"],

@@ -17,10 +17,11 @@ const dated = [
   { ...c, created: Date.UTC(2026, 0, 1) },
 ]
 
+// The fixtures' sessions are older than the default Last 7 days, so these show every session.
 const sessionsMode = (navigation: { rowActions?: string[]; archived?: boolean; rowDetails?: string } = {}) => ({
   settings: {
     appearance: { tabLayout: "vertical" },
-    navigation: { enabled: true, seeded: true, mode: "sessions", ...navigation },
+    navigation: { enabled: true, seeded: true, mode: "sessions", show: "all", ...navigation },
   },
 })
 
@@ -46,7 +47,11 @@ async function setNewNavigation(page: Page, on: boolean) {
 test("enabling New navigation seeds the sessions list from Customize, and disabling restores it", async ({ page }) => {
   await mockWorkspace(page, {
     name: "NavCustomize",
-    sessions: [a, b],
+    // Recent, so the seeded Last 7 days shows them.
+    sessions: [
+      { ...a, created: Date.now() - 60_000 },
+      { ...b, created: Date.now() - 120_000 },
+    ],
     seed: { settings: { appearance: { tabLayout: "vertical" }, general: { sidebarOrganize: "customize" } } },
   })
   await page.goto(sessionHref(a.id))

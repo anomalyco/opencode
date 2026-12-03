@@ -312,6 +312,10 @@ describe("New navigation settings", () => {
     })
   })
 
+  test("reads the retired Group by Manual as Don't group", () => {
+    expect(resolveNavigation({ groupBy: "manual" }).groupBy).toBe("none")
+  })
+
   test("keeps row actions in their fixed order", () => {
     expect(resolveNavigation({ rowActions: ["hideUntilReply", "markRead", "pin", "archive"] }).rowActions).toEqual([
       "archive",
