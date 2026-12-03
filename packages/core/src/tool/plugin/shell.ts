@@ -538,8 +538,8 @@ export const Plugin = {
                   ...(background ? { background: true } : {}),
                 },
                 waited: timeoutBackgrounds,
-                // The call waits for the result, possibly in a later server after a restart.
-                retain: true,
+                // With full_codemode the call waits for the result, possibly in a later server after a restart.
+                ...(flags.current().full_codemode.enabled ? { retain: true } : {}),
                 toolCall: {
                   sessionID: context.sessionID,
                   assistantMessageID: context.messageID,

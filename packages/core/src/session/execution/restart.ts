@@ -12,6 +12,7 @@ import { Database } from "../../database/database.js"
 import { Environments } from "../../environments.js"
 import { Environment } from "../../environment/index.js"
 import { FileAccess } from "../../file-access.js"
+import { Flag } from "../../flag.js"
 import { Instance } from "../../instance/service.js"
 import { Job } from "../../job.js"
 import { Permission } from "../../permission.js"
@@ -527,6 +528,8 @@ export const layer = (options?: Options) =>
         )
         if (calls.length === 0) return
         yield* Effect.gen(function* () {
+          // Tools are durable only with full_codemode; without it a saved call is not taken over.
+          if (!(yield* Flag.enabled("full_codemode"))) return
           const tools = yield* Tool.Service
           yield* Effect.forEach(
             calls,
