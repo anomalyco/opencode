@@ -1,4 +1,5 @@
 import { Effect, Option, Schema, SchemaGetter, Stream } from "effect"
+import { Api } from "../api.js"
 import { Route } from "../route/client.js"
 import { Auth } from "../route/auth.js"
 import { Endpoint } from "../route/endpoint.js"
@@ -908,5 +909,8 @@ export const route = Route.make({
   auth: Auth.none,
   transport,
 })
+
+/** The Google Interactions API, which any host binds with its own base URL and auth. */
+export const api = Api.http({ name: "interactions", kind: "language", protocol, path: "/interactions", transport })
 
 export * as GoogleInteractions from "./google-interactions.js"

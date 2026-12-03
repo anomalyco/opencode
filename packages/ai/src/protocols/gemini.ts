@@ -1,8 +1,9 @@
 import { Effect, Option, Schema, Stream } from "effect"
 import { Tool } from "@opencode/schema/tool"
+import { Api } from "../api.js"
 import { Route } from "../route/client.js"
 import { Auth } from "../route/auth.js"
-import { Endpoint } from "../route/endpoint.js"
+import { Endpoint, type EndpointInput } from "../route/endpoint.js"
 import { Protocol } from "../route/protocol.js"
 import {
   HttpTransport,
@@ -889,17 +890,20 @@ export const protocol = Protocol.make({
   },
 })
 
+// Gemini's path embeds the model id and pins SSE framing at the URL level.
+const path = ({ request }: EndpointInput<GeminiBody>) => `/models/${request.model.id}:streamGenerateContent?alt=sse`
+
 export const route = Route.make({
   id: ADAPTER,
   provider: "google",
   providerMetadataKey: "google",
   protocol,
-  // Gemini's path embeds the model id and pins SSE framing at the URL level.
-  endpoint: Endpoint.path(({ request }) => `/models/${request.model.id}:streamGenerateContent?alt=sse`, {
-    baseURL: DEFAULT_BASE_URL,
-  }),
+  endpoint: Endpoint.path(path, { baseURL: DEFAULT_BASE_URL }),
   auth: Auth.none,
   transport,
 })
+
+/** The Gemini API, which any host binds with its own base URL and auth. */
+export const api = Api.http({ name: "gemini", kind: "language", protocol, path, transport })
 
 export * as Gemini from "./gemini.js"
