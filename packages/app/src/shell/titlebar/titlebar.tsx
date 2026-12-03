@@ -414,8 +414,13 @@ export function Titlebar(props: { verticalTabs?: { mount?: HTMLElement } }) {
               />
             )
 
-            const homeLabel = () =>
-              language.t(settings.appearance.navigationPrototype() ? "sidebar.sessions" : "home.title")
+            const homeLabel = () => {
+              if (settings.appearance.navigationPrototype()) return language.t("sidebar.sessions")
+
+              if (settings.appearance.homeSearch()) return language.t("navigation.allSessions")
+
+              return language.t("home.title")
+            }
 
             const toggleAutomations = () =>
               tabs.toggleAutomations({ automations: layout.route().type === "automations", current: currentTab() })
@@ -576,8 +581,8 @@ export function Titlebar(props: { verticalTabs?: { mount?: HTMLElement } }) {
                 category: language.t("command.category.session"),
                 keybind: "mod+shift+f",
                 onSelect: async () => {
-                  // The navigation prototype searches on Home, whose search field takes focus when it opens.
-                  if (settings.appearance.navigationPrototype()) {
+                  // Without a search dialog, search is on Home, whose search field takes focus when it opens.
+                  if (settings.appearance.homeSearch()) {
                     if (layout.route().type !== "home") return void toggleHome()
 
                     return void command.trigger("session.search")
@@ -1116,7 +1121,6 @@ export function Titlebar(props: { verticalTabs?: { mount?: HTMLElement } }) {
                                               navigation={navigation()}
                                               groups={navigationGroups}
                                               onNewSession={openNewTab}
-                                              onSearch={() => command.trigger("sessions.search")}
                                               actions={
                                                 <>
                                                   {homeButton(true)}

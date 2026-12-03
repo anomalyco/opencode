@@ -97,8 +97,7 @@ export function NavigationSessions(props: {
   navigation: NavigationWindow
   groups: NavigationGroupsStore
   onNewSession: () => void
-  onSearch: () => void
-  /** The shell's own sidebar buttons, shown after Search. */
+  /** The shell's own sidebar buttons, shown after New session. */
   actions?: JSX.Element
 }) {
   const settings = useSettings()
@@ -241,7 +240,6 @@ export function NavigationSessions(props: {
         setState("expanded", id, (state.expanded[id] ?? 0) + moreStep(settings.navigation.get().show))
       }}
       onNewSession={props.onNewSession}
-      onSearch={props.onSearch}
       onClearFilters={() => setLocal("filters", EMPTY_FILTERS)}
       onPin={pin}
       rowActions={(row) => (

@@ -658,6 +658,10 @@ export const { use: useSettings, provider: SettingsProvider } = createSimpleCont
         },
         /** The navigation prototype (Experimental → Consolidated): pinned sessions and groups, and Tabs or List. */
         navigationPrototype: createMemo(() => sidebarOrganize() === "consolidated"),
+        /** Search lives on Home and the sidebar has no Search button: the prototype, and New navigation's Sessions. */
+        homeSearch: createMemo(
+          () => sidebarOrganize() === "consolidated" || (newNavigation() && navigation().mode === "sessions"),
+        ),
         navigation: createMemo(() =>
           sidebarOrganize() === "consolidated" && store.appearance?.navigation === "list" ? "list" : "tabs",
         ),

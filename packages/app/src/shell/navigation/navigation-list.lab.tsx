@@ -371,7 +371,6 @@ function Surface(props: Args) {
           onToggleSection={(id) => setState("collapsed", id, (value) => !value)}
           onShowMore={(id) => setState("expanded", id, true)}
           onNewSession={() => log("New session")}
-          onSearch={() => log("Search sessions")}
           onClearFilters={() => log("Clear filters")}
           onPin={(key, pinned) => log(`${pinned ? "Pin" : "Unpin"} ${key.split("\0")[1]}`)}
           onAssignGroup={(key, group) => log(`Group ${key.split("\0")[1]} → ${group ?? "none"}`)}

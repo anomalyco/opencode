@@ -65,11 +65,10 @@ export type NavigationListProps = NavigationRowActions & {
   onToggleSection: (id: string) => void
   onShowMore: (id: string) => void
   onNewSession: () => void
-  onSearch: () => void
   onClearFilters: () => void
-  /** The Customize button, at the end of the Search row. */
+  /** The Customize button, at the end of the New session row. */
   customize?: JSX.Element
-  /** The shell's own sidebar buttons (Home, Automations, Settings), after Search. */
+  /** The shell's own sidebar buttons (All sessions, Automations, Settings), after New session. */
   actions?: JSX.Element
   /** Under the actions, such as an inline search field. */
   search?: JSX.Element
@@ -85,7 +84,7 @@ export type NavigationGroupActions = {
 const NEEDS_YOU = new Set(["approval", "question", "unread", "failed"])
 
 /**
- * The New navigation Sessions list: New session and Search (with Customize at its end) and no heading, then drafts,
+ * The New navigation Sessions list: New session (with Customize at its end) and no heading, then drafts,
  * Pinned, the grouped list and Archived in one scroller; the Running shelf stays pinned to the bottom edge, like the
  * Inbox Working shelf. Renders a `ListView` only; every change goes back through the props.
  */
@@ -293,20 +292,13 @@ export function NavigationList(props: NavigationListProps) {
       onFocusIn={onFocusIn}
     >
       <div class="flex w-full shrink-0 flex-col gap-[3px]">
-        <ListAction
-          action="navigation-new-session"
-          icon="edit"
-          label={language.t("command.session.new")}
-          keybind={command.keybindParts("tab.new")}
-          onClick={props.onNewSession}
-        />
-        <div data-slot="navigation-search-row" class="relative flex w-full">
+        <div data-slot="navigation-new-session-row" class="relative flex w-full">
           <ListAction
-            action="navigation-search"
-            icon="magnifying-glass"
-            label={language.t("command.session.search")}
-            keybind={command.keybindParts("sessions.search")}
-            onClick={props.onSearch}
+            action="navigation-new-session"
+            icon="edit"
+            label={language.t("command.session.new")}
+            keybind={command.keybindParts("tab.new")}
+            onClick={props.onNewSession}
           />
           <Show when={props.customize}>
             <div class="absolute inset-y-0 end-0 flex items-center pe-0.5">{props.customize}</div>

@@ -306,3 +306,20 @@ test("Show limits each project group, and All lifts the limit", async ({ page })
   await settings.getByRole("button", { name: "Back to app", exact: true }).click()
   await expect(rows).toHaveCount(7)
 })
+
+test("Sessions search lives on All sessions, which opens Home with its search field focused", async ({ page }) => {
+  await mockWorkspace(page, { name: "NavHomeSearch", sessions: dated, seed: sessionsMode() })
+  await page.goto(sessionHref(a.id))
+  await expectSessionTitle(page, a.title)
+  const list = page.locator('[data-component="navigation-list"]')
+  await expect(list.locator('[data-action="navigation-search"]')).toHaveCount(0)
+  await expect(
+    list.locator('[data-slot="navigation-new-session-row"]').getByRole("button", { name: "Customize sessions" }),
+  ).toBeVisible()
+
+  await page.locator('[data-action="vertical-tabs-home"]').filter({ hasText: "All sessions" }).click()
+  await expect(page.locator('[data-slot="home-session-search-field"] input')).toBeFocused()
+  // Home picks the project from the search field instead of its project column.
+  await expect(page.getByRole("button", { name: "Projects", exact: true })).toBeVisible()
+  await expect(page.locator('[data-component="home-project-row"]')).toHaveCount(0)
+})

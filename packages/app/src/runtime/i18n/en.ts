@@ -1078,6 +1078,7 @@ export const dict = {
   "navigation.experiment.description":
     "Tabs or one customizable sessions list. Replaces the sidebar experiments below.",
   "navigation.page.title": "Navigation",
+  "navigation.allSessions": "All sessions",
   "navigation.page.description": "Choose how you move between sessions",
   "navigation.setting.mode.title": "Layout",
   "navigation.setting.mode.description": "Show sessions as tabs or as a list in the sidebar",
