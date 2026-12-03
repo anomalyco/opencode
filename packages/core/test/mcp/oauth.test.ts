@@ -733,6 +733,14 @@ const refreshes: ReadonlyArray<{
     },
   },
   {
+    name: "needs a sign-in after one refresh when the server still refuses the refreshed token (#67044)",
+    run: async (server, saved) => {
+      const failed = failure(await connect(await saved.provider(), server.url))
+      expect(failed).toBeInstanceOf(McpClient.NeedsAuthError)
+      expect(server.state.tokens.map((body) => body.get("refresh_token"))).toEqual(["r1"])
+    },
+  },
+  {
     name: "fails without signing out when the token endpoint is unreachable",
     server: { guarded: true },
     run: async (server, saved) => {
