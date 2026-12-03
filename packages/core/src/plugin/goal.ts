@@ -14,6 +14,8 @@ import KICKOFF from "./goal/kickoff.txt"
 import REMINDER from "./goal/reminder.txt"
 
 export const MAX_OBJECTIVE = 4_000
+const MAX_GATE_OUTPUT = 4_000
+const GATE_TIMEOUT_MS = 10 * 60_000
 export const MAX_ROUNDS = 50
 export const MAX_STALLS = 3
 /** How long an active goal may sit idle, waiting on background work that never reports, before it pauses. */
@@ -36,7 +38,9 @@ const Verdict = Schema.Struct({
 type Verdict = typeof Verdict.Type
 const decodeVerdict = Schema.decodeUnknownOption(Schema.fromJsonString(Verdict))
 
-const USAGE = "Usage: /goal <objective> | pause | resume | clear"
+const USAGE = 'Usage: /goal [--gate "<command>"] <objective> | pause | resume | clear'
+// A gate is quoted so an objective can follow it without the quotes leaking in.
+const GATE = /^--gate\s+(?:"([^"]+)"|'([^']+)')\s+([\s\S]*)$/
 
 export const Plugin = define({
   id: "opencode.goal",
@@ -100,6 +104,35 @@ export const Plugin = define({
           .slice(start + 1)
           .some((message) => message.type === "assistant" && message.content.some((part) => part.type === "tool"))
       )
+    })
+
+    // The gate is the one piece of evidence the reviewer cannot narrate. It runs
+    // in the session's own directory and only its exit code counts; the last
+    // lines it printed become the reason a "done" was turned back into a round.
+    const gate = Effect.fn("GoalPlugin.gate")(function* (command: string, cwd: string) {
+      const child = yield* Effect.tryPromise(() =>
+        Promise.resolve(
+          Bun.spawn(["/bin/sh", "-c", command], {
+            cwd,
+            stdout: "pipe",
+            stderr: "pipe",
+            // A gate that never exits would hold the goal open forever.
+            timeout: GATE_TIMEOUT_MS,
+            killSignal: "SIGKILL",
+          }),
+        ),
+      ).pipe(Effect.catchCause(() => Effect.succeed(undefined)))
+      if (!child) return { code: -1, output: "The gate command could not be started." }
+      const [code, stdout, stderr] = yield* Effect.all(
+        [
+          Effect.promise(() => child.exited),
+          Effect.promise(() => new Response(child.stdout as ReadableStream).text()),
+          Effect.promise(() => new Response(child.stderr as ReadableStream).text()),
+        ],
+        { concurrency: "unbounded" },
+      )
+      const output = (stdout + stderr).trim().slice(-MAX_GATE_OUTPUT)
+      return { code, output: output || "(the gate printed nothing)" }
     })
 
     const judge = Effect.fn("GoalPlugin.judge")(function* (
@@ -183,26 +216,39 @@ export const Plugin = define({
       if (verdict === undefined)
         return yield* settle(sessionID, latest, "paused", "The goal reviewer gave no usable verdict")
       if (verdict.verdict === "wait") return
-      if (verdict.verdict === "done") return yield* settle(sessionID, latest, "complete", verdict.reason)
-      if (verdict.verdict !== "continue") return yield* settle(sessionID, latest, "paused", verdict.reason)
+      let outcome = verdict
+      if (outcome.verdict === "done" && latest.gate) {
+        const cwd = (yield* ctx.session.get({ sessionID })).location.directory
+        const result = yield* gate(latest.gate, cwd)
+        if (result.code !== 0)
+          outcome = {
+            verdict: "continue",
+            reason: `The gate failed (exit ${result.code}): ${result.output}`,
+            next_step: "Fix what the gate reports, then finish the objective.",
+          }
+      }
+      if (outcome.verdict === "done") return yield* settle(sessionID, latest, "complete", outcome.reason)
+      if (outcome.verdict !== "continue") return yield* settle(sessionID, latest, "paused", outcome.reason)
+      const verdictReason = outcome.reason
+      const nextStep = outcome.next_step
 
-      const stalled = sameReason(latest.reason, verdict.reason) || !(yield* usedTools(sessionID, latest.id))
+      const stalled = sameReason(latest.reason, verdictReason) || !(yield* usedTools(sessionID, latest.id))
       const stalls = stalled ? (latest.stalls ?? 0) + 1 : 0
       if (stalls >= MAX_STALLS)
-        return yield* settle(sessionID, latest, "paused", `Not making progress: ${verdict.reason}`)
+        return yield* settle(sessionID, latest, "paused", `Not making progress: ${verdictReason}`)
 
       const next = {
         ...latest,
         rounds: latest.rounds + 1,
         stalls,
-        reason: verdict.reason,
+        reason: verdictReason,
         updatedAt: yield* Clock.currentTimeMillis,
       }
       if (!(yield* replace(sessionID, latest, next))) return
       // No description: timelines hide the continuation, and the pinned goal shows that the loop is still running.
       yield* ctx.session.synthetic({
         sessionID,
-        text: continuation(next, [verdict.reason, verdict.next_step && `Next step: ${verdict.next_step}`]),
+        text: continuation(next, [verdictReason, nextStep && `Next step: ${nextStep}`]),
         metadata: { source: "goal", goalID: next.id },
       })
     })
@@ -348,7 +394,7 @@ export const Plugin = define({
     yield* ctx.command.transform((editor) => {
       editor.add({
         name: "goal",
-        description: "keep working until an objective is met [pause|resume|clear]",
+        description: 'keep working until an objective is met; --gate "<cmd>" must pass first [pause|resume|clear]',
         execute: (input) =>
           Effect.gen(function* () {
             const text = unquote(input.prompt.text.trim())
@@ -375,6 +421,7 @@ export const Plugin = define({
                 // The resume continuation is the first round of the new budget.
                 rounds: 1,
                 maxRounds: goal.maxRounds,
+                ...(goal.gate ? { gate: goal.gate } : {}),
                 boot: boot(),
                 updatedAt: yield* Clock.currentTimeMillis,
               }
@@ -390,16 +437,24 @@ export const Plugin = define({
               return yield* write(input.sessionID, undefined)
             }
 
-            if (text.length > MAX_OBJECTIVE)
+            const gated = text.match(GATE)
+            const gateCommand = gated ? (gated[1] ?? gated[2]) : undefined
+            const objective = gated ? gated[3].trim() : text
+            if (objective === "")
               return yield* Effect.fail(
-                new Error(`A goal objective is limited to ${MAX_OBJECTIVE} characters (got ${text.length}).`),
+                new Error('A gate needs an objective after it: /goal --gate "bun test" <objective>'),
+              )
+            if (objective.length > MAX_OBJECTIVE)
+              return yield* Effect.fail(
+                new Error(`A goal objective is limited to ${MAX_OBJECTIVE} characters (got ${objective.length}).`),
               )
             const created: State = {
               id: crypto.randomUUID(),
-              objective: text,
+              objective,
               status: "active",
               rounds: 0,
               maxRounds: MAX_ROUNDS,
+              ...(gateCommand ? { gate: gateCommand } : {}),
               boot: boot(),
               updatedAt: yield* Clock.currentTimeMillis,
             }
@@ -412,8 +467,8 @@ export const Plugin = define({
                 time: { created: DateTime.toEpochMillis(session.time.created) },
               })
             )
-              yield* ctx.session.update({ sessionID: input.sessionID, title: truncate(text, 60) })
-            const kickoff = render(KICKOFF, { objective: escape(text) })
+              yield* ctx.session.update({ sessionID: input.sessionID, title: truncate(objective, 60) })
+            const kickoff = render(KICKOFF, { objective: escape(objective) })
             const metadata = { source: "goal", goalID: created.id }
             const attached = [input.prompt.files, input.prompt.agents, input.prompt.skills].some(
               (items) => items !== undefined && items.length > 0,
@@ -431,7 +486,7 @@ export const Plugin = define({
             yield* ctx.session.synthetic({
               sessionID: input.sessionID,
               text: kickoff,
-              description: `Goal: ${truncate(text, 120)}`,
+              description: `Goal: ${truncate(objective, 120)}`,
               metadata,
               delivery: input.delivery,
             })
@@ -464,7 +519,8 @@ function sameReason(previous: string | undefined, next: string) {
 
 function describe(goal: State) {
   const status = goal.status === "active" ? "Goal active" : goal.status === "paused" ? "Goal paused" : "Goal achieved"
-  return [`${status}: ${goal.objective}`, goal.reason].filter(Boolean).join("\n")
+  const gate = goal.gate ? `Gate: ${goal.gate}` : undefined
+  return [`${status}: ${goal.objective}`, gate, goal.reason].filter(Boolean).join("\n")
 }
 
 // Reviewers sometimes wrap the JSON in a code fence or add a sentence around it.
