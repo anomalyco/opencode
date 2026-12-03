@@ -396,9 +396,9 @@ mcp.renderSignIn = function (env, view) {
                     text: I18n.T("mcp.signIn.openBrowser"),
                     icon: "arrow-up-right",
                     variant: "neutral",
-                    onPress: view.Handler(() => {
+                    onPress: () => {
                         mcp.signInStep(env, { type: "browser.open" });
-                    }),
+                    },
                 })
             );
         }
@@ -408,9 +408,9 @@ mcp.renderSignIn = function (env, view) {
                     key: "mcp-sign-in-retry",
                     text: I18n.T("tryAgain"),
                     variant: "neutral",
-                    onPress: view.Handler(() => {
+                    onPress: () => {
                         mcp.signInStep(env, { type: "retry.requested" });
-                    }),
+                    },
                 })
             );
         }
@@ -466,9 +466,9 @@ mcp.renderSignIn = function (env, view) {
                     text: I18n.T("continue"),
                     variant: "contrast",
                     disabled: v.locked,
-                    onPress: view.Handler(() => {
+                    onPress: () => {
                         mcp.signInStep(env, { type: "paste.submitted" });
-                    }),
+                    },
                 }),
             ])
         );
@@ -545,10 +545,10 @@ mcp.renderError = function (env, view, data, status) {
                             text: I18n.T(current.copied ? "copied" : "mcp.error.copy"),
                             icon: current.copied ? "check" : "copy",
                             variant: "ghost-muted",
-                            onPress: view.Handler(() => {
+                            onPress: () => {
                                 env.System.CopyText(I18n.T("mcp.error.details", { name, error }));
                                 mcp.dispatch(env, directory, { type: "error.copied", attempt, error });
-                            }),
+                            },
                         }),
                         ui.spacer(),
                         ui.button({
@@ -556,18 +556,18 @@ mcp.renderError = function (env, view, data, status) {
                             text: I18n.T("mcp.error.disable"),
                             variant: "ghost",
                             disabled: current.busy,
-                            onPress: view.Handler(() => {
+                            onPress: () => {
                                 toggle(false);
-                            }),
+                            },
                         }),
                         ui.button({
                             key: "error-details-retry",
                             text: I18n.T("tryAgain"),
                             variant: "neutral",
                             disabled: current.busy,
-                            onPress: view.Handler(() => {
+                            onPress: () => {
                                 toggle(true);
-                            }),
+                            },
                         }),
                     ]),
                 ]

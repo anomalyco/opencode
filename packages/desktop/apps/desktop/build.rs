@@ -160,7 +160,7 @@ fn embed_js_plugins(manifest_dir: &std::path::Path, out: &std::path::Path) {
         }
         let js_sources: Vec<String> = files
             .iter()
-            .filter(|(rel, _)| rel.ends_with(".js"))
+            .filter(|(rel, _)| is_script(rel))
             .filter_map(|(_, path)| std::fs::read_to_string(path).ok())
             .collect();
         let mut kinds: Vec<String> = js_sources
@@ -245,6 +245,10 @@ fn embed_js_plugins(manifest_dir: &std::path::Path, out: &std::path::Path) {
         out
     }
 
+    fn is_script(path: &str) -> bool {
+        path.ends_with(".js") || (path.ends_with(".ts") && !path.ends_with(".d.ts"))
+    }
+
     fn walk(root: &std::path::Path, dir: &std::path::Path, out: &mut Vec<(String, std::path::PathBuf)>) {
         for path in std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path()) {
             let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
@@ -255,7 +259,7 @@ fn embed_js_plugins(manifest_dir: &std::path::Path, out: &std::path::Path) {
                 continue;
             }
             let under = |dir: &str, ext: &str| name.ends_with(ext) && path.parent().is_some_and(|p| p.ends_with(dir));
-            let keep = name.ends_with(".js") || name == "plugin.toml" || under("locales", ".json") || under("locales/fill", ".json") || under("icons", ".svg");
+            let keep = is_script(&name) || name == "plugin.toml" || under("locales", ".json") || under("locales/fill", ".json") || under("icons", ".svg");
             if let (true, Ok(rel)) = (keep, path.strip_prefix(root)) {
                 let rel: Vec<String> = rel.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect();
                 out.push((rel.join("/"), path));

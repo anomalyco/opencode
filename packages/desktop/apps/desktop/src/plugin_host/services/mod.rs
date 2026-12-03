@@ -62,8 +62,6 @@ pub use store::store_version;
 pub use watch::{fire_watched, sync_editor_watches};
 pub(crate) use watch::SessionInputs;
 
-
-
 pub use opencode_plugin_runtime::contribs::Held;
 
 /// Per-VM cache of built host service objects, stored in `Session` user data.
@@ -234,7 +232,6 @@ pub fn lazy_signals(
     )?;
     Ok(())
 }
-
 
 /// `ctx.CreateEditor(initial)`: the n-th editor this setup made is the window's n-th text field
 /// of the plugin, its text and caret kept across reloads.

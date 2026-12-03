@@ -221,18 +221,18 @@ function renderInstalledRow(env, view, ext) {
                 label: i18n.T("settings.extensions.remove", { name: ext.name }),
                 help: i18n.T("settings.extensions.remove", { name: ext.name }),
                 disabled: env.busy,
-                onPress: view.Handler(() => {
+                onPress: () => {
                     env.onRemove(extId);
-                }),
+                },
             }),
             ui.switch({
                 key: `settings-ext-toggle-${extId}`,
                 label: i18n.T("settings.extensions.enable", { name: ext.name }),
                 checked: ext.enabled === true,
                 disabled: env.busy || ext.changed === true,
-                onChange: view.Handler((event) => {
+                onChange: (event) => {
                     env.onToggle(extId, event.checked === true);
-                }),
+                },
             }),
         ]),
     ]);
@@ -258,9 +258,9 @@ extensions.renderSettingsSection = function (env, view) {
             size: "small",
             variant: "neutral",
             disabled: !env.available,
-            onPress: view.Handler(() => {
+            onPress: () => {
                 env.onOpenAdd();
-            }),
+            },
         })
     ));
     return ui.col({ key: "settings-browser-extensions-section", w: "full", gap: 16 }, [
@@ -345,9 +345,9 @@ function renderInstallReview(env, view, rev) {
                 text: toggleLabel,
                 size: "small",
                 variant: "ghost-muted",
-                onPress: view.Handler(() => {
+                onPress: () => {
                     env.onToggleSites();
-                }),
+                },
             }));
         }
         body.push(ui.col({ key: "rev-sites-group", w: "full", gap: 4 }, [
@@ -518,9 +518,9 @@ function renderInstallReview(env, view, rev) {
                 variant: "ghost-muted",
                 size: "small",
                 label: i18n.T("common.close"),
-                onPress: view.Handler(() => {
+                onPress: () => {
                     env.onClose();
-                }),
+                },
             }),
         ]),
         ui.col({
@@ -538,9 +538,9 @@ function renderInstallReview(env, view, rev) {
                 text: i18n.T("common.cancel"),
                 variant: "neutral",
                 disabled: blocked,
-                onPress: view.Handler(() => {
+                onPress: () => {
                     env.onCancelReview();
-                }),
+                },
             }),
             ui.button({
                 key: "ext-review-approve",
@@ -548,9 +548,9 @@ function renderInstallReview(env, view, rev) {
                 variant: "primary",
                 disabled: blocked || hardBlocked,
                 loading: st.approving,
-                onPress: view.Handler(() => {
+                onPress: () => {
                     env.onApprove(token);
-                }),
+                },
             }),
         ]),
     ]);
@@ -594,9 +594,9 @@ function candidateRow(env, view, selected, item, blocked) {
             variant: btnVariant,
             disabled: blocked || item.installed,
             loading: st.busy === "install-browser" && st.installingId === extId,
-            onPress: view.Handler(() => {
+            onPress: () => {
                 env.onAddFromBrowser(srcId, profId, extId);
-            }),
+            },
         }),
     ]);
 }
@@ -626,9 +626,9 @@ extensions.renderAddDialog = function (env, view) {
                 shrink: true,
                 minW: 0,
                 disabled: blocked,
-                onSubmit: view.Handler(() => {
+                onSubmit: () => {
                     env.onAddLink();
-                }),
+                },
             }),
             ui.button({
                 key: "ext-store-add-btn",
@@ -637,9 +637,9 @@ extensions.renderAddDialog = function (env, view) {
                 variant: "neutral",
                 disabled: blocked || linkEmpty,
                 loading: st.busy === "install-store",
-                onPress: view.Handler(() => {
+                onPress: () => {
                     env.onAddLink();
-                }),
+                },
             }),
         ]),
     ];
@@ -682,9 +682,9 @@ extensions.renderAddDialog = function (env, view) {
                 press: "surface-press",
                 hoverTransition: "instant",
                 menuTrigger: true,
-                onPress: view.Handler(() => {
+                onPress: () => {
                     env.onOpenProfileMenu();
-                }),
+                },
             }, [
                 ui.text(extensions.choiceLabel(selected), PICKED, { shrink: true, minW: 0 }),
                 ui.icon("chevron-down", { size: 16, color: "icon-weak" }),
@@ -781,9 +781,9 @@ extensions.renderAddDialog = function (env, view) {
             variant: "ghost-muted",
             ml: -11,
             disabled: blocked,
-            onPress: view.Handler(() => {
+            onPress: () => {
                 env.onPickFolder();
-            }),
+            },
         });
     }
 
@@ -802,9 +802,9 @@ extensions.renderAddDialog = function (env, view) {
                 key: "ext-add-done",
                 text: i18n.T("settings.extensions.done"),
                 variant: "primary",
-                onPress: view.Handler(() => {
+                onPress: () => {
                     env.onClose();
-                }),
+                },
             }),
         ]),
     ]);
@@ -830,9 +830,9 @@ extensions.renderProfileMenu = function (choices, selectedKey, view, onSelect) {
             hover: "surface-hover",
             press: "surface-press",
             hoverTransition: "instant",
-            onPress: view.Handler(() => {
+            onPress: () => {
                 onSelect(key);
-            }),
+            },
         }, [
             ui.text(extensions.choiceLabel(choice), TITLE),
         ]));
@@ -897,9 +897,9 @@ extensions.renderToolbarMenu = function (items, i18n, view, onSelect, onManage) 
             press: enabled ? "surface-press" : undefined,
             hoverTransition: "instant",
             onPress: enabled
-                ? view.Handler(() => {
+                ? () => {
                     onSelect(item);
-                })
+                }
                 : undefined,
         }, rowChildren));
     }
@@ -916,9 +916,9 @@ extensions.renderToolbarMenu = function (items, i18n, view, onSelect, onManage) 
         hover: "surface-hover",
         press: "surface-press",
         hoverTransition: "instant",
-        onPress: view.Handler(() => {
+        onPress: () => {
             onManage();
-        }),
+        },
     }, [
         ui.text(i18n.T("extensions.manage"), {
             size: 13,

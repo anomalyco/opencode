@@ -332,11 +332,11 @@ refusal.renderBar = function (view, i18n, notice, nowMs, held, onAction, onDismi
             text: actionLabel,
             size: "small",
             variant: "neutral",
-            onPress: view.Handler(() => {
+            onPress: () => {
                 if (refusal.allowed(notice.shownAtMs, nowMs(), held)) {
                     onAction();
                 }
-            }),
+            },
         }));
     }
     topItems.push(ui.iconButton({
@@ -346,11 +346,11 @@ refusal.renderBar = function (view, i18n, notice, nowMs, held, onAction, onDismi
         size: "small",
         label: i18n.T("refused.dismiss"),
         help: i18n.T("refused.dismiss"),
-        onPress: view.Handler(() => {
+        onPress: () => {
             if (refusal.allowed(notice.shownAtMs, nowMs(), held)) {
                 onDismiss();
             }
-        }),
+        },
     }));
 
     const rows = [

@@ -5,8 +5,8 @@
 // them out on a thread of their own and draw their pages as vectors at the display's scale.
 
 const plugin = require("@opencode/plugin");
-const machine = require("@self/machine");
-const view = require("@self/view");
+const machine = require("./machine");
+const view = require("./view");
 
 module.exports = plugin.defineWindow((ctx) => {
     const I18n = ctx.GetService("I18n");

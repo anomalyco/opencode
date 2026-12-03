@@ -35,9 +35,9 @@ function menuItem(view, key, label, enabled, press, commandId, fitWidth) {
         press: enabled ? "surface-press" : undefined,
         hoverTransition: "instant",
         opacity: enabled ? undefined : 0.5,
-        onPress: enabled ? view.Handler(() => {
+        onPress: enabled ? () => {
             press();
-        }) : undefined,
+        } : undefined,
     }, children);
 }
 
@@ -79,9 +79,9 @@ options.renderMain = function (cb, view, d) {
             press: hasUrl ? "surface-press" : undefined,
             hoverTransition: "instant",
             opacity: hasUrl ? undefined : 0.5,
-            onPress: hasUrl ? view.Handler(() => {
+            onPress: hasUrl ? () => {
                 cb.act("zoom", d.tabId, "out");
-            }) : undefined,
+            } : undefined,
         }, [
             ui.icon("minus", { size: 14, color: "icon-weak" }),
         ]),
@@ -96,9 +96,9 @@ options.renderMain = function (cb, view, d) {
             hover: zoomed ? "surface-hover" : undefined,
             press: zoomed ? "surface-press" : undefined,
             hoverTransition: "instant",
-            onPress: zoomed ? view.Handler(() => {
+            onPress: zoomed ? () => {
                 cb.act("zoom", d.tabId, "reset");
-            }) : undefined,
+            } : undefined,
         }, [
             ui.text(pct, { size: 12, weight: "regular", lineHeight: 16, tabular: true, noWrap: true, color: zoomed ? "text-chrome" : "text-muted" }),
         ]),
@@ -114,9 +114,9 @@ options.renderMain = function (cb, view, d) {
             press: hasUrl ? "surface-press" : undefined,
             hoverTransition: "instant",
             opacity: hasUrl ? undefined : 0.5,
-            onPress: hasUrl ? view.Handler(() => {
+            onPress: hasUrl ? () => {
                 cb.act("zoom", d.tabId, "in");
-            }) : undefined,
+            } : undefined,
         }, [
             ui.icon("plus", { size: 14, color: "icon-weak" }),
         ]),

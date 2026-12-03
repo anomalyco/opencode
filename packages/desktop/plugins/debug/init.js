@@ -6,9 +6,9 @@
 
 const plugin = require("@opencode/plugin");
 const ui = require("@opencode/ui");
-const machine = require("@self/machine");
-const turn = require("@self/turn");
-const consolePanel = require("@self/console");
+const machine = require("./machine");
+const turn = require("./turn");
+const consolePanel = require("./console");
 
 // The speed cell steps through the common slow-downs, then back to full speed.
 function nextSpeed(speed) {
@@ -431,9 +431,9 @@ module.exports = plugin.defineWindow((ctx) => {
                                 center: true,
                                 hover: "surface-hover",
                                 press: "surface-press",
-                                onPress: v.Handler(() => {
+                                onPress: () => {
                                     show(false);
-                                }),
+                                },
                             },
                             [ui.icon("close", { size: 16, color: "icon-weak" })]
                         )
@@ -442,11 +442,11 @@ module.exports = plugin.defineWindow((ctx) => {
                 const sessionTip = sid != null ? I18n.T("session.tip", { id: sid }) : I18n.T("session.none");
                 const copySession =
                     sid != null
-                        ? v.Handler(() => {
+                        ? () => {
                               const id = sid;
                               System.CopyText(id);
                               Toast.Show({ variant: "success", title: I18n.T("common.copied"), description: id });
-                          })
+                          }
                         : null;
                 cells.push(
                     copyCell(
@@ -480,9 +480,9 @@ module.exports = plugin.defineWindow((ctx) => {
                             I18n.T("direction.tip"),
                             I18n.T(`direction.${direction}`),
                             rtl,
-                            v.Handler(() => {
+                            () => {
                                 Diagnostics.Set("direction", rtl ? "ltr" : "rtl");
-                            })
+                            }
                         )
                     );
                     cells.push(
@@ -492,9 +492,9 @@ module.exports = plugin.defineWindow((ctx) => {
                             I18n.T("focus.tip"),
                             I18n.T(focused ? "focus.on" : "focus.off"),
                             focused,
-                            v.Handler(() => {
+                            () => {
                                 runFocus({ type: "toggle" });
-                            })
+                            }
                         )
                     );
                 }
@@ -510,7 +510,7 @@ module.exports = plugin.defineWindow((ctx) => {
                             I18n.T(env ? "memory.tipEnv" : "memory.tip"),
                             value,
                             memoryLogActive(logState),
-                            v.Handler(() => {
+                            () => {
                                 // The environment's choice lasts for the launch.
                                 if (env) {
                                     return;
@@ -518,7 +518,7 @@ module.exports = plugin.defineWindow((ctx) => {
                                 const on = logState !== "on";
                                 memory.Set(on);
                                 Diagnostics.Set("memoryLog", on);
-                            })
+                            }
                         )
                     );
                     // A link cell: its name alone.
@@ -547,17 +547,17 @@ module.exports = plugin.defineWindow((ctx) => {
                             "debug-bar-console",
                             I18n.T("console.label"),
                             I18n.T("console.tip"),
-                            v.Handler(() => {
+                            () => {
                                 Layout.OpenPanel("console");
-                            })
+                            }
                         ),
                         link(
                             "debug-bar-components",
                             I18n.T("lab.label"),
                             I18n.T("lab.tip"),
-                            v.Handler(() => {
+                            () => {
                                 Diagnostics.Set("components", true);
-                            })
+                            }
                         ),
                         // Plex Mono draws an x between figures as a multiplication sign.
                         toggle(
@@ -566,9 +566,9 @@ module.exports = plugin.defineWindow((ctx) => {
                             I18n.T("speed.tip"),
                             `${speed.toFixed(2)}\u00d7`,
                             Math.abs(speed - 1) > 1e-4,
-                            v.Handler(() => {
+                            () => {
                                 Diagnostics.Set("speed", nextSpeed(speed));
-                            })
+                            }
                         ),
                         toggle(
                             "debug-bar-slow",
@@ -576,9 +576,9 @@ module.exports = plugin.defineWindow((ctx) => {
                             I18n.T("slow.tip"),
                             I18n.T(slow ? "focus.on" : "focus.off"),
                             slow,
-                            v.Handler(() => {
+                            () => {
                                 Diagnostics.Set("slow", !slow);
-                            })
+                            }
                         ),
                         toggle(
                             "debug-bar-knobs",
@@ -586,11 +586,11 @@ module.exports = plugin.defineWindow((ctx) => {
                             I18n.T("motion.tip"),
                             I18n.T(knobs ? "focus.on" : "focus.off"),
                             knobs,
-                            v.Handler(() => {
+                            () => {
                                 const b = bar.Get();
                                 bar.Set({ visible: b.visible, motion: !knobs });
                                 Diagnostics.Set("knobs", !knobs);
-                            })
+                            }
                         ),
                     ];
                     cells.push(ui.spacer());

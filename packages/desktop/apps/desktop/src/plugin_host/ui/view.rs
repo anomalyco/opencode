@@ -23,11 +23,26 @@ pub fn settings_section(s: &App, p: &Pal) -> Option<El> {
 }
 
 fn status(lp: &Plugin) -> String {
-    let mut parts = vec![format!("{} · JS {} · {}", lp.tier.label(), lp.manifest.contract, lp.life.label())];
+    let mut meta = format!("{} · JS {} · {}", lp.tier.label(), lp.manifest.contract, lp.life.label());
+    let mem = lp.memory_bytes();
+    if mem > 0 {
+        meta.push_str(" · ");
+        meta.push_str(&format_memory(mem));
+    }
+    let mut parts = vec![meta];
     parts.extend(lp.manifest.description.clone().filter(|d| !d.is_empty()));
     parts.extend(lp.life.why().map(str::to_owned));
     parts.push(lp.origin.describe());
     parts.join("\n")
+}
+
+fn format_memory(bytes: usize) -> String {
+    let kb = (bytes as f64 / 1024.0).round() as u64;
+    if kb >= 1024 {
+        format!("{:.1} MB", bytes as f64 / (1024.0 * 1024.0))
+    } else {
+        format!("{} KB", kb.max(1))
+    }
 }
 
 fn controls(p: &Pal, lp: &Plugin) -> El {

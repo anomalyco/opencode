@@ -5,10 +5,10 @@
 // contract.
 
 const plugin = require("@opencode/plugin");
-const dialog = require("@self/dialog");
-const row = require("@self/row");
-const cover = require("@self/cover");
-const command = require("@self/command");
+const dialog = require("./dialog");
+const row = require("./row");
+const cover = require("./cover");
+const command = require("./command");
 
 function sshId(key) {
     if (typeof key !== "string") {

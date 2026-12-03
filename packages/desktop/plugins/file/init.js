@@ -5,7 +5,7 @@
 // change letters from the review's `review.changes`.
 
 const plugin = require("@opencode/plugin");
-const panel = require("@self/panel");
+const panel = require("./panel");
 
 // The panel's id: its tabs key as `file:<instance>`, as Desktop's.
 const PANEL = "main";

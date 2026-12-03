@@ -4,9 +4,9 @@
 // longer than 15 s, offers Try again; a server not signed in to Console says so.
 
 const plugin = require("@opencode/plugin");
-const limits = require("@self/limits");
-const machine = require("@self/machine");
-const view = require("@self/view");
+const limits = require("./limits");
+const machine = require("./machine");
+const view = require("./view");
 
 // Canonical palette slot matching the former `commands::order::USAGE_VIEW`.
 const PALETTE_ORDER = 560;
@@ -393,17 +393,17 @@ module.exports = plugin.defineWindow((ctx) => {
 
                 return v.Memo("usage-dialog-body", memoVersion, () => {
                     return view.render(I18n, load, model, credits, nowMs, {
-                        onRetry: v.Handler(retry),
-                        onSwitch: v.Handler(() => {
+                        onRetry: retry,
+                        onSwitch: () => {
                             closeState();
                             Dialog.Close();
                             Commands.Run("model");
-                        }),
-                        onDetails: v.Handler(() => {
+                        },
+                        onDetails: () => {
                             if (usageUrl !== "") {
                                 System.OpenExternal(usageUrl);
                             }
-                        }),
+                        },
                     });
                 });
             },

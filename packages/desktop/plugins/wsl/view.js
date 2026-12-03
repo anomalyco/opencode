@@ -57,7 +57,7 @@ function radioRow(v, key, label, description, tone, checked, disabled, rule, min
         label,
     };
     if (!disabled) {
-        rowProps.onPress = v.Handler(pick);
+        rowProps.onPress = pick;
     }
     const radioProps = {
         text: label,
@@ -105,13 +105,13 @@ function catalogCard(env, v, m) {
         opacity: m.busy ? 0.5 : 1,
     };
     if (!m.busy) {
-        cardProps.onPress = v.Handler(() => {
+        cardProps.onPress = () => {
             env.controller.dispatch({
                 type: "catalog.opened",
                 defaultTarget: m.installable.length > 0 ? m.installable[0].name : null,
                 busy: m.busy,
             });
-        });
+        };
     }
     return ui.row(cardProps, [
         ui.icon("download", { size: 16, color: "icon-base" }),
@@ -138,9 +138,9 @@ function mainView(env, v, m) {
         variant: "ghost-muted",
         size: "small",
         disabled: m.busy,
-        onPress: v.Handler(() => {
+        onPress: () => {
             c.dispatch({ type: "distros.refresh.requested", busy: c.model().busy });
-        }),
+        },
     });
     const section = ui.row({ w: "full", h: 24, pl: 9, gap: 12, align: "center", justify: "between" }, [
         ui.text(env.I18n.T("onboarding.installedDistros"), BODY),
@@ -202,7 +202,7 @@ function mainView(env, v, m) {
         variant: pb.variant === "contrast" ? "contrast" : "neutral",
         loading: pb.loading,
         disabled: !pb.loading && pb.disabled,
-        onPress: v.Handler(() => {
+        onPress: () => {
             const now = c.model();
             const button = now.primary;
             c.dispatch({
@@ -216,7 +216,7 @@ function mainView(env, v, m) {
                           : null,
                 disabled: button.disabled || button.loading,
             });
-        }),
+        },
     };
     if (pb.width !== null && pb.width !== undefined) {
         primaryProps.w = pb.width;
@@ -227,9 +227,9 @@ function mainView(env, v, m) {
         text: env.I18n.T("common.cancel"),
         variant: "neutral",
         disabled: m.adding,
-        onPress: v.Handler(() => {
+        onPress: () => {
             env.close();
-        }),
+        },
     });
     return [
         header(env.I18n.T("server.add")),
@@ -287,9 +287,9 @@ function catalogView(env, v, m) {
         text: env.I18n.T("common.cancel"),
         variant: "neutral",
         disabled: m.busy,
-        onPress: v.Handler(() => {
+        onPress: () => {
             c.dispatch({ type: "catalog.closed", busy: c.model().busy });
-        }),
+        },
     });
     const installing = m.installingCatalog;
     const install = ui.button({
@@ -299,10 +299,10 @@ function catalogView(env, v, m) {
         loading: installing,
         disabled: !installing && (m.busy || m.catalogTarget == null),
         w: 99,
-        onPress: v.Handler(() => {
+        onPress: () => {
             const now = c.model();
             c.dispatch({ type: "catalog.install.requested", distro: now.catalogTarget, busy: now.busy });
-        }),
+        },
     });
     return [
         header(env.I18n.T("onboarding.installDistro")),
@@ -372,9 +372,9 @@ function setupCard(env, v, state, err, isInstallable, busy) {
                 text: env.I18n.T("onboarding.installWsl"),
                 variant: "neutral",
                 disabled: busy,
-                onPress: v.Handler(() => {
+                onPress: () => {
                     env.controller.dispatch({ type: "wsl.install.requested", busy: env.controller.model().busy });
-                }),
+                },
             })
         );
     }
@@ -384,9 +384,9 @@ function setupCard(env, v, state, err, isInstallable, busy) {
                 key: "wsl-close",
                 text: env.I18n.T("common.close"),
                 variant: "neutral",
-                onPress: v.Handler(() => {
+                onPress: () => {
                     env.close();
-                }),
+                },
             })
         );
     }

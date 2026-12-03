@@ -241,10 +241,10 @@ function prompt(env, view, id, info, agent, model, stamp) {
                 "btw-copy-question",
                 copied,
                 tip,
-                view.Handler(() => {
+                () => {
                     env.System.CopyText(question);
                     markCopied(env, id, "question", question);
-                })
+                }
             ),
         ]),
     ]);
@@ -279,10 +279,10 @@ function answered(env, view, id, answer, agent, model, duration) {
                 "btw-copy-answer",
                 copied,
                 I18n.T(copied ? "copied" : "copy"),
-                view.Handler(() => {
+                () => {
                     env.System.CopyText(answer);
                     markCopied(env, id, "answer", answer);
-                })
+                }
             ),
         ]),
     ];
@@ -320,9 +320,9 @@ function failed(env, view, session, id, failure) {
                 text: I18n.T("retry"),
                 variant: "outline",
                 size: "small",
-                onPress: view.Handler(() => {
+                onPress: () => {
                     env.retry(session, id);
-                }),
+                },
             }),
         ]),
     ]);

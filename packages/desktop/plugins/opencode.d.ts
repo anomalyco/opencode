@@ -11058,6 +11058,8 @@ interface RuneSignalLibrary {
 
 /** Cooperative scheduling on the host's frame clock. Waiting costs no CPU. */
 interface TaskLibrary {
+    /** Per-VM disposal signal, aborted automatically on hot reload or plugin teardown. */
+    readonly signal: AbortSignal;
     /** Runs a function now (catching synchronous and Promise errors). */
     spawn<A extends unknown[], R = unknown>(callback: (...args: A) => R, ...args: A): TaskHandle;
     /** Runs a function at the end of the current handler or event batch, before the frame commits. */
@@ -11091,6 +11093,46 @@ declare function setInterval<A extends unknown[] = []>(callback: (...args: A) =>
 /** Cancels a repeating timer scheduled by `setInterval` (or `setTimeout`). */
 declare function clearInterval(id?: number | null): void;
 
+/** Event delivered to `AbortSignal` listeners when aborted. */
+interface AbortEvent {
+    readonly type: "abort";
+    readonly target: AbortSignal;
+    readonly currentTarget: AbortSignal;
+}
+
+type AbortListener =
+    | ((this: AbortSignal, event: AbortEvent) => unknown)
+    | { handleEvent(event: AbortEvent): unknown };
+
+/** Standard cancellation signal provided by `AbortController`, `AbortSignal.*`, and `task.signal`. */
+interface AbortSignal {
+    readonly aborted: boolean;
+    readonly reason: any;
+    onabort: ((this: AbortSignal, event: AbortEvent) => unknown) | null;
+    addEventListener(type: "abort", listener: AbortListener, options?: { once?: boolean }): void;
+    removeEventListener(type: "abort", listener: AbortListener): void;
+    throwIfAborted(): void;
+}
+
+declare var AbortSignal: {
+    readonly prototype: AbortSignal;
+    new (): never;
+    abort(reason?: any): AbortSignal;
+    timeout(milliseconds: number): AbortSignal;
+    any(signals: Iterable<AbortSignal>): AbortSignal;
+};
+
+/** Standard controller whose `abort(reason?)` triggers its paired `AbortSignal`. */
+interface AbortController {
+    readonly signal: AbortSignal;
+    abort(reason?: any): void;
+}
+
+declare var AbortController: {
+    readonly prototype: AbortController;
+    new (): AbortController;
+};
+
 /** CommonJS module object for plugin entrypoints and local modules. */
 declare var module: { exports: any };
 declare var exports: any;
@@ -11108,11 +11150,147 @@ declare module "@opencode/plugin" {
 }
 
 declare module "@opencode/ui" {
+    namespace ui {
+        type Token = SemanticToken;
+        type Color = SemanticToken | HexColor;
+        type Size = UiSize;
+        type Node = UiNode;
+        type Handler = UiHandler;
+        type Event = UiEvent;
+        type LayoutProps = UiLayoutProps;
+        type Pin = UiPin;
+        type Point = UiPoint;
+        type RichSegment = UiRichSegment;
+        type RichItem = UiRichItem;
+        type BoxProps = UiBoxProps;
+        type FrameProps = UiFrameProps;
+        type TextProps = UiTextProps;
+        type SpacerProps = UiSpacerProps;
+        type DividerProps = UiDividerProps;
+        type IconProps = UiIconProps;
+        type ImageProps = UiImageProps;
+        type VideoProps = UiVideoProps;
+        type SurfaceProps = UiSurfaceProps;
+        type MetricProps = UiMetricProps;
+        type ButtonProps = UiButtonProps;
+        type IconButtonProps = UiIconButtonProps;
+        type SwitchProps = UiSwitchProps;
+        type CheckboxProps = UiCheckboxProps;
+        type RadioProps = UiRadioProps;
+        type FieldProps = UiFieldProps;
+        type SegmentedItem = UiSegmentedItem;
+        type ListboxProps = UiListboxProps;
+        type OptionProps = UiOptionProps;
+        type SelectOption = UiSelectOption;
+        type SelectProps = UiSelectProps;
+        type SegmentedProps = UiSegmentedProps;
+        type LoaderProps = UiLoaderProps;
+        type ServerIndicatorProps = UiServerIndicatorProps;
+        type PillProps = UiPillProps;
+        type KeybindProps = UiKeybindProps;
+        type SettingsRowProps = UiSettingsRowProps;
+        type SettingsListProps = UiSettingsListProps;
+        type FlyoutRowProps = UiFlyoutRowProps;
+        type BadgeProps = UiBadgeProps;
+        type DialogHeaderProps = UiDialogHeaderProps;
+        type TooltipProps = UiTooltipProps;
+        type DragItemProps = UiDragItemProps;
+        type DropZoneProps = UiDropZoneProps;
+        type SplitPaneProps = UiSplitPaneProps;
+        type CodeProps = UiCodeProps;
+        type MarkdownProps = UiMarkdownProps;
+        type VirtualListProps = UiVirtualListProps;
+        type TerminalSurfaceProps = UiTerminalSurfaceProps;
+        type TerminalTabLabelProps = UiTerminalTabLabelProps;
+        type BrowserSurfaceProps = UiBrowserSurfaceProps;
+        type CodeViewProps = UiCodeViewProps;
+        type DiffViewProps = UiDiffViewProps;
+        type FileTreeProps = UiFileTreeProps;
+        type PanelSidebarProps = UiPanelSidebarProps;
+        type OpenInButtonProps = UiOpenInButtonProps;
+        type OfficePagesProps = UiOfficePagesProps;
+        type OfficeSheetProps = UiOfficeSheetProps;
+        type GenUiProps = UiGenUiProps;
+        type ProgressCircleProps = UiProgressCircleProps;
+        type EmbedProps = UiEmbedProps;
+        type Align = UiAlign;
+        type Justify = UiJustify;
+        type Direction = UiDirection;
+        type EventKind = UiEventKind;
+    }
     const ui: UiLibrary;
     export = ui;
 }
 
 declare module "@rune/ui" {
+    namespace ui {
+        type Token = SemanticToken;
+        type Color = SemanticToken | HexColor;
+        type Size = UiSize;
+        type Node = UiNode;
+        type Handler = UiHandler;
+        type Event = UiEvent;
+        type LayoutProps = UiLayoutProps;
+        type Pin = UiPin;
+        type Point = UiPoint;
+        type RichSegment = UiRichSegment;
+        type RichItem = UiRichItem;
+        type BoxProps = UiBoxProps;
+        type FrameProps = UiFrameProps;
+        type TextProps = UiTextProps;
+        type SpacerProps = UiSpacerProps;
+        type DividerProps = UiDividerProps;
+        type IconProps = UiIconProps;
+        type ImageProps = UiImageProps;
+        type VideoProps = UiVideoProps;
+        type SurfaceProps = UiSurfaceProps;
+        type MetricProps = UiMetricProps;
+        type ButtonProps = UiButtonProps;
+        type IconButtonProps = UiIconButtonProps;
+        type SwitchProps = UiSwitchProps;
+        type CheckboxProps = UiCheckboxProps;
+        type RadioProps = UiRadioProps;
+        type FieldProps = UiFieldProps;
+        type SegmentedItem = UiSegmentedItem;
+        type ListboxProps = UiListboxProps;
+        type OptionProps = UiOptionProps;
+        type SelectOption = UiSelectOption;
+        type SelectProps = UiSelectProps;
+        type SegmentedProps = UiSegmentedProps;
+        type LoaderProps = UiLoaderProps;
+        type ServerIndicatorProps = UiServerIndicatorProps;
+        type PillProps = UiPillProps;
+        type KeybindProps = UiKeybindProps;
+        type SettingsRowProps = UiSettingsRowProps;
+        type SettingsListProps = UiSettingsListProps;
+        type FlyoutRowProps = UiFlyoutRowProps;
+        type BadgeProps = UiBadgeProps;
+        type DialogHeaderProps = UiDialogHeaderProps;
+        type TooltipProps = UiTooltipProps;
+        type DragItemProps = UiDragItemProps;
+        type DropZoneProps = UiDropZoneProps;
+        type SplitPaneProps = UiSplitPaneProps;
+        type CodeProps = UiCodeProps;
+        type MarkdownProps = UiMarkdownProps;
+        type VirtualListProps = UiVirtualListProps;
+        type TerminalSurfaceProps = UiTerminalSurfaceProps;
+        type TerminalTabLabelProps = UiTerminalTabLabelProps;
+        type BrowserSurfaceProps = UiBrowserSurfaceProps;
+        type CodeViewProps = UiCodeViewProps;
+        type DiffViewProps = UiDiffViewProps;
+        type FileTreeProps = UiFileTreeProps;
+        type PanelSidebarProps = UiPanelSidebarProps;
+        type OpenInButtonProps = UiOpenInButtonProps;
+        type OfficePagesProps = UiOfficePagesProps;
+        type OfficeSheetProps = UiOfficeSheetProps;
+        type GenUiProps = UiGenUiProps;
+        type ProgressCircleProps = UiProgressCircleProps;
+        type EmbedProps = UiEmbedProps;
+        type Align = UiAlign;
+        type Justify = UiJustify;
+        type Direction = UiDirection;
+        type EventKind = UiEventKind;
+    }
     const ui: UiLibrary;
     export = ui;
 }

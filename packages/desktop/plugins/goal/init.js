@@ -6,7 +6,7 @@
 
 const plugin = require("@opencode/plugin");
 const ui = require("@opencode/ui");
-const machine = require("@self/machine");
+const machine = require("./machine");
 
 // The pill and the popover's status line of each goal status (`renderer.tsx`). The glyphs are the
 // plugin's own `icons/*.svg`, tinted by `tone`.
@@ -198,10 +198,10 @@ module.exports = plugin.defineWindow((ctx) => {
                         text: I18n.T(labelKey),
                         size: "small",
                         disabled: busy,
-                        onPress: view.Handler(() => {
+                        onPress: () => {
                             Popover.Close();
                             dispatch({ type: "command", key: sid, action });
-                        }),
+                        },
                     };
                     if (variant != null) {
                         btnProps.variant = variant;

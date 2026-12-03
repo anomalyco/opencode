@@ -86,9 +86,9 @@ find.render = function (view, i18n, editor, current, onPrev, onNext, onClose) {
         label: i18n.T("find.previous"),
         help: i18n.T("find.previous"),
         disabled: !hasQuery,
-        onPress: hasQuery ? view.Handler(() => {
+        onPress: hasQuery ? () => {
             onPrev();
-        }) : undefined,
+        } : undefined,
     }));
     items.push(ui.iconButton({
         key: "browser-find-next",
@@ -98,9 +98,9 @@ find.render = function (view, i18n, editor, current, onPrev, onNext, onClose) {
         label: i18n.T("find.next"),
         help: i18n.T("find.next"),
         disabled: !hasQuery,
-        onPress: hasQuery ? view.Handler(() => {
+        onPress: hasQuery ? () => {
             onNext();
-        }) : undefined,
+        } : undefined,
     }));
     items.push(ui.iconButton({
         key: "browser-find-close",
@@ -109,9 +109,9 @@ find.render = function (view, i18n, editor, current, onPrev, onNext, onClose) {
         size: "small",
         label: i18n.T("find.close"),
         help: i18n.T("find.close"),
-        onPress: view.Handler(() => {
+        onPress: () => {
             onClose();
-        }),
+        },
     }));
     return ui.col({ key: "browser-find-bar", role: "region", label: i18n.T("find.open"), w: "full" }, [
         ui.row({ w: "full", h: 35, px: 12, gap: 4, align: "center", fill: "surface-1" }, items),

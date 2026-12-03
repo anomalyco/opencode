@@ -50,7 +50,7 @@ mod disk {
                 let files = opencode_plugin_runtime::sources::read_files(&dir);
                 let mut kinds: Vec<&'static str> = files
                     .iter()
-                    .filter(|(rel, _)| rel.ends_with(".js"))
+                    .filter(|(rel, _)| opencode_plugin_runtime::sources::is_script(rel))
                     .flat_map(|(_, src)| {
                         src.split("ctx.Add")
                             .skip(1)
@@ -64,7 +64,7 @@ mod disk {
                 kinds.dedup();
                 let mut sigs: Vec<&'static str> = files
                     .iter()
-                    .filter(|(rel, _)| rel.ends_with(".js"))
+                    .filter(|(rel, _)| opencode_plugin_runtime::sources::is_script(rel))
                     .flat_map(|(_, src)| extract_signals(src))
                     .map(|s| &*Box::leak(s.into_boxed_str()))
                     .collect();

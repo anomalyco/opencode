@@ -162,7 +162,7 @@ panel.title = function (env, view, sid, key) {
             shrink: true,
             minW: 0,
             menuTrigger: env.menuTrigger,
-            onPress: view.Handler(async () => {
+            onPress: async () => {
                 const items = [];
                 for (const mode of sources) {
                     items.push({ id: mode, title: sourceLabel(env, mode), checked: mode === current });
@@ -171,7 +171,7 @@ panel.title = function (env, view, sid, key) {
                 if (picked != null && picked !== current) {
                     panel.setSource(env, sid, picked);
                 }
-            }),
+            },
         },
         [label, chevron]
     );
@@ -207,9 +207,9 @@ function arrow(env, view, key, icon, help, go) {
     };
     if (go) {
         props.hover = "surface-hover";
-        props.onPress = view.Handler(() => {
+        props.onPress = () => {
             go();
-        });
+        };
     } else {
         props.opacity = 0.35;
     }
@@ -292,9 +292,9 @@ function failed(env, view, doc, why) {
                     hover: "surface-hover",
                     press: "surface-press",
                     hoverTransition: "instant",
-                    onPress: view.Handler(() => {
+                    onPress: () => {
                         doc.Retry();
-                    }),
+                    },
                 },
                 [ui.text(env.I18n.T("common.retry"), { size: 13, weight: "medium", lineHeight: 20, color: "text-base" })]
             ),
@@ -414,14 +414,14 @@ function sidebar(env, view, sid, doc, marks, active, treeVer, side, compact) {
                 kinds: marks,
                 pt: 4,
                 grow: 1,
-                onSelect: view.Handler((event) => {
+                onSelect: (event) => {
                     if (event.path) {
                         panel.focus(env, sid, event.path);
                         if (compact && env.Layout.PanelSidebar().opened) {
                             env.Layout.TogglePanelSidebar();
                         }
                     }
-                }),
+                },
             };
             if (active != null) {
                 treeProps.selectedPath = active;
@@ -524,9 +524,9 @@ function toolbar(env, view, sid, doc, order, active, opened, treeVer, side, comp
                             key: "review-collapse-unchanged",
                         },
                     ],
-                    onChange: view.Handler((event) => {
+                    onChange: (event) => {
                         env.expand.Set({ expandMode: event.value || "collapse" });
-                    }),
+                    },
                 })
             );
             segments.push(
@@ -547,9 +547,9 @@ function toolbar(env, view, sid, doc, order, active, opened, treeVer, side, comp
                             key: "review-style-split",
                         },
                     ],
-                    onChange: view.Handler((event) => {
+                    onChange: (event) => {
                         panel.setStyle(env, event.value || "split");
-                    }),
+                    },
                 })
             );
             // 48 tall with its rule inside (`session-review-v2-toolbar`: `h-12`, border-box). Shut, it

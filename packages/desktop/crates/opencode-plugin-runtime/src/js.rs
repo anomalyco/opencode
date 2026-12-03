@@ -14,7 +14,7 @@ use crate::machines::{Item, Items, Ticket};
 
 // ---- Argument access abstraction --------------------------------------------------------------
 
-/// Uniform read-only argument list shared by sync (`DirectArgs`) and async (`&[Val]`) callbacks.
+/// Uniform read-only argument list shared by direct (`DirectArgs`) and slice (`&[Val]`) callbacks.
 pub trait JsArgs {
     fn arg(&self, index: usize) -> Val;
     fn arg_len(&self) -> usize;
@@ -72,6 +72,9 @@ pub fn async_method(
     f: impl Fn(&mut HostCtx<'_>, DirectArgs<'_>, Completer) -> JsResult<()> + 'static,
 ) -> JsResult<()> {
     let func = ctx.async_fn(name, move |ctx, args, done| f(ctx, args, done).map_err(|e| e.to_val(ctx)));
+    if !ctx.is_fn(func) {
+        return Err(JsError::runtime("failed to wrap async host function"));
+    }
     ctx.obj_set_str(obj, name, func);
     Ok(())
 }

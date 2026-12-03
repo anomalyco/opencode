@@ -82,9 +82,9 @@ view.workbook = function (services, v, document, active, pick) {
                 center: true,
                 hover: "surface-2",
                 hoverTransition: "instant",
-                onPress: v.Handler(() => {
+                onPress: () => {
                     pick(index);
-                }),
+                },
             };
             if (selected) {
                 rowProps.fill = "surface-2";

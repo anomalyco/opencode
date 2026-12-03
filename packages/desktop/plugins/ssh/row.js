@@ -65,9 +65,9 @@ row.render = function render(env, v, props) {
                     size: "small",
                     loading: pending,
                     disabled: pending,
-                    onPress: v.Handler(() => {
+                    onPress: () => {
                         env.connect(id);
-                    }),
+                    },
                 })
             );
         }
@@ -80,7 +80,7 @@ row.render = function render(env, v, props) {
                 size: "small",
                 label: I18n.T("common.moreOptions"),
                 menuTrigger: env.menuTrigger,
-                onPress: v.Handler(async () => {
+                onPress: async () => {
                     const now = env.item(id);
                     if (!now) {
                         return;
@@ -104,7 +104,7 @@ row.render = function render(env, v, props) {
                     } else if (picked === "delete") {
                         env.forget(id);
                     }
-                }),
+                },
             })
         );
         return ui.row({ key: `ssh-row-${id}`, w: "full", gap: 16, align: "center" }, [

@@ -7,8 +7,8 @@
 
 const plugin = require("@opencode/plugin");
 const ui = require("@opencode/ui");
-const machine = require("@self/machine");
-const copy = require("@self/copy");
+const machine = require("./machine");
+const copy = require("./copy");
 
 // `text-13-regular` as the page's alerts draw it.
 const ALERT = {
@@ -428,9 +428,9 @@ module.exports = plugin.defineWindow((ctx) => {
                 text: I18n.T("pair.open"),
                 variant: "neutral",
                 disabled,
-                onPress: v.Handler(() => {
+                onPress: () => {
                     dispatch({ type: "dialog.opened" });
-                }),
+                },
             })
         );
     }
@@ -464,9 +464,9 @@ module.exports = plugin.defineWindow((ctx) => {
                         label: I18n.T("remote.title"),
                         checked: view.remoteChecked,
                         disabled: view.remoteDisabled,
-                        onChange: v.Handler((event) => {
+                        onChange: (event) => {
                             dispatch({ type: "toggled", enabled: event.checked === true });
-                        }),
+                        },
                     })
                 )
             );
@@ -482,9 +482,9 @@ module.exports = plugin.defineWindow((ctx) => {
                         label: I18n.T("screenActive.title"),
                         checked: view.screenChecked,
                         disabled: view.screenDisabled,
-                        onChange: v.Handler((event) => {
+                        onChange: (event) => {
                             dispatch({ type: "screen.toggled", enabled: event.checked === true });
-                        }),
+                        },
                     })
                 )
             );
@@ -502,9 +502,9 @@ module.exports = plugin.defineWindow((ctx) => {
                         text: I18n.T("retry"),
                         variant: "ghost",
                         size: "small",
-                        onPress: v.Handler(() => {
+                        onPress: () => {
                             dispatch({ type: "screen.retry" });
-                        }),
+                        },
                     }),
                 ])
             );
@@ -585,10 +585,10 @@ module.exports = plugin.defineWindow((ctx) => {
                 text: I18n.T("refresh"),
                 variant: "ghost",
                 disabled,
-                onPress: v.Handler(() => {
+                onPress: () => {
                     dispatchCopy({ type: "reset" });
                     dispatch({ type: "code.refresh" });
-                }),
+                },
             });
         }
         function addressEditorView() {
@@ -602,7 +602,7 @@ module.exports = plugin.defineWindow((ctx) => {
                     label: I18n.T("address.label"),
                     placeholder: I18n.T("address.placeholder"),
                     invalid,
-                    onSubmit: v.Handler(saveAddress),
+                    onSubmit: saveAddress,
                 }),
             ];
             if (invalid) {
@@ -625,17 +625,17 @@ module.exports = plugin.defineWindow((ctx) => {
                         key: "pairing-address-cancel",
                         text: I18n.T("common.cancel"),
                         variant: "ghost",
-                        onPress: v.Handler(() => {
+                        onPress: () => {
                             editing = false;
                             invalid = false;
                             rev.Fire();
-                        }),
+                        },
                     }),
                     ui.button({
                         key: "pairing-address-save",
                         text: I18n.T("address.save"),
                         variant: "neutral",
-                        onPress: v.Handler(saveAddress),
+                        onPress: saveAddress,
                     }),
                 ])
             );
@@ -677,7 +677,7 @@ module.exports = plugin.defineWindow((ctx) => {
                                 key: "pairing-edit-address",
                                 text: I18n.T("edit"),
                                 variant: "ghost",
-                                onPress: v.Handler(openEditor),
+                                onPress: openEditor,
                             }),
                             refreshBtn(d.refreshing != null),
                             ui.button({
@@ -686,9 +686,9 @@ module.exports = plugin.defineWindow((ctx) => {
                                 icon: copyView.icon,
                                 variant: "neutral",
                                 disabled: copyView.disabled,
-                                onPress: v.Handler(() => {
+                                onPress: () => {
                                     dispatchCopy({ type: "copy.requested", url: d.url });
-                                }),
+                                },
                             }),
                         ]),
                     ])
@@ -730,15 +730,15 @@ module.exports = plugin.defineWindow((ctx) => {
                             text: I18n.T("address.use"),
                             variant: "ghost",
                             disabled: editing,
-                            onPress: v.Handler(openEditor),
+                            onPress: openEditor,
                         }),
                         ui.button({
                             key: "pairing-retry",
                             text: I18n.T("retry"),
                             variant: "neutral",
-                            onPress: v.Handler(() => {
+                            onPress: () => {
                                 dispatch({ type: "retry" });
-                            }),
+                            },
                         }),
                     ]),
                 ])
@@ -791,7 +791,7 @@ module.exports = plugin.defineWindow((ctx) => {
                         radius: 4,
                         center: true,
                         hover: "surface-hover",
-                        onPress: v.Handler(close),
+                        onPress: close,
                     },
                     [ui.icon("dialog-close", { size: 16, color: "icon-weak" })]
                 ),

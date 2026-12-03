@@ -5,8 +5,8 @@
 // details read. The changes themselves come from the host's diff engine (`Diff`).
 
 const plugin = require("@opencode/plugin");
-const kinds = require("@self/kinds");
-const panel = require("@self/panel");
+const kinds = require("./kinds");
+const panel = require("./panel");
 
 // The tab's id: its key is `review:changes`, as Desktop's.
 const TAB = "changes";

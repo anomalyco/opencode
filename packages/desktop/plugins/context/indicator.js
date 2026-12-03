@@ -97,7 +97,7 @@ indicator.header = function (env, view, props) {
                 button(
                     label,
                     [circle],
-                    view.Handler(() => {
+                    () => {
                         env.Popover.Toggle({
                             id: "usage",
                             anchorKey: "context-usage",
@@ -105,7 +105,7 @@ indicator.header = function (env, view, props) {
                             align: "end",
                             gap: 4,
                         });
-                    }),
+                    },
                     open
                 ),
             ]);
@@ -153,9 +153,9 @@ indicator.header = function (env, view, props) {
             button(
                 label,
                 children,
-                view.Handler(() => {
+                () => {
                     env.Layout.TogglePanel("main");
-                }),
+                },
                 false
             ),
         ]);
@@ -210,10 +210,10 @@ indicator.menu = function (env, view, _props) {
                 radius: 4,
                 hover: "surface-hover",
                 hoverTransition: "instant",
-                onPress: view.Handler(() => {
+                onPress: () => {
                     env.Popover.Close();
                     env.Layout.OpenPanel("main");
-                }),
+                },
             },
             [
                 ui.text(env.I18n.T("usage.view"), {

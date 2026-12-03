@@ -509,9 +509,9 @@ function mcpDot(env, view, item, directory) {
             h: 16,
             m: -5,
             center: true,
-            onPress: view.Handler(() => {
+            onPress: () => {
                 mcp.dispatch(env.mcp, directory, { type: "error.opened", name: item.name, error: failure });
-            }),
+            },
         },
         [dot(item.status, null)]
     );
@@ -565,13 +565,13 @@ function mcpRow(env, view, item, directory, key, mt, compact) {
             status: item.status,
         });
     }
-    const follow = view.Handler(() => {
+    const follow = () => {
         if (failure) {
             mcp.dispatch(env.mcp, directory, { type: "error.opened", name: item.name, error: failure });
             return;
         }
         change(item.status === "needs_auth" || disabled);
-    });
+    };
     // Below 640 points every MCP row stands 44 tall, 8 in above and below.
     const props = { key, mt, hover: pending ? null : "surface-hover", onPress: follow };
     const trailing =
@@ -584,9 +584,9 @@ function mcpRow(env, view, item, directory, key, mt, compact) {
                       key: `details-switch-${item.name}`,
                       checked: !disabled,
                       disabled: pending,
-                      onChange: view.Handler((event) => {
+                      onChange: (event) => {
                           change(event.checked === true);
-                      }),
+                      },
                   }),
               ]);
     return ui.row(compact ? MCP_ROW_COMPACT : MCP_ROW, props, [
@@ -619,14 +619,14 @@ function itemRow(env, view, service, item, directory, placement, first) {
             key,
             mt,
             // A skill opens its SKILL.md in a side tab; the popover closes as it does.
-            onPress: view.Handler(() => {
+            onPress: () => {
                 if (item.path) {
                     env.Links.Open({ href: item.path });
                 }
                 if (placement.kind === "flyout") {
                     env.Popover.Close();
                 }
-            }),
+            },
         },
         [ui.icon("file-document", ICON), name]
     );
@@ -647,9 +647,9 @@ function footer(env, view, service, empty, directory, placement) {
                 "plus",
                 env.I18n.T(`setup.${service}`),
                 minH,
-                view.Handler(() => {
+                () => {
                     configAction(env, service, directory, true);
-                }),
+                },
                 state != null && state.status === "opening"
             )
         );
@@ -664,9 +664,9 @@ function footer(env, view, service, empty, directory, placement) {
         glyph,
         words,
         minH,
-        view.Handler(() => {
+        () => {
             configAction(env, service, directory, false);
-        }),
+        },
         config != null && config.status === "opening"
     );
     rows.push(
@@ -684,10 +684,10 @@ function footer(env, view, service, empty, directory, placement) {
                 "mcp",
                 env.I18n.T("mcp.manage"),
                 minH,
-                view.Handler(() => {
+                () => {
                     env.Popover.Close();
                     env.Commands.Run("mcp.toggle");
-                })
+                }
             )
         );
     }
@@ -728,9 +728,9 @@ function body(env, view, service, load, directory, placement) {
                         radius: 4,
                         hover: "surface-hover",
                         hoverTransition: "instant",
-                        onPress: view.Handler(() => {
+                        onPress: () => {
                             env.Server.Invalidate("/api/");
-                        }),
+                        },
                     },
                     [label(env.I18n.T("retry"))]
                 ),

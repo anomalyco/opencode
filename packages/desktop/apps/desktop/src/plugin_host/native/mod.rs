@@ -105,5 +105,3 @@ pub fn build(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, name: &str, obj: Val) -> JsRe
         _ => Ok(()),
     }
 }
-
-

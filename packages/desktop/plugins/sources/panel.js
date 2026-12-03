@@ -224,9 +224,9 @@ function result(env, view, r, mode) {
             gap: 10,
             radius: 8,
             hover: "surface-hover",
-            onPress: view.Handler(() => {
+            onPress: () => {
                 env.Links.Open({ href: r.url });
-            }),
+            },
         },
         [
             siteIcon(env, r.site, r.host, mode),
@@ -289,10 +289,10 @@ function search(env, view, s, mode) {
     if (expandable) {
         const id = s.id;
         extra.label = `${I18n.T("searched")} ${s.query}`;
-        extra.onPress = view.Handler(() => {
+        extra.onPress = () => {
             env.state.expand[id] = env.state.expand[id] === "open" ? "closed" : "open";
             env.refresh();
-        });
+        };
     }
     const step = [stepRow(`sources-step-${s.id}`, "magnifying-glass", text, count, expandable, extra)];
     if (open && expandable) {
@@ -339,9 +339,9 @@ function fetchStep(env, view, s) {
     const row = stepRow(`sources-step-${s.id}`, "window-cursor", text, null, true, {
         label: `${I18n.T("opened")} ${url}`,
         help: url,
-        onPress: view.Handler(() => {
+        onPress: () => {
             env.Links.Open({ href: url });
-        }),
+        },
     });
     return ui.col({ key: `sources-fetch-${s.id}`, w: "full" }, [row]);
 }

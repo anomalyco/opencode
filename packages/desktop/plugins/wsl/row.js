@@ -52,9 +52,9 @@ row.render = function render(env, v, props) {
                     variant: "neutral",
                     size: "small",
                     disabled: r.button.disabled,
-                    onPress: v.Handler(() => {
+                    onPress: () => {
                         env.run("installOpencode", distro);
-                    }),
+                    },
                 })
             );
         }
@@ -67,7 +67,7 @@ row.render = function render(env, v, props) {
                 size: "small",
                 label: I18n.T("common.moreOptions"),
                 menuTrigger: env.menuTrigger,
-                onPress: v.Handler(async () => {
+                onPress: async () => {
                     const cur = env.api();
                     const now = model.row(cur ? cur.state : null, distro);
                     const items = [{ kind: "group", title: I18n.T("server.menu.label") }];
@@ -87,7 +87,7 @@ row.render = function render(env, v, props) {
                     } else if (picked === "remove") {
                         env.run("removeServer", `wsl:${distro}`);
                     }
-                }),
+                },
             })
         );
         return ui.row({ key: `wsl-row-${distro}`, w: "full", gap: 16, align: "center" }, [

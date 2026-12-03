@@ -4,6 +4,7 @@
 
 declare namespace ui {
     type Token = SemanticToken;
+    type Color = SemanticToken | HexColor;
     type Size = UiSize;
     type Node = UiNode;
     type Handler = UiHandler;

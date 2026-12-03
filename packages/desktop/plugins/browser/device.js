@@ -271,9 +271,9 @@ module.exports = function (ctx, i18n, popover, refresh) {
             hover: "surface-hover",
             press: "surface-press",
             hoverTransition: "instant",
-            onPress: view.Handler(() => {
+            onPress: () => {
                 press();
-            }),
+            },
         }, children);
     }
 
@@ -449,7 +449,7 @@ module.exports = function (ctx, i18n, popover, refresh) {
             press: !zoomed ? "surface-press" : undefined,
             hoverTransition: "instant",
             opacity: zoomed ? 0.5 : undefined,
-            onPress: !zoomed ? view.Handler(() => {
+            onPress: !zoomed ? () => {
                 popover.Toggle({
                     id: "viewport-preset",
                     anchorKey: "browser-device-preset",
@@ -458,7 +458,7 @@ module.exports = function (ctx, i18n, popover, refresh) {
                     gap: 4,
                     data: { tabId: tab.Id, selected, paneW: props.width },
                 });
-            }) : undefined,
+            } : undefined,
         }, [
             ui.text(presetLabel, { size: 13, weight: "medium", lineHeight: 16, tracking: -0.04, noWrap: true, color: "text-chrome", truncate: true, shrink: true, minW: 0 }),
             ui.icon("viewport-chevron", { size: 16, color: "icon-weak" }),
@@ -481,7 +481,7 @@ module.exports = function (ctx, i18n, popover, refresh) {
             press: !zoomed ? "surface-press" : undefined,
             hoverTransition: "instant",
             opacity: zoomed ? 0.5 : undefined,
-            onPress: !zoomed ? view.Handler(() => {
+            onPress: !zoomed ? () => {
                 popover.Toggle({
                     id: "viewport-scale",
                     anchorKey: "browser-device-scale",
@@ -490,7 +490,7 @@ module.exports = function (ctx, i18n, popover, refresh) {
                     gap: 4,
                     data: { tabId: tab.Id, scale: d ? d.scale : null, autoW: areaW, autoH: areaH },
                 });
-            }) : undefined,
+            } : undefined,
         }, [
             ui.text(scaleLabel, { size: 13, weight: "regular", lineHeight: 16, tracking: -0.04, noWrap: true, color: "text-faint" }),
             ui.icon("viewport-chevron", { size: 16, color: "icon-weak" }),
@@ -506,7 +506,7 @@ module.exports = function (ctx, i18n, popover, refresh) {
             help: t("rotate"),
             helpSide: "top",
             disabled: !rotateEnabled,
-            onPress: rotateEnabled ? view.Handler(() => {
+            onPress: rotateEnabled ? () => {
                 const nextW = validDimension(hStr) ?? hNum;
                 const nextH = validDimension(wStr) ?? wNum;
                 clearDraft();
@@ -515,7 +515,7 @@ module.exports = function (ctx, i18n, popover, refresh) {
                 nextViewport.height = nextH;
                 tab.SetViewport(nextViewport);
                 refresh();
-            }) : undefined,
+            } : undefined,
         });
 
         function dimBox(key, ed, val, isInvalid, ariaLabel) {
@@ -557,10 +557,10 @@ module.exports = function (ctx, i18n, popover, refresh) {
                     : undefined,
                 borderWidth: editing || (isInvalid && !zoomed) ? 1 : undefined,
                 opacity: zoomed ? 0.5 : undefined,
-                onPress: !zoomed && !editing ? view.Handler(() => {
+                onPress: !zoomed && !editing ? () => {
                     ed.Focus();
                     refresh();
-                }) : undefined,
+                } : undefined,
             }, [body]);
         }
 
@@ -585,9 +585,9 @@ module.exports = function (ctx, i18n, popover, refresh) {
                     text: i18n.T("zoom.reset"),
                     size: "small",
                     variant: "ghost",
-                    onPress: view.Handler(() => {
+                    onPress: () => {
                         tab.SetZoom("reset");
-                    }),
+                    },
                 }),
             ]));
         } else if (invalid) {

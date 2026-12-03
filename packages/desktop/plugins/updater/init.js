@@ -7,10 +7,10 @@
 // (`Updater`); this window's own requests follow `machine.js` (`window-machine.ts`).
 
 const plugin = require("@opencode/plugin");
-const machine = require("@self/machine");
-const action = require("@self/action");
-const whatsnew = require("@self/whatsnew");
-const view = require("@self/view");
+const machine = require("./machine");
+const action = require("./action");
+const whatsnew = require("./whatsnew");
+const view = require("./view");
 
 module.exports = plugin.defineWindow((ctx) => {
     const I18n = ctx.GetService("I18n");

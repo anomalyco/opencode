@@ -296,22 +296,22 @@ dialog.render = function render(env, v) {
                 key: "ssh-cancel",
                 text: I18n.T("common.cancel"),
                 variant: "neutral",
-                onPress: v.Handler(() => {
+                onPress: () => {
                     env.close();
-                }),
+                },
             }),
             ui.button({
                 key: "ssh-primary",
                 text: I18n.T(view.primary.label),
                 variant: "contrast",
                 disabled: view.primary.disabled,
-                onPress: v.Handler(() => {
+                onPress: () => {
                     if (view.primary.action === "respond") {
                         c.respond();
                     } else {
                         c.submit();
                     }
-                }),
+                },
             }),
         ]),
     ]);

@@ -63,7 +63,7 @@ impl WrapState {
     fn active_target(&self) -> Option<&AuxTarget> {
         match self {
             Self::Unwrapped => None,
-            Self::Wrapped { frames } => frames.last().and_then(Option::as_ref),
+            Self::Wrapped { frames } => frames.iter().rev().find_map(Option::as_ref),
         }
     }
 
@@ -87,8 +87,9 @@ impl WrapState {
                     WrapEffects { patch: UiPatch::Unwrap, window_id: Some(String::new()) }
                 } else {
                     let window_id = frames
-                        .last()
-                        .and_then(Option::as_ref)
+                        .iter()
+                        .rev()
+                        .find_map(Option::as_ref)
                         .map(|t| t.window_id.clone())
                         .unwrap_or_default();
                     *self = Self::Wrapped { frames };

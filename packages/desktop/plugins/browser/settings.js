@@ -232,9 +232,9 @@ settings.create = function (env, refresh) {
                                 text: i18n.T("settings.import.open"),
                                 size: "small",
                                 variant: "neutral",
-                                onPress: view.Handler(() => {
+                                onPress: () => {
                                     env.openImport(bid, pid);
-                                }),
+                                },
                             })
                         ));
                     }
@@ -270,9 +270,9 @@ settings.create = function (env, refresh) {
                     key: "settings-browser-links-switch",
                     label: i18n.T("settings.links.title"),
                     checked: prefs.links,
-                    onChange: view.Handler((event) => {
+                    onChange: (event) => {
                         env.updatePreferences({ links: event != null && event.checked === true });
-                    }),
+                    },
                 })
             ),
         ]));
@@ -308,12 +308,12 @@ settings.create = function (env, refresh) {
             gap: 4,
             radius: 4,
             align: "center",
-            onPress: view.Handler(() => {
+            onPress: () => {
                 const nextOpen = !isAdvanced;
                 closedOver = nextOpen ? null : target;
                 env.updatePreferences({ advanced: nextOpen });
                 refresh();
-            }),
+            },
         }, disclosureItems));
 
         if (isAdvanced) {
@@ -333,11 +333,11 @@ settings.create = function (env, refresh) {
                         label: i18n.T("settings.remote.title"),
                         checked: shared === true,
                         disabled: shared == null,
-                        onChange: view.Handler((event) => {
+                        onChange: (event) => {
                             if (env.setRemoteSignIns) {
                                 env.setRemoteSignIns(event != null && event.checked === true);
                             }
-                        }),
+                        },
                     })
                 ));
             }
@@ -351,9 +351,9 @@ settings.create = function (env, refresh) {
                     key: "settings-browser-agent-pages-switch",
                     label: i18n.T("settings.agentPages.title"),
                     checked: prefs.agentPages,
-                    onChange: view.Handler((event) => {
+                    onChange: (event) => {
                         env.updatePreferences({ agentPages: event != null && event.checked === true });
-                    }),
+                    },
                 })
             ));
             sections.push(ui.settingsList({ key: "settings-browser-behavior-section" }, advRows));
@@ -379,11 +379,11 @@ settings.create = function (env, refresh) {
                             variant: "neutral",
                             loading: busy,
                             disabled: busy,
-                            onPress: view.Handler(() => {
+                            onPress: () => {
                                 if (env.pickCookieFile) {
                                     env.pickCookieFile();
                                 }
-                            }),
+                            },
                         }),
                     ]),
                 ]));
@@ -431,7 +431,7 @@ settings.create = function (env, refresh) {
                                 shrink: true,
                                 minW: 0,
                                 menuTrigger: true,
-                                onPress: view.Handler(async () => {
+                                onPress: async () => {
                                     const picked = await env.Menu.OpenAsync({
                                         anchorKey: selectKey,
                                         label: selectLabel,
@@ -445,7 +445,7 @@ settings.create = function (env, refresh) {
                                     if ((picked === "allow" || picked === "block") && picked !== setting) {
                                         env.setSitePermission(origin, perm, picked);
                                     }
-                                }),
+                                },
                             }, [
                                 ui.text(setting === "allow" ? allowLabel : blockLabel, {
                                     size: 13,
@@ -466,9 +466,9 @@ settings.create = function (env, refresh) {
                             size: "small",
                             label: i18n.T("settings.sites.remove", { permission: permLabel, site: host }),
                             help: i18n.T("settings.sites.remove", { permission: permLabel, site: host }),
-                            onPress: view.Handler(() => {
+                            onPress: () => {
                                 env.removeSitePermission(origin, perm);
-                            }),
+                            },
                         }),
                     ]);
                     // `settings.tsx:326-336`: the globe, the site, and the feature under it.
@@ -517,12 +517,12 @@ settings.create = function (env, refresh) {
                         size: "small",
                         variant: "danger",
                         loading: env.clearing(),
-                        onPress: view.Handler(() => {
+                        onPress: () => {
                             if (env.clearing()) {
                                 return;
                             }
                             env.requestClearBrowsingData();
-                        }),
+                        },
                     })
                 ),
             ]));
@@ -549,18 +549,18 @@ settings.renderClearConfirm = function (i18n, view, onCancel, onConfirm) {
                 size: "small",
                 variant: "ghost",
                 autofocus: true,
-                onPress: view.Handler(() => {
+                onPress: () => {
                     onCancel();
-                }),
+                },
             }),
             ui.button({
                 key: "settings-browser-clear-confirm-btn",
                 text: i18n.T("settings.clear.confirm.action"),
                 size: "small",
                 variant: "danger",
-                onPress: view.Handler(() => {
+                onPress: () => {
                     onConfirm();
-                }),
+                },
             }),
         ]),
     ]);
@@ -588,9 +588,9 @@ settings.renderImportDialog = function (i18n, view, title, message, boxes, busy,
                 checked,
                 surface: "base",
                 disabled: busy,
-                onChange: view.Handler((e) => {
+                onChange: (e) => {
                     onBox(which, e != null && e.checked === true);
-                }),
+                },
             }),
         ]);
     }
@@ -622,11 +622,11 @@ settings.renderImportDialog = function (i18n, view, title, message, boxes, busy,
                 disabled: busy,
                 shrink: true,
                 minW: 0,
-                onChange: view.Handler((ev) => {
+                onChange: (ev) => {
                     if (ev != null && typeof ev === "object" && typeof ev.value === "string" && ev.value !== current) {
                         chooser.onProfile(ev.value);
                     }
-                }),
+                },
             }),
         ]));
     }
@@ -637,7 +637,7 @@ settings.renderImportDialog = function (i18n, view, title, message, boxes, busy,
             key: "settings-import-what",
             w: "full",
             keys: ["Enter"],
-            onKey: view.Handler(doImport),
+            onKey: doImport,
         }, [ui.col({ key: "settings-import-what-rows", w: "full", gap: 4 }, [
             mergeText(i18n.T("import.what"), GROUP_HEADING, { key: "settings-import-what-title", role: "heading" }),
             box("signins", i18n.T("import.signins"), boxes.signins),
@@ -659,9 +659,9 @@ settings.renderImportDialog = function (i18n, view, title, message, boxes, busy,
                     text: i18n.T("sites.every"),
                     checked: chooser.scope === "all",
                     disabled: busy,
-                    onChange: view.Handler(() => {
+                    onChange: () => {
                         chooser.onScope("all");
-                    }),
+                    },
                 }),
             ];
             if (chooser.ready) {
@@ -682,9 +682,9 @@ settings.renderImportDialog = function (i18n, view, title, message, boxes, busy,
                         text: i18n.T("sites.only"),
                         checked: chooser.scope === "some",
                         disabled: busy,
-                        onChange: view.Handler(() => {
+                        onChange: () => {
                             chooser.onScope("some");
-                        }),
+                        },
                     }),
                 ]),
             ]));
@@ -726,9 +726,9 @@ settings.renderImportDialog = function (i18n, view, title, message, boxes, busy,
                 key: "settings-import-cancel",
                 text: i18n.T("common.cancel"),
                 variant: "neutral",
-                onPress: view.Handler(() => {
+                onPress: () => {
                     onClose();
-                }),
+                },
             }),
             ui.button({
                 key: "settings-import-start",
@@ -736,7 +736,7 @@ settings.renderImportDialog = function (i18n, view, title, message, boxes, busy,
                 variant: "primary",
                 disabled: !canImport || busy,
                 loading: busy,
-                onPress: view.Handler(doImport),
+                onPress: doImport,
             }),
         ]),
     ]);
@@ -768,13 +768,13 @@ function siteList(i18n, view, chooser, busy, onImport) {
             indeterminate: someChosen,
             surface: "layer-1",
             disabled: busy || !chooser.ready || shown.length === 0,
-            onChange: view.Handler(() => {
+            onChange: () => {
                 if (allChosen) {
                     chooser.onClearShown();
                 } else {
                     chooser.onSelectShown();
                 }
-            }),
+            },
         }),
         ui.text(count, {
             key: "settings-import-count",
@@ -814,9 +814,9 @@ function siteList(i18n, view, chooser, busy, onImport) {
                 text: i18n.T("common.retry"),
                 size: "small",
                 variant: "neutral",
-                onPress: view.Handler(() => {
+                onPress: () => {
                     chooser.onRetry();
-                }),
+                },
             }));
         }
         inner = ui.col({ key: "settings-import-sites-status", w: "full", px: 24, gap: 12, align: "center", justify: "center" }, statusChildren);
@@ -830,9 +830,9 @@ function siteList(i18n, view, chooser, busy, onImport) {
             label: i18n.T("sites.list"),
             focusGroup: true,
             keys: ["Enter"],
-            onKey: view.Handler(() => {
+            onKey: () => {
                 onImport();
-            }),
+            },
             w: "full",
             shrink: true,
             minH: 0,
@@ -864,9 +864,9 @@ function siteList(i18n, view, chooser, busy, onImport) {
                     align: "center",
                     hover: "surface-hover",
                     hoverTransition: "instant",
-                    onPress: view.Handler(() => {
+                    onPress: () => {
                         chooser.onToggle(site);
-                    }),
+                    },
                 }, [
                     ui.checkbox({ key: `settings-import-site-box-${site}`, text: "", checked: chosen, surface: "layer-1", presentation: true }),
                     ui.text(site, { size: 13, weight: "regular", lineHeight: 20, color: "text-base", truncate: true, shrink: true, minW: 0, grow: 1, dir: "ltr" }),

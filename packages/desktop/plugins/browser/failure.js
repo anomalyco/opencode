@@ -135,9 +135,9 @@ failure.renderPage = function (view, i18n, info, actions) {
                 text: act.label,
                 size: "small",
                 variant: idx === 0 ? "neutral" : "ghost",
-                onPress: view.Handler(() => {
+                onPress: () => {
                     act.run();
-                }),
+                },
             }));
         }
         children.push(ui.row({ mt: 12, gap: 8, align: "center", justify: "center" }, buttons));
@@ -191,9 +191,9 @@ failure.renderActionBar = function (view, i18n, key, words, actionLabel, action,
             text: actionLabel,
             size: "small",
             variant: "neutral",
-            onPress: view.Handler(() => {
+            onPress: () => {
                 action();
-            }),
+            },
         }));
     }
     rowItems.push(ui.iconButton({
@@ -203,9 +203,9 @@ failure.renderActionBar = function (view, i18n, key, words, actionLabel, action,
         size: "small",
         label: i18n.T("refused.dismiss"),
         help: i18n.T("refused.dismiss"),
-        onPress: view.Handler(() => {
+        onPress: () => {
             dismiss();
-        }),
+        },
     }));
     return ui.col({ key, w: "full" }, [
         ui.row({ dir: "auto", w: "full", px: 12, py: 8, gap: 12, align: "center", fill: "surface-1" }, rowItems),

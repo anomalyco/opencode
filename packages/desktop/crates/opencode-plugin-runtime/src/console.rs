@@ -17,7 +17,7 @@ pub struct Line {
     pub plugin: String,
     pub level: LogLevel,
     pub message: String,
-    /// `file.js:line` from the message, if it names one.
+    /// `file.js:line` or `file.ts:line` from the message, if it names one.
     pub at: Option<(String, u32)>,
     pub count: u32,
 }
@@ -84,9 +84,12 @@ pub fn clear() {
     VERSION.set(VERSION.get() + 1);
 }
 
-/// The first `name.js:line` in a message.
+/// The first `name.js:line` or `name.ts:line` in a message.
 fn location(message: &str) -> Option<(String, u32)> {
-    let at = message.find(".js:")?;
+    let at = [message.find(".js:"), message.find(".ts:")]
+        .into_iter()
+        .flatten()
+        .min()?;
     let start = message[..at]
         .rfind(|c: char| c.is_whitespace() || c == '[' || c == '"' || c == '@' || c == '(')
         .map_or(0, |i| i + 1);

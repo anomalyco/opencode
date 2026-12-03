@@ -47,9 +47,9 @@ function card(env, view, n, l) {
                     role: href ? "link" : null,
                     label: at,
                     onPress: href
-                        ? view.Handler(() => {
+                        ? () => {
                               env.Links.Open({ href });
-                          })
+                          }
                         : null,
                 },
                 [ui.text(at, { size: 12, weight: "regular", lineHeight: 16, color: "text-interactive" })]
@@ -158,9 +158,9 @@ console.render = function (env, view, props) {
                 center: true,
                 hover: "surface-hover",
                 hoverTransition: "instant",
-                onPress: view.Handler(() => {
+                onPress: () => {
                     env.Console.Clear();
-                }),
+                },
             },
             [
                 ui.text(env.I18n.T("console.clear"), {
@@ -190,11 +190,11 @@ console.render = function (env, view, props) {
                     border: "border-weak",
                     hover: "surface-hover",
                     hoverTransition: "instant",
-                    onPress: view.Handler(() => {
+                    onPress: () => {
                         const i = plugins.indexOf(current);
                         env.state.target = plugins.length > 0 ? plugins[(i + 1) % plugins.length] : null;
                         env.refresh();
-                    }),
+                    },
                 },
                 [
                     ui.text(current, {

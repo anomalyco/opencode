@@ -183,9 +183,9 @@ site.render = function (env, view, url) {
                 hover: "surface-hover",
                 press: "surface-press",
                 hoverTransition: "instant",
-                onPress: view.Handler(() => {
+                onPress: () => {
                     env.dispatch({ type: "details", shown: true });
-                }),
+                },
             }, [
                 ui.row({ w: 16, h: 20, center: true }, [ui.icon("outline-sliders", { size: 16, color: "icon-weak" })]),
                 ui.text(env.I18n.T("site.settings"), BODY, { grow: 1, shrink: true, minW: 0 }),
@@ -213,9 +213,9 @@ site.render = function (env, view, url) {
                     variant: "ghost-muted",
                     size: "small",
                     label: env.I18n.T("site.back"),
-                    onPress: view.Handler(() => {
+                    onPress: () => {
                         env.dispatch({ type: "details", shown: false });
-                    }),
+                    },
                 }),
             ]),
             ui.text(env.I18n.T("site.settings"), BODY, { noWrap: true }),
@@ -238,9 +238,9 @@ site.render = function (env, view, url) {
             size: "small",
             variant: "neutral",
             disabled: !enabled,
-            onPress: enabled ? view.Handler(() => {
+            onPress: enabled ? () => {
                 env.dispatch({ type: failed ? "retry" : "clear.clicked" });
-            }) : undefined,
+            } : undefined,
         });
         items.push(row("outline-cookie", env.I18n.T("site.cookies"), detail, clearCookiesBtn));
 
@@ -253,9 +253,9 @@ site.render = function (env, view, url) {
                 size: "small",
                 variant: "neutral",
                 disabled: !cacheEnabled,
-                onPress: cacheEnabled ? view.Handler(() => {
+                onPress: cacheEnabled ? () => {
                     env.dispatch({ type: "clear-cache.clicked" });
-                }) : undefined,
+                } : undefined,
             });
             items.push(row("file-document", env.I18n.T("site.cache"), env.I18n.T("site.clearCache.description"), clearCacheBtn));
         }

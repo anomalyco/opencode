@@ -4,10 +4,10 @@
 // answers through the `wsl` contract.
 
 const plugin = require("@opencode/plugin");
-const dialog = require("@self/dialog");
-const view = require("@self/view");
-const row = require("@self/row");
-const model = require("@self/model");
+const dialog = require("./dialog");
+const view = require("./view");
+const row = require("./row");
+const model = require("./model");
 
 function wslDistro(key) {
     if (typeof key !== "string") {

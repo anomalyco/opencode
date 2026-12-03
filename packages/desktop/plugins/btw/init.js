@@ -5,8 +5,8 @@
 // the session's store until the tab closes.
 
 const plugin = require("@opencode/plugin");
-const machine = require("@self/machine");
-const panel = require("@self/panel");
+const machine = require("./machine");
+const panel = require("./panel");
 
 const INSTRUCTIONS =
     "The user is asking a quick side question about the conversation so far. Answer directly and concisely in markdown from what you already know. Do not call any tools and do not take any actions.";

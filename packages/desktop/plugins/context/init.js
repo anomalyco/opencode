@@ -4,8 +4,8 @@
 // prompt and its raw messages, which it exports.
 
 const plugin = require("@opencode/plugin");
-const indicator = require("@self/indicator");
-const tab = require("@self/tab");
+const indicator = require("./indicator");
+const tab = require("./tab");
 
 module.exports = plugin.defineWindow((ctx) => {
     const I18n = ctx.GetService("I18n");

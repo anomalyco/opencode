@@ -5,7 +5,7 @@
 // closes them.
 
 const plugin = require("@opencode/plugin");
-const panel = require("@self/panel");
+const panel = require("./panel");
 
 // The links the timeline's chip opens: the turn's user message id after it.
 const LINK = "opencode-sources:";

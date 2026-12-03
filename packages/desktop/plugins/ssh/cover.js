@@ -81,9 +81,9 @@ cover.render = function render(env, v, props) {
                 variant: "neutral",
                 loading: connecting,
                 disabled: connecting,
-                onPress: v.Handler(() => {
+                onPress: () => {
                     env.connect(id);
-                }),
+                },
             })
         );
         return ui.col(
