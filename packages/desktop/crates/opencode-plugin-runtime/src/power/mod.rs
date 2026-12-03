@@ -1,10 +1,18 @@
 //! `Power`: keeps the display awake while any plugin holds a lock (Desktop's
 //! `powerSaveBlocker.start("prevent-display-sleep")`). One blocker serves the whole process:
-//! every window runs on the UI thread, where Windows' execution state lives; on macOS and Linux
-//! a supervised `caffeinate -d` or `systemd-inhibit` runs while it's held. A lock goes with the
-//! plugin half that took it.
-// The OS call that keeps the display awake; the block says what it relies on.
-#![allow(unsafe_code)]
+//! - Windows: `SetThreadExecutionState` on the UI thread (every window runs there).
+//! - macOS: supervised `caffeinate -d -w <pid>`.
+//! - Linux: session D-Bus desktop/portal inhibitors (`org.gnome.SessionManager`,
+//!   `org.freedesktop.ScreenSaver`, `org.freedesktop.portal.Inhibit`) with `org.freedesktop.login1`
+//!   and `systemd-inhibit` fallbacks on a background worker thread so GNOME/Wayland, KDE, Flatpak,
+//!   and headless environments all keep the display awake without blocking the UI thread.
+//!
+//! A lock goes with the plugin half that took it.
+// Only Windows' `SetThreadExecutionState` FFI uses `unsafe`; Linux and macOS stay safe Rust.
+#![cfg_attr(target_os = "windows", allow(unsafe_code))]
+
+#[cfg(target_os = "linux")]
+mod linux;
 
 use std::cell::RefCell;
 use std::collections::BTreeSet;
@@ -14,6 +22,8 @@ use mlua::{Lua, Table};
 
 use crate::luau::method;
 
+const DEFAULT_REASON: &str = "Keep screen active";
+
 /// The display blocker: released, or held by a set of locks.
 #[derive(Debug, PartialEq, Eq)]
 enum Blocker {
@@ -22,21 +32,23 @@ enum Blocker {
 }
 
 enum Event {
-    Acquire(u64),
+    Acquire { id: u64, reason: String },
     Release(u64),
 }
 
 #[derive(Debug, PartialEq, Eq)]
 enum Effect {
-    Hold,
+    Hold(String),
     Let,
 }
 
 impl Blocker {
     fn step(self, event: Event) -> (Blocker, Option<Effect>) {
         match (self, event) {
-            (Blocker::Released, Event::Acquire(id)) => (Blocker::Held { locks: BTreeSet::from([id]) }, Some(Effect::Hold)),
-            (Blocker::Held { mut locks }, Event::Acquire(id)) => {
+            (Blocker::Released, Event::Acquire { id, reason }) => {
+                (Blocker::Held { locks: BTreeSet::from([id]) }, Some(Effect::Hold(reason)))
+            }
+            (Blocker::Held { mut locks }, Event::Acquire { id, .. }) => {
                 locks.insert(id);
                 (Blocker::Held { locks }, None)
             }
@@ -51,11 +63,18 @@ impl Blocker {
 
 thread_local! {
     static BLOCKER: RefCell<Blocker> = const { RefCell::new(Blocker::Released) };
-    #[cfg(all(not(target_os = "windows"), not(target_arch = "wasm32")))]
+    #[cfg(all(unix, not(target_os = "linux")))]
     static INHIBITOR: RefCell<Option<crate::process::Control>> = const { RefCell::new(None) };
 }
 
 static NEXT: AtomicU64 = AtomicU64::new(1);
+
+fn normalize_reason(reason: Option<&str>) -> String {
+    match reason.map(str::trim).filter(|r| !r.is_empty()) {
+        Some(r) => r.to_owned(),
+        None => DEFAULT_REASON.to_owned(),
+    }
+}
 
 fn dispatch(event: Event) {
     let effect = BLOCKER.with_borrow_mut(|b| {
@@ -64,16 +83,23 @@ fn dispatch(event: Event) {
         effect
     });
     match effect {
-        Some(Effect::Hold) => platform::hold(true),
-        Some(Effect::Let) => platform::hold(false),
+        Some(Effect::Hold(reason)) => platform::hold(true, &reason),
+        Some(Effect::Let) => platform::hold(false, ""),
         None => {}
     }
 }
 
-/// Acquires a display-sleep lock and returns its id. Pass the id to [`release`] when done.
+/// Acquires a display-sleep lock with the default reason and returns its id.
+/// Pass the id to [`release`] when done.
 pub fn acquire() -> u64 {
+    acquire_with_reason(None)
+}
+
+/// Acquires a display-sleep lock with an optional human-readable `reason` and returns its id.
+/// Pass the id to [`release`] when done.
+pub fn acquire_with_reason(reason: Option<&str>) -> u64 {
     let id = NEXT.fetch_add(1, Ordering::Relaxed);
-    dispatch(Event::Acquire(id));
+    dispatch(Event::Acquire { id, reason: normalize_reason(reason) });
     id
 }
 
@@ -96,8 +122,8 @@ pub fn build(
     on_acquire: impl Fn(u64) + 'static,
     on_release: impl Fn(u64) + Clone + 'static,
 ) -> mlua::Result<()> {
-    method(lua, t, "KeepAwake", move |lua, _reason: Option<String>| {
-        let id = acquire();
+    method(lua, t, "KeepAwake", move |lua, reason: Option<String>| {
+        let id = acquire_with_reason(reason.as_deref());
         on_acquire(id);
         let lock = lua.create_table()?;
         let on_release = on_release.clone();
@@ -115,18 +141,25 @@ mod platform {
     use windows_sys::Win32::System::Power::{ES_CONTINUOUS, ES_DISPLAY_REQUIRED, SetThreadExecutionState};
 
     /// The UI thread holds it; every window runs there.
-    pub fn hold(on: bool) {
+    pub fn hold(on: bool, _reason: &str) {
         // SAFETY: plain flags in, the previous state out.
         unsafe { SetThreadExecutionState(if on { ES_CONTINUOUS | ES_DISPLAY_REQUIRED } else { ES_CONTINUOUS }) };
     }
 }
 
-#[cfg(all(not(target_os = "windows"), not(target_arch = "wasm32")))]
+#[cfg(target_os = "linux")]
+mod platform {
+    pub fn hold(on: bool, reason: &str) {
+        super::linux::hold(on, reason);
+    }
+}
+
+#[cfg(all(unix, not(target_os = "linux")))]
 mod platform {
     use crate::process::{Spec, launch};
 
-    /// `caffeinate -d` (macOS) or `systemd-inhibit` (Linux), for as long as it's held.
-    pub fn hold(on: bool) {
+    /// `caffeinate -d` (macOS) or `systemd-inhibit` (other non-Linux Unix), for as long as it's held.
+    pub fn hold(on: bool, reason: &str) {
         super::INHIBITOR.with_borrow_mut(|held| {
             if let Some(p) = held.take() {
                 p.kill();
@@ -139,9 +172,13 @@ mod platform {
             } else {
                 (
                     "systemd-inhibit",
-                    ["--what=idle", "--who=OpenCode", "--why=Keep screen active", "sleep", "infinity"]
-                        .map(str::to_owned)
-                        .to_vec(),
+                    vec![
+                        "--what=idle".into(),
+                        "--who=OpenCode".into(),
+                        format!("--why={reason}"),
+                        "sleep".into(),
+                        "infinity".into(),
+                    ],
                 )
             };
             let spec = Spec {
@@ -155,14 +192,14 @@ mod platform {
                 encoding: None,
                 stderr_file: false,
                 detached: false,
-                capture_output: true,
+                capture_output: false,
             };
             *held = Some(launch(spec, |_| {}));
         });
     }
 }
 
-#[cfg(target_arch = "wasm32")]
+#[cfg(not(any(target_os = "windows", unix)))]
 mod platform {
-    pub fn hold(_on: bool) {}
+    pub fn hold(_on: bool, _reason: &str) {}
 }

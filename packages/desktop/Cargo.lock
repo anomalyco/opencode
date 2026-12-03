@@ -3762,9 +3762,12 @@ dependencies = [
 name = "opencode-plugin-runtime"
 version = "0.0.1"
 dependencies = [
+ "async-channel",
+ "async-io",
  "base64 0.22.1",
  "browser-policy",
  "cpal",
+ "futures-lite",
  "getrandom 0.3.4",
  "harness-log",
  "libc",
@@ -3787,6 +3790,7 @@ dependencies = [
  "toml_edit",
  "tungstenite",
  "windows-sys 0.61.2",
+ "zbus",
 ]
 
 [[package]]

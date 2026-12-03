@@ -39,6 +39,14 @@ getrandom = { version = "0.3", features = ["wasm_js"] }
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
+# Desktop idle-inhibit over D-Bus on its own async-io thread; shares the exact zbus stack
+# Rune's `dbus` feature already compiles on Linux.
+[target.'cfg(target_os = "linux")'.dependencies]
+async-channel = "2"
+async-io = "2"
+futures-lite = { version = "2", default-features = false, features = ["std"] }
+zbus = { version = "5.19", default-features = false, features = ["async-io"] }
+
 [target.'cfg(any(target_os = "macos", target_os = "windows"))'.dependencies]
 cpal = "0.18"
 
