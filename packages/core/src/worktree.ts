@@ -265,16 +265,20 @@ const layer = Layer.effect(
       const worktreeDirectory = yield* canonical(fs, input.directory)
       const stored = yield* ops.find(input.projectID, worktreeDirectory)
       if (!stored?.strategy) return yield* new InvalidDirectoryError({ directory: worktreeDirectory })
-      // Without the project checkout, or a repository the strategy can still find, the backend cannot remove the
-      // worktree: drop the saved row, and with force the folder too.
-      const detach = Effect.fnUntraced(function* () {
-        if (input.force)
-          yield* fs
-            .remove(worktreeDirectory, { recursive: true, force: true })
-            .pipe(Effect.mapError((error) => new Worktree.OperationError({ message: error.message })))
+      // Without the project checkout, or a repository the strategy can still find, git can neither check the worktree
+      // for changes nor remove it: like a dirty worktree, only a forced removal deletes the folder and its row.
+      const discard = Effect.fnUntraced(function* () {
+        if (!input.force)
+          return yield* new Worktree.OperationError({
+            message: `Cannot check ${worktreeDirectory} for changes because its repository is missing`,
+            forceRequired: true,
+          })
+        yield* fs
+          .remove(worktreeDirectory, { recursive: true, force: true })
+          .pipe(Effect.mapError((error) => new Worktree.OperationError({ message: error.message })))
         yield* changed(input.projectID, yield* ops.remove(input.projectID, worktreeDirectory))
       })
-      if (!(yield* fs.isDir(row.worktree))) return yield* detach()
+      if (!(yield* fs.isDir(row.worktree))) return yield* discard()
       const settings = yield* load(row.worktree, current)
       const strategy = yield* getStrategy(stored.strategy, settings.strategies)
       const removed = yield* strategy
@@ -290,7 +294,7 @@ const layer = Layer.effect(
           ),
           Effect.mapError((error) => operationError(strategy.id, "remove", error)),
         )
-      if (!removed) return yield* detach()
+      if (!removed) return yield* discard()
       yield* changed(input.projectID, yield* ops.remove(input.projectID, worktreeDirectory))
     }, Effect.scoped)
 

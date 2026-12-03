@@ -679,7 +679,8 @@ describe("Worktree", () => {
     }),
   )
 
-  it.live("force remove drops a managed worktree when the project checkout is gone", () =>
+  // Git can't tell whether the worktree has changes once the project checkout is gone, so it is treated as dirty.
+  it.live("requires force to remove a worktree whose project checkout is gone", () =>
     Effect.gen(function* () {
       const input = yield* setup()
       const worktree = yield* fixtureWorktree()
@@ -687,7 +688,15 @@ describe("Worktree", () => {
       const parent = abs(path.join(temp, path.basename(input.root.path) + "-worktree-orphan"))
       yield* Effect.addFinalizer(() => Effect.promise(() => fs.rm(parent, { recursive: true, force: true })))
       const created = yield* worktree.create({ from: input.sourceDirectory, directory: parent, name: "wt" })
+      yield* Effect.promise(() => Bun.write(path.join(created.directory, "notes.txt"), "uncommitted"))
       yield* Effect.promise(() => fs.rm(input.sourceDirectory, { recursive: true, force: true }))
+
+      const error = yield* worktree.remove({ directory: created.directory, force: false }).pipe(Effect.flip)
+
+      expect(error).toBeInstanceOf(Worktree.OperationError)
+      if (error instanceof Worktree.OperationError) expect(error.forceRequired).toBe(true)
+      expect(yield* stored(input.projectID)).toContainEqual({ directory: created.directory, strategy: "git" })
+      expect(yield* Effect.promise(() => Bun.file(path.join(created.directory, "notes.txt")).exists())).toBe(true)
 
       yield* worktree.remove({ directory: created.directory, force: true })
 
