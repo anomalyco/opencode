@@ -45,7 +45,7 @@ export type PlaceFact = {
   mode: FactMode
   status: Tool["state"]["status"] | "user"
   failed: boolean
-  /** The user stopped it, by stopping the turn or cancelling its command. */
+  /** Stopped before finishing (user interrupted the turn or command, or a script aborted an in-flight call). */
   stopped: boolean
   /** The model finished writing what to call it with. */
   called: boolean
