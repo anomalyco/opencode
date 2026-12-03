@@ -1,4 +1,5 @@
 import { Effect, Schema } from "effect"
+import { Api } from "../api.js"
 import { Auth } from "../route/auth.js"
 import { Route } from "../route/client.js"
 import { Endpoint } from "../route/endpoint.js"
@@ -761,6 +762,15 @@ export const route = Route.make({
   protocol,
   endpoint: Endpoint.path(PATH, { baseURL: DEFAULT_BASE_URL }),
   auth: Auth.none,
+  transport: httpTransport,
+})
+
+/** Mistral's Chat Completions dialect. */
+export const api = Api.http({
+  name: "mistral-chat",
+  kind: "language",
+  protocol,
+  path: PATH,
   transport: httpTransport,
 })
 

@@ -81,7 +81,7 @@
     color: var(--v2-state-fg-danger);
   }
 
-  /* The current question's line stands out from the others in dark, where the muted icon colour sits close to them. */
+  /* The muted icon colour sits too close to the other lines in dark. */
   [data-color-scheme="dark"]
     &
     [data-slot="question-progress-segment"][data-active="true"]
@@ -212,8 +212,7 @@
     padding: 8px;
   }
 
-  /* The custom answer's mark grows in while the field is in use or holds an answer, and lines up with the answers'
-     marks. Hidden, it takes no width, and the footer's 4px gap plus the field's 4px keep the text where it was. */
+  /* Hidden, the mark takes no width, and the footer's 4px gap plus the field's 4px keep the text where it was. */
   [data-slot="question-custom-mark"] {
     appearance: none;
     padding: 0;
@@ -256,7 +255,6 @@
       transition: padding-inline-start var(--question-custom-mark-duration) cubic-bezier(0.2, 0, 0, 1);
     }
 
-    /* Shown, the typed text starts on the answers' labels. */
     &[data-shown] + [data-slot="question-custom-input"] {
       padding-inline-start: 6px;
     }
