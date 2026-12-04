@@ -30,6 +30,9 @@ struct Inner {
     /// The terminal of this session shown at the last layout.
     terminal: RefCell<Option<String>>,
     layers: RefCell<Vec<Disposer>>,
+    /// The toggle's layer and its title, which says what it will do under `quiet-chrome`.
+    toggle: RefCell<Option<(&'static str, Disposer)>>,
+    this: Weak<Inner>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -71,7 +74,7 @@ pub fn mount(tui: &Tui, row: &View, session: &SessionID) -> Sidebar {
         .visible(false);
     row.add(&docked);
     row.add(&overlay);
-    let inner = Rc::new(Inner {
+    let inner = Rc::new_cyclic(|this| Inner {
         app: app.clone(),
         session: session.clone(),
         panel,
@@ -86,6 +89,8 @@ pub fn mount(tui: &Tui, row: &View, session: &SessionID) -> Sidebar {
         panel_shown: Cell::new(false),
         terminal: RefCell::default(),
         layers: RefCell::default(),
+        toggle: RefCell::default(),
+        this: this.clone(),
     });
     let weak = Rc::downgrade(&inner);
     let owner = tui.weak();
@@ -140,7 +145,8 @@ impl Sidebar {
 impl Drop for Sidebar {
     fn drop(&mut self) {
         let layers = std::mem::take(&mut *self.inner.layers.borrow_mut());
-        self.inner.app.defer(move |_| drop(layers));
+        let toggle = self.inner.toggle.borrow_mut().take();
+        self.inner.app.defer(move |_| drop((layers, toggle)));
     }
 }
 
@@ -202,6 +208,13 @@ impl Inner {
             (true, false) => Place::Overlay,
         };
         let before = self.placed.replace(place);
+        if self.toggle.borrow().as_ref().is_some_and(|(title, _)| *title != toggle_title(tui, place)) {
+            // The command that ran may be in the layer this replaces.
+            let weak = self.this.clone();
+            tui.app.defer(bind!(tui.weak(), |tui, _| if let Some(inner) = weak.upgrade() {
+                install_toggle(&tui, &inner)
+            }));
+        }
         if before == place {
             return;
         }
@@ -229,9 +242,14 @@ impl Inner {
     fn toggle(&self, tui: &Tui) {
         let visible = self.placed.get() != Place::Hidden;
         let value = if visible { "hide" } else { "auto" };
-        crate::dialogs::settings::update(tui, move |draft| {
-            crate::dialogs::settings::set_path(draft, &["session", "sidebar"], json!(value));
-        });
+        // Quiet, showing and hiding is layout, kept beside the tabs' widths, not a config edit.
+        if quiet(tui) {
+            crate::frame::save_layout(tui, LAYOUT, json!(value), None);
+        } else {
+            crate::dialogs::settings::update(tui, move |draft| {
+                crate::dialogs::settings::set_path(draft, &["session", "sidebar"], json!(value));
+            });
+        }
         self.open.set(!visible);
         if !visible && tui.panels.current().is_some_and(|panel| panel.session == self.session.0) {
             tui.panels.close(tui);
@@ -245,20 +263,53 @@ impl Inner {
 }
 
 fn setting(tui: &Tui) -> SidebarSetting {
-    tui.config().info.session.as_ref().and_then(|session| session.sidebar).unwrap_or(SidebarSetting::Auto)
+    let stored = quiet(tui).then(|| crate::frame::layout_value(tui, LAYOUT)).and_then(|value| match value.as_str() {
+        Some("hide") => Some(SidebarSetting::Hide),
+        Some("auto") => Some(SidebarSetting::Auto),
+        _ => None,
+    });
+    let configured = || tui.config().info.session.as_ref().and_then(|session| session.sidebar);
+    stored.or_else(configured).unwrap_or(SidebarSetting::Auto)
+}
+
+/// The `layout` key that holds `session.sidebar`'s value under `quiet-chrome`.
+const LAYOUT: &str = "sidebar";
+
+fn quiet(tui: &Tui) -> bool {
+    tui.settings.experiment("quiet-chrome")
+}
+
+/// What the toggle says in the palette: quiet, what it will do.
+fn toggle_title(tui: &Tui, place: Place) -> &'static str {
+    match (quiet(tui), place) {
+        (false, _) => "Toggle sidebar",
+        (true, Place::Hidden) => "Show sidebar",
+        (true, _) => "Hide sidebar",
+    }
+}
+
+/// Registers `session.sidebar.toggle`, titled for where the sidebar is, in place of the last.
+fn install_toggle(tui: &Tui, inner: &Rc<Inner>) {
+    let weak = Rc::downgrade(inner);
+    let owner = tui.weak();
+    let toggle = move |_: Option<&str>, _: Option<&opentui::input::KeyEvent>| {
+        let (Some(inner), Some(tui)) = (weak.upgrade(), owner.upgrade()) else { return };
+        inner.toggle(&tui);
+        tui.dialogs.clear();
+    };
+    let title = toggle_title(tui, inner.placed.get());
+    let layer = KeymapLayer::global(vec![
+        TuiCommand::new("session.sidebar.toggle", toggle).title(title).group("Session").palette().bind(Bind::Default),
+    ]);
+    match tui.keymap.layer(layer) {
+        Ok(disposer) => *inner.toggle.borrow_mut() = Some((title, disposer)),
+        Err(error) => log::error!("sidebar keymap layer: {error}"),
+    }
 }
 
 /// `session.sidebar.toggle` in the palette, and Escape or Ctrl+C to close the overlay while no dialog is open.
 fn install_layers(tui: &Tui, inner: &Rc<Inner>) {
-    let toggle = {
-        let weak = Rc::downgrade(inner);
-        let tui = tui.weak();
-        move |_: Option<&str>, _: Option<&opentui::input::KeyEvent>| {
-            let (Some(inner), Some(tui)) = (weak.upgrade(), tui.upgrade()) else { return };
-            inner.toggle(&tui);
-            tui.dialogs.clear();
-        }
-    };
+    install_toggle(tui, inner);
     let close = {
         let weak = Rc::downgrade(inner);
         let tui = tui.weak();
@@ -275,17 +326,9 @@ fn install_layers(tui: &Tui, inner: &Rc<Inner>) {
                 && tui.upgrade().is_some_and(|tui| !tui.dialogs.is_open())
         })
     };
-    let layers = [
-        KeymapLayer::global(vec![
-            TuiCommand::new("session.sidebar.toggle", toggle)
-                .title("Toggle sidebar")
-                .group("Session")
-                .palette()
-                .bind(Bind::Default),
-        ]),
-        KeymapLayer::new(vec![TuiCommand::inline("escape,ctrl+c", close).title("Close sidebar").group("Session")])
-            .enabled(overlay),
-    ];
+    let layers =
+        [KeymapLayer::new(vec![TuiCommand::inline("escape,ctrl+c", close).title("Close sidebar").group("Session")])
+            .enabled(overlay)];
     for layer in layers {
         match tui.keymap.layer(layer) {
             Ok(disposer) => inner.layers.borrow_mut().push(disposer),

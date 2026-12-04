@@ -203,6 +203,24 @@ fn the_sections_let_go_of_their_settings_listeners() {
 }
 
 #[test]
+fn a_quiet_toggle_leaves_the_config_and_survives_a_remount() {
+    let config = r#"{ "animations": false, "experimental": { "quiet-chrome": true } }"#;
+    let fake = Fake::new(|seen| support::base(seen, DIRECTORY));
+    let deps = Deps { config: support::config(support::decode(config)), ..support::deps(Arc::new(fake)) };
+    let h = support::mount(170, 30, deps);
+    h.wait_for("Getting started");
+    let before = h.tui.settings.info().to_value();
+    h.tui.keymap.dispatch("session.sidebar.toggle", None);
+    h.wait_gone("Getting started");
+    h.tui.navigate(Route::Home);
+    h.tui.navigate(support::session_route("ses_a"));
+    h.wait_for("Fix the parser");
+    assert!(!h.app.text().contains("Getting started"), "the hide did not survive a remount:\n{}", h.app.text());
+    h.tui.keymap.dispatch("session.sidebar.toggle", None);
+    h.wait_for("Getting started");
+    assert_eq!(h.tui.settings.info().to_value(), before, "a quiet toggle wrote the config");
+}
+#[test]
 fn a_hidden_sidebar_mounts_no_section() {
     let h = support::mount(
         100,

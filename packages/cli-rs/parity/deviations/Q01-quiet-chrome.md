@@ -100,3 +100,14 @@ experiment, and with it off the Rust client draws what TypeScript draws. Delete 
   TypeScript's, does not list it, so `keybinds` cannot rebind it yet.
 - Reason: the rail is navigation most turns do not need on screen, and hiding it is a layout choice, not a
   setting.
+
+## Showing and hiding the sidebar is layout, not config
+
+- TypeScript: the sidebar toggle writes `session.sidebar` (`hide` or `auto`) to the user's config
+  (`packages/tui/src/component/session-frame.tsx:123`), and the palette calls it "Toggle sidebar"
+  (`packages/tui/src/config/keybind.ts:96`).
+- Rust, quiet: the toggle and Escape on the overlay keep the same value under `sidebar` in the TUI's `layout`
+  storage, which the sidebar reads before the config (`crates/tui/src/routes/session/sidebar.rs`, `setting`).
+  The config is left as it is. The palette says "Show sidebar" or "Hide sidebar".
+- Reason: a quick hide is not a permanent, global preference edit, and a title should say what the command will
+  do.

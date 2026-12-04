@@ -207,8 +207,13 @@ fn save_width(resize: &Rc<PaneResize>, tui: &Tui, key: &'static str, width: u16)
     save_layout(tui, key, json!(width), commit);
 }
 
+/// The `layout` value of `key`, as last read or written; `Null` without one.
+pub(crate) fn layout_value(tui: &Tui, key: &str) -> Value {
+    tui.frame.layout.borrow()[key].clone()
+}
+
 /// Writes one `layout` value under the storage lock, on one worker thread so the writes land in order.
-fn save_layout(tui: &Tui, key: &'static str, value: Value, commit: Option<u64>) {
+pub(crate) fn save_layout(tui: &Tui, key: &'static str, value: Value, commit: Option<u64>) {
     tui.frame.layout.borrow_mut()[key] = value.clone();
     let Some(storage) = tui.storage() else { return };
     let proxy = tui.app.proxy();
