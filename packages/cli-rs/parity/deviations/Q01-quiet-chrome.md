@@ -33,11 +33,12 @@ experiment, and with it off the Rust client draws what TypeScript draws. Delete 
 - Rust, quiet: it shows until the session has a user message (`Last::prompted`), and on the home prompt.
 - Reason: the palette key never changes; once the user has sent a prompt the hint repeats what they know.
 
-## Compact usage, the percent only near full
+## Compact usage behind a context ring, the percent only near full
 
 - TypeScript: the footer shows `429.0K (43%) · $3,108.02` (`packages/tui/src/feature-plugins/prompt/footer.tsx:36-43`).
-- Rust, quiet: `429k · $3,108.02` (`indicator`, `compact`). The percent leads only from 80%, in the warning
-  role, and from 95% in the error role: `86% 172k · $3,140.10`.
+- Rust, quiet: `◑ 429k · $3,108.02` (`indicator`, `ring`, `compact`). The ring `○◔◑◕●` fills to the nearest
+  quarter of the context. The percent follows it only from 80%, in the warning role, and from 95% in the error
+  role: `◕ 86% 172k · $3,140.10`.
 - Reason: a number shows when it needs attention. The sidebar's Context section keeps the exact count and
   percent.
 
@@ -63,3 +64,18 @@ experiment, and with it off the Rust client draws what TypeScript draws. Delete 
 - Rust, quiet: it shows in `text.base`, as the speed does (`metadata::Row::set`).
 - Reason: the feedback roles are for outcomes and status (root `AGENTS.md`, "TUI Theme Tokens"); a variant is a
   choice.
+
+## The usage opens the sidebar
+
+- TypeScript: the footer's usage is plain text.
+- Rust, quiet: a click on it runs `session.sidebar.toggle`, and it takes `text.base` on hover.
+- Reason: the sidebar holds every fact the quiet footer leaves out, one click away.
+
+## The ring alone while the sidebar shows the usage
+
+- TypeScript: the footer and the sidebar's Context section both show tokens, percent and cost.
+- Rust, quiet: while the session's sidebar sections are mounted and `opencode.sidebar.context` is active, the
+  indicator shows the ring only. The built-in footer learns this from a claim of its own in `sidebar.content`
+  that draws nothing (`crates/tui/src/plugins/prompt_footer.rs`, `PROBE`); a plugin that lists the slot's claims
+  sees it.
+- Reason: a fact is on screen once.

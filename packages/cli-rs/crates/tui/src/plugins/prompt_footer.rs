@@ -7,8 +7,8 @@ use opencode_plugin::slot;
 use unicode_width::UnicodeWidthStr;
 
 use super::goal::{self, Goal, Goals};
-use super::kept;
 use super::sidebar_context::{self, Last, Usage, money};
+use super::{hidden, kept};
 
 use crate::prelude::*;
 
@@ -24,15 +24,22 @@ const QUIET: &str = "experimental.quiet-chrome";
 const NEAR: i64 = 80;
 /// The context percent takes the error role from here.
 const FULL: i64 = 95;
+/// The ring filled by quarters, each one cell wide.
+const RING: [char; 5] = ['○', '◔', '◑', '◕', '●'];
+/// The section in the sidebar that shows the usage the indicator would repeat.
+const CONTEXT: &str = "opencode.sidebar.context";
 
 fn setup(setup: &mut abi::Setup) -> Result<(), String> {
     let goals = Rc::new(Goals::default());
     goals.register(setup);
     let shown = goals.clone();
+    let sidebars = Sidebars::default();
+    let open = sidebars.clone();
     let footer: RefCell<Footer> = RefCell::default();
     let surface = Surface::new("footer", Place::Slot(Placement::append(slot::PROMPT_FOOTER)), move |cx| {
         const NONE: SlotInput = SlotInput { session_id: None, prompt: None, width: 0, height: 0 };
-        footer.borrow_mut().render(cx.read, cx.input.slot.as_ref().unwrap_or(&NONE), &cx.input.changed, &shown)
+        let input = cx.input.slot.as_ref().unwrap_or(&NONE);
+        footer.borrow_mut().render(cx.read, input, &cx.input.changed, &shown, &open)
     })
     .mounts()
     .on(move |host, event| {
@@ -42,8 +49,37 @@ fn setup(setup: &mut abi::Setup) -> Result<(), String> {
         Handled::Pass
     });
     setup.surface(surface);
+    // Learns where the sidebar shows, so the quiet indicator does not repeat its numbers; it draws nothing.
+    let waker = setup.waker();
+    let probe = Surface::new("sidebar", Place::Slot(Placement::append(slot::SIDEBAR_CONTENT)), |cx| {
+        match cx.input.changed.all {
+            true => hidden(PROBE),
+            false => kept(PROBE),
+        }
+    })
+    .mounts()
+    .on(move |host, event| {
+        if let Event::Mount { mounted, slot: Some(SlotInput { session_id: Some(session), .. }), .. } = event {
+            let mut sessions = sidebars.borrow_mut();
+            match sessions.iter().position(|open| open == session) {
+                Some(index) if !mounted => drop(sessions.swap_remove(index)),
+                _ if *mounted => sessions.push(session.clone()),
+                _ => {}
+            }
+            if let Some(waker) = waker.as_ref().filter(|_| host.setting(QUIET) == Some(serde_json::Value::Bool(true))) {
+                waker.wake();
+            }
+        }
+        Handled::Pass
+    });
+    setup.surface(probe);
     Ok(())
 }
+
+const PROBE: &str = "probe";
+
+/// The sessions whose sidebar sections are mounted, once per mount.
+type Sidebars = Rc<RefCell<Vec<String>>>;
 
 /// What the footer last read and showed. One footer renders at a time: a prompt mounts it again when its input
 /// changes, and drops the last one right after.
@@ -73,6 +109,8 @@ struct Model {
     quiet: bool,
     /// The session has a user message.
     prompted: bool,
+    /// Quiet, the sidebar shows the session's usage, so the indicator keeps only its ring.
+    sidebar: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -83,7 +121,14 @@ struct Keys {
 }
 
 impl Footer {
-    fn render(&mut self, read: &dyn abi::Read, input: &SlotInput, changed: &Changed, goals: &Goals) -> Node {
+    fn render(
+        &mut self,
+        read: &dyn abi::Read,
+        input: &SlotInput,
+        changed: &Changed,
+        goals: &Goals,
+        sidebars: &Sidebars,
+    ) -> Node {
         let same = |last: &SlotInput| last.session_id == input.session_id && last.prompt == input.prompt;
         let fresh = changed.all || !self.input.as_ref().is_some_and(same);
         if fresh {
@@ -96,6 +141,7 @@ impl Footer {
             let last = self.last.get_or_insert_with(|| Last::new(session));
             self.printed = last.update(read, changed, fresh);
         }
+        let quiet = read.setting(QUIET) == Some(serde_json::Value::Bool(true));
         let last = self.last.as_ref();
         let live = last.is_some_and(|last| last.scripts + last.running + last.shells > 0);
         let model = Model {
@@ -114,8 +160,14 @@ impl Footer {
                 commands: read.shortcut("command.palette.show"),
             },
             interactive: read.interactive(),
-            quiet: read.setting(QUIET) == Some(serde_json::Value::Bool(true)),
+            quiet,
             prompted: last.is_some_and(|last| last.prompted),
+            sidebar: quiet
+                && input.session_id.as_ref().is_some_and(|session| sidebars.borrow().contains(session))
+                && read
+                    .plugins()
+                    .iter()
+                    .any(|plugin| plugin.id == CONTEXT && plugin.status == abi::PluginStatus::Active),
         };
         if !fresh && self.shown.as_ref() == Some(&model) {
             return kept(ROOT);
@@ -145,21 +197,21 @@ fn view(model: &Model, session: &str) -> Node {
             .collect();
     let numbers: Vec<Span> = match (model.usage, model.quiet) {
         (None, _) => Vec::new(),
-        (Some((usage, cost)), true) => indicator(usage, cost),
+        (Some((usage, cost)), true) => indicator(usage, cost, !model.sidebar),
         (Some((usage, cost)), false) => {
             let parts: Vec<String> =
                 [usage.map(format_usage), (cost > 0.0).then(|| money(cost))].into_iter().flatten().collect();
             vec![Span::new(parts.join(" · ")).fg("text.muted")]
         }
     };
-    let status: String = numbers.iter().map(|span| span.text.as_str()).collect();
+    let printed: String = numbers.iter().map(|span| span.text.as_str()).collect();
     // Quiet, the palette key is new only before the first prompt.
     let commands = model.keys.commands.as_ref().filter(|_| !(model.quiet && model.prompted));
-    let (usage, shortcuts) = match status.is_empty() {
+    let (usage, shortcuts) = match printed.is_empty() {
         true => (false, model.width >= 44),
         false => layout(
             i64::from(model.width) - 8,
-            std::slice::from_ref(&status),
+            std::slice::from_ref(&printed),
             commands.map(|key| format!("{key} commands")).as_slice(),
         ),
     };
@@ -171,7 +223,7 @@ fn view(model: &Model, session: &str) -> Node {
             text(vec![span])
         }
     };
-    let busy = model.goal.is_some() || !live.is_empty() || !status.is_empty();
+    let busy = model.goal.is_some() || !live.is_empty() || !printed.is_empty();
     let mut children = Vec::new();
     let shrink = !busy || !(details && usage);
     if busy {
@@ -194,10 +246,15 @@ fn view(model: &Model, session: &str) -> Node {
             }
             status.push(goal::status(session, goal));
         }
-        if details && usage {
-            let lead = if !live.is_empty() || model.goal.is_some() { " · " } else { "" };
-            let lead = (!lead.is_empty()).then(|| Span::new(lead).fg("text.muted"));
-            status.push(text(lead.into_iter().chain(numbers).collect()));
+        let lead = if !live.is_empty() || model.goal.is_some() { " · " } else { "" };
+        if details && usage && model.quiet {
+            if !lead.is_empty() {
+                status.push(text(vec![Span::new(lead).fg("text.muted")]));
+            }
+            let toggle = Click::command("session.sidebar.toggle");
+            status.push(text(numbers).fg("text.muted").hover_fg("text.base").on_click(toggle));
+        } else if details && usage {
+            status.push(text(vec![Span::new(format!("{lead}{printed}")).fg("text.muted")]));
         }
         children.push(Node::row(status).layout(Layout::default().shrink(shrink).min_width(0)));
     } else if details && shortcuts && !model.quiet {
@@ -209,13 +266,27 @@ fn view(model: &Model, session: &str) -> Node {
     root(busy && shrink, children)
 }
 
-/// The quiet usage, `429k · $3,108.02`, led by the percent once the context nears full: `86% 172k · $3,140.10`.
-fn indicator(usage: Option<Usage>, cost: f64) -> Vec<Span> {
-    let percent = usage.and_then(|usage| usage.percent).and_then(|percent| Some((percent, role(percent)?)));
-    let numbers: Vec<String> =
-        [usage.map(|usage| compact(usage.tokens)), (cost > 0.0).then(|| money(cost))].into_iter().flatten().collect();
-    let lead = percent.map(|(percent, role)| Span::new(format!("{percent}% ")).fg(role));
-    lead.into_iter().chain([Span::new(numbers.join(" · ")).fg("text.muted")]).collect()
+/// The quiet usage: the ring, then `429k · $3,108.02`, with the percent before them once the context nears full:
+/// `◕ 86% 172k · $3,140.10`. Without `numbers`, while the sidebar shows them, the ring alone. The spans without a
+/// role take the indicator's colour.
+fn indicator(usage: Option<Usage>, cost: f64, numbers: bool) -> Vec<Span> {
+    let percent = usage.and_then(|usage| usage.percent);
+    let mut parts: Vec<Span> = percent.map(|percent| Span::new(ring(percent).to_string())).into_iter().collect();
+    if numbers {
+        let lead = percent.and_then(|percent| Some(Span::new(format!("{percent}%")).fg(role(percent)?)));
+        let figures: Vec<String> = [usage.map(|usage| compact(usage.tokens)), (cost > 0.0).then(|| money(cost))]
+            .into_iter()
+            .flatten()
+            .collect();
+        parts.extend(lead.into_iter().chain((!figures.is_empty()).then(|| Span::new(figures.join(" · ")))));
+    }
+    let gaps = (0..parts.len()).map(|index| (index > 0).then(|| Span::new(" ")));
+    gaps.zip(parts).flat_map(|(gap, part)| gap.into_iter().chain([part])).collect()
+}
+
+/// The ring filled to the nearest quarter of `percent`.
+fn ring(percent: i64) -> char {
+    RING[((percent.clamp(0, 100) + 12) / 25) as usize]
 }
 
 /// The role of the context percent, `None` below [`NEAR`], where it does not show.
@@ -283,12 +354,25 @@ mod tests {
     #[test]
     fn the_percent_shows_iff_the_context_nears_full() {
         for percent in 0..=150 {
-            let spans = indicator(Some(Usage { tokens: 1000.0, percent: Some(percent) }), 1.0);
-            let lead = spans.iter().find(|span| span.text == format!("{percent}% "));
+            let usage = Some(Usage { tokens: 1000.0, percent: Some(percent) });
+            let spans = indicator(usage, 1.0, true);
+            let lead = spans.iter().find(|span| span.text == format!("{percent}%"));
             let error = lead.is_some_and(|span| span.fg == Some("text.feedback.error.base".into()));
             assert_eq!(lead.is_some(), percent >= NEAR, "{percent}");
             assert_eq!(error, percent >= FULL, "{percent}");
+            // While the sidebar shows the numbers, the indicator repeats none of them.
+            let ring: String = indicator(usage, 1.0, false).into_iter().map(|span| span.text).collect();
+            assert_eq!(ring, super::ring(percent).to_string());
         }
+    }
+
+    #[test]
+    fn the_ring_fills_with_the_context() {
+        let steps: Vec<usize> =
+            (-10..=110).map(|percent| RING.iter().position(|glyph| *glyph == ring(percent)).unwrap()).collect();
+        assert!(steps.windows(2).all(|pair| pair[0] <= pair[1]));
+        assert_eq!((ring(0), ring(100)), (RING[0], RING[4]));
+        assert!(RING.iter().all(|glyph| glyph.to_string().width() == 1));
     }
 
     #[test]
