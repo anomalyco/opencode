@@ -1484,9 +1484,9 @@ checksum = "3d595e54a326bc53c1c197b32d295e14b169e3cfeaa8dc82b529f947fba6bcf5"
 
 [[package]]
 name = "psychoscript"
-version = "0.2.0"
+version = "0.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "438ead6a81641761669e43aff4db3fd71c2454c4a718ab35bff61ed30579cb34"
+checksum = "3e7c0fb6a3665486b4bbf23dc90ae1980b52228a143bb51b8c42ed82bcd2343d"
 dependencies = [
  "fixed_decimal",
  "icu_calendar",
