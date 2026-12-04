@@ -127,6 +127,13 @@ export const Patch = Schema.Struct({
       model: Schema.NullOr(ConfigModel.Short).pipe(optional),
     }).pipe(optional),
   }).pipe(optional),
+  experimental: Schema.Struct({
+    sandbox: Schema.Struct({
+      enabled: Schema.Boolean.annotate({
+        description: "Turn the sandbox on or off while keeping its other settings in the global configuration",
+      }),
+    }).pipe(optional),
+  }).pipe(optional),
 }).annotate({ identifier: "Config.Patch" })
 export interface Patch extends Schema.Schema.Type<typeof Patch> {}
 

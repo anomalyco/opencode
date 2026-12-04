@@ -676,6 +676,92 @@ value.
 }
 ```
 
+### Sandbox
+
+`sandbox` runs shell tool commands and `!` commands in a fresh, disposable [MXC](https://github.com/microsoft/mxc)
+sandbox instead of directly on your machine. Each command gets its own sandbox, which is destroyed when the command
+exits, so only writes to the shared `mount` directory persist. The sandbox runs on Windows only. `containment` picks it:
+
+- `"microvm"` (the default) runs each command in a Linux microVM. It needs Windows x64 with the Windows Hypervisor
+  Platform feature enabled.
+- `"processcontainer"` runs each command on Windows in a process container, confined to the paths and network access
+  the policy grants. It needs a recent Windows 11 update; see MXC's
+  [OS version support](https://github.com/microsoft/mxc/blob/main/docs/backends/process-container/os-version-support.md).
+
+```jsonc title="opencode.jsonc"
+{
+  "experimental": {
+    "sandbox": {
+      "backend": "mxc",
+      "containment": "microvm",
+      "image": "docker.io/library/python:3.12-alpine",
+      "environment": { "CI": "true" },
+    },
+  },
+}
+```
+
+```jsonc title="opencode.jsonc"
+{
+  "experimental": {
+    "sandbox": {
+      "backend": "mxc",
+      "containment": "processcontainer",
+      "readonly_paths": ["C:\\Users\\me\\.gitconfig"],
+    },
+  },
+}
+```
+
+- `backend` - Sandbox backend. Only `"mxc"` is supported.
+- `enabled` - Set to `false` to keep these settings but run shell commands on the host. The TUI's
+  [`/sandbox`](/cli/tui#sandbox) command sets it in your global config.
+- `containment` - `"microvm"` or `"processcontainer"`. Defaults to `"microvm"`.
+- `image` - `microvm` only. The image the microVM runs, including its registry host, for example
+  `docker.io/library/alpine:3` rather than `alpine:3`. Defaults to `public.ecr.aws/docker/library/alpine:3`. MXC pulls
+  each image once and reuses it, so a moving tag such as `latest` keeps the content first pulled; use a version tag or
+  a digest.
+- `shell` - The shell that runs each command. For `microvm`, a shell in the guest, which defaults to `/bin/sh`; the
+  default image has no `bash`. For `processcontainer`, a host executable, as an absolute path or a name on `PATH`,
+  which defaults to Windows PowerShell. The Microsoft Store build of PowerShell 7 and Git Bash cannot start in a
+  process container.
+- `mount` - The host directory shared read-write with the sandbox, relative to the project directory, which it must
+  contain. Defaults to the project directory. A microVM sees it at `/mnt/<drive>/...`; a process container sees host
+  paths unchanged. Commands must run inside it.
+- `readonly_paths` - Host paths the sandbox can read.
+- `denied_paths` - Host paths the sandbox cannot access.
+- `pass_env` - Names of host environment variables to pass into the sandbox. Sandboxed commands also get `AGENT`,
+  `AI_AGENT`, `OPENCODE` and `OPENCODE_SESSION_ID` when OpenCode sets them, but no other host variables.
+- `environment` - Environment variables to set in the sandbox.
+- `network` - Network access, which is denied by default:
+  - `egress.default` and `ingress.default` - `"allow"` or `"deny"`. Default to `"deny"`.
+  - `egress.allow` and `egress.deny` - Rules with `to` (CIDR peers, each with optional `except` CIDRs) and `ports`
+    (`port`, `end_port`, `protocol`).
+  - `ingress.host_loopback` - Whether the sandbox can reach the host's loopback interface. Defaults to `"deny"`.
+- `ui` - `processcontainer` only. Window and desktop access:
+  - `disable` - Set to `true` to deny all window access. Defaults to `false`, because PowerShell, git and most other
+    tools fail to start without it.
+  - `clipboard` - `"none"` (the default), `"read"`, `"write"` or `"all"`.
+  - `injection` - Whether commands may inject synthetic keyboard and mouse input. Defaults to `false`.
+
+A setting the containment cannot apply, such as `image` with `processcontainer` or `ui` with `microvm`, fails commands
+instead of being ignored, as do a missing launcher, a `mount` that does not contain the project, and a working
+directory outside the `mount`. Commands never fall back to the host. Errors from MXC itself show up as command output
+with a non-zero exit.
+
+A microVM command's output arrives when the command exits, while a process container's streams as it runs. Timeouts
+and stops end a command's sandbox with it. A microVM command without a timeout, such as a background command, still
+stops after one hour. A stopped microVM leaves a few kilobytes of MXC state under `%LOCALAPPDATA%\Microsoft\MXC\nvx`.
+
+OpenCode runs commands with the `wxc-exec` executor from the
+[`@microsoft/mxc-sdk`](https://www.npmjs.com/package/@microsoft/mxc-sdk) package, and microVMs also need
+[`@microsoft/mxc-sdk-nvx-runtime-win32-x64`](https://www.npmjs.com/package/@microsoft/mxc-sdk-nvx-runtime-win32-x64).
+Install both when you use OpenCode as a library; a development checkout already has them. A compiled OpenCode cannot
+load them, so extract `mxc-release-binaries.zip` from an [MXC release](https://github.com/microsoft/mxc/releases) and
+set `MXC_BIN_DIR` to the extracted directory.
+
+In the TUI, [`/sandbox`](/cli/tui#sandbox) shows whether the sandbox is on and its policy, and turns it on or off.
+
 ### Deprecated policies
 
 `experimental.policies` is deprecated. Use top-level [`policies`](/policies) instead. The old key still works and

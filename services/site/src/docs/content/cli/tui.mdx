@@ -54,6 +54,20 @@ Type `!` at the start of an empty prompt to enter shell mode. Enter a command an
 
 Shell commands run in the session's working directory and their output stays in the session.
 
+## Sandbox
+
+Show whether shell commands run in the [sandbox](/config#sandbox), and turn it on or off.
+
+```text
+/sandbox
+```
+
+- `/sandbox` or `/sandbox policy` opens the effective policy for the current session's directory: the config file that decides it, the containment, the guest image (`microvm`) or UI policy (`processcontainer`), the shell, the shared and restricted paths, the environment variables, the network rules, and any problem that would stop commands before they start. Press **E** to enable the sandbox or **D** to disable it.
+- `/sandbox status` reports whether the sandbox is on.
+- `/sandbox enable` and `/sandbox disable` set `experimental.sandbox.enabled` in your global config and keep the other sandbox settings. A project config that sets `experimental.sandbox` still takes precedence, and the command tells you when it does.
+
+While the sandbox is on, the prompt footer shows `⊙ sandbox`, and each shell command that ran in the sandbox is marked **Sandboxed**.
+
 ## Commands
 
 Type `/` to list slash commands. Continue typing to filter the list, then press **Enter** to run the selected command.

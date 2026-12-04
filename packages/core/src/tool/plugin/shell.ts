@@ -3,6 +3,7 @@ export * as ShellTool from "./shell.js"
 import { ToolFailure } from "@opencode/ai/effect"
 import type { Context } from "@opencode/plugin/effect/plugin"
 import type { ShellCreateBefore } from "@opencode/plugin/effect/shell"
+import type { ConfigSandbox } from "@opencode/schema/config/sandbox"
 import { ID } from "@opencode/schema/shell"
 import type { Shell as ShellSchema } from "@opencode/schema/shell"
 import { Tool } from "@opencode/schema/tool"
@@ -12,12 +13,16 @@ import { Agent } from "../../agent.js"
 import { Bus } from "../../bus.js"
 import { CodeModeAgents } from "../../codemode/agents.js"
 import { CodeModeTool } from "../../codemode/tool.js"
+import { Config } from "../../config.js"
+import { ConfigEntryObserver } from "../../config/plugin/entry-observer.js"
 import { Environment } from "../../environment/index.js"
 import { Flag } from "../../flag.js"
 import { Job } from "../../job.js"
 import { FileAccess } from "../../file-access.js"
 import { Permission } from "../../permission.js"
 import { RipgrepBinary } from "../../ripgrep/binary.js"
+import { Sandbox } from "../../sandbox.js"
+import { MxcSandbox } from "../../sandbox/mxc.js"
 import { NonNegativeInt } from "../../schema.js"
 import { Session } from "../../session.js"
 import { SessionMessage } from "../../session/message.js"
@@ -43,10 +48,27 @@ const OS =
       : process.platform === "linux"
         ? "Linux"
         : process.platform
-const description = (shell?: string, codeMode = false) =>
+// What the model needs to know about the shell and isolation of each MXC containment.
+const SANDBOXED = {
+  microvm: (shell: string) => [
+    `Commands run inside a fresh, disposable Linux microVM using ${shell}.`,
+    "The configured host mount, by default the project directory, is shared read-write; other host paths, processes, and networks are unavailable unless explicitly configured.",
+    "Guest state does not persist between commands, and working directories must be inside the mount.",
+  ],
+  processcontainer: (shell: string) => [
+    `Commands run on Windows using ${ShellSelect.name(shell)} inside a fresh, disposable process container.`,
+    "The configured host mount, by default the project directory, is the only writable host directory. Other host paths and the network are unavailable unless explicitly configured, although system directories such as C:\\Windows and C:\\Program Files stay readable.",
+    "Nothing written outside the mount, including temporary files, persists between commands, and working directories must be inside the mount.",
+  ],
+} satisfies Record<ConfigSandbox.Containment, (shell: string) => string[]>
+const description = (shell?: string, codeMode = false, containment?: ConfigSandbox.Containment) =>
   [
     "Execute a shell command and return its output.",
-    ...(shell ? [`Commands run on ${OS} using ${shell}.`] : []),
+    ...(shell === undefined
+      ? []
+      : containment
+        ? SANDBOXED[containment](shell)
+        : [`Commands run on ${OS} using ${shell}.`]),
     "Quote file paths containing spaces or special characters.",
     "Prefer dedicated tools over shell commands when possible.",
     "When output is large, the full result is saved to a file and a truncated preview is returned.",
@@ -113,6 +135,8 @@ const DurableData = Schema.Struct({
   background: Schema.Boolean,
   automation: Schema.Boolean,
   timeoutBackgrounds: Schema.Boolean,
+  // The sandbox backend that runs the command, absent when it runs on the host.
+  sandbox: Schema.optionalKey(Schema.String),
 })
 type Data = typeof DurableData.Type
 
@@ -129,7 +153,7 @@ const resultMessages = (output: Output, timeout?: number) => {
   return [...(output.output ? [output.output] : []), ...(notice ? [notice] : [])]
 }
 
-const toolResult = (output: Output, timeout?: number) => {
+const toolResult = (output: Output, timeout?: number, sandbox?: string) => {
   return {
     output: {
       ...Struct.omit(output, ["exit", "status", "truncated", "timeout"]),
@@ -144,6 +168,7 @@ const toolResult = (output: Output, timeout?: number) => {
       ...ShellResult.metadata(output),
       ...(output.shellID !== undefined ? { shellID: output.shellID } : {}),
       ...(output.pid !== undefined ? { pid: output.pid } : {}),
+      ...(sandbox ? { sandbox } : {}),
     },
   }
 }
@@ -349,6 +374,10 @@ export const Plugin = {
     const permission = yield* Permission.Service
     const flags = yield* Flag.Service
     const ripgrep = yield* RipgrepBinary.Service
+    const config = yield* Config.Service
+    // The description names the sandbox that runs commands. Internal plugins are not re-run on config changes, so the
+    // tool transform reloads instead.
+    const loaded = yield* ConfigEntryObserver.observe(config, ctx.event, ctx.tool.reload(), Sandbox.active)
 
     const prepare = Effect.fn("ShellTool.prepare")(function* (
       invocation: ShellCreateBefore,
@@ -570,7 +599,7 @@ export const Plugin = {
             )
             // Until start returns its data nothing else can release the shell, so a failure here stops it.
             const started = yield* Effect.gen(function* () {
-              yield* context.progress({ shellID: info.id })
+              yield* context.progress({ shellID: info.id, ...(info.sandbox ? { sandbox: info.sandbox } : {}) })
               return context.automation === undefined
                 ? yield* startJob(jobs, shell, {
                     sessionID: context.sessionID,
@@ -593,6 +622,7 @@ export const Plugin = {
               background,
               automation: context.automation !== undefined,
               timeoutBackgrounds,
+              ...(info.sandbox ? { sandbox: info.sandbox } : {}),
             }
             return data
           }).pipe(Effect.onError(() => (listener ? Fiber.interrupt(listener) : Effect.void)))
@@ -615,7 +645,7 @@ export const Plugin = {
         const output = yield* (entry === undefined ? reconnect(data) : settle(data, entry, context, timeout)).pipe(
           Effect.ensuring(release(data.shellID)),
         )
-        return toolResult(output, timeout.value)
+        return toolResult(output, timeout.value, data.sandbox)
       }).pipe(
         // Shell spans, including the job that waits for a backgrounded command, name the call that started them.
         Effect.annotateSpans({
@@ -761,7 +791,9 @@ export const Plugin = {
     yield* ctx.tool
       .transform((editor) => {
         // Named in both the direct and the Code Mode description, so a model knows the shell either way.
-        const shellName = ShellSelect.name(runSync(compatibleShell))
+        const sandbox = Sandbox.active(loaded.entries)
+        const shellName = sandbox ? MxcSandbox.shell(sandbox) : ShellSelect.name(runSync(compatibleShell))
+        const containment = sandbox ? MxcSandbox.containment(sandbox) : undefined
         editor.add({
           name,
           // With full_codemode, shell is allowed in Code Mode and pinned so the catalog always lists it.
@@ -769,12 +801,12 @@ export const Plugin = {
             ? {
                 codemode: {
                   pinned: true,
-                  description: description(shellName, true),
+                  description: description(shellName, true, containment),
                   input: CodeModeInput,
                 },
               }
             : { codemode: false },
-          description: description(shellName),
+          description: description(shellName, false, containment),
           input: Input,
           output: StructuredOutput,
           execute,

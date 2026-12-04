@@ -614,8 +614,22 @@ export const node = configured()
 
 function applyPatch(text: string, patch: Patch) {
   const withShell = patch.shell !== undefined ? editConfigJson(text, ["shell"], patch.shell ?? undefined) : text
-  if (patch.agents?.title?.model === undefined) return withShell
-  return applyTitleModelPatch(withShell, patch.agents.title.model)
+  const withSandbox =
+    patch.experimental?.sandbox === undefined
+      ? withShell
+      : applySandboxPatch(withShell, patch.experimental.sandbox.enabled)
+  if (patch.agents?.title?.model === undefined) return withSandbox
+  return applyTitleModelPatch(withSandbox, patch.agents.title.model)
+}
+
+// Toggles `experimental.sandbox.enabled` and keeps the other sandbox settings. A document without sandbox settings gets
+// the default MXC sandbox, or `false`, which also overrides a lower-precedence document that enables one.
+function applySandboxPatch(text: string, enabled: boolean) {
+  const parsed: unknown = parse(text, [], { allowTrailingComma: true })
+  const sandbox = isRecord(parsed) && isRecord(parsed.experimental) ? parsed.experimental.sandbox : undefined
+  if (isRecord(sandbox))
+    return editConfigJson(text, ["experimental", "sandbox", "enabled"], enabled ? undefined : false)
+  return editConfigJson(text, ["experimental", "sandbox"], enabled ? { backend: "mxc" } : false)
 }
 
 function applyTitleModelPatch(text: string, model: string | null) {

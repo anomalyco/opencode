@@ -180,6 +180,12 @@ export function createFetch(override?: FetchHandler, events?: ReturnType<typeof 
     if (url.pathname === "/api/experimental/migration/v1") return json({ status: "completed" })
     // The prompt footer reads the routed session's goal from the goal plugin's RPC; no fixture sets one.
     if (url.pathname === "/api/rpc/opencode.goal/get") return json({ output: null })
+    // The prompt footer reads the location's sandbox status; no fixture enables one.
+    if (url.pathname === "/api/experimental/sandbox")
+      return json({
+        location: { directory, project: { id: "proj_test", directory, canonical: directory } },
+        data: { enabled: false, problems: [] },
+      })
     throw new Error(`unexpected request: ${url.pathname}`)
   }
   fetch.preconnect = () => {}

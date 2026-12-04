@@ -1731,6 +1731,30 @@ describe("ShellTool", () => {
     { timeout: 15_000 },
   )
 
+  productionIt.live("tells the model which sandbox runs its commands", () =>
+    withTempDir((tmp) => {
+      reset()
+      return Effect.promise(() =>
+        fs.writeFile(
+          path.join(tmp.path, "opencode.json"),
+          JSON.stringify({ experimental: { sandbox: { backend: "mxc", containment: "microvm", shell: "/bin/bash" } } }),
+        ),
+      ).pipe(
+        Effect.andThen(
+          withSession(tmp.path, (registry) =>
+            Effect.gen(function* () {
+              const definition = (yield* toolDefinitions(registry)).find((tool) => tool.name === "shell")
+              expect(definition?.description).toContain(
+                "Commands run inside a fresh, disposable Linux microVM using /bin/bash.",
+              )
+              expect(definition?.description).not.toContain("Commands run on ")
+            }),
+          ),
+        ),
+      )
+    }),
+  )
+
   it.live("resolves a relative workdir from the active Location", () =>
     withTempDir((tmp) => {
       reset()

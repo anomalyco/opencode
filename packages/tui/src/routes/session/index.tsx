@@ -2529,6 +2529,7 @@ function ShellMessage(props: { message: Extract<SessionMessageInfo, { type: "she
       shellID={props.message.shellID}
       command={props.message.command}
       status={props.message.status === "running" ? "running" : "completed"}
+      sandbox={props.message.sandbox}
       output={props.message.output?.output}
       error={error()}
     />
@@ -3182,6 +3183,7 @@ function Shell(props: ToolProps) {
       workdir={stringValue(props.input.workdir)}
       status={props.part.state.status}
       background={props.part.state.status === "completed" && props.metadata.status === "running"}
+      sandbox={stringValue(props.metadata.sandbox)}
       output={stopped()?.output ?? (stringValue(props.metadata.shellID) ? undefined : props.output)}
       error={stopped()?.notice}
     />
@@ -3205,6 +3207,8 @@ function ShellDisplay(props: {
   workdir?: string
   status: SessionMessageAssistantTool["state"]["status"]
   background?: boolean
+  /** Sandbox backend that ran the command, absent when it ran on the host. */
+  sandbox?: string
   output?: string
   error?: string
 }) {
@@ -3350,8 +3354,15 @@ function ShellDisplay(props: {
             <text fg={theme.text.muted}>{limitedOutput()}</text>
           </Show>
         </Show>
-        <Show when={props.background}>
-          <StatusBadge raised>Background</StatusBadge>
+        <Show when={props.background || props.sandbox}>
+          <box flexDirection="row" gap={1}>
+            <Show when={props.sandbox}>
+              <StatusBadge raised>Sandboxed</StatusBadge>
+            </Show>
+            <Show when={props.background}>
+              <StatusBadge raised>Background</StatusBadge>
+            </Show>
+          </box>
         </Show>
       </box>
     </BlockTool>

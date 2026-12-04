@@ -523,6 +523,7 @@ describe("SessionProjector", () => {
             shell: "/bin/sh",
             file: "/tmp/sh_projector.out",
             metadata: { background: true },
+            sandbox: "mxc",
             time: { started: 0 },
           }),
         },
@@ -604,6 +605,7 @@ describe("SessionProjector", () => {
         status: "exited",
         exit: 0,
         metadata: { background: true },
+        sandbox: "mxc",
         output: { output: "/project", truncated: false },
         time: { completed: DateTime.makeUnsafe(0) },
       })
