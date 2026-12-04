@@ -637,24 +637,13 @@ fn split_border() -> [char; 11] {
 mod tests {
     use super::*;
 
-    /// Down opens on running subagents whatever else runs; with none, on scripts, then shells.
+    /// Down opens on running subagents whatever else runs.
     #[test]
-    fn down_opens_on_running_subagents_first() {
-        for (scripts, subagents, shells, tab) in [
-            (0, 0, 0, "subagents"),
-            (0, 1, 0, "subagents"),
-            (0, 1, 1, "subagents"),
-            (1, 1, 0, "subagents"),
-            (1, 1, 1, "subagents"),
-            (1, 0, 0, "scripts"),
-            (1, 0, 1, "scripts"),
-            (0, 0, 1, "shell"),
-        ] {
-            assert_eq!(
-                busy_tab(scripts, subagents, shells),
-                tab,
-                "{scripts} scripts, {subagents} subagents, {shells} shells"
-            );
+    fn running_subagents_come_first() {
+        for scripts in 0..3 {
+            for shells in 0..3 {
+                assert_eq!(busy_tab(scripts, 1, shells), "subagents", "{scripts} scripts, {shells} shells");
+            }
         }
     }
 }

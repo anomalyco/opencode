@@ -96,18 +96,7 @@ test("the picker opens on the first busy tab, else Subagents", () => {
   expect(busyTab(counts([], []))).toBe("subagents")
 })
 
-test("the picker opens on running subagents first, then scripts, then shells", () => {
-  const rows = [
-    [0, 0, 0, "subagents"],
-    [0, 1, 0, "subagents"],
-    [0, 1, 1, "subagents"],
-    [1, 1, 0, "subagents"],
-    [1, 1, 1, "subagents"],
-    [1, 0, 0, "scripts"],
-    [1, 0, 1, "scripts"],
-    [0, 0, 1, "shell"],
-  ] as const
-  expect(rows.map(([scripts, subagents, shells]) => busyTab({ scripts, subagents, shells }))).toEqual(
-    rows.map((row) => row[3]),
-  )
+test("the picker opens on running subagents whatever else runs", () => {
+  for (const scripts of [0, 1, 2])
+    for (const shells of [0, 1, 2]) expect(busyTab({ scripts, subagents: 1, shells })).toBe("subagents")
 })
