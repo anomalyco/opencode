@@ -15,7 +15,7 @@ import { sseEvents } from "./lib/sse.js"
 const layer = (handler: Parameters<typeof dynamicResponse>[0]) =>
   AI.layer.pipe(Layer.provideMerge(dynamicResponse(handler)))
 
-const audio = Media.bytes(Uint8Array.from([0x49, 0x44, 0x33, 1, 2, 3]), "audio/mpeg")
+const audio = Media.bytes(Uint8Array.from([0x49, 0x44, 0x33, 4, 0, 0]), "audio/mpeg")
 const openai = OpenAI.openai({ apiKey: "test", baseURL: "https://openai.test/v1" })
 const openaiTranscription = (id: string) => openai.model(id, { api: "openai-transcription" })
 const deepgram = Deepgram.deepgram({ apiKey: "test", baseURL: "https://deepgram.test" }).model("nova-3", {
@@ -279,7 +279,7 @@ describe("Transcription", () => {
 
   it.effect("takes audio as an asset or plain bytes, URLs and data URLs, sending what the asset would", () =>
     Effect.gen(function* () {
-      const bytes = Uint8Array.from([0x49, 0x44, 0x33, 1, 2, 3])
+      const bytes = Uint8Array.from([0x49, 0x44, 0x33, 4, 0, 0])
       const send = (input: Media.Input) => {
         const calls: Array<Call> = []
         return Transcription.generate({ model: deepgram, audio: input }).pipe(
