@@ -34,6 +34,18 @@ describe("OpenCode", () => {
           "authorization",
           "Bearer opencode-key",
         ],
+        [
+          ai.video.start({ model: provider.video("minimax-hailuo-3", { api: "minimax-video" }), prompt: "A circle" }),
+          "minimax/v2/video_generation",
+          "authorization",
+          "Bearer opencode-key",
+        ],
+        [
+          ai.video.start({ model: provider.video("seedance-2.0", { api: "seedance-video" }), prompt: "A circle" }),
+          "byteplus/api/v3/contents/generations/tasks",
+          "authorization",
+          "Bearer opencode-key",
+        ],
       ] as const
       for (const [send, path, header, value] of cases) {
         const calls: Array<Call> = []

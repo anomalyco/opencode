@@ -402,20 +402,22 @@ provider.model("claude-opus-4-7", { api: "messages" })
 provider.model("gpt-5.5", { api: "responses" })
 provider.model("gemini-3.5-flash", { api: "generate-content" }) // or "interactions"
 provider.image("gpt-image-2", { api: "openai-images" }) // or "google-images", "xai-images"
-provider.video("grok-imagine-video-1.5", { api: "xai-video" }) // or "google-interactions-video"
+provider.video("grok-imagine-video-1.5", { api: "xai-video" }) // or "google-interactions-video", "minimax-video", "seedance-video"
 provider.embedding("bge-m3")
 provider.transcription("gpt-transcribe")
-provider.decision("jev-1.14")
+provider.decision("jev-1.14") // or { api: "openai-decisions" }
 ```
 
-| API                                                                              | Endpoint                                      |
-| -------------------------------------------------------------------------------- | --------------------------------------------- |
-| `chat-completions`, `responses`, `mistral-chat`                                  | `https://opencode.ai/inference/openai/v1`     |
-| `openai-images`, `openai-embeddings`, `openai-transcription`                     | `https://opencode.ai/inference/openai/v1`     |
-| `messages`                                                                       | `https://opencode.ai/inference/anthropic/v1`  |
-| `generate-content`, `interactions`, `google-images`, `google-interactions-video` | `https://opencode.ai/inference/google/v1beta` |
-| `xai-images`, `xai-video`                                                        | `https://opencode.ai/inference/xai/v1`        |
-| `system-one`                                                                     | `https://opencode.ai/inference/systemone/v1`  |
+| API                                                                              | Endpoint                                        |
+| -------------------------------------------------------------------------------- | ----------------------------------------------- |
+| `chat-completions`, `responses`, `mistral-chat`                                  | `https://opencode.ai/inference/openai/v1`       |
+| `openai-images`, `openai-embeddings`, `openai-transcription`, `openai-decisions` | `https://opencode.ai/inference/openai/v1`       |
+| `messages`                                                                       | `https://opencode.ai/inference/anthropic/v1`    |
+| `generate-content`, `interactions`, `google-images`, `google-interactions-video` | `https://opencode.ai/inference/google/v1beta`   |
+| `xai-images`, `xai-video`                                                        | `https://opencode.ai/inference/xai/v1`          |
+| `minimax-video`                                                                  | `https://opencode.ai/inference/minimax`         |
+| `seedance-video`                                                                 | `https://opencode.ai/inference/byteplus/api/v3` |
+| `system-one`                                                                     | `https://opencode.ai/inference/systemone/v1`    |
 
 Each model's [models.dev](https://models.dev) entry lists the APIs it serves.
 

@@ -3,12 +3,15 @@ import { Gemini } from "../protocols/gemini.js"
 import { GoogleImages } from "../protocols/google-images.js"
 import { GoogleInteractions } from "../protocols/google-interactions.js"
 import { GoogleInteractionsVideo } from "../protocols/google-interactions-video.js"
+import { MiniMaxVideo } from "../protocols/minimax-video.js"
 import { MistralChat } from "../protocols/mistral-chat.js"
 import { OpenAICompatibleChat } from "../protocols/openai-compatible-chat.js"
+import { OpenAIDecisions, type OptionsInput as OpenAIDecisionOptions } from "../protocols/openai-decisions.js"
 import { OpenAIEmbeddings, type OptionsInput as OpenAIEmbeddingOptions } from "../protocols/openai-embeddings.js"
 import { OpenAIImages } from "../protocols/openai-images.js"
 import { OpenAIResponses } from "../protocols/openai-responses.js"
 import { OpenAITranscription } from "../protocols/openai-transcription.js"
+import { SeedanceVideo } from "../protocols/seedance-video.js"
 import { SystemOne } from "../protocols/system-one.js"
 import { XAIImages } from "../protocols/xai-images.js"
 import { XAIVideo } from "../protocols/xai-video.js"
@@ -51,14 +54,22 @@ export const opencode = Provider.make({
       MistralChat.api.with<MistralChat.ProviderOptionsInput>({ metadataKey: "mistral" }),
     ],
     image: [OpenAIImages.api, GoogleImages.api.with(google), XAIImages.api.with(xai)],
-    video: [GoogleInteractionsVideo.api.with(google), XAIVideo.api.with(xai)],
+    video: [
+      GoogleInteractionsVideo.api.with(google),
+      XAIVideo.api.with(xai),
+      MiniMaxVideo.api.with({ baseURL: "https://opencode.ai/inference/minimax" }),
+      SeedanceVideo.api.with({ baseURL: "https://opencode.ai/inference/byteplus/api/v3" }),
+    ],
     transcription: OpenAITranscription.api,
     embedding: OpenAIEmbeddings.api.with<OpenAIEmbeddingOptions>({}),
-    // TypeSafe's image opt-in header; text-only requests are unchanged with it.
-    decision: SystemOne.api.with({
-      baseURL: "https://opencode.ai/inference/systemone/v1",
-      headers: { "TypeSafe-Danger-Zone-Images": "true" },
-    }),
+    decision: [
+      // TypeSafe's image opt-in header; text-only requests are unchanged with it.
+      SystemOne.api.with({
+        baseURL: "https://opencode.ai/inference/systemone/v1",
+        headers: { "TypeSafe-Danger-Zone-Images": "true" },
+      }),
+      OpenAIDecisions.api.with<OpenAIDecisionOptions>({}),
+    ],
   },
 })
 
