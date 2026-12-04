@@ -2,25 +2,25 @@
   "generated_at": "2026-12-04",
   "upstream_repo": "anomalyco/opencode",
   "upstream_reference_base": "f6e0c2d0833ffe772035f221fed923e1cd5fb408",
-  "upstream_head": "89f07d00a9986846efca12dd7677500052d9c1f6",
+  "upstream_head": "1b10653cd4e597ec8ce6526db3735711f4d75cdf",
   "upstream_pre_window_base": "3751be8138ebcf33343eb3f3d011b32fc814103c",
   "rune_desktop_repo": "anomalyco/opencode-rune",
-  "rune_desktop_head": "b31862ac58",
-  "post_1114_commit_count": 1296,
-  "post_1114_in_ledger": 447,
-  "post_1114_skipped": 849,
+  "rune_desktop_head": "0eeafbd65d",
+  "post_1114_commit_count": 1303,
+  "post_1114_in_ledger": 451,
+  "post_1114_skipped": 852,
   "post_1114_skipped_breakdown": {
     "test-only": 56,
     "ci-bench-deps": 44,
     "docs-site-data": 128,
-    "tui-only": 45,
+    "tui-only": 46,
     "cli-acp-only": 50,
-    "server-core-ai-codemode-internal": 526
+    "server-core-ai-codemode-internal": 528
   },
   "pre_1114_carryover_rows": 15,
-  "total_ledger_rows": 468,
+  "total_ledger_rows": 472,
   "status_counts": {
-    "have it": 347,
+    "have it": 351,
     "not applicable": 119,
     "differs on purpose": 1,
     "partly": 1,
@@ -12166,6 +12166,127 @@
       ],
       "status_evidence": "PR #2407 (dev b31862ac58) adds Scroller::always_visible forwarding ScrollBarStyle::always_visible into native_bar with dynamic 8 pt overflow gutter, and switches permission-patterns from .hidden(...) to .always_visible().build::<S>(...).",
       "depends_on": "UP-431 (#68043)",
+      "risks": "none",
+      "workstream": "UPSTREAM"
+    },
+    {
+      "id": "UP-448",
+      "window": "post-1120",
+      "pr": 68197,
+      "sha": "21efffbd9c",
+      "title": "fix(app): paste rich text as text when the clipboard also carries an image",
+      "merged": "2026-12-04",
+      "packages": [
+        "app"
+      ],
+      "main_files": [
+        "packages/app/src/composer/editor/interaction.ts"
+      ],
+      "summary": "Treats clipboards containing both text/plain and text/rtf (as Word, Excel, and other Office apps place beside a rendered image) as text pastes rather than image attachments while keeping browser Copy image (text/plain + text/html without RTF) as image attachments.",
+      "size": "XS",
+      "status": "have it",
+      "rune_files": [
+        "crates/session-view/src/composer/attachments.rs"
+      ],
+      "status_evidence": "PR #2409 (dev 0eeafbd65d) adds is_rich_text_paste checking !content.text().is_empty() and either content.rtf().is_some() or offered_types() containing text/rtf or application/rtf, returning false at the top of attachments::paste so both focused .on_input_paste and type_to_compose paste text.",
+      "depends_on": "none",
+      "risks": "none",
+      "workstream": "UPSTREAM"
+    },
+    {
+      "id": "UP-449",
+      "window": "post-1120",
+      "pr": 68150,
+      "sha": "e8b0c74e87",
+      "title": "feat(server): read files on paired machines",
+      "merged": "2026-12-04",
+      "packages": [
+        "server",
+        "core",
+        "protocol",
+        "client",
+        "util"
+      ],
+      "main_files": [
+        "packages/client/src/effect/api/api.ts",
+        "packages/client/src/promise/generated/client.ts",
+        "packages/protocol/src/groups/machine.ts",
+        "packages/util/src/path.ts"
+      ],
+      "summary": "Adds server endpoints GET /api/experimental/machine/file/read (with ETag/Range streaming) and GET /api/experimental/machine/file/list, client bindings, and @opencode/util/path machine-path helpers.",
+      "size": "M",
+      "status": "have it",
+      "rune_files": [
+        "crates/opencode-kit/src/client/machine_files.rs",
+        "crates/opencode-kit/src/machine_path.rs"
+      ],
+      "status_evidence": "PR #2358 (dev 4948117e4b) adds machine-path parsing (crates/opencode-kit/src/machine_path.rs) and GET /api/experimental/machine/file/{read,list} client support (crates/opencode-kit/src/client/machine_files.rs).",
+      "depends_on": "none",
+      "risks": "none",
+      "workstream": "UPSTREAM"
+    },
+    {
+      "id": "UP-450",
+      "window": "post-1120",
+      "pr": 68151,
+      "sha": "511936582b",
+      "title": "feat(app): open machine paths in messages",
+      "merged": "2026-12-04",
+      "packages": [
+        "app",
+        "gui-plugins",
+        "session-ui"
+      ],
+      "main_files": [
+        "packages/app/src/runtime/server/api.ts",
+        "packages/app/src/runtime/server/image.ts",
+        "packages/app/src/workspaces/files/model.tsx",
+        "packages/app/src/workspaces/files/path.ts",
+        "packages/gui-plugins/src/file/renderer.tsx",
+        "packages/gui-plugins/src/file/resolve-link.ts",
+        "packages/session-ui/src/components/markdown-image.ts"
+      ],
+      "summary": "Recognizes paired-machine paths (<machine>:<path>) in message links, inline code, markdown images, and file previews, checking existence via machine file list and reading/streaming through the machine file read endpoint.",
+      "size": "M",
+      "status": "have it",
+      "rune_files": [
+        "apps/desktop/src/surfaces/files/mod.rs",
+        "apps/desktop/src/surfaces/files/reply.rs",
+        "crates/session-view/src/images/markdown.rs",
+        "features/files/src/code_paths.rs",
+        "features/files/src/data.rs",
+        "features/files/src/links.rs",
+        "features/files/src/ops.rs",
+        "features/files/src/video.rs",
+        "features/files/src/viewer/toolbar.rs"
+      ],
+      "status_evidence": "PR #2358 (dev 4948117e4b) recognizes Link::Machine in message links, inline code, reply images, videos, and file viewer, checking existence via machine/file/list and reading/streaming through machine/file/read.",
+      "depends_on": "UP-449 (#68150)",
+      "risks": "none",
+      "workstream": "UPSTREAM"
+    },
+    {
+      "id": "UP-451",
+      "window": "post-1120",
+      "pr": 68171,
+      "sha": "a0a2acde0e",
+      "title": "fix(app): load only unarchived sessions into the Inbox index",
+      "merged": "2026-12-04",
+      "packages": [
+        "app"
+      ],
+      "main_files": [
+        "packages/app/src/shell/titlebar/inbox-model.ts"
+      ],
+      "summary": "Passes archived: false on the Inbox session index query so recently archived sessions do not fill the page and crowd unarchived sessions out of Inbox Recent.",
+      "size": "XS",
+      "status": "have it",
+      "rune_files": [
+        "crates/opencode-kit/src/client/worker.rs",
+        "apps/desktop/src/session/inbox/model.rs"
+      ],
+      "status_evidence": "[verified-hunks] Already enforced in PR #2219 (dev f80bd1be4d): crates/opencode-kit/src/client/worker.rs:38 defines SESSION_INDEX_PATH = \"/api/session?parentID=null&archived=false&order=desc&limit=500\" (used by worker.rs:626, boot.rs:261, apps/web/index.html:269 feeding Inbox), while Inbox's collapsed Archived section fetches archived=true separately at apps/desktop/src/session/inbox/model.rs:618; 0 root-session index queries omit archived=false.",
+      "depends_on": "none",
       "risks": "none",
       "workstream": "UPSTREAM"
     }
