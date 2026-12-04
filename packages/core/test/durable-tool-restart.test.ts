@@ -222,7 +222,10 @@ const codeModeNotices = (sessions: Session.Interface, sessionID: Session.ID) =>
   sessions.context(sessionID).pipe(
     Effect.orDie,
     Effect.map((messages) =>
-      messages.filter((message) => message.type === "synthetic" && message.metadata?.source === "codemode"),
+      messages.filter(
+        (message): message is SessionMessage.Synthetic =>
+          message.type === "synthetic" && message.metadata?.source === "codemode",
+      ),
     ),
   )
 
@@ -1701,6 +1704,111 @@ describe("Code Mode scripts across a graceful restart", () => {
         // The run with no snapshot was reported interrupted, and its child never resumed.
         expect(childTurns.get("B")).toBe(1)
         expect(yield* codeModeNotices(resumed, session.id)).toHaveLength(2)
+      }),
+    30_000,
+  )
+
+  // A resumed agent() child can end its next turn before its own resumed script job does. The job's notice wakes the
+  // child for another turn, so the wait must read that turn instead of closing the child on its interim text.
+  it.live(
+    "waits for a resumed agent() child's own background job before reading its reply",
+    () =>
+      Effect.gen(function* () {
+        const built = yield* world
+        const gate = yield* Deferred.make<void>()
+        const tool = fakeSlow(gate)
+        let parentTurns = 0
+        let childTurns = 0
+        const isChild = (request: LLMRequest) =>
+          JSON.stringify(request.messages).includes("You are a subagent started by a Code Mode script")
+        yield* built.llm.serve((request) => {
+          if (isChild(request)) {
+            childTurns += 1
+            if (childTurns === 1)
+              return TestLLM.toolCall("call-child-execute", "execute", {
+                code: "return await tools.fake_slow({})",
+              })
+            // The resumed turn ends while its own script job still waits on the gate.
+            if (childTurns === 2) return TestLLM.text("Still running", "still running")
+            return TestLLM.text("child-final", "child-final")
+          }
+          // The title and other side calls share this model; only the session's own request offers execute.
+          if (!request.tools.some((item) => item.name === "execute")) return TestLLM.text("Done", "done")
+          parentTurns += 1
+          return parentTurns === 1
+            ? TestLLM.toolCall("call-execute", "execute", {
+                code: 'return await agent("Check the draft", { agent: "general" })',
+              })
+            : TestLLM.text("Done", "done")
+        })
+        const first = yield* Scope.make()
+        const store = yield* built.snapshots(first)
+        const one = yield* built.server(first, true, undefined, undefined, "full_codemode,codemode_agents")
+        const sessions = Context.get(one, Session.Service)
+        const session = yield* create(sessions, built.project)
+        const located = Context.get(one, LocationServiceMap.Service).get(session.location)
+        yield* Plugin.Service.use((plugins) => plugins.awaitActivation).pipe(Effect.provide(located))
+        yield* tool.register(located, first)
+        yield* sessions.prompt({ sessionID: session.id, text: "run it" })
+        // The child's own script has started and is waiting on the gate.
+        yield* until(() => tool.waits.length === 1)
+        const [child] = (yield* sessions.list({ parentID: session.id })).data
+        if (child === undefined) return yield* Effect.die(new Error("agent() started no child"))
+        const runs = (sessionID: Session.ID) =>
+          toolParts(sessions, sessionID).pipe(
+            Effect.map((parts) =>
+              parts.flatMap((part) => {
+                if (part.name !== "execute" || part.state.status !== "running") return []
+                const data = part.state.data as { runID?: unknown } | undefined
+                return typeof data?.runID === "string" ? [data.runID] : []
+              }),
+            ),
+          )
+        const [parentRun] = yield* runs(session.id)
+        const childRun = (yield* runs(child.id))[0]
+        if (parentRun === undefined || childRun === undefined)
+          return yield* Effect.die(new Error("execute saved no run ID"))
+        expect(yield* Context.get(one, PersistentPty.Service).handoff()).not.toBeNull()
+        expect(yield* suspendRun(store, childRun)).toBe(true)
+        expect(yield* suspendRun(store, parentRun)).toBe(true)
+        yield* Scope.close(first, Exit.void)
+
+        const second = yield* Scope.make()
+        yield* Effect.addFinalizer(() => Scope.close(second, Exit.void))
+        const two = yield* built.server(second, true, undefined, undefined, "full_codemode,codemode_agents")
+        const resumed = Context.get(two, Session.Service)
+        const next = Context.get(two, LocationServiceMap.Service).get(session.location)
+        yield* Plugin.Service.use((plugins) => plugins.awaitActivation).pipe(Effect.provide(next))
+        yield* tool.register(next, second)
+        yield* Context.get(two, SessionRestart.Service).resumeSuspendedSessions
+
+        const childText = () =>
+          resumed.context(child.id).pipe(
+            Effect.orDie,
+            Effect.map((messages) =>
+              messages.flatMap((message) =>
+                message.type === "assistant"
+                  ? message.content.flatMap((part) => (part.type === "text" ? [part.text] : []))
+                  : [],
+              ),
+            ),
+          )
+        // The child's resumed script is still waiting on the gate when its interim turn ends.
+        yield* until(() => tool.waits.length === 2)
+        yield* waitFor(() => Effect.map(childText(), (text) => text.includes("Still running")))
+        // The wait has read the interim turn by now. Without waiting for the child's job it closes the child here,
+        // cancelling the script that is still running.
+        yield* sessions.wait(child.id).pipe(Effect.catchTag("Session.NotFoundError", () => Effect.void))
+        yield* Effect.sleep(250)
+        expect(tool.cancels).toEqual([])
+        yield* Deferred.succeed(gate, undefined)
+        yield* waitFor(() => Effect.map(codeModeNotices(resumed, session.id), (notices) => notices.length > 0))
+        const notices = yield* codeModeNotices(resumed, session.id)
+        expect(notices).toHaveLength(1)
+        // The parent receives the child's final turn, not the interim text it ended while its script still ran.
+        expect(notices[0]?.text).toContain("child-final")
+        expect(notices[0]?.text).not.toContain("Still running")
+        expect(notices[0]?.metadata).toMatchObject({ jobID: parentRun, state: "completed" })
       }),
     30_000,
   )
