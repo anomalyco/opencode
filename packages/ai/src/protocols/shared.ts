@@ -346,12 +346,14 @@ export const mediaReference = (
  * `uri`; the declared `mime` wins over any data-URL prefix so tool authors control the type the model sees.
  */
 export const toolFileMedia = (item: Tool.FileContent): MediaPart => {
+  // PDF has no registered parameters, and native document blocks require the bare type.
+  const mime = item.mime.split(";", 1)[0]?.trim().toLowerCase() === "application/pdf" ? "application/pdf" : item.mime
   const parsed = Media.parseDataUrl(item.uri)
   const asset = parsed
-    ? Media.from({ ...parsed.source, mediaType: item.mime })
+    ? Media.from({ ...parsed.source, mediaType: mime })
     : item.uri.includes("://")
-      ? Media.url(item.uri, { mediaType: item.mime })
-      : Media.base64(item.uri, item.mime)
+      ? Media.url(item.uri, { mediaType: mime })
+      : Media.base64(item.uri, mime)
   return MediaPart.make(asset, { filename: item.name })
 }
 
