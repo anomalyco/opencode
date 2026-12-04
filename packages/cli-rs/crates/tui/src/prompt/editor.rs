@@ -774,12 +774,23 @@ impl Inner {
             Mode::Shell => Display { agent: Some("Shell".into()), ..display },
             Mode::Normal => display,
         };
+        let quiet = tui.settings.experiment("quiet-chrome");
+        let display = if quiet { Display { provider: String::new(), ..display } } else { display };
+        // Quiet, the row and its padding show only while the next prompt would run differently from the last reply.
+        let settled = quiet
+            && mode == Mode::Normal
+            && self.session.as_ref().is_some_and(|session| {
+                let replied = tui.data.read(|state| metadata::Used::replied(state.messages(session)));
+                let selected = selection.as_ref().and_then(metadata::Used::selected);
+                metadata::settled(selected.as_ref(), replied.as_ref(), &display)
+            });
+        self.meta.visible(!settled);
         // Tinting produces an opaque border, even when the source token has alpha.
         let border =
             opencode_ui::theme::tint(theme.border.base, highlight, if display.agent.is_some() { 1.0 } else { 0.0 });
         self.frame.border_color(border);
         self.bottom.border_color(border);
-        self.metadata.set(&theme, mode, &display, highlight, self.app.size().0);
+        self.metadata.set(&theme, mode, &display, highlight, self.app.size().0, quiet);
         if self.session.is_none() {
             self.textarea.placeholder(self.placeholder_text());
         }

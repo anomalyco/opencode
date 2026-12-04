@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 use opencode_api::generated::{
     AgentInfo, CommandInfo, ConfigEntry, ConfigEntryDocumentInfoModel, ModelInfo, ModelRef, ProviderID, ProviderInfo,
+    SessionMessageInfo,
 };
 use opencode_store::location::{Catalog as Read, Location};
 use opencode_store::{Data, Parts, State, Task};
@@ -47,6 +48,41 @@ impl Choice {
 pub struct Selection {
     pub agent: AgentInfo,
     pub model: Option<Choice>,
+}
+
+/// The agent and model a reply ran with, or the next prompt runs with; the model's ID carries its speed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Used {
+    pub agent: String,
+    pub model: Choice,
+}
+
+impl Used {
+    pub fn selected(selection: &Selection) -> Option<Self> {
+        let model = selection.model.clone()?;
+        Some(Self { agent: selection.agent.id.as_str().to_owned(), model })
+    }
+
+    /// What the last reply of `messages` ran with.
+    pub fn replied(messages: &[SessionMessageInfo]) -> Option<Self> {
+        messages.iter().rev().find_map(|message| match message {
+            SessionMessageInfo::Assistant(reply) => Some(Self {
+                agent: reply.agent.as_str().to_owned(),
+                model: Choice {
+                    provider_id: reply.model.provider_id.as_str().to_owned(),
+                    model_id: reply.model.id.clone(),
+                    variant: reply.model.variant.clone(),
+                },
+            }),
+            _ => None,
+        })
+    }
+}
+
+/// Whether the row has nothing new to say (quiet chrome): the next prompt runs as the last reply did, and neither
+/// `auto` nor a limit shows.
+pub fn settled(selected: Option<&Used>, replied: Option<&Used>, display: &Display) -> bool {
+    selected.is_some() && selected == replied && !display.auto && display.limit.is_none()
 }
 
 pub fn sync(data: &Data, location: &Location) -> Vec<Task<()>> {
@@ -186,7 +222,16 @@ impl Row {
         self.measured.replace(Some(width)) != Some(width)
     }
 
-    pub fn set(&self, theme: &Theme, mode: Mode, display: &Display, highlight: Color, terminal_width: u16) {
+    /// Quiet, the variant is a choice like the speed, not a warning.
+    pub fn set(
+        &self,
+        theme: &Theme,
+        mode: Mode,
+        display: &Display,
+        highlight: Color,
+        terminal_width: u16,
+        quiet: bool,
+    ) {
         let spans: Vec<Span> = match mode {
             Mode::Shell => vec![display.agent.clone().unwrap_or_else(|| "Shell".into()).fg(highlight)],
             Mode::Normal if display.agent.is_none() => Vec::new(),
@@ -215,7 +260,10 @@ impl Row {
                     }
                     if let Some(variant) = layout.variant {
                         spans.extend([gap(), "·".fg(theme.text.muted), gap()]);
-                        spans.push(variant.fg(theme.text.feedback.warning.base).bold());
+                        spans.push(match quiet {
+                            true => variant.fg(theme.text.base),
+                            false => variant.fg(theme.text.feedback.warning.base).bold(),
+                        });
                     }
                     if let Some(speed) = layout.speed {
                         spans.extend([gap(), "·".fg(theme.text.muted), gap()]);
@@ -322,6 +370,31 @@ mod tests {
             speed: None,
             limit: None,
         }
+    }
+
+    #[test]
+    fn the_row_settles_only_when_nothing_differs_from_the_last_reply() {
+        let model = Choice { provider_id: "anthropic".into(), model_id: "fable".into(), variant: Some("high".into()) };
+        let used = Used { agent: "build".into(), model };
+        let quiet = display("Fable", "", Some("high"));
+        assert!(settled(Some(&used), Some(&used), &quiet));
+        let other = |change: fn(&mut Used)| {
+            let mut other = used.clone();
+            change(&mut other);
+            other
+        };
+        let changes = [
+            other(|used| used.agent = "plan".into()),
+            other(|used| used.model.provider_id = "openai".into()),
+            other(|used| used.model.model_id = "fable-fast".into()),
+            other(|used| used.model.variant = None),
+        ];
+        for changed in &changes {
+            assert!(!settled(Some(changed), Some(&used), &quiet), "{changed:?}");
+        }
+        assert!(!settled(Some(&used), None, &quiet), "before the first reply");
+        assert!(!settled(Some(&used), Some(&used), &Display { auto: true, ..quiet.clone() }));
+        assert!(!settled(Some(&used), Some(&used), &Display { limit: Some(("$5 left".into(), false)), ..quiet }));
     }
 
     #[test]

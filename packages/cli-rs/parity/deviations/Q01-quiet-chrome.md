@@ -40,3 +40,26 @@ experiment, and with it off the Rust client draws what TypeScript draws. Delete 
   role, and from 95% in the error role: `86% 172k · $3,140.10`.
 - Reason: a number shows when it needs attention. The sidebar's Context section keeps the exact count and
   percent.
+
+## The model row shows only when the next prompt changes
+
+- TypeScript: the prompt box always holds a padding row and the agent, model, provider and variant row
+  (`packages/tui/src/component/prompt/index.tsx:1938-1939`).
+- Rust, quiet: the row and its padding are hidden while the selected agent, model (whose ID carries the speed)
+  and variant are the ones the last reply used, and neither `auto` nor a limit shows (`metadata::settled`,
+  `crates/tui/src/prompt/editor.rs`, `refresh`). The row shows before the first reply and after any switch,
+  until the next reply ends.
+- Reason: a choice the user has not changed is not news. The border colour still shows the agent.
+
+## No provider in the model row
+
+- TypeScript: the row names the provider after the model (`packages/tui/src/component/prompt/metadata.tsx:79-84`).
+- Rust, quiet: the provider is left out.
+- Reason: it rarely tells two models apart; the model dialog shows it.
+
+## The variant is not a warning
+
+- TypeScript: the variant shows in the warning colour, bold (`packages/tui/src/component/prompt/metadata.tsx:92-98`).
+- Rust, quiet: it shows in `text.base`, as the speed does (`metadata::Row::set`).
+- Reason: the feedback roles are for outcomes and status (root `AGENTS.md`, "TUI Theme Tokens"); a variant is a
+  choice.
