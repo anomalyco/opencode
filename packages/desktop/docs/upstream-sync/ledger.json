@@ -2,25 +2,25 @@
   "generated_at": "2026-12-04",
   "upstream_repo": "anomalyco/opencode",
   "upstream_reference_base": "f6e0c2d0833ffe772035f221fed923e1cd5fb408",
-  "upstream_head": "d21a411cddb36ebebad4a83fd5f5f6f3148384bd",
+  "upstream_head": "89f07d00a9986846efca12dd7677500052d9c1f6",
   "upstream_pre_window_base": "3751be8138ebcf33343eb3f3d011b32fc814103c",
   "rune_desktop_repo": "anomalyco/opencode-rune",
-  "rune_desktop_head": "b401ff0531",
-  "post_1114_commit_count": 1287,
-  "post_1114_in_ledger": 446,
-  "post_1114_skipped": 841,
+  "rune_desktop_head": "b31862ac58",
+  "post_1114_commit_count": 1296,
+  "post_1114_in_ledger": 447,
+  "post_1114_skipped": 849,
   "post_1114_skipped_breakdown": {
-    "test-only": 55,
-    "ci-bench-deps": 43,
+    "test-only": 56,
+    "ci-bench-deps": 44,
     "docs-site-data": 128,
-    "tui-only": 44,
-    "cli-acp-only": 45,
+    "tui-only": 45,
+    "cli-acp-only": 50,
     "server-core-ai-codemode-internal": 526
   },
   "pre_1114_carryover_rows": 15,
-  "total_ledger_rows": 467,
+  "total_ledger_rows": 468,
   "status_counts": {
-    "have it": 346,
+    "have it": 347,
     "not applicable": 119,
     "differs on purpose": 1,
     "partly": 1,
@@ -12140,6 +12140,32 @@
       ],
       "status_evidence": "[verified-hunks] Already enforced in PR #2199 (dev 205367cd8a): composer.rs:638-649 (enter_answer) sets in_list only when tx.focused() starts with \"q-options-\" or \"q-opt-\" (or unfocused with no typed answer), so Ctrl+Enter/Cmd+Enter from q-next, q-dismiss, q-seg-*, q-input, or unfocused with a typed answer skips select() and calls next() directly; classic.rs:490-494 also calls next() directly on advance(ev).",
       "depends_on": "none",
+      "risks": "none",
+      "workstream": "UPSTREAM"
+    },
+    {
+      "id": "UP-447",
+      "window": "post-1120",
+      "pr": 68250,
+      "sha": "1f6c458b03",
+      "title": "fix(app): show the scrollbar on the permission dock's command list",
+      "merged": "2026-12-04",
+      "packages": [
+        "session-ui",
+        "app"
+      ],
+      "main_files": [
+        "packages/session-ui/src/components/message-part.css"
+      ],
+      "summary": "Removes hidden-scrollbar rules on permission-patterns and styles its thumb visible at rest (--v2-border-border-muted, darkening to --v2-border-border-strong on hover/active) whenever the permission dock's command list overflows 240 px.",
+      "size": "XS",
+      "status": "have it",
+      "rune_files": [
+        "crates/opencode-ui/src/scroller.rs",
+        "crates/session-view/src/dock/permission.rs"
+      ],
+      "status_evidence": "PR #2407 (dev b31862ac58) adds Scroller::always_visible forwarding ScrollBarStyle::always_visible into native_bar with dynamic 8 pt overflow gutter, and switches permission-patterns from .hidden(...) to .always_visible().build::<S>(...).",
+      "depends_on": "UP-431 (#68043)",
       "risks": "none",
       "workstream": "UPSTREAM"
     }
