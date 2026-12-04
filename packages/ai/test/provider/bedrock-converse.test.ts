@@ -17,7 +17,7 @@ import {
   ToolRuntime,
 } from "../../src/effect.js"
 import { compileRequest } from "../../src/route/client.js"
-import { AmazonBedrock } from "../../src/providers.js"
+import { AmazonBedrock } from "../../src/providers/amazon-bedrock.js"
 import { it } from "../lib/effect.js"
 import { withProcessEnv } from "../lib/env.js"
 import { dynamicResponse, fixedResponse } from "../lib/http.js"

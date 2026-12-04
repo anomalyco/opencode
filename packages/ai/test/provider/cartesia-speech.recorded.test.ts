@@ -1,7 +1,7 @@
 import { describe, expect } from "bun:test"
 import { Effect } from "effect"
 import { Speech, SpeechEvent } from "../../src/experimental.js"
-import { Cartesia } from "../../src/providers.js"
+import { Cartesia } from "../../src/providers/cartesia.js"
 import { recordedTests } from "../recorded-test.js"
 import { TEXT, collectSpeech } from "./speech-recording.js"
 

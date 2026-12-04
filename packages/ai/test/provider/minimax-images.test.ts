@@ -3,7 +3,7 @@ import { Effect, Layer } from "effect"
 import { HttpClientRequest } from "effect/http"
 import { AI, ai, Media } from "../../src/effect.js"
 import type { ImageRequestInput } from "../../src/image.js"
-import { MiniMax } from "../../src/providers.js"
+import { MiniMax } from "../../src/providers/minimax.js"
 import { it } from "../lib/effect.js"
 import { dynamicResponse, fixedResponse } from "../lib/http.js"
 

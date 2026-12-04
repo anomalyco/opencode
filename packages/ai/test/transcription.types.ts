@@ -6,7 +6,9 @@ import {
   type TranscriptionEvent,
   type TranscriptionOptions,
 } from "../src/experimental.js"
-import { AssemblyAI, Deepgram, OpenAI } from "../src/providers.js"
+import { AssemblyAI } from "../src/providers/assemblyai.js"
+import { Deepgram } from "../src/providers/deepgram.js"
+import { OpenAI } from "../src/providers/openai.js"
 
 type StreamItem<T> = T extends Stream.Stream<infer A, infer _E, infer _R> ? A : never
 type Equal<A, B> = [A, B] extends [B, A] ? true : false

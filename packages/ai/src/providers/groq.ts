@@ -27,7 +27,7 @@ const Options = Schema.Struct({
   user: Schema.optional(Schema.String),
 })
 
-export const protocol = Protocol.make({
+const protocol = Protocol.make({
   id: "groq-chat",
   body: {
     schema: Schema.Struct({
@@ -52,7 +52,7 @@ export const protocol = Protocol.make({
   stream: OpenAIChat.protocol.stream,
 })
 
-export const api = Api.http({
+const api = Api.http({
   name: "chat-completions",
   kind: "language",
   protocol,

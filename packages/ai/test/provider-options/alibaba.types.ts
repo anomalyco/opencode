@@ -1,5 +1,5 @@
 import { ai } from "../../src/effect.js"
-import { Alibaba } from "../../src/providers.js"
+import { Alibaba } from "../../src/providers/alibaba.js"
 
 const provider = Alibaba.alibaba({ region: "ap-southeast-1" })
 Alibaba.model("qwen3.8-max", { baseURL: "https://gateway.example/v1" })

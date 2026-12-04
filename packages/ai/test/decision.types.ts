@@ -1,6 +1,11 @@
 import { Effect } from "effect"
-import { ai, AI, DecisionModel, type DecisionModelRoute, type DecisionRequestInput } from "../src/effect.js"
-import { Baseten, OpenAI, OpenCode, OpenRouter, TypeSafeAI } from "../src/providers.js"
+import { ai, AI, DecisionModel, type DecisionRequestInput } from "../src/effect.js"
+import type { DecisionModelRoute } from "../src/internal.js"
+import { Baseten } from "../src/providers/baseten.js"
+import { OpenAI } from "../src/providers/openai.js"
+import { OpenCode } from "../src/providers/opencode.js"
+import { OpenRouter } from "../src/providers/openrouter.js"
+import { TypeSafeAI } from "../src/providers/typesafe-ai.js"
 
 type Requirements<T> = T extends Effect.Effect<infer _A, infer _E, infer R> ? R : never
 type Success<T> = T extends Effect.Effect<infer A, infer _E, infer _R> ? A : never

@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import { Effect } from "effect"
 import { AI, Message } from "../src/index.js"
-import { OpenAI } from "../src/providers.js"
+import { OpenAI } from "../src/providers/openai.js"
 import { handlerFetch } from "./lib/http.js"
 import { sseEvents } from "./lib/sse.js"
 

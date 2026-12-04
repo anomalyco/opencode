@@ -9,7 +9,8 @@ import {
   ProviderID,
 } from "../src/schema/index.js"
 import { ai, LanguageModel } from "../src/effect.js"
-import { OpenAI, Anthropic } from "../src/providers.js"
+import { OpenAI } from "../src/providers/openai.js"
+import { Anthropic } from "../src/providers/anthropic.js"
 import { testEffect } from "./lib/effect.js"
 import { fixedResponse } from "./lib/http.js"
 

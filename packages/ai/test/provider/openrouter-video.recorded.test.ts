@@ -1,7 +1,7 @@
 import { describe, expect } from "bun:test"
 import { Effect, Schedule } from "effect"
 import { Media, ai, type VideoStatus } from "../../src/effect.js"
-import { OpenRouter } from "../../src/providers.js"
+import { OpenRouter } from "../../src/providers/openrouter.js"
 import { recordedTests } from "../recorded-test.js"
 import { queuedPoll } from "./queued-recording.js"
 

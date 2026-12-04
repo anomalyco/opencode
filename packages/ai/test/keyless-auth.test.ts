@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test"
 import { ai, Message } from "../src/index.js"
-import { Anthropic, OpenAICompatible } from "../src/providers.js"
+import { Anthropic } from "../src/providers/anthropic.js"
+import { OpenAICompatible } from "../src/providers/openai-compatible.js"
 import { sseEvents } from "./lib/sse.js"
 
 const seen: Array<Headers> = []

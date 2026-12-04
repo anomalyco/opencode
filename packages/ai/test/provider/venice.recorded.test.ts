@@ -1,7 +1,7 @@
 import { expect } from "bun:test"
 import { Effect, Schema } from "effect"
 import { ai, StreamEvent, Message, ToolDefinition } from "../../src/effect.js"
-import { Venice } from "../../src/providers.js"
+import { Venice } from "../../src/providers/venice.js"
 import { compileRequest } from "../../src/route/client.js"
 import { recordedTests } from "../recorded-test.js"
 import { generateResponse } from "../lib/response.js"

@@ -13,7 +13,8 @@ import {
   ProviderID,
   RateLimitError,
 } from "../src/effect.js"
-import { OpenAI, XAI } from "../src/providers.js"
+import { OpenAI } from "../src/providers/openai.js"
+import { XAI } from "../src/providers/xai.js"
 import { OpenAIChat } from "../src/protocols/openai-chat.js"
 import { TestAI, TestLLM } from "../src/testing.js"
 import { Cause, Effect, Exit, Fiber, Latch, Stream } from "effect"

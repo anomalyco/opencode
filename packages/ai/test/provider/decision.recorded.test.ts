@@ -1,17 +1,15 @@
 import { describe, expect } from "bun:test"
 import { Effect } from "effect"
 import { ai, type DecisionModel, type DecisionOptions } from "../../src/effect.js"
-import {
-  Baseten,
-  CloudflareAIGateway,
-  CloudflareWorkersAI,
-  DigitalOcean,
-  Google,
-  OpenAI,
-  OpenCode,
-  OpenRouter,
-  TypeSafeAI,
-} from "../../src/providers.js"
+import { Baseten } from "../../src/providers/baseten.js"
+import { CloudflareAIGateway } from "../../src/providers/cloudflare-ai-gateway.js"
+import { CloudflareWorkersAI } from "../../src/providers/cloudflare-workers-ai.js"
+import { DigitalOcean } from "../../src/providers/digitalocean.js"
+import { Google } from "../../src/providers/google.js"
+import { OpenAI } from "../../src/providers/openai.js"
+import { OpenCode } from "../../src/providers/opencode.js"
+import { OpenRouter } from "../../src/providers/openrouter.js"
+import { TypeSafeAI } from "../../src/providers/typesafe-ai.js"
 import { recordedTests } from "../recorded-test.js"
 
 const questions = [

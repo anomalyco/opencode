@@ -13,7 +13,7 @@ import { statelessResponses, type OpenResponsesProviderOptionsInput } from "./op
 export type Settings<Options = OpenAIProviderOptionsInput> = ProviderPackage.Settings &
   Options & { readonly apiKey?: string | false }
 
-export const protocol = Protocol.make({
+const protocol = Protocol.make({
   id: "digitalocean-chat",
   body: {
     schema: OpenAIChat.protocol.body.schema,

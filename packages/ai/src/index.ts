@@ -441,4 +441,6 @@ export const ai: Omit<Client, "dispose"> = make()
 
 export type { FetchMiddleware } from "./fetch-middleware.js"
 export { Media }
+export { Api } from "./promise-api.js"
+export { Provider } from "./provider.js"
 export * from "./public.js"

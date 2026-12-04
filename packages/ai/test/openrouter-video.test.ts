@@ -1,7 +1,7 @@
 import { describe, expect } from "bun:test"
 import { Effect, Layer, Stream } from "effect"
 import { AI, Media, ai } from "../src/effect.js"
-import { OpenRouter } from "../src/providers.js"
+import { OpenRouter } from "../src/providers/openrouter.js"
 import { RequestExecutor, type HttpMiddleware } from "../src/route/executor.js"
 import { it } from "./lib/effect.js"
 import { dynamicResponse, json, observe, type Call, type HandlerInput } from "./lib/http.js"

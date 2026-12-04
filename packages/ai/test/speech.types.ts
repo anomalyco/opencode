@@ -1,6 +1,8 @@
 import type { Stream } from "effect"
 import { Speech, SpeechModel, type SpeechEvent, type SpeechOptions } from "../src/experimental.js"
-import { ElevenLabs, OpenAI, XAI } from "../src/providers.js"
+import { ElevenLabs } from "../src/providers/elevenlabs.js"
+import { OpenAI } from "../src/providers/openai.js"
+import { XAI } from "../src/providers/xai.js"
 
 type StreamItem<T> = T extends Stream.Stream<infer A, infer _E, infer _R> ? A : never
 type Equal<A, B> = [A, B] extends [B, A] ? true : false

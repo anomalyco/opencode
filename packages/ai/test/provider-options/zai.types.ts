@@ -1,5 +1,6 @@
 import { ai } from "../../src/effect.js"
-import { ZAI, ZAICodingPlan } from "../../src/providers.js"
+import { ZAI } from "../../src/providers/zai.js"
+import { ZAICodingPlan } from "../../src/providers/zai-coding-plan.js"
 
 ai.request({
   model: ZAI.zai().model("glm-5.3"),

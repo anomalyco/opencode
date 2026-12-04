@@ -1,7 +1,7 @@
 import { describe, expect } from "bun:test"
 import { Effect, Layer, Stream } from "effect"
 import { AI, ai, StreamEvent, Message } from "../../src/effect.js"
-import { XAI } from "../../src/providers.js"
+import { XAI } from "../../src/providers/xai.js"
 import { OpenResponses } from "../../src/protocols/open-responses.js"
 import { OpenAIResponses } from "../../src/protocols/openai-responses.js"
 import * as ProviderShared from "../../src/protocols/shared.js"

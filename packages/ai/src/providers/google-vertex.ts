@@ -1,4 +1,4 @@
-import type { AnyAuthClient, GoogleAuthOptions } from "google-auth-library"
+import type { AnyAuthClient } from "google-auth-library"
 import { Config, Effect, Option, Redacted, Schema, Struct } from "effect"
 import { AnthropicMessages } from "../protocols/anthropic-messages.js"
 import { Gemini } from "../protocols/gemini.js"
@@ -14,6 +14,7 @@ import { MistralChat } from "../protocols/mistral-chat.js"
 import { OpenAIChat } from "../protocols/openai-chat.js"
 import { OpenResponses } from "../protocols/open-responses.js"
 import { ProviderShared } from "../protocols/shared.js"
+import { GoogleADC } from "../protocols/utils/google-adc.js"
 import type { ProviderPackage } from "../provider-package.js"
 import { Provider } from "../provider.js"
 import { Auth, MissingCredentialError } from "../route/auth.js"
@@ -61,34 +62,8 @@ export type OAuthSettings<Options> = ProviderPackage.Settings &
 
 type VertexEmbeddingOptions = VertexOptionsInput & PredictOptionsInput
 
-const SCOPE = "https://www.googleapis.com/auth/cloud-platform"
 const ID = ProviderID.make("google-vertex")
 const EXPRESS_BASE_URL = "https://aiplatform.googleapis.com/v1/publishers/google"
-
-export const loadADCClient = async (project?: string) => {
-  const { GoogleAuth } = await import("google-auth-library")
-  // google-auth-library 10.5.0 ignores CLOUDSDK_CONFIG during ADC file discovery.
-  // Fix this in shipped AI code: a repository-level Bun dependency patch would not
-  // reach npm or Bun consumers of the published @opencode/ai package.
-  // Override only the well-known-file lookup: keyFilename bypasses ADC's quota-project
-  // preparation. Keep explicit credentials and metadata fallback in Google's ADC chain.
-  class CloudSDKAuth extends GoogleAuth {
-    override async _tryGetApplicationCredentialsFromWellKnownFile(options?: GoogleAuthOptions["clientOptions"]) {
-      const config = process.env.CLOUDSDK_CONFIG
-      if (!config) return super._tryGetApplicationCredentialsFromWellKnownFile(options)
-      // Keep local filesystem helpers lazy for explicitly authenticated Worker callers;
-      // this ADC-file lookup itself requires a Node-compatible filesystem.
-      const { existsSync } = await import("node:fs")
-      const { homedir } = await import("node:os")
-      const { join } = await import("node:path")
-      const directory = config === "~" ? homedir() : config.startsWith("~/") ? join(homedir(), config.slice(2)) : config
-      const file = join(directory, "application_default_credentials.json")
-      if (!existsSync(file)) return null
-      return this._getApplicationCredentialsFromFilePath(file, options)
-    }
-  }
-  return new CloudSDKAuth({ projectId: project, scopes: [SCOPE] }).getClient()
-}
 
 // A value from settings, or one read from the environment when a request is sent.
 type Lazy<A> = A | Effect.Effect<A, ProviderConfigurationError>
@@ -106,7 +81,7 @@ const env = (names: ReadonlyArray<string>) =>
 
 const fail = (message: string) => Effect.fail(new ProviderConfigurationError({ provider: ID, message }))
 
-export const host = (location: string) => {
+const host = (location: string) => {
   if (location === "global") return "aiplatform.googleapis.com"
   // Jurisdictional multi-regions use Regional Endpoint Platform domains.
   if (location === "eu" || location === "us") return `aiplatform.${location}.rep.googleapis.com`
@@ -121,7 +96,7 @@ const adc = (project: Lazy<string | undefined>) => {
       Effect.flatMap((resolved) =>
         Effect.tryPromise({
           try: async () => {
-            client ??= loadADCClient(resolved)
+            client ??= GoogleADC.loadClient(resolved)
             const token = await (await client).getAccessToken()
             if (!token.token) throw new Error("Google ADC returned an empty access token")
             return Redacted.make(token.token)

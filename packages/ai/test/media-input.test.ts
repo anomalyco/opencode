@@ -1,7 +1,8 @@
 import { describe, expect, test } from "bun:test"
 import { Base64 } from "effect/encoding"
 import { ai, AIError, Media, MediaPart } from "../src/effect.js"
-import { OpenAI, OpenCode } from "../src/providers.js"
+import { OpenAI } from "../src/providers/openai.js"
+import { OpenCode } from "../src/providers/opencode.js"
 
 const PNG = Uint8Array.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0])
 const PNG_BASE64 = Base64.encode(PNG)

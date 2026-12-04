@@ -9,8 +9,8 @@ import { weatherTool } from "../recorded-scenarios.js"
 
 it.effect("Groq reuses Chat streaming and defaults to parsed reasoning", () =>
   Effect.gen(function* () {
-    expect(Groq.protocol.stream).toBe(OpenAIChat.protocol.stream)
     const model = Groq.groq({ apiKey: "fixture" }).model("llama-3.3-70b-versatile")
+    expect(model.api.protocol.stream).toBe(OpenAIChat.protocol.stream)
     expect(model.api.baseURL).toBe("https://api.groq.com/openai/v1")
     const compiled = yield* compileRequest(ai.request({ model, prompt: "Hello", tools: [weatherTool], maxTokens: 64 }))
     expect(compiled.body).toMatchObject({

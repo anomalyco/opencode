@@ -32,8 +32,8 @@ describe("Google Vertex providers", () => {
         [
           process.execPath,
           "-e",
-          `import { GoogleVertex } from ${JSON.stringify(join(import.meta.dir, "../../src/providers/google-vertex.ts"))};
-           const client = await GoogleVertex.loadADCClient("fixture-project");
+          `import { GoogleADC } from ${JSON.stringify(join(import.meta.dir, "../../src/protocols/utils/google-adc.ts"))};
+           const client = await GoogleADC.loadClient("fixture-project");
            console.log(JSON.stringify({
              custom: client.credentials.refresh_token === "fixture-refresh-token",
              quota: client.quotaProjectId,

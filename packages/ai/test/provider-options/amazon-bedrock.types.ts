@@ -1,5 +1,5 @@
 import { ai } from "../../src/effect.js"
-import { AmazonBedrock } from "../../src/providers.js"
+import { AmazonBedrock } from "../../src/providers/amazon-bedrock.js"
 
 const model = AmazonBedrock.amazonBedrock().model("us.anthropic.claude-sonnet-4-6")
 

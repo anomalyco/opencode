@@ -9,7 +9,11 @@ import {
   Message,
   ProviderID,
 } from "../../src/effect.js"
-import { OpenAI, Azure, XAI, Anthropic, OpenAICompatibleResponses } from "../../src/providers.js"
+import { OpenAI } from "../../src/providers/openai.js"
+import { Azure } from "../../src/providers/azure.js"
+import { XAI } from "../../src/providers/xai.js"
+import { Anthropic } from "../../src/providers/anthropic.js"
+import { OpenAICompatibleResponses } from "../../src/providers/openai-compatible-responses.js"
 
 const openai = OpenAI.openai({
   apiKey: "test",

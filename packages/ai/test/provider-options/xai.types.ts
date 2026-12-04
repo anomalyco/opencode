@@ -1,5 +1,5 @@
 import { ai } from "../../src/effect.js"
-import { XAI } from "../../src/providers.js"
+import { XAI } from "../../src/providers/xai.js"
 
 const model = XAI.model("grok-4")
 

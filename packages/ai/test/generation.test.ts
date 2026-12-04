@@ -5,11 +5,11 @@ import {
   AIError,
   InvalidProviderOutputError,
   Generation,
-  type GenerationRoute,
   type GenerationReason,
   type GenerationSnapshot,
   type GenerationStatus,
 } from "../src/effect.js"
+import type { GenerationRoute } from "../src/internal.js"
 import { it } from "./lib/effect.js"
 
 /** In-memory generation route whose status advances through `statuses` on every poll; `error` carries `reason`. */

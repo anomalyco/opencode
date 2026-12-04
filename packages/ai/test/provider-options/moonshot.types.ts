@@ -1,5 +1,5 @@
 import { ai } from "../../src/effect.js"
-import { Moonshot } from "../../src/providers.js"
+import { Moonshot } from "../../src/providers/moonshot.js"
 
 const moonshot = Moonshot.moonshot()
 

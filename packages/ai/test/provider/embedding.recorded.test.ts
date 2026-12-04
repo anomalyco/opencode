@@ -1,7 +1,10 @@
 import { describe, expect } from "bun:test"
 import { Effect } from "effect"
 import { ai, Media, type EmbeddingModel, type EmbeddingOptions } from "../../src/effect.js"
-import { Cohere, Google, GoogleVertex, OpenAI } from "../../src/providers.js"
+import { Cohere } from "../../src/providers/cohere.js"
+import { Google } from "../../src/providers/google.js"
+import { GoogleVertex } from "../../src/providers/google-vertex.js"
+import { OpenAI } from "../../src/providers/openai.js"
 import { recordedTests } from "../recorded-test.js"
 
 const values = ["The invoice was charged twice.", "Refund the duplicate payment."]

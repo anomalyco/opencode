@@ -1,5 +1,5 @@
 import { ai } from "../../src/effect.js"
-import { MiniMax } from "../../src/providers.js"
+import { MiniMax } from "../../src/providers/minimax.js"
 
 const minimax = MiniMax.minimax()
 

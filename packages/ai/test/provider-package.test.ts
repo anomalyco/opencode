@@ -585,9 +585,10 @@ describe("provider package entrypoints", () => {
     expect(
       await failure(
         // oxlint-disable-next-line no-restricted-globals -- This test intentionally passes an unsupported authentication option.
-        Reflect.apply(Providers.GoogleVertex.googleVertex, undefined, [
-          { apiKey: "fixture", project: "vertex-project" },
-        ]).model("claude-sonnet-4-6", { api: "messages" }),
+        Reflect.apply(Providers.googleVertex, undefined, [{ apiKey: "fixture", project: "vertex-project" }]).model(
+          "claude-sonnet-4-6",
+          { api: "messages" },
+        ),
       ),
     ).toEqual(configuration("google-vertex", "Google Vertex Messages does not support API keys"))
     expect(
@@ -602,9 +603,10 @@ describe("provider package entrypoints", () => {
     expect(
       await failure(
         // oxlint-disable-next-line no-restricted-globals -- This test intentionally passes an unsupported authentication option.
-        Reflect.apply(Providers.GoogleVertex.googleVertex, undefined, [
-          { apiKey: "fixture", project: "vertex-project" },
-        ]).model("deepseek-ai/deepseek-v3.2-maas", { api: "chat-completions" }),
+        Reflect.apply(Providers.googleVertex, undefined, [{ apiKey: "fixture", project: "vertex-project" }]).model(
+          "deepseek-ai/deepseek-v3.2-maas",
+          { api: "chat-completions" },
+        ),
       ),
     ).toEqual(configuration("google-vertex", "Google Vertex Chat does not support API keys"))
     expect(
@@ -619,9 +621,10 @@ describe("provider package entrypoints", () => {
     expect(
       await failure(
         // oxlint-disable-next-line no-restricted-globals -- This test intentionally passes an unsupported authentication option.
-        Reflect.apply(Providers.GoogleVertex.googleVertex, undefined, [
-          { apiKey: "fixture", project: "vertex-project" },
-        ]).model("xai/grok-4.20-reasoning", { api: "responses" }),
+        Reflect.apply(Providers.googleVertex, undefined, [{ apiKey: "fixture", project: "vertex-project" }]).model(
+          "xai/grok-4.20-reasoning",
+          { api: "responses" },
+        ),
       ),
     ).toEqual(configuration("google-vertex", "Google Vertex Responses does not support API keys"))
   })

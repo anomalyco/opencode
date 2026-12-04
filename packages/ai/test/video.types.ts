@@ -11,7 +11,9 @@ import {
   type VideoRequest,
   type VideoStatus,
 } from "../src/effect.js"
-import { Anthropic, OpenAI, XAI } from "../src/providers.js"
+import { Anthropic } from "../src/providers/anthropic.js"
+import { OpenAI } from "../src/providers/openai.js"
+import { XAI } from "../src/providers/xai.js"
 
 type Requirements<T> = T extends Effect.Effect<infer _A, infer _E, infer R> ? R : never
 type Success<T> = T extends Effect.Effect<infer A, infer _E, infer _R> ? A : never
