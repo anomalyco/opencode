@@ -89,7 +89,7 @@ pub fn panel(automation: &AutomationInfo, now: f64, zone: Zone, shown: Shown) ->
     let actions = keys.iter().map(|(key, title, _, name)| PanelAction {
         title: title.clone(),
         key: Some((*key).to_owned()),
-        color: (*name == DELETE && shown.armed).then(|| "text.action.destructive.base".into()),
+        color: (*name == DELETE && shown.armed).then_some("text.action.destructive.base".into()),
         close: false,
         action: Action::command(*name).input(id),
     });
