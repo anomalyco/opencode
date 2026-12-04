@@ -173,6 +173,16 @@ export const layer = (options?: Options) =>
         if (owner && !owner.revert) yield* execution.wake(sessionID)
       })
 
+      // The boot-only Code Mode cleanup depends on data and retained shells that only full_codemode writes.
+      const fullCodemode = Effect.fnUntraced(function* (sessionID: SessionSchema.ID) {
+        const session = yield* store.get(sessionID)
+        if (!session) return false
+        return yield* Flag.enabled("full_codemode").pipe(
+          instances.provide(session),
+          Effect.catchTag("FileSystem.DirectoryNotFoundError", () => Effect.succeed(false)),
+        )
+      })
+
       const prepareResume = Effect.fnUntraced(function* (sessionID: SessionSchema.ID) {
         // Durable before the resume runs, so a crash inside the resumed turn is
         // counted by the next sweep and the budget cannot be dodged.
@@ -730,6 +740,7 @@ export const layer = (options?: Options) =>
         readonly resumable?: boolean
       }) {
         if (input.resumable) return
+        if (!(yield* fullCodemode(input.sessionID))) return
         const shell = yield* shellOf(input.sessionID)
         if (!shell) return
         const running = (yield* shell.list()).flatMap((info) =>
@@ -982,6 +993,8 @@ export const layer = (options?: Options) =>
       }) {
         if (input.calls.length === 0) return
         yield* Effect.gen(function* () {
+          // Saved call data only exists under full_codemode; keep flag-off boots exactly as before.
+          if (!(yield* Flag.enabled("full_codemode"))) return
           const tools = yield* Tool.Service
           const available = yield* tools.list()
           yield* Effect.forEach(
@@ -991,7 +1004,15 @@ export const layer = (options?: Options) =>
               if (!tool) return Effect.void
               const phases = Tool.durablePhases(tool.execute)
               if (phases === undefined) return Effect.void
-              return Effect.suspend(() => phases.cancel(call.data)).pipe(Effect.ignoreCause)
+              return Effect.suspend(() => phases.cancel(call.data)).pipe(
+                Effect.catch((error) =>
+                  Effect.logWarning("failed to cancel a saved tool call", {
+                    sessionID: input.session.id,
+                    tool: call.name,
+                    error,
+                  }),
+                ),
+              )
             },
             { discard: true },
           )
@@ -1268,9 +1289,17 @@ export const layer = (options?: Options) =>
             { discard: true },
           )
           // A script job a restarted server will resume still waits on the commands its script started.
-          const codeModeJobs = new Set(
+          const resumableCodeModeSessions = new Set(
             pending.flatMap((background) =>
               background.status === "running" && background.recovery.kind === "codemode"
+                ? [background.recovery.sessionID]
+                : [],
+            ),
+          )
+          // Sessions whose script job is done but which may still own retained Code Mode shells.
+          const settledCodeModeSessions = new Set(
+            pending.flatMap((background) =>
+              background.status !== "running" && background.recovery.kind === "codemode"
                 ? [background.recovery.sessionID]
                 : [],
             ),
@@ -1278,6 +1307,8 @@ export const layer = (options?: Options) =>
           yield* Effect.forEach(
             suspended,
             (sessionID) =>
+              // The sweep runs after recovery: taking over a durable execute settles its part, and the sweep must see
+              // that final status.
               Effect.all([
                 settleBackgroundedCalls(sessionID, notices, reattached).pipe(
                   Effect.catch((error) =>
@@ -1289,17 +1320,34 @@ export const layer = (options?: Options) =>
                     Effect.logWarning("failed to take over durable tool calls", { sessionID, error }),
                   ),
                 ),
+                // A handoff can settle the foreground job before its row is written; recover that call from its snapshot.
                 recoverCodeModeCalls(sessionID, notices, pendingIDs).pipe(
                   Effect.catch((error) =>
                     Effect.logWarning("failed to resume a Code Mode script", { sessionID, error }),
                   ),
                 ),
-                settleCodeModeShells({ sessionID, resumable: codeModeJobs.has(sessionID) }).pipe(
-                  Effect.catch((error) =>
-                    Effect.logWarning("failed to settle orphaned Code Mode shells", { sessionID, error }),
+              ]).pipe(
+                Effect.andThen(
+                  settleCodeModeShells({ sessionID, resumable: resumableCodeModeSessions.has(sessionID) }).pipe(
+                    Effect.catch((error) =>
+                      Effect.logWarning("failed to settle orphaned Code Mode shells", { sessionID, error }),
+                    ),
                   ),
                 ),
-              ]),
+              ),
+            { discard: true },
+          )
+          // A session that is not suspended can still own retained Code Mode shells after its script job ended.
+          yield* Effect.forEach(
+            settledCodeModeSessions,
+            (sessionID) =>
+              suspended.has(sessionID) || resumableCodeModeSessions.has(sessionID)
+                ? Effect.void
+                : settleCodeModeShells({ sessionID }).pipe(
+                    Effect.catch((error) =>
+                      Effect.logWarning("failed to settle orphaned Code Mode shells", { sessionID, error }),
+                    ),
+                  ),
             { discard: true },
           )
           const resumable: ResumableSubagent[] = []
