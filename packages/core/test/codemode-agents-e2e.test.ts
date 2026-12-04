@@ -125,10 +125,15 @@ const script = (responses: Record<string, ReadonlyArray<Response>>) => {
     queues.get(request.model.id)?.shift() ?? TestLLM.text("unexpected request", "unexpected")
 }
 
-const harness = Effect.fnUntraced(function* () {
+const harness = Effect.fnUntraced(function* (options: { readonly full?: boolean } = {}) {
   const dir = yield* tmpdirScoped()
   yield* Effect.promise(() =>
-    Bun.write(path.join(dir.path, "opencode.json"), JSON.stringify({ experimental: { codemode_agents: true } })),
+    Bun.write(
+      path.join(dir.path, "opencode.json"),
+      JSON.stringify({
+        experimental: { codemode_agents: true, ...(options.full === true ? { full_codemode: true } : {}) },
+      }),
+    ),
   )
   const location = Location.Ref.make({ directory: AbsolutePath.make(dir.path) })
   const captured = yield* Ref.make<CodeModeAgents.Implementation | undefined>(undefined)
@@ -471,6 +476,56 @@ describe("agent()", () => {
       expect(yield* h.jobs.backgroundJobs).toEqual([])
       const closed = yield* h.sessions.get(abortedID)
       expect(CodeModeAgents.isClosedWorker(abortedID, closed.metadata)).toBe(true)
+    }),
+  )
+
+  e2e.live("a stop while a child runs a foreground Code Mode script settles both sessions", () =>
+    Effect.gen(function* () {
+      const h = yield* harness({ full: true })
+      // Holds the child's script inside a fetch, so its execute call stays running until the stop aborts it.
+      const server = yield* Effect.acquireRelease(
+        Effect.sync(() => Bun.serve({ port: 0, fetch: () => new Promise<Response>(() => {}) })),
+        (server) => Effect.sync(() => void server.stop(true)),
+      )
+      const code = `return await (await fetch(${JSON.stringify(server.url.href)})).text()`
+      yield* h.llm.serve(
+        script({
+          build: [
+            TestLLM.toolCall("call-parent-execute", "execute", {
+              code: 'return await agent("Run the child script", { agent: "reviewer" })',
+            }),
+            TestLLM.text("done", "parent-done"),
+          ],
+          reviewer: [TestLLM.toolCall("call-child-execute", "execute", { code }), TestLLM.text("done", "child-done")],
+        }),
+      )
+      yield* h.sessions.prompt({ sessionID: h.parent.id, text: "Run the script" })
+      const child = yield* Effect.gen(function* () {
+        while (true) {
+          const [child] = (yield* h.sessions.list({ parentID: h.parent.id })).data
+          if (child !== undefined) {
+            const part = (yield* h.sessions.context(child.id))
+              .flatMap((message) => (message.type === "assistant" ? message.content : []))
+              .find((item) => item.type === "tool" && item.id === "call-child-execute")
+            if (part?.type === "tool" && part.state.status === "running") return child
+          }
+          yield* Effect.sleep("20 millis")
+        }
+      }).pipe(Effect.timeout("10 seconds"))
+      // Mirrors the interrupt tool's stop: cancel the session's jobs, interrupt it, then stop its children.
+      const stop = (sessionID: Session.ID): Effect.Effect<void> =>
+        Effect.gen(function* () {
+          yield* h.jobs.cancelSession(sessionID)
+          yield* h.execution.interrupt(sessionID)
+          yield* h.jobs.cancelSession(sessionID)
+          const children = yield* h.sessions.list({ parentID: sessionID, limit: 1000 })
+          yield* Effect.forEach(children.data, (item) => stop(item.id), { discard: true })
+        })
+      yield* stop(h.parent.id).pipe(Effect.timeout("5 seconds"))
+      yield* h.execution.awaitIdle(h.parent.id).pipe(Effect.timeout("5 seconds"))
+      yield* h.execution.awaitIdle(child.id).pipe(Effect.timeout("5 seconds"))
+      expect((yield* h.sessions.active).has(h.parent.id)).toBe(false)
+      expect((yield* h.sessions.active).has(child.id)).toBe(false)
     }),
   )
 })
