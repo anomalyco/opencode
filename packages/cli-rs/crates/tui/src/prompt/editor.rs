@@ -1044,10 +1044,8 @@ fn connect_location(inner: &Rc<Inner>) {
         if event.kind != MouseEventKind::Up(MouseButton::Left) {
             return;
         }
-        if let Some(tui) = prompt.tui.upgrade()
-            && crate::frame::rail_hidden(&tui)
-        {
-            crate::frame::toggle_rail(&tui);
+        if let Some(tui) = prompt.tui.upgrade() {
+            crate::frame::float_rail(&tui);
         }
     }));
     inner.footer.on_hover(bind!(inner, |prompt, _, hovered| {

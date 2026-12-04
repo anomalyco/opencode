@@ -121,3 +121,14 @@ experiment, and with it off the Rust client draws what TypeScript draws. Delete 
   pressing of them (`!`, `?`, `•`) and how many need the user, `! 1`, `• 2` (`crates/tui/src/tabs/mod.rs`,
   `attention_mark`). A tab that only works shows nothing. A click on it shows the tabs.
 - Reason: hiding the tabs must not hide the one thing they tell you that nothing else on screen does.
+
+## A panel opened by a click floats
+
+- TypeScript: the sidebar docks beside the transcript when the terminal is wide and overlays it otherwise
+  (`packages/tui/src/component/session-frame.tsx:110,302`); the tabs rail always docks.
+- Rust, quiet: a click on the footer's indicator floats the sidebar over the transcript at any width (today's
+  overlay, which no layout state records), and a click on the attention mark floats the hidden rail in an absolute
+  layer over the session (`crates/tui/src/frame/mod.rs`, `float_rail`). Escape, a click outside the panel, or
+  picking a tab closes it and gives the prompt its input back. `<leader>b` and `<leader>v` dock or hide as
+  before. A floating panel takes no column, so the transcript keeps its wrap width.
+- Reason: a look should not re-wrap the transcript or change the saved layout.

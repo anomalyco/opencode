@@ -22,6 +22,9 @@ pub struct Frame {
     pub(crate) rail: Custom<rail::Rail>,
     pub(crate) rail_tooltip: Custom<rail::Tooltip>,
     rail_handle: Custom<resize::Handle>,
+    /// The layer the hidden rail floats in over the session, which a click outside the rail closes.
+    rail_float: View,
+    rail_floating: Cell<bool>,
     pub(crate) strip: Custom<strip::Strip>,
     main: View,
     /// The column under the routes that holds the `app` slot.
@@ -48,7 +51,27 @@ impl Frame {
         let rail_tooltip = rail::tooltip(app, tui.clone());
         let tabs_resize = PaneResize::new(tabs_rules());
         let pane_resize = PaneResize::new(pane_rules());
-        let rail_handle = resize::handle(app, tui, tabs_resize.clone(), false);
+        let rail_handle = resize::handle(app, tui.clone(), tabs_resize.clone(), false);
+        let rail_float = View::new(app)
+            .absolute()
+            .position(Edge::Top, 0)
+            .position(Edge::Left, 0)
+            .width(Length::percent(100.0))
+            .height(Length::percent(100.0))
+            .row()
+            .z_index(10)
+            .visible(false);
+        let float_rail = rail.clone();
+        rail_float.on_mouse(move |_, event| {
+            let rect = float_rail.rect();
+            let outside = f64::from(event.x) >= rect.screen_x + f64::from(rect.width);
+            if outside
+                && event.kind == MouseEventKind::Up(MouseButton::Left)
+                && let Some(tui) = tui.upgrade()
+            {
+                close_rail_float(&tui);
+            }
+        });
         let body = View::new(app)
             .row()
             .grow(1.0)
@@ -57,6 +80,7 @@ impl Frame {
             .child(&rail)
             .child(&column)
             .child(&rail_handle)
+            .child(&rail_float)
             .child(&rail_tooltip);
         let strip_hover = strip.clone();
         strip.on_hover(move |cx, hovered| {
@@ -76,6 +100,8 @@ impl Frame {
             rail,
             rail_tooltip,
             rail_handle,
+            rail_float,
+            rail_floating: Cell::new(false),
             strip,
             main,
             column,
@@ -100,6 +126,11 @@ impl Frame {
     /// The vertical rail's width while it shows (`verticalTabsWidth` in `SessionFrame`), else 0.
     pub fn rail_width(&self, tui: &Tui) -> u16 {
         if visible(tui) && vertical(tui) && !rail_hidden(tui) { self.tabs_resize.size(tui) } else { 0 }
+    }
+
+    /// Whether the hidden rail floats over the session.
+    pub fn rail_floating(&self) -> bool {
+        self.rail_floating.get()
     }
 
     fn session(&self) -> Option<Rc<SessionState>> {
@@ -266,6 +297,9 @@ pub(crate) fn rail_hidden(tui: &Tui) -> bool {
 
 /// Hides the vertical tabs, or shows them again. The first hide says how to bring them back.
 pub(crate) fn toggle_rail(tui: &Tui) {
+    if tui.frame.rail_floating.get() {
+        dock_rail(tui);
+    }
     let hide = !rail_hidden(tui);
     save_layout(tui, TABS_HIDDEN, json!(hide), None);
     if hide && tui.frame.layout.borrow()[TABS_HINTED] != json!(true) {
@@ -282,6 +316,41 @@ pub(crate) fn toggle_rail(tui: &Tui) {
     // The command that ran is in the layer this replaces.
     tui.app.defer(bind!(tui.weak(), |tui, _| install_rail_command(&tui)));
     refresh(tui);
+}
+
+/// Floats the hidden rail over the session without moving it, or closes it: what a click on the footer's mark does.
+pub fn float_rail(tui: &Tui) {
+    let frame = &tui.frame;
+    if frame.rail_floating.get() {
+        return close_rail_float(tui);
+    }
+    if !rail_hidden(tui) || !visible(tui) {
+        return;
+    }
+    frame.rail_floating.set(true);
+    frame.rail.detach();
+    frame.rail_float.add(&frame.rail);
+    refresh(tui);
+}
+
+/// Closes the floating rail, if it floats, and gives the prompt its input back.
+pub fn close_rail_float(tui: &Tui) {
+    if !tui.frame.rail_floating.get() {
+        return;
+    }
+    dock_rail(tui);
+    refresh(tui);
+    if let Some(textarea) = tui.textarea.borrow().as_ref() {
+        tui.app.focus(textarea);
+    }
+}
+
+/// Puts the rail back in its column; [`refresh`] decides whether it shows.
+fn dock_rail(tui: &Tui) {
+    let frame = &tui.frame;
+    frame.rail_floating.set(false);
+    frame.rail.detach();
+    frame.body.insert(0, &frame.rail);
 }
 
 /// Registers [`TOGGLE_TABS`] titled with what it will do, in place of the last.
@@ -322,8 +391,13 @@ pub fn refresh(tui: &Tui) {
     }
     let visible = visible(tui);
     let docked = visible && vertical && !hidden;
+    if frame.rail_floating.get() && !(visible && hidden) {
+        dock_rail(tui);
+    }
+    let floating = frame.rail_floating.get();
+    frame.rail_float.visible(floating);
     frame.strip.visible(visible && !vertical);
-    frame.rail.visible(docked);
+    frame.rail.visible(docked || floating);
     frame.rail.width(rail_width);
     frame.rail_handle.visible(docked);
     frame.rail_handle.position(Edge::Left, rail_width.saturating_sub(1));
@@ -333,7 +407,7 @@ pub fn refresh(tui: &Tui) {
     if !visible || vertical {
         strip::forget(&frame.strip);
     }
-    if !docked {
+    if !docked && !floating {
         rail::forget(&tui.app, &frame.rail, &frame.rail_tooltip);
     } else {
         rail::sync_tooltip(tui);
@@ -684,4 +758,9 @@ fn install_commands(tui: &Rc<Tui>) {
     .map(|command| command.bind(Bind::Default))
     .collect();
     tui.keymap.install("pane", [KeymapLayer::global(commands).enabled(right_pane)]);
+    let floating = Condition::when(bind!(weak, |tui| tui.frame.rail_floating.get() && !tui.dialogs.is_open()));
+    let close = bind!(weak, |tui, _: Option<&str>, _: Option<&opentui::input::KeyEvent>| close_rail_float(&tui));
+    let close = TuiCommand::inline("escape", close).title("Close tabs").group("Session");
+    // Above the prompt's `esc interrupt`: Escape closes the float and nothing else.
+    tui.keymap.install("rail", [KeymapLayer::new(vec![close]).enabled(floating).priority(10)]);
 }

@@ -253,7 +253,8 @@ fn view(model: &Model, session: &str) -> Node {
             if !lead.is_empty() {
                 status.push(text(vec![Span::new(lead).fg("text.muted")]));
             }
-            let toggle = Click::command("session.sidebar.toggle");
+            // A click floats the sidebar over the transcript; the key docks it.
+            let toggle = Click::command("session.sidebar.toggle").input("float");
             status.push(text(numbers).fg("text.muted").hover_fg("text.base").on_click(toggle));
         } else if details && usage {
             status.push(text(vec![Span::new(format!("{lead}{printed}")).fg("text.muted")]));

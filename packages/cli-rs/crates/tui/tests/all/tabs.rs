@@ -131,6 +131,71 @@ fn hidden_tabs_take_no_column_and_stay_open() {
     h.wait_tabs(&["ses_a", "ses_b"], Some("ses_a"));
 }
 #[test]
+fn a_floating_rail_leaves_the_session_its_width_and_escape_returns_to_the_prompt() {
+    use opentui::widget::Widget;
+    let h = mount(120, json!({ "tabs": { "layout": "vertical" }, "experimental": { "quiet-chrome": true } }));
+    h.open("ses_b");
+    h.tui.keymap.dispatch("session.tabs.toggle", None);
+    let prompt = || h.tui.textarea.borrow().as_ref().map(|textarea| textarea.id());
+    for width in (40..=200).step_by(8) {
+        h.app.resize(width, 30);
+        h.app.render();
+        let session = (h.tui.frame.rail_width(&h.tui), h.tui.panels.width());
+        opencode_tui::frame::float_rail(&h.tui);
+        h.app.render();
+        assert!(h.tui.frame.rail_floating(), "{width}");
+        assert_eq!(
+            (h.tui.frame.rail_width(&h.tui), h.tui.panels.width()),
+            session,
+            "{width}: the float moved the session"
+        );
+        h.app.press("escape");
+        assert!(!h.tui.frame.rail_floating(), "{width}: escape left the rail floating");
+        assert_eq!(h.app.focused().map(|widget| widget.id()), prompt(), "{width}");
+    }
+}
+
+#[test]
+fn escape_closes_a_floating_panel_before_it_interrupts() {
+    use opentui::widget::Widget;
+    for (panel, running) in [("rail", false), ("rail", true), ("sidebar", false), ("sidebar", true)] {
+        let h = mount(100, json!({ "tabs": { "layout": "vertical" }, "experimental": { "quiet-chrome": true } }));
+        h.open("ses_b");
+        h.tui.keymap.dispatch("session.tabs.toggle", None);
+        h.tui.toasts.dismiss();
+        if running {
+            h.memory.emit(&json!({
+                "id": "evt_run", "created": 3, "type": "session.execution.started",
+                "durable": { "aggregateID": "ses_b", "seq": 1, "version": 1 },
+                "location": { "directory": "/project" }, "data": { "sessionID": "ses_b" },
+            }));
+            h.wait_for("esc interrupt");
+        }
+        let floating = || match panel {
+            "rail" => h.tui.frame.rail_floating(),
+            // The sidebar's title; the hidden tabs show it nowhere else.
+            _ => h.app.text().contains("Write the docs"),
+        };
+        assert!(!floating(), "{panel} {running}: open before the click");
+        match panel {
+            "rail" => opencode_tui::frame::float_rail(&h.tui),
+            _ => drop(h.tui.keymap.dispatch("session.sidebar.toggle", Some("float"))),
+        }
+        assert!(h.app.wait_until(WAIT, floating), "{panel} {running}: no float");
+        h.app.press("escape");
+        assert!(h.app.wait_until(WAIT, || !floating()), "{panel} {running}: escape left it open");
+        let prompt = h.tui.textarea.borrow().as_ref().map(|textarea| textarea.id());
+        assert_eq!(h.app.focused().map(|widget| widget.id()), prompt, "{panel} {running}");
+        h.app.render();
+        assert!(!h.app.text().contains("again to interrupt"), "{panel} {running}: escape armed an interrupt");
+        // The next Escape is today's.
+        if running {
+            h.app.press("escape");
+            h.wait_for("again to interrupt");
+        }
+    }
+}
+#[test]
 fn tabs_open_close_and_persist_in_the_cwd_scope() {
     let h = mount(100, json!({ "animations": false }));
     h.open("ses_b");

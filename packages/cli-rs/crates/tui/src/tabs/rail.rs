@@ -921,6 +921,7 @@ impl Component for Rail {
                             super::reorder(tui, &session, index);
                         }
                         super::select(tui, &source);
+                        crate::frame::close_rail_float(tui);
                     }),
                 );
                 true

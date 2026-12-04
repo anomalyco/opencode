@@ -24,6 +24,8 @@ struct Inner {
     /// Keep claims mounted only while the sidebar is visible.
     slots: RefCell<Vec<SlotMount>>,
     open: Cell<bool>,
+    /// Floated by a click on the footer's indicator: an overlay at any width, which no layout state records.
+    floating: Cell<bool>,
     placed: Cell<Place>,
     /// Whether a plugin panel of this session showed at the last layout.
     panel_shown: Cell<bool>,
@@ -85,12 +87,25 @@ pub fn mount(tui: &Tui, row: &View, session: &SessionID) -> Sidebar {
         footer,
         slots: RefCell::default(),
         open: Cell::new(false),
+        floating: Cell::new(false),
         placed: Cell::new(Place::Hidden),
         panel_shown: Cell::new(false),
         terminal: RefCell::default(),
         layers: RefCell::default(),
         toggle: RefCell::default(),
         this: this.clone(),
+    });
+    // A click on the scrim, outside the panel, closes the floating sidebar.
+    let weak = Rc::downgrade(&inner);
+    let owner = tui.weak();
+    inner.overlay.on_mouse(move |_, event| {
+        let (Some(inner), Some(tui)) = (weak.upgrade(), owner.upgrade()) else { return };
+        if inner.floating.get()
+            && event.kind == MouseEventKind::Up(MouseButton::Left)
+            && f64::from(event.x) < inner.panel.rect().screen_x
+        {
+            inner.close_float(&tui);
+        }
     });
     let weak = Rc::downgrade(&inner);
     let owner = tui.weak();
@@ -198,15 +213,20 @@ impl Inner {
         if child {
             return false;
         }
-        self.open.get() || (terminal.is_none() && setting(tui) == SidebarSetting::Auto && Self::wide(tui))
+        self.open.get()
+            || self.floating.get()
+            || (terminal.is_none() && setting(tui) == SidebarSetting::Auto && Self::wide(tui))
     }
 
     fn layout(&self, tui: &Tui) {
-        let place = match (self.wanted(tui), Self::wide(tui)) {
+        let place = match (self.wanted(tui), Self::wide(tui) && !self.floating.get()) {
             (false, _) => Place::Hidden,
             (true, true) => Place::Docked,
             (true, false) => Place::Overlay,
         };
+        if place == Place::Hidden {
+            self.floating.set(false);
+        }
         let before = self.placed.replace(place);
         if self.toggle.borrow().as_ref().is_some_and(|(title, _)| *title != toggle_title(tui, place)) {
             // The command that ran may be in the layer this replaces.
@@ -239,7 +259,29 @@ impl Inner {
         tui.app.request_redraw();
     }
 
+    /// What a click on the footer's indicator does: floats the hidden sidebar, or closes it.
+    fn float(&self, tui: &Tui) {
+        if self.floating.get() {
+            return self.close_float(tui);
+        }
+        if self.placed.get() != Place::Hidden {
+            return self.toggle(tui);
+        }
+        self.floating.set(true);
+        self.layout(tui);
+    }
+
+    /// Closes the floating sidebar and gives the prompt its input back.
+    fn close_float(&self, tui: &Tui) {
+        self.floating.set(false);
+        self.layout(tui);
+        if let Some(textarea) = tui.textarea.borrow().as_ref() {
+            tui.app.focus(textarea);
+        }
+    }
+
     fn toggle(&self, tui: &Tui) {
+        self.floating.set(false);
         let visible = self.placed.get() != Place::Hidden;
         let value = if visible { "hide" } else { "auto" };
         // Quiet, showing and hiding is layout, kept beside the tabs' widths, not a config edit.
@@ -292,9 +334,13 @@ fn toggle_title(tui: &Tui, place: Place) -> &'static str {
 fn install_toggle(tui: &Tui, inner: &Rc<Inner>) {
     let weak = Rc::downgrade(inner);
     let owner = tui.weak();
-    let toggle = move |_: Option<&str>, _: Option<&opentui::input::KeyEvent>| {
+    let toggle = move |input: Option<&str>, _: Option<&opentui::input::KeyEvent>| {
         let (Some(inner), Some(tui)) = (weak.upgrade(), owner.upgrade()) else { return };
-        inner.toggle(&tui);
+        // The footer's indicator floats it (quiet chrome); the key docks or hides it.
+        match input == Some("float") && quiet(&tui) {
+            true => inner.float(&tui),
+            false => inner.toggle(&tui),
+        }
         tui.dialogs.clear();
     };
     let title = toggle_title(tui, inner.placed.get());
@@ -315,7 +361,10 @@ fn install_layers(tui: &Tui, inner: &Rc<Inner>) {
         let tui = tui.weak();
         move |_: Option<&str>, _: Option<&opentui::input::KeyEvent>| {
             let (Some(inner), Some(tui)) = (weak.upgrade(), tui.upgrade()) else { return };
-            inner.toggle(&tui);
+            match inner.floating.get() {
+                true => inner.close_float(&tui),
+                false => inner.toggle(&tui),
+            }
         }
     };
     let overlay = {

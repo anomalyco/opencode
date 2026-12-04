@@ -320,6 +320,7 @@ fn enabled(weak: &std::rc::Weak<Tui>) -> Condition {
 
 /// After a route change: admit the routed session as a tab and record it in the history.
 pub fn route_changed(tui: &Tui) {
+    crate::frame::close_rail_float(tui);
     track(tui);
     retain(tui);
     let tabs = &tui.tabs;
