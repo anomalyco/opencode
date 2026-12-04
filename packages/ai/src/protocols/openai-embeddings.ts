@@ -1,10 +1,10 @@
 import { Effect, Schema } from "effect"
 import { Base64 } from "effect/encoding"
-import { EmbeddingResponse, EmbeddingUsage, type EmbeddingRequest } from "../embedding.js"
+import { Api } from "../api.js"
+import { EmbeddingResponse, type EmbeddingRequest } from "../embedding.js"
 import { EmbeddingRoute } from "../route/embedding.js"
-import { Endpoint } from "../route/endpoint.js"
 import { MediaProtocol } from "../route/media-protocol.js"
-import { AIError, UnsupportedOperationError, mergeJsonRecords, type OpenString } from "../schema/index.js"
+import { AIError, UnsupportedOperationError, Usage, mergeJsonRecords, type OpenString } from "../schema/index.js"
 
 const ID = "openai-embeddings"
 const NAME = "OpenAI Embeddings"
@@ -48,7 +48,7 @@ const fromRequest = Effect.fn("OpenAIEmbeddings.fromRequest")(function* (request
       }),
     })
   return {
-    ...mergeJsonRecords({ encoding_format: "float", ...request.providerOptions }, request.http?.body),
+    ...mergeJsonRecords({ encoding_format: "float", ...request.native }, request.http?.body),
     model: request.model.id,
     input,
     ...(request.dimensions === undefined ? {} : { dimensions: request.dimensions }),
@@ -80,7 +80,9 @@ export const protocol = EmbeddingRoute.protocol({
       return new EmbeddingResponse({
         embeddings,
         usage:
-          usage?.prompt_tokens === undefined ? undefined : new EmbeddingUsage({ inputTokens: usage.prompt_tokens }),
+          usage?.prompt_tokens === undefined
+            ? undefined
+            : new Usage({ inputTokens: usage.prompt_tokens, totalTokens: usage.total_tokens }),
         providerMetadata: {
           [context.providerMetadataKey]: {
             ...(output.value.model === undefined ? {} : { model: output.value.model }),
@@ -92,14 +94,15 @@ export const protocol = EmbeddingRoute.protocol({
   },
 })
 
-export const route = EmbeddingRoute.make({
-  id: ID,
-  provider: "openai",
+/** The API any host of this format binds with its own base URL and auth. */
+export const api = Api.http({
+  name: "openai-embeddings",
+  kind: "embedding",
   protocol,
-  endpoint: Endpoint.path(PATH, { baseURL: DEFAULT_BASE_URL }),
+  path: PATH,
 })
 
 export const OpenAIEmbeddings = {
   protocol,
-  route,
+  api,
 } as const

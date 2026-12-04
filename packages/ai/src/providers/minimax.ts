@@ -1,27 +1,14 @@
 import { Effect, Schema } from "effect"
-import type { ProviderPackage } from "../provider-package.js"
 import { AnthropicMessages } from "../protocols/anthropic-messages.js"
 import { MiniMaxImages, type MiniMaxImageOptions } from "../protocols/minimax-images.js"
 import { MiniMaxVideo, type MiniMaxVideoOptions } from "../protocols/minimax-video.js"
 import { OpenAIChat } from "../protocols/openai-chat.js"
 import { OpenResponses } from "../protocols/open-responses.js"
 import { ProviderShared } from "../protocols/shared.js"
-import type { ProviderAuthOption } from "../route/auth-options.js"
-import { Route } from "../route/client.js"
-import { Endpoint } from "../route/endpoint.js"
-import { Framing } from "../route/framing.js"
-import { MediaRoute } from "../route/media.js"
+import { Provider } from "../provider.js"
 import { Protocol } from "../route/protocol.js"
-import {
-  ProviderID,
-  type LLMRequest,
-  type ModelID,
-  type ProviderOptions,
-  type RequestOptions,
-} from "../schema/index.js"
-import { bearerRouteDefaults, toConfig } from "./settings.js"
-
-export const id = ProviderID.make("minimax")
+import { HttpTransport } from "../route/transport/http.js"
+import type { LLMRequest } from "../schema/index.js"
 
 export type MessagesOptionsInput = {
   /** M3 defaults to disabled; M2.x always thinks. */
@@ -29,39 +16,23 @@ export type MessagesOptionsInput = {
   readonly metadata?: AnthropicMessages.OptionsInput["metadata"]
 }
 
-export type ChatOptionsInput = {
-  /** M3 defaults to adaptive; M2.x always thinks. */
-  readonly thinking?: { readonly type: "adaptive" | "disabled" | (string & {}) }
-  /** Separates reasoning from text. Defaults to true. */
-  readonly reasoningSplit?: boolean
-}
-
 export type ResponsesOptionsInput = {
   /** M3 defaults to none. Other supported values enable thinking without changing its depth. */
   readonly reasoningEffort?: "none" | "minimal" | "low" | "medium" | "high" | (string & {})
 }
 
-export type ProviderOptionsInput = MessagesOptionsInput | ChatOptionsInput | ResponsesOptionsInput
-
-export type Config = Omit<RequestOptions, "providerOptions"> &
-  ProviderAuthOption<"optional"> & {
-    /** Overrides the selected API's base URL, including its version prefix. */
-    readonly baseURL?: string
-    readonly providerOptions?: ProviderOptionsInput
-  }
-
-export type Settings<Options = MessagesOptionsInput> = ProviderPackage.Settings &
-  Options & {
-    readonly apiKey?: string | false
-    readonly baseURL?: string
-  }
+export type NativeOptionsInput = MessagesOptionsInput | ChatOptionsInput | ResponsesOptionsInput
 
 export type { MiniMaxImageOptions, MiniMaxVideoOptions }
 
 const ChatOptions = Schema.Struct({
-  thinking: Schema.optional(Schema.Struct({ type: Schema.String })),
+  /** M3 defaults to adaptive; M2.x always thinks. */
+  thinking: Schema.optional(Schema.Struct({ type: ProviderShared.knownString<"adaptive" | "disabled">() })),
+  /** Separates reasoning from text. Defaults to true. */
   reasoningSplit: Schema.optional(Schema.Boolean),
 })
+
+export type ChatOptionsInput = typeof ChatOptions.Encoded
 
 const chatProtocol = Protocol.make({
   id: "minimax-chat",
@@ -72,9 +43,7 @@ const chatProtocol = Protocol.make({
       reasoning_split: Schema.Boolean,
     }),
     from: Effect.fn("MiniMax.chatFromRequest")(function* (request: LLMRequest) {
-      const options = yield* ProviderShared.validateWith(Schema.decodeUnknownEffect(ChatOptions))(
-        request.providerOptions ?? {},
-      )
+      const options = yield* ProviderShared.validateWith(Schema.decodeUnknownEffect(ChatOptions))(request.native ?? {})
       return {
         ...(yield* OpenAIChat.protocol.body.from(request)),
         thinking: options.thinking,
@@ -86,77 +55,33 @@ const chatProtocol = Protocol.make({
   stream: OpenAIChat.protocol.stream,
 })
 
-const messagesRoute = Route.make({
-  id: "minimax-messages",
-  provider: id,
-  providerMetadataKey: "minimax",
-  protocol: AnthropicMessages.protocol,
-  endpoint: Endpoint.path("/messages", { baseURL: "https://api.minimax.io/anthropic/v1" }),
-  framing: AnthropicMessages.framing,
-  headers: () => ({ "anthropic-version": "2023-06-01" }),
-})
+/** `baseURL` replaces every API's; video paths carry their own `/v2`, so video drops the version it carries. */
+export const minimax = ({ baseURL, ...settings }: Provider.Settings<MessagesOptionsInput> = {}) =>
+  Provider.make({
+    id: "minimax",
+    baseURL: baseURL ?? "https://api.minimax.io/v1",
+    auth: Provider.apiKey("MINIMAX_API_KEY"),
+    apis: {
+      language: [
+        {
+          ...AnthropicMessages.api,
+          transport: HttpTransport.httpJson({ framing: AnthropicMessages.framing }),
+        }.with<MessagesOptionsInput>({
+          baseURL: baseURL ?? "https://api.minimax.io/anthropic/v1",
+          compatibility: { requireSignature: false },
+        }),
+        { ...OpenAIChat.api, protocol: chatProtocol }.with<ChatOptionsInput>({
+          capabilities: { tools: { strict: false } },
+        }),
+        OpenResponses.api.with<ResponsesOptionsInput>({}),
+      ],
+      image: MiniMaxImages.api,
+      video: MiniMaxVideo.api.with({ baseURL: baseURL?.replace(/(\/v1)?\/*$/, "") ?? "https://api.minimax.io" }),
+    },
+  })(settings)
 
-const chatRoute = Route.make({
-  id: "minimax-chat",
-  provider: id,
-  providerMetadataKey: "minimax",
-  protocol: chatProtocol,
-  endpoint: Endpoint.path("/chat/completions", { baseURL: "https://api.minimax.io/v1" }),
-  framing: OpenAIChat.framing,
-})
+export type Settings = Provider.SettingsOf<typeof minimax>
 
-const responsesRoute = Route.make({
-  id: "minimax-responses",
-  provider: id,
-  providerMetadataKey: "minimax",
-  protocol: OpenResponses.protocol,
-  endpoint: Endpoint.path("/responses", { baseURL: "https://api.minimax.io/v1" }),
-  framing: Framing.sse,
-})
-
-export const routes = [messagesRoute, chatRoute, responsesRoute]
-
-export const configure = (input: Config = {}) => {
-  const defaults = bearerRouteDefaults(input, "MINIMAX_API_KEY")
-  const messages = (modelID: string | ModelID) =>
-    messagesRoute.with(defaults).model<MessagesOptionsInput>({
-      id: modelID,
-      compatibility: { requireSignature: false },
-    })
-  const chat = (modelID: string | ModelID) =>
-    chatRoute.with(defaults).model<ChatOptionsInput>({
-      id: modelID,
-      capabilities: { tools: { strict: false } },
-    })
-  const responses = (modelID: string | ModelID) =>
-    responsesRoute.with(defaults).model<ResponsesOptionsInput>({ id: modelID })
-  const media = MediaRoute.deployment(input, defaults.auth)
-  const image = (modelID: string | ModelID, providerOptions?: ProviderOptions) =>
-    MiniMaxImages.model({ ...media, id: modelID, providerOptions })
-  // H3 is under /v2 and Hailuo under /v1, so video drops the version a shared `baseURL` carries for the other APIs.
-  const videoBaseURL = media.baseURL?.replace(/(\/v1)?\/*$/, "")
-  const video = (modelID: string | ModelID, providerOptions?: ProviderOptions) =>
-    MiniMaxVideo.model({ ...media, baseURL: videoBaseURL, id: modelID, providerOptions })
-  return { id, model: messages, messages, chat, responses, image, video, configure }
-}
-
-export const provider = configure()
-
-export const model: ProviderPackage.Model<Settings<MessagesOptionsInput>, MessagesOptionsInput> = (modelID, settings) =>
-  configure(toConfig(settings)).model(modelID)
-export const imageModel = (modelID: string, settings?: Settings<MiniMaxImageOptions>) => {
-  const input = toConfig<Settings<{}>>(settings)
-  return configure(input).image(modelID, input.providerOptions)
-}
-export const videoModel = (modelID: string, settings?: Settings<MiniMaxVideoOptions>) => {
-  const input = toConfig<Settings<{}>>(settings)
-  return configure(input).video(modelID, input.providerOptions)
-}
-
-export const messages = provider.messages
-export const chat = provider.chat
-export const responses = provider.responses
-export const image = provider.image
-export const video = provider.video
+export const model = Provider.entrypoint(minimax)
 
 export * as MiniMax from "./minimax.js"

@@ -11,15 +11,8 @@ import type {
 } from "@opencode/data-core/domain/home"
 import type { Period } from "../component/period-toggle"
 import { translate } from "../i18n"
-import {
-  filterWeights,
-  formatTtfb,
-  rankLimit,
-  speedRanking,
-  type BenchmarkSeries,
-  type SpeedMetric,
-  type WeightFilter,
-} from "../lib/benchmarks"
+import type { BenchmarkSeries } from "../lib/benchmarks"
+import { filterWeights, formatTtfb, rankLimit, speedRanking, type SpeedMetric, type WeightFilter } from "../lib/ranking"
 import { tag, type Locale } from "../lib/language"
 import type { HomePageData } from "../lib/page-data"
 import { providerIconId } from "../lib/provider-icon"
@@ -516,6 +509,7 @@ function placedShareChart<T>(
     kind: "ranked",
     rows: places.map((place) => ({ ...row(ranked[place]!), rank: String(place + 1).padStart(2, "0") })),
     pinned: index < 0 ? undefined : places.indexOf(index),
+    compact: true,
   }
 }
 

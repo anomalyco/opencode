@@ -44,10 +44,16 @@ const PREFIX = "video:"
 const LEADER = "video-leader"
 const TTL = Duration.minutes(1)
 
+const WINDOWS_DRIVE_OR_UNC = /^(?:[A-Za-z]:[\\/]|\\\\|\/\/)/
+
 /** Where the job's `index`th video is saved: the path itself for the first, then `cat-1.mp4`, `cat-2.mp4`, … */
 export function videoPath(file: string, index: number) {
   if (index === 0) return file
-  const extension = path.extname(file)
+  const extension = WINDOWS_DRIVE_OR_UNC.test(file)
+    ? path.win32.extname(file)
+    : file.startsWith("/")
+      ? path.posix.extname(file)
+      : path.extname(file)
   return `${file.slice(0, file.length - extension.length)}-${index}${extension}`
 }
 
@@ -282,8 +288,12 @@ const layer = Layer.effect(
       if (job.status !== "running") return
       yield* FiberMap.remove(checks, id)
       yield* finish(id, job, { status: "error", reason: "cancelled", error: "The video generation was cancelled" })
-      // Best effort: some providers can't cancel, and the paid job then runs to completion on their side.
-      yield* generate(job.location, (service) => service.video.cancel(job.model, job.remote)).pipe(Effect.ignore)
+      // Best effort: some providers can't cancel, and the paid job then runs to completion on their side. Forked, so a
+      // slow provider doesn't hold up the cancel, which is already recorded.
+      yield* generate(job.location, (service) => service.video.cancel(job.model, job.remote)).pipe(
+        Effect.ignore,
+        Effect.forkIn(scope, { startImmediately: true }),
+      )
     })
 
     // Records that can't be read are removed with the expired ones. A claim that fails, such as on a busy database,

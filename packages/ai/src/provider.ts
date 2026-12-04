@@ -1,0 +1,286 @@
+import { Effect, type Config, type Redacted } from "effect"
+import { Api } from "./api.js"
+import type { DecisionModel } from "./decision.js"
+import type { EmbeddingModel } from "./embedding.js"
+import type { ProviderPackage } from "./provider-package.js"
+import { Auth } from "./route/auth.js"
+import {
+  LanguageModel,
+  mergeRequestOptions,
+  ProviderConfigurationError,
+  ProviderID,
+  type NativeOptions,
+} from "./schema/index.js"
+
+/** An API key read from `env` when none is passed, sent as `Authorization: Bearer` unless the options say otherwise. */
+export const apiKey = Auth.apiKey
+
+// Lists of APIs erase the request type once an API is built.
+type OfKind<K extends Api.Kind> = K extends "language"
+  ? // oxlint-disable-next-line typescript-eslint/no-explicit-any
+    Api.LanguageApi<string, any, any>
+  : K extends Api.MediaKind
+    ? // oxlint-disable-next-line typescript-eslint/no-explicit-any
+      Api.MediaApi<string, K, any>
+    : K extends "decision"
+      ? // oxlint-disable-next-line typescript-eslint/no-explicit-any
+        Api.DecisionApi<string, any>
+      : // oxlint-disable-next-line typescript-eslint/no-explicit-any
+        Api.EmbeddingApi<string, any>
+
+/** The APIs a provider serves, by kind. The first listed for a kind is that kind's default. */
+export type Apis = { readonly [K in Api.Kind]?: OfKind<K> | ReadonlyArray<OfKind<K>> }
+
+type Listed<L> = L extends ReadonlyArray<infer E> ? E : L
+
+/** Every API the provider serves. */
+export type ApiOf<A extends Apis> = Listed<NonNullable<A[keyof A]>>
+
+/** Names of every API the provider serves. */
+export type ApiName<A extends Apis> = ApiOf<A> extends { readonly name: infer Name extends string } ? Name : never
+
+type First<L> = L extends readonly [infer Head, ...ReadonlyArray<unknown>] ? Head : Listed<L>
+
+/** The API a model gets when none is named: the first language API, else any of them. */
+type DefaultApi<A extends Apis> = [NonNullable<A["language"]>] extends [never]
+  ? ApiOf<A>
+  : First<NonNullable<A["language"]>>
+
+type Named<A extends Apis, Name> = [Name] extends [never] ? DefaultApi<A> : Extract<ApiOf<A>, { readonly name: Name }>
+
+/** The kinds a provider has an accessor for: every kind but language, which `model` serves. */
+export type ModelKind = Exclude<Api.Kind, "language">
+
+const KINDS: ReadonlyArray<ModelKind> = ["image", "video", "embedding", "decision", "speech", "transcription"]
+
+type KindApi<A extends Apis, K extends Api.Kind> = Listed<NonNullable<A[K]>>
+
+type KindName<A extends Apis, K extends Api.Kind> =
+  KindApi<A, K> extends { readonly name: infer Name extends string } ? Name : never
+
+type NamedOfKind<A extends Apis, K extends Api.Kind, Name> = [Name] extends [never]
+  ? First<NonNullable<A[K]>>
+  : Extract<KindApi<A, K>, { readonly name: Name }>
+
+/**
+ * One accessor per kind the provider serves: a model on that kind's first API unless `api` names another of it. A kind
+ * `A` may leave out (as in the plain `Apis`) gets an optional accessor, so `Provider` stays a supertype of every
+ * provider.
+ */
+export type Accessors<A extends Apis> = {
+  readonly [K in ServedKind<A> as {} extends Pick<A, K> ? never : K]: Accessor<A, K>
+} & {
+  readonly [K in ServedKind<A> as {} extends Pick<A, K> ? K : never]?: Accessor<A, K>
+}
+
+type ServedKind<A extends Apis> = {
+  [K in ModelKind]: K extends keyof A ? ([NonNullable<A[K]>] extends [never] ? never : K) : never
+}[ModelKind]
+
+type Accessor<A extends Apis, K extends Api.Kind> = <const Name extends KindName<A, K> = never>(
+  modelID: string,
+  options?: { readonly api?: Name },
+) => ModelOf<NamedOfKind<A, K, Name>>
+
+/** The provider options a language API's models take. */
+export type OptionsOf<T> = T extends Api.LanguageApi<string, infer Options, infer _Compact> ? Options : NativeOptions
+
+/** The model an API builds; a language model's provider options are typed `Options`. */
+export type ModelOf<T, Options extends NativeOptions = OptionsOf<T>> =
+  T extends Api.LanguageApi<string, infer _Options, infer Compact>
+    ? LanguageModel<Options, Compact>
+    : T extends Api.MediaApi<string, Api.MediaKind, infer Request>
+      ? Request["model"]
+      : T extends Api.DecisionApi<string, infer DecisionOptions>
+        ? DecisionModel<DecisionOptions>
+        : T extends Api.EmbeddingApi<string, infer EmbeddingOptions>
+          ? EmbeddingModel<EmbeddingOptions>
+          : never
+
+/** The APIs a provider shows: each one's name, kind and `with`. */
+export type Shown<A extends Apis> = {
+  readonly [K in keyof A]: A[K] extends ReadonlyArray<unknown> ? ShownList<A[K]> : Api.Public<A[K]>
+}
+
+type ShownList<L> = { readonly [I in keyof L]: Api.Public<L[I]> }
+
+/** `false` sends no credential: a keyless host. */
+export type ApiKey = string | Redacted.Redacted<string> | Config.Config<string | Redacted.Redacted<string>> | false
+
+/**
+ * What any provider takes: the connection settings, plus the provider options `Options` declares, which every request
+ * sends. Other provider options go in `native`. Headers and body go on every request; `baseURL` replaces
+ * every API's.
+ */
+export type Settings<Options = {}> = Declared<Options> & {
+  readonly apiKey?: ApiKey
+  readonly baseURL?: string
+  readonly headers?: Readonly<Record<string, string>>
+  readonly body?: Readonly<Record<string, unknown>>
+  /** Sent on every request, after the provider options set by name. */
+  readonly native?: NativeOptions
+}
+
+// Option types keep index signatures so a request's `native` can carry keys the SDK doesn't know yet;
+// settings take only the declared ones, so a misspelled setting is a type error rather than a provider option.
+type Declared<T> = { [K in keyof T as string extends K ? never : number extends K ? never : K]: T[K] }
+
+/** Settings for a provider whose key an `authToken` can replace: one or the other, never both. */
+export type AuthTokenSettings =
+  | { readonly authToken?: never }
+  | { readonly apiKey?: never; readonly authToken?: string }
+
+export interface Input<A extends Apis> {
+  readonly id: string
+  /** How configuration errors name the provider, such as `OpenAI-compatible`; `id` when omitted. */
+  readonly name?: string
+  /** Shared by every API that sets none with `with`. */
+  readonly baseURL?: Api.BaseURL
+  /** Every API needs the host's URL from settings: falling back to a default host would send this host's key elsewhere. */
+  readonly requireBaseURL?: boolean
+  /** Shared by every API that sets none with `with`. Omit for a keyless host. */
+  readonly auth?: Auth.ApiKey
+  /** `providerMetadata` namespace, when it differs from `id`. */
+  readonly metadataKey?: string
+  readonly apis: A
+}
+
+/** `image`, `video`, `embedding`, `decision`, `speech` and `transcription` exist for the kinds it serves. */
+export type Provider<A extends Apis = Apis> = Accessors<A> & {
+  readonly id: ProviderID
+  readonly apis: Shown<A>
+  /** A model on this provider: its first language API unless `api` names another. */
+  readonly model: <const Name extends ApiName<A> = never, Options extends NativeOptions = OptionsOf<Named<A, Name>>>(
+    modelID: string,
+    options?: { readonly api?: Name },
+  ) => ModelOf<Named<A, Name>, Options>
+}
+
+/**
+ * What a provider function takes: its connection settings, its own settings and its default API's provider options.
+ * With `Name`, the provider options of the API it names instead.
+ */
+export type SettingsOf<P, Name extends string = never> = P extends (settings: infer S) => {
+  readonly apis: infer A extends Apis
+}
+  ? ApiSettings<S, A, Name>
+  : never
+
+type ApiSettings<S, A extends Apis, Name> = [Name] extends [never]
+  ? Exclude<S, undefined>
+  : Without<Exclude<S, undefined>, keyof Declared<OptionsOf<DefaultApi<A>>>> & Declared<OptionsOf<Named<A, Name>>>
+
+type Without<T, K> = { [P in keyof T as P extends K ? never : P]: T[P] }
+
+/**
+ * A provider from plain data: the function from settings to the provider. Making one reads nothing; credentials and
+ * the environment are read when a request is sent.
+ */
+export const make =
+  <const A extends Apis>(input: Input<A>) =>
+  (settings?: Settings<OptionsOf<DefaultApi<A>>>): Provider<A> => {
+    const model = (kind: ModelKind | undefined) => (modelID: string, options?: { readonly api?: string }) =>
+      bind(input, settings ?? {}, select(input, kind, options?.api), modelID)
+    // Each accessor's types narrow `api` to its kind's names and the model to its API's; the runtime is one `bind`.
+    return {
+      ...Object.fromEntries(KINDS.filter((kind) => input.apis[kind] !== undefined).map((kind) => [kind, model(kind)])),
+      id: ProviderID.make(input.id),
+      apis: input.apis as Shown<A>,
+      model: model(undefined),
+    } as Provider<A>
+  }
+
+/**
+ * The `model(modelID, settings)` a package path exports: the provider built from the settings, and the model on the
+ * API it names. Its settings come from config files, so they take any key: every key the provider doesn't read is
+ * sent as a provider option.
+ */
+export const entrypoint =
+  <S, A extends Apis, const Name extends ApiName<A> = never>(
+    provider: (settings: S) => Provider<A>,
+    options?: { readonly api?: Name },
+  ) =>
+  <Options extends NativeOptions = OptionsOf<Named<A, Name>>>(
+    modelID: string,
+    ...settings: ProviderPackage.Arguments<ApiSettings<S, A, Name>>
+  ): ModelOf<Named<A, Name>, Options> =>
+    // Optional exactly when the provider's settings are.
+    provider(settings[0] as S).model<Name, Options>(modelID, options)
+
+const listed = (apis: Apis): ReadonlyArray<Api.AnyApi> =>
+  Object.values(apis).flatMap((value: Apis[Api.Kind]) =>
+    value === undefined ? [] : Array.isArray(value) ? value : [value as Api.AnyApi],
+  )
+
+// `model` picks from every API, defaulting to the first language one; an accessor picks from its kind's.
+const select = <A extends Apis>(input: Input<A>, kind: ModelKind | undefined, name: string | undefined): Api.AnyApi => {
+  const apis = listed(kind === undefined ? input.apis : { [kind]: input.apis[kind] })
+  const first = kind === undefined ? listed({ language: input.apis.language })[0] : undefined
+  const selected = name === undefined ? (first ?? apis[0]) : apis.find((api) => api.name === name)
+  // A name outside the provider's APIs is a type error; only untyped callers reach this.
+  if (selected === undefined)
+    throw new Error(`${input.id} serves no ${kind === undefined ? "" : `${kind} `}API named ${name}`)
+  return selected
+}
+
+// Package paths pass provider options flat, so every key that isn't a connection setting is one.
+const bind = <A extends Apis>(
+  input: Input<A>,
+  settings: Settings & ProviderPackage.Settings,
+  shown: Api.AnyApi,
+  modelID: string,
+): unknown => {
+  const api = Api.record(shown)
+  // `providerOptions` is the earlier name for `native`; config files may still set it, so it spreads the same way.
+  const { apiKey, baseURL, headers, body, native: named, providerOptions: earlier, ...flat } = settings
+  // Only a provider that takes an `authToken` reads it; anywhere else it is a provider option like any other key.
+  const takesToken = input.auth?.authToken === true
+  const { authToken, ...rest } = flat
+  const token = takesToken ? authToken : undefined
+  const native = { ...(takesToken ? rest : flat), ...(earlier as NativeOptions | undefined), ...named }
+  const connection = {
+    baseURL:
+      apiKey !== undefined && token !== undefined
+        ? invalid(input, "apiKey cannot be combined with authToken")
+        : input.requireBaseURL
+          ? baseURL || invalid(input, "providers require a baseURL")
+          : (baseURL ?? Api.baseURL(api.baseURL, modelID) ?? input.baseURL),
+    auth: token === undefined ? Auth.fromAuthentication(api.auth ?? input.auth, apiKey) : Auth.bearer(token as string),
+    metadataKey: api.metadataKey ?? input.metadataKey ?? input.id,
+  }
+  // Empty overlays send nothing, so they are left off the model like absent ones.
+  const http = isEmpty(headers) && isEmpty(body) ? undefined : { headers: nonEmpty(headers), body: nonEmpty(body) }
+  const options = Object.keys(native).length === 0 ? undefined : native
+  if (api.kind === "language")
+    return LanguageModel.make({
+      id: modelID,
+      provider: input.id,
+      api: api.with(connection),
+      options: mergeRequestOptions({ http, native: options }),
+      capabilities: api.capabilities,
+      compatibility: Api.byModel(api.compatibility, modelID),
+    })
+  const transport = http === undefined ? undefined : { http }
+  if (api.kind === "decision")
+    return Api.bind(api.with(connection), input.id).model({ id: modelID, transport, native: options })
+  if (api.kind === "embedding")
+    return Api.bind(api.with(connection), input.id).model({ id: modelID, transport, native: options })
+  return Api.bind(api.with(connection), input.id).model({ id: modelID, transport, native: options })
+}
+
+// Fails when a request is sent, like every other check of a provider's settings.
+const invalid = <A extends Apis>(input: Input<A>, message: string) =>
+  Effect.fail(
+    new ProviderConfigurationError({
+      provider: ProviderID.make(input.id),
+      message: `${input.name ?? input.id} ${message}`,
+    }),
+  )
+
+const isEmpty = (record: object | null | undefined) =>
+  record === undefined || record === null || Object.keys(record).length === 0
+
+const nonEmpty = <A extends object>(record: A | null | undefined) =>
+  isEmpty(record) ? undefined : (record ?? undefined)
+
+export * as Provider from "./provider.js"

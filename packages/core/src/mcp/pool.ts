@@ -56,7 +56,7 @@ export interface Interface {
    * and every later start for that key skips straight to that.
    */
   readonly connection: (input: Input) => McpConnection.Connection
-  /** Prunes expired saved tool listings once for this pool. The caller decides whether resilience is enabled. */
+  /** Prunes expired saved tool listings once for this pool. */
   readonly maintenance: Effect.Effect<void>
   /** Serializes unshared remote endpoint handshakes across Locations on the same host. */
   readonly endpointLoads: KeyedMutex.KeyedMutex<string>
@@ -82,10 +82,7 @@ type LocalKey = Omit<McpConnection.Spec, "name" | "directory" | "target"> & {
   readonly cwd: string
 }
 
-export const key = (input: RemoteKey | LocalKey) => catalogKey(input)
-
-/** A saved catalog may use a local server's tools from another directory as a fallback until its first listing. */
-export const catalogKey = (input: RemoteKey | (Omit<LocalKey, "cwd"> & { readonly cwd?: string })) => {
+export const key = (input: RemoteKey | LocalKey) => {
   const spec = {
     clientInfo: input.clientInfo ?? null,
     skills: input.skills ?? false,

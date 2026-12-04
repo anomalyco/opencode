@@ -186,7 +186,7 @@ export function createSessionInbox(options: { archived?: boolean } = {}) {
       enabled: item.ctx.sdk.connection.status() === "connected",
       queryFn: ({ signal }: { signal: AbortSignal }) =>
         item.ctx.sdk.api.session
-          .list({ limit: INDEX_LIMIT, order: "desc", parentID: null }, { signal })
+          .list({ limit: INDEX_LIMIT, order: "desc", parentID: null, archived: false }, { signal })
           .then((response) => parseHomeSessionIndex(response.data)),
       retry: false,
       staleTime: 30_000,
@@ -510,6 +510,7 @@ export function createSessionInbox(options: { archived?: boolean } = {}) {
       entry.ctx.notification.session.markRead(entry.session.id)
     },
     rename: (entry: InboxEntry, title: string) => rename(entry.server, entry.session, title),
+    /** Resolves false after the failure toast. */
     archive: (entry: InboxEntry) =>
       entry.ctx.sdk.api.session
         .update({ sessionID: entry.session.id, archived: true })
@@ -521,13 +522,28 @@ export function createSessionInbox(options: { archived?: boolean } = {}) {
             directory: entry.session.location.directory,
             sessionIDs: [entry.session.id],
           })
+
+          return true
         })
-        .catch(requestFailed),
+        .catch((cause) => {
+          requestFailed(cause)
+
+          return false
+        }),
+    /** Resolves false after the failure toast. */
     unarchive: (entry: InboxEntry) =>
       entry.ctx.sdk.api.session
         .update({ sessionID: entry.session.id, archived: false })
-        .then(() => moveSession(entry.conn, entry.session.id, undefined, entry.session))
-        .catch(requestFailed),
+        .then(() => {
+          moveSession(entry.conn, entry.session.id, undefined, entry.session)
+
+          return true
+        })
+        .catch((cause) => {
+          requestFailed(cause)
+
+          return false
+        }),
     remove: (entry: InboxEntry) => {
       const ids = sessionTreeIDs(entry.ctx.data.session.list(), entry.session.id)
 

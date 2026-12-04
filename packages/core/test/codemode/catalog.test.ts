@@ -94,9 +94,10 @@ describe("CodeModeCatalog.summarize", () => {
   })
 
   test("retains only the rendered portion of inline descriptions", () => {
-    const catalog = CodeModeCatalog.summarize({
-      tools: [entry("alpha.one", `Summary\n${"detail".repeat(10_000)}`)],
-    })
+    const catalog = CodeModeCatalog.summarize(
+      { tools: [entry("alpha.one", `Summary\n${"detail".repeat(10_000)}`)] },
+      { budget: Infinity },
+    )
     expect(catalog.namespaces[0]?.entries[0]?.line).toEndWith("// Summary")
   })
 
@@ -258,8 +259,28 @@ describe("CodeModeCatalog.summarize", () => {
 })
 
 describe("CodeModeInstructions.render", () => {
+  test("lists only namespaces and pinned tools by default", () => {
+    const pinned = entry("notes.read", "Read a note", undefined, true)
+    const instructions = render([lookup, pinned, entry("notes.write", "Write a note")])
+    expect(instructions).toContain("- notes (2 tools, 1 shown)")
+    expect(instructions).toContain(`  - ${pinned.signature} // Read a note`)
+    expect(instructions).not.toContain("tools.notes.write(")
+    expect(instructions).toContain("- orders (1 tool, none shown)")
+    expect(instructions).not.toContain("tools.orders.lookup(")
+    expect(instructions).toContain("The catalog is partial.")
+    expect(instructions).toContain("- search(query: string | {")
+  })
+
+  test("treats a catalog of only pinned tools as complete by default", () => {
+    const pinned = entry("notes.read", "Read a note", undefined, true)
+    const instructions = render([pinned])
+    expect(instructions).toContain("- notes (1 tool)\n")
+    expect(instructions).toContain("The catalog is complete. Do not guess tool names.")
+    expect(instructions).not.toContain("search")
+  })
+
   test("inlines complete catalogs without search guidance", () => {
-    const instructions = render([lookup])
+    const instructions = render([lookup], Infinity)
     expect(instructions).toContain("## Code Mode tools (call only inside `execute`)")
     expect(instructions).toContain("- orders (1 tool)")
     expect(instructions).toContain(`  - ${lookup.signature} // Look up an order by ID`)
@@ -334,7 +355,7 @@ describe("CodeModeInstructions.update", () => {
     const changed = { ...echo, signature: "tools.notes.echo({\n  text: string,\n}): Promise<string>" }
     const added = entry("notes.list", "List notes")
     const unchanged = Array.from({ length: 5 }, (_, index) => entry(`stable.tool${index}`, `Stable ${index}`))
-    const text = update([echo, lookup, ...unchanged], [changed, added, ...unchanged])
+    const text = update([echo, lookup, ...unchanged], [changed, added, ...unchanged], Infinity)
     expect(text).toBe(
       [
         "The Code Mode tool catalog has changed.",
@@ -357,6 +378,7 @@ describe("CodeModeInstructions.update", () => {
     const text = update(
       [{ type: "namespace", name: "notes", description: "Old description", tools: [echo] }],
       [{ type: "namespace", name: "notes", description: "New description", tools: [echo] }],
+      Infinity,
     )
     expect(text).toContain("New tools are available:\n- notes (1 tool) // New description")
     expect(text).not.toContain("Old description")
@@ -409,7 +431,7 @@ describe("CodeModeInstructions.update", () => {
 
   test("counts new tools past the update budget", () => {
     const bulk = Array.from({ length: 300 }, (_, index) => entry(`bulk.tool${index}`, `Tool ${index}`))
-    expect(update([bulk[0]!], bulk)).toMatch(/ {2}- \d+ more; search for them\n/)
+    expect(update([bulk[0]!], bulk, 2_000)).toMatch(/ {2}- \d+ more; search for them\n/)
     const listings = CodeModeCatalog.summarize({ tools: bulk }, { budget: Infinity }).namespaces[0]!.entries.filter(
       (item) => item.path !== "bulk.tool0",
     )
@@ -417,7 +439,7 @@ describe("CodeModeInstructions.update", () => {
       (_, index) =>
         listings.slice(0, index + 1).reduce((total, item) => total + CodeModeCatalog.cost(item.line), 0) > 1_000,
     )
-    expect(update([bulk[0]!], bulk)).toContain(
+    expect(update([bulk[0]!], bulk, 2_000)).toContain(
       [
         "New tools are available in addition to those previously listed:",
         ...listings.slice(0, fits).map((item) => item.line),
@@ -428,14 +450,14 @@ describe("CodeModeInstructions.update", () => {
 
   test("shows a changed signature the model was shown even when the tool is no longer shown", () => {
     const before = Array.from({ length: 200 }, (_, index) => entry(`ns.tool${String(index).padStart(3, "0")}`, "Tool"))
-    const last = CodeModeCatalog.summarize({ tools: before }).namespaces[0]!.entries.at(-1)!.path
+    const last = CodeModeCatalog.summarize({ tools: before }, { budget: 2_000 }).namespaces[0]!.entries.at(-1)!.path
     const signature = `tools.${last}({\n  key: string,\n}): Promise<string>`
     // An arriving namespace takes the room the tool was shown in, in the same step its signature changes.
     const arriving = Array.from({ length: 40 }, (_, index) => entry(`aa.tool${index}`, "Tool"))
     const after = [...arriving, ...before.map((tool) => (tool.name === last ? { ...tool, signature } : tool))]
-    const current = CodeModeCatalog.summarize({ tools: after }).namespaces.find((namespace) => namespace.name === "ns")
+    const current = CodeModeCatalog.summarize({ tools: after }, { budget: 2_000 }).namespaces.find((namespace) => namespace.name === "ns")
     expect(current?.entries.map((item) => item.path)).not.toContain(last)
-    expect(update(before, after)).toContain(
+    expect(update(before, after, 2_000)).toContain(
       `Changed tool listings supersede the previously listed ones:\n  - ${signature} // Tool`,
     )
   })
@@ -446,7 +468,7 @@ describe("CodeModeInstructions.update", () => {
     const wide = Array.from({ length: 30 }, (_, index) =>
       entry(`wide.tool${index}`, `Tool ${index}`, signature(`tool${index}`)),
     )
-    const text = update([echo], [echo, ...wide])!
+    const text = update([echo], [echo, ...wide], Infinity)!
     expect(CodeModeCatalog.cost(text)).toBeGreaterThan(1_000)
     expect(text).toContain("- wide (30 tools)\n")
     expect(text).not.toContain("search")
@@ -454,12 +476,12 @@ describe("CodeModeInstructions.update", () => {
 
   test("introduces search once, when the catalog stops listing every tool", () => {
     const wide = Array.from({ length: 200 }, (_, index) => entry(`bulk.tool${index}`, `Tool ${index}`))
-    const text = update([echo], [echo, ...wide])
+    const text = update([echo], [echo, ...wide], 2_000)
     expect(text).toStartWith("The Code Mode tool catalog has changed.\n\nNew tools are available:\n- bulk (200 tools")
     expect(text).toContain("You can also look up tools that aren't listed with the global `search(...)` function")
     expect(text).toContain("- search(query: string | {")
-    expect(update([echo, ...wide], [echo, ...wide, entry("bulk.more", "More")])).not.toContain("search(")
-    expect(update([echo, ...wide], [echo])).not.toContain("search(")
+    expect(update([echo, ...wide], [echo, ...wide, entry("bulk.more", "More")], 2_000)).not.toContain("search(")
+    expect(update([echo, ...wide], [echo], 2_000)).not.toContain("search(")
   })
 
   test("falls back to full replacement when the delta is larger than the catalog", () => {

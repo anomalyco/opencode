@@ -1,10 +1,13 @@
 import { describe, expect, test } from "bun:test"
 import { Effect, Schema, SchemaGetter } from "effect"
-import { ai } from "../src/effect.js"
-import { AnthropicMessages, Gemini, OpenAIChat, OpenAIResponses } from "../src/protocols.js"
+import { ai, LanguageModel } from "../src/effect.js"
+import * as AnthropicMessages from "../src/protocols/anthropic-messages.js"
+import * as Gemini from "../src/protocols/gemini.js"
+import * as OpenAIChat from "../src/protocols/openai-chat.js"
+import * as OpenAIResponses from "../src/protocols/openai-responses.js"
 import { ToolSchemaProjection } from "../src/protocols/utils/tool-schema.js"
 import { toDefinitions, tool } from "../src/tool.js"
-import { Auth } from "../src/route.js"
+import { Auth } from "../src/route/auth.js"
 import { compileRequest } from "../src/route/client.js"
 import { it } from "./lib/effect.js"
 
@@ -128,14 +131,18 @@ describe("tool schema projections", () => {
 
   for (const scenario of [
     {
-      route: OpenAIChat.route,
+      api: OpenAIChat.api,
+      provider: "openai",
+      baseURL: "https://api.openai.com/v1",
       tools: schemas.map((parameters, index) => ({
         type: "function",
         function: { name: names[index], parameters },
       })),
     },
     {
-      route: OpenAIResponses.route,
+      api: OpenAIResponses.api,
+      provider: "openai",
+      baseURL: "https://api.openai.com/v1",
       tools: schemas.map((parameters, index) => ({
         type: "function",
         name: names[index],
@@ -143,14 +150,18 @@ describe("tool schema projections", () => {
       })),
     },
     {
-      route: AnthropicMessages.route,
+      api: AnthropicMessages.api,
+      provider: "anthropic",
+      baseURL: "https://api.anthropic.com/v1",
       tools: schemas.map((input_schema, index) => ({
         name: names[index],
         input_schema,
       })),
     },
     {
-      route: Gemini.route,
+      api: Gemini.api,
+      provider: "google",
+      baseURL: "https://generativelanguage.googleapis.com/v1beta",
       tools: [
         {
           functionDeclarations: schemas.map((parametersJsonSchema, index) => ({
@@ -161,11 +172,15 @@ describe("tool schema projections", () => {
       ],
     },
   ]) {
-    it.effect(`${scenario.route.id} prepares empty Effect Struct tools alongside nonempty and raw schemas`, () =>
+    it.effect(`${scenario.api.name} prepares empty Effect Struct tools alongside nonempty and raw schemas`, () =>
       Effect.gen(function* () {
         const prepared = yield* compileRequest(
           ai.request({
-            model: scenario.route.with({ auth: Auth.bearer("test") }).model({ id: "test-model" }),
+            model: LanguageModel.make({
+              id: "test-model",
+              provider: scenario.provider,
+              api: scenario.api.with({ baseURL: scenario.baseURL, auth: Auth.bearer("test") }),
+            }),
             prompt: "Use a tool.",
             tools: [
               tool({
@@ -286,11 +301,12 @@ describe("tool schema projections", () => {
 
   it.effect("declares every tool schema root as an object", () =>
     Effect.gen(function* () {
-      const route = OpenAIChat.route.with({
-        endpoint: { baseURL: "https://api.openai.test/v1/" },
-        auth: Auth.bearer("test"),
-      })
-      const parameters = (inputSchema: Record<string, unknown>, model = route.model({ id: "gpt-6-luna" })) =>
+      const api = OpenAIChat.api.with({ baseURL: "https://api.openai.test/v1/", auth: Auth.bearer("test") })
+      const make = (options: {
+        id: string
+        compatibility?: Parameters<typeof LanguageModel.make>[0]["compatibility"]
+      }) => LanguageModel.make({ ...options, provider: "openai", api })
+      const parameters = (inputSchema: Record<string, unknown>, model = make({ id: "gpt-6-luna" })) =>
         compileRequest(
           ai.request({
             model,
@@ -330,10 +346,10 @@ describe("tool schema projections", () => {
       expect(yield* parameters(union)).toEqual({ type: "object", ...union })
       expect(yield* parameters(exclusive)).toEqual({ type: "object", ...exclusive })
       expect(yield* parameters(object)).toEqual(object)
-      expect(yield* parameters({}, route.model({ id: "gpt-6-luna", compatibility: { sanitizer: "none" } }))).toEqual({
+      expect(yield* parameters({}, make({ id: "gpt-6-luna", compatibility: { sanitizer: "none" } }))).toEqual({
         type: "object",
       })
-      expect(yield* parameters({ properties: { mode: { enum: ["fast"] } } }, route.model({ id: "kimi-k3" }))).toEqual({
+      expect(yield* parameters({ properties: { mode: { enum: ["fast"] } } }, make({ id: "kimi-k3" }))).toEqual({
         type: "object",
         properties: { mode: { type: "string", enum: ["fast"] } },
       })
@@ -342,16 +358,17 @@ describe("tool schema projections", () => {
 
   it.effect("selects tool schema handling from the model name unless compatibility is explicit", () =>
     Effect.gen(function* () {
-      const route = OpenAIChat.route.with({
-        endpoint: { baseURL: "https://api.openai.test/v1/" },
-        auth: Auth.bearer("test"),
-      })
+      const api = OpenAIChat.api.with({ baseURL: "https://api.openai.test/v1/", auth: Auth.bearer("test") })
+      const make = (options: {
+        id: string
+        compatibility?: Parameters<typeof LanguageModel.make>[0]["compatibility"]
+      }) => LanguageModel.make({ ...options, provider: "openai", api })
       const original = {
         type: "object",
         required: ["mode", "missing"],
         properties: { mode: { enum: ["fast", "safe"] } },
       }
-      const parameters = (model: ReturnType<typeof route.model>) =>
+      const parameters = (model: ReturnType<typeof make>) =>
         compileRequest(
           ai.request({
             model,
@@ -362,29 +379,32 @@ describe("tool schema projections", () => {
       const gemini = { ...original, required: ["mode"] }
       const moonshot = { ...original, properties: { mode: { type: "string", enum: ["fast", "safe"] } } }
 
-      expect(yield* parameters(route.model({ id: "google/Gemini-3.8-Flash" }))).toEqual(gemini)
+      expect(yield* parameters(make({ id: "google/Gemini-3.8-Flash" }))).toEqual(gemini)
+      expect(yield* parameters(make({ id: "my-tuned-endpoint", compatibility: { sanitizer: "gemini" } }))).toEqual(
+        gemini,
+      )
       expect(
-        yield* parameters(route.model({ id: "my-tuned-endpoint", compatibility: { sanitizer: "gemini" } })),
-      ).toEqual(gemini)
-      expect(
-        yield* parameters(route.model({ id: "google/gemini-3.8-flash", compatibility: { sanitizer: "moonshot" } })),
+        yield* parameters(make({ id: "google/gemini-3.8-flash", compatibility: { sanitizer: "moonshot" } })),
       ).toEqual(moonshot)
-      expect(yield* parameters(route.model({ id: "moonshotai/Kimi-K3" }))).toEqual(moonshot)
-      expect(
-        yield* parameters(route.model({ id: "google/gemini-3.8-flash", compatibility: { sanitizer: "none" } })),
-      ).toEqual(original)
-      expect(
-        yield* parameters(route.model({ id: "moonshotai/Kimi-K3", compatibility: { sanitizer: "none" } })),
-      ).toEqual(original)
-      expect(yield* parameters(route.model({ id: "gpt-6-luna" }))).toEqual(original)
+      expect(yield* parameters(make({ id: "moonshotai/Kimi-K3" }))).toEqual(moonshot)
+      expect(yield* parameters(make({ id: "google/gemini-3.8-flash", compatibility: { sanitizer: "none" } }))).toEqual(
+        original,
+      )
+      expect(yield* parameters(make({ id: "moonshotai/Kimi-K3", compatibility: { sanitizer: "none" } }))).toEqual(
+        original,
+      )
+      expect(yield* parameters(make({ id: "gpt-6-luna" }))).toEqual(original)
     }),
   )
 
   it.effect("applies model compatibility without changing schema semantics", () =>
     Effect.gen(function* () {
-      const model = OpenAIChat.route
-        .with({ endpoint: { baseURL: "https://api.openai.test/v1/" }, auth: Auth.bearer("test") })
-        .model({ id: "kimi-k2", compatibility: { sanitizer: "moonshot" } })
+      const model = LanguageModel.make({
+        id: "kimi-k2",
+        provider: "openai",
+        api: OpenAIChat.api.with({ baseURL: "https://api.openai.test/v1/", auth: Auth.bearer("test") }),
+        compatibility: { sanitizer: "moonshot" },
+      })
       const prepared = yield* compileRequest(
         ai.request({
           model,

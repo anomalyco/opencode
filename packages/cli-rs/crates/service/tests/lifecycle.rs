@@ -901,6 +901,9 @@ async fn connect_restarts_nothing_else() {
 
 // A restart through the binary the service already runs starts the same version again, so every launch would restart
 // it. Whatever its `--version` does (here it hangs), the service is used as it is.
+// Only Linux tells which binary a process runs (`discover::process_executable`); elsewhere the restart goes ahead and
+// the fake registers as `./serve`, the `serve --service` it was started with.
+#[cfg(target_os = "linux")]
 #[tokio::test(flavor = "multi_thread")]
 async fn connect_never_restarts_through_the_binary_the_service_runs() {
     needs_bun!();
