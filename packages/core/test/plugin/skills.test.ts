@@ -51,7 +51,9 @@ describe("writeSkill", () => {
       expect(text).toContain("1. Run the test alone.")
       const install = path.join(dir, "retry-a-flaky-test")
       expect(learnedNotice(draft, file, install)).toContain("Learned retry-a-flaky-test")
-      expect(learnedNotice(draft, file, install)).toContain(`mv ${path.dirname(file)} ${install}`)
+      const notice = learnedNotice(draft, file, install)
+      expect(notice).toContain(`mkdir -p ${path.dirname(install)}`)
+      expect(notice).toContain(`mv ${path.dirname(file)} ${install}`)
       await expect(writeSkill(dir, draft)).rejects.toThrow("already exists")
     } finally {
       rmSync(dir, { recursive: true, force: true })

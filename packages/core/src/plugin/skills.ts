@@ -91,7 +91,7 @@ export async function writeSkill(
 export function learnedNotice(draft: Draft, file: string, install: string): string {
   const lines = draft.body.split("\n").length
   const folder = path.dirname(file)
-  return `Learned ${draft.name} (${lines} lines) at ${file}. Review it, then load it with: mv ${folder} ${install}`
+  return `Learned ${draft.name} (${lines} lines) at ${file}. Review it, then load it with: mkdir -p ${path.dirname(install)} && mv ${folder} ${install}`
 }
 
 export const Plugin = define({
@@ -160,15 +160,9 @@ export const Plugin = define({
             // it: a skill's description goes into every session's instructions,
             // so the member accepts it by moving the folder.
             const pending = pendingDir()
-            const file = yield* Effect.promise(async () => {
-              try {
-                return await writeSkill(pending, draft, { overwrite: true })
-              } catch (error) {
-                throw new Error(
-                  `${error instanceof Error ? error.message : String(error)}. Delete it and run /learn again.`,
-                )
-              }
-            })
+            // The pending write replaces its own earlier draft, so a failure
+            // here is a real I/O or permission error: report it as it is.
+            const file = yield* Effect.promise(() => writeSkill(pending, draft, { overwrite: true }))
             yield* ctx.session.synthetic({
               sessionID: input.sessionID,
               text: learnedNotice(draft, file, path.join(skillsDir(), draftID(draft))),
