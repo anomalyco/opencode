@@ -340,12 +340,15 @@ const layer = Layer.effect(
       Effect.uninterruptibleMask((restore) =>
         Effect.flatMap(restore(Effect.suspend(() => phases.start(input, context))), (data) =>
           Effect.andThen(
-            bus.publish(SessionEvent.Tool.Durable, {
-              sessionID: context.sessionID,
-              assistantMessageID: context.messageID,
-              id: context.id,
-              data,
-            }),
+            // A failed write must not orphan the started work: the wait still runs and cancels on failure.
+            Effect.exit(
+              bus.publish(SessionEvent.Tool.Durable, {
+                sessionID: context.sessionID,
+                assistantMessageID: context.messageID,
+                id: context.id,
+                data,
+              }),
+            ),
             restore(Effect.suspend(() => phases.wait(data, context))).pipe(
               Effect.onExit((exit) =>
                 Exit.isSuccess(exit)
