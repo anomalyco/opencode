@@ -46,10 +46,11 @@ import { PushList } from "@opencode/core/push/list"
 import { PushSender } from "@opencode/core/push/sender"
 import { PushWatcher } from "@opencode/core/push/watcher"
 import { Workspace } from "@opencode/core/workspace"
+import { Environments } from "@opencode/core/environments"
 import { WorkspaceConnector } from "@opencode/core/environment/workspace-connector"
 import { Watcher } from "@opencode/core/filesystem/watcher"
 import { FileWatch } from "@opencode/core/filesystem/file-watch"
-import { HttpEffect, HttpRouter } from "effect/http"
+import { HttpEffect, HttpRouter, UrlParams } from "effect/http"
 import { HttpApiBuilder } from "effect/http-api"
 import { Context, Effect, Layer, Option } from "effect"
 import { Base64 } from "effect/encoding"
@@ -67,6 +68,7 @@ import { layer } from "./location"
 import { formLocationLayer } from "./middleware/form-location"
 import { sessionLocationLayer } from "./middleware/session-location"
 import { ServerInfo } from "./server-info"
+import { REDACTED_URL_PARAMS } from "./request-tracing"
 import type { EmbeddedRoutesOptions, ServerOptions } from "./options"
 
 const applicationServiceNodes = [
@@ -111,6 +113,8 @@ const applicationServiceNodes = [
   VideoGeneration.node,
   SessionSearchBuild.node,
   Workspace.node,
+  // Where the machine file routes find a workspace's files.
+  Environments.node,
   // The machine list: where a carrier hands over the workers dialing in from other computers.
   Machines.node,
   MachinesFlag.node,
@@ -187,7 +191,6 @@ function makeRoutes(
     Bus.node.replace(Bus.configured({ persist: options.events?.persist })),
     App.node.replace(App.configured(options.app)),
     ModelsDev.node.replace(ModelsDev.configured(options.models)),
-    PushList.node.replace(PushList.configured(options.experimental?.push)),
     httpFetch.replace(fetchLayer(options.fetch)),
     Watcher.node.replace(Watcher.configured({ enabled: options.fs?.filewatcher })),
     FileWatch.node.replace(FileWatch.configured({ enabled: options.fs?.filewatcher })),
@@ -259,6 +262,8 @@ function makeRoutes(
         Layer.provideMerge(
           HttpRouter.layer.pipe(Layer.provide(Layer.succeed(HttpRouter.RouterConfig)({ maxParamLength: 512 }))),
         ),
+        // In the built context, so handlers served from it (workerd, embedders) redact credentials in logged URLs.
+        Layer.provideMerge(Layer.succeed(UrlParams.CurrentRedactedNames, REDACTED_URL_PARAMS)),
         Layer.tap((context) =>
           Effect.sync(() => {
             internal = Context.get(context, HttpRouter.HttpRouter)

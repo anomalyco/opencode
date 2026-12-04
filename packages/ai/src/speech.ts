@@ -3,14 +3,7 @@ import { ProgressEvent } from "./generation.js"
 import { Media } from "./media.js"
 import { MediaModel, composeRoute, tryRequest } from "./media-model.js"
 import { MediaRoute } from "./route/media.js"
-import {
-  AIError,
-  MediaUsage,
-  ProviderMetadata,
-  ProviderOptions,
-  type OpenString,
-  type BaseRequest,
-} from "./schema/index.js"
+import { AIError, ProviderMetadata, NativeOptions, Usage, type OpenString, type BaseRequest } from "./schema/index.js"
 import { AI } from "./ai.js"
 
 // ---------------------------------------------------------------------------
@@ -52,7 +45,7 @@ export class SpeechModel<Options extends SpeechOptions = SpeechOptions> extends 
       id: input.id,
       provider: route.protocol.provider,
       transport: input.transport,
-      providerOptions: input.providerOptions,
+      native: input.native,
       route: composeRoute(route, input, collectResponse) as SpeechRoute,
     })
   }
@@ -91,24 +84,21 @@ const SpeechRequestSchema = Schema.Struct({
   language: Schema.optional(Schema.String),
   instructions: Schema.optional(Schema.String),
   timestamps: Schema.optional(Schema.Boolean),
-  providerOptions: Schema.optional(ProviderOptions),
+  native: Schema.optional(NativeOptions),
 })
 
 /** A normalized speech request, the plain object `Speech.request(...)` returns. */
 export type SpeechRequest<Model extends SpeechModel = SpeechModel> = Omit<
   typeof SpeechRequestSchema.Type,
-  "model" | "providerOptions" | "format"
+  "model" | "native" | "format"
 > &
   BaseRequest<Model, SpeechModelOptions<Model>> & { readonly format?: SpeechFormat }
 
 export type SpeechModelOptions<Model> = Model extends SpeechModel<infer Options> ? Options : never
 
 /** Input accepted by `Speech.request` and the calls; a `SpeechRequest` is also a valid input. */
-export type SpeechRequestInput<Model extends SpeechModel = SpeechModel> = Omit<
-  SpeechRequest<Model>,
-  "providerOptions"
-> & {
-  readonly providerOptions?: NoInfer<SpeechModelOptions<Model>>
+export type SpeechRequestInput<Model extends SpeechModel = SpeechModel> = Omit<SpeechRequest<Model>, "native"> & {
+  readonly native?: NoInfer<SpeechModelOptions<Model>>
 }
 
 // ---------------------------------------------------------------------------
@@ -119,7 +109,7 @@ export class SpeechResponse extends Schema.Class<SpeechResponse>("Speech.Respons
   /** The complete audio. Headerless PCM carries `info.encoding`, `info.sampleRate`, and `info.channels`. */
   audio: Media.AssetSchema,
   timestamps: Schema.optional(Schema.Array(SpeechTimestamp)),
-  usage: Schema.optional(MediaUsage),
+  usage: Schema.optional(Usage),
   providerMetadata: Schema.optional(ProviderMetadata),
 }) {}
 
@@ -137,7 +127,7 @@ export const SpeechTimestampsEvent = Schema.Struct({
 export const SpeechFinishEvent = Schema.Struct({
   type: Schema.tag("finish"),
   audio: Media.AssetSchema,
-  usage: Schema.optional(MediaUsage),
+  usage: Schema.optional(Usage),
   providerMetadata: Schema.optional(ProviderMetadata),
 }).annotate({ identifier: "Speech.Event.Finish" })
 

@@ -75,6 +75,27 @@ describe("LLMResponse reducer", () => {
     expect(response?.text).toBe("0123456789".repeat(5_000))
   })
 
+  test("completes a step without reading the partial input of its tool-input deltas", () => {
+    let reads = 0
+    // Like ToolStream's deltas, whose `input` parses every argument so far: reading each one is quadratic.
+    const delta = {
+      ...StreamEvent.toolInputDelta({ id: "call-1", name: "write", text: '{"path":' }),
+      get input() {
+        reads++
+        return {}
+      },
+    }
+    const response = LLMResponse.fromEvents([
+      StreamEvent.toolInputStart({ id: "call-1", name: "write" }),
+      delta,
+      StreamEvent.toolCall({ id: "call-1", name: "write", input: { path: "a.txt" } }),
+      StreamEvent.finish({ reason: "tool-calls" }),
+    ])
+
+    expect(reads).toBe(0)
+    expect(response?.events[1]).toBe(delta)
+  })
+
   test("keeps completed responses independent of later folding", () => {
     const state = reduce([
       StreamEvent.textStart({ id: "t1" }),

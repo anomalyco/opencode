@@ -507,19 +507,40 @@ describe("Permission", () => {
         expect((yield* service.ask(assertion({ resources: ["box:/work/src/public/readme.md"] }))).effect).toBe("allow")
         expect((yield* service.ask(assertion({ resources: ["box:/work/src/PUBLIC/secret.md"] }))).effect).toBe("deny")
 
-        const sandboxOpts = (win: boolean) =>
+        const sandboxOpts = (options?: Environment.Driver["options"]) =>
           Permission.evaluateOptions.pipe(
             Effect.provideService(
               Environment.Service,
               Environment.workspace(Workspace.ID.make("wrk_1"), {
                 ...Environment.makeMemoryDriver(),
-                ...(win ? { options: { path: path.win32 } } : {}),
+                ...(options ? { options } : {}),
               }),
             ),
           )
-        expect([yield* sandboxOpts(false), yield* sandboxOpts(true)]).toEqual([
+        expect([
+          yield* sandboxOpts(),
+          yield* sandboxOpts({ path: path.win32 }),
+          yield* sandboxOpts({ caseInsensitive: true }),
+          yield* Permission.evaluateOptions.pipe(
+            Effect.provideService(
+              Location.Service,
+              Location.Service.of(
+                location({ directory: AbsolutePath.make("/work"), workspaceID: Workspace.ID.make("wrk_1") }),
+              ),
+            ),
+            Effect.provideService(
+              Environment.Service,
+              Environment.make(Environment.localID, Environment.makeMemoryDriver(), {
+                local: true,
+                caseInsensitive: true,
+              }),
+            ),
+          ),
+        ]).toEqual([
           { caseInsensitive: false },
           { caseInsensitive: true },
+          { caseInsensitive: true },
+          { caseInsensitive: false },
         ])
       }).pipe(Effect.provide(bareLayer))
     }),
@@ -813,6 +834,24 @@ describe("Permission", () => {
           },
         ],
       })
+    }),
+  )
+
+  it.effect("rejects a duplicate pending request ID without replacing the original", () =>
+    Effect.gen(function* () {
+      yield* setup()
+      const service = yield* Permission.Service
+      const first = yield* service.ask(assertion({ id: Permission.ID.create("per_duplicate") }))
+      expect(first).toEqual({ id: Permission.ID.create("per_duplicate"), effect: "ask" })
+      const duplicate = yield* Effect.flip(service.ask(assertion({ id: Permission.ID.create("per_duplicate") })))
+      expect(duplicate).toMatchObject({
+        _tag: "Permission.AlreadyExistsError",
+        requestID: "per_duplicate",
+      })
+      expect((yield* service.list()).map((request) => request.id)).toEqual([Permission.ID.create("per_duplicate")])
+      expect((yield* service.get(Permission.ID.create("per_duplicate")))?.id).toBe(
+        Permission.ID.create("per_duplicate"),
+      )
     }),
   )
 

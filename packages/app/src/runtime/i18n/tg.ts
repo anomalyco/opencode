@@ -970,8 +970,6 @@ export const dict = {
   "provider.connect.console.connected": "OpenCode пайваст шуд",
   "provider.connect.console.noModels":
     "Ҳисоби шумо пайваст аст, аммо ин фазои кории Console моделҳои дастрас надорад. Танзимоти онро дар Console санҷед ва баъд навсозӣ кунед.",
-  "provider.connect.console.modelsLoading":
-    "Моделҳои шумо ҳоло бор шуда истодаанд. Барои санҷиши дубора навсозӣ кунед.",
   "provider.connect.console.refresh": "Навсозии моделҳо",
   "provider.connect.console.openingBrowser": "Браузер кушода мешавад",
   "provider.connect.remote.label": "дар {{server}}",
@@ -1393,8 +1391,6 @@ export const dict = {
   "settings.providers.account.switched.description": "Ҳоло {{account}} истифода мешавад.",
   "settings.providers.account.removed.title": "{{account}} хориҷ карда шуд",
   "settings.providers.account.removed.description": "{{provider}} дигар ин ҳисобро истифода намебарад.",
-  "settings.providers.console.available.one": "{{count}} провайдер дастрас аст",
-  "settings.providers.console.available.other": "{{count}} провайдер дастрас аст",
   "settings.providers.tag.account": "Ҳисоб",
   "settings.models.enableAll": "Фаъол кардани ҳамаи моделҳо",
   "settings.models.disableAll": "Хомӯш кардани ҳамаи моделҳо",

@@ -8,7 +8,7 @@ import { Database } from "@opencode/core/database/database"
 import { AppProcess } from "@opencode/util/process"
 import { Config } from "@opencode/core/config"
 import { Environment } from "@opencode/core/environment/index"
-import { Environments } from "@opencode/core/environment/environments"
+import { Environments } from "@opencode/core/environments"
 import { FileAccess } from "@opencode/core/file-access"
 import { FileMutation } from "@opencode/core/file-mutation"
 import { FileWrite } from "@opencode/core/file-write"
@@ -31,6 +31,7 @@ import { AbsolutePath } from "@opencode/core/schema"
 import { Session } from "@opencode/core/session"
 import { SessionTable } from "@opencode/core/session/sql"
 import { SessionInstructions } from "@opencode/core/session/instructions"
+import { RipgrepBinary } from "@opencode/core/ripgrep/binary"
 import { Shell } from "@opencode/core/shell"
 import { ShellSelect } from "@opencode/core/shell/select"
 import { Skill } from "@opencode/core/skill"
@@ -96,6 +97,7 @@ const toolPlugins = makeLocationNode({
     Session.node,
     SessionInstructions.node,
     Shell.node,
+    RipgrepBinary.node,
     Shell.daemonNode,
     ShellSelect.node,
     Bus.node,

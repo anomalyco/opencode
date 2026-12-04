@@ -984,7 +984,6 @@ export const dict = {
   "provider.connect.console.connected": "OpenCode připojen",
   "provider.connect.console.noModels":
     "Váš účet je připojen, ale tento pracovní prostor Console nemá žádné dostupné modely. Zkontrolujte jeho nastavení v Console a poté obnovte.",
-  "provider.connect.console.modelsLoading": "Vaše modely se stále načítají. Obnovte pro novou kontrolu.",
   "provider.connect.console.refresh": "Obnovit modely",
   "provider.connect.console.openingBrowser": "Otevírání prohlížeče",
   "provider.connect.remote.label": "na {{server}}",
@@ -1414,10 +1413,6 @@ export const dict = {
   "settings.providers.account.switched.description": "Nyní se používá {{account}}.",
   "settings.providers.account.removed.title": "{{account}} odebrán",
   "settings.providers.account.removed.description": "{{provider}} již nebude tento účet používat.",
-  "settings.providers.console.available.one": "K dispozici je {{count}} poskytovatel",
-  "settings.providers.console.available.few": "K dispozici jsou {{count}} poskytovatelé",
-  "settings.providers.console.available.many": "K dispozici je {{count}} poskytovatelů",
-  "settings.providers.console.available.other": "K dispozici je {{count}} poskytovatelů",
   "settings.providers.tag.account": "Účet",
   "settings.models.enableAll": "Povolit všechny modely",
   "settings.models.disableAll": "Zakázat všechny modely",

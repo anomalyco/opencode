@@ -104,7 +104,7 @@ export function continuationRequest(input: {
     messages,
     tools: features.has("tool-call") ? [continuationTool] : [],
     cache: "none",
-    providerOptions: features.has("encrypted-reasoning")
+    native: features.has("encrypted-reasoning")
       ? { store: false, include: ["reasoning.encrypted_content"], reasoningSummary: "auto" }
       : undefined,
     maxTokens: 80,

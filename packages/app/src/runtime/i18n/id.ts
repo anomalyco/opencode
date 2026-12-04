@@ -1022,7 +1022,6 @@ export const dict = {
   "provider.connect.console.connected": "OpenCode terhubung",
   "provider.connect.console.noModels":
     "Akun Anda terhubung, tetapi ruang kerja Console ini tidak memiliki model yang tersedia. Periksa pengaturannya di Console, lalu segarkan.",
-  "provider.connect.console.modelsLoading": "Model Anda masih dimuat. Segarkan untuk memeriksa lagi.",
   "provider.connect.console.refresh": "Segarkan model",
   "provider.connect.console.openingBrowser": "Membuka peramban",
   "provider.connect.remote.label": "di {{server}}",
@@ -1441,8 +1440,6 @@ export const dict = {
   "settings.providers.account.switched.description": "Sekarang menggunakan {{account}}.",
   "settings.providers.account.removed.title": "{{account}} dihapus",
   "settings.providers.account.removed.description": "{{provider}} tidak akan lagi menggunakan akun ini.",
-  "settings.providers.console.available.one": "{{count}} penyedia tersedia",
-  "settings.providers.console.available.other": "{{count}} penyedia tersedia",
   "settings.providers.tag.account": "Akun",
   "settings.models.enableAll": "Aktifkan semua model",
   "settings.models.disableAll": "Nonaktifkan semua model",

@@ -2,7 +2,15 @@ import { afterAll, afterEach, beforeAll, expect, test } from "bun:test"
 import { mkdir } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { CodeRenderable, MarkdownRenderable, RGBA, SyntaxStyle, TextRenderable, TreeSitterClient } from "@opentui/core"
+import {
+  BoxRenderable,
+  CodeRenderable,
+  MarkdownRenderable,
+  RGBA,
+  SyntaxStyle,
+  TextRenderable,
+  TreeSitterClient,
+} from "@opentui/core"
 import { createTestRenderer } from "@opentui/core/testing"
 import { createMermaidMarkdownRenderer } from "../markdown.js"
 
@@ -354,6 +362,41 @@ flowchart LR
   expect(testRenderer.captureCharFrame()).toContain("GLOBAL registry")
 })
 
+test("folds a horizontal flowchart to the width Markdown gets beside other content", async () => {
+  const testRenderer = await setup({ width: 160, height: 40 })
+  const row = new BoxRenderable(renderer, { id: "row", flexDirection: "row", width: "100%", height: "100%" })
+  const column = new BoxRenderable(renderer, { id: "column", width: 90, flexDirection: "column" })
+  const sidebar = new BoxRenderable(renderer, { id: "sidebar", flexGrow: 1 })
+  const markdown = new MarkdownRenderable(renderer, {
+    id: "markdown-beside-sidebar",
+    content: `\`\`\`mermaid
+flowchart LR
+  A["per TURN<br/>fresh sandbox each turn"] --- B["per SESSION/thread<br/>one sandbox per Slack thread"] --- C["per REPO<br/>threads share a sandbox"]
+\`\`\``,
+    syntaxStyle,
+    renderBlock: createMermaidMarkdownRenderer(renderer),
+  })
+  column.add(markdown)
+  row.add(column)
+  row.add(sidebar)
+  renderer.root.add(row)
+  await renderMarkdown(markdown, testRenderer.renderOnce)
+
+  const diagram = markdown.getChildren()[0] as CodeRenderable
+  expect(diagram.width).toBe(90)
+  expect(diagram.scrollWidth).toBeLessThanOrEqual(90)
+  expect(testRenderer.captureCharFrame()).toContain("one sandbox per Slack thread")
+
+  column.width = 140
+  await renderMarkdown(markdown, testRenderer.renderOnce)
+  expect(markdown.getChildren()[0]).toBe(diagram)
+  expect(diagram.scrollWidth).toBeGreaterThan(90)
+  expect(diagram.scrollWidth).toBeLessThanOrEqual(120)
+
+  column.width = 60
+  await renderMarkdown(markdown, testRenderer.renderOnce)
+  expect(diagram.scrollWidth).toBeLessThanOrEqual(60)
+})
 test("folds a horizontal state diagram to the Markdown context width", async () => {
   const testRenderer = await setup({ width: 60, height: 48 })
   const markdown = new MarkdownRenderable(renderer, {

@@ -1,7 +1,7 @@
 import { Effect, Schema } from "effect"
 import { Base64 } from "effect/encoding"
-import { Route } from "../route/client.js"
-import { Endpoint } from "../route/endpoint.js"
+import { Api } from "../api.js"
+import type { EndpointInput } from "../route/endpoint.js"
 import { Protocol } from "../route/protocol.js"
 import {
   AIError,
@@ -13,7 +13,7 @@ import {
   type LLMRequest,
   type LanguageModel,
   type ProviderMetadata,
-  type ProviderOptions,
+  type NativeOptions,
   type ReasoningPart,
   type ToolCallPart,
   type ToolDefinition,
@@ -22,7 +22,6 @@ import {
 import { BedrockEventStream } from "./bedrock-event-stream.js"
 import { classifyProviderFailure } from "../provider-error.js"
 import { JsonObject, optionalArray, ProviderShared } from "./shared.js"
-import { BedrockAuth } from "./utils/bedrock-auth.js"
 import { BedrockCache } from "./utils/bedrock-cache.js"
 import { warnDropped } from "./utils/cache.js"
 import { BedrockMedia } from "./utils/bedrock-media.js"
@@ -357,7 +356,7 @@ const lowerMessages = Effect.fnUntraced(function* (request: LLMRequest, breakpoi
   const documentNames = new Set<string>()
   // Mistral can reject replay IDs even when they satisfy Converse's broader ID syntax.
   const normalizeID = request.model.id.includes("mistral.") ? MistralToolID.normalizer(request) : (id: string) => id
-  const providerMetadataKey = request.model.route.providerMetadataKey ?? request.model.provider
+  const providerMetadataKey = Api.record(request.model.api).metadataKey ?? request.model.provider
   const hoistImages = !keepToolImagesInline(request.model.id)
   // Bedrock expects parallel tool results before any images hoisted beside them.
   const pendingImages: BedrockMedia.ImageBlock[] = []
@@ -534,7 +533,7 @@ const Options = Schema.Struct({
   requestMetadata: Schema.optional(Schema.Record(Schema.String, Schema.String)),
 })
 /** Caller-facing provider options; unknown keys are accepted and ignored. */
-export type OptionsInput = ProviderOptions & typeof Options.Encoded
+export type OptionsInput = NativeOptions & typeof Options.Encoded
 const decodeOptions = ProviderShared.validateWith(Schema.decodeUnknownEffect(Options))
 // Claude on Bedrock requires the thinking budget below `maxTokens`, with a minimum of 1,024.
 const MIN_THINKING_BUDGET = 1_024
@@ -561,7 +560,7 @@ const applyThinkingBindingDefault = (request: LLMRequest, thinking: Readonly<Rec
 const fromRequest = Effect.fn("BedrockConverse.fromRequest")(function* (request: LLMRequest) {
   const toolChoice = request.toolChoice ? lowerToolChoice(request.toolChoice) : undefined
   const definitions = ProviderShared.flattenTools(request.tools)
-  const options = yield* decodeOptions(request.providerOptions ?? {})
+  const options = yield* decodeOptions(request.native ?? {})
   const maxTokens =
     isNova2(request.model) && (options.effort === "high" || isHighReasoningEffort(request.http?.body))
       ? undefined
@@ -947,7 +946,7 @@ export const protocol = Protocol.make({
   stream: {
     event: BedrockEventStream.Frame.pipe(Schema.decodeTo(BedrockEvent)),
     initial: (request) => ({
-      providerMetadataKey: request.model.route.providerMetadataKey ?? request.model.provider,
+      providerMetadataKey: Api.record(request.model.api).metadataKey ?? request.model.provider,
       tools: ToolStream.empty<number>(),
       finish: undefined,
       usage: undefined,
@@ -961,19 +960,13 @@ export const protocol = Protocol.make({
   },
 })
 
-export const route = Route.make({
-  id: ADAPTER,
-  provider: "bedrock",
-  providerMetadataKey: "bedrock",
-  protocol,
-  // Bedrock's URL embeds the region in the route endpoint host and the
-  // validated modelId in the path. We read the validated body so the URL
-  // matches the body that gets signed.
-  endpoint: Endpoint.path<BedrockConverseBody>(
-    ({ body }) => `/model/${encodeURIComponent(body.modelId)}/converse-stream`,
-  ),
-  auth: BedrockAuth.auth,
-  framing,
-})
+// Bedrock's URL embeds the region in the route endpoint host and the
+// validated modelId in the path. We read the validated body so the URL
+// matches the body that gets signed.
+const path = ({ body }: EndpointInput<BedrockConverseBody>) =>
+  `/model/${encodeURIComponent(body.modelId)}/converse-stream`
+
+/** The Bedrock Converse API, which any host binds with its own regional base URL and auth. */
+export const api = Api.http({ name: "converse", kind: "language", protocol, path, framing, cachePolicy: "auto" })
 
 export * as BedrockConverse from "./bedrock-converse.js"

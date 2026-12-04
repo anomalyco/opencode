@@ -2,7 +2,8 @@ name: cli-rs release
 
 # Builds opencode-native (packages/cli-rs) and the TypeScript opencode server (packages/cli) from the same commit,
 # natively on each runner below, and keeps each archive as an artifact. A cli-rs-v<version> tag also publishes them as
-# a GitHub release. It never becomes Latest: the monorepo's Latest release drives OpenCode's own update paths.
+# a GitHub release. It never becomes Latest: the monorepo's Latest release drives OpenCode's own update paths. It is
+# also a prerelease, so it stays apart from OpenCode's own v2.x releases in the release list.
 on:
   push:
     tags:
@@ -132,7 +133,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           sha256sum ./*.tar.gz > SHA256SUMS
-          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --latest=false \
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --prerelease --latest=false \
             --title "opencode-native ${GITHUB_REF_NAME#cli-rs-v}" \
             --notes "The Rust client (packages/cli-rs) and its bundled TypeScript server at $GITHUB_SHA." \
             ./*.tar.gz SHA256SUMS

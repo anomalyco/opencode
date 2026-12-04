@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test"
 import { CompactionPart, LanguageModel, Message, ToolCallPart, Media, TextPart } from "@opencode/ai/effect"
-import { OpenAIResponses } from "@opencode/ai/protocols"
+import { OpenAIResponses } from "@opencode/ai/internal/protocols"
 import { Bus } from "@opencode/core/bus"
 import { Event } from "@opencode/schema/event"
 import { Database } from "@opencode/core/database/database"
@@ -36,7 +36,15 @@ const decode = (checkpoint: { readonly native: { readonly messages: unknown } })
   Schema.decodeUnknownSync(SessionHistory.NativeWindow)(checkpoint.native.messages)
 
 const model = SessionRunnerModel.resolved(
-  LanguageModel.make({ id: "deployment", provider: "openai", route: OpenAIResponses.route }),
+  LanguageModel.make({
+    id: "deployment",
+    provider: "openai",
+    api: OpenAIResponses.api.with({
+      baseURL: "https://api.openai.com/v1",
+      metadataKey: "openai",
+      options: { native: { store: false, include: ["reasoning.encrypted_content"] } },
+    }),
+  }),
   {
     capabilities: { tools: true, input: ["text"], output: ["text"] },
     cost: [],

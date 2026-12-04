@@ -8,10 +8,10 @@ fn the_guide_shows_its_examples_as_they_are() {
     let guide = std::fs::read_to_string(crate_dir.join("../../docs/plugins.md")).unwrap();
     let examples = crate_dir.join("../plugin/examples");
     for file in [
-        "script/hello/init.ts",
+        "script/hello/init.js",
         "script/hello/plugin.toml",
-        "script/counter/init.ts",
-        "script/counter/shout.ts",
+        "script/counter/init.js",
+        "script/counter/shout.js",
         "pipe/hello/tui.tsx",
     ] {
         let source = std::fs::read_to_string(examples.join(file)).unwrap();

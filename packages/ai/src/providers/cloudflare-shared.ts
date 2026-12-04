@@ -1,28 +1,45 @@
+import { Effect } from "effect"
+import type { Api } from "../api.js"
 import { Endpoint } from "../route/endpoint.js"
-import { ProviderConfigurationError, type ProviderID } from "../schema/index.js"
+import { ProviderConfigurationError, ProviderID } from "../schema/index.js"
 
 type AccountURL = { readonly accountId?: string; readonly baseURL?: string }
 
-export const requireAccountId = (input: AccountURL, provider: ProviderID, name: string) => {
-  if (input.accountId) return input.accountId
-  throw new ProviderConfigurationError({
-    provider,
-    message: `${name}.configure requires accountId unless baseURL is supplied`,
-  })
-}
+/** Environment variables Cloudflare AI Gateway reads its token from. */
+export const gatewayAuthEnvVars = ["CLOUDFLARE_API_TOKEN", "CF_AIG_TOKEN"] as const
 
-export const baseURL = (input: AccountURL, provider: ProviderID, name: string) => {
+/** Environment variables Cloudflare Workers AI reads its key from. */
+export const workersAIAuthEnvVars = [
+  "CLOUDFLARE_API_KEY",
+  "CLOUDFLARE_WORKERS_AI_TOKEN",
+  "CLOUDFLARE_API_TOKEN",
+] as const
+
+const invalid = (provider: string, message: string) =>
+  Effect.fail(new ProviderConfigurationError({ provider: ProviderID.make(provider), message }))
+
+/** The account ID, or the error a request gets without one. */
+export const accountId = (input: AccountURL, provider: string, name: string) =>
+  input.accountId
+    ? input.accountId
+    : invalid(provider, `${name}.configure requires accountId unless baseURL is supplied`)
+
+/** The OpenAI-compatible `/ai/v1` base: `baseURL`, else the account's. */
+export const baseURL = (input: AccountURL, provider: string, name: string): Api.BaseURL => {
   if (input.baseURL) return input.baseURL
-  return `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(requireAccountId(input, provider, name))}/ai/v1`
+  const account = accountId(input, provider, name)
+  return typeof account === "string"
+    ? `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(account)}/ai/v1`
+    : account
 }
 
-export const runBaseURL = (input: AccountURL, provider: ProviderID, name: string) => {
-  const url = Endpoint.trimBaseUrl(baseURL(input, provider, name))
+/** The Run API (`/ai/run`) next to the `/ai/v1` base. */
+export const runBaseURL = (input: AccountURL, provider: string, name: string): Api.BaseURL => {
+  const base = baseURL(input, provider, name)
+  if (typeof base !== "string") return base
+  const url = Endpoint.trimBaseUrl(base)
   if (!url.endsWith("/ai/v1"))
-    throw new ProviderConfigurationError({
-      provider,
-      message: `${name} needs accountId or a baseURL ending in /ai/v1 to derive the Run API base`,
-    })
+    return invalid(provider, `${name} needs accountId or a baseURL ending in /ai/v1 to derive the Run API base`)
   return `${url.slice(0, -"/v1".length)}/run`
 }
 
