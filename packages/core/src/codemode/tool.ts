@@ -832,7 +832,7 @@ export const create = (
         }
         forget(runID, local)
         return yield* exit as Exit.Exit<Settled, Error>
-      }),
+      }).pipe(Effect.uninterruptible),
     )
 
   // Settles the run here, or resumes it from its snapshot in this fresh process. A caller that already read and
@@ -960,9 +960,6 @@ export const create = (
       }),
     wait: waitSaved,
     cancel: cancelRun,
-    // Only a snapshot the handoff wrote makes this run the next server's; a blocked call or a failed write is
-    // cancelled here with its inner work.
-    saved: (data: RunData) => savedRuns.has(data.runID),
   })
 
   const created = {

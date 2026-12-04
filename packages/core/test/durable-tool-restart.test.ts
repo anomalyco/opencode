@@ -107,7 +107,7 @@ const makeWorld = (fullCodemode = true) =>
       flags = flagOn ? "full_codemode" : undefined,
     ) =>
       Layer.buildWithScope(
-        // The fake tool stands in for the tools a restarted server is allowed to take over.
+        // The fake tool is a durable tool that does not survive a restart, as on a flag-off server.
         Layer.provide(
           AppNodeBuilder.build(
             LayerNode.group([
@@ -135,10 +135,7 @@ const makeWorld = (fullCodemode = true) =>
               model,
             ],
           ),
-          Layer.mergeAll(
-            Layer.succeed(SessionRestart.DurableTools, new Set(["fake_durable"])),
-            Layer.succeed(Flag.Overrides, flags),
-          ),
+          Layer.succeed(Flag.Overrides, flags),
         ),
         scope,
       )
@@ -147,14 +144,12 @@ const makeWorld = (fullCodemode = true) =>
       tool: ReturnType<typeof fake>,
       location: Session.Info["location"],
       gate: Deferred.Deferred<void>,
-      caller = false,
     ) {
       const scope = yield* Scope.make()
       const app = yield* server(scope)
       const services = Context.get(app, LocationServiceMap.Service).get(location)
       yield* Plugin.Service.use((plugins) => plugins.awaitActivation).pipe(Effect.provide(services))
       yield* tool.register(services, scope, gate)
-      if (caller) yield* registerCaller(services, scope)
       return { scope, app }
     })
     const db = Context.get(database, Database.Service).db
@@ -177,8 +172,8 @@ const makeWorld = (fullCodemode = true) =>
   })
 const world = makeWorld()
 
-// A durable tool whose work outlives the process: `start` saves a token, and `wait` in any process settles on it.
-const fake = (fails = false, codemode = false) => {
+// A durable tool whose `start` saves a token and whose `wait` settles once the test releases its gate.
+const fake = () => {
   const starts: string[] = []
   const waits: unknown[] = []
   const cancels: unknown[] = []
@@ -197,13 +192,12 @@ const fake = (fails = false, codemode = false) => {
             name: "fake_durable",
             description: "Runs long work that survives a restart.",
             input: Schema.Struct({}),
-            options: { codemode },
+            options: { codemode: false },
             execute: durable<{}, undefined, { token: string }>({
               start: () => Effect.sync(() => (starts.push("work-1"), { token: "work-1" })),
               wait: (data) =>
                 Effect.sync(() => waits.push(data)).pipe(
                   Effect.andThen(Deferred.await(gate)),
-                  Effect.andThen(fails ? Effect.die("wait failed") : Effect.void),
                   Effect.as({ content: `waited on ${data.token}` }),
                 ),
               cancel: (data) => Effect.sync(() => void cancels.push(data)),
@@ -213,20 +207,6 @@ const fake = (fails = false, codemode = false) => {
       ).pipe(Effect.provide(services), Scope.provide(scope)),
   }
 }
-
-// A plain tool that runs fake_durable as a nested call and waits on it.
-const registerCaller = (services: ReturnType<LocationServiceMap.Interface["get"]>, scope: Scope.Scope) =>
-  Tool.Service.use((tools) =>
-    tools.transform((editor) =>
-      editor.add({
-        name: "fake_caller",
-        description: "Calls fake_durable.",
-        input: Schema.Struct({}),
-        options: { codemode: false },
-        execute: (_input, context) => context.tool.call("fake_durable", {}).pipe(Effect.as({ content: "called" })),
-      }),
-    ),
-  ).pipe(Effect.provide(services), Scope.provide(scope))
 
 const toolParts = (sessions: Session.Interface, sessionID: Session.ID) =>
   sessions
@@ -316,79 +296,6 @@ const create = (sessions: Session.Interface, project: string) =>
   })
 
 describe("durable tool calls across a graceful restart", () => {
-  it.live("moves a running call to the background and delivers its wait's result", () =>
-    Effect.gen(function* () {
-      const { llm, project, server } = yield* world
-      const tool = fake()
-      let turns = 0
-      yield* llm.serve((request) =>
-        request.tools.some((item) => item.name === "fake_durable") && turns++ === 0
-          ? TestLLM.toolCall("call-durable", "fake_durable", {})
-          : TestLLM.text("Done", "done"),
-      )
-
-      const first = yield* Scope.make()
-      const one = yield* server(first)
-      const sessions = Context.get(one, Session.Service)
-      const session = yield* sessions.create({
-        location: { directory: AbsolutePath.make(project) },
-        agent: Agent.ID.make("build"),
-        model: Model.Ref.make({ id: Model.ID.make("restart"), providerID: Provider.ID.make("test") }),
-      })
-      const located = (app: Context.Context<LocationServiceMap.Service>) =>
-        Context.get(app, LocationServiceMap.Service).get(session.location)
-      yield* Plugin.Service.use((plugins) => plugins.awaitActivation).pipe(Effect.provide(located(one)))
-      yield* tool.register(located(one), first, yield* Deferred.make<void>())
-      yield* sessions.prompt({ sessionID: session.id, text: "run it" })
-      yield* until(() => tool.waits.length === 1)
-      expect(yield* toolParts(sessions, session.id)).toMatchObject([
-        { id: "call-durable", state: { status: "running", data: { token: "work-1" } } },
-      ])
-
-      // A graceful restart leaves the call running instead of cancelling it.
-      expect(yield* Context.get(one, PersistentPty.Service).handoff()).not.toBeNull()
-      yield* Scope.close(first, Exit.void)
-      expect(tool.cancels).toEqual([])
-      expect(turns).toBe(1)
-
-      const second = yield* Scope.make()
-      yield* Effect.addFinalizer(() => Scope.close(second, Exit.void))
-      const two = yield* server(second)
-      const resumed = Context.get(two, Session.Service)
-      const gate = yield* Deferred.make<void>()
-      yield* Plugin.Service.use((plugins) => plugins.awaitActivation).pipe(Effect.provide(located(two)))
-      yield* tool.register(located(two), second, gate)
-      yield* Context.get(two, SessionRestart.Service).resumeSuspendedSessions
-      yield* until(() => tool.waits.length === 2)
-      expect(tool.waits[1]).toEqual({ token: "work-1" })
-      expect(tool.starts).toEqual(["work-1"])
-      expect(yield* toolParts(resumed, session.id)).toMatchObject([
-        {
-          id: "call-durable",
-          state: {
-            status: "completed",
-            content: [{ type: "text", text: expect.stringContaining("moved to the background") }],
-          },
-        },
-      ])
-
-      yield* until(() => turns >= 2)
-      yield* resumed.wait(session.id)
-      yield* Deferred.succeed(gate, undefined)
-      const notices = Effect.map(resumed.context(session.id), (messages) =>
-        messages.filter((message) => message.type === "synthetic" && message.metadata?.source === "durable"),
-      )
-      while ((yield* notices).length === 0) yield* Effect.sleep(5)
-      expect((yield* notices)[0]).toMatchObject({
-        text: expect.stringContaining("waited on work-1"),
-        metadata: { tool: "fake_durable", state: "completed", callID: "call-durable" },
-      })
-      yield* until(() => turns >= 3)
-      yield* resumed.wait(session.id)
-      expect(tool.cancels).toEqual([])
-    }),
-  )
-
   it.live("closes the cut-off assistant when the resumed turn is stopped before its first step event", () =>
     Effect.gen(function* () {
       const { llm, project, server } = yield* world
@@ -439,56 +346,6 @@ describe("durable tool calls across a graceful restart", () => {
 
       const rows = yield* assistants(resumed, session.id)
       expect(rows.filter((row) => row.completed === undefined)).toEqual([])
-    }),
-  )
-
-  it.live("cancels a nested durable call a handoff interrupts instead of saving it", () =>
-    Effect.gen(function* () {
-      const { llm, project, boot } = yield* world
-      const tool = fake()
-      let turns = 0
-      yield* llm.serve((request) =>
-        request.tools.some((item) => item.name === "fake_caller") && turns++ === 0
-          ? TestLLM.toolCall("call-caller", "fake_caller", {})
-          : TestLLM.text("Done", "done"),
-      )
-      const location = { directory: AbsolutePath.make(project) }
-      const one = yield* boot(tool, location, yield* Deferred.make<void>(), true)
-      const sessions = Context.get(one.app, Session.Service)
-      const session = yield* create(sessions, project)
-      yield* sessions.prompt({ sessionID: session.id, text: "run it" })
-      yield* until(() => tool.waits.length === 1)
-      const parts = yield* toolParts(sessions, session.id)
-      expect(parts).toMatchObject([{ id: "call-caller", state: { status: "running" } }])
-      expect(parts[0]?.state).not.toHaveProperty("data")
-
-      expect(yield* Context.get(one.app, PersistentPty.Service).handoff()).not.toBeNull()
-      yield* Scope.close(one.scope, Exit.void)
-      expect(tool.cancels).toEqual([{ token: "work-1" }])
-    }),
-  )
-
-  it.live("saves a direct durable call for a ticketless Code Mode handoff", () =>
-    Effect.gen(function* () {
-      const { llm, project, boot } = yield* world
-      const tool = fake()
-      let turns = 0
-      yield* llm.serve((request) =>
-        request.tools.some((item) => item.name === "fake_durable") && turns++ === 0
-          ? TestLLM.toolCall("call-durable", "fake_durable", {})
-          : TestLLM.text("Done", "done"),
-      )
-      const location = { directory: AbsolutePath.make(project) }
-      const one = yield* boot(tool, location, yield* Deferred.make<void>())
-      yield* Effect.addFinalizer(() => Scope.close(one.scope, Exit.void))
-      const sessions = Context.get(one.app, Session.Service)
-      const session = yield* create(sessions, project)
-      yield* sessions.prompt({ sessionID: session.id, text: "run it" })
-      yield* until(() => tool.waits.length === 1)
-      // No daemon ticket: only the Code Mode handoff signal with full_codemode on keeps the call.
-      Context.get(one.app, ServerHandoff.Service).begin()
-      yield* Scope.close(one.scope, Exit.void)
-      expect(tool.cancels).toEqual([])
     }),
   )
 
@@ -837,44 +694,6 @@ describe("durable tool calls across a graceful restart", () => {
       }),
     )
 
-    it.live("does not take over a call a full_codemode server saved", () =>
-      Effect.gen(function* () {
-        const { llm, project, server } = yield* world
-        const tool = fake()
-        let turns = 0
-        yield* llm.serve((request) =>
-          request.tools.some((item) => item.name === "fake_durable") && turns++ === 0
-            ? TestLLM.toolCall("call-durable", "fake_durable", {})
-            : TestLLM.text("Done", "done"),
-        )
-        const location = { directory: AbsolutePath.make(project) }
-        const located = (app: Context.Context<LocationServiceMap.Service>) =>
-          Context.get(app, LocationServiceMap.Service).get(location)
-        const first = yield* Scope.make()
-        const one = yield* server(first)
-        const sessions = Context.get(one, Session.Service)
-        const session = yield* create(sessions, project)
-        yield* Plugin.Service.use((plugins) => plugins.awaitActivation).pipe(Effect.provide(located(one)))
-        yield* tool.register(located(one), first, yield* Deferred.make<void>())
-        yield* sessions.prompt({ sessionID: session.id, text: "run it" })
-        yield* until(() => tool.waits.length === 1)
-        expect(yield* toolParts(sessions, session.id)).toMatchObject([
-          { id: "call-durable", state: { status: "running", data: { token: "work-1" } } },
-        ])
-        expect(yield* Context.get(one, PersistentPty.Service).handoff()).not.toBeNull()
-        yield* Scope.close(first, Exit.void)
-
-        const second = yield* Scope.make()
-        yield* Effect.addFinalizer(() => Scope.close(second, Exit.void))
-        const two = yield* server(second, false)
-        yield* Plugin.Service.use((plugins) => plugins.awaitActivation).pipe(Effect.provide(located(two)))
-        yield* tool.register(located(two), second, yield* Deferred.make<void>())
-        yield* Context.get(two, SessionRestart.Service).resumeSuspendedSessions
-        yield* Context.get(two, Session.Service).wait(session.id)
-        expect(tool.waits).toHaveLength(1)
-      }),
-    )
-
     it.live("aborts an execute program a handoff interrupts", () =>
       Effect.gen(function* () {
         const { llm, project, server } = yield* makeWorld(false)
@@ -985,36 +804,6 @@ describe("durable tool calls across a graceful restart", () => {
   )
 
   // Only an interrupt leaves a saved call for the next server: work whose wait failed, or that the user stopped, is
-  // cancelled even while the server hands off.
-  for (const ending of ["its wait fails", "the user stops it"] as const)
-    it.live(`cancels a saved durable call when ${ending} during a handoff`, () =>
-      Effect.gen(function* () {
-        const { llm, project, boot } = yield* world
-        const tool = fake(ending === "its wait fails")
-        let turns = 0
-        yield* llm.serve((request) =>
-          request.tools.some((item) => item.name === "fake_durable") && turns++ === 0
-            ? TestLLM.toolCall("call-durable", "fake_durable", {})
-            : TestLLM.text("Done", "done"),
-        )
-        const gate = yield* Deferred.make<void>()
-        const one = yield* boot(tool, { directory: AbsolutePath.make(project) }, gate)
-        yield* Effect.addFinalizer(() => Scope.close(one.scope, Exit.void))
-        const sessions = Context.get(one.app, Session.Service)
-        const session = yield* create(sessions, project)
-        yield* sessions.prompt({ sessionID: session.id, text: "run it" })
-        yield* until(() => tool.waits.length === 1)
-        expect(yield* toolParts(sessions, session.id)).toMatchObject([
-          { id: "call-durable", state: { status: "running", data: { token: "work-1" } } },
-        ])
-
-        expect(yield* Context.get(one.app, PersistentPty.Service).handoff()).not.toBeNull()
-        if (ending === "its wait fails") yield* Deferred.succeed(gate, undefined)
-        else yield* sessions.interrupt(session.id)
-        yield* until(() => tool.cancels.length > 0)
-        expect(tool.cancels).toEqual([{ token: "work-1" }])
-      }),
-    )
 })
 
 // A Code Mode durable tool whose wait reconnects to the same work in a fresh process. A server where full_codemode is
@@ -1194,6 +983,52 @@ describe("Code Mode scripts across a graceful restart", () => {
       if (registerTool) yield* tool.register(located, second)
       return { app, sessions, services: located }
     })
+
+  // A dead worker's saved execute run is discarded through the execute cancel, so the work it had running stops even
+  // though no process will wait on it again.
+  it.live("discards a suspended worker's saved execute run and stops its inner work", () =>
+    Effect.gen(function* () {
+      const built = yield* world
+      const gate = yield* Deferred.make<void>()
+      const { tool, session, calls, store } = yield* bootScript(built, gate, undefined, undefined, true)
+      const runID = calls[0]!.runID
+      const { app } = yield* bootNext(built, session, tool)
+      yield* Context.get(app, SessionRestart.Service).resumeSuspendedSessions
+
+      yield* waitFor(() => Effect.sync(() => tool.cancels.length === 1))
+      expect(tool.cancels).toEqual([{ token: "work-1" }])
+      // The run was discarded, not resumed: its wait never started again and its snapshot is gone.
+      expect(tool.waits).toHaveLength(1)
+      expect(tool.starts).toEqual(["work-1"])
+      expect(Option.isNone(yield* store.read(runID))).toBe(true)
+    }),
+  )
+
+  // A worker whose turn settled before its marker closed leaves only its script job. That job names the saved run,
+  // which is discarded through the execute cancel like a suspended worker's.
+  it.live("discards a pending worker job's saved execute run and stops its inner work", () =>
+    Effect.gen(function* () {
+      const built = yield* world
+      const gate = yield* Deferred.make<void>()
+      const { tool, session, calls, store } = yield* bootScript(built, gate, undefined, undefined, true)
+      const runID = calls[0]!.runID
+      yield* built.db
+        .update(SessionTable)
+        .set({ time_suspended: null })
+        .where(eq(SessionTable.id, session.id))
+        .run()
+        .pipe(Effect.orDie)
+      yield* insertRecoveryRow(built.db, session.id, runID)
+      const { app } = yield* bootNext(built, session, tool)
+      yield* Context.get(app, SessionRestart.Service).resumeSuspendedSessions
+
+      yield* waitFor(() => Effect.sync(() => tool.cancels.length === 1))
+      expect(tool.cancels).toEqual([{ token: "work-1" }])
+      expect(tool.waits).toHaveLength(1)
+      expect(tool.starts).toEqual(["work-1"])
+      expect(Option.isNone(yield* store.read(runID))).toBe(true)
+    }),
+  )
 
   // The handoff ends the foreground job before its row is written, leaving only the running call and its snapshot.
   it.live("resumes a running execute call as its job and delivers its result once", () =>
@@ -1697,17 +1532,15 @@ describe("Code Mode scripts across a graceful restart", () => {
     30_000,
   )
 
-  // A kept agent() child is not dead: the durable call it had in flight is taken over as an ordinary suspended
+  // A kept agent() child is not dead: the shell call it had in flight is taken over as an ordinary suspended
   // session's work before the resumed parent's wait reconnects to the child.
   it.live(
-    "resumes a kept agent() child with its durable call still in flight",
+    "resumes a kept agent() child with its shell call still in flight",
     () =>
       Effect.gen(function* () {
         const built = yield* world
-        const tool = fake()
-        const firstGate = yield* Deferred.make<void>()
-        const secondGate = yield* Deferred.make<void>()
         const childRelease = yield* Deferred.make<void>()
+        const childResumed = yield* Deferred.make<void>()
         let parentTurns = 0
         let childTurns = 0
         const isChild = (request: LLMRequest) =>
@@ -1715,8 +1548,9 @@ describe("Code Mode scripts across a graceful restart", () => {
         yield* built.llm.serve((request) => {
           if (isChild(request)) {
             childTurns += 1
-            if (childTurns === 1) return TestLLM.toolCall("call-child-durable", "fake_durable", {})
-            return Stream.fromEffect(Deferred.await(childRelease)).pipe(
+            if (childTurns === 1) return TestLLM.toolCall("call-child-shell", "shell", { command: "sleep 60" })
+            return Stream.fromEffect(Deferred.succeed(childResumed, undefined)).pipe(
+              Stream.flatMap(() => Stream.fromEffect(Deferred.await(childRelease))),
               Stream.flatMap(() => Stream.fromIterable(TestLLM.text("child-done", "child-done"))),
             )
           }
@@ -1736,7 +1570,6 @@ describe("Code Mode scripts across a graceful restart", () => {
         const session = yield* create(sessions, built.project)
         const located = Context.get(one, LocationServiceMap.Service).get(session.location)
         yield* Plugin.Service.use((plugins) => plugins.awaitActivation).pipe(Effect.provide(located))
-        yield* tool.register(located, first, firstGate)
         const suspend = (runID: string) =>
           Effect.gen(function* () {
             for (let attempt = 0; attempt < 1_000; attempt++) {
@@ -1750,7 +1583,17 @@ describe("Code Mode scripts across a graceful restart", () => {
             return false
           })
         yield* sessions.prompt({ sessionID: session.id, text: "run it" })
-        yield* until(() => tool.waits.length === 1)
+        // The child's shell command is running in the daemon when the handoff starts.
+        yield* waitFor(() =>
+          Effect.sync(() =>
+            built.daemon.processes.some(
+              (item) =>
+                item.mode === "pipe" &&
+                item.lifecycle.status === "running" &&
+                item.pipe?.metadata.command === "sleep 60",
+            ),
+          ),
+        )
         const parentRun = (yield* toolParts(sessions, session.id)).flatMap((part) => {
           if (part.name !== "execute" || part.state.status !== "running") return []
           const data = part.state.data as { runID?: string } | undefined
@@ -1760,7 +1603,6 @@ describe("Code Mode scripts across a graceful restart", () => {
         expect(yield* Context.get(one, PersistentPty.Service).handoff()).not.toBeNull()
         expect(yield* suspend(parentRun)).toBe(true)
         yield* Scope.close(first, Exit.void)
-        expect(tool.cancels).toEqual([])
 
         const second = yield* Scope.make()
         yield* Effect.addFinalizer(() => Scope.close(second, Exit.void))
@@ -1768,39 +1610,46 @@ describe("Code Mode scripts across a graceful restart", () => {
         const resumed = Context.get(two, Session.Service)
         const next = Context.get(two, LocationServiceMap.Service).get(session.location)
         yield* Plugin.Service.use((plugins) => plugins.awaitActivation).pipe(Effect.provide(next))
-        yield* tool.register(next, second, secondGate)
         yield* Context.get(two, SessionRestart.Service).resumeSuspendedSessions
 
-        // The child's saved call reconnects without starting its work again or cancelling it.
-        yield* until(() => tool.waits.length === 2)
-        expect(tool.starts).toEqual(["work-1"])
-        expect(tool.waits[1]).toEqual({ token: "work-1" })
-        yield* Deferred.succeed(secondGate, undefined)
         const [child] = (yield* resumed.list({ parentID: session.id })).data
-        const durableNotices = (sessionID: Session.ID) =>
-          resumed.context(sessionID).pipe(
-            Effect.orDie,
-            Effect.map((messages) =>
-              messages.filter((message) => message.type === "synthetic" && message.metadata?.source === "durable"),
-            ),
-          )
-        yield* waitFor(() => durableNotices(child!.id).pipe(Effect.map((notices) => notices.length > 0)))
-        expect(yield* durableNotices(child!.id)).toMatchObject([
-          { text: expect.stringContaining("waited on work-1"), metadata: { tool: "fake_durable", state: "completed" } },
-        ])
+        // The child's running shell call settles as moved to the background before the parent's wait reconnects.
+        expect((yield* toolParts(resumed, child!.id)).find((part) => part.id === "call-child-shell")).toMatchObject({
+          id: "call-child-shell",
+          state: {
+            status: "completed",
+            content: [
+              { type: "text", text: expect.stringContaining("Command moved to the background") },
+              { type: "text", text: expect.any(String) },
+            ],
+            metadata: { status: "running" },
+          },
+        })
+        // The claim is still the child's: only the resumed wait may finish it and close the child.
+        const claim = yield* built.db
+          .select({ suspended: SessionTable.time_suspended })
+          .from(SessionTable)
+          .where(eq(SessionTable.id, child!.id))
+          .get()
+          .pipe(Effect.orDie)
+        expect(claim?.suspended).not.toBeNull()
+        expect(CodeModeAgents.isClosedWorker(child!.id, child!.metadata)).toBe(false)
+
+        // The resumed script's wait has reconnected to the child, which is running its next turn.
+        yield* Deferred.await(childResumed)
         yield* Deferred.succeed(childRelease, undefined)
-        yield* waitFor(() => codeModeNotices(resumed, session.id).pipe(Effect.map((notices) => notices.length > 0)))
+        yield* waitFor(() => Effect.map(codeModeNotices(resumed, session.id), (notices) => notices.length > 0))
         yield* waitNoJobRow(built.db, parentRun)
         expect(yield* codeModeNotices(resumed, session.id)).toMatchObject([
           { text: expect.stringContaining("child-done"), metadata: { jobID: parentRun, state: "completed" } },
         ])
-        expect(tool.cancels).toEqual([])
+        const [finished] = (yield* resumed.list({ parentID: session.id })).data
+        expect(CodeModeAgents.isClosedWorker(finished!.id, finished!.metadata)).toBe(true)
         yield* Effect.sleep(100)
         expect(yield* codeModeNotices(resumed, session.id)).toHaveLength(1)
       }),
     30_000,
   )
-
   // Two execute calls in one session, each with an agent() child. Only one run has a snapshot to resume, so only that
   // run's child may be kept; the other child belongs to a run this boot reports interrupted and must close.
   it.live(
