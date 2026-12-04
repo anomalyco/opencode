@@ -26,7 +26,7 @@ describe("Google Interactions Video recorded", () => {
           prompt: "A single red balloon drifting slowly upward against a clear blue sky. No dialogue.",
           aspect: "16:9",
           resolution: "360p",
-          duration: "3 seconds",
+          duration: 3,
         })
         const observed: Array<VideoStatus> = []
         yield* ai.video.status(model, job.id).pipe(

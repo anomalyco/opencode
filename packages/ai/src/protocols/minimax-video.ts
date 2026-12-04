@@ -4,7 +4,7 @@ import { Api } from "../api.js"
 import { Media } from "../media.js"
 import { MediaProtocol } from "../route/media-protocol.js"
 import { AIError, QuotaExceededError, mergeJsonRecords, type OpenString } from "../schema/index.js"
-import { VideoModel, VideoResponse, seconds, type VideoRequest } from "../video.js"
+import { VideoModel, VideoResponse, type VideoRequest } from "../video.js"
 import { ProviderShared, optionalNull } from "./shared.js"
 
 const route = MediaProtocol.identity({ id: "minimax-video", name: "MiniMax Video", provider: "minimax" })
@@ -140,7 +140,7 @@ const fromRequest = Effect.fn("MiniMaxVideo.fromRequest")(function* (request: Re
         model: request.model.id,
         content,
         resolution: resolution(request),
-        duration: request.duration === undefined ? undefined : seconds(request.duration),
+        duration: request.duration,
         ratio,
       },
       request.providerOptions,
@@ -155,18 +155,17 @@ const fromRequest = Effect.fn("MiniMaxVideo.fromRequest")(function* (request: Re
 
 const decodeStart = route.decodeStarted(StartResponse, (value) => ({
   token: value.task_id,
-  snapshot: { id: value.task_id, status: "running" },
+  status: { status: "running" },
 }))
 
 const decodeTask = route.decodeJson(TaskResponse)
 
 const decodeStatus = Effect.fn("MiniMaxVideo.decodeStatus")(function* (
   response: HttpClientResponse.HttpClientResponse,
-  context: MediaProtocol.PollContext<Token>,
 ) {
   const output = yield* decodeTask(response)
   const task = output.value.task ?? output.value
-  return { id: context.token, ...MediaProtocol.status(STATUS, task.status ?? "") }
+  return MediaProtocol.status(STATUS, task.status ?? "")
 })
 
 const decodeResult = Effect.fn("MiniMaxVideo.decodeResult")(function* (

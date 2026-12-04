@@ -26,7 +26,7 @@ describe("xAI Video recorded", () => {
           prompt: "A single red balloon drifting slowly upward against a clear blue sky.",
           aspect: "16:9",
           resolution: "480p",
-          duration: "2 seconds",
+          duration: 2,
         })
         const observed: Array<VideoStatus> = []
         yield* ai.video.status(model, job.id).pipe(

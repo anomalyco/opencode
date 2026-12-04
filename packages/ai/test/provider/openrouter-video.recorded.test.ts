@@ -26,7 +26,7 @@ describe("OpenRouter Video recorded", () => {
           prompt: "A single red balloon drifting slowly upward against a clear blue sky.",
           aspect: "16:9",
           resolution: "480p",
-          duration: "1 second",
+          duration: 1,
         })
         const observed: Array<VideoStatus> = []
         yield* ai.video.status(model, job.id).pipe(

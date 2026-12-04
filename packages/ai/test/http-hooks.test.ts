@@ -58,6 +58,8 @@ const providerCalls: Record<string, Call> = {
       { model: openai.model("text-embedding-3-small", { api: "openai-embeddings" }), values: ["hello"] },
       { middleware },
     ),
+  "video.generate": (ai, middleware) => ai.video.generate({ model: video, prompt: "A balloon" }, { middleware }),
+  "video.stream": (ai, middleware) => ai.video.stream({ model: video, prompt: "A balloon" }, { middleware }),
   "video.start": (ai, middleware) => ai.video.start({ model: video, prompt: "A balloon" }, { middleware }),
   "video.status": (ai, middleware) => ai.video.status(video, "job", { middleware }),
   "video.result": (ai, middleware) => ai.video.result(video, "job", { middleware }),
@@ -78,8 +80,12 @@ const providerCalls: Record<string, Call> = {
     ai.experimental.transcription.stream({ model: transcription, audio }, { middleware }),
   "experimental.transcription.start": (ai, middleware) =>
     ai.experimental.transcription.start({ model: transcription, audio }, { middleware }),
-  "experimental.transcription.resume": (ai, middleware) =>
-    ai.experimental.transcription.resume(transcription, { transcriptID: "tr_1" }, { middleware }),
+  "experimental.transcription.status": (ai, middleware) =>
+    ai.experimental.transcription.status(transcription, "tr_1", { middleware }),
+  "experimental.transcription.result": (ai, middleware) =>
+    ai.experimental.transcription.result(transcription, "tr_1", { middleware }),
+  "experimental.transcription.cancel": (ai, middleware) =>
+    ai.experimental.transcription.cancel(transcription, "tr_1", { middleware }),
 }
 
 // No provider request of their own: request builders, local folds and asset helpers. Downloads use the asset's own
@@ -143,7 +149,7 @@ describe("fetch middleware", () => {
       )
       await ai.dispose()
       expect(unhooked).toEqual([])
-      // A route that can't do the operation (no queued image route ships, xAI can't cancel) fails before any request.
+      // A route that can't do the operation (no queued image route ships, xAI and AssemblyAI can't cancel) fails before any request.
       if (error instanceof AIError && error.reason._tag === "UnsupportedOperation") return
       expect(hooked.length).toBeGreaterThan(0)
     })

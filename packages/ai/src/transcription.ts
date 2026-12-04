@@ -1,5 +1,5 @@
 import { Effect, Schema, Stream } from "effect"
-import { Generation, ProgressEvent, type AwaitOptions } from "./generation.js"
+import { ProgressEvent, type AwaitOptions, type Job, type Status } from "./generation.js"
 import { Media } from "./media.js"
 import { MediaModel, composeRoute, tryRequest } from "./media-model.js"
 import { MediaRoute } from "./route/media.js"
@@ -101,8 +101,13 @@ export type TranscriptionRequestInput<Model extends TranscriptionModel = Transcr
 }
 
 // ---------------------------------------------------------------------------
-// Response and events
+// Job, status, response and events
 // ---------------------------------------------------------------------------
+
+/** A submitted transcription on a queued route. Store `id` with the model to read the job later, from any process. */
+export type TranscriptionJob = Job
+
+export type TranscriptionStatus = Status
 
 /** Speaker labels are provider-native (`A`, `0`, `spk:0`, `speaker_0`, or a known speaker name). */
 export const TranscriptionSegment = Schema.Struct({
@@ -210,24 +215,37 @@ export function stream(input: TranscriptionRequestInput, options?: AwaitOptions)
   )
 }
 
-/** Inline and streaming routes fail with `UnsupportedOperation`. */
+/** Submit a transcription and return at once; nothing polls. Inline and stream routes fail with `UnsupportedOperation`. */
 export function start<const Model extends TranscriptionModel>(
   input: TranscriptionRequestInput<Model>,
-): Effect.Effect<Generation<TranscriptionResponse>, AIError, AI.Service>
+): Effect.Effect<TranscriptionJob, AIError, AI.Service>
 export function start(input: TranscriptionRequestInput) {
   return requestEffect(input).pipe(Effect.flatMap((request) => AI.Service.use((ai) => ai.transcription.start(request))))
 }
 
-export const resume = (
+/** One status read for a job ID. */
+export const status = (
   model: TranscriptionModel,
-  token: unknown,
-): Effect.Effect<Generation<TranscriptionResponse>, AIError, AI.Service> =>
-  AI.Service.use((ai) => ai.transcription.resume(model, token))
+  id: string,
+): Effect.Effect<TranscriptionStatus, AIError, AI.Service> => AI.Service.use((ai) => ai.transcription.status(model, id))
+
+/** The finished transcript; fails while the job is still running, or with the provider's reason when it failed. */
+export const result = (
+  model: TranscriptionModel,
+  id: string,
+): Effect.Effect<TranscriptionResponse, AIError, AI.Service> =>
+  AI.Service.use((ai) => ai.transcription.result(model, id))
+
+/** Ask the provider to stop the job; fails with `UnsupportedOperation` when the provider has no cancel call. */
+export const cancel = (model: TranscriptionModel, id: string): Effect.Effect<void, AIError, AI.Service> =>
+  AI.Service.use((ai) => ai.transcription.cancel(model, id))
 
 export const Transcription = {
   request,
   generate,
   stream,
   start,
-  resume,
+  status,
+  result,
+  cancel,
 } as const

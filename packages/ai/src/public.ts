@@ -119,7 +119,7 @@ export type {
   ImageResolution,
   ImageStatus,
 } from "./image.js"
-export { VideoAspectRatio, VideoDuration, VideoModel, VideoModelSchema, VideoResponse } from "./video.js"
+export { VideoAspectRatio, VideoEvent, VideoModel, VideoModelSchema, VideoResponse } from "./video.js"
 export type {
   VideoJob,
   VideoModelOptions,
@@ -174,12 +174,7 @@ export type {
   EmbeddingValueInput,
 } from "./embedding.js"
 export { Media } from "./media.js"
-export type {
-  Event as GenerationEvent,
-  Reason as GenerationReason,
-  Snapshot as GenerationSnapshot,
-  Status as GenerationStatus,
-} from "./generation.js"
+export type { Reason as GenerationReason, Status as GenerationStatus } from "./generation.js"
 export type {
   ExecutableTool,
   Tool,

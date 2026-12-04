@@ -4,7 +4,7 @@ import { Api } from "../api.js"
 import { Media } from "../media.js"
 import { MediaProtocol } from "../route/media-protocol.js"
 import { mergeJsonRecords } from "../schema/index.js"
-import { VideoModel, VideoResponse, seconds, type VideoRequest } from "../video.js"
+import { VideoModel, VideoResponse, type VideoRequest } from "../video.js"
 import { ProviderShared, optionalNull } from "./shared.js"
 
 const route = MediaProtocol.identity({ id: "xai-video", name: "xAI Video", provider: "xai" })
@@ -115,7 +115,7 @@ const fromRequest = Effect.fn("XAIVideo.fromRequest")(function* (request: Reques
         last_frame: lastFrame,
         reference_images: images.length === 0 ? undefined : images,
         reference_audios: audios.length === 0 ? undefined : audios,
-        duration: request.duration === undefined ? undefined : seconds(request.duration),
+        duration: request.duration,
         // xAI follows the input image's shape when a start frame is set, which is what `auto` asks for.
         aspect_ratio: request.aspect === "auto" && request.start !== undefined ? undefined : request.aspect,
         resolution: request.resolution,
@@ -133,7 +133,7 @@ const fromRequest = Effect.fn("XAIVideo.fromRequest")(function* (request: Reques
 
 const decodeStart = route.decodeStarted(StartResponse, (value) => ({
   token: value.request_id,
-  snapshot: { id: value.request_id, status: "running" },
+  status: { status: "running" },
 }))
 
 // `progress` is undocumented but observed live as a 0..100 percentage (recorded cassette: 1 → 10 → 37 → 100).
@@ -142,16 +142,11 @@ const fraction = (progress: number | null | undefined) =>
 
 const decodeVideoStatus = route.decodeJson(VideoStatus)
 
-const decodeStatus = Effect.fn("XAIVideo.decodeStatus")(function* (
-  response: HttpClientResponse.HttpClientResponse,
-  context: MediaProtocol.PollContext<Token>,
-) {
+const decodeStatus = Effect.fn("XAIVideo.decodeStatus")(function* (response: HttpClientResponse.HttpClientResponse) {
   const output = yield* decodeVideoStatus(response)
-  return {
-    id: context.token,
-    ...MediaProtocol.status(STATUS, output.value.status),
-    progress: fraction(output.value.progress),
-  }
+  const status = MediaProtocol.status(STATUS, output.value.status)
+  if (status.status !== "running") return status
+  return { status: "running" as const, progress: fraction(output.value.progress) }
 })
 
 const decodeResult = Effect.fn("XAIVideo.decodeResult")(function* (

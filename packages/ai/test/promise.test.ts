@@ -268,26 +268,30 @@ describe("AI promise client", () => {
     await ai.dispose()
   })
 
-  test("exposes a generation's snapshot and terminal state", async () => {
+  test("reads a started transcription's status and result by job ID", async () => {
     const ai = AI.make({ fetch: executor([]) })
-    const generation = await ai.experimental.transcription.start({ model: assemblyai, audio })
-    expect(generation.snapshot).toEqual({ id: "tr_1", status: "running" })
-    expect(generation.terminal).toBe(false)
-    const refreshed = await generation.refresh()
-    expect(refreshed.terminal).toBe(false)
-    expect((await refreshed.refresh()).terminal).toBe(true)
+    const job = await ai.experimental.transcription.start({ model: assemblyai, audio })
+    expect(job).toEqual({ id: "tr_1" })
+    expect(await ai.experimental.transcription.status(assemblyai, job.id)).toEqual({ status: "running" })
+    expect(await ai.experimental.transcription.status(assemblyai, job.id)).toEqual({ status: "completed" })
+    expect((await ai.experimental.transcription.result(assemblyai, job.id)).text).toBe("Hello there.")
+    expect(
+      await ai.experimental.transcription.cancel(assemblyai, job.id).catch((error: unknown) => error),
+    ).toMatchObject({
+      reason: { _tag: "UnsupportedOperation", operation: "transcription.cancel" },
+    })
     await ai.dispose()
   })
 
-  test("observes a started generation's events and fetches its result", async () => {
+  test("streams a queued transcription's progress, then its transcript", async () => {
     const ai = AI.make({ fetch: executor([]) })
-    const generation = await ai.experimental.transcription.start({ model: assemblyai, audio })
-
     const events: Array<string> = []
-    for await (const event of generation.events({ poll: { interval: 10 } })) events.push(event.type)
-    expect(events).toEqual(["generation-progress", "generation-finished"])
-    expect(generation.status).toBe("running")
-    expect((await generation.result()).text).toBe("Hello there.")
+    for await (const event of ai.experimental.transcription.stream(
+      { model: assemblyai, audio },
+      { poll: { interval: 10 } },
+    ))
+      events.push(event.type)
+    expect(events).toEqual(["generation-progress", "finish"])
     await ai.dispose()
   })
 
@@ -341,9 +345,10 @@ describe("AI promise client", () => {
     const model = AssemblyAI.assemblyai({ apiKey: "test", baseURL: "https://assemblyai.test" }).model("universal-2", {
       api: "assemblyai-transcription",
     })
-    const generation = await ai.experimental.transcription.start({ model, audio })
-    expect(generation.token).toEqual({ transcriptID: "tr_1" })
-    expect((await generation.await({ poll: { interval: 10 } })).text).toBe("Hello there.")
+    expect(await ai.experimental.transcription.start({ model, audio })).toEqual({ id: "tr_1" })
+    expect((await ai.experimental.transcription.generate({ model, audio }, { poll: { interval: 10 } })).text).toBe(
+      "Hello there.",
+    )
     await ai.dispose()
   })
 
@@ -441,11 +446,13 @@ describe("AI promise client", () => {
     expect(midStreamFailure).toBe(midStream.signal.reason)
     expect(midStreamFailure).toMatchObject({ name: "AbortError" })
 
-    const generation = await ai.experimental.transcription.start({ model: assemblyai, audio })
     const polling = new AbortController()
     const events: Array<string> = []
     const eventsFailure = await Array.fromAsync(
-      generation.events({ poll: { interval: 60_000 }, signal: polling.signal }),
+      ai.experimental.transcription.stream(
+        { model: assemblyai, audio },
+        { poll: { interval: 60_000 }, signal: polling.signal },
+      ),
       (event) => {
         events.push(event.type)
         polling.abort(reason)

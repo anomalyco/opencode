@@ -11,10 +11,12 @@ export {
   TranscriptionWord,
 } from "./transcription.js"
 export type {
+  TranscriptionJob,
   TranscriptionModelOptions,
   TranscriptionOptions,
   TranscriptionRequest,
   TranscriptionRequestInput,
+  TranscriptionStatus,
 } from "./transcription.js"
 export { Transcription } from "./transcription.js"
 export { Extraction, ExtractionModel, ExtractionResponse } from "./experimental/extraction.js"

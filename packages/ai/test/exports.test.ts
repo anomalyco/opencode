@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test"
 import { Effect, Layer } from "effect"
-import { ai, AI, AIError, Generation, LanguageModel, StreamEvent, Media, RawEvent } from "@opencode/ai/effect"
+import { ai, AI, AIError, LanguageModel, StreamEvent, Media, RawEvent } from "@opencode/ai/effect"
 import { Speech } from "@opencode/ai/experimental"
 import { Api, RequestExecutor, WebSocketTransport } from "@opencode/ai/internal"
 import {
@@ -59,6 +59,8 @@ describe("public exports", () => {
     expect(LanguageModel.make).toBeFunction()
     expect(Media.bytes).toBeFunction()
     expect(ai.image.generate).toBeFunction()
+    expect(ai.video.generate).toBeFunction()
+    expect(ai.video.stream).toBeFunction()
     expect(ai.video.start).toBeFunction()
     expect(ai.video.status).toBeFunction()
     expect(ai.video.result).toBeFunction()
@@ -67,7 +69,6 @@ describe("public exports", () => {
     expect(promise.ai.video.start).toBeFunction()
     expect(Speech.generate).toBeFunction()
     expect(Speech.stream).toBeFunction()
-    expect(Generation).toBeFunction()
     expect(TestLLM.testLayer).toBeFunction()
     expect(TestLLM.Test.of).toBeFunction()
     expect(ai.decision.generate).toBeFunction()

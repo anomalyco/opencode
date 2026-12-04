@@ -48,7 +48,7 @@ describe("ai.video.start / Seedance", () => {
           prompt: "The kitten yawns at the camera",
           start: Media.image(Media.fromDataUrl("data:image/png;base64,AQID")),
           end: "https://example.test/last.png",
-          duration: "5 seconds",
+          duration: 5,
           aspect: "16:9",
           resolution: "720p",
           sound: false,

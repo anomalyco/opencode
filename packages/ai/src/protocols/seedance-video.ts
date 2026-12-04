@@ -4,7 +4,7 @@ import { Api } from "../api.js"
 import { Media } from "../media.js"
 import { MediaProtocol } from "../route/media-protocol.js"
 import { mergeJsonRecords, ProviderID } from "../schema/index.js"
-import { VideoModel, VideoResponse, seconds, type VideoRequest } from "../video.js"
+import { VideoModel, VideoResponse, type VideoRequest } from "../video.js"
 import { ProviderShared, optionalNull } from "./shared.js"
 
 // One Ark API (`/contents/generations/tasks`) served by Volcengine Ark in China and BytePlus ModelArk elsewhere.
@@ -184,7 +184,7 @@ const fromRequest = Effect.fn("SeedanceVideo.fromRequest")(function* (request: R
       {
         model: request.model.id,
         content,
-        duration: request.duration === undefined ? undefined : seconds(request.duration),
+        duration: request.duration,
         ratio: request.aspect === "auto" ? "adaptive" : request.aspect,
         resolution: request.resolution,
         generate_audio: request.sound,
@@ -197,17 +197,16 @@ const fromRequest = Effect.fn("SeedanceVideo.fromRequest")(function* (request: R
 
 const decodeStart = route.decodeStarted(StartResponse, (value) => ({
   token: value.id,
-  snapshot: { id: value.id, status: "running" },
+  status: { status: "running" },
 }))
 
 const decodeTask = route.decodeJson(Task)
 
 const decodeStatus = Effect.fn("SeedanceVideo.decodeStatus")(function* (
   response: HttpClientResponse.HttpClientResponse,
-  context: MediaProtocol.PollContext<Token>,
 ) {
   const output = yield* decodeTask(response)
-  return { id: context.token, ...MediaProtocol.status(STATUS, output.value.status) }
+  return MediaProtocol.status(STATUS, output.value.status)
 })
 
 const decodeResult = Effect.fn("SeedanceVideo.decodeResult")(function* (

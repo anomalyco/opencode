@@ -3,7 +3,6 @@ import { layerWith, type Services } from "./ai.js"
 import { Decision, type DecisionModel, type DecisionQuestions, type DecisionRequestInput } from "./decision.js"
 import { Embedding, type EmbeddingModel, type EmbeddingRequestInput } from "./embedding.js"
 import { type FetchMiddleware, fromFetch } from "./fetch-middleware.js"
-import type { Event, Generation, Snapshot } from "./generation.js"
 import { Image, type ImageModel, type ImageRequest, type ImageRequestInput } from "./image.js"
 import { Media } from "./promise-media.js"
 import {
@@ -73,7 +72,7 @@ export interface RunOptions {
   readonly signal?: AbortSignal
   /**
    * Runs on every provider request the call makes, like `RequestExecutor.withMiddleware`: submits, polls, results and
-   * cancels included. A handle the call returns keeps it for its own calls.
+   * cancels included.
    */
   readonly middleware?: FetchMiddleware
 }
@@ -94,24 +93,6 @@ export interface Poll {
 
 export interface GenerationAwaitOptions {
   readonly poll?: Poll
-}
-
-/**
- * Promise view of a `Generation`. Its fields are a snapshot taken when the handle was created; `refresh()` resolves to a
- * new handle rather than updating this one.
- */
-export type GenerationHandle<Response> = Snapshot & {
-  readonly snapshot: Snapshot
-  readonly terminal: boolean
-  /** Serializable JSON; pass it back to `resume` from another process. */
-  readonly token: unknown
-  readonly await: (options?: GenerationAwaitOptions & RunOptions) => Promise<Response>
-  /** Status observations until the first terminal one, polling like `await`; abort throws `signal.reason`. */
-  readonly events: (options?: GenerationAwaitOptions & RunOptions) => AsyncIterable<Event>
-  /** The result without polling; fails when the generation has not completed. */
-  readonly result: (options?: RunOptions) => Promise<Response>
-  readonly refresh: (options?: RunOptions) => Promise<GenerationHandle<Response>>
-  readonly cancel: (options?: RunOptions) => Promise<void>
 }
 
 // Fails with `signal.reason` so aborted calls reject and aborted streams throw like `fetch`: an `AbortError` by default.
@@ -232,21 +213,6 @@ const make = (options: ClientOptions = {}) => {
       : run(Text.compact(request as CompactionRequest, { ...options, http: undefined }), options)
   }
 
-  const handle =
-    (middleware: FetchMiddleware | undefined) =>
-    <Response>(generation: Generation<Response>): GenerationHandle<Response> => ({
-      ...generation.snapshot,
-      snapshot: generation.snapshot,
-      terminal: generation.terminal,
-      token: generation.token,
-      await: (options) => run(generation.await(options), { middleware, ...options }),
-      events: (options) => iterate(generation.events(options), { middleware, ...options }),
-      result: (options) => run(generation.result(), { middleware, ...options }),
-      refresh: (options) =>
-        run(generation.refresh(), { middleware, ...options }).then(handle(options?.middleware ?? middleware)),
-      cancel: (options) => run(generation.cancel(), { middleware, ...options }),
-    })
-
   return {
     /** Decoded asset bytes, downloading `url` sources through the executor. */
     bytes: (asset: Media.Asset, options?: AssetRunOptions) => run(asset.bytes(), options),
@@ -348,6 +314,16 @@ const make = (options: ClientOptions = {}) => {
     },
     video: {
       request: Video.request,
+      /** Submit a generation, poll it until it finishes, and return the videos. */
+      generate: <const Model extends VideoModel>(
+        input: VideoRequestInput<Model> | VideoRequest,
+        options?: GenerationAwaitOptions & RunOptions,
+      ) => run(Video.generate(input, { poll: options?.poll }), options),
+      /** Submit a generation and stream its progress, then each video and `finish`. */
+      stream: <const Model extends VideoModel>(
+        input: VideoRequestInput<Model> | VideoRequest,
+        options?: GenerationAwaitOptions & RunOptions,
+      ) => iterate(Video.stream(input, { poll: options?.poll }), options),
       /** Submit a generation and return its `{ id }` at once; nothing polls. */
       start: <const Model extends VideoModel>(input: VideoRequestInput<Model> | VideoRequest, options?: RunOptions) =>
         run(Video.start(input), options),
@@ -380,12 +356,19 @@ const make = (options: ClientOptions = {}) => {
           input: TranscriptionRequestInput<Model> | TranscriptionRequest,
           options?: GenerationAwaitOptions & RunOptions,
         ) => iterate(Transcription.stream(input, { poll: options?.poll }), options),
+        /** Submit a transcription on a queued route and return its `{ id }` at once; nothing polls. */
         start: <const Model extends TranscriptionModel>(
           input: TranscriptionRequestInput<Model> | TranscriptionRequest,
           options?: RunOptions,
-        ) => run(Transcription.start(input), options).then(handle(options?.middleware)),
-        resume: (model: TranscriptionModel, token: unknown, options?: RunOptions) =>
-          run(Transcription.resume(model, token), options).then(handle(options?.middleware)),
+        ) => run(Transcription.start(input), options),
+        /** One status read for a job ID. */
+        status: (model: TranscriptionModel, id: string, options?: RunOptions) =>
+          run(Transcription.status(model, id), options),
+        /** The finished transcript; fails while the job is still running. */
+        result: (model: TranscriptionModel, id: string, options?: RunOptions) =>
+          run(Transcription.result(model, id), options),
+        cancel: (model: TranscriptionModel, id: string, options?: RunOptions) =>
+          run(Transcription.cancel(model, id), options),
       },
     },
     dispose: () => runtime.dispose(),
