@@ -45,6 +45,9 @@ test("validates the session tabs setting", () => {
   expect(decode({ session: { tps: false } })).toEqual({ session: { tps: false } })
   expect(decode({ session: { new_location: "inherit" } })).toEqual({ session: { new_location: "inherit" } })
   expect(() => decode({ session: { new_location: "current" } })).toThrow()
+  expect(decode({ session: { agent_model: "per-agent" } })).toEqual({ session: { agent_model: "per-agent" } })
+  expect(decode({ session: { agent_model: "shared" } })).toEqual({ session: { agent_model: "shared" } })
+  expect(() => decode({ session: { agent_model: "global" } })).toThrow()
 })
 
 test("resolves nested config and keybind defaults", () => {
@@ -71,6 +74,7 @@ test("resolves nested config and keybind defaults", () => {
     layout: "horizontal",
     indicators: "status",
   })
+  expect(config.session.agent_model).toBe("per-agent")
   expect(config.session.new_location).toBe("launch")
   expect(config.session.tps).toBe(true)
   expect(config.cursor).toEqual({ style: "block", blinking: true })
@@ -117,6 +121,15 @@ test("shows resolved tab defaults in settings", () => {
 
 test("shows the new session location default in settings", () => {
   expect(settings.find((setting) => setting.path.join(".") === "session.new_location")?.default).toBe("launch")
+})
+
+test("shows agent model in session settings", () => {
+  expect(settings.find((setting) => setting.path.join(".") === "session.agent_model")).toMatchObject({
+    category: "Session",
+    default: "per-agent",
+    values: ["per-agent", "shared"],
+    labels: ["per agent", "shared"],
+  })
 })
 
 test("shows the TPS default in session settings", () => {

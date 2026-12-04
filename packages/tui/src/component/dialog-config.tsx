@@ -162,6 +162,16 @@ export const settings: Setting[] = [
     keywords: ["approve", "accept", "permission requests"],
   },
   {
+    title: "Agent model",
+    category: "Session",
+    path: ["session", "agent_model"],
+    description: "Whether switching agents keeps a separate model or shares one",
+    default: "per-agent",
+    values: ["per-agent", "shared"],
+    labels: ["per agent", "shared"],
+    keywords: ["model", "agent", "switch", "plan", "build"],
+  },
+  {
     title: "Mode",
     category: "Tabs",
     path: ["tabs", "mode"],
