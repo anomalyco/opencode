@@ -8,7 +8,7 @@ import { ServerProcess } from "../src/process"
 
 const authorization = `Basic ${btoa("opencode:secret")}`
 const id = "12345678-1234-1234-1234-123456789abc"
-const relay = "https://opencode-notify-relay.anomalyco.workers.dev"
+const relay = "https://relay.example.com"
 
 const start = Effect.fnUntraced(function* () {
   const directory = (yield* tmpdirScoped("opencode-push-routes-")).path

@@ -6,7 +6,7 @@ Status: **Current contract.** Core builds these messages in `packages/core/src/p
 
 A phone registers with `PUT /api/experimental/push/device/:deviceID`. The server then sends each notification through the relay as an encrypted box. Inside the box is one JSON object, the message. The relay never sees it.
 
-The callback URL a phone registers can be on any relay, as long as it is an https URL. An app that runs its own relay registers that relay's URL.
+The callback URL a phone registers can be on any relay, as long as it is an https URL with no username or password. An app that runs its own relay registers that relay's URL.
 
 Every message has `v` and `type`. A message that shows a notification has this envelope:
 

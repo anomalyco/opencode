@@ -86,7 +86,7 @@ describe("PushList", () => {
   it.effect("accepts an https callback URL on any relay", () =>
     Effect.gen(function* () {
       const list = yield* PushList.Service
-      for (const url of ["https://relay.example.com/v2/notify/x", "https://other.example.com/push?device=x"]) {
+      for (const url of ["https://relay.example.com/v2/notify/x", "https://other.example.com:443?device=x"]) {
         yield* list.register(id, { ...input(phoneKey()), callbackURL: url })
       }
     }),
