@@ -90,10 +90,7 @@ const finish = (
       // A handoff that saved this script leaves it to the next server, which resumes it and reports how it ended.
       // Settling the job here would publish it as cancelled while this server is still up; a failed handoff releases
       // the job to settle cancelled.
-      if (CodeModeTool.savedRun(id)) {
-        yield* CodeModeTool.parkSaved(id)
-        return yield* Effect.failCause(exit.cause)
-      }
+      yield* CodeModeTool.parkSaved(id)
       return yield* Effect.failCause(exit.cause)
     }
     const text = Exit.isFailure(bounded)
@@ -259,7 +256,7 @@ export const make = Effect.fnUntraced(function* (
                 ),
             ).pipe(
               // A saved script's job belongs to the next server; only an unsaved one is cancelled with this step.
-              Effect.onInterrupt(() => (CodeModeTool.wasSaved(context.id) ? Effect.void : jobs.cancel(id))),
+              Effect.onInterrupt(() => (CodeModeTool.savedRun(id) ? Effect.void : jobs.cancel(id))),
             )
         if (Option.isSome(blocked) && blocked.value?.type === "finished") return yield* Deferred.await(result)
         const job = yield* jobs.background(id)

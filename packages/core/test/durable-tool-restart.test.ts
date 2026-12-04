@@ -18,7 +18,6 @@ import { Database } from "@opencode/core/database/database"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { LayerNodePlatform } from "@opencode/core/effect/app-node-platform"
 import { Watcher } from "@opencode/core/filesystem/watcher"
-import { CodeModeHandoff } from "@opencode/core/codemode/handoff"
 import { ServerHandoff } from "@opencode/core/codemode/handoff-signal"
 import { Job } from "@opencode/core/job"
 import { LocationServiceMap } from "@opencode/core/location-service-map"
@@ -371,7 +370,6 @@ describe("durable tool calls across a graceful restart", () => {
       )
       const first = yield* Scope.make()
       yield* Effect.addFinalizer(() => Scope.close(first, Exit.void))
-      yield* Effect.addFinalizer(() => CodeModeTool.unblockStarts)
       const one = yield* server(first)
       const sessions = Context.get(one, Session.Service)
       const session = yield* create(sessions, project)
@@ -409,7 +407,7 @@ describe("durable tool calls across a graceful restart", () => {
 
       Context.get(one, ServerHandoff.Service).begin()
       // begin -> block and save -> the handoff's PTY step. Neither save may stop the other call in the step.
-      expect(yield* CodeModeHandoff.prepare.pipe(Effect.provide(one))).toBe(true)
+      expect(yield* ServerHandoff.prepare.pipe(Effect.provide(one))).toBe(true)
       for (const runID of runIDs) expect(yield* snapshotExists(cache, runID)).toBe(true)
       yield* Scope.close(first, Exit.void)
       for (const runID of runIDs) expect(yield* snapshotExists(cache, runID)).toBe(true)
@@ -427,7 +425,6 @@ describe("durable tool calls across a graceful restart", () => {
       )
       const first = yield* Scope.make()
       yield* Effect.addFinalizer(() => Scope.close(first, Exit.void))
-      yield* Effect.addFinalizer(() => CodeModeTool.unblockStarts)
       const one = yield* server(first)
       const sessions = Context.get(one, Session.Service)
       const session = yield* create(sessions, project)
@@ -463,7 +460,7 @@ describe("durable tool calls across a graceful restart", () => {
 
       Context.get(one, ServerHandoff.Service).begin()
       // start -> block -> save: a call that cannot be detached leaves the run unsaved and gets no snapshot.
-      expect(yield* CodeModeHandoff.prepare.pipe(Effect.provide(one))).toBe(true)
+      expect(yield* ServerHandoff.prepare.pipe(Effect.provide(one))).toBe(true)
       expect(yield* snapshotExists(cache, runID)).toBe(false)
       yield* Scope.close(first, Exit.void)
       // Its call was not saved, so the interrupt cancels it and stops the work it was blocked on.
@@ -490,7 +487,6 @@ describe("durable tool calls across a graceful restart", () => {
       )
       const first = yield* Scope.make()
       yield* Effect.addFinalizer(() => Scope.close(first, Exit.void))
-      yield* Effect.addFinalizer(() => CodeModeTool.unblockStarts)
       const one = yield* server(first)
       const sessions = Context.get(one, Session.Service)
       const session = yield* create(sessions, project)
@@ -526,7 +522,7 @@ describe("durable tool calls across a graceful restart", () => {
       if (runID === undefined) return yield* Effect.die(new Error("no execute run ID"))
 
       Context.get(one, ServerHandoff.Service).begin()
-      expect(yield* CodeModeHandoff.prepare.pipe(Effect.provide(one))).toBe(true)
+      expect(yield* ServerHandoff.prepare.pipe(Effect.provide(one))).toBe(true)
       expect(yield* snapshotExists(cache, runID)).toBe(true)
       // The daemon ticket comes after the save pass, as in the endpoint.
       expect(yield* Context.get(one, PersistentPty.Service).handoff()).not.toBeNull()
@@ -553,7 +549,6 @@ describe("durable tool calls across a graceful restart", () => {
       )
       const first = yield* Scope.make()
       yield* Effect.addFinalizer(() => Scope.close(first, Exit.void))
-      yield* Effect.addFinalizer(() => CodeModeTool.unblockStarts)
       const one = yield* server(first)
       const sessions = Context.get(one, Session.Service)
       const session = yield* create(sessions, project)
@@ -585,7 +580,7 @@ describe("durable tool calls across a graceful restart", () => {
       const before = yield* snapshotCount(cache)
 
       Context.get(one, ServerHandoff.Service).begin()
-      expect(yield* CodeModeHandoff.prepare.pipe(Effect.provide(one))).toBe(true)
+      expect(yield* ServerHandoff.prepare.pipe(Effect.provide(one))).toBe(true)
       expect(yield* snapshotCount(cache)).toBe(before + 1)
       // The script's own call ended at the save; its job must stay running for the next server, not become a
       // cancelled notice while this one is still up.
@@ -609,7 +604,6 @@ describe("durable tool calls across a graceful restart", () => {
       )
       const first = yield* Scope.make()
       yield* Effect.addFinalizer(() => Scope.close(first, Exit.void))
-      yield* Effect.addFinalizer(() => CodeModeTool.unblockStarts)
       const one = yield* server(first)
       const sessions = Context.get(one, Session.Service)
       const session = yield* create(sessions, project)
@@ -640,12 +634,12 @@ describe("durable tool calls across a graceful restart", () => {
       const before = yield* snapshotCount(cache)
 
       Context.get(one, ServerHandoff.Service).begin()
-      expect(yield* CodeModeHandoff.prepare.pipe(Effect.provide(one))).toBe(true)
+      expect(yield* ServerHandoff.prepare.pipe(Effect.provide(one))).toBe(true)
       expect(yield* snapshotCount(cache)).toBe(before + 1)
       expect((yield* jobs.get(jobID))?.status).toBe("running")
 
-      // No next server is coming: the saved snapshot and its job are cancelled, and the signal is cleared.
-      yield* CodeModeHandoff.discard.pipe(Effect.provide(one))
+      // No next server is coming: the saved snapshot and its job are cancelled.
+      yield* ServerHandoff.discard.pipe(Effect.provide(one))
       expect(yield* snapshotCount(cache)).toBe(before)
       yield* waitFor(() => jobs.get(jobID).pipe(Effect.map((job) => job?.status === "cancelled")))
     }),
