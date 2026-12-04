@@ -29,6 +29,60 @@ pub fn is_prompt(value: &Value) -> bool {
     value.get("text").is_some_and(Value::is_string) && value.get("pasted").is_some_and(Value::is_array)
 }
 
+/// `parsePromptInfo`: [`is_prompt`], with each server file, a `file:` uri without a local `path` or an `@` mention,
+/// marked `server: ""` when it names no server, because every TUI on this machine shares these files. A `files` that
+/// TypeScript's reading throws on, such as an entry without a string `uri`, drops the entry, and a `null` one goes.
+pub fn parse_prompt(value: &Value) -> Option<Value> {
+    if !is_prompt(value) {
+        return None;
+    }
+    let mut prompt = value.clone();
+    let map = prompt.as_object_mut()?;
+    match map.get_mut("files") {
+        None => {}
+        // `null?.map` is `undefined`, which JSON leaves out.
+        Some(Value::Null) => {
+            map.shift_remove("files");
+        }
+        Some(Value::Array(files)) => {
+            for file in files {
+                if server_file(file)? {
+                    let file = file.as_object_mut()?;
+                    if file.get("server").is_none_or(Value::is_null) {
+                        file.insert("server".into(), Value::String(String::new()));
+                    }
+                }
+            }
+        }
+        Some(_) => return None,
+    }
+    Some(prompt)
+}
+
+/// `isServerFile`, or `None` where it throws: a file that is not an object, a `uri` that is not a string, or a
+/// `mention` without a string `text`.
+pub fn server_file(file: &Value) -> Option<bool> {
+    let uri = file.as_object()?.get("uri")?.as_str()?;
+    if !uri.starts_with("file:") || file.get("path").is_some_and(truthy) {
+        return Some(false);
+    }
+    match file.get("mention") {
+        None | Some(Value::Null) => Some(true),
+        Some(mention) => Some(!mention.get("text")?.as_str()?.starts_with('@')),
+    }
+}
+
+/// JavaScript truthiness.
+fn truthy(value: &Value) -> bool {
+    match value {
+        Value::Null => false,
+        Value::Bool(value) => *value,
+        Value::Number(number) => number.as_f64().is_some_and(|number| number != 0.0 && !number.is_nan()),
+        Value::String(text) => !text.is_empty(),
+        Value::Array(_) | Value::Object(_) => true,
+    }
+}
+
 fn lines(text: &str) -> impl Iterator<Item = Value> + '_ {
     text.split('\n').filter(|line| !line.is_empty()).filter_map(|line| serde_json::from_str(line).ok())
 }
@@ -94,7 +148,7 @@ fn append_text(file: &Path, text: &str) -> io::Result<()> {
 
 /// `parsePromptHistory`.
 pub fn parse_history(text: &str) -> Vec<Value> {
-    last(lines(text).filter(is_prompt).collect(), MAX_HISTORY_ENTRIES)
+    last(lines(text).filter_map(|line| parse_prompt(&line)).collect(), MAX_HISTORY_ENTRIES)
 }
 
 /// `usePromptHistory`: the prompt history and its cursor, in memory. [`save_history`] writes an
@@ -126,6 +180,13 @@ impl History {
         &self.entries
     }
 
+    /// Puts `next` in the place of the last entry equal to `entry`.
+    pub fn replace(&mut self, entry: &Value, next: Value) {
+        if let Some(found) = self.entries.iter_mut().rev().find(|known| *known == entry) {
+            *found = next;
+        }
+    }
+
     /// `append(item)` in memory: skips a repeat of the last entry and trims to the limit. Returns whether the
     /// entry is new, so the caller saves it. Each prompt keeps its own place in the entries.
     pub fn append(&mut self, entry: Value) -> bool {
@@ -145,7 +206,7 @@ pub fn save_history(state: &Path, entry: &Value) -> Result<(), lock::Error> {
     let file = history_file(state);
     let line = jsonc::stringify(entry);
     with_lock(state, &file, || {
-        let previous = last_line(&file, TAIL_CHUNK, |entry| is_prompt(&entry).then_some(entry)).ok().flatten();
+        let previous = last_line(&file, TAIL_CHUNK, |entry| parse_prompt(&entry)).ok().flatten();
         let repeat = previous.is_some_and(|previous| jsonc::stringify(&previous) == line);
         if !repeat {
             append_text(&file, &(line.clone() + "\n"))?;
@@ -226,7 +287,7 @@ fn unchanged(file: &Path, read: Option<&Vec<u8>>) -> io::Result<bool> {
 pub fn parse_stash(text: &str) -> Vec<Value> {
     let entries = lines(text)
         .filter_map(|entry| {
-            let prompt = entry.get("prompt").filter(|p| is_prompt(p))?;
+            let prompt = parse_prompt(entry.get("prompt")?)?;
             let timestamp = entry.get("timestamp").filter(|t| t.is_number())?;
             Some(json!({"prompt": prompt, "timestamp": timestamp}))
         })

@@ -1,6 +1,22 @@
 import { describe, expect, test } from "bun:test"
-import { Message, ToolMessage, ToolResultPart, Media, UserMessage, TextPart } from "@opencode/ai/effect"
-import { boundImages, unsupportedParts } from "@opencode/core/session/model-request"
+import {
+  ai,
+  type LanguageModel,
+  Message,
+  ToolMessage,
+  ToolResultPart,
+  Media,
+  UserMessage,
+  TextPart,
+} from "@opencode/ai/effect"
+import { AmazonBedrock } from "@opencode/ai/providers/amazon-bedrock"
+import { Cohere } from "@opencode/ai/providers/cohere"
+import { Mistral } from "@opencode/ai/providers/mistral"
+import { OpenAI } from "@opencode/ai/providers/openai"
+import { compileRequest } from "@opencode/ai/testing"
+import { Effect, Exit } from "effect"
+import FastCheck from "fast-check"
+import { boundImages, boundVideos, mediaBytes, unsupportedParts } from "@opencode/core/session/model-request"
 
 const capabilities = (input: string[]) => ({ tools: true, input, output: ["text"] })
 
@@ -82,7 +98,8 @@ describe("SessionModelRequest.unsupportedParts", () => {
         }),
       ),
     ]
-    const result = unsupportedParts(messages, capabilities(["text", "image"]), "xai")
+    const xai = { provider: "xai", api: { name: "xai-responses" } }
+    const result = unsupportedParts(messages, capabilities(["text", "image"]), xai)
 
     expect(result[0]?.content).toEqual([
       ...user,
@@ -101,7 +118,29 @@ describe("SessionModelRequest.unsupportedParts", () => {
         ],
       },
     })
-    expect(unsupportedParts(messages, capabilities(["text", "image"]), "openai")).toEqual(messages)
+    const openai = { provider: "openai", api: { name: "openai-responses" } }
+    expect(unsupportedParts(messages, capabilities(["text", "image"]), openai)).toEqual(messages)
+  })
+
+  test("degrades a video exactly when the model cannot take it, whatever the catalog says", async () => {
+    const model = FastCheck.constantFrom<LanguageModel>(
+      Mistral.mistral({ apiKey: "fixture" }).model("mistral-large-latest"),
+      Cohere.cohere({ apiKey: "fixture" }).model("command-a-03-2025"),
+      AmazonBedrock.amazonBedrock({ baseURL: "https://bedrock.test", apiKey: "fixture" }).model("amazon.nova-pro-v1:0"),
+      OpenAI.openai({ apiKey: "fixture" }).model("gpt-5"),
+    )
+    const mime = FastCheck.constantFrom("video/mp4", "video/quicktime", "video/webm", "VIDEO/MP4")
+    const property = async (model: LanguageModel, mime: string, catalog: boolean) => {
+      const data = "AAAAGGZ0eXBtcDQy"
+      const request = (messages: Message[]) => compileRequest(ai.request({ model, messages }))
+      const messages = [Message.user([TextPart.make("Watch this"), { type: "media", media: Media.base64(data, mime) }])]
+      const raw = await Effect.runPromiseExit(request(messages))
+      // The model takes what is left, and that holds the video whenever its catalog entry and its protocol take it.
+      const shaped = unsupportedParts(messages, capabilities(catalog ? ["video"] : []), model)
+      const sent = await Effect.runPromise(request(shaped))
+      expect(JSON.stringify(sent.body).includes(data)).toBe(catalog && Exit.isSuccess(raw))
+    }
+    await FastCheck.assert(FastCheck.asyncProperty(model, mime, FastCheck.boolean(), property), { numRuns: 100 })
   })
 
   test("returns the same messages when nothing is unsupported", () => {
@@ -192,7 +231,7 @@ describe("SessionModelRequest.boundImages", () => {
     const result = boundImages(messages)
 
     expect(result[0]).toBeInstanceOf(UserMessage)
-    expect(result[0]?.content).toEqual([{ type: "text", text: expect.stringContaining("image was removed") }])
+    expect(result[0]?.content).toEqual([{ type: "text" as const, text: expect.stringContaining("image was removed") }])
     expect(result[1]).toBe(text)
     expect(result[2]).not.toBe(messages[2])
     expect(result[2]?.content[0]).toMatchObject({ type: "text" })
@@ -239,5 +278,56 @@ describe("SessionModelRequest.boundImages", () => {
         value: [{ type: "text" }, { type: "file", name: "second.png" }],
       },
     })
+  })
+})
+
+describe("SessionModelRequest.boundVideos", () => {
+  const cap = 18 * 1024 * 1024
+  const payload = "a".repeat(cap + 1) // Slices of one string: the bounds read only their length.
+  const isVideo = (mime: string) => mime.toLowerCase().startsWith("video/")
+  const size = FastCheck.oneof(FastCheck.nat(64), FastCheck.constantFrom(cap, cap + 1))
+  const file = FastCheck.oneof(
+    FastCheck.tuple(FastCheck.constantFrom("video/mp4", "Video/WebM"), size),
+    FastCheck.constant(["image/png", 8] as const),
+  ).map(([mime, size]) => ({ type: "file" as const, mime, uri: payload.slice(0, size) }))
+  const text = FastCheck.constant(TextPart.make("hi"))
+  const media = file.map((file) => ({ type: "media" as const, media: Media.base64(file.uri, file.mime) }))
+  const history = FastCheck.array(
+    FastCheck.oneof(
+      FastCheck.array(FastCheck.oneof(media, text), { maxLength: 3 }).map(Message.user),
+      FastCheck.array(file, { maxLength: 2 }).map((value) =>
+        Message.tool({ id: "call", name: "read", result: { type: "content", value } }),
+      ),
+    ),
+    { maxLength: 6 },
+  )
+  // The request's texts and each media's type and size, in order, tool results' included.
+  const view = (messages: ReadonlyArray<Message>) =>
+    messages.flatMap((message) =>
+      message.content.flatMap((part) => {
+        if (part.type === "text") return [part.text]
+        if (part.type === "media") return [[part.media.mediaType, mediaBytes(part.media)] as const]
+        if (part.type !== "tool-result" || part.result.type !== "content") return []
+        return part.result.value.map((item) =>
+          item.type === "text" ? item.text : ([item.mime, item.uri.length] as const),
+        )
+      }),
+    )
+
+  test("keeps only the newest video, if it fits, and leaves everything else, image budget included, as it was", () => {
+    const property = (messages: ReadonlyArray<Message>) => {
+      const before = view(messages)
+      const newest = before.findLastIndex((item) => typeof item !== "string" && isVideo(item[0]))
+      const expected = before.map((item, index) =>
+        typeof item === "string" || !isVideo(item[0]) || (index === newest && item[1] <= cap)
+          ? item
+          : expect.stringContaining(index === newest ? "too large to send" : "This video was removed"),
+      )
+      const bounded = boundVideos(messages)
+      expect(view(bounded)).toEqual(expected)
+      expect(boundVideos(bounded)).toEqual(bounded)
+      expect(boundImages(messages)).toBe(messages)
+    }
+    FastCheck.assert(FastCheck.property(history, property), { numRuns: 300 })
   })
 })

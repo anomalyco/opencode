@@ -64,6 +64,7 @@ fn settings_table_matches_the_typescript_table() {
                 "labels": setting.labels,
                 "range": range,
                 "keywords": setting.keywords,
+                "richMediaDefault": setting.rich_media_default.map(|lit| lit.value()),
             })
         })
         .collect();
@@ -107,6 +108,13 @@ fn settings_dialog_shows_configured_values_as_typescript() {
     settings::show(&tui, None);
     app.type_text("speed");
     assert_dialog(&app, "E.18a/settings-config", "Scroll speed");
+
+    let app = TestApp::new(80, 30);
+    let tui =
+        support::mount_empty(&app, support::component_info(json!({ "experimental": { "rich_media": true } })), None);
+    settings::show(&tui, None);
+    app.type_text("images");
+    assert_dialog(&app, "E.18a/settings-rich-media", "Transcript images");
 }
 
 #[test]
@@ -139,6 +147,13 @@ fn experiments_dialog_matches_typescript() {
     experiments::show(&tui);
     app.press("down");
     assert_dialog(&app, "E.18a/experiments-on", "Experiments");
+
+    let app = TestApp::new(80, 24);
+    let tui =
+        support::mount_empty(&app, support::component_info(json!({ "experimental": { "all_flags": true } })), None);
+    experiments::show(&tui);
+    wait_for(&app, "Experiments");
+    assert_dialog(&app, "E.18a/experiments-flag", "Experiments");
 }
 
 fn column(line: &str, needle: &str) -> u16 {

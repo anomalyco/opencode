@@ -289,7 +289,7 @@ fn a_prompt_appended_before_the_history_loads_is_kept() {
     let app = TestApp::new(20, 5);
     let history = History::load(&app, Some(state.path().to_owned()));
     let entry = json!({ "text": "early", "pasted": [] });
-    history.append(&app, entry.clone());
+    history.append(&app, entry.clone(), String::new());
     let saved = app.wait_until(WAIT, || {
         std::fs::read_to_string(&file)
             .is_ok_and(|text| text == "{\"text\":\"old\",\"pasted\":[]}\n{\"text\":\"early\",\"pasted\":[]}\n")

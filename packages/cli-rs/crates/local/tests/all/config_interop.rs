@@ -381,6 +381,105 @@ fn jsonl_parsers_match_typescript() {
     assert_eq!(text(&Value::Array(jsonl::parse_frecency(frecency))), text(&expected[2]));
 }
 
+/// The TUI resolves every feature flag as TypeScript's `flagEnabled` does, for every combination of channel,
+/// `OPENCODE_FLAGS` entry and `experimental` setting.
+#[test]
+fn flag_resolution_matches_typescript() {
+    if !available() {
+        return;
+    }
+    let settings = [None, Some(true), Some(false)];
+    let mut cases = Vec::new();
+    for key in opencode_local::generated::flags::FLAGS {
+        let lists = [
+            None,
+            Some("all".to_owned()),
+            Some("-all".to_owned()),
+            Some(key.to_string()),
+            Some(format!("-{key}")),
+            Some(format!(" all , -{key} ")),
+            Some(format!("-{key},{key}")),
+            Some("todo,,rich_media".to_owned()),
+        ];
+        for channel in ["local", "dev", "latest", "beta", "oc-branch"] {
+            for overrides in &lists {
+                for own in settings {
+                    for all in settings {
+                        let mut experimental = serde_json::Map::new();
+                        if let Some(own) = own {
+                            experimental.insert(key.to_string(), Value::Bool(own));
+                        }
+                        if let Some(all) = all {
+                            experimental.insert("all_flags".into(), Value::Bool(all));
+                        }
+                        cases.push(json!({ "key": key, "experimental": experimental, "channel": channel, "overrides": overrides }));
+                    }
+                }
+            }
+        }
+    }
+    let expected = oracle(&["flag"], None, &Value::Array(cases.clone()));
+    assert_eq!(expected.len(), cases.len());
+    for (case, expected) in cases.iter().zip(&expected) {
+        let experimental: indexmap::IndexMap<String, bool> =
+            serde_json::from_value(case["experimental"].clone()).unwrap();
+        let actual = opencode_local::flag::enabled(
+            case["key"].as_str().unwrap(),
+            Some(&experimental),
+            case["channel"].as_str().unwrap(),
+            case["overrides"].as_str(),
+        );
+        assert_eq!(Value::Bool(actual), *expected, "{case}");
+    }
+}
+
+/// History reads each prompt's files as TypeScript does, whatever their shape: a malformed file drops its line, and a
+/// server's file without an origin gets an unknown one.
+#[test]
+fn history_files_read_as_typescript_reads_them() {
+    if !available() {
+        return;
+    }
+    let uris = [json!("file:///a.mp4"), json!("FILE:///b"), json!("data:video/mp4;base64,AA"), json!(5), Value::Null];
+    let paths = [Value::Null, json!(""), json!("/p"), json!(0), json!(1), json!(false), json!([])];
+    let mentions =
+        [Value::Null, json!({}), json!({ "text": "@a" }), json!({ "text": "a" }), json!("@"), json!({ "text": 3 })];
+    let servers = [Value::Null, json!(""), json!("http://127.0.0.1:4096")];
+    let mut seed = 0x2545_f491_4f6c_dd1d_u64;
+    let mut next = |n: usize| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        (seed % n as u64) as usize
+    };
+    for _ in 0..6 {
+        let lines: String = (0..40)
+            .map(|line| {
+                let files: Vec<Value> = (0..next(3))
+                    .map(|_| {
+                        let mut file = serde_json::Map::new();
+                        for (key, pool) in [
+                            ("uri", &uris[..]),
+                            ("path", &paths[..]),
+                            ("mention", &mentions[..]),
+                            ("server", &servers[..]),
+                        ] {
+                            if next(3) > 0 {
+                                file.insert(key.into(), pool[next(pool.len())].clone());
+                            }
+                        }
+                        Value::Object(file)
+                    })
+                    .collect();
+                let files = if next(8) == 0 { Value::Null } else { Value::Array(files) };
+                format!("{}\n", json!({ "text": format!("p{line}"), "pasted": [], "files": files }))
+            })
+            .collect();
+        let expected = oracle(&["jsonl"], None, &json!({ "history": lines, "stash": "", "frecency": "" }));
+        assert_eq!(text(&Value::Array(jsonl::parse_history(&lines))), text(&expected[0]), "{lines}");
+    }
+}
+
 /// One `cli.json` scenario: files to seed, an overlay, and ops.
 struct Scenario {
     name: &'static str,

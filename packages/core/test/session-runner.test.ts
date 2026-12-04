@@ -62,6 +62,7 @@ import { IdentityPlugin } from "@opencode/core/plugin/identity"
 import { QuestionTool } from "@opencode/core/tool/plugin/question"
 import { Agent } from "@opencode/core/agent"
 import { Config } from "@opencode/core/config"
+import { Flag } from "@opencode/core/flag"
 import { Document, Info } from "@opencode/schema/config"
 import { ConfigCompaction } from "@opencode/schema/config/compaction"
 import { Tool } from "@opencode/core/tool"
@@ -246,6 +247,7 @@ const makeRunnerState = (compaction?: SessionRunnerModel.Resolved["compaction"])
     }).pipe(Effect.andThen(Deferred.succeed(barrier.release, undefined)), Effect.asVoid)
   return {
     currentModel: model,
+    richMedia: false,
     compaction,
     modelResolveHook: resolvesModel,
     systemBaseline: "Initial context",
@@ -377,7 +379,7 @@ const layer = Layer.unwrap(
           Effect.map(() => {
             const selected = session.model?.id === "replacement" ? replacementModel : state.currentModel
             return SessionRunnerModel.resolved(selected, {
-              capabilities: { tools: true, input: ["text", "image"], output: ["text"] },
+              capabilities: { tools: true, input: ["text", "image", "video"], output: ["text"] },
               cost: [],
               limit: modelLimits.get(String(selected.id)) ?? defaultModelLimit,
               variant: session.model?.variant,
@@ -462,6 +464,8 @@ const layer = Layer.unwrap(
       default: () => Effect.undefined,
       small: () => Effect.undefined,
     })
+    // Every flag is off, as on any channel but local and dev, except rich_media while a test turns it on.
+    const flags = () => Flag.resolve({ entries: [], channel: "test", overrides: state.richMedia ? "rich_media" : "" })
     const replacements: LayerNode.Replacements = [
       Snapshot.node.replace(Snapshot.noopLayer),
       LayerNodePlatform.aiClient.replace(testLLM),
@@ -473,6 +477,9 @@ const layer = Layer.unwrap(
       ReferenceInstructions.node.replace(referenceInstructions),
       Permission.node.replace(permission),
       Config.node.replace(config),
+      Flag.node.replace(
+        Layer.mock(Flag.Service)({ current: flags, enabled: (key) => Effect.sync(() => flags()[key].enabled) }),
+      ),
       PluginSupervisor.node.replace(Layer.empty),
       Plugin.node.replace(Layer.mock(Plugin.Service, { awaitActivation: Effect.suspend(() => state.activationHook) })),
       SessionModelTransport.node.replace(modelTransport),
@@ -3557,6 +3564,19 @@ describe("SessionRunnerLLM", () => {
     expect(userTexts(s.requests[4])[0].length).toBeLessThan(userTexts(s.requests[3])[0].length)
     expect(userTexts(s.requests[5])[0].length).toBeLessThan(userTexts(s.requests[4])[0].length)
     expect((yield* s.messages).find((message) => message.id === compaction.id)).toMatchObject({ status: "failed" })
+  })
+
+  scenario("sends attached videos only while the rich_media flag is on", function* (s) {
+    // An MP4 `ftyp` box: admission detects the type from the bytes.
+    const video = "AAAAGGZ0eXBpc29tAAACAGlzb21pc28y"
+    const files = [{ uri: `data:video/mp4;base64,${video}` }]
+    yield* s.session.prompt({ sessionID, text: "Watch this", files, resume: false })
+    yield* s.llm.push(TestLLM.text("Not sent", "off"), TestLLM.text("Sent", "on"))
+    yield* s.resume
+    expect(JSON.stringify(s.requests[0]?.messages)).not.toContain(video)
+    s.richMedia = true
+    yield* s.runPrompt("And now?")
+    expect(JSON.stringify(s.requests[1]?.messages)).toContain(video)
   })
 
   scenario("shortens the only exchange's user text when it does not fit", function* (s) {

@@ -10,6 +10,7 @@ import {
   type LLMRequest,
 } from "@opencode/ai/effect"
 import { OpenAIChat } from "@opencode/ai/internal/protocols"
+import { Cohere } from "@opencode/ai/providers/cohere"
 import { Database } from "@opencode/core/database/database"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { aiClient } from "@opencode/core/effect/app-node-platform"
@@ -52,6 +53,7 @@ import { Shell } from "@opencode/schema/shell"
 import { DateTime, Deferred, Effect, Fiber, Layer, Schema, Stream, Tracer } from "effect"
 import { TestClock } from "effect/testing"
 import { asc, eq, inArray, sql } from "drizzle-orm"
+import FastCheck from "fast-check"
 import { testEffect } from "./lib/effect"
 
 let requests: LLMRequest[] = []
@@ -411,6 +413,7 @@ it.effect("auto compaction estimates current content against the buffered prompt
         ],
         execute: () => Effect.die("unused"),
       },
+      video: false,
     })
     // An automatic compaction that is not due is skipped.
     const due = (context: SessionContext.Loaded, estimate?: SessionCompaction.Estimate) =>
@@ -521,6 +524,31 @@ it.effect("auto compaction estimates current content against the buffered prompt
       expect(SessionCompaction.estimateContext({ ...selected, messages: [...messages, user] })).toBe(tokens)
       expect(SessionCompaction.estimateContext({ ...selected, messages: [user] })).toBe(fallback + 20)
     }
+    // Only the newest video counts, by its size and at least as an image; none without rich_media or on Cohere.
+    const payload = "a".repeat(18 * 1024 * 1024) // Slices of one string: the estimate reads only their length.
+    const inline = { type: "inline" as const }
+    const clips = (sizes: ReadonlyArray<number>, mime: string) =>
+      sizes.map((size) => ({ ...user, files: [{ mime, data: payload.slice(0, size), source: inline }] }))
+    const video = { ...grown.model, capabilities: { ...grown.model.capabilities, input: ["text", "video"] as const } }
+    const cohere = { ...video, model: Cohere.cohere({ apiKey: "fixture" }).model("command-a-03-2025") }
+    // What compaction counts, and the sizes of the videos it keeps beside a summary.
+    const sent = (model: typeof video, on: boolean, sizes: ReadonlyArray<number>, mime: string) => ({
+      tokens: SessionCompaction.estimateContext({ ...grown, model, video: on, messages: clips(sizes, mime) }),
+      kept: SessionCompaction.recentUserMessages(clips(sizes, mime), model, Infinity, on).flatMap((message) =>
+        message.content.flatMap((part) => (part.type === "media" ? [SessionModelRequest.mediaBytes(part.media)] : [])),
+      ),
+    })
+    const property = (mime: string, sizes: ReadonlyArray<number>) => {
+      const older = sizes.slice(0, -1).map(() => 0)
+      const newest = sizes.at(-1)!
+      const tokens = sent(video, true, [...older, 0], mime).tokens + Math.max(1_500, Math.ceil(newest / 500)) - 1_500
+      expect(sent(video, true, sizes, mime)).toEqual({ tokens, kept: [newest] })
+      expect(sent(video, false, sizes, mime)).toEqual(sent(video, false, [], mime))
+      expect(sent(cohere, true, sizes, mime)).toEqual(sent(cohere, true, [...older, 0], mime))
+    }
+    const mime = FastCheck.constantFrom("video/mp4", "video/webm", "video/quicktime")
+    const size = FastCheck.oneof(FastCheck.nat(2_000_000), FastCheck.constantFrom(750_001, payload.length))
+    FastCheck.assert(FastCheck.property(mime, FastCheck.array(size, { minLength: 1, maxLength: 4 }), property))
 
     const checkpoint = Schema.decodeUnknownSync(SessionMessage.CompactionCompleted)({
       id: SessionMessage.ID.create(),
@@ -570,6 +598,7 @@ const loaded = (session: Session.Info, messages: readonly SessionMessage.Info[])
   agent: { id: Agent.defaultID, info: Agent.Info.default(Agent.defaultID) },
   initial: [{ key: Instructions.Key.make("test/session"), text: "Session instructions" }],
   tools: { definitions: [], execute: () => Effect.die("Compaction must not execute tools") },
+  video: false,
 })
 
 /** Opens the compaction's message as the runner does when it delivers `/compact`, then compacts. */

@@ -894,7 +894,7 @@ Earlier work
         }),
       ],
       opencode,
-      "anthropic",
+      { providerMetadataKey: "anthropic" },
     )
 
     expect(messages[0]?.content).toEqual([

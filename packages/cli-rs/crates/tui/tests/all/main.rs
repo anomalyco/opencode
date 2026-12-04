@@ -25,6 +25,7 @@ mod home_footer;
 mod hover_pointer;
 mod integrations;
 mod mcp;
+mod media;
 mod messages;
 mod models;
 mod navigate;
