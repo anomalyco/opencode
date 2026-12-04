@@ -120,6 +120,12 @@ pub trait TimelineHost: Sized + 'static {
     fn now_ms(&self) -> i64 {
         0
     }
+    fn now_minute_ms(&self) -> i64 {
+        self.now_ms().div_euclid(60_000) * 60_000
+    }
+    fn now_second_ms(&self) -> i64 {
+        self.now_ms().div_euclid(1_000) * 1_000
+    }
     fn reduced_motion(&self) -> bool {
         false
     }

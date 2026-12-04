@@ -57,7 +57,7 @@ pub fn version<S: TimelineHost>(s: &S, src: &str) -> u64 {
         (id, r).hash(&mut h);
     }
     if any {
-        (s.now_ms() / 60_000).hash(&mut h);
+        (s.now_minute_ms() / 60_000).hash(&mut h);
     }
     h.finish()
 }
@@ -103,7 +103,7 @@ pub fn tip(info: &SessionRef, id: &str, now: i64) -> String {
 pub fn tips<S: TimelineHost>(s: &S, src: &str) -> Vec<(String, String)> {
     find(src)
         .into_iter()
-        .filter_map(|(_, id)| Some((session_link(id), tip(&s.session_ref(id)?, id, s.now_ms()))))
+        .filter_map(|(_, id)| Some((session_link(id), tip(&s.session_ref(id)?, id, s.now_minute_ms()))))
         .collect()
 }
 

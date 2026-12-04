@@ -296,7 +296,12 @@ pub fn run_started(host: &dyn AgentRowsHost, child: &str, call: Option<i64>) -> 
 /// subagent bar and the capsule's list tick together, exactly a second apart, whenever
 /// each run started.
 pub fn run_clock(host: &dyn AgentRowsHost) -> i64 {
-    host.now_ms().div_euclid(1000) * 1000
+    let polled = host.agent_rows().polled;
+    if polled != 0 {
+        polled.div_euclid(1000) * 1000
+    } else {
+        host.now_ms().div_euclid(1000) * 1000
+    }
 }
 
 /// Wakes the host once on each whole second of [`run_clock`] while the page shows a running

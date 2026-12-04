@@ -28,6 +28,12 @@ impl session_view::TimelineHost for App {
     fn now_ms(&self) -> i64 {
         *self.now_ms
     }
+    fn now_minute_ms(&self) -> i64 {
+        App::now_minute_ms(self)
+    }
+    fn now_second_ms(&self) -> i64 {
+        App::now_second_ms(self)
+    }
     fn reduced_motion(&self) -> bool {
         *self.appearance_state.reduced_motion
     }

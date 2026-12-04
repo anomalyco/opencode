@@ -404,7 +404,7 @@ fn render_layout_item(
             if let Some(m) = status_mark(p, sr.status) {
                 Some(m)
             } else {
-                let age = crate::switcher::relative_time(*s.now_ms, info.activity);
+                let age = crate::switcher::relative_time(s.now_minute_ms(), info.activity);
                 (!age.is_empty()).then(|| text(age).font(SUB_META).color(p.faint))
             }
         }

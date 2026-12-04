@@ -706,7 +706,7 @@ pub fn collect_input(s: &App) -> ViewInput {
                 server: t.server.clone(),
                 project_id: None,
                 preview,
-                updated: *s.now_ms,
+                updated: s.now_minute_ms(),
             })
         })
         .collect();
@@ -737,7 +737,7 @@ pub fn collect_input(s: &App) -> ViewInput {
         pins: pin_keys,
         groups: nav_state.groups.doc.clone(),
         selected,
-        now: *s.now_ms,
+        now: s.now_minute_ms(),
         servers,
         projects,
         filters: nav_state.filters.clone(),

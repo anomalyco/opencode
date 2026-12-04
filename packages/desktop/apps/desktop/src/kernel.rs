@@ -282,7 +282,9 @@ pub fn build() -> Kernel<App> {
         .register_slot(&crate::plugin_host::native::embeds::EMBEDS)
         .register_slot(&crate::plugin_host::aux_windows::AUX_MANAGER)
         .register_slot(&crate::plugin_host::aux_windows::AUX_HOST)
-        .register_slot(&crate::popup::FALLBACK_SEQ);
+        .register_slot(&crate::popup::FALLBACK_SEQ)
+        .register_slot(&crate::tick::NOW_MINUTE)
+        .register_slot(&crate::tick::NOW_SECOND);
     #[cfg(feature = "stories")]
     b.register_slot(&crate::stories::prototypes::status_activity::LAB);
     let kernel = b.build();
@@ -410,7 +412,7 @@ fn register_core_systems(b: &mut KernelBuilder<App>) {
     })
     .after("panels.sync_composer");
 
-    b.schedule(stage::INGEST_SESSION_PRE, "turn_errors.poll", |s, _, tx| {
+    b.schedule(stage::DERIVE_TIMELINE, "turn_errors.poll", |s, _, tx| {
         crate::turn_errors::poll(s, tx)
     });
     b.schedule(stage::INGEST_SESSION_PRE, "flags.poll", |s, _, tx| {

@@ -182,7 +182,7 @@ fn mark(p: &Pal) -> El {
 /// The turn's error row: a limit's notice, or the warning mark and the error.
 pub fn error<S: TimelineHost>(s: &S, p: &Pal, a: &Assistant) -> El {
     if let Some((kind, at)) = limit(a) {
-        let (words, action) = limit_copy(kind, at, s.now_ms());
+        let (words, action) = limit_copy(kind, at, s.now_minute_ms());
         let mut line = text(words.clone()).key("words").font(UI).color(p.muted).wrap().w_full();
         if let Some(action) = action.filter(|_| s.can_switch_model()) {
             // The action flows on in the same paragraph, as Desktop's inline button does.
@@ -234,20 +234,19 @@ thread_local! {
     static SHOWN: Cell<Option<(u32, i64)>> = const { Cell::new(None) };
 }
 
-/// Redraws the open session's countdown when its number changes, and wakes for the next one.
+/// Redraws the open session's countdown when its floored-second number changes, and wakes on
+/// whole-second boundaries through the final zero transition so `poll` and `retry_copy(...,
+/// s.now_second_ms())` agree on every tick.
 pub fn poll<S: TimelineHost>(s: &S, tx: &mut Tx) -> bool {
     let Some(id) = s.active_session_id() else { return false };
     let now_ms = s.now_ms();
+    let sec_ms = s.now_second_ms();
     let retrying = s
-        .with_transcript(id, |t| if t.busy() { t.retrying().map(|r| (r.attempt, r.at, countdown(r, now_ms))) } else { None })
+        .with_transcript(id, |t| if t.busy() { t.retrying().map(|r| (r.attempt, countdown(r, sec_ms))) } else { None })
         .flatten();
-    let now = retrying.map(|(attempt, _, count)| (attempt, count));
-    let changed = SHOWN.replace(now) != now;
-    if let Some((_, at, _)) = retrying
-        && at > now_ms
-    {
-        // The next half second past `at`, where the rounded count drops.
-        let left = (at - now_ms - 500).rem_euclid(1000) + 1;
+    let changed = SHOWN.replace(retrying) != retrying;
+    if retrying.is_some_and(|(_, count)| count > 0) {
+        let left = 1_000 - now_ms.rem_euclid(1_000) + 1;
         tx.wake_after(std::time::Duration::from_millis(left as u64));
     }
     changed

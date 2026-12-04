@@ -143,11 +143,43 @@ pub(crate) fn poll_submit(s: &mut App, tx: &mut Tx) -> bool {
     changed | submit::poll(s, tx)
 }
 
+pub(crate) static NOW_MINUTE: opencode_kernel::Slot<Option<i64>> = opencode_kernel::Slot::new();
+pub(crate) static NOW_SECOND: opencode_kernel::Slot<Option<i64>> = opencode_kernel::Slot::new();
+
+impl App {
+    /// Wall clock floored to the current minute (epoch ms), tracked on `NOW_MINUTE` so relative-age
+    /// labels in `"sidebar-contents"` and `"timeline-fade"` rebuild once a minute instead of 60 Hz.
+    pub(crate) fn now_minute_ms(&self) -> i64 {
+        match *self.kernel.slots.get(&NOW_MINUTE) {
+            Some(min) => min * 60_000,
+            None => self.now_ms.div_euclid(60_000) * 60_000,
+        }
+    }
+
+    /// Wall clock floored to the current second (epoch ms), tracked on `NOW_SECOND` for 1 Hz
+    /// countdowns and elapsed labels without subscribing regions to 60 Hz `now_ms`.
+    pub(crate) fn now_second_ms(&self) -> i64 {
+        match *self.kernel.slots.get(&NOW_SECOND) {
+            Some(sec) => sec * 1_000,
+            None => self.now_ms.div_euclid(1_000) * 1_000,
+        }
+    }
+}
+
 pub(crate) fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
     session_view::scroller::set_device_scale(windows::view_scale(s));
     *s.clock = now;
     s.sync_history();
-    *s.now_ms = if s.live() { wall_ms() } else { *s.fixture_run.base_ms + (now * 1000.0) as i64 };
+    let now_ms = if s.live() { wall_ms() } else { *s.fixture_run.base_ms + (now * 1000.0) as i64 };
+    *s.now_ms = now_ms;
+    let sec = now_ms.div_euclid(1_000);
+    if *s.kernel.slots.untracked(&NOW_SECOND) != Some(sec) {
+        *s.kernel.slots.get_mut(&NOW_SECOND) = Some(sec);
+    }
+    let min = now_ms.div_euclid(60_000);
+    if *s.kernel.slots.untracked(&NOW_MINUTE) != Some(min) {
+        *s.kernel.slots.get_mut(&NOW_MINUTE) = Some(min);
+    }
     demo::poll(s);
     // The morph loop is for watching: the composer it lands on doesn't take the keys.
     if s.fixture_run.stage.is_some_and(|st| st.watch()) {

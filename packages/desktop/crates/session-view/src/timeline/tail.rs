@@ -226,9 +226,10 @@ pub fn turn_tail<S: TimelineHost>(s: &S, p: &Pal, t: &Transcript, row_key: &str,
         let soft = rune::Shadow { y: 10.0, blur: 20.0, color: p.bg_base, ..Default::default() };
         lane = lane.fill(p.bg_base).sticky_top(crate::style::sticky_top()).stuck_shadow(soft);
     }
+    let poll_clock = s.working_state().poll_clock();
     let faded_interrupted = |tail: El, on: bool| match fades {
         Some(f) => {
-            f.interrupted.show(&tk, on, s.clock(), s.reduced_motion());
+            f.interrupted.show(&tk, on, poll_clock, s.reduced_motion());
             tail.live_opacity(f.interrupted.binding_after_fade())
         }
         None => tail.opacity(if on { 1.0 } else { 0.0 }).opacity_motion(INSTANT),
@@ -241,7 +242,7 @@ pub fn turn_tail<S: TimelineHost>(s: &S, p: &Pal, t: &Transcript, row_key: &str,
     let button = copy_button(s, p, session, copy_id, shown);
     let footer_row = |content: El| match fades {
         Some(f) => {
-            f.footer.show(&tk, shown, s.clock(), s.reduced_motion());
+            f.footer.show(&tk, shown, poll_clock, s.reduced_motion());
             content.live_opacity(f.footer.binding_after_fade())
         }
         None => content.opacity(if shown { 1.0 } else { 0.0 }).opacity_motion(INSTANT),
@@ -428,7 +429,7 @@ fn copy_press<S: TimelineHost>(s: &S, p: &Pal, button: El, session: &str, id: &s
 /// 5s · what failed", faint, cut to the lane's width, the whole message in a tooltip above it.
 /// The countdown moves in place (`turn_errors::poll` wakes for each second).
 fn retry_note<S: TimelineHost>(s: &S, p: &Pal, r: &Retry) -> El {
-    let (message, info) = crate::turn_errors::retry_copy(r, s.now_ms());
+    let (message, info) = crate::turn_errors::retry_copy(r, s.now_second_ms());
     let message = crate::tools::plain::one_line_owned(message);
     row().key("retry").h(crate::working::H).gap(4.0).center_y().shrink().min_w(0.0).role("status")
         .hit().cursor(rune::Cursor::Help).help(r.message.clone()).help_above()
@@ -450,7 +451,7 @@ fn status_row<S: TimelineHost>(s: &S, p: &Pal, session: &str, turn_key: &str, wo
     use crate::working::{H, LANE, ROW_TOP};
     let reduced = s.reduced_motion();
     let drawn = match fades {
-        Some(f) => f.working.show_fresh_in(turn_key, working, s.clock(), reduced),
+        Some(f) => f.working.show_fresh_in(turn_key, working, s.working_state().poll_clock(), reduced),
         None => working,
     };
     let word_el = crate::working::row(s, p, session, drawn, words, fades.map(|_| turn_key)).key("working");

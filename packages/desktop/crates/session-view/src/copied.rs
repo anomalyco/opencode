@@ -136,9 +136,6 @@ impl Copied {
         }
     }
 
-    fn shows(&self, key: &str, now: f64) -> bool {
-        matches!(self.ticks.get(key), Some(Feedback::Copied { until }) if now < *until)
-    }
 }
 
 /// Passively observes a button-down inside zone `key` and copies `copy` on triple-click, calling
@@ -177,22 +174,18 @@ pub fn mark_copied<S: TimelineHost>(s: &mut S, key: impl Into<String>, tx: &mut 
     }
 }
 
-/// Whether copy button `key` shows its tick.
+/// Whether copy button `key` shows its tick (`poll` evicts expired entries before view, so view
+/// memos never read the 60 Hz frame clock).
 pub fn is_copied<S: TimelineHost>(s: &S, key: &str) -> bool {
-    // Only a button showing its tick reads the clock, which moves every frame.
-    s.copied_state().ticks.contains_key(key) && s.copied_state().shows(key, s.clock())
+    s.copied_state().ticks.contains_key(key)
 }
 
-/// The copy buttons showing their ticks now, in order: a row that draws any of them builds
-/// again as they change.
+/// The copy buttons showing their ticks now, in order (`poll` evicts expired entries before view).
 pub fn current<S: TimelineHost>(s: &S) -> Vec<String> {
-    // The clock moves every frame: a row that reads it can't be kept as it was while nothing
-    // shows a tick.
     if s.copied_state().ticks.is_empty() {
         return Vec::new();
     }
-    let now = s.clock();
-    let mut keys: Vec<String> = s.copied_state().ticks.keys().filter(|k| s.copied_state().shows(k, now)).cloned().collect();
+    let mut keys: Vec<String> = s.copied_state().ticks.keys().cloned().collect();
     keys.sort();
     keys
 }

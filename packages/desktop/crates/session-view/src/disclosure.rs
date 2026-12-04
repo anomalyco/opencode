@@ -460,7 +460,7 @@ pub fn anchor_tall<S: TimelineHost>(s: &mut S, tx: &mut Tx, opening: bool, row: 
 /// Whether fold `key` (a tool group, a Compacted summary) is springing shut, what it showed
 /// still laid out under the clip.
 pub fn is_shutting<S: TimelineHost>(s: &S, key: &str) -> bool {
-    matches!(s.expanded().get(key), Some(Disclosure::Shutting { until, .. }) if s.clock() < until)
+    matches!(s.expanded().get(key), Some(Disclosure::Shutting { .. }))
 }
 
 /// A press handler that flips `key` on the fold's spring (`Timeline disclosures`). `hold`, the

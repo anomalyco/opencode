@@ -58,7 +58,7 @@ fn partition(s: &App) -> (Vec<&SessionInfo>, Vec<&SessionInfo>, bool) {
 }
 
 fn window_recent<'a>(s: &App, mut recent: Vec<&'a SessionInfo>) -> (Vec<&'a SessionInfo>, bool) {
-    let cutoff = *s.now_ms - WINDOW_MS;
+    let cutoff = s.now_minute_ms() - WINDOW_MS;
     let in_window = recent.iter().position(|i| s.recent_page.time(i) < cutoff).unwrap_or(recent.len());
     let limit = in_window.min(VISIBLE) + s.project_state.recent.revealed;
     let more = recent.len() > limit;
@@ -226,7 +226,7 @@ fn consolidated_groups(s: &App) -> (Vec<ViewGroup<&SessionInfo>>, bool) {
             }
         })
         .collect();
-    (recent_view::build_groups(rows, view, *s.now_ms, &servers), more)
+    (recent_view::build_groups(rows, view, s.now_minute_ms(), &servers), more)
 }
 
 fn is_selected_session(s: &App, id: &str) -> bool {
@@ -475,7 +475,7 @@ fn session_row(
     let muted = preferences::muted(here, id);
     let view = recent_view::current(s);
     let subtitle = (consolidated && !muted)
-        .then(|| recent_view::meta_label(view, recent_status(s, here, id), info.created, s.recent_page.time(info), *s.now_ms))
+        .then(|| recent_view::meta_label(view, recent_status(s, here, id), info.created, s.recent_page.time(info), s.now_minute_ms()))
         .flatten();
     let row_data = super::rows::RecentTabRow {
         info,

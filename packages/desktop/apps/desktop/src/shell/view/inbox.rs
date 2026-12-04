@@ -499,7 +499,7 @@ fn card(s: &App, p: &Pal, e: &Entry<'_>, in_shelf: bool, group: Group, card_epoc
             end = end.child(el().key("dot").size(7.0, 7.0).radius(3.5).fill(fill));
         }
     }
-    if let Some(label) = age(e.status, e.since, *s.now_ms) {
+    if let Some(label) = age(e.status, e.since, if e.status == InboxStatus::Working { s.now_second_ms() } else { s.now_minute_ms() }) {
         end = end.child(text(label).key("age").font(AGE).color(p.faint));
     }
     let key = e.key();

@@ -418,7 +418,7 @@ pub(super) fn reply_meta<S: TimelineHost>(s: &S, t: &Transcript, message: usize)
     });
     if let (Some(done), Some(from)) = (done, started.or(first_step)) {
         let total = ((done - from).max(0) as f64 / 1000.0).round() as i64;
-        let tip = (done > 0).then(|| sent_time_tooltip(done, s.now_ms()));
+        let tip = (done > 0).then(|| sent_time_tooltip(done, s.now_minute_ms()));
         items.push((
             if total < 60 {
                 opencode_i18n::t!("ui.message.duration.seconds", count = opencode_i18n::integer(total))
