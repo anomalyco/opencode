@@ -1,10 +1,8 @@
 import { expect } from "bun:test"
-import { EnvironmentHost } from "@opencode/core/environment/host"
-import { makeLocalDriver } from "@opencode/core/environment/index"
+import { Environment } from "@opencode/core/environment/index"
 import { Workspace } from "@opencode/core/workspace"
 import { WorkspaceDriver } from "@opencode/core/workspace/driver"
 import { Context, Effect } from "effect"
-import fs from "node:fs/promises"
 import path from "node:path"
 import { tmpdirScoped } from "../../core/test/fixture/tmpdir"
 import { it } from "../../core/test/lib/effect"
@@ -12,15 +10,16 @@ import { serveRoutes } from "./fixture/routes"
 
 const authorization = `Basic ${btoa("opencode:secret")}`
 
-// A workspace provider over a real directory: its home is `home`, and `broken` fails to connect.
+// A workspace provider over an in-memory POSIX sandbox, as on every host: its home is `home`, and `broken` fails to
+// connect.
 const start = Effect.fnUntraced(function* () {
   const directory = (yield* tmpdirScoped("opencode-machine-workspace-")).path
-  const home = path.join(directory, "home")
-  yield* Effect.promise(async () => {
-    await fs.mkdir(path.join(home, "dir", "sub"), { recursive: true })
-    await fs.writeFile(path.join(home, "a.txt"), "hello workspace")
-    await fs.writeFile(path.join(home, "dir", "b.txt"), "b")
-  })
+  const home = "/workspace"
+  const driver = Environment.makeMemoryDriver()
+  const files = Environment.makeFiles(driver)
+  yield* files.mkdir(`${home}/dir/sub`)
+  yield* files.write(`${home}/a.txt`, new TextEncoder().encode("hello workspace"))
+  yield* files.write(`${home}/dir/b.txt`, new TextEncoder().encode("b"))
   const provider = (connect: WorkspaceDriver.Interface["connect"]) =>
     WorkspaceDriver.make({
       options: { home: Effect.succeed(home) },
@@ -44,7 +43,7 @@ const start = Effect.fnUntraced(function* () {
     [
       WorkspaceDriver.node.replace(
         WorkspaceDriver.registryNode({
-          disk: provider(() => Effect.succeed(makeLocalDriver(EnvironmentHost.unavailableSpawner))),
+          disk: provider(() => Effect.succeed(driver)),
           broken: provider(() => Effect.fail(new WorkspaceDriver.Error({ message: "sandbox is down" }))),
         }),
       ),
