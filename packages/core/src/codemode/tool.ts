@@ -275,11 +275,15 @@ type LocalRun = {
   readonly full: boolean
   /** The execute call that started the run, so a job can tell its script was saved. */
   readonly callID: string
+  /** The execute call's context, kept for cancelling a snapshot with no run left in this process. */
+  readonly context: ToolContext
   /** Absent for code that failed to compile, which has nothing to suspend. */
   readonly program?: CodeMode.Program<RunServices, unknown>
   // Undefined once the run was suspended.
   readonly fiber: Fiber.Fiber<Settled | undefined, Error>
   readonly state: () => RunState
+  /** Stops the durable calls a saved state still had running, through the registry. */
+  readonly cancelInner: (state: RunState, context: ToolContext) => Effect.Effect<void>
   /** Set while a suspend saves the run; done once the save ended, whether or not it wrote a snapshot. */
   saving?: Deferred.Deferred<void>
   /** Set when a save stopped the run without writing its snapshot. */
@@ -294,12 +298,19 @@ const forget = (runID: string, run: LocalRun) => {
   if (runs.get(runID) === run) runs.delete(runID)
 }
 
+/** What a saved run needs to be cancelled later, after its run has left this process. */
+type SavedRun = {
+  readonly callID: string
+  readonly context: ToolContext
+  readonly cancelInner: (state: RunState, context: ToolContext) => Effect.Effect<void>
+}
+
 // Runs whose snapshots were written for the next server, by run ID with the call that started each. A wait that resumes
 // one, or a cancel, takes it out again.
-const savedRuns = new Map<string, string>()
+const savedRuns = new Map<string, SavedRun>()
 
 /** Whether the run an execute call started was saved for the next server. */
-export const wasSaved = (callID: string) => Array.from(savedRuns.values()).includes(callID)
+export const wasSaved = (callID: string) => Array.from(savedRuns.values()).some((run) => run.callID === callID)
 
 /** Whether the run with this ID was saved for the next server. */
 export const savedRun = (runID: string) => savedRuns.has(runID)
@@ -481,7 +492,7 @@ export const suspend: (
         ),
       )
       if (Exit.isFailure(written)) run.unsaved = true
-      else savedRuns.set(runID, run.callID)
+      else savedRuns.set(runID, { callID: run.callID, context: run.context, cancelInner: run.cancelInner })
       forget(runID, run)
       yield* Deferred.succeed(saving, undefined)
       return Exit.isSuccess(written)
@@ -499,19 +510,39 @@ export const suspend: (
   return saved
 })
 
-/** Ends a run here and removes its snapshot. A run saved for the next server is left for it by its waiter instead. */
-const cancelRun = (runID: string) =>
+/**
+ * Ends a run here, stops the durable calls a saved state still had running, and removes its snapshot. `caller` is the
+ * call cancelling it, if any: a snapshot from another session is left alone. A run saved for the next server is left by
+ * its waiter instead.
+ */
+const cancelRun = (runID: string, caller?: ToolContext) =>
   Effect.gen(function* () {
+    const savedBefore = savedRuns.get(runID)
     forgetSaved(runID)
     const local = runs.get(runID)
     if (local !== undefined) {
       yield* Fiber.interrupt(local.fiber)
-      // A suspend saving the run finishes first, so the snapshot it writes is removed below.
+      // A suspend saving the run finishes first, so the snapshot it writes is seen below.
       if (local.saving !== undefined) yield* Deferred.await(local.saving)
       forget(runID, local)
     }
+    // The save may have ended while this waited for it; its record was written before it resolved.
+    const record = savedRuns.get(runID) ?? savedBefore
+    forgetSaved(runID)
     const store = yield* Effect.serviceOption(CodeModeSnapshots.Service)
-    if (Option.isSome(store)) yield* store.value.remove(runID)
+    if (Option.isNone(store)) return
+    const saved = yield* store.value.read(runID)
+    if (Option.isSome(saved)) {
+      const header = saved.value.header
+      const owner = caller?.sessionID ?? record?.context.sessionID
+      // Another run's or session's snapshot belongs to its own caller, so leave it and its work alone.
+      if (header.runID !== runID || owner === undefined || header.sessionID !== owner) return
+      if (record !== undefined) {
+        const state = decodeRunState(header.state)
+        if (Option.isSome(state)) yield* record.cancelInner(state.value, record.context)
+      }
+    }
+    yield* store.value.remove(runID)
   })
 
 /** The handoff's save pass gets one attempt per run and stays inside the client's request budget. */
@@ -809,9 +840,11 @@ export const create = (
         sessionID: context.sessionID,
         full: mode.full,
         callID: context.id,
+        context,
         program: run,
         fiber: yield* Effect.forkDetach(settled),
         state,
+        cancelInner: cancelSaved,
       }
       runs.set(runID, local)
       return local
@@ -926,6 +959,8 @@ export const create = (
             sessionID: context.sessionID,
             full: mode.full,
             callID: context.id,
+            context,
+            cancelInner: cancelSaved,
             fiber: yield* Effect.forkDetach(
               Effect.succeed<Settled>({
                 output: { output, toolCalls: [], files: [], error: true as const },
