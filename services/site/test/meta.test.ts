@@ -26,6 +26,16 @@ describe("machine-readable documents", () => {
     ])
   })
 
+  test("the Android asset links name the app and its signing certificates", async () => {
+    const response = metaResponse(new Request("https://opencode.ai/.well-known/assetlinks.json"))
+    expect(response?.headers.get("Content-Type")).toBe("application/json")
+    const [statement] = await response?.json()
+    expect(statement.relation).toEqual(["delegate_permission/common.handle_all_urls"])
+    expect(statement.target.package_name).toBe("ai.opencode.mobilecode")
+    for (const fingerprint of statement.target.sha256_cert_fingerprints)
+      expect(fingerprint).toMatch(/^([0-9A-F]{2}:){31}[0-9A-F]{2}$/)
+  })
+
   test("other methods get a 404 and other paths pass through", () => {
     expect(
       metaResponse(new Request("https://opencode.ai/oauth/opencode/client.json", { method: "POST" }))?.status,
