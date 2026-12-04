@@ -454,9 +454,10 @@ export const discard = (input: {
 
 /**
  * Saves a running execute call to the snapshot store and ends it here without cancelling its work, so a later `wait`
- * resumes it. Fails, leaving the run running, while it is in a host call that can't be detached. A failed snapshot
- * write (`TooLargeError`/`WriteError`) also stops the run, and reports false: nothing was saved, so its call cancels
- * it like any other unsaved run. False when the run isn't in this process or already ended.
+ * resumes it. Fails, leaving the run running, while it is in a host call that can't be detached or holds a fetch
+ * response whose body is still live. A failed snapshot write (`TooLargeError`/`WriteError`) also stops the run, and
+ * reports false: nothing was saved, so its call cancels it like any other unsaved run. False when the run isn't in this
+ * process or already ended.
  */
 export const suspend: (
   runID: string,
@@ -468,6 +469,15 @@ export const suspend: (
   const run = runs.get(runID)
   if (run?.status !== "live" || run.program === undefined || run.saving !== undefined) return false
   const program = run.program
+  // A response's methods and body cannot be snapshot; a run holding one that could still deliver data would resume
+  // without them, so it ends interrupted at the restart instead.
+  if (CodeModeFetch.holdsLiveResponse(runID))
+    return yield* Effect.fail(
+      new CodeMode.SuspendError({
+        message: "The run can't be suspended while it holds a fetch response whose body is still live.",
+        running: [],
+      }),
+    )
   const store = yield* CodeModeSnapshots.Service
   const version = yield* fingerprint
   const saving = yield* Deferred.make<void>()
@@ -523,6 +533,13 @@ export const suspendAll: Effect.Effect<boolean> = Effect.gen(function* () {
   const candidates = Array.from(runs).filter(
     ([, run]) => run.status === "live" && run.full && run.program !== undefined,
   )
+  // A response the script dropped is only known to be gone after a collection, and nothing else runs one before a
+  // handoff. Collect once here, so a dead response can't block every save or depend on a collection that never ran.
+  if (candidates.length > 0 && CodeModeFetch.hasWatchedResponse())
+    yield* Effect.sync(() => {
+      // Bun-only: Node and workerd have no global collector to ask here.
+      if (typeof Bun !== "undefined") Bun.gc(true)
+    })
   yield* Effect.forEach(
     candidates,
     ([runID]) => Effect.exit(suspend(runID).pipe(Effect.provideService(CodeModeSnapshots.Service, store.value))),
