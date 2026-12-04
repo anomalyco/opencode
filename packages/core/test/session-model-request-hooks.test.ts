@@ -243,35 +243,51 @@ describe("SessionModelRequest HTTP hooks", () => {
   it.effect("keeps the conversation cache breakpoint before messages a context hook appends", () =>
     Effect.gen(function* () {
       const hooks = yield* PluginHooks.Service
-      yield* hooks.register("session", "context", (event) =>
-        Effect.sync(() => {
-          event.messages.push(Message.user("It is 12:00"))
-        }),
-      )
+      const edits: Array<(messages: Array<Message>) => void> = []
+      yield* hooks.register("session", "context", (event) => Effect.sync(() => edits.shift()?.(event.messages)))
       const requests = yield* SessionModelRequest.Service.pipe(Effect.provide(SessionModelRequest.layer))
-      const prepared = yield* requests.primary({
-        session,
-        agent: Agent.ID.make("build"),
-        model: SessionRunnerModel.resolved(
-          LanguageModel.make({
-            id: "claude-sonnet-4-5",
-            provider: "anthropic",
-            api: AnthropicMessages.api.with({ baseURL: "https://api.anthropic.com/v1" }),
-          }),
-          { capabilities: model.capabilities, cost: [], limit: model.limit },
-        ),
-        system: [],
-        messages: [Message.user("First"), Message.assistant("Answer")],
-      })
+      const anthropic = SessionRunnerModel.resolved(
+        LanguageModel.make({
+          id: "claude-sonnet-4-5",
+          provider: "anthropic",
+          api: AnthropicMessages.api.with({ baseURL: "https://api.anthropic.com/v1" }),
+        }),
+        { capabilities: model.capabilities, cost: [], limit: model.limit },
+      )
+      const marked = (edit: (messages: Array<Message>) => void) =>
+        Effect.gen(function* () {
+          edits.push(edit)
+          const prepared = yield* requests.primary({
+            session,
+            agent: Agent.ID.make("build"),
+            model: anthropic,
+            system: [],
+            messages: [Message.user("First"), Message.assistant("Answer")],
+          })
+          const body = (yield* compileRequest(prepared.request)).body as {
+            messages: ReadonlyArray<{
+              content: ReadonlyArray<{ type: string; text?: string; cache_control?: unknown }>
+            }>
+          }
+          return body.messages.flatMap((message) =>
+            message.content.flatMap((part) => (part.cache_control ? [part.text] : [])),
+          )
+        })
+      const note = Message.user("It is 12:00")
 
       // The next request no longer sends the appended message, so a breakpoint on it caches a prefix nothing reads.
-      const body = (yield* compileRequest(prepared.request)).body as {
-        messages: ReadonlyArray<{ content: ReadonlyArray<{ type: string; text?: string; cache_control?: unknown }> }>
-      }
+      expect(yield* marked((messages) => messages.push(note))).toEqual(["Answer"])
+      expect(yield* marked((messages) => messages.splice(1, 0, Message.user("Reminder"), note))).toEqual(["Answer"])
+      // A hook that rewrites a message it was given keeps it in the history.
       expect(
-        body.messages.flatMap((message) => message.content.flatMap((part) => (part.cache_control ? [part.text] : []))),
-      ).toEqual(["Answer"])
-      expect(body.messages.at(-1)?.content).toEqual([{ type: "text", text: "It is 12:00" }])
+        yield* marked((messages) => {
+          messages[1] = Message.assistant("Shorter answer")
+          messages.push(note)
+        }),
+      ).toEqual(["Shorter answer"])
+      expect(yield* marked((messages) => messages.splice(0, 2, ...messages.map((m) => Message.make(m))))).toEqual([
+        "Answer",
+      ])
     }).pipe(Effect.provideService(SessionModelTransport.Service, transport)),
   )
   it.effect("offers the WebSocket executor alongside HTTP hooks and routes the WebSocket hooks", () =>

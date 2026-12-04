@@ -324,8 +324,13 @@ export const layer = Layer.effect(
       ) as GenerationOptionsFields
       const native = Object.fromEntries(entries.filter(([k]) => !Object.hasOwn(GenerationOptions.fields, k)))
       // Messages a hook adds after the last one it was given are sent with this request only. Message cache breakpoints
-      // stay before them; otherwise every request caches a prefix the next one no longer starts with.
-      const history = shaped.messages.findLastIndex((message) => passed.has(message)) + 1
+      // stay before them; otherwise every request caches a prefix the next one no longer starts with. A hook that
+      // rewrites given messages replaces them, so only as many trailing messages as the hook added count as new.
+      const history = Math.max(
+        shaped.messages.findLastIndex((message) => passed.has(message)) + 1,
+        // Hooks edit `input.messages` in place, so its length is read from the set taken before them.
+        passed.size,
+      )
       const affinity = SessionAffinity.get(session)
       const drafted = ai.request({
         model: model.model,
@@ -362,7 +367,7 @@ export const layer = Layer.effect(
         ...generation,
         native: Object.keys(native).length === 0 ? undefined : native,
       })
-      const base = history > 0 && history < shaped.messages.length ? cacheHistory(drafted, history) : drafted
+      const base = history < shaped.messages.length ? cacheHistory(drafted, history) : drafted
 
       const baseURL = ProviderShared.baseURL(base.model)
       const modelHook = yield* hooks.trigger("session", "model.request", {
