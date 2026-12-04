@@ -72,6 +72,7 @@ export function sessionPermissionRequest(
   // cannot replace it and take the user's answer.
   if (shownID) {
     const list = (id: string) => (request instanceof Function ? request(id) : request[id])
+
     const shown = sessionTreeIDs(session, sessionID)
       .flatMap((id) => list(id) ?? [])
       .find((item) => item.id === shownID && include(item))
