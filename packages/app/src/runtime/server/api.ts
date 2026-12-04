@@ -1,6 +1,7 @@
 import { OpenCode, withMediaRefs, type MediaRequestOptions } from "@opencode/client/promise"
 import type { ServerConnection } from "@/runtime/server/registry"
 import { decode64 } from "@/runtime/persistence/base64"
+import { machineFileURL } from "@opencode/util/path"
 
 export function authTokenFromCredentials(input: { password: string }) {
   return btoa(`opencode:${input.password}`)
@@ -53,6 +54,13 @@ export function fileStreamUrl(server: ServerConnection.HttpBase, input: { path: 
   url.searchParams.set("location[directory]", input.directory)
 
   return url.href
+}
+
+/** The ranged read of a file on a paired machine, for media elements; none with a password, as `fileStreamUrl`. */
+export function machineFileStreamUrl(server: ServerConnection.HttpBase, path: string) {
+  if (server.password) return
+
+  return machineFileURL(server.url, path)
 }
 
 export type ServerApi = ReturnType<typeof createApiForServer>
