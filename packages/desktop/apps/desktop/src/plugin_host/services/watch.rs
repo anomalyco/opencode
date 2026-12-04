@@ -19,13 +19,30 @@ fn hash(v: impl Hash) -> u64 {
     h.finish()
 }
 
+/// Cached per-window bulk `Sessions.Changed` / `Dep::Sessions` version sweep.
+#[derive(Default)]
+pub(crate) struct CachedSessionSweep {
+    inputs: Option<SessionInputs>,
+    rows: Vec<(String, u64)>,
+    list_hash: u64,
+}
+
+impl CachedSessionSweep {
+    pub(crate) fn clear(&mut self) {
+        self.inputs = None;
+        self.rows.clear();
+        self.list_hash = 0;
+    }
+}
+
 /// Inputs of `session_version`. A change outside the transcript can affect several rows
 /// (in particular a running child's ancestors or its family's cost). Cell identity matters
 /// as well as version: checking out a server swaps its cells into the window.
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) struct SessionInputs {
     server: opencode_kit::servers::ServerKey,
-    shared: [Stamp; 8],
+    shared: [Stamp; 10],
+    sandboxes_ver: u64,
     transcript: Stamp,
 }
 
@@ -43,8 +60,11 @@ impl SessionInputs {
                 Stamp::of(&app.context_windows),
                 Stamp::of(&app.requests),
                 Stamp::of(&app.pending),
+                Stamp::of(&app.settings),
                 Stamp(slots.cell_id(&crate::permission::PERMISSION_SENT), slots.version(&crate::permission::PERMISSION_SENT)),
+                Stamp(slots.cell_id(&crate::new_worktree::NEW_WORKTREE), slots.version(&crate::new_worktree::NEW_WORKTREE)),
             ],
+            sandboxes_ver: opencode_kit::model::project_sandboxes_version(),
             transcript: Stamp::of(&app.transcripts),
         }
     }
@@ -66,7 +86,12 @@ pub fn fire_watched(app: &App, i: usize, vm: u64) -> bool {
                 continue;
             }
             let edited = previous
-                .filter(|p| p.server == inputs.server && p.shared == inputs.shared && p.transcript.0 == inputs.transcript.0)
+                .filter(|p| {
+                    p.server == inputs.server
+                        && p.shared == inputs.shared
+                        && p.sandboxes_ver == inputs.sandboxes_ver
+                        && p.transcript.0 == inputs.transcript.0
+                })
                 .and_then(|p| app.transcript_edits.edited_sessions(inputs.transcript.0, p.transcript.1, inputs.transcript.1));
             let mut key_buf = String::with_capacity(64);
             let mut compare = |id: &str, v| {
@@ -98,14 +123,29 @@ pub fn fire_watched(app: &App, i: usize, vm: u64) -> bool {
                     }
                 }
             } else {
-                let running_ancestors = running_ancestors(app);
-                // Snapshot every version before dispatching the first change.
-                let versions: Vec<_> = app
-                    .sessions
-                    .iter()
-                    .map(|s| (s.id.as_str(), super::session::session_version_for(app, s, running_ancestors.contains(s.id.as_str()))))
-                    .collect();
-                for (id, v) in versions { compare(id, v); }
+                let fired_ids = with_session_sweep(app, &inputs, |rows| {
+                    let mut moved = Vec::new();
+                    let mut seen = half.seen.borrow_mut();
+                    for (id, v) in rows {
+                        key_buf.clear();
+                        key_buf.push_str("Sessions.Changed:");
+                        key_buf.push_str(id);
+                        match seen.get_mut(&key_buf) {
+                            Some(prev) if *prev == *v => {}
+                            Some(prev) => {
+                                *prev = *v;
+                                moved.push(id.clone());
+                            }
+                            None => {
+                                seen.insert(key_buf.clone(), *v);
+                            }
+                        }
+                    }
+                    moved
+                });
+                for id in fired_ids {
+                    fired |= super::super::fire_named(app, i, &name, session_data(app, &id));
+                }
             }
             continue;
         }
@@ -334,19 +374,114 @@ pub(super) fn running_ancestors(app: &App) -> std::collections::HashSet<&str> {
     out
 }
 
+pub(super) fn sessions_dep_hash(app: &App) -> u64 {
+    let inputs = SessionInputs::read(app);
+    let mut slot = app.plugins.session_sweep.borrow_mut();
+    ensure_sweep(&mut slot, app, &inputs).list_hash
+}
+
+fn with_session_sweep<R>(app: &App, inputs: &SessionInputs, f: impl FnOnce(&[(String, u64)]) -> R) -> R {
+    let mut slot = app.plugins.session_sweep.borrow_mut();
+    let sweep = ensure_sweep(&mut slot, app, inputs);
+    f(&sweep.rows)
+}
+
+fn ensure_sweep<'s, 'a>(
+    slot: &'s mut CachedSessionSweep,
+    app: &'a App,
+    inputs: &SessionInputs,
+) -> &'s CachedSessionSweep {
+    if slot.inputs.as_ref() == Some(inputs) {
+        return slot;
+    }
+    let running: std::collections::HashSet<&'a str> = running_ancestors(app);
+    let proj_by_id: std::collections::HashMap<&'a str, &'a opencode_kit::model::Project> =
+        app.projects.iter().map(|p| (p.id.as_str(), p)).collect();
+    let mut dir_cache: std::collections::HashMap<(&'a str, &'a str), Option<&'a str>> =
+        std::collections::HashMap::new();
+    let mut req_flags: std::collections::HashMap<&'a str, (bool, bool)> =
+        std::collections::HashMap::new();
+    if !app.requests.is_empty() {
+        let sent = app.kernel.slots.get(&crate::permission::PERMISSION_SENT);
+        for (sid, req_id) in app.requests.iter() {
+            let (is_form, required) = match app.pending.iter().find(|p| p.id() == req_id) {
+                Some(opencode_kit::model::Pending::Form { .. }) => (true, false),
+                Some(opencode_kit::model::Pending::Permission { required, .. }) => (false, *required),
+                None => (!req_id.starts_with("per"), false),
+            };
+            let active_perm = !is_form && !sent.busy(req_id) && (!app.auto_accepts(sid) || required);
+            if !is_form && !active_perm {
+                continue;
+            }
+            for anc in app.ancestors(sid) {
+                let entry = req_flags.entry(anc).or_insert((false, false));
+                if is_form {
+                    entry.1 = true;
+                } else {
+                    entry.0 = true;
+                }
+            }
+        }
+    }
+    let transcripts = rune::Tracked::untracked(&app.transcripts);
+    let compute = |s: &'a opencode_kit::model::SessionInfo,
+                   dir_cache: &mut std::collections::HashMap<(&'a str, &'a str), Option<&'a str>>| {
+        let id = s.id.as_str();
+        let busy = running.contains(id);
+        let t = transcripts.get(id);
+        let (has_perm, has_form) = req_flags.get(id).copied().unwrap_or((false, false));
+        let status = if has_perm {
+            "waiting-permission"
+        } else if has_form {
+            "waiting-question"
+        } else if busy {
+            "busy"
+        } else if super::session::has_assistant_failure(t) || s.outcome.as_deref() == Some("failed") {
+            "error"
+        } else {
+            "idle"
+        };
+        let proj_id = super::session::resolve_project_id_fast(app, s, &proj_by_id, dir_cache);
+        super::session::session_version_with(app, s, t, busy, status, proj_id)
+    };
+    let mut h = std::hash::DefaultHasher::new();
+    if slot.rows.len() == app.sessions.len()
+        && slot.rows.iter().zip(app.sessions.iter()).all(|((id, _), s)| id == &s.id)
+    {
+        for ((_, v), s) in slot.rows.iter_mut().zip(app.sessions.iter()) {
+            let next_v = compute(s, &mut dir_cache);
+            next_v.hash(&mut h);
+            *v = next_v;
+        }
+    } else {
+        slot.rows.clear();
+        slot.rows.reserve(app.sessions.len());
+        for s in app.sessions.iter() {
+            let v = compute(s, &mut dir_cache);
+            v.hash(&mut h);
+            slot.rows.push((s.id.clone(), v));
+        }
+    }
+    slot.inputs = Some(inputs.clone());
+    slot.list_hash = h.finish();
+    slot
+}
+
 /// Takes what signal `name` of plugin half `half` follows as it is when the plugin connects to
 /// it, so a change between its setup and the next poll (a launch's routed session loading)
 /// fires it rather than becoming its first value.
 pub fn baseline(app: &App, half: &crate::plugin_host::Half, name: &str) {
-    let mut seen = half.seen.borrow_mut();
     if name == "Sessions.Changed" {
-        let running = running_ancestors(app);
-        for s in &app.sessions {
-            seen.entry(format!("Sessions.Changed:{}", s.id))
-                .or_insert_with(|| super::session::session_version_for(app, s, running.contains(s.id.as_str())));
-        }
+        let inputs = SessionInputs::read(app);
+        with_session_sweep(app, &inputs, |rows| {
+            let mut seen = half.seen.borrow_mut();
+            for (id, v) in rows {
+                seen.entry(format!("Sessions.Changed:{id}")).or_insert(*v);
+            }
+        });
         return;
     }
+    let mut seen = half.seen.borrow_mut();
     if name == "Embeds.Changed" {
         for (id, v) in super::super::native::embeds::changes(app, &half.id) {
             seen.entry(format!("Embeds.Changed:{id}")).or_insert(v);

@@ -1,51 +1,206 @@
 //! New navigation Sessions mode sidebar view
-//! (`packages/app/src/shell/navigation/{sidebar,list,row}.tsx`, `opencode#67793`).
+//! (`packages/app/src/shell/navigation/{sidebar,list}.tsx`, `opencode#67793`),
+//! virtualized natively inside `nav-sessions-scroll` via Rune's `El::virtual_rows`.
+
+use std::hash::{Hash, Hasher};
+use std::rc::Rc;
+use std::time::Duration;
 
 use opencode_feature_settings::new_navigation::RowAction;
-use opencode_feature_settings::row_layout::{FormItem, ItemForm, RowItem, RowLayout};
 use opencode_i18n::{plural, t};
 use opencode_ui::focus::FocusExt;
 use opencode_ui::palette::Pal;
-use opencode_ui::popup::{self, Item, Menu};
-use rune::{Color, El, TextStyle, Tx, col, el, icon, row, spacer, text};
+use rune::{Color, El, Key, KeyEvent, Mods, TextStyle, Tx, col, el, icon, row, spacer, text};
 use rune_theme_opencode::icons as ic;
 
-use super::customize;
-use super::groups::{self, nav_key};
+use super::groups;
+use super::row::{render_row, render_section_rows};
 use super::view_model::{
-    DraftRow, Filters, HiddenMark, Row, Section, SectionHeading, SectionKind, SessionRow, Status, StatusBucket,
-    more_step,
+    Filters, HiddenMark, ListView, Section, SectionHeading, SectionKind, StatusBucket, more_step,
 };
-use crate::session_menu::{Spot, Target};
-use crate::tabs::pins::{self, PinRef};
+use super::{DeferredFocus, customize};
 use crate::view::{INSTANT, UI, UI_MED, UI_SMALL};
 use crate::{App, Route};
 
+pub const SCROLL_KEY: &str = "nav-sessions-scroll";
+const SHELF_SCROLL_KEY: &str = "nav-running-shelf-scroll";
+
 const SECTION_HEAD: TextStyle = TextStyle::new(12.0, 500.0).lh(16.0);
-const SUB_META: TextStyle = TextStyle::new(11.0, 440.0).lh(16.0);
+const COMPACT_EST: f32 = 30.0;
+const DETAILED_EST: f32 = 46.0;
 
-/// Desktop's `pin` glyph (`packages/ui/src/icons/catalog.ts`).
-static PIN: rune::Icon = rune::Icon {
-    name: "pin",
-    view: 16.0,
-    body: r#"<path d="M9.5 2.5L13.5 6.5M10.5 3.5L7.5 6.5H5.5L9.5 10.5V8.5L12.5 5.5M7.5 8.5L2.5 13.5" stroke-linecap="round" stroke-linejoin="round" stroke="currentColor"/>"#,
-};
+#[derive(Clone, Copy)]
+enum NavLine {
+    Header { sec: u32 },
+    Row { sec: u32, row: u32, pos: u32, size: u32 },
+    More { sec: u32 },
+}
 
-/// Hide-until-reply glyph (eye with diagonal slash, matching `packages/ui/src/icons/catalog.ts` eye).
-static EYE_OFF: rune::Icon = rune::Icon {
-    name: "eye-off",
-    view: 16.0,
-    body: r#"<path d="M2.5 2.5L13.5 13.5M6.3 6.3A2 2 0 0 0 9.7 9.7M4.2 5.4C2.9 6.2 2 7.1 1.5 8C2.5 9.5 4.5 12 8 12C9.2 12 10.3 11.7 11.2 11.1M7 4.1C7.3 4 7.7 4 8 4C11.5 4 13.5 6.5 14.5 8C14.1 8.6 13.5 9.3 12.8 10" stroke-linecap="round" stroke-linejoin="round" stroke="currentColor"/>"#,
-};
+impl NavLine {
+    fn sec(self) -> u32 {
+        match self {
+            Self::Header { sec } | Self::Row { sec, .. } | Self::More { sec } => sec,
+        }
+    }
+}
+
+fn line_vkey(view: &ListView, line: NavLine) -> &str {
+    match line {
+        NavLine::Header { sec } => &view.sections[sec as usize].vhdr_key,
+        NavLine::Row { sec, row, .. } => view.sections[sec as usize].rows[row as usize].vkey(),
+        NavLine::More { sec } => &view.sections[sec as usize].vmore_key,
+    }
+}
+
+fn space_above(lines: &[NavLine], i: usize) -> f32 {
+    let Some(prev) = i.checked_sub(1).map(|j| lines[j]) else { return 0.0 };
+    if prev.sec() != lines[i].sec() { 10.0 } else { 2.0 }
+}
+
+fn lines_version(view: &ListView, lines: &[NavLine]) -> u64 {
+    let mut h = std::hash::DefaultHasher::new();
+    lines.len().hash(&mut h);
+    for &line in lines {
+        match line {
+            NavLine::Header { .. } => 0u8.hash(&mut h),
+            NavLine::Row { .. } => 1u8.hash(&mut h),
+            NavLine::More { .. } => 2u8.hash(&mut h),
+        }
+        line_vkey(view, line).hash(&mut h);
+    }
+    h.finish()
+}
 
 /// Visible row UIDs in exact rendered top-to-bottom order (for `App::nav_order`).
 pub fn visible_uids(s: &App) -> Vec<String> {
     super::cached_view(s).1.order.clone()
 }
 
-/// Full Sessions-mode sidebar body: action buttons, Customize bar, scrollable sections, and
-/// optional Running-at-bottom shelf.
+/// Scrolls row `uid` into view in `nav-sessions-scroll` (built or unbuilt) or the Running shelf
+/// (`packages/app/src/shell/navigation/list.tsx:204`).
+pub fn reveal(s: &App, uid: &str, tx: &mut Tx) {
+    let (_, list_view) = super::cached_view(s);
+    let running_at_bottom = s.settings.new_navigation.running_at_bottom;
+    for sec in &list_view.sections {
+        if let Some(r) = sec.rows.iter().find(|r| r.uid() == uid) {
+            if sec.kind == SectionKind::Working && running_at_bottom {
+                tx.scroll_into_view_in(SHELF_SCROLL_KEY, r.element_key());
+            } else {
+                tx.scroll_into_view_in(SCROLL_KEY, r.vkey().to_owned());
+            }
+            return;
+        }
+    }
+}
+
+struct FocusStop {
+    scroll_key: &'static str,
+    vkey: String,
+    elem_key: String,
+    is_row: bool,
+}
+
+fn focus_stops(view: &ListView, running_at_bottom: bool) -> Vec<FocusStop> {
+    let mut out = Vec::with_capacity(view.order.len() + view.sections.len() * 2);
+    for sec in &view.sections {
+        if running_at_bottom && sec.kind == SectionKind::Working {
+            continue;
+        }
+        if sec.heading.is_some() {
+            out.push(FocusStop {
+                scroll_key: SCROLL_KEY,
+                vkey: sec.vhdr_key.clone(),
+                elem_key: format!("nav-sec-hdr-{}", sec.id),
+                is_row: false,
+            });
+        }
+        for r in &sec.rows {
+            out.push(FocusStop {
+                scroll_key: SCROLL_KEY,
+                vkey: r.vkey().to_owned(),
+                elem_key: r.element_key(),
+                is_row: true,
+            });
+        }
+        if sec.more > 0 {
+            out.push(FocusStop {
+                scroll_key: SCROLL_KEY,
+                vkey: sec.vmore_key.clone(),
+                elem_key: format!("nav-more-{}", sec.id),
+                is_row: false,
+            });
+        }
+    }
+    if running_at_bottom
+        && let Some(sec) = view.sections.iter().find(|s| s.kind == SectionKind::Working)
+    {
+        for r in &sec.rows {
+            let ek = r.element_key();
+            out.push(FocusStop {
+                scroll_key: SHELF_SCROLL_KEY,
+                vkey: ek.clone(),
+                elem_key: ek,
+                is_row: true,
+            });
+        }
+    }
+    out
+}
+
+fn handle_panes_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    if ev.mods != Mods::default() || !matches!(ev.key, Key::Home | Key::End | Key::Up | Key::Down) {
+        return false;
+    }
+    let (_, view) = super::cached_view(s);
+    let bottom = s.settings.new_navigation.running_at_bottom;
+    let stops = focus_stops(&view, bottom);
+    if stops.is_empty() {
+        return false;
+    }
+    let target_idx = match ev.key {
+        Key::Home => stops.iter().position(|st| st.is_row),
+        Key::End => stops.iter().rposition(|st| st.is_row),
+        Key::Up | Key::Down => {
+            let pending = match &*super::state(s).deferred_focus.borrow() {
+                DeferredFocus::Row(k) => Some(k.clone()),
+                DeferredFocus::Idle => None,
+            };
+            let cur = pending.as_deref().or_else(|| tx.focused());
+            if cur == Some("nav-sessions-panes") {
+                Some(if ev.key == Key::Down { 0 } else { stops.len() - 1 })
+            } else {
+                let Some(pos) = stops.iter().position(|st| Some(st.elem_key.as_str()) == cur) else {
+                    return false;
+                };
+                let next = if ev.key == Key::Up {
+                    pos.saturating_sub(1)
+                } else {
+                    (pos + 1).min(stops.len() - 1)
+                };
+                if next == pos && pending.is_none() {
+                    return true;
+                }
+                Some(next)
+            }
+        }
+        _ => None,
+    };
+    let Some(idx) = target_idx else {
+        return false;
+    };
+    let st = &stops[idx];
+    tx.scroll_into_view_in(st.scroll_key, st.vkey.clone());
+    tx.focus(st.elem_key.clone(), true);
+    *super::state(s).deferred_focus.borrow_mut() = DeferredFocus::Row(st.elem_key.clone());
+    tx.wake_after(Duration::ZERO);
+    true
+}
+
+/// Full Sessions-mode sidebar body: action buttons, Customize bar, virtualized scrollable sections,
+/// and optional Running-at-bottom shelf.
 pub fn view(s: &App, p: &Pal) -> El {
+    // Touch project-icon cache up front so region tracking sees icon arrivals while rows build lazily.
+    let _ = &*s.appearance_state.icons;
     let (input, list_view) = super::cached_view(s);
     let settings = &s.settings.new_navigation;
     let layout = settings.shown_layout();
@@ -88,13 +243,36 @@ pub fn view(s: &App, p: &Pal) -> El {
         .center_y()
         .justify_between()
         .child(text(t!("navigation.setting.mode.sessions")).font(SECTION_HEAD).color(p.faint))
-        .child(customize::button(s, p, input.projects.clone(), input.servers.clone()));
+        .child(customize::button(s, p));
 
-    let mut shelf_section: Option<&Section> = None;
-    let mut body = col().key("nav-sessions-body").w_full().gap(10.0).pb(8.0);
+    let mut shelf_idx: Option<usize> = None;
+    let mut lines: Vec<NavLine> = Vec::new();
+    if !list_view.empty && !list_view.filtered_out {
+        for (sec_idx, sec) in list_view.sections.iter().enumerate() {
+            if sec.kind == SectionKind::Working && settings.running_at_bottom {
+                shelf_idx = Some(sec_idx);
+                continue;
+            }
+            if sec.heading.is_some() {
+                lines.push(NavLine::Header { sec: sec_idx as u32 });
+            }
+            let size = sec.rows.len() as u32;
+            for (row_idx, _) in sec.rows.iter().enumerate() {
+                lines.push(NavLine::Row {
+                    sec: sec_idx as u32,
+                    row: row_idx as u32,
+                    pos: (row_idx + 1) as u32,
+                    size,
+                });
+            }
+            if sec.more > 0 {
+                lines.push(NavLine::More { sec: sec_idx as u32 });
+            }
+        }
+    }
 
-    if list_view.empty {
-        body = body.child(
+    let body = if list_view.empty {
+        col().key("nav-sessions-body").w_full().gap(10.0).pb(8.0).child(
             col()
                 .key("nav-empty")
                 .w_full()
@@ -104,9 +282,9 @@ pub fn view(s: &App, p: &Pal) -> El {
                 .center()
                 .child(text(t!("navigation.empty.title")).font(UI_MED).color(p.muted))
                 .child(text(t!("navigation.empty.description")).font(UI_SMALL).color(p.faint)),
-        );
+        )
     } else if list_view.filtered_out {
-        body = body.child(
+        col().key("nav-sessions-body").w_full().gap(10.0).pb(8.0).child(
             col()
                 .key("nav-filtered-empty")
                 .w_full()
@@ -134,27 +312,69 @@ pub fn view(s: &App, p: &Pal) -> El {
                         })
                         .child(text(t!("navigation.filter.clear")).font(UI_SMALL).color(p.text)),
                 ),
-        );
+        )
+    } else if lines.is_empty() {
+        col().key("nav-sessions-body").w_full().pb(8.0)
     } else {
-        for sec in &list_view.sections {
-            if sec.kind == SectionKind::Working && settings.running_at_bottom {
-                shelf_section = Some(sec);
-                continue;
-            }
-            body = body.child(render_section(s, p, sec, layout.as_ref(), multi_server, &settings.row_actions));
-        }
-    }
+        let n = lines.len();
+        let version = lines_version(&list_view, &lines);
+        let estimate = if layout.is_some() { DETAILED_EST } else { COMPACT_EST };
+        let lines = Rc::new(lines);
+        let (keys_view, keys_lines) = (Rc::clone(&list_view), Rc::clone(&lines));
+        let (built_view, built_lines) = (Rc::clone(&list_view), lines);
+        let built_layout = layout.clone();
+        let built_actions: Rc<[RowAction]> = settings.row_actions.as_slice().into();
+        let pal = *p;
+        col()
+            .key("nav-sessions-body")
+            .w_full()
+            .pb(8.0)
+            .growth(rune::GrowthSpec::default())
+            .virtual_rows(
+                n,
+                estimate,
+                move |_: &App, i| line_vkey(&keys_view, keys_lines[i]).to_owned().into(),
+                move |s: &App, i| {
+                    let above = space_above(&built_lines, i);
+                    let child = match built_lines[i] {
+                        NavLine::Header { sec } => {
+                            render_section_header(s, &pal, &built_view.sections[sec as usize])
+                        }
+                        NavLine::Row { sec, row, pos, size } => {
+                            let section = &built_view.sections[sec as usize];
+                            let under_project = matches!(section.heading, Some(SectionHeading::Project { .. }));
+                            render_row(
+                                s,
+                                &pal,
+                                &section.rows[row as usize],
+                                pos as usize,
+                                size as usize,
+                                built_layout.as_ref(),
+                                multi_server,
+                                under_project,
+                                &built_actions,
+                            )
+                        }
+                        NavLine::More { sec } => render_more_row(&pal, &built_view.sections[sec as usize]),
+                    };
+                    el().w_full().pt(above).child(child)
+                },
+            )
+            .virtual_rows_version(version)
+    };
 
-    let scroller = opencode_ui::scroller::scroller("nav-sessions-scroll").hidden(
-        col().w_full().grow(1.0).shrink().min_h(0.0),
-        body,
-    );
+    let viewport = col().w_full().grow(1.0).shrink().min_h(0.0);
+    let scroller = opencode_ui::scroller::scroller(SCROLL_KEY).hidden(viewport, body);
 
-    let shelf = shelf_section.map(|sec| {
+    let shelf = shelf_idx.map(|idx| {
+        let sec = &list_view.sections[idx];
         let label = plural!("navigation.running", sec.total);
+        let rows = render_section_rows(s, p, sec, layout.as_ref(), multi_server, &settings.row_actions);
         col()
             .key("nav-running-shelf")
             .w_full()
+            .shrink()
+            .min_h(0.0)
             .pt(6.0)
             .border_sides([0.5, 0.0, 0.0, 0.0], p.border_muted)
             .gap(4.0)
@@ -167,8 +387,24 @@ pub fn view(s: &App, p: &Pal) -> El {
                     .center_y()
                     .child(text(label).font(SECTION_HEAD).color(p.muted)),
             )
-            .child(render_section_rows(s, p, sec, layout.as_ref(), multi_server, &settings.row_actions))
+            .child(opencode_ui::scroller::scroller(SHELF_SCROLL_KEY).hidden(
+                col().w_full().shrink().min_h(0.0),
+                rows,
+            ))
     });
+
+    let panes = col()
+        .key("nav-sessions-panes")
+        .role("list")
+        .label_static(t!("navigation.setting.mode.sessions"))
+        .focus_group()
+        .w_full()
+        .grow(1.0)
+        .shrink()
+        .min_h(0.0)
+        .on_key(handle_panes_key)
+        .child(scroller)
+        .children(shelf);
 
     col()
         .key("nav-sessions-root")
@@ -178,8 +414,7 @@ pub fn view(s: &App, p: &Pal) -> El {
         .min_h(0.0)
         .child(actions)
         .child(bar)
-        .child(scroller)
-        .children(shelf)
+        .child(panes)
 }
 
 fn action_btn(p: &Pal, key: &'static str, glyph: &'static rune::Icon, label: &'static str, pressed: bool) -> El {
@@ -218,462 +453,84 @@ fn section_title(heading: &SectionHeading) -> String {
     }
 }
 
-fn render_section(s: &App, p: &Pal, sec: &Section, layout: Option<&RowLayout>, multi_server: bool, actions: &[RowAction]) -> El {
-    let mut out = col().key(format!("nav-sec-{}", sec.id)).w_full().gap(2.0);
-    if let Some(heading) = &sec.heading {
-        let title = section_title(heading);
-        let sec_id = sec.id.clone();
-        // Match `packages/app/src/shell/navigation/list.tsx` (`SectionView` `leading`): group color
-        // dot, project avatar, or server icon.
-        let dot = match heading {
-            SectionHeading::Group(g) => Some(el().size(8.0, 8.0).radius(4.0).fill(groups::swatch_color(p, g.color))),
-            SectionHeading::Project { project_id: Some(pid), name } => {
-                let proj = s.project(pid);
-                Some(el().key("avatar").size(16.0, 16.0).center().child(crate::icons::badge(s, p, proj, name)))
-            }
-            SectionHeading::Server { .. } => Some(icon(&ic::SERVER, 12.0).color(p.icon_muted)),
-            _ => None,
-        };
-        let hidden_dot = sec.hidden_mark.map(|m| {
-            let col = match m { HiddenMark::Attention => p.v1_icon_warning, HiddenMark::Unread => p.bg_accent };
-            el().size(6.0, 6.0).radius(3.0).fill(col)
-        });
-        let mut hdr = row()
-            .key(format!("nav-sec-hdr-{}", sec.id))
-            .role("button")
-            .label(title.clone())
-            .expanded(!sec.collapsed)
-            .w_full()
-            .h(24.0)
-            .px(8.0)
-            .gap(6.0)
-            .center_y()
-            .radius(4.0)
-            .hover(p.hover)
-            .focus_inset(p)
-            .on_press_tx(move |s: &mut App, tx: &mut Tx| {
-                tx.instant();
-                let c = &mut super::state_mut(s).collapsed;
-                if !c.remove(&sec_id) {
-                    c.insert(sec_id.clone());
-                }
-            })
-            .child(
-                icon(&ic::CHEVRON_DOWN, 12.0)
-                    .color(p.icon_muted)
-                    .rotate(if sec.collapsed { -std::f32::consts::FRAC_PI_2 } else { 0.0 })
-                    .mirror_in_rtl(),
-            )
-            .children(dot)
-            .child(text(title).font(SECTION_HEAD).color(p.faint).truncate())
-            .child(spacer())
-            .children(hidden_dot);
-        if let SectionHeading::Group(g) = heading {
-            let gid = g.id.clone();
-            hdr = hdr.on_secondary_press(move |s: &mut App, press, tx| {
-                groups::open_group_options(s, &gid, press.into(), tx);
-            });
+fn render_section_header(s: &App, p: &Pal, sec: &Section) -> El {
+    let Some(heading) = &sec.heading else {
+        return el().key(format!("nav-sec-hdr-{}", sec.id)).w_full();
+    };
+    let title = section_title(heading);
+    let sec_id = sec.id.clone();
+    // Match `packages/app/src/shell/navigation/list.tsx` (`SectionView` `leading`): group color
+    // dot, project avatar, or server icon.
+    let dot = match heading {
+        SectionHeading::Group(g) => Some(el().size(8.0, 8.0).radius(4.0).fill(groups::swatch_color(p, g.color))),
+        SectionHeading::Project { project_id: Some(pid), name } => {
+            let proj = s.project(pid);
+            Some(el().key("avatar").size(16.0, 16.0).center().child(crate::icons::badge(s, p, proj, name)))
         }
-        out = out.child(hdr);
-    }
-    out = out.child(render_section_rows(s, p, sec, layout, multi_server, actions));
-    if sec.more > 0 {
-        let sec_id = sec.id.clone();
-        let kind = sec.kind;
-        out = out.child(
-            row()
-                .key(format!("nav-more-{}", sec.id))
-                .role("button")
-                .label_static(t!("navigation.section.showMore"))
-                .w_full()
-                .h(26.0)
-                .px(8.0)
-                .center_y()
-                .radius(6.0)
-                .hover(p.hover)
-                .focus_inset(p)
-                .on_press_tx(move |s: &mut App, tx: &mut Tx| {
-                    tx.instant();
-                    let step = more_step(kind, &s.settings.new_navigation);
-                    *super::state_mut(s).expanded.entry(sec_id.clone()).or_insert(0) += step;
-                })
-                .child(text(t!("navigation.section.showMore")).font(UI_SMALL).color(p.faint)),
-        );
-    }
-    out
-}
-
-fn render_section_rows(s: &App, p: &Pal, sec: &Section, layout: Option<&RowLayout>, multi_server: bool, actions: &[RowAction]) -> El {
-    let under_project = matches!(sec.heading, Some(SectionHeading::Project { .. }));
-    let mut list = col().w_full().gap(2.0);
-    for r in &sec.rows {
-        list = list.child(match r {
-            Row::Draft(d) => render_draft_row(p, d),
-            Row::Session(sr) => render_session_row(s, p, sr, layout, multi_server, under_project, actions),
-        });
-    }
-    list
-}
-
-fn render_draft_row(p: &Pal, d: &DraftRow) -> El {
-    let uid = d.uid.clone();
-    let title = crate::tabs::draft_title(Some(&d.draft.preview));
-    row()
-        .key(format!("nav-draft-{}", d.draft.id))
+        SectionHeading::Server { .. } => Some(icon(&ic::SERVER, 12.0).color(p.icon_muted)),
+        _ => None,
+    };
+    let hidden_dot = sec.hidden_mark.map(|m| {
+        let col = match m { HiddenMark::Attention => p.v1_icon_warning, HiddenMark::Unread => p.bg_accent };
+        el().size(6.0, 6.0).radius(3.0).fill(col)
+    });
+    let mut hdr = row()
+        .key(format!("nav-sec-hdr-{}", sec.id))
         .role("button")
         .label(title.clone())
+        .expanded(!sec.collapsed)
         .w_full()
-        .h(28.0)
+        .h(24.0)
         .px(8.0)
-        .gap(8.0)
+        .gap(6.0)
         .center_y()
-        .radius(6.0)
-        .clip_soft(0.0)
-        .fill(if d.selected { p.pressed } else { Color::TRANSPARENT })
-        .hover(if d.selected { p.pressed } else { p.hover })
+        .radius(4.0)
+        .hover(p.hover)
         .focus_inset(p)
-        .on_press_tx(move |s: &mut App, tx: &mut Tx| s.select_tab(&uid, tx))
-        .child(icon(&ic::EDIT, 14.0).color(p.icon_muted))
-        .child(
-            text(title)
-                .font(UI_MED)
-                .color(p.text)
-                .grow(1.0)
-                .shrink()
-                .min_w(0.0)
-                .truncate()
-                .dir(rune::Direction::Auto),
-        )
-}
-
-fn status_mark(p: &Pal, st: Status) -> Option<El> {
-    match st {
-        // `ActivityRing`'s 14 (`navigation/row.tsx`).
-        Status::Working => Some(session_view::style::activity_ring_sized(p, 14.0)),
-        Status::Approval | Status::Question => Some(el().size(7.0, 7.0).radius(3.5).fill(p.v1_icon_warning)),
-        Status::Failed => Some(el().size(7.0, 7.0).radius(3.5).fill(p.danger)),
-        Status::Unread => Some(el().size(7.0, 7.0).radius(3.5).fill(p.bg_accent)),
-        Status::Idle => None,
-    }
-}
-
-fn session_project<'a>(s: &'a App, sr: &SessionRow) -> Option<&'a opencode_kit::model::Project> {
-    if let Some(si) = s.session(&sr.session.id) {
-        return s.project_for_session(si);
-    }
-    if let Some(si) = s.inbox_archived().iter().find(|a| a.id == sr.session.id) {
-        return s.project_for_session(si);
-    }
-    sr.session.project_id.as_deref().filter(|id| *id != "global").and_then(|id| s.project(id))
-}
-
-struct LayoutCtx<'a> {
-    layout: &'a RowLayout,
-    multi_server: bool,
-    under_project: bool,
-}
-
-fn render_layout_item(
-    s: &App,
-    p: &Pal,
-    sr: &SessionRow,
-    ctx: &LayoutCtx<'_>,
-    item: RowItem,
-    title: &str,
-) -> Option<El> {
-    let info = &sr.session;
-    match item {
-        // Match `packages/app/src/shell/navigation/row.tsx` (`RowLines` `projectIcon`): 16 pt
-        // project avatar via `crates/project-icon`, omitted on subagents and under Project headers.
-        RowItem::ProjectIcon => (!ctx.under_project && sr.depth == 0).then(|| {
-            let project = session_project(s, sr);
-            el().key("avatar").size(16.0, 16.0).center().child(crate::icons::badge(s, p, project, &info.project_name))
-        }),
-        RowItem::Title => Some(
-            text(title.to_owned())
-                .font(UI_MED)
-                .color(if sr.archived { p.faint } else { p.text })
-                .grow(1.0)
-                .shrink()
-                .min_w(0.0)
-                .truncate(),
-        ),
-        RowItem::Time => {
-            if let Some(m) = status_mark(p, sr.status) {
-                Some(m)
-            } else {
-                let age = crate::switcher::relative_time(s.now_minute_ms(), info.activity);
-                (!age.is_empty()).then(|| text(age).font(SUB_META).color(p.faint))
-            }
-        }
-        RowItem::ProjectName => (!ctx.under_project && !info.project_name.is_empty())
-            .then(|| text(info.project_name.clone()).font(SUB_META).color(p.faint).truncate()),
-        RowItem::Branch => info.branch.as_ref().map(|br| {
-            let mut r = row().gap(3.0).center_y().child(icon(&ic::BRANCH, 12.0).color(p.icon_muted));
-            if ctx.layout.form(FormItem::Branch) == ItemForm::Name {
-                r = r.child(text(br.clone()).font(SUB_META).color(p.faint).truncate());
-            }
-            r
-        }),
-        RowItem::Worktree => info.worktree.as_ref().map(|wt| {
-            row()
-                .gap(3.0)
-                .center_y()
-                .child(icon(&ic::OUTLINE_WORKTREE, 12.0).color(p.icon_muted))
-                .child(text(wt.clone()).font(SUB_META).color(p.faint).truncate())
-        }),
-        RowItem::Server => ctx.multi_server.then(|| {
-            let mut r = row().gap(3.0).center_y().child(icon(&ic::SERVER, 12.0).color(p.icon_muted));
-            if ctx.layout.form(FormItem::Server) == ItemForm::Name {
-                r = r.child(text(info.server.as_str().to_owned()).font(SUB_META).color(p.faint).truncate());
-            }
-            r
-        }),
-        RowItem::Subagents => (info.running_children > 0).then(|| {
-            text(plural!("navigation.running", info.running_children)).font(SUB_META).color(p.faint)
-        }),
-    }
-}
-
-fn render_session_row(
-    s: &App,
-    p: &Pal,
-    sr: &SessionRow,
-    layout: Option<&RowLayout>,
-    multi_server: bool,
-    under_project: bool,
-    actions: &[RowAction],
-) -> El {
-    let info = &sr.session;
-    let title = crate::tabs::tab_title(&info.title);
-    let indent = (sr.depth.min(3) as f32) * 14.0;
-    let (srv_open, id_open) = (info.server.clone(), info.id.clone());
-    let (srv_menu, id_menu, archived, pinned) = (info.server.clone(), info.id.clone(), sr.archived, sr.pinned);
-    let uid_menu = sr.uid.clone();
-    let act_menu = info.activity;
-    let mark = status_mark(p, sr.status);
-    let inline = inline_actions(p, sr, actions);
-    let detailed = layout.is_some();
-
-    let body = if let Some(layout) = layout {
-        let ctx = LayoutCtx { layout, multi_server, under_project };
-        let mut stack = col().grow(1.0).shrink().min_w(0.0).gap(1.0);
-        for lane in [&layout.line1, &layout.line2] {
-            let cells: Vec<El> = lane
-                .iter()
-                .filter_map(|&item| render_layout_item(s, p, sr, &ctx, item, &title))
-                .collect();
-            if !cells.is_empty() {
-                stack = stack.child(row().w_full().gap(6.0).center_y().children(cells));
-            }
-        }
-        if sr.hidden_until_reply {
-            stack = stack.child(text(t!("navigation.archived.hidden")).font(SUB_META).color(p.faint).truncate());
-        }
-        stack
-    } else if under_project || sr.depth > 0 {
-        row()
-            .grow(1.0)
-            .shrink()
-            .min_w(0.0)
-            .gap(8.0)
-            .center_y()
-            .children(mark)
-            .child(text(title.clone()).font(UI_MED).color(if sr.archived { p.faint } else { p.text }).grow(1.0).shrink().min_w(0.0).truncate())
-    } else {
-        // Match `packages/app/src/shell/navigation/row.tsx` (`NavigationSessionRow` compact
-        // `TabNavItem`): 16 pt project avatar (activity ring while working, unread cutout when
-        // unread), with trailing dot for attention/failure.
-        let project = session_project(s, sr);
-        let leading = match sr.status {
-            Status::Working => el().key("avatar").size(16.0, 16.0).center().child(session_view::style::activity_ring_sized(p, 12.0)),
-            Status::Unread => crate::icons::session_avatar(s, p, project, &info.project_name, false, true).key("avatar"),
-            _ => el().key("avatar").size(16.0, 16.0).center().child(crate::icons::badge(s, p, project, &info.project_name)),
-        };
-        let trailing = matches!(sr.status, Status::Approval | Status::Question | Status::Failed)
-            .then(|| status_mark(p, sr.status))
-            .flatten();
-        row()
-            .grow(1.0)
-            .shrink()
-            .min_w(0.0)
-            .gap(8.0)
-            .center_y()
-            .child(leading)
-            .child(text(title.clone()).font(UI_MED).color(if sr.archived { p.faint } else { p.text }).grow(1.0).shrink().min_w(0.0).truncate())
-            .children(trailing)
-    };
-
-    let h = if detailed { 44.0 } else { 28.0 };
-    let target_mark = Target::on(&info.server, &info.id, Spot::Row);
-    let marked = s.kernel.slots.get(&crate::session_menu::MENUS).on.as_ref() == Some(&target_mark);
-    row()
-        .key(format!("nav-row-{}", sr.uid))
-        .role("button")
-        .label(title)
-        .w_full()
-        .min_h(h)
-        .pl(8.0 + indent)
-        .pr(6.0)
-        .py(if detailed { 6.0 } else { 0.0 })
-        .gap(4.0)
-        .center_y()
-        .radius(6.0)
-        .focus_inset(p)
-        .hover_group_pointer()
-        .fill(if sr.selected || marked { p.pressed } else { Color::TRANSPARENT })
-        .hover(if sr.selected { p.pressed } else { p.hover })
-        .press(p.pressed)
         .on_press_tx(move |s: &mut App, tx: &mut Tx| {
-            use crate::session_menu::SessionMenuHost as _;
-            s.open_session(&srv_open, &id_open, tx);
+            tx.instant();
+            let c = &mut super::state_mut(s).collapsed;
+            if !c.remove(&sec_id) {
+                c.insert(sec_id.clone());
+            }
         })
-        .on_secondary_press(move |s: &mut App, press, tx| {
-            open_session_menu(s, &srv_menu, &id_menu, &uid_menu, act_menu, pinned, archived, press, tx);
-        })
-        .child(body)
-        .children(inline)
+        .child(
+            icon(&ic::CHEVRON_DOWN, 12.0)
+                .color(p.icon_muted)
+                .rotate(if sec.collapsed { -std::f32::consts::FRAC_PI_2 } else { 0.0 })
+                .mirror_in_rtl(),
+        )
+        .children(dot)
+        .child(text(title).font(SECTION_HEAD).color(p.faint).truncate())
+        .child(spacer())
+        .children(hidden_dot);
+    if let SectionHeading::Group(g) = heading {
+        let gid = g.id.clone();
+        hdr = hdr.on_secondary_press(move |s: &mut App, press, tx| {
+            groups::open_group_options(s, &gid, press.into(), tx);
+        });
+    }
+    hdr
 }
 
-fn inline_actions(p: &Pal, sr: &SessionRow, actions: &[RowAction]) -> Option<El> {
-    if actions.is_empty() {
-        return None;
-    }
-    let mut bar = row().gap(2.0).center_y().group_opacity(0.0, 1.0);
-    for &act in actions {
-        if act == RowAction::HideUntilReply && (sr.archived || sr.session.archived) {
-            continue;
-        }
-        let (srv, id, uid, activity, pinned, archived) = (
-            sr.session.server.clone(),
-            sr.session.id.clone(),
-            sr.uid.clone(),
-            sr.session.activity,
-            sr.pinned,
-            sr.archived,
-        );
-        let (glyph, label) = match act {
-            RowAction::Archive => (&ic::ARCHIVE, if archived { t!("navigation.rowAction.undo.archive") } else { t!("navigation.rowAction.archive") }),
-            RowAction::Pin => (&PIN, if pinned { t!("navigation.rowAction.undo.pin") } else { t!("navigation.rowAction.pin") }),
-            RowAction::MarkRead => (&ic::CHECK, if sr.status == Status::Unread { t!("navigation.rowAction.markRead") } else { t!("navigation.rowAction.undo.markRead") }),
-            RowAction::HideUntilReply => (&EYE_OFF, t!("navigation.rowAction.hideUntilReply")),
-        };
-        let btn = el()
-            .key(format!("nav-act-{}-{}", act.name(), sr.uid))
-            .role("button")
-            .label_static(label)
-            .help(label)
-            .size(22.0, 22.0)
-            .radius(4.0)
-            .center()
-            .hover(p.layer2)
-            .on_press_tx(move |s: &mut App, tx: &mut Tx| {
-                tx.instant();
-                match act {
-                    RowAction::Archive => {
-                        if archived {
-                            crate::session_menu::preferences::show_again(s, &srv, &id);
-                            crate::servers::runtime::with_server(s, &srv, |s| s.unarchive_session(&id));
-                        } else {
-                            super::archive::select_next_if_current(s, &uid, tx);
-                            crate::servers::runtime::with_server(s, &srv, |s| s.archive_session(&id, tx));
-                        }
-                    }
-                    RowAction::Pin => {
-                        let r = PinRef::new(srv.clone(), id.clone());
-                        pins::update(s, |d| if pinned { d.unpin(&r) } else { d.pin(r) });
-                    }
-                    RowAction::MarkRead => {
-                        let target = Target::on(&srv, &id, Spot::Row);
-                        let cmd = if crate::session_menu::unread::manual(s, &srv, &id) { "read" } else { "unread" };
-                        crate::session_menu::run(s, &target, cmd, tx);
-                    }
-                    RowAction::HideUntilReply => {
-                        super::archive::select_next_if_current(s, &uid, tx);
-                        crate::session_menu::preferences::hide_until_reply(s, &srv, &id, activity);
-                    }
-                }
-            })
-            .child(icon(glyph, 13.0).color(p.icon_muted));
-        bar = bar.child(btn);
-    }
-    Some(bar)
-}
-
-#[allow(clippy::too_many_arguments)]
-fn open_session_menu(
-    s: &mut App,
-    server: &opencode_kit::servers::ServerKey,
-    id: &str,
-    uid: &str,
-    activity: i64,
-    pinned: bool,
-    archived: bool,
-    press: rune::PointerPress,
-    tx: &mut Tx,
-) {
-    crate::session_menu::hydrate(s);
-    let target = Target::on(server, id, Spot::Row);
-    let key = nav_key(server, id);
-    let regenerating = s.kernel.slots.get(&crate::session_menu::MENUS).generating(server, id);
-    let subagent = crate::servers::runtime::with_server(s, server, |s| s.session(id).is_some_and(|i| i.parent.is_some())).unwrap_or(false);
-    let read = crate::servers::runtime::with_server(s, server, |s| {
-        crate::session_menu::lines(s, &target).into_iter().find_map(|line| match line {
-            crate::session_menu::Line::Item(i) if matches!(i.id, "read" | "unread") => Some(Item::new(i.id, i.title)),
-            _ => None,
+fn render_more_row(p: &Pal, sec: &Section) -> El {
+    let sec_id = sec.id.clone();
+    let kind = sec.kind;
+    row()
+        .key(format!("nav-more-{}", sec.id))
+        .role("button")
+        .label_static(t!("navigation.section.showMore"))
+        .w_full()
+        .h(26.0)
+        .px(8.0)
+        .center_y()
+        .radius(6.0)
+        .hover(p.hover)
+        .focus_inset(p)
+        .on_press_tx(move |s: &mut App, tx: &mut Tx| {
+            tx.instant();
+            let step = more_step(kind, &s.settings.new_navigation);
+            *super::state_mut(s).expanded.entry(sec_id.clone()).or_insert(0) += step;
         })
-    })
-    .flatten();
-    let copy_sub = crate::servers::runtime::with_server(s, server, |s| crate::session_menu::copy::submenu(s, server, id)).flatten();
-    let mut menu = Menu::new(t!("command.category.session"))
-        .item(Item::new("rename", t!("common.rename")).enabled(!regenerating))
-        .item(Item::new("regenerate-title", t!("common.regenerateTitle")).enabled(!subagent && !regenerating))
-        .item(Item::new("pin", if pinned { t!("sidebar.recent.unpin") } else { t!("sidebar.recent.pin") }));
-    for line in groups::group_menu_lines(s, &key) {
-        if let crate::session_menu::Line::Sub { id: sid, title, menu: sub } = line {
-            menu = menu.submenu(sid, title, sub);
-        }
-    }
-    menu = menu.items(read).separator();
-    if let Some(crate::session_menu::Line::Sub { id: sid, title, menu: sub }) = copy_sub {
-        menu = menu.submenu(sid, title, sub);
-    }
-    menu = menu
-        .item(Item::new("export", format!("{}\u{2026}", t!("common.export"))).enabled(!s.exporting(server, id)))
-        .separator()
-        .items((!archived).then(|| Item::new("hide-until-reply", t!("navigation.rowAction.hideUntilReply"))))
-        .item(if archived { Item::new("unarchive", t!("sidebar.inbox.unarchive")) } else { Item::new("archive", t!("common.archive")) })
-        .item(Item::new("delete", format!("{}\u{2026}", t!("common.delete"))).danger(true));
-    let (srv, sid, row_uid) = (server.clone(), id.to_owned(), uid.to_owned());
-    s.kernel.slots.get_mut(&crate::session_menu::MENUS).on = Some(target.clone());
-    tx.instant();
-    popup::open(s, menu, press, tx, move |s: &mut App, picked, tx| {
-        s.kernel.slots.get_mut(&crate::session_menu::MENUS).on = None;
-        tx.instant();
-        let Some(picked) = picked else { return };
-        if groups::run_group_menu(s, &key, picked) {
-            return;
-        }
-        match picked {
-            "rename" => s.open_rename_dialog(&target),
-            "pin" => {
-                let r = PinRef::new(srv.clone(), sid.clone());
-                pins::update(s, |d| if pinned { d.unpin(&r) } else { d.pin(r) });
-            }
-            "hide-until-reply" => {
-                super::archive::select_next_if_current(s, &row_uid, tx);
-                crate::session_menu::preferences::hide_until_reply(s, &srv, &sid, activity);
-            }
-            "archive" => {
-                super::archive::select_next_if_current(s, &row_uid, tx);
-                crate::servers::runtime::with_server(s, &srv, |s| s.archive_session(&sid, tx));
-            }
-            "unarchive" => {
-                crate::session_menu::preferences::show_again(s, &srv, &sid);
-                crate::servers::runtime::with_server(s, &srv, |s| s.unarchive_session(&sid));
-            }
-            "delete" => s.ask_delete_on(&srv, &sid),
-            other => crate::session_menu::run(s, &target, other, tx),
-        }
-    });
+        .child(text(t!("navigation.section.showMore")).font(UI_SMALL).color(p.faint))
 }

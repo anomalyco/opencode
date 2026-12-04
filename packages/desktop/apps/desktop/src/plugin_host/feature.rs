@@ -194,6 +194,7 @@ impl opencode_kernel::Feature<App> for PluginHostFeature {
                 crate::popup::context::clear_message_menu_snapshot(s);
             }
             s.plugins.shared.images.borrow_mut().rest();
+            s.plugins.session_sweep.borrow_mut().clear();
             s.plugins.last_usage.borrow_mut().retain(|id, _| keep(id));
             s.plugins.panel_listed.borrow_mut().retain(|(_, _, sid), _| sid.is_empty() || keep(sid));
             for p in s.plugins.list.iter() {

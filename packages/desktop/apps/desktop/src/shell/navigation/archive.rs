@@ -2,13 +2,14 @@
 //! (`packages/app/src/shell/navigation/archive.ts`, `opencode#67795`).
 
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 
 use opencode_feature_settings::new_navigation::AutoArchive;
 use opencode_kit::servers::ServerKey;
 use rune::Tx;
 
 use super::groups::nav_key;
-use super::view_model::{ListView, NavSession, Row, Status, collect_input, project};
+use super::view_model::{ListView, NavSession, Row, Status, collect_input};
 use crate::App;
 
 const DAY_MS: i64 = 24 * 60 * 60 * 1000;
@@ -25,7 +26,7 @@ fn auto_archive_days(setting: AutoArchive) -> Option<i64> {
 
 /// Roots inactive for longer than `auto_archive` whose entire family is idle and not pinned, open, or selected.
 pub fn auto_archive_candidates(
-    sessions: &[NavSession],
+    sessions: &[Rc<NavSession>],
     auto_archive: AutoArchive,
     now_ms: i64,
     keep: &HashSet<String>,
@@ -92,8 +93,7 @@ pub fn select_next_if_current(s: &mut App, uid: &str, tx: &mut Tx) {
     if s.nav_current().as_deref() != Some(uid) {
         return;
     }
-    let input = collect_input(s);
-    let view = project(&input, &s.settings.new_navigation);
+    let (_, view) = super::cached_view(s);
     if let Some(next_uid) = next_after_removal(&view, uid) {
         s.select_tab(&next_uid, tx);
     }

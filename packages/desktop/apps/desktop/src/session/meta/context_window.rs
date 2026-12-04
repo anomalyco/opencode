@@ -169,20 +169,24 @@ fn first_read(stubs: &[Stub], before: &[usize], first: usize) -> usize {
     size
 }
 
-/// Each session's window, by (server, session), and where the reader stood at the last poll.
+/// Each session's window, by `server -> session`, and where the reader stood at the last poll.
 #[derive(Default)]
 pub struct Windows {
-    map: HashMap<(String, String), Window>,
+    map: HashMap<String, HashMap<String, Window>>,
     reader: Reader,
 }
 
 impl Windows {
     pub fn retain(&mut self, server: &str, keep: &dyn Fn(&str) -> bool) {
-        self.map.retain(|(s, id), _| s != server || keep(id));
+        if let Some(by_id) = self.map.get_mut(server) {
+            by_id.retain(|id, _| keep(id));
+        }
     }
 
     pub fn forget(&mut self, server: &str, id: &str) {
-        self.map.remove(&(server.to_owned(), id.to_owned()));
+        if let Some(by_id) = self.map.get_mut(server) {
+            by_id.remove(id);
+        }
     }
 }
 
@@ -222,9 +226,15 @@ impl App {
     /// opening on the same connection, as Desktop's store keeps a session's pages.
     pub(crate) fn window_opened(&mut self, id: &str) {
         let first = if self.settings.timeline_detail.preset() == Some(COMPACT) { 40 } else { 20 };
-        let key = (server(self), id.to_owned());
+        let srv = server_str(self).to_owned();
         let opened = *self.now_ms;
-        let w = self.context_windows.map.entry(key).or_insert_with(|| Window { opened, first, older: 0, stubs: vec![], places: HashMap::new(), start: Start::Unknown, first_read: false, sync: Sync::Current });
+        let w = self
+            .context_windows
+            .map
+            .entry(srv)
+            .or_default()
+            .entry(id.to_owned())
+            .or_insert_with(|| Window { opened, first, older: 0, stubs: vec![], places: HashMap::new(), start: Start::Unknown, first_read: false, sync: Sync::Current });
         if w.sync == Sync::Forgotten {
             (w.opened, w.first, w.older, w.sync) = (opened, first, 0, Sync::Current);
         }
@@ -235,8 +245,8 @@ impl App {
     /// reached the session's first message (no cursor past it, or fewer than it asked for: the
     /// server hands out a cursor at the end too).
     pub(crate) fn window_read(&mut self, id: &str, stubs: &[Stub], older: bool, first: bool) {
-        let key = (server(self), id.to_owned());
-        let Some(w) = self.context_windows.map.get_mut(&key) else { return };
+        let srv = server_str(self).to_owned();
+        let Some(w) = self.context_windows.map.get_mut(&srv).and_then(|m| m.get_mut(id)) else { return };
         w.read(stubs, older);
         w.first_read |= first && (older || w.stubs.len() == stubs.len());
         w.locate();
@@ -245,8 +255,10 @@ impl App {
     /// The connection came back: each session reads afresh at its next opening. The open one
     /// keeps what it holds until then, as Desktop's open timeline does.
     pub(crate) fn windows_forgotten(&mut self) {
-        for w in self.context_windows.map.values_mut() {
-            w.sync = Sync::Forgotten;
+        for by_id in self.context_windows.map.values_mut() {
+            for w in by_id.values_mut() {
+                w.sync = Sync::Forgotten;
+            }
         }
     }
 
@@ -261,8 +273,9 @@ impl App {
         // Rune paints a short latest page before the history behind it; standing at the top of
         // that is no reader's approach.
         let read = self.pages.first_read_done(id);
-        let key = (server(self), id.clone());
-        match self.context_windows.map.get_mut(&key) {
+        let srv = server_str(self).to_owned();
+        let id = id.clone();
+        match self.context_windows.map.get_mut(&srv).and_then(|m| m.get_mut(&id)) {
             Some(w) if approached && read => {
                 w.older += 1;
                 w.locate();
@@ -279,7 +292,7 @@ impl App {
 
     /// What Desktop holds of session `id`: none before this window opened it (all of it counts).
     pub fn held(&self, id: &str) -> Option<Held<'_>> {
-        let w = self.context_windows.map.get(&(server(self), id.to_owned()))?;
+        let w = self.context_windows.map.get(server_str(self)).and_then(|m| m.get(id))?;
         Some(match w.start {
             Start::Unknown => Held::Unknown,
             Start::At(from) => Held::From(&w.stubs[from].id),
@@ -289,12 +302,16 @@ impl App {
     /// Whether Desktop holds message `message` of session `id`. A message Rune hasn't read in a
     /// page (one that arrived since) is held.
     pub fn holds(&self, id: &str, message: &str) -> bool {
-        self.context_windows.map.get(&(server(self), id.to_owned())).is_none_or(|w| w.holds(message))
+        self.context_windows
+            .map
+            .get(server_str(self))
+            .and_then(|m| m.get(id))
+            .is_none_or(|w| w.holds(message))
     }
 }
 
-fn server(app: &App) -> String {
-    crate::servers::runtime::active(app).as_str().to_owned()
+fn server_str(app: &App) -> &str {
+    crate::servers::runtime::active(app).as_str()
 }
 
 /// `session_view::detail::PRESETS`' Compact.

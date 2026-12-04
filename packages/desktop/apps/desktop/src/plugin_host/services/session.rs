@@ -236,13 +236,25 @@ pub(super) fn session_version_for(
     info: &opencode_kit::model::SessionInfo,
     busy: bool,
 ) -> u64 {
+    let t = rune::Tracked::untracked(&app.transcripts).get(&info.id);
+    let status = session_status_for(app, info, busy, has_assistant_failure(t));
+    let proj_id = session_project_id(app, info);
+    session_version_with(app, info, t, busy, status, proj_id)
+}
+
+pub(super) fn session_version_with(
+    app: &App,
+    info: &opencode_kit::model::SessionInfo,
+    t: Option<&opencode_kit::model::Transcript>,
+    busy: bool,
+    status: &'static str,
+    proj_id: Option<&str>,
+) -> u64 {
     let id = info.id.as_str();
-    let t = rune::Tracked::untracked(&app.transcripts).get(id);
     let last = last_usage_for(app, info, t);
     let cost = app.session_cost(id);
     let messages = t.map(|t| t.messages.len());
     let err_status = last_error_status(t);
-    let status = session_status_for(app, info, busy, has_assistant_failure(t));
     let usage = last.map(|(_, k)| (k.input, k.output, k.reasoning, k.cache_read, k.cache_write));
     let mut h = std::hash::DefaultHasher::new();
     (
@@ -260,7 +272,7 @@ pub(super) fn session_version_for(
             &info.model.id,
             &info.model.variant,
             &info.agent,
-            session_project_id(app, info),
+            proj_id,
             app.held(id),
         ),
     )
@@ -268,6 +280,26 @@ pub(super) fn session_version_for(
     // The Context tab lists the inbox's waiting input too.
     messages_version_for(app, Some(info.updated), t, id).hash(&mut h);
     h.finish()
+}
+
+pub(super) fn resolve_project_id_fast<'a>(
+    app: &'a App,
+    info: &'a opencode_kit::model::SessionInfo,
+    proj_by_id: &std::collections::HashMap<&'a str, &'a opencode_kit::model::Project>,
+    dir_cache: &mut std::collections::HashMap<(&'a str, &'a str), Option<&'a str>>,
+) -> Option<&'a str> {
+    if !info.project.is_empty()
+        && let Some(&p) = proj_by_id.get(info.project.as_str())
+        && opencode_kit::path::same(opencode_kit::path::trim(&p.directory), opencode_kit::path::trim(info.directory.trim()))
+    {
+        return Some(p.id.as_str());
+    }
+    if let Some(&cached) = dir_cache.get(&(info.project.as_str(), info.directory.as_str())) {
+        return cached;
+    }
+    let resolved = session_project_id(app, info);
+    dir_cache.insert((info.project.as_str(), info.directory.as_str()), resolved);
+    resolved
 }
 
 /// What moves when session `id`'s newest messages or its inbox do, and not as Rune reads older

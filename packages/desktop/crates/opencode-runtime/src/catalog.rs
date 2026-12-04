@@ -13,9 +13,11 @@ pub const THRESHOLD: usize = 128;
 #[derive(Default)]
 pub struct Catalog(RefCell<Option<Snapshot>>);
 
+#[derive(Default)]
 struct Snapshot {
     key: (u32, u64),
     row: HashMap<String, usize>,
+    levels: HashMap<usize, Vec<f64>>,
     /// Only families with children need a sum, kept in the scalar path's depth/row order.
     total: HashMap<usize, f64>,
 }
@@ -29,20 +31,31 @@ impl Catalog {
             return None;
         }
         let key = (Tracked::id(sessions), Tracked::version(sessions));
-        let mut snapshot = self.0.borrow_mut();
-        if snapshot.as_ref().is_none_or(|s| s.key != key) {
-            let mut row = HashMap::with_capacity(sessions.len());
-            for (i, s) in sessions.iter().enumerate() {
-                row.entry(s.id.clone()).or_insert(i);
+        let mut slot = self.0.borrow_mut();
+        let snap = slot.get_or_insert_with(Snapshot::default);
+        if snap.key != key {
+            let same_ids = snap.row.len() == sessions.len()
+                && sessions.iter().enumerate().all(|(i, s)| snap.row.get(s.id.as_str()) == Some(&i));
+            if !same_ids {
+                snap.row.clear();
+                snap.row.reserve(sessions.len());
+                for (i, s) in sessions.iter().enumerate() {
+                    snap.row.entry(s.id.clone()).or_insert(i);
+                }
+                if snap.levels.len() > sessions.len() {
+                    snap.levels.retain(|&idx, _| idx < sessions.len());
+                }
             }
-            let mut levels: HashMap<usize, Vec<f64>> = HashMap::new();
+            for v in snap.levels.values_mut() {
+                v.clear();
+            }
             for s in sessions.iter().filter(|s| s.parent.is_some()) {
-                let mut parent = s.parent.as_ref();
+                let mut parent = s.parent.as_deref();
                 for depth in 0..32 {
-                    let Some(&i) = parent.and_then(|p| row.get(p)) else { break };
-                    parent = sessions[i].parent.as_ref();
+                    let Some(&i) = parent.and_then(|p| snap.row.get(p)) else { break };
+                    parent = sessions[i].parent.as_deref();
                     if parent.is_none() {
-                        let sums = levels.entry(i).or_default();
+                        let sums = snap.levels.entry(i).or_default();
                         if sums.len() <= depth {
                             sums.resize(depth + 1, 0.0);
                         }
@@ -51,14 +64,15 @@ impl Catalog {
                     }
                 }
             }
-            let total = levels
-                .into_iter()
-                .map(|(i, depths)| (i, depths.into_iter().fold(sessions[i].cost, |sum, v| sum + v)))
-                .collect();
-            *snapshot = Some(Snapshot { key, row, total });
+            snap.total.clear();
+            for (&i, depths) in &snap.levels {
+                if !depths.is_empty() {
+                    snap.total.insert(i, depths.iter().fold(sessions[i].cost, |sum, &v| sum + v));
+                }
+            }
+            snap.key = key;
         }
-        let snapshot = snapshot.as_ref()?;
-        let i = *snapshot.row.get(id)?;
-        Some((i, snapshot.total.get(&i).copied().unwrap_or(sessions[i].cost)))
+        let i = *snap.row.get(id)?;
+        Some((i, snap.total.get(&i).copied().unwrap_or(sessions[i].cost)))
     }
 }

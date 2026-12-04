@@ -1,0 +1,354 @@
+//! Live `App` source collector and per-window `NavSession` memo cache for New navigation
+//! (`packages/app/src/shell/navigation/source.ts`, `opencode#67793`).
+
+use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
+
+use opencode_kit::model::{Pending, Project, SessionInfo};
+use opencode_kit::path;
+use opencode_kit::servers::ServerKey;
+
+use super::groups::nav_key;
+use super::view_model::{NavDraft, NavProject, NavServer, NavSession, Status, ViewInput};
+use crate::tabs::pins::{self, PinItem};
+use crate::{App, Route, TabStatus};
+
+type ProjectStamp = ((u32, u64), (u32, u64), u64);
+
+struct CachedSession {
+    projects_stamp: ProjectStamp,
+    raw_project: String,
+    raw_dir: String,
+    nav: Rc<NavSession>,
+}
+
+#[derive(Default)]
+pub(crate) struct SessionCache {
+    server: Option<ServerKey>,
+    projects_stamp: ProjectStamp,
+    projects: Option<Rc<[NavProject]>>,
+    by_id: HashMap<String, CachedSession>,
+}
+
+fn resolve_project<'a>(
+    s: &'a App,
+    info: &SessionInfo,
+    proj_by_id: &HashMap<&'a str, &'a Project>,
+    dir_cache: &mut HashMap<(String, String), Option<&'a Project>>,
+) -> Option<&'a Project> {
+    if !info.project.is_empty()
+        && info.project != "global"
+        && let Some(&p) = proj_by_id.get(info.project.as_str())
+        && path::same(path::trim(&p.directory), path::trim(&info.directory))
+    {
+        return Some(p);
+    }
+    let key = (info.project.clone(), info.directory.clone());
+    if let Some(&cached) = dir_cache.get(&key) {
+        return cached;
+    }
+    let resolved = s.project_for_session(info);
+    dir_cache.insert(key, resolved);
+    resolved
+}
+
+/// Builds a [`ViewInput`] from live [`App`] state, reusing unchanged `Rc<NavSession>` entries
+/// from the window's `NEW_NAV` cache so sidebar rebuilds on 1,500+ sessions avoid cloning
+/// unchanged strings or re-running O(|sessions| * |tabs|) status scans.
+pub fn collect_input(s: &App) -> ViewInput {
+    let here = crate::servers::runtime::active(s).clone();
+    let servers: Vec<NavServer> = crate::servers::registry::list(s)
+        .into_iter()
+        .filter(|e| !crate::servers::registry::is_hidden(s, &e.key()))
+        .map(|e| NavServer { key: e.key(), name: crate::servers::registry::label(&e.conn) })
+        .collect();
+
+    let mut running_by_parent: HashMap<&str, usize> = HashMap::with_capacity(s.running.len());
+    let mut busy_ids: HashSet<&str> = HashSet::with_capacity(s.running.len().saturating_mul(2).saturating_add(4));
+    for rid in &s.running {
+        busy_ids.insert(rid.as_str());
+        busy_ids.insert(s.root_of(rid));
+        if let Some(p) = s.session(rid).and_then(|i| i.parent.as_deref()) {
+            *running_by_parent.entry(p).or_default() += 1;
+        }
+    }
+    for (iid, inbox) in &s.inboxes {
+        if !inbox.items.is_empty() || inbox.compaction.is_some() {
+            busy_ids.insert(iid.as_str());
+            busy_ids.insert(s.root_of(iid));
+        }
+    }
+    for p in &s.pending {
+        if matches!(p, Pending::Permission { .. }) {
+            let ps = p.session();
+            busy_ids.insert(ps);
+            busy_ids.insert(s.root_of(ps));
+        }
+    }
+
+    let mut requests_by_root: HashMap<&str, (bool, bool)> = HashMap::new();
+    if !s.requests.is_empty() {
+        let sent = s.kernel.slots.get(&crate::permission::PERMISSION_SENT);
+        for (session, req_id) in &s.requests {
+            let (form, required) = match s.pending.iter().find(|p| p.id() == req_id) {
+                Some(Pending::Form { .. }) => (true, false),
+                Some(Pending::Permission { required, .. }) => (false, *required),
+                None => (!req_id.starts_with("per"), false),
+            };
+            if !form && (sent.busy(req_id) || (s.auto_accepts(session) && !required)) {
+                continue;
+            }
+            let root = s.root_of(session);
+            let slot = requests_by_root.entry(root).or_insert((false, false));
+            if form {
+                slot.1 = true;
+            } else {
+                slot.0 = true;
+            }
+        }
+    }
+
+    let open_here_id = match &*s.route {
+        Route::Session { server, id } if *server == here => Some(id.as_str()),
+        _ => None,
+    };
+    let has_cross_server_tabs = s.tabs.iter().any(|t| !t.is_draft() && t.server != here);
+    let projects_stamp: ProjectStamp = (
+        (rune::Tracked::id(&s.projects), rune::Tracked::version(&s.projects)),
+        (
+            s.kernel.slots.cell_id(&crate::new_worktree::NEW_WORKTREE),
+            s.kernel.slots.version(&crate::new_worktree::NEW_WORKTREE),
+        ),
+        opencode_kit::model::project_sandboxes_version(),
+    );
+
+    let nav_state = super::state(s);
+    let mut cache = nav_state.session_cache.borrow_mut();
+    if cache.server.as_ref() != Some(&here) {
+        cache.server = Some(here.clone());
+        cache.projects = None;
+        cache.by_id.clear();
+    }
+    let projects_fresh = cache.projects_stamp == projects_stamp;
+    let projects: Rc<[NavProject]> = match &cache.projects {
+        Some(p) if projects_fresh => Rc::clone(p),
+        _ => {
+            let built: Rc<[NavProject]> = s
+                .projects
+                .iter()
+                .map(|p| NavProject { server: here.clone(), id: p.id.clone(), name: p.name.clone() })
+                .collect::<Vec<_>>()
+                .into();
+            cache.projects = Some(Rc::clone(&built));
+            built
+        }
+    };
+    let mut proj_by_id: Option<HashMap<&str, &Project>> = None;
+    let mut dir_cache: HashMap<(String, String), Option<&Project>> = HashMap::new();
+
+    // Chain the separately loaded archived roots (`inbox_archived()`) so New Navigation's
+    // "Show archived" section stays populated with `archived=false` on `SESSION_INDEX_PATH`.
+    let archived_extra = s.inbox_archived().iter().filter(|a| s.session(&a.id).is_none());
+    let mut sessions: Vec<Rc<NavSession>> = Vec::with_capacity(s.sessions.len() + s.inbox_archived().len());
+
+    for (info, in_sessions) in s.sessions.iter().map(|i| (i, true)).chain(archived_extra.map(|a| (a, false))) {
+        if crate::view::is_automation(&info.title) {
+            continue;
+        }
+        let (has_perm, has_form) = requests_by_root.get(info.id.as_str()).copied().unwrap_or((false, false));
+        let st = if has_perm {
+            Status::Approval
+        } else if has_form {
+            Status::Question
+        } else if has_cross_server_tabs
+            && !s.tabs.iter().any(|t| !t.is_draft() && t.id == info.id && t.server == here)
+            && s.tabs.iter().any(|t| !t.is_draft() && t.id == info.id)
+        {
+            let muted = crate::session_menu::preferences::muted(&here, &info.id);
+            match s.tab_status(&info.id) {
+                Some(TabStatus::Attention) => Status::Approval,
+                Some(TabStatus::Busy) => Status::Working,
+                Some(TabStatus::Failed) if !muted => Status::Failed,
+                Some(TabStatus::Unread) if !muted => Status::Unread,
+                _ => Status::Idle,
+            }
+        } else if busy_ids.contains(info.id.as_str()) {
+            Status::Working
+        } else if open_here_id == Some(info.id.as_str()) && !crate::session_menu::unread::manual(s, &here, &info.id) {
+            Status::Idle
+        } else if in_sessions && (info.unread() || crate::session_menu::unread::manual(s, &here, &info.id)) {
+            if crate::session_menu::preferences::muted(&here, &info.id) {
+                Status::Idle
+            } else if info.outcome.as_deref() == Some("failed") {
+                Status::Failed
+            } else {
+                Status::Unread
+            }
+        } else {
+            Status::Idle
+        };
+
+        let request_since = matches!(st, Status::Approval | Status::Question).then_some(info.updated);
+        let run_since = (st == Status::Working).then_some(info.updated);
+        let activity = s.recent_page.time(info);
+        let archived = info.archived.is_some();
+        let hidden = crate::session_menu::preferences::hidden(&here, &info.id);
+        let hidden_at = crate::session_menu::preferences::hidden_at(&here, &info.id);
+        let running_children = running_by_parent.get(info.id.as_str()).copied().unwrap_or(0);
+
+        if let Some(c) = cache.by_id.get_mut(info.id.as_str())
+            && c.projects_stamp == projects_stamp
+            && c.raw_project == info.project
+            && c.raw_dir == info.directory
+        {
+            if c.nav.title == info.title
+                && c.nav.parent_id == info.parent
+                && c.nav.running_children == running_children
+                && c.nav.status == st
+                && c.nav.request_since == request_since
+                && c.nav.run_since == run_since
+                && c.nav.activity == activity
+                && c.nav.archived == archived
+                && c.nav.hidden == hidden
+                && c.nav.hidden_at == hidden_at
+            {
+                sessions.push(Rc::clone(&c.nav));
+                continue;
+            }
+            let updated = Rc::new(NavSession {
+                key: c.nav.key.clone(),
+                uid: c.nav.uid.clone(),
+                vkey: c.nav.vkey.clone(),
+                server: here.clone(),
+                id: c.nav.id.clone(),
+                parent_id: info.parent.clone(),
+                title: info.title.clone(),
+                project_id: c.nav.project_id.clone(),
+                project_name: c.nav.project_name.clone(),
+                branch: None,
+                worktree: c.nav.worktree.clone(),
+                running_children,
+                status: st,
+                request_since,
+                run_since,
+                activity,
+                archived,
+                hidden,
+                hidden_at,
+            });
+            c.nav = Rc::clone(&updated);
+            sessions.push(updated);
+            continue;
+        }
+
+        let by_id = proj_by_id.get_or_insert_with(|| s.projects.iter().map(|p| (p.id.as_str(), p)).collect());
+        let project = resolve_project(s, info, by_id, &mut dir_cache);
+        let project_id = project
+            .map(|p| p.id.clone())
+            .or_else(|| (!info.project.is_empty() && info.project != "global").then(|| info.project.clone()));
+        let project_name = project
+            .map(|p| p.name.clone())
+            .unwrap_or_else(|| path::basename(&info.directory).to_owned());
+        let worktree = project
+            .filter(|p| p.directory != info.directory)
+            .map(|_| path::basename(&info.directory).to_owned());
+        let key = nav_key(&here, &info.id);
+        let uid = crate::tabs::session_uid(&here, &info.id);
+        let vkey = format!("nav-vrow-{uid}");
+        let nav = Rc::new(NavSession {
+            key,
+            uid,
+            vkey,
+            server: here.clone(),
+            id: info.id.clone(),
+            parent_id: info.parent.clone(),
+            title: info.title.clone(),
+            project_id,
+            project_name,
+            branch: None,
+            worktree,
+            running_children,
+            status: st,
+            request_since,
+            run_since,
+            activity,
+            archived,
+            hidden,
+            hidden_at,
+        });
+        cache.by_id.insert(
+            info.id.clone(),
+            CachedSession {
+                projects_stamp,
+                raw_project: info.project.clone(),
+                raw_dir: info.directory.clone(),
+                nav: Rc::clone(&nav),
+            },
+        );
+        sessions.push(nav);
+    }
+
+    cache.projects_stamp = projects_stamp;
+    if cache.by_id.len() > sessions.len().saturating_mul(2).max(64) {
+        let live: HashSet<&str> = sessions.iter().map(|n| n.id.as_str()).collect();
+        cache.by_id.retain(|id, _| live.contains(id.as_str()));
+    }
+    drop(cache);
+
+    let drafts: Vec<NavDraft> = crate::view::inbox::draft_ids(s)
+        .into_iter()
+        .filter_map(|id| {
+            let t = s.tabs.iter().find(|t| t.is_draft() && t.id == id)?;
+            // Single-line draft preview (`packages/app/src/shell/navigation/source.ts:146`).
+            let preview = crate::tabs::draft_title(s.draft_text(&t.id).as_deref());
+            Some(NavDraft {
+                key: format!("draft:{}", t.id),
+                uid: t.uid(),
+                id: t.id.clone(),
+                server: t.server.clone(),
+                project_id: None,
+                preview,
+                updated: s.now_minute_ms(),
+            })
+        })
+        .collect();
+
+    let mut pin_keys = Vec::new();
+    for item in &pins::state(s).doc.items {
+        match item {
+            PinItem::Session(r) => pin_keys.push(nav_key(&r.server, &r.session_id)),
+            PinItem::Group(g) => {
+                for r in &g.sessions {
+                    pin_keys.push(nav_key(&r.server, &r.session_id));
+                }
+            }
+        }
+    }
+
+    let selected = if s.settings_open() {
+        None
+    } else {
+        match &*s.route {
+            Route::Session { server, id } => {
+                let target = if s.settings.new_navigation.subagents { id.as_str() } else { s.root_of(id) };
+                Some(nav_key(server, target))
+            }
+            Route::Draft(id) => Some(format!("draft:{id}")),
+            Route::Home | Route::Automations => None,
+        }
+    };
+
+    ViewInput {
+        sessions,
+        drafts,
+        pins: pin_keys,
+        groups: nav_state.groups.doc.clone(),
+        selected,
+        now: s.now_minute_ms(),
+        servers,
+        projects,
+        filters: nav_state.filters.clone(),
+        collapsed: nav_state.collapsed.clone(),
+        expanded: nav_state.expanded.clone(),
+    }
+}

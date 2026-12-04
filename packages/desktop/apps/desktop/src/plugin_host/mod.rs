@@ -262,6 +262,8 @@ pub struct PluginHost {
     pub(crate) panel_listed: RefCell<HashMap<(String, String, String), panels::Listed>>,
     /// Per-window cache of each session's last step with token usage (`services::session`).
     pub(crate) last_usage: RefCell<HashMap<String, services::CachedUsage>>,
+    /// Per-window bulk `Sessions.Changed` / `Dep::Sessions` sweep cache shared across VMs.
+    pub(crate) session_sweep: RefCell<services::CachedSessionSweep>,
     /// Display scale of the panel currently rendering (`ui.terminalSurface`, `ui.browserSurface`).
     pub(crate) panel_scale: PanelScale,
     /// Logical width of the panel currently rendering (`PanelViewCtx.pane_size.0`); `0.0` outside a render.

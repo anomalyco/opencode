@@ -108,7 +108,7 @@ fn handle_pick(s: &mut App, picked: &str) {
 }
 
 /// Sliders icon button opening the Filter sessions menu, with active filter count badge.
-pub fn button(s: &App, p: &Pal, projects: Vec<NavProject>, servers: Vec<NavServer>) -> El {
+pub fn button(s: &App, p: &Pal) -> El {
     let active = super::state(s).filters.active_count();
     let open = s.popup.open_at(ANCHOR);
     let btn = el()
@@ -124,8 +124,9 @@ pub fn button(s: &App, p: &Pal, projects: Vec<NavProject>, servers: Vec<NavServe
         .fill(if open { p.pressed } else { Color::TRANSPARENT })
         .hover(if open { p.pressed } else { p.hover })
         .press(p.pressed)
-        .menu_button(ANCHOR, move |s: &mut App, tx: &mut Tx| {
-            let menu = build_menu(s, &projects, &servers);
+        .menu_button(ANCHOR, |s: &mut App, tx: &mut Tx| {
+            let (input, _) = super::cached_view(s);
+            let menu = build_menu(s, &input.projects, &input.servers);
             popup::open(s, menu, ANCHOR, tx, |s: &mut App, picked, tx| {
                 if let Some(id) = picked {
                     tx.instant();

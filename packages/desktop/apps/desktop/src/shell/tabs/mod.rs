@@ -89,6 +89,14 @@ impl Tab {
         }
     }
 
+    /// Zero-allocation equivalent of `self.uid() == key`.
+    pub fn uid_eq(&self, key: &str) -> bool {
+        match self.kind {
+            TabKind::Session => session_uid_eq(&self.server, &self.id, key),
+            TabKind::Draft => self.id == key,
+        }
+    }
+
     /// Its identity in the window's file (`tabKey`).
     pub fn key(&self) -> TabKey {
         match self.kind {
@@ -129,6 +137,20 @@ impl Tab {
 /// Session `id` on `server` as tabs and inbox rows name it (`Tab::uid`).
 pub fn session_uid(server: &ServerKey, id: &str) -> String {
     if server.is_sidecar() { id.to_owned() } else { format!("{id}~{:08x}", fnv(server.as_str())) }
+}
+
+/// Zero-allocation equivalent of `session_uid(server, id) == uid`.
+pub fn session_uid_eq(server: &ServerKey, id: &str, uid: &str) -> bool {
+    if server.is_sidecar() {
+        id == uid
+    } else {
+        let Some(hex) = uid.strip_prefix(id).and_then(|s| s.strip_prefix('~')) else {
+            return false;
+        };
+        hex.len() == 8
+            && hex.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+            && u32::from_str_radix(hex, 16) == Ok(fnv(server.as_str()))
+    }
 }
 
 /// FNV-1a: the same mark for a server on every run (element keys stay put across launches).
