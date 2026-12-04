@@ -166,7 +166,8 @@ const toContent = Effect.fnUntraced(function* (part: Mcp.ToolResultContent, tool
   if (part.type === "text") return { type: "text" as const, text: part.text }
   const mime = part.mimeType.split(";", 1)[0].trim().toLowerCase()
   if (ReadToolFileSystem.MEDIA_MIMES.has(mime))
-    return { type: "file" as const, uri: `data:${part.mimeType};base64,${part.data}`, mime: part.mimeType }
+    // Send the bare type: request lowering and capability checks match it exactly, so parameters would fail every turn.
+    return { type: "file" as const, uri: `data:${mime};base64,${part.data}`, mime }
   const bytes = Buffer.from(part.data, "base64")
   const label = part.uri ?? "content"
   if (Mime.isTextual(mime))

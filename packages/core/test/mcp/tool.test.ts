@@ -66,6 +66,19 @@ describe("MCP tools", () => {
         output: "rendered chart",
         content: [text("rendered chart"), { type: "file", mime: "image/png", uri: "data:image/png;base64,aGVsbG8=" }],
       })
+      // Media type parameters are dropped: request lowering only recognizes the bare type.
+      expect(
+        yield* result({
+          content: [
+            {
+              type: "resource",
+              resource: { uri: "docs://report", mimeType: "application/pdf;name=Report.PDF", blob: "JVBERg==" },
+            },
+          ],
+        }),
+      ).toMatchObject({
+        content: [{ type: "file", mime: "application/pdf", uri: "data:application/pdf;base64,JVBERg==" }],
+      })
       // JSON text from a tool without an output schema is parsed for the model's output; the content keeps the text.
       expect(yield* result({ content: [text('{"issues":[{"id":1}]}')] })).toMatchObject({
         output: { issues: [{ id: 1 }] },
