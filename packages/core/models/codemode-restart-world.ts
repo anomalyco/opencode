@@ -618,7 +618,7 @@ export class RestartWorld {
       ? await Effect.runPromise(
           Context.get(app, PersistentPty.Service)
             .handoff()
-            .pipe(Effect.catch(() => Effect.succeed(null))),
+            .pipe(Effect.orElseSucceed(() => null)),
         )
       : null
     this.handingOff = true
