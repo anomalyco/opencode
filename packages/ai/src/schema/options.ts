@@ -445,15 +445,18 @@ export class CacheHint extends Schema.Class<CacheHint>("AI.CacheHint")({
 // parts, and the conversation tail so recent prefixes remain reusable during
 // tool loops.
 //
-// Pass `"none"` to opt out entirely (the legacy behavior). Pass the granular
-// object form to choose placements exactly; an object with only `ttl` keeps
-// the automatic placements and sets their lifetime. Routes without inline
-// markers send `ttl` as a request-level cache option where one exists.
+// Pass `"none"` to opt out entirely (the legacy behavior). In the object form,
+// a key that is set replaces that placement (`false` turns it off) and an
+// omitted key keeps the automatic placement, so `{ tools: false }` is
+// `"auto"` without the tools breakpoint and `{ ttl }` is `"auto"` with that
+// lifetime. Routes without inline markers send `ttl` as a request-level cache
+// option where one exists.
 export const CachePolicyObject = Schema.Struct({
   tools: Schema.optional(Schema.Boolean),
   system: Schema.optional(Schema.Boolean),
   messages: Schema.optional(
     Schema.Union([
+      Schema.Literal(false),
       Schema.Literal("latest-user-message"),
       Schema.Literal("latest-assistant"),
       Schema.Struct({ tail: Schema.Natural }),

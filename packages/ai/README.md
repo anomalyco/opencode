@@ -1766,12 +1766,12 @@ ai.request({
 cache: {
   tools?: boolean,
   system?: boolean,
-  messages?: "latest-user-message" | "latest-assistant" | { tail: number },
+  messages?: false | "latest-user-message" | "latest-assistant" | { tail: number },
   ttl?: CacheTTL,              // "5m", "30m", "1h", "12h", "24h", ...
 }
 ```
 
-An object with placement fields places exactly those breakpoints. An object with only `ttl` keeps automatic placement.
+A key that is set replaces that placement, and `false` turns it off. A key that is left out keeps the automatic placement, so `{ tools: false }` is `"auto"` without the tool breakpoint, `{ tools: false, system: false }` caches only the conversation, and `{ ttl: "1h" }` is `"auto"` with a one-hour lifetime.
 
 ### Cache lifetime
 

@@ -357,7 +357,7 @@ describe("applyCachePolicy", () => {
           system: "Sys",
           tools: [{ name: "t1", description: "t1", inputSchema: { type: "object", properties: {} } }],
           prompt: "hi",
-          cache: { tools: true },
+          cache: { tools: true, system: false, messages: false },
         }),
       )
 
@@ -367,6 +367,77 @@ describe("applyCachePolicy", () => {
       })
     }),
   )
+
+  const placementCases = [
+    ["undefined", undefined, { tools: true, system: 2, messages: [2] }],
+    ["'auto'", "auto", { tools: true, system: 2, messages: [2] }],
+    ["'none'", "none", { tools: false, system: 0, messages: [] }],
+    ["{ ttl }", { ttl: "1h" }, { tools: true, system: 2, messages: [2] }],
+    ["{ tools: false }", { tools: false }, { tools: false, system: 2, messages: [2] }],
+    ["{ system: false }", { system: false }, { tools: true, system: 0, messages: [2] }],
+    ["{ messages: false }", { messages: false }, { tools: true, system: 2, messages: [] }],
+    ["{ tools: false, system: false }", { tools: false, system: false }, { tools: false, system: 0, messages: [2] }],
+    [
+      "a full explicit object",
+      { tools: false, system: true, messages: "latest-assistant", ttl: "1h" },
+      { tools: false, system: 2, messages: [1] },
+    ],
+  ] as const
+
+  const placementRequest = (model: LanguageModel, cache: (typeof placementCases)[number][1]) =>
+    ai.request({
+      model,
+      system: [
+        { type: "text", text: "Base agent" },
+        { type: "text", text: "Project instructions" },
+      ],
+      tools: [{ name: "t1", description: "t1", inputSchema: { type: "object", properties: {} } }],
+      messages: [Message.user("first user"), Message.assistant("reply"), Message.user("latest user")],
+      cache,
+    })
+
+  const markedIndexes = <Item>(items: ReadonlyArray<Item>, marked: (item: Item) => boolean) =>
+    items.flatMap((item, index) => (marked(item) ? [index] : []))
+
+  placementCases.forEach(([name, cache, expected]) => {
+    it.effect(`${name} on Anthropic keeps automatic placements for omitted keys`, () =>
+      Effect.gen(function* () {
+        const prepared = yield* compileRequest(placementRequest(anthropicModel, cache))
+        const body = prepared.body as {
+          tools: Array<{ cache_control?: unknown }>
+          system: Array<{ cache_control?: unknown }>
+          messages: Array<{ content: Array<{ cache_control?: unknown }> }>
+        }
+
+        expect({
+          tools: body.tools[0]?.cache_control !== undefined,
+          system: body.system.filter((part) => part.cache_control !== undefined).length,
+          messages: markedIndexes(body.messages, (message) =>
+            message.content.some((part) => part.cache_control !== undefined),
+          ),
+        }).toEqual(expected)
+      }),
+    )
+
+    it.effect(`${name} on Bedrock keeps automatic placements for omitted keys`, () =>
+      Effect.gen(function* () {
+        const prepared = yield* compileRequest(placementRequest(bedrockModel, cache))
+        const body = prepared.body as {
+          toolConfig: { tools: Array<{ cachePoint?: unknown }> }
+          system: Array<{ cachePoint?: unknown }>
+          messages: Array<{ content: Array<{ cachePoint?: unknown }> }>
+        }
+
+        expect({
+          tools: body.toolConfig.tools.some((tool) => tool.cachePoint !== undefined),
+          system: body.system.filter((part) => part.cachePoint !== undefined).length,
+          messages: markedIndexes(body.messages, (message) =>
+            message.content.some((part) => part.cachePoint !== undefined),
+          ),
+        }).toEqual(expected)
+      }),
+    )
+  })
 
   it.effect("deduplicates tools before counting cache hints", () =>
     Effect.gen(function* () {
