@@ -67,9 +67,21 @@ pub enum SubagentRequest {
 #[derive(Clone, Debug)]
 pub enum StopTarget {
     Shell { id: String, directory: String },
-    /// A subagent stops with everything its tree still runs: its own run while running, plus
-    /// every running job in its tree (`packages/app/src/session/composer/region.tsx`'s `stop`).
-    Subagent { session: String, interrupt: bool, jobs: Vec<String> },
+    /// A subagent stops with everything its tree still runs: tracked background jobs and
+    /// best-effort subagent job IDs cancelled first, background shells in its subtree removed,
+    /// then running sessions in its subtree interrupted deepest-first (`stop-tree.ts`,
+    /// `packages/app/src/session/composer/region.tsx`'s `stop`).
+    Subagent {
+        /// Running sessions in the subagent's subtree to interrupt, deepest descendants first.
+        sessions: Vec<String>,
+        /// Tracked running jobs in the subagent's tree (`GET /api/experimental/job`).
+        jobs: Vec<String>,
+        /// Subagent session IDs not present in `jobs`, cancelled best-effort (older servers
+        /// without `/api/experimental/job` return `Unsupported`, which is non-fatal).
+        fallback_jobs: Vec<String>,
+        /// Running background shells `(id, directory)` owned by sessions in the subtree.
+        shells: Vec<(String, String)>,
+    },
     Script { job: String },
 }
 
@@ -90,7 +102,7 @@ pub enum SubagentReply {
     PanelOutput { id: String, attempt: u64, page: Result<Page, bool> },
     FollowOutput { id: String, generation: u64, attempt: u64, page: Result<Page, bool> },
     Ended { attempt: u64, info: Option<EndInfo> },
-    Stopped { attempt: u64, ok: bool },
+    Stopped { attempt: u64, ok: bool, reconcile: bool },
     Jobs { attempt: u64, result: JobListReply },
     None,
 }
@@ -348,6 +360,15 @@ fn is_shell_missing(err: &opencode_kit::wire_error::WireError) -> bool {
     )
 }
 
+/// Whether `err` means the session itself is already gone (`SessionNotFoundError`).
+fn is_session_missing(err: &opencode_kit::wire_error::WireError) -> bool {
+    matches!(
+        &err.kind,
+        opencode_kit::wire_error::WireKind::Status { status: 404, tag: Some(tag), .. }
+            if tag == "SessionNotFoundError"
+    )
+}
+
 /// Executes a [`SubagentRequest`] off the UI thread against the live [`Server`].
 pub fn execute_request(srv: &Server, request: SubagentRequest) -> SubagentReply {
     match request {
@@ -384,15 +405,41 @@ pub fn execute_request(srv: &Server, request: SubagentRequest) -> SubagentReply 
         }
         SubagentRequest::Stop { attempt, target } => {
             let cancel = |job: &str| matches!(srv.cancel_job(job), Ok(JobEndpoint::Supported(())));
+            let reconcile = matches!(target, StopTarget::Subagent { .. });
             let ok = match target {
                 StopTarget::Shell { id, directory } => srv.write("DELETE", &format!("/api/shell/{}?{}", encode_component(&id), location(&directory)), None).is_ok(),
-                StopTarget::Subagent { session, interrupt, jobs } => {
-                    let interrupted = !interrupt || srv.interrupt(&session).is_ok();
-                    jobs.iter().fold(interrupted, |ok, job| cancel(job) && ok)
+                StopTarget::Subagent { sessions, jobs, fallback_jobs, shells } => {
+                    // Cancel background jobs before interrupting sessions so a finishing job
+                    // cannot wake the subagent back up mid-stop (`session/stop-tree.ts`).
+                    let mut ok = true;
+                    for job in &jobs {
+                        ok &= cancel(job);
+                    }
+                    for job in &fallback_jobs {
+                        // A subagent's durable job ID is its child session ID (`subagent-job.ts`);
+                        // older servers without `/api/experimental/job` return `Unsupported`.
+                        ok &= srv.cancel_job(job).is_ok();
+                    }
+                    for (id, directory) in &shells {
+                        let path = format!("/api/shell/{}?{}", encode_component(id), location(directory));
+                        ok &= match srv.write("DELETE", &path, None) {
+                            Ok(_) => true,
+                            Err(e) if is_shell_missing(&e) => true,
+                            Err(_) => false,
+                        };
+                    }
+                    for session in &sessions {
+                        ok &= match srv.interrupt(session) {
+                            Ok(_) => true,
+                            Err(e) if is_session_missing(&e) => true,
+                            Err(_) => false,
+                        };
+                    }
+                    ok
                 }
                 StopTarget::Script { job } => cancel(&job),
             };
-            SubagentReply::Stopped { attempt, ok }
+            SubagentReply::Stopped { attempt, ok, reconcile }
         }
         SubagentRequest::ListJobs { attempt, session } => {
             let result = match srv.list_jobs(&JobListQuery::running_tree(session)) {
@@ -425,11 +472,14 @@ pub fn apply_reply(host: &mut dyn SubagentsHost, reply: SubagentReply) {
             let effects = host.shells_mut().follow.landed(&id, generation, attempt, page);
             run_follow(host, effects);
         }
-        SubagentReply::Stopped { attempt, ok } => {
+        SubagentReply::Stopped { attempt, ok, reconcile } => {
             if !ok {
                 host.toast_fail(opencode_i18n::t!("common.requestFailed").to_owned(), String::new());
             }
             dispatch(host, Event::StopSettled { attempt, stopped: ok, now });
+            if reconcile {
+                host.reconcile_subagent_stop();
+            }
         }
         SubagentReply::Jobs { attempt, result } => jobs::listed(host, attempt, result),
         SubagentReply::None => {}
@@ -658,15 +708,47 @@ fn run(host: &mut dyn SubagentsHost, effect: Effect) {
                     let directory = host.shells().running.iter().find(|r| r.id == key).map(|r| r.directory.clone()).unwrap_or_default();
                     StopTarget::Shell { id: key, directory }
                 }
-                Kind::Subagent => {
-                    let jobs = jobs::owned_by(host, &key).map(|j| j.id.clone()).collect();
-                    StopTarget::Subagent { interrupt: host.running_sessions().contains(&key), session: key, jobs }
-                }
+                Kind::Subagent => subagent_stop_target(host, key),
                 Kind::Script => StopTarget::Script { job: key },
             };
             send_request(host, SubagentRequest::Stop { attempt, target });
         }
     }
+}
+
+/// Builds the full subtree stop target for subagent `key`: every tracked background job in
+/// its tree, best-effort subagent job IDs not yet in `JobTracker`, background shells owned by
+/// sessions in its subtree, and running sessions in its subtree ordered deepest-first so
+/// children stop before their parent.
+fn subagent_stop_target(host: &dyn SubagentsHost, key: String) -> StopTarget {
+    let jobs: Vec<String> = jobs::owned_by(host, &key).map(|j| j.id.clone()).collect();
+    let mut descendants: Vec<(usize, String)> = host
+        .running_sessions()
+        .iter()
+        .filter_map(|sid| {
+            let depth = crate::ancestors(host, sid).take(32).position(|a| a == key)?;
+            Some((depth, sid.clone()))
+        })
+        .collect();
+    descendants.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+    let mut sessions: Vec<String> = descendants.into_iter().map(|(_, sid)| sid).collect();
+    if sessions.is_empty() && jobs.is_empty() {
+        sessions.push(key.clone());
+    }
+    let mut fallback_jobs: Vec<String> = Vec::new();
+    for sid in sessions.iter().chain(std::iter::once(&key)) {
+        if !jobs.iter().any(|j| j == sid) && !fallback_jobs.iter().any(|j| j == sid) {
+            fallback_jobs.push(sid.clone());
+        }
+    }
+    let shells: Vec<(String, String)> = host
+        .shells()
+        .running
+        .iter()
+        .filter(|sh| crate::descends(host, &sh.session, &key))
+        .map(|sh| (sh.id.clone(), sh.directory.clone()))
+        .collect();
+    StopTarget::Subagent { sessions, jobs, fallback_jobs, shells }
 }
 
 fn send_request(host: &mut dyn SubagentsHost, request: SubagentRequest) {

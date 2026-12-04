@@ -166,6 +166,15 @@ impl SubagentsHost for App {
         }
     }
 
+    fn reconcile_subagent_stop(&mut self) {
+        crate::reconnect::request_active(self, false);
+        if let crate::Route::Session { id, .. } = (*self.route).clone()
+            && !self.queue.starts.has(&id)
+        {
+            jobs::list(self, &id);
+        }
+    }
+
     fn server_scope(&self) -> &str {
         if self.live() { crate::servers::runtime::active(self).as_str() } else { "" }
     }

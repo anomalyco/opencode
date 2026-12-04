@@ -165,6 +165,10 @@ pub trait SubagentsHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback 
     /// Schedules a background shell/subagent server request (or executes inline when
     /// `sync_if_headless` is true in headless mode).
     fn spawn_shell_request(&mut self, job: SubagentJob);
+    /// Reconciles active sessions and background jobs with the server after a subagent stop
+    /// settles, clearing stale entries if the server already settled them or an SSE event was
+    /// missed.
+    fn reconcile_subagent_stop(&mut self) {}
 
     /// Identifies the currently active server so per-server job trackers and `Unsupported` flags
     /// stay isolated across server switches.
