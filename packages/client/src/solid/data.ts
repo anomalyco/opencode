@@ -1423,7 +1423,9 @@ export function createData(config: CreateDataInput) {
           (store.session.pending[event.data.sessionID] ?? []).filter((item) => item.id < event.data.to),
         )
         message.update(event.data.sessionID, (draft, index) => {
-          const position = draft.findIndex((item) => item.id >= event.data.to)
+          // IDs don't follow the transcript: a queued or steered prompt keeps the ID it was admitted with and moves to
+          // the end on delivery, so cut at the boundary's place. Only a boundary that isn't loaded falls back to IDs.
+          const position = index.get(event.data.to) ?? draft.findIndex((item) => item.id >= event.data.to)
           if (position === -1) return
           for (const item of draft.splice(position)) index.delete(item.id)
         })
