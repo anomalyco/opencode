@@ -1594,6 +1594,7 @@ export type SessionStepStarted = {
     assistantMessageID: SessionMessageID
     agent: AgentID
     model: ModelRef
+    api?: string
     snapshot?: SnapshotID
     started: number
   }
@@ -3044,6 +3045,7 @@ export type SessionMessageAssistant = {
   type: "assistant"
   agent: AgentID
   model: ModelRef
+  api?: string
   content: Array<SessionMessageAssistantText | SessionMessageAssistantReasoning | SessionMessageAssistantTool>
   snapshot?: { start?: SnapshotID; end?: SnapshotID; files?: Array<RelativePath> }
   finish?: "stop" | "length" | "tool-calls" | "content-filter" | "error" | "unknown"

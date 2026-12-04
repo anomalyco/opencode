@@ -339,6 +339,8 @@ export namespace Step {
       assistantMessageID: SessionMessage.ID,
       agent: Agent.ID,
       model: Model.Ref,
+      /** The API the model was reached through, which decides whose native data the step records. */
+      api: Schema.String.pipe(optional),
       snapshot: Snapshot.ID.pipe(optional),
       /** Request dispatch time, before waiting for provider output. */
       started: NonNegativeInt,

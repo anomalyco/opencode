@@ -227,6 +227,11 @@ export const Assistant = Schema.Struct({
   type: Schema.tag("assistant"),
   agent: Agent.ID,
   model: Model.Ref,
+  /**
+   * The API the step was sent through. A catalog or plugin reload can move a model to another API, whose requests
+   * can't carry this step's native data. Unset on steps recorded before it was tracked.
+   */
+  api: Schema.String.pipe(optional),
   /** Read by the session search index's SQL (`packages/core/src/session/search-index.ts`); a rename needs its `Version` bumped. */
   content: AssistantContent.pipe(Schema.Array),
   snapshot: Schema.Struct({

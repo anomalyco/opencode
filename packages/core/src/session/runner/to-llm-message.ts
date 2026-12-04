@@ -145,8 +145,16 @@ const toolResult = (tool: SessionMessage.AssistantTool, providerMetadata: Provid
 const ranTool = (item: SessionMessage.AssistantContent) =>
   item.type === "tool" && (item.time.ran !== undefined || item.state.status === "completed")
 
-const assistant = (message: SessionMessage.Assistant, model: Model.Ref, providerMetadataKey: string) => {
-  const sameProvider = message.model.providerID === model.providerID
+const assistant = (
+  message: SessionMessage.Assistant,
+  model: Model.Ref,
+  providerMetadataKey: string,
+  api: string | undefined,
+) => {
+  // A reload can move the same model ref to another API without a model switch. Steps recorded before the API was
+  // tracked keep replaying on their model ref.
+  const sameApi = message.api === undefined || api === undefined || message.api === api
+  const sameProvider = sameApi && message.model.providerID === model.providerID
   const sameModel = sameProvider && message.model.id === model.id
   // A failed stream is retried from what had already happened: the local calls that ran and everything
   // before them. Cutting after a local call's result keeps the retried request from ending on an assistant
@@ -244,7 +252,12 @@ const modelSwitched = (message: SessionMessage.ModelSelected, model: Model.Ref):
   return [Message.effort({ effort: to.effort, previous: from.effort })]
 }
 
-function toLLMMessage(message: SessionMessage.Info, model: Model.Ref, providerMetadataKey: string): Message[] {
+function toLLMMessage(
+  message: SessionMessage.Info,
+  model: Model.Ref,
+  providerMetadataKey: string,
+  api: string | undefined,
+): Message[] {
   switch (message.type) {
     case "agent-switched":
     case "idle":
@@ -290,7 +303,7 @@ function toLLMMessage(message: SessionMessage.Info, model: Model.Ref, providerMe
         }),
       ]
     case "assistant":
-      return assistant(message, model, providerMetadataKey)
+      return assistant(message, model, providerMetadataKey, api)
     case "compaction": {
       if (message.status !== "completed") return []
       const lists = [
@@ -338,4 +351,6 @@ export const toLLMMessages = (
   messages: readonly SessionMessage.Info[],
   model: Model.Ref,
   providerMetadataKey: string = model.providerID,
-) => messages.flatMap((message) => toLLMMessage(message, model, providerMetadataKey))
+  /** The API the request goes through; assistant steps from another API don't replay their native data. */
+  api?: string,
+) => messages.flatMap((message) => toLLMMessage(message, model, providerMetadataKey, api))

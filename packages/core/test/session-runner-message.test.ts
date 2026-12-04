@@ -873,6 +873,51 @@ Earlier work
     ])
   })
 
+  test("drops native state when the same model ref moved to another API", () => {
+    const step = (api: string | undefined) =>
+      SessionMessage.Assistant.make({
+        id: id("assistant-moved-api"),
+        type: "assistant",
+        agent: build,
+        model,
+        api,
+        content: [
+          SessionMessage.AssistantReasoning.make({
+            type: "reasoning",
+            text: "Think",
+            native: { itemId: "rs_1", reasoningEncryptedContent: "encrypted" },
+          }),
+          SessionMessage.AssistantTool.make({
+            type: "tool",
+            id: "hosted",
+            name: "web_search",
+            executed: true,
+            native: { itemId: "ws_1" },
+            state: SessionMessage.ToolStateCompleted.make({
+              status: "completed",
+              input: { query: "Effect" },
+              content: [{ type: "text", text: "done" }],
+            }),
+            time: { created, completed: created, ran: created },
+          }),
+        ],
+        finish: "stop",
+        time: { created, completed: created },
+      })
+    const metadata = (api: string | undefined) =>
+      toLLMMessages([step(api)], model, "provider", "anthropic-messages")[0]?.content.map((part) =>
+        "providerMetadata" in part ? part.providerMetadata : undefined,
+      )
+
+    expect(metadata("openai-responses")).toEqual([undefined, undefined, undefined])
+    expect(metadata("anthropic-messages")).toEqual([
+      { provider: { itemId: "rs_1", reasoningEncryptedContent: "encrypted" } },
+      { provider: { itemId: "ws_1" } },
+      { provider: { itemId: "ws_1" } },
+    ])
+    // Steps recorded before the API was tracked keep replaying on their model ref.
+    expect(metadata(undefined)).toEqual(metadata("anthropic-messages"))
+  })
   test("replays flat state under an OpenCode hosted model's route key", () => {
     const opencode = Model.Ref.make({ id: Model.ID.make("claude-fable-5"), providerID: Provider.ID.opencode })
     const messages = toLLMMessages(
