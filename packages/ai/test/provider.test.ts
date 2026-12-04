@@ -88,7 +88,7 @@ describe("Provider.make", () => {
 
   it.effect("sends every other package settings key as a provider option", () =>
     Effect.sync(() => {
-      const model = Provider.entrypoint(local)("m", { user: "someone", native: { query: { v: "2" } } })
+      const model = Provider.entrypoint(local)("m", { user: "someone", providerOptions: { query: { v: "2" } } })
       expect(model.options).toMatchObject({ native: { user: "someone", query: { v: "2" } } })
     }),
   )
