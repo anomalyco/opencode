@@ -1,5 +1,6 @@
 export * as EgressPolicy from "./egress-policy.js"
 
+import { constants } from "node:fs"
 import { open } from "node:fs/promises"
 import { isIP, type Socket } from "node:net"
 import path from "node:path"
@@ -488,7 +489,8 @@ export async function loadHostsLoopbackSet(hostsPath: string = defaultHostsFileP
 async function loadHostsLoopbackUncached(hostsPath: string): Promise<ReadonlySet<string>> {
   let handle
   try {
-    handle = await open(hostsPath, "r")
+    const flags = process.platform === "win32" ? "r" : constants.O_RDONLY | constants.O_NONBLOCK
+    handle = await open(hostsPath, flags)
   } catch {
     hostsCache.delete(hostsPath)
     return new Set()
@@ -650,8 +652,11 @@ function classifyIpv6(groups: Uint16Array | undefined): AddressClass {
   ) {
     return "loopback"
   }
-  // Multicast ff00::/8
+  // Multicast ff00::/8 and RFC 6666 Discard-Only 100::/64
   if ((groups[0] & 0xff00) === 0xff00) return "reserved"
+  if (groups[0] === 0x0100 && groups[1] === 0 && groups[2] === 0 && groups[3] === 0) return "reserved"
+  // RFC 8215 local-use NAT64 64:ff9b:1::/48 (variable RFC 6052 prefix lengths)
+  if (groups[0] === 0x0064 && groups[1] === 0xff9b && groups[2] === 1) return "reserved"
   // Link-local fe80::/10 (and deprecated site-local fec0::/10)
   if ((groups[0] & 0xffc0) === 0xfe80 || (groups[0] & 0xffc0) === 0xfec0) return "metadata"
   // AWS IMDS IPv6 fd00:ec2::254
@@ -677,7 +682,7 @@ function classifyIpv6(groups: Uint16Array | undefined): AddressClass {
   const isNat64 =
     groups[0] === 0x0064 &&
     groups[1] === 0xff9b &&
-    (groups[2] === 0 || groups[2] === 1) &&
+    groups[2] === 0 &&
     groups[3] === 0 &&
     groups[4] === 0 &&
     groups[5] === 0
