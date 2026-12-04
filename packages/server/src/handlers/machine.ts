@@ -22,8 +22,13 @@ import {
   InvalidRequestError,
   MachineNotFoundError,
   ServiceUnavailableError,
+  UnauthorizedError,
 } from "@opencode/protocol/errors"
-import { isWebSocketUpgrade } from "@opencode/protocol/groups/machine"
+import {
+  isWebSocketUpgrade,
+  MACHINE_FILE_READ_PATH,
+  MACHINE_FILE_TICKET_QUERY,
+} from "@opencode/protocol/groups/machine"
 import type { Machine } from "@opencode/schema/machine"
 import { makeGlobalNode } from "@opencode/util/effect/app-node"
 import { FSUtil } from "@opencode/util/fs-util"
@@ -34,6 +39,7 @@ import { HttpApiSchema } from "effect/http-api"
 import { Socket } from "effect/socket"
 import { IncomingMessage } from "node:http"
 import path from "node:path"
+import { ServerAuth } from "../auth"
 import { ContentHeaders } from "../content-headers"
 import { serveFile } from "./fs"
 
@@ -356,6 +362,7 @@ export const makeMachineLink = Effect.gen(function* () {
 export const makeMachine = Effect.gen(function* () {
   const enabled = yield* machinesEnabled
   const machines = yield* Machines.Service
+  const auth = yield* ServerAuth.Config
   const requireEnabled = Effect.gen(function* () {
     if (yield* enabled) return
     return yield* new ForbiddenError({ message: "Machines are disabled; enable experimental.machines" })
@@ -389,8 +396,8 @@ export const makeMachine = Effect.gen(function* () {
       service: machine,
     })
 
-  // A machine path's environment and its absolute path there, by that machine's own rules (see FileAccess.place).
-  const locate = Effect.fnUntraced(function* (text: string) {
+  // A machine path's machine and the path as written there, before the machine is asked anything.
+  const parse = Effect.fnUntraced(function* (text: string) {
     yield* requireEnabled
     const parsed = EnvironmentPath.parse(text)
     if (!parsed || !Schema.is(Machines.Name)(parsed.environment) || text.includes("\u0000"))
@@ -398,7 +405,12 @@ export const makeMachine = Effect.gen(function* () {
         message: `Not a machine path: ${JSON.stringify(text)}. Write <machine>:/… or <machine>:~/…`,
         field: "path",
       })
-    const machine = parsed.environment
+    return { machine: parsed.environment, written: parsed.path }
+  })
+
+  // A machine path's environment and its absolute path there, by that machine's own rules (see FileAccess.place).
+  const locate = Effect.fnUntraced(function* (text: string) {
+    const { machine, written } = yield* parse(text)
     yield* machines.ready(machine).pipe(
       Effect.catchTags({
         "Machines.NotFound": (error) => Effect.fail(new MachineNotFoundError({ machine, message: error.message })),
@@ -414,7 +426,6 @@ export const makeMachine = Effect.gen(function* () {
       )
     const rules = environment.path
     const windows = rules === path.win32
-    const written = parsed.path
     const home =
       (written === "~" || written.startsWith("~/") || (windows && written.startsWith("~\\"))) && environment.home
         ? yield* environment.home.pipe(Effect.mapError(() => offline(machine)))
@@ -464,10 +475,22 @@ export const makeMachine = Effect.gen(function* () {
     )
 
   return {
+    fileTicket: Effect.fn("MachineHandler.fileTicket")(function* (text: string) {
+      yield* parse(text)
+      // Without a password the read takes no credentials, so the URL needs no ticket.
+      const issued = ServerAuth.required(auth) ? ServerAuth.issueFileTicket(auth, text) : undefined
+      if (!issued) return { data: { url: `${MACHINE_FILE_READ_PATH}?${new URLSearchParams({ path: text })}` } }
+      const query = new URLSearchParams({ path: text, [MACHINE_FILE_TICKET_QUERY]: issued.ticket })
+      return { data: { url: `${MACHINE_FILE_READ_PATH}?${query}`, expires: issued.expires } }
+    }),
     fileRead: Effect.fn("MachineHandler.fileRead")(function* (
       text: string,
       request: HttpServerRequest.HttpServerRequest,
+      ticket: string | undefined,
     ) {
+      // The authorization middleware lets a ticketed read through unchecked; the ticket must be for this exact path.
+      if (ticket && ServerAuth.required(auth) && !ServerAuth.verifyFileTicket(ticket, text, auth))
+        return yield* new UnauthorizedError({ message: "File ticket is invalid, expired or for another path" })
       const file = yield* locate(text)
       // A one-byte read follows symlinks, checks the kind, size and mtime, and opens the file, so a file the machine may
       // not open is refused before any header is sent. A zero-byte read skips opening it.

@@ -297,6 +297,8 @@ import type {
   ExperimentalMachineRemoveOutput,
   ExperimentalMachineUpdateInput,
   ExperimentalMachineUpdateOutput,
+  ExperimentalMachineFileTicketInput,
+  ExperimentalMachineFileTicketOutput,
   ExperimentalMachineFileReadInput,
   ExperimentalMachineFileReadOutput,
   ExperimentalMachineFileListInput,
@@ -1913,10 +1915,21 @@ const EndpointExperimentalMachineUpdate =
       ),
     )
 
+const EndpointExperimentalMachineFileTicket =
+  (raw: RawClient["server.experimental"]) => (input: ExperimentalMachineFileTicketInput) =>
+    preserveEffect<ExperimentalMachineFileTicketOutput>()(
+      raw["machine.file.ticket"]({ query: { path: input["path"] } }).pipe(
+        Effect.mapError(mapClientError),
+        Effect.map((value) => value.data),
+      ),
+    )
+
 const EndpointExperimentalMachineFileRead =
   (raw: RawClient["server.experimental"]) => (input: ExperimentalMachineFileReadInput) =>
     preserveEffect<ExperimentalMachineFileReadOutput>()(
-      raw["machine.file.read"]({ query: { path: input["path"] } }).pipe(Effect.mapError(mapClientError)),
+      raw["machine.file.read"]({ query: { path: input["path"], ticket: input["ticket"] } }).pipe(
+        Effect.mapError(mapClientError),
+      ),
     )
 
 const EndpointExperimentalMachineFileList =
@@ -2095,7 +2108,11 @@ const adaptGroupExperimental = (raw: RawClient["server.experimental"]) => ({
     add: EndpointExperimentalMachineAdd(raw),
     remove: EndpointExperimentalMachineRemove(raw),
     update: EndpointExperimentalMachineUpdate(raw),
-    file: { read: EndpointExperimentalMachineFileRead(raw), list: EndpointExperimentalMachineFileList(raw) },
+    file: {
+      ticket: EndpointExperimentalMachineFileTicket(raw),
+      read: EndpointExperimentalMachineFileRead(raw),
+      list: EndpointExperimentalMachineFileList(raw),
+    },
   },
   push: {
     get: EndpointExperimentalPushGet(raw),
