@@ -333,7 +333,7 @@ fn number_format(ctx: &mut HostCtx<'_>, obj: Val) -> JsResult<spec::NumberFormat
     Ok(f)
 }
 
-/// The interface language as a `LocaleInfo`: built once per language, then copied.
+/// The interface language as a `LocaleInfo`: built and frozen once per language, then reused.
 pub fn locale_value(ctx: &mut HostCtx<'_>) -> JsResult<Val> {
     let l = opencode_i18n::locale();
     let mut h = std::hash::DefaultHasher::new();

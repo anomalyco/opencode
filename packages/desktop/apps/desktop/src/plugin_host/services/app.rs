@@ -109,14 +109,11 @@ pub fn build(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, name: &str, obj: Val) -> JsRe
                     return Ok(Val::NULL);
                 }
                 let program = argv.remove(0);
+                let arg_vals: Vec<Val> = argv.iter().map(|a| ctx.new_str(a)).collect();
+                let args_arr = ctx.new_array_from(&arg_vals);
                 Ok(record(ctx, 2, |out| {
                     out.str("program", &program);
-                    out.array("args", argv.len(), |ctx, arr| {
-                        for a in argv {
-                            let s = ctx.new_str(&a);
-                            ctx.array_push(arr, s);
-                        }
-                    });
+                    out.val("args", args_arr);
                 }))
             }
             #[cfg(target_arch = "wasm32")]

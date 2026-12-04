@@ -54,11 +54,10 @@ pub(super) fn start_app_half(app: &mut App, id: &str) -> bool {
     if app_half::runs(id) || !stores::answers_for(id) {
         return false;
     }
-    let files = p.origin.files();
-    let catalogs = p.origin.catalogs(&files);
+    let catalogs = p.origin.own_catalogs();
     let manifest = p.manifest.clone();
-    let sources = sources::scripts(&p.origin, &files, &manifest.id, &entry);
-    app_half::ensure(app, p.tier, &manifest, &files, catalogs, sources);
+    let sources = p.origin.own_scripts(&manifest.id, &entry);
+    app_half::ensure(app, p.tier, &manifest, catalogs, sources);
     true
 }
 
@@ -72,21 +71,20 @@ fn start_loaded(app: &mut App, i: usize) {
     {
         stores::set("plugin.pairing", "keepScreenActive", "true".to_owned());
     }
-    let files = app.plugins.list[i].origin.files();
     let p = &app.plugins.list[i];
     let (id, manifest) = (p.manifest.id.clone(), p.manifest.clone());
-    let catalogs = p.origin.catalogs(&files);
+    let catalogs = p.origin.own_catalogs();
     *p.half.catalogs.borrow_mut() = catalogs.clone();
-    sources::intern_icons(&id, &files);
+    sources::intern_origin_icons(&id, &p.origin);
     if let Some(entry) = &manifest.app {
-        app_half::ensure(app, p.tier, &manifest, &files, catalogs, sources::scripts(&p.origin, &files, &manifest.id, entry));
+        app_half::ensure(app, p.tier, &manifest, catalogs, p.origin.own_scripts(&manifest.id, entry));
     }
     let folder = p
         .origin
         .dir()
         .and_then(|d| d.file_name())
         .map_or_else(|| id.clone(), |n| n.to_string_lossy().into_owned());
-    let sources = sources::scripts(&p.origin, &files, &folder, &manifest.entry);
+    let sources = p.origin.own_scripts(&folder, &manifest.entry);
     let options = vm::options(p.half.clone());
     let script = cx::enter(app, || Script::with_options(&id, sources, options));
     if let Some(w) = app.plugins.waker.clone() {

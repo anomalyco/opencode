@@ -6,7 +6,17 @@ pub use opencode_plugin_runtime::sources::{Found, Origin, Tier, content_hash};
 /// Sanitizes and interns `plugin`'s `icons/<name>.svg` files, logging any rejected icons to the
 /// plugin console.
 pub fn intern_icons(plugin: &str, files: &[(String, String)]) {
-    for (name, reason) in opencode_plugin_runtime::sources::intern_icons(plugin, files) {
+    log_rejected_icons(plugin, opencode_plugin_runtime::sources::intern_icons(plugin, files));
+}
+
+/// Sanitizes and interns `plugin`'s `icons/<name>.svg` files directly from `origin` without
+/// cloning its source files.
+pub fn intern_origin_icons(plugin: &str, origin: &Origin) {
+    log_rejected_icons(plugin, origin.intern_icons(plugin));
+}
+
+fn log_rejected_icons(plugin: &str, rejected: Vec<(String, String)>) {
+    for (name, reason) in rejected {
         crate::plugin_host::console::push(
             plugin,
             rune_psychoscript::LogLevel::Warn,
@@ -127,9 +137,6 @@ mod disk {
     }
 }
 
-pub fn scripts(origin: &Origin, files: &[(String, String)], folder: &str, entry: &str) -> rune_psychoscript::Sources {
-    origin.scripts(files, folder, entry)
-}
 
 /// The built-ins: the copies built into the binary, after (in a debug build) the repository's
 /// folders, so saving one reloads it. A release build reads no file here.
@@ -165,7 +172,7 @@ pub fn folders() -> Vec<Found> {
     }
     let mut found: Vec<Found> = tiers.iter().flat_map(|(tier, dir)| opencode_plugin_runtime::sources::scan(*tier, dir)).collect();
     for f in found.iter_mut().filter(|f| f.tier.needs_trust()) {
-        f.hash = Some(content_hash(&f.origin.files()));
+        f.hash = Some(f.origin.content_hash());
     }
     found
 }

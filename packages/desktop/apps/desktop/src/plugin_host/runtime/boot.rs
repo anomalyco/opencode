@@ -437,10 +437,9 @@ fn start_one_later(app: &mut App, tx: &mut Tx) {
         && !app_half::runs(&first.manifest.id)
         && stores::answers_for(&first.manifest.id)
     {
-        let files = first.origin.files();
-        let (manifest, catalogs) = (first.manifest.clone(), first.origin.catalogs(&files));
-        let sources = sources::scripts(&first.origin, &files, &manifest.id, &entry);
-        app_half::ensure(app, first.tier, &manifest, &files, catalogs, sources);
+        let (manifest, catalogs) = (first.manifest.clone(), first.origin.own_catalogs());
+        let sources = first.origin.own_scripts(&manifest.id, &entry);
+        app_half::ensure(app, first.tier, &manifest, catalogs, sources);
         app.later(Box::new(start_one_later));
         tx.instant();
         return;

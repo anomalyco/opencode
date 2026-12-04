@@ -111,13 +111,24 @@ impl Contribs {
             K::CodeBlockAction => push(ctx, &mut self.code_block_actions, obj, key, warn),
             K::Slot => {
                 push(ctx, &mut self.slots, obj, key, warn)?;
+                // Upstream `rune-psychoscript` turns nullish render returns into an opaque
+                // `rune::el()` inside `take_root`, so we observe `out.is_nullish()` here to let
+                // `surfaces.rs` collapse empty slots without wrapping them in host chrome.
                 if let Some(slot) = self.slots.iter_mut().find(|c| c.key == key)
                     && let Some(orig) = slot.fns.remove("render")
                 {
                     let wrapped_val = ctx.new_local_fn("slot.render", move |ctx, args| {
-                        let call_args: Vec<Val> = (0..args.len()).map(|i| args.get(i)).collect();
                         let f = orig.val(ctx);
-                        let out = ctx.call_fn_val(f, Val::UNDEFINED, &call_args)?;
+                        let out = if args.len() <= 4 {
+                            let mut stack = [Val::UNDEFINED; 4];
+                            for (i, dst) in stack.iter_mut().enumerate().take(args.len()) {
+                                *dst = args.get(i);
+                            }
+                            ctx.call_fn_val(f, Val::UNDEFINED, &stack[..args.len()])?
+                        } else {
+                            let call_args: Vec<Val> = (0..args.len()).map(|i| args.get(i)).collect();
+                            ctx.call_fn_val(f, Val::UNDEFINED, &call_args)?
+                        };
                         LAST_SLOT_RETURNED_NIL.set(out.is_nullish());
                         Ok(out)
                     });

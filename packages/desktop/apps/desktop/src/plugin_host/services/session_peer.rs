@@ -87,10 +87,10 @@ pub(crate) fn peer_session_value(
     Ok(Val::NULL)
 }
 
-/// Appends known sessions of non-active server `key` (optionally filtered by `dir_filter`) to `list`.
+/// Appends known sessions of non-active server `key` (optionally filtered by `dir_filter`) to `items`.
 pub(crate) fn push_peer_sessions(
     ctx: &mut HostCtx<'_>,
-    list: Val,
+    items: &mut Vec<Val>,
     key: &ServerKey,
     dir_filter: Option<&str>,
 ) -> JsResult<()> {
@@ -113,9 +113,9 @@ pub(crate) fn push_peer_sessions(
                 .collect()
         })
         .unwrap_or_default();
+    items.reserve(rows.len());
     for (info, busy, msgs) in rows {
-        let rec = peer_session_record(ctx, key, &info, busy, msgs)?;
-        ctx.array_push(list, rec);
+        items.push(peer_session_record(ctx, key, &info, busy, msgs)?);
     }
     Ok(())
 }
@@ -376,20 +376,21 @@ pub(super) fn build_servers(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) -> J
             let mut h = std::hash::DefaultHasher::new();
             listed.hash(&mut h);
             snapshot(ctx, "servers", h.finish(), |ctx| {
-                let list = ctx.new_array(listed.len());
-                for (key, name, label, state, local, current, version) in &listed {
-                    let entry = record(ctx, 7, |e| {
-                        e.str("key", key);
-                        e.str("name", name);
-                        e.opt_str("label", label.as_deref());
-                        e.str("state", state);
-                        e.bool("isLocal", *local);
-                        e.bool("current", *current);
-                        e.opt_str("version", version.as_deref());
-                    });
-                    ctx.array_push(list, entry);
-                }
-                Ok(list)
+                let entries: Vec<Val> = listed
+                    .iter()
+                    .map(|(key, name, label, state, local, current, version)| {
+                        record(ctx, 7, |e| {
+                            e.str("key", key);
+                            e.str("name", name);
+                            e.opt_str("label", label.as_deref());
+                            e.str("state", state);
+                            e.bool("isLocal", *local);
+                            e.bool("current", *current);
+                            e.opt_str("version", version.as_deref());
+                        })
+                    })
+                    .collect();
+                Ok(ctx.new_array_from(&entries))
             })
         })
     });
@@ -552,26 +553,28 @@ pub(super) fn build_models(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) -> Js
                 |ctx| {
                     let p = &app.composer_ext.pickers;
                     let infos = app.provider_infos(None).unwrap_or_default();
-                    let out = ctx.new_array(p.models.len());
-                    for m in &p.models {
-                        let provider_name = p.providers.get(&m.provider).map(String::as_str);
-                        let integration = infos
-                            .iter()
-                            .find(|i| i.id == m.provider)
-                            .and_then(|i| i.integration.as_deref());
-                        let paid = p.paid.contains(&m.key);
-                        let entry = record(ctx, 7, |e| {
-                            e.str("providerId", &m.provider);
-                            e.str("modelId", &m.id);
-                            e.str("name", &m.name);
-                            e.opt_str("providerName", provider_name);
-                            e.opt_str("integration", integration);
-                            e.bool("free", m.free);
-                            e.bool("paid", paid);
-                        });
-                        ctx.array_push(out, entry);
-                    }
-                    Ok(out)
+                    let entries: Vec<Val> = p
+                        .models
+                        .iter()
+                        .map(|m| {
+                            let provider_name = p.providers.get(&m.provider).map(String::as_str);
+                            let integration = infos
+                                .iter()
+                                .find(|i| i.id == m.provider)
+                                .and_then(|i| i.integration.as_deref());
+                            let paid = p.paid.contains(&m.key);
+                            record(ctx, 7, |e| {
+                                e.str("providerId", &m.provider);
+                                e.str("modelId", &m.id);
+                                e.str("name", &m.name);
+                                e.opt_str("providerName", provider_name);
+                                e.opt_str("integration", integration);
+                                e.bool("free", m.free);
+                                e.bool("paid", paid);
+                            })
+                        })
+                        .collect();
+                    Ok(ctx.new_array_from(&entries))
                 },
             )
         })?;

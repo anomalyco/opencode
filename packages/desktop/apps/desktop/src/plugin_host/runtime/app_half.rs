@@ -75,7 +75,7 @@ thread_local! {
 }
 
 /// Starts plugin `manifest`'s app half from `sources`, unless it runs already.
-pub fn ensure(app: &App, tier: Tier, manifest: &Manifest, files: &[(String, String)], catalogs: Catalogs, sources: rune_psychoscript::Sources) {
+pub fn ensure(app: &App, tier: Tier, manifest: &Manifest, catalogs: Catalogs, sources: rune_psychoscript::Sources) {
     if QUIT_PHASE.get() != AppQuitPhase::Running {
         return;
     }
@@ -84,7 +84,6 @@ pub fn ensure(app: &App, tier: Tier, manifest: &Manifest, files: &[(String, Stri
     }
     let half = Half::new(&manifest.id, Kind::App, tier);
     *half.catalogs.borrow_mut() = catalogs;
-    super::sources::intern_icons(&manifest.id, files);
     let script = cx::enter(app, || Script::with_options(&format!("{}@app", manifest.id), sources, vm::options(half.clone())));
     if let Some(w) = app.plugins.waker.clone() {
         script.set_waker(w);

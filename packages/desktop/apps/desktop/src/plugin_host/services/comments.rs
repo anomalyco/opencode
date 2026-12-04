@@ -97,21 +97,22 @@ pub fn build(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) -> JsResult<()> {
                 .collect();
             Ok(out)
         })?;
-        let out = ctx.new_array(list.len());
-        for c in list {
-            let row = record(ctx, 6, |r| {
-                r.str("id", &c.id);
-                r.str("file", &c.file);
-                r.int("startLine", c.start_line);
-                r.int("stopLine", c.stop_line);
-                r.str("comment", &c.comment);
-                if let Some(side) = c.side {
-                    r.str("side", side.as_str());
-                }
-            });
-            ctx.array_push(out, row);
-        }
-        Ok(out)
+        let rows: Vec<Val> = list
+            .into_iter()
+            .map(|c| {
+                record(ctx, 6, |r| {
+                    r.str("id", &c.id);
+                    r.str("file", &c.file);
+                    r.int("startLine", c.start_line);
+                    r.int("stopLine", c.stop_line);
+                    r.str("comment", &c.comment);
+                    if let Some(side) = c.side {
+                        r.str("side", side.as_str());
+                    }
+                })
+            })
+            .collect();
+        Ok(ctx.new_array_from(&rows))
     });
     let p_add = plugin.clone();
     method(ctx, obj, "Add", move |ctx, args| {

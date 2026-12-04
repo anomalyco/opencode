@@ -21,15 +21,16 @@ const RECENT = 5;
 const TEXT = Object.freeze({ size: 13, weight: "regular", lineHeight: 16, tracking: -0.04, noWrap: true });
 
 function text(content, color, extra) {
-    const props = { ...TEXT, color };
-    if (extra != null) {
-        for (const [k, v] of Object.entries(extra)) {
-            if (v !== undefined && v !== null) {
-                props[k] = v;
-            }
+    if (extra == null) {
+        return ui.text(content, TEXT, { color });
+    }
+    const props = { color };
+    for (const [k, v] of Object.entries(extra)) {
+        if (v !== undefined && v !== null) {
+            props[k] = v;
         }
     }
-    return ui.text(content, props);
+    return ui.text(content, TEXT, props);
 }
 
 // Desktop's `IconButton variant="ghost-muted" size="large"`: 28 square, 16 pt icon.

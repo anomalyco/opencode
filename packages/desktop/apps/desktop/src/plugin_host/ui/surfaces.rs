@@ -71,7 +71,7 @@ pub(super) fn render_opt_hashed(app: &App, p: &Pal, i: usize, surface: &str, f: 
     (half.surface_version(Some(script)), epoch(), p.theme, p.generation, p.dark, reduced_motion, cx::stamp(app, &reads)).hash(&mut h);
     match props_hash {
         Some(ph) => ph.hash(&mut h),
-        None => format!("{props:?}").hash(&mut h),
+        None => hash_data(&props, &mut h),
     }
     let version = h.finish();
     let before = script.metrics().renders;
@@ -128,6 +128,40 @@ pub(super) fn render_opt_hashed(app: &App, p: &Pal, i: usize, surface: &str, f: 
         return None;
     }
     Some(built)
+}
+
+/// Zero-allocation structural hash of a `Data` payload (replaces `format!("{props:?}")`).
+fn hash_data(d: &Data, h: &mut impl Hasher) {
+    match d {
+        Data::Nil => 0u8.hash(h),
+        Data::Bool(b) => (1u8, b).hash(h),
+        Data::Integer(i) => (2u8, i).hash(h),
+        Data::Number(n) => {
+            let bits = if *n == 0.0 {
+                0.0f64.to_bits()
+            } else if n.is_nan() {
+                f64::NAN.to_bits()
+            } else {
+                n.to_bits()
+            };
+            (3u8, bits).hash(h);
+        }
+        Data::String(s) => (4u8, s).hash(h),
+        Data::Bytes(b) => (5u8, b).hash(h),
+        Data::List(items) => {
+            (6u8, items.len()).hash(h);
+            for item in items {
+                hash_data(item, h);
+            }
+        }
+        Data::Map(fields) => {
+            (7u8, fields.len()).hash(h);
+            for (k, v) in fields {
+                k.hash(h);
+                hash_data(v, h);
+            }
+        }
+    }
 }
 
 /// `--plugin-bench`: the first three times a surface rebuilds (the first often runs before its

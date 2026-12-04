@@ -172,12 +172,8 @@ pub(super) fn make_model(ctx: &mut HostCtx<'_>, kind: TreeKind, root: Option<&st
                 Ok(filter_review_files(&all, &query))
             })?,
         };
-        let arr = ctx.new_array(found.len());
-        for path in found {
-            let v = ctx.new_str(&path);
-            ctx.array_push(arr, v);
-        }
-        Ok(arr)
+        let items: Vec<Val> = found.iter().map(|path| ctx.new_str(path)).collect();
+        Ok(ctx.new_array_from(&items))
     });
 
     let k_refresh = kind.clone();

@@ -34,14 +34,12 @@ pub fn build(ctx: &mut HostCtx<'_>, obj: Val) -> JsResult<()> {
                 text.len()
             ))
         })?;
+        let modules: Vec<Val> = encoded.modules.into_iter().map(Val::bool).collect();
+        let modules = ctx.new_array_from(&modules);
         Ok(record(ctx, 3, |out| {
             out.int("size", encoded.size as i64);
             out.str("icon", &encoded.icon);
-            out.array("modules", encoded.modules.len(), |ctx, arr| {
-                for dark in encoded.modules {
-                    ctx.array_push(arr, Val::bool(dark));
-                }
-            });
+            out.val("modules", modules);
         }))
     });
     Ok(())

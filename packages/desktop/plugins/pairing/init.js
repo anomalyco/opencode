@@ -11,15 +11,15 @@ const machine = require("./machine");
 const copy = require("./copy");
 
 // `text-13-regular` as the page's alerts draw it.
-const ALERT = {
+const ALERT = Object.freeze({
     size: 13,
     weight: "regular",
     lineHeight: 20,
     color: "status-danger",
     role: "alert",
     wrap: true,
-};
-const ALERT_CENTER = {
+});
+const ALERT_CENTER = Object.freeze({
     size: 13,
     weight: "regular",
     lineHeight: 20,
@@ -27,7 +27,7 @@ const ALERT_CENTER = {
     role: "alert",
     wrap: true,
     textAlign: "center",
-};
+});
 
 // The origin of the HTTPS address among the server's URLs: it listens over plain HTTP, so that
 // one is its remote access tunnel.

@@ -245,29 +245,19 @@ pub(super) fn service_methods(ctx: &mut HostCtx<'_>, obj: Val) -> JsResult<()> {
             return Ok(Val::UNDEFINED);
         };
         let Some(icon) = known else {
-            let arr = ctx.new_array(1);
             let none = ctx.new_str("none");
-            ctx.array_push(arr, none);
-            return Ok(arr);
+            return Ok(ctx.new_array_from(&[none]));
         };
         let arr = match &*icon {
             AppIcon::Rgba { width, height, pixels } => {
-                let arr = ctx.new_array(4);
                 let kind = ctx.new_str("rgba");
                 let bytes = make_bytes(ctx, pixels.as_slice());
-                ctx.array_push(arr, kind);
-                ctx.array_push(arr, bytes);
-                ctx.array_push(arr, Val::num(f64::from(*width)));
-                ctx.array_push(arr, Val::num(f64::from(*height)));
-                arr
+                ctx.new_array_from(&[kind, bytes, Val::num(f64::from(*width)), Val::num(f64::from(*height))])
             }
             AppIcon::Png(bytes) => {
-                let arr = ctx.new_array(2);
                 let kind = ctx.new_str("png");
                 let buf = make_bytes(ctx, bytes.as_slice());
-                ctx.array_push(arr, kind);
-                ctx.array_push(arr, buf);
-                arr
+                ctx.new_array_from(&[kind, buf])
             }
         };
         Ok(arr)

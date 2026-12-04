@@ -59,12 +59,8 @@ pub fn build(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) -> JsResult<()> {
     });
     method(ctx, obj, "Plugins", |ctx, _| {
         with_app("Diagnostics.Plugins", |app| {
-            let list = ctx.new_array(app.plugins.list.len());
-            for (_, p) in app.plugins.running() {
-                let s = ctx.new_str(p.manifest.id.as_str());
-                ctx.array_push(list, s);
-            }
-            Ok(list)
+            let ids: Vec<Val> = app.plugins.running().map(|(_, p)| ctx.new_str(p.manifest.id.as_str())).collect();
+            Ok(ctx.new_array_from(&ids))
         })
     });
     method(ctx, obj, "Get", |ctx, args| {

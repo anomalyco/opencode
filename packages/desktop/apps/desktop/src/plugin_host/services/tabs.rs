@@ -28,28 +28,30 @@ pub fn build(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) -> JsResult<()> {
             snapshot(ctx, "tabs", ver, |ctx| {
                 let active_tab = app.current_tab();
                 let active_server = crate::servers::runtime::active(app);
-                let out = ctx.new_array(app.tabs.len());
-                for tab in app.tabs.iter() {
-                    let uid = tab.uid();
-                    let (title, directory) = tab_meta(app, active_server, tab);
-                    let display_title = crate::tabs::tab_title(title);
-                    let kind = match tab.kind {
-                        TabKind::Session => "session",
-                        TabKind::Draft => "draft",
-                    };
-                    let active = active_tab.as_deref() == Some(uid.as_str());
-                    let entry = record(ctx, 7, |e| {
-                        e.str("id", &uid);
-                        e.str("kind", kind);
-                        e.str("title", &display_title);
-                        e.str("server", &server_id(&tab.server));
-                        e.str("directory", directory);
-                        e.opt_str("sessionId", (!tab.is_draft()).then_some(tab.id.as_str()));
-                        e.bool("active", active);
-                    });
-                    ctx.array_push(out, entry);
-                }
-                Ok(out)
+                let entries: Vec<Val> = app
+                    .tabs
+                    .iter()
+                    .map(|tab| {
+                        let uid = tab.uid();
+                        let (title, directory) = tab_meta(app, active_server, tab);
+                        let display_title = crate::tabs::tab_title(title);
+                        let kind = match tab.kind {
+                            TabKind::Session => "session",
+                            TabKind::Draft => "draft",
+                        };
+                        let active = active_tab.as_deref() == Some(uid.as_str());
+                        record(ctx, 7, |e| {
+                            e.str("id", &uid);
+                            e.str("kind", kind);
+                            e.str("title", &display_title);
+                            e.str("server", &server_id(&tab.server));
+                            e.str("directory", directory);
+                            e.opt_str("sessionId", (!tab.is_draft()).then_some(tab.id.as_str()));
+                            e.bool("active", active);
+                        })
+                    })
+                    .collect();
+                Ok(ctx.new_array_from(&entries))
             })
         })
     });

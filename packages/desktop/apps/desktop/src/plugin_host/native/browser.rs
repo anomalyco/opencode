@@ -125,12 +125,11 @@ pub fn build(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) -> JsResult<()> {
                     .collect(),
             })
         })?;
-        let out = ctx.new_array(ids.len());
+        let mut tabs = Vec::with_capacity(ids.len());
         for id in ids {
-            let t = tab(ctx, id)?;
-            ctx.array_push(out, t);
+            tabs.push(tab(ctx, id)?);
         }
-        Ok(out)
+        Ok(ctx.new_array_from(&tabs))
     });
     method(ctx, obj, "Get", |ctx, args| {
         let id = arg_str(ctx, args, 0)?;

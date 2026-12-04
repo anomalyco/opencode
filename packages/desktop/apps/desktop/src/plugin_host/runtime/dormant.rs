@@ -165,7 +165,7 @@ pub fn save(app: &mut App) {
 pub fn doze(app: &mut App, i: usize, record: Record, background: bool) {
     let p = &app.plugins.list[i];
     let id = p.manifest.id.clone();
-    super::sources::intern_icons(&id, &p.origin.files());
+    super::sources::intern_origin_icons(&id, &p.origin);
     *p.half.contribs.borrow_mut() = contribs_of(&record.window);
     p.half.epoch.set(p.half.epoch.get() + 1);
     let wait = if background { Wait::Idle } else { Wait::FirstUse };

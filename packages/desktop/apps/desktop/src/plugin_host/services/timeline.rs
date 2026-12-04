@@ -193,20 +193,21 @@ pub fn build(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) -> JsResult<()> {
             cx::read(Dep::TimelineTurns(sid.to_owned()));
             Ok(collect_turns(app, sid))
         })?;
-        let out = ctx.new_array(turns.len());
-        for turn in turns {
-            let row = record(ctx, 7, |r| {
-                r.str("id", &turn.id);
-                r.str("messageId", &turn.message_id);
-                r.str("role", turn.role.as_str());
-                r.str("text", &turn.text);
-                r.num("timestamp", turn.timestamp);
-                r.int("steps", turn.steps);
-                r.bool("completed", turn.completed);
-            });
-            ctx.array_push(out, row);
-        }
-        Ok(out)
+        let rows: Vec<Val> = turns
+            .into_iter()
+            .map(|turn| {
+                record(ctx, 7, |r| {
+                    r.str("id", &turn.id);
+                    r.str("messageId", &turn.message_id);
+                    r.str("role", turn.role.as_str());
+                    r.str("text", &turn.text);
+                    r.num("timestamp", turn.timestamp);
+                    r.int("steps", turn.steps);
+                    r.bool("completed", turn.completed);
+                })
+            })
+            .collect();
+        Ok(ctx.new_array_from(&rows))
     });
     method(ctx, obj, "ActiveMessage", |ctx, _| {
         cx::read(Dep::Routed);

@@ -201,6 +201,17 @@ impl Origin {
         script_sources(files, folder, entry)
     }
 
+    /// Assembles [`rune_psychoscript::Sources`] directly from this origin's files without
+    /// cloning embedded `&'static str` entries or duplicating `Origin::Dir` buffers.
+    pub fn own_scripts(&self, folder: &str, entry: &str) -> rune_psychoscript::Sources {
+        match self {
+            Origin::Embedded(files, _) => {
+                script_sources_iter(files.iter().copied(), folder, entry)
+            }
+            Origin::Dir { files, .. } => script_sources(files, folder, entry),
+        }
+    }
+
     /// Every file, by its path relative to the plugin folder: a folder's as they were read, never
     /// read again.
     pub fn files(&self) -> Vec<(String, String)> {
@@ -226,6 +237,30 @@ impl Origin {
         match self {
             Origin::Embedded(_, table) => Catalogs::Table(table),
             Origin::Dir { .. } => Catalogs::folder(files),
+        }
+    }
+
+    /// Its message catalogs built directly from this origin without cloning its file list.
+    pub fn own_catalogs(&self) -> Catalogs {
+        match self {
+            Origin::Embedded(_, table) => Catalogs::Table(table),
+            Origin::Dir { files, .. } => Catalogs::folder(files),
+        }
+    }
+
+    /// Sanitizes and interns this origin's `icons/<name>.svg` files without cloning its sources.
+    pub fn intern_icons(&self, plugin: &str) -> Vec<(String, String)> {
+        match self {
+            Origin::Embedded(files, _) => intern_icons_iter(plugin, files.iter().copied()),
+            Origin::Dir { files, .. } => intern_icons(plugin, files),
+        }
+    }
+
+    /// The SHA-256 of every file in this origin without cloning its file list.
+    pub fn content_hash(&self) -> String {
+        match self {
+            Origin::Embedded(files, _) => content_hash_iter(files.iter().copied()),
+            Origin::Dir { files, .. } => content_hash(files),
         }
     }
 
@@ -306,11 +341,18 @@ pub fn kept(rel: &str) -> bool {
 /// Sanitizes and interns plugin `plugin`'s `icons/<name>.svg` files as its icons, replacing any
 /// prior set for `plugin`. Returns rejected `(name, reason)` pairs for console diagnostics.
 pub fn intern_icons(plugin: &str, files: &[(String, String)]) -> Vec<(String, String)> {
+    intern_icons_iter(plugin, files.iter().map(|(p, s)| (p.as_str(), s.as_str())))
+}
+
+fn intern_icons_iter<'a>(
+    plugin: &str,
+    files: impl IntoIterator<Item = (&'a str, &'a str)>,
+) -> Vec<(String, String)> {
     let entries: Vec<(&str, &str)> = files
-        .iter()
+        .into_iter()
         .filter_map(|(path, svg)| {
             let name = path.strip_prefix("icons/")?.strip_suffix(".svg")?;
-            (!name.is_empty() && !name.contains('/')).then_some((name, svg.as_str()))
+            (!name.is_empty() && !name.contains('/')).then_some((name, svg))
         })
         .collect();
     crate::icons::replace_plugin(plugin, &entries)
@@ -323,13 +365,21 @@ pub fn script_sources(
     folder: &str,
     entry: &str,
 ) -> rune_psychoscript::Sources {
+    script_sources_iter(files.iter().map(|(p, s)| (p.as_str(), s.as_str())), folder, entry)
+}
+
+fn script_sources_iter<'a>(
+    files: impl Iterator<Item = (&'a str, &'a str)> + Clone,
+    folder: &str,
+    entry: &str,
+) -> rune_psychoscript::Sources {
     const DEFAULT_ENTRIES: [&str; 4] = [
         rune_psychoscript::ENTRY,
         rune_psychoscript::ENTRY_TS,
         rune_psychoscript::ENTRY_TSX,
         rune_psychoscript::ENTRY_JSX,
     ];
-    let has = |p: &str| files.iter().any(|(path, _)| path == p);
+    let has = |p: &str| files.clone().any(|(path, _)| path == p);
     let entry = if entry.is_empty() || (entry == rune_psychoscript::ENTRY && !has(entry)) {
         DEFAULT_ENTRIES
             .iter()
@@ -342,7 +392,6 @@ pub fn script_sources(
     let entry_is_ts =
         entry.ends_with(".tsx") || (entry.ends_with(".ts") && !entry.ends_with(".d.ts"));
     files
-        .iter()
         .filter(|(p, _)| {
             if entry_is_ts {
                 is_script(p) || p.ends_with(".json")
@@ -350,15 +399,17 @@ pub fn script_sources(
                 p.ends_with(".js") || p.ends_with(".jsx") || p.ends_with(".json")
             }
         })
-        .fold(rune_psychoscript::Sources::new(), |s, (p, text)| {
-            s.with(p, text.as_str())
-        })
+        .fold(rune_psychoscript::Sources::new(), |s, (p, text)| s.with(p, text))
         .folder(folder)
         .entry(entry)
 }
 
 /// The SHA-256 of every file the plugin runs from: what trusting it means.
 pub fn content_hash(files: &[(String, String)]) -> String {
+    content_hash_iter(files.iter().map(|(p, s)| (p.as_str(), s.as_str())))
+}
+
+fn content_hash_iter<'a>(files: impl IntoIterator<Item = (&'a str, &'a str)>) -> String {
     let mut h = Sha256::new();
     for (path, text) in files {
         h.update(path.as_bytes());
