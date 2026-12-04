@@ -595,9 +595,10 @@ fn a_session_view_lets_go_of_its_settings_listeners() {
     assert_eq!(h.tui.settings.listener_count(), mounted);
 }
 
-#[test]
-fn collapsing_details_that_no_longer_overflow_hides_jump_to_latest() {
-    let mut content: Vec<Value> = (0..24)
+/// A finished turn of `commands` commands, summarized at Low verbosity, with an answer after them unless `answer` is
+/// false, after `earlier` prompts.
+fn mount_tall(commands: usize, answer: bool, earlier: usize) -> Harness {
+    let mut content: Vec<Value> = (0..commands)
         .map(|index| {
             json!({
                 "type": "tool", "id": format!("shell-tall-{index}"), "name": "shell",
@@ -611,8 +612,10 @@ fn collapsing_details_that_no_longer_overflow_hides_jump_to_latest() {
             })
         })
         .collect();
-    content.push(json!({ "type": "text", "text": "Tall answer" }));
-    let tall = vec![
+    if answer {
+        content.push(json!({ "type": "text", "text": "Tall answer" }));
+    }
+    let mut tall = vec![
         json!({
             "type": "assistant", "id": "assistant-tall", "agent": "build",
             "model": { "providerID": "opencode", "id": "big" }, "finish": "stop",
@@ -620,6 +623,10 @@ fn collapsing_details_that_no_longer_overflow_hides_jump_to_latest() {
         }),
         json!({ "type": "user", "id": "user-tall", "text": "Tall prompt", "time": { "created": 200 } }),
     ];
+    tall.extend((0..earlier).rev().map(|index| {
+        let id = format!("user-{index:02}");
+        json!({ "type": "user", "id": id, "text": format!("Earlier {index}"), "time": { "created": index } })
+    }));
     let mut routes = location_routes("/a", None, 10.0);
     routes.extend([
         MemoryRoute::json(
@@ -634,8 +641,40 @@ fn collapsing_details_that_no_longer_overflow_hides_jump_to_latest() {
         MemoryRoute::json("GET", "/api/session/ses_tall/permission", 200, &json!({ "data": [] })),
     ]);
     let h = mount_with(100, "ses_tall", json!({ "animations": false, "session": { "verbosity": "low" } }), routes);
-    h.wait_for("Tall answer");
-    h.wait_for("24 commands");
+    h.wait_for(if answer { "Tall answer" } else { "Tall prompt" });
+    h.wait_for(&format!("{commands} commands"));
+    h
+}
+
+/// Clicking a summary at the bottom keeps it on its line in every frame, as `scroll.anchor` does, and the view stops
+/// following the bottom; a summary that ends the transcript opens there instead, followed. The history is longer than
+/// the window at the tail, whose start moves as a group opens.
+#[test]
+fn a_toggled_summary_keeps_its_line() {
+    for (commands, answer) in [(24, true), (3, false)] {
+        let h = mount_tall(commands, answer, 48);
+        let (open, closed) = (format!("− {commands} commands"), format!("+ {commands} commands"));
+        let line = |text: &str| support::at(&h.app.text(), text).map(|(_, at)| at);
+        let (x, y) = support::at(&h.app.text(), &closed).unwrap();
+        // The first frame after each click is checked as well as the settled one.
+        h.app.click(x, y);
+        for _ in 0..2 {
+            let at = line(&open).unwrap_or_else(|| panic!("{open} is off screen:\n{}", h.app.text()));
+            assert_eq!(at == y, answer, "{}", h.app.text());
+            h.app.advance(Duration::from_millis(600));
+        }
+        assert_eq!(h.app.text().contains("Jump to latest"), answer, "{}", h.app.text());
+        h.app.click(x, line(&open).unwrap());
+        for _ in 0..2 {
+            assert_eq!(line(&closed), Some(y), "{}", h.app.text());
+            h.app.advance(Duration::from_millis(600));
+        }
+    }
+}
+
+#[test]
+fn collapsing_details_that_no_longer_overflow_hides_jump_to_latest() {
+    let h = mount_tall(24, true, 0);
     assert!(!h.app.text().contains("Jump to latest"), "{}", h.app.text());
 
     let click_group = || {
@@ -644,7 +683,7 @@ fn collapsing_details_that_no_longer_overflow_hides_jump_to_latest() {
         h.app.click(x, y);
     };
     click_group();
-    h.wait_for("echo tall step 23");
+    h.wait_for("echo tall step 0");
     h.wait("scrolled to top with Jump to latest", || {
         h.app.scroll(30, 10, false);
         let text = h.app.text();
