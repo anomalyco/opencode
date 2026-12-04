@@ -9,6 +9,7 @@ use std::sync::Arc;
 use opencode_api::generated::{EventKind, SessionID, V2Event};
 use opencode_api::memory::{Memory, Route as MemoryRoute};
 use opencode_plugin::abi::{self, v2};
+use opencode_tui::dialogs::settings;
 use opencode_tui::panel::{Presentation, Target};
 use opencode_tui::{Deps, Route};
 use serde_json::{Value, json};
@@ -458,15 +459,22 @@ fn a_busy_tab_paints_on_its_own_and_stops_when_idle() {
             h.app.advance(opencode_ui::motion::SPINNER_INTERVAL * 5);
             assert_eq!(glyph(), Some((first + 5) % frames.len()), "{name}: a late frame");
             if name.contains("rail") {
-                h.app.resize(60, 30);
+                // Only the setting switches the rail and the strip; each starts its spinner again when shown.
+                let layout = |layout: &'static str| {
+                    settings::update(&h.tui, move |draft| {
+                        settings::set_path(draft, &["tabs", "layout"], json!(layout))
+                    });
+                    assert!(h.app.wait_until(WAIT, || (h.tui.frame.rail_width(&h.tui) > 0) == (layout == "vertical")));
+                };
+                layout("horizontal");
                 h.app.render();
                 h.app.advance(opencode_ui::motion::SPINNER_INTERVAL * 3);
                 assert_eq!(glyph(), Some(3), "{name}: the strip");
-                h.app.resize(120, 30);
+                layout("vertical");
                 assert_eq!(glyph(), Some(0), "{name}: the rail shown again");
-                h.app.resize(60, 30);
+                layout("horizontal");
                 assert_eq!(glyph(), Some(0), "{name}: the strip shown again");
-                h.app.resize(120, 30);
+                layout("vertical");
             }
         }
         h.app.resize(60, 30);
@@ -681,6 +689,13 @@ fn a_reload_keeps_the_rail_width_a_drag_committed() {
     assert!(applied, "another client's width did not apply: rail {}", h.tui.frame.rail_width(&h.tui));
 }
 
+#[test]
+fn a_terminal_too_narrow_for_the_session_keeps_the_compact_rail() {
+    let h = mount(120, json!({ "tabs": { "layout": "vertical" } }));
+    h.open("ses_b");
+    h.app.resize(60, 30);
+    assert_eq!(h.tui.frame.rail_width(&h.tui), 5, "the tabs turned into the strip");
+}
 #[test]
 fn compact_rail_tooltip_hides_while_dragging_and_on_leave() {
     let h = mount(120, json!({ "tabs": { "layout": "vertical" } }));
