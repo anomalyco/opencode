@@ -661,20 +661,23 @@ fn toggling_a_summary_never_moves_it() {
     panic!("the summary never left the screen:\n{}", h.app.text());
 }
 
-/// Anywhere inside an open group whose header is above the view, the first line shows the header, and a click there
-/// closes the group with the header on that line. At the tail the header is on that line, and below it the rows fill
-/// the view exactly, so no offset here clamps on closing.
+/// Anywhere inside an open group whose header is above the view, the first line shows the header, and a click there or
+/// "Collapse group" closes the group with the header on that line. At the tail the header is on that line, and below
+/// it the rows fill the view exactly, so no offset here clamps on closing.
 #[test]
 fn an_open_group_shows_its_header_on_the_first_line() {
     let h = mount_tall(48, 9);
     let (x, top) = support::at(&h.app.text(), "+ 24 commands").unwrap();
-    for steps in [1, 10, 30] {
+    for (steps, command) in [1, 10, 30].into_iter().flat_map(|steps| [(steps, false), (steps, true)]) {
         h.app.click(x, top);
         h.app.render();
         (0..steps).for_each(|_| h.app.scroll(30, 10, true));
         h.app.advance(Duration::from_millis(600));
         assert_eq!(support::at(&h.app.text(), "− 24 commands"), Some((x, top)), "{}", h.app.text());
-        h.app.click(x, top);
+        match command {
+            true => drop(h.tui.keymap.dispatch("session.group.collapse", None)),
+            false => h.app.click(x, top),
+        }
         h.app.advance(Duration::from_millis(600));
         let text = h.app.text();
         assert!(support::at(&text, "+ 24 commands") == Some((x, top)) && !text.contains("tall step"), "{text}");

@@ -782,6 +782,16 @@ impl Transcript {
         self.0.model.borrow().at_end()
     }
 
+    /// Whether the first line shows an open group's header, which [`Self::collapse_group`] closes.
+    pub fn collapsible(&self) -> bool {
+        self.0.stuck.group().is_some()
+    }
+
+    /// Closes the open group the first line shows, as a click on that line does.
+    pub fn collapse_group(&self, tui: &Tui) {
+        self.0.unstick(tui);
+    }
+
     /// Near the bottom of the mounted rows, mounts newer ones and drops the rows far above the view.
     pub fn reveal_newer(&self, tui: &Tui) -> bool {
         let inner = &self.0;
