@@ -52,10 +52,24 @@ impl RecordedHarness {
         Self { harness, requests: log, steps: Vec::new() }
     }
 
+    /// Draws until every task the app and the store spawned has ended and a frame changes nothing. A frame can
+    /// begin a read whose request reaches the server only later, on the runtime: the home footer's first frame asks
+    /// for `GET /api/mcp`, which could land after the frame that showed `Build` and miss that step's reads.
     fn settle(&self) {
+        let app = &self.harness.app;
         for _ in 0..3 {
-            self.harness.app.advance(Duration::from_millis(16));
-            self.harness.app.render();
+            app.advance(Duration::from_millis(16));
+            app.render();
+        }
+        let tasks = app.runtime().metrics();
+        loop {
+            self.harness.wait("the app's tasks to end", || tasks.num_alive_tasks() == 0);
+            let revision = self.harness.tui.data.revision();
+            app.render();
+            self.harness.wait("the app's tasks to end", || tasks.num_alive_tasks() == 0);
+            if !app.needs_frame() && self.harness.tui.data.revision() == revision {
+                return;
+            }
         }
     }
 

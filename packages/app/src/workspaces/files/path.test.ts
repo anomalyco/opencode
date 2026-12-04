@@ -28,6 +28,10 @@ describe("file path helpers", () => {
     expect(windows.normalize("file:///C:/tmp/font.ttf")).toBe("C:/tmp/font.ttf")
     expect(windows.absolute("C:/tmp/font.ttf")).toBe(true)
     expect(windows.normalize("file:///C:/repo/src/app.ts")).toBe("src/app.ts")
+
+    expect(posix.normalize("lnx:/repo/src/app.ts")).toBe("lnx:/repo/src/app.ts")
+    expect(posix.absolute("lnx:/repo/src/app.ts")).toBe(true)
+    expect(windows.absolute("win:C:/repo/a.png")).toBe(true)
   })
 
   test("expands the server's home folder", () => {
