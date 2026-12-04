@@ -529,6 +529,10 @@ impl TabFrames {
         step_repaint(&mut self.repaint, RepaintEvent::Resized);
     }
 
+    pub fn clear_repaint(&mut self) {
+        step_repaint(&mut self.repaint, RepaintEvent::Cleared);
+    }
+
     pub fn wake_at(&self, now: std::time::Instant, slot_retry: std::time::Duration) -> Option<std::time::Instant> {
         self.repaint.wake_at(now, slot_retry)
     }

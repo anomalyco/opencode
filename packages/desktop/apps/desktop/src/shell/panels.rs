@@ -311,7 +311,10 @@ impl PanelsHost for App {
         }
     }
 
-    fn on_side_tab_closing(&mut self, session_id: &str, key: &str) {
+    fn on_side_tab_closing(&mut self, session_id: &str, key: &str, pane: crate::panels::SessionPane) {
+        if let Some(tid) = key.strip_prefix("browser:").and_then(|s| s.parse::<u64>().ok()) {
+            self.note_closing_browser_tab_viewport(pane, tid);
+        }
         if let Some(path) = key.strip_prefix("file:").and_then(crate::files::data::file_tab_path) {
             let files = self.kernel.slots.get_mut(&crate::files::FILES);
             files.reads.clear(session_id, &path);
@@ -321,6 +324,10 @@ impl PanelsHost for App {
             }
             crate::files::watch::unwatch(self, session_id, &path);
         }
+    }
+
+    fn on_side_visibility_changed(&mut self) {
+        self.sync_visible_browser_tabs();
     }
 
     fn browser_tab_external_url(&self, id: u64) -> Option<String> {

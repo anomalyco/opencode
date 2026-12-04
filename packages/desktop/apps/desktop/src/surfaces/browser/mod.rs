@@ -116,13 +116,10 @@ mod web {
         }
 
         pub fn sync_visible_browser_tabs(&mut self) {}
-
+        pub(crate) fn note_closing_browser_tab_viewport(&self, _: crate::panels::SessionPane, _: u64) {}
         pub fn set_browser_window_minimized(&mut self, _: bool) {}
-
         pub fn close_browser_tabs_for_session(&mut self, _: &str) {}
-
         pub fn hibernate_browser_tabs_for_session(&mut self, _: &str) {}
-
         pub fn hibernate_orphaned_browser_tabs(&mut self) {}
     }
 }

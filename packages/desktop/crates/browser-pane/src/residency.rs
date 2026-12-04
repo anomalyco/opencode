@@ -2,14 +2,22 @@
 
 use rune::time::Instant;
 
+/// Whether a hidden tab retains its last painted surface snapshot for instant Frame-0 switching.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum HiddenSnapshot {
+    Retained,
+    #[default]
+    Dropped,
+}
+
 /// Explicit residency phase for a [`crate::BrowserTab`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum TabResidency {
     /// Tab is visible in a pane or held awake by an active RPC hold.
     #[default]
     Active,
-    /// Tab is hidden (1 FPS, GPU surfaces released) since `since`.
-    Hidden { since: Instant },
+    /// Tab is hidden (1 FPS) since `since`, with explicit snapshot retention phase.
+    Hidden { since: Instant, snapshot: HiddenSnapshot },
     /// Tab is frozen via Chromium Page Lifecycle (`Page.setWebLifecycleState(frozen)`) since `since`.
     Frozen { since: Instant },
     /// Tab's CEF browser was torn down via `HibernateTab` since `since` (metadata/downloads preserved).
@@ -33,14 +41,14 @@ impl TabResidency {
 
     pub fn hidden_since(self) -> Option<Instant> {
         match self {
-            Self::Hidden { since } => Some(since),
+            Self::Hidden { since, .. } => Some(since),
             _ => None,
         }
     }
 
     pub fn inactive_since(self) -> Option<Instant> {
         match self {
-            Self::Hidden { since } | Self::Frozen { since } => Some(since),
+            Self::Hidden { since, .. } | Self::Frozen { since } => Some(since),
             _ => None,
         }
     }
@@ -52,7 +60,9 @@ pub enum ResidencyEvent {
     /// Tab became visible in a pane or acquired an active RPC unthrottle hold.
     BecameAwake,
     /// Tab is neither visible nor unthrottled.
-    BecameHidden { now: Instant },
+    BecameHidden { now: Instant, retain_snapshot: bool },
+    /// Hidden-tab snapshot LRU evicted or cleared this tab's retained snapshot.
+    DropHiddenSnapshot,
     /// Caller requested Tier 2 CDP Freeze (`frozen: true`) or unfreeze (`frozen: false`).
     SetFrozen { frozen: bool, now: Instant },
     /// Caller requested Tier 3 hibernation (`HostMsg::HibernateTab`).
@@ -85,16 +95,23 @@ pub fn step(state: &mut TabResidency, event: ResidencyEvent) -> ResidencyEffects
             *state = TabResidency::Active;
             ResidencyEffects::default()
         }
-        (TabResidency::Active, ResidencyEvent::BecameHidden { now }) => {
-            *state = TabResidency::Hidden { since: now };
+        (TabResidency::Active, ResidencyEvent::BecameHidden { now, retain_snapshot }) => {
+            *state = TabResidency::Hidden {
+                since: now,
+                snapshot: if retain_snapshot { HiddenSnapshot::Retained } else { HiddenSnapshot::Dropped },
+            };
             ResidencyEffects::default()
         }
-        (TabResidency::Hidden { since }, ResidencyEvent::SetFrozen { frozen: true, .. }) => {
+        (TabResidency::Hidden { since, snapshot: HiddenSnapshot::Retained }, ResidencyEvent::DropHiddenSnapshot) => {
+            *state = TabResidency::Hidden { since, snapshot: HiddenSnapshot::Dropped };
+            ResidencyEffects::default()
+        }
+        (TabResidency::Hidden { since, .. }, ResidencyEvent::SetFrozen { frozen: true, .. }) => {
             *state = TabResidency::Frozen { since };
             ResidencyEffects { send_freeze: Some(true), send_hibernate: false }
         }
         (TabResidency::Frozen { .. }, ResidencyEvent::SetFrozen { frozen: false, now }) => {
-            *state = TabResidency::Hidden { since: now };
+            *state = TabResidency::Hidden { since: now, snapshot: HiddenSnapshot::Dropped };
             ResidencyEffects { send_freeze: Some(false), send_hibernate: false }
         }
         // Never allow `Active -> Hibernated`; callers must hide/unhold before hibernating.
@@ -117,20 +134,20 @@ pub fn step(state: &mut TabResidency, event: ResidencyEvent) -> ResidencyEffects
             *state = if awake {
                 TabResidency::Active
             } else {
-                TabResidency::Hidden { since: now }
+                TabResidency::Hidden { since: now, snapshot: HiddenSnapshot::Dropped }
             };
             ResidencyEffects::default()
         }
         // Keep `Waking` intact across `EngineReset` so `flush_pending_opens` +
         // `EngineConfirmed` / `WakeFailed` owns the wake completion transition.
         (
-            TabResidency::Frozen { .. },
+            TabResidency::Frozen { .. } | TabResidency::Hidden { .. },
             ResidencyEvent::EngineReset { has_engine_tab: true, awake, now },
         ) => {
             *state = if awake {
                 TabResidency::Active
             } else {
-                TabResidency::Hidden { since: now }
+                TabResidency::Hidden { since: now, snapshot: HiddenSnapshot::Dropped }
             };
             ResidencyEffects::default()
         }
@@ -138,7 +155,7 @@ pub fn step(state: &mut TabResidency, event: ResidencyEvent) -> ResidencyEffects
             *state = if has_engine_tab && awake {
                 TabResidency::Active
             } else {
-                TabResidency::Hidden { since: now }
+                TabResidency::Hidden { since: now, snapshot: HiddenSnapshot::Dropped }
             };
             ResidencyEffects::default()
         }

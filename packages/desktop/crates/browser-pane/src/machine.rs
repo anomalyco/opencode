@@ -662,6 +662,7 @@ pub(crate) enum EngineCaps {
         tab_hibernation: bool,
         host_clipboard: bool,
         x11_clipboard: bool,
+        retain_hidden_frame: bool,
     },
 }
 
@@ -750,6 +751,10 @@ impl EngineCaps {
     #[cfg(target_os = "linux")]
     pub(crate) fn x11_clipboard(self) -> bool {
         matches!(self, Self::Known { x11_clipboard: true, .. })
+    }
+
+    pub(crate) fn retain_hidden_frame(self) -> bool {
+        matches!(self, Self::Known { retain_hidden_frame: true, .. })
     }
 }
 

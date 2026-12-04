@@ -32,13 +32,6 @@ impl EngineManager {
         if !changed {
             return;
         }
-        t.host.notify_move_or_resize_started();
-        if scale_changed {
-            t.screen_info_sync.step(ScreenInfoEvent::Cleared);
-            t.host.notify_screen_info_changed();
-        } else {
-            t.screen_info_sync.step(ScreenInfoEvent::Resized { now: Instant::now() });
-        }
         #[cfg(any(windows, target_os = "linux"))]
         if let Some(ring) = &t.frames {
             ring.lock().unwrap().on_resize();
@@ -48,7 +41,18 @@ impl EngineManager {
             &mut t.frames.lock().unwrap(),
             crate::frame_crop::RepaintEvent::Resized,
         );
-        t.host.was_resized();
+        if !t.render_mode.is_awake() {
+            super::lifecycle::note_hidden_resize(&mut t.render_mode, scale_changed);
+        } else {
+            t.host.notify_move_or_resize_started();
+            if scale_changed {
+                t.screen_info_sync.step(ScreenInfoEvent::Cleared);
+                t.host.notify_screen_info_changed();
+            } else {
+                t.screen_info_sync.step(ScreenInfoEvent::Resized { now: Instant::now() });
+            }
+            t.host.was_resized();
+        }
         self.on_tab_resize_extensions(tab_id, width_pt, height_pt);
     }
 

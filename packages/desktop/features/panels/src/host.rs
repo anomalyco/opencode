@@ -253,10 +253,13 @@ pub trait PanelsHost: opencode_kernel::AppEnv {
     fn on_side_tab_selected(&mut self, key: &str) {
         let _ = key;
     }
-    /// Called right before `panel_closed` when `key` is closing (e.g. to release file preview/watch state).
-    fn on_side_tab_closing(&mut self, session_id: &str, key: &str) {
-        let _ = (session_id, key);
+    /// Called right before `panel_closed` when `key` is closing from `pane` (e.g. to release file preview/watch state).
+    fn on_side_tab_closing(&mut self, session_id: &str, key: &str, pane: crate::SessionPane) {
+        let _ = (session_id, key, pane);
     }
+    /// Called after a tab select or close changes which pane tabs are visible, so native surfaces
+    /// can pre-resize and wake on Frame 0 instead of waiting for the next poll.
+    fn on_side_visibility_changed(&mut self) {}
     /// External URL of browser panel tab `id`, for the tab context menu's Open/Copy actions.
     fn browser_tab_external_url(&self, id: u64) -> Option<String> {
         let _ = id;

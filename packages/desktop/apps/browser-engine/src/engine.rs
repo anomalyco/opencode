@@ -246,6 +246,7 @@ impl EngineManager {
                     menu_extras: true,
                     tab_lifecycle: true,
                     tab_hibernation: true,
+                    retain_hidden_frame: true,
                     host_clipboard: true,
                     #[cfg(target_os = "linux")]
                     x11_clipboard: crate::linux_gpu::is_x11(),
@@ -348,6 +349,7 @@ impl EngineManager {
             HostMsg::SetTabUnthrottled { tab_id, active } => self.handle_set_tab_unthrottled(tab_id, active),
             HostMsg::FreezeTab { tab_id, frozen } => self.handle_freeze_tab(tab_id, frozen),
             HostMsg::HibernateTab { tab_id } => self.handle_hibernate_tab(tab_id),
+            HostMsg::DropHiddenFrame { tab_id } => self.handle_drop_hidden_frame(tab_id),
             HostMsg::Navigate { tab_id, url } => {
                 if let Some((is_preview, is_popup, snap_url, is_agent, isolated, ext_allowed, roots)) =
                     self.tabs.get(&tab_id).map(|t| {

@@ -406,6 +406,8 @@ impl BrowserHost {
         }
         let connected = self.is_connected();
         self.sync_has_tabs();
+        self.retained_hidden.retain(|&x| x != tab_id);
+        self.forget_dmabuf_pool(tab_id);
         let had_live_engine = had_engine_tab && !self.pending_opens.iter().any(|(id, _)| *id == tab_id);
         if refused.is_some() {
             self.pending_opens.retain(|(id, _)| *id != tab_id);
@@ -488,6 +490,8 @@ impl BrowserHost {
             (t.viewport_pt, t.scale, had, t.prompts.agent_driven)
         };
         self.sync_has_tabs();
+        self.retained_hidden.retain(|&x| x != tab_id);
+        self.forget_dmabuf_pool(tab_id);
         let had_live_engine = had_engine_tab && !self.pending_opens.iter().any(|(id, _)| *id == tab_id);
         if connected && ready {
             if engine_preview {

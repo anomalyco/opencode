@@ -960,6 +960,7 @@ impl EngineManager {
             | M::SetTabUnthrottled { .. }
             | M::FreezeTab { .. }
             | M::HibernateTab { .. }
+            | M::DropHiddenFrame { .. }
             | M::Stop { .. }
             | M::StopFind { .. }
             | M::SetTabPolicy { .. }

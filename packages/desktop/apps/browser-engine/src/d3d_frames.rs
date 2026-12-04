@@ -197,18 +197,29 @@ pub struct Copied {
     pub release_fence: String,
 }
 
+/// Explicit GPU texture ring phase for one tab.
+enum RingSlots {
+    /// No textures allocated (before first frame, after freeze/eviction, or after disconnect).
+    Empty,
+    /// Live streaming ring (`SLOTS` textures at `size`).
+    Active { size: (u32, u32), slots: Vec<Slot> },
+    /// Single last-frame texture kept alive while hidden so switching back draws on Frame 0
+    /// with zero IPC roundtrip; retired behind the first post-wake frame's release fence.
+    Retained { slot: Slot },
+}
+
 /// One tab's shared textures and release fence.
 pub struct TabFrames {
     gpu: Arc<Gpu>,
     tab_id: u64,
     tag: String,
     generation: u64,
-    size: (u32, u32),
-    slots: Vec<Slot>,
-    /// Unread slots from prior generations retained until the host's release fence passes them.
+    ring: RingSlots,
+    /// Unread or post-wake retained slots from prior generations kept open until the host's
+    /// release fence passes their frame id.
     retired: Vec<Slot>,
     release: Option<Release>,
-    /// Explicit repaint recovery state (`Idle`, `WaitingForSlot`, `WaitingForUnscaled`).
+    /// Explicit repaint recovery state (`Idle`, `WaitingForSlot`, `WaitingForUnscaled`, `AllowFallback`).
     repaint: RepaintNeed,
 }
 
@@ -246,8 +257,7 @@ impl TabFrames {
             tab_id,
             tag: format!("opencode-browser-{}-{tab_id}", std::process::id()),
             generation: 0,
-            size: (0, 0),
-            slots: Vec::new(),
+            ring: RingSlots::Empty,
             retired: Vec::new(),
             release: None,
             repaint: RepaintNeed::Idle,
@@ -314,12 +324,16 @@ impl TabFrames {
         };
         // Ensure the shared release fence exists before `resize()` inspects completed reads.
         let _ = self.release()?;
-        if self.size != (out_w, out_h) || self.slots.is_empty() {
-            self.resize(out_w, out_h)?;
+        let needs_resize = !matches!(&self.ring, RingSlots::Active { size, .. } if *size == (out_w, out_h));
+        if needs_resize {
+            self.resize(out_w, out_h, frame_id)?;
         }
         let read = self.completed_read();
         self.retired.retain(|s| s.frame > read);
-        let Some(slot) = self.slots.iter_mut().filter(|s| s.frame <= read).min_by_key(|s| s.frame) else {
+        let RingSlots::Active { slots, .. } = &mut self.ring else {
+            return None;
+        };
+        let Some(slot) = slots.iter_mut().filter(|s| s.frame <= read).min_by_key(|s| s.frame) else {
             step_repaint(&mut self.repaint, RepaintEvent::RingFull);
             return None;
         };
@@ -379,38 +393,81 @@ impl TabFrames {
     pub fn has_free(&self) -> bool {
         let Some(release) = &self.release else { return true };
         let read = unsafe { release.fence.GetCompletedValue() };
-        self.slots.is_empty() || self.slots.iter().any(|s| s.frame <= read)
+        match &self.ring {
+            RingSlots::Empty | RingSlots::Retained { .. } => true,
+            RingSlots::Active { slots, .. } => slots.iter().any(|s| s.frame <= read),
+        }
     }
 
     /// A new app connected: the old one reads nothing more, so every texture is free.
     pub fn forget_reads(&mut self) {
         self.retired.clear();
-        for slot in &mut self.slots {
-            slot.frame = 0;
+        match &mut self.ring {
+            RingSlots::Active { slots, .. } => {
+                for slot in slots {
+                    slot.frame = 0;
+                }
+            }
+            RingSlots::Empty | RingSlots::Retained { .. } => {
+                self.ring = RingSlots::Empty;
+            }
         }
         step_repaint(&mut self.repaint, RepaintEvent::Cleared);
     }
 
-    /// Drops every shared D3D11 texture while a tab is hidden to release GPU/shared memory.
-    /// The next `copy()` allocates a fresh generation so named shared handles never collide.
+    /// Drops 4 of 5 streaming ring textures while a tab hides, retaining only the single newest
+    /// painted slot (across active and retired generations) so switching back renders immediately
+    /// on Frame 0 with zero blank flash.
+    pub fn retain_latest_slot(&mut self) {
+        step_repaint(&mut self.repaint, RepaintEvent::Cleared);
+        let retired = std::mem::take(&mut self.retired);
+        let active: Vec<Slot> = match std::mem::replace(&mut self.ring, RingSlots::Empty) {
+            RingSlots::Empty => Vec::new(),
+            RingSlots::Retained { slot } => vec![slot],
+            RingSlots::Active { slots, .. } => slots,
+        };
+        self.ring = match active
+            .into_iter()
+            .chain(retired)
+            .filter(|s| s.frame > 0)
+            .max_by_key(|s| s.frame)
+        {
+            Some(slot) => RingSlots::Retained { slot },
+            None => RingSlots::Empty,
+        };
+    }
+
+    /// Drops every shared D3D11 texture (freeze, LRU eviction, or disconnect) to release all
+    /// GPU/shared memory. The next `copy()` allocates a fresh generation so handles never collide.
     pub fn release_slots(&mut self) {
-        self.slots.clear();
+        self.ring = RingSlots::Empty;
         self.retired.clear();
-        self.size = (0, 0);
         step_repaint(&mut self.repaint, RepaintEvent::Cleared);
     }
 
-    fn resize(&mut self, width: u32, height: u32) -> Option<()> {
+    fn resize(&mut self, width: u32, height: u32, wake_frame_id: u64) -> Option<()> {
         let read = self.completed_read();
         self.retired.retain(|s| s.frame > read);
         // The host's `NativeSurface` keeps only the newest pushed frame, so retaining the single
-        // highest unread slot from the outgoing generation is sufficient to keep any in-flight
-        // handle open while bounding retired VRAM.
-        if let Some(newest_unread) = self.slots.drain(..).filter(|s| s.frame > read).max_by_key(|s| s.frame) {
-            self.retired.push(newest_unread);
-            self.retired.sort_by_key(|s| s.frame);
+        // highest unread slot (or the single hidden snapshot across its first post-wake frame)
+        // keeps any in-flight handle open while bounding retired VRAM.
+        match std::mem::replace(&mut self.ring, RingSlots::Empty) {
+            RingSlots::Empty => {}
+            RingSlots::Retained { mut slot } => {
+                // The host may reopen this retained snapshot on Frame 0 of a tab switch even
+                // though `read` already passed its original frame id before hide; keep its handle
+                // open until the host signals the fence for the replacement `wake_frame_id`.
+                slot.frame = wake_frame_id;
+                self.retired.push(slot);
+                self.retired.sort_by_key(|s| s.frame);
+            }
+            RingSlots::Active { slots, .. } => {
+                if let Some(newest_unread) = slots.into_iter().filter(|s| s.frame > read).max_by_key(|s| s.frame) {
+                    self.retired.push(newest_unread);
+                    self.retired.sort_by_key(|s| s.frame);
+                }
+            }
         }
-        self.size = (0, 0);
         if self.retired.len() > MAX_RETIRED {
             let excess = self.retired.len() - MAX_RETIRED;
             self.retired.drain(..excess);
@@ -444,8 +501,7 @@ impl TabFrames {
             .ok()?;
             new_slots.push(Slot { texture, _handle: Owned(handle), name, frame: 0 });
         }
-        self.slots = new_slots;
-        self.size = (width, height);
+        self.ring = RingSlots::Active { size: (width, height), slots: new_slots };
         Some(())
     }
 
