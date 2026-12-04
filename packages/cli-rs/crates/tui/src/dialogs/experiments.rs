@@ -24,6 +24,7 @@ pub const EXPERIMENTS: &[Experiment] = &[
         title: "Find in session",
         description: "Search the open session's messages with /find or <leader>f",
     },
+    Experiment { id: "quiet-chrome", title: "Quiet chrome", description: "Show less around the prompt" },
 ];
 
 fn options(tui: &Tui) -> Vec<SelectOption<&'static str>> {

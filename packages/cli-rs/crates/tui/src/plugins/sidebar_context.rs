@@ -62,6 +62,8 @@ pub struct Last {
     pub shells: usize,
     /// Code Mode scripts the session runs in the background.
     pub scripts: usize,
+    /// The session has a user message.
+    pub prompted: bool,
     pub shown: Option<Model>,
 }
 
@@ -126,6 +128,7 @@ impl Last {
                     let mut found = (None, 0);
                     read.messages(&self.session, &mut |messages| {
                         found = usage(messages, self.models.as_deref(), self.boundary.as_deref());
+                        self.prompted = messages.iter().any(|message| matches!(message, SessionMessageInfo::User(_)));
                         let after = messages.get(found.1..).unwrap_or_default();
                         self.after = after.iter().map(|message| (message.id().to_owned(), mark(message))).collect();
                     });

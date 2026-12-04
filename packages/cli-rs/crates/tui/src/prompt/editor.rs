@@ -798,6 +798,9 @@ impl Inner {
                 (theme.text.base, theme.text.muted)
             };
             vec!["esc ".fg(key), (if armed { "again to interrupt" } else { "interrupt" }).fg(label)]
+        } else if tui.settings.experiment("quiet-chrome") {
+            // Quiet, the directory and branch wait in the sidebar's footer.
+            Vec::new()
         } else {
             let home = opencode_local::paths::home();
             let directory = opencode_ui::path::abbreviate_home(&self.location(tui).directory, &home);

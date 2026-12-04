@@ -18,6 +18,13 @@ pub fn plugin() -> abi::Plugin {
 
 const ROOT: &str = "footer";
 
+/// The setting the host answers with the `quiet-chrome` experiment.
+const QUIET: &str = "experimental.quiet-chrome";
+/// The context percent shows from here, in the warning role.
+const NEAR: i64 = 80;
+/// The context percent takes the error role from here.
+const FULL: i64 = 95;
+
 fn setup(setup: &mut abi::Setup) -> Result<(), String> {
     let goals = Rc::new(Goals::default());
     goals.register(setup);
@@ -44,7 +51,6 @@ fn setup(setup: &mut abi::Setup) -> Result<(), String> {
 struct Footer {
     input: Option<SlotInput>,
     last: Option<Last>,
-    status: Rc<[String]>,
     printed: sidebar_context::Model,
     width: u16,
     shown: Option<Model>,
@@ -59,10 +65,14 @@ struct Model {
     subagents: usize,
     shells: usize,
     goal: Option<Rc<Goal>>,
-    status: Rc<[String]>,
+    usage: sidebar_context::Model,
     keys: Keys,
     /// The session pane owns the input; the hints read as disabled while a right pane has it.
     interactive: bool,
+    /// The `quiet-chrome` experiment: the compact usage, and the palette hint only before the first prompt.
+    quiet: bool,
+    /// The session has a user message.
+    prompted: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -84,15 +94,7 @@ impl Footer {
         }
         if let Some(session) = &input.session_id {
             let last = self.last.get_or_insert_with(|| Last::new(session));
-            let printed = last.update(read, changed, fresh);
-            if fresh || printed != self.printed {
-                self.status = printed
-                    .map(|(usage, cost)| {
-                        [usage.map(format_usage), (cost > 0.0).then(|| money(cost))].into_iter().flatten().collect()
-                    })
-                    .unwrap_or_default();
-                self.printed = printed;
-            }
+            self.printed = last.update(read, changed, fresh);
         }
         let last = self.last.as_ref();
         let live = last.is_some_and(|last| last.scripts + last.running + last.shells > 0);
@@ -103,7 +105,7 @@ impl Footer {
             subagents: last.map_or(0, |last| last.running),
             shells: last.map_or(0, |last| last.shells),
             goal: input.session_id.as_deref().and_then(|session| goals.goal(session)),
-            status: self.status.clone(),
+            usage: self.printed,
             // A key read costs, and the footer reads them with each change batch; the first child's only while one
             // runs.
             keys: Keys {
@@ -112,6 +114,8 @@ impl Footer {
                 commands: read.shortcut("command.palette.show"),
             },
             interactive: read.interactive(),
+            quiet: read.setting(QUIET) == Some(serde_json::Value::Bool(true)),
+            prompted: last.is_some_and(|last| last.prompted),
         };
         if !fresh && self.shown.as_ref() == Some(&model) {
             return kept(ROOT);
@@ -139,12 +143,24 @@ fn view(model: &Model, session: &str) -> Node {
             .into_iter()
             .flatten()
             .collect();
-    let (usage, shortcuts) = match model.status.is_empty() {
+    let numbers: Vec<Span> = match (model.usage, model.quiet) {
+        (None, _) => Vec::new(),
+        (Some((usage, cost)), true) => indicator(usage, cost),
+        (Some((usage, cost)), false) => {
+            let parts: Vec<String> =
+                [usage.map(format_usage), (cost > 0.0).then(|| money(cost))].into_iter().flatten().collect();
+            vec![Span::new(parts.join(" · ")).fg("text.muted")]
+        }
+    };
+    let status: String = numbers.iter().map(|span| span.text.as_str()).collect();
+    // Quiet, the palette key is new only before the first prompt.
+    let commands = model.keys.commands.as_ref().filter(|_| !(model.quiet && model.prompted));
+    let (usage, shortcuts) = match status.is_empty() {
         true => (false, model.width >= 44),
         false => layout(
             i64::from(model.width) - 8,
-            &model.status,
-            model.keys.commands.as_ref().map(|key| format!("{key} commands")).as_slice(),
+            std::slice::from_ref(&status),
+            commands.map(|key| format!("{key} commands")).as_slice(),
         ),
     };
     let details = model.prompt.show_details;
@@ -155,7 +171,7 @@ fn view(model: &Model, session: &str) -> Node {
             text(vec![span])
         }
     };
-    let busy = model.goal.is_some() || !live.is_empty() || !model.status.is_empty();
+    let busy = model.goal.is_some() || !live.is_empty() || !status.is_empty();
     let mut children = Vec::new();
     let shrink = !busy || !(details && usage);
     if busy {
@@ -180,16 +196,45 @@ fn view(model: &Model, session: &str) -> Node {
         }
         if details && usage {
             let lead = if !live.is_empty() || model.goal.is_some() { " · " } else { "" };
-            status.push(text(vec![Span::new(format!("{lead}{}", model.status.join(" · "))).fg("text.muted")]));
+            let lead = (!lead.is_empty()).then(|| Span::new(lead).fg("text.muted"));
+            status.push(text(lead.into_iter().chain(numbers).collect()));
         }
         children.push(Node::row(status).layout(Layout::default().shrink(shrink).min_width(0)));
-    } else if details && shortcuts {
+    } else if details && shortcuts && !model.quiet {
         children.push(hint(&model.keys.agents, "agents"));
     }
-    if details && shortcuts {
-        children.push(hint(model.keys.commands.as_deref().unwrap_or_default(), "commands"));
+    if details && shortcuts && (commands.is_some() || !model.quiet) {
+        children.push(hint(commands.map(String::as_str).unwrap_or_default(), "commands"));
     }
     root(busy && shrink, children)
+}
+
+/// The quiet usage, `429k · $3,108.02`, led by the percent once the context nears full: `86% 172k · $3,140.10`.
+fn indicator(usage: Option<Usage>, cost: f64) -> Vec<Span> {
+    let percent = usage.and_then(|usage| usage.percent).and_then(|percent| Some((percent, role(percent)?)));
+    let numbers: Vec<String> =
+        [usage.map(|usage| compact(usage.tokens)), (cost > 0.0).then(|| money(cost))].into_iter().flatten().collect();
+    let lead = percent.map(|(percent, role)| Span::new(format!("{percent}% ")).fg(role));
+    lead.into_iter().chain([Span::new(numbers.join(" · ")).fg("text.muted")]).collect()
+}
+
+/// The role of the context percent, `None` below [`NEAR`], where it does not show.
+fn role(percent: i64) -> Option<&'static str> {
+    match percent {
+        FULL.. => Some("text.feedback.error.base"),
+        NEAR.. => Some("text.feedback.warning.base"),
+        _ => None,
+    }
+}
+
+/// A token count in at most four digits and a unit: `800`, `4.5k`, `429k`, `1.2M`.
+fn compact(tokens: f64) -> String {
+    match tokens {
+        999_500.0.. => format!("{:.1}M", tokens / 1_000_000.0),
+        9_950.0.. => format!("{:.0}k", tokens / 1000.0),
+        1000.0.. => format!("{:.1}k", tokens / 1000.0),
+        _ => format!("{tokens:.0}"),
+    }
 }
 
 fn format_usage(usage: Usage) -> String {
@@ -233,5 +278,33 @@ mod tests {
         assert_eq!(layout(40, &[], &commands), (false, true));
         assert_eq!(format_usage(Usage { tokens: 12_345.0, percent: Some(4) }), "12.3K (4%)");
         assert_eq!(format_usage(Usage { tokens: 800.0, percent: None }), "800");
+    }
+
+    #[test]
+    fn the_percent_shows_iff_the_context_nears_full() {
+        for percent in 0..=150 {
+            let spans = indicator(Some(Usage { tokens: 1000.0, percent: Some(percent) }), 1.0);
+            let lead = spans.iter().find(|span| span.text == format!("{percent}% "));
+            let error = lead.is_some_and(|span| span.fg == Some("text.feedback.error.base".into()));
+            assert_eq!(lead.is_some(), percent >= NEAR, "{percent}");
+            assert_eq!(error, percent >= FULL, "{percent}");
+        }
+    }
+
+    #[test]
+    fn a_compact_count_is_short_and_close() {
+        for step in 0..300 {
+            let tokens = (1.05_f64.powi(step) - 1.0).round();
+            let text = compact(tokens);
+            let (digits, unit) = text.split_at(text.trim_end_matches(['k', 'M']).len());
+            let scale = match unit {
+                "k" => 1e3,
+                "M" => 1e6,
+                _ => 1.0,
+            };
+            let precision = if digits.contains('.') { 0.05 } else { 0.5 } * scale;
+            assert!(text.len() <= 5, "{tokens}: {text}");
+            assert!((digits.parse::<f64>().unwrap() * scale - tokens).abs() <= precision, "{tokens}: {text}");
+        }
     }
 }

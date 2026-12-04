@@ -1,0 +1,42 @@
+# Q01: quiet chrome
+
+The `quiet-chrome` experiment, off by default, shows less around the prompt. The TypeScript TUI has no such
+experiment, and with it off the Rust client draws what TypeScript draws. Delete this file with the experiment.
+
+## The Experiments dialog lists `quiet-chrome`
+
+- TypeScript: `packages/tui/src/component/dialog-experiments.tsx:19-36` lists `new-designs`, `client-mcp` and
+  `session-find`.
+- Rust: `crates/tui/src/dialogs/experiments.rs` also lists "Quiet chrome". The `E.18a/experiments` fixtures
+  are recorded with the entry added to the TypeScript registry (`parity/component/E.18a-settings.tsx`).
+- Reason: the experiment is the Rust client's own. Plugins read it as the setting `experimental.quiet-chrome`
+  (`crates/tui/src/plugins/host.rs`), read-only, so the built-in footer can follow it.
+
+## No directory and branch at rest
+
+- TypeScript: the prompt footer shows `directory:branch` while the session is idle
+  (`packages/tui/src/component/prompt/index.tsx:1719-1720`).
+- Rust, quiet: the label is empty while idle (`crates/tui/src/prompt/editor.rs`, `refresh`). The spinner and
+  `esc interrupt` still take its place while a reply runs.
+- Reason: the directory and branch change rarely; the sidebar's footer shows them.
+
+## No `shift+tab agents` hint
+
+- TypeScript: `packages/tui/src/feature-plugins/prompt/footer.tsx:102-111` shows the agent-cycle hint while the
+  footer has no usage.
+- Rust, quiet: the hint never shows (`crates/tui/src/plugins/prompt_footer.rs`, `view`).
+- Reason: the border colour already shows the agent, and the key is in the palette.
+
+## `ctrl+p commands` only before the first prompt
+
+- TypeScript: the palette hint shows whenever it fits (`packages/tui/src/feature-plugins/prompt/footer.tsx:54-58`).
+- Rust, quiet: it shows until the session has a user message (`Last::prompted`), and on the home prompt.
+- Reason: the palette key never changes; once the user has sent a prompt the hint repeats what they know.
+
+## Compact usage, the percent only near full
+
+- TypeScript: the footer shows `429.0K (43%) · $3,108.02` (`packages/tui/src/feature-plugins/prompt/footer.tsx:36-43`).
+- Rust, quiet: `429k · $3,108.02` (`indicator`, `compact`). The percent leads only from 80%, in the warning
+  role, and from 95% in the error role: `86% 172k · $3,140.10`.
+- Reason: a number shows when it needs attention. The sidebar's Context section keeps the exact count and
+  percent.
