@@ -1,6 +1,14 @@
 import { describe, expect } from "bun:test"
 import { Effect, Layer } from "effect"
-import { AI, ai, type DecisionModel, type EmbeddingModel, type ImageModel, type VideoModel } from "../../src/effect.js"
+import {
+  AI,
+  ai,
+  type AIService,
+  type DecisionModel,
+  type EmbeddingModel,
+  type ImageModel,
+  type VideoModel,
+} from "../../src/effect.js"
 import { it } from "../lib/effect.js"
 import { dynamicResponse, observe, type Call } from "../lib/http.js"
 
@@ -81,18 +89,6 @@ const expectRequest = (
 }
 
 const images: ReadonlyArray<Case<ImageModel>> = [
-  {
-    // Settings from config may omit the TypeScript-required baseURL; the protocol's own host is used.
-    name: "openai-compatible without a baseURL",
-    load: async () => {
-      const { model } = await import("@opencode/ai/providers/openai-compatible/images")
-      // oxlint-disable-next-line no-restricted-globals -- Config JSON reaches package entrypoints untyped.
-      return Reflect.apply(model, undefined, ["gpt-image-2", { ...shared, apiKey: "compatible-key" }])
-    },
-    url: "https://api.openai.com/v1/images/generations",
-    auth: ["authorization", "Bearer compatible-key"],
-    provider: "openai-compatible",
-  },
   {
     name: "openai-compatible",
     load: async () => {
@@ -242,18 +238,6 @@ const images: ReadonlyArray<Case<ImageModel>> = [
 
 const decisions: ReadonlyArray<Case<DecisionModel>> = [
   {
-    // Settings from config may omit the TypeScript-required baseURL; the protocol's own host is used.
-    name: "openai-compatible without a baseURL",
-    load: async () => {
-      const { model } = await import("@opencode/ai/providers/openai-compatible/decisions")
-      // oxlint-disable-next-line no-restricted-globals -- Config JSON reaches package entrypoints untyped.
-      return Reflect.apply(model, undefined, ["jev-latest", { ...shared, apiKey: "compatible-key" }])
-    },
-    url: "https://api.typesafe.ai/v1/systemone",
-    auth: ["authorization", "Bearer compatible-key"],
-    provider: "openai-compatible",
-  },
-  {
     name: "typesafe-ai",
     load: async () => {
       const { model } = await import("@opencode/ai/providers/typesafe-ai/decisions")
@@ -375,18 +359,6 @@ const decisions: ReadonlyArray<Case<DecisionModel>> = [
 ]
 
 const embeddings: ReadonlyArray<Case<EmbeddingModel>> = [
-  {
-    // Settings from config may omit the TypeScript-required baseURL; the protocol's own host is used.
-    name: "openai-compatible without a baseURL",
-    load: async () => {
-      const { model } = await import("@opencode/ai/providers/openai-compatible/embeddings")
-      // oxlint-disable-next-line no-restricted-globals -- Config JSON reaches package entrypoints untyped.
-      return Reflect.apply(model, undefined, ["text-embedding-3-small", { ...shared, apiKey: "compatible-key" }])
-    },
-    url: "https://api.openai.com/v1/embeddings",
-    auth: ["authorization", "Bearer compatible-key"],
-    provider: "openai-compatible",
-  },
   {
     name: "openai",
     load: async () => {
@@ -639,6 +611,59 @@ describe("embedding entrypoints", () => {
       Effect.gen(function* () {
         const model = yield* Effect.promise(entry.load)
         expectRequest(yield* sentEmbedding(model), model, entry)
+      }),
+    )
+})
+
+describe("openai-compatible without a baseURL", () => {
+  // Settings from config may omit the TypeScript-required baseURL. Every kind fails before sending, so the key never
+  // reaches a host it wasn't meant for.
+  const untyped = <Model>(model: (modelID: string, settings: never) => Model, modelID: string): Model =>
+    // oxlint-disable-next-line no-restricted-globals -- Config JSON reaches package entrypoints untyped.
+    Reflect.apply(model, undefined, [modelID, { ...shared, apiKey: "compatible-key" }])
+  const cases: ReadonlyArray<readonly [string, Effect.Effect<unknown, unknown, AIService>]> = [
+    [
+      "chat",
+      Effect.promise(() => import("@opencode/ai/providers/openai-compatible")).pipe(
+        Effect.flatMap((entry) => ai.generate({ model: untyped(entry.model, "chat-model"), prompt: "Hello" })),
+      ),
+    ],
+    [
+      "images",
+      Effect.promise(() => import("@opencode/ai/providers/openai-compatible/images")).pipe(
+        Effect.flatMap((entry) =>
+          ai.image.generate({ model: untyped(entry.model, "gpt-image-2"), prompt: "A red circle" }),
+        ),
+      ),
+    ],
+    [
+      "embeddings",
+      Effect.promise(() => import("@opencode/ai/providers/openai-compatible/embeddings")).pipe(
+        Effect.flatMap((entry) =>
+          ai.embedding.generate({ model: untyped(entry.model, "text-embedding-3-small"), values: ["The sky is red."] }),
+        ),
+      ),
+    ],
+    [
+      "decisions",
+      Effect.promise(() => import("@opencode/ai/providers/openai-compatible/decisions")).pipe(
+        Effect.flatMap((entry) =>
+          ai.decision.generate({
+            model: untyped(entry.model, "jev"),
+            input: [{ type: "text", text: "The sky is red." }],
+            questions: [{ name: "red", type: "predicate", instructions: "Is the sky red?" }],
+          }),
+        ),
+      ),
+    ],
+  ]
+  for (const [kind, send] of cases)
+    it.effect(`${kind} fails without sending a request`, () =>
+      Effect.gen(function* () {
+        const calls: Array<Call> = []
+        const error = yield* send.pipe(Effect.flip, Effect.provide(AI.layer.pipe(Layer.provide(record(calls)))))
+        expect(calls).toHaveLength(0)
+        expect(String(error)).toContain("OpenAI-compatible providers require a baseURL")
       }),
     )
 })
