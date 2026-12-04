@@ -347,6 +347,15 @@ describe("provider package entrypoints", () => {
     )
   })
 
+  test("requires an OpenAI-compatible base URL when the URL is read", async () => {
+    const OpenAICompatible = await import("@opencode/ai/providers/openai-compatible")
+    // oxlint-disable-next-line no-restricted-globals -- This test intentionally bypasses static required-option checks.
+    const selected = Reflect.apply(OpenAICompatible.model, undefined, ["compatible-model", { apiKey: "fixture" }])
+    expect(await failure(selected)).toEqual(
+      configuration("openai-compatible", "OpenAI-compatible providers require a baseURL"),
+    )
+  })
+
   test("rejects conflicting Anthropic-compatible auth settings when the URL is read", async () => {
     const Anthropic = await import("@opencode/ai/providers/anthropic")
     const AnthropicCompatible = await import("@opencode/ai/providers/anthropic-compatible")
