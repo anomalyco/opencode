@@ -248,6 +248,41 @@ test.describe("question dock keys", () => {
     expect((await reply).postDataJSON()).toEqual({ answer: { q0: "extended" } })
   })
 
+  test("a number answers a single-choice question and sends it", async ({ page }) => {
+    await mockServer(page, {
+      forms: [
+        {
+          id: "frm_question_single_number",
+          sessionID,
+          title: "Questions",
+          metadata: { kind: "question" },
+          fields: [
+            {
+              key: "q0",
+              type: "string",
+              title: "Implementation",
+              description: "Which implementation should be used?",
+              options: [
+                { value: "minimal", label: "Minimal" },
+                { value: "extended", label: "Extended" },
+              ],
+              custom: true,
+            },
+          ],
+        },
+      ],
+    })
+    await page.goto(sessionHref(sessionID))
+    await expectSessionTitle(page, title)
+
+    const list = page.locator('[data-component="dock-prompt"][data-kind="question"]').getByRole("listbox")
+    await expect(list).toBeFocused()
+
+    const reply = waitForReply(page, "frm_question_single_number")
+    await list.press("2")
+    expect((await reply).postDataJSON()).toEqual({ answer: { q0: "extended" } })
+  })
+
   test("with Cmd/Ctrl+Enter set to submit, Enter marks answers and breaks custom lines", async ({ page }) => {
     await mockServer(page, {
       forms: [includeForm("frm_question_mod_enter")],

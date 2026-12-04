@@ -368,20 +368,29 @@ test.describe("New question UI", () => {
     )
   })
 
-  test("picks with numbers in the list and types anything else into the field", async ({ mount, page }) => {
-    const { list, field, option } = await mountComposer(mount)
+  test("answers with numbers in the list and types anything else into the field", async ({ mount, page }) => {
+    const { dock, list, field, option } = await mountComposer(mount)
+
+    const question = dock.locator('[data-slot="question-text"]')
 
     await expect(list).toBeFocused()
     await page.keyboard.press("2")
-    await expect(option(/Wide/)).toHaveAttribute("aria-selected", "true")
+    await expect(question).toHaveText("Which supporting surfaces should remain visible?")
+
+    await page.keyboard.press("2")
+    await expect(option("Terminal")).toHaveAttribute("aria-selected", "true")
+    await expect(question).toHaveText("Which supporting surfaces should remain visible?")
 
     await page.keyboard.press("a")
     await expect(field).toBeFocused()
     await expect(field).toHaveValue("a")
-    await expect(option(/Wide/)).toHaveAttribute("aria-selected", "false")
+    await expect(option("Terminal")).toHaveAttribute("aria-selected", "true")
 
     await page.keyboard.type(" 2 columns")
     await expect(field).toHaveValue("a 2 columns")
+
+    await dock.getByRole("button", { name: "Question 1", exact: true }).click()
+    await expect(option(/Wide/)).toHaveAttribute("aria-selected", "true")
   })
 
   test("sends the typed answer, not the answer under the pointer, from the field", async ({ mount, page }) => {
@@ -450,7 +459,8 @@ test.describe("New question UI", () => {
     await page.keyboard.type("Later")
     await expect(mark("radio")).toHaveAttribute("aria-checked", "true")
     await page.keyboard.press("ArrowUp")
-    await page.keyboard.press("1")
+    await page.keyboard.press("ArrowUp")
+    await page.keyboard.press("Space")
     await expect(option(/Focused/)).toHaveAttribute("aria-selected", "true")
     await expect(field).toHaveValue("Later")
     await expect(mark("radio")).toHaveAttribute("aria-checked", "false")
@@ -491,7 +501,6 @@ test.describe("New question UI", () => {
     await page.keyboard.press("ArrowUp")
     await page.keyboard.press("1")
     await expect(problem).toHaveCount(0)
-    await page.keyboard.press("Enter")
 
     await expect(question).toHaveText("Which panels should stay open?")
     await expect(field).toHaveCount(0)
