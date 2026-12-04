@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import { ai, LanguageModel, StreamEvent, Message, Usage } from "../src/effect.js"
 import { LLMResponse } from "../src/schema/index.js"
-import { addUsage, nextRequest, pendingCalls } from "../src/loop.js"
+import { addUsage, nextRequest, pendingCalls, stepAssistant } from "../src/loop.js"
 import { OpenAIChat } from "../src/protocols/openai-chat.js"
 
 const model = LanguageModel.make({ id: "fictional-model", provider: "fixture", api: OpenAIChat.api })
@@ -40,19 +40,26 @@ describe("pendingCalls", () => {
     expect(pendingCalls(step(answer)).map((item) => item.call.id)).toEqual(["call-3"])
   })
 
-  test("runs the other calls of a step that also answers, and asks for the answer again", () => {
+  test("answers the answer tool with a success result when the step has other calls", () => {
     expect(pendingCalls(step(read, answer), "generate_object")).toEqual([
       { call: read },
-      {
-        call: answer,
-        error:
-          "Not accepted: generate_object was called alongside other tools. Call it again once you have their results.",
-      },
+      { call: answer, result: { type: "text", value: "Received." } },
     ])
-    expect(pendingCalls(step(answer, invalid), "generate_object").map((item) => item.call.id)).toEqual([
-      "call-3",
-      "call-4",
+    expect(pendingCalls(step(answer, invalid), "generate_object")).toEqual([
+      { call: answer, result: { type: "text", value: "Received." } },
+      expect.objectContaining({ call: expect.objectContaining({ id: "call-4" }), error: expect.any(String) }),
     ])
+  })
+})
+
+describe("stepAssistant", () => {
+  test("adds only the replayed calls for invalid input", () => {
+    const answered = step(read, answer)
+    const invalidInput = step(answer, invalid)
+    const calls = pendingCalls(invalidInput, "generate_object")
+
+    expect(stepAssistant(answered, pendingCalls(answered, "generate_object"))).toBe(answered.message)
+    expect(stepAssistant(invalidInput, calls).content).toEqual([...invalidInput.message.content, calls[1].call])
   })
 })
 
@@ -79,20 +86,6 @@ describe("nextRequest", () => {
     expect(nextRequest(request, response, calls, results, false).toolChoice?.type).toBe("auto")
     expect(nextRequest(request, response, calls, results, true).toolChoice?.type).toBe("required")
     expect(nextRequest(request, response, calls, results, false).messages[1].content).toEqual([calls[0].call])
-  })
-
-  test("does not replay an answer call the assistant message already holds", () => {
-    const request = ai.request({ model, prompt: "Read the file." })
-    const response = step(read, answer)
-    const calls = pendingCalls(response, "generate_object")
-    const results = calls.map(() => ({ result: { type: "text", value: "ok" } as const, events: [] }))
-    const next = nextRequest(request, response, calls, results, true)
-
-    expect(next.messages[1]).toBe(response.message)
-    expect(next.messages.slice(2).map((message) => message.content[0])).toEqual([
-      expect.objectContaining({ type: "tool-result", id: "call-1" }),
-      expect.objectContaining({ type: "tool-result", id: "call-3" }),
-    ])
   })
 })
 

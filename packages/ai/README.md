@@ -188,8 +188,10 @@ res.object.city
 ```
 
 `stream` puts `object` on its `finish` event; `loop` runs tools first and puts it on the loop's `finish`. When a
-`loop` step calls the hidden tool alongside other tools, those tools run and the hidden call gets an error result asking
-the model to answer again once it has their results, so every call in the history has a result. A decode failure is an `AIError` whose `partial` holds the response.
+`loop` step calls the hidden tool alongside other tools, those tools still run and the loop ends with that step's
+answer, without another model call. The hidden call then stays in `message` with a plain success result, so every call
+in the history has a result. A decode failure is an `AIError` whose `partial` holds the response; in that case the
+step's other tools don't run.
 
 ### Errors
 

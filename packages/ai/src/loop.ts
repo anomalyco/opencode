@@ -18,30 +18,19 @@ import {
 import type { DispatchResult, PendingCall } from "./tool-runtime.js"
 
 /**
- * Client calls to answer before the next step. A call whose input was not valid JSON carries the error the model
- * gets back, so it can retry. A step is final when it hits the output token limit, which may have cut its calls off,
- * or when `answerTool` is its only client call. Called alongside other tools, `answerTool` gets an error asking the
- * model to call it again once it has their results, so every call in the history has a result.
+ * Client calls to answer after a step. A call whose input was not valid JSON carries the error the model gets back,
+ * so it can retry. None are left when the step hits the output token limit, which may have cut its calls off, or
+ * when `answerTool` is its only client call. Called alongside other tools, `answerTool` gets a success result, so
+ * every call in the history has one.
  */
 export const pendingCalls = (response: LLMResponse, answerTool?: string): ReadonlyArray<PendingCall> => {
   if (response.finish.reason === "length") return []
   const calls = response.toolCalls.filter((call) => call.providerExecuted !== true)
   const invalid = response.events.filter((event) => event.type === "tool-input-error")
-  if (
-    answerTool !== undefined &&
-    invalid.length === 0 &&
-    calls.length > 0 &&
-    calls.every((call) => call.name === answerTool)
-  )
-    return []
+  if (answerTool !== undefined && invalid.length === 0 && calls.every((call) => call.name === answerTool)) return []
   return [
     ...calls.map((call) =>
-      call.name === answerTool
-        ? {
-            call,
-            error: `Not accepted: ${answerTool} was called alongside other tools. Call it again once you have their results.`,
-          }
-        : { call },
+      call.name === answerTool ? { call, result: { type: "text" as const, value: "Received." } } : { call },
     ),
     ...invalid.map((event) => ({
       call: invalidCall(event),
@@ -58,18 +47,20 @@ const invalidCall = (event: ToolInputError) =>
 const withInvalidCalls = (message: AssistantMessage, calls: ReadonlyArray<ToolCallPart>) =>
   calls.length === 0 ? message : new AssistantMessage({ ...message, content: [...message.content, ...calls] })
 
+/** The step's assistant message, with the replayed calls for invalid input. */
+export const stepAssistant = (response: LLMResponse, calls: ReadonlyArray<PendingCall>) =>
+  withInvalidCalls(
+    response.message,
+    calls.flatMap((item) => (item.error === undefined ? [] : [item.call])),
+  )
+
 /** The step's assistant message followed by one tool message per call, in call order. */
 export const stepMessages = (
   response: LLMResponse,
   calls: ReadonlyArray<PendingCall>,
   results: ReadonlyArray<DispatchResult>,
 ): ReadonlyArray<Message> => [
-  withInvalidCalls(
-    response.message,
-    calls.flatMap((item) =>
-      item.error === undefined || response.toolCalls.some((call) => call.id === item.call.id) ? [] : [item.call],
-    ),
-  ),
+  stepAssistant(response, calls),
   ...calls.map((item, i) =>
     Message.tool({
       id: item.call.id,
