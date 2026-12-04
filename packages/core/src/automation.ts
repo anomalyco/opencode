@@ -1032,7 +1032,18 @@ const layer = Layer.effect(
       if (wait > 0) yield* doorbell.await.pipe(Effect.timeoutOption(wait))
     })
 
-    const run = Effect.forever(loop).pipe(Effect.ensuring(releaseLeader))
+    // A storage failure (a full disk, a lock held past busy_timeout) dies inside the loop's own queries. Log it and try
+    // again after MAX_SLEEP instead of ending the scheduler for the life of the process. A failure that races shutdown
+    // carries an interrupt too, and still stops the loop.
+    const run = Effect.forever(
+      loop.pipe(
+        Effect.catchCauseIf(
+          (cause) => !Cause.hasInterrupts(cause),
+          (cause) =>
+            Effect.logError("automation scheduler failed", { cause }).pipe(Effect.andThen(Effect.sleep(MAX_SLEEP))),
+        ),
+      ),
+    ).pipe(Effect.ensuring(releaseLeader))
 
     const resolveZone = (tz: string | undefined) => {
       if (tz === undefined) return Effect.succeed(DateTime.zoneMakeLocal())
