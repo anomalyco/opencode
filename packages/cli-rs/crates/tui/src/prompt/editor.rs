@@ -594,6 +594,11 @@ impl Inner {
         if let (Some(tui), Some(session)) = (self.tui.upgrade(), &self.session) {
             tui.prompt.drafts.forget(session);
         }
+        if self.interrupt.replace(0) != 0
+            && let Some(tui) = self.tui.upgrade()
+        {
+            self.refresh(&tui);
+        }
         self.history.reset();
         *self.prompt.borrow_mut() = empty_prompt();
         self.parts.clear();
