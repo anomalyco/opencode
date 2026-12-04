@@ -46,6 +46,7 @@ import { PushList } from "@opencode/core/push/list"
 import { PushSender } from "@opencode/core/push/sender"
 import { PushWatcher } from "@opencode/core/push/watcher"
 import { Workspace } from "@opencode/core/workspace"
+import { Environments } from "@opencode/core/environments"
 import { WorkspaceConnector } from "@opencode/core/environment/workspace-connector"
 import { Watcher } from "@opencode/core/filesystem/watcher"
 import { FileWatch } from "@opencode/core/filesystem/file-watch"
@@ -112,6 +113,8 @@ const applicationServiceNodes = [
   VideoGeneration.node,
   SessionSearchBuild.node,
   Workspace.node,
+  // Where the machine file routes find a workspace's files.
+  Environments.node,
   // The machine list: where a carrier hands over the workers dialing in from other computers.
   Machines.node,
   MachinesFlag.node,

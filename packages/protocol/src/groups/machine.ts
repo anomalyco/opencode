@@ -73,7 +73,8 @@ export const MachineLinkEndpoint = HttpApiEndpoint.get("machine.link", MACHINE_L
 // A query parameter rather than a path segment: URL parsers turn a Windows path's `\` into `/`.
 const FileQuery = Schema.Struct({
   path: Schema.String.annotate({
-    description: "A machine path, absolute or from its home: `gpu:/work/a.png`, `gpu:~/a.png`, `win:C:/Users/a.png`.",
+    description:
+      "A machine or workspace path, absolute or from its home: `gpu:/work/a.png`, `gpu:~/a.png`, `win:C:/Users/a.png`, `wrk_…:/workspace/a.png`.",
   }),
 })
 
@@ -162,7 +163,7 @@ export const MachineEndpoints = [
     annotations(
       "file.read",
       "Read a machine file",
-      "Stream one file on a paired machine with the same ETag, Last-Modified and single-range support as fs.read. A relative path is a 400 InvalidRequestError, a ticket that is invalid, expired or for another path a 401 UnauthorizedError, a file the machine may not open a 403 ForbiddenError, an unknown machine or a missing file a 404, any other refusal by the machine a 409 ConflictError with its reason, and an offline machine a 503 ServiceUnavailableError.",
+      "Stream one file on a paired machine or in a workspace with the same ETag, Last-Modified and single-range support as fs.read. A workspace is woken by the read. A relative path is a 400 InvalidRequestError, a ticket that is invalid, expired or for another path a 401 UnauthorizedError, a file the machine may not open a 403 ForbiddenError, an unknown machine or workspace or a missing file a 404, any other refusal by the machine a 409 ConflictError with its reason, and an offline machine or a workspace that cannot be woken a 503 ServiceUnavailableError.",
     ),
   ),
   HttpApiEndpoint.get("machine.file.list", "/api/experimental/machine/file/list", {
@@ -173,7 +174,7 @@ export const MachineEndpoints = [
     annotations(
       "file.list",
       "List a machine directory",
-      "List the files and directories directly in a directory on a paired machine, directories first. A symlink is listed as what it points to, and a dangling one is left out. Errors as in file.read.",
+      "List the files and directories directly in a directory on a paired machine or in a workspace, directories first. A symlink is listed as what it points to, and a dangling one is left out. Errors as in file.read.",
     ),
   ),
 ] as const
