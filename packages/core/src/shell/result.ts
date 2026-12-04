@@ -12,6 +12,9 @@ export type Result = {
 
 type Output = { output: string; truncated: boolean; exit?: number; signal?: string; timeout?: boolean; killed?: string }
 
+/** What the model reads for a command that printed nothing. The output itself stays empty. */
+export const NO_OUTPUT = "(no output)"
+
 const missing = "Shell command output is no longer available."
 export const unavailable: Shell.Output = {
   output: missing,
@@ -42,7 +45,7 @@ export function interrupted(result: Result) {
     ? [unavailable.output, stopped]
     : capture.truncated
       ? [capture.output, stopped]
-      : capture.output === "(no output)"
+      : capture.output === ""
         ? ["", `[no output; output file: ${result.info.file}]\n\n${stopped}`]
         : [capture.output.replace(/\n$/, ""), `[full output saved to ${result.info.file}]\n\n${stopped}`]
   return { output, notice, message: output ? `${output}\n\n${notice}` : notice }
@@ -108,7 +111,7 @@ export function userNotification(result: Result) {
     shellID: result.info.id,
     command: result.info.command,
     state: result.info.status === "killed" ? "cancelled" : "completed",
-    text: [captured.output, status].filter((item) => item !== undefined && item !== "").join("\n\n"),
+    text: [captured.output || NO_OUTPUT, status].filter((item) => item !== undefined && item !== "").join("\n\n"),
     output: captured,
   })
   return { ...message, text: `The following shell command was executed by the user:\n${message.text}` }

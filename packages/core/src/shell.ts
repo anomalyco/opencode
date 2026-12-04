@@ -850,7 +850,7 @@ const layer = () =>
             const text = whole.toString("utf8")
             // One blank line before the notice, whether or not the output ended with a newline.
             const shown = stoppedEarly && text.endsWith("\n") ? text.slice(0, -1) : text
-            return { output: `${shown || "(no output)"}${stoppedEarly}`, truncated: false, ...killed }
+            return { output: shown ? `${shown}${stoppedEarly}` : stoppedEarly.trimStart(), truncated: false, ...killed }
           }
           yield* store.ensureFile()
           const newlines = store.newlines() ?? (whole ? newlinesIn(whole) : yield* countNewlines(store, size))
