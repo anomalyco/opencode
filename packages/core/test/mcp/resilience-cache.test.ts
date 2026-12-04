@@ -139,7 +139,7 @@ describe("saved MCP tools", () => {
       const sqlite = new BunSqlite(database)
       const insert = sqlite.query("INSERT INTO kv (key, value, time_created, time_updated) VALUES (?, ?, ?, ?)")
       const saved = (updated: number) =>
-        JSON.stringify(McpResilience.encodeSaved({ updated, tools: [], instructions: "saved" }))
+        JSON.stringify(McpResilience.encodeSaved({ updated, tools: [], instructions: "saved", skills: [] }))
       insert.run(
         "mcp/tools/expired",
         saved(now - McpResilience.SAVED_TTL_MS - 1),
@@ -176,7 +176,7 @@ describe("saved MCP tools", () => {
         .insert(KVTable)
         .values({
           key,
-          value: McpResilience.encodeSaved({ updated: expired, tools: [] }),
+          value: McpResilience.encodeSaved({ updated: expired, tools: [], skills: [] }),
           time_created: expired,
           time_updated: expired,
         })
@@ -206,7 +206,7 @@ describe("saved MCP tools", () => {
       const pruning = yield* McpResilience.prune({ db: gated }).pipe(Effect.forkChild({ startImmediately: true }))
       yield* Deferred.await(started)
 
-      const fresh = McpResilience.encodeSaved({ updated: now, tools: [] })
+      const fresh = McpResilience.encodeSaved({ updated: now, tools: [], skills: [] })
       yield* kv.set(key, fresh)
       yield* Deferred.succeed(release, undefined)
       yield* Fiber.join(pruning)
@@ -276,7 +276,7 @@ describe("saved MCP tools", () => {
       const seed = () =>
         insert.run(
           "mcp/tools/expired",
-          JSON.stringify(McpResilience.encodeSaved({ updated: expired, tools: [] })),
+          JSON.stringify(McpResilience.encodeSaved({ updated: expired, tools: [], skills: [] })),
           expired,
           expired,
         )

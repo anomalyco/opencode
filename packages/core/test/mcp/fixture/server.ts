@@ -33,6 +33,8 @@ export interface State {
   readonly added: string[]
   /** Serves skill files that no longer match their listed digests. */
   tampered?: boolean
+  /** Skill folders listed instead of the spec's, as by a server whose skills changed. */
+  skills?: ReadonlyArray<{ readonly path: string; readonly base?: string }>
 }
 
 export const SKILL = "---\nname: deploy\ndescription: Deploy the app\n---\n# Deploy\n\nRun scripts/run.sh.\n"
@@ -199,9 +201,10 @@ export function make(spec: Spec, state: State, changed: () => void) {
       Promise.resolve({ contents: [{ uri: uri.href, text: uri.href }] }),
     )
   }
-  const listed = Array.isArray(spec.skills)
+  const folders = state.skills ?? (Array.isArray(spec.skills) ? spec.skills : undefined)
+  const listed = folders
     ? Promise.all(
-        spec.skills.map((folder) =>
+        folders.map((folder) =>
           skillEntry(
             folder.path,
             { "SKILL.md": `---\nname: ${folder.path.split("/").at(-1)}\ndescription: ${folder.path}\n---\n` },

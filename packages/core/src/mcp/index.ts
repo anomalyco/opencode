@@ -604,6 +604,12 @@ export const layer = (options?: Options) =>
           })
           .pipe(Scope.provide(scope))
       })
+      // Retained tools and skills appear and vanish together.
+      const retainedChanged = (name: ServerName) =>
+        bus
+          .publish(McpEvent.ToolsChanged, { server: name })
+          .pipe(Effect.andThen(bus.publish(SkillsChanged, { server: name })))
+
       const requireServer = Effect.fnUntraced(function* (name: ServerName) {
         const entry = entries.get(name)
         if (!entry) return yield* new NotFoundError({ server: name })
@@ -633,7 +639,7 @@ export const layer = (options?: Options) =>
         const previous = entry.credentialID
         entry.credentialID = selected
         if (clear && previous !== undefined && selected !== previous && advance(entry, { _tag: "Retain" }))
-          yield* bus.publish(McpEvent.ToolsChanged, { server: name })
+          yield* retainedChanged(name)
         return credential
       })
 
@@ -690,15 +696,19 @@ export const layer = (options?: Options) =>
         const credential = yield* selectCredential(name, entry, false)
         for (const key of yield* savedKeys(entry, credential?.id)) {
           const saved = Option.getOrUndefined(McpResilience.decodeSaved(yield* kv.get(key)))
-          if (saved) return { tools: saved.tools, instructions: saved.instructions }
+          if (!saved) continue
+          // Saved skills are checked with the SDK's skill schema, so the SDK loads only when there are some to use.
+          if (!skills || saved.skills.length === 0)
+            return { tools: saved.tools, instructions: saved.instructions, skills: [] }
+          const { McpClient } = yield* Effect.promise(() => import("./client.js"))
+          return { tools: saved.tools, instructions: saved.instructions, skills: McpClient.decodeSkills(saved.skills) }
         }
         return undefined
       })
 
       const load = Effect.fnUntraced(function* (name: ServerName, entry: ServerEntry) {
         const saved = yield* readSaved(name, entry)
-        if (saved && advance(entry, { _tag: "Retain", retained: saved }))
-          yield* bus.publish(McpEvent.ToolsChanged, { server: name })
+        if (saved && advance(entry, { _tag: "Retain", retained: saved })) yield* retainedChanged(name)
       })
 
       // Capture the listing and its credential identity before writing, so a later reconnect cannot save one
@@ -710,13 +720,14 @@ export const layer = (options?: Options) =>
           updated: yield* Clock.currentTimeMillis,
           tools,
           instructions: entry.connection.client?.instructions,
+          skills: entry.connection.skills ?? McpLifecycle.retained(entry.phase)?.skills ?? [],
         })
         const keys = yield* savedKeys(entry, entry.credentialID ?? undefined)
         // Connection callbacks are ordered. Awaiting both writes keeps a later skills/tools change from overtaking them.
         yield* Effect.forEach(keys, (key) => kv.set(key, value), { discard: true })
       })
 
-      // Captures the last listed tools and instructions for retention across a drop or restart.
+      // Captures the last listed tools, instructions and skills for retention across a drop or restart.
       // A shared connection may already have emptied its catalogs, so fall back to the last tagged list too.
       const snapshotOf = (
         entry: ServerEntry,
@@ -727,7 +738,8 @@ export const layer = (options?: Options) =>
         const instructions = snapshot
           ? snapshot.instructions
           : (entry.connection.client?.instructions ?? kept?.instructions)
-        return tools ? { tools, instructions } : undefined
+        const skills = (snapshot ? snapshot.skills : entry.connection.skills) ?? kept?.skills ?? []
+        return tools ? { tools, instructions, skills } : undefined
       }
 
       const fail = (
@@ -752,7 +764,7 @@ export const layer = (options?: Options) =>
         const previous = McpLifecycle.retained(entry.phase)
         const saved = yield* readSaved(name, entry)
         advance(entry, { _tag: "Reset", retained: saved })
-        if (previous !== undefined || saved !== undefined) yield* bus.publish(McpEvent.ToolsChanged, { server: name })
+        if (previous !== undefined || saved !== undefined) yield* retainedChanged(name)
         yield* entry.connection.start
       })
 
@@ -766,7 +778,7 @@ export const layer = (options?: Options) =>
         const toolsChanged = advance(entry, fail(failure, snapshotOf(entry, snapshot), { failures: 0, retryAt: 0 }))
         yield* entry.connection.stop
         yield* Effect.logWarning("mcp connection dropped", { server: name, error: failure.error })
-        if (toolsChanged) yield* bus.publish(McpEvent.ToolsChanged, { server: name })
+        if (toolsChanged) yield* retainedChanged(name)
         yield* bus.publish(McpEvent.StatusChanged, { server: name })
       })
 
@@ -876,7 +888,12 @@ export const layer = (options?: Options) =>
               yield* bus.publish(McpEvent.StatusChanged, { server: name })
             }),
             connected: Effect.gen(function* () {
-              advance(entry, { _tag: "Reset" })
+              // Only skills the connection has yet to list still show the retained ones, until it lists them.
+              const kept = McpLifecycle.retained(entry.phase)
+              advance(entry, {
+                _tag: "Reset",
+                retained: kept && !entry.connection.skills ? { tools: [], skills: kept.skills } : undefined,
+              })
               yield* save(entry)
               yield* Effect.logInfo("mcp connected", { server: name, tools: entry.connection.tools?.length })
               // Announce every list a consumer may read, since each reads them only on these events. A
@@ -902,7 +919,7 @@ export const layer = (options?: Options) =>
                 const toolsChanged = advance(entry, fail(failure, kept, nextRetry))
                 if (kept) yield* Effect.logWarning("mcp reconnect failed", { server: name, error: failure.error })
                 else yield* Effect.logWarning("mcp connect failed", { server: name, status: failure })
-                if (toolsChanged) yield* bus.publish(McpEvent.ToolsChanged, { server: name })
+                if (toolsChanged) yield* retainedChanged(name)
                 yield* bus.publish(McpEvent.StatusChanged, { server: name })
               }),
             // An attempt interrupted before it reported an outcome stays pending, but no longer holds anyone up.
@@ -923,7 +940,9 @@ export const layer = (options?: Options) =>
             }),
             changed: (kind) =>
               Effect.gen(function* () {
-                if (kind === "tools") yield* save(entry)
+                if (kind === "skills" && entry.connection.skills && McpLifecycle.retained(entry.phase))
+                  advance(entry, { _tag: "Retain" })
+                if (kind === "tools" || kind === "skills") yield* save(entry)
                 yield* bus.publish(changes[kind], { server: name })
               }),
           },
@@ -1017,7 +1036,7 @@ export const layer = (options?: Options) =>
       const disposeServer = Effect.fnUntraced(function* (name: ServerName, entry: ServerEntry) {
         const toolsChanged = advance(entry, { _tag: "Reset" })
         yield* entry.connection.stop
-        if (toolsChanged) yield* bus.publish(McpEvent.ToolsChanged, { server: name })
+        if (toolsChanged) yield* retainedChanged(name)
         if (entry.registration) yield* entry.registration.dispose
       })
 
@@ -1282,7 +1301,7 @@ export const layer = (options?: Options) =>
               const entry = yield* requireServer(name)
               yield* entry.connection.stop
               const toolsChanged = advance(entry, { _tag: "Disabled" })
-              if (toolsChanged) yield* bus.publish(McpEvent.ToolsChanged, { server: name })
+              if (toolsChanged) yield* retainedChanged(name)
               yield* bus.publish(McpEvent.StatusChanged, { server: name })
             }).pipe(locks.withLock(name)),
           )
@@ -1442,8 +1461,11 @@ export const layer = (options?: Options) =>
           })
         }),
         skills: Effect.fn("MCP.skills")(function* () {
+          if (!skills) return []
           return Array.from(entries).flatMap(([server, entry]) =>
-            (entry.connection.skills ?? []).map((skill): Skill => ({ server, entry: skill })),
+            (entry.connection.skills ?? McpLifecycle.retained(entry.phase)?.skills ?? []).map(
+              (skill): Skill => ({ server, entry: skill }),
+            ),
           )
         }),
         getSkill: Effect.fn("MCP.getSkill")(function* (input) {

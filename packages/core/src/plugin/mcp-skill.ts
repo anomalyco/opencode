@@ -1,5 +1,6 @@
 export * as McpSkillPlugin from "./mcp-skill.js"
 
+import { isDeepStrictEqual } from "node:util"
 import { define } from "@opencode/plugin/effect/plugin"
 import { Hash } from "@opencode/util/hash"
 import { Effect, Stream } from "effect"
@@ -76,13 +77,23 @@ export const Plugin = define({
       Stream.runForEach((event) =>
         mcp.skills().pipe(
           Effect.flatMap(accept),
-          Effect.tap((listed) =>
-            Effect.sync(() => {
-              state.confirmed = state.confirmed.filter((skill) => skill.server !== event.data.server)
-              state.listed = listed
-            }),
-          ),
-          Effect.andThen(skills.reload()),
+          Effect.flatMap((listed) => {
+            const server = event.data.server
+            const next = listed.filter((skill) => skill.server === server)
+            // A version covers a skill's URI and every file's digest, so equal versions mean the same list. A server
+            // listing none may still have confirmed skills, which a change must clear.
+            if (
+              next.length > 0 &&
+              isDeepStrictEqual(
+                next.map((skill) => skill.version),
+                state.listed.flatMap((skill) => (skill.server === server ? [skill.version] : [])),
+              )
+            )
+              return Effect.void
+            state.confirmed = state.confirmed.filter((skill) => skill.server !== server)
+            state.listed = [...state.listed.filter((skill) => skill.server !== server), ...next]
+            return skills.reload()
+          }),
         ),
       ),
       Effect.forkScoped({ startImmediately: true }),
