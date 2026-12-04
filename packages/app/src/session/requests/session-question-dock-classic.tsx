@@ -246,10 +246,9 @@ export const SessionQuestionDockClassic: Component<{
 
   const last = createMemo(() => form.tab() >= total() - 1)
 
-  const showSendButton = () => !!props.composer && last()
+  const lastLabel = () => language.t(props.composer ? "ui.promptInput.send" : "ui.common.submit")
 
-  const advanceLabel = () =>
-    language.t(showSendButton() ? "ui.promptInput.send" : last() ? "ui.common.submit" : "ui.common.next")
+  const advanceLabel = () => (last() ? lastLabel() : language.t("ui.common.next"))
 
   const collapse = useSpring(
     () => (store.minimized ? 1 : 0),
@@ -1024,38 +1023,23 @@ export const SessionQuestionDockClassic: Component<{
                   </>
                 }
               >
-                <Show
-                  when={props.composer}
-                  fallback={
-                    <Button
-                      variant={last() ? "contrast" : "neutral"}
-                      size="large"
-                      disabled={sending()}
-                      onClick={next}
-                      aria-label={advanceLabel()}
-                      aria-keyshortcuts={shortcuts().aria}
-                    >
-                      <span data-slot="question-advance-labels" aria-hidden="true">
-                        <span data-slot="question-advance-label" data-active={!last()}>
-                          {language.t("ui.common.next")}
-                        </span>
-                        <span data-slot="question-advance-label" data-active={last()}>
-                          {language.t("ui.common.submit")}
-                        </span>
-                      </span>
-                    </Button>
-                  }
+                <Button
+                  variant={last() ? (props.composer ? "submit" : "contrast") : "neutral"}
+                  size={props.composer ? "normal" : "large"}
+                  disabled={sending()}
+                  onClick={next}
+                  aria-label={advanceLabel()}
+                  aria-keyshortcuts={shortcuts().aria}
                 >
-                  <IconButton
-                    icon={<Icon name={showSendButton() ? "arrow-up" : "arrow-right"} />}
-                    variant={showSendButton() ? "submit" : "neutral"}
-                    size="large"
-                    disabled={sending()}
-                    onClick={next}
-                    aria-label={advanceLabel()}
-                    aria-keyshortcuts={shortcuts().aria}
-                  />
-                </Show>
+                  <span data-slot="question-advance-labels" aria-hidden="true">
+                    <span data-slot="question-advance-label" data-active={!last()}>
+                      {language.t("ui.common.next")}
+                    </span>
+                    <span data-slot="question-advance-label" data-active={last()}>
+                      {lastLabel()}
+                    </span>
+                  </span>
+                </Button>
               </Tooltip>
             </div>
           </>
