@@ -2,26 +2,26 @@
   "generated_at": "2026-12-05",
   "upstream_repo": "anomalyco/opencode",
   "upstream_reference_base": "f6e0c2d0833ffe772035f221fed923e1cd5fb408",
-  "upstream_head": "316394e3d119469dcb8ec3bbef8c4accd19332d2",
+  "upstream_head": "c3794f2401067f273d88c787fe56c6d4ecece042",
   "upstream_pre_window_base": "3751be8138ebcf33343eb3f3d011b32fc814103c",
   "rune_desktop_repo": "anomalyco/opencode-rune",
-  "rune_desktop_head": "3b54d2762c",
-  "post_1114_commit_count": 1339,
-  "post_1114_in_ledger": 463,
-  "post_1114_skipped": 876,
+  "rune_desktop_head": "bd5a2152e0",
+  "post_1114_commit_count": 1354,
+  "post_1114_in_ledger": 466,
+  "post_1114_skipped": 888,
   "post_1114_skipped_breakdown": {
-    "test-only": 59,
+    "test-only": 60,
     "ci-bench-deps": 47,
-    "docs-site-data": 131,
+    "docs-site-data": 132,
     "tui-only": 47,
     "cli-acp-only": 52,
-    "server-core-ai-codemode-internal": 540
+    "server-core-ai-codemode-internal": 550
   },
   "pre_1114_carryover_rows": 15,
-  "total_ledger_rows": 484,
+  "total_ledger_rows": 487,
   "status_counts": {
-    "have it": 360,
-    "not applicable": 122,
+    "have it": 362,
+    "not applicable": 123,
     "differs on purpose": 1,
     "partly": 1,
     "missing": 0
@@ -12647,6 +12647,93 @@
       "depends_on": "none",
       "risks": "none",
       "workstream": "UPSTREAM"
+    },
+    {
+      "id": "UP-464",
+      "window": "post-1120",
+      "pr": 68168,
+      "sha": "d1a5bd4fec",
+      "title": "feat(core): suspend running Code Mode scripts on a planned handoff",
+      "merged": "2026-12-04",
+      "packages": [
+        "core",
+        "server",
+        "client",
+        "schema",
+        "cli-rs"
+      ],
+      "main_files": [
+        "packages/client/src/pty-handoff.ts",
+        "packages/cli-rs/crates/service/src/handoff.rs",
+        "packages/core/src/codemode/tool.ts",
+        "packages/server/src/handlers/persistent-pty-handoff.ts"
+      ],
+      "summary": "Suspends running Code Mode scripts during a planned background service handoff and raises the client persistent PTY handoff request timeout floor to 3 seconds.",
+      "size": "S",
+      "status": "have it",
+      "rune_files": [
+        "apps/desktop/src/workspace/servers/sidecar/pty_handoff.rs"
+      ],
+      "status_evidence": "PR #2454 (dev bd5a2152e0) adds HANDOFF_TIMEOUT = Duration::from_secs(3) and passes timeout.max(HANDOFF_TIMEOUT) to POST /api/experimental/persistent-pty/handoff in apps/desktop/src/workspace/servers/sidecar/pty_handoff.rs, keeping fallback /shutdown on the regular request timeout.",
+      "depends_on": "none",
+      "risks": "none",
+      "workstream": "UPSTREAM"
+    },
+    {
+      "id": "UP-465",
+      "window": "post-1120",
+      "pr": 68381,
+      "sha": "a141aa463b",
+      "title": "fix(app): preserve special characters and clean up timers for machine files",
+      "merged": "2026-12-04",
+      "packages": [
+        "app"
+      ],
+      "main_files": [
+        "packages/app/src/workspaces/files/path.ts",
+        "packages/app/src/workspaces/files/model.tsx",
+        "packages/app/src/workspaces/files/path.test.ts"
+      ],
+      "summary": "Preserves #, ?, %XX, and POSIX literal backslashes in paired-machine file paths, handles POSIX/Windows parent splitting and case-insensitive Windows matching for machine file existence checks, and anchors signed read URL expiry to the server HTTP Date header with timer cleanup.",
+      "size": "M",
+      "status": "have it",
+      "rune_files": [
+        "crates/opencode-search/src/file_rank.rs",
+        "crates/opencode-kit/src/machine_path.rs",
+        "crates/opencode-kit/src/client/machine_files.rs",
+        "features/files/src/code_paths.rs",
+        "features/files/src/links.rs",
+        "features/files/src/video.rs",
+        "apps/desktop/src/surfaces/files/reply.rs"
+      ],
+      "status_evidence": "PR #2458 (dev 82b07829de) keeps paired-machine paths verbatim in document_path, links::machine (#L-only stripping), and inline-code reply links; adds MachineFile/split_file/matches_entry for POSIX/Windows machine_file_exists; and parses HTTP Date in head_ticket for a lazy monotonic Instant expiry deadline on FileVideo.",
+      "depends_on": "UP-459",
+      "risks": "none",
+      "workstream": "UPSTREAM"
+    },
+    {
+      "id": "UP-466",
+      "window": "post-1120",
+      "pr": 68027,
+      "sha": "c3794f2401",
+      "title": "fix(sdk): filter RPC event subscriptions by type upstream",
+      "merged": "2026-12-05",
+      "packages": [
+        "client"
+      ],
+      "main_files": [
+        "packages/client/src/effect/rpc.ts",
+        "packages/client/src/promise/rpc.ts",
+        "packages/client/test/promise.test.ts"
+      ],
+      "summary": "Passes { types: [type] } into upstream event subscriptions for Effect and Promise RPC clients so unrelated events do not fill a subscriber queue.",
+      "size": "S",
+      "status": "not applicable",
+      "rune_files": [],
+      "status_evidence": "[verified-hunks] TypeScript @opencode/client SDK only (packages/client/src/{effect,promise}/rpc.ts + promise.test.ts); Rune desktop has no TypeScript SDK and its shared Rust EventHub::subscribe_to(ty, wake) (crates/opencode-kit/src/client/hub.rs:105-107, Sub::wants at hub.rs:38-40, peer::subscribe_to at apps/desktop/src/surfaces/browser/rpc/express.rs:35) already filters by exact event type before queuing.",
+      "depends_on": "none",
+      "risks": "none",
+      "workstream": "N/A"
     }
   ],
   "browser_security_review": {
