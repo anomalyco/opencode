@@ -554,7 +554,7 @@ describe("machine driver", () => {
     }),
   )
 
-  it.effect("negotiates spawnToFile per connection capabilities without sending start to older workers", () =>
+  it.effect("fails spawnToFile clearly on workers without output-file and sends them no start", () =>
     Effect.gen(function* () {
       const machine = Machine.make(Environment.ID.make("gpu"))
       const legacy = yield* makeWorker(machine, undefined, {
@@ -564,14 +564,18 @@ describe("machine driver", () => {
       })
       yield* legacy.restore
 
-      const unsupported = yield* machine.environment.spawnToFile!({
-        command: "/bin/sh",
-        args: ["-c", "echo hi"],
-        cwd: "/work",
-        env: {},
-        outputFile: "/tmp/out.log",
-      })
-      expect(unsupported).toBeUndefined()
+      const unsupported = yield* Effect.flip(
+        machine.environment.spawnToFile({
+          command: "/bin/sh",
+          args: ["-c", "echo hi"],
+          cwd: "/work",
+          env: {},
+          outputFile: "/tmp/out.log",
+        }),
+      )
+      expect(unsupported.message).toContain(
+        "gpu's worker does not support output-file; update opencode-worker on that machine",
+      )
       expect(legacy.received).toEqual([])
       expect(legacy.runs).toEqual([])
       yield* legacy.cut
@@ -582,30 +586,31 @@ describe("machine driver", () => {
         capabilities: ["output-file", "future-cap"],
       })
       yield* capable.restore
-      const proc = yield* machine.environment.spawnToFile!({
+      const proc = yield* machine.environment.spawnToFile({
         command: "/bin/sh",
         args: ["-c", "echo hi"],
         cwd: "/work",
         env: { A: "1" },
         outputFile: "/tmp/out.log",
       })
-      expect(proc).toBeDefined()
       expect(capable.runs[0]?.outputFile).toBe("/tmp/out.log")
       yield* capable.runs[0]!.print("hi\n")
       yield* capable.runs[0]!.exit(0)
-      expect(yield* proc!.exit).toEqual({ code: 0, bytes: 3, lines: 1 })
+      expect(yield* proc.exit).toEqual({ code: 0, bytes: 3, lines: 1 })
       expect(capable.emitted.filter((m) => m.type === "output")).toEqual([])
       yield* capable.cut
 
       yield* legacy.restore
-      const downgraded = yield* machine.environment.spawnToFile!({
-        command: "/bin/sh",
-        args: ["-c", "echo again"],
-        cwd: "/work",
-        env: {},
-        outputFile: "/tmp/out2.log",
-      })
-      expect(downgraded).toBeUndefined()
+      const downgraded = yield* Effect.flip(
+        machine.environment.spawnToFile({
+          command: "/bin/sh",
+          args: ["-c", "echo again"],
+          cwd: "/work",
+          env: {},
+          outputFile: "/tmp/out2.log",
+        }),
+      )
+      expect(downgraded.message).toContain("output-file")
       expect(legacy.received).toEqual([])
     }),
   )
@@ -614,7 +619,7 @@ describe("machine driver", () => {
     Effect.gen(function* () {
       const { worker, environment } = yield* connected
 
-      const running = yield* environment.spawnToFile!({
+      const running = yield* environment.spawnToFile({
         command: "/bin/sh",
         args: ["-c", "build"],
         cwd: "/work",
@@ -627,7 +632,7 @@ describe("machine driver", () => {
       yield* first.print("b\n")
       yield* worker.restore
       yield* first.exit(0)
-      expect(yield* running!.exit).toEqual({ code: 0, bytes: 4, lines: 2 })
+      expect(yield* running.exit).toEqual({ code: 0, bytes: 4, lines: 2 })
       expect(worker.received.filter((m) => m.type === "attach" && m.id === first.id)).toEqual([
         { type: "attach", id: first.id, from: 0 },
       ])
@@ -635,7 +640,7 @@ describe("machine driver", () => {
         { type: "release", id: first.id },
       ])
 
-      const offlineExit = yield* environment.spawnToFile!({
+      const offlineExit = yield* environment.spawnToFile({
         command: "/bin/sh",
         args: ["-c", "build-2"],
         cwd: "/work",
@@ -650,7 +655,7 @@ describe("machine driver", () => {
       yield* second.print("ignored\n")
       yield* second.exit(2)
       yield* worker.restore
-      expect(yield* offlineExit!.exit).toEqual({
+      expect(yield* offlineExit.exit).toEqual({
         code: 2,
         bytes: 14,
         lines: 3,

@@ -10,7 +10,7 @@ import path from "node:path"
 import { Location } from "../location.js"
 import { AbsolutePath } from "../schema.js"
 import { type Driver, EnvironmentDriver, type SpawnedFileExit } from "./driver.js"
-import { execDefaults, makeFiles } from "./exec-defaults.js"
+import { execDefaults, execSpawnToFile, makeFiles } from "./exec-defaults.js"
 import {
   type DirEntry,
   exists,
@@ -34,6 +34,7 @@ export {
   type Driver,
   EnvironmentDriver,
   execDefaults,
+  execSpawnToFile,
   exists,
   Failed,
   type FileInfo,
@@ -104,7 +105,7 @@ export interface Interface extends Options {
   readonly path: path.PlatformPath
   readonly files: Files
   readonly spawner: ChildProcessSpawner.ChildProcessSpawner["Service"]
-  readonly spawnToFile?: Driver["spawnToFile"]
+  readonly spawnToFile: NonNullable<Driver["spawnToFile"]>
 }
 
 export class Service extends Context.Service<Service, Interface>()("@opencode/Environment") {}
@@ -119,7 +120,7 @@ export const make = (id: ID, driver: Driver, options?: Options): Interface => ({
   path: options?.path ?? driver.options?.path ?? path,
   files: makeFiles(driver),
   spawner: driver.spawner,
-  ...(driver.spawnToFile ? { spawnToFile: driver.spawnToFile } : {}),
+  spawnToFile: driver.spawnToFile ?? execSpawnToFile(driver.spawner),
 })
 
 /** Bare server Location handle for hosts without a local execution plane (such as workerd). */
