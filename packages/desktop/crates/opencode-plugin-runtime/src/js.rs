@@ -284,68 +284,47 @@ pub fn arg_str_vec(ctx: &HostCtx<'_>, args: impl JsArgs, index: usize) -> JsResu
 #[derive(Default)]
 struct Snapshots(HashMap<String, (u64, JsObj)>);
 
-const DEEP_FREEZE_JS: &str = r#"
-return (function() {
-  const freeze = Object.freeze;
-  const isFrozen = Object.isFrozen;
-  const keys = Object.keys;
-  const isArray = Array.isArray;
-  const ArrayBufferCtor = typeof ArrayBuffer === "function" ? ArrayBuffer : null;
-  const MapCtor = typeof Map === "function" ? Map : null;
-  const SetCtor = typeof Set === "function" ? Set : null;
-  const DateCtor = typeof Date === "function" ? Date : null;
-  const isView = ArrayBufferCtor && typeof ArrayBufferCtor.isView === "function"
-    ? ArrayBufferCtor.isView
-    : function() { return false; };
-  function hasMutableSlots(v) {
-    if (isView(v)) return true;
-    if (ArrayBufferCtor && v instanceof ArrayBufferCtor) return true;
-    if (MapCtor && v instanceof MapCtor) return true;
-    if (SetCtor && v instanceof SetCtor) return true;
-    if (DateCtor && v instanceof DateCtor) return true;
-    return false;
-  }
-  function deepFreeze(v, depth) {
-    if (v === null || typeof v !== "object") {
-      return true;
+/// Recursively freezes a host-built snapshot value in place using native `HostCtx::obj_freeze`
+/// (zero JS evaluation, immune to tampered JS globals). Returns `false` if any reachable node is
+/// a byte buffer/typed array, exceeds depth 8, or cannot be frozen.
+fn deep_freeze(ctx: &mut HostCtx<'_>, val: Val, depth: usize) -> bool {
+    if !val.is_obj_ref() {
+        return true;
     }
-    if (depth >= 8 || hasMutableSlots(v)) {
-      return false;
-    }
-    if (isFrozen(v)) {
-      return true;
-    }
-    freeze(v);
-    if (!isFrozen(v)) {
-      return false;
-    }
-    if (isArray(v)) {
-      for (let i = 0; i < v.length; i++) {
-        if (!deepFreeze(v[i], depth + 1)) {
-          return false;
-        }
-      }
-      return true;
-    }
-    const ks = keys(v);
-    for (let i = 0; i < ks.length; i++) {
-      if (!deepFreeze(v[ks[i]], depth + 1)) {
+    if depth >= 8 || ctx.is_bytes(val) {
         return false;
-      }
     }
-    return true;
-  }
-  return function(v) {
-    return deepFreeze(v, 0);
-  };
-})();
-"#;
-
-fn deep_freeze(ctx: &mut HostCtx<'_>, val: Val) -> bool {
-    crate::chunk::eval_call(ctx, "=@opencode/snapshot-freeze", DEEP_FREEZE_JS, &[val])
-        .ok()
-        .and_then(Val::as_bool)
-        == Some(true)
+    if ctx.obj_is_frozen(val) {
+        return true;
+    }
+    if !ctx.obj_freeze(val) {
+        return false;
+    }
+    let mut children = Vec::new();
+    if ctx.is_array(val) {
+        let Some(len) = ctx.array_len(val) else {
+            return false;
+        };
+        for i in 0..len {
+            if let Some(item) = ctx.array_get(val, i)
+                && item.is_obj_ref()
+            {
+                children.push(item);
+            }
+        }
+    } else {
+        ctx.obj_for_each(val, |_, item| {
+            if item.is_obj_ref() {
+                children.push(item);
+            }
+        });
+    }
+    for child in children {
+        if !deep_freeze(ctx, child, depth + 1) {
+            return false;
+        }
+    }
+    true
 }
 
 /// Returns `val` directly for frozen objects, or a fresh mutable outer array over the cached
@@ -384,7 +363,7 @@ pub fn snapshot(
         return Ok(return_snapshot(ctx, val));
     }
     let built = build(ctx)?;
-    if !built.is_obj_ref() || !deep_freeze(ctx, built) || !ctx.obj_is_frozen(built) {
+    if !built.is_obj_ref() || !deep_freeze(ctx, built, 0) || !ctx.obj_is_frozen(built) {
         ctx.with_user_data_mut::<Snapshots, _>(|s| {
             s.0.remove(slot);
         });
