@@ -12005,6 +12005,27 @@ pub struct MachineUpdateResult {
 /// Output of `Client::experimental_machine_update`.
 pub type ExperimentalMachineUpdateOutput = MachineUpdateResult;
 
+/// Input of `Client::experimental_machine_file_read`.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct ExperimentalMachineFileReadInput {
+    pub path: String,
+}
+
+/// Input of `Client::experimental_machine_file_list`.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct ExperimentalMachineFileListInput {
+    pub path: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MachineFileEntry {
+    pub path: String,
+    pub r#type: FileSystemEntryType,
+}
+
+/// Output of `Client::experimental_machine_file_list`.
+pub type ExperimentalMachineFileListOutput = Vec<MachineFileEntry>;
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct PushSettings {
     pub paused: bool,
