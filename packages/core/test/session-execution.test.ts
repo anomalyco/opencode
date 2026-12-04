@@ -28,7 +28,7 @@ import { SessionStore } from "@opencode/core/session/store"
 import { Shell } from "@opencode/core/shell"
 import path from "node:path"
 import { BlobStore } from "@opencode/core/blob-store"
-import { Environments } from "@opencode/core/environment/environments"
+import { Environments } from "@opencode/core/environments"
 import { Environment } from "@opencode/core/environment/index"
 import { FileAccess } from "@opencode/core/file-access"
 import { Flag } from "@opencode/core/flag"
@@ -206,6 +206,31 @@ describe("SessionExecution lifecycle", () => {
     }),
   )
 
+  it.effect("a drain that stops itself for the user (a declined tool call) releases the claim", () =>
+    Effect.gen(function* () {
+      const database = yield* Database.Service
+      const sessionID = Session.ID.make("ses_claim_declined")
+      yield* seedSessions(database, [sessionID])
+
+      const drained: Session.ID[] = []
+      const context = yield* buildExecution(yield* Scope.fork(yield* Effect.scope), (input) =>
+        Effect.sync(() => void drained.push(input.sessionID)).pipe(
+          Effect.andThen(input.stopReason?.("user") ?? Effect.void),
+          Effect.andThen(Effect.interrupt),
+        ),
+      )
+      const execution = Context.get(context, SessionExecution.Service)
+      yield* execution.resume(sessionID).pipe(Effect.exit)
+      yield* execution.awaitIdle(sessionID)
+      expect((yield* claims(database))[sessionID]).toBe(false)
+
+      // Nothing is left for the next server start to resume.
+      yield* Context.get(context, SessionRestart.Service).resumeSuspendedSessions
+      yield* execution.awaitIdle(sessionID)
+      expect(drained).toEqual([sessionID])
+    }),
+  )
+
   it.effect("tells the drain once the user stopped it", () =>
     Effect.gen(function* () {
       const database = yield* Database.Service
@@ -335,6 +360,61 @@ describe("SessionExecution lifecycle", () => {
     }),
   )
 
+  it.effect("settles a subagent a declined permission interrupted instead of treating it as a shutdown", () =>
+    Effect.gen(function* () {
+      const database = yield* Database.Service
+      const parent = Session.ID.make("ses_declined_child_parent")
+      const child = Session.ID.make("ses_declined_child")
+      yield* seedSessions(database, [parent])
+      yield* seedSessions(database, [child], { parent_id: parent })
+
+      const started = yield* Deferred.make<void>()
+      const declined = yield* Deferred.make<void>()
+      const scope = yield* Scope.make()
+      yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void))
+      const jobs = yield* Job.make.pipe(Scope.provide(scope))
+      const context = yield* buildExecution(
+        scope,
+        (input) =>
+          // SessionStep records the stop a decline causes before it interrupts the step.
+          Deferred.succeed(started, undefined).pipe(
+            Effect.andThen(Deferred.await(declined)),
+            Effect.andThen(input.stopReason?.("user") ?? Effect.void),
+            Effect.andThen(Effect.interrupt),
+          ),
+        undefined,
+        jobs,
+      )
+      const execution = Context.get(context, SessionExecution.Service)
+      yield* jobs.start({
+        id: child,
+        type: "subagent",
+        recovery: {
+          kind: "subagent",
+          parentSessionID: parent,
+          childSessionID: child,
+          agent: "general",
+          description: "Declined inspection",
+        },
+        run: execution.resume(child).pipe(Effect.as("unused")),
+      })
+      yield* Deferred.await(started)
+      yield* jobs.background(child)
+      expect((yield* claims(database))[child]).toBe(true)
+
+      yield* Deferred.succeed(declined, undefined)
+      yield* execution.awaitIdle(child)
+      yield* jobs.wait({ id: child })
+
+      // The parent must still learn the child stopped, and no durable row may stay running.
+      expect(yield* SessionInbox.list(database.db, parent)).toMatchObject([
+        { payload: { text: expect.stringContaining("Subagent cancelled"), metadata: { state: "cancelled" } } },
+      ])
+      expect(yield* jobs.pendingBackground).toEqual([])
+      expect((yield* claims(database))[child]).toBe(false)
+    }),
+  )
+
   it.effect("honors a job cancellation persisted before its child could release the claim", () =>
     Effect.gen(function* () {
       const database = yield* Database.Service
@@ -448,6 +528,30 @@ describe("SessionExecution lifecycle", () => {
       expect(drained.length).toBe(2)
       expect(continued.length).toBe(2)
       yield* Scope.close(scope, Exit.void)
+    }),
+  )
+
+  it.effect("keeps a queued prompt parked while restart continues the interrupted turn", () =>
+    Effect.gen(function* () {
+      const database = yield* Database.Service
+      const sessionID = Session.ID.make("ses_resume_queued")
+      yield* seedSessions(database, [sessionID], { time_suspended: Date.now() })
+      yield* seedInbox(database, sessionID, ["queue"])
+
+      const drains: Array<{ at?: SessionRunner.Position; promotable?: SessionInbox.Promotable }> = []
+      const drained = yield* Deferred.make<void>()
+      const context = yield* buildExecution(yield* Scope.fork(yield* Effect.scope), (input) =>
+        Effect.sync(() => void drains.push({ at: input.at, promotable: input.promotable })).pipe(
+          Effect.andThen(Deferred.succeed(drained, undefined)),
+        ),
+      )
+      yield* Context.get(context, SessionRestart.Service).resumeSuspendedSessions
+      yield* Deferred.await(drained)
+      yield* Context.get(context, SessionExecution.Service).awaitIdle(sessionID)
+
+      // Entering mid-turn reaches only steers and a queued control, so the queued prompt waits
+      // for the turn's idle boundary instead of joining the continuation.
+      expect(drains).toEqual([{ at: { _tag: "Continue", step: 1 }, promotable: "input" }])
     }),
   )
 

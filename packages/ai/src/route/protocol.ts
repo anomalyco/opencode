@@ -28,13 +28,13 @@ import type { ToolUpdateEncoding } from "../tool-updates.js"
  *
  * A `Protocol` is **not** a deployment. It does not know which URL, which
  * headers, or which auth scheme to use. Those are deployment concerns owned
- * by `Route.make(...)` along with the chosen `Endpoint`, `Auth`,
+ * by the provider's `Api` along with the chosen `Endpoint`, `Auth`,
  * and `Framing`. This separation is what lets DeepSeek, TogetherAI, Cerebras,
  * etc. all reuse `OpenAIChat.protocol` without forking 300 lines per provider.
  *
  * The four type parameters reflect the pipeline:
  *
- * - `Body` — provider-native request body candidate. `Route.make(...)`
+ * - `Body` — provider-native request body candidate. The text runtime
  *   validates and JSON-encodes it with `body.schema`.
  * - `Frame` — one unit of the framed response stream. SSE: a JSON data
  *   string. AWS event stream: a parsed binary frame.

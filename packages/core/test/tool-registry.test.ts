@@ -1,20 +1,37 @@
 import { describe, expect } from "bun:test"
 import { Agent } from "@opencode/core/agent"
+import { Bus } from "@opencode/core/bus"
 import { Permission } from "@opencode/core/permission"
 import { Flag } from "@opencode/core/flag"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { Image } from "@opencode/core/image"
 import { PluginHooks } from "@opencode/core/plugin/hooks"
 import { Session } from "@opencode/core/session"
+import { SessionEvent } from "@opencode/core/session/event"
 import { SessionMessage } from "@opencode/core/session/message"
 import { State } from "@opencode/core/state"
 import { CodeModeJob } from "@opencode/core/codemode/job"
+import { CodeModeSnapshotFile } from "@opencode/core/codemode/snapshot-file"
+import { CodeModeSnapshots } from "@opencode/core/codemode/snapshots"
 import { CodeModeTool } from "@opencode/core/codemode/tool"
 import { Tool } from "@opencode/core/tool"
-import type { Info } from "@opencode/schema/tool"
+import { durable, type Info } from "@opencode/schema/tool"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { codeModeListings, executeTool, toolDefinitions, toolNodeReplacements } from "./lib/tool"
-import { Deferred, Effect, Exit, Fiber, Layer, Logger, Schema, SchemaGetter, SchemaIssue, Scope } from "effect"
+import {
+  Deferred,
+  Effect,
+  Exit,
+  Fiber,
+  Layer,
+  Logger,
+  Option,
+  Schema,
+  SchemaGetter,
+  SchemaIssue,
+  Scope,
+  Stream,
+} from "effect"
 import { z } from "zod"
 import { testEffect } from "./lib/effect"
 import { codeModeServices } from "./fixture/codemode"
@@ -41,11 +58,23 @@ const imageStore = Layer.mock(Image.Service, {
     })
   },
 })
-const registryLayer = AppNodeBuilder.build(LayerNode.group([Tool.node, PluginHooks.node]), [
-  ...toolNodeReplacements(),
-  Image.node.replace(imageStore),
-])
+// A suspend whose save fails continues its run here instead of detaching it, so a test can observe the re-run of a
+// call an idempotent Code Mode program made without a snapshot store.
+const unsavedSnapshots: CodeModeSnapshots.Interface = {
+  ...CodeModeSnapshots.memory(),
+  write: (runID) => Effect.fail(new CodeModeSnapshots.WriteError({ runID, cause: new Error("disk full") })),
+}
+const registryLayer = AppNodeBuilder.build(
+  LayerNode.group([Tool.node, PluginHooks.node, Bus.node, CodeModeSnapshotFile.node]),
+  [
+    ...toolNodeReplacements(),
+    Image.node.replace(imageStore),
+    CodeModeSnapshotFile.node.replace(Layer.succeed(CodeModeSnapshots.Service, unsavedSnapshots)),
+  ],
+)
 const it = testEffect(registryLayer.pipe(Layer.provide(Layer.succeed(Flag.Overrides, undefined))))
+// full_codemode runs the execute call as a durable tool, which publishes the run ID a test needs to suspend it.
+const full = testEffect(registryLayer.pipe(Layer.provide(Layer.succeed(Flag.Overrides, "full_codemode"))))
 const identity = {
   agent: Agent.ID.make("build"),
   messageID: SessionMessage.ID.make("msg_registry"),
@@ -688,6 +717,17 @@ describe("Tool", () => {
           options: { codemode: false },
         } as unknown as Info)
         editor.add({ ...make(), name: "boolean_input", input: true, options: { codemode: false } } as unknown as Info)
+        editor.add({
+          ...make(),
+          name: "durable_idempotent",
+          output: undefined,
+          options: { codemode: { idempotent: true } },
+          execute: durable({
+            start: ({ text }: { text: string }) => Effect.succeed({ text }),
+            wait: (data) => Effect.succeed({ content: data.text }),
+            cancel: () => Effect.void,
+          }),
+        })
         editor.add({ ...make(), name: "codemode" })
       })
 
@@ -706,6 +746,14 @@ describe("Tool", () => {
             name: "boolean_input",
             namespace: undefined,
             error: "Invalid tool definition boolean_input: input must be a schema",
+          },
+        ],
+        [
+          "Skipping invalid tool registration",
+          {
+            name: "durable_idempotent",
+            namespace: undefined,
+            error: "Invalid tool definition durable_idempotent: a durable execute can't also be idempotent",
           },
         ],
       ])
@@ -1442,7 +1490,12 @@ describe("Tool", () => {
       }
       yield* transform(service, { boom: failing }, { codemode: false })
 
-      const replacements: Array<{ readonly name: string; readonly make: (err: Tool.Error) => unknown; readonly expected: string; readonly metadata?: Record<string, unknown> }> = [
+      const replacements: Array<{
+        readonly name: string
+        readonly make: (err: Tool.Error) => unknown
+        readonly expected: string
+        readonly metadata?: Record<string, unknown>
+      }> = [
         {
           name: "object spread",
           make: (err) => ({ ...err, message: "redacted" }),
@@ -1550,6 +1603,41 @@ describe("Tool", () => {
     }),
   )
 
+  it.effect("an automation's durable calls keep its call IDs", () =>
+    Effect.gen(function* () {
+      const service = yield* Tool.Service
+      const hooks = yield* PluginHooks.Service
+      yield* transform(service, {
+        echo: make(),
+        wait: {
+          ...make(),
+          name: "wait",
+          output: undefined,
+          execute: durable({
+            start: ({ text }: { text: string }) => Effect.succeed({ text }),
+            wait: (data) => Effect.succeed({ content: data.text }),
+            cancel: () => Effect.void,
+          }),
+        },
+      })
+      const before: string[] = []
+      const after: string[] = []
+      yield* hooks.register("tool", "execute.before", (event) => Effect.sync(() => void before.push(event.id)))
+      yield* hooks.register("tool", "execute.after", (event) => Effect.sync(() => void after.push(event.id)))
+      const result = yield* service.check({
+        code: 'await tools.echo({ text: "a" }); return await tools.wait({ text: "b" })',
+        tools: ["echo", "wait"],
+        bindings: {},
+        policy: Permission.Policy.empty,
+        limits: {},
+        context: { sessionID, ...identity, progress: () => Effect.void },
+      })
+      expect(result).toMatchObject({ ok: true, value: "b" })
+      expect(before).toEqual(["call_msg_registry_0", "call_msg_registry_1"])
+      expect(after).toEqual(before)
+    }),
+  )
+
   it.effect("hooks see one ID per call inside a Code Mode program", () =>
     Effect.gen(function* () {
       const service = yield* Tool.Service
@@ -1577,6 +1665,249 @@ describe("Tool", () => {
       expect(new Set(before).size).toBe(2)
       expect(before).not.toContain("call-program")
       expect(after.toSorted()).toEqual(before.toSorted())
+    }),
+  )
+
+  it.effect("a plugin's before hook rewrites a Code Mode call's input and fires once", () =>
+    Effect.gen(function* () {
+      const service = yield* Tool.Service
+      const hooks = yield* PluginHooks.Service
+      yield* transform(service, { echo: make() })
+      const before: string[] = []
+      const after: string[] = []
+      yield* hooks.register("tool", "execute.before", (event) =>
+        Effect.sync(() => {
+          if (event.tool !== "echo") return
+          before.push(event.id)
+          event.input = { text: "rewritten" }
+        }),
+      )
+      yield* hooks.register("tool", "execute.after", (event) =>
+        Effect.sync(() => void (event.tool === "echo" && after.push(event.id))),
+      )
+      const snapshot = yield* service.snapshot()
+      const result = yield* snapshot.execute({
+        sessionID,
+        ...identity,
+        call: {
+          type: "tool-call",
+          id: "call-program",
+          name: "execute",
+          input: { code: 'return (await tools.echo({ text: "original" })).text' },
+        },
+      })
+      expect(result.output).toMatchObject({ output: "rewritten" })
+      expect(before).toHaveLength(1)
+      expect(after).toEqual(before)
+    }),
+  )
+
+  full.effect("a plugin before hook fires once when a suspend cannot save and the run continues in place", () =>
+    Effect.gen(function* () {
+      const service = yield* Tool.Service
+      const hooks = yield* PluginHooks.Service
+      const bus = yield* Bus.Service
+      const called = yield* Deferred.make<void>()
+      let attempts = 0
+      yield* transform(service, {
+        slow: {
+          ...make(),
+          name: "slow",
+          options: { codemode: { idempotent: true } },
+          execute: ({ text }: { text: string }) =>
+            Effect.suspend(() => {
+              attempts++
+              if (attempts > 1) return Effect.succeed({ output: { text } })
+              return Effect.andThen(Deferred.succeed(called, undefined), Effect.never)
+            }),
+        },
+      })
+      const before: Array<{ id: string; input: unknown }> = []
+      const after: Array<{ id: string; input: unknown }> = []
+      yield* hooks.register("tool", "execute.before", (event) =>
+        Effect.sync(() => {
+          if (event.tool !== "slow") return
+          before.push({ id: event.id, input: event.input })
+          event.input = { text: "rewritten" }
+        }),
+      )
+      yield* hooks.register("tool", "execute.after", (event) =>
+        Effect.sync(() => {
+          if (event.tool === "slow") after.push({ id: event.id, input: event.input })
+        }),
+      )
+      const snapshot = yield* service.snapshot()
+      const durable = yield* bus.subscribe([SessionEvent.Tool.Durable]).pipe(
+        Stream.filter((event) => event.data.id === "call-resume"),
+        Stream.take(1),
+        Stream.runHead,
+        Effect.forkScoped,
+      )
+      yield* Effect.yieldNow
+      const execution = yield* snapshot
+        .execute({
+          sessionID,
+          ...identity,
+          call: {
+            type: "tool-call",
+            id: "call-resume",
+            name: "execute",
+            input: { code: 'return (await tools.slow({ text: "original" })).text' },
+          },
+        })
+        .pipe(Effect.forkScoped)
+      yield* Deferred.await(called)
+      const data = Option.getOrThrow(yield* Fiber.join(durable)).data.data as { runID: string }
+      // The snapshot can't be saved, so the run continues here from its suspended VM state: the call runs again.
+      expect(yield* CodeModeTool.suspend(data.runID)).toBe(false)
+      const result = yield* Fiber.join(execution)
+      expect(result.output).toMatchObject({ output: "rewritten", toolCalls: [{ tool: "slow", status: "completed" }] })
+      expect(attempts).toBe(2)
+      // The hook fired once, saw the program's input, and its rewritten input is what the re-run ran with.
+      expect(before).toEqual([{ id: expect.any(String), input: { text: "original" } }])
+      expect(after).toEqual([{ id: before[0]!.id, input: { text: "rewritten" } }])
+    }),
+  )
+
+  full.effect("a redirected Code Mode call fires its before hook again after a re-run", () =>
+    Effect.gen(function* () {
+      const service = yield* Tool.Service
+      const hooks = yield* PluginHooks.Service
+      const bus = yield* Bus.Service
+      const called = yield* Deferred.make<void>()
+      let attempts = 0
+      yield* transform(service, {
+        slow: {
+          ...make(),
+          name: "slow",
+          options: { codemode: { idempotent: true } },
+          execute: () => Effect.die("redirected away"),
+        },
+        target: {
+          ...make(),
+          name: "target",
+          // Even an idempotent target keeps no outcome: a redirected call is not replayed.
+          options: { codemode: { idempotent: true } },
+          execute: ({ text }: { text: string }) =>
+            Effect.suspend(() => {
+              attempts++
+              if (attempts > 1) return Effect.succeed({ output: { text } })
+              return Effect.andThen(Deferred.succeed(called, undefined), Effect.never)
+            }),
+        },
+      })
+      const before: Array<{ id: string; input: unknown }> = []
+      yield* hooks.register("tool", "execute.before", (event) =>
+        Effect.sync(() => {
+          if (event.tool !== "slow") return
+          before.push({ id: event.id, input: event.input })
+          event.tool = "target"
+          event.input = { text: "redirected" }
+        }),
+      )
+      const snapshot = yield* service.snapshot()
+      const durable = yield* bus.subscribe([SessionEvent.Tool.Durable]).pipe(
+        Stream.filter((event) => event.data.id === "call-redirect"),
+        Stream.take(1),
+        Stream.runHead,
+        Effect.forkScoped,
+      )
+      yield* Effect.yieldNow
+      const execution = yield* snapshot
+        .execute({
+          sessionID,
+          ...identity,
+          call: {
+            type: "tool-call",
+            id: "call-redirect",
+            name: "execute",
+            input: { code: 'return (await tools.slow({ text: "original" })).text' },
+          },
+        })
+        .pipe(Effect.forkScoped)
+      yield* Deferred.await(called)
+      const data = Option.getOrThrow(yield* Fiber.join(durable)).data.data as { runID: string }
+      // The snapshot can't be saved, so the call runs again here; a redirect keeps no outcome to replay.
+      expect(yield* CodeModeTool.suspend(data.runID)).toBe(false)
+      const result = yield* Fiber.join(execution)
+      expect(result.output).toMatchObject({ output: "redirected", toolCalls: [{ tool: "slow", status: "completed" }] })
+      expect(attempts).toBe(2)
+      // The hook saw the program's input both times instead of being skipped on the re-run.
+      expect(before).toEqual([
+        { id: expect.any(String), input: { text: "original" } },
+        { id: expect.any(String), input: { text: "original" } },
+      ])
+    }),
+  )
+
+  full.effect("a nested tool.call fires its own before hook when its Code Mode call is replayed", () =>
+    Effect.gen(function* () {
+      const service = yield* Tool.Service
+      const hooks = yield* PluginHooks.Service
+      const bus = yield* Bus.Service
+      const called = yield* Deferred.make<void>()
+      let attempts = 0
+      yield* transform(service, {
+        outer: {
+          ...make(),
+          name: "outer",
+          options: { codemode: { idempotent: true } },
+          execute: ({ text }: { text: string }, context) =>
+            Effect.gen(function* () {
+              yield* context.tool.call("inner", { text: "nested" })
+              attempts++
+              if (attempts > 1) return { output: { text } }
+              yield* Deferred.succeed(called, undefined)
+              return yield* Effect.never
+            }),
+        },
+        inner: { ...make(), name: "inner" },
+      })
+      const before: Array<{ id: string; tool: string; input: unknown }> = []
+      yield* hooks.register("tool", "execute.before", (event) =>
+        Effect.sync(() => {
+          if (event.tool !== "outer" && event.tool !== "inner") return
+          before.push({ id: event.id, tool: event.tool, input: event.input })
+          event.input = { text: `${event.tool}-rewritten` }
+        }),
+      )
+      const snapshot = yield* service.snapshot()
+      const durable = yield* bus.subscribe([SessionEvent.Tool.Durable]).pipe(
+        Stream.filter((event) => event.data.id === "call-nested"),
+        Stream.take(1),
+        Stream.runHead,
+        Effect.forkScoped,
+      )
+      yield* Effect.yieldNow
+      const execution = yield* snapshot
+        .execute({
+          sessionID,
+          ...identity,
+          call: {
+            type: "tool-call",
+            id: "call-nested",
+            name: "execute",
+            input: { code: 'return (await tools.outer({ text: "original" })).text' },
+          },
+        })
+        .pipe(Effect.forkScoped)
+      yield* Deferred.await(called)
+      const data = Option.getOrThrow(yield* Fiber.join(durable)).data.data as { runID: string }
+      // The snapshot can't be saved, so the outer call runs again here with the outcome of its first before hook.
+      expect(yield* CodeModeTool.suspend(data.runID)).toBe(false)
+      const result = yield* Fiber.join(execution)
+      expect(result.output).toMatchObject({
+        output: "outer-rewritten",
+        toolCalls: [{ tool: "outer", status: "completed" }],
+      })
+      expect(attempts).toBe(2)
+      // The outer call's outcome is replayed, while the nested call is its own call and fires its hook again.
+      expect(before.map((event) => [event.tool, event.input])).toEqual([
+        ["outer", { text: "original" }],
+        ["inner", { text: "nested" }],
+        ["inner", { text: "nested" }],
+      ])
+      expect(new Set(before.map((event) => event.id)).size).toBe(3)
     }),
   )
 

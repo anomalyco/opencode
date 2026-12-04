@@ -1,12 +1,12 @@
-import type { NavigationSettings, SeedInput, SeedNavigation } from "./contract"
+import type { NavigationSettings, SeedInput } from "./model"
 
-/** The plan's first-enable table. The Consolidated prototype forces the vertical sidebar, so it decides first. */
-export const seedNavigation: SeedNavigation = (input) => ({
-  ...input.current,
-  ...seed(input),
-  enabled: true,
-  seeded: true,
-})
+/**
+ * Settings for the first enable, from the current layout. The Consolidated prototype forces the vertical sidebar, so it
+ * decides first.
+ */
+export function seedNavigation(input: SeedInput): NavigationSettings {
+  return { ...input.current, ...seed(input), enabled: true, seeded: true }
+}
 
 function seed(input: SeedInput): Partial<NavigationSettings> {
   if (input.sidebarOrganize === "consolidated") return consolidated(input)

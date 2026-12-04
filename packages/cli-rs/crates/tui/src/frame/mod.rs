@@ -229,9 +229,9 @@ fn visible(tui: &Tui) -> bool {
     available(tui) && !fullscreen_panel(tui)
 }
 
+/// Only the setting picks the orientation: no width turns the rail into the strip, which has no handle to drag back.
 fn vertical(tui: &Tui) -> bool {
     tui.config().tabs.layout == TabsLayout::Vertical
-        && layout::tabs_fit_vertically(i64::from(tui.app.size().0), tui.frame.tabs_resize.size(tui))
 }
 
 /// Lays the frame out again after the tabs, the route, the panel, or the terminal size changed.

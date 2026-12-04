@@ -19,6 +19,7 @@ import type { SessionMessage } from "../../session/message.js"
 import { SessionSchema } from "../../session/schema.js"
 import { SubagentCompletion } from "../../session/subagent-completion.js"
 import { SubagentDepth } from "../../session/subagent-depth.js"
+import { SessionStopTree } from "../../session/stop-tree.js"
 import { toSessionError } from "../../session/to-session-error.js"
 import { Skill } from "../../skill.js"
 import { CodeModeWorker } from "./codemode-worker.js"
@@ -103,52 +104,7 @@ export const Plugin = {
     yield* ctx.session.hook("compaction", shape)
     yield* ctx.session.hook("generate", shape)
 
-    const cancelPendingInbox = (sessionID: SessionSchema.ID) =>
-      Effect.gen(function* () {
-        const pending = yield* sessions.inbox(sessionID).pipe(Effect.orElseSucceed(() => []))
-        yield* Effect.forEach(
-          pending,
-          (item) => sessions.cancelInbox({ sessionID, inboxID: item.id }).pipe(Effect.ignore),
-          { discard: true },
-        )
-      })
-
-    // Stops and joins everything a worker owns: queued inbox items, background jobs, its active execution, and any
-    // descendants. Marks children stopping before cancelling their jobs so no late settlement reports to a parent.
-    const stopTree = (sessionID: SessionSchema.ID): Effect.Effect<void> =>
-      Effect.gen(function* () {
-        CodeModeAgents.markStopping(sessionID)
-        return yield* Effect.gen(function* () {
-          const stoppedChildren = new Set<SessionSchema.ID>()
-          while (true) {
-            yield* cancelPendingInbox(sessionID)
-            const knownChildren = yield* sessions.list({ parentID: sessionID, limit: 1000 }).pipe(Effect.orDie)
-            for (const item of knownChildren.data) CodeModeAgents.markStopping(item.id)
-            yield* Effect.gen(function* () {
-              yield* jobs.cancelSession(sessionID)
-              yield* sessions.interrupt(sessionID)
-              yield* sessions.wait(sessionID).pipe(Effect.catchTag("Session.NotFoundError", () => Effect.void))
-              yield* jobs.cancelSession(sessionID)
-              const children = yield* sessions.list({ parentID: sessionID, limit: 1000 }).pipe(Effect.orDie)
-              for (const item of children.data) {
-                stoppedChildren.add(item.id)
-                yield* stopTree(item.id)
-              }
-            }).pipe(
-              Effect.ensuring(
-                Effect.sync(() => {
-                  for (const item of knownChildren.data) CodeModeAgents.unmarkStopping(item.id)
-                }),
-              ),
-            )
-            const remainingInbox = yield* sessions.inbox(sessionID).pipe(Effect.orElseSucceed(() => []))
-            const stillActive = (yield* sessions.active).has(sessionID)
-            const nextChildren = yield* sessions.list({ parentID: sessionID, limit: 1000 }).pipe(Effect.orDie)
-            const hasNewChild = nextChildren.data.some((item) => !stoppedChildren.has(item.id))
-            if (remainingInbox.length === 0 && !stillActive && !hasNewChild) return
-          }
-        }).pipe(Effect.ensuring(Effect.sync(() => CodeModeAgents.unmarkStopping(sessionID))))
-      })
+    const { cancelPendingInbox, stopTree } = SessionStopTree.make(sessions, jobs)
 
     const closeAgent = (childID: SessionSchema.ID) =>
       Effect.gen(function* () {
@@ -169,11 +125,7 @@ export const Plugin = {
       })
 
     // Only inspects assistant messages created after `afterID`, so a later ask() never reads a prior turn's output.
-    const recordedOutput = (
-      childID: SessionSchema.ID,
-      output: CodeModeAgents.Output,
-      afterID?: SessionMessage.ID,
-    ) =>
+    const recordedOutput = (childID: SessionSchema.ID, output: CodeModeAgents.Output, afterID?: SessionMessage.ID) =>
       sessions.messages({ sessionID: childID, order: "desc", type: "assistant" }).pipe(
         Effect.map((messages) => {
           for (const message of messages) {
@@ -380,10 +332,7 @@ export const Plugin = {
             metadata: { ...(parent.metadata ?? {}), [CodeModeAgents.METADATA_KEY]: markerFor(undefined) },
             // Deny-by-default subagents such as `explore` strip tools outside their allowlist; let workers return
             // structured answers on any ask() turn.
-            permissions: [
-              ...(parent.permissions ?? []),
-              { action: OUTPUT_TOOL, resource: "*", effect: "allow" },
-            ],
+            permissions: [...(parent.permissions ?? []), { action: OUTPUT_TOOL, resource: "*", effect: "allow" }],
           })
           const workerScope = yield* Scope.fork(pluginScope)
           CodeModeAgents.openWorker(child.id)

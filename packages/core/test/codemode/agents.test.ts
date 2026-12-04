@@ -567,7 +567,7 @@ describe("durable agent() and idempotent llm()", () => {
     expect(attempts).toHaveLength(2)
     attempts[1]!.answer("done")
     expect(await Effect.runPromise(resumed.result)).toMatchObject({ ok: true, value: "done" })
-    expect(events).toEqual(["before llm", "before llm", "after llm success"])
+    expect(events).toEqual(["before llm", "after llm success"])
   })
 
   test("suspends while agent() waits, leaves the child running, and reconnects on resume with agent.start() still working", async () => {

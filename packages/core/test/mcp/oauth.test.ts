@@ -644,6 +644,22 @@ const refreshes: ReadonlyArray<{
     },
   },
   {
+    name: "keeps the credential when a refresh ahead of expiry is rejected, and signs out only on the 401",
+    saved: (server) => ({
+      expires: Date.now() + 10_000,
+      metadata: { discovery: { authorizationServer: server.origin, resource: server.url } },
+    }),
+    run: async (server, saved) => {
+      server.state.token = { _tag: "Reject", error: "invalid_grant" }
+      const provider = await saved.provider()
+      expect([await provider.token(), await provider.token()]).toEqual(["a1", "a1"])
+      expect(server.state.tokens).toHaveLength(1)
+      expect((await saved.stored())?.access).toBe("a1")
+      expect(await unauthorized(provider, server.url, undefined, true)).toBeInstanceOf(UnauthorizedError)
+      expect(await saved.stored()).toBeUndefined()
+    },
+  },
+  {
     name: "refreshes the credential it was made with, not one signed in since",
     server: { guarded: true },
     run: async (server, saved) => {

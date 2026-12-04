@@ -23,6 +23,14 @@ export function notice(job: Pick<Job.Info, "id" | "status" | "output" | "error">
 
 const BLOCK_TIMEOUT = "2 minutes"
 
+// How long a call waited before its script moved to the background, as its receipt says it.
+const waited = (timeout: number | undefined) =>
+  timeout === undefined
+    ? BLOCK_TIMEOUT
+    : timeout % 60_000 === 0
+      ? `${timeout / 60_000} minute${timeout === 60_000 ? "" : "s"}`
+      : `${timeout / 1000} seconds`
+
 type Execute = (context: Tool.Context) => Effect.Effect<Tool.NormalizedResult, Tool.Error>
 /** The execute call's own `timeout` and `background` inputs, which only exist with `full_codemode`. */
 export type Options = { readonly timeout?: number; readonly background?: boolean }
@@ -138,7 +146,9 @@ export const make = Effect.fnUntraced(function* (
           )
           yield* jobs.completeBackground(notificationID)
         }).pipe(Effect.interruptible, Effect.forkIn(scope))
-        const text = `Script ${id} is still running; its result will arrive in this session.`
+        const text = options?.background
+          ? `Script ${id} started in the background. Its result will arrive as a <background-result> message, even after you end your turn.`
+          : `Script ${id} is still running after ${waited(options?.timeout)} and moved to the background. Its result will arrive as a <background-result> message, even after you end your turn. Do other work or end your turn; don't poll or run it again.`
         return {
           content: [{ type: "text" as const, text }],
           output: { output: text, toolCalls: [], files: [] },

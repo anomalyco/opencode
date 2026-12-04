@@ -1,5 +1,6 @@
 import { collectStream } from "@opencode/util/process"
-import { Effect, Stream } from "effect"
+import { CrossSpawnSpawner } from "@opencode/util/cross-spawn-spawner"
+import { Effect, Result, Stream } from "effect"
 import { ChildProcess } from "effect/process"
 import type { ChildProcessSpawner } from "effect/process/ChildProcessSpawner"
 import type { Driver } from "./driver.js"
@@ -134,6 +135,59 @@ export const execDefaults = (spawner: ChildProcessSpawner["Service"]): FilesImpl
       run(path, `cat >> "$1"`, [], bytes).pipe(Effect.flatMap((result) => complete(path, result))),
   }
 }
+
+// Runs the command with fd 1 and fd 2 both on the output file, so the file grows without any output frames crossing
+// the link. Only a failed mkdir or redirection reaches the dedicated stderr pipe.
+const spawnToFileScript = `
+out=$1
+shift
+mkdir -p -- "$(dirname -- "$out")" || exit 1
+(umask 077 && : >"$out") || exit 1
+exec "$@" >"$out" 2>&1
+`
+
+/** The `spawnToFile` every driver falls back to: the target's own `sh` writes the merged output straight to the file. */
+export const execSpawnToFile =
+  (spawner: ChildProcessSpawner["Service"]): NonNullable<Driver["spawnToFile"]> =>
+  (input) =>
+    Effect.gen(function* () {
+      const handle = yield* spawner.spawn(
+        ChildProcess.make("sh", ["-c", spawnToFileScript, "sh", input.outputFile, input.command, ...input.args], {
+          cwd: input.cwd,
+          env: input.env,
+          extendEnv: true,
+          stdin: "ignore",
+          stdout: "ignore",
+          detached: process.platform !== "win32",
+          forceKillAfter: input.forceKillAfter,
+        }),
+      )
+      return {
+        pid: handle.pid,
+        exit: Effect.gen(function* () {
+          const [exitResult, stderr] = yield* Effect.all(
+            [
+              Effect.result(handle.exitCode),
+              collectStream(handle.stderr, MAX_ERROR_BYTES).pipe(
+                Effect.orElseSucceed(() => ({ buffer: new Uint8Array(0), truncated: false })),
+              ),
+            ],
+            { concurrency: "unbounded" },
+          )
+          if (Result.isFailure(exitResult)) {
+            if (exitResult.failure.cause instanceof CrossSpawnSpawner.KilledBySignal)
+              return { code: null, signal: exitResult.failure.cause.signal }
+            return yield* exitResult.failure
+          }
+          const outputError = utf8.decode(stderr.buffer).trim()
+          return {
+            code: exitResult.success,
+            ...(exitResult.success !== 0 && outputError ? { outputError } : {}),
+          }
+        }),
+        kill: handle.kill,
+      }
+    })
 
 /** `classify` for scripts whose protocol never reports WrongKind. */
 const classifyPlain = <A>(

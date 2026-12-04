@@ -16,6 +16,28 @@ import { Media } from "../media.js"
 export const FinishReason = LLM.FinishReason
 export type FinishReason = Schema.Schema.Type<typeof FinishReason>
 
+/** Image usage in the units the provider reported. `tokens` is a subset of `Usage.inputTokens` or `outputTokens`. */
+export const ImageMeter = Schema.Struct({
+  tokens: Schema.optional(Schema.Number),
+  images: Schema.optional(Schema.Number),
+  megapixels: Schema.optional(Schema.Number),
+}).annotate({ identifier: "AI.ImageMeter" })
+export type ImageMeter = Schema.Schema.Type<typeof ImageMeter>
+
+/** Audio usage in the units the provider reported. `tokens` is a subset of `Usage.inputTokens` or `outputTokens`. */
+export const AudioMeter = Schema.Struct({
+  tokens: Schema.optional(Schema.Number),
+  seconds: Schema.optional(Schema.Number),
+}).annotate({ identifier: "AI.AudioMeter" })
+export type AudioMeter = Schema.Schema.Type<typeof AudioMeter>
+
+/** Video usage in the units the provider reported. `tokens` is a subset of `Usage.inputTokens` or `outputTokens`. */
+export const VideoMeter = Schema.Struct({
+  tokens: Schema.optional(Schema.Number),
+  seconds: Schema.optional(Schema.Number),
+}).annotate({ identifier: "AI.VideoMeter" })
+export type VideoMeter = Schema.Schema.Type<typeof VideoMeter>
+
 /**
  * Token usage reported by an LLM provider.
  *
@@ -56,6 +78,12 @@ export type FinishReason = Schema.Schema.Type<typeof FinishReason>
  *   expose that subset as `output_tokens_details.thinking_tokens`, which maps
  *   to `reasoningTokens`; older responses leave it undefined.
  *
+ * Media endpoints (images, video, speech, transcription) and decision or embedding
+ * hosts report through the same type. `image`, `audio` and `video` hold what
+ * the provider metered per modality, `webSearches` the provider-executed
+ * searches, and `experimental` units still being settled. Every field holds
+ * only provider-reported values; nothing is derived from the request.
+ *
  * `providerMetadata` always carries the provider's raw usage payload —
  * keyed by provider name (`{ openai: ... }`, `{ anthropic: ... }`, etc.)
  * — for fields we don't normalize and for billing-level audit trails.
@@ -71,6 +99,20 @@ export class Usage extends Schema.Class<Usage>("AI.Usage")({
   cacheWriteInputTokens: Schema.optional(Schema.Number),
   reasoningTokens: Schema.optional(Schema.Number),
   totalTokens: Schema.optional(Schema.Number),
+  /** Web searches the provider ran with its built-in search tool for this request. */
+  webSearches: Schema.optional(Schema.Number),
+  image: Schema.optional(Schema.Struct({ input: Schema.optional(ImageMeter), output: Schema.optional(ImageMeter) })),
+  audio: Schema.optional(Schema.Struct({ input: Schema.optional(AudioMeter), output: Schema.optional(AudioMeter) })),
+  video: Schema.optional(Schema.Struct({ input: Schema.optional(VideoMeter), output: Schema.optional(VideoMeter) })),
+  /** Units whose place in `Usage` may still change. */
+  experimental: Schema.optional(
+    Schema.Struct({
+      /** Input text characters a character-metered endpoint reported, such as text-to-speech. */
+      inputCharacters: Schema.optional(Schema.Number),
+      /** Credits the provider charged in its plan's own unit, not USD (ElevenLabs `character-cost`). */
+      planCredits: Schema.optional(Schema.Number),
+    }),
+  ),
   /**
    * USD the endpoint says it charged for this request, as OpenRouter, LiteLLM and OpenCode Zen report it in
    * `usage.cost`. `0` is authoritative: the request was free or a subscription covered it. Absent, callers price the
@@ -95,38 +137,6 @@ export class Usage extends Schema.Class<Usage>("AI.Usage")({
 }
 
 export type UsageInput = Usage | ConstructorParameters<typeof Usage>[0]
-
-/**
- * Usage reported by media routes. Providers bill images, video, speech, and transcription in different units, so
- * each response carries the unit it was actually metered in instead of forcing everything into tokens.
- */
-export const MediaUsage = Schema.Union([
-  Schema.Struct({
-    type: Schema.Literal("tokens"),
-    input: Schema.optional(Schema.Number),
-    output: Schema.optional(Schema.Number),
-    total: Schema.optional(Schema.Number),
-    details: Schema.optional(Schema.Record(Schema.String, Schema.Unknown)),
-  }),
-  Schema.Struct({ type: Schema.Literal("seconds"), seconds: Schema.Number }),
-  Schema.Struct({ type: Schema.Literal("characters"), characters: Schema.Number }),
-  Schema.Struct({ type: Schema.Literal("credits"), credits: Schema.Number }),
-  Schema.Struct({ type: Schema.Literal("compute"), seconds: Schema.Number }),
-])
-  .pipe(Schema.toTaggedUnion("type"))
-  .annotate({ identifier: "AI.MediaUsage" })
-export type MediaUsage = Schema.Schema.Type<typeof MediaUsage>
-
-/** Token usage from a provider's counts. A usage object without any count is no usage, so it returns undefined. */
-export const tokenUsage = (counts: {
-  readonly input?: number
-  readonly output?: number
-  readonly total?: number
-  readonly details?: Record<string, unknown>
-}): MediaUsage | undefined =>
-  counts.input === undefined && counts.output === undefined && counts.total === undefined
-    ? undefined
-    : { type: "tokens", ...counts }
 
 /** A replacement context window, not an assistant message to append to prior history. */
 export class CompactionResponse extends Schema.Class<CompactionResponse>("AI.CompactionResponse")({
@@ -670,7 +680,8 @@ export interface TextResponse {
 /** One call's folded output and the events it came from. Internal: `generate` returns a `TextResponse`. */
 export class LLMResponse extends Schema.Class<LLMResponse>("AI.Response")({
   message: AssistantMessage,
-  events: Schema.Array(StreamEvent),
+  // Events are already typed by the fold; parsing them again would read every tool-input-delta's lazy input.
+  events: Schema.Array(Schema.declare((u): u is StreamEvent => typeof u === "object" && u !== null)),
   usage: Schema.optional(Usage),
   finish: FinishDetails,
 }) {

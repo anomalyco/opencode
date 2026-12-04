@@ -331,7 +331,7 @@ describe("Shell on the process daemon", () => {
           expect(env.daemon.processes[0]?.pipe?.metadata).not.toHaveProperty("timeoutDeadline")
           expect(yield* shell.result(info)).toMatchObject({
             info: { status: "timeout" },
-            capture: { output: "(no output)" },
+            capture: { output: "" },
           })
           // Like a spawned command, it records how the stopped process ended.
           expect((yield* shell.result(info)).info).toMatchObject({ signal: "SIGKILL" })

@@ -257,7 +257,14 @@ impl Catalog {
     fn options(&self, query: &str) -> Vec<SelectOption<Model>> {
         let needle = query.trim();
         if !needle.is_empty() {
-            let matches = fuzzy::go_prepared(needle, &self.targets, |_, score, _| score, 0.0, usize::MAX);
+            let scores = vec![std::cell::Cell::new(0.0); self.rows.len()];
+            let record = |_: &[f64; 2], score: f64, index: usize| {
+                scores[index].set(score);
+                score
+            };
+            let mut matches = fuzzy::go_prepared(needle, &self.targets, record, 0.0, usize::MAX);
+            // fuzzysort returns equal scores in heap order; keep list order, which is newest first per provider.
+            matches.sort_by(|&a, &b| scores[b].get().total_cmp(&scores[a].get()).then(a.cmp(&b)));
             let mut results: Vec<&Row> = matches.into_iter().map(|index| &self.rows[index]).collect();
             sort_rows(&mut results, false);
             results.sort_by_key(|row| !row.priority);

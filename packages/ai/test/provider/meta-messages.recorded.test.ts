@@ -6,7 +6,7 @@ import { compileRequest } from "../../src/route/client.js"
 import { recordedTests } from "../recorded-test.js"
 import { generateResponse } from "../lib/response.js"
 
-const model = Meta.configure({ apiKey: process.env.META_API_KEY ?? "fixture" }).messages("muse-spark-1.3")
+const model = Meta.meta({ apiKey: process.env.META_API_KEY ?? "fixture" }).model("muse-spark-1.3", { api: "messages" })
 const recorded = recordedTests({
   prefix: "meta-messages",
   provider: "meta",
@@ -25,7 +25,7 @@ for (const mode of ["adaptive", "enabled"] as const) {
           model,
           prompt: "What is 173 multiplied by 219? Reply with only the final integer.",
           maxTokens: 2048,
-          providerOptions: {
+          native: {
             thinking:
               mode === "adaptive"
                 ? { type: "adaptive", display: "omitted" }
@@ -78,7 +78,7 @@ recorded.effect.with(
         ],
         toolChoice: "auto",
         maxTokens: 1024,
-        providerOptions: { effort: "low" },
+        native: { effort: "low" },
       })
       const compiled = yield* compileRequest(request)
       expect(compiled.body.tool_choice).toEqual({ type: "auto" })

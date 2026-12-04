@@ -1,65 +1,24 @@
-import { Auth } from "../route/auth.js"
-import { AuthOptions, type ProviderAuthOption } from "../route/auth-options.js"
-import type { ProviderPackage } from "../provider-package.js"
-import { ProviderConfigurationError, ProviderID, type ModelID, type RequestOptions } from "../schema/index.js"
 import { AnthropicMessages } from "../protocols/anthropic-messages.js"
-import { AnthropicCompatible } from "./anthropic-compatible.js"
+import { Provider } from "../provider.js"
 
 export type AnthropicOptionsInput = AnthropicMessages.OptionsInput
-export type AnthropicProviderOptionsInput = AnthropicMessages.ProviderOptionsInput
+export type AnthropicNativeOptionsInput = AnthropicMessages.NativeOptionsInput
 export type AnthropicThinkingInput = AnthropicMessages.ThinkingInput
 
-export const id = ProviderID.make("anthropic")
+/** Anthropic, authenticated by an `x-api-key` (`ANTHROPIC_API_KEY`) or a bearer `authToken`. */
+export const anthropic = (
+  settings: Provider.Settings<AnthropicMessages.NativeOptionsInput> & Provider.AuthTokenSettings = {},
+) =>
+  Provider.make({
+    id: "anthropic",
+    name: "Anthropic",
+    baseURL: AnthropicMessages.DEFAULT_BASE_URL,
+    auth: Provider.apiKey("ANTHROPIC_API_KEY", { header: "x-api-key", authToken: true }),
+    apis: { language: AnthropicMessages.api.with<AnthropicMessages.NativeOptionsInput>({}) },
+  })(settings)
 
-export const routes = [AnthropicMessages.route]
+export type Settings = Provider.SettingsOf<typeof anthropic>
 
-export type Config = RequestOptions &
-  ProviderAuthOption<"optional"> & {
-    readonly baseURL?: string
-    readonly providerOptions?: AnthropicMessages.ProviderOptionsInput
-  }
+export const model = Provider.entrypoint(anthropic)
 
-export type Settings = ProviderPackage.Settings &
-  AnthropicMessages.ProviderOptionsInput &
-  (
-    | { readonly apiKey?: string | false; readonly authToken?: never }
-    | { readonly apiKey?: never; readonly authToken?: string }
-  ) & {
-    readonly baseURL?: string
-  }
-
-const auth = (options: ProviderAuthOption<"optional">) =>
-  AuthOptions.apiKey(options, "ANTHROPIC_API_KEY", Auth.header("x-api-key"))
-
-export const configure = (input: Config = {}) => {
-  const { apiKey: _, auth: _auth, baseURL, ...rest } = input
-  const compatible = AnthropicCompatible.configure({
-    ...rest,
-    auth: auth(input),
-    baseURL: baseURL ?? AnthropicMessages.DEFAULT_BASE_URL,
-    provider: id,
-  })
-  return {
-    id,
-    model: (modelID: string | ModelID) => compatible.model(modelID),
-    configure,
-  }
-}
-
-export const provider = configure()
-export const model: ProviderPackage.Model<Settings, AnthropicMessages.ProviderOptionsInput> = (
-  modelID,
-  { apiKey, authToken, baseURL, body, headers, ...providerOptions }: Settings = {},
-) => {
-  if (apiKey !== undefined && authToken !== undefined)
-    throw new ProviderConfigurationError({
-      provider: id,
-      message: "Anthropic apiKey cannot be combined with authToken",
-    })
-  return configure({
-    ...(authToken === undefined ? { apiKey: apiKey } : { auth: Auth.bearer(authToken) }),
-    baseURL,
-    http: { headers, body },
-    providerOptions,
-  }).model(modelID)
-}
+export * as Anthropic from "./anthropic.js"
