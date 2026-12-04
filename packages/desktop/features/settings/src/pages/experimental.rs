@@ -34,10 +34,6 @@ fn toggle_snooze_tabs(s: &mut dyn SettingsHost) {
     change_settings(s, |x| x.snooze_tabs = Some(!x.snooze_tabs()));
 }
 
-fn toggle_justified_text(s: &mut dyn SettingsHost) {
-    change_settings(s, |x| x.justified_text = Some(!x.justified_text.unwrap_or(false)));
-}
-
 fn toggle_new_code_mode_timeline(s: &mut dyn SettingsHost) {
     change_settings(s, |x| x.new_code_mode_timeline = Some(!x.new_code_mode_timeline()));
 }
@@ -171,19 +167,6 @@ pub fn view<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> El {
             ),
         ),
     ]);
-    // A choice inside High-readability, set in under it while it's on.
-    if st.readability() {
-        rows.push((
-            "settings-justified-text",
-            col().w_full().pl(24.0).child(setting(
-                p,
-                "settings-justified-text",
-                t!("rune.settings.experimental.row.justifiedText.title"),
-                t!("rune.settings.experimental.row.justifiedText.description"),
-                switch(p, "justified-text-switch", st.justified_text()).on_press(|s: &mut H| toggle_justified_text(s)),
-            )),
-        ));
-    }
     if !crate::question_composer_available() {
         rows.retain(|(id, _)| *id != "settings-question-composer");
     }

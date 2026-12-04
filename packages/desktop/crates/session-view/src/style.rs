@@ -223,20 +223,6 @@ pub fn markdown_styled<S: TimelineHost, H: rune_kit::markdown::HighlightItem>(
     markdown_styled_wrap::<S, H>(p, src, fade, streaming, style, highlights, copied, media, chips, tentative, code_links, CodeWrap::default())
 }
 
-thread_local! {
-    /// Justified text: the lines of its last paragraph the reply being built shows (`paragraph_hold`).
-    static REVEAL_LINES: std::cell::Cell<Option<f32>> = const { std::cell::Cell::new(None) };
-}
-
-/// Builds a reply with only the first `lines` lines of its last paragraph showing
-/// (`Markdown::reveal_lines`): a justified paragraph coming in line by line.
-pub fn with_reveal_lines<R>(lines: Option<f32>, f: impl FnOnce() -> R) -> R {
-    let before = REVEAL_LINES.replace(lines);
-    let out = f();
-    REVEAL_LINES.set(before);
-    out
-}
-
 /// Like [`markdown_styled`], with explicit code-block wrapping preference and per-block overrides.
 #[allow(clippy::too_many_arguments)]
 pub fn markdown_styled_wrap<S: TimelineHost, H: rune_kit::markdown::HighlightItem>(
@@ -273,9 +259,6 @@ pub fn markdown_styled_wrap<S: TimelineHost, H: rune_kit::markdown::HighlightIte
         .highlights(highlights)
         .reveal(fade)
         .streaming(streaming)
-        // Experimental › High-readability › Justified text.
-        .justify(opencode_ui::readability::justified())
-        .reveal_lines(REVEAL_LINES.get())
         .selectable(true)
         .scroll_wide(true)
         // Official Markdown sets `overflow-wrap: break-word` (`packages/session-ui/src/components/markdown.css:54`)

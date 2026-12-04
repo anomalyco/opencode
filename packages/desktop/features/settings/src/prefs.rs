@@ -236,10 +236,6 @@ impl crate::Settings {
         self.readability.unwrap_or(false)
     }
 
-    /// Experimental › High-readability timeline › Justified text: only with High-readability on.
-    pub fn justified_text(&self) -> bool {
-        self.readability() && self.justified_text.unwrap_or(false)
-    }
     /// Experimental › Snooze tabs: a tab's menu offers Snooze (off by default).
     pub fn snooze_tabs(&self) -> bool {
         self.snooze_tabs.unwrap_or(false)

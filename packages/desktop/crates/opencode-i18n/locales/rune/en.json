@@ -325,8 +325,6 @@
   "rune.settings.experimental.row.sidebarSections.title": "Sidebar sections",
   "rune.settings.experimental.row.readability.description": "Narrower prose measure, calmer inline code, and tuned typography and table spacing.",
   "rune.settings.experimental.row.readability.title": "High-readability timeline",
-  "rune.settings.experimental.row.justifiedText.description": "Set replies' paragraphs flush to both edges, breaking every line of a paragraph together. A paragraph still arriving waits until it ends, then appears line by line.",
-  "rune.settings.experimental.row.justifiedText.title": "Justified text",
   "rune.settings.experimental.row.snoozeTabs.description": "Right-click a tab to put it away for a while. It comes back on its own.",
   "rune.settings.experimental.row.snoozeTabs.title": "Snooze tabs",
   "rune.settings.experimental.row.smoothTimeline.description": "Ease pending and queued messages into place as they arrive.",

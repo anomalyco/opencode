@@ -63,10 +63,6 @@ struct Drip {
     ema_batch_dt: f64,
     last_tick: f64,
     shown: usize,
-    /// Justified text: how many lines of the line being revealed show (`paragraph_hold`).
-    reveal: Option<f32>,
-    /// Justified text: the source line the cursor is in and the lines it sets.
-    line: Option<(usize, usize, f64)>,
 }
 
 /// How long a reply's remaining buffer drains once its turn ends: 80 ms, linearly.
@@ -79,8 +75,8 @@ fn drip_step(hz: Option<f64>) -> f64 {
 }
 
 impl Drip {
-    fn new(len: usize, live: bool, already_seen: bool, reduced: bool, now: f64, released: usize) -> Self {
-        let start = if live && !already_seen && !reduced && len <= 256 { 0 } else { released };
+    fn new(len: usize, live: bool, already_seen: bool, reduced: bool, now: f64) -> Self {
+        let start = if live && !already_seen && !reduced && len <= 256 { 0 } else { len };
         Self {
             phase: if live { DripPhase::Streaming } else { DripPhase::Done },
             message: 0,
@@ -91,67 +87,7 @@ impl Drip {
             ema_batch_dt: 0.045,
             last_tick: now,
             shown: start,
-            reveal: None,
-            line: None,
         }
-    }
-
-    /// [`Self::step`] for justified text: the cursor runs only through released lines, a
-    /// paragraph's no faster than a set line per `LINE_MIN`, and the line it's in shows whole,
-    /// clipped to the lines it has passed (`paragraph_hold`).
-    fn step_held(&mut self, text: &str, live: bool, instant: bool, now: f64, step_dt: f64, width: f32) -> (bool, Option<f64>) {
-        use crate::paragraph_hold as hold;
-        let len = text.len();
-        let release = hold::release(text, live);
-        if len < self.last_len || instant {
-            self.cursor = self.cursor.min(release as f64).max(if instant { release as f64 } else { 0.0 });
-        }
-        if len > self.last_len {
-            let gap = (now - self.last_arrival).clamp(0.012, 0.25);
-            self.ema_batch_dt = self.ema_batch_dt * 0.7 + gap * 0.3;
-            self.last_arrival = now;
-        }
-        self.last_len = len;
-        let dt = (now - self.last_tick).clamp(0.0, 0.1);
-        self.last_tick = now;
-        let mut at = (self.cursor.floor() as usize).min(release);
-        while !text.is_char_boundary(at) { at -= 1; }
-        let (start, end) = hold::line_at(text, at, release);
-        let lines = match self.line {
-            Some((s, e, n)) if (s, e) == (start, end) => n,
-            _ => {
-                let n = hold::lines_of(&text[start..end], width);
-                self.line = Some((start, end, n));
-                n
-            }
-        };
-        let backlog = (release as f64 - self.cursor).max(0.0);
-        if backlog > 0.0 {
-            let tau = (self.ema_batch_dt * 1.15).clamp(0.055, 0.140);
-            let mut v_target = (backlog / tau).max(60.0);
-            // A paragraph's lines come in one at a time; a short line (a heading, a list item,
-            // code) keeps the drip's pace.
-            if lines >= 2.0 {
-                v_target = v_target.min((end - start) as f64 / lines / hold::LINE_MIN);
-            }
-            let smooth_tau = if v_target > self.rate { 0.035 } else { 0.11 };
-            let alpha = if dt > 0.0 { 1.0 - (-dt / smooth_tau).exp() } else { 0.25 };
-            self.rate += (v_target - self.rate) * alpha;
-            let step = if dt > 0.0 { self.rate * dt } else { self.rate * step_dt };
-            self.cursor = (self.cursor + step).min(release as f64);
-        }
-        let mut at = (self.cursor.floor() as usize).min(release);
-        while !text.is_char_boundary(at) { at -= 1; }
-        let (start, end) = hold::line_at(text, at, release);
-        let lines = self.line.filter(|l| (l.0, l.1) == (start, end)).map_or_else(|| hold::lines_of(&text[start..end], width), |l| l.2);
-        let (shown, reveal) = hold::shown(at, start, end, lines);
-        let shown = shown.max(self.shown.min(release));
-        let changed = shown != self.shown || reveal.map(f32::to_bits) != self.reveal.map(f32::to_bits);
-        self.shown = shown;
-        self.reveal = reveal;
-        self.phase = if live { DripPhase::Streaming } else if self.shown < len || self.reveal.is_some() { DripPhase::Draining { started_at: now, from: self.shown } } else { DripPhase::Done };
-        let wake = (self.cursor < release as f64 || self.reveal.is_some()).then_some(step_dt);
-        (changed, wake)
     }
 
     /// Advances the drip state against `text` at `now`, returning `(changed, next_wake)`.
@@ -237,15 +173,6 @@ impl Hold {
         self.drip.get(session)?.get(message)?.get(&part).map(|d| d.shown)
     }
 
-    /// Justified text: how many lines of the paragraph being revealed show
-    /// (`Markdown::reveal_lines`), while one is coming in.
-    pub fn reveal_lines(&self, session: &str, message: &str, part: usize) -> Option<f32> {
-        if self.drip.is_empty() {
-            return None;
-        }
-        self.drip.get(session)?.get(message)?.get(&part).and_then(|d| d.reveal)
-    }
-
     /// True while Adaptive Drip is still releasing buffered bytes for `message` in `session`, so
     /// the turn's `Working` status waits until the final word lands before handing off to `Copy`.
     pub fn is_draining(&self, session: &str, message: &str) -> bool {
@@ -259,10 +186,7 @@ impl Hold {
 
 /// Advances Adaptive Drip for the active session's live turn with zero string clones.
 pub fn poll<S: TimelineHost>(s: &mut S, now: f64, tx: &mut Tx) -> bool {
-    // Justified text holds a paragraph until it ends, through the drip, drip knob or not.
-    let justified = opencode_ui::readability::justified();
-    let width = crate::genui::width(s);
-    if !crate::experiments::drip(s.knobs()) && !justified {
+    if !crate::experiments::drip(s.knobs()) {
         s.line_hold_mut().poll = Poll::Unversioned;
         s.line_hold_mut().pending.clear();
         if s.line_hold().drip.is_empty() {
@@ -323,15 +247,12 @@ pub fn poll<S: TimelineHost>(s: &mut S, now: f64, tx: &mut Tx) -> bool {
             let existing = hold.drip.get(&sid).and_then(|s| s.get(&a.id)).is_some_and(|p| p.contains_key(&i));
             if !live && !existing { continue; }
             let already_seen = hold.seen.contains(&key);
-            // Justified text releases a part's last paragraph once the part is done: anything
-            // after it in the turn, or the turn's end.
-            let held_live = live && i + 1 == a.parts.len() && mi + 1 == t.messages.len();
             let d = hold.drip.entry(sid.clone()).or_default().entry(a.id.clone()).or_default().entry(i)
-                .or_insert_with(|| Drip::new(text.len(), live, already_seen, instant, now, if justified { crate::paragraph_hold::release(text, held_live) } else { text.len() }));
+                .or_insert_with(|| Drip::new(text.len(), live, already_seen, instant, now));
             // Skipped settled parts still experience the same per-frame dt on their next delta.
             if existing { d.last_tick = hold.last_poll.get(); }
             d.message = mi;
-            let (c, wake) = if justified { d.step_held(text, held_live, instant, now, step_dt, width) } else { d.step(text, live, instant, now, step_dt) };
+            let (c, wake) = d.step(text, live, instant, now, step_dt);
             changed |= c;
             if let Some(w) = wake {
                 next = next.min(w);

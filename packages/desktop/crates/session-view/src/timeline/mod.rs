@@ -111,8 +111,7 @@ impl RowSpec {
         // Prose always trims its bottom half-leading: the footer under it moves down by it
         // (`parts::footer_top`), so a row's height is the same whether its turn runs or ended.
         let trim_bottom = rhythm::prose_bottom_trim(body);
-        let reveal = s.line_hold().reveal_lines(&t.session, message, part);
-        let md_el = crate::style::with_reveal_lines(reveal, || markdown_view_find(s, p, &self.key, body, fade, live, Some(message), prompt));
+        let md_el = markdown_view_find(s, p, &self.key, body, fade, live, Some(message), prompt);
         let md_el = if trim_bottom > 0.0 { md_el.mb(-trim_bottom) } else { md_el };
         let words = col().w_full().pt(pt).child(md_el);
         let row = self.wrap(s, words);
@@ -134,7 +133,7 @@ impl RowSpec {
                     {
                         // Only a reply with a diagram in it follows the column's width.
                         let dw = if body.contains("mermaid") { crate::genui::width(s).to_bits() } else { 0 };
-                        let line = (crate::experiments::version_key(k), s.line_hold().paced(&t.session, &a.id, *part), s.line_hold().reveal_lines(&t.session, &a.id, *part).map(f32::to_bits));
+                        let line = (crate::experiments::version_key(k), s.line_hold().paced(&t.session, &a.id, *part));
                         // A code block's Copy shows its tick, its wrapping follows Settings and any
                         // per-block toggle, and math (display and inline) follows async completion;
                         // rows without fences read none of these.
