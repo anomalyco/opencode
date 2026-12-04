@@ -1535,7 +1535,9 @@ describe("ShellTool", () => {
           }).pipe(Effect.timeout("5 seconds"))
           expect(result.status).toBe("completed")
           const jobID = String(result.metadata?.jobID)
-          expect(result.output.output).toBe(`Script ${jobID} is still running; its result will arrive in this session.`)
+          expect(result.output.output).toBe(
+            `Script ${jobID} is still running after 0.3 seconds and moved to the background. Its result will arrive as a <background-result> message, even after you end your turn. Do other work or end your turn; don't poll or run it again.`,
+          )
           const running = yield* runningShell(progressOverflowCommand(6, "release"))
           // A script's shell names the execute call, the one clients have in the transcript.
           expect(running.metadata.callID).toBe("call-parallel-shells")

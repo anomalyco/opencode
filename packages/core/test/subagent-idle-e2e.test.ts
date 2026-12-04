@@ -411,7 +411,10 @@ describe("Code Mode session jobs", () => {
         state: {
           status: "completed",
           content: [
-            { type: "text", text: `Script ${job.id} is still running; its result will arrive in this session.` },
+            {
+              type: "text",
+              text: `Script ${job.id} is still running after 2 minutes and moved to the background. Its result will arrive as a <background-result> message, even after you end your turn. Do other work or end your turn; don't poll or run it again.`,
+            },
           ],
         },
       })
