@@ -2,12 +2,12 @@
   "generated_at": "2026-12-04",
   "upstream_repo": "anomalyco/opencode",
   "upstream_reference_base": "f6e0c2d0833ffe772035f221fed923e1cd5fb408",
-  "upstream_head": "7873546dcac181a9ee107dd9c588742babb2256e",
+  "upstream_head": "3dad49dbcaa90c57ed5c1f1df497c8a5e4b4d3a8",
   "upstream_pre_window_base": "3751be8138ebcf33343eb3f3d011b32fc814103c",
   "rune_desktop_repo": "anomalyco/opencode-rune",
-  "rune_desktop_head": "17d8d97a75",
-  "post_1114_commit_count": 1247,
-  "post_1114_in_ledger": 442,
+  "rune_desktop_head": "630916ecc7",
+  "post_1114_commit_count": 1248,
+  "post_1114_in_ledger": 443,
   "post_1114_skipped": 805,
   "post_1114_skipped_breakdown": {
     "test-only": 53,
@@ -18,10 +18,10 @@
     "server-core-ai-codemode-internal": 496
   },
   "pre_1114_carryover_rows": 15,
-  "total_ledger_rows": 463,
+  "total_ledger_rows": 464,
   "status_counts": {
     "have it": 343,
-    "not applicable": 118,
+    "not applicable": 119,
     "differs on purpose": 1,
     "partly": 1,
     "missing": 0
@@ -12016,6 +12016,32 @@
       "status": "not applicable",
       "rune_files": [],
       "status_evidence": "[verified-hunks] Electron/Chromium Linux command-line switch workaround (follow-up to UP-253 #66622); Rune is a native GPU desktop app without Chromium's disable-smooth-scrolling switch.",
+      "depends_on": "none",
+      "risks": "none",
+      "workstream": "N/A"
+    },
+    {
+      "id": "UP-443",
+      "window": "post-1120",
+      "pr": 67863,
+      "sha": "3dad49dbca",
+      "title": "feat(plugin): expose session forms to server plugins",
+      "merged": "2026-12-03",
+      "packages": [
+        "core",
+        "plugin"
+      ],
+      "main_files": [
+        "packages/core/src/plugin/host.ts",
+        "packages/plugin/src/effect/session.ts",
+        "packages/plugin/src/promise/adapter.ts",
+        "packages/plugin/src/promise/session.ts"
+      ],
+      "summary": "Exposes session form methods to server-side JS/TS @opencode/plugin plugins via packages/core plugin host and effect/promise SDK adapters.",
+      "size": "XS",
+      "status": "not applicable",
+      "rune_files": [],
+      "status_evidence": "Server-side JS/TS @opencode/plugin host and SDK surface only; Rune desktop does not host or run server plugins.",
       "depends_on": "none",
       "risks": "none",
       "workstream": "N/A"
