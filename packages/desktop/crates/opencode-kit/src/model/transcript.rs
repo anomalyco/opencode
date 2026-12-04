@@ -1,6 +1,7 @@
 //! Live session transcript state, page merging, gap barrier, and `/api/event` application.
 
 use std::collections::HashSet;
+use std::sync::{Mutex, OnceLock, PoisonError};
 
 use serde_json::Value;
 
@@ -111,6 +112,13 @@ impl Transcript {
     /// the prefix, including when a newest-page refresh replaces only recent messages.
     /// `usize::MAX` means every fetched copy was already superseded or the page was empty.
     pub fn merge_from(&mut self, fresh: Vec<Message>) -> usize {
+        // A reload can replace a part whose stream this client was following with the server's
+        // empty read (`packages/client/src/solid/data.ts:2210-2211`, `opencode#68097`).
+        let reloaded: HashSet<String> = fresh
+            .iter()
+            .filter_map(|m| matches!(m, Message::Assistant(_)).then(|| m.id().to_owned()))
+            .collect();
+        clear_streaming_messages(&reloaded);
         let mut changed = usize::MAX;
         let mut prev: Option<String> = None;
         for mut m in fresh {
@@ -307,6 +315,8 @@ impl Transcript {
                 let at = slot(&a.parts, is_text, ordinal);
                 let idx = at.unwrap_or(a.parts.len());
                 place(&mut a.parts, at, part);
+                let ord = stream_ordinal(&a.parts, is_text, ordinal);
+                mark_streaming(&mid, is_text, ord);
                 if is_text && let Some(phase) = super::TextPhase::parse(&d["native"]["phase"]) {
                     a.set_text_phase(idx, phase);
                 }
@@ -315,11 +325,27 @@ impl Transcript {
                 let Some(a) = self.assistant(&mid) else { return false };
                 let delta = d["delta"].as_str().unwrap_or("");
                 let want_text = ty == "session.text.delta";
+                let ord = stream_ordinal(&a.parts, want_text, ordinal);
                 let at = slot(&a.parts, want_text, ordinal).or_else(|| slot(&a.parts, want_text, None));
                 match at.map(|k| &mut a.parts[k]) {
-                    Some(Part::Text { text }) => text.push_str(delta),
-                    Some(Part::Reasoning { text, .. }) => text.push_str(delta),
+                    Some(Part::Text { text }) => {
+                        // A part read mid-stream came back empty and missed earlier deltas; wait
+                        // for `session.text.ended`'s full text (`data.ts:1239`, `opencode#68097`).
+                        if !is_streaming(&mid, want_text, ord) && text.is_empty() {
+                            return false;
+                        }
+                        text.push_str(delta);
+                    }
+                    Some(Part::Reasoning { text, .. }) => {
+                        if !is_streaming(&mid, want_text, ord) && text.is_empty() {
+                            return false;
+                        }
+                        text.push_str(delta);
+                    }
                     _ => {
+                        if !is_streaming(&mid, want_text, ord) {
+                            return false;
+                        }
                         let part = if want_text {
                             Part::Text { text: delta.to_owned() }
                         } else {
@@ -333,6 +359,8 @@ impl Transcript {
                 let Some(a) = self.assistant(&mid) else { return false };
                 let full = d["text"].as_str().map(str::to_owned);
                 let want_text = ty == "session.text.ended";
+                let ord = stream_ordinal(&a.parts, want_text, ordinal);
+                unmark_streaming(&mid, want_text, ord);
                 let idx = slot(&a.parts, want_text, ordinal).or_else(|| slot(&a.parts, want_text, None));
                 match idx.map(|k| (k, &mut a.parts[k])) {
                     Some((k, Part::Text { text })) => {
@@ -349,7 +377,19 @@ impl Transcript {
                         }
                         *completed = Some(now);
                     }
-                    _ => return false,
+                    _ => {
+                        let Some(f) = full else { return false };
+                        let idx = a.parts.len();
+                        let part = if want_text {
+                            Part::Text { text: f }
+                        } else {
+                            Part::Reasoning { text: f, started: now, completed: Some(now) }
+                        };
+                        a.parts.push(part);
+                        if want_text && let Some(phase) = super::TextPhase::parse(&d["native"]["phase"]) {
+                            a.set_text_phase(idx, phase);
+                        }
+                    }
                 }
             }
             "session.tool.input.started" | "session.tool.called" => {
@@ -479,4 +519,50 @@ fn place(parts: &mut Vec<Part>, at: Option<usize>, part: Part) {
         Some(i) => parts[i] = part,
         None => parts.push(part),
     }
+}
+
+/// Text and reasoning parts whose `session.{text,reasoning}.started` this client saw
+/// (`packages/client/src/solid/data.ts:616-624`, `opencode#68097`).
+fn streaming_parts() -> &'static Mutex<HashSet<(String, bool, usize)>> {
+    static PARTS: OnceLock<Mutex<HashSet<(String, bool, usize)>>> = OnceLock::new();
+    PARTS.get_or_init(|| Mutex::new(HashSet::new()))
+}
+
+fn stream_ordinal(parts: &[Part], is_text: bool, ordinal: Option<usize>) -> usize {
+    ordinal.unwrap_or_else(|| {
+        let kind = |p: &Part| if is_text { matches!(p, Part::Text { .. }) } else { matches!(p, Part::Reasoning { .. }) };
+        parts.iter().filter(|p| kind(p)).count().saturating_sub(1)
+    })
+}
+
+fn mark_streaming(mid: &str, is_text: bool, ordinal: usize) {
+    let mut set = streaming_parts().lock().unwrap_or_else(PoisonError::into_inner);
+    if set.len() >= 4096 {
+        set.clear();
+    }
+    set.insert((mid.to_owned(), is_text, ordinal));
+}
+
+fn is_streaming(mid: &str, is_text: bool, ordinal: usize) -> bool {
+    streaming_parts()
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .contains(&(mid.to_owned(), is_text, ordinal))
+}
+
+fn unmark_streaming(mid: &str, is_text: bool, ordinal: usize) {
+    streaming_parts()
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .remove(&(mid.to_owned(), is_text, ordinal));
+}
+
+fn clear_streaming_messages(ids: &HashSet<String>) {
+    if ids.is_empty() {
+        return;
+    }
+    streaming_parts()
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .retain(|(mid, _, _)| !ids.contains(mid));
 }
