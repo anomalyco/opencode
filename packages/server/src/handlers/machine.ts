@@ -469,9 +469,10 @@ export const makeMachine = Effect.gen(function* () {
       request: HttpServerRequest.HttpServerRequest,
     ) {
       const file = yield* locate(text)
-      // A zero-byte read follows symlinks and checks the kind, size and mtime without moving any bytes.
+      // A one-byte read follows symlinks, checks the kind, size and mtime, and opens the file, so a file the machine may
+      // not open is refused before any header is sent. A zero-byte read skips opening it.
       const probe = yield* fileErrors(
-        file.environment.files.read(file.absolute, { offset: 0, length: 0 }),
+        file.environment.files.read(file.absolute, { offset: 0, length: 1 }),
         file.machine,
         text,
         "File",
