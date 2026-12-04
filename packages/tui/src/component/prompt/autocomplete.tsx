@@ -268,9 +268,7 @@ export function Autocomplete(props: {
 
     if (lineRange && item.type !== "directory") {
       urlObj.searchParams.set("start", String(lineRange.startLine))
-      if (lineRange.endLine !== undefined) {
-        urlObj.searchParams.set("end", String(lineRange.endLine))
-      }
+      urlObj.searchParams.set("end", String(lineRange.endLine ?? lineRange.startLine))
     }
 
     return {
