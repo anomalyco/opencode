@@ -24,14 +24,11 @@ const description = [
   "A cancelled job sends no <background-result>; this call's result is the last word on it.",
 ].join(" ")
 
-type Outcome = "cancelled" | "finished" | "missing"
-
-const line = (id: string, outcome: Outcome) =>
-  outcome === "cancelled"
-    ? `Cancelled ${id}.`
-    : outcome === "finished"
-      ? `${id} had already finished.`
-      : `No running background work with id ${id}.`
+const lines = {
+  cancelled: (id: string) => `Cancelled ${id}.`,
+  finished: (id: string) => `${id} had already finished.`,
+  missing: (id: string) => `No running background work with id ${id}.`,
+}
 
 export const Plugin = {
   id: "opencode.tool.cancel",
@@ -60,20 +57,16 @@ export const Plugin = {
       // An agent() worker belongs to its script, and an automation run to its automation.
       if (Automation.isRunSession(child.id) || CodeModeAgents.sessionMarker(child.id, child.metadata) !== undefined)
         return "missing" as const
-      // A job that is no longer running has a report on its way.
-      const generation = yield* jobs.currentGeneration(child.id)
-      if (generation && !generation.running) return "finished" as const
       const active = yield* sessions.active
       const lookup = {
         get: (id: Session.ID) => sessions.get(id).pipe(Effect.option, Effect.map(Option.getOrUndefined)),
       }
       const busy =
-        active.has(child.id) ||
-        generation?.running === true ||
-        (yield* SessionBackground.outstanding(jobs, lookup, child.id, active)).length > 0
+        active.has(child.id) || (yield* SessionBackground.outstanding(jobs, lookup, child.id, active)).length > 0
       if (!busy) return "finished" as const
       yield* stopTree(child.id)
-      // A report admitted before the tree was marked stopping still waits in the caller's inbox while this call runs.
+      // Stopping marks the tree first, so a report not yet admitted is dropped. One admitted earlier still waits in the
+      // caller's inbox while this call runs.
       const inbox = yield* sessions.inbox(callerID).pipe(Effect.orElseSucceed(() => []))
       const reported = inbox.some((item) => item.type === "synthetic" && item.payload.metadata?.childID === child.id)
       return reported ? ("finished" as const) : ("cancelled" as const)
@@ -98,10 +91,10 @@ export const Plugin = {
                 if (job && job.kind !== "subagent") return yield* cancelJob(job)
                 return yield* stopSubagent(context.sessionID, id)
               })
-              const lines = yield* Effect.forEach([...new Set(input.ids)], (id) =>
-                outcome(id).pipe(Effect.map((result) => line(id, result))),
+              const output = yield* Effect.forEach([...new Set(input.ids)], (id) =>
+                outcome(id).pipe(Effect.map((result) => lines[result](id))),
               )
-              return { output: lines.join("\n") }
+              return { output: output.join("\n") }
             }),
         })
       })
