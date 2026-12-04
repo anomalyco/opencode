@@ -86,8 +86,14 @@ export const discover = Effect.fn("ConfigDiscovery.discover")(function* (options
     { concurrency: "unbounded" },
   )
   const current = yield* fs.resolve(location.directory)
+  // The global config dir is also the server's base configuration location, so it reads its own nested
+  // project entries but never its ancestors'.
   const directories =
-    options?.project === false ? [] : yield* fs.up({ targets: ["."], start: location.directory }).pipe(Effect.orDie)
+    options?.project === false
+      ? []
+      : globalRoots.slice(0, configDirectories.length).includes(current)
+        ? [location.directory]
+        : yield* fs.up({ targets: ["."], start: location.directory }).pipe(Effect.orDie)
   const candidates = [".claude", ".agents", ".opencode", ...names.toReversed()]
   const discovered = yield* Effect.forEach(
     directories,
