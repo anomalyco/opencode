@@ -485,8 +485,13 @@ describe("Anthropic Messages route", () => {
       ).toEqual([
         user("Use the tool."),
         { role: "assistant", content: [{ type: "tool_use", id: "call_1", name: "lookup", input: {} }] },
-        { role: "user", content: [{ type: "tool_result", tool_use_id: "call_1", content: '"Done."' }] },
-        user("Also check tests."),
+        {
+          role: "user",
+          content: [
+            { type: "tool_result", tool_use_id: "call_1", content: '"Done."' },
+            { type: "text", text: "Also check tests." },
+          ],
+        },
         system("Update."),
       ])
     }),
@@ -510,8 +515,13 @@ describe("Anthropic Messages route", () => {
       expect(prepared.body.messages).toEqual([
         { role: "user", content: [{ type: "text", text: "Fix it." }] },
         { role: "assistant", content: [{ type: "text", text: "Done." }] },
-        { role: "user", content: [{ type: "text", text: "<system-update>\nUpdate.\n</system-update>" }] },
-        { role: "user", content: [{ type: "text", text: "Next." }] },
+        {
+          role: "user",
+          content: [
+            { type: "text", text: "<system-update>\nUpdate.\n</system-update>" },
+            { type: "text", text: "Next." },
+          ],
+        },
       ])
     }),
   )
@@ -731,6 +741,60 @@ describe("Anthropic Messages route", () => {
         },
       ])
       expect(prepared.body.messages).toHaveLength(3)
+    }),
+  )
+
+  it.effect("merges a queued user message after tool results into one Anthropic user message", () =>
+    Effect.gen(function* () {
+      const prepared = yield* compileRequest(
+        ai.request({
+          model,
+          messages: [
+            Message.user("Run the subagent."),
+            Message.assistant([ToolCallPart.make({ id: "call_1", name: "subagent", input: { task: "check" } })]),
+            Message.tool({ id: "call_1", name: "subagent", result: "Done." }),
+            Message.user('<background-result kind="subagent">Completed.</background-result>'),
+          ],
+          cache: "none",
+        }),
+      )
+
+      expect(prepared.body.messages).toEqual([
+        { role: "user", content: [{ type: "text", text: "Run the subagent." }] },
+        { role: "assistant", content: [{ type: "tool_use", id: "call_1", name: "subagent", input: { task: "check" } }] },
+        {
+          role: "user",
+          content: [
+            { type: "tool_result", tool_use_id: "call_1", content: '"Done."' },
+            { type: "text", text: '<background-result kind="subagent">Completed.</background-result>' },
+          ],
+        },
+      ])
+    }),
+  )
+
+  it.effect("merges consecutive user messages into one Anthropic user message preserving order and cache hints", () =>
+    Effect.gen(function* () {
+      const prepared = yield* compileRequest(
+        ai.request({
+          model,
+          messages: [
+            Message.user([{ type: "text", text: "First." }]),
+            Message.user([{ type: "text", text: "Second.", cache: new CacheHint({ type: "ephemeral" }) }]),
+          ],
+          cache: "none",
+        }),
+      )
+
+      expect(prepared.body.messages).toEqual([
+        {
+          role: "user",
+          content: [
+            { type: "text", text: "First." },
+            { type: "text", text: "Second.", cache_control: { type: "ephemeral" } },
+          ],
+        },
+      ])
     }),
   )
 
