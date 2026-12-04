@@ -1,8 +1,8 @@
 {
   "version": "7",
   "dialect": "sqlite",
-  "id": "8053157b-ef92-4aaa-9efa-45e12a91125f",
-  "prevIds": ["5a81eade-f8b4-4702-8730-c0b0dc7196c7"],
+  "id": "4ff89d1c-3a57-471d-a0b7-2e5ebb4f5a72",
+  "prevIds": ["8053157b-ef92-4aaa-9efa-45e12a91125f"],
   "ddl": [
     {
       "name": "account_state",
@@ -61,11 +61,7 @@
       "entityType": "tables"
     },
     {
-      "name": "blob_ref",
-      "entityType": "tables"
-    },
-    {
-      "name": "blob",
+      "name": "blob_ref_v2",
       "entityType": "tables"
     },
     {
@@ -78,6 +74,14 @@
     },
     {
       "name": "instruction_state",
+      "entityType": "tables"
+    },
+    {
+      "name": "blob_ref",
+      "entityType": "tables"
+    },
+    {
+      "name": "blob",
       "entityType": "tables"
     },
     {
@@ -1266,7 +1270,7 @@
       "generated": null,
       "name": "session_id",
       "entityType": "columns",
-      "table": "blob_ref"
+      "table": "blob_ref_v2"
     },
     {
       "type": "text",
@@ -1276,7 +1280,7 @@
       "generated": null,
       "name": "message_id",
       "entityType": "columns",
-      "table": "blob_ref"
+      "table": "blob_ref_v2"
     },
     {
       "type": "text",
@@ -1284,9 +1288,9 @@
       "autoincrement": false,
       "default": null,
       "generated": null,
-      "name": "hash",
+      "name": "blob_id",
       "entityType": "columns",
-      "table": "blob_ref"
+      "table": "blob_ref_v2"
     },
     {
       "type": "integer",
@@ -1296,77 +1300,7 @@
       "generated": null,
       "name": "seq",
       "entityType": "columns",
-      "table": "blob_ref"
-    },
-    {
-      "type": "text",
-      "notNull": false,
-      "autoincrement": false,
-      "default": null,
-      "generated": null,
-      "name": "hash",
-      "entityType": "columns",
-      "table": "blob"
-    },
-    {
-      "type": "text",
-      "notNull": true,
-      "autoincrement": false,
-      "default": null,
-      "generated": null,
-      "name": "mime",
-      "entityType": "columns",
-      "table": "blob"
-    },
-    {
-      "type": "integer",
-      "notNull": true,
-      "autoincrement": false,
-      "default": null,
-      "generated": null,
-      "name": "bytes",
-      "entityType": "columns",
-      "table": "blob"
-    },
-    {
-      "type": "integer",
-      "notNull": false,
-      "autoincrement": false,
-      "default": null,
-      "generated": null,
-      "name": "width",
-      "entityType": "columns",
-      "table": "blob"
-    },
-    {
-      "type": "integer",
-      "notNull": false,
-      "autoincrement": false,
-      "default": null,
-      "generated": null,
-      "name": "height",
-      "entityType": "columns",
-      "table": "blob"
-    },
-    {
-      "type": "blob",
-      "notNull": true,
-      "autoincrement": false,
-      "default": null,
-      "generated": null,
-      "name": "data",
-      "entityType": "columns",
-      "table": "blob"
-    },
-    {
-      "type": "integer",
-      "notNull": true,
-      "autoincrement": false,
-      "default": null,
-      "generated": null,
-      "name": "time_created",
-      "entityType": "columns",
-      "table": "blob"
+      "table": "blob_ref_v2"
     },
     {
       "type": "text",
@@ -1497,6 +1431,116 @@
       "name": "current_values",
       "entityType": "columns",
       "table": "instruction_state"
+    },
+    {
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "name": "session_id",
+      "entityType": "columns",
+      "table": "blob_ref"
+    },
+    {
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "name": "message_id",
+      "entityType": "columns",
+      "table": "blob_ref"
+    },
+    {
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "name": "hash",
+      "entityType": "columns",
+      "table": "blob_ref"
+    },
+    {
+      "type": "integer",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "name": "seq",
+      "entityType": "columns",
+      "table": "blob_ref"
+    },
+    {
+      "type": "text",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "name": "hash",
+      "entityType": "columns",
+      "table": "blob"
+    },
+    {
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "name": "mime",
+      "entityType": "columns",
+      "table": "blob"
+    },
+    {
+      "type": "integer",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "name": "bytes",
+      "entityType": "columns",
+      "table": "blob"
+    },
+    {
+      "type": "integer",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "name": "width",
+      "entityType": "columns",
+      "table": "blob"
+    },
+    {
+      "type": "integer",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "name": "height",
+      "entityType": "columns",
+      "table": "blob"
+    },
+    {
+      "type": "blob",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "name": "data",
+      "entityType": "columns",
+      "table": "blob"
+    },
+    {
+      "type": "integer",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "name": "time_created",
+      "entityType": "columns",
+      "table": "blob"
     },
     {
       "type": "text",
@@ -2279,20 +2323,20 @@
       "onUpdate": "NO ACTION",
       "onDelete": "CASCADE",
       "nameExplicit": false,
-      "name": "fk_blob_ref_session_id_session_v2_id_fk",
+      "name": "fk_blob_ref_v2_session_id_session_v2_id_fk",
       "entityType": "fks",
-      "table": "blob_ref"
+      "table": "blob_ref_v2"
     },
     {
-      "columns": ["hash"],
-      "tableTo": "blob",
-      "columnsTo": ["hash"],
+      "columns": ["blob_id"],
+      "tableTo": "blob_v2",
+      "columnsTo": ["id"],
       "onUpdate": "NO ACTION",
       "onDelete": "CASCADE",
       "nameExplicit": false,
-      "name": "fk_blob_ref_hash_blob_hash_fk",
+      "name": "fk_blob_ref_v2_blob_id_blob_v2_id_fk",
       "entityType": "fks",
-      "table": "blob_ref"
+      "table": "blob_ref_v2"
     },
     {
       "columns": ["session_id"],
@@ -2315,6 +2359,28 @@
       "name": "fk_instruction_state_session_id_session_v2_id_fk",
       "entityType": "fks",
       "table": "instruction_state"
+    },
+    {
+      "columns": ["session_id"],
+      "tableTo": "session_v2",
+      "columnsTo": ["id"],
+      "onUpdate": "NO ACTION",
+      "onDelete": "CASCADE",
+      "nameExplicit": false,
+      "name": "fk_blob_ref_session_id_session_v2_id_fk",
+      "entityType": "fks",
+      "table": "blob_ref"
+    },
+    {
+      "columns": ["hash"],
+      "tableTo": "blob",
+      "columnsTo": ["hash"],
+      "onUpdate": "NO ACTION",
+      "onDelete": "CASCADE",
+      "nameExplicit": false,
+      "name": "fk_blob_ref_hash_blob_hash_fk",
+      "entityType": "fks",
+      "table": "blob_ref"
     },
     {
       "columns": ["session_id"],
@@ -2397,11 +2463,11 @@
       "table": "project_directory"
     },
     {
-      "columns": ["session_id", "message_id", "hash"],
+      "columns": ["session_id", "message_id", "blob_id"],
       "nameExplicit": false,
-      "name": "blob_ref_pk",
+      "name": "blob_ref_v2_pk",
       "entityType": "pks",
-      "table": "blob_ref"
+      "table": "blob_ref_v2"
     },
     {
       "columns": ["session_id", "key"],
@@ -2409,6 +2475,13 @@
       "name": "instruction_entry_pk",
       "entityType": "pks",
       "table": "instruction_entry"
+    },
+    {
+      "columns": ["session_id", "message_id", "hash"],
+      "nameExplicit": false,
+      "name": "blob_ref_pk",
+      "entityType": "pks",
+      "table": "blob_ref"
     },
     {
       "columns": ["message_id", "ordinal"],
@@ -2518,13 +2591,6 @@
     {
       "columns": ["hash"],
       "nameExplicit": false,
-      "name": "blob_pk",
-      "table": "blob",
-      "entityType": "pks"
-    },
-    {
-      "columns": ["hash"],
-      "nameExplicit": false,
       "name": "instruction_blob_pk",
       "table": "instruction_blob",
       "entityType": "pks"
@@ -2534,6 +2600,13 @@
       "nameExplicit": false,
       "name": "instruction_state_pk",
       "table": "instruction_state",
+      "entityType": "pks"
+    },
+    {
+      "columns": ["hash"],
+      "nameExplicit": false,
+      "name": "blob_pk",
+      "table": "blob",
       "entityType": "pks"
     },
     {
@@ -2617,6 +2690,24 @@
       "where": null,
       "origin": "manual",
       "name": "blob_v2_hash_idx",
+      "entityType": "indexes",
+      "table": "blob_v2"
+    },
+    {
+      "columns": [
+        {
+          "value": "session_id",
+          "isExpression": false
+        },
+        {
+          "value": "hash",
+          "isExpression": false
+        }
+      ],
+      "isUnique": false,
+      "where": null,
+      "origin": "manual",
+      "name": "blob_v2_session_hash_idx",
       "entityType": "indexes",
       "table": "blob_v2"
     },
@@ -2755,6 +2846,38 @@
       "name": "permission_project_action_resource_idx",
       "entityType": "indexes",
       "table": "permission"
+    },
+    {
+      "columns": [
+        {
+          "value": "blob_id",
+          "isExpression": false
+        }
+      ],
+      "isUnique": false,
+      "where": null,
+      "origin": "manual",
+      "name": "blob_ref_v2_blob_idx",
+      "entityType": "indexes",
+      "table": "blob_ref_v2"
+    },
+    {
+      "columns": [
+        {
+          "value": "session_id",
+          "isExpression": false
+        },
+        {
+          "value": "seq",
+          "isExpression": false
+        }
+      ],
+      "isUnique": false,
+      "where": null,
+      "origin": "manual",
+      "name": "blob_ref_v2_session_seq_idx",
+      "entityType": "indexes",
+      "table": "blob_ref_v2"
     },
     {
       "columns": [

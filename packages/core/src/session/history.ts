@@ -212,9 +212,16 @@ const messageEntries = Effect.fnUntraced(function* (
     .orderBy(asc(SessionMessageTable.seq))
     .all()
     .pipe(Effect.orDie)
+  const stored = yield* withParts(db, rows)
   const decoded = yield* Effect.forEach(
-    yield* SessionBlob.hydrate(db, yield* withParts(db, rows)),
-    (row) => decodeMessageRow(row).pipe(Effect.map((message) => ({ seq: row.seq, message }))),
+    yield* SessionBlob.hydrate(db, stored),
+    (row, index) =>
+      decodeMessageRow(row).pipe(
+        Effect.map((message) => {
+          SessionBlob.noteStored(stored[index]!.data, message)
+          return { seq: row.seq, message }
+        }),
+      ),
     { concurrency: 1 },
   )
   // A window that cannot replay leaves nothing to start from, so read from the compaction before it.

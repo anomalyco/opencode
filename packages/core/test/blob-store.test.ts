@@ -7,6 +7,9 @@ import { BlobStore } from "@opencode/core/blob-store"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { SessionSchema } from "@opencode/core/session/schema"
 import { Database } from "@opencode/core/database/database"
+import mediaUpgrade from "../src/database/migration/20261204144604_session_media_blobs"
+import { BlobV2Table } from "@opencode/core/blob-store/sql"
+import { sql } from "drizzle-orm"
 import catalog from "../src/database/migration/20261130201611_blob_catalog"
 import hashes from "../src/database/migration/20261202041631_blob_hash"
 import cleanup from "../src/database/migration/20261202051500_blob_hash_cleanup"
@@ -205,6 +208,90 @@ it.effect("the upgrade gives files the old store wrote a row each, then names th
       expect(left).toContain(sha256(png))
       expect(left).not.toContain(id)
       expect(left).not.toContain(copy)
+    }).pipe(Effect.provide(app(dir)))
+  }),
+)
+
+it.effect("removes a released file only once no row names its bytes", () =>
+  Effect.gen(function* () {
+    const dir = (yield* tmpdirScoped("opencode-blob-store-")).path
+    const files = () => Effect.promise(() => fs.readdir(path.join(dir, "data", BlobStore.DIRECTORY)))
+    yield* Effect.gen(function* () {
+      const blobs = yield* BlobStore.Service
+      yield* blobs.write(Stream.make(png))
+      const loose = BlobStore.Bytes.of(new Uint8Array([1, 2, 3]))
+      yield* blobs.stage(loose)
+      // Staged bytes no row names, and bytes a row still names, both released.
+      yield* blobs.release([loose.hash, BlobStore.Bytes.of(png).hash])
+    }).pipe(Effect.provide(app(dir)))
+    // The store reclaims what it was handed when it shuts down, if not before.
+    expect(yield* files()).toEqual([sha256(png)])
+  }),
+)
+
+it.effect("the upgrade moves session media out of the database into the blob store", () =>
+  Effect.gen(function* () {
+    const dir = (yield* tmpdirScoped("opencode-blob-store-")).path
+    const blobs = path.join(dir, "data", BlobStore.DIRECTORY)
+    const global = Global.layerWith({ data: path.join(dir, "data"), config: path.join(dir, "config") })
+    yield* Effect.gen(function* () {
+      const db = (yield* Database.Service).db
+      const sessions = ["ses_media_a", "ses_media_b"]
+      yield* db.transaction((tx) =>
+        Effect.gen(function* () {
+          // The tables as they were before this upgrade, with two sessions sharing one image and a blob nothing uses.
+          yield* tx.run("DROP TABLE blob_ref_v2")
+          yield* tx.run("DROP INDEX blob_v2_session_hash_idx")
+          yield* tx.run(
+            sql`INSERT INTO project (id, worktree, sandboxes, time_created, time_updated) VALUES ('global', '/', '[]', 0, 0) ON CONFLICT DO NOTHING`,
+          )
+          for (const session of sessions)
+            yield* tx.run(
+              sql`INSERT INTO session_v2 (id, project_id, slug, directory, title, version, time_created, time_updated) VALUES (${session}, 'global', ${session}, '/', 't', '1', 0, 0)`,
+            )
+          yield* tx.run(
+            sql`INSERT INTO blob (hash, mime, bytes, width, height, data, time_created) VALUES (${sha256(png)}, 'image/png', ${png.length}, 3, 2, ${Buffer.from(png)}, 5)`,
+          )
+          yield* tx.run(
+            sql`INSERT INTO blob (hash, mime, bytes, data, time_created) VALUES (${sha256(Buffer.from("x"))}, 'text/plain', 1, ${Buffer.from("x")}, 5)`,
+          )
+          yield* tx.run(sql`INSERT INTO blob_ref VALUES ('ses_media_a', 'msg_1', ${sha256(png)}, 1)`)
+          yield* tx.run(sql`INSERT INTO blob_ref VALUES ('ses_media_a', 'msg_2', ${sha256(png)}, 2)`)
+          yield* tx.run(sql`INSERT INTO blob_ref VALUES ('ses_media_b', 'msg_3', ${sha256(png)}, 1)`)
+          // Bytes that don't match their hash can't be written, so they stay where they were.
+          yield* tx.run(
+            sql`INSERT INTO blob (hash, mime, bytes, data, time_created) VALUES (${"f".repeat(64)}, 'image/png', 3, ${Buffer.from("bad")}, 5)`,
+          )
+          yield* tx.run(sql`INSERT INTO blob_ref VALUES ('ses_media_b', 'msg_4', ${"f".repeat(64)}, 2)`)
+        }),
+      )
+      yield* db.transaction((tx) => mediaUpgrade.up(tx).pipe(Effect.provide(global)))
+
+      const rows = yield* db
+        .select({ session: BlobV2Table.session_id, hash: BlobV2Table.hash, width: BlobV2Table.width })
+        .from(BlobV2Table)
+        .all()
+        .pipe(Effect.orDie)
+      expect(rows.toSorted((a, b) => String(a.session).localeCompare(String(b.session)))).toEqual([
+        { session: SessionSchema.ID.make("ses_media_a"), hash: BlobStore.Bytes.of(png).hash, width: 3 },
+        { session: SessionSchema.ID.make("ses_media_b"), hash: BlobStore.Bytes.of(png).hash, width: 3 },
+      ])
+      const refs = yield* db.all<{ message_id: string; session_id: string; blob_session: string }>(
+        sql`SELECT r.message_id, r.session_id, b.session_id AS blob_session FROM blob_ref_v2 r JOIN blob_v2 b ON b.id = r.blob_id ORDER BY r.message_id`,
+      )
+      expect(refs.map((ref) => [ref.message_id, ref.session_id === ref.blob_session])).toEqual([
+        ["msg_1", true],
+        ["msg_2", true],
+        ["msg_3", true],
+      ])
+      // The old tables stay for older builds, keeping only the image that couldn't move.
+      expect(yield* db.all(sql`SELECT hash FROM blob UNION ALL SELECT hash FROM blob_ref`)).toEqual([
+        { hash: "f".repeat(64) },
+        { hash: "f".repeat(64) },
+      ])
+      expect((yield* Effect.promise(() => fs.readFile(path.join(blobs, sha256(png))))).equals(Buffer.from(png))).toBe(
+        true,
+      )
     }).pipe(Effect.provide(app(dir)))
   }),
 )

@@ -287,7 +287,7 @@ const projectFork = Effect.fn("SessionProjector.projectFork")(function* (
       const partValues: Array<typeof SessionPartTable.$inferInsert> = yield* Effect.forEach(storedParts, (part) =>
         Effect.gen(function* () {
           const data = media ? SessionBlob.split(part.data) : undefined
-          if (data?.moved) yield* SessionBlob.save(db, data.blobs)
+          if (data?.moved) yield* SessionBlob.save(data.blobs)
           return {
             message_id: idMap.get(part.message_id)!,
             session_id: event.data.sessionID,

@@ -9,6 +9,7 @@ import { CodeModeAgents } from "../codemode/agents.js"
 import { CodeModeApi } from "../codemode/api.js"
 import { CodeModeInstructions } from "../codemode/instructions.js"
 import { CodeModeTool } from "../codemode/tool.js"
+import { BlobStore } from "../blob-store.js"
 import { Database } from "../database/database.js"
 import { Environment } from "../environment/index.js"
 import { FileAccess } from "../file-access.js"
@@ -41,6 +42,8 @@ import { SessionRunnerModel } from "./runner/model.js"
 import { SessionSchema } from "./schema.js"
 import { SessionStore } from "./store.js"
 import { ThinkingSignature } from "./thinking-signature.js"
+import { SessionBlob } from "./blob.js"
+import type { AttachmentPaths } from "./runner/to-llm-message.js"
 
 export interface Selection {
   readonly session: SessionSchema.Info
@@ -56,6 +59,8 @@ export interface Loaded {
   readonly initial: ReadonlyArray<Instructions.Rendered>
   readonly messages: ReadonlyArray<SessionMessage.Info>
   readonly tools: Tool.Snapshot
+  /** Where pasted attachments are stored, for the request to name; see {@link Interface.attachmentPaths}. */
+  readonly attachmentPaths?: AttachmentPaths
 }
 
 /**
@@ -69,6 +74,11 @@ export interface Interface {
   readonly select: (sessionID: SessionSchema.ID) => Effect.Effect<Selection, AgentNotFoundError>
   /** Resolves the model and active history for that selection. */
   readonly load: (selection: Selection) => Effect.Effect<Loaded, SessionRunnerModel.Error>
+  /**
+   * Where the stored file of each pasted attachment in `messages` is, while `media_blob` is on. Every request built
+   * from the same history names the same files, so the runner, compaction and generate share a cacheable prefix.
+   */
+  readonly attachmentPaths: (messages: ReadonlyArray<SessionMessage.Info>) => Effect.Effect<AttachmentPaths | undefined>
   readonly resolveModel: (
     session: SessionSchema.Info,
     request: { readonly kind: SessionRequestKind; readonly agent: Agent.ID },
@@ -98,6 +108,7 @@ const layer = Layer.effect(
     const discovery = yield* InstructionDiscovery.Service
     const entries = yield* InstructionEntry.Service
     const flags = yield* Flag.Service
+    const blobs = yield* BlobStore.Service
     const environment = yield* Environment.Service
     const location = yield* Location.Service
     const sessionCwd = yield* SessionCwd.make
@@ -239,6 +250,13 @@ const layer = Layer.effect(
       }
     })
 
+    const attachmentPaths = Effect.fn("SessionContext.attachmentPaths")(function* (
+      messages: ReadonlyArray<SessionMessage.Info>,
+    ) {
+      if (!blobs.supported || !(yield* flags.enabled("media_blob"))) return undefined
+      return SessionBlob.attachmentPaths(blobs, messages)
+    })
+
     const load = Effect.fn("SessionContext.load")(function* (selection: Selection) {
       const model = yield* resolveModel(selection.session, { kind: "primary", agent: selection.agent.id })
       const history = yield* SessionHistory.entriesForRunner(
@@ -247,17 +265,19 @@ const layer = Layer.effect(
         selection.instructions,
         model.ref,
       )
+      const messages = history.entries.map((entry) => entry.message)
       return {
         session: selection.session,
         agent: selection.agent,
         model,
         initial: history.initial,
-        messages: history.entries.map((entry) => entry.message),
+        messages,
         tools: selection.tools,
+        attachmentPaths: yield* attachmentPaths(messages),
       }
     })
 
-    return Service.of({ select, load, resolveModel, selectTitle, request })
+    return Service.of({ select, load, attachmentPaths, resolveModel, selectTitle, request })
   }),
 )
 
@@ -281,6 +301,7 @@ export const node = makeLocationNode({
   layer,
   deps: [
     Agent.node,
+    BlobStore.node,
     CodeModeAgents.node,
     CodeModeApi.node,
     Model.node,

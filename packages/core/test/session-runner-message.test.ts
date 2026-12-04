@@ -381,6 +381,51 @@ Earlier work
     ])
   })
 
+  test("names a pasted attachment's stored file, and offers types the model can't view as files", () => {
+    const image = FileAttachment.make({
+      data: Base64.make("aGVsbG8="),
+      mime: "image/png",
+      source: { type: "inline" },
+      name: "cat.png",
+    })
+    const sheet = FileAttachment.make({
+      data: Base64.make("aGVsbG8="),
+      mime: "application/vnd.ms-excel",
+      source: { type: "inline" },
+      name: "data.xls",
+    })
+    const message = SessionMessage.User.make({
+      id: id("pasted"),
+      type: "user",
+      text: "Look",
+      files: [image, sheet],
+      time: { created },
+    })
+    // Keyed by the attachments the message holds, as the runner passes them.
+    const [held, heldSheet] = message.files as FileAttachment[]
+    const paths = new Map([
+      [held!, "/data/blobs/abc"],
+      [heldSheet!, "/data/blobs/def"],
+    ])
+
+    expect(toLLMMessages([message], model, undefined, paths)).toEqual([
+      Message.make({
+        id: id("pasted"),
+        role: "user",
+        content: [
+          TextPart.make("Look"),
+          TextPart.make(
+            'The attached file "cat.png" is also saved, read-only, at "/data/blobs/abc" (image/png). To edit or move it, copy it to a path ending in .png and make the copy writable.',
+          ),
+          { type: "media", media: Media.base64(Base64.make("aGVsbG8="), "image/png"), filename: "cat.png" },
+          TextPart.make(
+            'File "data.xls" is saved, read-only, at "/data/blobs/def" (application/vnd.ms-excel). Read it with your file tools when you need its contents. To edit or move it, copy it to a path ending in .xls and make the copy writable.',
+          ),
+        ],
+      }),
+    ])
+  })
+
   test("does not inject skill content for reference-only attachments", () => {
     const messages = toLLMMessages(
       [

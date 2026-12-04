@@ -8,9 +8,10 @@ import { Flag } from "@opencode/core/flag"
 import { Image } from "@opencode/core/image"
 import { LocationServiceMap } from "@opencode/core/location-service-map"
 import { Session } from "@opencode/core/session"
-import { SessionBlob } from "@opencode/core/session/blob"
+import { BlobStore } from "@opencode/core/blob-store"
 import { SessionRunnerModel } from "@opencode/core/session/runner/model"
-import { BlobTable, SessionMessageTable } from "@opencode/core/session/sql"
+import { BlobV2Table } from "@opencode/core/blob-store/sql"
+import { SessionMessageTable } from "@opencode/core/session/sql"
 import { SessionStored } from "@opencode/core/session/stored"
 import { Location } from "@opencode/schema/location"
 import { AbsolutePath } from "@opencode/schema/schema"
@@ -27,7 +28,7 @@ import { imagePassthrough } from "../../core/test/lib/image"
 import { createEmbeddedRoutes } from "../src/routes"
 
 const pngBase64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
-const pngHash = SessionBlob.hashBytes(Buffer.from(pngBase64, "base64"))
+const pngHash = BlobStore.Bytes.of(Buffer.from(pngBase64, "base64")).hash
 
 const runChannel = (channel: "dev" | "latest") =>
   Effect.gen(function* () {
@@ -97,7 +98,7 @@ const runChannel = (channel: "dev" | "latest") =>
     })
     yield* sessions.wait(session.id)
 
-    const blobs = yield* db.select({ hash: BlobTable.hash }).from(BlobTable).all().pipe(Effect.orDie)
+    const blobs = yield* db.select({ hash: BlobV2Table.hash }).from(BlobV2Table).all().pipe(Effect.orDie)
     const rows = yield* db.select().from(SessionMessageTable).all().pipe(Effect.orDie)
     const userRow = rows.find((row) => row.id === admitted.id)
 

@@ -137,7 +137,7 @@ const materializeAttachment = Effect.fn("SessionPrompt.materializeAttachment")(f
         )
       : resolved.bytes
   const normalized = yield* normalizeImageAttachment(input, Buffer.from(content).toString("base64"), mime)
-  return FileAttachment.create({
+  const attachment = FileAttachment.create({
     data: normalized.data,
     mime: normalized.mime,
     source: resolved.source,
@@ -145,6 +145,8 @@ const materializeAttachment = Effect.fn("SessionPrompt.materializeAttachment")(f
     description: input.description,
     mention: input.mention,
   })
+  yield* SessionBlob.stage(attachment)
+  return attachment
 })
 
 const normalizeImageAttachment = Effect.fn("SessionPrompt.normalizeImageAttachment")(function* (
