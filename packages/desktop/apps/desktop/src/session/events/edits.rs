@@ -119,9 +119,13 @@ struct MapEditSpan {
 pub(crate) struct TranscriptEdits {
     cell: u32,
     accounted_to: u64,
+    /// Stable epoch for loaded sessions untouched since the last unaccounted map reset (never
+    /// rotated on single-tab removal so sibling tabs keep 100% warm caches).
     base_epoch: u64,
-    /// Memoizes `(cell, map_ver, epoch)` across read-only calls after an unaccounted map mutation.
-    unaccounted: Cell<(u32, u64, u64)>,
+    /// Monotonic epoch returned for absent/removed session IDs without retaining tombstones.
+    absent_epoch: u64,
+    /// Memoizes `(cell, map_ver, base_ep, absent_ep)` across read-only calls after an unaccounted write.
+    unaccounted: Cell<(u32, u64, u64, u64)>,
     map_covered_from: u64,
     last_write_ver: u64,
     sessions: HashMap<String, SessionEditLog>,
@@ -131,8 +135,14 @@ pub(crate) struct TranscriptEdits {
 impl TranscriptEdits {
     fn sync_before_write(&mut self, cell: u32, before: u64) {
         if self.base_epoch == 0 || self.cell != cell || self.accounted_to != before {
-            let (uc, uv, uep) = self.unaccounted.get();
-            self.base_epoch = if uc == cell && uv == before && uep != 0 { uep } else { next_epoch() };
+            let (uc, uv, ubase, uabs) = self.unaccounted.get();
+            if uc == cell && uv == before && ubase != 0 && uabs != 0 {
+                self.base_epoch = ubase;
+                self.absent_epoch = uabs;
+            } else {
+                self.base_epoch = next_epoch();
+                self.absent_epoch = next_epoch();
+            }
             self.cell = cell;
             self.map_covered_from = before;
             self.sessions.clear();
@@ -196,10 +206,12 @@ impl TranscriptEdits {
         self.sync_before_write(cell, before);
         let removed = rows.remove(id).is_some();
         self.sessions.remove(id);
-        // Advance `base_epoch` on removal without keeping tombstones so a removed session can
-        // never observe its pre-removal version again, and notify `Sessions.Changed` watchers.
-        self.base_epoch = next_epoch();
         if removed {
+            // Keep `base_epoch` untouched so every other open/loaded session retains warm caches;
+            // rotate only `absent_epoch` for removed sessions (and if `id` ever reopens,
+            // `get_or_insert_mut` assigns a brand-new `next_epoch()`), while recording `id` in
+            // `map_ring` for `Sessions.Changed` watchers.
+            self.absent_epoch = next_epoch();
             self.record_map_edit(id);
         }
     }
@@ -218,6 +230,7 @@ impl TranscriptEdits {
         };
         if !ok {
             self.base_epoch = next_epoch();
+            self.absent_epoch = next_epoch();
             self.map_covered_from = self.accounted_to;
             self.sessions.clear();
             self.map_ring.clear();
@@ -226,35 +239,45 @@ impl TranscriptEdits {
         self.record_map_edit(id);
     }
 
-    fn unaccounted_version(&self, cell: u32, now: u64) -> u64 {
-        let (uc, uv, uep) = self.unaccounted.get();
-        let ep = if uc == cell && uv == now && uep != 0 {
-            uep
+    fn unaccounted_version(&self, cell: u32, now: u64, present: bool) -> u64 {
+        let (uc, uv, ubase, uabs) = self.unaccounted.get();
+        let (base_ep, abs_ep) = if uc == cell && uv == now && ubase != 0 && uabs != 0 {
+            (ubase, uabs)
         } else {
-            let fresh = next_epoch();
-            self.unaccounted.set((cell, now, fresh));
+            let fresh = (next_epoch(), next_epoch());
+            self.unaccounted.set((cell, now, fresh.0, fresh.1));
             fresh
         };
-        pack_version(ep, 0)
+        pack_version(if present { base_ep } else { abs_ep }, 0)
     }
 
-    pub(crate) fn own_version(&self, cell: u32, now: u64, session: &str) -> u64 {
+    pub(crate) fn own_version(&self, cell: u32, now: u64, session: &str, present: bool) -> u64 {
         if self.base_epoch != 0 && cell == self.cell && now == self.accounted_to {
+            if !present {
+                return pack_version(self.absent_epoch, 0);
+            }
             match self.sessions.get(session) {
                 Some(log) => pack_version(log.epoch, log.edits),
                 None => pack_version(self.base_epoch, 0),
             }
         } else {
-            self.unaccounted_version(cell, now)
+            self.unaccounted_version(cell, now, present)
         }
     }
 
-    pub(crate) fn changed_from(&self, cell: u32, now: u64, session: &str, since: u64) -> Option<usize> {
-        let current = self.own_version(cell, now, session);
+    pub(crate) fn changed_from(
+        &self,
+        cell: u32,
+        now: u64,
+        session: &str,
+        present: bool,
+        since: u64,
+    ) -> Option<usize> {
+        let current = self.own_version(cell, now, session, present);
         if since == current {
             return Some(usize::MAX);
         }
-        if self.base_epoch == 0 || cell != self.cell || now != self.accounted_to {
+        if !present || self.base_epoch == 0 || cell != self.cell || now != self.accounted_to {
             return None;
         }
         let log = self.sessions.get(session)?;
@@ -293,18 +316,20 @@ fn first_line_trimmed(text: &str) -> Option<&str> {
 }
 
 impl App {
-    /// Monotonic version of `session`'s own transcript: unaffected by sibling subagent or
-    /// unrelated root session stream deltas, and globally unique across servers and tab reopens.
+    /// Monotonic version of `session`'s own transcript: unaffected by sibling subagent, tab close,
+    /// or unrelated root session stream deltas, and globally unique across servers and tab reopens.
     pub(crate) fn own_transcript_version(&self, session: &str) -> u64 {
         let (cell, now) = (rune::Tracked::id(&self.transcripts), rune::Tracked::version(&self.transcripts));
-        self.transcript_edits.own_version(cell, now, session)
+        let present = rune::Tracked::untracked(&self.transcripts).contains_key(session);
+        self.transcript_edits.own_version(cell, now, session, present)
     }
 
     /// Session `session`'s first message that may have changed since [`Self::own_transcript_version`]
     /// returned `since`. Survives interleaved multi-subagent and background streams.
     pub(crate) fn transcript_changed_from(&self, session: &str, since: u64) -> Option<usize> {
         let (cell, now) = (rune::Tracked::id(&self.transcripts), rune::Tracked::version(&self.transcripts));
-        self.transcript_edits.changed_from(cell, now, session, since)
+        let present = rune::Tracked::untracked(&self.transcripts).contains_key(session);
+        self.transcript_edits.changed_from(cell, now, session, present, since)
     }
 
     /// Stamp for `"timeline-fade"` covering `shown`'s own transcript plus the exact summary bits
@@ -320,9 +345,11 @@ impl App {
             if cid == shown {
                 continue;
             }
-            if let Some(info) = self.session(cid)
-                && info.parent.as_deref() != Some(shown)
-            {
+            // Only include confirmed descendants of `shown`; skip evicted/archived or unrelated
+            // transcripts when `self.session(cid)` is `None` or belongs to another parent.
+            if !self.session(cid).is_some_and(|info| {
+                info.parent.as_deref() == Some(shown) || self.descends(cid, shown)
+            }) {
                 continue;
             }
             let is_running = running.contains(cid);

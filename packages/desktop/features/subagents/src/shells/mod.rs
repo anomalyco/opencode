@@ -10,7 +10,7 @@ pub mod tail;
 pub mod view;
 
 use std::cell::RefCell;
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::time::Duration;
 
 use opencode_kit::client::{JobEndpoint, Server};
@@ -125,6 +125,25 @@ pub struct Shells {
     work: Work,
     timers: Vec<(i64, Due)>,
     capsule_track: RefCell<CapsuleTrack>,
+    followable: RefCell<FollowableCache>,
+}
+
+const FOLLOWABLE_KEPT: usize = 8;
+
+type FollowableKey = ((u32, u32, u32), String, String);
+
+struct FollowableEntry {
+    version: u64,
+    first_id: Option<String>,
+    len: usize,
+    calls: Vec<(usize, usize)>,
+    last_used: u64,
+}
+
+#[derive(Default)]
+struct FollowableCache {
+    tick: u64,
+    entries: HashMap<FollowableKey, FollowableEntry>,
 }
 
 impl Shells {
@@ -527,19 +546,63 @@ fn followed(host: &dyn SubagentsHost) -> Vec<(String, String, bool)> {
             .collect()
     };
     // Which calls could follow a shell is the transcript's to say: found once per version of it,
-    // not on every poll of a long session. A streamed reply's writes change only the messages
-    // from the one they name on (`transcript_changed_from`): the calls above it stand.
+    // keyed per window (`Shells::followable`) and `(host_cache_id, server_scope, session_id)` so
+    // multiple windows and tabs never ping-pong full-transcript scans.
     let calls = match host.transcript_version(id) {
-        Some(version) => FOLLOWABLE.with_borrow_mut(|kept| {
-            let since = kept.0.as_ref().filter(|(sid, _)| sid == id).map(|(_, v)| *v);
-            if since != Some(version) {
-                let from = since.and_then(|v| host.transcript_changed_from(id, v)).unwrap_or(0);
-                kept.1.retain(|(mi, _)| *mi < from);
-                kept.1.extend(scan(from));
-                kept.0 = Some((id.to_owned(), version));
+        Some(version) => {
+            let key = (host.host_cache_id(), host.server_scope().to_owned(), id.to_owned());
+            let first_id = t.messages.first().map(Message::id);
+            let mut cache = host.shells().followable.borrow_mut();
+            cache.tick = cache.tick.wrapping_add(1);
+            let tick = cache.tick;
+            if let Some(entry) = cache.entries.get_mut(&key) {
+                entry.last_used = tick;
+                if entry.version == version && entry.len == t.messages.len() && entry.first_id.as_deref() == first_id {
+                    entry.calls.clone()
+                } else {
+                    match host.transcript_changed_from(id, entry.version) {
+                        Some(usize::MAX) if entry.len == t.messages.len() && entry.first_id.as_deref() == first_id => {
+                            entry.version = version;
+                            entry.calls.clone()
+                        }
+                        Some(from) if from <= t.messages.len() && (from == 0 || entry.first_id.as_deref() == first_id) => {
+                            entry.calls.retain(|(mi, _)| *mi < from);
+                            entry.calls.extend(scan(from));
+                            entry.version = version;
+                            entry.len = t.messages.len();
+                            entry.first_id = first_id.map(str::to_owned);
+                            entry.calls.clone()
+                        }
+                        _ => {
+                            let calls = scan(0);
+                            entry.version = version;
+                            entry.len = t.messages.len();
+                            entry.first_id = first_id.map(str::to_owned);
+                            entry.calls = calls.clone();
+                            calls
+                        }
+                    }
+                }
+            } else {
+                if cache.entries.len() >= FOLLOWABLE_KEPT
+                    && let Some(oldest) = cache.entries.iter().min_by_key(|(_, v)| v.last_used).map(|(k, _)| k.clone())
+                {
+                    cache.entries.remove(&oldest);
+                }
+                let calls = scan(0);
+                cache.entries.insert(
+                    key,
+                    FollowableEntry {
+                        version,
+                        first_id: first_id.map(str::to_owned),
+                        len: t.messages.len(),
+                        calls: calls.clone(),
+                        last_used: tick,
+                    },
+                );
+                calls
             }
-            kept.1.clone()
-        }),
+        }
         None => scan(0),
     };
     calls
@@ -553,14 +616,6 @@ fn followed(host: &dyn SubagentsHost) -> Vec<(String, String, bool)> {
             _ => None,
         })
         .collect()
-}
-
-type FollowableCache = (Option<(String, u64)>, Vec<(usize, usize)>);
-
-thread_local! {
-    /// The open session's shell calls that can follow their shell, by message and part, and the
-    /// session and transcripts version they were found at.
-    static FOLLOWABLE: RefCell<FollowableCache> = const { RefCell::new((None, Vec::new())) };
 }
 
 /// Runs the reads and waits of the timeline consoles' followers.

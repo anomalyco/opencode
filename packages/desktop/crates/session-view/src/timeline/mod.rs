@@ -111,7 +111,7 @@ pub enum RowContent {
 /// `group` without re-folding the turn.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TurnRowKind {
-    Group,
+    Group { after_changes: bool },
     Events,
     Subagent,
     Question,
@@ -400,6 +400,7 @@ pub fn part_gap(prev: Option<bool>, tool: bool) -> f32 {
 
 /// A turn's rows, `steps` being its messages `start..end` one for one. `live`: these steps end
 /// the transcript and the last one is still running.
+#[allow(clippy::too_many_arguments)]
 pub fn turn_rows(out: &mut Vec<RowSpec>, steps: &[Entry], start: usize, end: usize, live: bool, detail: &crate::detail::Detail, script_diffs: bool, flatten_cm: bool) {
     let blocks = turns::fold_with_flags(steps, live, detail, script_diffs, flatten_cm);
     let script_links = turns::script_placement_locs(&blocks);
@@ -421,7 +422,7 @@ pub fn turn_rows(out: &mut Vec<RowSpec>, steps: &[Entry], start: usize, end: usi
         let (after_changes, script_loc) = script_links.get(i).copied().unwrap_or((false, None));
         let (kind, loc, group) = if direct {
             match &b {
-                Block::Group { at, .. } => (TurnRowKind::Group, None, Some(std::rc::Rc::new(at.clone()))),
+                Block::Group { at, .. } => (TurnRowKind::Group { after_changes }, None, Some(std::rc::Rc::new(at.clone()))),
                 Block::Events { at, .. } => (TurnRowKind::Events, None, Some(std::rc::Rc::new(at.clone()))),
                 Block::Subagent { at, .. } => (TurnRowKind::Subagent, Some(*at), None),
                 Block::Question { at, .. } => (TurnRowKind::Question, Some(*at), None),

@@ -290,6 +290,12 @@ fn write_host(host: &mut dyn ProjectsHost, f: impl FnOnce(&mut Store)) {
     save_host(host, parts);
 }
 
+/// Monotonic version of Home's shared store (server hide/collapse/selection) for view caches.
+pub fn store_version() -> u64 {
+    ensure_hydrated_ops();
+    STORE.with_borrow(|s| (u64::from(s.hydrated) << 63) | (s.version & ((1 << 63) - 1)))
+}
+
 /// The servers hidden from Home ("Hide from project list").
 pub fn hidden() -> BTreeSet<ServerKey> {
     ensure_hydrated_ops();

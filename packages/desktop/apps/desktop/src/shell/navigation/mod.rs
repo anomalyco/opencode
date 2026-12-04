@@ -21,7 +21,42 @@ use crate::App;
 
 pub(crate) static NEW_NAV: Slot<NavState> = Slot::new();
 
-type NavCacheStamp = ([u64; 22], [u32; 4], i64, bool, &'static str);
+type CellVer = (u32, u64);
+
+#[derive(PartialEq, Eq)]
+struct NavCacheStamp {
+    source: CellVer,
+    sessions: CellVer,
+    projects: CellVer,
+    running: CellVer,
+    requests: CellVer,
+    pending: CellVer,
+    inboxes: CellVer,
+    sidebar_inbox: CellVer,
+    recent_page: CellVer,
+    tabs: CellVer,
+    route: CellVer,
+    settings: CellVer,
+    checkout: CellVer,
+    plugins: CellVer,
+    new_nav: CellVer,
+    pins: CellVer,
+    restore: CellVer,
+    permission_sent: CellVer,
+    menus: CellVer,
+    new_worktree: CellVer,
+    draft_composer: Option<[CellVer; 3]>,
+    servers_ver: u64,
+    sidecar_stamp: u64,
+    plugin_servers_ver: u64,
+    home_store_ver: u64,
+    prefs_gen: u64,
+    unread_gen: u64,
+    now_min: i64,
+    settings_open: bool,
+    locale: &'static str,
+}
+
 type NavCached = (NavCacheStamp, std::rc::Rc<view_model::ViewInput>, std::rc::Rc<view_model::ListView>);
 
 #[derive(Default)]
@@ -66,73 +101,71 @@ impl Feature<App> for NewNavigationFeature {
     }
 }
 
+fn tracked<T>(t: &rune::Tracked<T>) -> (u32, u64) {
+    let _ = &**t;
+    (rune::Tracked::id(t), rune::Tracked::version(t))
+}
+
+fn slot<T: 'static>(s: &App, k: &'static Slot<T>) -> (u32, u64) {
+    let _ = s.kernel.slots.get(k);
+    (s.kernel.slots.cell_id(k), s.kernel.slots.version(k))
+}
+
 /// Shared per-window cached `(ViewInput, ListView)` for `list::view` and `list::visible_uids`,
-/// touching every `Tracked` and `Slot` dependency (including `NEW_WORKTREE`) up front so Rune's
-/// region invalidation set stays identical on cache hits and multi-window instances never alias.
+/// touching every `Tracked` and `Slot` dependency (`collect_input` + `project`) up front through
+/// [`tracked`] and [`slot`] so Rune's region invalidation set and the cache stamp can never drift.
 pub fn cached_view(s: &App) -> (std::rc::Rc<view_model::ViewInput>, std::rc::Rc<view_model::ListView>) {
-    let _ = (&*s.sessions, &*s.projects, &*s.running, &*s.requests, &*s.pending, &*s.inboxes);
-    let _ = (&*s.sidebar_inbox, &*s.recent_page, &*s.tabs, &*s.route, &*s.settings, &*s.checkout, &*s.plugins);
     let nav_state = state(s);
-    let restore = s.kernel.slots.get(&crate::restore::RESTORE);
-    let _ = (
-        crate::tabs::pins::state(s),
-        s.kernel.slots.get(&crate::permission::PERMISSION_SENT),
-        s.kernel.slots.get(&crate::session_menu::MENUS),
-        s.kernel.slots.get(&crate::new_worktree::NEW_WORKTREE),
-    );
+    let restore_ref = s.kernel.slots.get(&crate::restore::RESTORE);
     let now_min = s.now_minute_ms();
     let settings_open = s.settings_open();
     let shown_draft = matches!(&*s.route, crate::Route::Draft(_))
-        || restore.shown.as_deref().is_some_and(|sh| s.tabs.iter().any(|t| t.is_draft() && t.id == sh));
-    let composer_ver = if shown_draft {
-        let _ = &*s.composer;
-        rune::Tracked::version(&s.composer)
-    } else {
-        0
-    };
-    let stamp: NavCacheStamp = (
-        [
-            rune::Tracked::version(&s.sessions),
-            rune::Tracked::version(&s.projects),
-            rune::Tracked::version(&s.running),
-            rune::Tracked::version(&s.requests),
-            rune::Tracked::version(&s.pending),
-            rune::Tracked::version(&s.inboxes),
-            rune::Tracked::version(&s.sidebar_inbox),
-            rune::Tracked::version(&s.recent_page),
-            rune::Tracked::version(&s.tabs),
-            rune::Tracked::version(&s.route),
-            rune::Tracked::version(&s.settings),
-            rune::Tracked::version(&s.checkout),
-            rune::Tracked::version(&s.plugins),
-            s.kernel.slots.version(&NEW_NAV),
-            s.kernel.slots.version(&crate::tabs::pins::PINS),
-            s.kernel.slots.version(&crate::restore::RESTORE),
-            composer_ver,
-            s.kernel.slots.version(&crate::permission::PERMISSION_SENT),
-            s.kernel.slots.version(&crate::session_menu::MENUS),
-            s.kernel.slots.version(&crate::new_worktree::NEW_WORKTREE),
-            crate::servers::version(),
-            crate::session_menu::preferences::current_generation(),
-        ],
-        [
-            rune::Tracked::id(&s.sessions),
-            rune::Tracked::id(&s.tabs),
-            rune::Tracked::id(&s.route),
-            s.kernel.slots.cell_id(&crate::new_worktree::NEW_WORKTREE),
-        ],
+        || restore_ref.shown.as_deref().is_some_and(|sh| s.tabs.iter().any(|t| t.is_draft() && t.id == sh));
+    let draft_composer = shown_draft.then(|| [
+        tracked(&s.composer),
+        tracked(&s.composer_ext.attach),
+        slot(s, &crate::quote::QUOTE),
+    ]);
+    let stamp = NavCacheStamp {
+        source: tracked(&s.source),
+        sessions: tracked(&s.sessions),
+        projects: tracked(&s.projects),
+        running: tracked(&s.running),
+        requests: tracked(&s.requests),
+        pending: tracked(&s.pending),
+        inboxes: tracked(&s.inboxes),
+        sidebar_inbox: tracked(&s.sidebar_inbox),
+        recent_page: tracked(&s.recent_page),
+        tabs: tracked(&s.tabs),
+        route: tracked(&s.route),
+        settings: tracked(&s.settings),
+        checkout: tracked(&s.checkout),
+        plugins: tracked(&s.plugins),
+        new_nav: slot(s, &NEW_NAV),
+        pins: slot(s, &crate::tabs::pins::PINS),
+        restore: slot(s, &crate::restore::RESTORE),
+        permission_sent: slot(s, &crate::permission::PERMISSION_SENT),
+        menus: slot(s, &crate::session_menu::MENUS),
+        new_worktree: slot(s, &crate::new_worktree::NEW_WORKTREE),
+        draft_composer,
+        servers_ver: crate::servers::version(),
+        sidecar_stamp: crate::servers::runtime::sidecar_stamp(),
+        plugin_servers_ver: crate::plugin_host::server_sources::version(),
+        home_store_ver: crate::projects::home::store_version(),
+        prefs_gen: crate::session_menu::preferences::current_generation(),
+        unread_gen: crate::session_menu::unread::current_generation(),
         now_min,
         settings_open,
-        opencode_i18n::locale().id(),
-    );
-    let mut slot = nav_state.view_cache.borrow_mut();
-    if let Some((prev, input, list)) = slot.as_ref()
+        locale: opencode_i18n::locale().id(),
+    };
+    let mut cache = nav_state.view_cache.borrow_mut();
+    if let Some((prev, input, list)) = cache.as_ref()
         && *prev == stamp
     {
         return (std::rc::Rc::clone(input), std::rc::Rc::clone(list));
     }
     let input = std::rc::Rc::new(view_model::collect_input(s));
     let list = std::rc::Rc::new(view_model::project(&input, &s.settings.new_navigation));
-    *slot = Some((stamp, std::rc::Rc::clone(&input), std::rc::Rc::clone(&list)));
+    *cache = Some((stamp, std::rc::Rc::clone(&input), std::rc::Rc::clone(&list)));
     (input, list)
 }

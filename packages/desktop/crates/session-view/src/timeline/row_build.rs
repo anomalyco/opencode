@@ -12,12 +12,13 @@ use opencode_kit::model::{self, Message, Part, Transcript};
 use rune::{El, col, text};
 
 use super::group_hash::{
-    self, calls_aux_stamp, calls_busy, has_async_markdown, steps_from_locs, thought_has_async_content,
+    self, RowMemoContext, calls_busy, extra_after_for, has_async_markdown, steps_from_locs,
+    steps_have_async_markdown, steps_may_have_math,
 };
 use super::{
-    EAGER_ROWS, Place, RowContent, RowSpec, TurnRowKind, attachments, entries, footer_text,
-    parts, prompt_dir, prompt_meta, reply_hover, rhythm, settled_tail, turn_of,
-    ROW_BUILDS, turn_tail, user_bubble,
+    EAGER_ROWS, Place, ROW_BUILDS, RowContent, RowSpec, TurnRowKind, attachments, entries,
+    footer_text, parts, prompt_dir, prompt_meta, reply_hover, rhythm, settled_tail, turn_of,
+    turn_tail, user_bubble,
 };
 use crate::TimelineHost;
 use crate::activity::label::step_event;
@@ -78,18 +79,8 @@ impl RowSpec {
         latest_copy: Option<usize>,
     ) -> El {
         let eager = EAGER_ROWS.get();
-        let find_ver = s.find_row_version(&self.key);
         let k = s.knobs();
-        let look = (
-            p.theme,
-            p.generation,
-            p.dark,
-            p.readable,
-            opencode_ui::readability::stamp(),
-            opencode_i18n::locale().id(),
-            crate::style::hover_none(),
-            s.transcript_source_id(),
-        );
+        let cx = RowMemoContext::new(self, s, p, t);
         if !eager {
             match &self.content {
                 RowContent::TurnText { message, part, live, pt } => {
@@ -147,31 +138,15 @@ impl RowSpec {
                                 s.active_session_id().and_then(|id| s.session_directory(id)),
                             )
                         });
-                        let scale_bits = crate::scroller::device_scale().to_bits();
                         let ver = (
-                            &t.session,
+                            cx.base,
                             body.as_str(),
                             *live,
-                            [pt.to_bits(), self.room_under(s).to_bits()],
-                            fade.to_bits(),
-                            look,
-                            self.streaming,
-                            find_ver,
+                            [pt.to_bits(), fade.to_bits()],
                             dw,
                             s.diagrams().hidden_in(body),
                             line,
-                            (
-                                copied,
-                                wrap,
-                                math_gen,
-                                pictures,
-                                footer,
-                                crate::style::content_w().to_bits(),
-                                scale_bits,
-                                chips,
-                                own,
-                                (code, videos),
-                            ),
+                            (copied, wrap, math_gen, pictures, footer, chips, own, (code, videos)),
                         );
                         return rune::memo(self.key.clone(), ver, || {
                             ROW_BUILDS.set(ROW_BUILDS.get() + 1);
@@ -189,68 +164,74 @@ impl RowSpec {
                     let script_diffs = s.full_codemode(&t.session);
                     let flatten_cm = s.flatten_code_mode();
                     let flat_exec = script_diffs && !flatten_cm;
-                    let fold = crate::disclosure::fold(k).duration.to_bits();
-                    let feather = k.get(&crate::disclosure::FOLD_FEATHER).to_bits();
-                    let common = (
-                        fold,
-                        feather,
-                        crate::style::content_w().to_bits(),
-                        crate::scroller::device_scale().to_bits(),
-                        detail,
-                        (script_diffs, flatten_cm),
-                        crate::style::sticky_top().to_bits(),
-                        s.reduced_motion(),
-                        s.smooth_timeline(),
-                    );
+                    let turn_cx = cx.turn(s, detail, script_diffs, flatten_cm);
                     match kind {
-                        TurnRowKind::Group if !*shimmers => {
+                        TurnRowKind::Group { after_changes } if !*shimmers => {
                             let disclosure = self.disclosure();
                             let open = s.expanded().contains(&disclosure);
                             let shutting = !open && crate::disclosure::is_shutting(s, &disclosure);
-                            let thoughts = s.expanded().stamp("r-");
-                            let tools_exp = (open || shutting).then(|| {
-                                (
-                                    s.expanded().stamp("tool:"),
-                                    s.expanded().stamp(&format!("{}:events:", self.key)),
-                                    s.expanded().stamp("execute-details:"),
-                                    s.shell_output_version(),
-                                )
-                            });
+                            let after = flat_exec && *after_changes;
                             let range = group
                                 .as_ref()
                                 .and_then(|at| at.first().zip(at.last()))
                                 .map_or(*start..*end, |(first, last)| {
                                     *start + first.entry as usize..*start + last.entry as usize + 1
                                 });
-                            let slice_hash = if open || shutting {
-                                group_hash::detail_of(s, t, range.clone(), &detail, script_diffs, flatten_cm)
-                            } else {
-                                group_hash::of(s, t, range.clone(), group.is_some(), &detail, script_diffs, flatten_cm)
-                            };
-                            let ver = (
-                                &t.session,
-                                slice_hash,
-                                (open || shutting).then_some((*start, range.end)),
-                                (group.is_none().then_some(*block), group),
-                                *live,
-                                [pt.to_bits(), self.room_under(s).to_bits(), fade.to_bits()],
-                                look,
-                                (self.streaming, open, shutting, thoughts, tools_exp),
-                                common,
-                            );
-                            return rune::memo(self.key.clone(), ver, || {
-                                ROW_BUILDS.set(ROW_BUILDS.get() + 1);
-                                if let Some(at) = group
-                                    && let Some(steps) = steps_from_locs(at, &t.messages[*start..range.end], script_diffs)
-                                {
-                                    return self.wrap(
-                                        s,
-                                        turns::group(s, p, &t.session, &self.key, &steps, at, *start..range.end, *live, fade, &Default::default()).pt(*pt),
-                                    );
+                            let mut can_memo = true;
+                            let open_aux = if open || shutting {
+                                match group.as_ref().and_then(|at| steps_from_locs(at, &t.messages[*start..range.end], script_diffs)) {
+                                    Some(steps) => {
+                                        if steps_may_have_math(&steps)
+                                            && let Some(m) = s.math_client()
+                                        {
+                                            m.hold();
+                                        }
+                                        if steps_have_async_markdown(&steps) || calls_busy(&steps, *live) {
+                                            can_memo = false;
+                                            None
+                                        } else {
+                                            Some(cx.tools_aux(s, Some(&self.key), &steps))
+                                        }
+                                    }
+                                    None => {
+                                        can_memo = false;
+                                        None
+                                    }
                                 }
-                                let blocks = turns::fold_with_flags(&entries(&t.messages[*start..*end], &detail), *live, &detail, script_diffs, flatten_cm);
-                                self.wrap(s, turns::block_row(s, p, &t.session, &blocks, *block, *start..*end, *live, fade, *pt, flat_exec))
-                            });
+                            } else {
+                                None
+                            };
+                            if can_memo {
+                                let slice_hash = if open || shutting {
+                                    group_hash::detail_of(s, t, range.clone(), &detail, script_diffs, flatten_cm)
+                                } else {
+                                    group_hash::of(s, t, range.clone(), group.is_some(), &detail, script_diffs, flatten_cm)
+                                };
+                                let ver = (
+                                    turn_cx,
+                                    slice_hash,
+                                    (open || shutting).then_some((*start, range.end)),
+                                    (group.is_none().then_some(*block), group),
+                                    [*live, open, shutting, after],
+                                    [pt.to_bits(), fade.to_bits()],
+                                    s.expanded().stamp("r-"),
+                                    open_aux,
+                                );
+                                return rune::memo(self.key.clone(), ver, || {
+                                    ROW_BUILDS.set(ROW_BUILDS.get() + 1);
+                                    if let Some(at) = group
+                                        && let Some(steps) = steps_from_locs(at, &t.messages[*start..range.end], script_diffs)
+                                    {
+                                        let extra_after = extra_after_for(&steps, after);
+                                        return self.wrap(
+                                            s,
+                                            turns::group(s, p, &t.session, &self.key, &steps, at, *start..range.end, *live, fade, &extra_after).pt(*pt),
+                                        );
+                                    }
+                                    let blocks = turns::fold_with_flags(&entries(&t.messages[*start..*end], &detail), *live, &detail, script_diffs, flatten_cm);
+                                    self.wrap(s, turns::block_row(s, p, &t.session, &blocks, *block, *start..*end, *live, fade, *pt, flat_exec))
+                                });
+                            }
                         }
                         TurnRowKind::Events => {
                             if let Some(at) = group
@@ -260,13 +241,11 @@ impl RowSpec {
                                 let open = s.expanded().contains(&self.key);
                                 let shutting = !open && crate::disclosure::is_shutting(s, &self.key);
                                 let ver = (
-                                    &t.session,
+                                    turn_cx,
                                     group_hash::of(s, t, range.clone(), true, &detail, script_diffs, flatten_cm),
                                     group,
-                                    [pt.to_bits(), self.room_under(s).to_bits()],
-                                    look,
-                                    (open, shutting, self.streaming),
-                                    common,
+                                    pt.to_bits(),
+                                    [open, shutting],
                                 );
                                 return rune::memo(self.key.clone(), ver, || {
                                     ROW_BUILDS.set(ROW_BUILDS.get() + 1);
@@ -288,14 +267,12 @@ impl RowSpec {
                                             .filter(|_| s.can_open_subagent())
                                     });
                                     let ver = (
-                                        &t.session,
+                                        turn_cx,
                                         group_hash::detail_of(s, t, mi..mi + 1, &detail, script_diffs, flatten_cm),
                                         *at,
                                         resolved,
-                                        (s.can_open_subagent(), self.streaming),
-                                        [pt.to_bits(), self.room_under(s).to_bits()],
-                                        look,
-                                        common,
+                                        s.can_open_subagent(),
+                                        pt.to_bits(),
                                     );
                                     return rune::memo(self.key.clone(), ver, || {
                                         ROW_BUILDS.set(ROW_BUILDS.get() + 1);
@@ -316,14 +293,12 @@ impl RowSpec {
                                     let shutting = crate::disclosure::is_shutting(s, &qkey);
                                     let err_stamp = s.expanded().stamp(&crate::tools::key(id));
                                     let ver = (
-                                        &t.session,
+                                        turn_cx,
                                         group_hash::detail_of(s, t, mi..mi + 1, &detail, script_diffs, flatten_cm),
                                         *at,
-                                        ([open, shutting, self.streaming], err_stamp),
-                                        [pt.to_bits(), self.room_under(s).to_bits()],
-                                        look,
+                                        ([open, shutting], err_stamp),
+                                        pt.to_bits(),
                                         (s.tool_row_action_version(id), s.session_directory(&t.session), crate::copied::current(s)),
-                                        common,
                                     );
                                     return rune::memo(self.key.clone(), ver, || {
                                         ROW_BUILDS.set(ROW_BUILDS.get() + 1);
@@ -350,15 +325,20 @@ impl RowSpec {
                                     let open = !rkey.is_empty()
                                         && crate::disclosure::is_open(s, &rkey, *live && *thinking && detail.expanded(Category::Thinking));
                                     let shutting = !rkey.is_empty() && crate::disclosure::is_shutting(s, &rkey);
-                                    if !(open || shutting) || !thought_has_async_content(&steps) {
+                                    if (open || shutting) && steps_may_have_math(&steps)
+                                        && let Some(m) = s.math_client()
+                                    {
+                                        m.hold();
+                                    }
+                                    if !(open || shutting) || !steps_have_async_markdown(&steps) {
+                                        let copied = (open || shutting).then(|| crate::copied::current(s));
                                         let ver = (
-                                            &t.session,
+                                            turn_cx,
                                             group_hash::of(s, t, range.clone(), true, &detail, script_diffs, flatten_cm),
                                             group,
-                                            [*live, *thinking, open, shutting, self.streaming],
-                                            [pt.to_bits(), self.room_under(s).to_bits(), fade.to_bits()],
-                                            look,
-                                            common,
+                                            [*live, *thinking, open, shutting],
+                                            [pt.to_bits(), fade.to_bits()],
+                                            copied,
                                         );
                                         return rune::memo(self.key.clone(), ver, || {
                                             ROW_BUILDS.set(ROW_BUILDS.get() + 1);
@@ -383,23 +363,14 @@ impl RowSpec {
                                 {
                                     let after = flat_exec && *after_changes;
                                     let eff_script = script_loc.filter(|_| flat_exec);
-                                    let aux = calls_aux_stamp(s, &steps);
+                                    let aux = cx.tools_aux(s, None, &steps);
                                     let ver = (
-                                        &t.session,
+                                        turn_cx,
                                         group_hash::detail_of(s, t, range.clone(), &detail, script_diffs, flatten_cm),
                                         (group, *ckind, after, eff_script),
                                         *live,
-                                        [pt.to_bits(), self.room_under(s).to_bits()],
-                                        look,
-                                        (
-                                            self.streaming,
-                                            s.session_directory(&t.session),
-                                            s.expanded().stamp("tool:"),
-                                            s.expanded().stamp("execute-details:"),
-                                            crate::copied::current(s),
-                                            aux,
-                                        ),
-                                        common,
+                                        pt.to_bits(),
+                                        aux,
                                     );
                                     return rune::memo(self.key.clone(), ver, || {
                                         ROW_BUILDS.set(ROW_BUILDS.get() + 1);
@@ -442,16 +413,15 @@ impl RowSpec {
                             ((0, 0), false)
                         };
                         let ver = (
-                            &t.session,
+                            cx.base,
                             id.as_str(),
                             text.as_str(),
-                            [*above, *below, past, fold_user, open, shutting, self.streaming, s.smooth_timeline()],
+                            [*above, *below, past, fold_user, open, shutting, s.smooth_timeline(), s.assistive()],
                             quotes,
-                            (look, fold.viewport.to_bits(), [top.to_bits(), self.room_under(s).to_bits()], crate::scroller::device_scale().to_bits()),
-                            find_ver,
+                            [fold.viewport.to_bits(), top.to_bits()],
                             s.user_status_version(id),
                             &meta,
-                            (crate::style::content_w().to_bits(), turn, more, s.assistive()),
+                            (turn, more),
                         );
                         return rune::memo(self.key.clone(), ver, || {
                             ROW_BUILDS.set(ROW_BUILDS.get() + 1);
@@ -467,20 +437,12 @@ impl RowSpec {
                         .then(|| s.media_store().markdown.version());
                     let ids = (t.messages[*anchor].id(), reply.map(|i| t.messages[i].id()));
                     let ver = (
-                        &t.session,
+                        cx.base,
                         ids,
                         [*interrupted, *sources, keep_copy],
                         crate::copied::current(s),
                         meta,
-                        look,
-                        (
-                            favicons,
-                            crate::style::content_w().to_bits(),
-                            self.room_under(s).to_bits(),
-                            crate::scroller::device_scale().to_bits(),
-                            find_ver,
-                            s.message_footer_version(),
-                        ),
+                        (favicons, s.message_footer_version()),
                     );
                     return rune::memo(self.key.clone(), ver, || {
                         ROW_BUILDS.set(ROW_BUILDS.get() + 1);
@@ -507,6 +469,8 @@ impl RowSpec {
                     let shown = !eff_busy && has_text;
                     let interrupted = matches!(tail_state, TurnTailState::Interrupted);
                     let detail = s.timeline_detail();
+                    let fades_mask = super::tail::sync_fades(s, session, &tk, tail_state, &detail, shown, interrupted, has_text);
+                    let footer_vis = fades_mask.is_some_and(|m| m[2]);
                     let words = crate::working::status(s, session, run_st);
                     let is_thinking = matches!(tail_state, TurnTailState::Live(LiveActivity::Thinking));
                     let mut live_thought_async = false;
@@ -519,6 +483,11 @@ impl RowSpec {
                             let open = lt.has_details && crate::disclosure::is_open(s, &lt.key, default_open);
                             let closing = lt.has_details && !open && crate::disclosure::is_shutting(s, &lt.key);
                             if open || closing {
+                                if lt.parts.iter().any(|pt| rune_kit::math::may_have_math(pt.body))
+                                    && let Some(m) = s.math_client()
+                                {
+                                    m.hold();
+                                }
                                 live_thought_async = lt.parts.iter().any(|pt| has_async_markdown(pt.body));
                             }
                             let body_hash = (open || closing).then(|| {
@@ -552,33 +521,30 @@ impl RowSpec {
                         let last_text = reply.and_then(|i| parts::last_reply_text(&t.messages[i]));
                         let copy_y = parts::footer_top(last_text, sources.is_some());
                         let footer = super::tail::lane_footer(last_text, has_text, interrupted, sources.is_some());
-                        let meta = reply.filter(|_| shown || interrupted).map(|i| parts::reply_meta(s, t, i));
-                        let fades_mask = is_active.then(|| s.working_state().fades.visible_mask(&tk));
+                        let meta = reply.filter(|_| shown || interrupted || footer_vis).map(|i| parts::reply_meta(s, t, i));
                         let copied = crate::copied::is_copied(s, &format!("copy-{copy_id}"));
                         let footer_ver = s.message_footer_version();
-                        let geom = [
-                            crate::style::content_w().to_bits(),
-                            crate::style::sticky_top().to_bits(),
-                            crate::scroller::device_scale().to_bits(),
-                            crate::disclosure::fold(k).duration.to_bits(),
-                            k.get(&crate::disclosure::FOLD_FEATHER).to_bits(),
+                        let tail_geom = [
                             tail.to_bits(),
-                            self.room_under(s).to_bits(),
                             copy_y.to_bits(),
                             footer.to_bits(),
                             k.get(&crate::knobs::WORKING_INTENSITY).to_bits(),
                             crate::knobs::actions_tail(k).duration.to_bits(),
                         ];
+                        let working_ver = (
+                            s.working_state().since(session).map(f64::to_bits),
+                            s.working_state().label(),
+                            is_active.then(|| s.working_state().transition_gen()),
+                        );
                         let ver = (
-                            &t.session,
+                            cx.turn(s, detail, s.full_codemode(session), s.flatten_code_mode()),
                             run.as_str(),
                             copy_id,
-                            [*busy, draining, settling, has_text, is_active, copied, self.streaming, s.reduced_motion(), s.smooth_timeline()],
-                            (run_st, tail_state, words, fades_mask, s.working_state().transition_gen(), s.expanded().stamp("r-")),
-                            geom,
-                            (detail, live_thought_ver, launch_ver, retry_stamp, sources, favicons, meta),
+                            [*busy, draining, settling, has_text, is_active, copied],
+                            (run_st, tail_state, words, fades_mask, working_ver, s.expanded().stamp("r-")),
+                            tail_geom,
+                            (live_thought_ver, launch_ver, retry_stamp, sources, favicons, meta),
                             (s.turn_tail_extra_version(session), footer_ver, (footer_ver != 0).then_some((t.messages.len(), eff_busy))),
-                            look,
                         );
                         return rune::memo(self.key.clone(), ver, || {
                             ROW_BUILDS.set(ROW_BUILDS.get() + 1);
@@ -692,15 +658,16 @@ impl RowSpec {
                 let flatten_cm = s.flatten_code_mode();
                 let flat_exec = script_diffs && !flatten_cm;
                 match kind {
-                    TurnRowKind::Group => {
+                    TurnRowKind::Group { after_changes } => {
                         if let Some(at) = group
                             && let Some(last) = at.last()
                             && let Some(steps) = steps_from_locs(at, &t.messages[*start..*start + last.entry as usize + 1], script_diffs)
                         {
                             let grp_end = *start + last.entry as usize + 1;
+                            let extra_after = extra_after_for(&steps, flat_exec && *after_changes);
                             return self.wrap(
                                 s,
-                                turns::group(s, p, &t.session, &self.key, &steps, at, *start..grp_end, *live, fade, &Default::default()).pt(*pt),
+                                turns::group(s, p, &t.session, &self.key, &steps, at, *start..grp_end, *live, fade, &extra_after).pt(*pt),
                             );
                         }
                     }

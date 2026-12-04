@@ -450,8 +450,18 @@ pub(super) fn has_async_markdown(body: &str) -> bool {
     body.contains("mermaid") || rune_kit::math::may_have_math(body)
 }
 
-pub(super) fn thought_has_async_content(steps: &[Step<'_>]) -> bool {
-    steps.iter().any(|st| matches!(st, Step::Thought { body, .. } if has_async_markdown(body)))
+pub(super) fn steps_have_async_markdown(steps: &[Step<'_>]) -> bool {
+    steps.iter().any(|st| match st {
+        Step::Thought { body, .. } | Step::Text { body } => has_async_markdown(body),
+        _ => false,
+    })
+}
+
+pub(super) fn steps_may_have_math(steps: &[Step<'_>]) -> bool {
+    steps.iter().any(|st| match st {
+        Step::Thought { body, .. } | Step::Text { body } => rune_kit::math::may_have_math(body),
+        _ => false,
+    })
 }
 
 pub(super) fn calls_busy(steps: &[Step<'_>], live: bool) -> bool {
@@ -481,6 +491,8 @@ pub(super) fn calls_aux_stamp<S: TimelineHost>(s: &S, steps: &[Step<'_>]) -> u64
                     .map(str::len)
                     .hash(&mut h);
             }
+        } else if let Step::Change { msg, script, index, .. } = st {
+            s.tool_row_action_version(&crate::tools::script::change_id(msg, script, *index)).hash(&mut h);
         }
     }
     if has_images {
@@ -488,4 +500,96 @@ pub(super) fn calls_aux_stamp<S: TimelineHost>(s: &S, steps: &[Step<'_>]) -> u64
         (m.markdown.version(), m.viewing.as_ref().map(|v| v.id.as_str())).hash(&mut h);
     }
     h.finish()
+}
+
+pub(super) type LookStamp = (usize, u64, bool, bool, bool, u8, &'static str, bool, u64);
+pub(super) type BaseStamp<'a> = (&'a str, LookStamp, u64, [u32; 3], bool);
+pub(super) type TurnStamp<'a> = (BaseStamp<'a>, [u32; 3], crate::detail::Detail, [bool; 5]);
+pub(super) type GroupInnerStamp = (u64, u64, u64);
+pub(super) type ToolsAuxStamp<'a> = (Option<&'a str>, u64, u64, Option<GroupInnerStamp>, Vec<String>, u64);
+
+/// Shared memo-key context computed once per [`super::RowSpec::build`] so `TurnText`, `Group`,
+/// `Events`, `Subagent`, `Question`, `Thought`, `Calls`, `User`, `TurnFooter`, and `TurnTail`
+/// never drift on common host dependencies (`find_ver`, palette/locale, geometry, disclosures,
+/// copied ticks, or tool auxiliary stamps).
+#[derive(Clone, Copy)]
+pub(super) struct RowMemoContext<'a> {
+    pub(super) base: BaseStamp<'a>,
+}
+
+impl<'a> RowMemoContext<'a> {
+    pub(super) fn new<S: TimelineHost>(
+        row: &super::RowSpec,
+        s: &S,
+        p: &crate::palette::Pal,
+        t: &'a Transcript,
+    ) -> Self {
+        let look: LookStamp = (
+            p.theme,
+            p.generation,
+            p.dark,
+            p.forced,
+            p.readable,
+            opencode_ui::readability::stamp(),
+            opencode_i18n::locale().id(),
+            crate::style::hover_none(),
+            s.transcript_source_id(),
+        );
+        let geom = [
+            row.room_under(s).to_bits(),
+            crate::style::content_w().to_bits(),
+            crate::scroller::device_scale().to_bits(),
+        ];
+        Self { base: (&t.session, look, s.find_row_version(&row.key), geom, row.streaming) }
+    }
+
+    pub(super) fn turn<S: TimelineHost>(
+        self,
+        s: &S,
+        detail: crate::detail::Detail,
+        script_diffs: bool,
+        flatten_cm: bool,
+    ) -> TurnStamp<'a> {
+        let k = s.knobs();
+        let fold = [
+            crate::style::sticky_top().to_bits(),
+            crate::disclosure::fold(k).duration.to_bits(),
+            k.get(&crate::disclosure::FOLD_FEATHER).to_bits(),
+        ];
+        let flags = [script_diffs, flatten_cm, s.wrap_code_blocks(), s.reduced_motion(), s.smooth_timeline()];
+        (self.base, fold, detail, flags)
+    }
+
+    pub(super) fn tools_aux<'s, S: TimelineHost>(
+        self,
+        s: &'s S,
+        group_key: Option<&str>,
+        steps: &[Step<'_>],
+    ) -> ToolsAuxStamp<'s> {
+        let group_inner = group_key.map(|gk| {
+            (
+                s.expanded().stamp("r-"),
+                s.expanded().stamp(&format!("{gk}:events:")),
+                s.shell_output_version(),
+            )
+        });
+        (
+            s.session_directory(self.base.0),
+            s.expanded().stamp("tool:"),
+            s.expanded().stamp("execute-details:"),
+            group_inner,
+            crate::copied::current(s),
+            calls_aux_stamp(s, steps),
+        )
+    }
+}
+
+pub(super) fn extra_after_for<'a>(steps: &'a [Step<'a>], after: bool) -> std::collections::HashSet<&'a str> {
+    steps
+        .last()
+        .and_then(Step::tool_ref)
+        .filter(|_| after)
+        .map(|t| t.id)
+        .into_iter()
+        .collect()
 }

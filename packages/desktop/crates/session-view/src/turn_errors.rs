@@ -7,8 +7,6 @@
 //! a step again, the turn's tail says what failed and counts down to the next attempt in place
 //! (`timeline::tail`, from [`retry_copy`]).
 
-use std::cell::Cell;
-
 use opencode_kit::model::{Assistant, Notice, NoticeKind, Retry, StepError, capitalize};
 use rune::{El, Link, LinkPaint, LocalTime, Span, Tx, col, icon, row, text};
 
@@ -229,22 +227,23 @@ fn countdown(r: &Retry, now: i64) -> i64 {
     ((r.at - now) as f64 / 1000.0).round().max(0.0) as i64
 }
 
-thread_local! {
-    /// The countdown the open session last drew.
-    static SHOWN: Cell<Option<(u32, i64)>> = const { Cell::new(None) };
-}
-
 /// Redraws the open session's countdown when its floored-second number changes, and wakes on
 /// whole-second boundaries through the final zero transition so `poll` and `retry_copy(...,
 /// s.now_second_ms())` agree on every tick.
+///
+/// Keyed per window via `Working::retry_shown` so multiple windows on the main thread never
+/// ping-pong redraws.
 pub fn poll<S: TimelineHost>(s: &S, tx: &mut Tx) -> bool {
-    let Some(id) = s.active_session_id() else { return false };
+    let shown = &s.working_state().retry_shown;
+    let Some(id) = s.active_session_id() else {
+        return shown.replace(None).is_some();
+    };
     let now_ms = s.now_ms();
     let sec_ms = s.now_second_ms();
     let retrying = s
         .with_transcript(id, |t| if t.busy() { t.retrying().map(|r| (r.attempt, countdown(r, sec_ms))) } else { None })
         .flatten();
-    let changed = SHOWN.replace(retrying) != retrying;
+    let changed = shown.replace(retrying) != retrying;
     if retrying.is_some_and(|(_, count)| count > 0) {
         let left = 1_000 - now_ms.rem_euclid(1_000) + 1;
         tx.wake_after(std::time::Duration::from_millis(left as u64));

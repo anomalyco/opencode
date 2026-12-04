@@ -149,6 +149,11 @@ pub fn poll(host: &mut dyn SessionMenuHost) -> bool {
     true
 }
 
+/// Monotonic manual-unread generation for in-process view caches.
+pub fn current_generation() -> u64 {
+    MANUAL.with_borrow(|state| state.generation().unwrap_or(0))
+}
+
 /// Whether the manual unread marks have loaded (`manualReady`).
 pub fn ready(host: &dyn SessionMenuHost) -> bool {
     host.menus().unread_generation != 0

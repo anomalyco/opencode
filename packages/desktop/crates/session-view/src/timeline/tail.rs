@@ -120,6 +120,39 @@ fn wrap_tail(lane: El, thought_body: Option<El>, extra: Vec<El>) -> El {
         .children((!extra.is_empty()).then(|| col().key("plugin-message-footer").w_full().mt(4.0).gap(4.0).children(extra)))
 }
 
+/// Advances the active session's `Fades` state machine for `(tk, tail_state, shown, interrupted)`
+/// and returns its post-transition `[working, interrupted, footer]` visibility mask.
+///
+/// Running this before `RowContent::TurnTail`'s `rune::memo` lookup guarantees `Fade::show` is
+/// never skipped on a memo hit and `fades_mask` / `meta` always reflect the current frame's phase.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn sync_fades<S: TimelineHost>(
+    s: &S,
+    session: &str,
+    tk: &str,
+    tail_state: TurnTailState,
+    detail: &crate::detail::Detail,
+    shown: bool,
+    interrupted: bool,
+    has_text: bool,
+) -> Option<[bool; 3]> {
+    if s.active_session_id() != Some(session) {
+        return None;
+    }
+    let f = &s.working_state().fades;
+    let poll_clock = s.working_state().poll_clock();
+    let reduced = s.reduced_motion();
+    let separate_thinking = matches!(tail_state, TurnTailState::Live(LiveActivity::Thinking))
+        && detail.placement(crate::detail::Category::Thinking) == crate::detail::Placement::Separate;
+    let working = tail_state.status().is_some() && !separate_thinking;
+    f.working.show_fresh_in(tk, working, poll_clock, reduced);
+    f.interrupted.show(tk, interrupted, poll_clock, reduced);
+    if !interrupted || has_text {
+        f.footer.show(tk, shown, poll_clock, reduced);
+    }
+    Some(f.visible_mask(tk))
+}
+
 /// The run's turn's tail (`StatusLane`): the status line while it runs (`busy`; Working, or what
 /// it waits on, `working::status`), then reply `reply`'s Copy footer in the same lane. `run_key`:
 /// the run's first prompt, which keys its fades, so a new run's lane lands at once and a steer
@@ -162,11 +195,15 @@ pub fn turn_tail<S: TimelineHost>(s: &S, p: &Pal, t: &Transcript, row_key: &str,
         TurnTailState::Live(LiveActivity::Retrying) => crate::run_state::open_retry(t, s.session_revert(session)).map(|r| retry_note(s, p, r)),
         _ => None,
     };
+    let fades_mask = sync_fades(s, session, &tk, tail_state, &detail, shown, interrupted, has_text);
+    let footer_vis = fades_mask.is_some_and(|m| m[2]);
     let hint_lane = match tail_state {
         TurnTailState::Live(_) => true,
         TurnTailState::Completed | TurnTailState::Interrupted => fades.is_some(),
     };
-    let items = reply.filter(|_| shown).map_or_else(Vec::new, |i| reply_meta(s, t, i));
+    let items = reply
+        .filter(|_| shown || interrupted || footer_vis)
+        .map_or_else(Vec::new, |i| reply_meta(s, t, i));
     let sources = reply.filter(|_| !interrupted).and_then(|i| sources_of(s, t, i));
     let copy_y = footer_top(last_text, sources.is_some());
     // `ends_with_code` only fires on CLOSED trailing fences, so closed-code (44 pt) and Sources
@@ -274,7 +311,7 @@ pub fn turn_tail<S: TimelineHost>(s: &S, p: &Pal, t: &Transcript, row_key: &str,
         .child(copy)
         .children((!items.is_empty()).then(|| meta_row(p, items)));
     let wrapper = row().key("reply-footer").h(COPY).gap(4.0).center_y()
-        .children(sources.as_ref().filter(|_| shown).map(|c| crate::sources_chip::chip(s, p, c)))
+        .children(sources.as_ref().filter(|_| shown || footer_vis).map(|c| crate::sources_chip::chip(s, p, c)))
         .child(items_row)
         .pin(Some(0.0), Some(copy_y), Some(0.0), None);
     let wrapper = if shown { wrapper } else { wrapper.inert().a11y_hidden() };

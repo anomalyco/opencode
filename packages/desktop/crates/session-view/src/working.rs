@@ -77,8 +77,10 @@ pub struct Working {
     /// remounted sweeps always start from the current frame time without reading `s.clock()`
     /// (`Tracked<f64>`) inside view memos.
     poll_clock: std::cell::Cell<f64>,
-    /// Monotonic counter incremented whenever `Working` state mutates (`sync`, `relabel`,
-    /// `on_growth_settled`).
+    /// Last retry `(attempt, countdown_secs)` drawn on this window's open session (`turn_errors::poll`).
+    pub(crate) retry_shown: std::cell::Cell<Option<(u32, i64)>>,
+    /// Monotonic counter incremented whenever the active session's `Working` state transitions
+    /// (`sync`, `relabel`, `on_growth_settled`).
     transitions: u64,
 }
 
@@ -404,12 +406,16 @@ pub fn sync<S: TimelineHost>(s: &mut S, tx: &mut rune::Tx) -> bool {
     let handoff_changed = working.handoff != next_handoff;
     let hold_changed = working.hold != hold;
     let words_changed = working.shown != shown;
-    let mut changed = words_changed || hold_changed || handoff_changed || working.fades.settle(clock);
-    if let (Some(sid), Some(act)) = (active_sid.as_deref(), live_activity) {
-        working.last_activity = Some((sid.to_owned(), act));
-    } else if matches!(next_handoff, Handoff::Idle | Handoff::Settled { .. }) {
-        working.last_activity = None;
-    }
+    let fades_settled = working.fades.settle(clock);
+    let next_activity = match (active_sid.as_deref(), live_activity) {
+        (Some(sid), Some(act)) => Some((sid.to_owned(), act)),
+        _ if matches!(next_handoff, Handoff::Idle | Handoff::Settled { .. }) => None,
+        _ => working.last_activity.clone(),
+    };
+    let activity_changed = working.last_activity != next_activity;
+    let mut active_changed = words_changed || hold_changed || handoff_changed || fades_settled || activity_changed;
+    let mut changed = words_changed || hold_changed || handoff_changed || fades_settled;
+    working.last_activity = next_activity;
     working.shown = shown;
     working.hold = hold;
     working.handoff = next_handoff;
@@ -424,8 +430,10 @@ pub fn sync<S: TimelineHost>(s: &mut S, tx: &mut rune::Tx) -> bool {
         working.fades.footer.show(&tk, active_has_prose, clock, true);
     }
     if let Some(next) = relabel {
+        active_changed |= working.relabeled != next;
         working.relabeled = next;
     }
+    let prev_active_since = active_sid.as_deref().and_then(|id| working.since.get(id).copied());
     let runs = working.since.len();
     working.since.retain(|id, _| s.is_session_live(id));
     changed |= working.since.len() != runs;
@@ -442,10 +450,14 @@ pub fn sync<S: TimelineHost>(s: &mut S, tx: &mut rune::Tx) -> bool {
             working.since.insert(id.to_owned(), end);
         }
         working.relabeled = Relabel::Steady;
+        active_changed = true;
         changed = true;
     }
+    active_changed |= active_sid.as_deref().and_then(|id| working.since.get(id).copied()) != prev_active_since;
     working.poll_clock.set(clock);
-    working.transitions = working.transitions.wrapping_add(1);
+    if active_changed {
+        working.transitions = working.transitions.wrapping_add(1);
+    }
     *s.working_state_mut() = working;
     if changed {
         // The lane this builds may start a fade out (`Fade::show`) or a change of words
