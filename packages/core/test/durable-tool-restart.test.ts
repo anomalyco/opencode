@@ -157,7 +157,7 @@ const makeWorld = (fullCodemode = true) =>
         AppNodeBuilder.build(LayerNode.group([CodeModeSnapshotFile.node]), [Global.node.replace(global)]),
         scope,
       ).pipe(Effect.map((services) => Context.get(services, CodeModeSnapshots.Service)))
-    return { llm: Context.get(llm, TestLLM.Test), project, server, boot, snapshots, db }
+    return { llm: Context.get(llm, TestLLM.Test), project, server, boot, snapshots, db, daemon }
   })
 const world = makeWorld()
 
@@ -756,13 +756,22 @@ describe("Code Mode scripts across a graceful restart", () => {
       yield* Plugin.Service.use((plugins) => plugins.awaitActivation).pipe(Effect.provide(located(one)))
       yield* tool.register(located(one), first)
       yield* sessions.prompt({ sessionID: session.id, text: "run it" })
-      yield* until(() => tool.waits.length === scripts.length)
+      const slow = scripts.filter((script) => script.code.includes("tools.fake_slow"))
+      yield* until(() => tool.waits.length === slow.length)
+      // A script that does not wait settles before the handoff, leaving only the waiting calls running.
+      yield* waitFor(() =>
+        Effect.map(toolParts(sessions, session.id), (parts) =>
+          scripts
+            .filter((script) => !script.code.includes("tools.fake_slow"))
+            .every((script) => parts.some((part) => part.id === script.callID && part.state.status === "completed")),
+        ),
+      )
       const calls = (yield* toolParts(sessions, session.id)).flatMap((part) => {
         if (part.name !== "execute" || part.state.status !== "running") return []
         const data = part.state.data as { runID?: string } | undefined
         return typeof data?.runID === "string" ? [{ callID: part.id, runID: data.runID }] : []
       })
-      expect(calls).toHaveLength(scripts.length)
+      expect(calls).toHaveLength(slow.length)
       // With full Code Mode the run is the job, so its snapshot is found again by the job's ID.
       for (const call of calls) expect(call.runID).toStartWith("cm_")
       // The handoff ticket is prepared before the suspend, so the interrupted step leaves the calls running for the
@@ -838,6 +847,55 @@ describe("Code Mode scripts across a graceful restart", () => {
         text: expect.stringContaining("waited on work-1"),
         metadata: { jobID: runID, state: "completed" },
       })
+    }),
+  )
+
+  // I2's sweep protects by execute call ID: the resumed call's script still waits on its commands, while a shell
+  // another, already settled call started is stopped and released as before.
+  it.live("keeps a resumed script's shell and settles another call's shell after boot", () =>
+    Effect.gen(function* () {
+      const built = yield* world
+      const gate = yield* Deferred.make<void>()
+      const { tool, session, calls } = yield* bootScript(built, gate, [
+        { callID: "call-execute", code: "return await tools.fake_slow({})" },
+        { callID: "call-settled", code: "return 1" },
+      ])
+      const { app, sessions, services } = yield* bootNext(built, session, tool)
+
+      const locationScope = yield* Scope.make()
+      yield* Effect.addFinalizer(() => Scope.close(locationScope, Exit.void))
+      const shell = Context.get(yield* Layer.buildWithScope(services, locationScope), Shell.Service)
+      const create = (callID: string) =>
+        shell.create({
+          shell: "/bin/sh",
+          command: "sleep 60",
+          cwd: "/tmp",
+          retain: true,
+          metadata: { sessionID: session.id, callID },
+        })
+      const [resumedShell, settledShell] = yield* Effect.all([create(calls[0]!.callID), create("call-settled")])
+
+      yield* Context.get(app, SessionRestart.Service).resumeSuspendedSessions
+      yield* until(() => tool.waits.length === 2)
+
+      const processOf = (id: string) => built.daemon.processes.find((item) => item.pipe?.metadata.id === id)
+      const signals = (id: number) =>
+        built.daemon.requests.flatMap((request) =>
+          request.op === "signal" && request.id === id ? [request.signal] : [],
+        )
+      const kept = processOf(resumedShell.id)
+      expect(kept?.lifecycle.status).toBe("running")
+      expect(signals(kept?.id ?? 0)).toEqual([])
+      expect(kept?.pipe?.metadata).toHaveProperty("retain", true)
+
+      const settled = processOf(settledShell.id)
+      expect(settled && signals(settled.id)).toContain("SIGTERM")
+      expect(settled?.lifecycle.status).toBe("exited")
+      // Released too, so the daemon may evict it.
+      expect(settled?.pipe?.metadata).not.toHaveProperty("retain")
+
+      yield* Deferred.succeed(gate, undefined)
+      yield* waitFor(() => Effect.map(codeModeNotices(sessions, session.id), (notices) => notices.length > 0))
     }),
   )
 
@@ -970,7 +1028,19 @@ describe("Code Mode scripts across a graceful restart", () => {
       const gate = yield* Deferred.make<void>()
       const { tool, session, calls, store } = yield* bootScript(built, gate)
       const runID = calls[0]!.runID
-      const { app, sessions } = yield* bootNext(built, session, tool)
+      const { app, sessions, services } = yield* bootNext(built, session, tool)
+      // The job row survives the restart and its call still reads as running, but no snapshot can resume it. Its
+      // shell must be stopped and released rather than protected as a resumable script's.
+      const locationScope = yield* Scope.make()
+      yield* Effect.addFinalizer(() => Scope.close(locationScope, Exit.void))
+      const shell = Context.get(yield* Layer.buildWithScope(services, locationScope), Shell.Service)
+      const command = yield* shell.create({
+        shell: "/bin/sh",
+        command: "sleep 60",
+        cwd: "/tmp",
+        retain: true,
+        metadata: { sessionID: session.id, callID: calls[0]!.callID },
+      })
       yield* store.remove(runID)
       yield* insertRecoveryRow(built.db, session.id, runID)
       yield* Context.get(app, SessionRestart.Service).resumeSuspendedSessions
@@ -986,6 +1056,11 @@ describe("Code Mode scripts across a graceful restart", () => {
       expect((yield* toolParts(sessions, session.id)).filter((part) => part.state.status === "running")).toEqual([])
       expect(tool.waits).toHaveLength(1)
       expect(tool.starts).toEqual(["work-1"])
+      const process = built.daemon.processes.find((item) => item.pipe?.metadata.id === command.id)
+      expect(
+        process && built.daemon.requests.some((request) => request.op === "signal" && request.id === process.id),
+      ).toBe(true)
+      expect(process?.pipe?.metadata).not.toHaveProperty("retain")
     }),
   )
 
