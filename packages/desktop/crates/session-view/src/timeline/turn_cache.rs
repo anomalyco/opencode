@@ -3,7 +3,7 @@
 //! Keep the uncertain suffix: a later tool can still turn its text into commentary or join
 //! its thoughts/calls. Unknown edits, history replacement and detail changes rebuild it.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 
 use opencode_kit::model::{Part, Transcript};
@@ -14,7 +14,7 @@ use crate::detail::{Category, Detail, Placement};
 use crate::turns::Entry;
 
 const CHUNK: usize = 64;
-const KEPT: usize = 64;
+const KEPT: usize = 256;
 
 struct Chunk {
     end: usize,
@@ -27,10 +27,12 @@ struct Turn {
     start: usize,
     flags: (Detail, bool, bool, u32),
     chunks: Vec<Chunk>,
+    last_used: u64,
 }
 
 thread_local! {
-    static TURNS: RefCell<HashMap<(String, String), Turn>> = RefCell::new(HashMap::new());
+    static TURNS: RefCell<HashMap<(u64, String, String), Turn>> = RefCell::new(HashMap::new());
+    static LRU_TICK: Cell<u64> = const { Cell::new(0) };
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -38,20 +40,21 @@ pub(super) fn rows<S: TimelineHost>(
     s: &S, t: &Transcript, out: &mut Vec<RowSpec>, steps: &[Entry],
     start: usize, end: usize, live: bool, detail: &Detail, script_diffs: bool, flatten: bool,
 ) {
-    let version = s.transcript_version(&t.session);
     // With grouped/hidden commentary, future calls can change placement before the suffix.
     // The ordinary fold remains the authority for those turns and for unversioned hosts.
-    if version.is_none() || steps.len() < CHUNK || end - start != steps.len()
+    let Some(version) = s.transcript_version(&t.session) else {
+        return super::turn_rows(out, steps, start, end, live, detail, script_diffs, flatten);
+    };
+    if steps.len() < CHUNK || end - start != steps.len()
         || detail.placement(Category::Commentary) != Placement::Separate
     {
         return super::turn_rows(out, steps, start, end, live, detail, script_diffs, flatten);
     }
-    let version = version.unwrap();
-    let key = (t.session.clone(), t.messages[start].id().to_owned());
+    let key = (s.transcript_source_id(), t.session.clone(), t.messages[start].id().to_owned());
     let flags = (*detail, script_diffs, flatten, crate::scroller::device_scale().to_bits());
     let mut turn = TURNS.with_borrow_mut(|cache| cache.remove(&key))
         .filter(|k| k.start == start && k.flags == flags)
-        .unwrap_or(Turn { version, start, flags, chunks: Vec::new() });
+        .unwrap_or(Turn { version, start, flags, chunks: Vec::new(), last_used: 0 });
     let from = if turn.version == version { end } else {
         s.transcript_changed_from(&t.session, turn.version).unwrap_or(0).min(end)
     };
@@ -75,9 +78,16 @@ pub(super) fn rows<S: TimelineHost>(
     }
     let tail = project(steps, start, cursor, end, blocks, live, detail, script_diffs, flatten);
     append(out, &tail, end, live, false);
+    let tick = LRU_TICK.get().wrapping_add(1);
+    LRU_TICK.set(tick);
     turn.version = version;
+    turn.last_used = tick;
     TURNS.with_borrow_mut(|cache| {
-        if cache.len() >= KEPT { cache.clear(); }
+        if cache.len() >= KEPT
+            && let Some(oldest) = cache.iter().min_by_key(|(_, v)| v.last_used).map(|(k, _)| k.clone())
+        {
+            cache.remove(&oldest);
+        }
         cache.insert(key, turn);
     });
 }

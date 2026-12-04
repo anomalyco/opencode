@@ -38,21 +38,37 @@ pub struct Fold {
     pub past: bool,
 }
 
-/// Where prompts lay out, for folding them (`fold.rs`): the timeline's width (clamped to the
-/// content column so wide window resizes don't invalidate row memos), and for an opened prompt
-/// whether its top is scrolled above the timeline.
-pub fn place<'a, S: TimelineHost>(s: &'a S, session: &str) -> impl Fn(&str) -> Fold + 'a {
-    let fold_user = s.fold_user_messages();
-    let any_open = fold_user && s.expanded().iter().any(|k| k.starts_with("user-expanded:"));
-    let viewport = fold_user
+/// Timeline viewport width for prompt folding (clamped to the content column so wide window
+/// resizes don't invalidate row memos).
+pub fn viewport<S: TimelineHost>(s: &S, session: &str) -> f32 {
+    let v = s
+        .fold_user_messages()
         .then(|| rune::memo::layout_with(&format!("scroll-{session}"), |r| r[2].min(crate::style::content_w() + crate::style::sides())))
         .flatten()
         .unwrap_or(crate::style::content_w() + crate::style::sides());
-    VIEWPORT_W.set(viewport);
-    let top = any_open.then(|| rune::memo::window_layout_with(&format!("scroll-{session}"), |r| r[1])).flatten();
+    VIEWPORT_W.set(v);
+    v
+}
+
+/// Whether an opened prompt's top is scrolled above the timeline viewport (`scroll-{session}`).
+/// Evaluated lazily at row build time only for mounted expanded prompts so session projections stay
+/// cacheable regardless of `user-expanded:` disclosures.
+pub fn is_past(session: &str, id: &str) -> bool {
+    let Some(top) = rune::memo::window_layout_with(&format!("scroll-{session}"), |r| r[1]) else {
+        return false;
+    };
+    rune::memo::window_layout_with(&format!("u-{id}"), move |r| r[1] < top - 0.5).unwrap_or(false)
+}
+
+/// Where prompts lay out, for folding them (`fold.rs`): the timeline's width (clamped to the
+/// content column so wide window resizes don't invalidate row memos), and for an opened prompt
+/// whether its top is scrolled above the timeline.
+pub fn place<'a, S: TimelineHost>(s: &'a S, session: &'a str) -> impl Fn(&str) -> Fold + 'a {
+    let fold_user = s.fold_user_messages();
+    let vp = viewport(s, session);
     move |id| {
-        let past = top.is_some_and(|top| s.expanded().contains(&key(id)) && rune::memo::window_layout_with(&format!("u-{id}"), move |r| r[1] < top - 0.5).unwrap_or(false));
-        Fold { viewport, past }
+        let past = fold_user && s.expanded().contains(&key(id)) && is_past(session, id);
+        Fold { viewport: vp, past }
     }
 }
 

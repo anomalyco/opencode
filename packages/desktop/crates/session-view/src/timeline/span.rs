@@ -151,7 +151,8 @@ pub(super) fn project<S: TimelineHost>(s: &S, t: &Transcript, inp: &Inputs, rang
     // Rows stand above a span that doesn't start the transcript.
     let base = range.start > 0;
     let older = inp.older || base;
-    let fold = crate::fold::place(s, &t.session);
+    let viewport = crate::fold::viewport(s, &t.session);
+    let fold = |_: &str| crate::fold::Fold { viewport, past: false };
     // A turn's consecutive steps fold together (see `turns`), with the notices Timeline detail
     // groups; prompts, notes and notices on their own rows end them, and hidden notices don't.
     let mut steps: Vec<Entry> = Vec::new();

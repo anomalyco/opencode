@@ -182,6 +182,7 @@ struct Session {
     rows: Rc<Projection>,
     /// A partial projection's spans above, projected a span a frame and landed at once ([`poll`]).
     fill: Fill,
+    last_used: u64,
 }
 
 /// The spans above a partial projection on their way: each landing costs the timeline's list a
@@ -201,16 +202,16 @@ impl Session {
     }
 }
 
-/// The sessions whose projections are kept: the open one, and a few the window shows beside it
-/// (a side pane, a tab just left).
-const KEPT: usize = 4;
+/// The sessions whose projections are kept: the open one, and tabs/subagents visited beside it.
+const KEPT: usize = 16;
 
 thread_local! {
-    static SESSIONS: RefCell<HashMap<String, Session>> = RefCell::new(HashMap::new());
+    static SESSIONS: RefCell<HashMap<(u64, String), Session>> = RefCell::new(HashMap::new());
     /// Each projection's number; 0 is the empty one.
     static GENERATION: Cell<u64> = const { Cell::new(0) };
     /// Moves when a partial projection was filled in, so the timeline's region builds again.
     static WANTED: Cell<u64> = const { Cell::new(0) };
+    static LRU_TICK: Cell<u64> = const { Cell::new(0) };
 }
 
 /// Transcript `t`'s rows: kept while what they read holds, projected only where it doesn't.
@@ -218,12 +219,6 @@ pub fn rows<S: TimelineHost>(s: &S, t: &Transcript) -> Rc<Projection> {
     let whole = |s: &S| Rc::new(Projection::new(vec![Rc::new(super::project(s, t))], t, None, s.more_above(&t.session)));
     let Some(version) = s.transcript_version(&t.session) else { return whole(s) };
     let fold_user = s.fold_user_messages();
-    // An opened prompt folds by where it stands on screen (`fold::place`): its rows move with the
-    // scroll, so they aren't kept.
-    if fold_user && s.expanded().iter().any(|k| k.starts_with("user-expanded:")) {
-        SESSIONS.with_borrow_mut(|m| m.remove(&t.session));
-        return whole(s);
-    }
     let inp = Inputs::read(s, t);
     let global = Global {
         extras: model::prompt_extras_generation(),
@@ -232,7 +227,7 @@ pub fn rows<S: TimelineHost>(s: &S, t: &Transcript) -> Rc<Projection> {
         full_codemode: inp.full_codemode,
         flatten_code_mode: inp.flatten_code_mode,
         fold_user,
-        viewport: crate::fold::place(s, &t.session)("").viewport.to_bits(),
+        viewport: crate::fold::viewport(s, &t.session).to_bits(),
         revert: inp.revert.map(str::to_owned),
         sources: s.knobs().get(&crate::knobs::SOURCES_ENABLED) > 0.5,
         scale: crate::scroller::device_scale().to_bits(),
@@ -241,19 +236,25 @@ pub fn rows<S: TimelineHost>(s: &S, t: &Transcript) -> Rc<Projection> {
     // Only a reader at the end can start with the newest rows: one scrolled up needs the row it
     // stands on.
     let partial = s.ends().at_end(&t.session);
-    let kept = SESSIONS.with_borrow_mut(|m| m.remove(&t.session));
-    let session = match kept {
+    let session_key = (s.transcript_source_id(), t.session.clone());
+    let kept = SESSIONS.with_borrow_mut(|m| m.remove(&session_key));
+    let mut session = match kept {
         Some(k) if k.global == global && k.version == version && k.tail == tail => k,
         Some(k) if k.global == global => update(s, t, &inp, k, version, tail).unwrap_or_else(|g| first(s, t, &inp, g, version, tail_of(s, t, &inp), false)),
         Some(_) => first(s, t, &inp, global, version, tail, false),
         None => first(s, t, &inp, global, version, tail, partial),
     };
+    let tick = LRU_TICK.get().wrapping_add(1);
+    LRU_TICK.set(tick);
+    session.last_used = tick;
     let rows = session.rows.clone();
     SESSIONS.with_borrow_mut(|m| {
-        if m.len() >= KEPT {
-            m.clear();
+        if m.len() >= KEPT
+            && let Some(oldest) = m.iter().min_by_key(|(_, v)| v.last_used).map(|(k, _)| k.clone())
+        {
+            m.remove(&oldest);
         }
-        m.insert(t.session.clone(), session);
+        m.insert(session_key, session);
     });
     rows
 }
@@ -288,7 +289,7 @@ fn first<S: TimelineHost>(s: &S, t: &Transcript, inp: &Inputs, global: Global, v
     let top = messages.get(top).map(|m| m.id().to_owned());
     let mut newest_shapes = Vec::new();
     refresh_shapes(t, inp, start..inp.shown, 0, &mut newest_shapes);
-    assemble(t, inp, Session { global, version, tail, spans, newest, newest_shapes, top, rows: Rc::default(), fill: Fill::Idle })
+    assemble(t, inp, Session { global, version, tail, spans, newest, newest_shapes, top, rows: Rc::default(), fill: Fill::Idle, last_used: 0 })
 }
 
 /// The transcript or the newest span's inputs changed: the spans above whose messages didn't
@@ -602,17 +603,18 @@ pub fn wanted() -> u64 {
 /// whose build of the timeline shows it ([`wanted`]).
 pub fn poll<S: TimelineHost>(s: &S, tx: &mut rune::Tx) -> bool {
     let Some(id) = s.active_session_id() else { return false };
+    let key = (s.transcript_source_id(), id.to_owned());
     let version = s.transcript_version(id);
     // A transcript that changed since its timeline last built projects in its next build.
-    let due = SESSIONS.with_borrow(|m| m.get(id).is_some_and(|k| k.top() > 0 && Some(k.version) == version));
+    let due = SESSIONS.with_borrow(|m| m.get(&key).is_some_and(|k| k.top() > 0 && Some(k.version) == version));
     if !due {
         return false;
     }
     let filled = s.with_transcript(id, |t| {
-        let Some(k) = SESSIONS.with_borrow_mut(|m| m.remove(id)) else { return false };
+        let Some(k) = SESSIONS.with_borrow_mut(|m| m.remove(&key)) else { return false };
         let inp = Inputs::read(s, t);
         let (k, landed) = fill(s, t, &inp, k);
-        SESSIONS.with_borrow_mut(|m| m.insert(id.to_owned(), k));
+        SESSIONS.with_borrow_mut(|m| m.insert(key, k));
         landed
     });
     // Climbing: the next frame projects the next span; nothing shows changed yet.

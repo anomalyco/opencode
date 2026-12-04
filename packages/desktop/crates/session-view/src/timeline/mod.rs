@@ -249,19 +249,18 @@ impl RowSpec {
                     {
                         let prompt = crate::fold::key(id);
                         let open = s.expanded().contains(&prompt);
-                        // Shutting, the prompt stays built under its row's clip while the fold
-                        // springs, and its own closed state must move the version or the memo
-                        // would keep the open body after the fold lands.
+                        let fold_user = s.fold_user_messages();
+                        let past = fold_user && open && crate::fold::is_past(&t.session, id);
+                        let resolved_fold = crate::fold::Fold { viewport: fold.viewport, past };
                         let shutting = crate::disclosure::is_shutting(s, &prompt);
                         let quotes = s.expanded().stamp(&format!("quote-open:{id}:"));
                         let meta = prompt_meta(s, t, Some(*message));
-                        // A turn's place is only for its heading, which only a reader gets.
                         let (turn, more) = if s.assistive() { (turn_of(t, *message), s.more_above(&t.session)) } else { ((0, 0), false) };
                         let look = (p.theme, p.generation, p.dark, p.readable, opencode_ui::readability::stamp(), opencode_i18n::locale().id(), crate::style::hover_none());
-                        let ver = (&t.session, id.as_str(), text.as_str(), [*above, *below, fold.past, s.fold_user_messages(), open, shutting, self.streaming, s.smooth_timeline()], quotes, (look, fold.viewport.to_bits(), [top.to_bits(), self.room_under(s).to_bits()], crate::scroller::device_scale().to_bits()), find_ver, s.user_status_version(id), &meta, (crate::style::content_w().to_bits(), turn, more, s.assistive()));
+                        let ver = (&t.session, id.as_str(), text.as_str(), [*above, *below, past, fold_user, open, shutting, self.streaming, s.smooth_timeline()], quotes, (look, fold.viewport.to_bits(), [top.to_bits(), self.room_under(s).to_bits()], crate::scroller::device_scale().to_bits()), find_ver, s.user_status_version(id), &meta, (crate::style::content_w().to_bits(), turn, more, s.assistive()));
                         return rune::memo(self.key.clone(), ver, || {
                             ROW_BUILDS.set(ROW_BUILDS.get() + 1);
-                            let run = Place { above: *above, below: *below, top: *top, fold: *fold };
+                            let run = Place { above: *above, below: *below, top: *top, fold: resolved_fold };
                             self.wrap_turn(s, turn, more, text, user_bubble(s, p, &t.session, id, text, run, 0.0, None, None, &meta))
                         });
                     }
@@ -289,7 +288,10 @@ impl RowSpec {
             RowContent::User { message, above, below, top, fold } => match &t.messages[*message] {
                 Message::User { id, text, .. } => {
                     let glow = s.user_glow_at(id).map_or(0.0, |at| crate::knobs::glow(k, s.clock() - at));
-                    let run = Place { above: *above, below: *below, top: *top, fold: *fold };
+                    let past = s.fold_user_messages()
+                        && s.expanded().contains(&crate::fold::key(id))
+                        && crate::fold::is_past(&t.session, id);
+                    let run = Place { above: *above, below: *below, top: *top, fold: crate::fold::Fold { viewport: fold.viewport, past } };
                     let bubble = user_bubble(s, p, &t.session, id, text, run, glow, None, crate::user_parts::quotes_on_message(s, p, id, text, false), &prompt_meta(s, t, Some(*message)));
                     if !s.assistive() {
                         return self.wrap(s, bubble);
@@ -304,7 +306,10 @@ impl RowSpec {
                     Some(item) => {
                         let cards = crate::user_parts::quotes_on_message(s, p, id, &item.text, true);
                         let label = if cards.is_some() { item.text.clone() } else { s.pending_steer_label(item) };
-                        let run = Place { above: *above, below: *below, top: *top, fold: *fold };
+                        let past = s.fold_user_messages()
+                            && s.expanded().contains(&crate::fold::key(id))
+                            && crate::fold::is_past(&t.session, id);
+                        let run = Place { above: *above, below: *below, top: *top, fold: crate::fold::Fold { viewport: fold.viewport, past } };
                         user_bubble(s, p, &t.session, id, &label, run, 0.0, Some(pending_key), cards, &prompt_meta(s, t, None))
                     }
                     None => col(),

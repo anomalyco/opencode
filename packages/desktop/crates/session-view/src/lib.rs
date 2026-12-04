@@ -147,6 +147,11 @@ pub trait TimelineHost: Sized + 'static {
     fn transcript_changed_from(&self, _session: &str, _since: u64) -> Option<usize> {
         None
     }
+    /// Stable identity of the host's active transcript store (e.g. a per-server `Tracked` cell id),
+    /// disambiguating thread-local session caches across servers that share a session id.
+    fn transcript_source_id(&self) -> u64 {
+        0
+    }
     fn session_directory(&self, _session: &str) -> Option<&str> {
         None
     }
