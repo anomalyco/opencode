@@ -41,10 +41,7 @@ export const dispatch = (tools: ReadonlyArray<Tool>, call: ToolCallPart): Effect
   )
 }
 
-/**
- * A call the loop answers after a step. With `error`, it is not run and the model gets the error back; with `result`,
- * it is not run and gets that result.
- */
+/** A call the loop answers after a step. With `error` or `result`, it is not run and the model gets that back. */
 export interface PendingCall {
   readonly call: ToolCallPart
   readonly error?: string

@@ -27,7 +27,13 @@ export const pendingCalls = (response: LLMResponse, answerTool?: string): Readon
   if (response.finish.reason === "length") return []
   const calls = response.toolCalls.filter((call) => call.providerExecuted !== true)
   const invalid = response.events.filter((event) => event.type === "tool-input-error")
-  if (answerTool !== undefined && invalid.length === 0 && calls.every((call) => call.name === answerTool)) return []
+  if (
+    answerTool !== undefined &&
+    invalid.length === 0 &&
+    calls.length > 0 &&
+    calls.every((call) => call.name === answerTool)
+  )
+    return []
   return [
     ...calls.map((call) =>
       call.name === answerTool ? { call, result: { type: "text" as const, value: "Received." } } : { call },
