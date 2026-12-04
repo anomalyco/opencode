@@ -1,4 +1,5 @@
 import fs from "node:fs/promises"
+import os from "node:os"
 import path from "node:path"
 import { expect } from "bun:test"
 import { Effect, Schedule } from "effect"
@@ -291,6 +292,62 @@ it.live(
       expect(partialLarge.headers.get("content-length")).toBe(String(sliceEnd - sliceStart + 1))
       const partialLargeReceived = new Uint8Array(yield* Effect.promise(() => partialLarge.arrayBuffer()))
       expect(Buffer.compare(partialLargeReceived, largeBytes.subarray(sliceStart, sliceEnd + 1))).toBe(0)
+    }),
+  15_000,
+)
+
+it.live(
+  "resolves ~/ paths and :line suffixes in file paths sent by clients",
+  () =>
+    Effect.gen(function* () {
+      // os.homedir() is settled when the process starts, so the fixture home has to live
+      // under the real one: a fresh directory there stands in for the reporter's setup,
+      // where the session directory sits inside the home directory.
+      const root = yield* Effect.acquireRelease(
+        Effect.promise(() => fs.mkdtemp(path.join(os.homedir(), "opencode-fs-read-"))),
+        (dir) => Effect.tryPromise(() => fs.rm(dir, { recursive: true, force: true })).pipe(Effect.orDie),
+      )
+      const project = path.join(root, "project")
+      const body = "line1\nline2\nline3\nline4\n"
+      yield* Effect.promise(async () => {
+        await fs.mkdir(path.join(project, "notes"), { recursive: true })
+        await fs.writeFile(path.join(project, "notes", "todo.md"), body)
+        await fs.writeFile(path.join(project, "pinned:3"), "literal")
+        await fs.writeFile(path.join(root, "outside.txt"), "outside")
+      })
+      const tmp = yield* tmpdirScoped()
+      const server = yield* startServer(path.join(tmp.path, "config"))
+      const request = (p: string) =>
+        Effect.promise(() => {
+          const url = new URL(`/api/fs/read/${p}`, server.base)
+          url.searchParams.set("location[directory]", project)
+          return fetch(url, { headers: server.headers })
+        })
+
+      // "~/..." expands against the server home directory
+      const tilde = yield* request(`~/${path.basename(root)}/project/notes/todo.md`)
+      expect(tilde.status).toBe(200)
+      expect(yield* Effect.promise(() => tilde.text())).toBe(body)
+
+      // ":line" and ":line:col" suffixes are editor positions, not part of the file name
+      yield* Effect.forEach(["notes/todo.md:3", "notes/todo.md:3:1"], (p) =>
+        Effect.gen(function* () {
+          const response = yield* request(p)
+          expect({ p, status: response.status }).toEqual({ p, status: 200 })
+          expect(yield* Effect.promise(() => response.text())).toBe(body)
+        }),
+      )
+
+      // A file whose name really ends in ":<digits>" still wins over the suffix reading
+      const literal = yield* request("pinned:3")
+      expect(literal.status).toBe(200)
+      expect(yield* Effect.promise(() => literal.text())).toBe("literal")
+
+      // An expanded path outside the location stays confined
+      const escaped = yield* request(`~/${path.basename(root)}/outside.txt`)
+      expect(escaped.status).toBe(404)
+      const relative = yield* request("../outside.txt")
+      expect(relative.status).toBe(404)
     }),
   15_000,
 )

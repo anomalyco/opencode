@@ -7,6 +7,7 @@ import { FileNotFoundError, ServiceUnavailableError } from "@opencode/protocol/e
 import { Effect, Option, Stream } from "effect"
 import { type HttpServerRequest, HttpServerResponse } from "effect/http"
 import { HttpApiBuilder } from "effect/http-api"
+import os from "os"
 import path from "path"
 import { Api } from "../api"
 import { ContentHeaders } from "../content-headers"
@@ -19,16 +20,29 @@ export const FileSystemHandler = HttpApiBuilder.group(Api, "server.fs", (handler
     return handlers
       .handleRaw("fs.read", (ctx) =>
         Effect.gen(function* () {
-          const path = yield* decodeRequestPath(ctx.request.url)
+          const requested = yield* decodeRequestPath(ctx.request.url)
           const fs = yield* FileSystem.Service
-          const file = yield* fs.read({ path }).pipe(
+          const attempt = (path: RelativePath) => fs.read({ path }).pipe(Effect.map((file) => ({ path, file })))
+          const result = yield* attempt(requested).pipe(
+            Effect.catchTag("FileSystem.NotFoundError", (error) => {
+              // Clients send the path text they display, which can carry a leading "~/" or a
+              // trailing ":line[:col]" suffix the file on disk does not have. Only a missing
+              // literal path earns the normalized retry, so files whose names really contain
+              // ":" keep resolving exactly as before.
+              const normalized = normalizeRequestPath(requested)
+              return normalized === undefined ? Effect.fail(error) : attempt(normalized)
+            }),
             Effect.catchTags({
               "FileSystem.NotFoundError": (error) =>
                 Effect.fail(new FileNotFoundError({ path: error.path, message: `File not found: ${error.path}` })),
               "FileSystem.UnavailableError": (error) => Effect.fail(serviceUnavailable(error)),
             }),
           )
-          return serveFile(ctx.request, file, ContentHeaders.download({ path, mime: file.mime }))
+          return serveFile(
+            ctx.request,
+            result.file,
+            ContentHeaders.download({ path: result.path, mime: result.file.mime }),
+          )
         }),
       )
       .handle("fs.list", (ctx) =>
@@ -118,6 +132,19 @@ function decodeRequestPath(url: string) {
     try: () => RelativePath.make(decodeURIComponent(raw)),
     catch: () => new FileNotFoundError({ path: raw, message: `File not found: ${raw}` }),
   })
+}
+
+// The display-oriented forms of a path: a leading "~" or "~/" stands for the server's home
+// directory, and a trailing ":line" or ":line:col" (digits only) is an editor position, not
+// part of the file name. Returns undefined when the input is already in plain form. The
+// result still goes through FileSystem.read, so an expanded absolute path stays confined
+// to the location by the same contains() check as any other read.
+function normalizeRequestPath(input: RelativePath) {
+  const suffix = /:\d+(?::\d+)?$/.exec(input)
+  const base = suffix !== null && suffix.index > 0 ? input.slice(0, suffix.index) : input
+  const expanded =
+    base === "~" ? os.homedir() : base.startsWith("~/") ? path.join(os.homedir(), base.slice(2)) : base
+  return expanded === input ? undefined : RelativePath.make(expanded)
 }
 
 function serveFile(
