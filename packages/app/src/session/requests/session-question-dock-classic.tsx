@@ -1108,7 +1108,7 @@ export const SessionQuestionDockClassic: Component<{
                 submit={submitKey()}
                 ref={(el) => (optsRef[i()] = el)}
                 onFocus={() => setStore("focus", i())}
-                onClick={() => selectOption(i())}
+                onClick={() => (props.composer && !multi() ? commit(i()) : selectOption(i()))}
                 onCommit={() => commit(i())}
               />
             )}

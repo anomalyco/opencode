@@ -391,6 +391,9 @@ test.describe("New question UI", () => {
 
     await dock.getByRole("button", { name: "Question 1", exact: true }).click()
     await expect(option(/Wide/)).toHaveAttribute("aria-selected", "true")
+
+    await option(/Focused/).click()
+    await expect(question).toHaveText("Which supporting surfaces should remain visible?")
   })
 
   test("sends the typed answer, not the answer under the pointer, from the field", async ({ mount, page }) => {

@@ -57,11 +57,8 @@ test("shows a pending question dock", async ({ page }) => {
       rejectRequests.push(request.url())
   })
 
-  await minimal.click()
-  await expect(minimal).toHaveAttribute("aria-selected", "true")
-
   const reply = waitForReply(page, "frm_question_request")
-  await question.getByRole("button", { name: "Send", exact: true }).click()
+  await minimal.click()
   expect((await reply).postDataJSON()).toEqual({ answer: { q0: "minimal" } })
   expect(rejectRequests).toEqual([])
 })
