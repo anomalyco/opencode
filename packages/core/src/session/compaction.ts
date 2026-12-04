@@ -12,7 +12,7 @@ import {
   UnknownProviderError,
   type Usage,
 } from "@opencode/ai/effect"
-import { isContextOverflow, type StreamOptions } from "@opencode/ai/internal"
+import type { StreamOptions } from "@opencode/ai/internal"
 import type { SessionCompactionResult } from "@opencode/plugin/effect/session"
 import type { SessionError } from "@opencode/schema/session-error"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
@@ -701,14 +701,14 @@ export const layer = Layer.effect(
         const cause = attempt.failure
         if (!(cause instanceof AIError)) return yield* Effect.fail(cause)
         const error = toSessionError(cause)
-        const tooLarge = cause.reason._tag === "InvalidRequest" && cause.reason.classification === "payload-too-large"
+        const tooLarge = cause.details.kind === "payload-too-large"
 
         if (tooLarge && (request === prepared.request || request === shrink.history)) {
           asText = true
           continue
         }
 
-        if (tooLarge || isContextOverflow(cause)) {
+        if (tooLarge || cause.details.kind === "context-overflow") {
           const step = SHRINK_STEPS[rejections]
           if (step === undefined) return yield* Effect.fail<Failure>({ error })
           rejected ??= size ? total(size) : estimateRequest(request)
@@ -727,7 +727,7 @@ export const layer = Layer.effect(
           agent: context.agent.id,
           model: context.model.ref,
           hook: prepared.retry,
-          retry: SessionRunnerRetry.isRetryable(cause),
+          retry: cause.isRetryable,
         })
         if (!decision.retry) return yield* Effect.fail<Failure>({ error })
         yield* Effect.sleep(decision.delay)

@@ -339,7 +339,7 @@ describe("ChatGPTPlugin", () => {
           model: Model.Ref.make({ providerID: Provider.ID.openai, id: Model.ID.make("gpt-5.5") }),
           hook: (event: PluginHooks.Domains["session"]["retry"]) =>
             hooks.trigger("session", "retry", event).pipe(Effect.asVoid),
-          retry: SessionRunnerRetry.isRetryable(cause),
+          retry: cause.isRetryable,
         }
         expect(input.error.response?.body).toBe(body)
         expect(input.retry).toBe(true)
@@ -411,7 +411,7 @@ describe("ChatGPTPlugin", () => {
             rawBody: JSON.stringify({ type: "response.failed", response: { error: { code } } }),
           }),
         })
-        expect(SessionRunnerRetry.isRetryable(cause)).toBe(true)
+        expect(cause.isRetryable).toBe(true)
         const decision = yield* decide({
           cause,
           error: toSessionError(cause),

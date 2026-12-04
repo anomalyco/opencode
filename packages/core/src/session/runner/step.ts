@@ -1,7 +1,6 @@
 export * as SessionStep from "./step.js"
 
 import { AI, AIError, ContentPolicyError, InvalidProviderOutputError, type ToolCall } from "@opencode/ai/effect"
-import { isContextOverflow } from "@opencode/ai/internal"
 import type { Agent } from "@opencode/schema/agent"
 import { Cause, Clock, Data, Deferred, Effect, Exit, Fiber, Option, Stream } from "effect"
 import { SessionError } from "@opencode/schema/session-error"
@@ -220,7 +219,8 @@ export const make = Effect.gen(function* () {
 
         if (
           !publisher.record().outputStarted &&
-          isContextOverflow(streamFailure) &&
+          streamFailure instanceof AIError &&
+          streamFailure.details.kind === "context-overflow" &&
           (yield* restore(input.recoverOverflow))
         ) {
           yield* Effect.logWarning("provider rejected the request as too long; compacting", {
@@ -276,13 +276,12 @@ export const make = Effect.gen(function* () {
         )
           return Outcome.RecoverFull()
         const retry =
-          llmFailure && llmError && !isContextOverflow(llmFailure)
+          llmFailure && llmError && llmFailure.details.kind !== "context-overflow"
             ? yield* restore(
                 input.retry(
                   llmFailure,
                   llmError,
-                  SessionRunnerRetry.isRetryable(llmFailure) ||
-                    (recorded.outputStarted && isInterruptedStream(llmFailure)),
+                  llmFailure.isRetryable || (recorded.outputStarted && isInterruptedStream(llmFailure)),
                 ),
               )
             : undefined

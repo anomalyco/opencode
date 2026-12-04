@@ -1,7 +1,6 @@
 import { expect, test } from "bun:test"
 import { Effect } from "effect"
 import { ai, StreamEvent, Media, Message, SystemPart } from "../../src/effect.js"
-import { isRetryable } from "../../src/provider-error.js"
 import { Cohere } from "../../src/providers/cohere.js"
 import { compileRequest } from "../../src/route/client.js"
 import { it } from "../lib/effect.js"
@@ -296,7 +295,7 @@ it.effect("Cohere HTTP errors map to AI error reasons", () =>
         message: error.message,
         tag: error.reason._tag,
         classification: error.reason._tag === "InvalidRequest" ? error.reason.classification : undefined,
-        retry: isRetryable(error),
+        retry: error.isRetryable,
       }).toEqual({ message: item.message, tag: item.tag, classification: item.classification, retry: item.retry })
     }),
   ),

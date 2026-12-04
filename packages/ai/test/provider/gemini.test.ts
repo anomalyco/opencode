@@ -14,7 +14,6 @@ import {
   LanguageModel,
 } from "../../src/effect.js"
 import { Auth } from "../../src/route/auth.js"
-import { isRetryable } from "../../src/provider-error.js"
 import { compileRequest } from "../../src/route/client.js"
 import * as Gemini from "../../src/protocols/gemini.js"
 import { Google } from "../../src/providers/google.js"
@@ -1864,7 +1863,7 @@ describe("Gemini route", () => {
           reason: { _tag: "InvalidProviderOutput", body: JSON.stringify(event), http: { status: 200 } },
           message: `Gemini stopped with ${raw}`,
         })
-        expect(isRetryable(error)).toBe(
+        expect(error.isRetryable).toBe(
           raw === "MALFORMED_RESPONSE" || raw === "MALFORMED_FUNCTION_CALL" || raw === "UNEXPECTED_TOOL_CALL",
         )
       }

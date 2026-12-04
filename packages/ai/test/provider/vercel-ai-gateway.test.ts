@@ -6,7 +6,6 @@ import { compileRequest } from "../../src/route/client.js"
 import { it } from "../lib/effect.js"
 import { dynamicResponse } from "../lib/http.js"
 import { sseEvents } from "../lib/sse.js"
-import { isRetryable } from "../../src/provider-error.js"
 import { generateResponse } from "../lib/response.js"
 
 it.effect("Gateway defaults preserve full model IDs and select the requested families", () =>
@@ -283,7 +282,7 @@ it.effect("Gateway 401 and 403 failures are terminal and retain HTTP context", (
           Effect.flip,
         )
       expect(error.reason.http?.status).toBe(status)
-      expect(isRetryable(error)).toBe(false)
+      expect(error.isRetryable).toBe(false)
     }
   }),
 )

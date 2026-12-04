@@ -1,7 +1,6 @@
 export * as GoalPlugin from "./goal.js"
 
-import { Message } from "@opencode/ai/effect"
-import { isContextOverflow } from "@opencode/ai/internal"
+import { AIError, Message } from "@opencode/ai/effect"
 import { define } from "@opencode/plugin/effect/plugin"
 import type { SessionIdleBackground } from "@opencode/plugin/effect/session"
 import { Goal } from "@opencode/schema/goal"
@@ -130,7 +129,10 @@ export const Plugin = define({
         }),
         // The reviewer runs right after the last step, before the next step's automatic compaction, so a long final
         // step can leave more history than the model takes.
-        Effect.catchIf(isContextOverflow, () => Effect.succeed("overflow" as const)),
+        Effect.catchIf(
+          (error) => error instanceof AIError && error.details.kind === "context-overflow",
+          () => Effect.succeed("overflow" as const),
+        ),
       )
       const first = yield* attempt
       if (first !== undefined) return first

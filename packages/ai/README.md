@@ -230,9 +230,10 @@ try {
 | `network`           | The connection failed                                                                  | `code`, such as `"ECONNRESET"`   |
 | `unsupported`       | The model's route does not implement the operation; detected before any request        | `operation`                      |
 
-`status` is absent when the provider reported the failure mid-stream rather than in a failed response. `error.message`
-is the provider's or transport's message, and `error.reason` keeps the full detail the kind is read from, such as the raw
-response body and headers.
+`status` is absent when the provider reported the failure mid-stream rather than in a failed response. `error.status`,
+`error.code` and `error.retryAfterMs` read the same values without narrowing. `error.message` is the provider's or
+transport's message, and `error.reason` keeps the full detail the kind is read from, such as the raw response body and
+headers.
 
 ### Raw provider events
 
