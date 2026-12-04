@@ -11,6 +11,9 @@ type Sidecar = {
   readonly expiresAt: number
 }
 
+/** The handoff saves running Code Mode scripts before it answers, so allow a little longer than a regular request. */
+const HANDOFF_TIMEOUT = 3_000
+
 /**
  * Publish the ticket before stopping its owner so every replacement contender can adopt it.
  * Never throws: terminals are best-effort, so any failure replaces the service without a handoff.
@@ -27,7 +30,7 @@ export async function prepare(file: string, info: Info, timeout: number) {
     }),
   })
   const handoff = await client.experimental.persistentPty
-    .handoff({ signal: AbortSignal.timeout(timeout) })
+    .handoff({ signal: AbortSignal.timeout(Math.max(timeout, HANDOFF_TIMEOUT)) })
     .then(parse)
     .catch(async (cause: unknown) => {
       // Another caller may already have prepared and stopped this server.
