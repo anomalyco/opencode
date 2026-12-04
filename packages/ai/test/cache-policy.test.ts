@@ -697,9 +697,14 @@ describe("applyCachePolicy", () => {
     Effect.gen(function* () {
       // Opus 5 takes native system updates: one that user content follows is sent after that content, one that a
       // reply follows stays in place. A breakpoint on the update would cache the request-local text before it.
-      const model = AnthropicMessages.route
-        .with({ endpoint: { baseURL: "https://api.anthropic.test/v1/" }, auth: Auth.header("x-api-key", "test") })
-        .model({ id: "claude-opus-5" })
+      const model = LanguageModel.make({
+        id: "claude-opus-5",
+        provider: "anthropic",
+        api: AnthropicMessages.api.with({
+          baseURL: "https://api.anthropic.test/v1/",
+          auth: Auth.header("x-api-key", "test"),
+        }),
+      })
       const prepared = yield* compileRequest(
         ai.request({
           model,

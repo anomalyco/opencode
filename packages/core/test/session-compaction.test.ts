@@ -1095,7 +1095,11 @@ it.effect("summary prompts stay out of the cached conversation prefix", () =>
         measured("Second answer", 2_000),
       ]),
       model: SessionRunnerModel.resolved(
-        AnthropicMessages.route.model({ id: "claude-sonnet-4-5", provider: "anthropic" }),
+        LanguageModel.make({
+          id: "claude-sonnet-4-5",
+          provider: "anthropic",
+          api: AnthropicMessages.api.with({ baseURL: "https://api.anthropic.com/v1", metadataKey: "anthropic" }),
+        }),
         { capabilities: resolved.capabilities, cost, limit: resolved.limit },
       ),
     }
