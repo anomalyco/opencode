@@ -730,8 +730,11 @@ const lowerToolResultContent = Effect.fnUntraced(function* (part: ToolResultPart
   return yield* Effect.forEach(content, (item) => lowerToolResultContentItem(item, request))
 })
 
-const requireThinkingSignature = (request: LLMRequest) => {
+const requireThinkingSignature = (request: LLMRequest, signature: string | undefined) => {
   if (request.model.compatibility?.requireSignature !== undefined) return request.model.compatibility.requireSignature
+  // This route streamed the block with an empty signature, so it takes one back. Anthropic only leaves the
+  // signature empty on a block cut off mid-stream, which callers must not replay.
+  if (signature === "") return false
   const provider = request.model.provider.toLowerCase()
   const model = request.model.id.toLowerCase()
   const baseURL = (ProviderShared.baseURL(request.model) ?? "").toLowerCase()
@@ -911,7 +914,7 @@ const lowerMessages = Effect.fnUntraced(function* (request: LLMRequest, breakpoi
             continue
           }
           if (!signature || signature.trim().length === 0) {
-            if (part.text.trim().length > 0 && !requireThinkingSignature(request)) {
+            if (part.text.trim().length > 0 && !requireThinkingSignature(request, signature)) {
               content.push({ type: "thinking", thinking: part.text, signature: "" })
             }
             continue
@@ -1325,7 +1328,7 @@ const onContentBlockDelta = Effect.fnUntraced(function* (
     ] satisfies StepResult
   }
 
-  if (delta.type === "signature_delta" && delta.signature) {
+  if (delta.type === "signature_delta" && delta.signature !== undefined) {
     const index = event.index ?? 0
     if (!state.lifecycle.reasoning.has(`reasoning-${index}`)) return [state, NO_EVENTS] satisfies StepResult
     return [
