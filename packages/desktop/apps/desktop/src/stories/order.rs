@@ -128,6 +128,7 @@ pub(crate) const ORDER: &[&str] = &[
     "Composer/Subagent reply",
     "Timeline/Open tool step",
     "Dialogs/Usage",
+    "Dialogs/Execute",
     "Home/Automation fold",
     "Shell/Automations",
     "Windows/Tab from another window",

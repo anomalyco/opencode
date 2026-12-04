@@ -66,9 +66,21 @@ fn scroll(s: &mut App, tx: &mut Tx) {
 
 const KNOBS: &[rune_knobs::Group] = &[rune_knobs::Group::new("Tool group", "stage", &[crate::disclosure::FOLD_SPEED, crate::disclosure::FOLD_FEATHER])];
 
+const EXEC_SHEET_VARIANTS: &[(&str, usize)] = &[
+    ("JSON output", 0),
+    ("Short scalar (200)", 1),
+    ("Long line (x-scroll)", 2),
+    ("Long independent scroll", 3),
+    ("Failed error", 4),
+    ("Running", 5),
+];
+
+const EXEC_SHEET_KEYS: &[Trigger] = &[replay(|s, _| execute_sheet_variant(s, *s.fixture_run.variant))];
+
 rune_register::register!(crate::stories::STORY_LIST: crate::stories::Story = [
     crate::stories::Story::session("Timeline/Long tool group", KEYS).knobs(KNOBS),
     crate::stories::Story::session("Timeline/Tool row fold", ROW_KEYS).knobs(ROW_KNOBS),
+    crate::stories::Story::session("Dialogs/Execute", EXEC_SHEET_KEYS).variants(EXEC_SHEET_VARIANTS),
 ]);
 
 // Timeline › Tool row fold (t1484): the tour's shell group open, its Shell and Execute rows
@@ -327,10 +339,12 @@ rune_register::register!(crate::stories::scenes::SCENE_LIST: crate::stories::sce
     ("tools-patch", |s| tour(s, Some("c-call_edit_tour"), &["tool:call_edit_tour/file:ci/build.yml", "tool:call_edit_tour/file:docs/toolchain.md"])),
     ("tools-shell", |s| tour(s, Some("c-call_shell_tour"), &["tool:call_shell_tour"])),
     ("tools-execute", |s| tour(s, Some("c-call_shell_tour"), &["tool:call_execute_tour", "tool:call_execute_tour/output"])),
-    ("tools-execute-code", |s| {
-        let open = format!("execute-details:{}:call_execute_tour", crate::stories::fixture_ids::TOUR);
-        tour(s, Some("c-call_shell_tour"), &[&open]);
-    }),
+    ("tools-execute-code", |s| execute_sheet_variant(s, 0)),
+    ("tools-execute-code-short", |s| execute_sheet_variant(s, 1)),
+    ("tools-execute-code-wrapped", |s| execute_sheet_variant(s, 2)),
+    ("tools-execute-code-long", |s| execute_sheet_variant(s, 3)),
+    ("tools-execute-code-error", |s| execute_sheet_variant(s, 4)),
+    ("tools-execute-code-running", |s| execute_sheet_variant(s, 5)),
     ("tools-shell-long", |s| {
         tour(s, Some("c-call_shell_tour"), &["tool:call_shell_tour"]);
         long_command(s);
@@ -564,4 +578,110 @@ fn codemode_flattened_experiment_scene(s: &mut App) {
         Message::Assistant(Assistant { id: "msg_cmexp_a2".into(), completed: Some(2), parts: vec![Part::Text { text: "Updated src/config.ts and fetched ENG-42.".into() }], ..Default::default() }),
     ];
     s.timeline_fx.expanded.insert("c-call_cm_exp:call:0".into());
+}
+fn execute_sheet_variant(s: &mut App, variant: usize) {
+    use serde_json::json;
+    let sid = crate::stories::fixture_ids::TOUR;
+    let open = format!("execute-details:{sid}:call_execute_tour");
+    tour(s, Some("c-call_shell_tour"), &[&open]);
+    if variant == 0 {
+        return;
+    }
+    let Some(t) = s.transcripts.get_mut(sid) else { return };
+    for m in &mut t.messages {
+        let Message::Assistant(a) = m else { continue };
+        for part in &mut a.parts {
+            let Part::Tool { id, status, input, metadata, .. } = part else { continue };
+            if id != "call_execute_tour" {
+                continue;
+            }
+            match variant {
+                1 => {
+                    *status = ToolStatus::Completed;
+                    *input = json!({
+                        "code": "const res = await fetch(\"https://kiln.example.com/health\");\nreturn res.status;"
+                    });
+                    *metadata = json!({ "output": "200" });
+                }
+                2 => {
+                    *status = ToolStatus::Completed;
+                    *input = json!({
+                        "code": "const r = await tools.shell({ workdir: \"/workspace/kiln\", command: `curl -s -o /dev/null -w \"%{http_code}\\\\n\" https://kiln.example.com/health; curl -s -o /dev/null -w \"%{http_code}\\\\n\" https://kiln.example.com/v1/artifacts/latest` });\nreturn r.output;"
+                    });
+                    *metadata = json!({ "output": "200\n200" });
+                }
+                3 => {
+                    let mut code_lines = vec![
+                        "const env = await tools.read({ path: \"ci/toolchain.env\" });".to_owned(),
+                        "const crates = await tools.read({ path: \"crates\" });".to_owned(),
+                        "const targets = [".to_owned(),
+                    ];
+                    for target in [
+                        "aarch64-apple-darwin",
+                        "x86_64-apple-darwin",
+                        "x86_64-unknown-linux-gnu",
+                        "aarch64-unknown-linux-gnu",
+                        "x86_64-pc-windows-msvc",
+                        "aarch64-pc-windows-msvc",
+                        "wasm32-unknown-unknown",
+                        "wasm32-wasip2",
+                    ] {
+                        code_lines.push(format!("  \"{target}\","));
+                    }
+                    code_lines.extend([
+                        "];".to_owned(),
+                        "const report = targets.map((triple, idx) => ({".to_owned(),
+                        "  triple,".to_owned(),
+                        "  tier: idx < 5 ? 1 : 2,".to_owned(),
+                        "  cached: true,".to_owned(),
+                        "}));".to_owned(),
+                        "return { toolchain: \"2026.1\", crates: crates.entries, report };".to_owned(),
+                    ]);
+                    let out = serde_json::to_string_pretty(&json!({
+                        "toolchain": "2026.1",
+                        "ok": true,
+                        "crates": [
+                            "kiln-core",
+                            "kiln-graph",
+                            "kiln-cache",
+                            "kiln-cli",
+                            "kiln-plugin-rust",
+                            "kiln-plugin-go",
+                            "kiln-plugin-swift",
+                            "kiln-plugin-node",
+                            "kiln-plugin-python",
+                            "kiln-plugin-zig"
+                        ],
+                        "checks": {
+                            "arch": "ok",
+                            "dialogSize": "ok",
+                            "cursorAllow": "ok",
+                            "locales": 62
+                        }
+                    }))
+                    .unwrap_or_default();
+                    *status = ToolStatus::Completed;
+                    *input = json!({ "code": code_lines.join("\n") });
+                    *metadata = json!({ "output": out });
+                }
+                4 => {
+                    *status = ToolStatus::Error;
+                    *input = json!({
+                        "code": "const manifest = JSON.parse(await Bun.file(\"ci/release-manifest.json\").text());\nreturn manifest.artifacts.map((a) => a.sha256);"
+                    });
+                    *metadata = json!({
+                        "error": true,
+                        "output": "Error: ENOENT: no such file or directory, open 'ci/release-manifest.json'\n    at async <anonymous> (codemode.js:1:29)"
+                    });
+                }
+                _ => {
+                    *status = ToolStatus::Running;
+                    *input = json!({
+                        "code": "const check = await tools.shell({ command: \"./scripts/release.sh --verify-signatures\" });\nreturn { exitCode: check.exitCode, seconds: check.wallTimeSeconds };"
+                    });
+                    *metadata = json!({});
+                }
+            }
+        }
+    }
 }

@@ -159,7 +159,7 @@ fn virtual_view<S: 'static>(look: Look, lang: Option<String>, fd: FileDiff, out:
 
 /// The theme a file's code colours by: Desktop's `syntax-*` tokens in every theme, as Pierre's
 /// `OpenCodeTheme` paints them.
-fn syntax(p: &Pal) -> SyntaxTheme {
+pub(super) fn syntax(p: &Pal) -> SyntaxTheme {
     p.syntax.syntax(SyntaxTheme::from_kit(crate::palette::kit(p)), p.diff_add, p.diff_del)
 }
 
@@ -170,11 +170,12 @@ fn language(fd: &FileDiff) -> Option<String> {
 }
 
 /// One side of a hunk coloured as a whole: its highlights over the side's lines joined by `\n`.
-struct Side(Rc<[Highlight]>);
+#[derive(Clone)]
+pub(super) struct Side(pub(super) Rc<[Highlight]>);
 
 impl Side {
     /// The highlights inside `range` of the joined side, moved to start at 0.
-    fn within(&self, range: Range<usize>) -> Vec<Highlight> {
+    pub(super) fn within(&self, range: Range<usize>) -> Vec<Highlight> {
         self.0
             .iter()
             .filter(|(r, _)| r.end > range.start && r.start < range.end)
@@ -233,7 +234,7 @@ impl HunkPaint {
 }
 
 /// `line` with each tab two spaces wide, and `spans` moved to match.
-fn expand_tabs(line: &str, spans: Vec<Span>) -> (String, Vec<Span>) {
+pub(super) fn expand_tabs(line: &str, spans: Vec<Span>) -> (String, Vec<Span>) {
     if !line.contains('\t') {
         return (line.to_owned(), spans);
     }
@@ -241,30 +242,4 @@ fn expand_tabs(line: &str, spans: Vec<Span>) -> (String, Vec<Span>) {
     let shift = |at: u32| at + (TAB.len() as u32 - 1) * tabs.iter().filter(|&&t| (t as u32) < at).count() as u32;
     let spans = spans.into_iter().map(|s| Span { start: shift(s.start), end: shift(s.end), ..s }).collect();
     (line.replace('\t', TAB), spans)
-}
-
-/// `content`'s lines numbered, coloured as `lang`, as Pierre's file view shows a text in a dialog:
-/// numbers 12 pt in, right-aligned in `digits` characters, with 4 pt above and below. `ink`
-/// colours every line's text in place of the syntax colours (`--opencode-diffs-fg`, as a host
-/// tints plain lines such as error output). A line doesn't light under the pointer
-/// (`lineHoverHighlight="disabled"`, opencode#66295).
-pub fn code(p: &Pal, content: &str, lang: Option<&str>, digits: usize, ink: Option<rune::Color>) -> El {
-    let theme = syntax(p);
-    let font = CODE.lh(ROW);
-    let ch = rune::text::measure("0", &[], font, None).0;
-    let numbers = 12.0 + ch * digits.max(1) as f32;
-    let paint = Side(rune_kit::syntax::highlight(lang, content));
-    let mut out = col().key("code").dir(rune::Direction::Ltr).w_full().py(4.0).fill(p.code_bg);
-    let mut at = 0;
-    for (n, l) in content.split('\n').enumerate() {
-        let spans = if ink.is_some() { Vec::new() } else { theme.spans(&paint.within(at..at + l.len()), 0) };
-        at += l.len() + 1;
-        let (shown, spans) = expand_tabs(l, spans);
-        out = out.child(
-            row().key(format!("l-{n}")).w_full().min_h(ROW).items_start()
-                .child(row().key("n").w(numbers).h(ROW).justify_end().center_y().child(text((n + 1).to_string()).font(font).color(p.faint)))
-                .child(readable(p, text(shown).font(font).color(ink.unwrap_or(p.syntax.parameter)).spans(spans).wrap_anywhere()).grow(1.0).min_w(0.0).pl(2.0 * ch).pr(ch)),
-        );
-    }
-    out
 }
