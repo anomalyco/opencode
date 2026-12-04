@@ -136,6 +136,11 @@ type Call = Omit<Tool.Context, "tool"> & {
   readonly nested?: boolean
   /** Whether this server is handing its work to the next one; see `Snapshot.execute`. */
   readonly handoff?: () => boolean
+  /**
+   * A Code Mode call's `tool.execute.before` outcome. A call run again after a suspend skips the hook and runs with
+   * what the first run's hook produced.
+   */
+  readonly before?: CodeModeTool.Before
 }
 
 export interface NormalizedResult extends Tool.Result {
@@ -349,9 +354,19 @@ const layer = Layer.effect(
       context: Call,
       reachable: ReadonlyMap<string, Tool.Info> = tools,
     ) {
-      const event = yield* beforeExecute(name, tool, input, context)
+      // A call run again after a suspend uses its first run's before-hook outcome instead of firing the hook again.
+      const recorded = context.before?.recorded
+      const event =
+        recorded === undefined
+          ? yield* beforeExecute(name, tool, input, context)
+          : { tool: recorded.tool, input: recorded.input }
       const selected = event.tool === name ? tool : tools.get(event.tool)
+      // A recorded tool may be missing after a handoff; that yields "Tool is not available" like any missing tool.
       if (!selected) return yield* new Tool.Error({ message: `Tool is not available for this request: ${event.tool}` })
+      // Only an idempotent call runs again after a suspend, and a redirect may pick a tool that must not run again, so
+      // only the call's own idempotent outcome is kept. Anything else fires the hook again on a re-run.
+      if (recorded === undefined && event.tool === name && CodeModeTool.codeModeIdempotent(selected))
+        context.before?.record(event.tool, event.input)
       return yield* executeTool(selected, event.tool, event.input, context, reachable)
     })
 
@@ -370,6 +385,8 @@ const layer = Layer.effect(
             ...parent,
             id,
             nested: true,
+            // A nested call is its own call, with its own before hook.
+            before: undefined,
             // Progress belongs to the outer call, and a stop is its to handle.
             progress: () => Effect.void,
             cancel: undefined,
