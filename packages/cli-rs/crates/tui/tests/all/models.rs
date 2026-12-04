@@ -903,13 +903,147 @@ fn free_model_search_ties_keep_the_servers_order() {
     assert!(at("Pickle 3") < at("Pickle 2") && at("Pickle 2") < at("Pickle 1"), "{screen}");
 }
 
+/// The corpus catalog, cut from models.dev (`packages/core/src/models-dev/snapshot.txt`) with its release dates: the
+/// providers, in the picker's provider order, and the models in server order (newest first).
+fn corpus_catalog() -> (Value, Value) {
+    const PROVIDERS: &[(&str, &str)] = &[
+        ("opencode", "OpenCode"),
+        ("openai", "OpenAI"),
+        ("anthropic", "Anthropic"),
+        ("github-copilot", "GitHub Copilot"),
+        ("openrouter", "OpenRouter"),
+        ("digitalocean", "DigitalOcean"),
+    ];
+    const MODELS: &[(&str, &str, &str, &str)] = &[
+        ("opencode", "seaglass-alpha-free", "Seaglass Alpha Free", "2026-11-26"),
+        ("opencode", "tidepool-alpha-free", "Tidepool Alpha Free", "2026-11-18"),
+        ("opencode", "hy4-flash-free", "Hy4 flash Free", "2026-11-16"),
+        ("opencode", "iceman-free", "Iceman Free", "2026-11-06"),
+        ("opencode", "flint-40b-free", "Flint 40B Free", "2026-10-21"),
+        ("opencode", "nemotron-3.5-super-vl-free", "Nemotron 3.5 Super VL Free", "2026-10-15"),
+        ("opencode", "beam-free", "Beam Free", "2026-10-05"),
+        ("opencode", "mimo-v2.6-flash-free", "MiMo-V2.6-Flash Free", "2026-09-22"),
+        ("opencode", "nemotron-3.5-lightning-free", "Nemotron 3.5 Lightning Free", "2026-08-11"),
+        ("opencode", "big-pickle", "Big Pickle", "2025-10-17"),
+        ("openai", "gpt-6.2-sol", "GPT-6.2 Sol", "2026-11-17"),
+        ("openai", "gpt-6.2-astra", "GPT-6.2 Astra", "2026-11-17"),
+        ("openai", "gpt-6.1-terra", "GPT-6.1 Terra", "2026-10-26"),
+        ("openai", "gpt-6.1-sol", "GPT-6.1 Sol", "2026-09-29"),
+        ("openai", "gpt-6-sol", "GPT-6 Sol", "2026-09-22"),
+        ("openai", "gpt-6-luna", "GPT-6 Luna", "2026-09-22"),
+        ("openai", "gpt-6-astra", "GPT-6 Astra", "2026-09-04"),
+        ("openai", "gpt-5.6-luna", "GPT-5.6 Luna", "2026-07-09"),
+        ("anthropic", "claude-fable-5-2", "Claude Fable 5.2", "2026-11-09"),
+        ("anthropic", "claude-haiku-5-5", "Claude Haiku 5.5", "2026-10-07"),
+        ("anthropic", "claude-sonnet-5-5", "Claude Sonnet 5.5", "2026-09-28"),
+        ("anthropic", "claude-opus-5-5", "Claude Opus 5.5", "2026-09-22"),
+        ("github-copilot", "gpt-6.2-sol", "GPT-6.2 Sol", "2026-11-17"),
+        ("github-copilot", "claude-opus-5.5", "Claude Opus 5.5", "2026-09-22"),
+        ("openrouter", "openai/gpt-6.2-sol", "GPT-6.2 Sol", "2026-11-17"),
+        ("openrouter", "x-ai/grok-4.7", "Grok 4.7", "2026-09-21"),
+        ("digitalocean", "openai-gpt-6.2-sol", "OpenAI GPT-6.2 Sol", "2026-11-17"),
+        ("digitalocean", "openai-gpt-5", "OpenAI GPT-5", "2025-08-07"),
+        ("digitalocean", "openai-o3", "OpenAI o3", "2025-04-16"),
+        ("digitalocean", "openai-gpt-4.1", "OpenAI GPT-4.1", "2025-04-14"),
+        ("digitalocean", "openai-o1", "OpenAI o1", "2024-12-05"),
+        ("digitalocean", "openai-gpt-4o", "OpenAI GPT-4o", "2024-05-13"),
+    ];
+    let mut models = MODELS.to_vec();
+    models.sort_by(|a, b| b.3.cmp(a.3));
+    let models: Vec<Value> = models
+        .iter()
+        .map(|&(provider, id, name, date)| {
+            let released = opencode_util::time::Date::parse(date).unwrap().days() * 86_400_000;
+            let mut extra = json!({ "time": { "released": released } });
+            if provider == "opencode" {
+                extra["cost"] = json!([{ "input": 0, "output": 0, "cache": { "read": 0, "write": 0 } }]);
+            }
+            if id == "gpt-6-astra" {
+                extra["variants"] = json!([{ "id": "low" }, { "id": "medium" }, { "id": "high" }]);
+            }
+            support::merge(support::model(provider, id, name), extra)
+        })
+        .collect();
+    let providers: Vec<Value> = PROVIDERS
+        .iter()
+        .map(|(id, name)| json!({ "id": id, "name": name, "activation": "enabled", "package": "@ai-sdk/test" }))
+        .collect();
+    (json!(providers), json!(models))
+}
+/// The model picker's measure: keystrokes to the model a person means (characters typed, down presses from where the
+/// cursor lands, and Enter) over the corpus catalog. `None` is unreachable.
+#[test]
+fn model_picker_corpus() {
+    // (query, provider, model, keystrokes). The empty query means the model used last.
+    const CORPUS: &[(&str, &str, &str, Option<usize>)] = &[
+        ("", "anthropic", "claude-opus-5-5", Some(1)),
+        ("openai", "openai", "gpt-6.2-sol", Some(7)),
+        ("sol", "openai", "gpt-6.2-sol", Some(6)),
+        ("6.2", "openai", "gpt-6.2-sol", Some(5)),
+        ("luna", "openai", "gpt-6-luna", Some(5)),
+        ("opus", "anthropic", "claude-opus-5-5", Some(5)),
+        ("claude", "anthropic", "claude-fable-5-2", Some(9)),
+        ("gpt-6.2-sol", "openai", "gpt-6.2-sol", None),
+        ("gpt-6.1-terra", "openai", "gpt-6.1-terra", None),
+        ("openai/gpt", "openai", "gpt-6.2-sol", None),
+        ("openai/6.2", "openai", "gpt-6.2-sol", None),
+        ("astra high", "openai", "gpt-6-astra", None),
+    ];
+    let (providers, models) = corpus_catalog();
+    let (h, _home) = serve(providers, models);
+    let measured: Vec<_> = CORPUS
+        .iter()
+        .map(|&(query, provider, id, _)| {
+            let intended = Model::new(provider, id);
+            if query.is_empty() {
+                h.tui.local.set(&intended, true);
+            }
+            (query, provider, id, keystrokes(&h, query, &intended))
+        })
+        .collect();
+    assert_eq!(measured, CORPUS);
+}
+
+/// Keystrokes to choose `intended` by searching `query`: Enter after 0, 1, 2, … down presses until it is chosen;
+/// `None` when nothing matches or the presses wrap around.
+fn keystrokes(h: &support::Harness, query: &str, intended: &Model) -> Option<usize> {
+    let mut chosen = Vec::new();
+    for downs in 0.. {
+        h.tui.dialogs.clear();
+        model::show(&h.tui.local, None);
+        h.wait_for("esc");
+        h.app.type_text(query);
+        (0..downs).for_each(|_| h.app.press("down"));
+        if h.app.text().contains("No results found") {
+            return None;
+        }
+        h.app.press("return");
+        let model = h.tui.local.current().unwrap();
+        if model == *intended {
+            return Some(query.chars().count() + downs + 1);
+        }
+        if chosen.contains(&model) {
+            return None;
+        }
+        chosen.push(model);
+    }
+    unreachable!()
+}
 /// Opens the model picker on a server with one provider and `models` in server order. The directory is the home.
 fn picker(provider: Value, models: Value) -> (support::Harness, opencode_util::temp::TempDir) {
+    let (h, home) = serve(json!([provider]), models);
+    model::show(&h.tui.local, None);
+    h.wait_for("esc");
+    (h, home)
+}
+
+/// Mounts the TUI on a server with `providers` and `models` in server order. The directory is the home.
+fn serve(providers: Value, models: Value) -> (support::Harness, opencode_util::temp::TempDir) {
     let dir = "/tmp/opencode/app";
     let fake = support::Fake::new(move |seen| match (seen.method.as_str(), seen.path.as_str()) {
         ("GET", "/api/location") => (200, support::location(dir)),
         ("GET", "/api/session") => (200, json!({ "data": [], "cursor": {} })),
-        ("GET", "/api/provider") => (200, support::list(dir, json!([provider.clone()]))),
+        ("GET", "/api/provider") => (200, support::list(dir, providers.clone())),
         ("GET", "/api/model") => (200, support::list(dir, models.clone())),
         _ => support::base(seen, dir),
     });
@@ -925,8 +1059,6 @@ fn picker(provider: Value, models: Value) -> (support::Harness, opencode_util::t
     assert!(h.app.wait_until(WAIT, || {
         local.ready() && local.catalog_ready() && !local.providers(|providers| providers.is_empty())
     }));
-    model::show(&local, None);
-    h.wait_for("esc");
     (h, home)
 }
 #[test]
