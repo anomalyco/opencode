@@ -96,6 +96,7 @@ export interface SessionHttpRequest {
   readonly model: Model.Ref
   readonly kind: SessionRequestKind
   request: Request
+  response?: Response
 }
 
 export interface SessionHttpResponse {
@@ -239,6 +240,7 @@ export type SessionDomain = Pick<
   | "update"
   | "move"
   | "context"
+  | "form"
 > &
   Pick<ExperimentalSessionApi<unknown>, "wait" | "instructions"> & {
     readonly hook: ModelHooks<SessionHooks>

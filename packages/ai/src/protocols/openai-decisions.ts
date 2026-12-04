@@ -6,6 +6,7 @@ import {
   type DecisionPart,
   type DecisionRequest,
 } from "../decision.js"
+import { Api } from "../api.js"
 import { DecisionRoute } from "../route/decision.js"
 import { Endpoint } from "../route/endpoint.js"
 import { MediaProtocol } from "../route/media-protocol.js"
@@ -168,7 +169,16 @@ export const route = DecisionRoute.make({
   endpoint: Endpoint.path(PATH, { baseURL: DEFAULT_BASE_URL }),
 })
 
+/** The API any host of this format binds with its own base URL and auth. */
+export const api = Api.http({
+  name: "openai-decisions",
+  kind: "decision",
+  protocol,
+  path: PATH,
+})
+
 export const OpenAIDecisions = {
   protocol,
   route,
+  api,
 } as const

@@ -108,7 +108,7 @@ export function ProviderModelSections<T extends ModelItem>(props: {
 
   function Header(input: { id: string; icon: JSX.Element; title: JSX.Element; badge?: string; action?: JSX.Element }) {
     return (
-      <h3 class="settings-models-group-header" classList={{ "justify-between": !!input.action }}>
+      <h3 class="settings-models-group-header justify-between">
         <button
           type="button"
           class="settings-models-group-trigger"
@@ -151,7 +151,24 @@ export function ProviderModelSections<T extends ModelItem>(props: {
                         id={group().category}
                         icon={<ProviderModelIcon provider={group().items[0].provider} class="shrink-0" />}
                         title={name(section, group())}
-                        action={props.action?.(group())}
+                        action={
+                          <Show
+                            when={props.action}
+                            fallback={
+                              <Show when={props.onSetVisibility} keyed>
+                                {(setVisibility) => (
+                                  <ProviderVisibilityMenu
+                                    onSelect={(visible) =>
+                                      setVisibility(group().items[0].provider.id, visible, !!section.free)
+                                    }
+                                  />
+                                )}
+                              </Show>
+                            }
+                          >
+                            {(action) => action()(group())}
+                          </Show>
+                        }
                       />
                       <Show when={props.expanded(group().category)}>{props.rows(group().items)}</Show>
                     </section>
@@ -230,6 +247,29 @@ export function ProviderModelSections<T extends ModelItem>(props: {
   )
 }
 
+function ProviderVisibilityMenu(props: { onSelect: (visible: boolean) => void }) {
+  const language = useLanguage()
+
+  return (
+    <Menu gutter={4} modal={false} placement="bottom-end">
+      <Menu.Trigger
+        as={IconButton}
+        variant="ghost-muted"
+        size="small"
+        class="shrink-0"
+        icon={<Icon name="outline-dots" />}
+        aria-label={language.t("common.moreOptions")}
+      />
+      <Menu.Portal>
+        <Menu.Content>
+          <Menu.Item onSelect={() => props.onSelect(true)}>{language.t("settings.models.enableAll")}</Menu.Item>
+          <Menu.Item onSelect={() => props.onSelect(false)}>{language.t("settings.models.disableAll")}</Menu.Item>
+        </Menu.Content>
+      </Menu.Portal>
+    </Menu>
+  )
+}
+
 export function ProviderModelGroup(props: {
   provider: ModelProvider
   name?: string
@@ -240,8 +280,6 @@ export function ProviderModelGroup(props: {
   ref?: (element: HTMLElement) => void
   onExpandedChange: (expanded: boolean) => void
 }) {
-  const language = useLanguage()
-
   return (
     <section
       ref={props.ref}
@@ -270,25 +308,7 @@ export function ProviderModelGroup(props: {
         <Show when={props.onSetVisibility} keyed>
           {(setVisibility) => (
             <div class="provider-model-group-actions">
-              <Menu gutter={4} modal={false} placement="bottom-end">
-                <Menu.Trigger
-                  as={IconButton}
-                  variant="ghost-muted"
-                  size="small"
-                  icon={<Icon name="outline-dots" />}
-                  aria-label={language.t("common.moreOptions")}
-                />
-                <Menu.Portal>
-                  <Menu.Content>
-                    <Menu.Item onSelect={() => setVisibility(true)}>
-                      {language.t("settings.models.enableAll")}
-                    </Menu.Item>
-                    <Menu.Item onSelect={() => setVisibility(false)}>
-                      {language.t("settings.models.disableAll")}
-                    </Menu.Item>
-                  </Menu.Content>
-                </Menu.Portal>
-              </Menu>
+              <ProviderVisibilityMenu onSelect={setVisibility} />
             </div>
           )}
         </Show>

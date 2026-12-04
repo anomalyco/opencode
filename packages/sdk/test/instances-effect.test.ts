@@ -1,9 +1,9 @@
 import { expect } from "bun:test"
 import path from "path"
-import { LanguageModel, LLMClient } from "@opencode/ai/effect"
-import { OpenAIChat } from "@opencode/ai/protocols"
-import { TestLLM } from "@opencode/ai/testing"
-import { llmClient } from "@opencode/core/effect/app-node-platform"
+import { LanguageModel } from "@opencode/ai/effect"
+import { OpenAIChat } from "@opencode/ai/internal/protocols"
+import { TestAI, TestLLM } from "@opencode/ai/testing"
+import { aiClient } from "@opencode/core/effect/app-node-platform"
 import { makeMemoryDriver } from "@opencode/core/environment/index"
 import { SessionRunnerModel } from "@opencode/core/session/runner/model"
 import { SharedCache } from "@opencode/core/shared-cache"
@@ -101,7 +101,7 @@ it.live(
       }
       const embed = {
         overrides: [
-          llmClient.replace(Layer.succeed(LLMClient.Service, llm)),
+          aiClient.replace(TestAI.layer(llm)),
           SessionRunnerModel.node.replace(
             Layer.succeed(SessionRunnerModel.Service, {
               select: (session) => Effect.fail(new SessionRunnerModel.ModelNotSelectedError({ sessionID: session.id })),
@@ -197,7 +197,7 @@ it.live(
         },
         {
           overrides: [
-            llmClient.replace(Layer.succeed(LLMClient.Service, llm)),
+            aiClient.replace(TestAI.layer(llm)),
             SessionRunnerModel.node.replace(
               Layer.succeed(SessionRunnerModel.Service, {
                 select: (session) =>

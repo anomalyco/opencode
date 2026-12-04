@@ -26,7 +26,7 @@ export const configure = (input: Config = {}) => {
   return {
     id,
     video: (modelID: string | ModelID, providerOptions?: ProviderOptions) =>
-      SeedanceVideo.byteplus.model({ ...media, id: modelID, providerOptions }),
+      SeedanceVideo.model({ ...media, provider: "byteplus", id: modelID, providerOptions }),
     configure,
   }
 }

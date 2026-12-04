@@ -547,9 +547,3 @@ button.session-service-dot {
     min-height: 44px;
   }
 }
-
-:root[data-motion="reduce"] {
-  .session-service-dot::before {
-    animation: none;
-  }
-}

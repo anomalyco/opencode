@@ -1,6 +1,6 @@
-import { Effect } from "effect"
+import { Effect, Schema } from "effect"
 import {
-  LLMEvent,
+  StreamEvent,
   type ToolCallPart,
   ToolFailure,
   ToolOutput,
@@ -10,13 +10,15 @@ import {
 } from "./schema/index.js"
 import { compiled, project, type Tool } from "./tool.js"
 
+const isToolResultValue = Schema.is(ToolResultValue)
+
 export interface ToolSettlement {
   readonly result: ToolResultValueType
   readonly output?: ToolOutputType
 }
 
 export interface DispatchResult extends ToolSettlement {
-  readonly events: ReadonlyArray<LLMEvent>
+  readonly events: ReadonlyArray<StreamEvent>
 }
 
 /** Execute one canonical tool call without owning provider IO or continuation. */
@@ -77,7 +79,7 @@ const decodeAndExecute = (tool: Tool, call: ToolCallPart): Effect.Effect<ToolSet
           ),
         ),
         Effect.map((encoded) => {
-          if (codecs.legacyResult && ToolResultValue.is(encoded))
+          if (codecs.legacyResult && isToolResultValue(encoded))
             return { result: encoded, output: ToolOutput.fromResultValue(encoded) }
           const output = project(tool, decoded, call.id, encoded)
           const result = ToolOutput.toResultValue(output)
@@ -89,12 +91,12 @@ const decodeAndExecute = (tool: Tool, call: ToolCallPart): Effect.Effect<ToolSet
 }
 
 const result = (call: ToolCallPart, value: ToolResultValueType | ToolSettlement): DispatchResult => {
-  const settlement = ToolResultValue.is(value) ? { result: value } : value
+  const settlement = isToolResultValue(value) ? { result: value } : value
   return {
     result: settlement.result,
     output: settlement.output,
     events: [
-      LLMEvent.toolResult({
+      StreamEvent.toolResult({
         id: call.id,
         name: call.name,
         namespace: call.namespace,

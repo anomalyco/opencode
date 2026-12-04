@@ -9,11 +9,10 @@ import {
   ImageModelSchema,
   LanguageModel,
   ProviderConfigurationError,
-  type ProviderPackage,
   VideoModel,
   VideoModelSchema,
 } from "@opencode/ai/effect"
-import { Auth, mergeTransport } from "@opencode/ai/route"
+import { Auth, mergeTransport, type ProviderPackage } from "@opencode/ai/internal"
 import { Context, Effect, Layer, Schema, Struct } from "effect"
 import { AISDK } from "./aisdk.js"
 import { Credential } from "./credential.js"

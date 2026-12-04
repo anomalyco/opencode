@@ -1,9 +1,10 @@
 import { Effect, Schema, SchemaGetter } from "effect"
+import { Api } from "../api.js"
 import { Route } from "../route/client.js"
 import { Endpoint } from "../route/endpoint.js"
 import { Framing } from "../route/framing.js"
 import { Protocol } from "../route/protocol.js"
-import { LLMEvent, Usage, type FinishDetails, type LLMRequest } from "../schema/index.js"
+import { StreamEvent, Usage, type FinishDetails, type LLMRequest } from "../schema/index.js"
 import { JsonObject, ProviderShared } from "./shared.js"
 import { Lifecycle } from "./utils/lifecycle.js"
 import { ToolStream } from "./utils/tool-stream.js"
@@ -276,7 +277,7 @@ const mapUsage = (usage: typeof NativeUsage.Type) =>
 
 // Lifecycle deltas open blocks on demand and ends are no-ops for closed blocks, so content-start needs no handling.
 const step = Effect.fnUntraced(function* (state: State, event: Event) {
-  const events: LLMEvent[] = []
+  const events: StreamEvent[] = []
   switch (event.type) {
     case "message-start":
       return [{ ...state, lifecycle: Lifecycle.start(state.lifecycle) }, events] as const
@@ -350,4 +351,14 @@ export const route = Route.make({
   endpoint: Endpoint.path("/chat", { baseURL: DEFAULT_BASE_URL }),
   framing: Framing.sse,
 })
+
+/** Cohere's native v2 Chat API. */
+export const api = Api.http({
+  name: "cohere-chat",
+  kind: "language",
+  protocol,
+  path: "/chat",
+  framing: Framing.sse,
+})
+
 export * as CohereChat from "./cohere-chat.js"

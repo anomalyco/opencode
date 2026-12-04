@@ -169,6 +169,45 @@ describe("SubagentReport settlement", () => {
     }),
   )
 
+  it.effect("keeps stopping children quiet", () =>
+    Effect.gen(function* () {
+      const database = yield* Database.Service
+      const jobs = yield* Job.Service
+      const parent = sessionID("ses_cm_parent")
+      const stopping = sessionID("ses_cm_stopping")
+      yield* seedSessions(database, [parent])
+      yield* seedSessions(database, [stopping], { parent_id: parent, agent: "explore" })
+      yield* seedAssistant(database, stopping, 100, "Stopping reply")
+
+      const scope = yield* Scope.make()
+      yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void))
+      const context = yield* buildExecution(scope, () => Effect.void)
+      const execution = Context.get(context, SessionExecution.Service)
+
+      CodeModeAgents.markStopping(stopping)
+      yield* Effect.gen(function* () {
+        const job = yield* jobs.start({
+          id: stopping,
+          type: "subagent",
+          recovery: {
+            kind: "subagent",
+            parentSessionID: parent,
+            childSessionID: stopping,
+            agent: "explore",
+            description: "Stopping child",
+          },
+          background: true,
+          run: execution.resume(stopping).pipe(Effect.as("")),
+        })
+        yield* jobs.wait({ id: job.id })
+        yield* execution.awaitIdle(stopping)
+      }).pipe(Effect.ensuring(Effect.sync(() => CodeModeAgents.unmarkStopping(stopping))))
+
+      expect(yield* SessionInbox.list(database.db, parent)).toEqual([])
+      expect(yield* jobs.pendingBackground).toEqual([])
+    }),
+  )
+
   it.effect("reports immediately with still-running background work and skips non-running descendants", () =>
     Effect.gen(function* () {
       const database = yield* Database.Service
@@ -607,7 +646,13 @@ describe("SubagentReport outbox", () => {
           output: "Outbox report",
           recovery: {
             outstanding: [
-              { kind: "subagent", sessionID: child, childSessionID: grandchild, agent: "explore", description: "Check logs" },
+              {
+                kind: "subagent",
+                sessionID: child,
+                childSessionID: grandchild,
+                agent: "explore",
+                description: "Check logs",
+              },
             ],
           },
         },

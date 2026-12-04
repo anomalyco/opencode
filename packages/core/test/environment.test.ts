@@ -8,7 +8,6 @@ import { CrossSpawnSpawner } from "@opencode/util/cross-spawn-spawner"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { AppNodeBuilder } from "../src/effect/app-node-builder"
 import { EnvironmentHost } from "../src/environment/host"
-import { EnvironmentUnavailable } from "../src/environment/unavailable"
 import { Location } from "../src/location"
 import { AbsolutePath } from "../src/schema"
 import { location } from "./fixture/location"
@@ -25,7 +24,7 @@ import {
   NotFound,
   typeFollowing,
 } from "../src/environment/index"
-import { tmpdir } from "./fixture/tmpdir"
+import { tmpdir, tmpdirScoped } from "./fixture/tmpdir"
 import { environmentConformance } from "./lib/environment-conformance"
 import { it } from "./lib/effect"
 
@@ -50,7 +49,9 @@ describe("typeFollowing", () => {
 describe("no execution plane", () => {
   it.effect("fails spawn with a typed location error", () =>
     Effect.gen(function* () {
-      const error = yield* EnvironmentUnavailable.spawner.spawn(ChildProcess.make("echo", ["hello"])).pipe(Effect.flip)
+      const error = yield* EnvironmentHost.unavailableSpawner
+        .spawn(ChildProcess.make("echo", ["hello"]))
+        .pipe(Effect.flip)
 
       expect(error._tag).toBe("PlatformError")
       expect(error.message).toContain("location has no execution plane")
@@ -70,7 +71,7 @@ describe("no execution plane", () => {
 
   it.effect("keeps bare host capability false even when ChildProcessSpawner is wrapped", () =>
     Effect.gen(function* () {
-      const wrapped = ChildProcessSpawner.make((command) => EnvironmentUnavailable.spawner.spawn(command))
+      const wrapped = ChildProcessSpawner.make((command) => EnvironmentHost.unavailableSpawner.spawn(command))
       const layer = AppNodeBuilder.build(Environment.node, [
         EnvironmentHost.node.replace(EnvironmentHost.unavailableLayer),
         CrossSpawnSpawner.node.replace(Layer.succeed(ChildProcessSpawner.ChildProcessSpawner, wrapped)),
@@ -148,7 +149,13 @@ describe("ripgrep environment", () => {
       })
       const layer = AppNodeBuilder.build(Ripgrep.node, [
         RipgrepBinary.node.replace(
-          Layer.succeed(RipgrepBinary.Service, RipgrepBinary.Service.of({ filepath: Effect.succeed("/host/bin/rg") })),
+          Layer.succeed(
+            RipgrepBinary.Service,
+            RipgrepBinary.Service.of({
+              filepath: Effect.succeed("/host/bin/rg"),
+              installed: Effect.succeed("/host/bin/rg"),
+            }),
+          ),
         ),
       ])
       const matches = yield* Effect.flatMap(Ripgrep.Service, (rg) =>
@@ -165,7 +172,13 @@ describe("ripgrep environment", () => {
       const env = Environment.make(Environment.localID, makeMemoryDriver(), { local: true })
       const layer = AppNodeBuilder.build(Ripgrep.node, [
         RipgrepBinary.node.replace(
-          Layer.succeed(RipgrepBinary.Service, RipgrepBinary.Service.of({ filepath: Effect.succeed("/host/bin/rg") })),
+          Layer.succeed(
+            RipgrepBinary.Service,
+            RipgrepBinary.Service.of({
+              filepath: Effect.succeed("/host/bin/rg"),
+              installed: Effect.succeed("/host/bin/rg"),
+            }),
+          ),
         ),
       ])
       const error = yield* Effect.flatMap(Ripgrep.Service, (rg) =>
@@ -183,13 +196,85 @@ describe("ripgrep environment", () => {
       })
       const layer = AppNodeBuilder.build(Ripgrep.node, [
         RipgrepBinary.node.replace(
-          Layer.succeed(RipgrepBinary.Service, RipgrepBinary.Service.of({ filepath: Effect.succeed("/host/bin/rg") })),
+          Layer.succeed(
+            RipgrepBinary.Service,
+            RipgrepBinary.Service.of({
+              filepath: Effect.succeed("/host/bin/rg"),
+              installed: Effect.succeed("/host/bin/rg"),
+            }),
+          ),
         ),
       ])
       const error = yield* Effect.flatMap(Ripgrep.Service, (rg) =>
         rg.grep({ environment: remote, cwd: "/workspace", pattern: "needle", limit: 10 }),
       ).pipe(Effect.provide(layer), Effect.flip)
       expect(error.message).toBe("Search is not available on wrk_no_rg yet.")
+    }),
+  )
+})
+
+describe("localFiles", () => {
+  it.live("clamps oversized range lengths and past-EOF offsets on non-empty and empty files", () =>
+    Effect.gen(function* () {
+      const tmp = yield* tmpdirScoped()
+      const target = path.join(tmp.path, "sample.txt")
+      const empty = path.join(tmp.path, "empty.txt")
+      yield* Environment.localFiles.write(target, new TextEncoder().encode("0123456789"))
+      yield* Environment.localFiles.write(empty, new Uint8Array(0))
+
+      const clamped = yield* Environment.localFiles.read(target, { offset: 4, length: Number.MAX_SAFE_INTEGER })
+      expect(new TextDecoder().decode(clamped.bytes)).toBe("456789")
+      expect(clamped.info.size).toBe(10)
+
+      const pastEnd = yield* Environment.localFiles.read(target, {
+        offset: Number.MAX_SAFE_INTEGER,
+        length: Number.MAX_SAFE_INTEGER,
+      })
+      expect(pastEnd.bytes.byteLength).toBe(0)
+      expect(pastEnd.info.size).toBe(10)
+
+      const emptyFromZero = yield* Environment.localFiles.read(empty, { offset: 0, length: Number.MAX_SAFE_INTEGER })
+      expect(emptyFromZero.bytes.byteLength).toBe(0)
+      expect(emptyFromZero.info.size).toBe(0)
+
+      const emptyPastEnd = yield* Environment.localFiles.read(empty, {
+        offset: Number.MAX_SAFE_INTEGER,
+        length: Number.MAX_SAFE_INTEGER,
+      })
+      expect(emptyPastEnd.bytes.byteLength).toBe(0)
+      expect(emptyPastEnd.info.size).toBe(0)
+    }),
+  )
+
+  it.live("rejects negative and non-integer read ranges with Failed", () =>
+    Effect.gen(function* () {
+      const tmp = yield* tmpdirScoped()
+      const target = path.join(tmp.path, "sample.txt")
+      yield* Environment.localFiles.write(target, new TextEncoder().encode("hello"))
+
+      for (const range of [
+        { offset: -1, length: 4 },
+        { offset: 0, length: -1 },
+        { offset: Number.NaN, length: 4 },
+        { offset: 0, length: Number.POSITIVE_INFINITY },
+      ]) {
+        const err = yield* Environment.localFiles.read(target, range).pipe(Effect.flip)
+        expect(err).toBeInstanceOf(Failed)
+      }
+    }),
+  )
+
+  const linuxTest = process.platform === "linux" ? it.live : it.live.skip
+  // Linux procfs files report st_size === 0 while yielding dynamic text on read.
+  linuxTest("reads zero-size procfs pseudo-files with a byte range", () =>
+    Effect.gen(function* () {
+      const full = yield* Environment.localFiles.read("/proc/version", { offset: 0, length: 256 * 1024 })
+      expect(full.info.size).toBe(0)
+      expect(full.bytes.byteLength).toBeGreaterThan(0)
+      expect(new TextDecoder().decode(full.bytes).startsWith("Linux ")).toBe(true)
+
+      const prefix = yield* Environment.localFiles.read("/proc/version", { offset: 0, length: 5 })
+      expect(new TextDecoder().decode(prefix.bytes)).toBe("Linux")
     }),
   )
 })

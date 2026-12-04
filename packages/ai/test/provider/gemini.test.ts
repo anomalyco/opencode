@@ -2,10 +2,11 @@ import { describe, expect } from "bun:test"
 import { Deferred, Effect, Fiber } from "effect"
 import * as TestClock from "effect/testing/TestClock"
 import {
+  AI,
   ai,
   AIError,
   isRetryable,
-  LLMEvent,
+  StreamEvent,
   Media,
   Message,
   ToolCallPart,
@@ -13,7 +14,7 @@ import {
   Usage,
   MediaPart,
 } from "../../src/effect.js"
-import { Auth, LLMClient } from "../../src/route.js"
+import { Auth } from "../../src/route.js"
 import { compileRequest } from "../../src/route/client.js"
 import * as Gemini from "../../src/protocols/gemini.js"
 import { Google } from "../../src/providers.js"
@@ -986,7 +987,7 @@ describe("Gemini route", () => {
           opencode: { allowance: 0.0042 },
         },
       })
-      const response = yield* LLMClient.generate(request).pipe(Effect.provide(fixedResponse(body)))
+      const response = yield* AI.generate(request).pipe(Effect.provide(fixedResponse(body)))
 
       expect(response.usage).toMatchObject({ inputTokens: 8, outputTokens: 2, cost: 0 })
     }),
@@ -1014,7 +1015,7 @@ describe("Gemini route", () => {
           },
         },
       )
-      const response = yield* LLMClient.generate(request).pipe(Effect.provide(fixedResponse(body)))
+      const response = yield* AI.generate(request).pipe(Effect.provide(fixedResponse(body)))
 
       expect(response.usage).toMatchObject({
         inputTokens: 751,
@@ -1229,7 +1230,7 @@ describe("Gemini route", () => {
 
   it.effect("rejects malformed recognized response parts", () =>
     Effect.gen(function* () {
-      const error = yield* LLMClient.generate(request).pipe(
+      const error = yield* AI.generate(request).pipe(
         Effect.provide(
           fixedResponse(
             sseEvents({
@@ -1640,7 +1641,7 @@ describe("Gemini route", () => {
         tools: [ToolDefinition.make({ name: "lookup", description: "Lookup data", inputSchema: { type: "object" } })],
       }
       for (const finishReason of [undefined, "FINISH_REASON_UNSPECIFIED"] as const) {
-        const response = yield* LLMClient.generate(toolRequest).pipe(
+        const response = yield* AI.generate(toolRequest).pipe(
           Effect.provide(
             fixedResponse(
               sseEvents({
@@ -1806,7 +1807,7 @@ describe("Gemini route", () => {
           ),
         ),
       )
-      const blockedWithUsage = yield* LLMClient.generate(request).pipe(
+      const blockedWithUsage = yield* AI.generate(request).pipe(
         Effect.provide(
           fixedResponse(
             sseEvents(
@@ -1848,7 +1849,7 @@ describe("Gemini route", () => {
       ] as const
 
       for (const [raw, normalized] of reasons) {
-        const response = yield* LLMClient.generate(request).pipe(
+        const response = yield* AI.generate(request).pipe(
           Effect.provide(
             fixedResponse(sseEvents({ candidates: [{ content: { role: "model", parts: [] }, finishReason: raw }] })),
           ),
@@ -1865,10 +1866,7 @@ describe("Gemini route", () => {
         "MALFORMED_RESPONSE",
       ]) {
         const event = { candidates: [{ finishReason: raw, finishMessage: "Provider detail" }], responseId: "failure" }
-        const error = yield* LLMClient.generate(request).pipe(
-          Effect.provide(fixedResponse(sseEvents(event))),
-          Effect.flip,
-        )
+        const error = yield* AI.generate(request).pipe(Effect.provide(fixedResponse(sseEvents(event))), Effect.flip)
         expect(error).toMatchObject({
           _tag: "AI.Error",
           reason: { _tag: "InvalidProviderOutput", body: JSON.stringify(event), http: { status: 200 } },
@@ -1883,7 +1881,7 @@ describe("Gemini route", () => {
 
   it.effect("leaves total usage undefined when component counts are missing", () =>
     Effect.gen(function* () {
-      const response = yield* LLMClient.generate(request).pipe(
+      const response = yield* AI.generate(request).pipe(
         Effect.provide(fixedResponse(sseEvents({ usageMetadata: { thoughtsTokenCount: 1 } }))),
       )
 
@@ -1959,7 +1957,7 @@ describe("Gemini route", () => {
 
   it.effect("fails invalid stream events", () =>
     Effect.gen(function* () {
-      const error = yield* LLMClient.generate(request).pipe(
+      const error = yield* AI.generate(request).pipe(
         Effect.provide(fixedResponse(sseRaw("data: {not json}"))),
         Effect.flip,
       )
@@ -2135,7 +2133,9 @@ describe("Gemini response continuation", () => {
 
       expect(response.text).toBe("THIRTEEN THOUSAND")
       expect(response.finish).toEqual({ reason: "stop", raw: "STOP" })
-      expect(response.events.filter(LLMEvent.is.finish).map((event) => event.providerMetadata)).toEqual([undefined])
+      expect(response.events.filter((event) => event.type === "finish").map((event) => event.providerMetadata)).toEqual(
+        [undefined],
+      )
     }),
   )
 
@@ -2170,7 +2170,7 @@ describe("Gemini response continuation", () => {
           usageMetadata: { promptTokenCount: 32910, candidatesTokenCount: 100, totalTokenCount: 33010 },
         }),
       ])
-      const response = yield* LLMClient.generate(continuedRequest).pipe(Effect.provide(server.layer))
+      const response = yield* AI.generate(continuedRequest).pipe(Effect.provide(server.layer))
 
       expect(response.usage).toEqual(
         new Usage({
@@ -2207,7 +2207,7 @@ describe("Gemini response continuation", () => {
   it.effect("fails a stream dropped before any checkpoint", () =>
     Effect.gen(function* () {
       const server = scripted([{ dropped: chunks(text("Partial")) }])
-      const error = yield* LLMClient.generate(continuedRequest).pipe(Effect.provide(server.layer), Effect.flip)
+      const error = yield* AI.generate(continuedRequest).pipe(Effect.provide(server.layer), Effect.flip)
 
       expect(error.reason._tag).toBe("Transport")
       expect(server.bodies).toHaveLength(1)
@@ -2229,7 +2229,7 @@ describe("Gemini response continuation", () => {
           },
         }),
       ])
-      const fiber = yield* LLMClient.generate({
+      const fiber = yield* AI.generate({
         ...continuedRequest,
         http: { ...continuedRequest.http, timeout: 1_000 },
       }).pipe(Effect.provide(server.layer), Effect.flip, Effect.forkChild({ startImmediately: true }))
@@ -2245,7 +2245,7 @@ describe("Gemini response continuation", () => {
   it.effect("fails a continuation without a token", () =>
     Effect.gen(function* () {
       const server = scripted([sseEvents(text("Partial"), continuation())])
-      const error = yield* LLMClient.generate(continuedRequest).pipe(Effect.provide(server.layer), Effect.flip)
+      const error = yield* AI.generate(continuedRequest).pipe(Effect.provide(server.layer), Effect.flip)
 
       expect(error).toMatchObject({
         reason: { _tag: "InvalidProviderOutput", http: { status: 200 } },
@@ -2260,7 +2260,7 @@ describe("Gemini response continuation", () => {
       const server = scripted([
         sseEvents(text("Partial", { finishReason: "MAX_TOKENS", continuationToken: "token-1" })),
       ])
-      const response = yield* LLMClient.generate(continuedRequest).pipe(Effect.provide(server.layer))
+      const response = yield* AI.generate(continuedRequest).pipe(Effect.provide(server.layer))
 
       expect(response.finish).toEqual({ reason: "length", raw: "MAX_TOKENS" })
       expect(server.bodies).toHaveLength(1)
@@ -2295,7 +2295,7 @@ describe("Gemini response continuation", () => {
         sseEvents({ ...continuation("token-3"), usageMetadata: usage[2] }),
         sseEvents({ ...text("b", { finishReason: "STOP" }), usageMetadata: usage[3] }),
       ])
-      const response = yield* LLMClient.generate(continuedRequest).pipe(Effect.provide(server.layer))
+      const response = yield* AI.generate(continuedRequest).pipe(Effect.provide(server.layer))
 
       expect(response.usage).toEqual(
         new Usage({

@@ -110,6 +110,7 @@ export type WorkspaceDeleteEffect =
       readonly type: "inspect.run"
       readonly attempt: number
       readonly directory: string
+      readonly projectWorktree: string
       readonly active: string | undefined
       readonly timeoutMs: number
     }
@@ -352,7 +353,14 @@ function stopCheck(state: Confirming): readonly WorkspaceDeleteEffect[] {
 }
 
 function inspectRun(attempt: number, target: WorkspaceTarget, active: string | undefined): WorkspaceDeleteEffect {
-  return { type: "inspect.run", attempt, directory: target.directory, active, timeoutMs: WORKSPACE_INSPECT_TIMEOUT_MS }
+  return {
+    type: "inspect.run",
+    attempt,
+    directory: target.directory,
+    projectWorktree: target.projectWorktree,
+    active,
+    timeoutMs: WORKSPACE_INSPECT_TIMEOUT_MS,
+  }
 }
 
 function start(run: Omit<Run, "attempt">): WorkspaceDeleteTransition {

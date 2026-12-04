@@ -5,6 +5,7 @@ import {
   isDuplicateEntry,
   MAX_HISTORY_ENTRIES,
   parsePromptHistory,
+  removePrompt,
   type PromptInfo,
 } from "../../src/prompt/history"
 
@@ -91,4 +92,23 @@ describe("prompt history", () => {
     })
     expect(appendPrompt(entry(""), entry("next"), widthMethod).text).toBe("next")
   })
+
+  test.each(["wcwidth", "unicode"] as const)(
+    "removes an appended prompt but keeps text typed after it",
+    (widthMethod) => {
+      const first = {
+        ...entry("@a.ts keep", [{ uri: "file:///a.ts", mention: { start: 0, end: 5, text: "@a.ts" } }]),
+        skills: [],
+      }
+      const removed = entry("undo", [{ uri: "file:///b.ts", mention: { start: 0, end: 4, text: "undo" } }])
+      const appended = appendPrompt(first, removed, widthMethod)
+      const at = first.text.length + 2
+
+      expect(removePrompt(appended, removed, at, widthMethod)).toEqual(first)
+      expect(removePrompt({ ...appended, text: appended.text + " tail" }, removed, at, widthMethod).text).toBe(
+        first.text + "\n\n tail",
+      )
+      expect(removePrompt({ ...entry("undo tail"), files: [] }, entry("undo", []), 0, widthMethod).text).toBe(" tail")
+    },
+  )
 })

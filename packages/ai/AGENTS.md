@@ -14,7 +14,7 @@
 
 - Use `HttpClient`, `Stream`, and Schema codecs instead of `fetch`, async generators, and `JSON.parse`/`JSON.stringify`.
 - `return yield* new MyError(...)` instead of `Effect.fail(...)`; `Effect.void` instead of `Effect.succeed(undefined)`.
-- Only `src/index.ts` (the Promise entry) may use Promises.
+- Only the Promise entry (`src/index.ts` and the `src/promise-media.ts` and `src/fetch-middleware.ts` it builds on) may use Promises. Its `Media` takes fetch-typed `middleware` and has no Effect-returning functions; keep `test/promise-media.types.ts` passing.
 
 ## Tests
 

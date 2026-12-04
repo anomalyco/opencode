@@ -23,8 +23,8 @@ use crate::local::Local;
 use crate::prelude::*;
 
 /// `INTEGRATION_PRIORITY`: these come first, as "Popular".
-const PRIORITY: [&str; 7] =
-    ["opencode", "opencode-go", "openai", "anthropic", "claude-agent", "github-copilot", "google"];
+const PRIORITY: [&str; 8] =
+    ["opencode", "opencode-go", "google-ai-plan", "openai", "anthropic", "claude-agent", "github-copilot", "google"];
 const SIGN_IN: &str = "Sign in required →";
 const POLL: Duration = Duration::from_millis(500);
 
@@ -1377,12 +1377,14 @@ mod tests {
                 integration("claude-agent", "Claude Agent", ""),
                 integration("anthropic", "Anthropic", ""),
                 integration("google", "Google", ""),
+                integration("google-ai-plan", "Google AI Ultra plan", ""),
                 integration("opencode", "OpenCode Zen", ""),
                 integration("opencode-go", "OpenCode Go", go),
             ]),
             [
                 "opencode",
                 "opencode-go",
+                "google-ai-plan",
                 "openai",
                 "anthropic",
                 "claude-agent",

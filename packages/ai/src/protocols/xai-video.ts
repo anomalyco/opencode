@@ -1,5 +1,6 @@
 import { Effect, Schema } from "effect"
 import type { HttpClientResponse } from "effect/http"
+import { Api } from "../api.js"
 import { Media } from "../media.js"
 import { MediaProtocol } from "../route/media-protocol.js"
 import { MediaRoute } from "../route/media.js"
@@ -226,7 +227,16 @@ export const model = (input: MediaRoute.ModelInput) =>
     input,
   )
 
+/** The API any host of this format binds with its own base URL and auth. */
+export const api = Api.http({
+  name: "xai-video",
+  kind: "video",
+  protocol,
+  path: ({ request }) => startPath(request),
+})
+
 export const XAIVideo = {
   protocol,
   model,
+  api,
 } as const

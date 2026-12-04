@@ -270,6 +270,8 @@ import type {
   ExperimentalAutomationPauseOutput,
   ExperimentalAutomationResumeInput,
   ExperimentalAutomationResumeOutput,
+  ExperimentalAutomationRunInput,
+  ExperimentalAutomationRunOutput,
   ExperimentalAutomationDeleteInput,
   ExperimentalAutomationDeleteOutput,
   ExperimentalArtifactsProvidersInput,
@@ -293,6 +295,8 @@ import type {
   ExperimentalMachineAddOutput,
   ExperimentalMachineRemoveInput,
   ExperimentalMachineRemoveOutput,
+  ExperimentalMachineUpdateInput,
+  ExperimentalMachineUpdateOutput,
   ExperimentalPushGetOutput,
   ExperimentalPushDeviceRegisterInput,
   ExperimentalPushDeviceRegisterOutput,
@@ -1776,6 +1780,15 @@ const EndpointExperimentalAutomationResume =
       ),
     )
 
+const EndpointExperimentalAutomationRun =
+  (raw: RawClient["server.experimental"]) => (input: ExperimentalAutomationRunInput) =>
+    preserveEffect<ExperimentalAutomationRunOutput>()(
+      raw["automation.run"]({ params: { automationID: input["automationID"] } }).pipe(
+        Effect.mapError(mapClientError),
+        Effect.map((value) => value.data),
+      ),
+    )
+
 const EndpointExperimentalAutomationDelete =
   (raw: RawClient["server.experimental"]) => (input: ExperimentalAutomationDeleteInput) =>
     preserveEffect<ExperimentalAutomationDeleteOutput>()(
@@ -1882,6 +1895,18 @@ const EndpointExperimentalMachineRemove =
   (raw: RawClient["server.experimental"]) => (input: ExperimentalMachineRemoveInput) =>
     preserveEffect<ExperimentalMachineRemoveOutput>()(
       raw["machine.remove"]({ params: { name: input["name"] } }).pipe(Effect.mapError(mapClientError)),
+    )
+
+const EndpointExperimentalMachineUpdate =
+  (raw: RawClient["server.experimental"]) => (input: ExperimentalMachineUpdateInput) =>
+    preserveEffect<ExperimentalMachineUpdateOutput>()(
+      raw["machine.update"]({
+        params: { name: input["name"] },
+        payload: { version: input["version"], mode: input["mode"] },
+      }).pipe(
+        Effect.mapError(mapClientError),
+        Effect.map((value) => value.data),
+      ),
     )
 
 const EndpointExperimentalPushGet = (raw: RawClient["server.experimental"]) => () =>
@@ -2034,6 +2059,7 @@ const adaptGroupExperimental = (raw: RawClient["server.experimental"]) => ({
     get: EndpointExperimentalAutomationGet(raw),
     pause: EndpointExperimentalAutomationPause(raw),
     resume: EndpointExperimentalAutomationResume(raw),
+    run: EndpointExperimentalAutomationRun(raw),
     delete: EndpointExperimentalAutomationDelete(raw),
   },
   artifacts: {
@@ -2049,6 +2075,7 @@ const adaptGroupExperimental = (raw: RawClient["server.experimental"]) => ({
     list: EndpointExperimentalMachineList(raw),
     add: EndpointExperimentalMachineAdd(raw),
     remove: EndpointExperimentalMachineRemove(raw),
+    update: EndpointExperimentalMachineUpdate(raw),
   },
   push: {
     get: EndpointExperimentalPushGet(raw),
@@ -2285,9 +2312,11 @@ const adaptGroupConfig = (raw: RawClient["server.config"]) => ({
   shells: EndpointConfigShells(raw),
 })
 
-const EndpointExperimentalConfigUpdate = (raw: RawClient["server.config"]) => (input: ExperimentalConfigUpdateInput) =>
+const EndpointExperimentalConfigUpdate = (raw: RawClient["server.config"]) => (input?: ExperimentalConfigUpdateInput) =>
   preserveEffect<ExperimentalConfigUpdateOutput>()(
-    raw["config.update"]({ payload: { shell: input["shell"] } }).pipe(Effect.mapError(mapClientError)),
+    raw["config.update"]({ payload: { shell: input?.["shell"], agents: input?.["agents"] } }).pipe(
+      Effect.mapError(mapClientError),
+    ),
   )
 
 const adaptGroupExperimentalConfig = (raw: RawClient["server.config"]) => ({

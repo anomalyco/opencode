@@ -6,6 +6,7 @@ import { Plugin } from "@opencode/core/plugin"
 import { PluginHooks } from "@opencode/core/plugin/hooks"
 import { PluginHost } from "@opencode/core/plugin/host"
 import { Model } from "@opencode/core/model"
+import { OauthDPoP } from "@opencode/core/oauth/dpop"
 import { ProviderPlugins } from "@opencode/core/plugin/provider"
 import { Provider } from "@opencode/core/provider"
 import { Session } from "@opencode/core/session"
@@ -39,7 +40,7 @@ const fixture = Effect.gen(function* () {
   const host = yield* PluginHost.make(plugin, "test")
   yield* GoogleAIPlanPlugin.effect(host).pipe(
     Effect.provideService(HttpClient.HttpClient, http),
-    Effect.provide(Flag.testLayer([], { overrides: "google_ai_plan" })),
+    Effect.provide(Flag.testLayer([], { app: { channel: "dev" }, overrides: "google_ai_plan" })),
   )
   const status = (attemptID: Integration.AttemptID) =>
     integrations.oauth.status({ integrationID, attemptID }).pipe(
@@ -294,6 +295,10 @@ it.effect("rewrites plan errors and daily limits into Google's copy, and keeps p
     )
     expect(burst).toMatchObject({ status: 429, retryAfter: "15" })
     expect(burst.body).not.toContain("Quota exceeded")
+    const unspecified = yield* respond(
+      Response.json({ error: { message: "Quota exceeded for requests per minute." } }, { status: 429 }),
+    )
+    expect(unspecified).toMatchObject({ status: 429, retryAfter: "15" })
 
     // Google's daily-limit wording also names a tier upgrade, but with a retry time.
     const sanitized = yield* respond(
@@ -388,6 +393,97 @@ it.effect("retries transient errors twice, 2s then 4s", () =>
   }),
 )
 
+// A signed-in credential that is due for a refresh.
+const signedIn = (test: Effect.Success<typeof fixture>) =>
+  Effect.gen(function* () {
+    yield* test.credentials.create({
+      integrationID,
+      value: Credential.OAuth.make({
+        type: "oauth",
+        methodID,
+        access: "access",
+        refresh: "refresh",
+        expires: 1,
+        metadata: { sub: "1234", dpopKey: yield* Effect.promise(OauthDPoP.key), dpopNonce: "nonce-0" },
+      }),
+    })
+    const connection = yield* test.integrations.connection.active(integrationID)
+    if (!connection) throw new Error("Expected a connection")
+    return test.integrations.connection.resolve(connection).pipe(Effect.exit)
+  })
+
+const proofs = (test: Effect.Success<typeof fixture>) =>
+  Effect.forEach(test.requests, (request) =>
+    Effect.promise(() => verify(request.headers.get("dpop"))).pipe(Effect.map((proof) => proof.claims)),
+  )
+
+const googleDate = "Tue, 01 Dec 2026 12:00:00 GMT"
+const googleTime = Date.parse(googleDate) / 1000
+const clockRejected = () =>
+  Response.json({ error: "invalid_dpop_proof" }, { status: 400, headers: { Date: googleDate } })
+const refreshed = () => Response.json({ access_token: "refreshed-access", expires_in: 3599, scope: quotaScope })
+
+it.effect("retries a refresh rejected for clock skew once, with Google's time", () =>
+  Effect.gen(function* () {
+    const test = yield* fixture
+    const resolve = yield* signedIn(test)
+    test.replies.push(clockRejected(), refreshed())
+    expect(yield* resolve).toMatchObject({ _tag: "Success", value: { access: "refreshed-access" } })
+    const [first, retry] = yield* proofs(test)
+    expect(first.iat).toBe(0)
+    expect(retry).toMatchObject({ iat: googleTime, nonce: "nonce-0" })
+    expect(retry.jti).not.toBe(first.jti)
+
+    // A second rejection ends the refresh.
+    test.requests.length = 0
+    const again = yield* signedIn(test)
+    test.replies.push(clockRejected(), clockRejected())
+    expect((yield* again)._tag).toBe("Failure")
+    expect(test.requests).toHaveLength(2)
+  }),
+)
+
+it.effect("retries a refresh for a new nonce and for clock skew in one refresh", () =>
+  Effect.gen(function* () {
+    const test = yield* fixture
+    const resolve = yield* signedIn(test)
+    test.replies.push(
+      Response.json({ error: "use_dpop_nonce" }, { status: 400, headers: { "DPoP-Nonce": "nonce-1" } }),
+      clockRejected(),
+      refreshed(),
+    )
+    expect(yield* resolve).toMatchObject({ _tag: "Success", value: { access: "refreshed-access" } })
+    const [, , last] = yield* proofs(test)
+    expect(last).toMatchObject({ iat: googleTime, nonce: "nonce-1" })
+    const saved = (yield* test.credentials.list(integrationID))[0]?.value
+    expect(saved?.type === "oauth" && saved.metadata).toMatchObject({ dpopNonce: "nonce-1" })
+  }),
+)
+
+it.effect("refreshes the token and replays the request once after a 401", () =>
+  Effect.gen(function* () {
+    const test = yield* fixture
+    yield* signedIn(test)
+    const hooks = yield* PluginHooks.Service
+    const decision = (attempt: number) =>
+      hooks
+        .trigger("session", "retry", {
+          ...context,
+          error: { type: "provider.auth", message: "Unauthenticated", status: 401 },
+          attempt,
+          decision: { retry: false },
+        })
+        .pipe(Effect.map((event) => event.decision))
+    test.replies.push(refreshed())
+    expect(yield* decision(2)).toEqual({ retry: true, delay: 0 })
+    expect(test.requests).toHaveLength(1)
+    const saved = (yield* test.credentials.list(integrationID))[0]?.value
+    expect(saved?.type === "oauth" && saved.access).toBe("refreshed-access")
+    expect(yield* decision(3)).toEqual({ retry: false })
+    expect(test.requests).toHaveLength(1)
+  }),
+)
+
 it.live("ignores a stray callback and ends a pasted cancellation with a neutral message", () =>
   Effect.gen(function* () {
     const test = yield* fixture
@@ -411,6 +507,31 @@ it.live("ignores a stray callback and ends a pasted cancellation with a neutral 
     expect(JSON.stringify(yield* test.status(attempt.attemptID))).toContain("Google sign-in was cancelled.")
   }),
 )
+
+for (const denied of [
+  { error: "access_denied", message: "Google sign-in was cancelled.", page: "Authorization cancelled" },
+  { error: "server_error", message: "Google sign-in didn't finish. Try again.", page: "Authorization failed" },
+]) {
+  it.live(`answers a ${denied.error} callback with the ${denied.page} page`, () =>
+    Effect.gen(function* () {
+      const test = yield* fixture
+      const attempt = yield* test.integrations.oauth.connect({ integrationID, methodID, label: "Google" })
+      const url = new URL(attempt.url)
+      const callback = new URL(url.searchParams.get("redirect_uri") ?? "")
+      callback.searchParams.set("state", url.searchParams.get("state") ?? "")
+      callback.searchParams.set("error", denied.error)
+      const response = yield* Effect.promise(() => fetch(callback, { headers: { Connection: "close" } }))
+      expect(response.status).toBe(400)
+      const html = yield* Effect.promise(() => response.text())
+      expect(html).toContain(denied.page)
+      expect(html).not.toContain(
+        denied.page === "Authorization cancelled" ? "Authorization failed" : "Authorization cancelled",
+      )
+      expect(yield* test.status(attempt.attemptID)).toMatchObject({ status: "failed", message: denied.message })
+      expect(test.requests).toHaveLength(0)
+    }),
+  )
+}
 
 it.live("asks for consent again after Google returns no refresh token", () =>
   Effect.gen(function* () {
@@ -443,7 +564,7 @@ it.effect("lists the plan models with Hydrogen first, whatever the catalog's ord
     })
     const plugin = yield* Plugin.Service
     yield* GoogleAIPlanPlugin.effect(yield* PluginHost.make(plugin, "test")).pipe(
-      Effect.provide(Flag.testLayer([], { overrides: "google_ai_plan" })),
+      Effect.provide(Flag.testLayer([], { app: { channel: "dev" }, overrides: "google_ai_plan" })),
     )
     const plan = (yield* providers.snapshot()).records.get(Provider.ID.make("google-ai-plan"))
     expect(Array.from(plan?.models.keys() ?? [], String)).toEqual([

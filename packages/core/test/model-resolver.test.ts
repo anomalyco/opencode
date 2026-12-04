@@ -1,6 +1,6 @@
 import { describe, expect } from "bun:test"
 import { ai, LanguageModel, Message } from "@opencode/ai/effect"
-import { OpenAIChat } from "@opencode/ai/protocols"
+import { OpenAIChat } from "@opencode/ai/internal/protocols"
 import { compileRequest } from "@opencode/ai/testing"
 import { ConfigProvider, Effect, Layer } from "effect"
 import { Headers } from "effect/http"
@@ -492,6 +492,7 @@ describe("ModelResolver", () => {
             maxTokensField: "max_completion_tokens",
             requireFinishReason: false,
             requireAssistantAfterTool: true,
+            requireSignature: false,
           },
           settings: {
             apiKey: "settings-secret",
@@ -521,6 +522,7 @@ describe("ModelResolver", () => {
       expect(resolved.compatibility?.maxTokensField).toBe("max_completion_tokens")
       expect(resolved.compatibility?.requireFinishReason).toBe(false)
       expect(resolved.compatibility?.requireAssistantAfterTool).toBe(true)
+      expect(resolved.compatibility?.requireSignature).toBe(false)
       expect(prepared.body).toMatchObject({ max_completion_tokens: 10 })
       expect(prepared.body).not.toHaveProperty("max_tokens")
       expect(resolved.route.endpoint.baseURL).toBe("https://compatible.example/v1")

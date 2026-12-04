@@ -1,8 +1,9 @@
 import { Effect, Option, Schema, Stream } from "effect"
 import { Tool } from "@opencode/schema/tool"
+import { Api } from "../api.js"
 import { Route } from "../route/client.js"
 import { Auth } from "../route/auth.js"
-import { Endpoint } from "../route/endpoint.js"
+import { Endpoint, type EndpointInput } from "../route/endpoint.js"
 import { Protocol } from "../route/protocol.js"
 import {
   HttpTransport,
@@ -13,7 +14,7 @@ import {
 import {
   AIError,
   InvalidProviderOutputError,
-  LLMEvent,
+  StreamEvent,
   Usage,
   type FinishReason,
   type LLMRequest,
@@ -267,7 +268,7 @@ const lowerTool = (tool: ToolDefinition) => ({
 })
 
 const lowerToolConfig = (toolChoice: NonNullable<LLMRequest["toolChoice"]>) =>
-  ProviderShared.matchToolChoice("Gemini", toolChoice, {
+  ProviderShared.matchToolChoice(toolChoice, {
     auto: () => ({ functionCallingConfig: { mode: "AUTO" as const } }),
     none: () => ({ functionCallingConfig: { mode: "NONE" as const } }),
     required: () => ({ functionCallingConfig: { mode: "ANY" as const } }),
@@ -467,7 +468,7 @@ const fromRequest = Effect.fn("Gemini.fromRequest")(function* (request: LLMReque
           },
         ]
       : undefined,
-    toolConfig: hasTools && request.toolChoice ? yield* lowerToolConfig(request.toolChoice) : undefined,
+    toolConfig: hasTools && request.toolChoice ? lowerToolConfig(request.toolChoice) : undefined,
     generationConfig: Object.values(generationConfig).some((value) => value !== undefined)
       ? generationConfig
       : undefined,
@@ -564,7 +565,7 @@ const mapFinishReason = (finishReason: string | undefined, hasToolCalls: boolean
   return "unknown"
 }
 
-const finish = (state: ParserState): ReadonlyArray<LLMEvent> => {
+const finish = (state: ParserState): ReadonlyArray<StreamEvent> => {
   // `?? undefined` normalizes an explicit `null` blockReason back to absent so
   // the "nothing to finish" check below keeps its meaning.
   const promptBlockReason =
@@ -572,7 +573,7 @@ const finish = (state: ParserState): ReadonlyArray<LLMEvent> => {
   const finishReason = state.finishReason ?? promptBlockReason
   if (finishReason === undefined && state.usage === undefined && state.continuedUsage === undefined) return []
 
-  const events: LLMEvent[] = []
+  const events: StreamEvent[] = []
   let lifecycle = state.lifecycle
   if (state.reasoningId !== undefined)
     lifecycle = Lifecycle.reasoningEnd(
@@ -649,7 +650,7 @@ const step = (state: ParserState, event: GeminiEvent | NextRequest) => {
     )
   if (!candidate?.content) return Effect.succeed([nextState, []] as const)
 
-  const events: LLMEvent[] = []
+  const events: StreamEvent[] = []
   let hasToolCalls = nextState.hasToolCalls
   let lifecycle = nextState.lifecycle
   let reasoningSignature = nextState.reasoningSignature
@@ -698,7 +699,7 @@ const step = (state: ParserState, event: GeminiEvent | NextRequest) => {
     if ("inlineData" in part) {
       lifecycle = Lifecycle.start(lifecycle)
       events.push(
-        LLMEvent.media({
+        StreamEvent.media({
           media: Media.base64(part.inlineData.data, part.inlineData.mimeType),
           providerMetadata: signed(signature),
         }),
@@ -739,7 +740,7 @@ const step = (state: ParserState, event: GeminiEvent | NextRequest) => {
       endText()
       lifecycle = Lifecycle.start(lifecycle)
       events.push(
-        LLMEvent.toolCall({
+        StreamEvent.toolCall({
           id,
           name: part.functionCall.name,
           input,
@@ -889,17 +890,20 @@ export const protocol = Protocol.make({
   },
 })
 
+// Gemini's path embeds the model id and pins SSE framing at the URL level.
+const path = ({ request }: EndpointInput<GeminiBody>) => `/models/${request.model.id}:streamGenerateContent?alt=sse`
+
 export const route = Route.make({
   id: ADAPTER,
   provider: "google",
   providerMetadataKey: "google",
   protocol,
-  // Gemini's path embeds the model id and pins SSE framing at the URL level.
-  endpoint: Endpoint.path(({ request }) => `/models/${request.model.id}:streamGenerateContent?alt=sse`, {
-    baseURL: DEFAULT_BASE_URL,
-  }),
+  endpoint: Endpoint.path(path, { baseURL: DEFAULT_BASE_URL }),
   auth: Auth.none,
   transport,
 })
+
+/** The Gemini API, which any host binds with its own base URL and auth. */
+export const api = Api.http({ name: "gemini", kind: "language", protocol, path, transport })
 
 export * as Gemini from "./gemini.js"

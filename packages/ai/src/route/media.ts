@@ -189,7 +189,7 @@ export const queued = <Request extends MediaRequest, Response, Token>(
   // A protocol producing a token its own codec rejects is a programmer defect, not a provider error.
   const encodeToken = Schema.encodeSync(protocol.token)
 
-  const generationRoute = (token: Token, exchange: Exchange, execute: Execute) => {
+  const generationRoute = (token: Token, model: MediaRequest["model"], exchange: Exchange, execute: Execute) => {
     // Only the GET exchange retries: a decoded terminal failure (`output.ended`) can be a `ProviderInternal` too, and
     // re-reading it would spin until the caller's deadline.
     const get = (path: string) =>
@@ -208,6 +208,7 @@ export const queued = <Request extends MediaRequest, Response, Token>(
         Effect.flatMap((response) =>
           operation.decode(response, {
             token,
+            model,
             get,
             credentials: (url) =>
               Effect.gen(function* () {
@@ -237,7 +238,7 @@ export const queued = <Request extends MediaRequest, Response, Token>(
       execute,
     )
     const started = yield* protocol.start.decode(submitted.response, submitted.context)
-    const route = generationRoute(started.token, submitted.exchange, execute)
+    const route = generationRoute(started.token, request.model, submitted.exchange, execute)
     return new Generation(route, encodeToken(started.token), started.snapshot)
   })
 
@@ -255,7 +256,7 @@ export const queued = <Request extends MediaRequest, Response, Token>(
     )
 
   const attach = (model: MediaRequest["model"], raw: unknown, execute: Execute) =>
-    decode(raw).pipe(Effect.map((token) => generationRoute(token, transport.exchange(model), execute)))
+    decode(raw).pipe(Effect.map((token) => generationRoute(token, model, transport.exchange(model), execute)))
 
   const resume = Effect.fn("MediaRoute.resume")(function* (
     model: MediaRequest["model"],
@@ -263,7 +264,7 @@ export const queued = <Request extends MediaRequest, Response, Token>(
     execute: Execute,
   ) {
     const token = yield* decode(raw)
-    const route = generationRoute(token, transport.exchange(model), execute)
+    const route = generationRoute(token, model, transport.exchange(model), execute)
     return new Generation(route, encodeToken(token), yield* route.status)
   })
 

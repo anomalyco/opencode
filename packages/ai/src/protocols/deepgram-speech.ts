@@ -1,4 +1,5 @@
 import { Effect } from "effect"
+import { Api } from "../api.js"
 import { MediaProtocol } from "../route/media-protocol.js"
 import { MediaRoute } from "../route/media.js"
 import { mergeJsonRecords, type OpenString } from "../schema/index.js"
@@ -142,7 +143,16 @@ export const model = (input: MediaRoute.ModelInput) =>
     input,
   )
 
+/** The API any host of this format binds with its own base URL and auth. */
+export const api = Api.http({
+  name: "deepgram-speech",
+  kind: "speech",
+  protocol,
+  path: PATH,
+})
+
 export const DeepgramSpeech = {
   protocol,
   model,
+  api,
 } as const

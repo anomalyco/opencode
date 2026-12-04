@@ -1,4 +1,5 @@
 import { Effect, Schema } from "effect"
+import { Api } from "../api.js"
 import { EmbeddingResponse, EmbeddingUsage, type EmbeddingRequest } from "../embedding.js"
 import { EmbeddingRoute } from "../route/embedding.js"
 import { MediaProtocol } from "../route/media-protocol.js"
@@ -99,6 +100,17 @@ export const protocol = EmbeddingRoute.protocol({
   },
 })
 
+/** The API any host of this format binds with its own base URL and auth. */
+export const api = Api.http({
+  name: "google-vertex-predict-embeddings",
+  kind: "embedding",
+  protocol,
+  path: ({ request }) =>
+    `/${request.model.id.startsWith("endpoints/") ? request.model.id : `models/${request.model.id}`}:predict`,
+  maxValues: MAX_INSTANCES,
+})
+
 export const GoogleVertexPredictEmbeddings = {
   protocol,
+  api,
 } as const

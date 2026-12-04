@@ -664,7 +664,7 @@ read/effect tables and the typed client.
 - **One run per activation (`vm.rs`).** Because psychoscript has no host-to-JS call, the entry module runs `setup`
   and then awaits an inbox host function in a loop; `Activation::call` pushes one call and polls until the VM parks
   on the inbox again.
-- **Handlers cross as integer IDs (`prelude.ts`).** `opencode:plugin` stores plugin closures in a table, registers
+- **Handlers cross as integer IDs (`prelude.js`).** `opencode:plugin` stores plugin closures in a table, registers
   their IDs with the host, and returns results via a sync host function. Sync-only callbacks (renders, views, fences,
   `onDispose`) fail if they return a pending promise.
 - **Waits are module promises.** `host.fetch` / `foreground` / timers return a promise keyed by request ID and settled
@@ -674,9 +674,9 @@ read/effect tables and the typed client.
 - **Direct serde crossing (`value.rs`).** Contract types convert directly to/from VM values under
   [Limits](plugins.md#limits) (`None` → `undefined`, JSON `null` → `null`, unpaired UTF-16 surrogates → U+FFFD).
   `Changed` crosses as flags and fetches its ID lists lazily on property read.
-- **`view.memo` replay.** Because host functions cannot call back into JS, `prelude.ts` checks `View::memo_same`,
+- **`view.memo` replay.** Because host functions cannot call back into JS, `prelude.js` checks `View::memo_same`,
   builds on a miss, and emits a placeholder that the carrier replays through `View::memo`.
-- **Compile-time linking and limits.** A `script-compile` thread links all `.ts`/`.js` sources; the entry and
+- **Compile-time linking and limits.** A `script-compile` thread links all `.js` sources; the entry and
   `opencode:plugin` are marked host frames (hidden from tracebacks) and are the only importers of `opencode:host`.
   CPU slice (`Limits::overrun`), heap cap and crossing bounds are enforced per run
   ([What stops a script plugin](plugins.md#what-stops-a-script-plugin), [`script-gates.md`](script-gates.md)); an ended

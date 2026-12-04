@@ -15,7 +15,7 @@ Schema, `crates/plugin-abi/schema/v2.json`. A *carrier* runs a plugin against it
 | Carrier | A plugin is | A call crosses as | Host code |
 | --- | --- | --- | --- |
 | Linked Rust | an `abi::Plugin { id, setup }` compiled into the client | Rust values | `Builtin` in `crates/plugin/src/lib.rs` |
-| Script | a directory with `plugin.toml` and `init.ts` | copies of plain values, into and out of a confined JavaScript VM for each activation | `crates/plugin/src/script` |
+| Script | a directory with `plugin.toml` and `init.js` | copies of plain values, into and out of a confined JavaScript VM for each activation | `crates/plugin/src/script` |
 | Pipe | a TypeScript TUI plugin, unmodified | framed messages to one Bun process for all TS plugins, the *JS host* | `crates/plugin/src/pipe`, and `loader/requests.rs` |
 
 - **Every built-in is a linked plugin on the public contract** (`crates/tui/src/plugins`, `crates/latex`,
@@ -71,9 +71,10 @@ runs it. The built-ins are the same contract in Rust (`abi::Plugin { id, setup }
 
 ### Script
 
-`crates/plugin/examples/script/hello/init.ts`:
+`crates/plugin/examples/script/hello/init.js`:
 
-```ts
+```js
+// @ts-check
 // The quick start: a command in the palette and as `/hello`, and a line in the home footer that runs it.
 import { click, define, show, span, text } from "opencode:plugin"
 
@@ -160,20 +161,21 @@ tool results, with a tick that runs only while the sidebar shows).
 
 ## Script plugins
 
-A script plugin is a set of ES modules written against the host's module `opencode:plugin`. Its language is
-psychoscript, a confined JavaScript that also reads TypeScript's type syntax. The carrier is
-`crates/plugin/src/script`, and `prelude.ts` there is `opencode:plugin`. A script plugin is not a TypeScript TUI
-plugin: it has no JSX, no npm packages and no Bun, and it speaks the contract directly.
+A script plugin is a set of JavaScript ES modules written against the host's module `opencode:plugin`. Its
+language is psychoscript, a confined JavaScript. The carrier is `crates/plugin/src/script`, and `prelude.js` there
+is `opencode:plugin`. A script plugin is not a TypeScript TUI plugin: it has no JSX, no npm packages and no Bun,
+and it speaks the contract directly.
 
 ### The files
 
-- **The entry** is `init.ts`, else `init.js`; `entry = "lib/main.ts"` in `plugin.toml` names another file of the
-  plugin.
+- **The entry** is `init.js`; `entry = "lib/main.js"` in `plugin.toml` names another file of the plugin.
 - **`plugin.toml`** is flat `key = "string"` lines: `id`, which it must have, and `name`, `version`, `description`,
   `contract` (a 2.x) and `entry`.
-- **What loads** is `plugin.toml` and every `.ts` and `.js` file of the directory, at most 1 MiB in all and 8
-  directories deep. Declaration files (`.d.ts`) and hidden entries are skipped, and a link out of the directory is
-  refused. The files are read once for each build; nothing is read from the disk after that.
+- **What loads** is `plugin.toml` and every `.js` file of the directory, at most 1 MiB in all and 8 directories
+  deep. Declaration files (`.d.ts`) and hidden entries are skipped, and a link out of the directory is refused. The
+  files are read once for each build; nothing is read from the disk after that.
+- **A `.ts` entry, or an import of a `.ts` module, is refused:**
+  `script plugins are JavaScript: rename init.ts to init.js and remove its types`, naming the file to rename.
 - **The entry's default export is `define(setup)`.** `setup` runs once for each activation, registers everything, and
   cannot wait. A registration after `setup` returned throws.
 
@@ -184,9 +186,8 @@ plugin: it has no JSX, no npm packages and no Bun, and it speaks the contract di
   `read`, `host`, `sleep` and `every`).
 - **Omitted JS features:** `Intl`, `Proxy`, `Reflect`, `WeakRef`, `Symbol()`, typed arrays other than `Uint8Array`,
   private `#x` members, static blocks, and `new` on a plain function. Missing syntax fails at load with its line.
-- **Erasable TypeScript only:** in `.ts` files, type annotations, interfaces, aliases, `as`, `satisfies`, generics
-  and `import type` are stripped on load; `enum`, value `namespace`, parameter properties and decorators fail at
-  load. `.js` files run as written.
+- **No TypeScript:** a `.ts` entry or import is refused ([The files](#the-files)); types are JSDoc comments, checked
+  by `tsc` and not compiled ([Types](#types)).
 - **Contract names & copy crossing:** camelCase methods (`setup.command`, `read.storageGet`), schema field names
   (`on_click`, `session_id`), omitted fields as `undefined`, JSON `null` as `null`. Values cross by copy; functions
   throw `TypeError`. `console.{log,info,warn,error,debug}` write one escaped line (≤ 4 KiB) to the client log.
@@ -195,19 +196,21 @@ plugin: it has no JSX, no npm packages and no Bun, and it speaks the contract di
 
 `crates/plugin/examples/script/counter` counts in the sidebar. Storage keeps the count, `/count` and a click raise
 it, `/count-reset` asks before it clears it, a finished session shows a toast, and a `shout` fence draws its lines in
-capitals. Its `init.ts`:
+capitals. Its `init.js`:
 
-```ts
+```js
+// @ts-check
 // A counter in the sidebar that `/count` and a click raise and storage keeps,
 // `/count-reset` asks before it clears it, a toast on a finished session, and a `shout` fence.
 import { KEEP, click, column, command, define, show, span, text } from "opencode:plugin"
-import type { Read } from "opencode:plugin"
-import shout from "./shout.ts"
+/** @import { Read } from "opencode:plugin" */
+import shout from "./shout.js"
 
 const COUNT = "count"
 
-function stored(read: Read): number {
-  const value = read.storageGet(COUNT) as { value?: number } | undefined
+/** @param {Read} read */
+function stored(read) {
+  const value = /** @type {{ value?: number } | undefined} */ (read.storageGet(COUNT))
   return value && typeof value.value === "number" ? value.value : 0
 }
 
@@ -255,13 +258,19 @@ export default define((setup) => {
 
 ### Modules
 
-The counter's fence renderer is a module of its own, `shout.ts`, which `init.ts` imports:
+The counter's fence renderer is a module of its own, `shout.js`, which `init.js` imports:
 
-```ts
-// The `shout` fence: each line of the block in capitals, bold. A module of its own, which `init.ts` imports.
-import type { Fence, Fenced, Read } from "opencode:plugin"
+```js
+// @ts-check
+// The `shout` fence: each line of the block in capitals, bold. A module of its own, which `init.js` imports.
+/** @import { Fence, Fenced, Read } from "opencode:plugin" */
 
-export default function shout(_read: Read, fence: Fence): Fenced {
+/**
+ * @param {Read} _read
+ * @param {Fence} fence
+ * @returns {Fenced}
+ */
+export default function shout(_read, fence) {
   const lines = fence.code
     .split("\n")
     .filter((line) => line.length > 0)
@@ -270,14 +279,17 @@ export default function shout(_read: Read, fence: Fence): Fenced {
 }
 ```
 
-- **A specifier names a file of the plugin**, relative to the importer and with its extension: `./shout.ts`,
+- **A specifier names a file of the plugin**, relative to the importer and with its extension: `./shout.js`,
   `../lib/util.js`. `opencode:plugin` is the host's module. Anything else is a load error: a package name, an
   absolute path, a path that leaves the plugin, a path without its extension.
 - **Modules are linked as the plugin loads**, from the bytes read then. Each runs once, before the modules that
   import it, and a cycle is a load error that names its files.
-- **`.ts` and `.js` files mix** in one plugin.
+- **Only `.js` modules:** an import of a `.ts` file is refused ([The files](#the-files)).
 
 ### Types
+
+Types are checked, not compiled: `// @ts-check` at the top of a file makes `tsc` check it, and JSDoc gives a type
+where the checker needs one (`/** @param {Read} read */`).
 
 The client embeds both declaration files: `opencode-plugin.d.ts` (generated into
 `crates/plugin/src/script/opencode-plugin.d.ts` from `v2.json`, `openapi.json` and `operations.json`) and
@@ -296,15 +308,15 @@ The client embeds both declaration files: `opencode-plugin.d.ts` (generated into
   "compilerOptions": {
     "strict": true, "noEmit": true, "noLib": true, "allowJs": true, "checkJs": true,
     "target": "es2023", "types": [],
-    "module": "preserve", "moduleResolution": "bundler", "allowImportingTsExtensions": true,
-    "erasableSyntaxOnly": true, "verbatimModuleSyntax": true
+    "module": "preserve", "moduleResolution": "bundler"
   },
-  "files": ["psychoscript.d.ts", "opencode-plugin.d.ts", "init.ts"]
+  "files": ["psychoscript.d.ts", "opencode-plugin.d.ts", "init.js"]
 }
 ```
 
 This rejects misspelled contract/API/`client` fields, omitted globals (`setTimeout`, `Intl`, `Proxy`, `WeakRef`),
-and non-erasable TypeScript (`enum`). Unsupported JS syntax (`#x`) is caught by the compile step of `plugin check`.
+and JSDoc types that do not match the value. Unsupported JS syntax (`#x`) is caught by the compile step of
+`plugin check`.
 
 ### Errors and locations
 
@@ -312,13 +324,14 @@ Errors name the plugin, file, line, column and plugin frames (host frames in `op
 are one escaped line ≤ 4 KiB; tracebacks over 20 frames keep the first 10 and last 10):
 
 ```text
-example.report: lib/util.ts:4:11: TypeError: Cannot read properties of null (reading 'spans').
+example.report: lib/util.js:4:11: TypeError: Cannot read properties of null (reading 'spans').
 stack traceback:
-	lib/util.ts:4:11: in function 'width'
-	init.ts:11:51: in function '<anonymous>'
+	lib/util.js:4:11: in function 'width'
+	init.js:11:51: in function '<anonymous>'
 ```
 
-- **Build errors** (syntax, non-erasable TS, bad import, cycle) fail before `setup`; on reload the prior build stays.
+- **Build errors** (syntax, a `.ts` entry or import, bad import, cycle) fail before `setup`; on reload the prior
+  build stays.
 - **Runtime errors** (thrown `Error`, `TypeError`, effect in a render, wait outside a task) fail the plugin and show
   in `/plugins` and the log ([Failures](#failures)). Throw `new Error(..)` for a location.
 - **Uncaught `HostError` / `AbortError`** in a task ends only that task and logs it; the plugin keeps running.
@@ -326,7 +339,7 @@ stack traceback:
 ## Waiting: tasks, `await` and timers
 
 A handler often waits: for a dialog's answer, a server reply or a timer. A *task* lets it wait in a straight line,
-as `async` code does in TypeScript, while every stretch of it still runs inside a host call on the UI thread.
+as `async` code does in JavaScript, while every stretch of it still runs inside a host call on the UI thread.
 
 - **A task has no thread.** When it waits it returns to the host, and the answer (a reply, a dialog's answer or
   close, a timer, a wake) is another call into the plugin that resumes it.
@@ -358,19 +371,19 @@ async fn clear(cx: Cx) {
 }
 ```
 
-**Script** (`crates/plugin/src/script/prelude.ts`). A handler called with a `host` may be `async`, and is then a
+**Script** (`crates/plugin/src/script/prelude.js`). A handler called with a `host` may be `async`, and is then a
 task. A waiting call returns a promise: a request resolves to its value or rejects, and a dialog resolves to its
 answer, or to `undefined` when it closed without one. `spawn(f)` starts another task and `all([f, ..])` waits for
 several. The same handler, which `the_guides_script_wait_runs_as_written` runs from this file:
 
-```ts
+```js
 setup.command({ name: "x.clear", palette: true }, async (host) => {
   if (!(await host.confirm({ title: "Clear?", message: "Clear the list?" }))) return
   try {
     await host.fetch({ method: "DELETE", path: "/api/x" })
     host.toast({ variant: "success", message: "Cleared" })
   } catch (error) {
-    await host.alert({ title: "Clear failed", message: (error as Error).message })
+    await host.alert({ title: "Clear failed", message: /** @type {Error} */ (error).message })
   }
 })
 ```
@@ -496,7 +509,7 @@ In the places the TypeScript client looks, in this order:
 Targets merge by local path; a later entry replaces an earlier one in its place. The target decides the carrier:
 
 - a shared library, or a directory with `plugin.so` (`plugin.dylib`, `plugin.dll`): none, it is listed as skipped;
-- a directory with `plugin.toml`: a script plugin (`init.ts` or `init.js`, or `entry` in `plugin.toml`);
+- a directory with `plugin.toml`: a script plugin (`init.js`, or `entry` in `plugin.toml`);
 - any other directory, and an npm package: the JS host.
 
 An npm spec (`name`, `name@1.2.3`, a range, a tag, `@scope/name`, a git spec) resolves to the package the TypeScript

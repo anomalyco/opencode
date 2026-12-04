@@ -1,6 +1,6 @@
 import { expect } from "bun:test"
 import { Effect } from "effect"
-import { ai, LLMEvent, Message } from "../../src/effect.js"
+import { ai, StreamEvent, Message } from "../../src/effect.js"
 import { Meta } from "../../src/providers/meta.js"
 import { compileRequest } from "../../src/route/client.js"
 import { recordedTests } from "../recorded-test.js"
@@ -40,13 +40,13 @@ for (const api of ["responses", "messages"] as const) {
         expect(first.text.toLowerCase()).toContain("armstrong")
         expect(
           first.events.some(
-            (event) => LLMEvent.is.toolCall(event) && event.providerExecuted && event.name === "web_search",
+            (event) => event.type === "tool-call" && event.providerExecuted && event.name === "web_search",
           ),
         ).toBe(true)
         expect(first.finish.reason).toBe("stop")
         if (api === "responses") {
           const results = first.events
-            .filter(LLMEvent.is.toolResult)
+            .filter((event) => event.type === "tool-result")
             .filter((event) => event.providerExecuted && event.name === "web_search")
           expect(results.length).toBeGreaterThan(0)
           expect(structuredClone(results[0]?.result)).toMatchObject({

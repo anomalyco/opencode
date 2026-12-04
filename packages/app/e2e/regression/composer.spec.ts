@@ -68,7 +68,7 @@ test("mention a session by title, send its stable token, and open its own tab", 
   await view.editor.fill("Compare with @Auth")
   await expect(suggestions.locator('[data-suggestion-id^="session:"]')).toHaveCount(5)
   await view.editor.pressSequentially(" mid")
-  await suggestions.getByRole("button", { name: /Auth middleware/ }).click()
+  await suggestions.getByRole("option", { name: /Auth middleware/ }).click()
   await expect(view.editor.locator('[data-mention="session"]')).toHaveText("@Auth middleware")
   // The mention's context menu copies the ID it stands for; the rest of the editor keeps the native menu.
   await view.editor.locator('[data-mention="session"]').click({ button: "right" })
@@ -117,9 +117,9 @@ test("a bare @ lists sessions, and a multi-word title matches while file search 
 
   // A bare @ offers only this project's sessions.
   await view.editor.pressSequentially("Compare with @")
-  await expect(suggestions.getByRole("button", { name: /HOME/ })).toBeVisible()
-  await expect(suggestions.getByRole("button", { name: /OPENCODE CONSOLE/ })).toBeVisible()
-  await expect(suggestions.getByRole("button", { name: /HOME elsewhere/ })).toHaveCount(0)
+  await expect(suggestions.getByRole("option", { name: /HOME/ })).toBeVisible()
+  await expect(suggestions.getByRole("option", { name: /OPENCODE CONSOLE/ })).toBeVisible()
+  await expect(suggestions.getByRole("option", { name: /HOME elsewhere/ })).toHaveCount(0)
 
   // Typed matches rank this project first, then the exact title, a title start and a later word, ahead of recency.
   await view.editor.pressSequentially("home")
@@ -136,7 +136,7 @@ test("a bare @ lists sessions, and a multi-word title matches while file search 
   await view.editor.pressSequentially("open")
   await files.arrived
   await view.editor.pressSequentially(" con")
-  await expect(suggestions.getByRole("button", { name: /HOME/ })).toHaveCount(0)
+  await expect(suggestions.getByRole("option", { name: /HOME/ })).toHaveCount(0)
   await expect(suggestions.locator("[data-suggestion-id][data-active]")).toContainText("OPENCODE CONSOLE")
   await view.editor.press("Enter")
   await expect(view.editor.locator('[data-mention="session"]')).toHaveText("@OPENCODE CONSOLE")
@@ -151,7 +151,7 @@ test("a bare @ lists sessions, and a multi-word title matches while file search 
 
   // A space after a full title ends a typed mention, so the rest stays prose.
   await view.editor.pressSequentially("@home")
-  await expect(suggestions.getByRole("button", { name: /^HOME SessionMentionSearch$/ })).toBeVisible()
+  await expect(suggestions.getByRole("option", { name: /^HOME SessionMentionSearch$/ })).toBeVisible()
   await view.editor.pressSequentially(" now")
   await expect(suggestions).toBeHidden()
   await view.editor.press("Enter")
@@ -1071,7 +1071,7 @@ test.describe("touch keyboard", () => {
     await slash.tap()
     await expect(suggestions).toBeVisible()
     // Focusing the editor programmatically leaves the caret wherever the browser puts it, so move it to the end first.
-    await expect(suggestions.getByRole("textbox", { name: "Commands", exact: true })).toBeFocused()
+    await expect(suggestions.getByRole("combobox", { name: "Commands", exact: true })).toBeFocused()
     await view.editor.focus()
     await page.keyboard.press("End")
     await page.keyboard.type(" now")
@@ -1471,7 +1471,11 @@ test("/fork forks once while its request is pending, can retry a failure, and re
   const newest = dialog.getByRole("option", { name: /Second prompt/ })
   await expect(search).toBeFocused()
 
-  // Enter forks from the newest prompt; a second Enter while the fork runs sends nothing.
+  // "Full session" leads the list; the newest prompt sits right below it. A second Enter while the fork runs sends
+  // nothing.
+  await expect(dialog.getByRole("option").first()).toHaveText("Full session")
+  await search.press("ArrowDown")
+  await expect(newest).toHaveAttribute("data-active", "")
   await search.press("Enter")
   await expect(newest).toHaveAttribute("aria-busy", "true")
   await expect(dialog.getByRole("option", { name: /First prompt/ })).toBeDisabled()
@@ -1491,6 +1495,42 @@ test("/fork forks once while its request is pending, can retry a failure, and re
   await expect(dialog).toBeHidden()
   await expect(editor).toHaveText("Second prompt")
   expect(forks).toEqual(["msg_fork_second", "msg_fork_second"])
+})
+
+test("/fork's Full session copies the whole history and opens with an empty composer", async ({ page }) => {
+  const source = { id: "ses_fork_full", title: "Fork full" }
+  const forks: unknown[] = []
+
+  const { editor } = await openSession(page, {
+    name: "ComposerForkFull",
+    provider: NO_PROVIDER,
+    sessions: [source],
+    pageMessages: pageMessagesFrom({
+      [source.id]: [
+        { id: "msg_fork_full_first", type: "user", text: "First prompt", time: { created: T0 } },
+        { id: "msg_fork_full_second", type: "user", text: "Second prompt", time: { created: T0 + 1 } },
+      ],
+    }),
+    onFork: ({ body }) => {
+      forks.push(body.before)
+    },
+  })
+
+  await editor.fill("/fork")
+  await expect(page.locator('[data-suggestion-id="session.fork"]')).toHaveAttribute("data-active", "")
+  await editor.press("Enter")
+
+  const dialog = page.getByRole("dialog", { name: "Fork from message", exact: true })
+  const full = dialog.getByRole("option", { name: "Full session", exact: true })
+  await expect(full).toHaveAttribute("data-active", "")
+
+  // A bare Enter takes the first row, as in the TUI.
+  await dialog.getByRole("searchbox").press("Enter")
+
+  await expectPath(page, sessionHref(`${source.id}_fork`))
+  await expect(dialog).toBeHidden()
+  await expect(editor).toBeEmpty()
+  expect(forks).toEqual([undefined])
 })
 
 const followUp = "Add follow-up, / for commands, @ for context…"

@@ -1,6 +1,6 @@
 {
   "$schema": "https://json.schemastore.org/package.json",
-  "version": "2.4.3",
+  "version": "2.4.4",
   "name": "@opencode/ai",
   "type": "module",
   "license": "MIT",
@@ -20,6 +20,8 @@
     "./effect": "./src/effect.ts",
     "./testing": "./src/testing.ts",
     "./experimental": "./src/experimental.ts",
+    "./internal": "./src/internal.ts",
+    "./internal/protocols": "./src/internal/protocols.ts",
     "./route": "./src/route.ts",
     "./providers": "./src/providers.ts",
     "./providers/alibaba": "./src/providers/alibaba.ts",

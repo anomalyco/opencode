@@ -10,7 +10,6 @@ import {
   AssistantMessage,
   type LLMRequest,
   SystemMessage,
-  ToolChoice,
   ToolDefinition,
   ToolMessage,
   type ContentPart,
@@ -434,9 +433,9 @@ const flattenToolChoice = (
   tools: ReadonlyArray<ToolEntry>,
   declared: ReadonlySet<string>,
 ) => {
-  if (choice?.type !== "tool" || choice.name === undefined || declared.has(choice.name)) return choice
+  if (choice?.type !== "tool" || declared.has(choice.name)) return choice
   const name = new Map(namespacedPaths(tools)).get(choice.name)
-  return name === undefined ? choice : new ToolChoice({ ...choice, name })
+  return name === undefined ? choice : { ...choice, name }
 }
 
 // Each namespaced tool's path and the name flattenTools gives it.
@@ -465,7 +464,6 @@ const sameParts = (next: ReadonlyArray<ContentPart>, previous: ReadonlyArray<Con
   next.every((part, index) => part === previous[index])
 
 export const matchToolChoice = <Auto, None, Required, Tool>(
-  route: string,
   toolChoice: NonNullable<LLMRequest["toolChoice"]>,
   cases: {
     readonly auto: () => Auto
@@ -473,14 +471,12 @@ export const matchToolChoice = <Auto, None, Required, Tool>(
     readonly required: () => Required
     readonly tool: (name: string) => Tool
   },
-) =>
-  Effect.gen(function* () {
-    if (toolChoice.type === "auto") return cases.auto()
-    if (toolChoice.type === "none") return cases.none()
-    if (toolChoice.type === "required") return cases.required()
-    if (!toolChoice.name) return yield* invalidRequest(`${route} tool choice requires a tool name`)
-    return cases.tool(toolChoice.name)
-  })
+) => {
+  if (toolChoice.type === "auto") return cases.auto()
+  if (toolChoice.type === "none") return cases.none()
+  if (toolChoice.type === "required") return cases.required()
+  return cases.tool(toolChoice.name)
+}
 
 type ContentType = ContentPart["type"]
 

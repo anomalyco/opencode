@@ -1,7 +1,7 @@
 import { expect } from "bun:test"
-import { ai, LLMClient, Message } from "@opencode/ai/effect"
+import { AI, ai, Message } from "@opencode/ai/effect"
 import { OpenAI } from "@opencode/ai/providers"
-import { RequestExecutor, WebSocketTransport } from "@opencode/ai/route"
+import { RequestExecutor, WebSocketTransport } from "@opencode/ai/internal"
 import { SessionModelTransport } from "@opencode/core/session/model-transport"
 import { WebSocketConstructor } from "@opencode/core/effect/websocket-constructor"
 import { Session } from "@opencode/schema/session"
@@ -79,7 +79,7 @@ for (const recovery of ["reconnect", "http-fallback", "ambiguous-send"] as const
               })),
             ),
         })
-        const client = LLMClient.layer.pipe(Layer.provide(RequestExecutor.layer), Layer.provide(FetchHttpClient.layer))
+        const client = AI.layer.pipe(Layer.provide(RequestExecutor.layer), Layer.provide(FetchHttpClient.layer))
         yield* Effect.gen(function* () {
           const channels = yield* SessionModelTransport.Service
           const options = { webSocket: channels.bind(Session.ID.make(`ses_compaction_${recovery}`)) }
@@ -88,9 +88,9 @@ for (const recovery of ["reconnect", "http-fallback", "ambiguous-send"] as const
             prompt: "first",
             providerOptions: { contextManagement: [{ type: "compaction", compactThreshold: 100000 }] },
           })
-          const compacted = yield* LLMClient.generate(first, options)
+          const compacted = yield* AI.generate(first, options)
           const second = { ...first, messages: [...first.messages, compacted.message, Message.user("second")] }
-          yield* LLMClient.generate(second, options)
+          yield* AI.generate(second, options)
           expect(sockets).toHaveLength(1)
           expect(websocket[1]?.body).toMatchObject({
             store: false,
@@ -99,7 +99,7 @@ for (const recovery of ["reconnect", "http-fallback", "ambiguous-send"] as const
           })
           const third = { ...second, messages: [...second.messages, Message.user("third")] }
           if (recovery === "ambiguous-send") {
-            const error = yield* LLMClient.generate(third, options).pipe(Effect.flip)
+            const error = yield* AI.generate(third, options).pipe(Effect.flip)
             expect(error.reason).toMatchObject({ _tag: "Transport", delivery: "ambiguous" })
             expect(http).toHaveLength(0)
             expect(websocket).toHaveLength(3)
@@ -110,7 +110,7 @@ for (const recovery of ["reconnect", "http-fallback", "ambiguous-send"] as const
           }
           // The transport signals this only after discarding the failed physical connection.
           yield* closed.await
-          yield* LLMClient.generate(third, options)
+          yield* AI.generate(third, options)
           const body = recovery === "reconnect" ? websocket.at(-1)?.body : http[0]
           expect(body).not.toHaveProperty("previous_response_id")
           expect(body).toMatchObject({

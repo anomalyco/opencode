@@ -1313,7 +1313,7 @@ declare module "opencode:plugin" {
   export type CommandUpdated = _Event1<"command.updated", unknown>
 
   export type ConfigAgentEncoded = {
-    model?: string | {
+    model?: ConfigModelShort | {
       providerID: string
       model: string
       variant?: string
@@ -1336,7 +1336,7 @@ declare module "opencode:plugin" {
     template: string
     description?: string
     agent?: string
-    model?: string | {
+    model?: ConfigModelShort | {
       providerID: string
       model: string
       variant?: string
@@ -1370,7 +1370,7 @@ declare module "opencode:plugin" {
   export type ConfigInfoEncoded = {
     $schema?: string
     shell?: string
-    model?: string | {
+    model?: ConfigModelShort | {
       providerID: string
       model: string
       variant?: string
@@ -1386,7 +1386,7 @@ declare module "opencode:plugin" {
     automations?: boolean
     permissions?: PermissionRuleset
     policies?: Array<{
-      action: "provider.use" | "tool.use" | "integration.connect" | "integration.use" | "mcp.use" | "skill.use" | "plugin.use" | "websearch.use"
+      action: "provider.use" | "tool.use" | "experimental.tool.auto" | "experimental.permission.save" | "integration.connect" | "integration.use" | "mcp.use" | "skill.use" | "plugin.use" | "websearch.use"
       resource: string
       effect: "allow" | "deny"
     }>
@@ -1451,14 +1451,13 @@ declare module "opencode:plugin" {
       home_memory?: boolean
       project_overlay?: boolean
       opencode_api?: boolean
-      mcp_resilience?: boolean
       mcp_skills?: boolean
       compaction_jobs?: boolean
       sqlite_fts?: boolean
       google_ai_plan?: boolean
       browser_stream_tunnel?: boolean
       video_generate?: boolean | {
-        model?: string | {
+        model?: ConfigModelShort | {
           providerID: string
           model: string
           variant?: string
@@ -1466,7 +1465,7 @@ declare module "opencode:plugin" {
       }
       part_rows?: boolean
       image_generate?: boolean | {
-        model?: string | {
+        model?: ConfigModelShort | {
           providerID: string
           model: string
           variant?: string
@@ -1475,7 +1474,7 @@ declare module "opencode:plugin" {
       subagent_depth?: number
       location_idle_timeout?: string | false
       policies?: Array<{
-        action: "provider.use" | "tool.use" | "integration.connect" | "integration.use" | "mcp.use" | "skill.use" | "plugin.use" | "websearch.use"
+        action: "provider.use" | "tool.use" | "experimental.tool.auto" | "experimental.permission.save" | "integration.connect" | "integration.use" | "mcp.use" | "skill.use" | "plugin.use" | "websearch.use"
         resource: string
         effect: "allow" | "deny"
       }>
@@ -1552,6 +1551,8 @@ declare module "opencode:plugin" {
   }
 
   export type ConfigModelSettings = Record<string, unknown>
+
+  export type ConfigModelShort = string
 
   export type ConfigModelVariantSettings = Record<string, unknown>
 
@@ -2410,6 +2411,7 @@ declare module "opencode:plugin" {
     type: "online"
     os: string
     arch: string
+    version?: string
     connection?: MachineTransport
   } | {
     type: "incompatible"
@@ -2425,6 +2427,20 @@ declare module "opencode:plugin" {
       rtt: number | "Infinity" | "-Infinity" | "NaN"
     }
   }
+
+  export type MachineUpdateMode = "drain" | "force"
+
+  export type MachineUpdateResult = {
+    machine: string
+    version: MachineVersion
+    state: MachineUpdateState
+    runningProcesses?: number
+    activeForwards?: number
+  }
+
+  export type MachineUpdateState = "downloading" | "draining" | "restarting" | "up-to-date"
+
+  export type MachineVersion = string
 
   export type McpLocalConfigEncoded = {
     type: "local"
@@ -2547,6 +2563,7 @@ declare module "opencode:plugin" {
     supportsPromptCacheKey?: boolean
     streamUsage?: boolean
     cacheFormat?: ModelCacheFormat
+    requireSignature?: boolean
     supportsThinkingBlockBinding?: boolean
     supportsEffortUpdates?: boolean
     supportsSystemUpdates?: boolean
@@ -2925,6 +2942,7 @@ declare module "opencode:plugin" {
     supportsPromptCacheKey?: boolean
     streamUsage?: boolean
     cacheFormat?: ModelCacheFormat
+    requireSignature?: boolean
     mediaInput?: ModelMediaInput
   }
 
@@ -4689,8 +4707,13 @@ declare module "opencode:plugin" {
         tunnel: (input?: {}) => Promise<boolean>
       }
       config: {
-        update: (input: {
-          shell: string | null
+        update: (input?: {
+          shell?: string | null
+          agents?: {
+            title?: {
+              model?: ConfigModelShort | null
+            }
+          }
         }) => Promise<void>
       }
       file: {
@@ -4785,6 +4808,11 @@ declare module "opencode:plugin" {
         remove: (input: {
           name: string
         }) => Promise<void>
+        update: (input: {
+          name: string
+          version?: string
+          mode?: MachineUpdateMode
+        }) => Promise<MachineUpdateResult>
       }
       mcp: {
         add: (input: {

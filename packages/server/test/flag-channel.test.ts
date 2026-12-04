@@ -1,8 +1,9 @@
+import { TestAI } from "../../ai/src/testing"
 import { expect } from "bun:test"
 import { Agent } from "@opencode/core/agent"
 import { App } from "@opencode/core/app"
 import { Database } from "@opencode/core/database/database"
-import { llmClient } from "@opencode/core/effect/app-node-platform"
+import { aiClient } from "@opencode/core/effect/app-node-platform"
 import { Flag } from "@opencode/core/flag"
 import { Image } from "@opencode/core/image"
 import { LocationServiceMap } from "@opencode/core/location-service-map"
@@ -16,7 +17,7 @@ import { AbsolutePath } from "@opencode/schema/schema"
 import { Global } from "@opencode/util/global"
 import { Context, Effect, Layer } from "effect"
 import { HttpServer } from "effect/http"
-import { LanguageModel, LLMClient } from "../../ai/src/effect"
+import { LanguageModel } from "../../ai/src/effect"
 import { OpenAIChat } from "../../ai/src/protocols/openai-chat"
 import { TestLLM } from "../../ai/src/testing"
 import { tempGlobalLayer } from "../../core/test/fixture/global"
@@ -53,9 +54,12 @@ const runChannel = (channel: "dev" | "latest") =>
         },
         [
           Global.node.replace(tempGlobalLayer),
-          llmClient.replace(Layer.succeed(LLMClient.Service, llm)),
+          aiClient.replace(TestAI.layer(llm)),
           SessionRunnerModel.node.replace(
-            Layer.succeed(SessionRunnerModel.Service, { select: (session) => Effect.fail(new SessionRunnerModel.ModelNotSelectedError({ sessionID: session.id })), resolve: () => Effect.succeed(model) }),
+            Layer.succeed(SessionRunnerModel.Service, {
+              select: (session) => Effect.fail(new SessionRunnerModel.ModelNotSelectedError({ sessionID: session.id })),
+              resolve: () => Effect.succeed(model),
+            }),
           ),
           Image.node.replace(imagePassthrough),
         ],
@@ -89,16 +93,8 @@ const runChannel = (channel: "dev" | "latest") =>
     })
     yield* sessions.wait(session.id)
 
-    const blobs = yield* db
-      .select({ hash: BlobTable.hash })
-      .from(BlobTable)
-      .all()
-      .pipe(Effect.orDie)
-    const rows = yield* db
-      .select()
-      .from(SessionMessageTable)
-      .all()
-      .pipe(Effect.orDie)
+    const blobs = yield* db.select({ hash: BlobTable.hash }).from(BlobTable).all().pipe(Effect.orDie)
+    const rows = yield* db.select().from(SessionMessageTable).all().pipe(Effect.orDie)
     const userRow = rows.find((row) => row.id === admitted.id)
 
     return {

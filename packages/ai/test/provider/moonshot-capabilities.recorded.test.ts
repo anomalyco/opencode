@@ -1,8 +1,7 @@
 import { expect } from "bun:test"
 import { Effect } from "effect"
-import { ai, LLMEvent, Media, Message, ToolDefinition } from "../../src/effect.js"
+import { AI, ai, StreamEvent, Media, Message, ToolDefinition } from "../../src/effect.js"
 import { Moonshot } from "../../src/providers.js"
-import { LLMClient } from "../../src/route.js"
 import { recordedTests } from "../recorded-test.js"
 import { generateResponse } from "../lib/response.js"
 
@@ -39,7 +38,7 @@ for (const api of ["chat", "messages", "responses"] as const) {
       { tags: ["tool", "tool-choice", api === "responses" ? "error" : "usage"] },
       () =>
         Effect.gen(function* () {
-          const generate = LLMClient.generate(
+          const generate = AI.generate(
             ai.request({
               model,
               prompt: "Use get_weather to look up the current weather in Paris.",
@@ -96,7 +95,7 @@ for (const api of ["chat", "messages", "responses"] as const) {
         )
         expect(response.text.toLowerCase()).toContain("jiggling restroom prison")
         expect(response.finish?.reason).toBe("stop")
-        expect(response.events.filter(LLMEvent.is.finish)).toHaveLength(1)
+        expect(response.events.filter((event) => event.type === "finish")).toHaveLength(1)
       }),
     120_000,
   )
