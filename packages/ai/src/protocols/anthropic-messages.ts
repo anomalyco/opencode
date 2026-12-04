@@ -523,7 +523,8 @@ interface ParserState {
   readonly compactions: Readonly<Record<number, string | null>>
   readonly providerMetadataKey: string
   readonly tools: ToolStream.State<number>
-  readonly reasoningSignatures: Readonly<Record<number, string>>
+  // `streamed` once a `signature_delta` arrived: the first replaces the `content_block_start` signature, later ones append.
+  readonly reasoningSignatures: Readonly<Record<number, { readonly signature: string; readonly streamed: boolean }>>
   readonly usage?: Usage
   readonly pendingFinish?: FinishDetails & { readonly providerMetadata?: ProviderMetadata }
   readonly lifecycle: Lifecycle.State
@@ -1261,7 +1262,7 @@ const onContentBlockStart = (
         reasoningSignatures:
           event.index === undefined || block.signature === undefined
             ? state.reasoningSignatures
-            : { ...state.reasoningSignatures, [event.index]: block.signature },
+            : { ...state.reasoningSignatures, [event.index]: { signature: block.signature, streamed: false } },
       },
       events,
     ]
@@ -1334,7 +1335,15 @@ const onContentBlockDelta = Effect.fnUntraced(function* (
     return [
       {
         ...state,
-        reasoningSignatures: { ...state.reasoningSignatures, [index]: delta.signature },
+        reasoningSignatures: {
+          ...state.reasoningSignatures,
+          [index]: {
+            signature: state.reasoningSignatures[index]?.streamed
+              ? state.reasoningSignatures[index].signature + delta.signature
+              : delta.signature,
+            streamed: true,
+          },
+        },
       },
       NO_EVENTS,
     ] satisfies StepResult
@@ -1377,7 +1386,7 @@ const onContentBlockStop = Effect.fnUntraced(function* (state: ParserState, even
   const result = yield* ToolStream.finish(ADAPTER, state.tools, event.index)
   const events: StreamEvent[] = []
   const resultEvents = result.events ?? []
-  const signature = state.reasoningSignatures[event.index]
+  const signature = state.reasoningSignatures[event.index]?.signature
   const lifecycle = resultEvents.length
     ? Lifecycle.start(state.lifecycle)
     : Lifecycle.reasoningEnd(
@@ -1438,12 +1447,12 @@ const onMessageStop = Effect.fnUntraced(function* (state: ParserState) {
   const lifecycle = result.events.length ? Lifecycle.start(state.lifecycle) : state.lifecycle
   events.push(...result.events)
   const closed = Object.entries(state.reasoningSignatures).reduce(
-    (current, [index, signature]) =>
+    (current, [index, reasoning]) =>
       Lifecycle.reasoningEnd(
         current,
         events,
         `reasoning-${index}`,
-        providerMetadata(state.providerMetadataKey, { signature }),
+        providerMetadata(state.providerMetadataKey, { signature: reasoning.signature }),
       ),
     lifecycle,
   )

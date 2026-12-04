@@ -1155,20 +1155,25 @@ describe("Anthropic Messages route", () => {
           { type: "message_delta", delta: { stop_reason: "end_turn" }, usage: { output_tokens: 2 } },
           { type: "message_stop" },
         )
-      const replay = (body: string) =>
+      const replay = (body: string, signature: string) =>
         Effect.gen(function* () {
           const response = yield* generateResponse(ai.request({ model: glm, prompt: "Think." })).pipe(
             Effect.provide(fixedResponse(body)),
           )
           expect(response.message.content).toEqual([
-            { type: "reasoning", text: "Reasoning.", providerMetadata: { "custom-gateway": { signature: "" } } },
+            { type: "reasoning", text: "Reasoning.", providerMetadata: { "custom-gateway": { signature } } },
           ])
           return yield* compileRequest(ai.request({ model: glm, messages: [response.message], cache: "none" }))
         })
 
-      for (const body of [streamed({ signature: "" }, []), streamed({}, [""])]) {
-        expect((yield* replay(body)).body.messages).toEqual([
-          { role: "assistant", content: [{ type: "thinking", thinking: "Reasoning.", signature: "" }] },
+      for (const [body, signature] of [
+        [streamed({ signature: "" }, []), ""],
+        [streamed({}, [""]), ""],
+        // A trailing empty delta must not wipe the real signature before it.
+        [streamed({ signature: "" }, ["sig_1", ""]), "sig_1"],
+      ] as const) {
+        expect((yield* replay(body, signature)).body.messages).toEqual([
+          { role: "assistant", content: [{ type: "thinking", thinking: "Reasoning.", signature }] },
         ])
       }
       expect((yield* compileUnsignedReasoning(glm)).body.messages).toEqual([])
