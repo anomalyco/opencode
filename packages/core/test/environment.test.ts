@@ -1,7 +1,7 @@
 import fs from "node:fs/promises"
 import path from "node:path"
 import { describe, expect } from "bun:test"
-import { Effect, Layer, Sink, Stream } from "effect"
+import { Effect, Fiber, Layer, Sink, Stream } from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import { ExitCode, makeHandle, ProcessId } from "effect/process/ChildProcessSpawner"
 import { CrossSpawnSpawner } from "@opencode/util/cross-spawn-spawner"
@@ -17,6 +17,7 @@ import { Workspace } from "../src/workspace"
 import {
   Environment,
   execDefaults,
+  execSpawnToFile,
   Failed,
   makeFiles,
   makeLocalDriver,
@@ -275,6 +276,70 @@ describe("localFiles", () => {
 
       const prefix = yield* Environment.localFiles.read("/proc/version", { offset: 0, length: 5 })
       expect(new TextDecoder().decode(prefix.bytes)).toBe("Linux")
+    }),
+  )
+})
+
+describe("execSpawnToFile", () => {
+  // execSpawnToFile targets POSIX sh on remote targets; Windows has no POSIX sh or signal exits.
+  const posixTest = process.platform === "win32" ? it.live.skip : it.live
+
+  const spawnToFile = Effect.gen(function* () {
+    const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
+    return execSpawnToFile(spawner)
+  }).pipe(Effect.provide(LayerNode.compile(CrossSpawnSpawner.node)))
+
+  posixTest("writes merged output to a 0600 file, creating parent directories and passing the env", () =>
+    Effect.gen(function* () {
+      const tmp = yield* tmpdirScoped()
+      const outputFile = path.join(tmp.path, "new dir", "sh big.out")
+      const proc = yield* (yield* spawnToFile)({
+        command: "sh",
+        args: ["-c", "printf 'out:%s\\n' \"$GREETING\"; printf 'err\\n' >&2; exit 3"],
+        cwd: tmp.path,
+        env: { GREETING: "hi" },
+        outputFile,
+      })
+      expect(proc.pid).toBeGreaterThan(0)
+      expect(yield* proc.exit).toEqual({ code: 3 })
+      expect(yield* Effect.promise(() => fs.readFile(outputFile, "utf8"))).toBe("out:hi\nerr\n")
+      const info = yield* Effect.promise(() => fs.stat(outputFile))
+      expect(info.mode & 0o777).toBe(0o600)
+    }),
+  )
+
+  posixTest("reports the redirection error when the output file cannot be opened", () =>
+    Effect.gen(function* () {
+      const tmp = yield* tmpdirScoped()
+      const outputFile = path.join(tmp.path, "taken")
+      yield* Effect.promise(() => fs.mkdir(outputFile))
+      const proc = yield* (yield* spawnToFile)({
+        command: "sh",
+        args: ["-c", "echo never"],
+        cwd: tmp.path,
+        env: {},
+        outputFile,
+      })
+      const exit = yield* proc.exit
+      expect(exit.code).not.toBe(0)
+      expect(exit.outputError).toContain("directory")
+    }),
+  )
+
+  posixTest("reports a signal kill instead of an exit code", () =>
+    Effect.gen(function* () {
+      const tmp = yield* tmpdirScoped()
+      const outputFile = path.join(tmp.path, "sig.out")
+      const proc = yield* (yield* spawnToFile)({
+        command: "sh",
+        args: ["-c", "sleep 30"],
+        cwd: tmp.path,
+        env: {},
+        outputFile,
+      })
+      const exiting = yield* Effect.forkChild(proc.exit, { startImmediately: true })
+      yield* proc.kill({ killSignal: "SIGKILL" })
+      expect(yield* Fiber.join(exiting)).toEqual({ code: null, signal: "SIGKILL" })
     }),
   )
 })

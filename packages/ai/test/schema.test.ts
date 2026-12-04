@@ -36,7 +36,7 @@ import { it } from "./lib/effect.js"
 const model = new LanguageModel({
   id: ModelID.make("fake-model"),
   provider: ProviderID.make("fake-provider"),
-  route: OpenAIChat.route,
+  api: OpenAIChat.api,
 })
 
 const decodeStreamEvent = Schema.decodeUnknownSync(StreamEvent as unknown as Schema.Decoder<StreamEvent>)

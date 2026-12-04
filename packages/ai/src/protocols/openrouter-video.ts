@@ -3,9 +3,8 @@ import type { HttpClientResponse } from "effect/http"
 import { Api } from "../api.js"
 import { Media } from "../media.js"
 import { MediaProtocol } from "../route/media-protocol.js"
-import { MediaRoute } from "../route/media.js"
-import { mergeJsonRecords } from "../schema/index.js"
-import { VideoModel, VideoResponse, seconds, type VideoRequest } from "../video.js"
+import { mergeJsonRecords, Usage } from "../schema/index.js"
+import { VideoModel, VideoResponse, type VideoRequest } from "../video.js"
 import { ProviderShared, optionalNull } from "./shared.js"
 
 const route = MediaProtocol.identity({ id: "openrouter-video", name: "OpenRouter Video", provider: "openrouter" })
@@ -114,7 +113,7 @@ const fromRequest = Effect.fn("OpenRouterVideo.fromRequest")(function* (request:
         prompt: request.prompt,
         frame_images: frames.length === 0 ? undefined : frames,
         input_references: inputReferences.length === 0 ? undefined : inputReferences,
-        duration: request.duration === undefined ? undefined : seconds(request.duration),
+        duration: request.duration,
         // Leaving the aspect ratio out is how OpenRouter follows the input image on models that can.
         aspect_ratio: request.aspect === "auto" ? undefined : request.aspect,
         resolution: request.resolution === undefined ? undefined : resolution(request.resolution),
@@ -135,17 +134,16 @@ const resolution = (value: string) => (/^\dk$/.test(value) ? value.toUpperCase()
 
 const decodeStart = route.decodeStarted(StartResponse, (value) => ({
   token: value.id,
-  snapshot: { id: value.id, ...MediaProtocol.status(STATUS, value.status ?? "pending") },
+  status: MediaProtocol.status(STATUS, value.status ?? "pending"),
 }))
 
 const decodeJob = route.decodeJson(Job)
 
 const decodeStatus = Effect.fn("OpenRouterVideo.decodeStatus")(function* (
   response: HttpClientResponse.HttpClientResponse,
-  context: MediaProtocol.PollContext<Token>,
 ) {
   const output = yield* decodeJob(response)
-  return { id: context.token, ...MediaProtocol.status(STATUS, output.value.status) }
+  return MediaProtocol.status(STATUS, output.value.status)
 })
 
 const decodeResult = Effect.fn("OpenRouterVideo.decodeResult")(function* (
@@ -180,13 +178,15 @@ const decodeResult = Effect.fn("OpenRouterVideo.decodeResult")(function* (
       ),
     ),
   )
+  const cost = job.usage?.cost ?? undefined
   return new VideoResponse({
     videos,
+    usage: cost === undefined ? undefined : new Usage({ cost }),
     providerMetadata: {
       openrouter: {
         id: context.token,
         generationId: job.generation_id ?? undefined,
-        cost: job.usage?.cost ?? undefined,
+        cost,
         isByok: job.usage?.is_byok ?? undefined,
       },
     },
@@ -207,9 +207,6 @@ export const protocol = MediaProtocol.queued<Request, VideoResponse, Token>(rout
   result: { path: jobPath, decode: decodeResult },
 })
 
-export const model = (input: MediaRoute.ModelInput) =>
-  VideoModel.fromRoute<OpenRouterVideoOptions>({ protocol, baseURL: DEFAULT_BASE_URL, path: PATH }, input)
-
 /** The API any host of this format binds with its own base URL and auth. */
 export const api = Api.http({
   name: "openrouter-video",
@@ -220,6 +217,5 @@ export const api = Api.http({
 
 export const OpenRouterVideo = {
   protocol,
-  model,
   api,
 } as const

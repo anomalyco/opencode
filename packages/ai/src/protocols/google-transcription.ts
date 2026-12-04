@@ -1,7 +1,6 @@
 import { Effect, Schema, SchemaGetter } from "effect"
 import { Api } from "../api.js"
 import { MediaProtocol } from "../route/media-protocol.js"
-import { MediaRoute } from "../route/media.js"
 import { mergeJsonRecords, type OpenString } from "../schema/index.js"
 import {
   TranscriptionFinishEvent,
@@ -159,7 +158,7 @@ const step = Effect.fnUntraced(function* (state: State, frame: string) {
     state.text.length + delta.length === 0 ? GeminiGenerateContent.withheld(route.name, chunk, frame) : undefined
   if (withheld !== undefined) return yield* withheld
   const events: ReadonlyArray<TranscriptionEvent> = [
-    ...(delta.length === 0 ? [] : [TranscriptionTextDeltaEvent.make({ delta })]),
+    ...(delta.length === 0 ? [] : [TranscriptionTextDeltaEvent.make({ text: delta })]),
     ...segments.map((segment) => TranscriptionSegmentEvent.make({ segment })),
   ]
   return [{ ...GeminiGenerateContent.track(state, chunk), text: state.text + delta }, events] as const
@@ -191,16 +190,6 @@ export const protocol = MediaProtocol.stream<Request, TranscriptionEvent, string
   finish,
 })
 
-export const model = (input: MediaRoute.ModelInput) =>
-  TranscriptionModel.fromRoute<GoogleTranscriptionOptions, string, State>(
-    {
-      protocol,
-      baseURL: DEFAULT_BASE_URL,
-      path: ({ request }) => GeminiGenerateContent.path(request.model.id, request.mode),
-    },
-    input,
-  )
-
 /** The API any host of this format binds with its own base URL and auth. */
 export const api = Api.http({
   name: "google-transcription",
@@ -211,6 +200,5 @@ export const api = Api.http({
 
 export const GoogleTranscription = {
   protocol,
-  model,
   api,
 } as const

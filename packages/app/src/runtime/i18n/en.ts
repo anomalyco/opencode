@@ -243,7 +243,6 @@ export const dict = {
   "dialog.model.favorites": "Favorites",
   "dialog.model.recent": "Recent",
   "dialog.model.group.free": "Free",
-  "dialog.model.group.go": "Go",
   "dialog.model.plan.go": "Go",
   "dialog.model.account.title": "{{provider}} · {{account}}",
   "dialog.model.account.manage": "Manage accounts",
@@ -321,7 +320,6 @@ export const dict = {
   "provider.connect.console.connected": "OpenCode connected",
   "provider.connect.console.noModels":
     "Your account is connected, but this Console workspace has no available models. Check its setup in Console, then refresh.",
-  "provider.connect.console.modelsLoading": "Your models are still loading. Refresh to check again.",
   "provider.connect.console.refresh": "Refresh models",
   "provider.connect.console.openingBrowser": "Opening browser",
   "provider.connect.remote.label": "on {{server}}",
@@ -1603,8 +1601,6 @@ export const dict = {
     "Your sign-in will be removed and {{count}} provider from {{workspace}} will no longer be available.",
   "settings.providers.disconnect.consoleDescription.other":
     "Your sign-in will be removed and {{count}} providers from {{workspace}} will no longer be available.",
-  "settings.providers.console.available.one": "{{count}} provider available",
-  "settings.providers.console.available.other": "{{count}} providers available",
   "settings.providers.section.popular": "Popular providers",
   "settings.providers.tag.environment": "Environment",
   "settings.providers.tag.config": "Config",

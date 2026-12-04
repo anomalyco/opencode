@@ -1,7 +1,6 @@
 import { Effect, Schema } from "effect"
 import {
   DecisionResponse,
-  DecisionUsage,
   type DecisionAnswer,
   type DecisionModelCompatibility,
   type DecisionPart,
@@ -11,9 +10,8 @@ import {
 import { Api } from "../api.js"
 import type { Media } from "../media.js"
 import { DecisionRoute } from "../route/decision.js"
-import { Endpoint } from "../route/endpoint.js"
 import { MediaProtocol } from "../route/media-protocol.js"
-import { AIError, UnsupportedOperationError, mergeJsonRecords } from "../schema/index.js"
+import { AIError, UnsupportedOperationError, Usage, mergeJsonRecords } from "../schema/index.js"
 import { encodeJson } from "../utils/json.js"
 import { JsonObject, ProviderShared } from "./shared.js"
 
@@ -240,7 +238,7 @@ export const toResponse = (
       usage:
         data.usage === undefined
           ? undefined
-          : new DecisionUsage({
+          : new Usage({
               inputTokens: data.usage.input_tokens,
               outputTokens: data.usage.output_tokens,
               totalTokens: ProviderShared.totalTokens(data.usage.input_tokens, data.usage.output_tokens, undefined),
@@ -316,14 +314,6 @@ export const protocol = DecisionRoute.protocol({
   },
 })
 
-/** TypeSafe's API, the reference System One host; other hosts change the endpoint and auth with `route.with(...)`. */
-export const route = DecisionRoute.make({
-  id: ID,
-  provider: "typesafe-ai",
-  protocol,
-  endpoint: Endpoint.path("/systemone", { baseURL: DEFAULT_BASE_URL }),
-})
-
 /** The API any host of this format binds with its own base URL and auth. */
 export const api = Api.http({
   name: "system-one",
@@ -340,6 +330,5 @@ export const SystemOne = {
   toAnswer,
   toResponse,
   protocol,
-  route,
   api,
 } as const

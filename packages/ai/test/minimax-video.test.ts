@@ -1,15 +1,15 @@
 import { describe, expect } from "bun:test"
 import { Effect, Layer } from "effect"
 import { AI, Media, ai } from "../src/effect.js"
-import { MiniMax } from "../src/providers.js"
+import { MiniMax } from "../src/providers/minimax.js"
 import { it } from "./lib/effect.js"
 import { dynamicResponse, json, observe, type Call } from "./lib/http.js"
 
 const layer = (handler: Parameters<typeof dynamicResponse>[0]) =>
   AI.layer.pipe(Layer.provideMerge(dynamicResponse(handler)))
 
-const minimax = MiniMax.configure({ apiKey: "test", baseURL: "https://minimax.test" })
-const h3 = minimax.video("MiniMax-H3-Lite")
+const minimax = MiniMax.minimax({ apiKey: "test", baseURL: "https://minimax.test" })
+const h3 = minimax.model("MiniMax-H3-Lite", { api: "minimax-video" })
 const id = "task_1"
 
 const task = (fields: Record<string, unknown>) => ({ task: { id: "task_1", model: "MiniMax-H3-Lite", ...fields } })
@@ -52,7 +52,7 @@ describe("MiniMax Video / H3 start", () => {
             Media.url("https://example.test/voice.mp3", { mediaType: "audio/mpeg" }),
             Media.ref("minimax", "file_1"),
           ],
-          duration: "6 seconds",
+          duration: 6,
           aspect: "16:9",
           resolution: "768p",
           sound: true,
@@ -144,7 +144,7 @@ describe("MiniMax Video / H3 start", () => {
     Effect.gen(function* () {
       const requests = yield* sent(
         ["https://api.minimax.cn/v1", "https://api.minimax.cn/v1/", "https://api.minimax.cn/"].map((baseURL) => ({
-          model: MiniMax.configure({ apiKey: "test", baseURL }).video("MiniMax-H3"),
+          model: MiniMax.minimax({ apiKey: "test", baseURL }).model("MiniMax-H3", { api: "minimax-video" }),
         })),
       )
       expect(requests.map((request) => request.url)).toEqual(
@@ -164,7 +164,7 @@ describe("MiniMax Video / H3 start", () => {
         },
       }
       const error = yield* ai.video
-        .start({ model: h3, prompt: "x", resolution: "480p", duration: "4 seconds" })
+        .start({ model: h3, prompt: "x", resolution: "480p", duration: 4 })
         .pipe(Effect.flip, Effect.provide(layer((input) => Effect.succeed(json(input, body, { status: 400 })))))
       expect(error.reason._tag).toBe("InvalidRequest")
     }),
@@ -213,7 +213,7 @@ describe("MiniMax Video / H3 status, result and cancel", () => {
         mediaType: "video/mp4",
       })
       expect(response.videos[0].info).toEqual({ durationSeconds: 4 })
-      expect(response.usage).toEqual({ type: "seconds", seconds: 4 })
+      expect(response.usage).toEqual({ video: { output: { seconds: 4 } } })
       expect(response.providerMetadata).toEqual({
         minimax: {
           taskId: "task_1",

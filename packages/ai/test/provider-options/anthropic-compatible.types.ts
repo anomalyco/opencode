@@ -1,7 +1,7 @@
 import { ai } from "../../src/effect.js"
-import { AnthropicCompatible } from "../../src/providers.js"
+import { AnthropicCompatible } from "../../src/providers/anthropic-compatible.js"
 
-const model = AnthropicCompatible.configure({ baseURL: "https://example.com" }).model("claude")
+const model = AnthropicCompatible.anthropicCompatible({ baseURL: "https://example.com" }).model("claude")
 
 ai.request({ model, prompt: "Hello", providerOptions: { effort: "high" } })
 

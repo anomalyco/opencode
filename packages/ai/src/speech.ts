@@ -3,14 +3,7 @@ import { ProgressEvent } from "./generation.js"
 import { Media } from "./media.js"
 import { MediaModel, composeRoute, tryRequest } from "./media-model.js"
 import { MediaRoute } from "./route/media.js"
-import {
-  AIError,
-  MediaUsage,
-  ProviderMetadata,
-  ProviderOptions,
-  type OpenString,
-  type BaseRequest,
-} from "./schema/index.js"
+import { AIError, ProviderMetadata, ProviderOptions, Usage, type OpenString, type BaseRequest } from "./schema/index.js"
 import { AI } from "./ai.js"
 
 // ---------------------------------------------------------------------------
@@ -119,7 +112,7 @@ export class SpeechResponse extends Schema.Class<SpeechResponse>("Speech.Respons
   /** The complete audio. Headerless PCM carries `info.encoding`, `info.sampleRate`, and `info.channels`. */
   audio: Media.AssetSchema,
   timestamps: Schema.optional(Schema.Array(SpeechTimestamp)),
-  usage: Schema.optional(MediaUsage),
+  usage: Schema.optional(Usage),
   providerMetadata: Schema.optional(ProviderMetadata),
 }) {}
 
@@ -137,7 +130,7 @@ export const SpeechTimestampsEvent = Schema.Struct({
 export const SpeechFinishEvent = Schema.Struct({
   type: Schema.tag("finish"),
   audio: Media.AssetSchema,
-  usage: Schema.optional(MediaUsage),
+  usage: Schema.optional(Usage),
   providerMetadata: Schema.optional(ProviderMetadata),
 }).annotate({ identifier: "Speech.Event.Finish" })
 

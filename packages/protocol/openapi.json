@@ -9168,6 +9168,16 @@
                 }
               }
             }
+          },
+          "409": {
+            "description": "ConflictError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConflictErrorEncoded"
+                }
+              }
+            }
           }
         },
         "description": "Evaluate and, when approval is required, create a permission request for a session.",
@@ -24622,6 +24632,9 @@
           "cacheFormat": {
             "$ref": "#/components/schemas/Model.CacheFormat"
           },
+          "requireSignature": {
+            "type": "boolean"
+          },
           "supportsThinkingBlockBinding": {
             "type": "boolean"
           },
@@ -25970,6 +25983,9 @@
           },
           "cacheFormat": {
             "$ref": "#/components/schemas/Model.CacheFormat"
+          },
+          "requireSignature": {
+            "type": "boolean"
           },
           "mediaInput": {
             "$ref": "#/components/schemas/Model.MediaInput"

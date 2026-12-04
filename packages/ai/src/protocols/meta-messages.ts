@@ -74,6 +74,7 @@ export const api = Api.http({
   protocol,
   path: AnthropicMessages.PATH,
   framing: AnthropicMessages.framing,
+  cachePolicy: "auto",
 })
 
 export * as MetaMessages from "./meta-messages.js"

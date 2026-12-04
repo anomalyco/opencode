@@ -44,6 +44,18 @@ export class RequestInterruptedError extends Schema.TaggedError<RequestInterrupt
   }
 }
 
+/**
+ * A request whose response stream ended before its reply arrived, and which could not be resumed. It had been sent, so
+ * the server may have acted on it, and another connection would not get the reply either.
+ */
+export class ReplyLostError extends Schema.TaggedError<ReplyLostError>()("MCP.ReplyLostError", {
+  server: Schema.String,
+}) {
+  override get message() {
+    return `MCP request to ${this.server} lost its reply: the response stream ended and could not be resumed`
+  }
+}
+
 /** A skill file the server served doesn't match its entry: not listed, or a different size, digest or frontmatter. */
 export class SkillMismatchError extends Schema.TaggedError<SkillMismatchError>()("McpClient.SkillMismatchError", {
   uri: Schema.String,

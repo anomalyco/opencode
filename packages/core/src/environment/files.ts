@@ -64,6 +64,11 @@ export interface Files extends FilesImpl {
    * Callers fall back to chunked `read` pagination when absent.
    */
   readonly stream?: (path: string, options?: StreamOptions) => Stream.Stream<Uint8Array, NotFound | WrongKind | Failed>
+  /**
+   * Atomically writes `chunks` to `path` through a private sibling temporary file, preserving an existing regular
+   * file's mode when replacing it (currently `makeLocalDriver`).
+   */
+  readonly writeStream?: <E>(path: string, chunks: Stream.Stream<Uint8Array, E>) => Effect.Effect<void, E | Failed>
 }
 
 /**

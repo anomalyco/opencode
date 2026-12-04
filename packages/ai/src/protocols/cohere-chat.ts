@@ -1,7 +1,5 @@
 import { Effect, Schema, SchemaGetter } from "effect"
 import { Api } from "../api.js"
-import { Route } from "../route/client.js"
-import { Endpoint } from "../route/endpoint.js"
 import { Framing } from "../route/framing.js"
 import { Protocol } from "../route/protocol.js"
 import { StreamEvent, Usage, type FinishDetails, type LLMRequest } from "../schema/index.js"
@@ -342,14 +340,6 @@ export const protocol = Protocol.make({
     step,
     terminal: (event) => event.type === "message-end",
   },
-})
-export const route = Route.make({
-  id: ADAPTER,
-  provider: "cohere",
-  providerMetadataKey: "cohere",
-  protocol,
-  endpoint: Endpoint.path("/chat", { baseURL: DEFAULT_BASE_URL }),
-  framing: Framing.sse,
 })
 
 /** Cohere's native v2 Chat API. */

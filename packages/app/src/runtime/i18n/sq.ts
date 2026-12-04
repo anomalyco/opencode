@@ -961,7 +961,6 @@ export const dict = {
   "provider.connect.console.connected": "OpenCode u lidh",
   "provider.connect.console.noModels":
     "Llogaria juaj është e lidhur, por kjo hapësirë pune e Console nuk ka modele të disponueshme. Kontrolloni konfigurimin në Console, pastaj rifreskoni.",
-  "provider.connect.console.modelsLoading": "Modelet tuaja po ngarkohen ende. Rifreskoni për të kontrolluar sërish.",
   "provider.connect.console.refresh": "Rifresko modelet",
   "provider.connect.console.openingBrowser": "Po hapet shfletuesi",
   "provider.connect.remote.label": "në {{server}}",
@@ -1379,8 +1378,6 @@ export const dict = {
   "settings.providers.account.switched.description": "Tani po përdoret {{account}}.",
   "settings.providers.account.removed.title": "{{account}} u hoq",
   "settings.providers.account.removed.description": "{{provider}} nuk do ta përdorë më këtë llogari.",
-  "settings.providers.console.available.one": "{{count}} ofrues i disponueshëm",
-  "settings.providers.console.available.other": "{{count}} ofrues të disponueshëm",
   "settings.providers.tag.account": "Llogari",
   "settings.models.enableAll": "Aktivizo të gjitha modelet",
   "settings.models.disableAll": "Çaktivizo të gjitha modelet",

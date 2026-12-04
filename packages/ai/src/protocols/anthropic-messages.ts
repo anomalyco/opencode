@@ -2,13 +2,11 @@ import { Buffer } from "node:buffer"
 import { Effect, Option, Schema, SchemaGetter } from "effect"
 import { Tool } from "@opencode/schema/tool"
 import { Api } from "../api.js"
-import { Route } from "../route/client.js"
-import { Auth } from "../route/auth.js"
-import { Endpoint, type EndpointInput } from "../route/endpoint.js"
+import type { EndpointInput } from "../route/endpoint.js"
 import { Framing } from "../route/framing.js"
 import { Protocol } from "../route/protocol.js"
 import { Headers } from "effect/http"
-import { HttpTransport } from "../route/transport/index.js"
+import { HttpTransport } from "../route/transport/http.js"
 import {
   AIError,
   CacheTTL,
@@ -525,7 +523,8 @@ interface ParserState {
   readonly compactions: Readonly<Record<number, string | null>>
   readonly providerMetadataKey: string
   readonly tools: ToolStream.State<number>
-  readonly reasoningSignatures: Readonly<Record<number, string>>
+  // `streamed` once a `signature_delta` arrived: the first replaces the `content_block_start` signature, later ones append.
+  readonly reasoningSignatures: Readonly<Record<number, { readonly signature: string; readonly streamed: boolean }>>
   readonly usage?: Usage
   readonly pendingFinish?: FinishDetails & { readonly providerMetadata?: ProviderMetadata }
   readonly lifecycle: Lifecycle.State
@@ -666,7 +665,7 @@ const lowerMedia = Effect.fnUntraced(function* (part: MediaPart, request: LLMReq
     } satisfies AnthropicVideoBlock
   }
   const options = yield* decodeMediaOptions(
-    part.providerMetadata?.[request.model.route.providerMetadataKey ?? request.model.provider] ?? {},
+    part.providerMetadata?.[Api.record(request.model.api).metadataKey ?? request.model.provider] ?? {},
   )
   const image = (source: AnthropicImageBlock["source"]): AnthropicImageBlock => ({
     type: "image",
@@ -732,11 +731,14 @@ const lowerToolResultContent = Effect.fnUntraced(function* (part: ToolResultPart
   return yield* Effect.forEach(content, (item) => lowerToolResultContentItem(item, request))
 })
 
-const requireThinkingSignature = (request: LLMRequest) => {
+const requireThinkingSignature = (request: LLMRequest, signature: string | undefined) => {
   if (request.model.compatibility?.requireSignature !== undefined) return request.model.compatibility.requireSignature
+  // This route streamed the block with an empty signature, so it takes one back. Anthropic only leaves the
+  // signature empty on a block cut off mid-stream, which callers must not replay.
+  if (signature === "") return false
   const provider = request.model.provider.toLowerCase()
   const model = request.model.id.toLowerCase()
-  const baseURL = (request.model.route.endpoint.baseURL ?? "").toLowerCase()
+  const baseURL = (ProviderShared.baseURL(request.model) ?? "").toLowerCase()
   if (
     provider === "kimi-for-coding" ||
     provider === "moonshotai" ||
@@ -831,7 +833,7 @@ const appendToUserTurn = (messages: AnthropicMessage[], block: AnthropicUserBloc
 
 const lowerMessages = Effect.fnUntraced(function* (request: LLMRequest, breakpoints: Cache.Breakpoints) {
   const messages: AnthropicMessage[] = []
-  const providerMetadataKey = request.model.route.providerMetadataKey ?? request.model.provider
+  const providerMetadataKey = Api.record(request.model.api).metadataKey ?? request.model.provider
   // Text updates stay where they are unless a user turn follows them; then they move after the latest
   // user turn, the nearest spot where Anthropic accepts a native system message.
   const holdUpdates = supportsNativeSystemUpdates(request)
@@ -913,7 +915,7 @@ const lowerMessages = Effect.fnUntraced(function* (request: LLMRequest, breakpoi
             continue
           }
           if (!signature || signature.trim().length === 0) {
-            if (part.text.trim().length > 0 && !requireThinkingSignature(request)) {
+            if (part.text.trim().length > 0 && !requireThinkingSignature(request, signature)) {
               content.push({ type: "thinking", thinking: part.text, signature: "" })
             }
             continue
@@ -1260,7 +1262,7 @@ const onContentBlockStart = (
         reasoningSignatures:
           event.index === undefined || block.signature === undefined
             ? state.reasoningSignatures
-            : { ...state.reasoningSignatures, [event.index]: block.signature },
+            : { ...state.reasoningSignatures, [event.index]: { signature: block.signature, streamed: false } },
       },
       events,
     ]
@@ -1327,13 +1329,21 @@ const onContentBlockDelta = Effect.fnUntraced(function* (
     ] satisfies StepResult
   }
 
-  if (delta.type === "signature_delta" && delta.signature) {
+  if (delta.type === "signature_delta" && delta.signature !== undefined) {
     const index = event.index ?? 0
     if (!state.lifecycle.reasoning.has(`reasoning-${index}`)) return [state, NO_EVENTS] satisfies StepResult
     return [
       {
         ...state,
-        reasoningSignatures: { ...state.reasoningSignatures, [index]: delta.signature },
+        reasoningSignatures: {
+          ...state.reasoningSignatures,
+          [index]: {
+            signature: state.reasoningSignatures[index]?.streamed
+              ? state.reasoningSignatures[index].signature + delta.signature
+              : delta.signature,
+            streamed: true,
+          },
+        },
       },
       NO_EVENTS,
     ] satisfies StepResult
@@ -1376,7 +1386,7 @@ const onContentBlockStop = Effect.fnUntraced(function* (state: ParserState, even
   const result = yield* ToolStream.finish(ADAPTER, state.tools, event.index)
   const events: StreamEvent[] = []
   const resultEvents = result.events ?? []
-  const signature = state.reasoningSignatures[event.index]
+  const signature = state.reasoningSignatures[event.index]?.signature
   const lifecycle = resultEvents.length
     ? Lifecycle.start(state.lifecycle)
     : Lifecycle.reasoningEnd(
@@ -1437,12 +1447,12 @@ const onMessageStop = Effect.fnUntraced(function* (state: ParserState) {
   const lifecycle = result.events.length ? Lifecycle.start(state.lifecycle) : state.lifecycle
   events.push(...result.events)
   const closed = Object.entries(state.reasoningSignatures).reduce(
-    (current, [index, signature]) =>
+    (current, [index, reasoning]) =>
       Lifecycle.reasoningEnd(
         current,
         events,
         `reasoning-${index}`,
-        providerMetadata(state.providerMetadataKey, { signature }),
+        providerMetadata(state.providerMetadataKey, { signature: reasoning.signature }),
       ),
     lifecycle,
   )
@@ -1490,11 +1500,7 @@ const STREAM_DELTA_TYPES = new Set([
 
 const invalidStreamEvent = (event: AnthropicEvent) =>
   Effect.fail(
-    ProviderShared.eventError(
-      ADAPTER,
-      "Invalid anthropic/anthropic-messages stream event",
-      ProviderShared.encodeJson(event),
-    ),
+    ProviderShared.eventError(ADAPTER, "Invalid anthropic/messages stream event", ProviderShared.encodeJson(event)),
   )
 
 const step = (state: ParserState, event: AnthropicEvent) => {
@@ -1574,7 +1580,7 @@ export const protocol = Protocol.make({
     initial: (request) => ({
       provider: request.model.provider,
       compactions: {},
-      providerMetadataKey: request.model.route.providerMetadataKey ?? request.model.provider,
+      providerMetadataKey: Api.record(request.model.api).metadataKey ?? request.model.provider,
       tools: ToolStream.empty<number>(),
       reasoningSignatures: {},
       lifecycle: Lifecycle.initial(),
@@ -1646,17 +1652,6 @@ function requiredBetaHeaders(
 const path = (input: EndpointInput<AnthropicMessagesBody>) =>
   input.request.model.provider === "anthropic" ? `${PATH}?beta=true` : PATH
 
-export const route = Route.make({
-  id: ADAPTER,
-  provider: "anthropic",
-  providerMetadataKey: "anthropic",
-  protocol,
-  endpoint: Endpoint.path(path, { baseURL: DEFAULT_BASE_URL }),
-  auth: Auth.none,
-  transport: transport<AnthropicMessagesBody>(),
-  headers: () => ({ "anthropic-version": "2023-06-01" }),
-})
-
 /** The Anthropic Messages API, which any host binds with its own base URL and auth. */
 export const api = Api.http({
   name: "messages",
@@ -1665,6 +1660,7 @@ export const api = Api.http({
   path,
   transport: transport<AnthropicMessagesBody>(),
   headers: () => ({ "anthropic-version": "2023-06-01" }),
+  cachePolicy: "auto",
 })
 
 export * as AnthropicMessages from "./anthropic-messages.js"

@@ -2,7 +2,6 @@ import { Effect, Schema } from "effect"
 import { Api } from "../api.js"
 import { EmbeddingResponse, type EmbeddingRequest } from "../embedding.js"
 import { EmbeddingRoute } from "../route/embedding.js"
-import { Endpoint } from "../route/endpoint.js"
 import { MediaProtocol } from "../route/media-protocol.js"
 import { mergeJsonRecords, type OpenString } from "../schema/index.js"
 import { GeminiEmbedContent } from "./utils/gemini-embed-content.js"
@@ -72,16 +71,6 @@ export const protocol = EmbeddingRoute.protocol({
   },
 })
 
-export const route = EmbeddingRoute.make({
-  id: ID,
-  provider: "google",
-  protocol,
-  endpoint: Endpoint.path(({ request }) => `/models/${request.model.id}:batchEmbedContents`, {
-    baseURL: DEFAULT_BASE_URL,
-  }),
-  maxValues: MAX_BATCH,
-})
-
 /** The API any host of this format binds with its own base URL and auth. */
 export const api = Api.http({
   name: "google-embed-content",
@@ -93,6 +82,5 @@ export const api = Api.http({
 
 export const GoogleEmbedContent = {
   protocol,
-  route,
   api,
 } as const

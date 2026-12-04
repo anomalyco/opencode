@@ -2,8 +2,7 @@ import { Effect, Schema } from "effect"
 import type { HttpClientResponse } from "effect/http"
 import { Api } from "../api.js"
 import { MediaProtocol } from "../route/media-protocol.js"
-import { MediaRoute } from "../route/media.js"
-import { mergeJsonRecords, type OpenString } from "../schema/index.js"
+import { mergeJsonRecords, Usage, type OpenString } from "../schema/index.js"
 import { TranscriptionModel, TranscriptionResponse, type TranscriptionRequest } from "../transcription.js"
 import { mediaTypeExtension } from "../utils/media-type.js"
 import { ProviderShared, optionalNull } from "./shared.js"
@@ -185,7 +184,7 @@ const decodeResponse = Effect.fn("ElevenLabsTranscription.decodeResponse")(funct
     })),
     language: transcript.language_code?.toLowerCase(),
     durationSeconds: duration,
-    usage: duration === undefined ? undefined : { type: "seconds", seconds: duration },
+    usage: duration === undefined ? undefined : new Usage({ audio: { input: { seconds: duration } } }),
     providerMetadata: transcriptionID === undefined ? undefined : { elevenlabs: { transcriptionId: transcriptionID } },
   })
 })
@@ -200,12 +199,6 @@ export const protocol = MediaProtocol.inline<Request, TranscriptionResponse>(rou
   response: { decode: decodeResponse },
 })
 
-export const model = (input: MediaRoute.ModelInput) =>
-  TranscriptionModel.fromRoute<ElevenLabsTranscriptionOptions>(
-    { protocol, baseURL: DEFAULT_BASE_URL, path: PATH },
-    input,
-  )
-
 /** The API any host of this format binds with its own base URL and auth. */
 export const api = Api.http({
   name: "elevenlabs-transcription",
@@ -216,6 +209,5 @@ export const api = Api.http({
 
 export const ElevenLabsTranscription = {
   protocol,
-  model,
   api,
 } as const

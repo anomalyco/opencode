@@ -3,9 +3,8 @@ import type { HttpClientResponse } from "effect/http"
 import { Api } from "../api.js"
 import { Media } from "../media.js"
 import { MediaProtocol } from "../route/media-protocol.js"
-import { MediaRoute } from "../route/media.js"
-import { mergeJsonRecords, ProviderID } from "../schema/index.js"
-import { VideoModel, VideoResponse, seconds, type VideoRequest } from "../video.js"
+import { mergeJsonRecords, ProviderID, Usage } from "../schema/index.js"
+import { VideoModel, VideoResponse, type VideoRequest } from "../video.js"
 import { ProviderShared, optionalNull } from "./shared.js"
 
 // One Ark API (`/contents/generations/tasks`) served by Volcengine Ark in China and BytePlus ModelArk elsewhere.
@@ -185,7 +184,7 @@ const fromRequest = Effect.fn("SeedanceVideo.fromRequest")(function* (request: R
       {
         model: request.model.id,
         content,
-        duration: request.duration === undefined ? undefined : seconds(request.duration),
+        duration: request.duration,
         ratio: request.aspect === "auto" ? "adaptive" : request.aspect,
         resolution: request.resolution,
         generate_audio: request.sound,
@@ -198,17 +197,16 @@ const fromRequest = Effect.fn("SeedanceVideo.fromRequest")(function* (request: R
 
 const decodeStart = route.decodeStarted(StartResponse, (value) => ({
   token: value.id,
-  snapshot: { id: value.id, status: "running" },
+  status: { status: "running" },
 }))
 
 const decodeTask = route.decodeJson(Task)
 
 const decodeStatus = Effect.fn("SeedanceVideo.decodeStatus")(function* (
   response: HttpClientResponse.HttpClientResponse,
-  context: MediaProtocol.PollContext<Token>,
 ) {
   const output = yield* decodeTask(response)
-  return { id: context.token, ...MediaProtocol.status(STATUS, output.value.status) }
+  return MediaProtocol.status(STATUS, output.value.status)
 })
 
 const decodeResult = Effect.fn("SeedanceVideo.decodeResult")(function* (
@@ -249,11 +247,11 @@ const decodeResult = Effect.fn("SeedanceVideo.decodeResult")(function* (
     usage:
       task.usage?.completion_tokens === undefined || task.usage.completion_tokens === null
         ? undefined
-        : {
-            type: "tokens",
-            output: task.usage.completion_tokens,
-            total: task.usage.total_tokens ?? undefined,
-          },
+        : new Usage({
+            outputTokens: task.usage.completion_tokens,
+            totalTokens: task.usage.total_tokens ?? undefined,
+            video: ProviderShared.tokenFlow(undefined, task.usage.completion_tokens),
+          }),
     providerMetadata: {
       [context.model.provider]: {
         taskId: context.token,
@@ -285,22 +283,10 @@ export const protocol = MediaProtocol.queued<Request, VideoResponse, Token>(rout
   cancel: { method: "DELETE", path: taskPath },
 })
 
-/** A model on the provider's own host; it attributes models, asset refs and metadata to `provider`. */
-export const model = (input: MediaRoute.ModelInput & { readonly provider: Provider }) =>
-  VideoModel.fromRoute<SeedanceVideoOptions>(
-    {
-      protocol: { ...protocol, provider: ProviderID.make(input.provider) },
-      baseURL: input.provider === "volcengine" ? VOLCENGINE_BASE_URL : BYTEPLUS_BASE_URL,
-      path: PATH,
-    },
-    input,
-  )
-
 /** The API any host of this format binds with its own base URL and auth. */
 export const api = Api.http({ name: "seedance-video", kind: "video", protocol, path: PATH })
 
 export const SeedanceVideo = {
   protocol,
-  model,
   api,
 } as const

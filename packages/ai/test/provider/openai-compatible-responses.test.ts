@@ -1,8 +1,8 @@
 import { describe, expect } from "bun:test"
 import { Effect } from "effect"
-import { AI, ai, StreamEvent, Media, Message, ToolDefinition } from "../../src/effect.js"
-import { configure } from "../../src/providers/openai-compatible-responses.js"
-import { OpenAI } from "../../src/providers.js"
+import { ai, StreamEvent, Media, Message, ToolDefinition } from "../../src/effect.js"
+import { openaiCompatibleResponses } from "../../src/providers/openai-compatible-responses.js"
+import { OpenAI } from "../../src/providers/openai.js"
 import { OpenResponses } from "../../src/protocols/open-responses.js"
 import { OpenAICompatibleResponses } from "../../src/protocols/openai-compatible-responses.js"
 import { OpenAIResponses } from "../../src/protocols/openai-responses.js"
@@ -15,11 +15,11 @@ import { generateResponse } from "../lib/response.js"
 describe("Open Responses-compatible route", () => {
   it.effect("uses the Open Responses baseline for a configured deployment", () =>
     Effect.gen(function* () {
-      expect(OpenAICompatibleResponses.route.body).toBe(OpenResponses.protocol.body)
-      expect(OpenAICompatibleResponses.route.transport).toBe(OpenResponses.httpTransport)
-      expect(OpenAICompatibleResponses.route.body).not.toBe(OpenAIResponses.protocol.body)
+      expect(OpenAICompatibleResponses.api.protocol.body).toBe(OpenResponses.protocol.body)
+      expect(OpenAICompatibleResponses.api.transport).toBe(OpenResponses.httpTransport)
+      expect(OpenAICompatibleResponses.api.protocol.body).not.toBe(OpenAIResponses.protocol.body)
 
-      const model = configure({
+      const model = openaiCompatibleResponses({
         apiKey: "test-key",
         baseURL: "https://responses.example.test/v1",
         provider: "example",
@@ -32,17 +32,15 @@ describe("Open Responses-compatible route", () => {
         }),
       )
 
-      expect(prepared.route).toBe("openai-compatible-responses")
+      expect(prepared.api).toBe("responses")
       expect(prepared.protocol).toBe("open-responses")
       expect(prepared.model).toMatchObject({
         id: "example-model",
         provider: "example",
-        route: {
-          id: "openai-compatible-responses",
-          endpoint: {
-            baseURL: "https://responses.example.test/v1",
-            path: "/responses",
-          },
+        api: {
+          name: "responses",
+          baseURL: "https://responses.example.test/v1",
+          path: "/responses",
         },
       })
       expect(prepared.body).toEqual({
@@ -60,7 +58,7 @@ describe("Open Responses-compatible route", () => {
 
   it.effect("allows callers to override stateless encrypted reasoning defaults", () =>
     Effect.gen(function* () {
-      const model = configure({
+      const model = openaiCompatibleResponses({
         apiKey: "test-key",
         baseURL: "https://responses.example.test/v1",
         provider: "example",
@@ -76,7 +74,7 @@ describe("Open Responses-compatible route", () => {
 
   it.effect("lowers chronological system updates as standard developer messages", () =>
     Effect.gen(function* () {
-      const model = configure({
+      const model = openaiCompatibleResponses({
         apiKey: "test-key",
         baseURL: "https://responses.example.test/v1",
         provider: "example",
@@ -101,7 +99,7 @@ describe("Open Responses-compatible route", () => {
 
   it.effect("omits user messages with no content", () =>
     Effect.gen(function* () {
-      const model = configure({
+      const model = openaiCompatibleResponses({
         apiKey: "test-key",
         baseURL: "https://responses.example.test/v1",
         provider: "example",
@@ -122,7 +120,7 @@ describe("Open Responses-compatible route", () => {
 
   it.effect("uses data URLs for embedded PDF messages and tool results", () =>
     Effect.gen(function* () {
-      const model = configure({
+      const model = openaiCompatibleResponses({
         apiKey: "test-key",
         baseURL: "https://responses.example.test/v1",
         provider: "example",
@@ -162,7 +160,7 @@ describe("Open Responses-compatible route", () => {
 
   it.effect("rejects OpenAI-native tools", () =>
     Effect.gen(function* () {
-      const model = configure({
+      const model = openaiCompatibleResponses({
         apiKey: "test-key",
         baseURL: "https://responses.example.test/v1",
       }).model("example-model")
@@ -177,9 +175,10 @@ describe("Open Responses-compatible route", () => {
 
   it.effect("flattens tool namespaces", () =>
     Effect.gen(function* () {
-      const model = configure({ apiKey: "test-key", baseURL: "https://responses.example.test/v1" }).model(
-        "example-model",
-      )
+      const model = openaiCompatibleResponses({
+        apiKey: "test-key",
+        baseURL: "https://responses.example.test/v1",
+      }).model("example-model")
       const prepared = yield* compileRequest(
         ai.request({
           model,
@@ -222,9 +221,10 @@ describe("Open Responses-compatible route", () => {
 
   it.effect("flattens tool namespaces in history", () =>
     Effect.gen(function* () {
-      const model = configure({ apiKey: "test-key", baseURL: "https://responses.example.test/v1" }).model(
-        "example-model",
-      )
+      const model = openaiCompatibleResponses({
+        apiKey: "test-key",
+        baseURL: "https://responses.example.test/v1",
+      }).model("example-model")
       const prepared = yield* compileRequest(
         ai.request({
           model,
@@ -244,7 +244,7 @@ describe("Open Responses-compatible route", () => {
 
   it.effect("lowers canonical parallel tool control", () =>
     Effect.gen(function* () {
-      const model = configure({
+      const model = openaiCompatibleResponses({
         apiKey: "test-key",
         baseURL: "https://responses.example.test/v1",
       }).model("example-model")
@@ -278,7 +278,7 @@ describe("Open Responses-compatible route", () => {
 
   it.effect("keeps foreign item id grammars but drops malformed ids", () =>
     Effect.gen(function* () {
-      const model = configure({
+      const model = openaiCompatibleResponses({
         apiKey: "test-key",
         baseURL: "https://responses.example.test/v1",
       }).model("example-model")
@@ -342,7 +342,7 @@ describe("Open Responses-compatible route", () => {
 
   it.effect("replays only shared hosted tool items", () =>
     Effect.gen(function* () {
-      const model = configure({
+      const model = openaiCompatibleResponses({
         apiKey: "test-key",
         baseURL: "https://responses.example.test/v1",
         provider: "example",
@@ -380,7 +380,7 @@ describe("Open Responses-compatible route", () => {
 
   it.effect("routes response deltas by output index", () =>
     Effect.gen(function* () {
-      const model = configure({
+      const model = openaiCompatibleResponses({
         apiKey: "test-key",
         baseURL: "https://responses.example.test/v1",
       }).model("example-model")
@@ -405,7 +405,9 @@ describe("Open Responses-compatible route", () => {
 
   it.effect("keeps one item when GitHub Copilot sends a new item id on every event", () =>
     Effect.gen(function* () {
-      const model = configure({ apiKey: "test-key", baseURL: "https://api.githubcopilot.test" }).model("gpt-5")
+      const model = openaiCompatibleResponses({ apiKey: "test-key", baseURL: "https://api.githubcopilot.test" }).model(
+        "gpt-5",
+      )
       const response = yield* generateResponse(ai.request({ model, prompt: "Say hello." })).pipe(
         Effect.provide(
           fixedResponse(
@@ -449,8 +451,10 @@ describe("Open Responses-compatible route", () => {
 
   it.effect("names the GitHub Copilot content filter that blocked a response", () =>
     Effect.gen(function* () {
-      const model = configure({ apiKey: "test-key", baseURL: "https://api.githubcopilot.test" }).model("gpt-5")
-      const response = yield* AI.generate(ai.request({ model, prompt: "Say hello." })).pipe(
+      const model = openaiCompatibleResponses({ apiKey: "test-key", baseURL: "https://api.githubcopilot.test" }).model(
+        "gpt-5",
+      )
+      const response = yield* ai.generate(ai.request({ model, prompt: "Say hello." })).pipe(
         Effect.provide(
           fixedResponse(
             sseEvents({
@@ -478,8 +482,10 @@ describe("Open Responses-compatible route", () => {
 
   it.effect("converts the GitHub Copilot billing on the completed event to USD", () =>
     Effect.gen(function* () {
-      const model = configure({ apiKey: "test-key", baseURL: "https://api.githubcopilot.test" }).model("gpt-5")
-      const response = yield* AI.generate(ai.request({ model, prompt: "Say hello." })).pipe(
+      const model = openaiCompatibleResponses({ apiKey: "test-key", baseURL: "https://api.githubcopilot.test" }).model(
+        "gpt-5",
+      )
+      const response = yield* ai.generate(ai.request({ model, prompt: "Say hello." })).pipe(
         Effect.provide(
           fixedResponse(
             sseEvents({
@@ -497,7 +503,7 @@ describe("Open Responses-compatible route", () => {
 
   it.effect("ignores bare null frames between events", () =>
     Effect.gen(function* () {
-      const model = configure({
+      const model = openaiCompatibleResponses({
         apiKey: "test-key",
         baseURL: "https://responses.example.test/v1",
       }).model("example-model")
@@ -524,7 +530,9 @@ describe("Open Responses-compatible route", () => {
 
   describe("stream validation", () => {
     const request = ai.request({
-      model: configure({ apiKey: "test-key", baseURL: "https://responses.example.test/v1" }).model("example-model"),
+      model: openaiCompatibleResponses({ apiKey: "test-key", baseURL: "https://responses.example.test/v1" }).model(
+        "example-model",
+      ),
       prompt: "Respond.",
     })
 
@@ -812,7 +820,7 @@ describe("Open Responses-compatible route", () => {
           (fixture) =>
             Effect.forEach([undefined, null, 0, false, {}, []], (item_id) =>
               Effect.gen(function* () {
-                const error = yield* AI.generate(request).pipe(
+                const error = yield* ai.generate(request).pipe(
                   Effect.provide(
                     fixedResponse(
                       sseEvents(
@@ -841,17 +849,19 @@ describe("Open Responses-compatible route", () => {
           Effect.forEach(fixtures, (fixture) =>
             Effect.forEach([0, false, {}, []], (id) =>
               Effect.gen(function* () {
-                const error = yield* AI.generate(request).pipe(
-                  Effect.provide(
-                    fixedResponse(
-                      sseEvents(
-                        { type, item: { ...fixture.item, id } },
-                        { type: "response.completed", response: { id: "resp_1" } },
+                const error = yield* ai
+                  .generate(request)
+                  .pipe(
+                    Effect.provide(
+                      fixedResponse(
+                        sseEvents(
+                          { type, item: { ...fixture.item, id } },
+                          { type: "response.completed", response: { id: "resp_1" } },
+                        ),
                       ),
                     ),
-                  ),
-                  Effect.flip,
-                )
+                    Effect.flip,
+                  )
                 expect(error.reason._tag).toBe("InvalidProviderOutput")
               }),
             ),
@@ -863,7 +873,7 @@ describe("Open Responses-compatible route", () => {
 
   it.effect("finalizes pending function calls from completed response output", () =>
     Effect.gen(function* () {
-      const model = configure({
+      const model = openaiCompatibleResponses({
         apiKey: "test-key",
         baseURL: "https://responses.example.test/v1",
         provider: "example",
@@ -905,7 +915,7 @@ describe("Open Responses-compatible route", () => {
 
   it.effect("ignores terminal reasoning output when item completion is missing", () =>
     Effect.gen(function* () {
-      const model = configure({
+      const model = openaiCompatibleResponses({
         apiKey: "test-key",
         baseURL: "https://responses.example.test/v1",
       }).model("example-model")
@@ -938,7 +948,7 @@ describe("Open Responses-compatible route", () => {
 
   it.effect("reconciles raw reasoning finals without streamed deltas", () =>
     Effect.gen(function* () {
-      const model = configure({
+      const model = openaiCompatibleResponses({
         apiKey: "test-key",
         baseURL: "https://responses.example.test/v1",
       }).model("example-model")
@@ -969,7 +979,7 @@ describe("Open Responses-compatible route", () => {
 
   it.effect("preserves nullable phases in the forgiving Open Responses baseline", () =>
     Effect.gen(function* () {
-      const model = configure({
+      const model = openaiCompatibleResponses({
         apiKey: "test-key",
         baseURL: "https://responses.example.test/v1",
       }).model("example-model")
@@ -1001,7 +1011,7 @@ describe("Open Responses-compatible route", () => {
 
   it.effect("preserves standard refusal content as ordinary assistant text", () =>
     Effect.gen(function* () {
-      const model = configure({
+      const model = openaiCompatibleResponses({
         apiKey: "test-key",
         baseURL: "https://responses.example.test/v1",
         provider: "example",
@@ -1058,22 +1068,20 @@ describe("Open Responses-compatible route", () => {
 
   it.effect("reads standard Open Responses options", () =>
     Effect.gen(function* () {
-      const model = configure({
+      const model = openaiCompatibleResponses({
         apiKey: "test-key",
         baseURL: "https://responses.example.test/v1",
-        providerOptions: {
-          reasoningEffort: "low",
-          store: true,
-          metadata: { environment: "test" },
-          safetyIdentifier: "user_123",
-          streamOptions: { includeObfuscation: false },
-          topLogprobs: 3,
-          truncation: "auto",
-          serviceTier: "provider-tier",
-          allowedTools: { toolNames: ["lookup"] },
-          maxToolCalls: 2,
-          parallelToolCalls: false,
-        },
+        reasoningEffort: "low",
+        store: true,
+        metadata: { environment: "test" },
+        safetyIdentifier: "user_123",
+        streamOptions: { includeObfuscation: false },
+        topLogprobs: 3,
+        truncation: "auto",
+        serviceTier: "provider-tier",
+        allowedTools: { toolNames: ["lookup"] },
+        maxToolCalls: 2,
+        parallelToolCalls: false,
       }).model("example-model")
       const prepared = yield* compileRequest(
         ai.request({
@@ -1109,7 +1117,7 @@ describe("Open Responses-compatible route", () => {
 
   it.effect("does not interpret OpenAI hosted-tool items", () =>
     Effect.gen(function* () {
-      const model = configure({
+      const model = openaiCompatibleResponses({
         apiKey: "test-key",
         baseURL: "https://responses.example.test/v1",
         provider: "example",

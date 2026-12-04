@@ -2,9 +2,9 @@ import { Effect, Schema, SchemaGetter } from "effect"
 import { Api } from "../api.js"
 import { Framing } from "../route/framing.js"
 import { MediaProtocol } from "../route/media-protocol.js"
-import { MediaRoute } from "../route/media.js"
-import { mergeJsonRecords, tokenUsage, type MediaUsage } from "../schema/index.js"
+import { mergeJsonRecords, Usage } from "../schema/index.js"
 import { SpeechModel, type SpeechEvent, type SpeechRequest } from "../speech.js"
+import { ProviderShared } from "./shared.js"
 import { SpeechStream } from "./utils/speech-stream.js"
 
 const route = MediaProtocol.identity({ id: "openai-speech", name: "OpenAI Speech", provider: "openai" })
@@ -62,7 +62,7 @@ const decodeEvent = route.decodeFrame(SpeechStreamEvent)
 
 interface State extends SpeechStream.Audio {
   readonly done: boolean
-  readonly usage?: MediaUsage
+  readonly usage?: Usage
 }
 
 // ---------------------------------------------------------------------------
@@ -118,11 +118,12 @@ const onEvent = Effect.fnUntraced(function* (state: State, frame: string) {
       usage:
         usage === undefined
           ? undefined
-          : tokenUsage({
-              input: usage.input_tokens,
-              output: usage.output_tokens,
-              total: usage.total_tokens,
-              details: { openai: usage },
+          : new Usage({
+              inputTokens: usage.input_tokens,
+              outputTokens: usage.output_tokens,
+              totalTokens: usage.total_tokens,
+              audio: ProviderShared.tokenFlow(undefined, usage.output_tokens),
+              providerMetadata: { openai: usage },
             }),
     },
     [],
@@ -153,12 +154,6 @@ export const protocol = MediaProtocol.stream<Request, SpeechEvent, string | Uint
   finish,
 })
 
-export const model = (input: MediaRoute.ModelInput) =>
-  SpeechModel.fromRoute<OpenAISpeechOptions, string | Uint8Array, State>(
-    { protocol, baseURL: DEFAULT_BASE_URL, path: PATH },
-    input,
-  )
-
 /** The API any host of this format binds with its own base URL and auth. */
 export const api = Api.http({
   name: "openai-speech",
@@ -169,6 +164,5 @@ export const api = Api.http({
 
 export const OpenAISpeech = {
   protocol,
-  model,
   api,
 } as const

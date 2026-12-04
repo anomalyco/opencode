@@ -3,8 +3,7 @@ import type { HttpClientResponse } from "effect/http"
 import { Api } from "../api.js"
 import { ImageModel, ImageResponse, type ImageRequest } from "../image.js"
 import { MediaProtocol } from "../route/media-protocol.js"
-import { MediaRoute } from "../route/media.js"
-import { mergeJsonRecords } from "../schema/index.js"
+import { mergeJsonRecords, Usage } from "../schema/index.js"
 import { JsonObject, ProviderShared, lenient } from "./shared.js"
 import { ImageSizing } from "./utils/image-sizing.js"
 
@@ -44,7 +43,7 @@ const AlibabaImageResponse = Schema.Struct({
       }),
     ),
   }),
-  usage: lenient(JsonObject),
+  usage: lenient(Schema.StructWithRest(Schema.Struct({ image_count: lenient(Schema.Number) }), [JsonObject])),
   request_id: Schema.optional(Schema.String),
 })
 
@@ -102,9 +101,12 @@ const decodeResponse = Effect.fn("AlibabaImages.decodeResponse")(function* (
     choice.message.content.flatMap((item) => (item.image === undefined ? [] : [item.image])),
   )
   if (urls.length === 0) return yield* output.invalid(`${route.name} returned no images`)
-  // Model Studio bills per image; its token counts are informational, so the raw record stays in provider metadata.
+  // Model Studio bills per image; its token counts are informational, so they stay in the raw record in provider
+  // metadata.
+  const count = decoded.usage?.image_count
   return new ImageResponse({
     images: yield* Effect.forEach(urls, (url) => MediaProtocol.expiringUrl(url, OUTPUT_RETENTION)),
+    usage: count === undefined || count <= 0 ? undefined : new Usage({ image: { output: { images: count } } }),
     providerMetadata: { alibaba: { requestID: decoded.request_id, usage: decoded.usage } },
   })
 })
@@ -118,9 +120,6 @@ export const protocol = MediaProtocol.inline<Request, ImageResponse>(route, {
   response: { decode: decodeResponse },
 })
 
-export const model = (input: MediaRoute.ModelInput) =>
-  ImageModel.fromRoute<AlibabaImageOptions>({ protocol, path: PATH }, input)
-
 /** The API any host of this format binds with its own base URL and auth. */
 export const api = Api.http({
   name: "alibaba-images",
@@ -131,6 +130,5 @@ export const api = Api.http({
 
 export const AlibabaImages = {
   protocol,
-  model,
   api,
 } as const

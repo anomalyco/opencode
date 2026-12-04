@@ -1,14 +1,7 @@
 import { Effect, Schema } from "effect"
-import {
-  DecisionResponse,
-  DecisionUsage,
-  type DecisionAnswer,
-  type DecisionPart,
-  type DecisionRequest,
-} from "../decision.js"
+import { DecisionResponse, type DecisionAnswer, type DecisionPart, type DecisionRequest } from "../decision.js"
 import { Api } from "../api.js"
 import { DecisionRoute } from "../route/decision.js"
-import { Endpoint } from "../route/endpoint.js"
 import { MediaProtocol } from "../route/media-protocol.js"
 import { AIError, UnsupportedOperationError, mergeJsonRecords, type ProviderOptions } from "../schema/index.js"
 import { encodeJson } from "../utils/json.js"
@@ -139,18 +132,9 @@ export const protocol = DecisionRoute.protocol({
       )
       const byName = new Map(answers.map((answer) => [answer.name, answer]))
       const ordered = context.request.questions.flatMap((question) => byName.get(question.name) ?? [])
-      const usage = OpenResponses.mapUsage(output.value.usage, context.providerMetadataKey)
       return new DecisionResponse({
         answers: ordered.length === answers.length ? ordered : answers,
-        usage:
-          usage === undefined
-            ? undefined
-            : new DecisionUsage({
-                inputTokens: usage.inputTokens,
-                outputTokens: usage.outputTokens,
-                totalTokens: usage.totalTokens,
-                cost: usage.cost,
-              }),
+        usage: OpenResponses.mapUsage(output.value.usage, context.providerMetadataKey),
         providerMetadata: {
           [context.providerMetadataKey]: {
             model: output.value.model,
@@ -160,13 +144,6 @@ export const protocol = DecisionRoute.protocol({
       })
     }),
   },
-})
-
-export const route = DecisionRoute.make({
-  id: ID,
-  provider: "openai",
-  protocol,
-  endpoint: Endpoint.path(PATH, { baseURL: DEFAULT_BASE_URL }),
 })
 
 /** The API any host of this format binds with its own base URL and auth. */
@@ -179,6 +156,5 @@ export const api = Api.http({
 
 export const OpenAIDecisions = {
   protocol,
-  route,
   api,
 } as const

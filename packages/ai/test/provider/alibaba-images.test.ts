@@ -2,7 +2,7 @@ import { describe, expect } from "bun:test"
 import { Effect, Layer } from "effect"
 import { HttpClientRequest } from "effect/http"
 import { AI, ai, Media } from "../../src/effect.js"
-import { Alibaba } from "../../src/providers.js"
+import { Alibaba } from "../../src/providers/alibaba.js"
 import { it } from "../lib/effect.js"
 import { dynamicResponse, fixedResponse } from "../lib/http.js"
 
@@ -15,12 +15,12 @@ describe("Alibaba Images", () => {
   it.effect("generates through the Model Studio multimodal generation API", () =>
     Effect.gen(function* () {
       const response = yield* ai.image.generate({
-        model: Alibaba.configure({
+        model: Alibaba.alibaba({
           region: "cn-beijing",
           workspaceID: "llm-fixture",
           apiKey: "test",
-          http: { headers: { "x-default": "yes" } },
-        }).image("wan2.7-image-pro"),
+          headers: { "x-default": "yes" },
+        }).model("wan2.7-image-pro", { api: "alibaba-images" }),
         prompt: "Put the clock from image 1 into image 2",
         images: [Media.url("https://example.test/clock.png"), Media.bytes(new Uint8Array([1, 2, 3]), "image/png")],
         n: 2,
@@ -120,7 +120,7 @@ describe("Alibaba Images", () => {
       ])
         yield* ai.image
           .generate({
-            model: Alibaba.configure({ ...config, apiKey: "test" }).image("qwen-image-2.0"),
+            model: Alibaba.alibaba({ ...config, apiKey: "test" }).model("qwen-image-2.0", { api: "alibaba-images" }),
             prompt: "test",
           })
           .pipe(Effect.provide(layer))
@@ -135,7 +135,9 @@ describe("Alibaba Images", () => {
 
   it.effect("rejects provider refs and unsupported common fields before sending", () =>
     Effect.gen(function* () {
-      const model = Alibaba.configure({ region: "ap-southeast-1", apiKey: "test" }).image("qwen-image-2.0")
+      const model = Alibaba.alibaba({ region: "ap-southeast-1", apiKey: "test" }).model("qwen-image-2.0", {
+        api: "alibaba-images",
+      })
       const layer = AI.layer.pipe(Layer.provide(fixedResponse(result, json)))
       const ref = yield* ai.image
         .generate({ model, prompt: "test", images: [Media.ref("alibaba", "file-1")] })
@@ -156,7 +158,9 @@ describe("Alibaba Images", () => {
 
   it.effect("rejects invalid response structures", () =>
     Effect.gen(function* () {
-      const model = Alibaba.configure({ region: "ap-southeast-1", apiKey: "test" }).image("qwen-image-2.0")
+      const model = Alibaba.alibaba({ region: "ap-southeast-1", apiKey: "test" }).model("qwen-image-2.0", {
+        api: "alibaba-images",
+      })
       const payloads = [
         {},
         { output: { choices: [] } },
@@ -178,7 +182,9 @@ describe("Alibaba Images", () => {
     Effect.gen(function* () {
       const error = yield* ai.image
         .generate({
-          model: Alibaba.configure({ region: "ap-southeast-1", apiKey: "test" }).image("qwen-image-2.0"),
+          model: Alibaba.alibaba({ region: "ap-southeast-1", apiKey: "test" }).model("qwen-image-2.0", {
+            api: "alibaba-images",
+          }),
           prompt: "test",
         })
         .pipe(

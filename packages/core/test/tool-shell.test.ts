@@ -346,6 +346,18 @@ const runningShell = (command: string) =>
     Effect.map((info) => info!),
   )
 
+// Completes more unretained shells than the exited cap keeps, so any shell no longer retained is evicted.
+const runQuietShells = (shell: Shell.Interface) =>
+  Effect.forEach(
+    Array.from({ length: 26 }),
+    () =>
+      Effect.gen(function* () {
+        const info = yield* shell.create({ command: isWindows ? "[Console]::Out.Write('x')" : "printf x", timeout: 0 })
+        yield* shell.wait(info.id)
+      }),
+    { concurrency: 4, discard: true },
+  )
+
 // The shell's own durable Code Mode spec over a fresh runtime, so a test holds the program and suspends it itself.
 const durableShell = (
   info: Info,
@@ -1299,6 +1311,52 @@ describe("ShellTool", () => {
     }),
   )
 
+  codeModeIt.live("keeps a suspended Code Mode shell's result past the exited cap until the resume reads it", () =>
+    withTempDir((tmp) => {
+      reset()
+      return withSession(tmp.path, (registry) =>
+        Effect.gen(function* () {
+          const info = (yield* registry.list()).find((tool) => tool.id === "shell")!
+          const context: Context = {
+            sessionID,
+            ...toolIdentity,
+            id: CallID.make("call-durable-shell-retained"),
+            progress: () => Effect.void,
+            tool: noToolCalls,
+          }
+          const counters = { starts: 0, cancels: 0, started: yield* Deferred.make<string>() }
+          const tool = durableShell(info, context, counters)
+          const runtime = () => CodeMode.make({ tools: { shell: tool } })
+          const gate = path.join(tmp.path, "gate")
+          const command = isWindows
+            ? `while (!(Test-Path ${JSON.stringify(gate)})) { Start-Sleep -Milliseconds 20 }; [Console]::Out.Write('kept')`
+            : `while [ ! -f ${JSON.stringify(gate)} ]; do sleep 0.02; done; printf kept`
+          const program = runtime().program(`return await tools.shell(${JSON.stringify({ command })})`, undefined, {
+            runId: "durable-shell-retained",
+          })
+          const run = yield* Effect.forkScoped(program.run())
+          const shellID = ID.make(yield* Deferred.await(counters.started))
+          const suspended = yield* program.suspend()
+          if (suspended.ok !== "suspended") throw new Error("the run was not suspended")
+          expect(yield* Fiber.join(run)).toEqual(suspended)
+
+          const shell = yield* Shell.Service
+          const jobs = yield* Job.Service
+          yield* Effect.promise(() => Bun.write(gate, ""))
+          expect((yield* shell.wait(shellID)).status).toBe("exited")
+          // The job read the result while the call was suspended; that must not let newer completions evict it.
+          yield* jobs.wait({ id: shellID })
+          yield* runQuietShells(shell)
+          const outcome = yield* runtime().resume(CodeMode.toBytes(suspended.state)).run()
+          expect(outcome).toMatchObject({ ok: true, value: { exitCode: 0, output: "kept" } })
+          // The resumed call read it, so now it is evictable.
+          yield* runQuietShells(shell)
+          expect(yield* shell.get(shellID).pipe(Effect.flip)).toBeInstanceOf(Shell.NotFoundError)
+        }),
+      )
+    }),
+  )
+
   codeModeIt.live("cancels and kills a durable Code Mode shell on a real interrupt", () =>
     withTempDir((tmp) => {
       reset()
@@ -1362,6 +1420,45 @@ describe("ShellTool", () => {
           expect(Exit.hasInterrupts(yield* Fiber.await(start))).toBe(true)
           const exited = yield* Shell.Service.use((shell) => shell.wait(shellID)).pipe(Effect.timeout("5 seconds"))
           expect(exited.status).toBe("killed")
+        }),
+      )
+    }),
+  )
+
+  codeModeIt.live("stops and releases a durable Code Mode shell whose start fails after its spawn", () =>
+    withTempDir((tmp) => {
+      reset()
+      return withSession(tmp.path, (registry) =>
+        Effect.gen(function* () {
+          const info = (yield* registry.list()).find((tool) => tool.id === "shell")!
+          const durable = durablePhases(info.execute)
+          if (durable === undefined) throw new Error("shell is not registered as a durable tool")
+          let shellID: ID | undefined
+          const context: Context = {
+            sessionID,
+            ...toolIdentity,
+            id: CallID.make("call-durable-start-fails"),
+            progress: (update) =>
+              Effect.suspend(() => {
+                shellID = ID.make(String(update.shellID))
+                return Effect.die(new Error("progress failed"))
+              }),
+            tool: noToolCalls,
+          }
+          const exit = yield* durable.start({ command: idleCommand }, context).pipe(Effect.exit)
+          expect(Exit.isFailure(exit)).toBe(true)
+          const shell = yield* Shell.Service
+          const stopped = yield* shell.wait(shellID!).pipe(Effect.timeout("5 seconds"))
+          expect(stopped.status).toBe("killed")
+          // Released, so newer unretained completions take it past the cap.
+          const quiet = isWindows ? "[Console]::Out.Write('x')" : "printf x"
+          yield* Effect.forEach(
+            Array.from({ length: 26 }),
+            () =>
+              shell.create({ command: quiet, timeout: 0 }).pipe(Effect.flatMap((created) => shell.wait(created.id))),
+            { concurrency: 4, discard: true },
+          )
+          yield* evicted(shell, shellID!)
         }),
       )
     }),
@@ -1438,7 +1535,9 @@ describe("ShellTool", () => {
           }).pipe(Effect.timeout("5 seconds"))
           expect(result.status).toBe("completed")
           const jobID = String(result.metadata?.jobID)
-          expect(result.output.output).toBe(`Script ${jobID} is still running; its result will arrive in this session.`)
+          expect(result.output.output).toBe(
+            `Script ${jobID} is still running after 0.3 seconds and moved to the background. Its result will arrive as a <background-result> message, even after you end your turn. Do other work or end your turn; don't poll or run it again.`,
+          )
           const running = yield* runningShell(progressOverflowCommand(6, "release"))
           // A script's shell names the execute call, the one clients have in the transcript.
           expect(running.metadata.callID).toBe("call-parallel-shells")
@@ -2139,6 +2238,58 @@ describe("ShellTool", () => {
     }),
   )
 
+  it.live("releases a foreground call's shell once the call reads its result", () =>
+    withTempDir((tmp) => {
+      reset()
+      return withSession(tmp.path, (registry) =>
+        Effect.gen(function* () {
+          const shell = yield* Shell.Service
+          const updates: Metadata[] = []
+          yield* executeTool(registry, {
+            ...call({ command: isWindows ? "[Console]::Out.Write('x')" : "printf x" }, "call-foreground-release"),
+            progress: (update) => Effect.sync(() => updates.push(update)),
+          })
+          const id = ID.make(String(updates[0]?.shellID))
+          yield* runQuietShells(shell)
+          expect(yield* shell.get(id).pipe(Effect.flip)).toBeInstanceOf(Shell.NotFoundError)
+        }),
+      )
+    }),
+  )
+
+  it.live("releases a background call's shell once its notice is sent", () =>
+    withTempDir((tmp) => {
+      reset()
+      return withSession(tmp.path, (registry) =>
+        Effect.gen(function* () {
+          const bus = yield* Bus.Service
+          const shell = yield* Shell.Service
+          const admitted = yield* bus.subscribe(SessionEvent.InboxEnqueued).pipe(
+            Stream.filter((event) => event.data.sessionID === sessionID && event.data.item.type === "synthetic"),
+            Stream.runHead,
+            Effect.forkScoped({ startImmediately: true }),
+          )
+          const result = yield* executeTool(
+            registry,
+            call(
+              { command: isWindows ? "[Console]::Out.Write('x')" : "printf x", background: true },
+              "call-background-release",
+            ),
+          )
+          const id = ID.make(String(result.metadata?.shellID))
+          expect((yield* Fiber.join(admitted))._tag).toBe("Some")
+          // The release follows the notice, so a later batch of completions may be the one that evicts it.
+          yield* runQuietShells(shell).pipe(
+            Effect.andThen(shell.get(id)),
+            Effect.flip,
+            Effect.retry({ times: 20 }),
+            Effect.flatMap((error) => (error instanceof Shell.NotFoundError ? Effect.void : Effect.fail(error))),
+          )
+        }),
+      )
+    }),
+  )
+
   it.live("releases a cancelled background job's shell, so eviction still bounds retained shells", () =>
     withTempDir((tmp) => {
       reset()
@@ -2165,7 +2316,8 @@ describe("ShellTool", () => {
               }),
             { concurrency: 4 },
           )
-          expect(yield* shell.get(cancelled).pipe(Effect.flip)).toBeInstanceOf(Shell.NotFoundError)
+          // Eviction runs after an exit's waiters resolve, so poll for it.
+          yield* evicted(shell, cancelled)
         }),
       )
     }),
@@ -2488,6 +2640,24 @@ describe("ShellTool", () => {
             ])
           }),
         ),
+      )
+    }),
+  )
+
+  // Without full_codemode a call never waits across a restart, so its command is not kept past the exited cap.
+  fakeDaemonIt.live("does not retain a shell the shell tool starts without full_codemode", () =>
+    withTempDir((tmp) => {
+      reset()
+      return withSession(tmp.path, (registry) =>
+        Effect.gen(function* () {
+          const jobs = yield* Job.Service
+          const settled = yield* executeTool(registry, call({ command: "work", background: true }, "call-unretained"))
+          const info = yield* Shell.Service.use((shell) => shell.get(ID.make(String(settled.metadata?.shellID))))
+          const found = fake?.processes.find((item) => item.pipe?.output_path === info.file)
+          expect(found?.pipe?.metadata).toMatchObject({ id: info.id })
+          expect(found?.pipe?.metadata).not.toHaveProperty("retain")
+          yield* jobs.cancel(info.id)
+        }),
       )
     }),
   )
@@ -3512,3 +3682,13 @@ describe("ShellTool stopped", () => {
     }),
   )
 })
+
+function evicted(shell: Shell.Interface, id: ID) {
+  return Effect.gen(function* () {
+    for (let attempt = 0; attempt < 1_000; attempt++) {
+      if (Exit.isFailure(yield* shell.get(id).pipe(Effect.exit))) return
+      yield* Effect.promise(() => Bun.sleep(5))
+    }
+    throw new Error(`shell ${id} was never evicted`)
+  })
+}

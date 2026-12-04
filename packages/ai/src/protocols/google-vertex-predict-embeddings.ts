@@ -1,9 +1,9 @@
 import { Effect, Schema } from "effect"
 import { Api } from "../api.js"
-import { EmbeddingResponse, EmbeddingUsage, type EmbeddingRequest } from "../embedding.js"
+import { EmbeddingResponse, type EmbeddingRequest } from "../embedding.js"
 import { EmbeddingRoute } from "../route/embedding.js"
 import { MediaProtocol } from "../route/media-protocol.js"
-import { AIError, UnsupportedOperationError, mergeJsonRecords } from "../schema/index.js"
+import { AIError, UnsupportedOperationError, Usage, mergeJsonRecords } from "../schema/index.js"
 import type { TaskType } from "./google-embed-content.js"
 
 const ID = "google-vertex-predict-embeddings"
@@ -87,7 +87,7 @@ export const protocol = EmbeddingRoute.protocol({
       return new EmbeddingResponse({
         embeddings: output.value.predictions.map((prediction) => prediction.embeddings.values),
         usage: tokens.every((count) => count !== undefined)
-          ? new EmbeddingUsage({ inputTokens: tokens.reduce((sum, count) => sum + count, 0) })
+          ? new Usage({ inputTokens: tokens.reduce((sum, count) => sum + count, 0) })
           : undefined,
         providerMetadata: {
           [context.providerMetadataKey]: {

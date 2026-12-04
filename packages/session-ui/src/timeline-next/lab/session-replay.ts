@@ -31,6 +31,8 @@ export type Beat =
       description: string
       shellID: string
     }
+  /** A background Code Mode script reporting back. */
+  | { kind: "report"; source: "codemode"; state: "completed" | "error" | "cancelled"; jobID: string }
   | { kind: "model"; id: string; agent?: string }
   | { kind: "step" }
   | { kind: "think"; text: string }
@@ -864,11 +866,71 @@ const subagentBetweenTools: Beat[] = [
   { kind: "idle" },
 ]
 
+const execute = (code: string, output: string): Beat => ({
+  kind: "tool",
+  name: "execute",
+  input: { code },
+  output,
+  metadata: { toolCalls: [{ tool: "shell", status: "completed", input: { command: code } }] },
+})
+
+const report = (description: string, childID: string): Beat => ({
+  kind: "report",
+  source: "subagent",
+  state: "completed",
+  description,
+  agent: "general",
+  childID,
+  body: "Done.",
+})
+
+// Background reports landing between the agent's own calls, one of them beside a background script's report.
+const reportsBetweenTools: Beat[] = [
+  { kind: "user", text: "Fix the CI trigger and split the PR reviewer into two workflows." },
+  {
+    kind: "tool",
+    name: "subagent",
+    input: { agent: "general", description: "Security fix: CI trigger", prompt: "Fix it.", background: true },
+    output: "The subagent is working in the background.",
+    metadata: { sessionID: "session_child_ci", status: "running" },
+  },
+  {
+    kind: "tool",
+    name: "subagent",
+    input: { agent: "general", description: "PR reviewer: two-workflow split", prompt: "Split it.", background: true },
+    output: "The subagent is working in the background.",
+    metadata: { sessionID: "session_child_reviewer", status: "running" },
+  },
+  { kind: "step" },
+  { kind: "say", text: "Both are with subagents now; I'll check each as it lands." },
+  { kind: "idle" },
+  report("Security fix: CI trigger", "session_child_ci"),
+  execute("git diff --stat", "1 file changed"),
+  execute("gh pr checks", "all checks passed"),
+  execute("gh pr view --json state", "OPEN"),
+  { kind: "idle" },
+  report("PR reviewer: two-workflow split", "session_child_reviewer"),
+  report("Security fix: CI trigger", "session_child_ci_again"),
+  { kind: "report", source: "codemode", state: "completed", jobID: "job_watch" },
+  execute("git log -1", "a1b2c3d"),
+  execute("gh run list", "2 runs"),
+  execute("gh pr checks", "all checks passed"),
+  { kind: "idle" },
+  report("PR reviewer: two-workflow split", "session_child_reviewer_again"),
+  execute("gh run view", "succeeded"),
+  execute("gh pr view --comments", "1 comment"),
+  execute("gh pr merge --auto", "queued"),
+  { kind: "step" },
+  { kind: "say", text: "Both fixes are live, and the new reviewer works end to end." },
+  { kind: "idle" },
+]
+
 export const scenarios = {
   "Feature work": featureWork,
   "Every tool": everyTool,
   "Background work": backgroundWork,
   "Subagent between tools": subagentBetweenTools,
+  "Reports between tools": reportsBetweenTools,
   "Thinking only": thinkingOnly,
   "Thinking after tools": thinkingAfterTools,
   "Encrypted thinking": encryptedThinking,
@@ -972,6 +1034,19 @@ export function replayScript(script: Beat[], limit: number, start: number) {
         metadata: { source: beat.source, state: beat.state, shellID: beat.shellID },
         time: { created: at() },
       })
+    }
+
+    if (beat.kind === "report" && beat.source === "codemode") {
+      closeStep()
+      messages.push({
+        id: id("msg_report"),
+        type: "synthetic",
+        text: `<background-result kind="codemode" jobID="${beat.jobID}" state="${beat.state}">\nDone.\n</background-result>`,
+        description: "Script",
+        metadata: { source: beat.source, state: beat.state, jobID: beat.jobID },
+        time: { created: at() },
+      })
+      state.busy = true
     }
 
     if (beat.kind === "model") {

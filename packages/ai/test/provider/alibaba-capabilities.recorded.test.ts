@@ -1,12 +1,13 @@
 import { describe, expect } from "bun:test"
 import { Effect } from "effect"
 import { ai, StreamEvent, Media, Message, ToolDefinition } from "../../src/effect.js"
-import { Alibaba } from "../../src/providers.js"
+import { Alibaba } from "../../src/providers/alibaba.js"
 import { compileRequest } from "../../src/route/client.js"
 import { recordedTests } from "../recorded-test.js"
 import { generateResponse } from "../lib/response.js"
 
-const alibaba = Alibaba.configure({ region: "ap-southeast-1", apiKey: process.env.ALIBABA_API_KEY ?? "fixture" })
+const alibaba = Alibaba.alibaba({ region: "ap-southeast-1", apiKey: process.env.ALIBABA_API_KEY ?? "fixture" })
+const apiName = { chat: "chat-completions", messages: "messages", responses: "responses" } as const
 const record = (api: "chat" | "messages" | "responses") =>
   recordedTests({
     prefix: `alibaba-${api}`,
@@ -26,7 +27,7 @@ for (const api of ["chat", "messages", "responses"] as const) {
         () =>
           Effect.gen(function* () {
             const request = ai.request({
-              model: alibaba[api]("qwen3.7-plus"),
+              model: alibaba.model("qwen3.7-plus", { api: apiName[api] }),
               providerOptions:
                 api === "messages"
                   ? { thinking: { type: enabled ? "enabled" : "disabled", ...(enabled ? { budgetTokens: 1024 } : {}) } }
@@ -60,7 +61,7 @@ for (const api of ["chat", "messages", "responses"] as const) {
           )
           const response = yield* generateResponse(
             ai.request({
-              model: alibaba[api]("qwen3.8-flash"),
+              model: alibaba.model("qwen3.8-flash", { api: apiName[api] }),
               providerOptions: api === "messages" ? { thinking: { type: "disabled" } } : { enableThinking: false },
               messages: [
                 Message.user([
@@ -83,7 +84,7 @@ for (const api of ["chat", "messages", "responses"] as const) {
         Effect.gen(function* () {
           const response = yield* generateResponse(
             ai.request({
-              model: alibaba[api]("qwen3.8-max"),
+              model: alibaba.model("qwen3.8-max", { api: apiName[api] }),
               prompt: "Find the current weather in Paris.",
               providerOptions: api === "messages" ? { thinking: { type: "disabled" } } : { reasoningEffort: "none" },
               tools: [
@@ -117,7 +118,7 @@ record("chat").effect.with(
     Effect.gen(function* () {
       const response = yield* generateResponse(
         ai.request({
-          model: alibaba.chat("qwen3.8-max"),
+          model: alibaba.model("qwen3.8-max", { api: "chat-completions" }),
           prompt: 'Return a JSON object with one key "city" set to the capital city of France.',
           providerOptions: { reasoningEffort: "none", responseFormat: { type: "json_object" } },
           maxTokens: 1024,
@@ -136,7 +137,7 @@ record("messages").effect.with(
     Effect.gen(function* () {
       const response = yield* generateResponse(
         ai.request({
-          model: alibaba.messages("qwen3.8-max"),
+          model: alibaba.model("qwen3.8-max", { api: "messages" }),
           prompt: 'Return a JSON object with one key "city" set to the capital city of France.',
           providerOptions: {
             thinking: { type: "disabled" },
@@ -169,7 +170,7 @@ responses.effect.with(
     Effect.gen(function* () {
       const first = yield* generateResponse(
         ai.request({
-          model: alibaba.responses("qwen3.8-max"),
+          model: alibaba.model("qwen3.8-max", { api: "responses" }),
           prompt: "Remember the password word apricot. Reply OK.",
           providerOptions: { store: true, reasoningEffort: "none" },
           maxTokens: 1024,
@@ -180,7 +181,7 @@ responses.effect.with(
       if (typeof id !== "string") throw new Error("Missing Alibaba response ID")
       const second = yield* generateResponse(
         ai.request({
-          model: alibaba.responses("qwen3.8-max"),
+          model: alibaba.model("qwen3.8-max", { api: "responses" }),
           prompt: "What word did I ask you to remember? Reply with only the word.",
           providerOptions: { previousResponseId: id, store: true, reasoningEffort: "none" },
           maxTokens: 1024,
@@ -198,7 +199,7 @@ responses.effect.with(
   () =>
     Effect.gen(function* () {
       const request = ai.request({
-        model: alibaba.responses("qwen3.8-max"),
+        model: alibaba.model("qwen3.8-max", { api: "responses" }),
         prompt:
           "Use web search to find Alibaba Cloud Model Studio's official documentation, then use web_extractor to read the page. Give a brief summary with the source URL.",
         tools: [Alibaba.webSearch(), Alibaba.webExtractor()],
@@ -235,7 +236,7 @@ responses.effect.with(
     Effect.gen(function* () {
       const response = yield* generateResponse(
         ai.request({
-          model: alibaba.responses("qwen3.8-max"),
+          model: alibaba.model("qwen3.8-max", { api: "responses" }),
           prompt:
             "Use the code interpreter to compute the SHA-256 hash of the UTF-8 string hello (no newline). Reply with only the hash.",
           tools: [Alibaba.codeInterpreter()],
