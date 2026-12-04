@@ -836,7 +836,10 @@ export function createComposerEditor(input: {
 
 export type ComposerEditorModel = ReturnType<typeof createComposerEditor>
 
-export function shouldHandlePasteAsAttachment(clipboard: DataTransfer | null, readClipboardImage: boolean) {
+export function shouldHandlePasteAsAttachment(
+  clipboard: (Pick<DataTransfer, "types"> & { items: ArrayLike<Pick<DataTransferItem, "kind">> }) | null,
+  readClipboardImage: boolean,
+) {
   const types = Array.from(clipboard?.types ?? [])
 
   // Word, Excel and other Office apps add RTF and a rendered image beside the text; paste the text.

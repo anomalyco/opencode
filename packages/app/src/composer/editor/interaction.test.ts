@@ -21,5 +21,5 @@ test("pastes rich text as text even when the clipboard also carries a rendered i
 })
 
 function clipboard(types: string[] = [], items: Array<{ kind: string }> = []) {
-  return { types, items } as unknown as DataTransfer
+  return { types, items }
 }
