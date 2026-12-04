@@ -34,6 +34,7 @@ import { Environment } from "@opencode/core/environment/index"
 import { Flag } from "@opencode/core/flag"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { Global } from "@opencode/util/global"
+import { eq } from "drizzle-orm"
 import { JobTable } from "@opencode/core/job/sql"
 import { fakeDaemon } from "./fixture/persistent-pty-daemon"
 import { recordingEnvironmentLayer } from "./fixture/environment"
@@ -622,6 +623,19 @@ describe("Code Mode scripts across a graceful restart", () => {
       .run()
       .pipe(Effect.orDie)
 
+  const waitNoJobRow = (db: Database.Interface["db"], jobID: string) =>
+    waitFor(() =>
+      db
+        .select()
+        .from(JobTable)
+        .where(eq(JobTable.id, jobID))
+        .all()
+        .pipe(
+          Effect.orDie,
+          Effect.map((rows) => rows.length === 0),
+        ),
+    )
+
   const codeModeNotices = (sessions: Session.Interface, sessionID: Session.ID) =>
     sessions.context(sessionID).pipe(
       Effect.orDie,
@@ -630,13 +644,23 @@ describe("Code Mode scripts across a graceful restart", () => {
       ),
     )
 
-  const bootScript = (built: Effect.Success<typeof world>, gate: Deferred.Deferred<void>) =>
+  type Script = { readonly callID: string; readonly code: string }
+
+  const bootScript = (
+    built: Effect.Success<typeof world>,
+    gate: Deferred.Deferred<void>,
+    scripts: ReadonlyArray<Script> = [{ callID: "call-execute", code: "return await tools.fake_slow({})" }],
+  ) =>
     Effect.gen(function* () {
       const tool = fakeSlow(gate)
       let turns = 0
       yield* built.llm.serve((request) =>
         request.tools.some((item) => item.name === "execute") && turns++ === 0
-          ? TestLLM.toolCall("call-execute", "execute", { code: "return await tools.fake_slow({})" })
+          ? TestLLM.toolCalls(
+              ...scripts.map((script) =>
+                StreamEvent.toolCall({ id: script.callID, name: "execute", input: { code: script.code } }),
+              ),
+            )
           : TestLLM.text("Done", "done"),
       )
       const first = yield* Scope.make()
@@ -649,22 +673,39 @@ describe("Code Mode scripts across a graceful restart", () => {
       yield* Plugin.Service.use((plugins) => plugins.awaitActivation).pipe(Effect.provide(located(one)))
       yield* tool.register(located(one), first)
       yield* sessions.prompt({ sessionID: session.id, text: "run it" })
-      yield* until(() => tool.waits.length === 1)
-      const state = (yield* toolParts(sessions, session.id))[0]?.state as
-        | { status: string; data?: { runID?: string } }
-        | undefined
-      const runID = state?.data?.runID
-      if (!runID) return yield* Effect.die(new Error("execute saved no run ID"))
+      yield* until(() => tool.waits.length === scripts.length)
+      const calls = (yield* toolParts(sessions, session.id)).flatMap((part) => {
+        if (part.name !== "execute" || part.state.status !== "running") return []
+        const data = part.state.data as { runID?: string } | undefined
+        return typeof data?.runID === "string" ? [{ callID: part.id, runID: data.runID }] : []
+      })
+      expect(calls).toHaveLength(scripts.length)
       // With full Code Mode the run is the job, so its snapshot is found again by the job's ID.
-      expect(runID).toStartWith("cm_")
-      // The handoff ticket is prepared before the suspend, so the interrupted step leaves the call running for the
-      // next server instead of settling it as failed.
+      for (const call of calls) expect(call.runID).toStartWith("cm_")
+      // The handoff ticket is prepared before the suspend, so the interrupted step leaves the calls running for the
+      // next server instead of settling them as failed.
       expect(yield* Context.get(one, PersistentPty.Service).handoff()).not.toBeNull()
-      expect(yield* CodeModeTool.suspend(runID).pipe(Effect.provideService(CodeModeSnapshots.Service, store))).toBe(
-        true,
-      )
+      expect(
+        yield* Effect.forEach(
+          calls,
+          (call) => CodeModeTool.suspend(call.runID).pipe(Effect.provideService(CodeModeSnapshots.Service, store)),
+          { discard: false },
+        ),
+      ).toEqual(calls.map(() => true))
       yield* Scope.close(first, Exit.void)
-      return { tool, session, runID, store }
+      return { tool, session, calls, store }
+    })
+
+  const bootNext = (built: Effect.Success<typeof world>, session: Session.Info, tool: ReturnType<typeof fakeSlow>) =>
+    Effect.gen(function* () {
+      const second = yield* Scope.make()
+      yield* Effect.addFinalizer(() => Scope.close(second, Exit.void))
+      const app = yield* built.server(second)
+      const sessions = Context.get(app, Session.Service)
+      const located = Context.get(app, LocationServiceMap.Service).get(session.location)
+      yield* Plugin.Service.use((plugins) => plugins.awaitActivation).pipe(Effect.provide(located))
+      yield* tool.register(located, second)
+      return { app, sessions }
     })
 
   // The handoff ends the foreground job before its row is written, leaving only the running call and its snapshot.
@@ -672,16 +713,10 @@ describe("Code Mode scripts across a graceful restart", () => {
     Effect.gen(function* () {
       const built = yield* world
       const gate = yield* Deferred.make<void>()
-      const { tool, session, runID } = yield* bootScript(built, gate)
-
-      const second = yield* Scope.make()
-      yield* Effect.addFinalizer(() => Scope.close(second, Exit.void))
-      const two = yield* built.server(second)
-      const sessions = Context.get(two, Session.Service)
-      const located = Context.get(two, LocationServiceMap.Service).get(session.location)
-      yield* Plugin.Service.use((plugins) => plugins.awaitActivation).pipe(Effect.provide(located))
-      yield* tool.register(located, second)
-      yield* Context.get(two, SessionRestart.Service).resumeSuspendedSessions
+      const { tool, session, calls } = yield* bootScript(built, gate)
+      const runID = calls[0]!.runID
+      const { app, sessions } = yield* bootNext(built, session, tool)
+      yield* Context.get(app, SessionRestart.Service).resumeSuspendedSessions
 
       yield* until(() => tool.waits.length === 2)
       expect(tool.starts).toEqual(["work-1"])
@@ -700,14 +735,41 @@ describe("Code Mode scripts across a graceful restart", () => {
 
       yield* Deferred.succeed(gate, undefined)
       yield* waitFor(() => Effect.map(codeModeNotices(sessions, session.id), (notices) => notices.length > 0))
+      // The outbox row is gone only after the notice is admitted, so a late duplicate cannot hide behind a sleep.
+      yield* waitNoJobRow(built.db, runID)
       const notices = yield* codeModeNotices(sessions, session.id)
       expect(notices).toHaveLength(1)
       expect(notices[0]).toMatchObject({
         text: expect.stringContaining("waited on work-1"),
         metadata: { jobID: runID, state: "completed" },
       })
-      yield* Effect.sleep(100)
-      expect(yield* codeModeNotices(sessions, session.id)).toHaveLength(1)
+    }),
+  )
+
+  it.live("resumes every running execute call in the session", () =>
+    Effect.gen(function* () {
+      const built = yield* world
+      const gate = yield* Deferred.make<void>()
+      const { tool, session, calls } = yield* bootScript(built, gate, [
+        { callID: "call-execute-1", code: "return await tools.fake_slow({})" },
+        { callID: "call-execute-2", code: "return await tools.fake_slow({})" },
+      ])
+      const runIDs = calls.map((call) => call.runID)
+      expect(new Set(runIDs).size).toBe(2)
+      const { app, sessions } = yield* bootNext(built, session, tool)
+      yield* Context.get(app, SessionRestart.Service).resumeSuspendedSessions
+
+      yield* until(() => tool.waits.length === 4)
+      expect(tool.starts).toEqual(["work-1", "work-1"])
+      yield* Deferred.succeed(gate, undefined)
+      yield* waitFor(() => Effect.map(codeModeNotices(sessions, session.id), (notices) => notices.length === 2))
+      for (const runID of runIDs) yield* waitNoJobRow(built.db, runID)
+      const notices = yield* codeModeNotices(sessions, session.id)
+      expect(notices).toHaveLength(2)
+      expect(notices.map((notice) => notice.metadata?.jobID).sort()).toEqual([...runIDs].sort())
+      expect((yield* toolParts(sessions, session.id)).filter((part) => part.state.status === "completed")).toHaveLength(
+        2,
+      )
     }),
   )
 
@@ -715,21 +777,16 @@ describe("Code Mode scripts across a graceful restart", () => {
     Effect.gen(function* () {
       const built = yield* world
       const gate = yield* Deferred.make<void>()
-      const { tool, session, runID } = yield* bootScript(built, gate)
-
-      const second = yield* Scope.make()
-      yield* Effect.addFinalizer(() => Scope.close(second, Exit.void))
-      const two = yield* built.server(second)
-      const sessions = Context.get(two, Session.Service)
-      const located = Context.get(two, LocationServiceMap.Service).get(session.location)
-      yield* Plugin.Service.use((plugins) => plugins.awaitActivation).pipe(Effect.provide(located))
-      yield* tool.register(located, second)
+      const { tool, session, calls } = yield* bootScript(built, gate)
+      const runID = calls[0]!.runID
+      const { app, sessions } = yield* bootNext(built, session, tool)
       yield* insertRecoveryRow(built.db, session.id, runID)
-      yield* Context.get(two, SessionRestart.Service).resumeSuspendedSessions
+      yield* Context.get(app, SessionRestart.Service).resumeSuspendedSessions
 
       yield* until(() => tool.waits.length === 2)
       yield* Deferred.succeed(gate, undefined)
       yield* waitFor(() => Effect.map(codeModeNotices(sessions, session.id), (notices) => notices.length > 0))
+      yield* waitNoJobRow(built.db, runID)
       const notices = yield* codeModeNotices(sessions, session.id)
       expect(notices).toHaveLength(1)
       expect(notices[0]).toMatchObject({
@@ -744,18 +801,34 @@ describe("Code Mode scripts across a graceful restart", () => {
     Effect.gen(function* () {
       const built = yield* world
       const gate = yield* Deferred.make<void>()
-      const { tool, session, runID, store } = yield* bootScript(built, gate)
-
-      const second = yield* Scope.make()
-      yield* Effect.addFinalizer(() => Scope.close(second, Exit.void))
-      const two = yield* built.server(second)
-      const sessions = Context.get(two, Session.Service)
-      const located = Context.get(two, LocationServiceMap.Service).get(session.location)
-      yield* Plugin.Service.use((plugins) => plugins.awaitActivation).pipe(Effect.provide(located))
-      yield* tool.register(located, second)
+      const { tool, session, calls, store } = yield* bootScript(built, gate)
+      const runID = calls[0]!.runID
+      const { app, sessions } = yield* bootNext(built, session, tool)
       yield* store.remove(runID)
       yield* insertRecoveryRow(built.db, session.id, runID)
-      yield* Context.get(two, SessionRestart.Service).resumeSuspendedSessions
+      yield* Context.get(app, SessionRestart.Service).resumeSuspendedSessions
+
+      yield* waitFor(() => Effect.map(codeModeNotices(sessions, session.id), (notices) => notices.length > 0))
+      const notices = yield* codeModeNotices(sessions, session.id)
+      expect(notices).toHaveLength(1)
+      expect(notices[0]).toMatchObject({
+        text: expect.stringContaining("Interrupted by server restart."),
+        metadata: { jobID: runID, state: "cancelled" },
+      })
+      expect(tool.waits).toHaveLength(1)
+      expect(tool.starts).toEqual(["work-1"])
+    }),
+  )
+
+  it.live("reports a running execute call interrupted when its snapshot is missing and no job row survives", () =>
+    Effect.gen(function* () {
+      const built = yield* world
+      const gate = yield* Deferred.make<void>()
+      const { tool, session, calls, store } = yield* bootScript(built, gate)
+      const runID = calls[0]!.runID
+      const { app, sessions } = yield* bootNext(built, session, tool)
+      yield* store.remove(runID)
+      yield* Context.get(app, SessionRestart.Service).resumeSuspendedSessions
 
       yield* waitFor(() => Effect.map(codeModeNotices(sessions, session.id), (notices) => notices.length > 0))
       const notices = yield* codeModeNotices(sessions, session.id)

@@ -485,47 +485,59 @@ export const layer = (options?: Options) =>
         const messages = yield* SessionHistory.incompleteAssistants(db, sessionID).pipe(
           Effect.orElseSucceed(() => [] as ReadonlyArray<SessionMessage.Info>),
         )
-        const call = codeModeCalls(messages)
-          .filter((item) => item.running && !pending.has(item.runID))
-          .at(-1)
-        if (call === undefined) return
-        if (yield* jobs.get(call.runID)) return
+        // A turn can run several execute calls at once; each running call is a script to resume or report.
+        const calls = [
+          ...new Map(
+            codeModeCalls(messages)
+              .filter((item) => item.running && !pending.has(item.runID))
+              .map((item) => [item.runID, item]),
+          ).values(),
+        ]
+        if (calls.length === 0) return
         const enabled = yield* Flag.enabled("full_codemode").pipe(
           instances.provide(session),
           Effect.option,
           Effect.map((value) => Option.isSome(value) && value.value),
         )
         if (!enabled) return
-        const resumed = yield* resumeCodeModeCall(session, call)
-        if (Option.isNone(resumed)) {
-          yield* notices
-            .synthetic({
-              sessionID,
-              ...CodeModeJob.notice({ id: call.runID, status: "running" }),
-            })
-            .pipe(
-              Effect.catchTag("Session.NotFoundError", () => Effect.void),
-              Effect.catch((error) =>
-                Effect.logWarning("failed to deliver a Code Mode interruption notice", { sessionID, error }),
-              ),
-            )
-          return
-        }
-        yield* CodeModeJob.resume({
-          jobs,
-          notices,
-          output: resumed.value.output,
-          scope,
-          background: {
-            id: call.runID,
-            notificationID: SessionMessage.ID.create(),
-            recovery: { kind: "codemode", sessionID, jobID: call.runID },
-            status: "running",
-          },
-          sessionID,
-          execute: resumed.value.execute,
-          started: backgrounded(sessionID, call, call.runID),
-        })
+        yield* Effect.forEach(
+          calls,
+          (call) =>
+            Effect.gen(function* () {
+              if (yield* jobs.get(call.runID)) return
+              const resumed = yield* resumeCodeModeCall(session, call)
+              if (Option.isNone(resumed)) {
+                yield* notices
+                  .synthetic({
+                    sessionID,
+                    ...CodeModeJob.notice({ id: call.runID, status: "running" }),
+                  })
+                  .pipe(
+                    Effect.catchTag("Session.NotFoundError", () => Effect.void),
+                    Effect.catch((error) =>
+                      Effect.logWarning("failed to deliver a Code Mode interruption notice", { sessionID, error }),
+                    ),
+                  )
+                return
+              }
+              yield* CodeModeJob.resume({
+                jobs,
+                notices,
+                output: resumed.value.output,
+                scope,
+                background: {
+                  id: call.runID,
+                  notificationID: SessionMessage.ID.create(),
+                  recovery: { kind: "codemode", sessionID, jobID: call.runID },
+                  status: "running",
+                },
+                sessionID,
+                execute: resumed.value.execute,
+                started: backgrounded(sessionID, call, call.runID),
+              })
+            }),
+          { discard: true },
+        )
       })
 
       // The Shell of a session's Location, booted so it takes back the commands the daemon still runs for it.
