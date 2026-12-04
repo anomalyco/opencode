@@ -170,15 +170,8 @@ export const extension = Extension.make({
       // Only a GET or HEAD in flight is aborted and sent again when the run resumes; anything else is not retried,
       // so a run with one in flight cannot be suspended.
       idempotent: (args) => {
-        const [input, init] = args
-        const method =
-          isRecord(init) && typeof init.method === "string"
-            ? init.method
-            : input instanceof Request
-              ? input.method
-              : "GET"
-        const upper = method.toUpperCase()
-        return upper === "GET" || upper === "HEAD"
+        const { method } = display(args)
+        return method === "GET" || method === "HEAD"
       },
       takesFunctions: true,
     }),
@@ -188,6 +181,6 @@ export const extension = Extension.make({
 /** What to show for a fetch call: its method and URL. */
 export const display = (args: ReadonlyArray<unknown>) => {
   const [input, init] = args
-  const method = isRecord(init) && typeof init.method === "string" ? init.method.toUpperCase() : "GET"
+  const method = isRecord(init) && init.method !== undefined ? String(init.method).toUpperCase() : "GET"
   return { method, url: String(input) }
 }
