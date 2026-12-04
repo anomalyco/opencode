@@ -1,6 +1,9 @@
 export * as PermissionPolicy from "./policy.js"
 
+import { Machine } from "@opencode/schema/machine"
 import type { Permission } from "@opencode/schema/permission"
+import { Workspace } from "@opencode/schema/workspace"
+import { Schema } from "effect"
 import { Wildcard } from "../util/wildcard.js"
 
 /** Actions whose resources are file paths. */
@@ -19,24 +22,30 @@ export function ignoresCase(action: string, resource?: string, options?: Evaluat
   if (resource !== undefined) {
     // Windows paths ignore case on any host: local server paths (`C:/…`, `//server/…`, `\\server\…`),
     // machine/local-prefixed paths (`win:C:/…`, `win:\\server\…`, `win://server/…`, `local:C:/…`), and `wrk_…:C:/…`.
-    if (WINDOWS_PATH.test(resource)) return true
-    // POSIX workspace sandboxes (`wrk_…:/…`, after `WINDOWS_PATH` handled `wrk_…:C:/…`) are case-sensitive on every host.
-    if (WORKSPACE_RESOURCE.test(resource)) return false
-    const machine = MACHINE_RESOURCE.exec(resource)?.[1]
-    if (machine !== undefined && machine !== "local")
-      return (
-        options?.machineCaseInsensitive?.(machine) ??
-        options?.caseInsensitive ??
-        (process.platform === "darwin" || process.platform === "win32")
-      )
+    if (WINDOWS_REST.test(resource)) return true
+    const colon = resource.indexOf(":")
+    if (colon > 1) {
+      const prefix = resource.slice(0, colon)
+      const rest = resource.slice(colon + 1)
+      if ((prefix === "local" || isMachineName(prefix) || isWorkspaceID(prefix)) && WINDOWS_REST.test(rest)) return true
+      // POSIX workspace sandboxes (`wrk_…:/…`, after `WINDOWS_REST` handled `wrk_…:C:/…`) are case-sensitive on every host.
+      if (isWorkspaceID(prefix)) return false
+      if (isMachineName(prefix) && MACHINE_REST.test(rest))
+        return (
+          options?.machineCaseInsensitive?.(prefix) ??
+          options?.caseInsensitive ??
+          (process.platform === "darwin" || process.platform === "win32")
+        )
+    }
   }
   if (options?.caseInsensitive !== undefined) return options.caseInsensitive
   return process.platform === "darwin" || process.platform === "win32"
 }
 
-const WORKSPACE_RESOURCE = /^wrk_[A-Za-z0-9_-]+:/
-const MACHINE_RESOURCE = /^([a-z][a-z0-9-]{1,62}):(?:\/(?!\/)|~|[A-Za-z]:[\\/]|\\|\*$)/
-const WINDOWS_PATH = /^(?:[a-z][a-z0-9-]{1,62}:|wrk_[A-Za-z0-9_-]+:)?(?:[A-Za-z]:[\\/]|\/\/|\\\\)/
+const isMachineName = Schema.is(Machine.Name)
+const isWorkspaceID = Schema.is(Workspace.ID)
+const WINDOWS_REST = /^(?:[A-Za-z]:[\\/]|\/\/|\\\\)/
+const MACHINE_REST = /^(?:\/(?!\/)|~|[A-Za-z]:[\\/]|\\|\*$)/
 
 /**
  * True when `pattern` matches every possible string under `Wildcard.match`:

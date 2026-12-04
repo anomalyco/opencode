@@ -596,7 +596,7 @@
     }
 
     /* Pulls the glyph toward the reply's text edge. */
-    [data-component="tooltip-v2-trigger"]:first-child {
+    > [data-component="tooltip-v2-trigger"]:first-child {
       margin-inline-start: -2px;
     }
   }
@@ -645,11 +645,6 @@
     flex: none;
   }
 
-  [data-slot="text-part-copy-wrapper"][data-interrupted] {
-    width: 100%;
-    justify-content: flex-end;
-  }
-
   :root[data-motion="reduce"] & [data-slot="text-part-copy-wrapper"] {
     transition: none;
   }
@@ -663,6 +658,10 @@
       }
     }
   }
+}
+
+[data-slot="text-part-time-tooltip-muted"] {
+  color: var(--v2-text-text-faint);
 }
 
 [data-timeline-row="AssistantPart"][data-timeline-spacing="content"] [data-component="text-part"] {
@@ -1666,6 +1665,14 @@
     align-items: center;
   }
 
+  /* The resource list scrolls within 240px, or less when the header and footer leave less room, so every resource can be reviewed. */
+  [data-slot="permission-row"][data-variant="patterns"] {
+    grid-template-rows: minmax(0, 1fr);
+    align-items: stretch;
+    flex: 0 1 auto;
+    min-height: 0;
+  }
+
   [data-slot="permission-icon"] {
     display: inline-flex;
     align-items: center;
@@ -1738,12 +1745,24 @@
     padding: 1px 0 8px;
     flex: 1;
     min-height: 0;
+    max-height: 240px;
     overflow-y: auto;
-    scrollbar-width: none;
-    -ms-overflow-style: none;
 
-    &::-webkit-scrollbar {
-      display: none;
+    /* The user approves every command in this list, so its thumb stays visible without hover to show when more are
+       below. Hover and drag still darken it, as in the shared scrollbar. */
+    @media (hover: hover) and (pointer: fine) {
+      &::-webkit-scrollbar-thumb {
+        background-color: var(--v2-border-border-muted);
+      }
+
+      &::-webkit-scrollbar-thumb:hover,
+      &::-webkit-scrollbar-thumb:active {
+        background-color: var(--v2-border-border-strong);
+      }
+
+      @supports not selector(::-webkit-scrollbar) {
+        scrollbar-color: var(--v2-border-border-muted) transparent;
+      }
     }
 
     code {

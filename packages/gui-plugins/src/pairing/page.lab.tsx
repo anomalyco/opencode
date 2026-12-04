@@ -1,5 +1,5 @@
 import { createMemo, Show } from "solid-js"
-import { PairingHost, pairingRemote, pairingResponses } from "../../../lab/mocks/gui-plugins/pairing"
+import { PairingHost, pairingAddress, pairingRemote, pairingResponses } from "../../../lab/mocks/gui-plugins/pairing"
 import type { MainStatus } from "./machine"
 import PairingPage from "./page"
 
@@ -35,6 +35,7 @@ function PairingLab(args: Args) {
 
               return { status: "active", value: mock.client, generation: 1 }
             }}
+            address={pairingAddress()}
           />
         </PairingHost>
       )}

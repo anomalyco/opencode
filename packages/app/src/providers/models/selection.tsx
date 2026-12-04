@@ -6,6 +6,7 @@ import { Predicate, Schema, SchemaGetter } from "effect"
 import { useModels } from "@/providers/models/models"
 import { useSettings } from "@/settings/model"
 import { useProviders } from "@/providers/catalog/providers"
+import { retryCatalog } from "@/providers/catalog/retry"
 import { Persist, persisted } from "@/runtime/persistence/storage"
 import { Persistence } from "@/runtime/persistence/schema"
 import { usePlatform, type Platform } from "@/runtime/platform/platform"
@@ -332,7 +333,12 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
       const directory = sdk().directory
 
       if (!directory) return
-      void data.location.agent.sync({ directory }).catch(() => undefined)
+      onCleanup(
+        retryCatalog({
+          connected: () => serverSDK.connection.status() === "connected",
+          load: () => data.location.agent.sync({ directory }),
+        }),
+      )
     })
 
     const agentsVisible = createMemo(() => settings.visibility.customAgents() || hasCustomAgent(list()))

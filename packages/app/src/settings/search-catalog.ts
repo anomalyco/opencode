@@ -12,7 +12,7 @@ type Entry<Tab> = {
   description?: Label
   section?: Label
   subtab?: "mcps" | "plugins" | "skills" | "lsps"
-  available?: "desktop" | "linux" | "browser" | "mobile"
+  available?: "desktop" | "linux" | "browser" | "mobile" | "classic-questions"
 }
 
 export const clientSettings: Entry<SettingsRootTab>[] = [
@@ -68,6 +68,7 @@ export const clientSettings: Entry<SettingsRootTab>[] = [
     label: "settings.general.row.questionSubmitKey.title",
     target: "settings-question-submit-key",
     keywords: "question answer enter shift submit send keyboard newline multiline custom",
+    available: "classic-questions",
   },
   {
     tab: "general",
@@ -215,18 +216,13 @@ export const clientSettings: Entry<SettingsRootTab>[] = [
         } satisfies Entry<SettingsRootTab>,
       ]
     : []),
-  // Matches questionComposerAvailable in settings/model.tsx.
-  ...(import.meta.env?.VITE_OPENCODE_CHANNEL === "local" || import.meta.env?.VITE_OPENCODE_CHANNEL === "dev"
-    ? [
-        {
-          tab: "experimental",
-          label: "settings.experimental.row.questionComposer.title",
-          target: "settings-question-composer",
-          description: "settings.experimental.row.questionComposer.description",
-          keywords: "question answers keyboard dock composer custom answer",
-        } satisfies Entry<SettingsRootTab>,
-      ]
-    : []),
+  {
+    tab: "experimental",
+    label: "settings.experimental.row.questionComposer.title",
+    target: "settings-question-composer",
+    description: "settings.experimental.row.questionComposer.description",
+    keywords: "question answers keyboard dock composer custom answer",
+  },
   {
     tab: "experimental",
     label: "settings.experimental.row.tabGroups.title",

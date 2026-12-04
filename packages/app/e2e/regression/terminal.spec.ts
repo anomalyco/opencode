@@ -465,8 +465,8 @@ test("a server without persistent terminals offers no terminal commands", async 
 
   await editor.click()
   await page.keyboard.type("/")
-  await expect(page.getByRole("button", { name: /^\/open/ })).toBeVisible()
-  await expect(page.getByRole("button", { name: /^\/terminal/ })).toHaveCount(0)
+  await expect(page.getByRole("option", { name: /^\/open/ })).toBeVisible()
+  await expect(page.getByRole("option", { name: /^\/terminal/ })).toHaveCount(0)
 })
 
 test("selected terminal output quotes into the composer", async ({ page }) => {

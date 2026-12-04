@@ -7,7 +7,7 @@ import { recordedTests } from "../recorded-test.js"
 import { weatherRuntimeTool } from "../recorded-scenarios.js"
 import { generateResponse } from "../lib/response.js"
 
-const model = OpenAICompatible.configure({
+const model = OpenAICompatible.openaiCompatible({
   provider: "google",
   baseURL: "https://generativelanguage.googleapis.com/v1beta/openai",
   apiKey: process.env.GOOGLE_GENERATIVE_AI_API_KEY ?? "fixture",

@@ -1,5 +1,5 @@
 import { Effect, Schema } from "effect"
-import { MediaModel, tryRequest } from "../media-model.js"
+import { MediaModel, routeOf, tryRequest } from "../media-model.js"
 import { RequestExecutor } from "../route/executor.js"
 import type { MediaRoute } from "../route/media.js"
 import {
@@ -180,7 +180,7 @@ export function generate(input: ExtractionRequestInput) {
       validate(normalized)
       return normalized
     })
-    return yield* built.model.route.generate(built, executor.execute)
+    return yield* routeOf(built.model).generate(built, executor.execute)
   })
 }
 

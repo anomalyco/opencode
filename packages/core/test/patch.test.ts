@@ -256,6 +256,12 @@ describe("Patch", () => {
     expect(Patch.derive("no-newline.txt", [{ oldLines: ["old"], newLines: ["new"] }], "old").content).toBe("new\n")
   })
 
+  test("preserves a trailing blank line", () => {
+    expect(Patch.derive("untouched.txt", [], "a\n\n").content).toBe("a\n\n")
+    expect(Patch.derive("update.txt", [{ oldLines: ["a"], newLines: ["b"] }], "a\n\n").content).toBe("b\n\n")
+    expect(Patch.derive("multiple.txt", [{ oldLines: ["a"], newLines: ["b"] }], "a\n\n\n").content).toBe("b\n\n\n")
+  })
+
   test("disambiguates updates with change context", () => {
     expect(
       Patch.derive(

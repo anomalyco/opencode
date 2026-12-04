@@ -5,6 +5,7 @@ import {
   createQuestionDockState,
   isQuestionBusy,
   questionDraft,
+  questionProblem,
   questionSpecs,
   transitionQuestionDock,
   type QuestionDockEvent,
@@ -240,6 +241,51 @@ describe("transitionQuestionDock", () => {
     const picked = transitionQuestionDock(start, { type: "option.pick", value: "wide", multiple: false }).state
 
     expect(transitionQuestionDock(picked, { type: "option.pick", value: "wide", multiple: false }).state).toBe(picked)
+  })
+})
+
+describe("questionProblem", () => {
+  const draft = (selected: string[], customText = "") => ({ selected, customText, customSelected: customText !== "" })
+
+  test.each([
+    ["an optional unanswered question", { multiple: false, required: false }, draft([]), undefined],
+    ["a required unanswered question", { multiple: false, required: true }, draft([]), { type: "required" }],
+    ["a required typed answer", { multiple: false, required: true }, draft([], "Later"), undefined],
+    ["an optional question below its minimum", { multiple: true, required: false, minItems: 2 }, draft([]), undefined],
+    [
+      "a partial answer below the minimum",
+      { multiple: true, required: false, minItems: 2 },
+      draft(["a"]),
+      { type: "min", count: 2 },
+    ],
+    [
+      "a required question with a minimum",
+      { multiple: true, required: true, minItems: 2 },
+      draft([]),
+      { type: "min", count: 2 },
+    ],
+    [
+      "an answer above the maximum",
+      { multiple: true, required: false, maxItems: 1 },
+      draft(["a"], "b"),
+      { type: "max", count: 1 },
+    ],
+  ] as const)("%s", (_, spec, value, expected) => {
+    expect(questionProblem(spec, value)).toEqual(expected)
+  })
+
+  test("takes typed answers only when the field allows them or has no preset answers", () => {
+    const fixed = questionSpecs({
+      ...form,
+      fields: [
+        { key: "pick", type: "string", options: [{ value: "a", label: "A" }] },
+        { key: "many", type: "multiselect", options: [{ value: "a", label: "A" }] },
+        { key: "name", type: "string" },
+      ],
+    })
+
+    expect(fixed.map((spec) => spec.custom)).toEqual([false, false, true])
+    expect(questions.map((spec) => spec.custom)).toEqual([true, true])
   })
 })
 

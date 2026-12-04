@@ -1,8 +1,8 @@
 import { ai } from "../../src/effect.js"
-import { OpenAI } from "../../src/providers.js"
+import { OpenAI } from "../../src/providers/openai.js"
 
-const selected = OpenAI.responses("gpt-5")
-const chat = OpenAI.chat("gpt-4o-mini")
+const selected = OpenAI.openai().model("gpt-5")
+const chat = OpenAI.openai().model("gpt-4o-mini", { api: "chat-completions" })
 
 ai.request({ model: selected, prompt: "Hello", providerOptions: { reasoningEffort: "high" } })
 ai.request({ model: selected, prompt: "Hello", providerOptions: { reasoningEffort: "experimental" } })
@@ -19,9 +19,4 @@ ai.request({
   prompt: "Hello",
   // @ts-expect-error OpenAI reasoning effort must be a string.
   providerOptions: { reasoningEffort: 1 },
-})
-
-OpenAI.configure({
-  // @ts-expect-error Transport is execution policy, not provider configuration.
-  transport: "websocket",
 })

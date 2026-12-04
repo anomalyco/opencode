@@ -921,7 +921,6 @@ export const dict = {
   "provider.connect.console.connected": "OpenCode ተገናኝቷል",
   "provider.connect.console.noModels":
     "መለያዎ ተገናኝቷል፣ ነገር ግን ይህ የConsole workspace ምንም የሚገኙ ሞዴሎች የሉትም። ቅንብሩን በConsole ውስጥ ያረጋግጡ፣ ከዚያ ያድሱ።",
-  "provider.connect.console.modelsLoading": "ሞዴሎችዎ አሁንም በመጫን ላይ ናቸው። እንደገና ለማየት ያድሱ።",
   "provider.connect.console.refresh": "ሞዴሎችን አድስ",
   "provider.connect.console.openingBrowser": "አሳሽ በመክፈት ላይ",
   "provider.connect.remote.label": "በ{{server}} ላይ",
@@ -1313,8 +1312,6 @@ export const dict = {
   "settings.providers.account.switched.description": "አሁን {{account}}ን በመጠቀም ላይ።",
   "settings.providers.account.removed.title": "{{account}} ተወግዷል",
   "settings.providers.account.removed.description": "{{provider}} ከአሁን በኋላ ይህን መለያ አይጠቀምም።",
-  "settings.providers.console.available.one": "{{count}} አቅራቢ ይገኛል",
-  "settings.providers.console.available.other": "{{count}} አቅራቢዎች ይገኛሉ",
   "settings.providers.tag.account": "መለያ",
   "settings.models.enableAll": "ሁሉንም ሞዴሎች አንቃ",
   "settings.models.disableAll": "ሁሉንም ሞዴሎች አሰናክል",

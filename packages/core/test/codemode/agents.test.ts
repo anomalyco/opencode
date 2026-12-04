@@ -102,6 +102,16 @@ describe("output and check", () => {
     expect(CodeModeAgents.check(schema, { value: [{ file: "a.ts" }] })).toEqual(Result.succeed([{ file: "a.ts" }]))
   })
 
+  test("moves $defs to the wrapper so refs in a wrapped schema still resolve", () => {
+    const schema = output({
+      type: "array",
+      items: { $ref: "#/$defs/finding" },
+      $defs: { finding: { type: "object", properties: { file: { type: "string" } }, required: ["file"] } },
+    })
+    expect(CodeModeAgents.check(schema, { value: [{ file: "a.ts" }] })).toEqual(Result.succeed([{ file: "a.ts" }]))
+    expect(Result.isFailure(CodeModeAgents.check(schema, { value: [{ file: 1 }] }))).toBe(true)
+  })
+
   test("keeps pattern in JSON Schema for the model without failing compilation", () => {
     const schema = output({
       type: "object",
@@ -132,13 +142,13 @@ describe("agent(), agent.start() and llm() arguments", () => {
     expect(await failure(`await agent("x")`)).toContain("not available in this session")
     expect(await failure(`await agent("")`)).toContain("non-empty prompt")
     expect(await failure(`await agent("x", { shema: {} })`)).toContain(
-      "valid options: agent, model, effort, label, schema, retries",
+      "valid options: agent, model, label, schema, retries",
     )
     const startInvalid = await failure(`await agent.start({ unknown: true })`)
     expect(startInvalid).toContain("agent.start() options are invalid")
-    expect(startInvalid).toContain("valid options: agent, model, effort, label")
+    expect(startInvalid).toContain("valid options: agent, model, label")
     expect(await failure(`await llm("x", { schema: "string" })`)).toContain("schema must be a JSON Schema object")
-    expect(await failure(`await llm("x", { effort: "turbo" })`)).toContain("valid options:")
+    expect(await failure(`await llm("x", { effort: "low" })`)).toContain("valid options:")
   })
 
   test("exposes agent.start on agent and removes the separate agents global", async () => {
@@ -197,6 +207,36 @@ describe("agent(), agent.start() and llm() runs", () => {
     start: (input) => Effect.succeed(makeWorker("w1", {}, input.gate)),
     llm: () => Effect.succeed("done"),
     ...overrides,
+  })
+
+  test("passes model#variant through to agent(), agent.start() and llm()", async () => {
+    const models: Array<string | undefined> = []
+    const result = await executeWith(
+      implementation({
+        agent: agent({
+          start: (input) =>
+            Effect.sync(() => {
+              models.push(input.model)
+              return { childSessionID: "ses_child" }
+            }),
+        }),
+        start: (input) =>
+          Effect.sync(() => {
+            models.push(input.model)
+            return makeWorker("w1")
+          }),
+        llm: (input) =>
+          Effect.sync(() => {
+            models.push(input.model)
+            return "done"
+          }),
+      }),
+      `await agent("x", { model: "openai/gpt-5#low" })
+await agent.start({ model: "openai/gpt-5#thinking" })
+await llm("x", { model: "openai/gpt-5#high" })`,
+    )
+    expect(result.ok).toBe(true)
+    expect(models).toEqual(["openai/gpt-5#low", "openai/gpt-5#thinking", "openai/gpt-5#high"])
   })
 
   test("runs more than 16 agents at once", async () => {
@@ -527,7 +567,7 @@ describe("durable agent() and idempotent llm()", () => {
     expect(attempts).toHaveLength(2)
     attempts[1]!.answer("done")
     expect(await Effect.runPromise(resumed.result)).toMatchObject({ ok: true, value: "done" })
-    expect(events).toEqual(["before llm", "before llm", "after llm success"])
+    expect(events).toEqual(["before llm", "after llm success"])
   })
 
   test("suspends while agent() waits, leaves the child running, and reconnects on resume with agent.start() still working", async () => {

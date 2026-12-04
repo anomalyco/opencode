@@ -213,8 +213,8 @@ pub enum RowEvent {
     Switched(MessageKey),
     /// A claimed row whose top is at `top` on screen changed height by `grown`.
     Reflowed { top: f64, grown: f32 },
-    /// The reader opened or closed a group.
-    Toggled,
+    /// The reader opened or closed a group, whose header keeps its line if it is given.
+    Toggled(Option<grouping::GroupId>),
 }
 
 /// Where rows send their [`RowEvent`]s.
@@ -1009,13 +1009,45 @@ impl Inner {
                     self.scroll.scroll_by(0.0, f64::from(grown));
                 }
             }
-            RowEvent::Toggled => {
+            RowEvent::Toggled(held) => {
                 if let Some(session) = self.model.borrow().session.as_ref() {
                     tui.tabs.set_expanded_groups(&session.0, self.groups.expanded.borrow().clone());
+                }
+                if let Some(group) = held {
+                    self.keep_header(&tui, group);
                 }
                 self.render(&tui, |_| true);
             }
         }
+    }
+
+    /// Keeps a toggled group's header on its line through the render that opens or closes it (`scroll.anchor`): the
+    /// view stops following the bottom, so the body opens below the header, and the window stops following the tail,
+    /// whose start moves with the group's weight and would drop the rows above. Once that is laid out, a view left at
+    /// the bottom follows it again, as the anchor's release does. A group that ends the transcript, while the reader
+    /// follows the bottom, opens there instead, followed.
+    fn keep_header(&self, tui: &Tui, group: grouping::GroupId) {
+        let mut model = self.model.borrow_mut();
+        let last = model.specs.iter().rfind(|spec| !matches!(spec, Spec::Footer(_) | Spec::TurnUsage { .. }));
+        let ending = last.is_some_and(|spec| spec.key() == RowKey::Group(group));
+        let (_, top) = self.scroll.scroll_position();
+        let bottom = f64::from((self.scroll.content_view().rect().height - self.scroll.rect().height).max(0.0));
+        if ending && top >= bottom.floor() && model.at_end() && !model.navigating {
+            return;
+        }
+        model.start = model.held();
+        drop(model);
+        self.scroll.sticky(false);
+        crate::routes::session::scroll::after_layout(
+            &tui.app,
+            bind!(self.this, |inner| {
+                let Some(tui) = inner.tui.upgrade() else { return };
+                Transcript(inner.clone()).follow(&tui, true);
+                if inner.model.borrow().start == Start::Tail && !inner.resizing() {
+                    inner.scroll.sticky(true);
+                }
+            }),
+        );
     }
 
     /// The row `saveScrollAnchor` keeps and its distance below the view's top.

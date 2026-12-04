@@ -1,7 +1,7 @@
 import { Effect, Schema } from "effect"
+import { Api } from "../api.js"
 import { Framing } from "../route/framing.js"
 import { MediaProtocol } from "../route/media-protocol.js"
-import { MediaRoute } from "../route/media.js"
 import { mergeJsonRecords, type OpenString } from "../schema/index.js"
 import { SpeechModel, type SpeechEvent, type SpeechRequest } from "../speech.js"
 import { ProviderShared, optionalNull } from "./shared.js"
@@ -174,7 +174,7 @@ const finish = Effect.fnUntraced(function* (state: State, context: MediaProtocol
   return yield* SpeechStream.finish(route, state, {
     ...describeOutput(yield* outputFormat(context.request)),
     // `character-cost` is billed credits, not a character count (3 for 20 characters on `eleven_flash_v2_5`).
-    usage: SpeechStream.headerUsage("credits", context.http.headers["character-cost"]),
+    usage: SpeechStream.headerUsage("planCredits", context.http.headers["character-cost"]),
     providerMetadata: requestID === undefined ? undefined : { elevenlabs: { requestId: requestID } },
   })
 })
@@ -195,13 +195,15 @@ export const protocol = MediaProtocol.stream<Request, SpeechEvent, string | Uint
   finish,
 })
 
-export const model = (input: MediaRoute.ModelInput) =>
-  SpeechModel.fromRoute<ElevenLabsSpeechOptions, string | Uint8Array, State>(
-    { protocol, baseURL: DEFAULT_BASE_URL, path: ({ request }) => path(request) },
-    input,
-  )
+/** The API any host of this format binds with its own base URL and auth. */
+export const api = Api.http({
+  name: "elevenlabs-speech",
+  kind: "speech",
+  protocol,
+  path: ({ request }) => path(request),
+})
 
 export const ElevenLabsSpeech = {
   protocol,
-  model,
+  api,
 } as const

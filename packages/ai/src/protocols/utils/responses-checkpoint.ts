@@ -1,6 +1,7 @@
 import { Effect, Schema, Stream } from "effect"
-import { Route, type RouteBody, type TriggerCompactOperation } from "../../route/client.js"
-import { Protocol } from "../../route/protocol.js"
+import { Api } from "../../api.js"
+import { prepareTransport, streamPrepared, type TriggerCompactOperation } from "../../route/client.js"
+import { Protocol, type ProtocolBody } from "../../route/protocol.js"
 import { CompactionCheckpointResponse, StreamEvent, type LLMRequest } from "../../schema/index.js"
 import { OpenResponses } from "../open-responses.js"
 import { ProviderShared } from "../shared.js"
@@ -44,38 +45,38 @@ const onOutputItem = Effect.fnUntraced(function* (state: State, input: OpenRespo
 })
 
 /** Collect a trigger response before acknowledging transport completion. No generation output escapes. */
-export const make = <Body>(body: RouteBody<Body>): TriggerCompactOperation =>
+export const make = <Body>(body: ProtocolBody<Body>): TriggerCompactOperation =>
   Effect.fn("ResponsesCheckpoint.execute")(function* (request, executor, options) {
-    const source = request.model.route
+    const source = Api.record(request.model.api)
     let result: CompactionCheckpointResponse | undefined
     // Route registries erase the frame type. The codec validates that boundary before parsing.
     const event: Schema.Codec<OpenResponses.Event, unknown> = OpenResponses.protocol.stream.event
     const protocol = Protocol.make({
-      id: source.protocol,
+      id: source.protocol.id,
       body,
       stream: {
         event,
         initial: (request: LLMRequest): State => ({
-          parser: { id: source.id, provider: request.model.provider, outputItems: {} },
+          parser: { id: source.name, provider: request.model.provider, outputItems: {} },
           checkpoints: {},
         }),
         terminal: OpenResponses.terminal,
         step: Effect.fnUntraced(function* (state: State, event: OpenResponses.Event) {
           if (event.response?.id && state.responseID && event.response.id !== state.responseID)
-            return yield* ProviderShared.eventError(source.id, "Compaction response ID changed during execution")
+            return yield* ProviderShared.eventError(source.name, "Compaction response ID changed during execution")
           if (event.type === "response.created") return [{ ...state, responseID: event.response?.id }, []] as const
           if (event.type === "error" || event.type === "response.failed")
             return yield* OpenResponses.providerFailure(event, "Compaction request failed")
           if (event.type === "response.incomplete")
-            return yield* ProviderShared.eventError(source.id, "Compaction response was incomplete")
+            return yield* ProviderShared.eventError(source.name, "Compaction response was incomplete")
           if (event.type === "response.output_item.added" || event.type === "response.output_item.done")
             return [yield* onOutputItem(state, event), []] as const
           if (event.type !== "response.completed") return [state, []] as const
           const responseID = event.response?.id
           if (!responseID?.trim())
-            return yield* ProviderShared.eventError(source.id, "Compaction response is missing its response ID")
+            return yield* ProviderShared.eventError(source.name, "Compaction response is missing its response ID")
           if (event.response?.status !== undefined && event.response.status !== "completed")
-            return yield* ProviderShared.eventError(source.id, "Compaction response did not complete successfully")
+            return yield* ProviderShared.eventError(source.name, "Compaction response did not complete successfully")
           let next = state
           for (const [index, item] of (event.response?.output ?? []).entries()) {
             next = yield* onOutputItem(next, { type: "response.output_item.done", output_index: index, item })
@@ -84,7 +85,7 @@ export const make = <Body>(body: RouteBody<Body>): TriggerCompactOperation =>
           const checkpoint = checkpoints[0]
           if (checkpoints.length !== 1 || !checkpoint)
             return yield* ProviderShared.eventError(
-              source.id,
+              source.name,
               "Compaction response must contain exactly one checkpoint",
             )
           result = new CompactionCheckpointResponse({
@@ -96,19 +97,11 @@ export const make = <Body>(body: RouteBody<Body>): TriggerCompactOperation =>
         }),
       },
     })
-    const route = Route.make({
-      id: source.id,
-      provider: source.provider,
-      providerMetadataKey: source.providerMetadataKey,
-      protocol,
-      endpoint: source.endpoint,
-      auth: source.auth,
-      transport: source.transport,
-    })
+    const api = { ...source, protocol }
     const native = yield* body.from(request)
-    const prepared = yield* route.prepareTransport(native, request, options)
-    yield* route.streamPrepared(prepared, request, { http: executor }, options).pipe(Stream.runDrain)
-    if (!result) return yield* ProviderShared.eventError(source.id, "Compaction response ended without a checkpoint")
+    const prepared = yield* prepareTransport(api, native, request, options)
+    yield* streamPrepared(api, prepared, request, { http: executor }, options).pipe(Stream.runDrain)
+    if (!result) return yield* ProviderShared.eventError(source.name, "Compaction response ended without a checkpoint")
     return result
   })
 

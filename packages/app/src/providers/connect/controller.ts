@@ -1,7 +1,5 @@
 import { useDialog } from "@opencode/ui/context/dialog"
 import { createEffect, createMemo, createSignal, on, onCleanup, untrack } from "solid-js"
-import { consoleCatalogLoaded, consoleProviderGroup } from "@/providers/catalog/console"
-import { createConsoleCatalogSettler } from "@/providers/catalog/console-settle"
 import { useIntegrations } from "@/providers/catalog/integrations"
 import { useProviders } from "@/providers/catalog/providers"
 import type { ModelSelection } from "@/providers/models/selection"
@@ -134,23 +132,7 @@ export function createProviderDialogController(options: {
       .filter((group) => group.models.length > 0)
   })
 
-  const managedProviders = createMemo(() =>
-    provider() === CONSOLE_INTEGRATION ? consoleProviderGroup(connectionProviders()) : undefined,
-  )
-
   const hasModels = () => connectionGroups().length > 0
-
-  const settler = createConsoleCatalogSettler({
-    isLoaded: () => consoleCatalogLoaded(connectionProviders()),
-    sync: () => {
-      data.location.provider.invalidate(location)
-      data.location.model.invalidate(location)
-
-      return Promise.all([data.location.provider.sync(location), data.location.model.sync(location)]).then(
-        () => undefined,
-      )
-    },
-  })
 
   // Effects run in order and one that throws cannot stop the events queued after it.
   const dispatch = (event: ProviderDialogEvent) => {
@@ -251,8 +233,6 @@ export function createProviderDialogController(options: {
 
       return
     }
-
-    if (effect.type === "settle.cancel") return settler.cancel()
 
     if (effect.type === "models.reveal")
       return global.models.show(
@@ -564,8 +544,8 @@ export function createProviderDialogController(options: {
       .catch(() => false)
   }
 
-  // The server loads the Console workspace's providers after the grant lands, so the first refresh
-  // can still show only the free catalog. Wait briefly for the workspace providers before moving on.
+  // Like the TUI, a sign-in reads the catalog once and moves on. The server loads a Console workspace's providers
+  // after the grant lands, and their `provider.updated` and `model.updated` events refresh the lists shown next.
   const refresh = async (
     effect: Extract<ProviderConnectEffect, { type: "refresh" }>,
     integrationID: string,
@@ -573,26 +553,16 @@ export function createProviderDialogController(options: {
   ) => {
     const refreshed = await sync()
 
-    if (integrationID !== CONSOLE_INTEGRATION)
-      return result(
-        { type: "refresh.succeeded", attempt: effect.attempt },
-        { pending: false, hasModels: hasModels(), signInModel: signInModel(integrationID) },
-      )
-
-    if (!refreshed)
+    if (integrationID === CONSOLE_INTEGRATION && !refreshed)
       return result({
         type: "refresh.failed",
         attempt: effect.attempt,
         error: language.t("provider.connect.console.refreshFailed"),
       })
 
-    const outcome = effect.method.type === "key" ? "loaded" : await settler.settle()
-
-    // Back or closing the dialog already moved on and stopped the wait.
-    if (outcome === "cancelled") return
     result(
       { type: "refresh.succeeded", attempt: effect.attempt },
-      { pending: outcome === "timed-out", hasModels: hasModels() },
+      { hasModels: hasModels(), signInModel: signInModel(integrationID) },
     )
   }
 
@@ -650,7 +620,6 @@ export function createProviderDialogController(options: {
     providerName,
     connectionModels,
     connectionGroups,
-    managedProviders,
     claudeProblem,
     // Sorted by name so rows stay put when the server moves the active account first.
     accounts: () => {

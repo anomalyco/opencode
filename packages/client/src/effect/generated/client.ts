@@ -270,6 +270,8 @@ import type {
   ExperimentalAutomationPauseOutput,
   ExperimentalAutomationResumeInput,
   ExperimentalAutomationResumeOutput,
+  ExperimentalAutomationRunInput,
+  ExperimentalAutomationRunOutput,
   ExperimentalAutomationDeleteInput,
   ExperimentalAutomationDeleteOutput,
   ExperimentalArtifactsProvidersInput,
@@ -295,6 +297,10 @@ import type {
   ExperimentalMachineRemoveOutput,
   ExperimentalMachineUpdateInput,
   ExperimentalMachineUpdateOutput,
+  ExperimentalMachineFileReadInput,
+  ExperimentalMachineFileReadOutput,
+  ExperimentalMachineFileListInput,
+  ExperimentalMachineFileListOutput,
   ExperimentalPushGetOutput,
   ExperimentalPushDeviceRegisterInput,
   ExperimentalPushDeviceRegisterOutput,
@@ -1778,6 +1784,15 @@ const EndpointExperimentalAutomationResume =
       ),
     )
 
+const EndpointExperimentalAutomationRun =
+  (raw: RawClient["server.experimental"]) => (input: ExperimentalAutomationRunInput) =>
+    preserveEffect<ExperimentalAutomationRunOutput>()(
+      raw["automation.run"]({ params: { automationID: input["automationID"] } }).pipe(
+        Effect.mapError(mapClientError),
+        Effect.map((value) => value.data),
+      ),
+    )
+
 const EndpointExperimentalAutomationDelete =
   (raw: RawClient["server.experimental"]) => (input: ExperimentalAutomationDeleteInput) =>
     preserveEffect<ExperimentalAutomationDeleteOutput>()(
@@ -1893,6 +1908,21 @@ const EndpointExperimentalMachineUpdate =
         params: { name: input["name"] },
         payload: { version: input["version"], mode: input["mode"] },
       }).pipe(
+        Effect.mapError(mapClientError),
+        Effect.map((value) => value.data),
+      ),
+    )
+
+const EndpointExperimentalMachineFileRead =
+  (raw: RawClient["server.experimental"]) => (input: ExperimentalMachineFileReadInput) =>
+    preserveEffect<ExperimentalMachineFileReadOutput>()(
+      raw["machine.file.read"]({ query: { path: input["path"] } }).pipe(Effect.mapError(mapClientError)),
+    )
+
+const EndpointExperimentalMachineFileList =
+  (raw: RawClient["server.experimental"]) => (input: ExperimentalMachineFileListInput) =>
+    preserveEffect<ExperimentalMachineFileListOutput>()(
+      raw["machine.file.list"]({ query: { path: input["path"] } }).pipe(
         Effect.mapError(mapClientError),
         Effect.map((value) => value.data),
       ),
@@ -2048,6 +2078,7 @@ const adaptGroupExperimental = (raw: RawClient["server.experimental"]) => ({
     get: EndpointExperimentalAutomationGet(raw),
     pause: EndpointExperimentalAutomationPause(raw),
     resume: EndpointExperimentalAutomationResume(raw),
+    run: EndpointExperimentalAutomationRun(raw),
     delete: EndpointExperimentalAutomationDelete(raw),
   },
   artifacts: {
@@ -2064,6 +2095,7 @@ const adaptGroupExperimental = (raw: RawClient["server.experimental"]) => ({
     add: EndpointExperimentalMachineAdd(raw),
     remove: EndpointExperimentalMachineRemove(raw),
     update: EndpointExperimentalMachineUpdate(raw),
+    file: { read: EndpointExperimentalMachineFileRead(raw), list: EndpointExperimentalMachineFileList(raw) },
   },
   push: {
     get: EndpointExperimentalPushGet(raw),

@@ -1,6 +1,7 @@
 import { Schema } from "effect"
 import { ModelID, ProviderID } from "./ids.js"
-import type { AnyRoute, CompactionOperations } from "../route/client.js"
+import type { Api } from "../api.js"
+import type { CompactionOperations } from "../route/client.js"
 import { isRecord } from "../utils/record.js"
 
 export const JsonSchema = Schema.Record(Schema.String, Schema.Unknown)
@@ -300,6 +301,25 @@ export interface Capabilities {
   readonly serviceTier?: ReadonlyArray<OpenString<"flex" | "priority" | "fast" | "ultrafast" | "standby">>
 }
 
+/** Capability layers merged in order: a later layer's fields replace an earlier one's, one level deep. */
+export const mergeCapabilities = (...layers: ReadonlyArray<Capabilities | undefined>): Capabilities | undefined => {
+  const defined = layers.filter((layer) => layer !== undefined)
+  if (defined.length === 0) return undefined
+  return defined.reduce<Capabilities>(
+    (merged, layer) =>
+      Object.fromEntries(
+        [...new Set([...Object.keys(merged), ...Object.keys(layer)])].flatMap((key) => {
+          const before = merged[key as keyof Capabilities]
+          const after = layer[key as keyof Capabilities]
+          if (after === undefined) return before === undefined ? [] : [[key, before]]
+          if (isRecord(before) && isRecord(after)) return [[key, { ...before, ...after }]]
+          return [[key, after]]
+        }),
+      ),
+    {},
+  )
+}
+
 export class LanguageModel<
   Options extends ProviderOptions = ProviderOptions,
   Compact extends CompactionOperations | undefined = CompactionOperations | undefined,
@@ -307,7 +327,8 @@ export class LanguageModel<
   declare protected readonly _ProviderOptions: Options
   readonly id: ModelID
   readonly provider: ProviderID
-  readonly route: AnyRoute<Compact>
+  /** The API the model is reached through. */
+  readonly api: Api.LanguageApi<string, ProviderOptions, Compact>
   readonly options?: RequestOptions
   readonly capabilities?: Capabilities
   readonly compatibility?: LanguageModelCompatibility
@@ -315,7 +336,7 @@ export class LanguageModel<
   constructor(input: LanguageModel.ConstructorInput<Compact>) {
     this.id = input.id
     this.provider = input.provider
-    this.route = input.route
+    this.api = input.api
     this.options = input.options
     this.capabilities = input.capabilities
     this.compatibility = input.compatibility
@@ -328,9 +349,9 @@ export class LanguageModel<
     return new LanguageModel<Options, Compact>({
       id: ModelID.make(input.id),
       provider: ProviderID.make(input.provider),
-      route: input.route,
-      // The route's options are a preset under the model's own.
-      options: mergeRequestOptions(input.route.options, input.options),
+      api: input.api,
+      // The API's options are a preset under the model's own.
+      options: mergeRequestOptions(apiOptions((input.api as Api.Language).options, input.id), input.options),
       capabilities: input.capabilities,
       compatibility:
         input.compatibility === undefined ? undefined : LanguageModelCompatibility.make(input.compatibility),
@@ -343,7 +364,7 @@ export class LanguageModel<
     return {
       id: model.id,
       provider: model.provider,
-      route: model.route,
+      api: model.api,
       options: model.options,
       capabilities: model.capabilities,
       compatibility: model.compatibility,
@@ -352,11 +373,11 @@ export class LanguageModel<
 
   static update<Options extends ProviderOptions, Compact extends CompactionOperations | undefined>(
     model: LanguageModel<Options>,
-    patch: Partial<LanguageModel.Input<Compact>> & { readonly route: AnyRoute<Compact> },
+    patch: Partial<LanguageModel.Input<Compact>> & { readonly api: Api.LanguageApi<string, ProviderOptions, Compact> },
   ): LanguageModel<Options, Compact>
   static update<Options extends ProviderOptions, Compact extends CompactionOperations | undefined>(
     model: LanguageModel<Options, Compact>,
-    patch: Partial<Omit<LanguageModel.Input, "route">> & { readonly route?: undefined },
+    patch: Partial<Omit<LanguageModel.Input, "api">> & { readonly api?: undefined },
   ): LanguageModel<Options, Compact>
   static update<Options extends ProviderOptions>(
     model: LanguageModel<Options>,
@@ -367,16 +388,19 @@ export class LanguageModel<
     return LanguageModel.make<Options>({
       ...LanguageModel.input(model),
       ...patch,
-      route: patch.route ?? model.route,
+      api: patch.api ?? model.api,
     })
   }
 }
+
+const apiOptions = (value: Api.Options | undefined, modelID: string) =>
+  typeof value === "function" ? value(modelID) : value
 
 export namespace LanguageModel {
   export type ConstructorInput<Compact extends CompactionOperations | undefined = CompactionOperations | undefined> = {
     readonly id: ModelID
     readonly provider: ProviderID
-    readonly route: AnyRoute<Compact>
+    readonly api: Api.LanguageApi<string, ProviderOptions, Compact>
     readonly options?: RequestOptions
     readonly capabilities?: Capabilities
     readonly compatibility?: LanguageModelCompatibility
@@ -421,15 +445,18 @@ export class CacheHint extends Schema.Class<CacheHint>("AI.CacheHint")({
 // parts, and the conversation tail so recent prefixes remain reusable during
 // tool loops.
 //
-// Pass `"none"` to opt out entirely (the legacy behavior). Pass the granular
-// object form to choose placements exactly; an object with only `ttl` keeps
-// the automatic placements and sets their lifetime. Routes without inline
-// markers send `ttl` as a request-level cache option where one exists.
+// Pass `"none"` to opt out entirely (the legacy behavior). In the object form,
+// a key that is set replaces that placement (`false` turns it off) and an
+// omitted key keeps the automatic placement, so `{ tools: false }` is
+// `"auto"` without the tools breakpoint and `{ ttl }` is `"auto"` with that
+// lifetime. Routes without inline markers send `ttl` as a request-level cache
+// option where one exists.
 export const CachePolicyObject = Schema.Struct({
   tools: Schema.optional(Schema.Boolean),
   system: Schema.optional(Schema.Boolean),
   messages: Schema.optional(
     Schema.Union([
+      Schema.Literal(false),
       Schema.Literal("latest-user-message"),
       Schema.Literal("latest-assistant"),
       Schema.Struct({ tail: Schema.Natural }),

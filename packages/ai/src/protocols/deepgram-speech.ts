@@ -1,6 +1,6 @@
 import { Effect } from "effect"
+import { Api } from "../api.js"
 import { MediaProtocol } from "../route/media-protocol.js"
-import { MediaRoute } from "../route/media.js"
 import { mergeJsonRecords, type OpenString } from "../schema/index.js"
 import { SpeechModel, type SpeechEvent, type SpeechRequest } from "../speech.js"
 import { MediaInput } from "./utils/media-input.js"
@@ -115,7 +115,7 @@ const finish = (state: State, context: MediaProtocol.ResponseContext<Request>) =
         )
       : // Deepgram's default encoding is MP3; WAV is a container around any encoding.
         { mediaType, info: { format: container === "wav" ? "wav" : (format.encoding ?? "mp3") } }),
-    usage: SpeechStream.headerUsage("characters", headers["dg-char-count"]),
+    usage: SpeechStream.headerUsage("inputCharacters", headers["dg-char-count"]),
     providerMetadata:
       requestID === undefined && modelName === undefined
         ? undefined
@@ -136,13 +136,15 @@ export const protocol = MediaProtocol.stream<Request, SpeechEvent, Uint8Array, S
   finish,
 })
 
-export const model = (input: MediaRoute.ModelInput) =>
-  SpeechModel.fromRoute<DeepgramSpeechOptions, Uint8Array, State>(
-    { protocol, baseURL: DEFAULT_BASE_URL, path: PATH },
-    input,
-  )
+/** The API any host of this format binds with its own base URL and auth. */
+export const api = Api.http({
+  name: "deepgram-speech",
+  kind: "speech",
+  protocol,
+  path: PATH,
+})
 
 export const DeepgramSpeech = {
   protocol,
-  model,
+  api,
 } as const

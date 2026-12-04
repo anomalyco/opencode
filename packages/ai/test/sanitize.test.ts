@@ -1,13 +1,19 @@
 import { describe, expect, test } from "bun:test"
 import { Schema } from "effect"
-import { ai, type LLMRequest, Message, ToolCallPart, ToolDefinition } from "../src/effect.js"
-import { OpenAIChat } from "../src/protocols.js"
-import { Auth } from "../src/route.js"
+import { ai, LanguageModel, type LLMRequest, Message, ToolCallPart, ToolDefinition } from "../src/effect.js"
+import * as OpenAIChat from "../src/protocols/openai-chat.js"
+import { Auth } from "../src/route/auth.js"
 import { sanitizeSurrogates } from "../src/utils/sanitize.js"
 
-const model = OpenAIChat.route
-  .with({ endpoint: { baseURL: "https://api.openai.test/v1/" }, auth: Auth.bearer("test") })
-  .model({ id: "gpt-4o-mini" })
+const model = LanguageModel.make({
+  id: "gpt-4o-mini",
+  provider: "openai",
+  api: OpenAIChat.api.with({
+    baseURL: "https://api.openai.test/v1/",
+    auth: Auth.bearer("test"),
+    metadataKey: "openai",
+  }),
+})
 
 const tool = new ToolDefinition({
   name: "lookup",

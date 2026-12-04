@@ -13,16 +13,15 @@ import {
   DEFAULT_NAVIGATION,
   GROUP_BYS,
   ITEM_FORMS,
-  MAX_ROW_ACTIONS,
   NAVIGATION_MODES,
   ROW_ACTIONS,
   ROW_DETAILS,
   ROW_ITEMS,
-  ROWS_PER_GROUP,
   SHOW_COUNTS,
   TAB_POSITIONS,
   type NavigationSettings,
-} from "@/shell/navigation/contract"
+} from "@/shell/navigation/model"
+import { normalizeLayout } from "@/shell/navigation/row-layout"
 
 export type Settings = typeof settingsSchema.Type
 
@@ -206,7 +205,8 @@ const navigationSchema = Persistence.struct({
   seeded: Persistence.optional(Schema.Boolean),
   mode: Persistence.optional(Schema.Literals(NAVIGATION_MODES)),
   tabPosition: Persistence.optional(Schema.Literals(TAB_POSITIONS)),
-  groupBy: Persistence.optional(Schema.Literals(GROUP_BYS)),
+  // "manual" was a Group by choice before groups always showed first; it reads as Don't group.
+  groupBy: Persistence.optional(Schema.Literals([...GROUP_BYS, "manual"])),
   rowDetails: Persistence.optional(Schema.Literals(ROW_DETAILS)),
   rowLayout: Persistence.optional(
     Persistence.struct({
@@ -217,7 +217,6 @@ const navigationSchema = Persistence.struct({
     }),
   ),
   show: Persistence.optional(Schema.Literals(SHOW_COUNTS)),
-  rowsPerGroup: Persistence.optional(Schema.Literals(ROWS_PER_GROUP)),
   rowActions: Persistence.optional(Persistence.array(Schema.Literals(ROW_ACTIONS))),
   subagents: Persistence.optional(Schema.Boolean),
   archived: Persistence.optional(Schema.Boolean),
@@ -405,7 +404,7 @@ export function newNavigationAvailable(channel: ImportMetaEnv["VITE_OPENCODE_CHA
   return channel === "local" || channel === "dev" || dev
 }
 
-/** Stored New navigation settings over their defaults, with at most two row actions in their fixed order. */
+/** Stored New navigation settings over their defaults, with row actions in their fixed order. */
 export function resolveNavigation(stored: Settings["navigation"]): NavigationSettings {
   const rowActions = stored?.rowActions ?? DEFAULT_NAVIGATION.rowActions
 
@@ -414,22 +413,16 @@ export function resolveNavigation(stored: Settings["navigation"]): NavigationSet
     seeded: stored?.seeded ?? DEFAULT_NAVIGATION.seeded,
     mode: stored?.mode ?? DEFAULT_NAVIGATION.mode,
     tabPosition: stored?.tabPosition ?? DEFAULT_NAVIGATION.tabPosition,
-    groupBy: stored?.groupBy ?? DEFAULT_NAVIGATION.groupBy,
+    groupBy: stored?.groupBy === "manual" ? "none" : (stored?.groupBy ?? DEFAULT_NAVIGATION.groupBy),
     rowDetails: stored?.rowDetails ?? DEFAULT_NAVIGATION.rowDetails,
-    rowLayout: stored?.rowLayout,
+    rowLayout: stored?.rowLayout && normalizeLayout(stored.rowLayout),
     show: stored?.show ?? DEFAULT_NAVIGATION.show,
-    rowsPerGroup: stored?.rowsPerGroup ?? DEFAULT_NAVIGATION.rowsPerGroup,
-    rowActions: ROW_ACTIONS.filter((action) => rowActions.includes(action)).slice(0, MAX_ROW_ACTIONS),
+    rowActions: ROW_ACTIONS.filter((action) => rowActions.includes(action)),
     subagents: stored?.subagents ?? DEFAULT_NAVIGATION.subagents,
     archived: stored?.archived ?? DEFAULT_NAVIGATION.archived,
     runningAtBottom: stored?.runningAtBottom ?? DEFAULT_NAVIGATION.runningAtBottom,
     autoArchive: stored?.autoArchive ?? DEFAULT_NAVIGATION.autoArchive,
   }
-}
-
-/** Only local and dev builds offer the question dock that answers from the composer. */
-export function questionComposerAvailable(channel: ImportMetaEnv["VITE_OPENCODE_CHANNEL"]) {
-  return channel === "local" || channel === "dev"
 }
 
 /** Projects moved to Consolidated where this build offers it (local/dev desktop), and to Customize elsewhere. */
@@ -449,8 +442,6 @@ export const { use: useSettings, provider: SettingsProvider } = createSimpleCont
     const [store, setStore, , ready] = persisted({ key: "settings.v3", sync: true }, settingsPersistence, defaultSettings)
 
     const prototypes = recentSessionsAvailable(usePlatform().platform, import.meta.env.VITE_OPENCODE_CHANNEL)
-
-    const questionComposer = questionComposerAvailable(import.meta.env.VITE_OPENCODE_CHANNEL)
 
     // Fixture builds offer it too, so e2e can switch it on. It stays off until switched on.
     const navigationAvailable =
@@ -572,12 +563,7 @@ export const { use: useSettings, provider: SettingsProvider } = createSimpleCont
         setSharedSidePanel(value: boolean) {
           setStore("general", "sharedSidePanel", value)
         },
-        questionComposerAvailable: questionComposer,
-        // Test fixtures keep the classic dock unless a test opts in.
-        questionComposer: withFallback(
-          () => (questionComposer ? store.general?.questionComposer : false),
-          questionComposer && import.meta.env.VITE_OPENCODE_TEST_FIXTURES !== "1",
-        ),
+        questionComposer: withFallback(() => store.general?.questionComposer, true),
         setQuestionComposer(value: boolean) {
           setStore("general", "questionComposer", value)
         },
@@ -657,6 +643,10 @@ export const { use: useSettings, provider: SettingsProvider } = createSimpleCont
         },
         /** The navigation prototype (Experimental → Consolidated): pinned sessions and groups, and Tabs or List. */
         navigationPrototype: createMemo(() => sidebarOrganize() === "consolidated"),
+        /** Search lives on Home and the sidebar has no Search button: the prototype, and New navigation's Sessions. */
+        homeSearch: createMemo(
+          () => sidebarOrganize() === "consolidated" || (newNavigation() && navigation().mode === "sessions"),
+        ),
         navigation: createMemo(() =>
           sidebarOrganize() === "consolidated" && store.appearance?.navigation === "list" ? "list" : "tabs",
         ),

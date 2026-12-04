@@ -5,7 +5,7 @@ import {
   type AssistantMessage,
   type FinishReason,
   type LanguageModel,
-  type LLM,
+  type LLMRequestInput,
   StreamEvent,
   type LLMRequest,
   Media,
@@ -156,8 +156,8 @@ type AssistantStep = {
   readonly system?: string
   readonly maxTokens?: number
   readonly finish?: FinishReason
-  readonly tools?: LLM.LLMRequestInput["tools"]
-  readonly toolChoice?: LLM.LLMRequestInput["toolChoice"]
+  readonly tools?: LLMRequestInput["tools"]
+  readonly toolChoice?: LLMRequestInput["toolChoice"]
   readonly providerOptions?: LLMRequest["providerOptions"]
   readonly assert?: (response: LLMResponse) => void
 }
@@ -258,7 +258,7 @@ const runTextScenario = (context: GoldenScenarioContext) =>
     assistant.expectText(/^Hello!?$/, {
       system: "You are concise.",
       maxTokens: context.maxTokens ?? 40,
-      providerOptions: context.model.route.id === "gemini" ? { thinkingConfig: { thinkingBudget: 0 } } : undefined,
+      providerOptions: context.model.api.name === "generate-content" ? { thinkingConfig: { thinkingBudget: 0 } } : undefined,
     }),
   ])
 

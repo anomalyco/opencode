@@ -6,14 +6,14 @@ import { isFileNotFoundError } from "@opencode/client/promise"
 import { createSimpleContext } from "@opencode/ui/context"
 import { showToast } from "@/shell/notifications/toast"
 import { useParams } from "@solidjs/router"
-import { getDirectory, getFilename } from "@opencode/util/path"
+import { getDirectory, getFilename, isMachinePath } from "@opencode/util/path"
 import { useWorkspaceLocation } from "@/workspaces/location"
 import { useLanguage } from "@/runtime/i18n/language"
 import { usePluginAttachment } from "@/runtime/plugin/host-apis"
 import { createPathHelpers } from "./path"
 import { artifactKind, artifactMime } from "@opencode/util/artifact"
 import { usePlatform } from "@/runtime/platform/platform"
-import { fileStreamUrl } from "@/runtime/server/api"
+import { fileStreamUrl, machineFileStreamUrl } from "@/runtime/server/api"
 import { fileContentFromBytes, headStreamedFile, streamedFileContent, streamedKinds } from "./artifact"
 import { approxBytes, createFileContentCache } from "./content-cache"
 import {
@@ -225,14 +225,21 @@ export const { use: useFile, provider: FileProvider, context: FileContext } = cr
 
     // Media plays from the server's ranged reads, so only a HEAD runs here, for the file's size. A failed HEAD has no
     // body; the full read that follows reports the server's error. The API's request queue bounds the download's wait
-    // for a response, and its body may take as long as it needs.
+    // for a response, and its body may take as long as it needs. A file on a paired machine reads through the server.
     const read = (file: string, request: { path: string; location: { directory: string } }, signal: AbortSignal) => {
-      const download = () =>
-        serverSDK.api.file.read(request, { signal }).then((data) => fileContentFromBytes(file, data))
+      const machine = isMachinePath(file)
 
-      const url = streamedKinds.has(artifactKind(file))
-        ? fileStreamUrl(serverSDK.http, { path: request.path, directory: request.location.directory })
-        : undefined
+      const download = () =>
+        (machine
+          ? serverSDK.api.experimental.machine.file.read({ path: file }, { signal })
+          : serverSDK.api.file.read(request, { signal })
+        ).then((data) => fileContentFromBytes(file, data))
+
+      const url = !streamedKinds.has(artifactKind(file))
+        ? undefined
+        : machine
+          ? machineFileStreamUrl(serverSDK.http, file)
+          : fileStreamUrl(serverSDK.http, { path: request.path, directory: request.location.directory })
 
       if (!url) return download()
 
@@ -292,10 +299,14 @@ export const { use: useFile, provider: FileProvider, context: FileContext } = cr
         return builtinSkill(file, scope()).then(Boolean, () => false)
       }
 
-      const parent = /[\\/]/.test(file) ? getDirectory(file) : undefined
+      const list = isMachinePath(file)
+        ? serverSDK.api.experimental.machine.file.list({ path: getDirectory(file) })
+        : serverSDK.api.file
+            .list({ path: /[\\/]/.test(file) ? getDirectory(file) : undefined, location: { directory: scope() } })
+            .then((x) => x.data)
 
-      return serverSDK.api.file.list({ path: parent, location: { directory: scope() } }).then(
-        (x) => x.data.some((entry) => entry.type === "file" && getFilename(entry.path) === getFilename(file)),
+      return list.then(
+        (entries) => entries.some((entry) => entry.type === "file" && getFilename(entry.path) === getFilename(file)),
         () => false,
       )
     }
