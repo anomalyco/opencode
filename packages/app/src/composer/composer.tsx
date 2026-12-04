@@ -14,6 +14,7 @@ import { formatKeybind, useCommand } from "@/shell/commands/command"
 import { useLanguage } from "@/runtime/i18n/language"
 import { composerSecrets } from "@/secrets/composer-secret-state"
 import { InlineSecretBar } from "@/secrets/inline-secret-bar"
+import { useSettings } from "@/settings/model"
 import { useWorkspaceLocation } from "@/workspaces/location"
 import type { ComposerModel } from "./model"
 import type { ComposerModelLabel } from "./model-label"
@@ -34,6 +35,7 @@ export function Composer(props: {
   const dialog = useDialog()
   const command = useCommand()
   const language = useLanguage()
+  const settings = useSettings()
   const workspace = useWorkspaceLocation()
 
   const modelName = () => {
@@ -75,15 +77,15 @@ export function Composer(props: {
         queueFirstLabel={language.t("session.queue.first")}
         exitShellKeybind={[formatKeybind("esc", language.t)]}
         suggestionBoundary={props.suggestionBoundary}
-        secrets={composerSecrets.attached()}
+        secrets={settings.general.envSecrets() ? composerSecrets.attached() : undefined}
         secretLabel={language.t("settings.secrets.action.add")}
-        onAddSecret={() => composerSecrets.open()}
+        onAddSecret={settings.general.envSecrets() ? () => composerSecrets.open() : undefined}
         onSecretClick={(secret) =>
           composerSecrets.open({ mode: "rotate", name: secret.name, scope: secret.scope })
         }
         onSecretRemove={(name) => composerSecrets.detach(name)}
         secretEditor={
-          <Show when={composerSecrets.draft()} keyed>
+          <Show when={settings.general.envSecrets() ? composerSecrets.draft() : undefined} keyed>
             {(draft) => (
               <InlineSecretBar
                 mode={draft.mode}

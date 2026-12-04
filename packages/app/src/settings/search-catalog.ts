@@ -134,6 +134,13 @@ export const clientSettings: Entry<SettingsRootTab>[] = [
   },
   {
     tab: "experimental",
+    label: "settings.experimental.row.envSecrets.title",
+    target: "settings-env-secrets",
+    description: "settings.experimental.row.envSecrets.description",
+    keywords: "env environment api key secret token",
+  },
+  {
+    tab: "experimental",
     label: "settings.experimental.row.tabGroups.title",
     target: "settings-tab-groups",
     description: "settings.experimental.row.tabGroups.description",

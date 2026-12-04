@@ -15,16 +15,17 @@ const client = (handler: (request: Request) => Promise<Response>) =>
     }),
   })
 
-it.live("creates, rotates, lists write-only metadata, and removes env secrets over HTTP", () =>
+it.live("gates env secrets behind experimental.env_secrets and supports write-only CRUD once enabled", () =>
   Effect.gen(function* () {
     const dir = (yield* tmpdirScoped("opencode-secret-api-")).path
     const global = path.join(dir, "global")
     const projectDir = path.join(dir, "project")
     yield* Effect.promise(() => Promise.all([global, projectDir].map((item) => fs.mkdir(item, { recursive: true }))))
 
+    // Release channel defaults experimental flags off until opted in via experimental.env_secrets.
     const handler = yield* ServerFetch.make({
-      app: { version: "test" },
-      database: { path: path.join(dir, "opencode.db") },
+      app: { version: "1.0.0", channel: "latest" },
+      database: { path: ":memory:" },
       config: { directory: global, project: false, claude: false },
       models: { fetch: false },
       fs: { filewatcher: false },
@@ -39,6 +40,15 @@ it.live("creates, rotates, lists write-only metadata, and removes env secrets ov
     const rotatedValue = "sk_project_rotated_9999"
 
     yield* Effect.promise(async () => {
+      // Disabled by default on release channel.
+      await expect(api.experimental.secret.list({ projectID })).rejects.toMatchObject({ _tag: "ForbiddenError" })
+      await expect(
+        api.experimental.secret.set({ name: "ELEVENLABS_API_KEY", value: globalValue, scope: "global" }),
+      ).rejects.toMatchObject({ _tag: "ForbiddenError" })
+
+      // Opt in via Settings > Experimental (PATCH /api/experimental/config).
+      await api.experimental.config.update({ experimental: { env_secrets: true } })
+
       const createdGlobal = await api.experimental.secret.set({
         name: "ELEVENLABS_API_KEY",
         value: globalValue,
@@ -90,6 +100,10 @@ it.live("creates, rotates, lists write-only metadata, and removes env secrets ov
           scope: "project",
         }),
       ).rejects.toMatchObject({ _tag: "InvalidRequestError" })
+
+      // Turning the experiment back off immediately re-locks the endpoints.
+      await api.experimental.config.update({ experimental: { env_secrets: false } })
+      await expect(api.experimental.secret.list({ projectID })).rejects.toMatchObject({ _tag: "ForbiddenError" })
     })
   }),
 )

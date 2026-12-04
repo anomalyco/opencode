@@ -2,7 +2,7 @@ import { EnvSecret } from "@opencode/schema/env-secret"
 import { ProjectID } from "@opencode/schema/project-id"
 import { Schema } from "effect"
 import { HttpApiEndpoint, HttpApiSchema, OpenApi } from "effect/http-api"
-import { InvalidRequestError } from "../errors.js"
+import { ForbiddenError, InvalidRequestError } from "../errors.js"
 
 const EXPERIMENTAL = "Experimental: may change without compatibility guarantees."
 
@@ -36,6 +36,7 @@ export const EnvSecretEndpoints = [
   HttpApiEndpoint.get("secret.list", "/api/experimental/secret", {
     query: ListQuery,
     success: Schema.Struct({ data: Schema.Array(EnvSecret.Summary) }),
+    error: [ForbiddenError],
   }).annotateMerge(
     annotations(
       "list",
@@ -46,7 +47,7 @@ export const EnvSecretEndpoints = [
   HttpApiEndpoint.put("secret.set", "/api/experimental/secret", {
     payload: EnvSecret.SetInput,
     success: Schema.Struct({ data: EnvSecret.Summary }),
-    error: [InvalidRequestError],
+    error: [ForbiddenError, InvalidRequestError],
   }).annotateMerge(
     annotations(
       "set",
@@ -57,7 +58,7 @@ export const EnvSecretEndpoints = [
   HttpApiEndpoint.delete("secret.remove", "/api/experimental/secret", {
     query: RemoveQuery,
     success: HttpApiSchema.NoContent,
-    error: [InvalidRequestError],
+    error: [ForbiddenError, InvalidRequestError],
   }).annotateMerge(
     annotations("remove", "Remove environment secret", "Delete a stored environment secret by name and scope."),
   ),

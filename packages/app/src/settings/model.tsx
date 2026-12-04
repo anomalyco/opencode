@@ -135,6 +135,8 @@ const generalSchema = Persistence.struct({
   newQuestionUI: Schema.Boolean,
   // The redesigned session timeline, off until it ships.
   newTimeline: Persistence.optional(Schema.Boolean),
+  // Write-only environment secrets injected into shell commands, off until it ships.
+  envSecrets: Persistence.optional(Schema.Boolean),
   // Browser-style session tab grouping across vertical and horizontal tabs.
   tabGroups: Persistence.optional(Schema.Boolean),
   sidebarOrganize: Schema.Literals(["projects", "list", "customize", "recent"]),
@@ -438,6 +440,10 @@ export const { use: useSettings, provider: SettingsProvider } = createSimpleCont
         newTimeline: withFallback(() => store.general?.newTimeline, false),
         setNewTimeline(value: boolean) {
           setStore("general", "newTimeline", value)
+        },
+        envSecrets: withFallback(() => store.general?.envSecrets, false),
+        setEnvSecrets(value: boolean) {
+          setStore("general", "envSecrets", value)
         },
         tabGroups: withFallback(
           () => store.general?.tabGroups,

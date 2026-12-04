@@ -31,6 +31,7 @@ import { SettingsServerDataScope } from "./server-scope"
 import { SettingsNavigation, type SettingsNavGroup } from "./navigation"
 import { SettingsProjectGeneral } from "./workspaces/project"
 import { ProjectSettingsExtensions } from "./workspaces/project-extensions"
+import { useSettings } from "./model"
 import { useSettingsSurface } from "./surface"
 import { settingsViewRedirect } from "./route"
 import { pageIcons, pageLabels } from "./pages"
@@ -170,6 +171,7 @@ export function SettingsScreen() {
 function RootSettings() {
   const language = useLanguage()
   const dialog = useDialog()
+  const settings = useSettings()
   const surface = useSettingsSurface()
   const inventory = useSettingsServers()
 
@@ -195,6 +197,8 @@ function RootSettings() {
     if (view.type !== "root") return
 
     if (view.tab === "experimental" && !experimentalSettingsAvailable) surface.open("general")
+
+    if (view.tab === "secrets" && !settings.general.envSecrets()) surface.open("general")
   })
 
   const selectServer = (server: ServerConnection.Any) => surface.selectServer(ServerConnection.key(server))
@@ -212,11 +216,17 @@ function RootSettings() {
       { items: rootClientTabs.map((item) => ({ ...item, label: language.t(item.label) })) },
       {
         items: [
-          ...serverTabs.map((item) => ({
-            ...item,
-            label: language.t(item.label),
-            onPrefetch: item.value === "workspaces" ? prefetchWorkspaces : undefined,
-          })),
+          ...serverTabs.flatMap((item) =>
+            item.value === "secrets" && !settings.general.envSecrets()
+              ? []
+              : [
+                  {
+                    ...item,
+                    label: language.t(item.label),
+                    onPrefetch: item.value === "workspaces" ? prefetchWorkspaces : undefined,
+                  },
+                ],
+          ),
           {
             value: "servers",
             icon: pageIcons.servers,

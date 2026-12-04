@@ -474,13 +474,20 @@ export const layer = (options?: Options) =>
             (yield* Effect.filter(candidates, fs.isFile)).at(-1) ?? path.join(directory, "opencode.jsonc")
           const text = (yield* fs.readFileStringSafe(filepath)) ?? "{}\n"
           const updated = yield* Effect.try({
-            try: () =>
-              applyEdits(
-                text,
-                modify(text, ["shell"], patch.shell ?? undefined, {
-                  formattingOptions: { tabSize: 2, insertSpaces: true },
+            try: () => {
+              const formattingOptions = { tabSize: 2, insertSpaces: true }
+              const withShell =
+                patch.shell === undefined
+                  ? text
+                  : applyEdits(text, modify(text, ["shell"], patch.shell ?? undefined, { formattingOptions }))
+              if (patch.experimental?.env_secrets === undefined) return withShell
+              return applyEdits(
+                withShell,
+                modify(withShell, ["experimental", "env_secrets"], patch.experimental.env_secrets ?? undefined, {
+                  formattingOptions,
                 }),
-              ),
+              )
+            },
             catch: (cause) => new FSUtil.FileSystemError({ method: "config.update", cause }),
           })
           yield* fs.writeWithDirs(filepath, updated.endsWith("\n") ? updated : `${updated}\n`)

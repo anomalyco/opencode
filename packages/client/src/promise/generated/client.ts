@@ -1751,7 +1751,7 @@ export function make(options: ClientOptions) {
               path: `/api/experimental/secret`,
               query: { projectID: input?.["projectID"], scope: input?.["scope"] },
               successStatus: 200,
-              declaredStatuses: [400, 401],
+              declaredStatuses: [400, 401, 403],
               empty: false,
             },
             requestOptions,
@@ -1768,7 +1768,7 @@ export function make(options: ClientOptions) {
                 projectID: input["projectID"],
               },
               successStatus: 200,
-              declaredStatuses: [400, 401],
+              declaredStatuses: [400, 401, 403],
               empty: false,
             },
             requestOptions,
@@ -1780,7 +1780,7 @@ export function make(options: ClientOptions) {
               path: `/api/experimental/secret`,
               query: { name: input["name"], scope: input["scope"], projectID: input["projectID"] },
               successStatus: 204,
-              declaredStatuses: [400, 401],
+              declaredStatuses: [400, 401, 403],
               empty: true,
             },
             requestOptions,
@@ -1835,12 +1835,12 @@ export function make(options: ClientOptions) {
           ),
       },
       config: {
-        update: (input: ExperimentalConfigUpdateInput, requestOptions?: RequestOptions) =>
+        update: (input?: ExperimentalConfigUpdateInput, requestOptions?: RequestOptions) =>
           request<ExperimentalConfigUpdateOutput>(
             {
               method: "PATCH",
               path: `/api/experimental/config`,
-              body: { shell: input["shell"] },
+              body: { shell: input?.["shell"], experimental: input?.["experimental"] },
               successStatus: 204,
               declaredStatuses: [400, 401, 404],
               empty: true,

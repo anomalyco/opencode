@@ -12,6 +12,7 @@ import { showToast } from "@/shell/notifications/toast"
 import { toaster } from "@opencode/ui/toast"
 import { createConfigReloadState, transitionConfigReload, type ConfigReloadEvent } from "@/composer/reload-machine"
 import { composerSecrets } from "@/secrets/composer-secret-state"
+import { useSettings } from "@/settings/model"
 import { parseSecretCommandName } from "@/secrets/name"
 
 const withCategory = (category: string) => {
@@ -30,6 +31,7 @@ export const useComposerCommands = (input: { model?: ModelSelection } = {}) => {
   const { params } = useSessionLayout()
   const data = useData()
   const sdk = useServerSDK()
+  const settings = useSettings()
   const model = input.model ?? local.model
   const modelCommand = withCategory(language.t("command.category.model"))
   const agentCommand = withCategory(language.t("command.category.agent"))
@@ -148,6 +150,8 @@ export const useComposerCommands = (input: { model?: ModelSelection } = {}) => {
       description: language.t("command.secret.set.description"),
       slash: "secret",
       slashArguments: true,
+      disabled: !settings.general.envSecrets(),
+      hidden: !settings.general.envSecrets(),
       onSelect: (source, input) => openSecretBar(source, input),
     }),
     serverCommand({

@@ -2,9 +2,11 @@ import { Component } from "solid-js"
 import { Switch } from "@opencode/ui/switch"
 import { Select } from "@opencode/ui/select"
 import { useLanguage } from "@/runtime/i18n/language"
+import { useGlobal } from "@/runtime/server/runtime"
 import { SettingsList } from "@/settings/list"
 import { useSettings } from "@/settings/model"
 import { SettingsRow } from "@/settings/row"
+import { useSettingsServers } from "@/settings/servers/inventory"
 import "@/settings/settings.css"
 
 export const experimentalSettingsAvailable = true
@@ -12,6 +14,19 @@ export const experimentalSettingsAvailable = true
 export const SettingsExperimental: Component = () => {
   const language = useLanguage()
   const settings = useSettings()
+  const global = useGlobal()
+  const servers = useSettingsServers()
+
+  const toggleEnvSecrets = (checked: boolean) => {
+    settings.general.setEnvSecrets(checked)
+
+    for (const entry of servers()) {
+      const ctx = global.serverCtx(entry.key)
+
+      if (!ctx) continue
+      void ctx.sdk.api.experimental.config.update({ experimental: { env_secrets: checked } }).catch(() => undefined)
+    }
+  }
 
   return (
     <>
@@ -82,6 +97,20 @@ export const SettingsExperimental: Component = () => {
                   hideLabel
                 >
                   {language.t("settings.experimental.row.newQuestionUI.title")}
+                </Switch>
+              </div>
+            </SettingsRow>
+            <SettingsRow
+              title={language.t("settings.experimental.row.envSecrets.title")}
+              description={language.t("settings.experimental.row.envSecrets.description")}
+            >
+              <div data-action="settings-env-secrets">
+                <Switch
+                  checked={settings.general.envSecrets()}
+                  onChange={toggleEnvSecrets}
+                  hideLabel
+                >
+                  {language.t("settings.experimental.row.envSecrets.title")}
                 </Switch>
               </div>
             </SettingsRow>

@@ -1495,6 +1495,9 @@ export const dict = {
   "usage.retry": "Try again",
   "command.secret.set": "Set environment secret",
   "command.secret.set.description": "Store a masked API key or secret for shell commands without entering chat history",
+  "settings.experimental.row.envSecrets.title": "Environment secrets",
+  "settings.experimental.row.envSecrets.description":
+    "Store write-only API keys injected into shell commands and scrubbed from tool output.",
   "settings.tab.secrets": "Secrets",
   "settings.secrets.title": "Secrets",
   "settings.secrets.description": "Write-only environment variables injected into shell commands and scrubbed from model output.",
