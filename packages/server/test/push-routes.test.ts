@@ -71,7 +71,7 @@ it.live("registers, lists and removes a phone", () =>
 
     const badURL = yield* request(`/api/experimental/push/device/${id}`, {
       method: "PUT",
-      body: register(phoneKey(), "https://relay.example.com/v2/notify/sealed"),
+      body: register(phoneKey(), "http://relay.example.com/v2/notify/sealed"),
     })
     expect(badURL.status).toBe(400)
     const badID = yield* request("/api/experimental/push/device/NOT-A-UUID", {
