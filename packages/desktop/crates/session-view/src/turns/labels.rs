@@ -29,6 +29,10 @@ use crate::style::UI;
 
 const CAR_FEATHER: f32 = 14.0;
 const TAIL_FEATHER: f32 = 16.0;
+/// Trailing linear fade when an activity summary exceeds the trigger width (1.5 em at 13 pt `UI`,
+/// matching `El::truncate_fade` and official's single-line truncation in
+/// `packages/session-ui/src/timeline-next/timeline-next.css:31-37`).
+const OVERFLOW_FADE: f32 = 19.5;
 
 thread_local! {
     /// Group keys already painted once, so initial mount lands at rest while subsequent train cars
@@ -148,21 +152,44 @@ pub(super) fn activity_words<S: TimelineHost>(s: &S, p: &Pal, key: &str, a: &act
         !set.insert(key.to_owned())
     });
 
-    let mut r = row()
-        .key("words")
+    let mut track = row()
+        .key("track")
         .gap(0.0)
         .center_y()
-        .shrink()
-        .min_w(0.0)
         .animate_layout()
         .animated_changes()
         .motion(SLIDE);
 
     let len = a.cars.len();
     for (idx, car) in a.cars.iter().enumerate() {
-        r = r.child(render_car(s, p, key, car, idx + 1 < len, seen_before));
+        track = track.child(render_car(s, p, key, car, idx + 1 < len, seen_before));
     }
-    r
+
+    // Keep the single-line train-car strip bounded inside the trigger before the disclosure
+    // chevron (`packages/session-ui/src/timeline-next/timeline-next.css:31-37`, `opencode#66821`).
+    // Only apply the trailing fade when the cars overflow the available width so fitting labels
+    // stay crisp to their final glyph.
+    let clip_w = rune::memo::layout_size_in(key, "words").map(|[w, _]| w);
+    let track_w = rune::memo::layout_size_in(key, "track").map(|[w, _]| w);
+    let fits = matches!((clip_w, track_w), (Some(c), Some(t)) if t <= c + 0.5);
+    let overflows = matches!((clip_w, track_w), (Some(c), Some(t)) if t > c + 0.5);
+
+    let words = row()
+        .key("words")
+        .h_full()
+        .center_y()
+        .shrink()
+        .min_w(0.0)
+        .animate_layout()
+        .animated_changes()
+        .motion(SLIDE)
+        .child(track);
+
+    if fits {
+        words
+    } else {
+        words.clip_fade_linear(0.0, 0.0, if overflows { OVERFLOW_FADE } else { 0.0 }, 0.0)
+    }
 }
 
 /// "Used 2 Thoughts" or "Updates" (`UsedTitle`).

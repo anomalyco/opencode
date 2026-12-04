@@ -43,6 +43,15 @@ const BAR: TextStyle = TextStyle::new(12.0, 440.0).lh(16.0).tracking(-0.04).feat
 const BACK: TextStyle = TextStyle::new(13.0, 530.0).lh(20.0).tracking(-0.04);
 /// A keycap's label (`keybind-v2`): 11 at 530, upper case.
 const KEY: TextStyle = TextStyle::new(11.0, 530.0).lh(11.0).tracking(0.05);
+/// Trailing linear fade when left metadata overflows a narrow bar (1.5 em at 12 pt `BAR`).
+const SUMMARY_FADE: f32 = 18.0;
+/// Minimum width the model name keeps while truncating so it never collapses to 0 pt and leaves
+/// an orphaned variant label beside `·`.
+const MODEL_MIN_W: f32 = 40.0;
+
+fn bar_w(s: &str) -> f32 {
+    if s.is_empty() { 0.0 } else { rune::text::measure(s, &[], BAR, None).0 }
+}
 
 /// Subagent status bar in the composer dock slot (`packages/app/src/session/composer/subagent-bar.tsx`):
 /// status icon, status & duration, agent, provider / model & variant, and `Main session` (`Esc`).
@@ -79,20 +88,26 @@ fn build_back_shell(p: &Pal, show_esc: bool) -> El {
         .children(show_esc.then(|| row().key("esc").h(14.0).min_w(14.0).px(4.0).center().radius(2.0).fill(p.layer3).child(text("ESC").font(KEY).color(p.muted))))
 }
 
-fn model_view(p: &Pal, m: SubagentModel) -> El {
+fn model_view(p: &Pal, m: SubagentModel) -> (El, f32) {
     let mut span = row().key("subagent-model").shrink().min_w(0.0).center_y();
+    let mut min_w = 0.0f32;
     if let Some(prov) = m.provider.filter(|s| !s.trim().is_empty()) {
+        min_w += bar_w(&prov) + 3.25 + bar_w("/") + 3.16;
         span = span
             .child(text(prov).key("provider").font(BAR).color(p.faint).single_line())
             // `Slash gap={4}` (`subagent-bar.tsx:89`): 4 px each side less glyph side bearings.
             .child(text("/").key("slash").font(BAR).color(p.icon_faint).ml(3.25).mr(3.16));
     }
-    span = span.child(text(m.name).key("model").font(BAR).color(p.faint).truncate().shrink().min_w(0.0));
+    let model_min = bar_w(&m.name).min(MODEL_MIN_W);
+    min_w += model_min;
+    span = span.child(text(m.name).key("model").font(BAR).color(p.faint).truncate().shrink().min_w(model_min));
     // Like message metadata: variant follows the name, dimmer, with no separator (`subagent-bar.tsx:96-101`).
     if let Some(var) = m.variant.filter(|v| !v.trim().is_empty() && v != "default") {
-        span = span.child(text(model::capitalize(&var)).key("variant").font(BAR).color(p.faint).opacity(0.66).ml(4.0).single_line());
+        let label = model::capitalize(&var);
+        min_w += 4.0 + bar_w(&label);
+        span = span.child(text(label).key("variant").font(BAR).color(p.faint).opacity(0.66).ml(4.0).single_line());
     }
-    span
+    (span, min_w)
 }
 
 fn build_status_line(host: &dyn SubagentsHost, p: &Pal, id: &str, back: El) -> Option<El> {
@@ -110,27 +125,54 @@ fn build_status_line(host: &dyn SubagentsHost, p: &Pal, id: &str, back: El) -> O
         }
     };
     let words = |t: String| text(t).font(BAR).color(p.faint).single_line();
-    let mut summary = row().key("summary").grow(1.0).shrink().min_w(0.0).gap(6.0).center_y();
+    let mut summary = row().key("summary").grow(1.0).shrink().min_w(0.0).h_full().gap(6.0).center_y();
+    let dot_w = bar_w("\u{b7}");
+    let mut min_w = 0.0f32;
     let mut count = 0usize;
-    let mut sep = |s: El, n: &mut usize| -> El {
-        let out = if *n > 0 { s.child(words("\u{b7}".into()).key(format!("dot-{n}"))) } else { s };
+    let sep = |s: El, n: &mut usize, min_w: &mut f32| -> El {
+        let out = if *n > 0 {
+            *min_w += 6.0 + dot_w + 6.0;
+            s.child(words("\u{b7}".into()).key(format!("dot-{n}")))
+        } else {
+            s
+        };
         *n += 1;
         out
     };
     if let Some(st) = status {
         let end = if running { run_clock(host) } else { info.idle.unwrap_or(info.updated) };
-        summary = sep(summary, &mut count).child(words(st.to_owned()).key("status"));
-        summary = sep(summary, &mut count).child(run_time(format!("bar-time-{id}"), end - info.created.min(end), BAR, p.faint));
+        let ms = end - info.created.min(end);
+        summary = sep(summary, &mut count, &mut min_w).child(words(st.to_owned()).key("status"));
+        min_w += bar_w(st);
+        summary = sep(summary, &mut count, &mut min_w).child(run_time(format!("bar-time-{id}"), ms, BAR, p.faint));
+        min_w += bar_w(&crate::elapsed(ms));
     }
     if !info.agent.trim().is_empty() {
-        summary = sep(summary, &mut count).child(words(model::capitalize(info.agent.trim())).key("agent"));
+        let agent = model::capitalize(info.agent.trim());
+        min_w += bar_w(&agent);
+        summary = sep(summary, &mut count, &mut min_w).child(words(agent).key("agent"));
     }
     if let Some(m) = host.subagent_model(id) {
-        summary = sep(summary, &mut count).child(model_view(p, m));
+        let (model_el, model_min) = model_view(p, m);
+        min_w += model_min;
+        summary = sep(summary, &mut count, &mut min_w).child(model_el);
     }
+    // Official `packages/app/src/session/composer/subagent-bar.tsx:61` uses `flex min-w-0 flex-1`
+    // without `overflow-hidden`, which lets non-shrinking metadata collide with `Main session`
+    // in narrow panes. Clip `summary` to its flex box (with a trailing fade only on overflow) so
+    // the left metadata never touches the 8 pt gap or the back button.
+    let summary_w = rune::memo::layout_size_in("subagent-bar", "summary").map(|[w, _]| w);
+    let fits = summary_w.is_some_and(|w| min_w <= w + 0.5);
+    let overflows = summary_w.is_some_and(|w| min_w > w + 0.5);
+    let summary = if fits {
+        summary
+    } else {
+        summary.clip_fade_linear(0.0, 0.0, if overflows { SUMMARY_FADE } else { 0.0 }, 0.0)
+    };
     let mut line = row()
         .key("subagent-bar")
         .w_full()
+        .min_w(0.0)
         .max_w(session_view::style::dock_w())
         .h(32.0)
         .pl(12.0)
@@ -145,5 +187,5 @@ fn build_status_line(host: &dyn SubagentsHost, p: &Pal, id: &str, back: El) -> O
             None => mark.child(activity_ring_sized(p, 16.0)),
         });
     }
-    Some(col().key("subagent-status").w_full().center().child(line.child(summary).child(back)))
+    Some(col().key("subagent-status").w_full().min_w(0.0).center().child(line.child(summary).child(back)))
 }

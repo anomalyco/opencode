@@ -140,7 +140,7 @@ pub fn group<S: TimelineHost>(
     // The arrow shows while the pointer is over the label, and always while open.
     let a = el().key("arrow").w(16.0).h(24.0).ml(2.0).center().child(arrow(p, open));
     trigger = trigger.child(if open || crate::style::hover_none() { a } else { a.group_opacity(0.0, 1.0) });
-    let mut c = col().w_full().child(trigger);
+    let mut c = col().w_full().min_w(0.0).child(trigger);
     if open || shutting {
         // A file header in the steps sticks under the label and the gap under it.
         let top = crate::style::sticky_top();
