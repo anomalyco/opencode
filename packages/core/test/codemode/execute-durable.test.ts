@@ -617,7 +617,7 @@ describe("execute as a durable tool", () => {
     expect(settled.output.files).toEqual([expect.objectContaining({ name: "a" })])
   })
 
-  test("a GET in flight is aborted and sent again when the run resumes", async () => {
+  test("a GET in flight is aborted and the body comes from the request sent again on resume", async () => {
     const store = CodeModeSnapshots.memory()
     const requests: Array<string> = []
     const arrived = Promise.withResolvers<void>()
@@ -637,29 +637,75 @@ describe("execute as a durable tool", () => {
       const url = `http://127.0.0.1:${server.port}/`
       const phases = fetchPhases()
       const data = startData(
-        await run(phases.start({ code: `return (await fetch(${JSON.stringify(url)})).status` }, context), store),
+        await run(
+          phases.start(
+            { code: `const response = await fetch(${JSON.stringify(url)}); return await response.text()` },
+            context,
+          ),
+          store,
+        ),
       )
       await arrived.promise
       expect(await run(CodeModeTool.suspend(data.runID), store)).toBe(true)
       expect(Option.isSome(await run(store.read(data.runID), store))).toBe(true)
 
       const resumed = await run(fetchPhases().wait(data, context), store)
-      expect(resumed.output).toMatchObject({ output: "200" })
+      expect(resumed.output).toMatchObject({ output: "again" })
       expect(requests).toEqual(["GET", "GET"])
     } finally {
       server.stop(true)
     }
   })
 
-  test("a POST in flight blocks the suspend and runs on without a resume", async () => {
+  test("a HEAD in flight is aborted and sent again when the run resumes", async () => {
     const store = CodeModeSnapshots.memory()
     const requests: Array<string> = []
+    const arrived = Promise.withResolvers<void>()
+    const server = Bun.serve({
+      port: 0,
+      fetch: (request) => {
+        requests.push(request.method)
+        if (requests.length > 1) return new Response(null, { status: 204 })
+        arrived.resolve()
+        return new Promise((resolve) =>
+          request.signal.addEventListener("abort", () => resolve(new Response(null, { status: 204 })), {
+            once: true,
+          }),
+        )
+      },
+    })
+    try {
+      const url = `http://127.0.0.1:${server.port}/`
+      const phases = fetchPhases()
+      const data = startData(
+        await run(
+          phases.start({ code: `return (await fetch(${JSON.stringify(url)}, { method: "HEAD" })).status` }, context),
+          store,
+        ),
+      )
+      await arrived.promise
+      expect(await run(CodeModeTool.suspend(data.runID), store)).toBe(true)
+      expect(Option.isSome(await run(store.read(data.runID), store))).toBe(true)
+
+      const resumed = await run(fetchPhases().wait(data, context), store)
+      expect(resumed.output).toMatchObject({ output: "204" })
+      expect(requests).toEqual(["HEAD", "HEAD"])
+    } finally {
+      server.stop(true)
+    }
+  })
+
+  test("a lowercase post in flight blocks the suspend and runs on without a resume", async () => {
+    const store = CodeModeSnapshots.memory()
+    const requests: Array<string> = []
+    const signals: Array<AbortSignal> = []
     const arrived = Promise.withResolvers<void>()
     const release = Promise.withResolvers<void>()
     const server = Bun.serve({
       port: 0,
       fetch: async (request) => {
         requests.push(request.method)
+        signals.push(request.signal)
         arrived.resolve()
         await release.promise
         return new Response("posted")
@@ -671,7 +717,7 @@ describe("execute as a durable tool", () => {
       const data = startData(
         await run(
           phases.start(
-            { code: `return (await fetch(${JSON.stringify(url)}, { method: "POST", body: "hi" })).status` },
+            { code: `return (await fetch(${JSON.stringify(url)}, { method: "post", body: "hi" })).status` },
             context,
           ),
           store,
@@ -683,6 +729,8 @@ describe("execute as a durable tool", () => {
         "can't be suspended while fetch is running",
       )
       expect(Option.isNone(await run(store.read(data.runID), store))).toBe(true)
+      // A failed suspend must not abort the request it could not save, so the run can carry on unchanged.
+      expect(signals.map((signal) => signal.aborted)).toEqual([false])
 
       release.resolve()
       const result = await run(phases.wait(data, context), store)

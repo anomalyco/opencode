@@ -170,6 +170,10 @@ export const extension = Extension.make({
       // Only a GET or HEAD in flight is aborted and sent again when the run resumes; anything else is not retried,
       // so a run with one in flight cannot be suspended.
       idempotent: (args) => {
+        const init = args[1]
+        // fetch only accepts a string method, and a request with anything else may be a write it would reject. Never
+        // treat one as a read: the suspend would abort it and a resume would send it again.
+        if (isRecord(init) && init.method !== undefined && typeof init.method !== "string") return false
         const { method } = display(args)
         return method === "GET" || method === "HEAD"
       },
