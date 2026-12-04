@@ -1405,8 +1405,13 @@ describe("Automation", () => {
       yield* Effect.repeat(Effect.yieldNow, { times: 5 })
       expect(runner.pollUnsafe()).toBeUndefined()
 
+      // The database recovers, but the loop waits out its MAX_SLEEP backoff instead of retrying at once.
       yield* db.run("DROP TRIGGER fail_lease").pipe(Effect.orDie)
-      yield* TestClock.adjust("30 seconds")
+      yield* TestClock.adjust("10 seconds")
+      yield* Effect.repeat(Effect.yieldNow, { times: 5 })
+      expect(yield* automations.get(automation.id)).toMatchObject({ status: "active", runCount: 0 })
+
+      yield* TestClock.adjust("20 seconds")
       yield* Effect.repeat(Effect.yieldNow, { times: 5 })
       yield* Fiber.interrupt(runner)
       expect(yield* automations.get(automation.id)).toMatchObject({ status: "done", runCount: 1 })

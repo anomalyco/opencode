@@ -1033,13 +1033,14 @@ const layer = Layer.effect(
     })
 
     // A storage failure (a full disk, a lock held past busy_timeout) dies inside the loop's own queries. Log it and try
-    // again after MAX_SLEEP instead of ending the scheduler for the life of the process.
+    // again after MAX_SLEEP instead of ending the scheduler for the life of the process. A failure that races shutdown
+    // carries an interrupt too, and still stops the loop.
     const run = Effect.forever(
       loop.pipe(
-        Effect.catchCause((cause) =>
-          Cause.hasInterruptsOnly(cause)
-            ? Effect.failCause(cause)
-            : Effect.logError("automation scheduler failed", { cause }).pipe(Effect.andThen(Effect.sleep(MAX_SLEEP))),
+        Effect.catchCauseIf(
+          (cause) => !Cause.hasInterrupts(cause),
+          (cause) =>
+            Effect.logError("automation scheduler failed", { cause }).pipe(Effect.andThen(Effect.sleep(MAX_SLEEP))),
         ),
       ),
     ).pipe(Effect.ensuring(releaseLeader))
