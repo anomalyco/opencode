@@ -19,8 +19,8 @@ mod labels;
 pub mod codemode;
 mod view;
 
-pub use codemode::{script_output_for_blocks, script_output_for_steps};
-pub use view::{block_row, calls, events as events_row, file_run_head_is_card, group, group_disclosure_key, subagent as subagent_row, thoughts};
+pub use codemode::{output_after_from_script, script_output_for_blocks, script_output_for_steps, script_placement_locs};
+pub use view::{block_row, calls, calls_row, events as events_row, file_run_head_is_card, group, group_disclosure_key, subagent as subagent_row, thought_row, thoughts};
 
 use opencode_kit::model::{Assistant, Attachment, Notice, Part, ToolStatus};
 
@@ -81,7 +81,7 @@ impl<'a> Step<'a> {
 }
 
 /// How calls on their own row draw.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Calls {
     /// One call as itself.
     One,
@@ -151,20 +151,20 @@ pub enum Block<'a> {
     Text { key: String, body: &'a str, msg: usize, part: usize, live: bool },
     /// Background shells started together, or reporting back one after another, as one events
     /// row (`groupContent`'s `events`, `groupNotices`): "Started 2 shells".
-    Events { key: String, steps: Vec<Step<'a>> },
+    Events { key: String, steps: Vec<Step<'a>>, at: Vec<Loc> },
     /// One subagent event, a call or a report, on a row of its own (`groupContent`'s
     /// `subagent`, anomalyco/opencode#64017); `at` locates its step directly inside the turn.
     Subagent { key: String, step: Step<'a>, at: Loc },
     /// A question call, once answered, dismissed or failed (`question_row`).
-    Question { id: &'a str, status: &'a ToolStatus, input: &'a serde_json::Value, metadata: &'a serde_json::Value },
+    Question { id: &'a str, status: &'a ToolStatus, input: &'a serde_json::Value, metadata: &'a serde_json::Value, at: Loc },
     /// Thoughts on a row of their own, one after another with nothing between (`groupContent`'s
     /// `thought`): Thinking separately, or (`live`) the row that stands at the end of a running
     /// turn in place of the status line (`TimelineRow.Thinking`): the thought the model is
     /// writing after the finished ones it follows (`before`), or the finished thoughts the turn
     /// ends on. Its key is its first thought's, so a thought joining it keeps the row.
-    Thought { key: String, steps: Vec<Step<'a>>, live: bool },
+    Thought { key: String, steps: Vec<Step<'a>>, at: Vec<Loc>, live: bool },
     /// Calls on their own row (their kind shows separately).
-    Calls { key: String, kind: Calls, steps: Vec<Step<'a>> },
+    Calls { key: String, kind: Calls, steps: Vec<Step<'a>>, at: Vec<Loc> },
 }
 
 /// Whether every step is a thought, or every step a notice: notices never join a run of
@@ -194,22 +194,22 @@ pub fn notice_row_key(n: &Notice, detail: &Detail) -> String {
 /// group's last steps, or the row of thoughts last pushed (`trailingThoughts`,
 /// `projection.ts:632-637`), and the key they stood under. A live thought row keeps the
 /// activity group's key (`c-`) it becomes when a call follows, and the group keeps it after.
-fn take_tail<'a>(out: &mut Vec<Block<'a>>, group: &mut Vec<Step<'a>>, at: &mut Vec<Loc>, key: &mut Option<String>) -> (Vec<Step<'a>>, Option<String>) {
+fn take_tail<'a>(out: &mut Vec<Block<'a>>, group: &mut Vec<Step<'a>>, at: &mut Vec<Loc>, key: &mut Option<String>) -> (Vec<Step<'a>>, Vec<Loc>, Option<String>) {
     if group.is_empty() {
         if !matches!(out.last(), Some(Block::Thought { live: false, .. })) {
-            return (Vec::new(), key.take());
+            return (Vec::new(), Vec::new(), key.take());
         }
         return match out.pop() {
-            Some(Block::Thought { key: k, steps, .. }) => (steps, Some(k)),
-            _ => (Vec::new(), key.take()),
+            Some(Block::Thought { key: k, steps, at: locs, .. }) => (steps, locs, Some(k)),
+            _ => (Vec::new(), Vec::new(), key.take()),
         };
     }
     let from = group.iter().rposition(|s| !matches!(s, Step::Thought { .. })).map_or(0, |i| i + 1);
-    at.truncate(from);
+    let tail_at = at.split_off(from);
     let tail = group.split_off(from);
     // Only a group of thoughts alone hands its key on; one a call remains in keeps it.
     let kept = if from == 0 { key.take() } else { None };
-    (tail, kept)
+    (tail, tail_at, kept)
 }
 
 /// Whether a live thought row stands at the end of a running turn in place of the status line
@@ -301,11 +301,11 @@ pub fn fold_with_flags<'a>(
         }
     };
     // An events block joins the one before it only while nothing came between.
-    let push_event = |out: &mut Vec<Block<'a>>, key: String, step: Step<'a>| {
+    let push_event = |out: &mut Vec<Block<'a>>, key: String, step: Step<'a>, loc: Loc| {
         let notice = matches!(step, Step::Notice(_));
         match out.last_mut() {
-            Some(Block::Events { steps, .. }) if events_of_notices(steps) == notice => steps.push(step),
-            _ => out.push(Block::Events { key, steps: vec![step] }),
+            Some(Block::Events { steps, at: locs, .. }) if events_of_notices(steps) == notice => { steps.push(step); locs.push(loc); }
+            _ => out.push(Block::Events { key, steps: vec![step], at: vec![loc] }),
         }
     };
     let last = entries.iter().rposition(|e| matches!(e, Entry::Step(_)));
@@ -324,7 +324,7 @@ pub fn fold_with_flags<'a>(
                         at.push(Loc { entry: mi as u32, part: 0, kind: LocKind::Notice });
                     } else {
                         flush(&mut out, &mut group, &mut at, &mut key);
-                        push_event(&mut out, notice_row_key(n, detail), Step::Notice(n));
+                        push_event(&mut out, notice_row_key(n, detail), Step::Notice(n), Loc { entry: mi as u32, part: 0, kind: LocKind::Notice });
                     }
                     continue;
                 }
@@ -404,11 +404,12 @@ pub fn fold_with_flags<'a>(
                             }
                             continue;
                         }
-                        let (mut steps, _kept) = take_tail(&mut out, &mut group, &mut at, &mut key);
+                        let (mut steps, mut locs, _kept) = take_tail(&mut out, &mut group, &mut at, &mut key);
                         flush(&mut out, &mut group, &mut at, &mut key);
                         steps.push(step);
+                        locs.push(Loc { entry: mi as u32, part: pi as u32, kind: LocKind::Thought(n as u32) });
                         let key = thought_row_key(&steps);
-                        out.push(Block::Thought { key, steps, live: true });
+                        out.push(Block::Thought { key, steps, at: locs, live: true });
                         continue;
                     }
                     if text.trim().is_empty() {
@@ -428,13 +429,14 @@ pub fn fold_with_flags<'a>(
                         }
                         // A thought right after a row of thoughts joins it (`projection.ts:956-988`).
                         _ if group.is_empty() && matches!(out.last(), Some(Block::Thought { live: false, .. })) => {
-                            if let Some(Block::Thought { steps, .. }) = out.last_mut() {
+                            if let Some(Block::Thought { steps, at: locs, .. }) = out.last_mut() {
                                 steps.push(step);
+                                locs.push(Loc { entry: mi as u32, part: pi as u32, kind: LocKind::Thought(n as u32) });
                             }
                         }
                         _ => {
                             flush(&mut out, &mut group, &mut at, &mut key);
-                            out.push(Block::Thought { key: format!("th-{}-{n}", a.id), steps: vec![step], live: false });
+                            out.push(Block::Thought { key: format!("th-{}-{n}", a.id), steps: vec![step], at: vec![Loc { entry: mi as u32, part: pi as u32, kind: LocKind::Thought(n as u32) }], live: false });
                         }
                     }
                 }
@@ -467,7 +469,7 @@ pub fn fold_with_flags<'a>(
                     if rule.alone {
                         if !matches!(status, ToolStatus::Pending | ToolStatus::Running) {
                             flush(&mut out, &mut group, &mut at, &mut key);
-                            out.push(Block::Question { id, status, input, metadata });
+                            out.push(Block::Question { id, status, input, metadata, at: Loc { entry: mi as u32, part: pi as u32, kind: LocKind::Direct } });
                         }
                         continue;
                     }
@@ -484,11 +486,11 @@ pub fn fold_with_flags<'a>(
     // When Grouped (default), the unified status lane (`TurnTail`) owns and expands the trailing
     // thoughts in place, so they never duplicate inside the activity group above it.
     let live_thinking = live && live_thinking_shows(detail);
-    let (tail, _kept) = if live_thinking { take_tail(&mut out, &mut group, &mut at, &mut key) } else { (Vec::new(), None) };
+    let (tail, tail_at, _kept) = if live_thinking { take_tail(&mut out, &mut group, &mut at, &mut key) } else { (Vec::new(), Vec::new(), None) };
     flush(&mut out, &mut group, &mut at, &mut key);
     if !tail.is_empty() && detail.placement(Category::Thinking) == Placement::Separate {
         let key = thought_row_key(&tail);
-        out.push(Block::Thought { key, steps: tail, live: true });
+        out.push(Block::Thought { key, steps: tail, at: tail_at, live: true });
     }
     out
 }
@@ -537,14 +539,16 @@ fn place_tool<'a>(
         }
         _ if rule.layout == rules::Layout::Event => {
             flush(out, group, at, key);
+            let loc = Loc { entry: mi as u32, part: pi as u32, kind: loc_kind };
             let notice = matches!(step, Step::Notice(_));
             match out.last_mut() {
-                Some(Block::Events { steps, .. }) if events_of_notices(steps) == notice => steps.push(step),
-                _ => out.push(Block::Events { key: format!("c-ev-{id}"), steps: vec![step] }),
+                Some(Block::Events { steps, at: locs, .. }) if events_of_notices(steps) == notice => { steps.push(step); locs.push(loc); }
+                _ => out.push(Block::Events { key: format!("c-ev-{id}"), steps: vec![step], at: vec![loc] }),
             }
         }
         _ => {
             flush(out, group, at, key);
+            let loc = Loc { entry: mi as u32, part: pi as u32, kind: loc_kind };
             let kind = if grouped_read(&step) {
                 Calls::Reads
             } else if !failed && file_tool(&step) {
@@ -553,8 +557,8 @@ fn place_tool<'a>(
                 Calls::One
             };
             match out.last_mut() {
-                Some(Block::Calls { kind: k, steps, .. }) if *k == kind && kind != Calls::One => steps.push(step),
-                _ => out.push(Block::Calls { key: format!("p-{id}"), kind, steps: vec![step] }),
+                Some(Block::Calls { kind: k, steps, at: locs, .. }) if *k == kind && kind != Calls::One => { steps.push(step); locs.push(loc); }
+                _ => out.push(Block::Calls { key: format!("p-{id}"), kind, steps: vec![step], at: vec![loc] }),
             }
         }
     }
@@ -591,9 +595,10 @@ fn place_changes<'a>(
             let key = key.take().unwrap_or_else(|| String::from("c-"));
             out.push(Block::Group { key, steps: std::mem::take(group), at: std::mem::take(at) });
         }
+        let loc = Loc { entry: mi as u32, part: pi as u32, kind: LocKind::Change(k as u32) };
         match out.last_mut() {
-            Some(Block::Calls { kind: Calls::Files, steps, .. }) => steps.push(step),
-            _ => out.push(Block::Calls { key: format!("p-{msg}-{id}-f{k}"), kind: Calls::Files, steps: vec![step] }),
+            Some(Block::Calls { kind: Calls::Files, steps, at: locs, .. }) => { steps.push(step); locs.push(loc); }
+            _ => out.push(Block::Calls { key: format!("p-{msg}-{id}-f{k}"), kind: Calls::Files, steps: vec![step], at: vec![loc] }),
         }
     }
 }

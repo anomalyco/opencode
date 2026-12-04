@@ -18,6 +18,7 @@ const COLORS: [&str; 8] = ["orange", "yellow", "cyan", "green", "red", "pink", "
 
 /// What the chip shows of a turn: its prompt's id, how many pages it met, their first three
 /// sites (each with the host it was met on, whose favicon a site icon shows).
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Chip {
     pub prompt: String,
     pub count: usize,

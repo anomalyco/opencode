@@ -264,6 +264,24 @@ pub fn key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
 /// `Button` (`message-timeline.tsx:57-68`, `button.css:6-26,46-50,304-322`): 24 tall, 9 a side,
 /// 4 corners, 6 between its words and keys, 13 px at 530 in `text-faint`, `overlay-hover` under
 /// the pointer and `overlay-pressed` held, with no fade; its keys the neutral `Keybind`.
+pub fn hint_version(s: &App, session: &str) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let bg = &s.appearance_state.background;
+    let mounted = match &bg.hint {
+        Hint::Waiting { session: at, part, .. } | Hint::Shown { session: at, part } => {
+            at == session && last_blocking(s, session).is_some_and(|(id, _)| id == part)
+        }
+        Hint::Fading { session: at, .. } => at == session,
+        Hint::Hidden => return 0,
+    };
+    if !mounted {
+        return 0;
+    }
+    let mut h = std::hash::DefaultHasher::new();
+    (1u8, matches!(bg.hint, Hint::Shown { .. }), crate::keymap::overrides::version()).hash(&mut h);
+    h.finish().max(1)
+}
+
 pub fn hint(s: &App, p: &Pal, session: &str, lane: bool) -> Option<El> {
     let bg = &s.appearance_state.background;
     let mounted = match &bg.hint {

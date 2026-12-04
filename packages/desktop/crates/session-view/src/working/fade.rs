@@ -60,6 +60,13 @@ impl Default for Fades {
 }
 
 impl Fades {
+    pub fn visible_mask(&self, key: &str) -> [bool; 3] {
+        [
+            self.working.is_visible_for(key),
+            self.interrupted.is_visible_for(key),
+            self.footer.is_visible_for(key),
+        ]
+    }
     /// Whether a fade has finished leaving by `now` and waits for [`Self::settle`].
     pub fn due(&self, now: f64) -> bool {
         self.leaving_until().is_some_and(|u| now >= u)

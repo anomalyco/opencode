@@ -9,7 +9,7 @@ use crate::TimelineHost;
 use crate::working::Waiting;
 
 /// A session's run, as its turn's tail shows it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum SessionRunState {
     /// Nothing runs, and the last turn ended as it should.
     Idle,
@@ -23,7 +23,7 @@ pub enum SessionRunState {
 }
 
 /// What a running turn is doing, as its status line says.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum LiveActivity {
     Working,
     /// The host's words while it starts the session ("Creating worktree", Desktop's
@@ -84,7 +84,7 @@ impl SessionRunState {
 
 /// What the last turn's tail shows: the status line while the run works, then the reply's
 /// footer, Copy and its meta, with Interrupted after it when the run was stopped.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum TurnTailState {
     Live(LiveActivity),
     Completed,

@@ -467,3 +467,44 @@ pub fn script_output_for_blocks<'a>(blocks: &[super::Block<'a>], flat: bool) -> 
     }
     out
 }
+
+/// Precomputes cross-block script output links `(after_changes, preceding_execute_loc)` per block
+/// during projection so standalone `Block::Calls` rows render from `Loc` without re-folding the turn.
+pub fn script_placement_locs(blocks: &[super::Block<'_>]) -> Vec<(bool, Option<super::Loc>)> {
+    let mut out = vec![(false, None); blocks.len()];
+    for i in 0..blocks.len() {
+        let super::Block::Calls { kind: super::Calls::One, steps, at, .. } = &blocks[i] else { continue };
+        let Some(super::Step::Tool { id, name: "execute", .. }) = steps.first() else { continue };
+        let Some(exec_loc) = at.first().copied() else { continue };
+        let Some(super::Block::Calls { kind: super::Calls::Files, steps: next_steps, .. }) = blocks.get(i + 1) else { continue };
+        if matches!(next_steps.first(), Some(super::Step::Change { script, .. }) if *script == *id) {
+            out[i].0 = true;
+            out[i + 1].1 = Some(exec_loc);
+        }
+    }
+    out
+}
+
+/// Reconstructs the 1-entry `output_after` map for a `Calls::Files` row from its preceding
+/// `execute` step without folding the turn.
+pub fn output_after_from_script<'a>(
+    script_step: &'a super::Step<'a>,
+    steps: &[super::Step<'a>],
+) -> std::collections::HashMap<String, (&'a str, String)> {
+    let mut out = std::collections::HashMap::new();
+    let super::Step::Tool { id, name: "execute", status, input, metadata, .. } = script_step else {
+        return out;
+    };
+    let mut last: Option<(&str, &str, usize)> = None;
+    for next in steps {
+        match next {
+            super::Step::Change { msg, script, index, .. } if *script == *id => last = Some((*msg, *script, *index)),
+            _ => break,
+        }
+    }
+    if let Some((msg, script, index)) = last {
+        let call = crate::tools::Call { id, name: "execute", status, input, metadata };
+        out.insert(crate::tools::script::change_id(msg, script, index), (*id, crate::tools::script_output_text(&call)));
+    }
+    out
+}

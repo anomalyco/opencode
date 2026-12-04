@@ -18,6 +18,7 @@ mod group_hash;
 pub mod parts;
 mod projection;
 pub mod rhythm;
+mod row_build;
 mod span;
 mod turn_cache;
 pub mod tail;
@@ -27,6 +28,19 @@ pub use dividers::divider_runs;
 pub use parts::*;
 pub use tail::*;
 pub use projection::{Projection, poll as projection_poll, rows, wanted as projection_wanted};
+
+thread_local! {
+    pub static ROW_BUILDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub static EAGER_ROWS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+pub fn timeline_reset_row_builds() {
+    ROW_BUILDS.set(0);
+}
+
+pub fn timeline_row_builds() -> usize {
+    ROW_BUILDS.get()
+}
 
 /// One timeline row's content, before it becomes a growth-stack child.
 #[derive(Clone, PartialEq)]
@@ -72,7 +86,7 @@ pub enum RowContent {
     /// a single-step block (such as `Block::Subagent`) without re-folding the turn. `fold`: the
     /// disclosure the block folds by when that isn't the row's own key; empty for any other block.
     /// `group` addresses a group's steps directly, just as `loc` addresses a single step.
-    Turn { start: usize, end: usize, block: usize, live: bool, shimmers: bool, pt: f32, edges: rhythm::Edges, loc: Option<turns::Loc>, group: Option<std::rc::Rc<Vec<turns::Loc>>>, fold: String },
+    Turn { start: usize, end: usize, block: usize, kind: TurnRowKind, live: bool, shimmers: bool, pt: f32, edges: rhythm::Edges, loc: Option<turns::Loc>, group: Option<std::rc::Rc<Vec<turns::Loc>>>, fold: String },
     /// The running turn's tail (`tail::turn_tail`): the status line while it runs (`busy`),
     /// sealing in place as the reply's footer when it ends. `run`: the run's first prompt, which
     /// keys its fades, so a steer delivered mid-run keeps them and a new run lands at once.
@@ -93,294 +107,18 @@ pub enum RowContent {
     TurnDiff { idle: usize, from: String, files: Vec<String>, pt: f32 },
 }
 
-impl RowSpec {
-    /// The room under what the row shows: to the row below, and over a divider's words.
-    pub(crate) fn room_under<S: TimelineHost>(&self, s: &S) -> f32 {
-        self.under + self.divider.map_or(0.0, |beside| crate::compaction::side(s, beside))
-    }
-
-    /// A reply's text part (part `part` of message `mi`), its words held back for Grow, then
-    /// show (`line_reveal`). The text a turn's footer copies shares its tail's hover
-    /// (`reply_hover`), the tail being a row of its own under it.
-    #[allow(clippy::too_many_arguments)]
-    fn text_row<S: TimelineHost>(&self, s: &S, p: &Pal, t: &Transcript, mi: usize, part: usize, body: &str, fade: f32, live: bool, pt: f32, footer: bool) -> El {
-        let message = t.messages[mi].id();
-        let prompt = prompt_dir(t, mi);
-        // Adaptive Drip reveals bytes, so the trim sees the exact slice that draws.
-        let body = s.line_hold().paced(&t.session, message, part).filter(|&n| body.is_char_boundary(n)).map_or(body, |n| &body[..n]);
-        // Prose always trims its bottom half-leading: the footer under it moves down by it
-        // (`parts::footer_top`), so a row's height is the same whether its turn runs or ended.
-        let trim_bottom = rhythm::prose_bottom_trim(body);
-        let md_el = markdown_view_find(s, p, &self.key, body, fade, live, Some(message), prompt);
-        let md_el = if trim_bottom > 0.0 { md_el.mb(-trim_bottom) } else { md_el };
-        let words = col().w_full().pt(pt).child(md_el);
-        let row = self.wrap(s, words);
-        match reply_hover(t, mi, part, live, footer) {
-            Some(group) => row.hover_group_shared(group).hover_motion(crate::style::INSTANT, crate::style::INSTANT),
-            None => row,
-        }
-    }
-
-    pub fn build<S: TimelineHost>(&self, s: &S, p: &Pal, t: &Transcript, fade: f32, latest_copy: Option<usize>) -> El {
-        let eager = EAGER_ROWS.get();
-        let find_ver = s.find_row_version(&self.key);
-        let k = s.knobs();
-        if !eager {
-            match &self.content {
-                RowContent::TurnText { message, part, live, pt } => {
-                    if let Message::Assistant(a) = &t.messages[*message]
-                        && let Some(Part::Text { text: body }) = a.parts.get(*part)
-                    {
-                        // Only a reply with a diagram in it follows the column's width.
-                        let dw = if body.contains("mermaid") { crate::genui::width(s).to_bits() } else { 0 };
-                        let line = (crate::experiments::version_key(k), s.line_hold().paced(&t.session, &a.id, *part));
-                        // A code block's Copy shows its tick, its wrapping follows Settings and any
-                        // per-block toggle, and math (display and inline) follows async completion;
-                        // rows without fences read none of these.
-                        let has_fence = body.contains("```") || body.contains("~~~");
-                        let copied = has_fence.then(|| crate::copied::current(s));
-                        let wrap = has_fence.then(|| {
-                            let default = s.wrap_code_blocks();
-                            let overrides = s
-                                .code_wrap_overrides()
-                                .filter(|m| !m.is_empty())
-                                .map(|m| {
-                                    // Its blocks' toggles: `<row>:<n>`, and in a reply with `ui` blocks
-                                    // or videos `<row>-md-<start>:<n>` / `<row>-v-<start>:<n>`.
-                                    let mut v: Vec<(String, bool)> = m
-                                        .iter()
-                                        .filter(|(k, _)| k.strip_prefix(self.key.as_str()).is_some_and(|rest| rest.starts_with(':') || rest.starts_with("-md-") || rest.starts_with("-v-")))
-                                        .map(|(k, &on)| (k.clone(), on))
-                                        .collect();
-                                    v.sort();
-                                    v
-                                })
-                                .unwrap_or_default();
-                            (default, overrides)
-                        });
-                        // Display or inline math: the row's own version, which moves only when an
-                        // equation it drew while that was still rendering finishes
-                        // (`rune_kit::math::collect`).
-                        let has_math = rune_kit::math::may_have_math(body);
-                        if has_math && let Some(m) = s.math_client() {
-                            m.hold();
-                        }
-                        let math_gen = has_math.then(|| rune_kit::math::version(&self.key));
-                        // A picture landing (an image, a link's favicon), the viewer opening one, or
-                        // the session's directory its paths read from becoming known rebuilds the row.
-                        let footer = footer_text(t, *message, *part);
-                        // The footer's Sources chip shows its sites' favicons with site icons on.
-                        let favicons = footer && k.get(&crate::knobs::SOURCES_ENABLED) > 0.5 && k.get(&crate::knobs::SOURCES_ICONS) > 0.5;
-                        let pictures = (body.contains("![") || body.contains("://") || favicons).then(|| {
-                            let m = s.media_store();
-                            let directory = s.active_session_id().and_then(|id| s.session_directory(id));
-                            (m.markdown.version(), m.viewing.as_ref().map(|v| v.id.clone()), directory, favicons)
-                        });
-                        // The tail whose hover it shares.
-                        let own = reply_hover(t, *message, *part, *live, footer);
-                        // A session id it names being looked up, renamed, starting or stopping.
-                        let chips = body.contains("ses_").then(|| crate::session_chips::version(s, body));
-                        // A path its code names being found (`TimelineHost::code_links`); a streaming
-                        // reply asks nothing, so its rows don't look.
-                        let code = (!*live && body.contains('`')).then(|| s.code_links_version());
-                        let videos = (!*live && opencode_kit::path::mentions_video(body)).then(|| (s.media_store().videos.version(), s.active_session_id().and_then(|id| s.session_directory(id))));
-                        let scale_bits = crate::scroller::device_scale().to_bits();
-                        let look = (p.theme, p.generation, p.dark, p.readable, opencode_ui::readability::stamp(), opencode_i18n::locale().id(), crate::style::hover_none());
-                        let ver = (&t.session, body.as_str(), *live, [pt.to_bits(), self.room_under(s).to_bits()], fade.to_bits(), look, self.streaming, find_ver, dw, s.diagrams().hidden_in(body), line, (copied, wrap, math_gen, pictures, footer, crate::style::content_w().to_bits(), scale_bits, chips, own, (code, videos)));
-                        return rune::memo(self.key.clone(), ver, || {
-                            ROW_BUILDS.set(ROW_BUILDS.get() + 1);
-                            if has_math {
-                                return rune_kit::math::collect(&self.key, || self.text_row(s, p, t, *message, *part, body, fade, *live, *pt, footer));
-                            }
-                            self.text_row(s, p, t, *message, *part, body, fade, *live, *pt, footer)
-                        });
-                    }
-                }
-                // Live thoughts and expanded standalone thoughts (async math/diagrams) stay unmemoized.
-                RowContent::Turn { start, end, block, live, shimmers, pt, group, .. } if !*shimmers && (self.key.starts_with("c-") || self.key.strip_prefix("th-").is_some_and(|r| !s.expanded().contains(&format!("r-{r}")))) => {
-                    let disclosure = self.disclosure();
-                    let open = s.expanded().contains(&disclosure);
-                    // Shutting, the steps stay mounted under the row's clip, so the group builds
-                    // as open until the fold lands (`disclosure::poll`).
-                    let shutting = !open && crate::disclosure::is_shutting(s, &disclosure);
-                    let fold = crate::disclosure::fold(k).duration.to_bits();
-                    let feather = k.get(&crate::disclosure::FOLD_FEATHER).to_bits();
-                    let detail = s.timeline_detail();
-                    let script_diffs = s.full_codemode(&t.session);
-                    let flatten_cm = s.flatten_code_mode();
-                    let flat_exec = script_diffs && !flatten_cm;
-                    let thoughts = s.expanded().stamp("r-");
-                    let tools_exp = (open || shutting)
-                        .then(|| (s.expanded().stamp("tool:"), s.expanded().stamp(&format!("{}:events:", self.key))));
-                    let look = (p.theme, p.generation, p.dark, p.readable, opencode_ui::readability::stamp(), opencode_i18n::locale().id(), crate::style::hover_none());
-                    let range = group.as_ref().and_then(|at| at.first().zip(at.last()))
-                        .map_or(*start..*end, |(first, last)| *start + first.entry as usize..*start + last.entry as usize + 1);
-                    let ver = (
-                        &t.session,
-                        group_hash::of(s, t, range, group.is_some(), &detail, script_diffs, flatten_cm),
-                        (open || shutting).then_some((*start, *end)),
-                        (group.is_none().then_some(*block), group),
-                        *live,
-                        [pt.to_bits(), self.room_under(s).to_bits(), fade.to_bits()],
-                        look,
-                        (self.streaming, open, shutting),
-                        (fold, feather, crate::style::content_w().to_bits(), crate::scroller::device_scale().to_bits(), detail, (script_diffs, flatten_cm), s.shell_output_version(), crate::style::sticky_top().to_bits(), s.reduced_motion(), thoughts, tools_exp, s.smooth_timeline()),
-                    );
-                    return rune::memo(self.key.clone(), ver, || {
-                        ROW_BUILDS.set(ROW_BUILDS.get() + 1);
-                        if let Some(at) = group
-                            && let Some(steps) = at.iter().map(|loc| loc.step(&t.messages[*start..*end], script_diffs)).collect::<Option<Vec<_>>>()
-                        {
-                            // A group's calls are disjoint from standalone calls whose output moves
-                            // across blocks; `group` handles its own in-group output placement.
-                            return self.wrap(s, turns::group(s, p, &t.session, &self.key, &steps, at, *start..*end, *live, fade, &Default::default()).pt(*pt));
-                        }
-                        let blocks = turns::fold_with_flags(&entries(&t.messages[*start..*end], &detail), *live, &detail, script_diffs, flatten_cm);
-                        self.wrap(s, turns::block_row(s, p, &t.session, &blocks, *block, *start..*end, *live, fade, *pt, flat_exec))
-                    });
-                }
-                RowContent::User { message, above, below, top, fold } => {
-                    if let Message::User { id, text, .. } = &t.messages[*message]
-                        && s.user_glow_at(id).is_none()
-                        && !s.user_menu_open_on(id)
-                        && model::user_comments(id).is_empty()
-                        && opencode_kit::mention::user_mentions(id).is_empty()
-                        && !text.contains("ses_")
-                    {
-                        let prompt = crate::fold::key(id);
-                        let open = s.expanded().contains(&prompt);
-                        let fold_user = s.fold_user_messages();
-                        let past = fold_user && open && crate::fold::is_past(&t.session, id);
-                        let resolved_fold = crate::fold::Fold { viewport: fold.viewport, past };
-                        let shutting = crate::disclosure::is_shutting(s, &prompt);
-                        let quotes = s.expanded().stamp(&format!("quote-open:{id}:"));
-                        let meta = prompt_meta(s, t, Some(*message));
-                        let (turn, more) = if s.assistive() { (turn_of(t, *message), s.more_above(&t.session)) } else { ((0, 0), false) };
-                        let look = (p.theme, p.generation, p.dark, p.readable, opencode_ui::readability::stamp(), opencode_i18n::locale().id(), crate::style::hover_none());
-                        let ver = (&t.session, id.as_str(), text.as_str(), [*above, *below, past, fold_user, open, shutting, self.streaming, s.smooth_timeline()], quotes, (look, fold.viewport.to_bits(), [top.to_bits(), self.room_under(s).to_bits()], crate::scroller::device_scale().to_bits()), find_ver, s.user_status_version(id), &meta, (crate::style::content_w().to_bits(), turn, more, s.assistive()));
-                        return rune::memo(self.key.clone(), ver, || {
-                            ROW_BUILDS.set(ROW_BUILDS.get() + 1);
-                            let run = Place { above: *above, below: *below, top: *top, fold: resolved_fold };
-                            self.wrap_turn(s, turn, more, text, user_bubble(s, p, &t.session, id, text, run, 0.0, None, None, &meta))
-                        });
-                    }
-                }
-                // A finished turn's footer: its turn is over, so it changes only with its Copy
-                // tick, its meta (the model's name loading, a narrow window) and how it looks.
-                RowContent::TurnFooter { reply, anchor, interrupted, sources } => {
-                    let keep_copy = reply.is_some() && latest_copy == *reply;
-                    let meta = reply.map(|i| parts::reply_meta(s, t, i));
-                    // Its Sources chip shows its sites' favicons with site icons on.
-                    let favicons = (*sources && k.get(&crate::knobs::SOURCES_ICONS) > 0.5).then(|| s.media_store().markdown.version());
-                    let look = (p.theme, p.generation, p.dark, p.readable, opencode_ui::readability::stamp(), opencode_i18n::locale().id(), crate::style::hover_none());
-                    let ids = (t.messages[*anchor].id(), reply.map(|i| t.messages[i].id()));
-                    let ver = (&t.session, ids, [*interrupted, *sources, keep_copy], crate::copied::current(s), meta, look, (favicons, self.room_under(s).to_bits(), crate::scroller::device_scale().to_bits(), find_ver, s.message_footer_version()));
-                    return rune::memo(self.key.clone(), ver, || {
-                        ROW_BUILDS.set(ROW_BUILDS.get() + 1);
-                        self.wrap(s, settled_tail(s, p, t, *reply, *anchor, *interrupted, *sources, keep_copy))
-                    });
-                }
-                _ => {}
-            }
-        }
-        ROW_BUILDS.set(ROW_BUILDS.get() + 1);
-        let el = match &self.content {
-            RowContent::User { message, above, below, top, fold } => match &t.messages[*message] {
-                Message::User { id, text, .. } => {
-                    let glow = s.user_glow_at(id).map_or(0.0, |at| crate::knobs::glow(k, s.clock() - at));
-                    let past = s.fold_user_messages()
-                        && s.expanded().contains(&crate::fold::key(id))
-                        && crate::fold::is_past(&t.session, id);
-                    let run = Place { above: *above, below: *below, top: *top, fold: crate::fold::Fold { viewport: fold.viewport, past } };
-                    let bubble = user_bubble(s, p, &t.session, id, text, run, glow, None, crate::user_parts::quotes_on_message(s, p, id, text, false), &prompt_meta(s, t, Some(*message)));
-                    if !s.assistive() {
-                        return self.wrap(s, bubble);
-                    }
-                    return self.wrap_turn(s, turn_of(t, *message), s.more_above(&t.session), text, bubble);
-                }
-                _ => unreachable!(),
-            },
-            RowContent::Pending { id, pending_key, above, below, top, fold } => {
-                let item = s.inbox_for(&t.session).and_then(|i| i.items.iter().find(|i| &i.id == id));
-                match item {
-                    Some(item) => {
-                        let cards = crate::user_parts::quotes_on_message(s, p, id, &item.text, true);
-                        let label = if cards.is_some() { item.text.clone() } else { s.pending_steer_label(item) };
-                        let past = s.fold_user_messages()
-                            && s.expanded().contains(&crate::fold::key(id))
-                            && crate::fold::is_past(&t.session, id);
-                        let run = Place { above: *above, below: *below, top: *top, fold: crate::fold::Fold { viewport: fold.viewport, past } };
-                        user_bubble(s, p, &t.session, id, &label, run, 0.0, Some(pending_key), cards, &prompt_meta(s, t, None))
-                    }
-                    None => col(),
-                }
-            }
-            RowContent::Notice { message, alongside, from, run, pt } => match &t.messages[*message] {
-                Message::Notice(n) => {
-                    let along_n = alongside.and_then(|j| match &t.messages[j] {
-                        Message::Notice(x) => Some(x),
-                        _ => None,
-                    });
-                    let from_n = from.and_then(|j| match &t.messages[j] {
-                        Message::Notice(x) => Some(x),
-                        _ => None,
-                    });
-                    col().w_full().pt(*pt).child(crate::turn_errors::notice_with(s, p, n, along_n, from_n, *run))
-                }
-                _ => unreachable!(),
-            },
-            RowContent::PendingNotice(id, _, pt) => match s.inbox_for(&t.session).and_then(|i| i.waiting_notices().find(|n| &n.id == id)) {
-                Some(n) => col().w_full().pt(*pt).child(crate::turn_errors::notice(s, p, n, Run::default())),
-                None => col(),
-            },
-            RowContent::Error { message, pt } => match &t.messages[*message] {
-                Message::Assistant(a) => crate::turn_errors::error(s, p, a).pt(*pt),
-                _ => unreachable!(),
-            },
-            RowContent::Compaction { message, piece, run } => match &t.messages[*message] {
-                Message::Compaction(c) => crate::compaction::view(s, p, c, *piece, *run),
-                _ => unreachable!(),
-            },
-            RowContent::PendingFooter => parts::pending_footer_row(s, p),
-            RowContent::CompactionQueued(run) => crate::compaction::queued(s, p, *run),
-            RowContent::TurnDivider(run) => crate::compaction::divider_of(s, p, text(opencode_i18n::t!("ui.message.interrupted")).key("label").font(UI).color(p.faint), *run),
-            RowContent::TurnDiff { idle, from, files, pt } => crate::turn_diff::view(s, p, &t.session, t.messages[*idle].id(), from, files, *pt),
-            RowContent::TurnTail { run, reply, anchor, busy, tail } => turn_tail(s, p, t, &self.key, run, *reply, *anchor, *busy, *tail, fade),
-            RowContent::TurnFooter { reply, anchor, interrupted, sources } => settled_tail(s, p, t, *reply, *anchor, *interrupted, *sources, reply.is_some() && latest_copy == *reply),
-            RowContent::UserImages { id, pt } => attachments::view(s, p, id).map_or_else(col, |a| col().w_full().child(a)).pt(*pt),
-            RowContent::ToolImages { start, end, tools } => attachments::tool_images(s, p, &t.messages[*start..*end], tools),
-            RowContent::TurnText { message, part, live, pt } => match &t.messages[*message] {
-                Message::Assistant(a) => match &a.parts[*part] {
-                    Part::Text { text: body } => return self.text_row(s, p, t, *message, *part, body, fade, *live, *pt, footer_text(t, *message, *part)),
-                    _ => unreachable!(),
-                },
-                _ => unreachable!(),
-            },
-            RowContent::Turn { start, end, block, live, pt, loc, .. } => {
-                let detail = s.timeline_detail();
-                let script_diffs = s.full_codemode(&t.session);
-                let flatten_cm = s.flatten_code_mode();
-                let flat_exec = script_diffs && !flatten_cm;
-                if self.key.starts_with("a-")
-                    && let Some(at) = loc
-                    && let Some(step) = at.step(&t.messages[*start..*end], script_diffs)
-                {
-                    return self.wrap(s, turns::subagent_row(s, p, &t.session, &step).pt(*pt));
-                }
-                let blocks = turns::fold_with_flags(&entries(&t.messages[*start..*end], &detail), *live, &detail, script_diffs, flatten_cm);
-                match blocks.get(*block) {
-                    Some(Block::Text { body, live, msg, part, .. }) => {
-                        let mi = start + msg;
-                        return self.text_row(s, p, t, mi, *part, body, fade, *live, *pt, footer_text(t, mi, *part));
-                    }
-                    _ => turns::block_row(s, p, &t.session, &blocks, *block, *start..*end, *live, fade, *pt, flat_exec),
-                }
-            }
-        };
-        self.wrap(s, el)
-    }
+/// Direct block kind on [`RowContent::Turn`] so virtual rows reconstruct their steps from `loc` /
+/// `group` without re-folding the turn.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TurnRowKind {
+    Group,
+    Events,
+    Subagent,
+    Question,
+    Thought { thinking: bool },
+    Calls { kind: turns::Calls, after_changes: bool, script_loc: Option<turns::Loc> },
+    Fallback,
 }
-
 /// A turn's messages as its entries, one for each: its steps, the notices that fold with its
 /// work, and what it passes over.
 pub fn entries<'a>(messages: &'a [Message], detail: &crate::detail::Detail) -> Vec<Entry<'a>> {
@@ -429,18 +167,7 @@ pub fn turn_of(t: &Transcript, message: usize) -> (usize, usize) {
     })
 }
 
-thread_local! {
-    pub static ROW_BUILDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-    pub static EAGER_ROWS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-}
 
-pub fn timeline_reset_row_builds() {
-    ROW_BUILDS.set(0);
-}
-
-pub fn timeline_row_builds() -> usize {
-    ROW_BUILDS.get()
-}
 
 /// Desktop's `tailSize`, the room under the timeline's last row (`virtualizer.tsx:156-160`, its
 /// `paddingEnd`): 36 pt Working lane, 14 pt gap, 32 pt activity pill (44 on touch) and 10 pt
@@ -675,6 +402,8 @@ pub fn part_gap(prev: Option<bool>, tool: bool) -> f32 {
 /// the transcript and the last one is still running.
 pub fn turn_rows(out: &mut Vec<RowSpec>, steps: &[Entry], start: usize, end: usize, live: bool, detail: &crate::detail::Detail, script_diffs: bool, flatten_cm: bool) {
     let blocks = turns::fold_with_flags(steps, live, detail, script_diffs, flatten_cm);
+    let script_links = turns::script_placement_locs(&blocks);
+    let direct = end - start == steps.len();
     // Whether the row above was a tool; `None` above the turn's first row.
     let mut prev: Option<bool> = None;
     for (i, b) in blocks.into_iter().enumerate() {
@@ -689,21 +418,25 @@ pub fn turn_rows(out: &mut Vec<RowSpec>, steps: &[Entry], start: usize, end: usi
             }
             _ => false,
         };
-        let loc = match &b {
-            Block::Subagent { at, .. } if end - start == steps.len() => Some(*at),
-            _ => None,
+        let (after_changes, script_loc) = script_links.get(i).copied().unwrap_or((false, None));
+        let (kind, loc, group) = if direct {
+            match &b {
+                Block::Group { at, .. } => (TurnRowKind::Group, None, Some(std::rc::Rc::new(at.clone()))),
+                Block::Events { at, .. } => (TurnRowKind::Events, None, Some(std::rc::Rc::new(at.clone()))),
+                Block::Subagent { at, .. } => (TurnRowKind::Subagent, Some(*at), None),
+                Block::Question { at, .. } => (TurnRowKind::Question, Some(*at), None),
+                Block::Thought { at, live: thinking, .. } => (TurnRowKind::Thought { thinking: *thinking }, None, Some(std::rc::Rc::new(at.clone()))),
+                Block::Calls { kind: k, at, .. } => (TurnRowKind::Calls { kind: *k, after_changes, script_loc }, None, Some(std::rc::Rc::new(at.clone()))),
+                Block::Text { .. } => (TurnRowKind::Fallback, None, None),
+            }
+        } else {
+            (TurnRowKind::Fallback, None, None)
         };
         let fold = match &b {
             Block::Group { key, steps, .. } => turns::group_disclosure_key(key, steps),
             _ => String::new(),
         };
-        // Like `packages/session-ui/src/timeline-next/row.tsx`'s `indexGroupContents`,
-        // resolve only this group's refs, never re-fold every other group in the turn.
-        let group = match &b {
-            Block::Group { at, .. } if end - start == steps.len() => Some(std::rc::Rc::new(at.clone())),
-            _ => None,
-        };
-        let content = RowContent::Turn { start, end, block: i, live, shimmers, pt, edges: rhythm::block_edges(&b), loc, group, fold };
+        let content = RowContent::Turn { start, end, block: i, kind, live, shimmers, pt, edges: rhythm::block_edges(&b), loc, group, fold };
         match b {
             Block::Group { key, steps, .. } => {
                 // An open group's steps arrive whole: as a streaming row, opening one paced its

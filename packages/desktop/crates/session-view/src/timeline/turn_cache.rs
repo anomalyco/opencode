@@ -108,13 +108,16 @@ fn project(
     let count = rows.iter().filter(|r| matches!(r.content, RowContent::Turn { .. } | RowContent::TurnText { .. })).count();
     for (i, row) in rows.iter_mut().enumerate() {
         match &mut row.content {
-            RowContent::Turn { start: at, block, loc, group, pt, .. } => {
+            RowContent::Turn { start: at, block, kind, loc, group, pt, .. } => {
                 // Preserve full-turn coordinates and block numbers, including the fallback
                 // renderer and jump-to-message behavior. Only the work is chunked.
                 *at = start;
                 *block += blocks;
                 let by = (from - start) as u32;
                 if let Some(loc) = loc { loc.entry += by; }
+                if let super::TurnRowKind::Calls { script_loc: Some(sl), .. } = kind {
+                    sl.entry += by;
+                }
                 if let Some(group) = group {
                     for loc in std::rc::Rc::make_mut(group) { loc.entry += by; }
                 }
