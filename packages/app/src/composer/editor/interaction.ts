@@ -839,8 +839,9 @@ export type ComposerEditorModel = ReturnType<typeof createComposerEditor>
 export function shouldHandlePasteAsAttachment(clipboard: DataTransfer | null, readClipboardImage: boolean) {
   const types = Array.from(clipboard?.types ?? [])
 
-  // Word, Excel and other rich text sources add a rendered image beside the text; paste the text.
-  if (types.includes("text/plain") && (types.includes("text/html") || types.includes("text/rtf"))) return false
+  // Word, Excel and other Office apps add RTF and a rendered image beside the text; paste the text.
+  // Browsers' "Copy image" also puts text/plain and text/html next to the image, but never RTF.
+  if (types.includes("text/plain") && types.includes("text/rtf")) return false
 
   if (Array.from(clipboard?.items ?? []).some((item) => item.kind === "file")) return true
 
