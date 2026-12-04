@@ -31,6 +31,7 @@ import {
 import type { CallToolResult as SdkCallToolResult } from "@modelcontextprotocol/client"
 import { SKILLS_EXTENSION_ID, SkillsClient, SkillVerificationError } from "@modelcontextprotocol/client/ext/skills"
 import type { Skill as SdkSkill, SkillFile as SdkSkillFile } from "@modelcontextprotocol/client/ext/skills"
+import { SkillSchema } from "@modelcontextprotocol/core/ext/skills"
 import {
   Cause,
   Clock,
@@ -192,6 +193,13 @@ export type { GetPromptResult, Prompt, ReadResourceResult, Resource }
 export type Skill = SdkSkill
 export type SkillFile = SdkSkillFile
 export type ResourceTemplate = ResourceTemplateType
+
+/** Skill entries saved from an earlier listing, keeping those that still match the SDK's skill entry schema. */
+export const decodeSkills = (entries: ReadonlyArray<unknown>): ReadonlyArray<Skill> =>
+  entries.flatMap((entry) => {
+    const parsed = SkillSchema.safeParse(entry)
+    return parsed.success ? [parsed.data] : []
+  })
 
 /** A listed tool, keeping the server's fields except `icons`, each only when it has the right type. */
 export interface Tool {
