@@ -33,6 +33,8 @@ export interface SessionMarker {
    * workers.
    */
   readonly kind?: "agent" | "worker"
+  /** The Code Mode run that started this `agent()` child, so only that wait keeps it after a restart. */
+  readonly runID?: string
   readonly structured: boolean
   readonly schema?: JsonSchema.JsonSchema
   readonly wrapped?: boolean
@@ -50,6 +52,7 @@ export function sessionMarker(
     childID: entry.childID,
     structured: entry.structured,
     ...(entry.kind === "agent" || entry.kind === "worker" ? { kind: entry.kind } : {}),
+    ...(typeof entry.runID === "string" ? { runID: entry.runID } : {}),
     ...(isRecord(entry.schema) ? { schema: entry.schema as JsonSchema.JsonSchema } : {}),
     ...(typeof entry.wrapped === "boolean" ? { wrapped: entry.wrapped } : {}),
     ...(typeof entry.closed === "boolean" ? { closed: entry.closed } : {}),
@@ -80,15 +83,17 @@ export function isClosedWorker(sessionID: string, metadata: Readonly<Record<stri
 }
 
 /**
- * Whether a session is a Code Mode child, from the marker a restart persisted. At boot no worker is open yet, so a
- * notice for one must not be sent with `resume: true` on the strength of the in-process handles.
+ * Whether a session is an `agent.start()` worker (or a legacy child marker), from the marker a restart persisted. At
+ * boot no worker is open yet, so a notice for one must not be sent with `resume: true` on the strength of the
+ * in-process handles. A durable `agent()` child is an ordinary session whose own scripts deliver their notices.
  */
 export function isWorkerSession(session: {
   readonly id: string
   readonly parentID?: string
   readonly metadata?: Readonly<Record<string, unknown>>
 }): boolean {
-  return session.parentID !== undefined && sessionMarker(session.id, session.metadata) !== undefined
+  const marker = sessionMarker(session.id, session.metadata)
+  return session.parentID !== undefined && marker !== undefined && marker.kind !== "agent"
 }
 
 export function markStopping(sessionID: string) {

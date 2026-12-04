@@ -439,10 +439,11 @@ describe("sessionMarker and isClosedWorker", () => {
       [CodeModeAgents.METADATA_KEY]: { childID: id, ...marker },
     })
 
-    expect(CodeModeAgents.sessionMarker(id, metadata({ structured: false, kind: "agent" }))).toEqual({
+    expect(CodeModeAgents.sessionMarker(id, metadata({ structured: false, kind: "agent", runID: "cm_run" }))).toEqual({
       childID: id,
       structured: false,
       kind: "agent",
+      runID: "cm_run",
     })
     expect(CodeModeAgents.sessionMarker(id, metadata({ structured: false, kind: "worker" }))).toEqual({
       childID: id,
@@ -459,6 +460,14 @@ describe("sessionMarker and isClosedWorker", () => {
     const metadata = { [CodeModeAgents.METADATA_KEY]: { childID: id, structured: false } }
 
     expect(CodeModeAgents.isWorkerSession({ id, parentID: "ses_parent", metadata })).toBe(true)
+    // A durable agent() child is an ordinary session: its own scripts deliver their notices after a restart.
+    expect(
+      CodeModeAgents.isWorkerSession({
+        id,
+        parentID: "ses_parent",
+        metadata: { [CodeModeAgents.METADATA_KEY]: { childID: id, structured: false, kind: "agent" } },
+      }),
+    ).toBe(false)
     // A root session is not a worker even if it inherited a marker-shaped entry.
     expect(CodeModeAgents.isWorkerSession({ id, metadata })).toBe(false)
     // Only the child's own marker counts.

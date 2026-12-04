@@ -180,17 +180,20 @@ export const Plugin = {
       const output = input.output
       const id = SessionSchema.ID.create()
       // Stored durably on the child so schema validation and restart handling never depend on process memory.
-      // `kind: "agent"` marks a child whose script waits on it durably: a restart keeps it while that script resumes.
-      const marker: Record<string, Schema.Json> =
-        output === undefined
-          ? { childID: id, structured: false, kind: "agent" }
+      // `kind: "agent"` marks a child whose script waits on it durably, and `runID` names the exact run whose wait
+      // reconnects to it: a restart keeps it only when that run resumes.
+      const marker: Record<string, Schema.Json> = {
+        childID: id,
+        structured: output !== undefined,
+        kind: "agent",
+        ...(execution.runID === undefined ? {} : { runID: execution.runID }),
+        ...(output === undefined
+          ? {}
           : {
-              childID: id,
-              structured: true,
-              kind: "agent",
               schema: output.json as Schema.Json,
               wrapped: output.wrapped,
-            }
+            }),
+      }
       const child = yield* sessions.create({
         id,
         parentID: parent.id,

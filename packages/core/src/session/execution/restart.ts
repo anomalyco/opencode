@@ -1374,43 +1374,126 @@ export const layer = (options?: Options) =>
           const reattached = new Set<string>()
           const pendingIDs = new Set(pending.map((item) => item.id))
           const protectedCodeModeCalls = new Map<SessionSchema.ID, Set<string>>()
+          const resumableScripts: ResumableCodeModeScript[] = []
+          // The exact runs this boot takes over, and the session each belongs to.
+          const resumedRunSessions = new Map<string, SessionSchema.ID>()
+          const recoveredScriptJobs = new Set<string>()
+          const recoveredScriptSessions = new Set<SessionSchema.ID>()
+
+          const recoverCodeModeJobs = (backgrounds: Iterable<Job.Background>) =>
+            Effect.forEach(
+              backgrounds,
+              Effect.fnUntraced(function* (background) {
+                if (recoveredScriptJobs.has(background.id)) return
+                recoveredScriptJobs.add(background.id)
+                const recovery = background.recovery
+                if (recovery.kind !== "codemode" || !(yield* recoverable(background))) return
+                const script = yield* recoverCodeModeJob(background, recovery)
+                if (script === undefined) return
+                resumedRunSessions.set(background.id, recovery.sessionID)
+                resumableScripts.push(script)
+              }),
+              { discard: true },
+            )
+          const recoverCodeModeSession = (sessionIDs: Iterable<SessionSchema.ID>) =>
+            Effect.forEach(
+              sessionIDs,
+              (sessionID) => {
+                if (recoveredScriptSessions.has(sessionID)) return Effect.void
+                recoveredScriptSessions.add(sessionID)
+                return recoverCodeModeCalls(sessionID, notices, pendingIDs, protectedCodeModeCalls).pipe(
+                  Effect.tap((scripts) =>
+                    Effect.sync(() => {
+                      for (const script of scripts) {
+                        resumedRunSessions.set(script.background.id, sessionID)
+                        resumableScripts.push(script)
+                      }
+                    }),
+                  ),
+                  Effect.catch((error) =>
+                    Effect.logWarning("failed to resume a Code Mode script", { sessionID, error }),
+                  ),
+                )
+              },
+              { discard: true },
+            )
 
           // Code Mode resume runs before the dead-worker and shell sweeps: a script this boot takes over still owns
           // the calls and commands it started, while one that cannot resume is reported and discarded here. Collect
           // each script it will run instead of starting it yet: an agent() child is classified and cleaned up before
           // the resumed script can wait on it again.
-          const resumableScripts: ResumableCodeModeScript[] = []
-          yield* Effect.forEach(
-            pending,
-            Effect.fnUntraced(function* (background) {
-              const recovery = background.recovery
-              if (recovery.kind !== "codemode" || !(yield* recoverable(background))) return
-              const script = yield* recoverCodeModeJob(background, recovery)
-              if (script !== undefined) resumableScripts.push(script)
-            }),
-            { discard: true },
-          )
+          yield* recoverCodeModeJobs(pending)
           // A foreground execute leaves no job row, so its running call is recovered from its snapshot. A handoff can
           // also settle the job before its row is written, leaving only that call and the saved data.
-          yield* Effect.forEach(
-            suspended,
-            (sessionID) =>
-              recoverCodeModeCalls(sessionID, notices, pendingIDs, protectedCodeModeCalls).pipe(
-                Effect.tap((scripts) => Effect.sync(() => resumableScripts.push(...scripts))),
-                Effect.catch((error) => Effect.logWarning("failed to resume a Code Mode script", { sessionID, error })),
-              ),
-            { discard: true },
-          )
-          const resumedScriptSessions = new Set(resumableScripts.map((item) => item.sessionID))
-          // A durable agent() child has nobody else to run it: only the resumed script's wait reconnects to it. Keep
-          // such a child's claim and marker so that wait can resume it, while an agent.start() worker stays dead.
+          yield* recoverCodeModeSession(suspended)
+
+          // A durable agent() child has nobody else to run it: only the wait of the exact run that started it
+          // reconnects to it. Keep such a child's claim and marker so that wait can resume it, while an agent.start()
+          // worker, and a child whose own run did not resume, stays dead.
           const keptAgentChild = (session: SessionSchema.Info) => {
             const marker = CodeModeAgents.sessionMarker(session.id, session.metadata)
             return (
               marker?.kind === "agent" &&
+              marker.runID !== undefined &&
               marker.closed !== true &&
               session.parentID !== undefined &&
-              resumedScriptSessions.has(session.parentID)
+              resumedRunSessions.get(marker.runID) === session.parentID
+            )
+          }
+
+          // A kept child was classified dead only because no surviving run was known to wait on it yet. Recover it
+          // as an ordinary suspended session before any resumed parent waits on it: its own scripts, saved calls and
+          // pending jobs, or the turn would settle them as interrupted. Round by round, because a child's resumed
+          // script can keep its own agent() children too.
+          const adoptedAgentChildren = new Set<SessionSchema.ID>()
+          while (true) {
+            const candidates = new Map<SessionSchema.ID, SessionSchema.Info>()
+            for (const sessionID of deadSessions) {
+              if (adoptedAgentChildren.has(sessionID)) continue
+              const session = yield* store.get(sessionID)
+              if (session) candidates.set(sessionID, session)
+            }
+            for (const session of orphanedWorkers.values()) {
+              if (!adoptedAgentChildren.has(session.id)) candidates.set(session.id, session)
+            }
+            const adopted = [...candidates.values()].filter(keptAgentChild)
+            if (adopted.length === 0) break
+            const adoptedIDs = new Set(adopted.map((session) => session.id))
+            for (const session of adopted) {
+              adoptedAgentChildren.add(session.id)
+              deadSessionIDs.delete(session.id)
+              suspended.add(session.id)
+            }
+            yield* recoverCodeModeSession(adoptedIDs)
+            const moved: Job.Background[] = []
+            for (let index = deadPending.length - 1; index >= 0; index--) {
+              const background = deadPending[index]!
+              const recovery = background.recovery
+              const owner = recovery.kind === "subagent" ? recovery.parentSessionID : recovery.sessionID
+              if (!adoptedIDs.has(owner)) continue
+              deadPending.splice(index, 1)
+              pending.push(background)
+              pendingIDs.add(background.id)
+              moved.push(background)
+            }
+            yield* recoverCodeModeJobs(moved)
+            // The kept child's own foreground calls settle before its parent's wait resumes the turn.
+            yield* Effect.forEach(
+              adoptedIDs,
+              (sessionID) =>
+                Effect.all([
+                  settleBackgroundedCalls(sessionID, notices, reattached).pipe(
+                    Effect.catch((error) =>
+                      Effect.logWarning("failed to settle backgrounded shell calls", { sessionID, error }),
+                    ),
+                  ),
+                  recoverDurableCalls(sessionID, notices).pipe(
+                    Effect.catch((error) =>
+                      Effect.logWarning("failed to take over durable tool calls", { sessionID, error }),
+                    ),
+                  ),
+                ]),
+              { discard: true },
             )
           }
           // Dead-worker and shell cleanup now that recovery has taken over what it could.
@@ -1453,9 +1536,11 @@ export const layer = (options?: Options) =>
           }
           for (const sessionID of deadSessions) {
             const session = yield* store.get(sessionID)
+            // The resumed script still waits on this child: it already resumed as a living session, so keep its
+            // claim and in-flight work for that wait instead of cleaning it up as dead.
+            if (session && keptAgentChild(session)) continue
             yield* cleanupDeadWorker(sessionID, notices, interruptedCodeModeCalls)
-            // The resumed script still waits on this child: keep its claim for the wait to resume its turn.
-            if (!session || !keptAgentChild(session)) yield* store.release(sessionID)
+            yield* store.release(sessionID)
           }
           for (const session of orphanedWorkers.values()) {
             if (keptAgentChild(session)) continue
@@ -1470,9 +1555,11 @@ export const layer = (options?: Options) =>
               })
               .pipe(Effect.catchTag("Session.NotFoundError", () => Effect.void))
           }
-          // Every script and child is classified: a resumed script may now wait on its agent() children.
+          // Every script and child is classified: a resumed script may now wait on its agent() children. Start the
+          // deepest children first (recovery appends them after the parent that kept them), so a kept child's call is
+          // settled before its parent's wait resumes that child.
           yield* Effect.forEach(
-            resumableScripts,
+            [...resumableScripts].reverse(),
             (script) =>
               CodeModeJob.resume({
                 jobs,
