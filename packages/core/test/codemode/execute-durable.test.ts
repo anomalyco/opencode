@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test"
 import { App } from "@opencode/core/app"
 import { CodeModeSnapshots } from "@opencode/core/codemode/snapshots"
 import { CodeModeTool } from "@opencode/core/codemode/tool"
+import { Job } from "@opencode/core/job"
 import { Agent } from "@opencode/schema/agent"
 import { Session } from "@opencode/schema/session"
 import { SessionMessage } from "@opencode/schema/session-message"
@@ -162,6 +163,18 @@ const shellWork = () => {
 }
 
 describe("execute as a durable tool", () => {
+  test("a run under another blocking job keeps a fresh cmr_ run ID", async () => {
+    const store = CodeModeSnapshots.memory()
+    const { phases } = executeTool(registration("slow", idempotent(unreached)), {})
+    const data = startData(
+      await run(
+        phases.start({ code: "return 1" }, context).pipe(Effect.provideService(Job.BlockingParent, "cm_another_job")),
+        store,
+      ),
+    )
+    expect(data.runID).toStartWith("cmr_")
+  })
+
   test("a run suspended during a slow call resumes in a fresh runtime with the same result and rows", async () => {
     const store = CodeModeSnapshots.memory()
     const tool = registration("slow", idempotent(unreached))
@@ -444,6 +457,44 @@ describe("execute as a durable tool", () => {
     expect(Exit.isFailure(other) && Option.getOrUndefined(Exit.findErrorOption(other))?.message).toContain("was lost")
   })
 
+  test("a wait registers the resumed run before removing its snapshot", async () => {
+    const memory = CodeModeSnapshots.memory()
+    const removing = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<void>()
+    const store: CodeModeSnapshots.Interface = {
+      ...memory,
+      remove: (runID) =>
+        Effect.andThen(
+          Effect.promise(() => {
+            removing.resolve()
+            return release.promise
+          }),
+          memory.remove(runID),
+        ),
+    }
+    const shell = shellWork()
+    const tool = registration("sh", durableTool)
+    const { phases } = executeTool(tool, { durable: shell.durable })
+    const data = startData(
+      await run(phases.start({ code: "return (await tools.sh({ value: 10 })).value" }, context), store),
+    )
+    await shell.waited()
+    await run(CodeModeTool.suspend(data.runID), store)
+    shell.reset()
+    const waits = shell.waits.length
+    const first = run(executeTool(tool, { durable: shell.durable }).phases.wait(data, context), store)
+    await removing.promise
+    // With the snapshot still there, the second wait finds the run this process already registered and joins it.
+    const second = run(executeTool(tool, { durable: shell.durable }).phases.wait(data, context), store)
+    await shell.waited()
+    shell.work.get(10)!.resolve(10)
+    release.resolve()
+    expect((await first).output).toMatchObject({ output: "10" })
+    expect((await second).output).toMatchObject({ output: "10" })
+    // Both waits joined one resumed run, which reconnected to the saved work once.
+    expect(shell.waits).toHaveLength(waits + 1)
+  })
+
   test("concurrent durable calls keep their output files in start order", async () => {
     const store = CodeModeSnapshots.memory()
     const shell = shellWork()
@@ -612,44 +663,38 @@ describe("execute as a durable tool", () => {
     expect(Option.isNone(await run(store.read(data.runID), store))).toBe(true)
   })
 
-  test("a snapshot from another build is removed, but one from another session is left alone", async () => {
+  test("a snapshot from another build is discarded when it's found lost", async () => {
     const store = CodeModeSnapshots.memory()
     const shell = shellWork()
     const tool = registration("sh", durableTool)
-    const suspend = async (value: number) => {
-      shell.reset()
-      const { phases } = executeTool(tool, { durable: shell.durable })
-      const data = startData(
-        await run(phases.start({ code: `return await tools.sh({ value: ${value} })` }, context), store),
-      )
-      await shell.waited()
-      await run(CodeModeTool.suspend(data.runID), store)
-      return data
-    }
+    const { phases } = executeTool(tool, { durable: shell.durable })
+    const data = startData(await run(phases.start({ code: "return await tools.sh({ value: 8 })" }, context), store))
+    await shell.waited()
+    await run(CodeModeTool.suspend(data.runID), store)
+    const exit = await runExit(executeTool(tool, { durable: shell.durable }).phases.wait(data, context), store, "2.0.0")
+    expect(Exit.isFailure(exit) && Option.getOrUndefined(Exit.findErrorOption(exit))?.message).toContain("was lost")
+    expect(Option.isNone(await run(store.read(data.runID), store))).toBe(true)
+  })
 
-    const otherBuild = await suspend(8)
-    const fromOtherBuild = await runExit(
-      executeTool(tool, { durable: shell.durable }).phases.wait(otherBuild, context),
-      store,
-      "2.0.0",
-    )
-    expect(
-      Exit.isFailure(fromOtherBuild) && Option.getOrUndefined(Exit.findErrorOption(fromOtherBuild))?.message,
-    ).toContain("was lost")
-    expect(Option.isNone(await run(store.read(otherBuild.runID), store))).toBe(true)
-
-    const otherSession = await suspend(9)
-    const fromOtherSession = await runExit(
-      executeTool(tool, { durable: shell.durable }).phases.wait(otherSession, {
-        ...context,
-        sessionID: Session.ID.make("ses_other"),
-      }),
+  test("another session's snapshot is left for its own caller", async () => {
+    const store = CodeModeSnapshots.memory()
+    const shell = shellWork()
+    const tool = registration("sh", durableTool)
+    const { phases } = executeTool(tool, { durable: shell.durable })
+    const data = startData(await run(phases.start({ code: "return await tools.sh({ value: 8 })" }, context), store))
+    await shell.waited()
+    await run(CodeModeTool.suspend(data.runID), store)
+    const exit = await runExit(
+      executeTool(tool, { durable: shell.durable }).phases.wait(
+        { runID: data.runID },
+        { ...context, sessionID: Session.ID.make("ses_other") },
+      ),
       store,
     )
-    expect(
-      Exit.isFailure(fromOtherSession) && Option.getOrUndefined(Exit.findErrorOption(fromOtherSession))?.message,
-    ).toContain("was lost")
-    expect(Option.isSome(await run(store.read(otherSession.runID), store))).toBe(true)
+    expect(Exit.isFailure(exit) && Option.getOrUndefined(Exit.findErrorOption(exit))?.message).toContain("was lost")
+    // Another session's run is not this caller's to stop, so its snapshot and the work behind it stay.
+    expect(Option.isSome(await run(store.read(data.runID), store))).toBe(true)
+    expect(shell.cancelled).toEqual([])
   })
 
   test("a suspended run saves only its unsettled durable calls", async () => {

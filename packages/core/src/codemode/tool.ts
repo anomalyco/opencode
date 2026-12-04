@@ -40,6 +40,7 @@ import { CodeModeCatalog } from "./catalog.js"
 import { CodeModeDiffs } from "./diffs.js"
 import { CodeModeExecution } from "./execution.js"
 import { CodeModeFetch } from "./fetch.js"
+import { CodeModeJob } from "./job.js"
 import { CodeModeInputBlocks } from "./input-blocks.js"
 import { CodeModePath } from "./path.js"
 import { CodeModeSnapshots } from "./snapshots.js"
@@ -272,7 +273,7 @@ const forget = (runID: string, run: LocalRun) => {
 // The data of waits that saw their run suspend: that waiter's cancel must keep the snapshot a later wait resumes.
 const detached = new WeakSet<RunData>()
 
-const RunState = Schema.Struct({
+export const RunState = Schema.Struct({
   toolCalls: Schema.Array(ExecuteCall),
   // Each call's row by its key, so a call resumed after a suspend settles the row it had.
   rows: Schema.Record(Schema.String, Schema.Number),
@@ -293,7 +294,7 @@ const RunState = Schema.Struct({
   before: Schema.Record(Schema.String, Schema.Struct({ callID: CallID, tool: Schema.String, input: Schema.Json })),
   diffs: CodeModeDiffs.State,
 })
-type RunState = typeof RunState.Type
+export type RunState = typeof RunState.Type
 const decodeRunState = Schema.decodeUnknownOption(RunState)
 
 const RunData = Schema.Struct({ runID: Schema.String })
@@ -306,6 +307,95 @@ const fingerprint = Effect.map(Effect.serviceOption(App.Service), (app) =>
 
 const lost = (runID: string) =>
   new ToolError({ message: `Script ${runID} was lost: its saved state is gone or from another OpenCode build.` })
+
+/** A saved run this build can resume. */
+export type Resumable = {
+  readonly saved: CodeModeSnapshots.Saved
+  readonly state: RunState
+}
+
+/** Stops the inner durable work a saved run still had in flight. */
+export const cancelWork = (input: {
+  readonly state: RunState
+  readonly context: ToolContext
+  readonly tools: ReadonlyMap<string, Info>
+  readonly durable: Durable | undefined
+}): Effect.Effect<void> => {
+  const durable = input.durable
+  if (durable === undefined) return Effect.void
+  return Effect.forEach(
+    Object.values(input.state.durable),
+    (call) => {
+      const tool = input.tools.get(call.name)
+      if (call.data === undefined || tool === undefined) return Effect.void
+      return durable
+        .cancel(call.name, tool, call.data, { ...input.context, codemode: true })
+        .pipe(Effect.provideService(Parent, input.context.id), Effect.ignoreCause)
+    },
+    { discard: true },
+  )
+}
+
+/** Interrupts a run still registered in this process, when it belongs to `sessionID`. */
+export const cancelLive = (runID: string, sessionID: string): Effect.Effect<void> =>
+  Effect.gen(function* () {
+    const local = runs.get(runID)
+    if (local === undefined || local.sessionID !== sessionID) return
+    yield* Fiber.interrupt(local.fiber)
+    // A suspend saving the run finishes first, so its snapshot can be removed by the caller.
+    const next = local.saving === undefined ? undefined : yield* Deferred.await(local.saving)
+    if (next !== undefined) {
+      if (next.sessionID === sessionID) yield* Fiber.interrupt(next.fiber)
+      forget(runID, next)
+    }
+    forget(runID, local)
+  })
+
+type CancelWork = (state: RunState, context: ToolContext) => Effect.Effect<void, unknown>
+
+/**
+ * Reads and checks the snapshot `runID` may resume: this build's, for this session and run. A snapshot this build
+ * can't resume is discarded through `cancel` and removed. Another session's snapshot is left for its own caller.
+ * None when there is no snapshot to resume.
+ */
+export const read = (input: {
+  readonly store: CodeModeSnapshots.Interface
+  readonly runID: string
+  readonly sessionID: string
+  readonly version: string
+  readonly context: ToolContext
+  readonly cancel: CancelWork
+}) =>
+  Effect.gen(function* () {
+    const saved = yield* input.store.read(input.runID)
+    if (Option.isNone(saved)) return Option.none<Resumable>()
+    const header = saved.value.header
+    // Another run's or session's snapshot belongs to its own caller: leave it, and the work it has running, alone.
+    if (header.runID !== input.runID || header.sessionID !== input.sessionID) {
+      yield* Effect.logDebug("Code Mode snapshot belongs to another run", {
+        runID: input.runID,
+        sessionID: input.sessionID,
+        snapshotRunID: header.runID,
+        snapshotSessionID: header.sessionID,
+      })
+      return Option.none<Resumable>()
+    }
+    const decoded = decodeRunState(header.state)
+    if (Option.isNone(decoded) || header.fingerprint !== input.version) {
+      yield* Effect.logDebug("Code Mode snapshot cannot be resumed by this server", {
+        runID: input.runID,
+        sessionID: input.sessionID,
+        snapshotSessionID: header.sessionID,
+        snapshotVersion: header.fingerprint,
+        version: input.version,
+      })
+      // The state was decoded from the only read, so discarding it needs no second one.
+      if (Option.isSome(decoded)) yield* input.cancel(decoded.value, input.context).pipe(Effect.ignoreCause)
+      yield* input.store.remove(input.runID)
+      return Option.none<Resumable>()
+    }
+    return Option.some({ saved: saved.value, state: decoded.value })
+  })
 
 /**
  * Saves a running execute call to the snapshot store and ends it here without cancelling its work, so a later `wait`
@@ -388,20 +478,8 @@ export const create = (
 ) => {
   // Stops the inner durable work a saved run still had in flight, as its own abort would: through the registry runner,
   // so the tool's cancel runs with the call's ID and span. A failure is dropped, since the run is gone either way.
-  const cancelSaved = (state: RunState, context: ToolContext) => {
-    if (durable === undefined) return Effect.void
-    return Effect.forEach(
-      Object.values(state.durable),
-      (call) => {
-        const tool = inventory.tools.get(call.name)
-        if (call.data === undefined || tool === undefined) return Effect.void
-        return durable
-          .cancel(call.name, tool, call.data, { ...context, codemode: true })
-          .pipe(Effect.provideService(Parent, context.id), Effect.ignoreCause)
-      },
-      { discard: true },
-    )
-  }
+  const cancelSaved = (state: RunState, context: ToolContext) =>
+    cancelWork({ state, context, tools: inventory.tools, durable })
 
   // Runs a program, or a saved one resumed with its rows, in a fiber of its own that outlives the call that started it.
   const launch = <E>(runID: string, context: ToolContext, run: CodeMode.Program<RunServices, E>, restored?: RunState) =>
@@ -641,11 +719,85 @@ export const create = (
       }),
     )
 
+  // Settles the run here, or resumes it from its snapshot in this fresh process. A caller that already read and
+  // validated the snapshot passes it along, so a resume reads its file once.
+  const waitSaved = (data: RunData, context: ToolContext, known?: Resumable): Effect.Effect<Settled, Error> =>
+    Effect.gen(function* () {
+      const runID = data.runID
+      detached.delete(data)
+      const local = runs.get(runID)
+      if (local !== undefined && local.sessionID === context.sessionID) return yield* join(runID, local, data)
+      const store = yield* Effect.serviceOption(CodeModeSnapshots.Service)
+      if (Option.isNone(store)) return yield* lost(runID)
+      const saved =
+        known === undefined
+          ? yield* read({
+              store: store.value,
+              runID,
+              sessionID: context.sessionID,
+              version: yield* fingerprint,
+              context,
+              cancel: cancelSaved,
+            })
+          : Option.some(known)
+      if (Option.isNone(saved)) return yield* lost(runID)
+      // The read above yields, so another wait for this run may have resumed it first. Join that run instead of
+      // launching a second copy of the script.
+      const resumed = runs.get(runID)
+      if (resumed !== undefined && resumed.sessionID === context.sessionID) return yield* join(runID, resumed, data)
+      // Register the resumed run before the snapshot goes, so a restart between the two still finds one of them.
+      const launched = yield* launch(
+        runID,
+        context,
+        runtime(inventory).resume(saved.value.saved.bytes, { extensions: runExtensions(mode) }),
+        saved.value.state,
+      )
+      // The snapshot is spent once resumed; a later suspend saves a new one.
+      yield* store.value.remove(runID)
+      return yield* join(runID, launched, data)
+    })
+
+  // Stops a run for real: its fiber here, and the snapshot a later wait would have resumed. A snapshot left here
+  // belongs to a run no longer in this process, so the work its calls still had running is stopped as well. A caller
+  // that already read and validated the snapshot passes it along, so a discard reads its file once.
+  const cancelRun = (data: RunData, context: ToolContext, known?: Option.Option<Resumable>): Effect.Effect<void> =>
+    Effect.gen(function* () {
+      if (detached.has(data)) {
+        detached.delete(data)
+        return
+      }
+      yield* cancelLive(data.runID, context.sessionID)
+      const store = yield* Effect.serviceOption(CodeModeSnapshots.Service)
+      if (Option.isNone(store)) return
+      // Another run's or session's snapshot belongs to its own caller, so leave it and its work alone. The build
+      // fingerprint isn't checked, since another build may still know the tool: this is best effort.
+      const belongs = (saved: CodeModeSnapshots.Saved) =>
+        saved.header.runID === data.runID && saved.header.sessionID === context.sessionID
+      if (known === undefined) {
+        const saved = yield* store.value.read(data.runID)
+        if (Option.isSome(saved)) {
+          if (!belongs(saved.value)) return
+          const state = decodeRunState(saved.value.header.state)
+          if (Option.isSome(state)) yield* cancelSaved(state.value, context)
+        }
+      } else if (Option.isSome(known)) {
+        if (!belongs(known.value.saved)) return
+        yield* cancelSaved(known.value.state, context)
+      }
+      yield* store.value.remove(data.runID)
+    })
+
+  // Waits on a run whose snapshot the caller already read and validated.
+  const resumeSaved = (saved: Resumable, data: RunData, context: ToolContext): Effect.Effect<Settled, Error> =>
+    waitSaved(data, context, saved)
+
   // Start runs the program in this process; wait settles it, or resumes it from its snapshot in a fresh process.
   const phases: DurableExecute<CodeMode.Input, typeof ExecuteOutput, RunData> = durableExecute({
     start: ({ code }: CodeMode.Input, context) =>
       Effect.gen(function* () {
-        const runID = `cmr_${Identifier.ascending()}`
+        // Inside a Code Mode job the run is the job, so a handoff's snapshot is found again by its ID. Another
+        // blocking job (a subagent, say) still gets a fresh run ID.
+        const runID = (yield* CodeModeJob.RunID) ?? `cmr_${Identifier.ascending()}`
         const program = prepare(code)
         if (!program.ok) {
           const output = formatResult({ ok: false, error: program.error, toolCalls: [] }, [])
@@ -680,74 +832,11 @@ export const create = (
         )
         return { runID }
       }),
-    wait: (data: RunData, context) =>
-      Effect.gen(function* () {
-        const runID = data.runID
-        detached.delete(data)
-        const local = runs.get(runID)
-        if (local !== undefined) return yield* join(runID, local, data)
-        const store = yield* Effect.serviceOption(CodeModeSnapshots.Service)
-        if (Option.isNone(store)) return yield* lost(runID)
-        const saved = yield* store.value.read(runID)
-        if (Option.isNone(saved)) return yield* lost(runID)
-        const version = yield* fingerprint
-        const header = saved.value.header
-        const state = decodeRunState(header.state)
-        // Another run's or session's snapshot belongs to its own caller: leave it, and the work it has running, alone.
-        if (header.runID !== runID || header.sessionID !== context.sessionID) return yield* lost(runID)
-        // The snapshot is spent once resumed, and useless if it can't be; a later suspend saves a new one. Its inner
-        // work has nothing left to wait on it here, so it is stopped rather than left running.
-        if (Option.isNone(state) || header.fingerprint !== version) {
-          if (Option.isSome(state)) yield* cancelSaved(state.value, context)
-          yield* store.value.remove(runID)
-          return yield* lost(runID)
-        }
-        yield* store.value.remove(runID)
-        return yield* join(
-          runID,
-          yield* launch(
-            runID,
-            context,
-            runtime(inventory).resume(saved.value.bytes, { extensions: runExtensions(mode) }),
-            state.value,
-          ),
-          data,
-        )
-      }),
-    cancel: (data: RunData, context: ToolContext) =>
-      Effect.gen(function* () {
-        if (detached.has(data)) {
-          detached.delete(data)
-          return
-        }
-        const local = runs.get(data.runID)
-        if (local !== undefined) {
-          yield* Fiber.interrupt(local.fiber)
-          // A suspend saving the run finishes first, so the snapshot it writes is removed below.
-          const next = local.saving === undefined ? undefined : yield* Deferred.await(local.saving)
-          if (next !== undefined) {
-            yield* Fiber.interrupt(next.fiber)
-            forget(data.runID, next)
-          }
-          forget(data.runID, local)
-        }
-        const store = yield* Effect.serviceOption(CodeModeSnapshots.Service)
-        if (Option.isNone(store)) return
-        const saved = yield* store.value.read(data.runID)
-        // A snapshot left here belongs to a run no longer in this process: stop the work its calls still had running.
-        // Another run's or session's snapshot belongs to its own caller, so leave it and its work alone. The build
-        // fingerprint isn't checked, since another build may still know the tool: this is best effort.
-        if (Option.isSome(saved)) {
-          const header = saved.value.header
-          if (header.runID !== data.runID || header.sessionID !== context.sessionID) return
-          const state = decodeRunState(header.state)
-          if (Option.isSome(state)) yield* cancelSaved(state.value, context)
-        }
-        yield* store.value.remove(data.runID)
-      }),
+    wait: waitSaved,
+    cancel: cancelRun,
   })
 
-  return {
+  const created = {
     name: "execute",
     description: description(mode.full),
     input: mode.full ? FullInput : CodeMode.Input,
@@ -760,6 +849,18 @@ export const create = (
     ) as ((input: CodeMode.Input, context: ToolContext) => Effect.Effect<Settled, Error>) &
       DurableExecute<CodeMode.Input, typeof ExecuteOutput, RunData>,
   } satisfies Info
+  return Object.assign(created, {
+    // Reads the snapshot once and validates it for this build and session, discarding one it cannot resume.
+    read: (input: {
+      readonly store: CodeModeSnapshots.Interface
+      readonly runID: string
+      readonly sessionID: string
+      readonly version: string
+      readonly context: ToolContext
+    }) => read({ ...input, cancel: cancelSaved }),
+    // Waits on a snapshot the caller already read and validated.
+    resume: resumeSaved,
+  })
 }
 
 // A value as JSON, or undefined when JSON cannot hold it.
