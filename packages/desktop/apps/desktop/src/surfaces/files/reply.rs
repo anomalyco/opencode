@@ -13,6 +13,7 @@ fn target(app: &App, href: &str) -> Option<(String, Link)> {
     if browser_policy::is_raw_unc_href(href) {
         return None;
     }
+    let is_code_link = href.starts_with(opencode_ui::style::CODE_LINK);
     let href = href.strip_prefix(opencode_ui::style::CODE_LINK).unwrap_or(href).trim();
     let raw_dir = links::link_directory(app, app.active_session_id()?);
     let pinned = if app.can_reveal_outside() {
@@ -20,6 +21,14 @@ fn target(app: &App, href: &str) -> Option<(String, Link)> {
     } else {
         Some(raw_dir.clone())
     };
+    // Inline code links carry raw paths, not URL-encoded Markdown hrefs: keep literal `#`, `?`,
+    // `%XX`, and POSIX backslashes verbatim for paired-machine paths (`opencode#68381`).
+    if is_code_link {
+        let (path, lines) = crate::files::code_paths::path_line_suffix(href);
+        if opencode_kit::machine_path::is_machine_path(path) {
+            return Some((pinned.unwrap_or(raw_dir), Link::Machine { path: path.to_owned(), lines }));
+        }
+    }
     if is_file_scheme(href) {
         // This form names a file inside the workspace, never a foreign host or a path
         // escaping its root through a symlink. Remote paths use the server's file route.

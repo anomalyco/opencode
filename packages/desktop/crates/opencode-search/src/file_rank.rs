@@ -36,6 +36,8 @@ pub fn normalize_path(value: &str) -> String {
 
 /// The path a file's tab and its document go by. What it keeps that [`normalize_path`] drops:
 ///
+/// - a paired-machine path (`<machine>:<absolute path>`, `opencode_kit::machine_path`), kept
+///   verbatim so `#`, `?`, `%XX`, and POSIX literal backslashes stay intact (`opencode#68381`);
 /// - the `/` an absolute path starts at: a file outside the folder is `/Users/kit/notes.md`
 ///   (a drive path, `C:/notes.md`, has none to lose);
 /// - a skill's virtual file's scheme, `skill://<id>/<file>` (official
@@ -43,11 +45,37 @@ pub fn normalize_path(value: &str) -> String {
 ///
 /// A file of the folder is its normalized path.
 pub fn document_path(value: &str) -> String {
+    if is_machine_path(value) {
+        return value.to_owned();
+    }
     if let Some(scheme) = value.get(..8).filter(|scheme| scheme.eq_ignore_ascii_case("skill://")) {
         return format!("{scheme}{}", normalize_path(&value[8..]));
     }
     let path = normalize_path(value);
     if value.starts_with('/') && !path.is_empty() { format!("/{path}") } else { path }
+}
+
+/// Whether `value` is a paired-machine path (`<machine>:<absolute path>`, matching
+/// `opencode_kit::machine_path::parse` without introducing a crate dependency).
+fn is_machine_path(value: &str) -> bool {
+    let Some((machine, path)) = value.split_once(':') else { return false };
+    let b = machine.as_bytes();
+    let named = (2..=63).contains(&b.len())
+        && b[0].is_ascii_lowercase()
+        && b[1..].iter().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == b'-');
+    let workspace = machine
+        .strip_prefix("wrk_")
+        .is_some_and(|id| !id.is_empty() && id.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_' || c == b'-'));
+    let unc = path.as_bytes().get(..2).is_some_and(|s| s.iter().all(|c| matches!(c, b'/' | b'\\')));
+    let drive = path.len() >= 3
+        && path.as_bytes()[0].is_ascii_alphabetic()
+        && path.as_bytes()[1] == b':'
+        && matches!(path.as_bytes()[2], b'/' | b'\\');
+    let rooted = path.starts_with('/')
+        || path == "~"
+        || path.starts_with("~/")
+        || (!workspace && (path.starts_with("~\\") || drive));
+    (workspace || (named && machine != "local")) && !unc && rooted
 }
 
 /// A file tab's id: `//` and the file's path, whole, so the path read back from it

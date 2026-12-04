@@ -129,7 +129,12 @@ pub fn classify(href: &str, base: &str, directory: &str, home: &str) -> Link {
 /// machine's file (`base` its folder) names a file beside it.
 fn machine(href: &str, base: &str) -> Option<Link> {
     use opencode_kit::machine_path::{canonical, is_machine_path, parse};
-    let (raw, frag) = href.split_once('#').map_or((href, None), |(p, f)| (p, Some(f)));
+    // Only strip a trailing `#L…` line fragment so literal `#` characters in machine file names
+    // (such as `gpu:/work/a#b.txt`) stay intact (`opencode#68381`).
+    let (raw, frag_lines) = match href.rsplit_once('#').and_then(|(p, f)| Some((p, parse_l_fragment(f)?))) {
+        Some((p, l)) => (p, Some(l)),
+        None => (href, None),
+    };
     let (raw, lines) = split_line_suffix(raw);
     let raw = decode(raw);
     let raw = if is_machine_path(base) && !is_absolute(&raw) && !raw.starts_with('~') && !scheme(&raw) {
@@ -139,7 +144,7 @@ fn machine(href: &str, base: &str) -> Option<Link> {
     };
     let path = canonical(&raw)?;
     let p = parse(&path)?;
-    Some(Link::Machine { path: format!("{}:{}", p.machine, collapse(p.path)), lines: frag.and_then(parse_l_fragment).or(lines) })
+    Some(Link::Machine { path: format!("{}:{}", p.machine, collapse(p.path)), lines: frag_lines.or(lines) })
 }
 
 /// Whether `path` is one bare word (`link`, `Makefile`): no folder, no extension.

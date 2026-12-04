@@ -56,17 +56,29 @@ impl Server {
         Ok(MachineFileTicket { url, expires })
     }
 
-    /// Probes a ticketed read URL with `HEAD` without `Authorization`, matching how a media
-    /// element reads it (`headStreamedFile`, `packages/app/src/workspaces/files/model.tsx:265`).
+    /// Probes a signed read URL with `HEAD` without `Authorization`, matching how a media
+    /// element reads it (`headStreamedFile`, `packages/app/src/workspaces/files/model.tsx`).
+    /// Returns `Some(server_now_ms)` on 2xx, parsing the HTTP `Date` header when exposed so
+    /// expiry timing avoids client/server clock skew (`opencode#68381`).
     #[cfg(not(target_arch = "wasm32"))]
-    pub fn head_ticket_ok(&self, url: &str) -> bool {
-        self.agent()
+    pub fn head_ticket(&self, url: &str) -> Option<Option<u64>> {
+        let resp = self
+            .agent()
             .head(url)
             .config()
             .timeout_global(Some(std::time::Duration::from_secs(10)))
             .build()
             .call()
-            .is_ok_and(|r| (200..300).contains(&r.status().as_u16()))
+            .ok()?;
+        if !(200..300).contains(&resp.status().as_u16()) {
+            return None;
+        }
+        let server_now_ms = resp
+            .headers()
+            .get("date")
+            .and_then(|v| v.to_str().ok())
+            .and_then(parse_http_date_ms);
+        Some(server_now_ms)
     }
 
     /// Machine file `path`'s bytes.
@@ -84,4 +96,50 @@ impl Server {
             .filter_map(|e| Some((e["path"].as_str()?.to_owned(), e["type"].as_str() == Some("directory"))))
             .collect())
     }
+}
+
+/// Parses an RFC 7231 IMF-fixdate HTTP `Date` header (e.g. `Fri, 04 Dec 2026 22:31:48 GMT`) into
+/// Unix epoch milliseconds (`opencode#68381`).
+#[cfg(not(target_arch = "wasm32"))]
+fn parse_http_date_ms(header: &str) -> Option<u64> {
+    let (_, rest) = header.trim().split_once(',')?;
+    let mut parts = rest.split_ascii_whitespace();
+    let day: u32 = parts.next()?.parse().ok()?;
+    let month: u32 = match parts.next()? {
+        "Jan" => 1,
+        "Feb" => 2,
+        "Mar" => 3,
+        "Apr" => 4,
+        "May" => 5,
+        "Jun" => 6,
+        "Jul" => 7,
+        "Aug" => 8,
+        "Sep" => 9,
+        "Oct" => 10,
+        "Nov" => 11,
+        "Dec" => 12,
+        _ => return None,
+    };
+    let year: i64 = parts.next()?.parse().ok()?;
+    let time = parts.next()?;
+    let tz = parts.next()?;
+    if parts.next().is_some() || !tz.eq_ignore_ascii_case("GMT") {
+        return None;
+    }
+    let mut hms = time.split(':');
+    let hour: u64 = hms.next()?.parse().ok()?;
+    let minute: u64 = hms.next()?.parse().ok()?;
+    let second: u64 = hms.next()?.parse().ok()?;
+    if hms.next().is_some() || !(1970..=9999).contains(&year) || !(1..=31).contains(&day) || hour > 23 || minute > 59 || second > 60 {
+        return None;
+    }
+    let y = year - i64::from(month <= 2);
+    let era = y.div_euclid(400);
+    let yoe = (y - era * 400) as u64;
+    let m = u64::from(month);
+    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + u64::from(day) - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe as i64 - 719_468;
+    let secs = days.checked_mul(86_400)? + (hour * 3_600 + minute * 60 + second) as i64;
+    u64::try_from(secs).ok()?.checked_mul(1_000)
 }

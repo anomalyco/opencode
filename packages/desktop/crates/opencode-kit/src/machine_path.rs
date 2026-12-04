@@ -46,7 +46,64 @@ fn rooted(path: &str, workspace: bool) -> bool {
     path.starts_with('/') || path == "~" || path.starts_with("~/") || !workspace && (path.starts_with("~\\") || drive(path))
 }
 
+/// A machine file split into its parent directory (with trailing `/`) and file name, plus whether
+/// the path syntax is Windows (`splitMachineFile`, `packages/app/src/workspaces/files/path.ts`,
+/// `opencode#68381`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MachineFile<'a> {
+    pub directory: String,
+    pub name: &'a str,
+    pub windows: bool,
+}
+
+impl MachineFile<'_> {
+    /// Whether a directory-listing entry (`entry_path`, canonicalized by the server) names this
+    /// file (`machineFileMatches`, `packages/app/src/workspaces/files/path.ts`, `opencode#68381`).
+    pub fn matches_entry(&self, entry_path: &str) -> bool {
+        let Some(parsed) = parse(entry_path) else { return false };
+        let entry_name = match parsed.path.rfind('/') {
+            Some(slash) => &parsed.path[slash + 1..],
+            None => parsed.path,
+        };
+        if self.windows || drive_prefix(parsed.path) {
+            return entry_name.to_lowercase() == self.name.to_lowercase();
+        }
+        entry_name == self.name
+    }
+}
+
+/// Splits a machine file path into its parent directory and file name, preserving literal
+/// backslashes on POSIX machines and normalizing separators on Windows machines
+/// (`splitMachineFile`, `packages/app/src/workspaces/files/path.ts`, `opencode#68381`).
+/// Returns `None` for non-machine paths and machine root paths (`gpu:/`, `gpu:~`, `win:C:/`).
+pub fn split_file(input: &str) -> Option<MachineFile<'_>> {
+    let parsed = parse(input)?;
+    let windows = drive_prefix(parsed.path) || parsed.path.starts_with("~\\");
+    let trimmed = if windows {
+        parsed.path.trim_end_matches(['/', '\\'])
+    } else {
+        parsed.path.trim_end_matches('/')
+    };
+    let separator = if windows {
+        trimmed.rfind(['/', '\\'])
+    } else {
+        trimmed.rfind('/')
+    }?;
+    let parent = &trimmed[..=separator];
+    let directory = if windows {
+        format!("{}:{}", parsed.machine, parent.replace('\\', "/"))
+    } else {
+        format!("{}:{parent}", parsed.machine)
+    };
+    Some(MachineFile { directory, name: &trimmed[separator + 1..], windows })
+}
+
 fn drive(path: &str) -> bool {
     let b = path.as_bytes();
     b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && matches!(b[2], b'/' | b'\\')
+}
+
+fn drive_prefix(path: &str) -> bool {
+    let b = path.as_bytes();
+    b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':'
 }

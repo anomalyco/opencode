@@ -100,7 +100,7 @@ const TICKET_REFRESH_MARGIN_MS: u64 = 60_000;
 /// (for paired-machine files, `opencode#68279`) or an authenticated `TempMediaFile` download.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) enum AuthVideoSource {
-    Stream { url: String, expires_ms: Option<u64> },
+    Stream { url: String, expires_in: Option<std::time::Duration> },
     Temp(opencode_kit::client::TempMediaFile),
 }
 
@@ -226,12 +226,19 @@ impl AuthVideoDownloads {
                 // when supported, falling back to full authenticated download on failure (`opencode#68279`).
                 let res = if is_machine
                     && let Ok(ticket) = srv.machine_file_ticket(&path_owned)
-                    && srv.head_ticket_ok(&ticket.url)
+                    && let Some(server_now_ms) = srv.head_ticket(&ticket.url)
                 {
-                    Ok(AuthVideoSource::Stream {
-                        url: ticket.url,
-                        expires_ms: ticket.expires.map(|ms| ms.saturating_sub(TICKET_REFRESH_MARGIN_MS)),
-                    })
+                    let expires_in = ticket.expires.map(|ms| {
+                        let margin_ms = ms.saturating_sub(TICKET_REFRESH_MARGIN_MS);
+                        let now_ms = server_now_ms.unwrap_or_else(|| {
+                            std::time::SystemTime::now()
+                                .duration_since(std::time::UNIX_EPOCH)
+                                .ok()
+                                .map_or(0, |d| d.as_millis() as u64)
+                        });
+                        std::time::Duration::from_millis(margin_ms.saturating_sub(now_ms))
+                    });
+                    Ok(AuthVideoSource::Stream { url: ticket.url, expires_in })
                 } else {
                     srv.download_media_temp(&req, &ext).map(AuthVideoSource::Temp)
                 };
@@ -354,9 +361,12 @@ pub struct FileVideo {
     reported: Cell<Option<Presentation>>,
     /// The timeline under a drag: the clip time it points at.
     scrub: Cell<Scrub>,
-    /// Unix epoch ms when a signed ticket URL becomes stale (1 minute before expiry), so the next
-    /// plain load fetches a fresh ticket while keeping an already-open player visible (`opencode#68279`).
-    ticket_expires_ms: Option<u64>,
+    /// Monotonic deadline when a signed read URL becomes stale (1 minute before expiry, anchored
+    /// to the server `Date` header when exposed to avoid clock skew), so the next plain load
+    /// fetches a fresh URL while keeping an already-open player visible (`opencode#68279`,
+    /// `opencode#68381`).
+    #[cfg(not(target_arch = "wasm32"))]
+    ticket_expires_at: Option<std::time::Instant>,
     /// Keeps an authenticated remote download alive on disk until this player drops.
     #[cfg(not(target_arch = "wasm32"))]
     _temp_file: Option<opencode_kit::client::TempMediaFile>,
@@ -377,17 +387,18 @@ impl FileVideo {
             time_update: Cell::default(),
             reported: Cell::default(),
             scrub: Cell::new(Scrub::Idle),
-            ticket_expires_ms: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            ticket_expires_at: None,
             #[cfg(not(target_arch = "wasm32"))]
             _temp_file: None,
         }
     }
 
-    /// A streamed clip authorized by a signed machine-file ticket that goes stale at `expires_ms`.
+    /// A streamed clip authorized by a signed machine-file URL that goes stale after `expires_in`.
     #[cfg(not(target_arch = "wasm32"))]
-    pub fn with_ticket(url: &str, expires_ms: Option<u64>, waker: Option<rune::Waker>) -> FileVideo {
+    pub fn with_ticket(url: &str, expires_in: Option<std::time::Duration>, waker: Option<rune::Waker>) -> FileVideo {
         let mut clip = Self::new(url, waker);
-        clip.ticket_expires_ms = expires_ms;
+        clip.ticket_expires_at = expires_in.and_then(|d| std::time::Instant::now().checked_add(d));
         clip
     }
 
@@ -399,22 +410,15 @@ impl FileVideo {
         Some(clip)
     }
 
-    /// Whether this clip's signed ticket URL has reached its refresh margin and should be re-issued
-    /// on the next plain load (`content.expired`, `opencode#68279`).
+    /// Whether this clip's signed read URL has reached its refresh margin and should be re-issued
+    /// on the next plain load (`content.expired`, `opencode#68279`, `opencode#68381`).
     pub fn ticket_expired(&self) -> bool {
-        let Some(expires_ms) = self.ticket_expires_ms else {
-            return false;
-        };
         #[cfg(not(target_arch = "wasm32"))]
         {
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .ok()
-                .is_some_and(|d| d.as_millis() as u64 >= expires_ms)
+            self.ticket_expires_at.is_some_and(|at| std::time::Instant::now() >= at)
         }
         #[cfg(target_arch = "wasm32")]
         {
-            let _ = expires_ms;
             false
         }
     }
@@ -586,7 +590,7 @@ pub fn poll(host: &mut dyn FilesHost, tx: &mut Tx) -> bool {
     while let Some((sid, path, attempt, res)) = host.files().auth_videos.take() {
         let waker = host.files().waker.clone();
         let clip = res.ok().and_then(|src| match src {
-            AuthVideoSource::Stream { url, expires_ms } => Some(FileVideo::with_ticket(&url, expires_ms, waker)),
+            AuthVideoSource::Stream { url, expires_in } => Some(FileVideo::with_ticket(&url, expires_in, waker)),
             AuthVideoSource::Temp(temp) => FileVideo::with_temp(temp, waker),
         });
         let effect = host.files_mut().auth_videos.land(&sid, &path, attempt, clip.is_some());
