@@ -56,7 +56,8 @@ export type RequestTools = ReadonlyArray<Tool | ToolEntryInput>
 
 /**
  * What `loop`'s `tools` takes: tools it can run, which need `execute`, and wire entries such as hosted provider tools,
- * which the provider runs.
+ * which the provider runs. A plain wire definition is sent to the model but never run here; a call to it gets an error
+ * result.
  */
 export type LoopTools = ReadonlyArray<ExecutableTool | ToolEntryInput>
 
