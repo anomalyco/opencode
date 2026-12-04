@@ -359,23 +359,7 @@ describe("execute as a durable tool", () => {
     expect(shell.cancelled).toEqual([])
   })
 
-  test("cancel removes a suspended run's snapshot, and a wait then finds it lost", async () => {
-    const store = CodeModeSnapshots.memory()
-    const shell = shellWork()
-    const tool = registration("sh", durableTool)
-    const { phases } = executeTool(tool, { durable: shell.durable })
-    const data = startData(await run(phases.start({ code: "return await tools.sh({ value: 3 })" }, context), store))
-    await shell.waited()
-    await run(CodeModeTool.suspend(data.runID), store)
-    await run(phases.cancel(data, context), store)
-    expect(Option.isNone(await run(store.read(data.runID), store))).toBe(true)
-    const exit = await runExit(phases.wait(data, context), store)
-    expect(Exit.isFailure(exit) && String(Exit.findErrorOption(exit).pipe(Option.getOrUndefined)?.message)).toContain(
-      "was lost",
-    )
-  })
-
-  test("a cancelled suspended run cancels the work its in-flight durable calls started", async () => {
+  test("a cancelled suspended run loses its snapshot and wait, and cancels the work its calls started", async () => {
     const store = CodeModeSnapshots.memory()
     const shell = shellWork()
     const tool = registration("sh", durableTool)
@@ -387,22 +371,28 @@ describe("execute as a durable tool", () => {
     await run(phases.cancel(data, context), store)
     expect(shell.cancelled).toEqual([{ id: 11 }])
     expect(Option.isNone(await run(store.read(data.runID), store))).toBe(true)
+    const exit = await runExit(phases.wait(data, context), store)
+    expect(Exit.isFailure(exit) && Option.getOrUndefined(Exit.findErrorOption(exit))?.message).toContain("was lost")
   })
 
-  test("a wait that finds a snapshot it can't use cancels the work its calls started", async () => {
+  test("a snapshot from another build is lost, discarded, and cancels the work its calls started", async () => {
     const store = CodeModeSnapshots.memory()
     const shell = shellWork()
     const tool = registration("sh", durableTool)
     const { phases } = executeTool(tool, { durable: shell.durable })
+    const missing = await runExit(phases.wait({ runID: "cmr_missing" }, context), store)
+    expect(Exit.isFailure(missing)).toBe(true)
+
     const data = startData(await run(phases.start({ code: "return await tools.sh({ value: 12 })" }, context), store))
     await shell.waited()
     await run(CodeModeTool.suspend(data.runID), store, "1.0.0")
     const exit = await runExit(executeTool(tool, { durable: shell.durable }).phases.wait(data, context), store, "2.0.0")
     expect(Exit.isFailure(exit) && Option.getOrUndefined(Exit.findErrorOption(exit))?.message).toContain("was lost")
     expect(shell.cancelled).toEqual([{ id: 12 }])
+    expect(Option.isNone(await run(store.read(data.runID), store))).toBe(true)
   })
 
-  test("a wait from another session leaves the snapshot and its work alone", async () => {
+  test("another session's snapshot is left for its own caller", async () => {
     const store = CodeModeSnapshots.memory()
     const shell = shellWork()
     const tool = registration("sh", durableTool)
@@ -410,11 +400,11 @@ describe("execute as a durable tool", () => {
     const data = startData(await run(phases.start({ code: "return await tools.sh({ value: 14 })" }, context), store))
     await shell.waited()
     await run(CodeModeTool.suspend(data.runID), store)
-    const other = { ...context, sessionID: Session.ID.make("ses_other_session") }
-    const exit = await runExit(phases.wait(data, other), store)
+    const exit = await runExit(phases.wait(data, { ...context, sessionID: Session.ID.make("ses_other") }), store)
     expect(Exit.isFailure(exit) && Option.getOrUndefined(Exit.findErrorOption(exit))?.message).toContain("was lost")
-    expect(shell.cancelled).toEqual([])
+    // Another session's run is not this caller's to stop, so its snapshot and the work behind it stay.
     expect(Option.isSome(await run(store.read(data.runID), store))).toBe(true)
+    expect(shell.cancelled).toEqual([])
   })
 
   test("a cancel from another session leaves the snapshot and its work alone", async () => {
@@ -444,25 +434,6 @@ describe("execute as a durable tool", () => {
     const exit = await runExit(executeTool(tool, { durable: shell.durable }).phases.wait(data, context), store)
     expect(Exit.isFailure(exit) && Option.getOrUndefined(Exit.findErrorOption(exit))?.message).toContain("was lost")
     expect(shell.cancelled).toEqual([{ id: 13 }])
-  })
-
-  test("a missing snapshot or one from another build is lost", async () => {
-    const store = CodeModeSnapshots.memory()
-    const shell = shellWork()
-    const tool = registration("sh", durableTool)
-    const { phases } = executeTool(tool, { durable: shell.durable })
-    const missing = await runExit(phases.wait({ runID: "cmr_missing" }, context), store)
-    expect(Exit.isFailure(missing)).toBe(true)
-
-    const data = startData(await run(phases.start({ code: "return await tools.sh({ value: 4 })" }, context), store))
-    await shell.waited()
-    await run(CodeModeTool.suspend(data.runID), store, "1.0.0")
-    const other = await runExit(
-      executeTool(tool, { durable: shell.durable }).phases.wait(data, context),
-      store,
-      "2.0.0",
-    )
-    expect(Exit.isFailure(other) && Option.getOrUndefined(Exit.findErrorOption(other))?.message).toContain("was lost")
   })
 
   test("a wait registers the resumed run before removing its snapshot", async () => {
@@ -672,40 +643,6 @@ describe("execute as a durable tool", () => {
     // A real cancel, from the call's saved data rather than the waiter that saw the suspend.
     await run(resumed.phases.cancel({ ...data }, context), store)
     expect(Option.isNone(await run(store.read(data.runID), store))).toBe(true)
-  })
-
-  test("a snapshot from another build is discarded when it's found lost", async () => {
-    const store = CodeModeSnapshots.memory()
-    const shell = shellWork()
-    const tool = registration("sh", durableTool)
-    const { phases } = executeTool(tool, { durable: shell.durable })
-    const data = startData(await run(phases.start({ code: "return await tools.sh({ value: 8 })" }, context), store))
-    await shell.waited()
-    await run(CodeModeTool.suspend(data.runID), store)
-    const exit = await runExit(executeTool(tool, { durable: shell.durable }).phases.wait(data, context), store, "2.0.0")
-    expect(Exit.isFailure(exit) && Option.getOrUndefined(Exit.findErrorOption(exit))?.message).toContain("was lost")
-    expect(Option.isNone(await run(store.read(data.runID), store))).toBe(true)
-  })
-
-  test("another session's snapshot is left for its own caller", async () => {
-    const store = CodeModeSnapshots.memory()
-    const shell = shellWork()
-    const tool = registration("sh", durableTool)
-    const { phases } = executeTool(tool, { durable: shell.durable })
-    const data = startData(await run(phases.start({ code: "return await tools.sh({ value: 8 })" }, context), store))
-    await shell.waited()
-    await run(CodeModeTool.suspend(data.runID), store)
-    const exit = await runExit(
-      executeTool(tool, { durable: shell.durable }).phases.wait(
-        { runID: data.runID },
-        { ...context, sessionID: Session.ID.make("ses_other") },
-      ),
-      store,
-    )
-    expect(Exit.isFailure(exit) && Option.getOrUndefined(Exit.findErrorOption(exit))?.message).toContain("was lost")
-    // Another session's run is not this caller's to stop, so its snapshot and the work behind it stay.
-    expect(Option.isSome(await run(store.read(data.runID), store))).toBe(true)
-    expect(shell.cancelled).toEqual([])
   })
 
   test("a suspended run saves only its unsettled durable calls", async () => {

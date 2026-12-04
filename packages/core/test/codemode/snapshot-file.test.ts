@@ -35,7 +35,7 @@ const rawSnapshot = (json: Uint8Array, bytes = Uint8Array.of(1)) => {
   return content
 }
 
-const header = (runID: string): CodeModeSnapshotFile.Header => ({
+const header = (runID: string): CodeModeSnapshots.Header => ({
   fingerprint: "build-fingerprint",
   runID,
   sessionID: "ses_test",

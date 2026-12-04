@@ -1272,10 +1272,7 @@ export const layer = (options?: Options) =>
             yield* sessions
               .setMetadata({
                 sessionID: session.id,
-                metadata: {
-                  ...(session.metadata ?? {}),
-                  [CodeModeAgents.METADATA_KEY]: { childID: session.id, structured: false, closed: true },
-                },
+                metadata: CodeModeAgents.closedMetadata(session.id, session.metadata),
               })
               .pipe(Effect.catchTag("Session.NotFoundError", () => Effect.void))
           }
