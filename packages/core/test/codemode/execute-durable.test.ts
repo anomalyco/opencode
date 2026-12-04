@@ -275,6 +275,44 @@ describe("execute as a durable tool", () => {
     expect(calls[1]!.id).not.toBe(calls[0]!.id)
   })
 
+  test("a before-hook outcome the JSON round trip changes is not saved and is not replayed", async () => {
+    const store = CodeModeSnapshots.memory()
+    const called = Promise.withResolvers<void>()
+    const calls: Array<{ id: string; recorded: unknown }> = []
+    const tool = registration("slow", idempotent(unreached))
+    const first = executeTool(tool, {
+      executeTool: (_name, _tool, _input, call) => {
+        calls.push({ id: call.id, recorded: call.before?.recorded })
+        call.before?.record("slow", { value: 1, at: new Date(0) })
+        called.resolve()
+        return Effect.never
+      },
+    })
+    const data = startData(
+      await run(first.phases.start({ code: "return (await tools.slow({ value: 1 })).value" }, context), store),
+    )
+    await called.promise
+    expect(await run(CodeModeTool.suspend(data.runID), store)).toBe(true)
+
+    const saved = Option.getOrThrow(await run(store.read(data.runID), store))
+    const state = Schema.decodeUnknownSync(Schema.Struct({ before: Schema.Record(Schema.String, Schema.Unknown) }))(
+      saved.header.state,
+    )
+    expect(state.before).toEqual({})
+
+    // A Date would come back as a string, so the resumed call fires the hook again as a new call.
+    const resumed = executeTool(tool, {
+      executeTool: (_name, _tool, _input, call) => {
+        calls.push({ id: call.id, recorded: call.before?.recorded })
+        return Effect.succeed({ output: { value: 20 } })
+      },
+    })
+    expect((await run(resumed.phases.wait(data, context), store)).output).toMatchObject({ output: "20" })
+    expect(calls).toHaveLength(2)
+    expect(calls[1]!.recorded).toBeUndefined()
+    expect(calls[1]!.id).not.toBe(calls[0]!.id)
+  })
+
   test("a run suspended during a durable call reconnects to its work on resume", async () => {
     const store = CodeModeSnapshots.memory()
     const shell = shellWork()

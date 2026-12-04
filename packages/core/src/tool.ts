@@ -363,7 +363,10 @@ const layer = Layer.effect(
       const selected = event.tool === name ? tool : tools.get(event.tool)
       // A recorded tool may be missing after a handoff; that yields "Tool is not available" like any missing tool.
       if (!selected) return yield* new Tool.Error({ message: `Tool is not available for this request: ${event.tool}` })
-      if (recorded === undefined) context.before?.record(event.tool, event.input)
+      // Only an idempotent call runs again after a suspend, and a redirect may pick a tool that must not run again, so
+      // only the call's own idempotent outcome is kept. Anything else fires the hook again on a re-run.
+      if (recorded === undefined && event.tool === name && CodeModeTool.codeModeIdempotent(selected))
+        context.before?.record(event.tool, event.input)
       return yield* executeTool(selected, event.tool, event.input, context, reachable)
     })
 

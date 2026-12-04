@@ -496,8 +496,10 @@ export const create = (
                       // Only an idempotent call runs again after a suspend, so only its outcome is worth keeping.
                       if (callContext.idempotent !== true) return
                       const value = jsonValue(input)
-                      // A re-run can't restore a value JSON cannot hold, so it fires the hook again instead.
-                      if (value !== undefined) beforeCalls.set(key, { callID: id, tool, input: value })
+                      // A re-run can't restore a value JSON cannot hold, or one the round trip changes such as a Date,
+                      // so it fires the hook again instead.
+                      if (value === undefined || !Bun.deepEquals(value, input)) return
+                      beforeCalls.set(key, { callID: id, tool, input: value })
                     },
                   },
                 }).pipe(
@@ -966,6 +968,14 @@ export const check = (
     )
 }
 
+/** Whether a registered tool's Code Mode call may run again after a suspend. */
+export const codeModeIdempotent = (tool: Info): boolean => {
+  const codemode = tool.options?.codemode
+  return (
+    isIdempotent(tool.execute) || (typeof codemode === "object" && codemode !== null && codemode.idempotent === true)
+  )
+}
+
 export function inventoryTools(inventory: Inventory) {
   // A path may carry namespace metadata, a callable tool, child tools, or all three.
   const root: ToolNode = { children: new Map() }
@@ -978,9 +988,7 @@ export function inventoryTools(inventory: Inventory) {
       definition(registration, true)
     const execute = (input: unknown, context: Tool.ToolContext) =>
       Run.use((run) => run.executeTool(name, registration, input, context))
-    const idempotent =
-      isIdempotent(registration.execute) ||
-      (typeof codemode === "object" && codemode !== null && codemode.idempotent === true)
+    const idempotent = codeModeIdempotent(registration)
     const durable = durablePhases(registration.execute)
     // Without a registry runner there is nothing to start, settle or cancel the work through.
     const phase = <A>(run: (durable: DurablePhases) => Effect.Effect<A, unknown>) =>
