@@ -1625,7 +1625,7 @@ export function make(options: ClientOptions) {
               path: `/api/experimental/blob`,
               query: {
                 sessionID: input?.["sessionID"],
-                type: input?.["type"],
+                mime: input?.["mime"],
                 limit: input?.["limit"],
                 cursor: input?.["cursor"],
               },

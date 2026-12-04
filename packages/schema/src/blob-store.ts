@@ -30,12 +30,6 @@ export const Size = Schema.Struct({ width: Schema.Finite, height: Schema.Finite 
 })
 export type Size = typeof Size.Type
 
-export const Type = Schema.Literals(["image", "video", "audio", "file"]).annotate({
-  identifier: "Blob.Type",
-  description: "What the blob is, from its mime type: image/*, video/* or audio/*, else file",
-})
-export type Type = typeof Type.Type
-
 const base = {
   id: ID,
   sessionID: Schema.optional(SessionID).annotate({
@@ -69,7 +63,7 @@ export type Info = typeof Info.Type
 
 const ListAnchor = Schema.Struct({
   sessionID: Schema.optional(SessionID),
-  type: Schema.optional(Type),
+  mime: Schema.optional(Schema.String),
   time: Schema.Finite,
   id: ID,
   direction: Schema.Literals(["previous", "next"]),

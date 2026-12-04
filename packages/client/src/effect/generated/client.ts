@@ -1678,7 +1678,7 @@ const EndpointExperimentalBlobList = (raw: RawClient["server.experimental"]) => 
     raw["blob.list"]({
       query: {
         sessionID: input?.["sessionID"],
-        type: input?.["type"],
+        mime: input?.["mime"],
         limit: input?.["limit"],
         cursor: input?.["cursor"],
       },

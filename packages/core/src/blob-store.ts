@@ -2,7 +2,7 @@ export * as BlobStore from "./blob-store.js"
 
 import { createHash } from "node:crypto"
 import path from "path"
-import { and, asc, desc, eq, gt, lt, not, or, sql } from "drizzle-orm"
+import { and, asc, desc, eq, gt, lt, or, sql } from "drizzle-orm"
 import { Media } from "@opencode/ai/effect"
 import { BlobStore } from "@opencode/schema/blob-store"
 import { makeGlobalNode } from "@opencode/util/effect/app-node"
@@ -16,8 +16,6 @@ import { BlobV2Table } from "./blob-store/sql.js"
 export const ID = BlobStore.ID
 export type ID = BlobStore.ID
 export type Info = BlobStore.Info
-export const Type = BlobStore.Type
-export type Type = BlobStore.Type
 export const Metadata = BlobStore.Metadata
 export type Metadata = BlobStore.Metadata
 export const METADATA_LIMIT = BlobStore.METADATA_LIMIT
@@ -60,10 +58,10 @@ export interface Interface {
     options?: WriteOptions,
   ) => Effect.Effect<Info, E | UnavailableError>
   readonly get: (id: ID) => Effect.Effect<Info, NotFoundError>
-  /** Newest first, one session's blobs or every blob, of one type or all, a page at a time. A cursor carries its filter, so one given with it is ignored. */
+  /** Newest first, one session's blobs or every blob, optionally only those whose mime type starts with a prefix, a page at a time. A cursor carries its filter, so one given with it is ignored. */
   readonly list: (input?: {
     readonly sessionID?: SessionSchema.ID
-    readonly type?: Type
+    readonly mime?: string
     readonly limit?: number
     readonly cursor?: ListCursor
   }) => Effect.Effect<
@@ -107,7 +105,7 @@ const layer = Layer.effect(
     const list = Effect.fn("BlobStore.list")(function* (
       input: {
         readonly sessionID?: SessionSchema.ID
-        readonly type?: Type
+        readonly mime?: string
         readonly limit?: number
         readonly cursor?: ListCursor
       } = {},
@@ -119,7 +117,7 @@ const layer = Layer.effect(
               Effect.mapError(() => new InvalidCursorError({ message: "Invalid cursor" })),
             )
       const sessionID = anchor ? anchor.sessionID : input.sessionID
-      const type = anchor ? anchor.type : input.type
+      const mime = anchor ? anchor.mime : input.mime
       // Newest first. IDs sort by age only within one cycle of their clock, so they only break ties of time.
       const previous = anchor?.direction === "previous"
       const after =
@@ -140,7 +138,8 @@ const layer = Layer.effect(
         .where(
           and(
             sessionID === undefined ? undefined : eq(BlobV2Table.session_id, sessionID),
-            type === undefined ? undefined : ofType(type),
+            // A literal, case-sensitive prefix: LIKE ignores case, and LIKE and GLOB both read wildcards in the value.
+            mime === undefined ? undefined : sql`substr(${BlobV2Table.mime}, 1, length(${mime})) = ${mime}`,
             after,
           ),
         )
@@ -159,10 +158,10 @@ const layer = Layer.effect(
         data,
         cursor: {
           previous: first
-            ? ListCursor.make({ sessionID, type, time: first.time.created, id: first.id, direction: "previous" })
+            ? ListCursor.make({ sessionID, mime, time: first.time.created, id: first.id, direction: "previous" })
             : undefined,
           next: last
-            ? ListCursor.make({ sessionID, type, time: last.time.created, id: last.id, direction: "next" })
+            ? ListCursor.make({ sessionID, mime, time: last.time.created, id: last.id, direction: "next" })
             : undefined,
         },
       }
@@ -288,15 +287,6 @@ const layer = Layer.effect(
 
 type Row = typeof BlobV2Table.$inferSelect
 
-/** The types named by their mime prefix; any other mime is a file. */
-const MEDIA = ["image", "video", "audio"] as const
-
-// GLOB, not LIKE: it is case-sensitive, like startsWith.
-const ofType = (type: Type) =>
-  type === "file"
-    ? and(...MEDIA.map((media) => not(sql`${BlobV2Table.mime} GLOB ${media + "/*"}`)))
-    : sql`${BlobV2Table.mime} GLOB ${type + "/*"}`
-
 /** The row's columns are flat; which facts a blob has depends on its type. */
 function toInfo(row: Row): Info {
   const base = {
@@ -310,11 +300,10 @@ function toInfo(row: Row): Info {
   }
   const size = row.width === null || row.height === null ? {} : { size: { width: row.width, height: row.height } }
   const duration = row.duration_ms === null ? {} : { durationMs: row.duration_ms }
-  const type = MEDIA.find((media) => row.mime.startsWith(media + "/")) ?? "file"
-  if (type === "image") return { type, ...base, ...size }
-  if (type === "video") return { type, ...base, ...size, ...duration }
-  if (type === "audio") return { type, ...base, ...duration }
-  return { type, ...base }
+  if (row.mime.startsWith("image/")) return { type: "image", ...base, ...size }
+  if (row.mime.startsWith("video/")) return { type: "video", ...base, ...size, ...duration }
+  if (row.mime.startsWith("audio/")) return { type: "audio", ...base, ...duration }
+  return { type: "file", ...base }
 }
 
 /** Blobs need a local disk, which Durable Objects don't have. */
