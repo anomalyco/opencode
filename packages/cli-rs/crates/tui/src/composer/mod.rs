@@ -608,12 +608,12 @@ pub(crate) fn busy(state: &opencode_store::State, session: &SessionID) -> (usize
     (scripts, subagents, state.session_shells(session).len())
 }
 
-/// The tab the picker opens on when nothing asks for one (TS `busyTab`): the first that has something running, else
-/// Subagents.
+/// The tab the picker opens on when nothing asks for one (TS `busyTab`): Subagents while one runs, even under the
+/// Code Mode script that started it, then Scripts, then Shell, else Subagents.
 pub(crate) fn busy_tab(scripts: usize, subagents: usize, shells: usize) -> &'static str {
     match (scripts, subagents, shells) {
-        (1.., _, _) => "scripts",
         (_, 1.., _) => "subagents",
+        (1.., _, _) => "scripts",
         (_, _, 1..) => "shell",
         _ => "subagents",
     }
@@ -631,4 +631,30 @@ fn clamp_offset(y: isize, len: usize) -> usize {
 
 fn split_border() -> [char; 11] {
     [' ', ' ', ' ', ' ', ' ', '┃', ' ', ' ', ' ', ' ', ' ']
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Down opens on running subagents whatever else runs; with none, on scripts, then shells.
+    #[test]
+    fn down_opens_on_running_subagents_first() {
+        for (scripts, subagents, shells, tab) in [
+            (0, 0, 0, "subagents"),
+            (0, 1, 0, "subagents"),
+            (0, 1, 1, "subagents"),
+            (1, 1, 0, "subagents"),
+            (1, 1, 1, "subagents"),
+            (1, 0, 0, "scripts"),
+            (1, 0, 1, "scripts"),
+            (0, 0, 1, "shell"),
+        ] {
+            assert_eq!(
+                busy_tab(scripts, subagents, shells),
+                tab,
+                "{scripts} scripts, {subagents} subagents, {shells} shells"
+            );
+        }
+    }
 }
