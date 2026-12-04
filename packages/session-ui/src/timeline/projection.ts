@@ -512,7 +512,8 @@ export namespace Timeline {
     return {
       activeMessageID,
       turnPhaseByID,
-      rows: spaceUnderNotices(
+      rows: spaceUnderReports(
+        new Set(messages.flatMap((message) => (message.type === "synthetic" ? [message.id] : []))),
         detail
           ? groupMessages(
               rows,
@@ -790,15 +791,21 @@ function shellFailed(message: SessionMessageShell) {
   )
 }
 
-// A row under a report stands one step below it, as under another row of activity. This holds wherever the report
+// A row under a report (a synthetic notice, such as a subagent or a background script finishing) stands one step below
+// it, as under another row of activity. Dividers and other notices keep their own room. This holds wherever the report
 // sits (inside a turn, or above the first turn of a page that starts mid-turn), so the row keeps its gap when older
 // history loads above the report.
-function spaceUnderNotices(rows: TimelineRow.TimelineRow[]) {
-  return rows.map((row, index) =>
-    Predicate.isTagged(row, "AssistantPart") && !row.spacing && Predicate.isTagged(rows[index - 1], "Notice")
+function spaceUnderReports(reports: ReadonlySet<string>, rows: TimelineRow.TimelineRow[]) {
+  return rows.map((row, index) => {
+    const above = rows[index - 1]
+
+    return Predicate.isTagged(row, "AssistantPart") &&
+      !row.spacing &&
+      Predicate.isTagged(above, "Notice") &&
+      reports.has(above.messageID)
       ? new TimelineRow.AssistantPart({ ...row, spacing: "content" })
-      : row,
-  )
+      : row
+  })
 }
 
 function groupMessages(rows: TimelineRow.TimelineRow[], detail: TimelineDetail, separate: ReadonlySet<string>) {

@@ -319,6 +319,16 @@ describe("createTimelineProjection", () => {
     expect(spacingUnderReports([prompt, step("before", 1), report("report", 2), script, step("after", 4)])).toEqual([
       "content",
     ])
+
+    // A divider keeps its own room: the row under it takes none.
+    const switched = {
+      id: "switched",
+      type: "model-switched",
+      model: { id: "other", providerID: "provider" },
+      time: { created: 1 },
+    } satisfies SessionMessageInfo
+
+    expect(spacingUnderReports([prompt, switched, step("first", 2)])).toEqual([undefined])
   })
 
   test("builds current message, parent, context, and row indexes", () => {
