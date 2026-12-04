@@ -1,6 +1,6 @@
 export * as Tool from "./tool.js"
 
-import { Effect, JsonSchema, Schema } from "effect"
+import { Effect, Exit, JsonSchema, Schema } from "effect"
 import type { StandardSchemaV1 } from "@standard-schema/spec"
 import type { Agent } from "./agent.js"
 import type { Automation } from "./automation.js"
@@ -175,9 +175,9 @@ export type Idempotent<
  * `cancel` need, even in a fresh process; `wait` settles it; `cancel` stops it when the call is really aborted.
  */
 export interface DurableOptions<
-  Data extends Schema.Json = Schema.Json,
   Input = any,
   Output extends ValueSchema<any> | undefined = ValueSchema<any> | undefined,
+  Data extends Schema.Json = Schema.Json,
 > {
   readonly start: (input: Input, context: Context) => Effect.Effect<Data, Error>
   readonly wait: (data: Data, context: Context) => Effect.Effect<Result<Output>, Error>
@@ -189,24 +189,26 @@ export type Durable<
   Input = any,
   Output extends ValueSchema<any> | undefined = ValueSchema<any> | undefined,
   Data extends Schema.Json = Schema.Json,
-> = Execute<Input, Output> & { readonly [DurableKey]: DurableOptions<Data, Input, Output> }
+> = Execute<Input, Output> & { readonly [DurableKey]: DurableOptions<Input, Output, Data> }
 
 /** Direct calls run `execute`; a Code Mode call may be interrupted at a suspend and run again on resume. */
 export const idempotent = <Input, Output extends ValueSchema<any> | undefined = ValueSchema<any> | undefined>(
-  execute: Execute<Input, Output>,
-): Idempotent<Input, Output> =>
-  Object.assign((input: Input, context: Context) => execute(input, context), { [IdempotentKey]: true as const })
+  execute: Execute<Input, Output> & { readonly [DurableKey]?: never },
+): Idempotent<Input, Output> => {
+  if (durablePhases(execute)) throw new globalThis.Error("A durable execute can't also be idempotent")
+  return Object.assign((input: Input, context: Context) => execute(input, context), { [IdempotentKey]: true as const })
+}
 
 /**
- * A direct call runs `start` then `wait` in the same process, and `cancel` when it is interrupted after `start`
- * returned. A Code Mode call runs the phases durably: a suspend detaches the work, and resume waits on it again.
+ * A direct call runs `start` then `wait` in the same process, and `cancel` when `wait` fails, dies or is interrupted
+ * after `start` returned. A Code Mode call runs the phases durably: a suspend detaches the work, and resume waits on it again.
  */
 export const durable = <
-  Data extends Schema.Json,
   Input,
   Output extends ValueSchema<any> | undefined = ValueSchema<any> | undefined,
+  Data extends Schema.Json = Schema.Json,
 >(
-  options: DurableOptions<Data, Input, Output>,
+  options: DurableOptions<Input, Output, Data>,
 ): Durable<Input, Output, Data> =>
   Object.assign(
     (input: Input, context: Context) =>
@@ -215,7 +217,9 @@ export const durable = <
       Effect.uninterruptibleMask((restore) =>
         Effect.flatMap(restore(Effect.suspend(() => options.start(input, context))), (data) =>
           restore(Effect.suspend(() => options.wait(data, context))).pipe(
-            Effect.onInterrupt(() => Effect.ignore(Effect.suspend(() => options.cancel(data)))),
+            Effect.onExit((exit) =>
+              Exit.isSuccess(exit) ? Effect.void : Effect.ignoreCause(Effect.suspend(() => options.cancel(data))),
+            ),
           ),
         ),
       ),
@@ -226,7 +230,7 @@ export const isIdempotent = (execute: unknown): boolean =>
   typeof execute === "function" && (execute as Partial<Idempotent>)[IdempotentKey] === true
 
 /** The phases of a durable execute, or undefined for any other. */
-export const durablePhases = (execute: unknown): DurableOptions<Schema.Json, unknown> | undefined =>
+export const durablePhases = (execute: unknown): DurableOptions<unknown> | undefined =>
   typeof execute === "function"
-    ? ((execute as Partial<Durable>)[DurableKey] as DurableOptions<Schema.Json, unknown> | undefined)
+    ? ((execute as Partial<Durable>)[DurableKey] as DurableOptions<unknown> | undefined)
     : undefined

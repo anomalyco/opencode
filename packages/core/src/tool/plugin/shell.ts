@@ -6,6 +6,7 @@ import type { ShellCreateBefore } from "@opencode/plugin/effect/shell"
 import { ID } from "@opencode/schema/shell"
 import type { Shell as ShellSchema } from "@opencode/schema/shell"
 import { Tool } from "@opencode/schema/tool"
+import path from "path"
 import { Clock, Deferred, Effect, Exit, Fiber, Option, Schema, Stream, Struct } from "effect"
 import { Agent } from "../../agent.js"
 import { Bus } from "../../bus.js"
@@ -16,6 +17,7 @@ import { Flag } from "../../flag.js"
 import { Job } from "../../job.js"
 import { FileAccess } from "../../file-access.js"
 import { Permission } from "../../permission.js"
+import { RipgrepBinary } from "../../ripgrep/binary.js"
 import { NonNegativeInt } from "../../schema.js"
 import { Session } from "../../session.js"
 import { SessionMessage } from "../../session/message.js"
@@ -124,7 +126,7 @@ type Output = ReturnType<typeof ShellResult.output> & {
 
 const resultMessages = (output: Output, timeout?: number) => {
   const notice = output.status === "running" ? BACKGROUND_INSTRUCTION : ShellResult.notice(output, timeout)
-  return [...(output.output ? [output.output] : []), ...(notice ? [notice] : [])]
+  return [output.output || ShellResult.noOutput(output.exit), ...(notice ? [notice] : [])]
 }
 
 const toolResult = (output: Output, timeout?: number) => {
@@ -183,6 +185,7 @@ const notify = Effect.fnUntraced(function* (
     readonly settled: Deferred.Deferred<Output>
     readonly worker?: boolean
     readonly isClosed?: () => Effect.Effect<boolean>
+    readonly release: Effect.Effect<void>
   },
 ) {
   const info = (yield* jobs.wait({ id: input.id })).info
@@ -195,7 +198,7 @@ const notify = Effect.fnUntraced(function* (
     (input.isClosed !== undefined && (yield* input.isClosed()))
   ) {
     if (info.notificationID) yield* jobs.completeBackground(info.notificationID)
-    return
+    return yield* input.release
   }
   const output = info.status === "completed" ? yield* Deferred.await(input.settled) : undefined
   const text = output ? (info.output ?? "") : info.status === "error" ? (info.error ?? "Command failed") : "Cancelled"
@@ -217,6 +220,8 @@ const notify = Effect.fnUntraced(function* (
     })
     .pipe(Effect.catchTag("Session.NotFoundError", () => Effect.void))
   if (info.notificationID) yield* jobs.completeBackground(info.notificationID)
+  // The session has the result, so the shell no longer needs to outlive the exited cap.
+  yield* input.release
 })
 
 // Waits for the command to end and reads what it printed.
@@ -246,6 +251,8 @@ const startJob = Effect.fnUntraced(function* (
 ) {
   const info = input.info
   const settled = yield* Deferred.make<Output>()
+  // Once the job is gone nothing waits on the result, so the shell need not stay retained.
+  const releasing = shell.release(info.id).pipe(Effect.ignore)
   const job = yield* jobs.start({
     // CodeMode children share a tool-call ID, but each shell must own its job.
     id: info.id,
@@ -264,13 +271,15 @@ const startJob = Effect.fnUntraced(function* (
       Effect.tap((output) => Deferred.succeed(settled, output)),
       Effect.map((output) => resultMessages(output, input.timeout?.()).join("\n\n")),
       // Interrupting the job (its registry closing) stops the command too, unless the server is handing its daemon
-      // over: then the command keeps running for the next server.
+      // over: then the command keeps running for the next server, which still needs its result.
       Effect.onInterrupt(() =>
-        shell.handoffPrepared() ? Effect.void : shell.stop(info.id, "killed").pipe(Effect.ignore, Effect.asVoid),
+        shell.handoffPrepared()
+          ? Effect.void
+          : shell.stop(info.id, "killed").pipe(Effect.ignore, Effect.andThen(releasing)),
       ),
     ),
-    // Cancelling the job stops the command, keeping it and its output file.
-    cancel: shell.stop(info.id, "killed").pipe(Effect.ignore, Effect.asVoid),
+    // Cancelling the job stops the command, keeping it and its output file. Its retained flag goes with the result.
+    cancel: shell.stop(info.id, "killed").pipe(Effect.ignore, Effect.andThen(releasing)),
   })
   return { job, settled }
 })
@@ -309,6 +318,7 @@ export const reattach = Effect.fnUntraced(function* (input: {
 }) {
   const { job, settled } = yield* startJob(input.jobs, input.shell, { ...input, background: true })
   const notifying = notify(input.sessions, input.jobs, {
+    release: input.shell.release(input.info.id).pipe(Effect.ignore),
     sessionID: input.sessionID,
     id: job.id,
     shellID: input.info.id,
@@ -338,6 +348,7 @@ export const Plugin = {
     const compatibleShell = shellSelect.resolve({ priority: "compat" })
     const permission = yield* Permission.Service
     const flags = yield* Flag.Service
+    const ripgrep = yield* RipgrepBinary.Service
 
     const prepare = Effect.fn("ShellTool.prepare")(function* (
       invocation: ShellCreateBefore,
@@ -397,12 +408,13 @@ export const Plugin = {
     const notifyWhenDone = (
       sessionID: SessionSchema.ID,
       id: string,
-      shellID: string,
+      shellID: ShellSchema.ID,
       command: string,
       settled: Deferred.Deferred<Output>,
     ) =>
       shell.watch(
         notify(sessions, jobs, {
+          release: shell.release(shellID).pipe(Effect.ignore),
           sessionID,
           id,
           shellID,
@@ -511,6 +523,8 @@ export const Plugin = {
                 stoppedBeforeStart,
               ),
             )
+            // The rg the grep and glob tools use, if already there; the shell never downloads it.
+            const rg = target.environment.local ? yield* ripgrep.installed : undefined
             const info = yield* shell.create(
               {
                 command: input.command,
@@ -527,6 +541,8 @@ export const Plugin = {
                   ...(background ? { background: true } : {}),
                 },
                 waited: timeoutBackgrounds,
+                // With full_codemode the call waits for the result, possibly in a later server after a restart.
+                ...(flags.current().full_codemode.enabled ? { retain: true } : {}),
                 toolCall: {
                   sessionID: context.sessionID,
                   assistantMessageID: context.messageID,
@@ -539,6 +555,11 @@ export const Plugin = {
                   invocation.env.OPENCODE = "1"
                   invocation.env.AI_AGENT ||= "opencode"
                   invocation.env.OPENCODE_SESSION_ID = context.sessionID
+                  // Appended, so an rg already on the user's PATH still wins, as it does for the search tools.
+                  if (rg) {
+                    const key = Object.keys(invocation.env).find((name) => name.toUpperCase() === "PATH") ?? "PATH"
+                    invocation.env[key] = [invocation.env[key], path.dirname(rg)].filter(Boolean).join(path.delimiter)
+                  }
                   // Asking for permission can take a while; a stop then ends the call before any command starts.
                   finalTimeout.value = yield* restore(
                     Effect.raceFirst(prepare(invocation, context, { cwd, target }), stoppedBeforeStart),
@@ -547,15 +568,23 @@ export const Plugin = {
                   if (timeoutBackgrounds) invocation.timeout = 0
                 }),
             )
-            yield* context.progress({ shellID: info.id })
-            const started =
-              context.automation === undefined
+            // Until start returns its data nothing else can release the shell, so a failure here stops it.
+            const started = yield* Effect.gen(function* () {
+              yield* context.progress({ shellID: info.id })
+              return context.automation === undefined
                 ? yield* startJob(jobs, shell, {
                     sessionID: context.sessionID,
                     info,
                     timeout: () => finalTimeout.value,
                   })
                 : undefined
+            }).pipe(
+              Effect.onError(() =>
+                shell
+                  .release(info.id)
+                  .pipe(Effect.ignore, Effect.andThen(shell.stop(info.id, "killed").pipe(Effect.ignore))),
+              ),
+            )
             running.set(info.id, { info, stopped, listener, started, timeout: finalTimeout })
             data = {
               shellID: info.id,
@@ -607,6 +636,7 @@ export const Plugin = {
           const { info, stopped, started } = entry
           if (started === undefined) {
             const output = yield* restore(finished(shell, info))
+            yield* shell.release(info.id).pipe(Effect.ignore)
             if (output.timeout)
               return yield* new ToolFailure({ message: resultMessages(output, finalTimeout.value).join("\n\n") })
             return output
@@ -655,6 +685,8 @@ export const Plugin = {
             yield* notifyWhenDone(context.sessionID, job.id, info.id, info.command, settled)
             return backgroundResult(info, yield* Clock.currentTimeMillis, elapsed)
           }
+          // The call reads the result now; its job no longer keeps the shell.
+          yield* shell.release(info.id).pipe(Effect.ignore)
           if (result?.info.status === "error")
             return yield* Effect.fail(new Error(result.info.error ?? "Command failed"))
           if (result?.info.status === "cancelled") return yield* Effect.fail(new Error("Command cancelled"))
@@ -677,11 +709,13 @@ export const Plugin = {
           ),
         ),
       )
-      return yield* finished(shell, info).pipe(
+      const output = yield* finished(shell, info).pipe(
         Effect.catchTag("Shell.NotFoundError", () =>
           Effect.fail(new ToolFailure({ message: `Shell command ${id} ended and its output is no longer available.` })),
         ),
       )
+      yield* shell.release(id).pipe(Effect.ignore)
+      return output
     })
 
     // A real interrupt stops the command, unless the server is handing its daemon over: then the command and its job
@@ -691,8 +725,11 @@ export const Plugin = {
       Effect.gen(function* () {
         yield* release(data.shellID)
         if (!Schema.is(ID)(data.shellID)) return
+        // A handed-over call is resumed by the next server, which still needs the finished command.
+        if (!data.automation && shell.handoffPrepared()) return
+        // The call is over without reading a result, so nothing needs the shell kept.
+        yield* shell.release(data.shellID).pipe(Effect.ignore)
         if (data.automation) return yield* shell.stop(data.shellID, "killed").pipe(Effect.ignore)
-        if (shell.handoffPrepared()) return
         // The job is the shell's ID. Without it here, as after a resume in another process, stop the shell itself.
         const job = yield* jobs.cancel(data.shellID).pipe(Effect.orElseSucceed(() => undefined))
         if (job === undefined) yield* shell.stop(data.shellID, "killed").pipe(Effect.ignore)
@@ -700,7 +737,7 @@ export const Plugin = {
 
     // The JSON a durable call saves; a resumed one is checked before it is trusted.
     const decodeData = Schema.decodeUnknownOption(DurableData)
-    const execute = Tool.durable<Data, typeof Input.Type | typeof CodeModeInput.Type, typeof StructuredOutput>({
+    const execute = Tool.durable<typeof Input.Type | typeof CodeModeInput.Type, typeof StructuredOutput, Data>({
       start,
       wait: (data, context) =>
         Option.match(decodeData(data), {

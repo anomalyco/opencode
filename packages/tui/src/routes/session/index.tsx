@@ -80,7 +80,7 @@ import { useToast } from "../../ui/toast"
 import stripAnsi from "strip-ansi"
 import { usePromptRef } from "../../context/prompt"
 import { usePromptRestore } from "../../prompt/restore"
-import { appendToSessionPrompt } from "../../component/prompt/draft-stash"
+import { appendToSessionPrompt, clearRestoredSessionPrompt } from "../../component/prompt/draft-stash"
 import type { ProjectedPrompt } from "../../prompt/codec"
 import { deduplicateVisibleImages } from "../../prompt/attachment"
 import { useEpilogue } from "../../context/epilogue"
@@ -801,7 +801,7 @@ export function Session(props: {
     runPendingAction(inboxID, async () => {
       const restored = await restorePrompt(message)
       if (!(await requestPending("cancel", inboxID, failureLabel))) return
-      return { composer: appendToSessionPrompt(sessionID, restored, renderer.widthMethod) }
+      return { composer: appendToSessionPrompt(sessionID, restored, renderer.widthMethod, { redoable: false }) }
     })
   const openQueuedPrompts = () =>
     dialog.replace(() => (
@@ -1286,11 +1286,12 @@ export function Session(props: {
       slash: { name: "redo" },
       run: () => {
         void (async () => {
-          const error = await client.api.session.revert.clear({ sessionID: route.sessionID }).then(
+          const error = await client.api.session.revert.clear({ sessionID }).then(
             () => undefined,
             (error) => error,
           )
           if (error) toast.show({ message: errorMessage(error), variant: "error", duration: 5000 })
+          if (!error) clearRestoredSessionPrompt(sessionID, renderer.widthMethod)
           dialog.clear()
         })()
       },
@@ -2460,6 +2461,7 @@ function RevertMessage(props: {
             (error) => error,
           )
           if (error) toast.show({ message: errorMessage(error), variant: "error", duration: 5000 })
+          if (!error) clearRestoredSessionPrompt(route.sessionID, renderer.widthMethod)
         })()
       }}
       flexShrink={0}

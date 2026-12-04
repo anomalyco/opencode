@@ -1,9 +1,9 @@
 import { describe, expect, test } from "bun:test"
 import { Content } from "@opencode/schema/tool"
 import { Effect, Schema, Stream } from "effect"
-import { AI, ai, StreamEvent, ToolCallPart, ToolOutput } from "../src/effect.js"
+import { ai, LanguageModel, StreamEvent, ToolCallPart, ToolOutput } from "../src/effect.js"
 import { LLMResponse } from "../src/schema/index.js"
-import { Auth } from "../src/route.js"
+import { Auth } from "../src/route/auth.js"
 import * as AnthropicMessages from "../src/protocols/anthropic-messages.js"
 import * as OpenAIChat from "../src/protocols/openai-chat.js"
 import * as OpenAIResponses from "../src/protocols/openai-responses.js"
@@ -15,9 +15,15 @@ import { dynamicResponse, scriptedResponses } from "./lib/http.js"
 import { deltaChunk, finishChunk, toolCallChunk } from "./lib/openai-chunks.js"
 import { sseEvents } from "./lib/sse.js"
 
-const model = OpenAIChat.route
-  .with({ endpoint: { baseURL: "https://api.openai.test/v1/" }, auth: Auth.bearer("test") })
-  .model({ id: "gpt-4o-mini" })
+const model = LanguageModel.make({
+  id: "gpt-4o-mini",
+  provider: "openai",
+  api: OpenAIChat.api.with({
+    baseURL: "https://api.openai.test/v1/",
+    auth: Auth.bearer("test"),
+    metadataKey: "openai",
+  }),
+})
 const Json = Schema.fromJsonString(Schema.Unknown)
 const decodeJson = Schema.decodeUnknownSync(Json)
 
@@ -553,10 +559,9 @@ describe("AI tools", () => {
       ])
 
       const events = Array.from(
-        yield* AI.stream({ ...baseRequest, tools: toDefinitions([schema_only_weather]) }).pipe(
-          Stream.runCollect,
-          Effect.provide(layer),
-        ),
+        yield* ai
+          .stream({ ...baseRequest, tools: toDefinitions([schema_only_weather]) })
+          .pipe(Stream.runCollect, Effect.provide(layer)),
       )
 
       expect(events.find((event) => event.type === "tool-call")).toMatchObject({ type: "tool-call", id: "call_1" })
@@ -608,9 +613,15 @@ describe("AI tools", () => {
       yield* TestToolRuntime.runTools({
         request: {
           ...baseRequest,
-          model: AnthropicMessages.route
-            .with({ auth: Auth.header("x-api-key", "test") })
-            .model({ id: "claude-sonnet-4-5" }),
+          model: LanguageModel.make({
+            id: "claude-sonnet-4-5",
+            provider: "anthropic",
+            api: AnthropicMessages.api.with({
+              baseURL: "https://api.anthropic.com/v1",
+              auth: Auth.header("x-api-key", "test"),
+              metadataKey: "anthropic",
+            }),
+          }),
         },
         tools: [get_weather],
       }).pipe(Stream.runCollect, Effect.provide(layer))
@@ -684,9 +695,15 @@ describe("AI tools", () => {
 
       yield* TestToolRuntime.runTools({
         request: ai.request({
-          model: OpenAIResponses.route
-            .with({ endpoint: { baseURL: "https://api.openai.test/v1/" }, auth: Auth.bearer("test") })
-            .model({ id: "gpt-5.5" }),
+          model: LanguageModel.make({
+            id: "gpt-5.5",
+            provider: "openai",
+            api: OpenAIResponses.api.with({
+              baseURL: "https://api.openai.test/v1/",
+              auth: Auth.bearer("test"),
+              metadataKey: "openai",
+            }),
+          }),
           prompt: "Use the tool.",
           providerOptions: { store: false, include: ["reasoning.encrypted_content"] },
         }),
@@ -873,9 +890,15 @@ describe("AI tools", () => {
         yield* TestToolRuntime.runTools({
           request: {
             ...baseRequest,
-            model: AnthropicMessages.route
-              .with({ auth: Auth.header("x-api-key", "test") })
-              .model({ id: "claude-sonnet-4-5" }),
+            model: LanguageModel.make({
+              id: "claude-sonnet-4-5",
+              provider: "anthropic",
+              api: AnthropicMessages.api.with({
+                baseURL: "https://api.anthropic.com/v1",
+                auth: Auth.header("x-api-key", "test"),
+                metadataKey: "anthropic",
+              }),
+            }),
           },
           tools: [],
         }).pipe(Stream.runCollect, Effect.provide(layer)),

@@ -1,9 +1,9 @@
 import { Effect, Schema } from "effect"
 import type { HttpClientResponse } from "effect/http"
+import { Api } from "../api.js"
 import { ImageModel, ImageResponse, type ImageRequest } from "../image.js"
 import { Media } from "../media.js"
 import { MediaProtocol } from "../route/media-protocol.js"
-import type { MediaRoute } from "../route/media.js"
 import { mergeJsonRecords } from "../schema/index.js"
 import { ProviderShared } from "./shared.js"
 import { ImageSizing } from "./utils/image-sizing.js"
@@ -112,13 +112,15 @@ export const protocol = MediaProtocol.inline<Request, ImageResponse>(route, {
   response: { decode: decodeResponse },
 })
 
-export const model = (input: MediaRoute.ModelInput) =>
-  ImageModel.fromRoute<CloudflareWorkersAIImageOptions>(
-    { protocol, path: ({ request }) => `/${request.model.id}` },
-    input,
-  )
+/** The API any host of this format binds with its own base URL and auth. */
+export const api = Api.http({
+  name: "cloudflare-workers-ai-images",
+  kind: "image",
+  protocol,
+  path: ({ request }) => `/${request.model.id}`,
+})
 
 export const CloudflareWorkersAIImages = {
   protocol,
-  model,
+  api,
 } as const

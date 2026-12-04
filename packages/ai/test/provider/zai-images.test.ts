@@ -2,7 +2,7 @@ import { describe, expect } from "bun:test"
 import { Effect, Layer } from "effect"
 import { HttpClientRequest } from "effect/http"
 import { AI, ai } from "../../src/effect.js"
-import { ZAI } from "../../src/providers.js"
+import { ZAI } from "../../src/providers/zai.js"
 import { it } from "../lib/effect.js"
 import { dynamicResponse, fixedResponse } from "../lib/http.js"
 
@@ -10,15 +10,12 @@ describe("Z.ai Images", () => {
   it.effect("generates through the Z.ai Images API", () =>
     Effect.gen(function* () {
       const response = yield* ai.image.generate({
-        model: ZAI.configure({
+        model: ZAI.zai({
           apiKey: "test",
           baseURL: "https://api.z.ai.test/api/paas/v4",
-          http: {
-            headers: { "x-default": "yes" },
-            body: { configured: true, quality: "configured" },
-            query: { trace: "default" },
-          },
-        }).image("glm-image"),
+          headers: { "x-default": "yes" },
+          body: { configured: true, quality: "configured" },
+        }).model("glm-image", { api: "zai-images" }),
         prompt: "A red circle on a white background",
         providerOptions: {
           quality: "hd",
@@ -89,9 +86,9 @@ describe("Z.ai Images", () => {
   it.effect("sanitizes unpaired surrogates in outbound image requests", () =>
     ai.image
       .generate({
-        model: ZAI.configure({ apiKey: "test", http: { body: { metadata: { source: "default\uDC00" } } } }).image(
-          "model",
-        ),
+        model: ZAI.zai({ apiKey: "test", body: { metadata: { source: "default\uDC00" } } }).model("model", {
+          api: "zai-images",
+        }),
         prompt: "A red circle \uD800 on a white background \u{1F600}",
       })
       .pipe(
@@ -118,7 +115,7 @@ describe("Z.ai Images", () => {
   it.effect("lets raw native options override aliases", () =>
     ai.image
       .generate({
-        model: ZAI.configure({ apiKey: "test" }).image("model"),
+        model: ZAI.zai({ apiKey: "test" }).model("model", { api: "zai-images" }),
         prompt: "test",
         providerOptions: { quality: "future-quality", userID: "x", user_id: "raw-user" },
       })
@@ -142,7 +139,7 @@ describe("Z.ai Images", () => {
 
   it.effect("rejects invalid response structures", () =>
     Effect.gen(function* () {
-      const model = ZAI.configure({ apiKey: "test" }).image("model")
+      const model = ZAI.zai({ apiKey: "test" }).model("model", { api: "zai-images" })
       const payloads = [
         {},
         { data: [] },

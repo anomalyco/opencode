@@ -374,31 +374,48 @@ test.describe("New question UI", () => {
     await expect(field).toHaveValue("a 2 columns")
   })
 
-  for (const focus of ["answer field", "Next button"]) {
-    test(`keeps the typed answer when Ctrl+Enter comes from the ${focus} while hovering a preset`, async ({
-      mount,
-      page,
-    }) => {
-      const { component, dock, field, option } = await mountComposer(mount)
-      const next = dock.getByRole("button", { name: "Next", exact: true })
+  test("sends the typed answer, not the answer under the pointer, from the field", async ({ mount, page }) => {
+    const { component, dock, list, field, option } = await mountComposer(mount)
 
-      await field.click()
-      await page.keyboard.type("Keep my compact layout")
+    await field.click()
+    await page.keyboard.type("Keep my compact layout")
 
-      if (focus === "Next button") await page.keyboard.press("Tab")
+    const wide = await option(/Wide/).boundingBox()
 
-      await option(/Wide/).hover()
-      await expect(focus === "Next button" ? next : field).toBeFocused()
-      await page.keyboard.press("ControlOrMeta+Enter")
+    await page.mouse.move(wide!.x + 40, wide!.y + 10)
+    await page.mouse.move(wide!.x + 60, wide!.y + 12)
+    await expect(field).toBeFocused()
+    await expect(list).not.toHaveAttribute("aria-activedescendant")
+    await page.keyboard.press("ControlOrMeta+Enter")
 
-      await dock.getByRole("button", { name: "Question 6", exact: true }).click()
-      await page.keyboard.type("Nothing to review yet")
-      await page.keyboard.press("Enter")
-      await expect(component.locator("output")).toHaveText(
-        'Answered locally: {"layout":"Keep my compact layout","empty":"Nothing to review yet"}',
-      )
-    })
-  }
+    await dock.getByRole("button", { name: "Question 6", exact: true }).click()
+    await page.keyboard.type("Nothing to review yet")
+    await page.keyboard.press("Enter")
+    await expect(component.locator("output")).toHaveText(
+      'Answered locally: {"layout":"Keep my compact layout","empty":"Nothing to review yet"}',
+    )
+  })
+
+  test("keeps the typed answer when Ctrl+Enter comes from the Next button while hovering a preset", async ({
+    mount,
+    page,
+  }) => {
+    const { component, dock, field, option } = await mountComposer(mount)
+
+    await field.click()
+    await page.keyboard.type("Keep my compact layout")
+    await page.keyboard.press("Tab")
+    await option(/Wide/).hover()
+    await expect(dock.getByRole("button", { name: "Next", exact: true })).toBeFocused()
+    await page.keyboard.press("ControlOrMeta+Enter")
+
+    await dock.getByRole("button", { name: "Question 6", exact: true }).click()
+    await page.keyboard.type("Nothing to review yet")
+    await page.keyboard.press("Enter")
+    await expect(component.locator("output")).toHaveText(
+      'Answered locally: {"layout":"Keep my compact layout","empty":"Nothing to review yet"}',
+    )
+  })
 
   test("returns Up from the first line of a typed answer to the answers", async ({ mount, page }) => {
     const { list, field, option } = await mountComposer(mount)
@@ -486,6 +503,21 @@ test.describe("New question UI", () => {
     await expect(component.locator("output")).toHaveText(
       'Answered locally: {"layout":"focused","panels":["files","terminal"]}',
     )
+  })
+
+  test("ignores Cmd/Ctrl+Enter that sends a chat draft as a question arrives", async ({ mount, page }) => {
+    const { component, dock, list } = await mountComposer(mount)
+
+    const question = dock.locator('[data-slot="question-text"]')
+
+    const text = await question.innerText()
+
+    await component.getByRole("button", { name: "Reset", exact: true }).focus()
+    await page.keyboard.press("Enter")
+    await expect(list).toBeFocused()
+    await page.keyboard.press("ControlOrMeta+Enter")
+    await expect(question).toHaveText(text)
+    await expect(component.locator("output")).not.toHaveText(/Answered/)
   })
 
   test("leaves the field with Escape, then dismisses and gives focus back to the chat draft", async ({

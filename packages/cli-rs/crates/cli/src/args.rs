@@ -287,7 +287,7 @@ const YOLO: Param = Param::Flag(boolean("yolo", "").hidden());
 const DANGEROUSLY: Param = Param::Flag(boolean("dangerously-skip-permissions", "").hidden());
 const CONTINUE: Param = Param::Flag(boolean("continue", "Continue the last session").alias(&["c"]));
 const SESSION: Param = Param::Flag(string("session", SESSION_TEXT).alias(&["s"]));
-const PROMPT: Param = Param::Flag(string("prompt", "Prompt to use"));
+const PROMPT: Param = Param::Flag(string("prompt", "Prompt to use").alias(&["p"]));
 const NO_PLUGINS: Param =
     Param::Flag(boolean("no-plugins", "Start with no external plugins (script, TypeScript)").own());
 const AGENT: Param = Param::Flag(string("agent", "Agent to use"));

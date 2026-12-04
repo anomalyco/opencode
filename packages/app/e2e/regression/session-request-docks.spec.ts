@@ -463,6 +463,32 @@ test("shows a pending permission dock", async ({ page }) => {
   await expect(page.locator('[data-component="composer"]')).toBeVisible()
 })
 
+test("scrolls a long permission resource list within the dock", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 720 })
+  const patterns = Array.from({ length: 40 }, (_, index) => `echo step-${index + 1}`)
+  await mockServer(page, {
+    sessionPermissions: {
+      [sessionID]: [{ id: "permission-long", sessionID, permission: "shell", patterns, metadata: {}, always: [] }],
+    },
+  })
+
+  await page.goto(sessionHref(sessionID))
+  await expectSessionTitle(page, title)
+
+  const permission = page.locator('[data-component="dock-prompt"][data-kind="permission"]')
+  const list = permission.locator('[data-slot="permission-patterns"]')
+  await expect(list.locator("code")).toHaveCount(patterns.length)
+  await expect(permission.getByRole("button", { name: "Allow once" })).toBeInViewport()
+
+  const size = await list.evaluate((element) => ({ client: element.clientHeight, scroll: element.scrollHeight }))
+  expect(size.scroll).toBeGreaterThan(size.client)
+  expect(size.client).toBeLessThanOrEqual(240)
+
+  await list.evaluate((element) => element.scrollTo({ top: element.scrollHeight }))
+  await expect(list.getByText("echo step-40", { exact: true })).toBeInViewport()
+  await expect(permission.getByRole("button", { name: "Allow once" })).toBeInViewport()
+})
+
 test("sends one permission reply and closes the dock when it lands, before permission.replied", async ({ page }) => {
   await mockServer(page, {
     sessionPermissions: {

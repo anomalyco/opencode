@@ -265,7 +265,7 @@ impl Inner {
             if !undone {
                 return;
             }
-            super::actions::append_prompt(tui, &session, restored.clone());
+            super::actions::append_prompt(tui, &session, restored.clone(), false);
             tui.dialogs.clear();
             if *tui.route() == (crate::routes::Route::Session { id: session }) {
                 tui.app.focus(&prompt.textarea);

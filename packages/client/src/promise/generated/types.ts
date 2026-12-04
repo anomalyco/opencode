@@ -109,6 +109,7 @@ export type SessionMessageToolStateRunning = {
   status: "running"
   input: { [x: string]: JsonValue }
   metadata: { [x: string]: JsonValue }
+  data?: JsonValue
 }
 
 export type ToolTextContent = { type: "text"; text: string }
@@ -176,6 +177,7 @@ export type SessionMessageToolStateRunning1 = {
   status: "running"
   input: { [x: string]: any }
   metadata: { [x: string]: JsonValue }
+  data?: JsonValue
 }
 
 export type ModelType =
@@ -758,6 +760,7 @@ export type ModelCompatibility = {
   supportsPromptCacheKey?: boolean
   streamUsage?: boolean
   cacheFormat?: ModelCacheFormat
+  requireSignature?: boolean
   supportsThinkingBlockBinding?: boolean
   supportsEffortUpdates?: boolean
   supportsSystemUpdates?: boolean
@@ -773,6 +776,7 @@ export type ProviderCompatibility = {
   supportsPromptCacheKey?: boolean
   streamUsage?: boolean
   cacheFormat?: ModelCacheFormat
+  requireSignature?: boolean
   mediaInput?: ModelMediaInput
 }
 
@@ -1741,6 +1745,16 @@ export type SessionToolCalled = {
     executed: boolean
     native?: SessionMessageNative1
   }
+}
+
+export type SessionToolDurable = {
+  id: EventID
+  created: number
+  metadata?: { [x: string]: any }
+  type: "session.tool.durable"
+  durable: { aggregateID: string; seq: EventSeq; version: 1 }
+  location?: LocationRef
+  data: { sessionID: SessionID; assistantMessageID: SessionMessageID; id: string; data: JsonValue }
 }
 
 export type SessionRetryScheduled = {
@@ -2853,7 +2867,6 @@ export type ConfigEntry =
           home_memory?: boolean
           project_overlay?: boolean
           opencode_api?: boolean
-          mcp_resilience?: boolean
           mcp_skills?: boolean
           compaction_jobs?: boolean
           sqlite_fts?: boolean
@@ -3172,6 +3185,7 @@ export type SessionEventDurable =
   | SessionToolInputStarted
   | SessionToolInputEnded
   | SessionToolCalled
+  | SessionToolDurable
   | SessionToolSuccess
   | SessionToolFailed
   | SessionRetryScheduled
@@ -3234,6 +3248,7 @@ export type V2Event =
   | SessionToolInputDelta
   | SessionToolInputEnded
   | SessionToolCalled
+  | SessionToolDurable
   | SessionToolProgress
   | SessionToolSuccess
   | SessionToolFailed
@@ -4806,6 +4821,7 @@ export type EventSubscribeInput = {
         | "session.tool.input.delta"
         | "session.tool.input.ended"
         | "session.tool.called"
+        | "session.tool.durable"
         | "session.tool.progress"
         | "session.tool.success"
         | "session.tool.failed"
@@ -5051,6 +5067,10 @@ export type ExperimentalAutomationPauseOutput = { data: AutomationInfo }["data"]
 export type ExperimentalAutomationResumeInput = { readonly automationID: string }
 
 export type ExperimentalAutomationResumeOutput = { data: AutomationInfo }["data"]
+
+export type ExperimentalAutomationRunInput = { readonly automationID: string }
+
+export type ExperimentalAutomationRunOutput = { data: AutomationInfo }["data"]
 
 export type ExperimentalAutomationDeleteInput = { readonly automationID: string }
 

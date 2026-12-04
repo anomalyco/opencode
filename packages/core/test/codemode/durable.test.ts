@@ -5,8 +5,8 @@ import { CodeModeTool } from "@opencode/core/codemode/tool"
 import { Agent } from "@opencode/schema/agent"
 import { Session } from "@opencode/schema/session"
 import { SessionMessage } from "@opencode/schema/session-message"
-import { CallID, durable as durableExecute, idempotent, type Info } from "@opencode/schema/tool"
-import { Effect, Exit, Fiber, Schema } from "effect"
+import { CallID, durable as durableExecute, Error as ToolError, idempotent, type Info } from "@opencode/schema/tool"
+import { Effect, Exit, Fiber, Option, Schema } from "effect"
 import { permissionService } from "../lib/permission"
 import { noToolCalls } from "../lib/tool"
 
@@ -109,6 +109,34 @@ describe("direct calls", () => {
     const exit = await Effect.runPromise(Fiber.interrupt(fiber).pipe(Effect.andThen(Fiber.await(fiber))))
     expect(Exit.hasInterrupts(exit)).toBe(true)
     expect(cancelled).toEqual([{ value: 3 }])
+  })
+
+  test("cancel work whose wait failed and report wait's failure", async () => {
+    const cancelled: Array<Schema.Json> = []
+    const execute = durableExecute({
+      start: ({ value }: { value: number }) => Effect.succeed({ value }),
+      wait: () => Effect.fail(new ToolError({ message: "wait failed" })),
+      cancel: (data) => Effect.sync(() => void cancelled.push(data)),
+    })
+    const exit = await Effect.runPromise(execute({ value: 4 }, context).pipe(Effect.exit))
+    expect(Option.getOrUndefined(Exit.findErrorOption(exit))).toMatchObject({ message: "wait failed" })
+    expect(cancelled).toEqual([{ value: 4 }])
+  })
+
+  test("report wait's failure when cancel dies", async () => {
+    const execute = durableExecute({
+      start: ({ value }: { value: number }) => Effect.succeed({ value }),
+      wait: () => Effect.fail(new ToolError({ message: "wait failed" })),
+      cancel: () => Effect.die(new globalThis.Error("cancel died")),
+    })
+    const exit = await Effect.runPromise(execute({ value: 5 }, context).pipe(Effect.exit))
+    expect(Exit.hasDies(exit)).toBe(false)
+    expect(Option.getOrUndefined(Exit.findErrorOption(exit))).toMatchObject({ message: "wait failed" })
+  })
+
+  test("reject an idempotent durable execute", () => {
+    // @ts-expect-error A durable execute can't also be idempotent.
+    expect(() => idempotent(durable)).toThrow("A durable execute can't also be idempotent")
   })
 })
 

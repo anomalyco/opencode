@@ -963,7 +963,6 @@ export const dict = {
   "provider.connect.console.connected": "OpenCode е поврзан",
   "provider.connect.console.noModels":
     "Сметката е поврзана, но овој Console работен простор нема достапни модели. Проверете ги неговите поставки во Console, а потоа освежете.",
-  "provider.connect.console.modelsLoading": "Моделите сè уште се вчитуваат. Освежете за да проверите повторно.",
   "provider.connect.console.refresh": "Освежи ги моделите",
   "provider.connect.console.openingBrowser": "Се отвора прелистувачот",
   "provider.connect.remote.label": "на {{server}}",
@@ -1387,8 +1386,6 @@ export const dict = {
   "settings.providers.account.switched.description": "Сега се користи {{account}}.",
   "settings.providers.account.removed.title": "{{account}} е отстранета",
   "settings.providers.account.removed.description": "{{provider}} повеќе нема да ја користи оваа сметка.",
-  "settings.providers.console.available.one": "{{count}} достапен провајдер",
-  "settings.providers.console.available.other": "{{count}} достапни провајдери",
   "settings.providers.tag.account": "Сметка",
   "settings.models.enableAll": "Овозможи ги сите модели",
   "settings.models.disableAll": "Оневозможи ги сите модели",

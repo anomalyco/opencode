@@ -46,6 +46,8 @@ import { Config } from "@opencode/core/config"
 import { Workspace } from "@opencode/core/workspace"
 import { Document, Info } from "@opencode/schema/config"
 import { testEffect } from "./lib/effect"
+import { CodeModeSnapshotFile } from "@opencode/core/codemode/snapshot-file"
+import { CodeModeSnapshots } from "@opencode/core/codemode/snapshots"
 import { imagePassthrough } from "./lib/image"
 import { registerToolPlugin } from "./lib/tool"
 
@@ -265,6 +267,7 @@ const locations = makeGlobalNode({
                       PermissionSaved.node.replace(Layer.succeed(PermissionSaved.Service, saved)),
                       Location.node.replace(Layer.succeed(Location.Service, { ...ref, project })),
                       Image.node.replace(imagePassthrough),
+                      CodeModeSnapshotFile.node.replace(CodeModeSnapshots.memoryLayer),
                     ],
                   },
                 ),
@@ -462,6 +465,26 @@ describe("Automation", () => {
       expect(iso(resumed.nextDueAt)).toBe(new Date(180_000).toISOString())
       yield* automations.remove(automation.id)
       expect(yield* Effect.flip(automations.get(automation.id))).toMatchObject({ _tag: "Automation.NotFoundError" })
+    }),
+  )
+
+  it.effect("runs an active automation now without moving its schedule", () =>
+    Effect.gen(function* () {
+      const automations = yield* setup()
+      const automation = yield* automations.create({
+        sessionID,
+        name: "poll",
+        trigger: every("1 hour"),
+        action: prompt("poll"),
+      })
+
+      const ran = yield* automations.runNow(automation.id)
+      expect(ran).toMatchObject({ status: "active", runCount: 1, lastOutcome: "fired" })
+      expect(iso(ran.nextDueAt)).toBe(iso(automation.nextDueAt))
+      expect(yield* pendingIDs).toEqual([messageID(automation, 1)])
+
+      yield* automations.pause(automation.id)
+      expect(yield* Effect.flip(automations.runNow(automation.id))).toMatchObject({ _tag: "Automation.InvalidError" })
     }),
   )
 

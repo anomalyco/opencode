@@ -1,7 +1,7 @@
 import { describe, expect } from "bun:test"
 import { Effect, Stream } from "effect"
 import { Socket } from "effect/socket"
-import { AI, ai, Message, ToolRuntime } from "../../src/effect.js"
+import { ai, Message, ToolRuntime } from "../../src/effect.js"
 import {
   WebSocketTransport,
   type ChannelCheckpoint,
@@ -9,14 +9,14 @@ import {
   type WebSocketChannelExchange,
   type WebSocketChannelExecutor,
   type WebSocketConnection,
-} from "../../src/route.js"
-import { configure } from "../../src/providers/openai.js"
+} from "../../src/route/transport/index.js"
+import { openai } from "../../src/providers/openai.js"
 import { decodeJson } from "../../src/protocols/shared.js"
 import { weatherRuntimeTool, weatherTool } from "../recorded-scenarios.js"
 import { recordedTests } from "../recorded-test.js"
 import { generateResponse } from "../lib/response.js"
 
-const model = configure({ apiKey: process.env.OPENAI_API_KEY ?? "fixture" }).responses("gpt-5.5")
+const model = openai({ apiKey: process.env.OPENAI_API_KEY ?? "fixture" }).model("gpt-5.5")
 const recorded = recordedTests({
   prefix: "openai-responses-websocket",
   provider: "openai",
@@ -197,7 +197,7 @@ describe("OpenAI Responses WebSocket recorded", () => {
         messages: [...request.messages, first.message, Message.user("Reply exactly: Recovered.")],
       }
       yield* channel.reconnect(true)
-      const rejected = yield* AI.generate(continuation, { webSocket: channel.executor }).pipe(Effect.flip)
+      const rejected = yield* ai.generate(continuation, { webSocket: channel.executor }).pipe(Effect.flip)
       const recovered = yield* generateResponse(continuation, { webSocket: channel.executor })
 
       expect(rejected).toMatchObject({

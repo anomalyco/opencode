@@ -954,7 +954,6 @@ export const dict = {
   "provider.connect.console.connected": "OpenCode tengt",
   "provider.connect.console.noModels":
     "Kontan er tengd, men hetta Console workspace hevur eingi tøk modell. Kanna uppsetingina í Console og dagfør síðani.",
-  "provider.connect.console.modelsLoading": "Modellini verða enn heintað. Dagfør fyri at kanna aftur.",
   "provider.connect.console.refresh": "Dagfør modell",
   "provider.connect.console.openingBrowser": "Letur kagan upp",
   "provider.connect.remote.label": "á {{server}}",
@@ -1368,8 +1367,6 @@ export const dict = {
   "settings.providers.account.switched.description": "Brúkar nú {{account}}.",
   "settings.providers.account.removed.title": "{{account}} tikin burtur",
   "settings.providers.account.removed.description": "{{provider}} fer ikki longur at brúka hesa kontuna.",
-  "settings.providers.console.available.one": "{{count}} veitari tøkur",
-  "settings.providers.console.available.other": "{{count}} veitarar tøkir",
   "settings.providers.tag.account": "Konta",
   "settings.models.enableAll": "Virkja øll modell",
   "settings.models.disableAll": "Sløkk øll modell",

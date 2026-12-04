@@ -1,5 +1,5 @@
 import { ToolFailure, type ToolDefinition } from "@opencode/ai/effect"
-import { emptyInputJsonSchema } from "@opencode/ai/route"
+import { emptyInputJsonSchema } from "@opencode/ai/internal"
 import { isRecord } from "@opencode/util/record"
 import { Tool } from "@opencode/schema/tool"
 import type { StandardJSONSchemaV1, StandardSchemaV1 } from "@standard-schema/spec"

@@ -31,6 +31,7 @@ import {
 import type { CallToolResult as SdkCallToolResult } from "@modelcontextprotocol/client"
 import { SKILLS_EXTENSION_ID, SkillsClient, SkillVerificationError } from "@modelcontextprotocol/client/ext/skills"
 import type { Skill as SdkSkill, SkillFile as SdkSkillFile } from "@modelcontextprotocol/client/ext/skills"
+import { SkillSchema } from "@modelcontextprotocol/core/ext/skills"
 import {
   Cause,
   Clock,
@@ -52,13 +53,22 @@ import { codecFor } from "../tool/runtime.js"
 import { McpStdio } from "./stdio.js"
 import { McpTarget } from "./target.js"
 import { EventStreamRejectedError, EventStreamTerminatedError, reopen } from "./event-stream.js"
-import { ConnectError, NeedsAuthError, SessionExpiredError, SkillMismatchError } from "./errors.js"
+import {
+  ConnectError,
+  NeedsAuthError,
+  ReplyLostError,
+  RequestInterruptedError,
+  SessionExpiredError,
+  SkillMismatchError,
+} from "./errors.js"
 
 export {
   ConnectError,
   EventStreamRejectedError,
   EventStreamTerminatedError,
   NeedsAuthError,
+  ReplyLostError,
+  RequestInterruptedError,
   SessionExpiredError,
   SkillMismatchError,
 }
@@ -183,6 +193,13 @@ export type { GetPromptResult, Prompt, ReadResourceResult, Resource }
 export type Skill = SdkSkill
 export type SkillFile = SdkSkillFile
 export type ResourceTemplate = ResourceTemplateType
+
+/** Skill entries saved from an earlier listing, keeping those that still match the SDK's skill entry schema. */
+export const decodeSkills = (entries: ReadonlyArray<unknown>): ReadonlyArray<Skill> =>
+  entries.flatMap((entry) => {
+    const parsed = SkillSchema.safeParse(entry)
+    return parsed.success ? [parsed.data] : []
+  })
 
 /** A listed tool, keeping the server's fields except `icons`, each only when it has the right type. */
 export interface Tool {
@@ -508,7 +525,7 @@ export const connect = Effect.fnUntraced(function* (options: ConnectOptions) {
   }
   const failure = (error: unknown) => {
     // A tool call that relists first can fail with the list's already mapped expiry.
-    if (error instanceof SessionExpiredError) return error
+    if (error instanceof SessionExpiredError || error instanceof RequestInterruptedError) return error
     // The server refused the credential even after a refresh, or there is none it would take: only a new login helps.
     // A 403 for more scope is left to fail the one request: servers ask for it per tool, and a new login asks for the
     // scope of the first challenge, so ending the connection would only take the server's other tools down with it.
@@ -517,9 +534,11 @@ export const connect = Effect.fnUntraced(function* (options: ConnectOptions) {
       (error instanceof SdkHttpError && error.code === SdkErrorCode.ClientHttpAuthentication)
     )
       return new NeedsAuthError({ server, message: describe(error) })
+    // Our SDK patch fails a request whose response stream ended once nothing is left to resume it from.
+    if (error instanceof SdkError && error.code === SdkErrorCode.ResponseStreamEnded) return new ReplyLostError({ server })
     // Reconnecting after an expiry closes this client, aborting any other calls still in flight on it.
     if (session.reported && error instanceof SdkError && error.code === SdkErrorCode.ConnectionClosed)
-      return new SessionExpiredError({ server })
+      return new RequestInterruptedError({ server })
     if (!(error instanceof SdkHttpError) || session.transport?.sessionId === undefined) return new Error(explain(error))
     const body = typeof error.data.text === "string" ? error.data.text : ""
     // Some servers answer a method they don't implement with a 404 that carries a JSON-RPC method-not-found error.

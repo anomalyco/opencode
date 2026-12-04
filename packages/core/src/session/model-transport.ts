@@ -9,7 +9,7 @@ import {
   type WebSocketChannelExecutor,
   type WebSocketConnection,
   type WebSocketConnector,
-} from "@opencode/ai/route"
+} from "@opencode/ai/internal"
 import { AIError, AIErrorReason, TransportError, type TransportOperation } from "@opencode/ai/effect"
 import { Hash } from "@opencode/util/hash"
 import { withoutParentSpan } from "@opencode/util/observability/tracing"

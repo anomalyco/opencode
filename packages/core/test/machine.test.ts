@@ -411,6 +411,8 @@ describe("machine driver", () => {
       expect(cause(lost)).toBeInstanceOf(Machine.ProcessLost)
       expect(lost.message).toContain("gpu's worker refused to resume the process: unknown process")
       expect(cause(yield* Stream.runDrain(handle.all).pipe(Effect.flip))).toBeInstanceOf(Machine.ProcessLost)
+      expect(count(worker.received, "kill")).toBe(1)
+      expect(count(worker.received, "release")).toBe(1)
     }),
   )
 
@@ -552,7 +554,7 @@ describe("machine driver", () => {
     }),
   )
 
-  it.effect("negotiates spawnToFile per connection capabilities without sending start to older workers", () =>
+  it.effect("fails spawnToFile clearly on workers without output-file and sends them no start", () =>
     Effect.gen(function* () {
       const machine = Machine.make(Environment.ID.make("gpu"))
       const legacy = yield* makeWorker(machine, undefined, {
@@ -562,14 +564,18 @@ describe("machine driver", () => {
       })
       yield* legacy.restore
 
-      const unsupported = yield* machine.environment.spawnToFile!({
-        command: "/bin/sh",
-        args: ["-c", "echo hi"],
-        cwd: "/work",
-        env: {},
-        outputFile: "/tmp/out.log",
-      })
-      expect(unsupported).toBeUndefined()
+      const unsupported = yield* Effect.flip(
+        machine.environment.spawnToFile({
+          command: "/bin/sh",
+          args: ["-c", "echo hi"],
+          cwd: "/work",
+          env: {},
+          outputFile: "/tmp/out.log",
+        }),
+      )
+      expect(unsupported.message).toContain(
+        "gpu's worker does not support output-file; update opencode-worker on that machine",
+      )
       expect(legacy.received).toEqual([])
       expect(legacy.runs).toEqual([])
       yield* legacy.cut
@@ -580,30 +586,31 @@ describe("machine driver", () => {
         capabilities: ["output-file", "future-cap"],
       })
       yield* capable.restore
-      const proc = yield* machine.environment.spawnToFile!({
+      const proc = yield* machine.environment.spawnToFile({
         command: "/bin/sh",
         args: ["-c", "echo hi"],
         cwd: "/work",
         env: { A: "1" },
         outputFile: "/tmp/out.log",
       })
-      expect(proc).toBeDefined()
       expect(capable.runs[0]?.outputFile).toBe("/tmp/out.log")
       yield* capable.runs[0]!.print("hi\n")
       yield* capable.runs[0]!.exit(0)
-      expect(yield* proc!.exit).toEqual({ code: 0, bytes: 3, lines: 1 })
+      expect(yield* proc.exit).toEqual({ code: 0, bytes: 3, lines: 1 })
       expect(capable.emitted.filter((m) => m.type === "output")).toEqual([])
       yield* capable.cut
 
       yield* legacy.restore
-      const downgraded = yield* machine.environment.spawnToFile!({
-        command: "/bin/sh",
-        args: ["-c", "echo again"],
-        cwd: "/work",
-        env: {},
-        outputFile: "/tmp/out2.log",
-      })
-      expect(downgraded).toBeUndefined()
+      const downgraded = yield* Effect.flip(
+        machine.environment.spawnToFile({
+          command: "/bin/sh",
+          args: ["-c", "echo again"],
+          cwd: "/work",
+          env: {},
+          outputFile: "/tmp/out2.log",
+        }),
+      )
+      expect(downgraded.message).toContain("output-file")
       expect(legacy.received).toEqual([])
     }),
   )
@@ -612,7 +619,7 @@ describe("machine driver", () => {
     Effect.gen(function* () {
       const { worker, environment } = yield* connected
 
-      const running = yield* environment.spawnToFile!({
+      const running = yield* environment.spawnToFile({
         command: "/bin/sh",
         args: ["-c", "build"],
         cwd: "/work",
@@ -625,7 +632,7 @@ describe("machine driver", () => {
       yield* first.print("b\n")
       yield* worker.restore
       yield* first.exit(0)
-      expect(yield* running!.exit).toEqual({ code: 0, bytes: 4, lines: 2 })
+      expect(yield* running.exit).toEqual({ code: 0, bytes: 4, lines: 2 })
       expect(worker.received.filter((m) => m.type === "attach" && m.id === first.id)).toEqual([
         { type: "attach", id: first.id, from: 0 },
       ])
@@ -633,7 +640,7 @@ describe("machine driver", () => {
         { type: "release", id: first.id },
       ])
 
-      const offlineExit = yield* environment.spawnToFile!({
+      const offlineExit = yield* environment.spawnToFile({
         command: "/bin/sh",
         args: ["-c", "build-2"],
         cwd: "/work",
@@ -648,7 +655,7 @@ describe("machine driver", () => {
       yield* second.print("ignored\n")
       yield* second.exit(2)
       yield* worker.restore
-      expect(yield* offlineExit!.exit).toEqual({
+      expect(yield* offlineExit.exit).toEqual({
         code: 2,
         bytes: 14,
         lines: 3,
@@ -720,6 +727,30 @@ describe("machine update", () => {
       Queue.offerUnsafe(link.replies, { type: "update", req: 1, ok: true, state: "restarting" })
       expect(yield* Fiber.join(update)).toEqual({ version: "0.3.0", state: "restarting" })
       expect(link.busy).toEqual([false, true, false])
+    }),
+  )
+
+  it.effect("keeps busy true without dipping when peer-accept settles into an active peer link", () =>
+    Effect.gen(function* () {
+      const link = yield* updating
+      const peerLink = Machine.PeerLink.make("peer-1")
+      const accept = yield* Effect.forkChild(
+        link.machine.peer({ type: "peer-accept", link: peerLink, key: "remote-key" }),
+        { startImmediately: true },
+      )
+      expect(link.busy).toEqual([false, true])
+      Queue.offerUnsafe(link.replies, { type: "peer", req: 1, ok: true })
+      yield* Fiber.join(accept)
+      expect(link.busy).toEqual([false, true])
+      expect(link.machine.links().has(peerLink)).toBe(true)
+
+      const close = yield* Effect.forkChild(link.machine.peer({ type: "peer-close", link: peerLink }), {
+        startImmediately: true,
+      })
+      Queue.offerUnsafe(link.replies, { type: "peer", req: 2, ok: true })
+      yield* Fiber.join(close)
+      expect(link.busy).toEqual([false, true, false])
+      expect(link.machine.links().has(peerLink)).toBe(false)
     }),
   )
 
