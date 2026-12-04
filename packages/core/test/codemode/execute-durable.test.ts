@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test"
 import { App } from "@opencode/core/app"
 import { CodeModeSnapshots } from "@opencode/core/codemode/snapshots"
 import { CodeModeTool } from "@opencode/core/codemode/tool"
+import { Job } from "@opencode/core/job"
 import { Agent } from "@opencode/schema/agent"
 import { Session } from "@opencode/schema/session"
 import { SessionMessage } from "@opencode/schema/session-message"
@@ -162,6 +163,18 @@ const shellWork = () => {
 }
 
 describe("execute as a durable tool", () => {
+  test("a run under another blocking job keeps a fresh cmr_ run ID", async () => {
+    const store = CodeModeSnapshots.memory()
+    const { phases } = executeTool(registration("slow", idempotent(unreached)), {})
+    const data = startData(
+      await run(
+        phases.start({ code: "return 1" }, context).pipe(Effect.provideService(Job.BlockingParent, "cm_another_job")),
+        store,
+      ),
+    )
+    expect(data.runID).toStartWith("cmr_")
+  })
+
   test("a run suspended during a slow call resumes in a fresh runtime with the same result and rows", async () => {
     const store = CodeModeSnapshots.memory()
     const tool = registration("slow", idempotent(unreached))

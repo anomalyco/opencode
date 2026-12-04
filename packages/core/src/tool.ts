@@ -151,6 +151,8 @@ export interface NormalizedResult extends Tool.Result {
 export interface Snapshot {
   readonly definitions: ReadonlyArray<ToolDefinition>
   readonly codeModeCatalog?: CodeModeCatalog.Inventory
+  /** Drops a saved Code Mode run a restarted server will not resume, so no later wait can find it. */
+  readonly discard?: (runID: string) => Effect.Effect<void>
   readonly execute: (input: {
     readonly sessionID: SessionSchema.ID
     readonly agent: Agent.ID
@@ -709,6 +711,7 @@ const layer = Layer.effect(
                 .map(([name]) => data.definitions.get(name)!),
               ...(codemode ? [codemode.definition] : []),
             ],
+            discard: (runID) => snapshots.remove(runID),
             execute: Effect.fnUntraced(function* (input: Parameters<Snapshot["execute"]>[0]) {
               const call: Call = {
                 sessionID: input.sessionID,
@@ -772,8 +775,16 @@ const layer = Layer.effect(
                       if (
                         saved.value.header.sessionID !== input.sessionID ||
                         saved.value.header.fingerprint !== version
-                      )
+                      ) {
+                        yield* Effect.logDebug("Code Mode snapshot cannot be resumed by this server", {
+                          runID: input.runID,
+                          sessionID: input.sessionID,
+                          snapshotSessionID: saved.value.header.sessionID,
+                          snapshotVersion: saved.value.header.fingerprint,
+                          version,
+                        })
                         return Option.none()
+                      }
                       const phases = Tool.durablePhases(codemode.tool.execute)
                       if (phases === undefined) return Option.none()
                       const call: Call = {

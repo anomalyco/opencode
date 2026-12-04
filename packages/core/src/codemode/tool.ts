@@ -30,7 +30,6 @@ import { Environment } from "../environment/index.js"
 import { FileAccess } from "../file-access.js"
 import { FileMutation } from "../file-mutation.js"
 import { FileWrite } from "../file-write.js"
-import { Job } from "../job.js"
 import { Location } from "../location.js"
 import { Permission } from "../permission.js"
 import { PositiveInt } from "../schema.js"
@@ -41,6 +40,7 @@ import { CodeModeCatalog } from "./catalog.js"
 import { CodeModeDiffs } from "./diffs.js"
 import { CodeModeExecution } from "./execution.js"
 import { CodeModeFetch } from "./fetch.js"
+import { CodeModeJob } from "./job.js"
 import { CodeModeInputBlocks } from "./input-blocks.js"
 import { CodeModePath } from "./path.js"
 import { CodeModeSnapshots } from "./snapshots.js"
@@ -649,8 +649,9 @@ export const create = (
   const phases: DurableExecute<CodeMode.Input, typeof ExecuteOutput, RunData> = durableExecute({
     start: ({ code }: CodeMode.Input, context) =>
       Effect.gen(function* () {
-        // Inside a Code Mode job the run is the job, so a handoff's snapshot is found again by the job's ID.
-        const runID = (yield* Job.BlockingParent) ?? `cmr_${Identifier.ascending()}`
+        // Inside a Code Mode job the run is the job, so a handoff's snapshot is found again by its ID. Another
+        // blocking job (a subagent, say) still gets a fresh run ID.
+        const runID = (yield* CodeModeJob.RunID) ?? `cmr_${Identifier.ascending()}`
         const program = prepare(code)
         if (!program.ok) {
           const output = formatResult({ ok: false, error: program.error, toolCalls: [] }, [])

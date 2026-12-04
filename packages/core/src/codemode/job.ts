@@ -44,6 +44,14 @@ type Run = (context: Tool.Context, execute: Execute, options?: Options) => Retur
 /** Only a session drain can hand off work and report its result. */
 export const Current = Context.Reference<Run | undefined>("@opencode/CodeModeJob", { defaultValue: () => undefined })
 
+/**
+ * The run a Code Mode job owns. Its script uses this instead of a fresh `cmr_` ID, so a handoff's snapshot is found
+ * again by the job's ID. Only the job provides it: other blocking work (such as a subagent) must not name a script.
+ */
+export const RunID = Context.Reference<string | undefined>("@opencode/CodeModeJob/RunID", {
+  defaultValue: () => undefined,
+})
+
 const truncate = Effect.fnUntraced(function* (output: ToolOutput.Interface, text: string) {
   const bounded = yield* output.truncate({ content: [{ type: "text", text }] })
   return bounded.content.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("\n")
@@ -57,7 +65,12 @@ const finish = (
   result: Deferred.Deferred<Tool.NormalizedResult, Tool.Error>,
 ) =>
   Effect.gen(function* () {
-    const exit = yield* execute.pipe(Effect.provideService(Job.BlockingParent, id), Effect.interruptible, Effect.exit)
+    const exit = yield* execute.pipe(
+      Effect.provideService(Job.BlockingParent, id),
+      Effect.provideService(RunID, id),
+      Effect.interruptible,
+      Effect.exit,
+    )
     // With one text part, bounding the result gives the same text as bounding the body, so the full output
     // is saved once and the step's own truncation keeps the bounded result.
     const single =
