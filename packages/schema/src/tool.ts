@@ -182,6 +182,11 @@ export interface DurableOptions<
   readonly start: (input: Input, context: Context) => Effect.Effect<Data, Error>
   readonly wait: (data: Data, context: Context) => Effect.Effect<Result<Output>, Error>
   readonly cancel: (data: Data, context: Context) => Effect.Effect<void, Error>
+  /**
+   * Whether the work `data` names can outlive this process. False for work a restart would lose, so a Code Mode
+   * suspend leaves its script running instead of saving it. Defaults to true.
+   */
+  readonly survives?: (data: Data) => boolean
 }
 
 /** An execute whose work survives a Code Mode suspend and reconnects through its JSON data. */

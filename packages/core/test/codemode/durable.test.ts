@@ -74,6 +74,7 @@ describe("durable calls", () => {
         }),
       wait: () => Effect.die("a cancelled start never waits"),
       cancel: (_name, _tool, value) => Effect.sync(() => void cancelled.push(value)),
+      survives: () => true,
     })
 
     const exit = await Effect.runPromise(
@@ -160,6 +161,7 @@ describe("check", () => {
             Effect.fail(new ToolFailure({ message: "Unable to start the tool", error: new Error("the real reason") })),
           wait: () => Effect.die("a failed start never waits"),
           cancel: () => Effect.void,
+          survives: () => true,
         },
       ),
     )

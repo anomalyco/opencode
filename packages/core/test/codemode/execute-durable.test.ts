@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test"
 import { App } from "@opencode/core/app"
+import { CodeMode } from "@opencode/codemode"
 import { CodeModeSnapshots } from "@opencode/core/codemode/snapshots"
 import { CodeModeTool } from "@opencode/core/codemode/tool"
 import { Agent } from "@opencode/schema/agent"
@@ -142,6 +143,7 @@ const shellWork = () => {
         }
       }),
     cancel: (_name, _tool, data) => Effect.sync(() => void cancelled.push(data)),
+    survives: (_name, tool, data) => durablePhases(tool.execute)?.survives?.(data) ?? true,
   }
   return {
     durable,
@@ -206,6 +208,38 @@ describe("execute as a durable tool", () => {
       files: [{ name: "f2" }],
     })
     expect(shell.waits).toEqual([2, 2])
+    expect(shell.cancelled).toEqual([])
+  })
+
+  test("a suspend is blocked while a call's work can't outlive the process, and the run keeps running", async () => {
+    const store = CodeModeSnapshots.memory()
+    const shell = shellWork()
+    const tool = registration(
+      "sh",
+      durableExecute({
+        start: ({ value }: { value: number }) => Effect.succeed({ value }),
+        wait: (data) => Effect.succeed({ output: { value: data.value } }),
+        cancel: () => Effect.void,
+        survives: () => false,
+      }),
+    )
+    const { phases } = executeTool(tool, { durable: shell.durable })
+    const data = startData(
+      await run(phases.start({ code: "return (await tools.sh({ value: 21 })).value" }, context), store),
+    )
+    await shell.waited()
+
+    const exit = await runExit(CodeModeTool.suspend(data.runID), store)
+    expect(Exit.isFailure(exit)).toBe(true)
+    const blocked = Exit.isFailure(exit) ? Option.getOrUndefined(Exit.findErrorOption(exit)) : undefined
+    expect(blocked).toBeInstanceOf(CodeMode.SuspendError)
+    expect((blocked as CodeMode.SuspendError).running).toEqual([{ key: expect.any(String), path: "sh" }])
+    expect(Option.isNone(await run(store.read(data.runID), store))).toBe(true)
+
+    // Nothing was saved and the program was not stopped: the in-flight call settles and the run finishes normally.
+    shell.work.get(21)!.resolve(21)
+    const result = await run(phases.wait(data, context), store)
+    expect(result.output).toMatchObject({ output: "21" })
     expect(shell.cancelled).toEqual([])
   })
 
@@ -348,6 +382,7 @@ describe("execute as a durable tool", () => {
           metadata: { files: [{ file: "a.txt", status: "modified", additions: 1, deletions: 0, patch: "+a" }] },
         }),
       cancel: () => Effect.void,
+      survives: () => true,
     }
     const result = await run(
       executeTool(tool, { durable }).created.execute({ code: "return await tools.edit({ value: 1 })" }, context),
@@ -567,6 +602,7 @@ describe("execute as a durable tool", () => {
             })
           : Effect.never,
       cancel: () => Effect.void,
+      survives: () => true,
     }
     let starts = 0
     const started = Promise.withResolvers<void>()
@@ -659,6 +695,7 @@ describe("execute as a durable tool", () => {
           }),
         ),
       cancel: () => Effect.void,
+      survives: () => true,
     }
     const { phases } = executeTool(tool, { durable })
     const data = startData(

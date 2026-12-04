@@ -528,6 +528,16 @@ const layer = Layer.effect(
         })
         yield* Effect.suspend(() => spec.cancel(record.data, context)).pipe(Effect.mapError(settleError))
       }),
+      // The saved record is the runner's own, so the tool's predicate sees the data its start returned, not the wrapper.
+      survives: (_name, tool, data) => {
+        const stored = decodeSaved(data)
+        if (Option.isNone(stored)) return true
+        const record = stored.value
+        // A renamed call already ran to completion, so it has no live work to hand over.
+        if ("result" in record) return true
+        const spec = durableSpec(tool)
+        return spec?.survives?.(record.data) ?? true
+      },
     })
 
     type CachedCatalog = {
