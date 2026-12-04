@@ -888,6 +888,6 @@ export const protocol = Protocol.make({
 const path = ({ request }: EndpointInput<GeminiBody>) => `/models/${request.model.id}:streamGenerateContent?alt=sse`
 
 /** The Gemini API, which any host binds with its own base URL and auth. */
-export const api = Api.http({ name: "gemini", kind: "language", protocol, path, transport })
+export const api = Api.http({ name: "generate-content", kind: "language", protocol, path, transport })
 
 export * as Gemini from "./gemini.js"

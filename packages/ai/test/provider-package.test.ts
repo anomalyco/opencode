@@ -455,7 +455,7 @@ describe("provider package entrypoints", () => {
       thinkingConfig: { thinkingBudget: 1_024 },
     })
 
-    expect(selected.api.name).toBe("gemini")
+    expect(selected.api.name).toBe("generate-content")
     expect(selected.api.baseURL).toBe("https://generativelanguage.test/v1beta")
     expect(selected.options?.http?.headers).toEqual({ "x-application": "opencode" })
     expect(selected.options?.http?.body).toEqual({ safetySettings: [] })
@@ -500,7 +500,7 @@ describe("provider package entrypoints", () => {
       project: "vertex-project",
     })
 
-    expect(gemini.api.name).toBe("gemini")
+    expect(gemini.api.name).toBe("generate-content")
     expect(gemini.api.protocol.id).toBe("gemini")
     expect(gemini.api.baseURL).toBe("https://aiplatform.googleapis.com/v1/publishers/google")
     expect(gemini.options?.http?.headers).toEqual({ "x-application": "opencode" })

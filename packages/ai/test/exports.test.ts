@@ -113,7 +113,7 @@ describe("public exports", () => {
       ChatCompletions: "language:chat-completions",
       CohereChat: "language:cohere-chat",
       Converse: "language:converse",
-      Gemini: "language:gemini",
+      Gemini: "language:generate-content",
       Interactions: "language:interactions",
       Messages: "language:messages",
       MistralChat: "language:mistral-chat",
