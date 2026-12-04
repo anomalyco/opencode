@@ -396,6 +396,27 @@ test.describe("New question UI", () => {
     )
   })
 
+  test("keeps the typed answer when Ctrl+Enter comes from the Next button while hovering a preset", async ({
+    mount,
+    page,
+  }) => {
+    const { component, dock, field, option } = await mountComposer(mount)
+
+    await field.click()
+    await page.keyboard.type("Keep my compact layout")
+    await page.keyboard.press("Tab")
+    await option(/Wide/).hover()
+    await expect(dock.getByRole("button", { name: "Next", exact: true })).toBeFocused()
+    await page.keyboard.press("ControlOrMeta+Enter")
+
+    await dock.getByRole("button", { name: "Question 6", exact: true }).click()
+    await page.keyboard.type("Nothing to review yet")
+    await page.keyboard.press("Enter")
+    await expect(component.locator("output")).toHaveText(
+      'Answered locally: {"layout":"Keep my compact layout","empty":"Nothing to review yet"}',
+    )
+  })
+
   test("returns Up from the first line of a typed answer to the answers", async ({ mount, page }) => {
     const { list, field, option } = await mountComposer(mount)
 
