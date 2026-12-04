@@ -511,9 +511,9 @@ it.live("stops a running sibling tool when another tool's permission is declined
   }),
 )
 
-// A tool that ends interrupted on its own is not a step failure: its siblings keep running, so a saved handoff call
-// doesn't take the other calls in its step down with it.
-it.live("does not stop a sibling when a call ends interrupted without the step failing", () =>
+// A tool that ends interrupted on its own is not a step failure while a handoff is saving its work: its siblings keep
+// running, so a saved call doesn't take the other calls in its step down with it.
+const interruptOneOfTwoTools = (how: { handoff: boolean }) =>
   Effect.gen(function* () {
     const db = (yield* Database.Service).db
     const llm = yield* TestLLM.Test
@@ -564,7 +564,7 @@ it.live("does not stop a sibling when a call ends interrupted without the step f
         isLocationClosed: () => false,
         interruption: () => undefined,
         handoffPrepared: () => false,
-        codeModeHandoffPrepared: () => false,
+        codeModeHandoffPrepared: () => how.handoff,
         sessionID,
         assistantMessageID,
         agent: Agent.defaultID,
@@ -592,10 +592,25 @@ it.live("does not stop a sibling when a call ends interrupted without the step f
     yield* Deferred.succeed(exit, undefined)
     // Give the step's failure watch time to see the interrupt and act if it treated it as a failure.
     yield* Effect.sleep(20)
-    expect(yield* Deferred.isDone(stopped)).toBe(false)
+    const whileSiblingRuns = yield* Deferred.isDone(stopped)
     yield* Deferred.succeed(release, undefined)
     yield* Fiber.await(attempt)
-    expect(yield* Deferred.isDone(stopped)).toBe(false)
+    return { whileSiblingRuns, stopped: yield* Deferred.isDone(stopped) }
+  })
+
+it.live("does not stop a sibling when a call ends interrupted during a Code Mode handoff", () =>
+  Effect.gen(function* () {
+    const { whileSiblingRuns, stopped } = yield* interruptOneOfTwoTools({ handoff: true })
+    expect(whileSiblingRuns).toBe(false)
+    expect(stopped).toBe(false)
+  }),
+)
+
+// Without that handoff an interrupt-only exit fails the step as it always has, and stops the rest.
+it.live("stops a sibling when a call ends interrupted outside a handoff", () =>
+  Effect.gen(function* () {
+    const { whileSiblingRuns } = yield* interruptOneOfTwoTools({ handoff: false })
+    expect(whileSiblingRuns).toBe(true)
   }),
 )
 

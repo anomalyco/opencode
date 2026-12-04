@@ -202,9 +202,9 @@ export const make = Effect.gen(function* () {
         if (streamInterrupted) yield* stopTools
         const fibers = toolRuns.map((run) => run.fiber)
         // Waiting for every tool hides a failure behind a sibling that keeps running, so a decline would leave the
-        // step waiting for that sibling instead of stopping it. Watch for the first failure and stop the rest. An
-        // interrupt-only exit is not a failure: during a handoff a tool that already saved its work ends that way, and
-        // stopping its siblings would take them down mid-save.
+        // step waiting for that sibling instead of stopping it. Watch for the first failure and stop the rest. During a
+        // handoff an interrupt-only exit is not a failure: a tool that already saved its work ends that way, and
+        // stopping its siblings would take them down mid-save. Outside one, it fails the step as it always has.
         const firstFailure =
           fibers.length === 0
             ? Effect.never
@@ -212,7 +212,9 @@ export const make = Effect.gen(function* () {
                 fibers.map((fiber) =>
                   Fiber.await(fiber).pipe(
                     Effect.flatMap((exit) =>
-                      Exit.isFailure(exit) && !Cause.hasInterruptsOnly(exit.cause) ? Effect.void : Effect.never,
+                      Exit.isFailure(exit) && !(handingOff() && Cause.hasInterruptsOnly(exit.cause))
+                        ? Effect.void
+                        : Effect.never,
                     ),
                   ),
                 ),
