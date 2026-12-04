@@ -409,9 +409,6 @@ const makeRunPool = <E, Extra = {}>(options: {
     )
 
   const timeout = Effect.fnUntraced(function* (run: Run, duration: number) {
-    // Materialize a remote output file on foreground-to-background promotion even if the process already exited
-    // while its output stream is still draining.
-    if (duration === 0) yield* run.process.output.ensureFile()
     if (run.stopReason !== undefined || run.info.status !== "running" || run.process.hasExited?.()) return
     if (run.timeoutFiber) yield* Fiber.interrupt(run.timeoutFiber)
     run.timeoutFiber = undefined
@@ -698,7 +695,7 @@ const layer = () =>
       // Take local commands back before returning the service so session restart recovery sees them.
       const daemonRuns = environment.local && PersistentPty.available ? yield* daemon.at(location) : undefined
 
-      // Sweep expired remote spills on spill, at most hourly per target directory.
+      // Sweep expired remote output files on spawn, at most hourly per target directory.
       const sweptRemoteDirs = new Map<string, number>()
       const scheduleRemoteSweep = (target: Environment.Interface, storagePath: string) => {
         const dir = target.path.dirname(storagePath)
@@ -844,15 +841,12 @@ const layer = () =>
           }
           const killed = run.killed ? { killed: run.killed } : {}
           if (whole && newlinesIn(whole) + (whole.at(-1) === 10 || whole.length === 0 ? 0 : 1) <= maxLines) {
-            // Ensure the output file exists whenever the caller references info.file.
-            if (options?.wait !== undefined) yield* store.ensureFile()
             const stoppedEarly = formatStoppedEarly()
             const text = whole.toString("utf8")
             // One blank line before the notice, whether or not the output ended with a newline.
             const shown = stoppedEarly && text.endsWith("\n") ? text.slice(0, -1) : text
             return { output: shown ? `${shown}${stoppedEarly}` : stoppedEarly.trimStart(), truncated: false, ...killed }
           }
-          yield* store.ensureFile()
           const newlines = store.newlines() ?? (whole ? newlinesIn(whole) : yield* countNewlines(store, size))
           // Each end is read with up to 3 bytes more, to cut on whole characters and see the line breaks next to the cut.
           const tailFrom = Math.max(0, size - Math.floor(maxBytes / 2) - 3)
@@ -1075,92 +1069,86 @@ const manageCommandProcess = (
     }),
   )
 
-// Spawns a process through an Environment's file-backed spawner or streaming spawner and adapts it to CommandProcess.
+// Spawns a command on its Environment: a remote target writes the output file itself, while a local, non-daemon spawn
+// streams into host disk.
 const spawnProcess = (
   runFork: <A, E>(effect: Effect.Effect<A, E>) => Fiber.Fiber<A, E>,
   input: RunCreateInput & { readonly target: Environment.Interface },
-  onFirstRemoteSpill: (target: Environment.Interface, storagePath: string) => void,
+  onRemoteOutput: (target: Environment.Interface, storagePath: string) => void,
 ) => {
   const asProcessError = (cause: unknown) => new AppProcess.AppProcessError({ command: input.info.command, cause })
   return manageCommandProcess(runFork, input.info.time.started, (hasExited) =>
     Effect.gen(function* () {
-      const fileBacked =
-        !input.target.local && input.target.spawnToFile
-          ? yield* input.target
-              .spawnToFile({
-                command: input.info.shell,
-                args: input.args,
-                cwd: input.info.cwd,
-                env: input.env,
-                outputFile: input.outputPath,
-                forceKillAfter: STOP_GRACE,
-              })
-              .pipe(Effect.mapError(asProcessError))
-          : undefined
-
-      if (fileBacked) {
-        onFirstRemoteSpill(input.target, input.outputPath)
-        let finalBytes: number | undefined
-        let finalLines: number | undefined
-        let finalError: string | undefined
-        return {
-          pid: fileBacked.pid,
-          output: ShellCapture.createFileStore({
-            files: input.target.files,
-            storagePath: input.outputPath,
-            retry: true,
-            knownSize: () => finalBytes,
-            hasExited,
-            newlines: () => finalLines,
-            writeError: () => finalError,
-          }),
-          exit: fileBacked.exit.pipe(
-            Effect.map((exit) => {
-              finalBytes = exit.bytes
-              finalLines = exit.lines
-              finalError = exit.outputError
-              return { exitCode: exit.code ?? undefined, signal: exit.signal }
+      if (input.target.local) {
+        const handle = yield* input.target.spawner
+          .spawn(
+            ChildProcess.make(input.info.shell, input.args, {
+              cwd: input.info.cwd,
+              env: input.env,
+              // Local invocations already include the base host/session env (with hook removals applied).
+              extendEnv: false,
+              stdin: "ignore",
+              detached: process.platform !== "win32",
+              forceKillAfter: STOP_GRACE,
             }),
-          ),
-          kill: fileBacked.kill,
+          )
+          .pipe(Effect.mapError(asProcessError))
+
+        const capture = yield* ShellCapture.createLocalCapture(input.outputPath)
+        const outputDone = Latch.makeUnsafe()
+        const pumpFiber = yield* handle.all.pipe(
+          Stream.runForEach((chunk: Uint8Array) => capture.write(chunk)),
+          Effect.catch(() => Effect.void),
+          Effect.ensuring(capture.dispose().pipe(Effect.andThen(outputDone.open))),
+          Effect.forkScoped({ startImmediately: true }),
+        )
+
+        return {
+          pid: handle.pid,
+          output: capture,
+          // Report terminal status only once captured output is complete so readers never see a partial file.
+          afterExit: outputDone.await,
+          exit: Effect.map(handle.exitCode, (exitCode) => ({ exitCode })),
+          kill: handle.kill,
+          onRemove: Fiber.interrupt(pumpFiber),
         }
       }
 
-      const handle = yield* input.target.spawner
-        .spawn(
-          ChildProcess.make(input.info.shell, input.args, {
-            cwd: input.info.cwd,
-            env: input.env,
-            // Local invocations already include the base host/session env (with hook removals applied);
-            // remote environments carry only overlay variables and extend the target's own env.
-            extendEnv: !input.target.local,
-            stdin: "ignore",
-            detached: process.platform !== "win32",
-            forceKillAfter: STOP_GRACE,
-          }),
-        )
+      const fileBacked = yield* input.target
+        .spawnToFile({
+          command: input.info.shell,
+          args: input.args,
+          cwd: input.info.cwd,
+          env: input.env,
+          outputFile: input.outputPath,
+          forceKillAfter: STOP_GRACE,
+        })
         .pipe(Effect.mapError(asProcessError))
+      onRemoteOutput(input.target, input.outputPath)
 
-      const capture = yield* ShellCapture.createCapture(input.target, input.outputPath, runFork, onFirstRemoteSpill)
-      if (input.info.metadata.background === true) yield* capture.ensureFile()
-
-      const outputDone = Latch.makeUnsafe()
-      const pumpFiber = yield* handle.all.pipe(
-        Stream.runForEach((chunk: Uint8Array) => capture.write(chunk)),
-        Effect.catch(() => Effect.void),
-        Effect.andThen(capture.finish()),
-        Effect.ensuring(capture.dispose().pipe(Effect.andThen(outputDone.open))),
-        Effect.forkScoped({ startImmediately: true }),
-      )
-
+      let finalBytes: number | undefined
+      let finalLines: number | undefined
+      let finalError: string | undefined
       return {
-        pid: handle.pid,
-        output: capture,
-        // Report terminal status only once captured output is complete so readers never see a partial file.
-        afterExit: outputDone.await,
-        exit: Effect.map(handle.exitCode, (exitCode) => ({ exitCode })),
-        kill: handle.kill,
-        onRemove: Fiber.interrupt(pumpFiber),
+        pid: fileBacked.pid,
+        output: ShellCapture.createFileStore({
+          files: input.target.files,
+          storagePath: input.outputPath,
+          retry: true,
+          knownSize: () => finalBytes,
+          hasExited,
+          newlines: () => finalLines,
+          writeError: () => finalError,
+        }),
+        exit: fileBacked.exit.pipe(
+          Effect.map((exit) => {
+            finalBytes = exit.bytes
+            finalLines = exit.lines
+            finalError = exit.outputError
+            return { exitCode: exit.code ?? undefined, signal: exit.signal }
+          }),
+        ),
+        kill: fileBacked.kill,
       }
     }),
   )

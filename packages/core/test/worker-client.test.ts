@@ -254,7 +254,7 @@ describe("WorkerClient.dial", () => {
       expect(yield* Stream.mkString(Stream.decodeText(proc.all))).toBe("from pull\n")
       expect(yield* proc.exitCode).toBe(ChildProcessSpawner.ExitCode(0))
 
-      const fileProc = yield* env.spawnToFile!({
+      const fileProc = yield* env.spawnToFile({
         command: "/bin/echo",
         args: ["to file"],
         cwd: "/project",

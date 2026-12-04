@@ -544,26 +544,27 @@ export const make = (id: Environment.ID): Interface => {
         const current = link()
         if (!current) return Effect.fail(platform("spawn")(notSent()))
         if (input.outputFile !== undefined && !current.hello.capabilities?.includes("output-file"))
-          return Effect.succeed(undefined)
+          return Effect.fail(
+            platform("spawn")(
+              new Error(`${id}'s worker does not support output-file; update opencode-worker on that machine`),
+            ),
+          )
         processes.set(processID, process)
         current.send(start)
         return Effect.succeed(current)
       }),
-      (started) =>
-        !started
-          ? Effect.void
-          : stop({ forceKillAfter: input.forceKillAfter ?? CrossSpawnSpawner.RELEASE_FORCE_KILL_AFTER }).pipe(
-              Effect.raceFirst(
-                Effect.suspend(() => {
-                  const current = link()
-                  return current ? Deferred.await(current.lost) : Effect.void
-                }),
-              ),
-              Effect.ignore,
-              Effect.ensuring(Effect.sync(() => processes.delete(processID))),
-            ),
+      () =>
+        stop({ forceKillAfter: input.forceKillAfter ?? CrossSpawnSpawner.RELEASE_FORCE_KILL_AFTER }).pipe(
+          Effect.raceFirst(
+            Effect.suspend(() => {
+              const current = link()
+              return current ? Deferred.await(current.lost) : Effect.void
+            }),
+          ),
+          Effect.ignore,
+          Effect.ensuring(Effect.sync(() => processes.delete(processID))),
+        ),
     )
-    if (!live) return undefined
     const pid = yield* Deferred.await(process.started).pipe(
       Effect.raceFirst(
         Deferred.await(live.lost).pipe(
@@ -608,7 +609,6 @@ export const make = (id: Environment.ID): Interface => {
         forceKillAfter: options.forceKillAfter,
         output: queues,
       })
-      if (!started) return yield* platform("spawn")(notSent())
       const processID = started.processID
       const process = started.process
       const stop = started.stop
@@ -721,7 +721,6 @@ export const make = (id: Environment.ID): Interface => {
         forceKillAfter: input.forceKillAfter,
         outputFile: input.outputFile,
       })
-      if (!started) return undefined
       return {
         pid: started.pid,
         exit: Deferred.await(started.process.exited).pipe(
