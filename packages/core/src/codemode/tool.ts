@@ -267,10 +267,13 @@ const RunState = Schema.Struct({
   // The output-file index and input of each durable call, taken when it started.
   durable: Schema.Record(Schema.String, Schema.Struct({ index: Schema.Number, input: Schema.Json })),
   // The tool and the data its start returned for each durable call still running, so a run no process can resume
-  // stops that work instead of leaving it going.
-  work: Schema.Record(Schema.String, Schema.Struct({ name: Schema.String, data: Schema.Json })),
-  // The execute call's own ID and names, which its saved work is cancelled under in another process.
-  origin: Schema.Struct({ id: Schema.String, agent: Schema.String, messageID: Schema.String }),
+  // stops that work instead of leaving it going. Defaulted, so a snapshot saved before this field still decodes.
+  work: Schema.Record(Schema.String, Schema.Struct({ name: Schema.String, data: Schema.Json })).pipe(
+    Schema.withDecodingDefaultKey(Effect.succeed({})),
+  ),
+  // The execute call's own ID and names, which its saved work is cancelled under in another process. Absent from older
+  // snapshots, whose work can't be cancelled under its own call.
+  origin: Schema.optionalKey(Schema.Struct({ id: Schema.String, agent: Schema.String, messageID: Schema.String })),
   diffs: CodeModeDiffs.State,
 })
 type RunState = typeof RunState.Type
@@ -361,25 +364,47 @@ export const create = (
   /** The registry's runner for durable tools; without it, calling one fails. */
   durable?: Durable,
 ) => {
+  // The context a saved run's work is cancelled under: its own execute call's ID and names, never the caller's.
+  const savedContext = (sessionID: string, origin: NonNullable<RunState["origin"]>): ToolContext => ({
+    sessionID: Session.ID.make(sessionID),
+    agent: Agent.ID.make(origin.agent),
+    messageID: SessionMessage.ID.make(origin.messageID),
+    id: CallID.make(origin.id),
+    progress: () => Effect.void,
+    // The work is cancelled outside its call, so nothing can make nested calls for it.
+    tool: {
+      call: (name) => Effect.die(new globalThis.Error(`The saved Code Mode run cannot call "${name}".`)),
+    },
+  })
+
   // Stops the inner durable work a saved run still had in flight, as its own abort would: through the registry runner,
   // so the tool's cancel runs with the call's ID and span. A failure is dropped, since the run is gone either way.
-  const cancelSaved = (state: RunState, context: ToolContext) =>
-    durable === undefined
-      ? Effect.void
-      : Effect.forEach(
-          Object.values(state.work),
-          (call) => {
-            const tool = inventory.tools.get(call.name)
-            if (tool === undefined) return Effect.void
-            return durable
-              .cancel(call.name, tool, call.data, { ...context, codemode: true })
-              .pipe(Effect.provideService(Parent, context.id), Effect.ignoreCause)
-          },
-          { discard: true },
-        )
+  const cancelSaved = (state: RunState, sessionID: string) => {
+    const origin = state.origin
+    if (durable === undefined || origin === undefined) return Effect.void
+    const context = savedContext(sessionID, origin)
+    return Effect.forEach(
+      Object.values(state.work),
+      (call) => {
+        const tool = inventory.tools.get(call.name)
+        if (tool === undefined) return Effect.void
+        return durable
+          .cancel(call.name, tool, call.data, { ...context, codemode: true })
+          .pipe(Effect.provideService(Parent, context.id), Effect.ignoreCause)
+      },
+      { discard: true },
+    )
+  }
 
   // Runs a program, or a saved one resumed with its rows, in a fiber of its own that outlives the call that started it.
-  const launch = <E>(runID: string, context: ToolContext, run: CodeMode.Program<RunServices, E>, restored?: RunState) =>
+  const launch = <E>(
+    runID: string,
+    context: ToolContext,
+    run: CodeMode.Program<RunServices, E>,
+    restored?: RunState,
+    // The session the snapshot was saved under, which its work is cancelled under, not the caller's.
+    savedSessionID: string = context.sessionID,
+  ) =>
     Effect.gen(function* () {
       const callIndex = yield* Ref.make(restored?.callIndex ?? 0)
       const files = yield* Ref.make<Array<CollectedFiles>>(
@@ -441,7 +466,7 @@ export const create = (
           Effect.catch((error) =>
             error instanceof CodeMode.SnapshotError
               ? Effect.andThen(
-                  restored === undefined ? Effect.void : cancelSaved(restored, context),
+                  restored === undefined ? Effect.void : cancelSaved(restored, savedSessionID),
                   Effect.fail(lost(runID)),
                 )
               : Effect.die(error),
@@ -656,15 +681,12 @@ export const create = (
         const version = yield* fingerprint
         const header = saved.value.header
         const state = decodeRunState(header.state)
+        // Another run's or session's snapshot belongs to its own caller: leave it, and the work it has running, alone.
+        if (header.runID !== runID || header.sessionID !== context.sessionID) return yield* lost(runID)
         // The snapshot is spent once resumed, and useless if it can't be; a later suspend saves a new one. Its inner
         // work has nothing left to wait on it here, so it is stopped rather than left running.
-        if (
-          Option.isNone(state) ||
-          header.fingerprint !== version ||
-          header.runID !== runID ||
-          header.sessionID !== context.sessionID
-        ) {
-          if (Option.isSome(state)) yield* cancelSaved(state.value, context)
+        if (Option.isNone(state) || header.fingerprint !== version) {
+          if (Option.isSome(state)) yield* cancelSaved(state.value, header.sessionID)
           yield* store.value.remove(runID)
           return yield* lost(runID)
         }
@@ -676,6 +698,7 @@ export const create = (
             context,
             runtime(inventory).resume(saved.value.bytes, { extensions: runExtensions(mode) }),
             state.value,
+            header.sessionID,
           ),
           data,
         )
@@ -701,21 +724,11 @@ export const create = (
         if (Option.isNone(store)) return
         const saved = yield* store.value.read(data.runID)
         // A snapshot left here belongs to a run no longer in this process: stop the work its calls still had running.
+        // The build fingerprint isn't checked, since another build may still know the tool: this is best effort, and
+        // failures are dropped.
         if (Option.isSome(saved)) {
           const state = decodeRunState(saved.value.header.state)
-          if (Option.isSome(state)) {
-            yield* cancelSaved(state.value, {
-              sessionID: Session.ID.make(saved.value.header.sessionID),
-              agent: Agent.ID.make(state.value.origin.agent),
-              messageID: SessionMessage.ID.make(state.value.origin.messageID),
-              id: CallID.make(state.value.origin.id),
-              progress: () => Effect.void,
-              // The work is cancelled outside its call, so nothing can make nested calls for it.
-              tool: {
-                call: (name) => Effect.die(new globalThis.Error(`The saved Code Mode run cannot call "${name}".`)),
-              },
-            })
-          }
+          if (Option.isSome(state)) yield* cancelSaved(state.value, saved.value.header.sessionID)
         }
         yield* store.value.remove(data.runID)
       }),
