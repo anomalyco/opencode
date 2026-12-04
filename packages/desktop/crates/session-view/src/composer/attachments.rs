@@ -77,8 +77,25 @@ pub fn from_path(path: &Path) -> Result<Attachment, String> {
 
 pub use opencode_kit::prompt::{attachment_inputs as inputs, path_lines};
 
+/// Whether the clipboard carries rich text (plain text plus RTF), as Word, Excel and other Office
+/// apps put beside a rendered image. Browsers' "Copy image" can put plain text and HTML beside
+/// the image, but never RTF (`shouldHandlePasteAsAttachment`, `opencode#68197`).
+pub fn is_rich_text_paste(content: &ClipboardContent) -> bool {
+    !content.text().is_empty()
+        && (content.rtf().is_some()
+            || content
+                .offered_types()
+                .iter()
+                .any(|t| t.eq_ignore_ascii_case("text/rtf") || t.eq_ignore_ascii_case("application/rtf")))
+}
+
 /// Pastes files or an image from the clipboard into the host's composer attachments.
 pub fn paste<S: ComposerHost>(s: &mut S, content: &ClipboardContent, _: &mut Tx) -> bool {
+    // Word, Excel and other Office apps add RTF and a rendered image beside the text; let the
+    // text field paste the text instead of attaching the rendered image (`opencode#68197`).
+    if is_rich_text_paste(content) {
+        return false;
+    }
     if !content.files().is_empty() && s.composer_paste_files(content.files()) {
         return true;
     }
