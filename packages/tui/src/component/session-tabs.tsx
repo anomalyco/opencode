@@ -708,6 +708,9 @@ function VerticalSessionTabs(props: {
       flexShrink={0}
       flexDirection="column"
       position="relative"
+      // OpenTUI orders zIndex among siblings, so the rail itself must be lifted for its tooltip to paint over the
+      // session column next to it.
+      zIndex={1}
       paddingTop={1}
       backgroundColor={background()}
       onMouseOut={marquee.leaveHovered}
