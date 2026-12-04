@@ -706,16 +706,23 @@ impl State {
         self.edit_info(id, |info| info.revert = None);
     }
 
-    pub(crate) fn on_revert_committed(&mut self, data: &SessionRevertCommittedData) {
+    pub(crate) fn on_revert_committed(&mut self, data: &SessionRevertCommittedData, effects: &mut Vec<Effect>) {
         let id = &data.session_id;
         self.on_revert_cleared(id);
         // The projector also deletes inbox items enqueued at or after the boundary, without a
-        // cancel event.
+        // cancel event. Prompt IDs minted by `ascending()` sort in admission order, so this hides
+        // those at once; other IDs (automation prompts are `msg_aut_*`) do not, in either
+        // direction, so read the inbox again to settle what is left.
         let key = self.sessions.entry(id);
-        self.sessions[key].pending.retain(|item| item.id() < data.to.as_str());
-        self.touch_key(key, Touched::PENDING);
+        let pending = &mut self.sessions[key].pending;
+        if !pending.is_empty() {
+            pending.retain(|item| item.id() < data.to.as_str());
+            self.touch_key(key, Touched::PENDING);
+            self.invalidate(Read::Session(id.as_str(), SessionRead::Pending));
+            effects.push(Effect::Pending(id.clone()));
+        }
         self.end_transcript(key);
-        self.revert_messages(id, &data.to);
+        self.revert_messages(id, &data.to, effects);
     }
 
     pub(crate) fn on_execution_started(&mut self, id: &SessionID, effects: &mut Vec<Effect>) {

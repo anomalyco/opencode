@@ -34,6 +34,7 @@ impl Data {
             match effect {
                 Effect::Session(id) => self.refresh(move |data| data.session_sync(&id, false)),
                 Effect::Messages(id) => self.refresh(move |data| data.message_sync(&id)),
+                Effect::Pending(id) => self.refresh(move |data| data.pending_sync(&id)),
                 Effect::Message(session, message) => self.fetch_message(session, message),
                 Effect::Renamed(session, title) => self.renamed(session, title),
                 Effect::Active(token) => self.rehydrate(token),

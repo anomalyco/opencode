@@ -359,3 +359,66 @@ async fn an_input_does_not_misplace_loaded_history() {
         assert_eq!(setup.ids(), note_ids(&extended[10..]));
     }
 }
+
+fn revert(to: &str) -> Value {
+    json!({
+        "id": "evt_revert", "created": 100, "type": "session.revert.committed",
+        "durable": { "aggregateID": SESSION, "seq": 100, "version": 1 },
+        "data": { "sessionID": SESSION, "to": to },
+    })
+}
+
+#[tokio::test(flavor = "local")]
+async fn a_committed_revert_keeps_an_automation_message_before_its_boundary() {
+    let automation = json!({ "id": "msg_aut_1_1", "type": "user", "text": "Automation", "time": { "created": 2 } });
+    let messages: Vec<Value> = [note(1), automation].into_iter().chain(notes(3, 5)).collect();
+    let setup = Setup::new(messages.clone());
+    let session = session_id();
+    setup.data.message_sync(&session).await.unwrap();
+    assert_eq!(setup.ids(), note_ids(&messages));
+
+    emit(&setup.data, revert("msg_004"));
+    assert_eq!(setup.ids(), note_ids(&messages[..3]));
+}
+
+#[tokio::test(flavor = "local")]
+async fn a_committed_revert_at_an_automation_message_reads_the_inbox_again_for_prompts_queued_after_it() {
+    let automation = json!({ "id": "msg_aut_1_1", "type": "user", "text": "Automation", "time": { "created": 2 } });
+    let setup = Setup::new(vec![note(1), automation]);
+    let session = session_id();
+    setup.data.message_sync(&session).await.unwrap();
+    let pending =
+        || setup.data.read(|state| state.pending(&session).iter().map(|item| item.id().to_owned()).collect::<Vec<_>>());
+    // An `ascending()` ID minted after the automation prompt sorts below it.
+    emit(
+        &setup.data,
+        json!({
+            "id": "evt_input", "created": 3, "type": "session.inbox.enqueued",
+            "durable": { "aggregateID": SESSION, "seq": 3, "version": 1 },
+            "data": {
+                "sessionID": SESSION, "inboxID": "msg_002",
+                "item": { "type": "user", "delivery": "queue", "payload": { "text": "Queued" } },
+            },
+        }),
+    );
+    assert_eq!(pending(), ["msg_002"]);
+
+    emit(&setup.data, revert("msg_aut_1_1"));
+    // The projector deleted the queued prompt, which the inbox no longer lists.
+    wait(|| pending().is_empty()).await;
+    assert_eq!(setup.ids(), ["msg_001"]);
+}
+
+#[tokio::test(flavor = "local")]
+async fn a_committed_revert_older_than_the_loaded_history_reads_it_again() {
+    let setup = Setup::new(notes(1, 30));
+    let session = session_id();
+    setup.data.message_sync(&session).await.unwrap();
+    assert_eq!(setup.ids(), note_ids(&notes(11, 30)));
+
+    setup.server.lock().unwrap().messages = notes(1, 4);
+    setup.server.lock().unwrap().requests.clear();
+    emit(&setup.data, revert("msg_005"));
+    wait(|| setup.ids() == note_ids(&notes(1, 4))).await;
+    assert_eq!(setup.requests(), vec!["message?limit=20&order=desc"]);
+}

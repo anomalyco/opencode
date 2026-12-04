@@ -1015,11 +1015,21 @@ impl State {
     }
 
     /// `session.revert.committed`: drops messages at or after the boundary.
-    pub(crate) fn revert_messages(&mut self, session: &SessionID, to: &SessionMessageID) {
+    pub(crate) fn revert_messages(&mut self, session: &SessionID, to: &SessionMessageID, effects: &mut Vec<Effect>) {
         let key = self.sessions.entry(session);
         let record = &mut self.sessions[key];
         let transcript = record.transcript.get_or_insert_default();
-        let Some(position) = transcript.items().iter().position(|item| item.id() >= to.as_str()) else { return };
+        // Message IDs do not sort in time order (automation prompts are `msg_aut_*`), so find the boundary itself.
+        let Some(position) = transcript.items().iter().position(|item| item.id() == to.as_str()) else {
+            // The boundary is older than the loaded history: unanchored, the next head read replaces it.
+            if transcript.items().is_empty() {
+                return;
+            }
+            record.anchored = Anchor::None;
+            self.invalidate(crate::reads::Read::Session(session.as_str(), crate::reads::SessionRead::Messages));
+            effects.push(Effect::Messages(session.clone()));
+            return;
+        };
         transcript.truncate(position);
         if let Anchor::Prefix(n) = &mut record.anchored {
             *n = (*n).min(position);
