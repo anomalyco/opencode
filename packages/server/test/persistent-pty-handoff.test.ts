@@ -123,6 +123,31 @@ describe("persistent PTY handoff endpoint", () => {
     }),
   )
 
+  it.live("leaves a slow daemon handoff uncapped when Code Mode prepared no scripts", () =>
+    Effect.gen(function* () {
+      const signal = yield* ServerHandoff.make({ ttl: Duration.seconds(10) })
+      const slow = () => Effect.sleep(Duration.millis(20)).pipe(Effect.as(handoff))
+      const uncapped = yield* make(slow, signal, { prepare: () => Effect.succeed(false) })
+      expect(yield* uncapped.handoff).toEqual({ handoff })
+      expect(signal.active()).toBe(true)
+
+      // A hook that reports nothing is treated the same as no hook.
+      const silent = yield* make(slow, signal, { prepare: () => Effect.void })
+      expect(yield* silent.handoff).toEqual({ handoff })
+    }),
+  )
+
+  it.live("caps the daemon handoff by default when Code Mode prepared scripts", () =>
+    Effect.gen(function* () {
+      const signal = yield* ServerHandoff.make({ ttl: Duration.seconds(10) })
+      const endpoint = yield* make(() => Effect.never, signal, { prepare: () => Effect.succeed(true) })
+      const exit = yield* Effect.exit(endpoint.handoff)
+      expect(Exit.isFailure(exit)).toBe(true)
+      if (Exit.isFailure(exit)) expect(Cause.pretty(exit.cause)).toContain("handoff preparation timed out")
+      expect(signal.active()).toBe(false)
+    }),
+  )
+
   it.effect("single-flights concurrent requests", () =>
     Effect.gen(function* () {
       const signal = yield* ServerHandoff.make({ ttl: Duration.seconds(10) })

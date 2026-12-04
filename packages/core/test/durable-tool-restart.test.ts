@@ -552,7 +552,7 @@ describe("durable tool calls across a graceful restart", () => {
 
       Context.get(one, ServerHandoff.Service).begin()
       // begin -> block and save -> the handoff's PTY step. Neither save may stop the other call in the step.
-      expect(yield* CodeModeHandoff.prepare.pipe(Effect.provide(one))).toEqual([])
+      expect(yield* CodeModeHandoff.prepare.pipe(Effect.provide(one))).toBe(true)
       for (const runID of runIDs) expect(yield* snapshotExists(cache, runID)).toBe(true)
       yield* Scope.close(first, Exit.void)
       for (const runID of runIDs) expect(yield* snapshotExists(cache, runID)).toBe(true)
@@ -605,8 +605,8 @@ describe("durable tool calls across a graceful restart", () => {
       if (runID === undefined) return yield* Effect.die(new Error("no execute run ID"))
 
       Context.get(one, ServerHandoff.Service).begin()
-      // start -> block -> save: a call that cannot be detached is reported unsaved and gets no snapshot.
-      expect(yield* CodeModeHandoff.prepare.pipe(Effect.provide(one))).toEqual([runID])
+      // start -> block -> save: a call that cannot be detached leaves the run unsaved and gets no snapshot.
+      expect(yield* CodeModeHandoff.prepare.pipe(Effect.provide(one))).toBe(true)
       expect(yield* snapshotExists(cache, runID)).toBe(false)
       yield* Scope.close(first, Exit.void)
       // Its call was not saved, so the interrupt cancels it and stops the work it was blocked on.
@@ -669,7 +669,7 @@ describe("durable tool calls across a graceful restart", () => {
       if (runID === undefined) return yield* Effect.die(new Error("no execute run ID"))
 
       Context.get(one, ServerHandoff.Service).begin()
-      expect(yield* CodeModeHandoff.prepare.pipe(Effect.provide(one))).toEqual([])
+      expect(yield* CodeModeHandoff.prepare.pipe(Effect.provide(one))).toBe(true)
       expect(yield* snapshotExists(cache, runID)).toBe(true)
       // The daemon ticket comes after the save pass, as in the endpoint.
       expect(yield* Context.get(one, PersistentPty.Service).handoff()).not.toBeNull()
@@ -728,7 +728,7 @@ describe("durable tool calls across a graceful restart", () => {
       const before = yield* snapshotCount(cache)
 
       Context.get(one, ServerHandoff.Service).begin()
-      expect(yield* CodeModeHandoff.prepare.pipe(Effect.provide(one))).toEqual([])
+      expect(yield* CodeModeHandoff.prepare.pipe(Effect.provide(one))).toBe(true)
       expect(yield* snapshotCount(cache)).toBe(before + 1)
       // The script's own call ended at the save; its job must stay running for the next server, not become a
       // cancelled notice while this one is still up.
@@ -783,7 +783,7 @@ describe("durable tool calls across a graceful restart", () => {
       const before = yield* snapshotCount(cache)
 
       Context.get(one, ServerHandoff.Service).begin()
-      expect(yield* CodeModeHandoff.prepare.pipe(Effect.provide(one))).toEqual([])
+      expect(yield* CodeModeHandoff.prepare.pipe(Effect.provide(one))).toBe(true)
       expect(yield* snapshotCount(cache)).toBe(before + 1)
       expect((yield* jobs.get(jobID))?.status).toBe("running")
 

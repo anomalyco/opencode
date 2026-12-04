@@ -1144,7 +1144,7 @@ describe("suspending every run for a planned handoff", () => {
       )
       await called.promise
       // The endpoint's hook: begin has run, and nothing but this server prepares the scripts. No daemon exists.
-      expect(await run(CodeModeHandoff.prepare, store)).toEqual([])
+      expect(await run(CodeModeHandoff.prepare, store)).toBe(true)
       expect(Option.isSome(await run(store.read(data.runID), store))).toBe(true)
     } finally {
       held.resolve(new Response("ok"))

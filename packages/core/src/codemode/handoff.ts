@@ -5,12 +5,15 @@ import { CodeModeTool } from "./tool.js"
 
 /**
  * Prepares a planned handoff's Code Mode work: no new script starts, and every running full Code Mode run gets one
- * attempt to save itself for the next server. Returns the runs left unsaved, which end with the interrupted step.
+ * attempt to save itself for the next server. Returns whether there were scripts to save, which leaves the daemon the
+ * rest of the client's request budget.
  */
-export const prepare: Effect.Effect<ReadonlyArray<string>> = Effect.gen(function* () {
+export const prepare: Effect.Effect<boolean> = Effect.gen(function* () {
   // Before the save pass, so a script that starts during it is not missed by the snapshot of runs.
   yield* CodeModeTool.blockStarts
-  return yield* CodeModeTool.suspendAll
+  const work = yield* CodeModeTool.hasFullRuns
+  yield* CodeModeTool.suspendAll
+  return work
 })
 
 /**

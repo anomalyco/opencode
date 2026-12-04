@@ -55,6 +55,7 @@ import { CodeModeDiffs } from "./diffs.js"
 import { CodeModeExecution } from "./execution.js"
 import { CodeModeFetch } from "./fetch.js"
 import { CodeModeJob } from "./job.js"
+import { ServerHandoff } from "./handoff-signal.js"
 import { CodeModeInputBlocks } from "./input-blocks.js"
 import { CodeModePath } from "./path.js"
 import { CodeModeSnapshots } from "./snapshots.js"
@@ -317,17 +318,19 @@ export const savedRun = (runID: string) => savedRuns.has(runID)
 
 const forgetSaved = (runID: string) => void savedRuns.delete(runID)
 
-// Set between the start of a planned handoff and its failure: no new script starts while it is preparing.
-let restarting = false
+// No new full script starts until a planned handoff's signal expires, which it might still complete.
+let restartingUntil = 0
 
 /** Stops new full Code Mode scripts from starting, so none begins after a handoff's save pass. */
-export const blockStarts: Effect.Effect<void> = Effect.sync(() => {
-  restarting = true
-})
+export const blockStarts: Effect.Effect<void> = Clock.currentTimeMillis.pipe(
+  Effect.map((now) => {
+    restartingUntil = now + Duration.toMillis(ServerHandoff.TTL)
+  }),
+)
 
 /** Allows script starts again when a handoff failed; the old server keeps serving. */
 export const unblockStarts: Effect.Effect<void> = Effect.sync(() => {
-  restarting = false
+  restartingUntil = 0
 })
 
 // The data of waits that saw their run suspend: that waiter's cancel must keep the snapshot a later wait resumes.
@@ -544,6 +547,11 @@ const cancelRun = (runID: string, caller?: ToolContext) =>
     }
     yield* store.value.remove(runID)
   })
+
+/** Whether a full Code Mode run is in this process, so a handoff has scripts to save. */
+export const hasFullRuns: Effect.Effect<boolean> = Effect.sync(() =>
+  Array.from(runs.values()).some((run) => run.full && run.program !== undefined),
+)
 
 /** The handoff's save pass gets one attempt per run and stays inside the client's request budget. */
 const SUSPEND_BUDGET = Duration.millis(1_500)
@@ -944,7 +952,7 @@ export const create = (
   const phases: DurableExecute<CodeMode.Input, typeof ExecuteOutput, RunData> = durableExecute({
     start: ({ code }: CodeMode.Input, context) =>
       Effect.gen(function* () {
-        if (mode.full && restarting)
+        if (mode.full && (yield* Clock.currentTimeMillis) < restartingUntil)
           return yield* new ToolError({
             message:
               "The server is restarting, so this Code Mode script was not started. Run it again after the restart.",
