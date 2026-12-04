@@ -45,6 +45,14 @@ fn start(app: &mut App, i: usize) {
     start_loaded(app, i);
 }
 
+/// Folder name passed to `Sources::folder` for stack traces (disk directory name or plugin id).
+pub(super) fn plugin_folder(origin: &Origin, id: &str) -> String {
+    origin
+        .dir()
+        .and_then(|d| d.file_name())
+        .map_or_else(|| id.to_owned(), |n| n.to_string_lossy().into_owned())
+}
+
 /// The first piece of a dormant built-in's start in idle time (`dormant::poll`): its app half,
 /// when it has one that doesn't run yet and its values are in memory. True when it started it.
 pub(super) fn start_app_half(app: &mut App, id: &str) -> bool {
@@ -56,8 +64,9 @@ pub(super) fn start_app_half(app: &mut App, id: &str) -> bool {
     }
     let catalogs = p.origin.own_catalogs();
     let manifest = p.manifest.clone();
-    let sources = p.origin.own_scripts(&manifest.id, &entry);
-    app_half::ensure(app, p.tier, &manifest, catalogs, sources);
+    let folder = plugin_folder(&p.origin, &manifest.id);
+    let sources = p.origin.own_scripts(&folder, &entry);
+    app_half::ensure(app, p.tier, &manifest, catalogs, &p.origin, sources, None);
     true
 }
 
@@ -71,22 +80,48 @@ fn start_loaded(app: &mut App, i: usize) {
     {
         stores::set("plugin.pairing", "keepScreenActive", "true".to_owned());
     }
+    let precompiled = app.plugins.list[i].precompiled.take();
     let p = &app.plugins.list[i];
-    let (id, manifest) = (p.manifest.id.clone(), p.manifest.clone());
-    let catalogs = p.origin.own_catalogs();
+    let (id, manifest, origin, tier) = (
+        p.manifest.id.clone(),
+        p.manifest.clone(),
+        p.origin.clone(),
+        p.tier,
+    );
+    let catalogs = origin.own_catalogs();
     *p.half.catalogs.borrow_mut() = catalogs.clone();
-    sources::intern_origin_icons(&id, &p.origin);
+    sources::intern_origin_icons(&id, &origin);
+    let folder = plugin_folder(&origin, &id);
+    let sources = origin.own_scripts(&folder, &manifest.entry);
+    // Reuse a batch-precompiled bundle (from `boot::adopt`) or the running app half's cached
+    // bundle so two-half plugins (and second windows) compile each module at most once.
+    let compiled = match precompiled {
+        Some(c) => Ok(c),
+        None => match app_half::compiled_for(&id, &origin) {
+            Some(prev) => sources.compile_from(&prev),
+            None => sources.compile(),
+        },
+    };
     if let Some(entry) = &manifest.app {
-        app_half::ensure(app, p.tier, &manifest, catalogs, p.origin.own_scripts(&manifest.id, entry));
+        let already_running = compiled
+            .as_ref()
+            .ok()
+            .map_or_else(|| app_half::runs(&id), |c| app_half::upgrade_compiled(&id, &origin, c));
+        if !already_running {
+            let app_compiled = compiled.as_ref().ok().and_then(|c| c.with_entry(entry).ok());
+            let app_sources = if app_compiled.is_some() {
+                sources.clone().entry(entry)
+            } else {
+                origin.own_scripts(&folder, entry)
+            };
+            app_half::ensure(app, tier, &manifest, catalogs, &origin, app_sources, app_compiled);
+        }
     }
-    let folder = p
-        .origin
-        .dir()
-        .and_then(|d| d.file_name())
-        .map_or_else(|| id.clone(), |n| n.to_string_lossy().into_owned());
-    let sources = p.origin.own_scripts(&folder, &manifest.entry);
-    let options = vm::options(p.half.clone());
-    let script = cx::enter(app, || Script::with_options(&id, sources, options));
+    let options = vm::options(app.plugins.list[i].half.clone());
+    let script = cx::enter(app, || match compiled {
+        Ok(c) => Script::with_compiled(&id, sources, c, options),
+        Err(_) => Script::with_options(&id, sources, options),
+    });
     if let Some(w) = app.plugins.waker.clone() {
         script.set_waker(w);
     }
@@ -303,6 +338,8 @@ pub fn reload(app: &mut App, i: usize, prepared: Option<hot::Prepared>) {
     if let Origin::Dir { dir, .. } = &p.origin {
         app.plugins.list[i].origin = Origin::Dir { dir: dir.clone(), files: prepared.files.clone().into() };
     }
+    // Always discard any boot-time precompiled bundle on reload so disk edits recompile fresh.
+    app.plugins.list[i].precompiled = None;
     if app.plugins.list[i].tier.needs_trust() {
         step_trust(app, i, TrustEvent::FilesChanged(prepared.hash.clone()));
         if !app.plugins.list[i].trust.allows() {

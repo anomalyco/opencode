@@ -129,6 +129,9 @@ pub struct Plugin {
     pub trust: Trust,
     pub hot: Hot,
     pub half: Rc<Half>,
+    /// Optional precompiled module bundle prepared by batch cold boot (`boot::adopt`), consumed
+    /// once on start and cleared on reload so disk reloads always recompile fresh.
+    pub precompiled: Option<rune_psychoscript::Compiled>,
 }
 
 impl Plugin {

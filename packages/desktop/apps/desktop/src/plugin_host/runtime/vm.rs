@@ -83,6 +83,7 @@ pub fn options(half: Rc<Half>) -> ScriptOptions {
     let log_half = half.clone();
     let around_half = half.clone();
     let mut options = ScriptOptions::new()
+        .with_ui(kind == Kind::Window)
         .strict_props(strict_props)
         .palette(Rc::new(palette))
         .shadows(Rc::new(shadows))
@@ -97,8 +98,10 @@ pub fn options(half: Rc<Half>) -> ScriptOptions {
             }
             console::push(&log_half.id, level, line)
         });
-    for node in ui::nodes::all() {
-        options = options.node(node);
+    if kind == Kind::Window {
+        for node in ui::nodes::all() {
+            options = options.node(node);
+        }
     }
     options
 }
