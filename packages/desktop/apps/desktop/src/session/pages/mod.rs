@@ -22,6 +22,7 @@ mod cache_ref;
 mod early;
 mod machines;
 mod shown;
+mod sync;
 mod worker;
 
 pub(crate) use cache_ref::CacheRef;
@@ -33,6 +34,7 @@ use machines::{HOLD, Histories, HistoryEffect, HistoryEvent, Stall};
 /// on scroll.
 #[derive(Default)]
 pub struct State {
+    pub(crate) sync: sync::Transcripts,
     pool: Option<Pages>,
     /// Each session's history, by (server, session) (`machines::History`).
     histories: Histories,
@@ -55,7 +57,16 @@ pub struct State {
 const STALL_AFTER: Duration = Duration::from_secs(30);
 
 impl State {
+    #[cfg(feature = "frame-profile")]
+    pub(crate) fn profile_take_requests(&self) -> usize {
+        let Some(pool) = &self.pool else { return 0 };
+        let mut guard = pool.shared.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let QueueState::Running(q) = &mut *guard else { return 0 };
+        q.jobs.drain(..).count()
+    }
+
     pub fn set(&mut self, pages: Pages) {
+        self.sync.clear();
         *self.wake.borrow_mut() = pages.wake.clone();
         self.histories.clear();
         self.pool = Some(pages);
@@ -63,6 +74,7 @@ impl State {
 
     /// `App::rest`: keeps only pages, histories, gaps, and bridges for sessions `keep` names.
     pub fn rest(&mut self, keep: &dyn Fn(&str) -> bool) {
+        self.sync.retain(keep);
         let server = self.server().to_owned();
         if let Some(pool) = &self.pool && let QueueState::Running(q) = &mut *pool.shared.0.lock().unwrap_or_else(PoisonError::into_inner) {
             q.ready.retain(|p| keep(&p.key.id));
@@ -74,6 +86,7 @@ impl State {
 
     /// Drops one closed session's prefetched page, history, gap, and bridge immediately.
     pub fn forget(&mut self, id: &str) {
+        self.sync.forget(id);
         let server = self.server().to_owned();
         if let Some(pool) = &self.pool && let QueueState::Running(q) = &mut *pool.shared.0.lock().unwrap_or_else(PoisonError::into_inner) {
             q.ready.retain(|p| p.key.id != id);
@@ -149,6 +162,8 @@ impl State {
 
 #[derive(Clone)]
 pub struct Page {
+    /// Came from an explicit read, rather than a speculative prefetch.
+    pub explicit_open: bool,
     pub key: Key,
     pub messages: Vec<Message>,
     pub cursor: Option<String>,
@@ -191,7 +206,7 @@ impl LaneHealth {
 #[derive(Default)]
 struct Queue {
     jobs: VecDeque<Job>,
-    active: HashSet<(Key, Option<String>)>,
+    active: HashSet<(Key, Option<String>, bool)>,
     ready: VecDeque<Arc<Page>>,
     failed: HashMap<Key, Instant>,
     /// When the open lane's reads began failing to get an answer; cleared by one that does.
@@ -254,7 +269,7 @@ impl Drop for Pages {
 
 impl Pages {
     /// In-process delivery for deterministic stories/tests; no server or worker is started.
-    pub(crate) fn fixture(ready: Option<Arc<Page>>) -> (Self, Sender<PageResult>) {
+    pub(crate) fn fixture(ready: impl IntoIterator<Item = Arc<Page>>) -> (Self, Sender<PageResult>) {
         let (send, results) = channel();
         let mut q = Queue::default();
         q.ready.extend(ready);
@@ -295,7 +310,15 @@ impl Pages {
 
     /// Starts the silence over, as when the event stream comes back.
     pub fn forgive(&self) {
-        self.shared.0.lock().unwrap_or_else(PoisonError::into_inner).step(QueueEvent::Health(LaneHealthEvent::Forgiven));
+        let mut guard = self.shared.0.lock().unwrap_or_else(PoisonError::into_inner);
+        guard.step(QueueEvent::Health(LaneHealthEvent::Forgiven));
+        // A gap in the stream invalidates freshness, including inactive tabs. Their
+        // transcripts stay readable, but the next visit must read their newest page again.
+        if let QueueState::Running(q) = &mut *guard { q.ready.clear(); }
+    }
+
+    pub(crate) fn clear_ready(&self) {
+        if let QueueState::Running(q) = &mut *self.shared.0.lock().unwrap_or_else(PoisonError::into_inner) { q.ready.clear(); }
     }
 
     /// Memory is ready before the worker wakes the app, so a click racing that wake can paint.
@@ -324,7 +347,10 @@ impl Pages {
         q.failed.retain(|_, until| *until > Instant::now());
         if speculative && q.failed.contains_key(&job.key) { return; }
         if speculative && q.ready.iter().any(|p| p.key == job.key) { return; }
-        if q.active.contains(&(job.key.clone(), job.cursor.clone())) { return; }
+        // A speculative in-flight read lacks explicit-open capabilities. It must not
+        // swallow the foreground read when the reader selects its session.
+        if q.active.contains(&(job.key.clone(), job.cursor.clone(), true))
+            || (!job.foreground && q.active.contains(&(job.key.clone(), job.cursor.clone(), false))) { return; }
         if let Some(old) = q.jobs.iter_mut().find(|j| j.key.id == job.key.id && j.cursor == job.cursor && j.one == job.one) {
             old.foreground |= job.foreground;
             old.limit = old.limit.max(job.limit);
@@ -480,9 +506,17 @@ impl crate::App {
         if self.queue.starts.has(id) { return; }
         let Some(pages) = &self.pages.pool else { return };
         let ready = pages.peek(id);
-        pages.request(self.page_key(id), true);
+        let key = self.page_key(id);
+        let synced = self.transcripts.contains_key(id) && self.pages.sync.live(id)
+            && !self.launch.cold_transcript.as_ref().is_some_and(|c| c.id == id);
+        // A tab visit is not a reload: reading an identical cached page also reparses it
+        // and invalidates its projection. Newer server stamps and explicit reloads still
+        // read; stream reconnection discards cached pages in `forgive`.
+        if !synced || crate::reconnect::down(self) || ready.as_ref().is_none_or(|page| page.key != key || !page.explicit_open) {
+            pages.request(key, true);
+        }
         if let Some(page) = ready {
-            if !self.transcripts.contains_key(id) { self.show_page(&page, tx); }
+            if !synced { self.show_page(&page, tx); }
             else { self.schedule_history(&page, tx); }
         }
     }
@@ -495,6 +529,7 @@ impl crate::App {
     }
 
     pub(super) fn merge_joined(&mut self, page: &Page, tx: &mut rune::Tx) {
+        if page.explicit_open && !page.history { self.pages.sync.server_read(&page.key.id); }
         // A page this window read goes into the server's copy, for its other windows too.
         crate::windows::peer::touch(self);
         if let Some(o) = &mut *self.opening && o.id == page.key.id && !page.history { o.step(OpenEvent::Received); }
@@ -560,7 +595,7 @@ impl crate::App {
         self.settle_inbox(id, &delivered);
         if cold { self.launch.cold_transcript = None; }
         // A timeline read up from its end (a place kept from the last run) isn't carried to it.
-        if first || cold { session_view::jump::settle(self, tx); }
+        if (first || cold) && self.route == crate::Route::here(id.clone()) { session_view::jump::settle(self, tx); }
         // A place coming back whose row this page brought lands in this commit
         // (`session_view::returning`); one still further up waits on for the next.
         if !self.land_place(id, tx) {
@@ -623,14 +658,17 @@ impl crate::App {
         let results: Vec<_> = self.pages.pool.as_ref().map(|p| p.results.try_iter().collect()).unwrap_or_default();
         let mut changed = self.read_shown_session(tx);
         for result in results {
+            // A late speculative response cannot rewind a transcript reconciled by an
+            // explicit read while the speculative lane was still in flight.
+            if let Ok(page) = &result && !page.explicit_open && self.pages.sync.live(&page.key.id) { continue; }
             if let Ok(page) = &result {
-                // A prefetched page for a highlighted result warms the page cache, not the
-                // current view. Redraw only for a receipt it settled, or a page shown below.
+                // A prefetched page warms the cache. Resident transcripts also receive it
+                // below, so a later tab visit can reuse it without reading again.
                 changed |= self.judge_sends_by_page(&page.key.id, &page.messages);
                 self.check_sends();
             }
             match result {
-                Ok(page) if self.route == crate::Route::here(page.key.id.clone()) || self.opening.as_ref().is_some_and(|o| o.id == page.key.id) || (page.history && self.transcripts.contains_key(&page.key.id)) => { self.show_page(&page, tx); changed = true; }
+                Ok(page) if self.route == crate::Route::here(page.key.id.clone()) || self.opening.as_ref().is_some_and(|o| o.id == page.key.id) || self.transcripts.contains_key(&page.key.id) => { self.show_page(&page, tx); changed = true; }
                 Err((key, bridge::ReadOf::Newest, error)) if self.opening.as_ref().is_some_and(|o| o.id == key.id) && error.status() == Some(404) => {
                     *self.opening = None;
                     if self.queue.starts.has(&key.id) {
@@ -717,6 +755,10 @@ impl crate::App {
     pub(crate) fn stream_back(&mut self) {
         if let Some(pool) = &self.pages.pool { pool.forgive(); }
         self.tell_stall();
+    }
+
+    pub(crate) fn stream_lost(&self) {
+        if let Some(pool) = &self.pages.pool { pool.clear_ready(); }
     }
 
     /// A place coming back whose row is older than what's loaded (`session_view::returning`)

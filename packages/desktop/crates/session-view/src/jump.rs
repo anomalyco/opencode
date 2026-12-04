@@ -159,11 +159,15 @@ impl Ends {
 
     /// A timeline that mounts afresh starts on its end.
     pub fn forget(&mut self, id: &str) {
+        self.reset_follow(id);
+        self.recall.forget(id);
+    }
+
+    fn reset_follow(&mut self, id: &str) {
         self.follow.remove(id);
         self.saved.remove(id);
         self.held.borrow_mut().remove(id);
         self.looks.borrow_mut().remove(id);
-        self.recall.forget(id);
     }
 
     /// Bounds scroll/recall state to active sessions plus up to `max_closed` closed sessions so
@@ -245,7 +249,10 @@ impl Ends {
         let place = self.place(id);
         returning::step(&mut self.returning, returning::Event::Reopen { session: id, place: place.as_ref().map(|(row, at)| (row.as_str(), *at)) });
         if place.is_none() {
-            self.forget(id);
+            // Like Desktop's retained timeline (`session/timeline/cache.ts`), keep this
+            // tab's measured geometry even when it follows the end. Only its scroll
+            // follower remounts; discarding recall here made every visit estimate again.
+            self.reset_follow(id);
         }
     }
 

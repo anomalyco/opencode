@@ -35,7 +35,7 @@ pub(super) fn worker(q: Shared, fetch: Fetch, out: Sender<PageResult>, wake: Wak
                 if let Some(i) = pick_job(&inner.jobs, foreground)
                     && let Some(job) = inner.jobs.remove(i)
                 {
-                    inner.active.insert((job.key.clone(), job.cursor.clone()));
+                    inner.active.insert((job.key.clone(), job.cursor.clone(), job.foreground));
                     break job;
                 }
                 if worked {
@@ -61,7 +61,7 @@ pub(super) fn take_now(q: &Shared, foreground: bool) -> Option<Job> {
     let QueueState::Running(inner) = &mut *state else { return None };
     let i = pick_job(&inner.jobs, foreground)?;
     let job = inner.jobs.remove(i)?;
-    inner.active.insert((job.key.clone(), job.cursor.clone()));
+    inner.active.insert((job.key.clone(), job.cursor.clone(), job.foreground));
     Some(job)
 }
 
@@ -89,6 +89,7 @@ pub(super) fn read(q: &Shared, fetch: &Fetch, out: &Sender<PageResult>, wake: &W
             read.thread = std::thread::current().name().unwrap_or("").to_owned();
             let wire = if read.bytes > 0 { read.bytes } else { read.inline_image_bytes + messages.len() * 1024 };
             let page = Arc::new(Page {
+                explicit_open: foreground || job.cursor.is_some(),
                 key: job.key.clone(), messages, stubs, asked,
                 cursor, history: job.cursor.is_some(), read_of: bridge::ReadOf::of(job.cursor.as_deref(), job.one),
                 bytes: wire + prepared.iter().map(|p| p.weight()).sum::<usize>(),
@@ -99,7 +100,8 @@ pub(super) fn read(q: &Shared, fetch: &Fetch, out: &Sender<PageResult>, wake: &W
                 let mut state = q.0.lock().unwrap_or_else(PoisonError::into_inner);
                 if let QueueState::Running(inner) = &mut *state {
                     if !page.history
-                        && inner.ready.iter().all(|p| p.key.id != page.key.id || p.key.updated <= page.key.updated)
+                        && inner.ready.iter().all(|p| p.key.id != page.key.id
+                            || (p.key.updated <= page.key.updated && (page.explicit_open || !p.explicit_open)))
                     {
                         inner.ready.retain(|p| p.key.id != page.key.id);
                         inner.ready.push_back(page.clone());
@@ -108,7 +110,7 @@ pub(super) fn read(q: &Shared, fetch: &Fetch, out: &Sender<PageResult>, wake: &W
                         }
                     }
                     // Clear active before waking the UI thread so an immediate re-enqueue cannot race.
-                    inner.active.remove(&(job.key.clone(), job.cursor.clone()));
+                    inner.active.remove(&(job.key.clone(), job.cursor.clone(), job.foreground));
                 }
             }
             if out.send(Ok(page)).is_ok() { wake(); }
@@ -171,7 +173,7 @@ pub(super) fn read(q: &Shared, fetch: &Fetch, out: &Sender<PageResult>, wake: &W
                         if job.cursor.is_none() {
                             inner.failed.insert(job.key.clone(), Instant::now() + Duration::from_secs(30));
                         }
-                        inner.active.remove(&(job.key.clone(), job.cursor.clone()));
+                        inner.active.remove(&(job.key.clone(), job.cursor.clone(), job.foreground));
                     }
                 }
                 let read_of = bridge::ReadOf::of(job.cursor.as_deref(), job.one);

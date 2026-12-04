@@ -261,6 +261,7 @@ fn reply(s: &mut App, m: Incoming, tx: &mut Tx) -> bool {
         }
         Incoming::Children { sessions, .. } => s.children_listed(sessions),
         Incoming::Messages { session, messages } => {
+            s.pages.sync.server_read(&session);
             if s.queue.starts.has(&session) {
                 s.promote_start(&session, None, tx);
             }

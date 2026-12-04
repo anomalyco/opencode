@@ -19,7 +19,11 @@ impl App {
             let _ = self.pinned_local_root(&dir);
         }
         if self.opening.as_ref().is_some_and(|o| o.id == id) { return; }
-        let held = self.pages.has_pool() && self.route != Route::here(id.to_owned()) && !self.queue.starts.has(id);
+        // A warm transcript is already readable. An evicted thumbnail must not hold the
+        // previous tab on screen while its pixels decode again. Like Desktop's
+        // `session/timeline/sync-machine.ts`, only the initial sync needs a loading state.
+        let held = self.pages.has_pool() && !self.transcripts.contains_key(id)
+            && self.route != Route::here(id.to_owned()) && !self.queue.starts.has(id);
         if self.route != Route::here(id.to_owned()) { crate::telemetry::open_begin(id, held); }
         if held {
             self.begin_open(id, tx);

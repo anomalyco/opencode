@@ -19,6 +19,7 @@ pub mod parts;
 mod projection;
 pub mod rhythm;
 mod row_build;
+mod row_height;
 mod span;
 mod turn_cache;
 pub mod tail;
@@ -236,6 +237,9 @@ pub fn timeline<S: TimelineHost>(s: &S, p: &Pal, id: &str, t: Option<&Transcript
         stack = stack.virtualize(80.0)
             .children((0..specs.len()).filter_map(|i| specs.get(i)).map(|r| marks.row(&r.key, r.build(s, p, t, e.word_fade, latest_copy).key(r.key.clone()))));
     } else if t.is_some() {
+        let layout = row_height::layout(s, p);
+        let height_id = id.to_owned();
+        let (height_marks, height_keys) = (marks.clone(), specs.clone());
         let keys = specs.clone();
         let id = id.to_owned();
         let p = *p;
@@ -256,11 +260,25 @@ pub fn timeline<S: TimelineHost>(s: &S, p: &Pal, id: &str, t: Option<&Transcript
                 // viewport takes focus then, without scrolling, so the scroll keys keep working
                 // (official `session/timeline/virtualizer.tsx`, opencode#65921), not a control
                 // somewhere else.
-                let row_el = s.with_transcript(&id, |t| r.build(s, &p, t, e.word_fade, latest_copy)).unwrap_or_else(col);
+                let (row_el, shape) = s.with_transcript(&id, |t| (
+                    r.build(s, &p, t, e.word_fade, latest_copy), row_height::shape(s, t, r, layout),
+                )).unwrap_or_else(|| (col(), None));
                 let row_el = if s.timeline_highlighted_row(&id) == Some(r.key.as_str()) { row_el.fill(p.accent.alpha(0.12)).radius(8.0) } else { row_el };
-                marks.row(&r.key, row_el).focus_return(format!("scroll-{id}"))
+                marks.row_shaped(&r.key, row_el, shape).focus_return(format!("scroll-{id}"))
             },
-        ).virtual_rows_version(version);
+        ).virtual_rows_version(version)
+            // Desktop mounts the visible rows plus a small overscan (`packages/app/src/
+            // session/timeline/virtualizer.tsx`, `defaultRangeExtractor` with overscan: 2).
+            // Rune's generic pinned-list default forces at least 32 rows to mount. A chat
+            // row can be many screens of Markdown, making every tab visit shape and lay out
+            // dozens of invisible replies. Use a viewport budget instead, including at end.
+            .virtual_overscan(0.5, 0.25)
+            // Switching back starts from the heights this tab already drew, rather than
+            // mounting a screenful of 80 pt estimates that may each be 2,000 pt replies.
+            .virtual_row_heights(move |s: &S, i| s.with_transcript(&height_id, |t| {
+                let r = height_keys.get(i)?;
+                height_marks.height_for(&r.key, || row_height::shape(s, t, r, layout))
+            }).flatten());
     }
     if t.is_none() {
         if let Some(head)=s.partial_output(id) {

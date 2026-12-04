@@ -227,6 +227,7 @@ pub fn link_of(s: &App, server: &str) -> Link {
 
 /// The event stream dropped or failed to open (`Incoming::StreamDown`), with its typed error.
 pub fn stream_down(s: &mut App, e: opencode_kit::wire_error::WireError, tx: &mut Tx) {
+    s.stream_lost();
     let Some(server) = server_of(s) else { return };
     let now = *s.clock;
     // What was mid-text when it dropped grows again only from whole text (the barrier).
@@ -243,6 +244,7 @@ pub fn stream_down(s: &mut App, e: opencode_kit::wire_error::WireError, tx: &mut
 /// After a network change or a wake, the server didn't answer a check (`client::streams`):
 /// offline now, said at once.
 pub fn unanswered(s: &mut App, e: opencode_kit::wire_error::WireError, tx: &mut Tx) {
+    s.stream_lost();
     let Some(server) = server_of(s) else { return };
     let now = *s.clock;
     *s.diag.status = e.to_string();

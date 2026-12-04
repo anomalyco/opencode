@@ -97,6 +97,10 @@ use rune::AppSpec;
 
 pub use app::{App, Source, TabStatus};
 pub(crate) use app::{FIXTURE, arg, attended, auto_focus_composer, flag, harness_writes, headless, realtime};
+
+#[cfg(feature = "frame-profile")]
+#[path = "shell/diag/tab_profile.rs"]
+mod tab_profile;
 pub use shell::nav::route::Route;
 pub use shell::panels;
 pub use surfaces::automations;
@@ -384,6 +388,11 @@ pub fn run_native() {
         return launch::trace::finish(0);
     }
     storage::claimed();
+    #[cfg(feature = "frame-profile")]
+    if flag("--profile-tabs") {
+        tab_profile::run();
+        return;
+    }
     // Start/discover the local OpenCode background service (`servers::sidecar`, official
     // `BackgroundService`) and ask for the first reads now (`launch::head_start`).
     if !headless() && !drive {

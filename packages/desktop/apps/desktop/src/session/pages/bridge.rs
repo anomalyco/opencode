@@ -127,7 +127,7 @@ impl App {
                 if replace {
                     // Older pages continue above the last one read; the timeline is at its end.
                     self.step_history(&id, HistoryEvent::Replaced { cursor: above }, tx);
-                    session_view::jump::settle(self, tx);
+                    if self.route == crate::Route::here(id.clone()) { session_view::jump::settle(self, tx); }
                 }
                 self.read_unsettled(&page);
             }

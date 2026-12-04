@@ -46,14 +46,10 @@ fn key(server: &str, session: &str) -> String {
 
 /// A copy's bytes: the last [`MESSAGES`] messages, fewer while they're over [`BYTES`].
 pub fn encode(messages: &[Message]) -> Vec<u8> {
-    let mut start = messages.len().saturating_sub(MESSAGES);
-    loop {
-        let bytes = preview::encode(&messages[start..]);
-        if bytes.len() <= BYTES || start + 1 >= messages.len() {
-            return bytes;
-        }
-        start += (messages.len() - start) / 4 + 1;
-    }
+    // Keep the byte budget while encoding, as the boot preview does. Serializing all 200
+    // messages and retrying progressively shorter suffixes made the first visit to each
+    // heavy tab do several full copies on the UI thread.
+    preview::encode_suffix_within(&messages[messages.len().saturating_sub(MESSAGES)..], BYTES)
 }
 
 /// The tab of `id` on `server` opens without its transcript in memory: its copy is asked for.

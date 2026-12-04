@@ -1,0 +1,13 @@
+{"phase":"first","tab":null,"messages":null,"update_ms":15.169083,"view_ms":4.685583,"layout_ms":2.032625,"text_ms":1.408751,"allocs":18957,"alloc_mb":6.1386003494262695,"time_to_visible_ms":null,"message_reads":0}
+{"phase":"cold","tab":1,"messages":480,"update_ms":23.497625000000003,"view_ms":11.253583,"layout_ms":6.173874,"text_ms":1.1876649999999997,"allocs":100837,"alloc_mb":33.773902893066406,"time_to_visible_ms":23.497625000000003,"message_reads":0}
+{"phase":"cold","tab":2,"messages":480,"update_ms":18.626791,"view_ms":8.636125,"layout_ms":5.502541,"text_ms":0.20479299999999998,"allocs":93129,"alloc_mb":28.583922386169434,"time_to_visible_ms":18.626791,"message_reads":0}
+{"phase":"cold","tab":3,"messages":480,"update_ms":19.558708,"view_ms":8.874458,"layout_ms":6.694083,"text_ms":0.23787399999999995,"allocs":93148,"alloc_mb":24.406583786010742,"time_to_visible_ms":19.558708,"message_reads":0}
+{"phase":"warm","tab":1,"messages":480,"update_ms":3.9369579999999997,"view_ms":1.074875,"layout_ms":0.994999,"text_ms":0,"allocs":18504,"alloc_mb":4.9232892990112305,"time_to_visible_ms":3.9369579999999997,"message_reads":0}
+{"phase":"warm","tab":2,"messages":480,"update_ms":3.802542,"view_ms":0.939459,"layout_ms":0.93025,"text_ms":0,"allocs":18487,"alloc_mb":4.866413116455078,"time_to_visible_ms":3.802542,"message_reads":0}
+{"phase":"warm","tab":3,"messages":480,"update_ms":3.809916,"view_ms":1.147875,"layout_ms":0.875124,"text_ms":0,"allocs":18524,"alloc_mb":4.8790435791015625,"time_to_visible_ms":3.809916,"message_reads":0}
+{"phase":"warm","tab":1,"messages":480,"update_ms":4.2825,"view_ms":1.276209,"layout_ms":0.739083,"text_ms":0,"allocs":18488,"alloc_mb":4.988396644592285,"time_to_visible_ms":4.2825,"message_reads":0}
+{"phase":"warm","tab":2,"messages":480,"update_ms":3.696709,"view_ms":0.9157919999999999,"layout_ms":0.9939999999999999,"text_ms":0,"allocs":18492,"alloc_mb":5.008136749267578,"time_to_visible_ms":3.696709,"message_reads":0}
+{"phase":"warm","tab":3,"messages":480,"update_ms":3.6052910000000002,"view_ms":0.9345,"layout_ms":0.9191239999999999,"text_ms":0,"allocs":18525,"alloc_mb":4.9415435791015625,"time_to_visible_ms":3.6052910000000002,"message_reads":0}
+{"phase":"offline-copy","elapsed_ms":0.26175,"alloc_mb":8.511260986328125,"encoded_bytes":2092437}
+{"phase":"offline-copy","elapsed_ms":0.24087499999999998,"alloc_mb":8.511138916015625,"encoded_bytes":2092437}
+{"phase":"offline-copy","elapsed_ms":0.203625,"alloc_mb":8.511138916015625,"encoded_bytes":2092437}
