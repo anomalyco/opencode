@@ -2,25 +2,25 @@
   "generated_at": "2026-12-04",
   "upstream_repo": "anomalyco/opencode",
   "upstream_reference_base": "f6e0c2d0833ffe772035f221fed923e1cd5fb408",
-  "upstream_head": "7ac5520537497ee052b5930540b5c068fb48f6b4",
+  "upstream_head": "d21a411cddb36ebebad4a83fd5f5f6f3148384bd",
   "upstream_pre_window_base": "3751be8138ebcf33343eb3f3d011b32fc814103c",
   "rune_desktop_repo": "anomalyco/opencode-rune",
-  "rune_desktop_head": "0720bc415c",
-  "post_1114_commit_count": 1260,
-  "post_1114_in_ledger": 445,
-  "post_1114_skipped": 815,
+  "rune_desktop_head": "b401ff0531",
+  "post_1114_commit_count": 1287,
+  "post_1114_in_ledger": 446,
+  "post_1114_skipped": 841,
   "post_1114_skipped_breakdown": {
     "test-only": 55,
     "ci-bench-deps": 43,
     "docs-site-data": 128,
     "tui-only": 44,
-    "cli-acp-only": 42,
-    "server-core-ai-codemode-internal": 503
+    "cli-acp-only": 45,
+    "server-core-ai-codemode-internal": 526
   },
   "pre_1114_carryover_rows": 15,
-  "total_ledger_rows": 466,
+  "total_ledger_rows": 467,
   "status_counts": {
-    "have it": 345,
+    "have it": 346,
     "not applicable": 119,
     "differs on purpose": 1,
     "partly": 1,
@@ -12113,11 +12113,35 @@
         "features/settings/src/pages/models.rs",
         "features/settings/src/pages/providers.rs"
       ],
-      "status_evidence": "PR #2385 (dev 0720bc415c) removes all \" / OpenCode\" suffix and \"<workspace> / \" prefix parsing across pickers, connect dialog, composer chip folding, and Settings Models/Providers, identifying OpenCode-integration providers by integration ID only and reading the workspace label from /integration credentials.",
+      "status_evidence": "PR #2385 (dev 0720bc415c) removes all \" / OpenCode\" suffix and \"<workspace> / \" prefix parsing across pickers, connect dialog, composer chip folding, and Settings Models/Providers, identifying OpenCode-integration providers by integration ID only and reading the workspace label from /integration credentials; follow-up PR #2386 (dev eb3dc4be65) updates console_loaded to wait on the active OpenCode credential rather than workspace providers or paid models.",
       "depends_on": "none",
       "risks": "none",
-      "workstream": "UPSTREAM",
-      "open_pr_note": "unmerged PR #2386 (unfunded Console sign-in credential check)"
+      "workstream": "UPSTREAM"
+    },
+    {
+      "id": "UP-446",
+      "window": "post-1120",
+      "pr": 68026,
+      "sha": "d21a411cdd",
+      "title": "fix(app): keep focused question answers on Ctrl+Enter",
+      "merged": "2026-12-04",
+      "packages": [
+        "app"
+      ],
+      "main_files": [
+        "packages/app/src/session/requests/session-question-dock-classic.tsx"
+      ],
+      "summary": "Guards enterAnswer() in the New question UI so activeOption() is only committed when the options listbox itself has focus, preventing Ctrl+Enter from the Next button while hovering a preset from overwriting a typed or chosen answer.",
+      "size": "XS",
+      "status": "have it",
+      "rune_files": [
+        "crates/session-view/src/dock/question/composer.rs",
+        "crates/session-view/src/dock/question/classic.rs"
+      ],
+      "status_evidence": "[verified-hunks] Already enforced in PR #2199 (dev 205367cd8a): composer.rs:638-649 (enter_answer) sets in_list only when tx.focused() starts with \"q-options-\" or \"q-opt-\" (or unfocused with no typed answer), so Ctrl+Enter/Cmd+Enter from q-next, q-dismiss, q-seg-*, q-input, or unfocused with a typed answer skips select() and calls next() directly; classic.rs:490-494 also calls next() directly on advance(ev).",
+      "depends_on": "none",
+      "risks": "none",
+      "workstream": "UPSTREAM"
     }
   ],
   "browser_security_review": {
