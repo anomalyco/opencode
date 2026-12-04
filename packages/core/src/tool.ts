@@ -35,6 +35,7 @@ import type { Agent } from "./agent.js"
 import { App } from "./app.js"
 import { Bus } from "./bus.js"
 import { CodeModeCatalog } from "./codemode/catalog.js"
+import { ServerHandoff } from "./codemode/handoff-signal.js"
 import { CodeModeJob } from "./codemode/job.js"
 import { CodeModeSnapshotFile } from "./codemode/snapshot-file.js"
 import { CodeModeSnapshots } from "./codemode/snapshots.js"
@@ -198,6 +199,7 @@ const layer = Layer.effect(
     const flags = yield* Flag.Service
     const bus = yield* Bus.Service
     const snapshots = yield* CodeModeSnapshots.Service
+    const handoff = yield* ServerHandoff.Service
 
     type NormalizedItem = Tool.Content | "decode" | "size"
     const normalizeImages = Effect.fnUntraced(function* (content: ReadonlyArray<Tool.Content>) {
@@ -423,21 +425,12 @@ const layer = Layer.effect(
       Schema.Struct({ callID: Tool.CallID, result: Settled }),
     ])
     const decodeSaved = Schema.decodeUnknownOption(saved)
-    // A value as JSON, or undefined when JSON cannot hold it: a plugin may add a BigInt or a function to a call.
-    const jsonValue = (value: unknown): Schema.Json | undefined => {
-      try {
-        const text = JSON.stringify(value)
-        return text === undefined ? undefined : JSON.parse(text)
-      } catch {
-        return undefined
-      }
-    }
     // The input a resumed call reports to execute.after: the hook's input as JSON, the decoded input where JSON
     // cannot hold it, or none.
     const jsonInput = (input: unknown, decoded: unknown): Schema.Json | undefined => {
       if (input === undefined) return undefined
-      const value = jsonValue(input)
-      return value !== undefined ? value : jsonValue(decoded)
+      const value = CodeModeTool.jsonValue(input)
+      return value !== undefined ? value : CodeModeTool.jsonValue(decoded)
     }
     const durableSpec = (tool: Tool.Info) => Tool.durablePhases(tool.execute)
     const durableRunner = (
@@ -469,7 +462,7 @@ const layer = Layer.effect(
             // returns it without reconnecting: a renamed call need not survive a suspend.
             if (event.tool !== name) {
               const execution = yield* executeTool(selected, event.tool, event.input, phase, reachable)
-              const result = Schema.decodeUnknownOption(Settled)(jsonValue(execution))
+              const result = Schema.decodeUnknownOption(Settled)(CodeModeTool.jsonValue(execution))
               if (Option.isNone(result))
                 return yield* new Tool.Error({
                   message: `Tool "${event.tool}" returned a result that is not JSON.`,
@@ -490,7 +483,7 @@ const layer = Layer.effect(
               )
               // The data is saved into the script, so it must be JSON before the call returns it.
               const stored = yield* Effect.suspend(() => {
-                const stored = jsonValue(data)
+                const stored = CodeModeTool.jsonValue(data)
                 return stored === undefined
                   ? Effect.fail(new Tool.Error({ message: `Tool "${name}" returned data that is not JSON.` }))
                   : Effect.succeed(stored)
@@ -689,6 +682,7 @@ const layer = Layer.effect(
                   options?.api,
                   options?.agents,
                   durableRunner(inventory.tools, reachable),
+                  handoff,
                 )
                 const entry = cached ?? {
                   inventory,
@@ -779,13 +773,7 @@ const layer = Layer.effect(
                       }
                       const context: Tool.Context = { ...call, tool: calls(reachable, call) }
                       // Read and validate once; the wait resumes from this snapshot instead of reading it again.
-                      const saved = yield* codemode.tool.read({
-                        store: snapshots,
-                        runID: input.runID,
-                        sessionID: input.sessionID,
-                        version: Option.isSome(app) ? app.value.version : "unknown",
-                        context,
-                      })
+                      const saved = yield* codemode.tool.read({ store: snapshots, runID: input.runID, context })
                       if (Option.isNone(saved)) return Option.none()
                       const waiting = Effect.suspend(() => {
                         // One data object for the wait and its cancel, so a second planned handoff that suspended
@@ -872,24 +860,20 @@ const layer = Layer.effect(
           progress: () => Effect.void,
         }
         const context: Tool.Context = { ...call, tool: calls(data.tools, call) }
-        // Read the snapshot once and validate it before cancelling anything: another run's or session's belongs to
-        // its own caller.
-        const saved = yield* snapshots.read(input.runID)
-        yield* CodeModeTool.cancelLive(input.runID, input.sessionID)
-        if (Option.isNone(saved)) return
-        const header = saved.value.header
-        if (header.runID !== input.runID || header.sessionID !== input.sessionID) return
-        const savedState = Schema.decodeUnknownOption(CodeModeTool.RunState)(header.state)
-        if (Option.isSome(savedState))
-          yield* CodeModeTool.cancelWork({
-            state: savedState.value,
-            context,
-            // Every registered tool, not this request's filtered inventory: an inner shell or durable tool still runs
-            // when full_codemode is off or a policy hides it.
-            tools: data.tools,
-            durable: durableRunner(data.tools, data.tools),
-          })
-        yield* snapshots.remove(input.runID)
+        yield* CodeModeTool.discard({
+          runID: input.runID,
+          context,
+          store: snapshots,
+          // Every registered tool, not this request's filtered inventory: an inner shell or durable tool still runs
+          // when full_codemode is off or a policy hides it.
+          cancel: (state, context) =>
+            CodeModeTool.cancelWork({
+              state,
+              context,
+              tools: data.tools,
+              durable: durableRunner(data.tools, data.tools),
+            }),
+        })
       }),
     })
   }),
@@ -1017,5 +1001,13 @@ function namespaceError(name: string) {
 export const node = makeLocationNode({
   service: Service,
   layer,
-  deps: [PluginHooks.node, Image.node, Permission.node, Flag.node, Bus.node, CodeModeSnapshotFile.node],
+  deps: [
+    PluginHooks.node,
+    Image.node,
+    Permission.node,
+    Flag.node,
+    Bus.node,
+    CodeModeSnapshotFile.node,
+    ServerHandoff.node,
+  ],
 })

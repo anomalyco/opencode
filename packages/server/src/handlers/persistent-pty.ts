@@ -1,4 +1,3 @@
-import { CodeModeHandoff } from "@opencode/core/codemode/handoff"
 import { ServerHandoff } from "@opencode/core/codemode/handoff-signal"
 import { PersistentPty } from "@opencode/core/persistent-pty"
 import { PtyTicket } from "@opencode/core/pty/ticket"
@@ -40,14 +39,7 @@ export const PersistentPtyHandler = HttpApiBuilder.group(Api, "server.experiment
     const auth = yield* ServerAuth.Config
     const pty = yield* PersistentPty.Service
     const signal = yield* ServerHandoff.Service
-    const endpoint = yield* makePersistentPtyHandoff({
-      pty,
-      handoff: signal,
-      // Code Mode saves its running scripts here, before the daemon ticket and even without a daemon. A failed handoff
-      // then cancels what it saved, so those scripts end interrupted instead of resuming into dead shells.
-      prepare: () => CodeModeHandoff.prepare,
-      discard: () => CodeModeHandoff.discard,
-    })
+    const endpoint = yield* makePersistentPtyHandoff({ pty, handoff: signal })
     const artifact = yield* makeArtifact
     const job = yield* makeJob
     const space = yield* makeSpace
