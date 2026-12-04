@@ -1,5 +1,5 @@
 //! Words for the automations list: a schedule in plain words, a time relative to now, the note at the right of a row,
-//! and the rows' order. Each function takes "now" and the time zone, so none reads a clock.
+//! the rows' order, and the actions a row offers. Each function takes "now" and the time zone, so none reads a clock.
 
 use std::cmp::Ordering;
 
@@ -119,6 +119,25 @@ pub fn order(a: &AutomationInfo, b: &AutomationInfo) -> Ordering {
         .then_with(|| next(a).total_cmp(&next(b)))
         .then_with(|| locale_compare(&a.name, &b.name))
         .then_with(|| a.id.cmp(&b.id))
+}
+
+/// The actions a row offers. The server runs now only an active automation that a timer fires.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Offered {
+    pub pause: bool,
+    pub resume: bool,
+    pub run: bool,
+    pub delete: bool,
+}
+
+pub fn offered(automation: &AutomationInfo) -> Offered {
+    let active = automation.status == AutomationStatus::Active;
+    Offered {
+        pause: active,
+        resume: automation.status == AutomationStatus::Paused,
+        run: active && !matches!(automation.trigger, AutomationTrigger::Event(_)),
+        delete: true,
+    }
 }
 
 /// "Dec 2, 10:00 AM".
@@ -335,6 +354,25 @@ mod tests {
             let cron = plain_cron(&mut rng);
             let words = cron_words(&cron).unwrap_or_else(|| panic!("{cron:?} has no words"));
             assert!(!words.contains(&cron) && !words.contains('*'), "{cron:?} -> {words:?}");
+        }
+    }
+
+    #[test]
+    fn run_now_is_offered_only_on_active_timers_and_pause_and_resume_never_together() {
+        let mut rng = SplitMix64(9);
+        let statuses = [&STATUSES[..], &[AutomationStatus::Unknown("archived".into())]].concat();
+        for status in statuses {
+            for _ in 0..200 {
+                let row = AutomationInfo { status: status.clone(), ..automation(&mut rng, 0) };
+                let event = matches!(row.trigger, AutomationTrigger::Event(_));
+                let offered = offered(&row);
+                assert_eq!(offered.run, status == AutomationStatus::Active && !event, "{status:?} {:?}", row.trigger);
+                assert_eq!(
+                    (offered.pause, offered.resume),
+                    (status == AutomationStatus::Active, status == AutomationStatus::Paused)
+                );
+                assert!(offered.delete);
+            }
         }
     }
 

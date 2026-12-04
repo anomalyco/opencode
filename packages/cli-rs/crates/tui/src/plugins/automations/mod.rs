@@ -1,9 +1,14 @@
 //! Built-in list of the server's automations for the current directory's project, behind the `automations`
-//! experiment.
+//! experiment: pause, resume, run now and delete on a row.
 
-use opencode_api::client::Client;
-use opencode_api::generated::{AutomationInfo, ExperimentalAutomationListInput};
-use opencode_plugin::abi::{self, Action, Command, Dialog, Host, PanelSize, RequestId, Select, SelectOption, Span};
+use opencode_api::client::{Call, Client};
+use opencode_api::generated::{
+    AutomationID, AutomationInfo, ExperimentalAutomationDeleteInput, ExperimentalAutomationListInput,
+    ExperimentalAutomationPauseInput, ExperimentalAutomationResumeInput, ExperimentalAutomationRunInput,
+};
+use opencode_plugin::abi::{
+    self, Action, Command, Dialog, Gutter, Host, PanelSize, RequestId, Select, SelectAction, SelectOption, Span,
+};
 use opencode_util::time::{self, Zone};
 
 use super::fetch::{data, fetch_of};
@@ -12,7 +17,7 @@ use crate::prelude::*;
 
 pub mod format;
 
-use format::Tone;
+use format::{Offered, Tone};
 
 pub const ID: &str = "opencode.automations";
 /// The experiment that shows `/automations`.
@@ -21,6 +26,10 @@ const OPEN: &str = "automations.list";
 /// The host tells the plugin whether the experiment is on, with `on` or `off` as the input.
 const FOLLOW: &str = "opencode.automations.experiment";
 const PICK: &str = "opencode.automations.pick";
+const TOGGLE: &str = "opencode.automations.toggle";
+const RUN: &str = "opencode.automations.run";
+const DELETE: &str = "opencode.automations.delete";
+const DELETE_KEY: &str = "ctrl+d";
 const LIST: &str = "automations";
 
 pub fn plugin() -> abi::Plugin {
@@ -41,6 +50,20 @@ struct State {
     asked: Cell<Option<RequestId>>,
     /// The list, or why the server did not give it; `None` until it answers.
     list: RefCell<Option<Result<Vec<AutomationInfo>, String>>>,
+    /// The rows with an action in flight, by request.
+    acting: RefCell<HashMap<RequestId, String>>,
+    /// The row whose delete waits for a second press.
+    armed: RefCell<Option<String>>,
+    /// The server's answer to the last action it refused.
+    refused: RefCell<Option<String>>,
+}
+
+#[derive(Clone, Copy)]
+enum Act {
+    Pause,
+    Resume,
+    Run,
+    Delete,
 }
 
 fn setup(setup: &mut abi::Setup) -> Result<(), String> {
@@ -50,21 +73,38 @@ fn setup(setup: &mut abi::Setup) -> Result<(), String> {
     setup.command(command, move |host, _| {
         *opened.directory.borrow_mut() = host.info().location.directory;
         opened.list.replace(None);
+        opened.armed.replace(None);
+        opened.refused.replace(None);
         host.dialog(Dialog::Select(list(&opened)));
         opened.fetch(host);
     });
     setup.command(Command::new(FOLLOW), |host, input| host.set_enabled(OPEN, input == Some("on")));
-    // Picking a row does nothing yet: the list is read-only.
+    // Picking a row does nothing yet.
     setup.command(Command::new(PICK), |_, _| {});
+    for (name, act) in [(TOGGLE, None), (RUN, Some(Act::Run)), (DELETE, Some(Act::Delete))] {
+        let state = state.clone();
+        setup.command(Command::new(name), move |host, key| {
+            let rows = state.list.borrow().as_ref().and_then(|list| list.as_ref().ok()).cloned().unwrap_or_default();
+            let row =
+                key.filter(|_| host.dialog_open(LIST)).and_then(|key| rows.iter().find(|row| row.id.as_str() == key));
+            if let Some(row) = row {
+                state.act(host, row, act);
+            }
+        });
+    }
     setup.on_reply(move |host, id, reply| {
-        if state.asked.get() != Some(id) {
+        if state.asked.get() == Some(id) {
+            state.asked.set(None);
+            state.list.replace(Some(data::<Vec<AutomationInfo>>(reply)));
+        } else if state.acting.borrow_mut().remove(&id).is_some() {
+            if let Err(error) = reply {
+                state.refused.replace(Some(error));
+            }
+            state.fetch(host);
+        } else {
             return;
         }
-        state.asked.set(None);
-        state.list.replace(Some(data::<Vec<AutomationInfo>>(reply)));
-        if host.dialog_open(LIST) {
-            host.dialog(Dialog::Select(list(&state)));
-        }
+        state.show(host);
     });
     Ok(())
 }
@@ -79,6 +119,56 @@ impl State {
             Err(error) => drop(self.list.replace(Some(Err(error)))),
         }
     }
+
+    /// Runs `act` on `row` if the row offers it; `None` pauses an active row and resumes a paused one. A delete runs on
+    /// the second press on the same row.
+    fn act(&self, host: &dyn Host, row: &AutomationInfo, act: Option<Act>) {
+        let offered = format::offered(row);
+        let act = match act {
+            None if offered.pause => Act::Pause,
+            None if offered.resume => Act::Resume,
+            Some(Act::Run) if offered.run => Act::Run,
+            Some(Act::Delete) if offered.delete => Act::Delete,
+            _ => return,
+        };
+        let id = row.id.as_str().to_owned();
+        let busy = self.acting.borrow().values().any(|acting| *acting == id);
+        let armed = self.armed.replace(None).is_some_and(|armed| armed == id);
+        self.refused.replace(None);
+        if busy {
+            return self.show(host);
+        }
+        if matches!(act, Act::Delete) && !armed {
+            self.armed.replace(Some(id));
+            return self.show(host);
+        }
+        match host.try_fetch(fetch_of(call(act, row.id.clone()))) {
+            Ok(request) => drop(self.acting.borrow_mut().insert(request, id)),
+            Err(error) => drop(self.refused.replace(Some(error))),
+        }
+        self.show(host);
+    }
+
+    /// Shows the list again while it is open: in place, with its filter and selection.
+    fn show(&self, host: &dyn Host) {
+        if host.dialog_open(LIST) {
+            host.dialog(Dialog::Select(list(self)));
+        }
+    }
+}
+
+fn call(act: Act, automation_id: AutomationID) -> Call {
+    match act {
+        Act::Pause => Client::experimental_automation_pause_call(&ExperimentalAutomationPauseInput { automation_id }),
+        Act::Resume => {
+            Client::experimental_automation_resume_call(&ExperimentalAutomationResumeInput { automation_id })
+        }
+        Act::Run => Client::experimental_automation_run_call(&ExperimentalAutomationRunInput { automation_id }),
+        Act::Delete => {
+            Client::experimental_automation_delete_call(&ExperimentalAutomationDeleteInput { automation_id })
+        }
+    }
+    .expect("the automation inputs encode")
 }
 
 fn list(state: &State) -> Select {
@@ -93,14 +183,58 @@ fn list(state: &State) -> Select {
         Some(Err(error)) if error.contains("Automations are disabled") => {
             Span::new("Automations are turned off on the server").fg("text.muted")
         }
-        Some(Err(error)) => Span::new(format!("Could not load automations: {}", error.lines().next().unwrap_or("")))
-            .fg("text.feedback.error.base"),
+        Some(Err(error)) => {
+            Span::new(format!("Could not load automations: {}", first_line(error))).fg("text.feedback.error.base")
+        }
     };
-    let options = rows.iter().map(|automation| option(automation, now, zone)).collect();
+    let armed = state.armed.borrow().clone();
+    let acting: Vec<String> = state.acting.borrow().values().cloned().collect();
+    let options = rows
+        .iter()
+        .map(|automation| {
+            let id = automation.id.as_str();
+            let mut option = option(automation, now, zone)
+                .maybe(acting.iter().any(|acting| acting == id).then_some(Gutter::Spinner), SelectOption::gutter);
+            if armed.as_deref() == Some(id) {
+                option.title = format!("Press {DELETE_KEY} again to confirm");
+            }
+            option
+        })
+        .collect();
+    // Each action shows on the rows that offer it, so the footer lists only the keys of the highlighted row.
+    let except = |offers: fn(&Offered) -> bool| -> Vec<String> {
+        rows.iter().filter(|row| !offers(&format::offered(row))).map(|row| row.id.as_str().to_owned()).collect()
+    };
+    let action = |title: &str, key: &str, name: &str, hidden: Vec<String>| SelectAction {
+        title: title.to_owned(),
+        key: Some(key.to_owned()),
+        action: Action::Command { name: name.to_owned(), input: None },
+        hidden,
+        primary: None,
+        rowless: false,
+        command: None,
+        disabled: false,
+        hidden_all: false,
+    };
+    let actions = vec![
+        action("pause", "space", TOGGLE, except(|offered| offered.pause)),
+        action("resume", "space", TOGGLE, except(|offered| offered.resume)),
+        action("run now", "ctrl+r", RUN, except(|offered| offered.run)),
+        action("delete", DELETE_KEY, DELETE, except(|offered| offered.delete)),
+    ];
     Select::new("Automations", options, Action::Command { name: PICK.to_owned(), input: None })
         .key(LIST)
         .size(PanelSize::Large)
         .empty(empty)
+        .actions(actions)
+        .maybe(
+            state.refused.borrow().as_deref().map(|error| Span::new(first_line(error)).fg("text.feedback.error.base")),
+            Select::note,
+        )
+}
+
+fn first_line(text: &str) -> &str {
+    text.lines().next().unwrap_or_default()
 }
 
 fn option(automation: &AutomationInfo, now: f64, zone: Zone) -> SelectOption {
