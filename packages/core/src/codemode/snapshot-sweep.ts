@@ -16,8 +16,7 @@ import { CodeModeSnapshots } from "./snapshots.js"
  * settled. A backgrounded script's call is completed, so its job row is the only reference left. A job's ID is its
  * script's run ID, so the snapshot is named after the job.
  */
-export const keep = Effect.fn("CodeModeSnapshotSweep.keep")(function* () {
-  const db = (yield* Database.Service).db
+export const keep = Effect.fn("CodeModeSnapshotSweep.keep")(function* (db: Database.Interface["db"]) {
   // Only a session holding an execution claim can have a running call. A backgrounded script's session may be idle,
   // so its running job rows are included too; the part and message reads are then bounded by the session_id indexes.
   const runs = yield* db
@@ -54,9 +53,9 @@ export const keep = Effect.fn("CodeModeSnapshotSweep.keep")(function* () {
 /** Deletes snapshots no running call or job refers to, and stale temporary files. Only with full Code Mode on. */
 export const sweep = Effect.fn("CodeModeSnapshotSweep.sweep")(function* () {
   if (!(yield* Flag.enabled("full_codemode"))) return
-  const runs = yield* keep()
+  const db = (yield* Database.Service).db
   const store = yield* CodeModeSnapshots.Service
-  yield* store.sweep({ keep: (runID) => runs.has(runID) })
+  yield* store.sweep({ keep: keep(db) })
 })
 
 /** Boots one sweep and repeats it hourly, like the shell-output cleanup. */
