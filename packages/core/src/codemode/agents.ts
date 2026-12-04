@@ -27,6 +27,12 @@ export const OUTPUT_TOOL = "structured_output"
 
 export interface SessionMarker {
   readonly childID: string
+  /**
+   * `"agent"` for a child of a durable `agent()` call, which a restart keeps when the script waiting on it resumes;
+   * `"worker"` for an `agent.start()` handle. Absent on markers written before durable `agent()`, which behave as
+   * workers.
+   */
+  readonly kind?: "agent" | "worker"
   readonly structured: boolean
   readonly schema?: JsonSchema.JsonSchema
   readonly wrapped?: boolean
@@ -43,6 +49,7 @@ export function sessionMarker(
   return {
     childID: entry.childID,
     structured: entry.structured,
+    ...(entry.kind === "agent" || entry.kind === "worker" ? { kind: entry.kind } : {}),
     ...(isRecord(entry.schema) ? { schema: entry.schema as JsonSchema.JsonSchema } : {}),
     ...(typeof entry.wrapped === "boolean" ? { wrapped: entry.wrapped } : {}),
     ...(typeof entry.closed === "boolean" ? { closed: entry.closed } : {}),

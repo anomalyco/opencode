@@ -4,7 +4,7 @@ import { describe, expect } from "bun:test"
 import path from "path"
 import { Context, Deferred, Effect, Exit, Layer, Option, Schema, Scope, Stream } from "effect"
 import type { ChildProcess } from "effect/process"
-import { AI, LanguageModel, StreamEvent } from "@opencode/ai/effect"
+import { AI, LanguageModel, StreamEvent, type LLMRequest } from "@opencode/ai/effect"
 import { OpenAIChat } from "@opencode/ai/internal/protocols"
 import { TestLLM } from "@opencode/ai/testing"
 import { Agent } from "@opencode/core/agent"
@@ -101,6 +101,7 @@ const makeWorld = (fullCodemode = true) =>
       flagOn = fullCodemode,
       snapshot?: Layer.Layer<Snapshot.Service>,
       version?: string,
+      flags = flagOn ? "full_codemode" : undefined,
     ) =>
       Layer.buildWithScope(
         // The fake tool stands in for the tools a restarted server is allowed to take over.
@@ -130,7 +131,7 @@ const makeWorld = (fullCodemode = true) =>
           ),
           Layer.mergeAll(
             Layer.succeed(SessionRestart.DurableTools, new Set(["fake_durable"])),
-            Layer.succeed(Flag.Overrides, flagOn ? "full_codemode" : undefined),
+            Layer.succeed(Flag.Overrides, flags),
           ),
         ),
         scope,
@@ -1202,5 +1203,115 @@ describe("Code Mode scripts across a graceful restart", () => {
         { tool: "execute", status: "completed", input: { code: "return await tools.fake_slow({})" } },
       ])
     }),
+  )
+
+  // A durable agent() call in flight is a child session whose only resumer is the resumed script's wait. Boot must
+  // leave its claim and marker alone so that wait reconnects to it and delivers its result exactly once.
+  it.live(
+    "keeps a durable agent() child when its script resumes and delivers the result once",
+    () =>
+      Effect.gen(function* () {
+        const built = yield* world
+        const childStarted = yield* Deferred.make<void>()
+        const childResumed = yield* Deferred.make<void>()
+        const childRelease = yield* Deferred.make<void>()
+        let turns = 0
+        let childTurns = 0
+        const isChild = (request: LLMRequest) =>
+          JSON.stringify(request.messages).includes("You are a subagent started by a Code Mode script")
+        yield* built.llm.serve((request) => {
+          if (isChild(request)) {
+            childTurns += 1
+            if (childTurns === 1)
+              return Stream.fromEffect(Deferred.succeed(childStarted, undefined)).pipe(
+                Stream.flatMap(() => Stream.never),
+              )
+            return Stream.fromEffect(Deferred.succeed(childResumed, undefined)).pipe(
+              Stream.flatMap(() => Stream.fromEffect(Deferred.await(childRelease))),
+              Stream.flatMap(() => Stream.fromIterable(TestLLM.text("child-done", "child-done"))),
+            )
+          }
+          // The title and other side calls share this model; only the session's own request offers execute.
+          if (!request.tools.some((tool) => tool.name === "execute")) return TestLLM.text("Done", "done")
+          turns += 1
+          return turns === 1
+            ? TestLLM.toolCall("call-execute", "execute", {
+                code: 'return await agent("Check the draft", { agent: "general" })',
+              })
+            : TestLLM.text("Done", "done")
+        })
+        const first = yield* Scope.make()
+        const store = yield* built.snapshots(first)
+        const one = yield* built.server(first, true, undefined, undefined, "full_codemode,codemode_agents")
+        const sessions = Context.get(one, Session.Service)
+        const session = yield* create(sessions, built.project)
+        const located = Context.get(one, LocationServiceMap.Service).get(session.location)
+        yield* Plugin.Service.use((plugins) => plugins.awaitActivation).pipe(Effect.provide(located))
+        yield* sessions.prompt({ sessionID: session.id, text: "run it" })
+        yield* Deferred.await(childStarted)
+        const runID = (yield* toolParts(sessions, session.id)).flatMap((part) => {
+          if (part.name !== "execute" || part.state.status !== "running") return []
+          const data = part.state.data as { runID?: string } | undefined
+          return typeof data?.runID === "string" ? [data.runID] : []
+        })[0]
+        if (runID === undefined) return yield* Effect.die(new Error("execute saved no run ID"))
+        expect(yield* Context.get(one, PersistentPty.Service).handoff()).not.toBeNull()
+        // The child's turn can start while agent.start is still returning; a suspend only detaches the wait, so retry
+        // until the durable call has reached it.
+        const suspended = yield* Effect.gen(function* () {
+          for (let attempt = 0; attempt < 1_000; attempt++) {
+            const outcome = yield* CodeModeTool.suspend(runID).pipe(
+              Effect.provideService(CodeModeSnapshots.Service, store),
+              Effect.catchTag("SuspendError", () => Effect.succeed(false)),
+            )
+            if (outcome) return true
+            yield* Effect.yieldNow
+          }
+          return false
+        })
+        expect(suspended).toBe(true)
+        yield* Scope.close(first, Exit.void)
+
+        const second = yield* Scope.make()
+        yield* Effect.addFinalizer(() => Scope.close(second, Exit.void))
+        const two = yield* built.server(second, true, undefined, undefined, "full_codemode,codemode_agents")
+        const resumed = Context.get(two, Session.Service)
+        const next = Context.get(two, LocationServiceMap.Service).get(session.location)
+        yield* Plugin.Service.use((plugins) => plugins.awaitActivation).pipe(Effect.provide(next))
+        yield* Context.get(two, SessionRestart.Service).resumeSuspendedSessions
+
+        // The resumed script's wait has reconnected to the child, which is running its next turn.
+        yield* Deferred.await(childResumed)
+        const [child] = (yield* resumed.list({ parentID: session.id })).data
+        expect(child).toBeDefined()
+        expect(CodeModeAgents.isClosedWorker(child!.id, child!.metadata)).toBe(false)
+        expect(CodeModeAgents.sessionMarker(child!.id, child!.metadata)).toMatchObject({
+          kind: "agent",
+          structured: false,
+        })
+        // The claim is still the child's: only the resumed wait may finish it and close the child.
+        const claim = yield* built.db
+          .select({ suspended: SessionTable.time_suspended })
+          .from(SessionTable)
+          .where(eq(SessionTable.id, child!.id))
+          .get()
+          .pipe(Effect.orDie)
+        expect(claim?.suspended).not.toBeNull()
+
+        yield* Deferred.succeed(childRelease, undefined)
+        yield* waitFor(() => Effect.map(codeModeNotices(resumed, session.id), (notices) => notices.length > 0))
+        yield* waitNoJobRow(built.db, runID)
+        const notices = yield* codeModeNotices(resumed, session.id)
+        expect(notices).toHaveLength(1)
+        expect(notices[0]).toMatchObject({
+          text: expect.stringContaining("child-done"),
+          metadata: { jobID: runID, state: "completed" },
+        })
+        const [finished] = (yield* resumed.list({ parentID: session.id })).data
+        expect(CodeModeAgents.isClosedWorker(finished!.id, finished!.metadata)).toBe(true)
+        yield* Effect.sleep(100)
+        expect(yield* codeModeNotices(resumed, session.id)).toHaveLength(1)
+      }),
+    30_000,
   )
 })

@@ -433,6 +433,27 @@ describe("sessionMarker and isClosedWorker", () => {
     expect(CodeModeAgents.isClosedWorker("ses_other", closed)).toBe(false)
   })
 
+  test("tells a durable agent() child from an agent.start() worker, defaulting older markers to a worker", () => {
+    const id = "ses_child_kind"
+    const metadata = (marker: Record<string, unknown>) => ({
+      [CodeModeAgents.METADATA_KEY]: { childID: id, ...marker },
+    })
+
+    expect(CodeModeAgents.sessionMarker(id, metadata({ structured: false, kind: "agent" }))).toEqual({
+      childID: id,
+      structured: false,
+      kind: "agent",
+    })
+    expect(CodeModeAgents.sessionMarker(id, metadata({ structured: false, kind: "worker" }))).toEqual({
+      childID: id,
+      structured: false,
+      kind: "worker",
+    })
+    // Markers written before durable agent() have no kind and must keep behaving as workers.
+    expect(CodeModeAgents.sessionMarker(id, metadata({ structured: false }))?.kind).toBeUndefined()
+    expect(CodeModeAgents.sessionMarker(id, metadata({ structured: false, kind: "other" }))?.kind).toBeUndefined()
+  })
+
   test("reads a worker from its persisted marker and parent, not this process's open handles", () => {
     const id = "ses_worker_persisted"
     const metadata = { [CodeModeAgents.METADATA_KEY]: { childID: id, structured: false } }

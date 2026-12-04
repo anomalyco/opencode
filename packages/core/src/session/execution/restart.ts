@@ -396,6 +396,20 @@ export const layer = (options?: Options) =>
         readonly input: Record<string, unknown>
       }
 
+      /**
+       * A script this boot can resume, collected before its job starts. Recovery settles every other saved run first, so
+       * an `agent()` child is classified before the resumed script waits on it.
+       */
+      type ResumableCodeModeScript = {
+        readonly sessionID: SessionSchema.ID
+        readonly background: Job.Background
+        readonly execute: Effect.Effect<Tool.NormalizedResult, Tool.Error>
+        readonly output: ToolOutput.Interface
+        readonly worker: boolean
+        readonly closed: Effect.Effect<boolean>
+        readonly started: Effect.Effect<void>
+      }
+
       // One execute call, running or (after a resume) completed with its job's ID.
       const codeModeCall = (messageID: SessionMessage.ID, part: SessionMessage.AssistantContent) => {
         if (part.type !== "tool" || part.name !== "execute") return undefined
@@ -587,15 +601,15 @@ export const layer = (options?: Options) =>
       const recoverCodeModeJob = Effect.fnUntraced(function* (
         background: Job.Background,
         recovery: Extract<Job.Recovery, { kind: "codemode" }>,
-        notices: Notices,
-      ) {
+      ): Effect.fn.Return<ResumableCodeModeScript | undefined> {
         // This process already resumed the job; its watcher owns the notice. A settled in-memory entry whose notice
         // failed on an earlier sweep is still replayed.
         if ((yield* jobs.get(background.id))?.status === "running") return
         const session = yield* store.get(recovery.sessionID)
         if (!session) {
           yield* discardCodeModeRun(undefined, recovery.sessionID, background.id)
-          return yield* recoverToolJob(background, recovery)
+          yield* recoverToolJob(background, recovery)
+          return
         }
         // Only a caller cancellation persists a cancelled row; a handoff leaves the row running (or writes none) so
         // its snapshot can be resumed. Any row that isn't running, or a call that can't be found or resumed, is
@@ -625,18 +639,15 @@ export const layer = (options?: Options) =>
           if (delivered && found.running) yield* failCodeModeCall(recovery.sessionID, found)
           return
         }
-        yield* CodeModeJob.resume({
-          jobs,
-          notices,
-          output: resumed.output,
-          scope,
-          background,
+        return {
           sessionID: recovery.sessionID,
+          background,
+          execute: resumed.execute,
+          output: resumed.output,
           worker: CodeModeAgents.isWorkerSession(session),
           closed: closedWorker(recovery.sessionID),
-          execute: resumed.execute,
           started: backgrounded(recovery.sessionID, found, background.id),
-        })
+        }
       })
 
       // Reports a script this boot will not resume and settles its running call as interrupted. The notice ID is the
@@ -689,12 +700,12 @@ export const layer = (options?: Options) =>
         pending: ReadonlySet<string>,
         /** Execute calls whose shells the sweep must leave alone, by call ID, filled as calls resume. */
         protectedCalls: Map<SessionSchema.ID, Set<string>>,
-      ): Effect.fn.Return<void, never> {
+      ): Effect.fn.Return<ReadonlyArray<ResumableCodeModeScript>, never> {
         // A build that lists execute as a directly durable tool recovers its calls through `recoverDurableCalls`.
         // Recovering them here as well would compete for the same part.
-        if (durableTools.has("execute")) return
+        if (durableTools.has("execute")) return []
         const session = yield* store.get(sessionID)
-        if (!session) return
+        if (!session) return []
         const messages = yield* SessionHistory.incompleteAssistants(db, sessionID).pipe(
           Effect.orElseSucceed(() => [] as ReadonlyArray<SessionMessage.Info>),
         )
@@ -706,7 +717,8 @@ export const layer = (options?: Options) =>
               .map((item) => [item.runID, item]),
           ).values(),
         ]
-        if (calls.length === 0) return
+        if (calls.length === 0) return []
+        const resumable: ResumableCodeModeScript[] = []
         yield* Effect.forEach(
           calls,
           (call) =>
@@ -722,21 +734,18 @@ export const layer = (options?: Options) =>
                 yield* settleInterruptedCodeModeCall({ sessionID, call, notices })
                 return
               }
-              yield* CodeModeJob.resume({
-                jobs,
-                notices,
-                output: resumed.output,
-                scope,
+              resumable.push({
+                sessionID,
                 background: {
                   id: call.runID,
                   notificationID: SessionMessage.ID.create(),
                   recovery: { kind: "codemode", sessionID, jobID: call.runID },
                   status: "running",
                 },
-                sessionID,
+                execute: resumed.execute,
+                output: resumed.output,
                 worker: CodeModeAgents.isWorkerSession(session),
                 closed: closedWorker(sessionID),
-                execute: resumed.execute,
                 started: backgrounded(sessionID, call, call.runID),
               })
               // The resumed script still waits on the commands this call started. Its part is completed now, so the
@@ -745,6 +754,7 @@ export const layer = (options?: Options) =>
             }),
           { discard: true },
         )
+        return resumable
       })
 
       // The Shell of a session's Location, booted so it takes back the commands the daemon still runs for it.
@@ -1366,13 +1376,17 @@ export const layer = (options?: Options) =>
           const protectedCodeModeCalls = new Map<SessionSchema.ID, Set<string>>()
 
           // Code Mode resume runs before the dead-worker and shell sweeps: a script this boot takes over still owns
-          // the calls and commands it started, while one that cannot resume is reported and discarded here.
+          // the calls and commands it started, while one that cannot resume is reported and discarded here. Collect
+          // each script it will run instead of starting it yet: an agent() child is classified and cleaned up before
+          // the resumed script can wait on it again.
+          const resumableScripts: ResumableCodeModeScript[] = []
           yield* Effect.forEach(
             pending,
             Effect.fnUntraced(function* (background) {
               const recovery = background.recovery
               if (recovery.kind !== "codemode" || !(yield* recoverable(background))) return
-              yield* recoverCodeModeJob(background, recovery, notices)
+              const script = yield* recoverCodeModeJob(background, recovery)
+              if (script !== undefined) resumableScripts.push(script)
             }),
             { discard: true },
           )
@@ -1382,27 +1396,22 @@ export const layer = (options?: Options) =>
             suspended,
             (sessionID) =>
               recoverCodeModeCalls(sessionID, notices, pendingIDs, protectedCodeModeCalls).pipe(
+                Effect.tap((scripts) => Effect.sync(() => resumableScripts.push(...scripts))),
                 Effect.catch((error) => Effect.logWarning("failed to resume a Code Mode script", { sessionID, error })),
               ),
             { discard: true },
           )
-          // A script job this boot actually resumed still waits on the commands its script started. The job record
-          // carries only its run ID, so map each live job to the execute call that owns those shells. Read after
-          // recovery: a job that could not resume was reported and discarded, and its shells must be settled.
-          const liveCodeModeJobs = new Set<string>()
-          const settledCodeModeCalls = new Set<string>()
-          for (const background of pending) {
-            if (background.recovery.kind !== "codemode") continue
-            const call = yield* codeModeCallForRun(background.recovery.sessionID, background.id)
-            const live = background.status === "running" && (yield* jobs.get(background.id))?.status === "running"
-            if (!live) {
-              // The job did not survive recovery: its call was reported interrupted, so nothing waits on its shells.
-              if (call !== undefined) settledCodeModeCalls.add(call.callID)
-              continue
-            }
-            liveCodeModeJobs.add(background.id)
-            if (call !== undefined)
-              protectCodeModeCall(protectedCodeModeCalls, background.recovery.sessionID, call.callID)
+          const resumedScriptSessions = new Set(resumableScripts.map((item) => item.sessionID))
+          // A durable agent() child has nobody else to run it: only the resumed script's wait reconnects to it. Keep
+          // such a child's claim and marker so that wait can resume it, while an agent.start() worker stays dead.
+          const keptAgentChild = (session: SessionSchema.Info) => {
+            const marker = CodeModeAgents.sessionMarker(session.id, session.metadata)
+            return (
+              marker?.kind === "agent" &&
+              marker.closed !== true &&
+              session.parentID !== undefined &&
+              resumedScriptSessions.has(session.parentID)
+            )
           }
           // Dead-worker and shell cleanup now that recovery has taken over what it could.
           const interruptedCodeModeCalls = new Set<string>()
@@ -1443,10 +1452,13 @@ export const layer = (options?: Options) =>
             yield* jobs.completeBackground(background.notificationID)
           }
           for (const sessionID of deadSessions) {
+            const session = yield* store.get(sessionID)
             yield* cleanupDeadWorker(sessionID, notices, interruptedCodeModeCalls)
-            yield* store.release(sessionID)
+            // The resumed script still waits on this child: keep its claim for the wait to resume its turn.
+            if (!session || !keptAgentChild(session)) yield* store.release(sessionID)
           }
           for (const session of orphanedWorkers.values()) {
+            if (keptAgentChild(session)) continue
             if (!deadSessionIDs.has(session.id)) yield* cleanupDeadWorker(session.id, notices, interruptedCodeModeCalls)
             yield* sessions
               .setMetadata({
@@ -1457,6 +1469,42 @@ export const layer = (options?: Options) =>
                 },
               })
               .pipe(Effect.catchTag("Session.NotFoundError", () => Effect.void))
+          }
+          // Every script and child is classified: a resumed script may now wait on its agent() children.
+          yield* Effect.forEach(
+            resumableScripts,
+            (script) =>
+              CodeModeJob.resume({
+                jobs,
+                notices,
+                output: script.output,
+                scope,
+                background: script.background,
+                sessionID: script.sessionID,
+                worker: script.worker,
+                closed: script.closed,
+                execute: script.execute,
+                started: script.started,
+              }),
+            { discard: true },
+          )
+          // A script job this boot actually resumed still waits on the commands its script started. The job record
+          // carries only its run ID, so map each live job to the execute call that owns those shells. Read after
+          // recovery: a job that could not resume was reported and discarded, and its shells must be settled.
+          const liveCodeModeJobs = new Set<string>()
+          const settledCodeModeCalls = new Set<string>()
+          for (const background of pending) {
+            if (background.recovery.kind !== "codemode") continue
+            const call = yield* codeModeCallForRun(background.recovery.sessionID, background.id)
+            const live = background.status === "running" && (yield* jobs.get(background.id))?.status === "running"
+            if (!live) {
+              // The job did not survive recovery: its call was reported interrupted, so nothing waits on its shells.
+              if (call !== undefined) settledCodeModeCalls.add(call.callID)
+              continue
+            }
+            liveCodeModeJobs.add(background.id)
+            if (call !== undefined)
+              protectCodeModeCall(protectedCodeModeCalls, background.recovery.sessionID, call.callID)
           }
           // Shell, video and directly durable jobs resume after the Code Mode sweep. Recovered children start later
           // still, so their first resume cannot fail on an unsettled shell call of their own.
@@ -1549,8 +1597,9 @@ export const layer = (options?: Options) =>
           const direct = yield* Effect.filter(
             (yield* store.listSuspended()).filter((sessionID) => !resumed.has(sessionID) && !children.has(sessionID)),
             Effect.fnUntraced(function* (sessionID) {
-              // Code Mode scripts do not suspend/resume yet, so an agent() child whose script died on restart has
-              // nobody awaiting it; release its claim instead of reviving an orphan run.
+              // A Code Mode child is never resumed by this loop. An agent.start() worker has nobody awaiting it after
+              // a restart, and a durable agent() child is resumed by the wait of the script whose run this boot took
+              // over. That wait needs the child's claim and marker, so release only a child without a resumed script.
               const session = yield* store.get(sessionID)
               if (
                 session &&
@@ -1558,7 +1607,7 @@ export const layer = (options?: Options) =>
                 !CodeModeAgents.isOpenWorker(session.id)
               ) {
                 suspended.delete(sessionID)
-                yield* store.release(sessionID)
+                if (!keptAgentChild(session)) yield* store.release(sessionID)
                 return false
               }
               return yield* prepareResume(sessionID)
