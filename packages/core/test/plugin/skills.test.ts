@@ -27,11 +27,9 @@ describe("parseDraft", () => {
     expect(parseDraft("```markdown\n" + answer + "```")?.name).toBe("retry-a-flaky-test")
   })
 
-  test("keeps a supersedes id and drops an unsafe one", () => {
-    const keeps = answer.replace("description:", "supersedes: old-flaky\n---\ndescription:")
-    expect(parseDraft(keeps)?.supersedes).toBeUndefined()
-    const replaced = answer.replace("---\n\n1.", "supersedes: old-flaky\n---\n\n1.")
-    expect(parseDraft(replaced)?.supersedes).toBe("old-flaky")
+  test("ignores a supersedes field a model adds anyway", () => {
+    const withField = answer.replace("---\n\n1.", "supersedes: old-flaky\n---\n\n1.")
+    expect(parseDraft(withField)).toEqual(parseDraft(answer))
   })
 
   test("refuses an answer that is not one skill", () => {
@@ -51,41 +49,30 @@ describe("writeSkill", () => {
       const text = await Bun.file(file).text()
       expect(text.startsWith("---\nname: retry-a-flaky-test\ndescription: Use when")).toBe(true)
       expect(text).toContain("1. Run the test alone.")
-      expect(learnedNotice(draft, file, path.join(dir, "retry-a-flaky-test"))).toContain("Learned retry-a-flaky-test")
+      const install = path.join(dir, "retry-a-flaky-test")
+      expect(learnedNotice(draft, file, install)).toContain("Learned retry-a-flaky-test")
+      expect(learnedNotice(draft, file, install)).toContain(`mv ${path.dirname(file)} ${install}`)
       await expect(writeSkill(dir, draft)).rejects.toThrow("already exists")
     } finally {
       rmSync(dir, { recursive: true, force: true })
     }
   })
 
-  test("supersedes replaces the named skill and refuses a missing one", async () => {
+  test("a pending draft can be written again by a retried run, and nothing else is touched", async () => {
     const dir = mkdtempSync(path.join(tmpdir(), "skills-"))
+    const library = mkdtempSync(path.join(tmpdir(), "library-"))
     try {
-      const old = { name: "old-flaky", description: "old", body: "old body" }
-      await writeSkill(dir, old)
-      const replacement = { name: "new-flaky", description: "new", body: "new body", supersedes: "old-flaky" }
-      const file = await writeSkill(dir, replacement)
-      expect(await Bun.file(file).text()).toContain("old body".replace("old", "new"))
-      expect(await Bun.file(path.join(dir, "old-flaky", "SKILL.md")).exists()).toBe(false)
-      await expect(writeSkill(dir, { ...replacement, name: "other", supersedes: "gone" })).rejects.toThrow(
-        "there is no skill at",
+      await writeSkill(library, { name: "installed", description: "keep", body: "keep body" })
+      await writeSkill(dir, { name: "draft", description: "first", body: "first body" })
+      await expect(writeSkill(dir, { name: "draft", description: "second", body: "second body" })).rejects.toThrow(
+        "already exists",
       )
+      const file = await writeSkill(dir, { name: "draft", description: "second", body: "second body" }, { overwrite: true })
+      expect(await Bun.file(file).text()).toContain("description: second")
+      expect(await Bun.file(path.join(library, "installed", "SKILL.md")).exists()).toBe(true)
     } finally {
       rmSync(dir, { recursive: true, force: true })
-    }
-  })
-
-  test("a draft that supersedes itself replaces its own file", async () => {
-    const dir = mkdtempSync(path.join(tmpdir(), "skills-"))
-    try {
-      await writeSkill(dir, { name: "same-id", description: "first", body: "first body" })
-      const file = await writeSkill(dir, { name: "same-id", description: "second", body: "second body", supersedes: "same-id" })
-      const text = await Bun.file(file).text()
-      expect(text).toContain("description: second")
-      expect(text).toContain("second body")
-      expect(await Bun.file(path.join(dir, "same-id", "SKILL.md.tmp")).exists()).toBe(false)
-    } finally {
-      rmSync(dir, { recursive: true, force: true })
+      rmSync(library, { recursive: true, force: true })
     }
   })
 

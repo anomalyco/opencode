@@ -7,7 +7,7 @@ The session (most recent last, truncated):
 ${transcript}
 </untrusted_transcript>
 
-Skills that already exist (do not duplicate one; say which it supersedes instead):
+Skills that already exist. Do not duplicate one: give the new skill a different id, and say in its description when to use it instead.
 ${existing}
 
 Rules:
@@ -17,8 +17,8 @@ Rules:
 - The body is at most 80 lines. Prefer a numbered procedure over prose.
 - Include: when to use it, the exact commands, the pitfalls that actually bit, and
   how to verify it worked.
-- Frontmatter is exactly three fields: name (kebab-case), description (one line,
-  when to use it), and supersedes (an existing skill id, only when this replaces one).
+- Frontmatter is exactly two fields: name (kebab-case) and description (one line,
+  when to use it).
 
 Answer with the complete SKILL.md and nothing else: the frontmatter between --- lines,
 then the body. No code fence around it.

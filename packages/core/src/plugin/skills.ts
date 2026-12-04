@@ -6,7 +6,6 @@ import { define } from "@opencode/plugin/effect/plugin"
 import { Session } from "@opencode/schema/session"
 import { Effect, Schema } from "effect"
 import path from "node:path"
-import { renameSync, rmSync } from "node:fs"
 import CURATE from "./skills/curate.txt"
 import LEARN from "./skills/learn.txt"
 
@@ -22,7 +21,6 @@ const SLUG = /^[a-z0-9]+(?:-[a-z0-9]+)*$/
 export interface Draft {
   readonly name: string
   readonly description: string
-  readonly supersedes?: string
   readonly body: string
 }
 
@@ -34,7 +32,7 @@ export interface Listed {
   readonly lines: number
 }
 
-const DraftLine = /^(name|description|supersedes):\s*(.+)$/
+const DraftLine = /^(name|description):\s*(.+)$/
 
 /**
  * Parse a model's answer into a draft. A skill that cannot be parsed is not
@@ -63,13 +61,7 @@ export function parseDraft(answer: string): Draft | undefined {
   const bodyAt = text.indexOf("\n", end + 1)
   const body = bodyAt === -1 ? "" : text.slice(bodyAt + 1).trim()
   if (body === "") return undefined
-  const supersedes = fields.get("supersedes")
-  return {
-    name,
-    description,
-    ...(supersedes && SLUG.test(supersedes) ? { supersedes } : {}),
-    body,
-  }
+  return { name, description, body }
 }
 
 /** The id a skill is filed under: its name, which the loader expects to be a safe segment. */
@@ -77,44 +69,29 @@ export function draftID(draft: Draft): string {
   return draft.name
 }
 
-/** Write one draft under `directory`, as `directory/<id>/SKILL.md`. Refuses to overwrite.
+/** Write one draft under `directory`, as `directory/<id>/SKILL.md`.
  *
- *  `supersedes` names the skill this draft replaces. It is only ever a slug the
- *  parser checked, and both paths stay inside `directory`: the draft cannot
- *  name a path elsewhere. A draft that supersedes its own id replaces the file
- *  through a temporary one, so a failed write never loses the old skill; a
- *  draft that supersedes another id removes the old directory only after the
- *  new file is written.
+ *  A pending draft may be written again by a retried run, so the caller says
+ *  whether an existing file may be replaced. Nothing here removes a skill from
+ *  the live library: this function only ever touches `directory`.
  */
-export async function writeSkill(directory: string, draft: Draft): Promise<string> {
-  const id = draftID(draft)
-  const target = path.join(directory, id)
-  const file = path.join(target, "SKILL.md")
-  const exists = await Bun.file(file).exists()
-  const old = draft.supersedes
-  const text = `---\nname: ${draft.name}\ndescription: ${draft.description}\n---\n\n${draft.body}\n`
-  if (old === id) {
-    if (!exists) throw new Error(`supersedes ${old}, but there is no skill at ${file}`)
-    const temporary = `${file}.tmp`
-    await Bun.write(temporary, text)
-    renameSync(temporary, file)
-    return file
-  }
-  if (exists) throw new Error(`${draft.name} already exists at ${file}`)
-  await Bun.write(file, text)
-  if (old !== undefined) {
-    const replaced = path.join(directory, old, "SKILL.md")
-    if (!(await Bun.file(replaced).exists()))
-      throw new Error(`supersedes ${old}, but there is no skill at ${path.join(directory, old)}`)
-    rmSync(path.join(directory, old), { recursive: true, force: true })
-  }
+export async function writeSkill(
+  directory: string,
+  draft: Draft,
+  options: { overwrite?: boolean } = {},
+): Promise<string> {
+  const file = path.join(directory, draftID(draft), "SKILL.md")
+  if (!options.overwrite && (await Bun.file(file).exists()))
+    throw new Error(`${draft.name} already exists at ${file}`)
+  await Bun.write(file, `---\nname: ${draft.name}\ndescription: ${draft.description}\n---\n\n${draft.body}\n`)
   return file
 }
 
 /** What to tell the member when a learn run ends, so a silent write cannot hide. */
 export function learnedNotice(draft: Draft, file: string, install: string): string {
   const lines = draft.body.split("\n").length
-  return `Learned ${draft.name} (${lines} lines). Review it at ${file}; it loads once you move it to ${install}.`
+  const folder = path.dirname(file)
+  return `Learned ${draft.name} (${lines} lines) at ${file}. Review it, then load it with: mv ${folder} ${install}`
 }
 
 export const Plugin = define({
@@ -185,10 +162,10 @@ export const Plugin = define({
             const pending = pendingDir()
             const file = yield* Effect.promise(async () => {
               try {
-                return await writeSkill(pending, draft)
+                return await writeSkill(pending, draft, { overwrite: true })
               } catch (error) {
                 throw new Error(
-                  `${error instanceof Error ? error.message : String(error)}. Edit it, or give the draft a supersedes id.`,
+                  `${error instanceof Error ? error.message : String(error)}. Delete it and run /learn again.`,
                 )
               }
             })
