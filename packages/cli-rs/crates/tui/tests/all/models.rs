@@ -946,8 +946,42 @@ fn every_row_shows_its_provider_in_one_aligned_column() {
         at.filter_map(|name| line.rfind(&format!("  {name}"))).max().map(|at| line[..at].chars().count())
     };
     let columns: Vec<usize> = screen.lines().filter_map(column).collect();
-    assert_eq!(columns.len(), models.as_array().unwrap().len(), "{screen}");
+    assert!(columns.len() >= models.as_array().unwrap().len(), "{screen}");
     assert!(columns.windows(2).all(|pair| pair[0] == pair[1]), "{screen}");
+}
+#[test]
+fn every_model_stays_in_its_provider_group_and_the_current_one_is_marked_once() {
+    let (providers, models) = corpus_catalog();
+    let all: Vec<Model> = models
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| Model::new(m["providerID"].as_str().unwrap(), m["id"].as_str().unwrap()))
+        .collect();
+    let (h, _home) = serve(providers, models, support::decode(PICKER));
+    h.app.resize(100, 200);
+    let local = h.tui.local.clone();
+    let mut rng = support::model::Rng::new(1);
+    for _ in 0..12 {
+        let model = rng.pick(&all);
+        if rng.below(2) == 0 {
+            local.set(model, true);
+        } else {
+            local.toggle_favorite(model);
+        }
+        let listed = model::options(&local, "");
+        let grouped = |model: &Model| {
+            listed
+                .iter()
+                .any(|row| row.value == *model && !matches!(row.category.as_deref(), Some("Favorites" | "Recent")))
+        };
+        for model in &all {
+            assert!(grouped(model), "{model:?} left its group");
+        }
+        model::show(&local, None);
+        assert_eq!(h.wait_for("Search models").matches('▪').count(), 1);
+        h.tui.dialogs.clear();
+    }
 }
 /// The corpus catalog, cut from models.dev (`packages/core/src/models-dev/snapshot.txt`) with its release dates: the
 /// providers, in the picker's provider order, and the models in server order (newest first).

@@ -431,7 +431,8 @@ impl Catalog {
             rows.sort_by_key(|row| !row.priority);
             return rows.into_iter().map(option).collect();
         }
-        let listed = self.rows.iter().filter(|row| !self.sections || !row.pinned);
+        // With the experiment, a model under Favorites or Recent stays in its provider group too.
+        let listed = self.rows.iter().filter(|row| !self.sections || !row.pinned || self.experiment);
         let (free, paid): (Vec<&Row>, Vec<&Row>) = listed.partition(|row| row.category.as_deref() == Some("Free"));
         // A deprecated favorite has no row, and keeps its provider inline.
         let pinned = |mut option: SelectOption<Model>| {

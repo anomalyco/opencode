@@ -29,6 +29,10 @@ from E16-model-search-ties.
    or `alpha` from the model's status. When a row cannot fit them next to a 24-cell title, it leaves out columns from
    the right. The columns use the row's secondary text color. TypeScript shows the title and, on those rows, the
    provider inline.
+5. Favorites and Recent are shortcuts. A model listed under Favorites or Recent stays in its provider group too, so
+   no group loses rows. The current-model marker shows once, on the first copy, and the list opens with that copy
+   highlighted. Favoriting either copy marks both, and the highlight stays on the copy it was on. TypeScript lists a
+   model once: Favorites and Recent take it out of its provider group.
 
 **Reason.** A person often knows a model by its ID or as `provider/model`, the form the CLI and config use, and today
 those queries find nothing. The rules sit behind one experiment so the lead can try them before they replace the
