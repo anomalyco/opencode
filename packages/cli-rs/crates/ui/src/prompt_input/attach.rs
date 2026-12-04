@@ -248,6 +248,11 @@ pub fn normalize_pasted_filepath(value: &str, windows: bool) -> String {
     if windows {
         return raw.to_owned();
     }
+    if let [drive, b':', b'\\' | b'/', ..] = raw.as_bytes()
+        && drive.is_ascii_alphabetic()
+    {
+        return format!("/mnt/{}/{}", char::from(drive.to_ascii_lowercase()), raw[3..].replace('\\', "/"));
+    }
     // `raw.replace(/\\(.)/g, "$1")`: `.` stops at line terminators.
     let mut out = String::with_capacity(raw.len());
     let mut chars = raw.chars().peekable();
@@ -366,6 +371,13 @@ mod tests {
     // Windows paste shapes, which no test on another system reaches: drive and UNC file URLs, and `\` as a separator.
     #[test]
     fn windows_pastes_normalize_and_split_as_typescript_does() {
+        for (path, windows, expected) in [
+            (r"C:\Users\me\a.png", false, "/mnt/c/Users/me/a.png"),
+            (r#""D:/shots/one image.png""#, false, "/mnt/d/shots/one image.png"),
+            (r"C:\Users\me\a.png", true, r"C:\Users\me\a.png"),
+        ] {
+            assert_eq!(normalize_pasted_filepath(path, windows), expected);
+        }
         assert_eq!(normalize_pasted_filepath("file:///C:/Users/a.png", true), "C:\\Users\\a.png");
         assert_eq!(normalize_pasted_filepath("file://host/share/a.png", true), "\\\\host\\share\\a.png");
         assert_eq!(

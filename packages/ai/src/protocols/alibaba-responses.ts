@@ -1,4 +1,6 @@
 import { Effect, Schema } from "effect"
+import { Api } from "../api.js"
+import { Framing } from "../route/framing.js"
 import { Protocol } from "../route/protocol.js"
 import { OpenResponses } from "./open-responses.js"
 import { JsonObject, ProviderShared } from "./shared.js"
@@ -81,6 +83,15 @@ export const protocol = Protocol.make({
       ),
     )
   }),
+  supportsEffortUpdates: OpenResponses.protocol.supportsEffortUpdates,
+})
+
+export const api = Api.http({
+  name: "responses",
+  kind: "language",
+  protocol,
+  path: OpenResponses.PATH,
+  framing: Framing.sse,
 })
 
 export * as AlibabaResponses from "./alibaba-responses.js"

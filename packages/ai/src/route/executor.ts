@@ -113,14 +113,19 @@ const rateLimitDetails = (headers: Record<string, string>, retryAfter: number | 
 
 const MAX_BODY_CHARS = 2000
 
+const requestTarget = (url: string) => {
+  const parsed = URL.parse(url)
+  return parsed ? `${parsed.origin}${parsed.pathname}` : url.split(/[?#]/)[0]
+}
+
 // Without a recognized message, show the raw body so the provider's explanation is never dropped.
-const providerMessage = (status: number, body: string | void) => {
+const providerMessage = (request: HttpClientRequest.HttpClientRequest, status: number, body: string | void) => {
   const fallback = `Provider request failed with HTTP ${status}`
   const text = body?.trim() ?? ""
   const message = providerErrorMessage(text)
   if (message) return message
   // Gateway and proxy HTML error pages are markup, not an explanation.
-  if (!text || /^<(?:!doctype|html)/i.test(text)) return fallback
+  if (!text || /^<(?:!doctype|html)/i.test(text)) return `${fallback} (${request.method} ${requestTarget(request.url)})`
   return `${fallback}: ${text.length > MAX_BODY_CHARS ? `${text.slice(0, MAX_BODY_CHARS)}…` : text}`
 }
 
@@ -129,7 +134,11 @@ const statusError = (response: HttpClientResponse.HttpClientResponse) =>
     if (response.status < 400) return response
     const result = yield* response.text.pipe(Effect.result)
     return yield* httpFailure({
-      message: providerMessage(response.status, result._tag === "Success" ? result.success : undefined),
+      message: providerMessage(
+        response.request,
+        response.status,
+        result._tag === "Success" ? result.success : undefined,
+      ),
       url: response.request.url,
       status: response.status,
       responseHeaders: headerDetails(response.headers),
@@ -301,6 +310,20 @@ export const layer: Layer.Layer<Service, never, HttpClient.HttpClient> = Layer.e
 )
 
 export const fetchLayer = layer.pipe(Layer.provide(FetchHttpClient.layer))
+
+/** `fetchLayer` sending through `fetch` instead of `globalThis.fetch`. */
+export const fetchLayerWith = (fetch: typeof globalThis.fetch) =>
+  layer.pipe(
+    Layer.provide(
+      Layer.effect(
+        HttpClient.HttpClient,
+        HttpClient.HttpClient.useSync((client) =>
+          HttpClient.transformResponse(client, Effect.provideService(FetchHttpClient.Fetch, fetch)),
+        ),
+      ),
+    ),
+    Layer.provide(FetchHttpClient.layer),
+  )
 
 /**
  * Sends through `execute`, presenting `tls` on each request. Apply it only where a provider request is sent, so

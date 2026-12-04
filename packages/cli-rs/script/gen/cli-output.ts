@@ -57,6 +57,7 @@ const errors: string[][] = [
   ["pair", "--url", "not a url"],
   ["serve", "--cors", ""],
   ["serve", "--port", "x"],
+  ["serve", "--port", "65536"],
   ["-c", "upgrade"],
   ["--prompt", "hi", "run"],
   ["--auto", "--continue", "session", "list"],

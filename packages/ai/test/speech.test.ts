@@ -1,8 +1,13 @@
 import { describe, expect } from "bun:test"
 import { Effect, Layer, Stream } from "effect"
 import { Base64 } from "effect/encoding"
-import { Speech, SpeechClient, SpeechEvent } from "../src/experimental.js"
-import { Cartesia, Deepgram, ElevenLabs, Google, OpenAI } from "../src/providers.js"
+import { AI } from "../src/effect.js"
+import { Speech, SpeechEvent } from "../src/speech.js"
+import { Cartesia } from "../src/providers/cartesia.js"
+import { Deepgram } from "../src/providers/deepgram.js"
+import { ElevenLabs } from "../src/providers/elevenlabs.js"
+import { Google } from "../src/providers/google.js"
+import { OpenAI } from "../src/providers/openai.js"
 import { it } from "./lib/effect.js"
 import { dynamicResponse } from "./lib/http.js"
 import { sseEvents } from "./lib/sse.js"
@@ -10,7 +15,7 @@ import { sseEvents } from "./lib/sse.js"
 // Recorded tests in test/provider cover lowering and decoding; these cover what recordings cannot.
 
 const layer = (handler: Parameters<typeof dynamicResponse>[0]) =>
-  SpeechClient.layer.pipe(Layer.provideMerge(dynamicResponse(handler)))
+  AI.layer.pipe(Layer.provideMerge(dynamicResponse(handler)))
 
 const respond = (body: string | ReadableStream<Uint8Array>, contentType: string) =>
   layer((input) => Effect.succeed(input.respond(body, { headers: { "content-type": contentType } })))
@@ -21,21 +26,23 @@ const collect = <E, R>(stream: Stream.Stream<SpeechEvent, E, R>) =>
     Effect.map((events) => Array.from(events)),
   )
 
-const openai = OpenAI.configure({ apiKey: "test", baseURL: "https://openai.test/v1" }).speech("gpt-4o-mini-tts")
-const elevenlabs = ElevenLabs.configure({ apiKey: "test", baseURL: "https://elevenlabs.test" }).speech(
+const openai = OpenAI.openai({ apiKey: "test", baseURL: "https://openai.test/v1" }).model("gpt-4o-mini-tts", {
+  api: "openai-speech",
+})
+const elevenlabs = ElevenLabs.elevenlabs({ apiKey: "test", baseURL: "https://elevenlabs.test" }).model(
   "eleven_flash_v2_5",
+  { api: "elevenlabs-speech" },
 )
-const cartesia = Cartesia.configure({ apiKey: "test", baseURL: "https://cartesia.test" }).speech("sonic-3")
-const google = Google.configure({ apiKey: "test", baseURL: "https://google.test/v1beta" }).speech(
-  "gemini-2.5-flash-preview-tts",
-)
-const google38 = Google.configure({ apiKey: "test", baseURL: "https://google.test/v1beta" }).speech(
-  "gemini-3.8-flash-tts",
-)
-const google38Lite = Google.configure({ apiKey: "test", baseURL: "https://google.test/v1beta" }).speech(
-  "gemini-3.8-flash-lite-tts",
-)
-const deepgram = Deepgram.configure({ apiKey: "test", baseURL: "https://deepgram.test" }).speech("aura-2-thalia-en")
+const cartesia = Cartesia.cartesia({ apiKey: "test", baseURL: "https://cartesia.test" }).model("sonic-3", {
+  api: "cartesia-speech",
+})
+const googleProvider = Google.google({ apiKey: "test", baseURL: "https://google.test/v1beta" })
+const google = googleProvider.model("gemini-2.5-flash-preview-tts", { api: "google-speech" })
+const google38 = googleProvider.model("gemini-3.8-flash-tts", { api: "google-speech" })
+const google38Lite = googleProvider.model("gemini-3.8-flash-lite-tts", { api: "google-speech" })
+const deepgram = Deepgram.deepgram({ apiKey: "test", baseURL: "https://deepgram.test" }).model("aura-2-thalia-en", {
+  api: "deepgram-speech",
+})
 const voice = "JBFqnCBsd6RMkjVDRZzb"
 
 describe("Speech", () => {
@@ -286,11 +293,11 @@ describe("Speech", () => {
         "timestamps",
         "finish",
       ])
-      expect(events.filter(SpeechEvent.is.timestamps).flatMap((event) => event.items)).toEqual([
+      expect(events.filter((event) => event.type === "timestamps").flatMap((event) => event.items)).toEqual([
         { text: "H", startSeconds: 0, endSeconds: 0.1 },
         { text: "i", startSeconds: 0.1, endSeconds: 0.2 },
       ])
-      const finish = events.find(SpeechEvent.is.finish)
+      const finish = events.find((event) => event.type === "finish")
       expect(yield* finish!.audio.bytes()).toEqual(Uint8Array.from([1, 2, 3]))
     }),
   )

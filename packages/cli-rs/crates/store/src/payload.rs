@@ -14,6 +14,7 @@ use opencode_api::sse;
 use serde::Deserialize;
 
 use crate::core::Delta;
+use crate::messages::StreamPart;
 use crate::state::State;
 
 /// An event as the store's connection hands it over: decoded, or the JSON of a delta that the connection checked.
@@ -166,7 +167,7 @@ impl State {
                 let rest = views.take_while(|next| same_text(&first, next));
                 let (count, delta) = join(&first.delta, rest, text, |next| &next.delta);
                 let (session, message) = (&first.session_id, &first.assistant_message_id);
-                self.apply_delta(Delta::Text { session, message, delta });
+                self.apply_delta(Delta::Fragment { session, message, part: StreamPart::Text(first.ordinal), delta });
                 count
             }
             Hot::Reasoning => {
@@ -175,7 +176,12 @@ impl State {
                 let rest = views.take_while(|next| same_text(&first, next));
                 let (count, delta) = join(&first.delta, rest, text, |next| &next.delta);
                 let (session, message) = (&first.session_id, &first.assistant_message_id);
-                self.apply_delta(Delta::Reasoning { session, message, delta });
+                self.apply_delta(Delta::Fragment {
+                    session,
+                    message,
+                    part: StreamPart::Reasoning(first.ordinal),
+                    delta,
+                });
                 count
             }
             Hot::ToolInput => {

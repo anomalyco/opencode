@@ -9,7 +9,7 @@ import { HttpApiBuilder, HttpApiSchema } from "effect/http-api"
 import { Socket } from "effect/socket"
 import { Api } from "../api"
 import { CorsConfig, isAllowedRequestOrigin } from "../cors"
-import { ForbiddenError, PtyNotFoundError } from "@opencode/protocol/errors"
+import { ForbiddenError, PtyNotFoundError, ServiceUnavailableError } from "@opencode/protocol/errors"
 import {
   PTY_CONNECT_TICKET_QUERY,
   PTY_CONNECT_TOKEN_HEADER,
@@ -29,27 +29,31 @@ export const PtyHandler = HttpApiBuilder.group(Api, "server.pty", (handlers) =>
     return handlers
       .handle(
         "pty.list",
-        Effect.fn(function* () {
+        Effect.fnUntraced(function* () {
           const pty = yield* Pty.Service
           return yield* response(pty.list())
         }),
       )
       .handle(
         "pty.create",
-        Effect.fn(function* (ctx) {
+        Effect.fnUntraced(function* (ctx) {
           const pty = yield* Pty.Service
           const location = yield* Location.Service
           return yield* response(
-            pty.create({
-              ...ctx.payload,
-              cwd: ctx.payload.cwd || location.directory,
-            }),
+            pty
+              .create({
+                ...ctx.payload,
+                cwd: ctx.payload.cwd || location.directory,
+              })
+              .pipe(
+                Effect.mapError((error) => new ServiceUnavailableError({ message: error.message, service: "pty" })),
+              ),
           )
         }),
       )
       .handle(
         "pty.get",
-        Effect.fn(function* (ctx) {
+        Effect.fnUntraced(function* (ctx) {
           const pty = yield* Pty.Service
           return yield* response(
             pty.get(ctx.params.ptyID).pipe(Effect.catchTag("Pty.NotFoundError", () => notFound(ctx.params.ptyID))),
@@ -58,7 +62,7 @@ export const PtyHandler = HttpApiBuilder.group(Api, "server.pty", (handlers) =>
       )
       .handle(
         "pty.update",
-        Effect.fn(function* (ctx) {
+        Effect.fnUntraced(function* (ctx) {
           const pty = yield* Pty.Service
           return yield* response(
             pty
@@ -69,7 +73,7 @@ export const PtyHandler = HttpApiBuilder.group(Api, "server.pty", (handlers) =>
       )
       .handle(
         "pty.remove",
-        Effect.fn(function* (ctx) {
+        Effect.fnUntraced(function* (ctx) {
           const pty = yield* Pty.Service
           yield* pty
             .remove(ctx.params.ptyID)
@@ -79,7 +83,7 @@ export const PtyHandler = HttpApiBuilder.group(Api, "server.pty", (handlers) =>
       )
       .handle(
         "pty.connectToken",
-        Effect.fn(function* (ctx) {
+        Effect.fnUntraced(function* (ctx) {
           const request = yield* HttpServerRequest.HttpServerRequest
           // The custom header forces a CORS preflight, so cross-origin browser pages cannot
           // mint tickets without passing the server's origin policy.

@@ -1,7 +1,7 @@
 import { ai } from "../../src/effect.js"
-import { OpenRouter } from "../../src/providers.js"
+import { OpenRouter } from "../../src/providers/openrouter.js"
 
-const model = OpenRouter.provider.model("anthropic/claude-sonnet-4.5")
+const model = OpenRouter.openrouter().model("anthropic/claude-sonnet-4.5")
 
 ai.request({ model, prompt: "Hello", providerOptions: { usage: true } })
 
@@ -32,7 +32,7 @@ ai.request({
   providerOptions: { usage: "yes" },
 })
 
-const responses = OpenRouter.provider.responses("openai/gpt-5.4")
+const responses = OpenRouter.openrouter().model("openai/gpt-5.4", { api: "responses" })
 
 ai.request({
   model: responses,

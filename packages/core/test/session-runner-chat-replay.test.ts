@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test"
-import { ai, Auth } from "@opencode/ai/effect"
-import { route } from "@opencode/ai/protocols/openai-chat"
+import { ai } from "@opencode/ai/effect"
+import { model } from "@opencode/ai/providers/openai/chat"
 import { compileRequest } from "@opencode/ai/testing"
 import { Agent } from "@opencode/core/agent"
 import { Model } from "@opencode/core/model"
@@ -11,9 +11,9 @@ import { DateTime, Effect } from "effect"
 
 const created = DateTime.makeUnsafe(0)
 const id = (value: string) => SessionMessage.ID.make(`msg_${value}`)
-const model = Model.Ref.make({ id: Model.ID.make("model"), providerID: Provider.ID.make("provider") })
+const hostedModel = Model.Ref.make({ id: Model.ID.make("model"), providerID: Provider.ID.make("provider") })
 
-test.each([model.providerID, Provider.ID.make("other-provider")])(
+test.each([hostedModel.providerID, Provider.ID.make("other-provider")])(
   "can continue on an OpenAI Chat model after a hosted tool ran (%s)",
   async (providerID) => {
     const target = Model.Ref.make({ id: Model.ID.make("chat-model"), providerID })
@@ -29,7 +29,7 @@ test.each([model.providerID, Provider.ID.make("other-provider")])(
           id: id("hosted-reply"),
           type: "assistant",
           agent: Agent.defaultID,
-          model,
+          model: hostedModel,
           finish: "stop",
           time: { created, completed: created },
           content: [
@@ -70,9 +70,10 @@ test.each([model.providerID, Provider.ID.make("other-provider")])(
       ],
       target,
     )
-    const chat = route.with({ endpoint: { baseURL: "https://chat.test/v1" }, auth: Auth.bearer("test") })
     const prepared = await Effect.runPromise(
-      compileRequest(ai.request({ model: chat.model({ id: target.id }), messages })),
+      compileRequest(
+        ai.request({ model: model(target.id, { baseURL: "https://chat.test/v1", apiKey: "test" }), messages }),
+      ),
     )
 
     expect(JSON.stringify(prepared.body)).not.toContain("native-provider-state")
