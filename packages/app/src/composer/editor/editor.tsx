@@ -935,14 +935,25 @@ function ComposerAttachments(props: {
                       }
                     >
                       <Show when={src()} fallback={<div class="w-[78px] h-[52px]" />}>
-                        {(value) => (
-                          <img
-                            src={value()}
-                            alt={attachment.filename}
-                            class="w-[78px] h-[52px] rounded-[6px] object-cover"
-                            onClick={(event) => props.onAttachmentClick?.(attachment, event.currentTarget)}
-                          />
-                        )}
+                        {(value) => {
+                          let thumbnail!: HTMLImageElement
+                          // A button so the preview opens from the keyboard too; the image stays the origin the preview
+                          // flies from, since it carries the thumbnail's fit and radius.
+                          return (
+                            <button
+                              type="button"
+                              class="block rounded-[6px]"
+                              onClick={() => props.onAttachmentClick?.(attachment, thumbnail)}
+                            >
+                              <img
+                                ref={thumbnail}
+                                src={value()}
+                                alt={attachment.filename}
+                                class="w-[78px] h-[52px] rounded-[6px] object-cover"
+                              />
+                            </button>
+                          )
+                        }}
                       </Show>
                       <div class="absolute inset-0 rounded-[6px] shadow-[inset_0_0_0_0.5px_var(--v2-border-border-base)] pointer-events-none" />
                     </Show>
