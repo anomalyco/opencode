@@ -5,6 +5,7 @@ import { IconButton } from "@opencode/ui/icon-button"
 import { Tooltip } from "@opencode/ui/tooltip"
 import { DockPrompt } from "@opencode/session-ui/dock-prompt"
 import { LinkedText } from "@opencode/session-ui/linked-text"
+import { Markdown } from "@opencode/session-ui/markdown"
 import { Icon } from "@opencode/ui/icon"
 import { Keybind } from "@opencode/ui/keybind"
 import { useSpring } from "@opencode/ui/motion-spring"
@@ -16,13 +17,23 @@ import { createResizeObserver } from "@solid-primitives/resize-observer"
 import { useCommand } from "@/shell/commands/command"
 import { useServerSDK } from "@/runtime/server/client"
 import { createQuestionDock } from "./question-controller"
-import type { QuestionSendAction } from "./question-machine"
+import { questionProblem, type QuestionProblem, type QuestionSendAction } from "./question-machine"
 import "./question-answer-composer.css"
 import { questionEnter, type QuestionSubmitKey } from "./question-keys"
 import { fitCustomAnswer, questionSubmitShortcuts } from "./question-submit"
 import { useSettings } from "@/settings/model"
 
 const IS_MAC = /(Mac|iPod|iPhone|iPad)/.test(navigator.platform)
+
+// Keys typed closer together than this are still the chat draft's, so an arriving question drops them.
+const TYPING_PAUSE_MS = 800
+
+const MODIFIER_KEYS = new Set(["Shift", "Control", "Alt", "Meta", "CapsLock"])
+
+// When a key was last pressed anywhere, so a question can tell whether it arrived while someone was typing.
+let lastKeyAt = Number.NEGATIVE_INFINITY
+
+document.addEventListener("keydown", () => (lastKeyAt = performance.now()), { capture: true, passive: true })
 
 function Mark(props: { multi: boolean; picked: boolean }) {
   return (
@@ -154,6 +165,9 @@ export const SessionQuestionDockClassic: Component<{
 
   const [store, setStore] = createStore({
     editing: false,
+    // The question whose answer the user tried to send while it would be rejected; its problem shows until fixed.
+    // SAFETY: widens the initial undefined to the type of a question's index.
+    checked: undefined as number | undefined,
     // The answer the composer's arrow keys or the pointer highlight; focus stays in the composer.
     // SAFETY: widens the initial undefined to the type of a highlighted answer's index.
     activeOption: undefined as number | undefined,
@@ -171,6 +185,7 @@ export const SessionQuestionDockClassic: Component<{
   let optionsRef: HTMLDivElement | undefined
   let customRef: HTMLButtonElement | undefined
   let customInput: HTMLTextAreaElement | undefined
+  let dismissRef: HTMLButtonElement | undefined
   let optsRef: HTMLDivElement[] = []
   let focusFrame: number | undefined
 
@@ -191,6 +206,27 @@ export const SessionQuestionDockClassic: Component<{
   const customLabel = () => language.t("ui.question.custom.answerPlaceholder")
 
   const answerLabel = () => (props.composer ? language.t("ui.question.custom.placeholder") : customLabel())
+
+  const customChosen = () => on() && !!input().trim()
+
+  const allowCustom = () => !props.composer || question()?.custom === true
+
+  const problemText = (value: QuestionProblem) => {
+    if (value.type === "required") return language.t("session.question.problem.required")
+
+    return language.plural(
+      value.type === "min" ? "session.question.problem.min" : "session.question.problem.max",
+      value.count,
+    )
+  }
+
+  const problem = createMemo(() => {
+    const spec = question()
+
+    if (!props.composer || !spec || store.checked !== form.tab()) return undefined
+
+    return questionProblem(spec, form.draft(form.tab()))
+  })
 
   const activeOption = () => store.activeOption
 
@@ -299,7 +335,7 @@ export const SessionQuestionDockClassic: Component<{
   const land = () => {
     setActiveOption(undefined)
 
-    if (options().length === 0 || (on() && input())) return focusField()
+    if (allowCustom() && (options().length === 0 || (on() && input()))) return focusField()
     optionsRef?.focus({ preventScroll: true })
     highlight(restingOption())
   }
@@ -348,10 +384,43 @@ export const SessionQuestionDockClassic: Component<{
       if (raf !== undefined) cancelAnimationFrame(raf)
     })
 
-    if (props.composer) return land()
+    if (!props.composer) return focus(pickFocus())
 
-    focus(pickFocus())
+    if (root) guardArrival(root)
+    land()
   })
+
+  // Focus moves to the arriving question, but keys still being typed for the chat draft as it arrives answer nothing:
+  // while someone is typing, each key closer than a pause to the one before is dropped, until a pause or a click.
+  const guardArrival = (el: HTMLElement) => {
+    let typed = lastKeyAt
+
+    let guarding = performance.now() - typed < TYPING_PAUSE_MS
+
+    if (!guarding) return
+
+    makeEventListener(el, "pointerdown", () => (guarding = false))
+    makeEventListener(
+      el,
+      "keydown",
+      (event) => {
+        if (!guarding || MODIFIER_KEYS.has(event.key)) return
+
+        // Shortcuts pass, except Cmd/Ctrl+Enter, which sends a chat draft and would also send the question.
+        if ((event.ctrlKey || event.metaKey) && event.key !== "Enter") return
+
+        const now = performance.now()
+
+        guarding = now - typed < TYPING_PAUSE_MS
+        typed = now
+
+        if (!guarding) return
+        event.preventDefault()
+        event.stopPropagation()
+      },
+      { capture: true },
+    )
+  }
 
   createEffect(() => {
     const el = optionsRef
@@ -419,8 +488,10 @@ export const SessionQuestionDockClassic: Component<{
 
       if (active === undefined) return highlight(step > 0 ? 0 : size - 1)
 
-      // Down from the last answer goes on to the field; Up from the first wraps to the last.
+      // Down from the last answer goes on to the field, or wraps without one; Up from the first wraps to the last.
       if (active + step === size) {
+        if (!allowCustom()) return highlight(0)
+
         setActiveOption(undefined)
 
         return customInput?.focus({ preventScroll: true })
@@ -444,6 +515,14 @@ export const SessionQuestionDockClassic: Component<{
       event.preventDefault()
 
       if (!event.repeat) enterAnswer()
+
+      return
+    }
+
+    // Typing starts the custom answer, as typing anywhere starts the chat draft. Numbers and Space still pick.
+    if (event.key.length === 1 && !/^[1-9 ]$/.test(event.key) && allowCustom() && customInput) {
+      customInput.focus({ preventScroll: true })
+      customInput.setSelectionRange(customInput.value.length, customInput.value.length)
 
       return
     }
@@ -595,6 +674,22 @@ export const SessionQuestionDockClassic: Component<{
 
     if (store.editing && !props.composer) commitCustom()
 
+    // Sending from the last question goes back to the first one the server would reject.
+    if (props.composer) {
+      const spec = question()
+
+      if (spec && questionProblem(spec, form.draft(form.tab()))) return setStore("checked", form.tab())
+
+      const first = last() ? questions().findIndex((item, index) => questionProblem(item, form.draft(index))) : -1
+
+      if (first >= 0) {
+        jump(first)
+        setStore("checked", first)
+
+        return
+      }
+    }
+
     if (form.tab() >= total() - 1) {
       form.reply()
 
@@ -671,7 +766,8 @@ export const SessionQuestionDockClassic: Component<{
       aria-label={answerLabel()}
       aria-describedby={props.composer ? questionID : undefined}
       placeholder={answerLabel()}
-      value={!props.composer || on() ? input() : ""}
+      data-unchosen={(props.composer && !on() && !!input().trim()) || undefined}
+      value={input()}
       disabled={sending()}
       onFocus={() => {
         if (focusFrame !== undefined) cancelAnimationFrame(focusFrame)
@@ -681,7 +777,7 @@ export const SessionQuestionDockClassic: Component<{
         setActiveOption(undefined)
       }}
       onClick={() => {
-        if (!props.composer) form.selectCustom()
+        if (!props.composer || input().trim()) form.selectCustom()
       }}
       onBlur={() => setStore("editing", false)}
       onKeyDown={(e) => {
@@ -691,6 +787,17 @@ export const SessionQuestionDockClassic: Component<{
           e.preventDefault()
           setStore("editing", false)
           focus(options().length)
+
+          return
+        }
+
+        // Escape leaves the field for the answers, or for Dismiss without any, so a second Escape dismisses.
+        if (e.key === "Escape") {
+          e.preventDefault()
+
+          if (options().length === 0) return dismissRef?.focus()
+          optionsRef?.focus({ preventScroll: true })
+          highlight(restingOption())
 
           return
         }
@@ -772,7 +879,7 @@ export const SessionQuestionDockClassic: Component<{
                           data-answered={form.answered(i())}
                           disabled={sending()}
                           onClick={() => jump(i())}
-                          aria-label={language.t("ui.tool.questions.numbered", { number: i() + 1 })}
+                          aria-label={language.t("session.question.number", { number: i() + 1 })}
                           aria-current={i() === form.tab() ? "step" : undefined}
                         >
                           <span data-slot="question-progress-bar" aria-hidden="true" />
@@ -798,6 +905,7 @@ export const SessionQuestionDockClassic: Component<{
                   <Show when={props.composer}>
                     <Tooltip placement="top" value={language.t("ui.common.dismiss")}>
                       <IconButton
+                        ref={(el) => (dismissRef = el)}
                         icon={<Icon name="close" size="normal" />}
                         variant="ghost"
                         size="large"
@@ -826,10 +934,24 @@ export const SessionQuestionDockClassic: Component<{
                   overflow: store.minimized ? "hidden" : undefined,
                 }}
               >
-                <bdi>
-                  <LinkedText text={question()?.question ?? ""} />
-                </bdi>
+                <Show
+                  when={props.composer}
+                  fallback={
+                    <bdi>
+                      <LinkedText text={question()?.question ?? ""} />
+                    </bdi>
+                  }
+                >
+                  <Markdown text={question()?.question ?? ""} />
+                </Show>
               </div>
+              <Show when={problem()}>
+                {(item) => (
+                  <div data-slot="question-problem" role="status">
+                    {problemText(item())}
+                  </div>
+                )}
+              </Show>
               <Show when={!props.composer && !store.minimized}>
                 <div data-slot="question-hint">
                   {language.t(multi() ? "ui.question.classic.multiHint" : "ui.question.singleHint")}
@@ -840,7 +962,32 @@ export const SessionQuestionDockClassic: Component<{
         }
         footer={
           <>
-            <Show when={props.composer}>{customField()}</Show>
+            <Show when={props.composer && allowCustom() && options().length > 0}>
+              <button
+                type="button"
+                data-slot="question-custom-mark"
+                data-shown={store.editing || !!input().trim() || undefined}
+                role={multi() ? "checkbox" : "radio"}
+                aria-checked={customChosen()}
+                aria-label={answerLabel()}
+                disabled={sending() || !input().trim()}
+                // A click leaves focus where it was, so it never pulls it out of the field or the list. Tab reaches it.
+                onPointerDown={(event) => event.preventDefault()}
+                onClick={() => {
+                  if (multi() && customChosen()) return form.deselectCustom()
+                  form.selectCustom()
+                }}
+                onKeyDown={(event) => {
+                  if (event.ctrlKey || event.metaKey || questionEnter(event, submitKey()) !== "submit") return
+                  event.preventDefault()
+
+                  if (!event.repeat) next()
+                }}
+              >
+                <Mark multi={multi()} picked={customChosen()} />
+              </button>
+            </Show>
+            <Show when={props.composer && allowCustom()}>{customField()}</Show>
             <Show when={!props.composer}>
               <Button variant="ghost" size="large" disabled={sending()} onClick={reject} aria-keyshortcuts="Escape">
                 {language.t("ui.common.dismiss")}
@@ -944,7 +1091,9 @@ export const SessionQuestionDockClassic: Component<{
           onPointerMove={(event) => {
             if (!props.composer || (!event.movementX && !event.movementY)) return
 
-            // The highlight follows the pointer, as in the model picker.
+            // The highlight follows the pointer, as in the model picker, but not while the answer field has focus: the
+            // submit key there sends the typed answer, not the answer under the pointer.
+            if (answerFieldFocused()) return
             const row = event.target instanceof Element ? event.target.closest('[data-slot="question-option"]') : null
             const index = row instanceof HTMLDivElement ? optsRef.indexOf(row) : -1
 

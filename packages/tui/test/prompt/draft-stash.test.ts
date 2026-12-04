@@ -1,5 +1,10 @@
 import { describe, expect, test } from "bun:test"
-import { saveDraft, takeDraft } from "../../src/component/prompt/draft-stash"
+import {
+  appendToSessionPrompt,
+  clearRestoredSessionPrompt,
+  saveDraft,
+  takeDraft,
+} from "../../src/component/prompt/draft-stash"
 import { emptyPrompt } from "../../src/prompt/history"
 
 // The Prompt component stashes an unsent draft in onCleanup and takes it back
@@ -38,5 +43,33 @@ describe("prompt draft stash", () => {
     const second = draft("second")
     saveDraft("ses_a", second)
     expect(takeDraft("ses_a")).toBe(second)
+  })
+
+  test("a redo takes back only the prompt an undo stashed", () => {
+    saveDraft("ses_redo", draft("notes"))
+    appendToSessionPrompt("ses_redo", { ...emptyPrompt(), text: "alpha" }, "wcwidth")
+    expect(takeDraft("ses_redo")?.prompt.text).toBe("notes\n\nalpha")
+
+    saveDraft("ses_redo", draft("notes\n\nalphabravo"))
+    clearRestoredSessionPrompt("ses_redo", "wcwidth")
+    expect(takeDraft("ses_redo")?.prompt.text).toBe("notes\n\nbravo")
+  })
+
+  test("a stale redo record leaves later text alone", () => {
+    saveDraft("ses_stale", draft(""))
+    appendToSessionPrompt("ses_stale", { ...emptyPrompt(), text: "fix tests" }, "wcwidth")
+    takeDraft("ses_stale")
+
+    saveDraft("ses_stale", draft("please fix tests again"))
+    appendToSessionPrompt("ses_stale", { ...emptyPrompt(), text: "other" }, "wcwidth")
+    clearRestoredSessionPrompt("ses_stale", "wcwidth")
+    expect(takeDraft("ses_stale")?.prompt.text).toBe("please fix tests again")
+  })
+
+  test("a restore that cannot be redone leaves no record", () => {
+    saveDraft("ses_no_redo", draft(""))
+    appendToSessionPrompt("ses_no_redo", { ...emptyPrompt(), text: "alpha" }, "wcwidth", { redoable: false })
+    clearRestoredSessionPrompt("ses_no_redo", "wcwidth")
+    expect(takeDraft("ses_no_redo")?.prompt.text).toBe("alpha")
   })
 })

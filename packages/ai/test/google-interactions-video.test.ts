@@ -1,14 +1,16 @@
 import { describe, expect } from "bun:test"
 import { Effect, Layer } from "effect"
 import { AI, Media, ai } from "../src/effect.js"
-import { Google } from "../src/providers.js"
+import { Google } from "../src/providers/google.js"
 import { it } from "./lib/effect.js"
 import { dynamicResponse, json, observe, type Call } from "./lib/http.js"
 
 const layer = (handler: Parameters<typeof dynamicResponse>[0]) =>
   AI.layer.pipe(Layer.provideMerge(dynamicResponse(handler)))
 
-const model = Google.configure({ apiKey: "test", baseURL: "https://google.test/v1beta" }).video("gemini-omni-1.2-flash")
+const model = Google.google({ apiKey: "test", baseURL: "https://google.test/v1beta" }).model("gemini-omni-1.2-flash", {
+  api: "google-interactions-video",
+})
 const id = "v1_abc"
 const started = { id: "v1_abc", status: "in_progress", object: "interaction", model: "gemini-omni-1.2-flash" }
 // "AAAAIGZ0eXBpc29t" is the base64 of an MP4 `ftyp` box header.

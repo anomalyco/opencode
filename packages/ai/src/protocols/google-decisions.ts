@@ -1,8 +1,8 @@
 import { Effect, Schema } from "effect"
+import { Api } from "../api.js"
 import { DecisionResponse, DecisionUsage, type DecisionPart, type DecisionRequest } from "../decision.js"
 import type { Media } from "../media.js"
 import { DecisionRoute } from "../route/decision.js"
-import { Endpoint } from "../route/endpoint.js"
 import { MediaProtocol } from "../route/media-protocol.js"
 import {
   AIError,
@@ -169,11 +169,12 @@ export const protocol = DecisionRoute.protocol({
   },
 })
 
-export const route = DecisionRoute.make({
-  id: ID,
-  provider: "google",
+/** The API any host of this format binds with its own base URL and auth. */
+export const api = Api.http({
+  name: "google-decisions",
+  kind: "decision",
   protocol,
-  endpoint: Endpoint.path("/decisions", { baseURL: DEFAULT_BASE_URL }),
+  path: "/decisions",
 })
 
 export * as GoogleDecisions from "./google-decisions.js"

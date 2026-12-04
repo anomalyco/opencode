@@ -1,9 +1,8 @@
 import { Buffer } from "node:buffer"
 import { Effect, Option, Schema, SchemaGetter } from "effect"
 import { Tool } from "@opencode/schema/tool"
-import { Route } from "../route/client.js"
-import { Auth } from "../route/auth.js"
-import { Endpoint } from "../route/endpoint.js"
+import { Api } from "../api.js"
+import type { EndpointInput } from "../route/endpoint.js"
 import { Framing } from "../route/framing.js"
 import { Protocol } from "../route/protocol.js"
 import { Headers } from "effect/http"
@@ -665,7 +664,7 @@ const lowerMedia = Effect.fnUntraced(function* (part: MediaPart, request: LLMReq
     } satisfies AnthropicVideoBlock
   }
   const options = yield* decodeMediaOptions(
-    part.providerMetadata?.[request.model.route.providerMetadataKey ?? request.model.provider] ?? {},
+    part.providerMetadata?.[request.model.api.metadataKey ?? request.model.provider] ?? {},
   )
   const image = (source: AnthropicImageBlock["source"]): AnthropicImageBlock => ({
     type: "image",
@@ -735,7 +734,7 @@ const requireThinkingSignature = (request: LLMRequest) => {
   if (request.model.compatibility?.requireSignature !== undefined) return request.model.compatibility.requireSignature
   const provider = request.model.provider.toLowerCase()
   const model = request.model.id.toLowerCase()
-  const baseURL = (request.model.route.endpoint.baseURL ?? "").toLowerCase()
+  const baseURL = (ProviderShared.baseURL(request.model) ?? "").toLowerCase()
   if (
     provider === "kimi-for-coding" ||
     provider === "moonshotai" ||
@@ -830,7 +829,7 @@ const appendToUserTurn = (messages: AnthropicMessage[], block: AnthropicUserBloc
 
 const lowerMessages = Effect.fnUntraced(function* (request: LLMRequest, breakpoints: Cache.Breakpoints) {
   const messages: AnthropicMessage[] = []
-  const providerMetadataKey = request.model.route.providerMetadataKey ?? request.model.provider
+  const providerMetadataKey = request.model.api.metadataKey ?? request.model.provider
   // Text updates stay where they are unless a user turn follows them; then they move after the latest
   // user turn, the nearest spot where Anthropic accepts a native system message.
   const holdUpdates = supportsNativeSystemUpdates(request)
@@ -1110,7 +1109,7 @@ const mapUsage = (
     inputTokens,
     outputTokens,
     contextTokens:
-      last?.type === "message"
+      last?.type === "message" || last?.type === "fallback_message"
         ? ProviderShared.sumTokens(
             last.input_tokens ?? undefined,
             last.cache_read_input_tokens ?? undefined,
@@ -1489,11 +1488,7 @@ const STREAM_DELTA_TYPES = new Set([
 
 const invalidStreamEvent = (event: AnthropicEvent) =>
   Effect.fail(
-    ProviderShared.eventError(
-      ADAPTER,
-      "Invalid anthropic/anthropic-messages stream event",
-      ProviderShared.encodeJson(event),
-    ),
+    ProviderShared.eventError(ADAPTER, "Invalid anthropic/messages stream event", ProviderShared.encodeJson(event)),
   )
 
 const step = (state: ParserState, event: AnthropicEvent) => {
@@ -1573,7 +1568,7 @@ export const protocol = Protocol.make({
     initial: (request) => ({
       provider: request.model.provider,
       compactions: {},
-      providerMetadataKey: request.model.route.providerMetadataKey ?? request.model.provider,
+      providerMetadataKey: request.model.api.metadataKey ?? request.model.provider,
       tools: ToolStream.empty<number>(),
       reasoningSignatures: {},
       lifecycle: Lifecycle.initial(),
@@ -1642,17 +1637,18 @@ function requiredBetaHeaders(
   return betas
 }
 
-export const route = Route.make({
-  id: ADAPTER,
-  provider: "anthropic",
-  providerMetadataKey: "anthropic",
+const path = (input: EndpointInput<AnthropicMessagesBody>) =>
+  input.request.model.provider === "anthropic" ? `${PATH}?beta=true` : PATH
+
+/** The Anthropic Messages API, which any host binds with its own base URL and auth. */
+export const api = Api.http({
+  name: "messages",
+  kind: "language",
   protocol,
-  endpoint: Endpoint.path((input) => (input.request.model.provider === "anthropic" ? `${PATH}?beta=true` : PATH), {
-    baseURL: DEFAULT_BASE_URL,
-  }),
-  auth: Auth.none,
+  path,
   transport: transport<AnthropicMessagesBody>(),
   headers: () => ({ "anthropic-version": "2023-06-01" }),
+  cachePolicy: "auto",
 })
 
 export * as AnthropicMessages from "./anthropic-messages.js"

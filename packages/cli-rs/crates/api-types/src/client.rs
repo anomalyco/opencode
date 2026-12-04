@@ -320,7 +320,7 @@ pub fn session_synthetic(input: &SessionSyntheticInput) -> Call<SessionSynthetic
 
 /// `POST /api/session/:sessionID/shell` (`shell`)
 pub fn session_shell(input: &SessionShellInput) -> Call<()> {
-    let mut call = Call::new("POST", String::new(), Reply::Empty, 204, &[400, 401, 404, 503]);
+    let mut call = Call::new("POST", String::new(), Reply::Empty, 204, &[400, 401, 404, 409, 503]);
     call.path = format!("/api/session/{}/shell", call.param(&input.session_id));
     call.object();
     if let Some(value) = &input.id {
@@ -562,7 +562,7 @@ pub fn experimental_session_export(input: &ExperimentalSessionExportInput) -> Ca
 
 /// `POST /api/experimental/session/:sessionID/skill` (`skill`)
 pub fn experimental_session_skill(input: &ExperimentalSessionSkillInput) -> Call<()> {
-    let mut call = Call::new("POST", String::new(), Reply::Empty, 204, &[400, 401, 404, 502]);
+    let mut call = Call::new("POST", String::new(), Reply::Empty, 204, &[400, 401, 404, 409, 502]);
     call.path = format!("/api/experimental/session/{}/skill", call.param(&input.session_id));
     call.object();
     call.field("id", &input.id);
@@ -1188,7 +1188,7 @@ pub fn permission_saved_remove(input: &PermissionSavedRemoveInput) -> Call<()> {
 
 /// `POST /api/session/:sessionID/permission` (`create`)
 pub fn permission_create(input: &PermissionCreateInput) -> Call<PermissionCreateOutput> {
-    let mut call = Call::new("POST", String::new(), Reply::Data, 200, &[400, 401, 404]);
+    let mut call = Call::new("POST", String::new(), Reply::Data, 200, &[400, 401, 404, 409]);
     call.path = format!("/api/session/{}/permission", call.param(&input.session_id));
     call.object();
     if let Some(value) = &input.id {
@@ -1687,6 +1687,13 @@ pub fn experimental_automation_resume(
     call
 }
 
+/// `POST /api/experimental/automation/:automationID/run` (`automation.run`)
+pub fn experimental_automation_run(input: &ExperimentalAutomationRunInput) -> Call<ExperimentalAutomationRunOutput> {
+    let mut call = Call::new("POST", String::new(), Reply::Data, 200, &[400, 401, 403, 404]);
+    call.path = format!("/api/experimental/automation/{}/run", call.param(&input.automation_id));
+    call
+}
+
 /// `DELETE /api/experimental/automation/:automationID` (`automation.delete`)
 pub fn experimental_automation_delete(input: &ExperimentalAutomationDeleteInput) -> Call<()> {
     let mut call = Call::new("DELETE", String::new(), Reply::Empty, 204, &[400, 401, 403, 404]);
@@ -1852,6 +1859,20 @@ pub fn experimental_machine_add(input: &ExperimentalMachineAddInput) -> Call<Exp
 pub fn experimental_machine_remove(input: &ExperimentalMachineRemoveInput) -> Call<()> {
     let mut call = Call::new("DELETE", String::new(), Reply::Empty, 204, &[400, 401, 403, 404]);
     call.path = format!("/api/experimental/machine/{}", call.param(&input.name));
+    call
+}
+
+/// `POST /api/experimental/machine/:name/update` (`machine.update`)
+pub fn experimental_machine_update(input: &ExperimentalMachineUpdateInput) -> Call<ExperimentalMachineUpdateOutput> {
+    let mut call = Call::new("POST", String::new(), Reply::Data, 200, &[400, 401, 403, 404, 409, 503]);
+    call.path = format!("/api/experimental/machine/{}/update", call.param(&input.name));
+    call.object();
+    if let Some(value) = &input.version {
+        call.field("version", value);
+    }
+    if let Some(value) = &input.mode {
+        call.field("mode", value);
+    }
     call
 }
 
@@ -2283,7 +2304,12 @@ pub fn config_shells() -> Call<ConfigShellsOutput> {
 pub fn experimental_config_update(input: &ExperimentalConfigUpdateInput) -> Call<()> {
     let mut call = Call::new("PATCH", "/api/experimental/config".to_owned(), Reply::Empty, 204, &[400, 401, 404]);
     call.object();
-    call.field("shell", &input.shell);
+    if let Some(value) = &input.shell {
+        call.field("shell", value);
+    }
+    if let Some(value) = &input.agents {
+        call.field("agents", value);
+    }
     call
 }
 
@@ -3154,6 +3180,12 @@ pub fn probe(name: &str, input: &serde_json::Value) -> Option<Result<Call<serde_
             })
             .cast())
         })()),
+        "experimental.automation.run" => Some((|| {
+            Ok(experimental_automation_run(&ExperimentalAutomationRunInput {
+                automation_id: field(input, "automationID")?,
+            })
+            .cast())
+        })()),
         "experimental.automation.delete" => Some((|| {
             Ok(experimental_automation_delete(&ExperimentalAutomationDeleteInput {
                 automation_id: field(input, "automationID")?,
@@ -3241,6 +3273,14 @@ pub fn probe(name: &str, input: &serde_json::Value) -> Option<Result<Call<serde_
         })()),
         "experimental.machine.remove" => Some((|| {
             Ok(experimental_machine_remove(&ExperimentalMachineRemoveInput { name: field(input, "name")? }).cast())
+        })()),
+        "experimental.machine.update" => Some((|| {
+            Ok(experimental_machine_update(&ExperimentalMachineUpdateInput {
+                name: field(input, "name")?,
+                version: field(input, "version")?,
+                mode: field(input, "mode")?,
+            })
+            .cast())
         })()),
         "experimental.push.get" => Some((|| Ok(experimental_push_get().cast()))()),
         "experimental.push.device.register" => Some((|| {
@@ -3436,7 +3476,11 @@ pub fn probe(name: &str, input: &serde_json::Value) -> Option<Result<Call<serde_
         "config.get" => Some((|| Ok(config_get(&ConfigGetInput { location: field(input, "location")? }).cast()))()),
         "config.shells" => Some((|| Ok(config_shells().cast()))()),
         "experimental.config.update" => Some((|| {
-            Ok(experimental_config_update(&ExperimentalConfigUpdateInput { shell: field(input, "shell")? }).cast())
+            Ok(experimental_config_update(&ExperimentalConfigUpdateInput {
+                shell: field(input, "shell")?,
+                agents: field(input, "agents")?,
+            })
+            .cast())
         })()),
         _ => None,
     }

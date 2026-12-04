@@ -1,8 +1,14 @@
 import { describe, expect } from "bun:test"
+import { model } from "../src/providers/openai-compatible/images.js"
 import { Effect, Layer, Stream } from "effect"
 import { HttpClientRequest } from "effect/http"
 import { AI, ai, Media } from "../src/effect.js"
-import { Google, OpenAI, OpenAICompatible, OpenRouter, VercelAIGateway, XAI, ZAI } from "../src/providers.js"
+import { Google } from "../src/providers/google.js"
+import { OpenAI } from "../src/providers/openai.js"
+import { OpenRouter } from "../src/providers/openrouter.js"
+import { VercelAIGateway } from "../src/providers/vercel-ai-gateway.js"
+import { XAI } from "../src/providers/xai.js"
+import { ZAI } from "../src/providers/zai.js"
 import { it } from "./lib/effect.js"
 import { dynamicResponse, json } from "./lib/http.js"
 
@@ -10,8 +16,13 @@ const layer = (handler: Parameters<typeof dynamicResponse>[0]) =>
   AI.layer.pipe(Layer.provideMerge(dynamicResponse(handler)))
 
 describe("Image", () => {
-  for (const provider of [OpenAI, Google, XAI, ZAI]) {
-    const model = provider.configure({ apiKey: "test", baseURL: "https://image.test" }).image("image-model")
+  const imageSettings = { apiKey: "test", baseURL: "https://image.test" }
+  for (const model of [
+    OpenAI.openai(imageSettings).model("image-model", { api: "openai-images" }),
+    Google.google(imageSettings).model("image-model", { api: "google-images" }),
+    XAI.xai(imageSettings).model("image-model", { api: "xai-images" }),
+    ZAI.zai(imageSettings).model("image-model", { api: "zai-images" }),
+  ]) {
     for (const body of ['{"data":42,"candidates":42,"opaque":{"nested":[1,2]},"trace":"outer"}', '{"invalid":']) {
       it.effect(`retains ${model.provider} image response body and decode cause: ${body}`, () =>
         Effect.gen(function* () {
@@ -44,12 +55,13 @@ describe("Image", () => {
   it.effect("generates images through the OpenAI Images API", () =>
     Effect.gen(function* () {
       const response = yield* ai.image.generate({
-        model: OpenAI.configure({
+        model: OpenAI.openai({
           apiKey: "test",
           baseURL: "https://api.openai.test/v1",
           queryParams: { "api-version": "v1" },
-          http: { headers: { "x-default": "yes" }, body: { deployment: "test" } },
-        }).image("gpt-image-2"),
+          headers: { "x-default": "yes" },
+          body: { deployment: "test" },
+        }).model("gpt-image-2", { api: "openai-images" }),
         prompt: "A robot tending a rooftop garden",
         n: 2,
         aspect: "1:1",
@@ -130,9 +142,10 @@ describe("Image", () => {
 
   it.effect("sends only model and prompt by default and sniffs bytes when output_format is missing", () =>
     Effect.gen(function* () {
-      const openai = OpenAI.configure({ apiKey: "test", baseURL: "https://openai.test/v1" })
-      expect(openai.image("gpt-image-2").route.id).toBe("openai-images")
-      const response = yield* ai.image.generate({ model: openai.image("gpt-image-2"), prompt: "A lighthouse" }).pipe(
+      const openai = OpenAI.openai({ apiKey: "test", baseURL: "https://openai.test/v1" })
+      const image = openai.model("gpt-image-2", { api: "openai-images" })
+      expect(image.route.id).toBe("openai-images")
+      const response = yield* ai.image.generate({ model: image, prompt: "A lighthouse" }).pipe(
         Effect.provide(
           AI.layer.pipe(
             Layer.provide(
@@ -162,8 +175,9 @@ describe("Image", () => {
   it.effect("requests inline bytes by default where hosts would return URLs", () =>
     Effect.gen(function* () {
       const bodies: Array<unknown> = []
-      const compatible = OpenAICompatible.configure({ apiKey: "test", baseURL: "https://compatible.test/v1" })
-      const xai = XAI.configure({ apiKey: "test", baseURL: "https://api.xai.test/v1" })
+      const xai = XAI.xai({ apiKey: "test", baseURL: "https://api.xai.test/v1" })
+      const compatibleImage = (id: string) => model(id, { apiKey: "test", baseURL: "https://compatible.test/v1" })
+      const xaiImage = (id: string) => xai.model(id, { api: "xai-images" })
       const generate = (
         model: Parameters<typeof ai.image.generate>[0]["model"],
         providerOptions?: Record<string, unknown>,
@@ -177,12 +191,12 @@ describe("Image", () => {
           ),
         )
 
-      yield* generate(compatible.image("flux-schnell"))
-      yield* generate(compatible.image("flux-schnell"), { response_format: "url" })
-      yield* generate(compatible.image("openai/gpt-image-2"))
-      yield* generate(compatible.image("image-alias"), { response_format: null })
-      yield* generate(xai.image("grok-imagine-image"))
-      yield* generate(xai.image("grok-imagine-image"), { responseFormat: "url" })
+      yield* generate(compatibleImage("flux-schnell"))
+      yield* generate(compatibleImage("flux-schnell"), { response_format: "url" })
+      yield* generate(compatibleImage("openai/gpt-image-2"))
+      yield* generate(compatibleImage("image-alias"), { response_format: null })
+      yield* generate(xaiImage("grok-imagine-image"))
+      yield* generate(xaiImage("grok-imagine-image"), { responseFormat: "url" })
 
       expect(bodies).toEqual([
         { model: "flux-schnell", prompt: "A lighthouse", response_format: "b64_json" },
@@ -199,7 +213,9 @@ describe("Image", () => {
     const generate = (data: unknown) =>
       ai.image
         .generate({
-          model: OpenAI.configure({ apiKey: "test", baseURL: "https://openai.test/v1" }).image("dall-e-3"),
+          model: OpenAI.openai({ apiKey: "test", baseURL: "https://openai.test/v1" }).model("dall-e-3", {
+            api: "openai-images",
+          }),
           prompt: "A lighthouse",
         })
         .pipe(Effect.provide(layer((input) => Effect.succeed(json(input, { data })))))
@@ -243,7 +259,9 @@ describe("Image", () => {
     Effect.gen(function* () {
       const error = yield* ai.image
         .stream({
-          model: OpenAI.configure({ apiKey: "test", baseURL: "https://openai.test/v1" }).image("gpt-image-1-mini"),
+          model: OpenAI.openai({ apiKey: "test", baseURL: "https://openai.test/v1" }).model("gpt-image-1-mini", {
+            api: "openai-images",
+          }),
           prompt: "A lighthouse",
         })
         .pipe(Stream.runDrain, Effect.flip)
@@ -277,7 +295,9 @@ describe("Image", () => {
     Effect.gen(function* () {
       const events = yield* ai.image
         .stream({
-          model: OpenAI.configure({ apiKey: "test", baseURL: "https://openai.test/v1" }).image("gpt-image-1-mini"),
+          model: OpenAI.openai({ apiKey: "test", baseURL: "https://openai.test/v1" }).model("gpt-image-1-mini", {
+            api: "openai-images",
+          }),
           prompt: "A lighthouse",
         })
         .pipe(Stream.runCollect)
@@ -307,15 +327,15 @@ describe("Image", () => {
 
   it.effect("lowers aspect to the nearest OpenAI size", () =>
     Effect.gen(function* () {
-      const openai = OpenAI.configure({ apiKey: "test", baseURL: "https://openai.test/v1" })
+      const openai = OpenAI.openai({ apiKey: "test", baseURL: "https://openai.test/v1" })
       const response = yield* ai.image.generate({
-        model: openai.image("gpt-image-1.5"),
+        model: openai.model("gpt-image-1.5", { api: "openai-images" }),
         prompt: "A lighthouse",
         aspect: "16:9",
       })
       const conflict = yield* ai.image
         .generate({
-          model: openai.image("gpt-image-2"),
+          model: openai.model("gpt-image-2", { api: "openai-images" }),
           prompt: "A lighthouse",
           aspect: "16:9",
           providerOptions: { size: "1024x1024" },
@@ -335,8 +355,9 @@ describe("Image", () => {
   it.effect("computes a free size for gateway-hosted models", () =>
     Effect.gen(function* () {
       const response = yield* ai.image.generate({
-        model: VercelAIGateway.configure({ apiKey: "test", baseURL: "https://gateway.test/v1" }).image(
+        model: VercelAIGateway.vercelAIGateway({ apiKey: "test", baseURL: "https://gateway.test/v1" }).model(
           "bfl/flux-2-klein-4b",
+          { api: "openai-images" },
         ),
         prompt: "A lighthouse",
         aspect: "16:9",
@@ -362,12 +383,12 @@ describe("Image", () => {
         return Effect.succeed(json(input, response))
       })
     const prompt = "A lighthouse"
-    const openrouter = OpenRouter.configure({ apiKey: "test", baseURL: "https://openrouter.test/v1" })
+    const openrouter = OpenRouter.openrouter({ apiKey: "test", baseURL: "https://openrouter.test/v1" })
 
     it.effect("sends OpenRouter an aspect ratio and resolution tier instead of pixels", () =>
       ai.image
         .generate({
-          model: openrouter.image("google/gemini-3.1-flash-image"),
+          model: openrouter.model("google/gemini-3.1-flash-image", { api: "openai-images" }),
           prompt,
           aspect: "16:9",
           resolution: "0.5K",
@@ -381,7 +402,7 @@ describe("Image", () => {
 
     it.effect("leaves out a resolution OpenRouter doesn't list", () =>
       ai.image
-        .generate({ model: openrouter.image("x/y"), prompt, aspect: "1:1", resolution: "8K" })
+        .generate({ model: openrouter.model("x/y", { api: "openai-images" }), prompt, aspect: "1:1", resolution: "8K" })
         .pipe(Effect.provide(sent({ model: "x/y", prompt, aspect_ratio: "1:1" }))),
     )
 
@@ -389,7 +410,12 @@ describe("Image", () => {
       it.effect(`sizes Vercel AI Gateway ${modelID} through xAI provider options`, () =>
         ai.image
           .generate({
-            model: VercelAIGateway.configure({ apiKey: "test", baseURL: "https://gateway.test/v1" }).image(modelID),
+            model: VercelAIGateway.vercelAIGateway({ apiKey: "test", baseURL: "https://gateway.test/v1" }).model(
+              modelID,
+              {
+                api: "openai-images",
+              },
+            ),
             prompt,
             aspect: "16:9",
             resolution: "2K",
@@ -404,8 +430,9 @@ describe("Image", () => {
     it.effect("names Google's half tier 512", () =>
       ai.image
         .generate({
-          model: Google.configure({ apiKey: "test", baseURL: "https://google.test/v1beta" }).image(
+          model: Google.google({ apiKey: "test", baseURL: "https://google.test/v1beta" }).model(
             "gemini-3.1-flash-image",
+            { api: "google-images" },
           ),
           prompt,
           aspect: "1:1",
@@ -432,10 +459,10 @@ describe("Image", () => {
   it.effect("preserves native snake_case and unknown request options", () =>
     ai.image
       .generate({
-        model: OpenAI.configure({
+        model: OpenAI.openai({
           apiKey: "test",
           baseURL: "https://api.openai.test/v1",
-        }).image("future-image-model"),
+        }).model("future-image-model", { api: "openai-images" }),
         prompt: "A lighthouse in fog",
         providerOptions: {
           outputFormat: "jpeg",
@@ -477,7 +504,9 @@ describe("Image", () => {
   it.effect("routes OpenAI byte inputs and masks through multipart edits", () =>
     ai.image
       .generate({
-        model: OpenAI.configure({ apiKey: "test", baseURL: "https://api.openai.test/v1" }).image("future-model"),
+        model: OpenAI.openai({ apiKey: "test", baseURL: "https://api.openai.test/v1" }).model("future-model", {
+          api: "openai-images",
+        }),
         prompt: "Combine these images",
         images: [
           Media.bytes(Uint8Array.from([1, 2, 3]), "image/png"),
@@ -520,7 +549,9 @@ describe("Image", () => {
   it.effect("routes OpenAI URL and file inputs through JSON edits", () =>
     ai.image
       .generate({
-        model: OpenAI.configure({ apiKey: "test", baseURL: "https://api.openai.test/v1" }).image("future-model"),
+        model: OpenAI.openai({ apiKey: "test", baseURL: "https://api.openai.test/v1" }).model("future-model", {
+          api: "openai-images",
+        }),
         prompt: "Combine these images",
         images: [Media.url("https://example.test/source.png"), Media.ref("openai", "file_123")],
         providerOptions: { mask: Media.ref("openai", "file_mask") },
@@ -551,7 +582,7 @@ describe("Image", () => {
   )
 
   describe("OpenRouter image inputs", () => {
-    const openrouter = OpenRouter.configure({ apiKey: "test", baseURL: "https://openrouter.test/v1" })
+    const openrouter = OpenRouter.openrouter({ apiKey: "test", baseURL: "https://openrouter.test/v1" })
     const sent = (expected: Record<string, unknown>) =>
       layer((input) =>
         Effect.gen(function* () {
@@ -565,14 +596,17 @@ describe("Image", () => {
 
     it.effect("sends a plain generation unchanged", () =>
       ai.image
-        .generate({ model: openrouter.image("openai/gpt-image-1-mini"), prompt: "A lighthouse" })
+        .generate({
+          model: openrouter.model("openai/gpt-image-1-mini", { api: "openai-images" }),
+          prompt: "A lighthouse",
+        })
         .pipe(Effect.provide(sent({ model: "openai/gpt-image-1-mini", prompt: "A lighthouse" }))),
     )
 
     it.effect("sends input images as input references on the generations endpoint", () =>
       ai.image
         .generate({
-          model: openrouter.image("openai/gpt-image-1-mini"),
+          model: openrouter.model("openai/gpt-image-1-mini", { api: "openai-images" }),
           prompt: "Combine these images",
           images: [Media.bytes(Uint8Array.from([1, 2, 3]), "image/png"), Media.url("https://example.test/source.png")],
           providerOptions: { quality: "low" },
@@ -596,7 +630,7 @@ describe("Image", () => {
       Effect.gen(function* () {
         const error = yield* ai.image
           .generate({
-            model: openrouter.image("openai/gpt-image-1-mini"),
+            model: openrouter.model("openai/gpt-image-1-mini", { api: "openai-images" }),
             prompt: "Paint the masked area",
             images: [Media.bytes(Uint8Array.from([1, 2, 3]), "image/png")],
             providerOptions: { mask: Media.bytes(Uint8Array.from([7, 8, 9]), "image/png") },
@@ -611,8 +645,9 @@ describe("Image", () => {
   it.effect("sends OpenAI edits as JSON to the ChatGPT backend, which rejects multipart", () =>
     ai.image
       .generate({
-        model: OpenAI.configure({ apiKey: "test", baseURL: "https://chatgpt.com/backend-api/codex" }).image(
+        model: OpenAI.openai({ apiKey: "test", baseURL: "https://chatgpt.com/backend-api/codex" }).model(
           "gpt-image-2",
+          { api: "openai-images" },
         ),
         prompt: "Add a red cap",
         images: [Media.bytes(Uint8Array.from([1, 2, 3]), "image/png")],
@@ -639,7 +674,9 @@ describe("Image", () => {
   it.effect("routes ordered xAI image inputs through JSON edits", () =>
     ai.image
       .generate({
-        model: XAI.configure({ apiKey: "test", baseURL: "https://api.xai.test/v1" }).image("future-model"),
+        model: XAI.xai({ apiKey: "test", baseURL: "https://api.xai.test/v1" }).model("future-model", {
+          api: "xai-images",
+        }),
         prompt: "Combine these images",
         images: [
           Media.bytes(Uint8Array.from([1, 2, 3]), "image/png"),
@@ -677,7 +714,9 @@ describe("Image", () => {
   it.effect("uses xAI's singular image field for one input", () =>
     ai.image
       .generate({
-        model: XAI.configure({ apiKey: "test", baseURL: "https://api.xai.test/v1" }).image("future-model"),
+        model: XAI.xai({ apiKey: "test", baseURL: "https://api.xai.test/v1" }).model("future-model", {
+          api: "xai-images",
+        }),
         prompt: "Edit this image",
         images: [Media.ref("xai", "file_123")],
       })
@@ -706,7 +745,9 @@ describe("Image", () => {
 
   it.effect("decodes URL images and rejects items with neither data nor a URL", () =>
     Effect.gen(function* () {
-      const model = XAI.configure({ apiKey: "test", baseURL: "https://api.xai.test/v1" }).image("future-model")
+      const model = XAI.xai({ apiKey: "test", baseURL: "https://api.xai.test/v1" }).model("future-model", {
+        api: "xai-images",
+      })
       const respond = (data: ReadonlyArray<object>) =>
         layer((input) =>
           Effect.succeed(input.respond(JSON.stringify({ data }), { headers: { "content-type": "application/json" } })),
@@ -726,7 +767,9 @@ describe("Image", () => {
   it.effect("lowers ordered Google image inputs into generateContent parts", () =>
     ai.image
       .generate({
-        model: Google.configure({ apiKey: "test", baseURL: "https://google.test/v1beta" }).image("future-model"),
+        model: Google.google({ apiKey: "test", baseURL: "https://google.test/v1beta" }).model("future-model", {
+          api: "google-images",
+        }),
         prompt: "Combine these images",
         images: [
           Media.bytes(Uint8Array.from([1, 2, 3]), "image/png"),
@@ -769,12 +812,12 @@ describe("Image", () => {
     Effect.gen(function* () {
       const cases = [
         ai.image.generate({
-          model: Google.configure({ apiKey: "test" }).image("model"),
+          model: Google.google({ apiKey: "test" }).model("model", { api: "google-images" }),
           prompt: "edit",
           images: [Media.url("https://example.test/image.png")],
         }),
         ai.image.generate({
-          model: ZAI.configure({ apiKey: "test" }).image("model"),
+          model: ZAI.zai({ apiKey: "test" }).model("model", { api: "zai-images" }),
           prompt: "edit",
           images: [Media.bytes(Uint8Array.from([1]), "image/png")],
         }),
@@ -797,11 +840,12 @@ describe("Image", () => {
   it.effect("generates images through the Google generateContent API", () =>
     Effect.gen(function* () {
       const response = yield* ai.image.generate({
-        model: Google.configure({
+        model: Google.google({
           apiKey: "test",
           baseURL: "https://generativelanguage.test/v1beta/",
-          http: { headers: { "x-default": "yes" }, body: { labels: { deployment: "test" } }, query: { api: "v1" } },
-        }).image("any-model-id"),
+          headers: { "x-default": "yes" },
+          body: { labels: { deployment: "test" } },
+        }).model("any-model-id", { api: "google-images" }),
         prompt: "A robot tending a rooftop garden",
         aspect: "16:9",
         resolution: "2K",
@@ -908,7 +952,7 @@ describe("Image", () => {
               Effect.gen(function* () {
                 const request = yield* HttpClientRequest.toWeb(input.request).pipe(Effect.orDie)
                 expect(request.url).toBe(
-                  "https://generativelanguage.test/v1beta/models/any-model-id:generateContent?api=v1&trace=1",
+                  "https://generativelanguage.test/v1beta/models/any-model-id:generateContent?trace=1",
                 )
                 expect(request.headers.get("x-goog-api-key")).toBe("test")
                 expect(request.headers.get("x-default")).toBe("yes")
@@ -986,8 +1030,9 @@ describe("Image", () => {
   it.effect("returns the image next to filtered Google candidates", () =>
     ai.image
       .generate({
-        model: Google.configure({ apiKey: "test", baseURL: "https://generativelanguage.test/v1beta" }).image(
+        model: Google.google({ apiKey: "test", baseURL: "https://generativelanguage.test/v1beta" }).model(
           "gemini-3.1-flash-image",
+          { api: "google-images" },
         ),
         prompt: "A robot tending a rooftop garden",
       })
@@ -1033,8 +1078,9 @@ describe("Image", () => {
   it.effect("reports a Google safety stop as a content policy refusal, with its diagnostics", () =>
     ai.image
       .generate({
-        model: Google.configure({ apiKey: "test", baseURL: "https://generativelanguage.test/v1beta" }).image(
+        model: Google.google({ apiKey: "test", baseURL: "https://generativelanguage.test/v1beta" }).model(
           "gemini-3.1-flash-image",
+          { api: "google-images" },
         ),
         prompt: "A robot tending a rooftop garden",
       })
@@ -1087,16 +1133,18 @@ describe("Image", () => {
 
   it.effect("rejects what a route cannot honor before sending anything", () =>
     Effect.gen(function* () {
-      const openai = OpenAI.configure({ apiKey: "test" })
+      const openai = OpenAI.openai({ apiKey: "test" })
       const prompt = "A lighthouse"
       const errors = yield* Effect.all(
         [
           ai.image.generate({
-            model: Google.configure({ apiKey: "test" }).image("gemini-3.1-flash-image"),
+            model: Google.google({ apiKey: "test" }).model("gemini-3.1-flash-image", { api: "google-images" }),
             prompt,
             n: 2,
           }),
-          Stream.runCollect(ai.image.stream({ model: openai.image("gpt-image-2"), prompt, n: 2 })),
+          Stream.runCollect(
+            ai.image.stream({ model: openai.model("gpt-image-2", { api: "openai-images" }), prompt, n: 2 }),
+          ),
         ].map((effect) => Effect.flip(effect)),
       )
       expect(errors.map((error) => [error.reason._tag, "operation" in error.reason && error.reason.operation])).toEqual(

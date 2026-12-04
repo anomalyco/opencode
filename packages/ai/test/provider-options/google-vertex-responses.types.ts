@@ -1,7 +1,9 @@
 import { ai } from "../../src/effect.js"
-import { GoogleVertexResponses } from "../../src/providers.js"
+import { GoogleVertex } from "../../src/providers/google-vertex.js"
 
-const model = GoogleVertexResponses.configure({ accessToken: "test", project: "project" }).model("gemini")
+const model = GoogleVertex.googleVertex({ accessToken: "test", project: "project" }).model("gemini", {
+  api: "responses",
+})
 
 ai.request({ model, prompt: "Hello", providerOptions: { textVerbosity: "high" } })
 ai.request({ model, prompt: "Hello", providerOptions: { textVerbosity: "verbose" } })

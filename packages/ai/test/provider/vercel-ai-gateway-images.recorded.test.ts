@@ -1,13 +1,13 @@
 import { describe, expect } from "bun:test"
 import { Effect } from "effect"
 import { ai } from "../../src/effect.js"
-import { VercelAIGateway } from "../../src/providers.js"
+import { VercelAIGateway } from "../../src/providers/vercel-ai-gateway.js"
 import { dimensions } from "../lib/image.js"
 import { recordedTests } from "../recorded-test.js"
 
-const model = VercelAIGateway.configure({
+const model = VercelAIGateway.vercelAIGateway({
   apiKey: process.env.AI_GATEWAY_API_KEY ?? "fixture",
-}).image("meta/muse-image-1.0")
+}).model("meta/muse-image-1.0", { api: "openai-images" })
 
 const recorded = recordedTests({
   prefix: "vercel-ai-gateway-images",
@@ -40,8 +40,9 @@ describe("Vercel AI Gateway Images recorded", () => {
     () =>
       Effect.gen(function* () {
         const response = yield* ai.image.generate({
-          model: VercelAIGateway.configure({ apiKey: process.env.AI_GATEWAY_API_KEY ?? "fixture" }).image(
+          model: VercelAIGateway.vercelAIGateway({ apiKey: process.env.AI_GATEWAY_API_KEY ?? "fixture" }).model(
             "spacexai/grok-imagine-image",
+            { api: "openai-images" },
           ),
           prompt: "A simple flat black circle centered on a plain white background.",
           aspect: "16:9",

@@ -2,6 +2,7 @@ import { describe, expect } from "bun:test"
 import fs from "fs/promises"
 import path from "path"
 import { Bus } from "@opencode/core/bus"
+import { Environment } from "@opencode/core/environment/index"
 import { Generate } from "@opencode/core/generate"
 import { Location } from "@opencode/core/location"
 import { Model } from "@opencode/core/model"
@@ -16,7 +17,7 @@ import { VideoGenerateTool } from "@opencode/core/tool/plugin/video-generate"
 import { type ImageRequest, type ImageResult } from "@opencode/schema/generate"
 import { Effect, Layer, Schedule, Stream } from "effect"
 import { advance } from "./lib/clock"
-import { elsewhere } from "./fixture/target-environment"
+import { elsewhere, machineOptions } from "./fixture/target-environment"
 import { withTempDir } from "./fixture/tmpdir"
 import { it } from "./lib/effect"
 import { executeTool, toolIdentity } from "./lib/tool"
@@ -124,10 +125,15 @@ const setup = () =>
     return { run, notice, notices, session }
   })
 
+// The other environment holds the session's host paths, so it parses them as the host does: generate_image names an
+// input by its environment's basename, which a POSIX parser gets wrong for a Windows path.
+const hostPaths = () =>
+  Environment.make(Environment.ID.make("elsewhere"), Environment.makeMemoryDriver(), { ...machineOptions, path })
+
 describe("generate_image", () => {
   it.live("reads its input and saves its output in the resolved target's environment, not the session's", () =>
     withTempDir((tmp) => {
-      const other = elsewhere(tmp.path)
+      const other = elsewhere(tmp.path, hostPaths())
       const input = path.join(tmp.path, "in.png")
       const output = path.join(tmp.path, "out.png")
       const requests: ImageRequest[] = []
@@ -158,7 +164,7 @@ describe("generate_image", () => {
 
   it.live("asks only the deny rules before replacing the file its real extension renames", () =>
     withTempDir((tmp) => {
-      const other = elsewhere(tmp.path)
+      const other = elsewhere(tmp.path, hostPaths())
       const input = path.join(tmp.path, "in.png")
       const output = path.join(tmp.path, "out.png")
       const requests: ImageRequest[] = []

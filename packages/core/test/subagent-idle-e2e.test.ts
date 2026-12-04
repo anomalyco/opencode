@@ -2,7 +2,7 @@ import { describe, expect } from "bun:test"
 import path from "path"
 import { sql } from "drizzle-orm"
 import { AI, LanguageModel } from "@opencode/ai/effect"
-import { OpenAIChat } from "@opencode/ai/protocols"
+import { OpenAIChat } from "@opencode/ai/internal/protocols"
 import { TestLLM } from "@opencode/ai/testing"
 import { Agent } from "@opencode/core/agent"
 import { Bus } from "@opencode/core/bus"
@@ -28,6 +28,7 @@ import { SessionRunnerModel } from "@opencode/core/session/runner/model"
 import { SessionTable } from "@opencode/core/session/sql"
 import { SessionStore } from "@opencode/core/session/store"
 import { SubagentJob } from "@opencode/core/session/subagent-job"
+import { RipgrepBinary } from "@opencode/core/ripgrep/binary"
 import { Shell } from "@opencode/core/shell"
 import { ShellTool } from "@opencode/core/tool/plugin/shell"
 import { SubagentTool } from "@opencode/core/tool/plugin/subagent"
@@ -75,6 +76,7 @@ const pluginSupervisor = makeLocationNode({
     PluginHooks.node,
     Session.node,
     Shell.node,
+    RipgrepBinary.node,
     ShellSelect.node,
     Bus.node,
     SubagentJob.node,
@@ -101,7 +103,11 @@ const modelLayer = Layer.succeed(
     resolve: (_session, _available, request) =>
       Effect.succeed(
         SessionRunnerModel.resolved(
-          LanguageModel.make({ id: request.agent, provider: "test", route: OpenAIChat.route }),
+          LanguageModel.make({
+            id: request.agent,
+            provider: "test",
+            api: OpenAIChat.api.with({ baseURL: "https://api.openai.com/v1", metadataKey: "openai" }),
+          }),
           {
             capabilities: { tools: true, input: ["text"], output: ["text"] },
             cost: [],

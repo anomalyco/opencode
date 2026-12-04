@@ -3,7 +3,7 @@ import { StreamEvent, Message } from "../src/effect.js"
 import { ResponseFold, LLMResponse } from "../src/schema/index.js"
 
 const reduce = (events: ReadonlyArray<StreamEvent>) => events.reduce(ResponseFold.reduce, ResponseFold.empty())
-const finishEvents = (events: ReadonlyArray<StreamEvent>) => events.filter(StreamEvent.is.finish)
+const finishEvents = (events: ReadonlyArray<StreamEvent>) => events.filter((event) => event.type === "finish")
 
 describe("LLMResponse reducer", () => {
   test("assembles interleaved reasoning and text with end metadata", () => {

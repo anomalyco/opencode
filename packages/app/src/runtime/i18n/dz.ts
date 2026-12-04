@@ -978,8 +978,6 @@ export const dict = {
   "provider.connect.console.connected": "OpenCode མཐུད་ཡོདཔ།",
   "provider.connect.console.noModels":
     "ཁྱོད་ཀྱི་རྩིས་ཐོ་མཐུད་ཡོདཔ་ཨིན་རུང་ Console ལཱ་གི་ས་སྒོ་འདི་ནང་ འཐོབ་ཚུགས་པའི་དཔེ་ཚད་མེད། Console ནང་ དེ་གི་སྒྲིག་བཀོད་ཞིབ་དཔྱད་འབད་ཞིནམ་ལས་ ཡང་སེལ་འབད།",
-  "provider.connect.console.modelsLoading":
-    "ཁྱོད་ཀྱི་དཔེ་ཚད་ཚུ་ ད་ལྟོ་ཡང་མངོན་གསལ་འབད་དོ། ལོག་ཞིབ་དཔྱད་འབད་ནིའི་དོན་ལུ་ ཡང་སེལ་འབད།",
   "provider.connect.console.refresh": "དཔེ་ཚད་ཚུ་ཡང་སེལ།",
   "provider.connect.console.openingBrowser": "བརའུ་ཟར་ཁ་ཕྱེ་དོ།",
   "provider.connect.remote.label": "{{server}} གུ།",
@@ -1404,8 +1402,6 @@ export const dict = {
   "settings.providers.account.switched.description": "ད་ {{account}} ལག་ལེན་འཐབ་དོ།",
   "settings.providers.account.removed.title": "{{account}} བཏོན་གཏང་ཡོདཔ།",
   "settings.providers.account.removed.description": "{{provider}} གིས་ རྩིས་ཐོ་འདི་ ད་ལས་ཕར་ལག་ལེན་མི་འཐབ།",
-  "settings.providers.console.available.one": "བྱིན་མི་ {{count}} འཐོབ་ཚུགས།",
-  "settings.providers.console.available.other": "བྱིན་མི་ {{count}} འཐོབ་ཚུགས།",
   "settings.providers.tag.account": "རྩིས་ཐོ།",
   "settings.models.enableAll": "དཔེ་ཚད་ཆ་མཉམ་ལྕོགས་ཅན་བཟོ།",
   "settings.models.disableAll": "དཔེ་ཚད་ཆ་མཉམ་ལྕོགས་མིན་བཟོ།",

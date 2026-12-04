@@ -1,15 +1,17 @@
 import { describe, expect } from "bun:test"
 import { Effect, Layer } from "effect"
 import { AI, Media, ai } from "../src/effect.js"
-import { BytePlus, Volcengine } from "../src/providers.js"
+import { BytePlus } from "../src/providers/byteplus.js"
+import { Volcengine } from "../src/providers/volcengine.js"
 import { it } from "./lib/effect.js"
 import { dynamicResponse, json, observe, type Call } from "./lib/http.js"
 
 const layer = (handler: Parameters<typeof dynamicResponse>[0]) =>
   AI.layer.pipe(Layer.provideMerge(dynamicResponse(handler)))
 
-const model = Volcengine.configure({ apiKey: "test", baseURL: "https://ark.test/api/v3" }).video(
+const model = Volcengine.volcengine({ apiKey: "test", baseURL: "https://ark.test/api/v3" }).model(
   "doubao-seedance-2-0-260128",
+  { api: "seedance-video" },
 )
 const id = "cgt-1"
 const succeeded = {
@@ -183,8 +185,12 @@ describe("ai.video.start / Seedance", () => {
   it.effect("uses each provider's Ark host and its own provider ID", () =>
     Effect.gen(function* () {
       const calls: Array<Call> = []
-      const byteplus = BytePlus.configure({ apiKey: "bp" }).video("dreamina-seedance-2-0-260128")
-      const volcengine = Volcengine.configure({ apiKey: "ark" }).video("doubao-seedance-2-0-260128")
+      const byteplus = BytePlus.byteplus({ apiKey: "bp" }).model("dreamina-seedance-2-0-260128", {
+        api: "seedance-video",
+      })
+      const volcengine = Volcengine.volcengine({ apiKey: "ark" }).model("doubao-seedance-2-0-260128", {
+        api: "seedance-video",
+      })
       yield* Effect.gen(function* () {
         yield* ai.video.start({ model: byteplus, prompt: "x", references: [Media.ref("byteplus", "a1")] })
         yield* ai.video.start({ model: volcengine, prompt: "x" })

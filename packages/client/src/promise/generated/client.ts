@@ -272,6 +272,8 @@ import type {
   ExperimentalAutomationPauseOutput,
   ExperimentalAutomationResumeInput,
   ExperimentalAutomationResumeOutput,
+  ExperimentalAutomationRunInput,
+  ExperimentalAutomationRunOutput,
   ExperimentalAutomationDeleteInput,
   ExperimentalAutomationDeleteOutput,
   ExperimentalArtifactsProvidersInput,
@@ -297,6 +299,8 @@ import type {
   ExperimentalMachineAddOutput,
   ExperimentalMachineRemoveInput,
   ExperimentalMachineRemoveOutput,
+  ExperimentalMachineUpdateInput,
+  ExperimentalMachineUpdateOutput,
   ExperimentalPushGetOutput,
   ExperimentalPushDeviceRegisterInput,
   ExperimentalPushDeviceRegisterOutput,
@@ -1761,6 +1765,17 @@ export function make(options: ClientOptions) {
             },
             requestOptions,
           ).then((value) => value.data),
+        run: (input: ExperimentalAutomationRunInput, requestOptions?: RequestOptions) =>
+          request<{ readonly data: ExperimentalAutomationRunOutput }>(
+            {
+              method: "POST",
+              path: `/api/experimental/automation/${encodeURIComponent(input.automationID)}/run`,
+              successStatus: 200,
+              declaredStatuses: [400, 401, 403, 404],
+              empty: false,
+            },
+            requestOptions,
+          ).then((value) => value.data),
         delete: (input: ExperimentalAutomationDeleteInput, requestOptions?: RequestOptions) =>
           request<ExperimentalAutomationDeleteOutput>(
             {
@@ -1938,6 +1953,18 @@ export function make(options: ClientOptions) {
             },
             requestOptions,
           ),
+        update: (input: ExperimentalMachineUpdateInput, requestOptions?: RequestOptions) =>
+          request<{ readonly data: ExperimentalMachineUpdateOutput }>(
+            {
+              method: "POST",
+              path: `/api/experimental/machine/${encodeURIComponent(input.name)}/update`,
+              body: { version: input["version"], mode: input["mode"] },
+              successStatus: 200,
+              declaredStatuses: [400, 401, 403, 404, 409, 503],
+              empty: false,
+            },
+            requestOptions,
+          ).then((value) => value.data),
       },
       push: {
         get: (requestOptions?: RequestOptions) =>
@@ -2165,12 +2192,12 @@ export function make(options: ClientOptions) {
           ),
       },
       config: {
-        update: (input: ExperimentalConfigUpdateInput, requestOptions?: RequestOptions) =>
+        update: (input?: ExperimentalConfigUpdateInput, requestOptions?: RequestOptions) =>
           request<ExperimentalConfigUpdateOutput>(
             {
               method: "PATCH",
               path: `/api/experimental/config`,
-              body: { shell: input["shell"] },
+              body: { shell: input?.["shell"], agents: input?.["agents"] },
               successStatus: 204,
               declaredStatuses: [400, 401, 404],
               empty: true,
@@ -2589,7 +2616,7 @@ export function make(options: ClientOptions) {
               agent: input["agent"],
             },
             successStatus: 200,
-            declaredStatuses: [400, 401, 404],
+            declaredStatuses: [400, 401, 404, 409],
             empty: false,
           },
           requestOptions,

@@ -152,24 +152,16 @@ export const TranscriptionFinishEvent = Schema.Struct({
   ...transcriptFields,
 }).annotate({ identifier: "Transcription.Event.Finish" })
 
-const transcriptionEventTagged = Schema.Union([
+export const TranscriptionEvent = Schema.Union([
   ProgressEvent,
   TranscriptionTextDeltaEvent,
   TranscriptionSegmentEvent,
   TranscriptionFinishEvent,
 ]).pipe(Schema.toTaggedUnion("type"))
-export const TranscriptionEvent = Object.assign(transcriptionEventTagged, {
-  is: {
-    generationProgress: transcriptionEventTagged.guards["generation-progress"],
-    textDelta: transcriptionEventTagged.guards["text-delta"],
-    segment: transcriptionEventTagged.guards.segment,
-    finish: transcriptionEventTagged.guards.finish,
-  },
-})
-export type TranscriptionEvent = Schema.Schema.Type<typeof transcriptionEventTagged>
+export type TranscriptionEvent = Schema.Schema.Type<typeof TranscriptionEvent>
 
 const collectResponse = (events: ReadonlyArray<TranscriptionEvent>): Effect.Effect<TranscriptionResponse> => {
-  const finish = events.find(TranscriptionEvent.is.finish)
+  const finish = events.find((event) => event.type === "finish")
   // Every transcription protocol's `finish` emits the terminal event or fails, so a completed stream always has one.
   if (finish === undefined) return Effect.die(new Error("The transcription stream completed without a finish event"))
   const { type: _type, ...transcript } = finish

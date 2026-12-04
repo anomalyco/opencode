@@ -1229,7 +1229,7 @@ test("executes a selected slash command after creating its worktree", async ({ p
     "Review the latest commit for correctness and regressions. Check the relevant tests and report actionable findings."
 
   await editor(page).fill("/review")
-  const suggestion = page.getByRole("button", { name: "/review Review changes", exact: true })
+  const suggestion = page.getByRole("option", { name: "/review Review changes", exact: true })
   await suggestion.click()
   await expect(editor(page)).toHaveText("/review")
   const pending = await submitPending(page, mock, "/review latest commit")

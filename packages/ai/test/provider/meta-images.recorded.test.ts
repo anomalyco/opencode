@@ -6,7 +6,7 @@ import { compileRequest } from "../../src/route/client.js"
 import { recordedTests } from "../recorded-test.js"
 import { generateResponse } from "../lib/response.js"
 
-const meta = Meta.configure({ apiKey: process.env.META_API_KEY ?? "fixture" })
+const meta = Meta.meta({ apiKey: process.env.META_API_KEY ?? "fixture" })
 const modelID = "muse-image-1.0"
 const recorded = recordedTests({
   prefix: "meta-images",
@@ -26,7 +26,7 @@ recorded.effect.with(
   () =>
     Effect.gen(function* () {
       const response = yield* ai.image.generate({
-        model: meta.image(modelID),
+        model: meta.model(modelID, { api: "meta-images" }),
         prompt: "A flat black square centered on a plain white background. No text.",
         n: 1,
         providerOptions: { ...controls, size: "256x256" },
@@ -47,7 +47,7 @@ recorded.effect.with(
   () =>
     Effect.gen(function* () {
       const response = yield* ai.image.generate({
-        model: meta.image(modelID),
+        model: meta.model(modelID, { api: "meta-images" }),
         prompt: "Change the shape to bright purple. Keep the plain white background.",
         images: [
           Media.bytes(
@@ -70,7 +70,7 @@ recorded.effect.with(
   () =>
     Effect.gen(function* () {
       const request = ai.request({
-        model: meta.responses(modelID),
+        model: meta.model(modelID, { api: "responses" }),
         prompt: "A simple flat black square centered on a plain white background. No text.",
         tools: [
           Meta.imageGeneration({
@@ -88,7 +88,9 @@ recorded.effect.with(
         { type: "image_generation", reasoning_strength: "low", enable_web_search: false, size: "1024x1024" },
       ])
       const first = yield* generateResponse(request)
-      const image = first.events.filter(StreamEvent.is.toolResult).find((event) => event.name === "image_generation")
+      const image = first.events
+        .filter((event) => event.type === "tool-result")
+        .find((event) => event.name === "image_generation")
       expect(image?.providerExecuted).toBe(true)
       expect(structuredClone(image?.result)).toMatchObject({
         type: "content",
@@ -110,7 +112,7 @@ recorded.effect.with(
       const second = yield* generateResponse(next)
       expect(
         second.events.some(
-          (event) => StreamEvent.is.toolResult(event) && event.name === "image_generation" && event.providerExecuted,
+          (event) => event.type === "tool-result" && event.name === "image_generation" && event.providerExecuted,
         ),
       ).toBe(true)
       expect(second.finish.reason).toBe("stop")

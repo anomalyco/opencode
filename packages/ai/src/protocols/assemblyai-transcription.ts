@@ -1,8 +1,8 @@
 import { Effect, Schema } from "effect"
 import type { HttpClientResponse } from "effect/http"
+import { Api } from "../api.js"
 import { Media } from "../media.js"
 import { MediaProtocol } from "../route/media-protocol.js"
-import { MediaRoute } from "../route/media.js"
 import { mergeJsonRecords, type OpenString } from "../schema/index.js"
 import { TranscriptionModel, TranscriptionResponse, type TranscriptionRequest } from "../transcription.js"
 import { ProviderShared, optionalNull } from "./shared.js"
@@ -197,13 +197,15 @@ export const protocol = MediaProtocol.queued<Request, TranscriptionResponse, Tok
   result: { path: transcriptPath, decode: decodeResult },
 })
 
-export const model = (input: MediaRoute.ModelInput) =>
-  TranscriptionModel.fromRoute<AssemblyAITranscriptionOptions, Token>(
-    { protocol, baseURL: DEFAULT_BASE_URL, path: PATH },
-    input,
-  )
+/** The API any host of this format binds with its own base URL and auth. */
+export const api = Api.http({
+  name: "assemblyai-transcription",
+  kind: "transcription",
+  protocol,
+  path: PATH,
+})
 
 export const AssemblyAITranscription = {
   protocol,
-  model,
+  api,
 } as const

@@ -1,5 +1,5 @@
-import { AI } from "../../src/effect.js"
 import { Effect, Stream } from "effect"
+import { protocolStream } from "./response.js"
 import {
   StreamEvent,
   type LLMRequest,
@@ -32,7 +32,7 @@ export const runTools = (options: RunOptions) =>
       const events: StreamEvent[] = []
 
       for (let step = 0; step < (options.maxSteps ?? 10); step++) {
-        const streamed = Array.from(yield* AI.stream(request).pipe(Stream.runCollect))
+        const streamed = Array.from(yield* protocolStream(request).pipe(Stream.runCollect))
         const state = stepState(streamed)
         usage = addUsage(usage, state.usage)
         events.push(

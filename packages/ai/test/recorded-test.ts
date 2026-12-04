@@ -5,7 +5,7 @@ import { Socket } from "effect/socket"
 import * as path from "node:path"
 import { fileURLToPath } from "node:url"
 import { AI } from "../src/ai.js"
-import { RequestExecutor } from "../src/route.js"
+import { RequestExecutor } from "../src/route/executor.js"
 import type { Service as RequestExecutorService } from "../src/route/executor.js"
 import {
   recordedEffectGroup,

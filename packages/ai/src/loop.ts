@@ -27,10 +27,12 @@ export const pendingCalls = (response: LLMResponse, answerTool?: string): Readon
   if (answerTool !== undefined && response.toolCalls.some((call) => call.name === answerTool)) return []
   return [
     ...response.toolCalls.filter((call) => call.providerExecuted !== true).map((call) => ({ call })),
-    ...response.events.filter(StreamEvent.is.toolInputError).map((event) => ({
-      call: invalidCall(event),
-      error: `Invalid tool arguments: the input is not valid JSON. Received: ${event.raw}`,
-    })),
+    ...response.events
+      .filter((event) => event.type === "tool-input-error")
+      .map((event) => ({
+        call: invalidCall(event),
+        error: `Invalid tool arguments: the input is not valid JSON. Received: ${event.raw}`,
+      })),
   ]
 }
 
@@ -151,7 +153,7 @@ export function collect<E, R>(
     const close = (finish: FinishDetails, usage: Usage | undefined) => {
       steps.push(ResponseFold.result(step.message, usage ?? step.usage, finish))
       assistant = messages.push(step.message) - 1
-      invalid = step.events.filter(StreamEvent.is.toolInputError).map(invalidCall)
+      invalid = step.events.filter((event) => event.type === "tool-input-error").map(invalidCall)
       step = ResponseFold.empty()
     }
     return Stream.runForEach(events, (event) =>

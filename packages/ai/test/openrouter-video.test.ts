@@ -1,16 +1,16 @@
 import { describe, expect } from "bun:test"
 import { Effect, Layer, Stream } from "effect"
 import { AI, Media, ai } from "../src/effect.js"
-import { OpenRouter } from "../src/providers.js"
-import { RequestExecutor, type HttpMiddleware } from "../src/route.js"
+import { OpenRouter } from "../src/providers/openrouter.js"
+import { RequestExecutor, type HttpMiddleware } from "../src/route/executor.js"
 import { it } from "./lib/effect.js"
 import { dynamicResponse, json, observe, type Call, type HandlerInput } from "./lib/http.js"
 
 const layer = (handler: Parameters<typeof dynamicResponse>[0]) =>
   AI.layer.pipe(Layer.provideMerge(dynamicResponse(handler)))
 
-const openrouter = OpenRouter.configure({ apiKey: "test", baseURL: "https://openrouter.test/api/v1" })
-const model = openrouter.video("x-ai/grok-imagine-video-1.5-lite")
+const openrouter = OpenRouter.openrouter({ apiKey: "test", baseURL: "https://openrouter.test/api/v1" })
+const model = openrouter.model("x-ai/grok-imagine-video-1.5-lite", { api: "openrouter-video" })
 const id = "gen-vid-1-abc"
 const started = (input: HandlerInput) =>
   json(input, {

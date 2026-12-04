@@ -1,4 +1,5 @@
 import { Effect, Schema } from "effect"
+import { Api } from "../api.js"
 import { Protocol } from "../route/protocol.js"
 import {
   AIError,
@@ -351,6 +352,16 @@ export const protocol = Protocol.make({
     terminal: (event) => event === "[DONE]",
     onHalt,
   },
+})
+
+/** Venice's Chat Completions dialect. */
+export const api = Api.http({
+  name: "chat-completions",
+  kind: "language",
+  protocol,
+  path: OpenAIChat.PATH,
+  framing: OpenAIChat.framing,
+  capabilities,
 })
 
 export * as VeniceChat from "./venice-chat.js"

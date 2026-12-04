@@ -986,7 +986,6 @@ export const dict = {
   "provider.connect.console.connected": "OpenCode je povezan",
   "provider.connect.console.noModels":
     "Vaš račun je povezan, vendar ta delovni prostor Console nima razpoložljivih modelov. Preverite njegove nastavitve v Console in nato osvežite.",
-  "provider.connect.console.modelsLoading": "Vaši modeli se še nalagajo. Osvežite za ponovno preverjanje.",
   "provider.connect.console.refresh": "Osveži modele",
   "provider.connect.console.openingBrowser": "Odpiranje brskalnika",
   "provider.connect.remote.label": "na {{server}}",
@@ -1420,10 +1419,6 @@ export const dict = {
   "settings.providers.account.switched.description": "Zdaj se uporablja {{account}}.",
   "settings.providers.account.removed.title": "{{account}} je odstranjen",
   "settings.providers.account.removed.description": "{{provider}} tega računa ne bo več uporabljal.",
-  "settings.providers.console.available.one": "Na voljo je {{count}} ponudnik",
-  "settings.providers.console.available.two": "Na voljo sta {{count}} ponudnika",
-  "settings.providers.console.available.few": "Na voljo so {{count}} ponudniki",
-  "settings.providers.console.available.other": "Na voljo je {{count}} ponudnikov",
   "settings.providers.tag.account": "Račun",
   "settings.models.enableAll": "Omogoči vse modele",
   "settings.models.disableAll": "Onemogoči vse modele",

@@ -1,21 +1,27 @@
 import { describe, expect } from "bun:test"
 import { Effect, Stream } from "effect"
-import { AI, ai, StreamEvent } from "../../src/effect.js"
+import { ai, StreamEvent } from "../../src/effect.js"
 import { OpenResponses } from "../../src/protocols/open-responses.js"
-import { configure } from "../../src/providers/openai-compatible-responses.js"
+import { openaiCompatibleResponses } from "../../src/providers/openai-compatible-responses.js"
 import { it } from "../lib/effect.js"
 import { fixedResponse } from "../lib/http.js"
+import { protocolStream } from "../lib/response.js"
 import { sseEvents } from "../lib/sse.js"
 
 const request = ai.request({
-  model: configure({ apiKey: "test-key", baseURL: "https://responses.example.test/v1" }).model("example-model"),
+  model: openaiCompatibleResponses({ apiKey: "test-key", baseURL: "https://responses.example.test/v1" }).model(
+    "example-model",
+  ),
   prompt: "Respond.",
 })
 const completed = { type: "response.completed", response: { id: "resp_1" } }
 
 const collect = (...input: OpenResponses.Event[]) =>
   Effect.gen(function* () {
-    const events = yield* AI.stream(request).pipe(Stream.runCollect, Effect.provide(fixedResponse(sseEvents(...input))))
+    const events = yield* protocolStream(request).pipe(
+      Stream.runCollect,
+      Effect.provide(fixedResponse(sseEvents(...input))),
+    )
     expectLifecycle(
       events,
       input.some((event) => event.type === "response.completed"),
@@ -59,7 +65,7 @@ function expectLifecycle(events: ReadonlyArray<StreamEvent>, completed: boolean)
       expect([...tools.values()].every((status) => status === "called")).toBe(true)
     }
   })
-  expect(events.filter(StreamEvent.is.finish)).toHaveLength(1)
+  expect(events.filter((event) => event.type === "finish")).toHaveLength(1)
   expect(events.at(-1)?.type).toBe("finish")
 }
 
@@ -329,7 +335,7 @@ describe("Open Responses basic-item lifecycles", () => {
         },
         completed,
       )
-      const call = events.find(StreamEvent.is.toolCall)
+      const call = events.find((event) => event.type === "tool-call")
       expect(call).toMatchObject({ id: "call_1", name: "lookup", input: { query: "weather" } })
       expect(call?.providerMetadata?.["openai-compatible"]).toMatchObject({
         itemId: expect.stringMatching(/^fc_[0-9a-f]{32}$/),
@@ -360,7 +366,7 @@ describe("Open Responses basic-item lifecycles", () => {
           providerMetadata,
         },
       ])
-      expect(events.filter(StreamEvent.is.finish)).toEqual([
+      expect(events.filter((event) => event.type === "finish")).toEqual([
         {
           type: "finish",
           reason: "tool-calls",
@@ -426,9 +432,11 @@ describe("Open Responses basic-item lifecycles", () => {
         { type: "response.output_item.done", item: { type: "message", id: "" } },
         completed,
       )
-      expect(events.filter(StreamEvent.is.reasoningDelta).map((event) => event.text)).toEqual(["Thinking"])
-      expect(events.filter(StreamEvent.is.textDelta).map((event) => event.text)).toEqual(["Answer"])
-      expect(events.filter(StreamEvent.is.reasoningEnd)).toEqual([
+      expect(events.filter((event) => event.type === "reasoning-delta").map((event) => event.text)).toEqual([
+        "Thinking",
+      ])
+      expect(events.filter((event) => event.type === "text-delta").map((event) => event.text)).toEqual(["Answer"])
+      expect(events.filter((event) => event.type === "reasoning-end")).toEqual([
         {
           type: "reasoning-end",
           id: ":0",
@@ -451,8 +459,8 @@ describe("Open Responses basic-item lifecycles", () => {
           },
         },
       )
-      expect(events.filter(StreamEvent.is.toolCall)).toEqual([])
-      expect(events.filter(StreamEvent.is.finish).map((event) => event.reason)).toEqual(["stop"])
+      expect(events.filter((event) => event.type === "tool-call")).toEqual([])
+      expect(events.filter((event) => event.type === "finish").map((event) => event.reason)).toEqual(["stop"])
     }),
   )
 
@@ -505,10 +513,12 @@ describe("Open Responses basic-item lifecycles", () => {
           },
         },
       )
-      expect(events.filter(StreamEvent.is.toolInputEnd)).toEqual([])
-      expect(events.filter(StreamEvent.is.toolCall)).toEqual([])
-      expect(events.filter(StreamEvent.is.reasoningEnd)).toEqual([{ type: "reasoning-end", id: "rs_1:0" }])
-      expect(events.filter(StreamEvent.is.finish)).toEqual([
+      expect(events.filter((event) => event.type === "tool-input-end")).toEqual([])
+      expect(events.filter((event) => event.type === "tool-call")).toEqual([])
+      expect(events.filter((event) => event.type === "reasoning-end")).toEqual([
+        { type: "reasoning-end", id: "rs_1:0" },
+      ])
+      expect(events.filter((event) => event.type === "finish")).toEqual([
         {
           type: "finish",
           reason: "length",

@@ -44,10 +44,16 @@ const PREFIX = "video:"
 const LEADER = "video-leader"
 const TTL = Duration.minutes(1)
 
+const WINDOWS_DRIVE_OR_UNC = /^(?:[A-Za-z]:[\\/]|\\\\|\/\/)/
+
 /** Where the job's `index`th video is saved: the path itself for the first, then `cat-1.mp4`, `cat-2.mp4`, … */
 export function videoPath(file: string, index: number) {
   if (index === 0) return file
-  const extension = path.extname(file)
+  const extension = WINDOWS_DRIVE_OR_UNC.test(file)
+    ? path.win32.extname(file)
+    : file.startsWith("/")
+      ? path.posix.extname(file)
+      : path.extname(file)
   return `${file.slice(0, file.length - extension.length)}-${index}${extension}`
 }
 

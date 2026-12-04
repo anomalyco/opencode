@@ -36,7 +36,7 @@ export type EmbeddingInputType = "query" | "document"
 
 export type EmbeddingOptions = Record<string, unknown>
 
-/** What an embedding model's route does; `EmbeddingRoute.make(...).model(...)` builds one from a protocol. */
+/** What an embedding model's route does; `Api.bind` builds one from an embedding API. */
 export interface EmbeddingModelRoute<Options extends EmbeddingOptions = EmbeddingOptions> {
   readonly id: string
   generate(

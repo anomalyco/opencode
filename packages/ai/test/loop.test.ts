@@ -4,19 +4,20 @@ import {
   ai,
   AIError,
   LanguageModel,
-  type LLM,
+  type LLMLoopInput,
+  type LLMRequestInput,
   StreamEvent,
   ProviderInternalError,
   tool,
   ToolFailure,
   Message,
 } from "../src/effect.js"
-import { AI } from "../src/index.js"
+import { PromiseAPI } from "./lib/promise-api.js"
 import { OpenAIChat } from "../src/protocols/openai-chat.js"
 import { TestLLM } from "../src/testing.js"
 import { testEffect } from "./lib/effect.js"
 
-const model = LanguageModel.make({ id: "fictional-model", provider: "fixture", route: OpenAIChat.route })
+const model = LanguageModel.make({ id: "fictional-model", provider: "fixture", api: OpenAIChat.api })
 const it = testEffect(TestLLM.testLayer())
 
 const read_file = tool({
@@ -28,7 +29,7 @@ const read_file = tool({
     path === "missing.txt" ? new ToolFailure({ message: `No such file: ${path}` }) : Effect.succeed("hello"),
 })
 
-const collect = (until?: LLM.LLMLoopInput["until"]) =>
+const collect = (until?: LLMLoopInput["until"]) =>
   ai.loop({ model, prompt: "Read the file.", tools: [read_file], until }).pipe(
     Stream.runCollect,
     Effect.map((events) => Array.from(events)),
@@ -60,12 +61,12 @@ describe("ai.loop", () => {
       expect(requests[1].messages[2].content).toEqual([
         expect.objectContaining({ type: "tool-result", id: "call-1", result: { type: "text", value: "hello" } }),
       ])
-      expect(events.filter(StreamEvent.is.toolResult)).toEqual([
+      expect(events.filter((event) => event.type === "tool-result")).toEqual([
         expect.objectContaining({ id: "call-1", result: { type: "text", value: "hello" } }),
       ])
-      expect(events.filter(StreamEvent.is.stepStart).map((event) => event.index)).toEqual([0, 1])
-      expect(events.filter(StreamEvent.is.stepFinish).map((event) => event.index)).toEqual([0, 1])
-      expect(events.filter(StreamEvent.is.finish)).toHaveLength(1)
+      expect(events.filter((event) => event.type === "step-start").map((event) => event.index)).toEqual([0, 1])
+      expect(events.filter((event) => event.type === "step-finish").map((event) => event.index)).toEqual([0, 1])
+      expect(events.filter((event) => event.type === "finish")).toHaveLength(1)
       expect(events.at(-1)?.type).toBe("finish")
     }),
   )
@@ -89,8 +90,10 @@ describe("ai.loop", () => {
 
       const events = yield* collect()
 
-      expect(events.filter(StreamEvent.is.stepFinish).map((event) => event.usage?.inputTokens)).toEqual([10, 20])
-      const finishes = events.filter(StreamEvent.is.finish)
+      expect(events.filter((event) => event.type === "step-finish").map((event) => event.usage?.inputTokens)).toEqual([
+        10, 20,
+      ])
+      const finishes = events.filter((event) => event.type === "finish")
       expect(finishes).toHaveLength(1)
       expect(events.at(-1)).toBe(finishes[0])
       expect(finishes[0].reason).toBe("stop")
@@ -109,14 +112,16 @@ describe("ai.loop", () => {
       const events = yield* collect()
       const requests = yield* client.requests()
 
-      expect(events.filter(StreamEvent.is.toolResult)).toEqual([
+      expect(events.filter((event) => event.type === "tool-result")).toEqual([
         expect.objectContaining({ id: "call-1", result: { type: "error", value: "No such file: missing.txt" } }),
       ])
       expect(events.filter((event) => event.type.startsWith("tool-") && event.type !== "tool-call")).toHaveLength(1)
       expect(requests[1].messages[2].content).toEqual([
         expect.objectContaining({ result: { type: "error", value: "No such file: missing.txt" } }),
       ])
-      expect(events.filter(StreamEvent.is.textDelta).map((event) => event.text)).toEqual(["That file does not exist."])
+      expect(events.filter((event) => event.type === "text-delta").map((event) => event.text)).toEqual([
+        "That file does not exist.",
+      ])
     }),
   )
 
@@ -130,7 +135,7 @@ describe("ai.loop", () => {
         ),
         TestLLM.text("Done.", "text-1"),
       )
-      const add = AI.tool({
+      const add = PromiseAPI.tool({
         name: "add",
         description: "Add two numbers.",
         input: Schema.Struct({ a: Schema.Number, b: Schema.Number }),
@@ -141,7 +146,7 @@ describe("ai.loop", () => {
 
       const events = yield* ai.loop({ model, prompt: "Add.", tools: [add] }).pipe(Stream.runCollect)
 
-      expect(Array.from(events).filter(StreamEvent.is.toolResult)).toEqual([
+      expect(Array.from(events).filter((event) => event.type === "tool-result")).toEqual([
         expect.objectContaining({ id: "call-1", result: { type: "text", value: "sum=5" } }),
         expect.objectContaining({
           result: { type: "error", value: expect.stringContaining("invalid value for its output schema") },
@@ -164,7 +169,7 @@ describe("ai.loop", () => {
 
       expect(seen).toEqual([1, 2])
       expect(yield* client.requests()).toHaveLength(2)
-      expect(events.filter(StreamEvent.is.toolResult)).toHaveLength(1)
+      expect(events.filter((event) => event.type === "tool-result")).toHaveLength(1)
       expect(events.at(-1)?.type).toBe("finish")
     }),
   )
@@ -191,7 +196,7 @@ describe("ai.loop", () => {
       expect(requests[1].messages[2].content).toEqual([
         expect.objectContaining({ type: "tool-result", id: "call-1", result: error }),
       ])
-      expect(events.filter(StreamEvent.is.toolResult).map((event) => event.result)).toEqual([
+      expect(events.filter((event) => event.type === "tool-result").map((event) => event.result)).toEqual([
         error,
         { type: "text", value: "hello" },
       ])
@@ -212,7 +217,7 @@ describe("ai.loop", () => {
       const events = yield* collect()
 
       expect(yield* client.requests()).toHaveLength(1)
-      expect(events.filter(StreamEvent.is.toolResult)).toHaveLength(0)
+      expect(events.filter((event) => event.type === "tool-result")).toHaveLength(0)
       expect(events.at(-1)).toEqual(expect.objectContaining({ type: "finish", reason: "length" }))
     }),
   )
@@ -317,7 +322,7 @@ describe("ai.loop", () => {
   it.effect("fails untyped input that has neither or both of prompt and messages", () =>
     Effect.gen(function* () {
       const client = yield* TestLLM.Test
-      const untyped = (input: object) => input as LLM.LLMRequestInput
+      const untyped = (input: object) => input as LLMRequestInput
       const message = "Pass exactly one of `prompt` or `messages`, not both or neither"
       const neither = yield* ai.generate(untyped({ model })).pipe(Effect.flip)
       const both = yield* ai
@@ -339,7 +344,7 @@ describe("ai.collect", () => {
       yield* client.push(TestLLM.textWithUsage("Hello.", "text-1", 7))
 
       const events = Array.from(yield* ai.stream({ model, prompt: "Say hello." }).pipe(Stream.runCollect))
-      const finish = events.find(StreamEvent.is.finish)
+      const finish = events.find((event) => event.type === "finish")
       expect(finish?.message?.content).toEqual([expect.objectContaining({ type: "text", text: "Hello." })])
       expect(finish?.usage?.inputTokens).toBe(7)
 

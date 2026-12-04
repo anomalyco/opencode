@@ -8,6 +8,7 @@ export interface Adapter {
   readonly getModel: () => Effect.Effect<SessionMessage.ModelSelected["model"] | undefined>
   readonly getLocation: () => Effect.Effect<SessionMessage.LocationSwitched["previous"]>
   readonly getCurrentAssistant: () => Effect.Effect<SessionMessage.Assistant | undefined>
+  readonly getLatestAssistant: () => Effect.Effect<SessionMessage.Assistant | undefined>
   readonly getAssistant: (messageID: SessionMessage.ID) => Effect.Effect<SessionMessage.Assistant | undefined>
   readonly getShell: (shellID: SessionMessage.Shell["shellID"]) => Effect.Effect<SessionMessage.Shell | undefined>
   readonly getCompaction: () => Effect.Effect<SessionMessage.Compaction | undefined>
@@ -38,6 +39,14 @@ type DraftAssistant = WritableDraft<SessionMessage.Assistant>
 
 const decodeAssistantContent = Schema.decodeUnknownSync(Schema.Array(SessionMessage.AssistantContent))
 
+const settleAssistant = (draft: DraftAssistant, completed: DateTime.Utc, error?: SessionMessage.Idle["error"]) => {
+  if (draft.time.completed !== undefined) return
+  draft.retry = undefined
+  draft.time.completed = completed
+  draft.finish ??= "error"
+  draft.error ??= error ?? { type: "aborted", message: "Step interrupted" }
+}
+
 const projectTerminalSnapshot = (draft: DraftAssistant, event: SessionEvent.Step.Ended | SessionEvent.Step.Failed) => {
   if (event.data.snapshot || event.data.files)
     draft.snapshot = {
@@ -58,7 +67,7 @@ export function update(adapter: Adapter, event: SessionEvent.DurableEvent) {
     })
 
   const clearCurrentRetry = Effect.gen(function* () {
-    const assistant = yield* adapter.getCurrentAssistant()
+    const assistant = yield* adapter.getLatestAssistant()
     if (!assistant?.retry) return
     yield* adapter.updateAssistant(
       produce(assistant, (draft) => {
@@ -68,20 +77,23 @@ export function update(adapter: Adapter, event: SessionEvent.DurableEvent) {
   })
 
   const idle = (outcome: SessionMessage.Idle["outcome"], error?: SessionMessage.Idle["error"]) =>
-    clearCurrentRetry.pipe(
-      Effect.andThen(
-        adapter.appendMessage(
-          SessionMessage.Idle.make({
-            id: SessionMessage.ID.fromEvent(event.id),
-            type: "idle",
-            outcome,
-            error,
-            metadata: event.metadata,
-            time: { created },
-          }),
-        ),
-      ),
-    )
+    Effect.gen(function* () {
+      const assistant = yield* adapter.getCurrentAssistant()
+      if (assistant)
+        yield* adapter.updateAssistant(produce(assistant, (draft) => settleAssistant(draft, created, error)))
+      // A failed stream can project retry state onto an assistant that already completed.
+      yield* clearCurrentRetry
+      yield* adapter.appendMessage(
+        SessionMessage.Idle.make({
+          id: SessionMessage.ID.fromEvent(event.id),
+          type: "idle",
+          outcome,
+          error,
+          metadata: event.metadata,
+          time: { created },
+        }),
+      )
+    })
 
   const project = pipe(
     Match.type<SessionEvent.DurableEvent>(),
@@ -247,6 +259,9 @@ export function update(adapter: Adapter, event: SessionEvent.DurableEvent) {
                 draft.time.completed = created
               }),
             )
+          } else {
+            // The retried attempt can start a fresh assistant after the previous one already failed.
+            yield* clearCurrentRetry
           }
           yield* adapter.appendMessage(
             SessionMessage.Assistant.make({
@@ -282,21 +297,27 @@ export function update(adapter: Adapter, event: SessionEvent.DurableEvent) {
           projectTerminalSnapshot(draft, event)
         })
       },
-      "session.step.failed": (event) => {
-        return updateOwnedAssistant(event.data.assistantMessageID, (draft) => {
-          draft.time.completed = created
-          draft.finish = event.data.finish ?? "error"
-          draft.rawFinish = event.data.rawFinish
-          draft.native = castDraft(event.data.native)
-          draft.error = castDraft(event.data.error)
-          draft.retry = undefined
-          if (event.data.cost !== undefined && event.data.tokens !== undefined) {
-            draft.cost = event.data.cost
-            draft.tokens = castDraft(event.data.tokens)
-          }
-          projectTerminalSnapshot(draft, event)
-        })
-      },
+      "session.step.failed": (event) =>
+        Effect.gen(function* () {
+          const assistant = yield* adapter.getAssistant(event.data.assistantMessageID)
+          // A late failure must not overwrite a step that already published its terminal.
+          if (!assistant || assistant.time.completed !== undefined) return
+          yield* adapter.updateAssistant(
+            produce(assistant, (draft) => {
+              draft.time.completed = created
+              draft.finish = event.data.finish ?? "error"
+              draft.rawFinish = event.data.rawFinish
+              draft.native = castDraft(event.data.native)
+              draft.error = castDraft(event.data.error)
+              draft.retry = undefined
+              if (event.data.cost !== undefined && event.data.tokens !== undefined) {
+                draft.cost = event.data.cost
+                draft.tokens = castDraft(event.data.tokens)
+              }
+              projectTerminalSnapshot(draft, event)
+            }),
+          )
+        }),
       "session.text.started": (event) => {
         return adapter.appendAssistantPart(
           event.data.assistantMessageID,
@@ -327,6 +348,15 @@ export function update(adapter: Adapter, event: SessionEvent.DurableEvent) {
           { type: "tool", callID: event.data.id },
           (match) => {
             if (match.state.status === "streaming") match.state.input = event.data.text
+          },
+        )
+      },
+      "session.tool.durable": (event) => {
+        return adapter.updateAssistantPart(
+          event.data.assistantMessageID,
+          { type: "tool", callID: event.data.id },
+          (match) => {
+            if (match.state.status === "running") match.state.data = castDraft(event.data.data)
           },
         )
       },

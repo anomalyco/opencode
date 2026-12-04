@@ -1,7 +1,7 @@
 import fs from "node:fs/promises"
 import path from "node:path"
 import { describe, expect } from "bun:test"
-import { Effect, Layer, Sink, Stream } from "effect"
+import { Effect, Fiber, Layer, Sink, Stream } from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import { ExitCode, makeHandle, ProcessId } from "effect/process/ChildProcessSpawner"
 import { CrossSpawnSpawner } from "@opencode/util/cross-spawn-spawner"
@@ -17,6 +17,7 @@ import { Workspace } from "../src/workspace"
 import {
   Environment,
   execDefaults,
+  execSpawnToFile,
   Failed,
   makeFiles,
   makeLocalDriver,
@@ -24,7 +25,7 @@ import {
   NotFound,
   typeFollowing,
 } from "../src/environment/index"
-import { tmpdir } from "./fixture/tmpdir"
+import { tmpdir, tmpdirScoped } from "./fixture/tmpdir"
 import { environmentConformance } from "./lib/environment-conformance"
 import { it } from "./lib/effect"
 
@@ -149,7 +150,13 @@ describe("ripgrep environment", () => {
       })
       const layer = AppNodeBuilder.build(Ripgrep.node, [
         RipgrepBinary.node.replace(
-          Layer.succeed(RipgrepBinary.Service, RipgrepBinary.Service.of({ filepath: Effect.succeed("/host/bin/rg") })),
+          Layer.succeed(
+            RipgrepBinary.Service,
+            RipgrepBinary.Service.of({
+              filepath: Effect.succeed("/host/bin/rg"),
+              installed: Effect.succeed("/host/bin/rg"),
+            }),
+          ),
         ),
       ])
       const matches = yield* Effect.flatMap(Ripgrep.Service, (rg) =>
@@ -166,7 +173,13 @@ describe("ripgrep environment", () => {
       const env = Environment.make(Environment.localID, makeMemoryDriver(), { local: true })
       const layer = AppNodeBuilder.build(Ripgrep.node, [
         RipgrepBinary.node.replace(
-          Layer.succeed(RipgrepBinary.Service, RipgrepBinary.Service.of({ filepath: Effect.succeed("/host/bin/rg") })),
+          Layer.succeed(
+            RipgrepBinary.Service,
+            RipgrepBinary.Service.of({
+              filepath: Effect.succeed("/host/bin/rg"),
+              installed: Effect.succeed("/host/bin/rg"),
+            }),
+          ),
         ),
       ])
       const error = yield* Effect.flatMap(Ripgrep.Service, (rg) =>
@@ -184,13 +197,149 @@ describe("ripgrep environment", () => {
       })
       const layer = AppNodeBuilder.build(Ripgrep.node, [
         RipgrepBinary.node.replace(
-          Layer.succeed(RipgrepBinary.Service, RipgrepBinary.Service.of({ filepath: Effect.succeed("/host/bin/rg") })),
+          Layer.succeed(
+            RipgrepBinary.Service,
+            RipgrepBinary.Service.of({
+              filepath: Effect.succeed("/host/bin/rg"),
+              installed: Effect.succeed("/host/bin/rg"),
+            }),
+          ),
         ),
       ])
       const error = yield* Effect.flatMap(Ripgrep.Service, (rg) =>
         rg.grep({ environment: remote, cwd: "/workspace", pattern: "needle", limit: 10 }),
       ).pipe(Effect.provide(layer), Effect.flip)
       expect(error.message).toBe("Search is not available on wrk_no_rg yet.")
+    }),
+  )
+})
+
+describe("localFiles", () => {
+  it.live("clamps oversized range lengths and past-EOF offsets on non-empty and empty files", () =>
+    Effect.gen(function* () {
+      const tmp = yield* tmpdirScoped()
+      const target = path.join(tmp.path, "sample.txt")
+      const empty = path.join(tmp.path, "empty.txt")
+      yield* Environment.localFiles.write(target, new TextEncoder().encode("0123456789"))
+      yield* Environment.localFiles.write(empty, new Uint8Array(0))
+
+      const clamped = yield* Environment.localFiles.read(target, { offset: 4, length: Number.MAX_SAFE_INTEGER })
+      expect(new TextDecoder().decode(clamped.bytes)).toBe("456789")
+      expect(clamped.info.size).toBe(10)
+
+      const pastEnd = yield* Environment.localFiles.read(target, {
+        offset: Number.MAX_SAFE_INTEGER,
+        length: Number.MAX_SAFE_INTEGER,
+      })
+      expect(pastEnd.bytes.byteLength).toBe(0)
+      expect(pastEnd.info.size).toBe(10)
+
+      const emptyFromZero = yield* Environment.localFiles.read(empty, { offset: 0, length: Number.MAX_SAFE_INTEGER })
+      expect(emptyFromZero.bytes.byteLength).toBe(0)
+      expect(emptyFromZero.info.size).toBe(0)
+
+      const emptyPastEnd = yield* Environment.localFiles.read(empty, {
+        offset: Number.MAX_SAFE_INTEGER,
+        length: Number.MAX_SAFE_INTEGER,
+      })
+      expect(emptyPastEnd.bytes.byteLength).toBe(0)
+      expect(emptyPastEnd.info.size).toBe(0)
+    }),
+  )
+
+  it.live("rejects negative and non-integer read ranges with Failed", () =>
+    Effect.gen(function* () {
+      const tmp = yield* tmpdirScoped()
+      const target = path.join(tmp.path, "sample.txt")
+      yield* Environment.localFiles.write(target, new TextEncoder().encode("hello"))
+
+      for (const range of [
+        { offset: -1, length: 4 },
+        { offset: 0, length: -1 },
+        { offset: Number.NaN, length: 4 },
+        { offset: 0, length: Number.POSITIVE_INFINITY },
+      ]) {
+        const err = yield* Environment.localFiles.read(target, range).pipe(Effect.flip)
+        expect(err).toBeInstanceOf(Failed)
+      }
+    }),
+  )
+
+  const linuxTest = process.platform === "linux" ? it.live : it.live.skip
+  // Linux procfs files report st_size === 0 while yielding dynamic text on read.
+  linuxTest("reads zero-size procfs pseudo-files with a byte range", () =>
+    Effect.gen(function* () {
+      const full = yield* Environment.localFiles.read("/proc/version", { offset: 0, length: 256 * 1024 })
+      expect(full.info.size).toBe(0)
+      expect(full.bytes.byteLength).toBeGreaterThan(0)
+      expect(new TextDecoder().decode(full.bytes).startsWith("Linux ")).toBe(true)
+
+      const prefix = yield* Environment.localFiles.read("/proc/version", { offset: 0, length: 5 })
+      expect(new TextDecoder().decode(prefix.bytes)).toBe("Linux")
+    }),
+  )
+})
+
+describe("execSpawnToFile", () => {
+  // execSpawnToFile targets POSIX sh on remote targets; Windows has no POSIX sh or signal exits.
+  const posixTest = process.platform === "win32" ? it.live.skip : it.live
+
+  const spawnToFile = Effect.gen(function* () {
+    const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
+    return execSpawnToFile(spawner)
+  }).pipe(Effect.provide(LayerNode.compile(CrossSpawnSpawner.node)))
+
+  posixTest("writes merged output to a 0600 file, creating parent directories and passing the env", () =>
+    Effect.gen(function* () {
+      const tmp = yield* tmpdirScoped()
+      const outputFile = path.join(tmp.path, "new dir", "sh big.out")
+      const proc = yield* (yield* spawnToFile)({
+        command: "sh",
+        args: ["-c", "printf 'out:%s\\n' \"$GREETING\"; printf 'err\\n' >&2; exit 3"],
+        cwd: tmp.path,
+        env: { GREETING: "hi" },
+        outputFile,
+      })
+      expect(proc.pid).toBeGreaterThan(0)
+      expect(yield* proc.exit).toEqual({ code: 3 })
+      expect(yield* Effect.promise(() => fs.readFile(outputFile, "utf8"))).toBe("out:hi\nerr\n")
+      const info = yield* Effect.promise(() => fs.stat(outputFile))
+      expect(info.mode & 0o777).toBe(0o600)
+    }),
+  )
+
+  posixTest("reports the redirection error when the output file cannot be opened", () =>
+    Effect.gen(function* () {
+      const tmp = yield* tmpdirScoped()
+      const outputFile = path.join(tmp.path, "taken")
+      yield* Effect.promise(() => fs.mkdir(outputFile))
+      const proc = yield* (yield* spawnToFile)({
+        command: "sh",
+        args: ["-c", "echo never"],
+        cwd: tmp.path,
+        env: {},
+        outputFile,
+      })
+      const exit = yield* proc.exit
+      expect(exit.code).not.toBe(0)
+      expect(exit.outputError).toContain("directory")
+    }),
+  )
+
+  posixTest("reports a signal kill instead of an exit code", () =>
+    Effect.gen(function* () {
+      const tmp = yield* tmpdirScoped()
+      const outputFile = path.join(tmp.path, "sig.out")
+      const proc = yield* (yield* spawnToFile)({
+        command: "sh",
+        args: ["-c", "sleep 30"],
+        cwd: tmp.path,
+        env: {},
+        outputFile,
+      })
+      const exiting = yield* Effect.forkChild(proc.exit, { startImmediately: true })
+      yield* proc.kill({ killSignal: "SIGKILL" })
+      expect(yield* Fiber.join(exiting)).toEqual({ code: null, signal: "SIGKILL" })
     }),
   )
 })

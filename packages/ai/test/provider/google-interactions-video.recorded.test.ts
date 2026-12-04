@@ -1,13 +1,13 @@
 import { describe, expect } from "bun:test"
 import { Effect, Schedule } from "effect"
 import { ai, type VideoStatus } from "../../src/effect.js"
-import { Google } from "../../src/providers.js"
+import { Google } from "../../src/providers/google.js"
 import { recordedTests } from "../recorded-test.js"
 import { queuedPoll } from "./queued-recording.js"
 
-const model = Google.configure({
+const model = Google.google({
   apiKey: process.env.GOOGLE_GENERATIVE_AI_API_KEY ?? "fixture",
-}).video("gemini-omni-1.2-flash")
+}).model("gemini-omni-1.2-flash", { api: "google-interactions-video" })
 
 const recorded = recordedTests({
   prefix: "google-interactions-video",

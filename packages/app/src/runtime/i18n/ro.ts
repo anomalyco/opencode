@@ -977,7 +977,6 @@ export const dict = {
   "provider.connect.console.connected": "OpenCode conectat",
   "provider.connect.console.noModels":
     "Contul tău este conectat, dar acest spațiu de lucru Console nu are modele disponibile. Verifică configurarea în Console, apoi reîmprospătează.",
-  "provider.connect.console.modelsLoading": "Modelele tale încă se încarcă. Reîmprospătează pentru a verifica din nou.",
   "provider.connect.console.refresh": "Reîmprospătează modelele",
   "provider.connect.console.openingBrowser": "Se deschide browserul",
   "provider.connect.remote.label": "pe {{server}}",
@@ -1407,9 +1406,6 @@ export const dict = {
   "settings.providers.account.switched.description": "Se folosește acum {{account}}.",
   "settings.providers.account.removed.title": "{{account}} eliminat",
   "settings.providers.account.removed.description": "{{provider}} nu va mai folosi acest cont.",
-  "settings.providers.console.available.one": "{{count}} furnizor disponibil",
-  "settings.providers.console.available.few": "{{count}} furnizori disponibili",
-  "settings.providers.console.available.other": "{{count}} de furnizori disponibili",
   "settings.providers.tag.account": "Cont",
   "settings.models.enableAll": "Activează toate modelele",
   "settings.models.disableAll": "Dezactivează toate modelele",

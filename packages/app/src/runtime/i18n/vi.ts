@@ -964,7 +964,6 @@ export const dict = {
   "provider.connect.console.connected": "Đã kết nối OpenCode",
   "provider.connect.console.noModels":
     "Tài khoản của bạn đã kết nối, nhưng không gian làm việc Console này không có mô hình khả dụng. Kiểm tra thiết lập trong Console rồi làm mới.",
-  "provider.connect.console.modelsLoading": "Mô hình của bạn vẫn đang tải. Làm mới để kiểm tra lại.",
   "provider.connect.console.refresh": "Làm mới mô hình",
   "provider.connect.console.openingBrowser": "Đang mở trình duyệt",
   "provider.connect.remote.label": "trên {{server}}",
@@ -1374,8 +1373,6 @@ export const dict = {
   "settings.providers.account.switched.description": "Đang dùng {{account}}.",
   "settings.providers.account.removed.title": "Đã xóa {{account}}",
   "settings.providers.account.removed.description": "{{provider}} sẽ không dùng tài khoản này nữa.",
-  "settings.providers.console.available.one": "{{count}} nhà cung cấp khả dụng",
-  "settings.providers.console.available.other": "{{count}} nhà cung cấp khả dụng",
   "settings.providers.tag.account": "Tài khoản",
   "settings.models.enableAll": "Bật tất cả mô hình",
   "settings.models.disableAll": "Tắt tất cả mô hình",

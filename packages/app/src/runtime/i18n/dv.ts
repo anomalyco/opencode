@@ -991,8 +991,6 @@ export const dict = {
   "provider.connect.console.connected": "OpenCode ގުޅިއްޖެ",
   "provider.connect.console.noModels":
     "ތިބާގެ އެކައުންޓް ގުޅިއްޖެ، ނަމަވެސް މި Console ވޯކްސްޕޭސްގައި ލިބެންހުރި މޮޑެލެއް ނެތެވެ. Console ގައި އޭގެ ސެޓަޕް ޗެކްކޮށް، ދެން ރިފްރެޝް ކުރާށެވެ.",
-  "provider.connect.console.modelsLoading":
-    "ތިބާގެ މޮޑެލްތައް އަދިވެސް ލޯޑްވަމުންދަނީއެވެ. އަލުން ޗެކްކުރުމަށް ރިފްރެޝް ކުރާށެވެ.",
   "provider.connect.console.refresh": "މޮޑެލްތައް ރިފްރެޝް ކުރާ",
   "provider.connect.console.openingBrowser": "ބްރައުޒަރ ހުޅުވަމުން",
   "provider.connect.remote.label": "⁨{{server}}⁩ ގައި",
@@ -1416,8 +1414,6 @@ export const dict = {
   "settings.providers.account.switched.description": "މިހާރު ⁨{{account}}⁩ ބޭނުންކުރަނީ.",
   "settings.providers.account.removed.title": "⁨{{account}}⁩ ނައްތާލެވިއްޖެ",
   "settings.providers.account.removed.description": "⁨{{provider}}⁩ އިން މި އެކައުންޓް އިތުރަށް ބޭނުން ނުކުރާނެއެވެ.",
-  "settings.providers.console.available.one": "⁨{{count}}⁩ ޕްރޮވައިޑަރ ލިބެން އެބަހުއްޓެވެ",
-  "settings.providers.console.available.other": "⁨{{count}}⁩ ޕްރޮވައިޑަރުން ލިބެން އެބަހުއްޓެވެ",
   "settings.providers.tag.account": "އެކައުންޓް",
   "settings.models.enableAll": "ހުރިހާ މޮޑެލްތައް އެނޭބަލް ކުރާ",
   "settings.models.disableAll": "ހުރިހާ މޮޑެލްތައް ޑިސޭބަލް ކުރާ",

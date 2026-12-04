@@ -1,7 +1,7 @@
 import { describe, expect } from "bun:test"
 import { Effect } from "effect"
-import { AI, ai, CacheHint } from "../../src/effect.js"
-import { AmazonBedrock } from "../../src/providers.js"
+import { ai, CacheHint } from "../../src/effect.js"
+import { AmazonBedrock } from "../../src/providers/amazon-bedrock.js"
 import { LARGE_CACHEABLE_SYSTEM } from "../recorded-scenarios.js"
 import { recordedTests } from "../recorded-test.js"
 
@@ -11,7 +11,7 @@ const RECORDING_REGION = process.env.BEDROCK_RECORDING_REGION ?? "us-east-1"
 // doesn't reliably surface `cacheRead`/`cacheWrite` in usage, so the second
 // call wouldn't deterministically prove cache mapping works. Override with
 // BEDROCK_CACHE_MODEL_ID if your account has access elsewhere.
-const model = AmazonBedrock.configure({
+const model = AmazonBedrock.amazonBedrock({
   apiKey: process.env.AWS_BEARER_TOKEN_BEDROCK ?? "fixture",
   region: RECORDING_REGION,
 }).model(process.env.BEDROCK_CACHE_MODEL_ID ?? "us.anthropic.claude-haiku-4-5-20251001-v1:0")
@@ -39,7 +39,7 @@ const recorded = recordedTests({
 describe("Bedrock Converse cache recorded", () => {
   recorded.effect.with("writes then reads cachePoint on identical second call", { tags: ["cache"] }, () =>
     Effect.gen(function* () {
-      const first = yield* AI.generate(cacheRequest)
+      const first = yield* ai.generate(cacheRequest)
       expect(first.usage?.cacheWriteInputTokens ?? 0).toBeGreaterThan(0)
       expect(first.usage?.inputTokens).toBe(
         (first.usage?.nonCachedInputTokens ?? 0) +
@@ -47,7 +47,7 @@ describe("Bedrock Converse cache recorded", () => {
           (first.usage?.cacheWriteInputTokens ?? 0),
       )
 
-      const second = yield* AI.generate(cacheRequest)
+      const second = yield* ai.generate(cacheRequest)
       expect(second.usage?.cacheReadInputTokens ?? 0).toBeGreaterThan(0)
       expect(second.usage?.inputTokens).toBe(
         (second.usage?.nonCachedInputTokens ?? 0) +

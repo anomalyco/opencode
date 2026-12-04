@@ -116,7 +116,6 @@ export type {
   ImageRequest,
   ImageRequestInput,
   ImageResolution,
-  ImageRoute,
   ImageStatus,
 } from "./image.js"
 export { VideoAspectRatio, VideoDuration, VideoModel, VideoModelSchema, VideoResponse } from "./video.js"
@@ -127,7 +126,6 @@ export type {
   VideoRequest,
   VideoRequestInput,
   VideoResolution,
-  VideoRoute,
   VideoStatus,
 } from "./video.js"
 export {
@@ -164,13 +162,11 @@ export type {
   DecisionRequest,
   DecisionRequestInput,
   DecisionResponseFor,
-  DecisionModelRoute,
 } from "./decision.js"
 export { EmbeddingModel, EmbeddingModelSchema, EmbeddingResponse, EmbeddingUsage, EmbeddingValue } from "./embedding.js"
 export type {
   EmbeddingInputType,
   EmbeddingModelOptions,
-  EmbeddingModelRoute,
   EmbeddingOptions,
   EmbeddingRequest,
   EmbeddingRequestInput,
@@ -178,11 +174,8 @@ export type {
 } from "./embedding.js"
 export { Media } from "./media.js"
 export type {
-  AwaitOptions as GenerationAwaitOptions,
   Event as GenerationEvent,
-  Poll,
   Reason as GenerationReason,
-  Route as GenerationRoute,
   Snapshot as GenerationSnapshot,
   Status as GenerationStatus,
 } from "./generation.js"
@@ -190,7 +183,6 @@ export type {
   ExecutableTool,
   Tool,
   ToolChangesInput,
-  ToolExecute,
   ToolExecuteContext,
   ToolInput,
   ToolInputType,
@@ -202,7 +194,5 @@ export type {
   ToolSchema,
   ToolToModelOutput,
 } from "./tool.js"
-export type { LLM } from "./llm.js"
-export type { LLMLoopInput, LLMRequestInput, ObjectResponse } from "./llm.js"
+export type { LLMLoopInput, LLMRequestInput, ObjectResponse } from "./text.js"
 export type { Collected, CollectResult } from "./loop.js"
-export type { HttpHandler, HttpMiddleware } from "./route/executor-service.js"

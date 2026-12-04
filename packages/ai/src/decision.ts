@@ -123,7 +123,10 @@ export type ScoreAnswer = Schema.Schema.Type<typeof ScoreAnswer>
 
 /** Why a question has no answer; hosts may report reasons beyond these. */
 export type DecisionErrorReason = OpenString<"refusal">
-export const DecisionErrorReason: Schema.Codec<DecisionErrorReason> = Schema.Union([Schema.Literal("refusal"), Schema.String])
+export const DecisionErrorReason: Schema.Codec<DecisionErrorReason> = Schema.Union([
+  Schema.Literal("refusal"),
+  Schema.String,
+])
 
 /** This one question has no answer; the other answers still came back. */
 export const DecisionErrorAnswer = Schema.Struct({
@@ -171,7 +174,7 @@ export type DecisionAnswersFor<Questions extends DecisionQuestions> = {
 
 export type DecisionOptions = Record<string, unknown>
 
-/** What a decision model's route does; `DecisionRoute.make(...).model(...)` builds one from a protocol. */
+/** What a decision model's route does; `Api.bind` builds one from a decision API. */
 export interface DecisionModelRoute<Options extends DecisionOptions = DecisionOptions> {
   readonly id: string
   generate(request: DecisionRequest<DecisionModel<Options>>, execute: Execute): Effect.Effect<DecisionResponse, AIError>

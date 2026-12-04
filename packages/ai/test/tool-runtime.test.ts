@@ -1,13 +1,13 @@
 import { describe, expect, test } from "bun:test"
 import { Content } from "@opencode/schema/tool"
 import { Effect, Schema, Stream } from "effect"
-import { AI, ai, StreamEvent, toDefinitions, ToolCallPart, ToolOutput } from "../src/effect.js"
+import { ai, LanguageModel, StreamEvent, ToolCallPart, ToolOutput } from "../src/effect.js"
 import { LLMResponse } from "../src/schema/index.js"
-import { Auth } from "../src/route.js"
+import { Auth } from "../src/route/auth.js"
 import * as AnthropicMessages from "../src/protocols/anthropic-messages.js"
 import * as OpenAIChat from "../src/protocols/openai-chat.js"
 import * as OpenAIResponses from "../src/protocols/openai-responses.js"
-import { ToolFailure, tool, type ToolExecuteContext } from "../src/tool.js"
+import { toDefinitions, ToolFailure, tool, type ToolExecuteContext } from "../src/tool.js"
 import { ToolRuntime } from "../src/tool-runtime.js"
 import { it } from "./lib/effect.js"
 import * as TestToolRuntime from "./lib/tool-runtime.js"
@@ -15,9 +15,15 @@ import { dynamicResponse, scriptedResponses } from "./lib/http.js"
 import { deltaChunk, finishChunk, toolCallChunk } from "./lib/openai-chunks.js"
 import { sseEvents } from "./lib/sse.js"
 
-const model = OpenAIChat.route
-  .with({ endpoint: { baseURL: "https://api.openai.test/v1/" }, auth: Auth.bearer("test") })
-  .model({ id: "gpt-4o-mini" })
+const model = LanguageModel.make({
+  id: "gpt-4o-mini",
+  provider: "openai",
+  api: OpenAIChat.api.with({
+    baseURL: "https://api.openai.test/v1/",
+    auth: Auth.bearer("test"),
+    metadataKey: "openai",
+  }),
+})
 const Json = Schema.fromJsonString(Schema.Unknown)
 const decodeJson = Schema.decodeUnknownSync(Json)
 
@@ -157,7 +163,7 @@ describe("AI tools", () => {
         ),
       )
 
-      const result = events.find(StreamEvent.is.toolResult)
+      const result = events.find((event) => event.type === "tool-result")
       expect(result).toMatchObject({
         type: "tool-result",
         id: "call_1",
@@ -427,7 +433,7 @@ describe("AI tools", () => {
         ),
       )
 
-      expect(events.find(StreamEvent.is.toolResult)).toMatchObject({
+      expect(events.find((event) => event.type === "tool-result")).toMatchObject({
         type: "tool-result",
         id: "call_1",
         name: "screenshot",
@@ -511,8 +517,8 @@ describe("AI tools", () => {
         ),
       )
 
-      expect(events.filter(StreamEvent.is.finish)).toHaveLength(1)
-      expect(events.find(StreamEvent.is.toolResult)).toMatchObject({ type: "tool-result", id: "call_1" })
+      expect(events.filter((event) => event.type === "finish")).toHaveLength(1)
+      expect(events.find((event) => event.type === "tool-result")).toMatchObject({ type: "tool-result", id: "call_1" })
     }),
   )
 
@@ -541,7 +547,7 @@ describe("AI tools", () => {
         ),
       )
 
-      expect(events.some(StreamEvent.is.toolResult)).toBe(true)
+      expect(events.some((event) => event.type === "tool-result")).toBe(true)
       expect(context).toEqual({ id: "call_ctx", name: "contextual" })
     }),
   )
@@ -553,14 +559,13 @@ describe("AI tools", () => {
       ])
 
       const events = Array.from(
-        yield* AI.stream({ ...baseRequest, tools: toDefinitions([schema_only_weather]) }).pipe(
-          Stream.runCollect,
-          Effect.provide(layer),
-        ),
+        yield* ai
+          .stream({ ...baseRequest, tools: toDefinitions([schema_only_weather]) })
+          .pipe(Stream.runCollect, Effect.provide(layer)),
       )
 
-      expect(events.find(StreamEvent.is.toolCall)).toMatchObject({ type: "tool-call", id: "call_1" })
-      expect(events.find(StreamEvent.is.toolResult)).toBeUndefined()
+      expect(events.find((event) => event.type === "tool-call")).toMatchObject({ type: "tool-call", id: "call_1" })
+      expect(events.find((event) => event.type === "tool-result")).toBeUndefined()
     }),
   )
 
@@ -608,9 +613,15 @@ describe("AI tools", () => {
       yield* TestToolRuntime.runTools({
         request: {
           ...baseRequest,
-          model: AnthropicMessages.route
-            .with({ auth: Auth.header("x-api-key", "test") })
-            .model({ id: "claude-sonnet-4-5" }),
+          model: LanguageModel.make({
+            id: "claude-sonnet-4-5",
+            provider: "anthropic",
+            api: AnthropicMessages.api.with({
+              baseURL: "https://api.anthropic.com/v1",
+              auth: Auth.header("x-api-key", "test"),
+              metadataKey: "anthropic",
+            }),
+          }),
         },
         tools: [get_weather],
       }).pipe(Stream.runCollect, Effect.provide(layer))
@@ -684,9 +695,15 @@ describe("AI tools", () => {
 
       yield* TestToolRuntime.runTools({
         request: ai.request({
-          model: OpenAIResponses.route
-            .with({ endpoint: { baseURL: "https://api.openai.test/v1/" }, auth: Auth.bearer("test") })
-            .model({ id: "gpt-5.5" }),
+          model: LanguageModel.make({
+            id: "gpt-5.5",
+            provider: "openai",
+            api: OpenAIResponses.api.with({
+              baseURL: "https://api.openai.test/v1/",
+              auth: Auth.bearer("test"),
+              metadataKey: "openai",
+            }),
+          }),
           prompt: "Use the tool.",
           providerOptions: { store: false, include: ["reasoning.encrypted_content"] },
         }),
@@ -719,8 +736,8 @@ describe("AI tools", () => {
         ),
       )
 
-      expect(events.filter(StreamEvent.is.toolResult)).toHaveLength(1)
-      expect(events.find(StreamEvent.is.toolResult)).toMatchObject({
+      expect(events.filter((event) => event.type === "tool-result")).toHaveLength(1)
+      expect(events.find((event) => event.type === "tool-result")).toMatchObject({
         type: "tool-result",
         id: "call_1",
         name: "missing_tool",
@@ -746,7 +763,7 @@ describe("AI tools", () => {
         ),
       )
 
-      expect(events.filter(StreamEvent.is.toolResult)).toEqual([
+      expect(events.filter((event) => event.type === "tool-result")).toEqual([
         expect.objectContaining({
           id: "call_1",
           name: "get_weather",
@@ -770,7 +787,7 @@ describe("AI tools", () => {
         ),
       )
 
-      expect(events.filter(StreamEvent.is.toolResult)).toEqual([
+      expect(events.filter((event) => event.type === "tool-result")).toEqual([
         expect.objectContaining({
           id: "call_1",
           name: "get_weather",
@@ -823,9 +840,9 @@ describe("AI tools", () => {
         ),
       )
 
-      expect(events.filter(StreamEvent.is.finish)).toHaveLength(1)
-      expect(events.filter(StreamEvent.is.stepStart).map((event) => event.index)).toEqual([0, 1])
-      expect(events.filter(StreamEvent.is.stepFinish).map((event) => event.index)).toEqual([0, 1])
+      expect(events.filter((event) => event.type === "finish")).toHaveLength(1)
+      expect(events.filter((event) => event.type === "step-start").map((event) => event.index)).toEqual([0, 1])
+      expect(events.filter((event) => event.type === "step-finish").map((event) => event.index)).toEqual([0, 1])
     }),
   )
 
@@ -873,17 +890,25 @@ describe("AI tools", () => {
         yield* TestToolRuntime.runTools({
           request: {
             ...baseRequest,
-            model: AnthropicMessages.route
-              .with({ auth: Auth.header("x-api-key", "test") })
-              .model({ id: "claude-sonnet-4-5" }),
+            model: LanguageModel.make({
+              id: "claude-sonnet-4-5",
+              provider: "anthropic",
+              api: AnthropicMessages.api.with({
+                baseURL: "https://api.anthropic.com/v1",
+                auth: Auth.header("x-api-key", "test"),
+                metadataKey: "anthropic",
+              }),
+            }),
           },
           tools: [],
         }).pipe(Stream.runCollect, Effect.provide(layer)),
       )
 
       expect(streams).toBe(1)
-      expect(events.filter(StreamEvent.is.toolResult).filter((event) => event.result.type === "error")).toEqual([])
-      expect(events.filter(StreamEvent.is.toolCall)).toEqual([
+      expect(
+        events.filter((event) => event.type === "tool-result").filter((event) => event.result.type === "error"),
+      ).toEqual([])
+      expect(events.filter((event) => event.type === "tool-call")).toEqual([
         {
           type: "tool-call",
           id: "srvtoolu_abc",
@@ -919,7 +944,7 @@ describe("AI tools", () => {
         ),
       )
 
-      const results = events.filter(StreamEvent.is.toolResult)
+      const results = events.filter((event) => event.type === "tool-result")
       expect(results).toHaveLength(2)
       expect(results.map((event) => event.id).toSorted()).toEqual(["c1", "c2"])
     }),

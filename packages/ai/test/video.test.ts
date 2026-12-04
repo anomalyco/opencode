@@ -2,15 +2,15 @@ import { describe, expect } from "bun:test"
 import { Effect, Fiber, Layer, Stream } from "effect"
 import * as TestClock from "effect/testing/TestClock"
 import { AI, AIError, Media, ai } from "../src/effect.js"
-import { XAI } from "../src/providers.js"
+import { XAI } from "../src/providers/xai.js"
 import { it } from "./lib/effect.js"
 import { dynamicResponse, json, observe, settle, type Call, type HandlerInput } from "./lib/http.js"
 
 const layer = (handler: Parameters<typeof dynamicResponse>[0]) =>
   AI.layer.pipe(Layer.provideMerge(dynamicResponse(handler)))
 
-const xai = XAI.configure({ apiKey: "test", baseURL: "https://xai.test/v1" })
-const model = xai.video("grok-imagine-video-1.5")
+const xai = XAI.xai({ apiKey: "test", baseURL: "https://xai.test/v1" })
+const model = xai.model("grok-imagine-video-1.5", { api: "xai-video" })
 const done = { status: "done", video: { url: "https://vidgen.x.ai/out.mp4" } }
 
 // ---------------------------------------------------------------------------
@@ -234,7 +234,11 @@ describe("ai.video.status / result / cancel", () => {
   it.effect("returns the finished video as an expiring URL with xAI metadata", () =>
     Effect.gen(function* () {
       const response = yield* ai.video.result(model, "req_1")
-      expect(response.videos[0].source).toEqual({ type: "url", url: "https://vidgen.x.ai/out.mp4", mediaType: "video/mp4" })
+      expect(response.videos[0].source).toEqual({
+        type: "url",
+        url: "https://vidgen.x.ai/out.mp4",
+        mediaType: "video/mp4",
+      })
       expect(response.videos[0].info).toEqual({ durationSeconds: 10 })
       expect(response.providerMetadata).toEqual({
         xai: { requestId: "req_1", model: "grok-imagine-video-1.5", respectModeration: true },

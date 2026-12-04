@@ -8,6 +8,9 @@ use std::sync::{Arc, Mutex};
 /// How much of a contender's stderr is kept (`stderrLimit`).
 pub const STDERR_LIMIT: usize = 8 * 1024;
 
+// Set by the AppImage runtime for Desktop itself. Tools that inherit them can mistake Desktop's AppImage for their own.
+const APPIMAGE_ENV: [&str; 4] = ["APPIMAGE", "APPDIR", "ARGV0", "OWD"];
+
 // Process creation flags (`winbase.h`).
 #[cfg(windows)]
 const DETACHED_PROCESS: u32 = 0x0000_0008;
@@ -32,29 +35,11 @@ struct State {
 }
 
 impl Contender {
-    /// Starts `command` (program first) with `env` added to the inherited environment. A variable
-    /// with no value is removed, as `undefined` is in a Node `env`.
+    /// Starts `command` (program first) with `env` added to the inherited environment, minus
+    /// AppImage runtime variables. A variable with no value is removed, as `undefined` is in a Node
+    /// `env`.
     pub fn spawn(command: &[OsString], env: &[(String, Option<String>)]) -> std::io::Result<Self> {
-        let (program, args) = command.split_first().ok_or_else(|| std::io::Error::other("Missing service command"))?;
-        let mut process = Command::new(program);
-        process.args(args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped());
-        for (name, value) in env {
-            match value {
-                Some(value) => process.env(name, value),
-                None => process.env_remove(name),
-            };
-        }
-        // `detached: true`: its own process group, so a terminal's Ctrl+C does not reach it.
-        #[cfg(unix)]
-        std::os::unix::process::CommandExt::process_group(&mut process, 0);
-        // On Windows, libuv's `detached` and `windowsHide`: no console, so closing the terminal does not end it, its
-        // own group for Ctrl+Break, and no window.
-        #[cfg(windows)]
-        std::os::windows::process::CommandExt::creation_flags(
-            &mut process,
-            DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW,
-        );
-        let mut child = process.spawn()?;
+        let mut child = build_command(command, env)?.spawn()?;
         let mut stderr = child.stderr.take().expect("stderr is piped");
         let contender = Self { pid: child.id(), state: Arc::default() };
         let state = contender.state.clone();
@@ -95,6 +80,32 @@ impl Contender {
         state.released = true;
         state.stderr = Vec::new();
     }
+}
+
+fn build_command(command: &[OsString], env: &[(String, Option<String>)]) -> std::io::Result<Command> {
+    let (program, args) = command.split_first().ok_or_else(|| std::io::Error::other("Missing service command"))?;
+    let mut process = Command::new(program);
+    process.args(args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped());
+    for name in APPIMAGE_ENV {
+        process.env_remove(name);
+    }
+    for (name, value) in env {
+        match value {
+            Some(value) => process.env(name, value),
+            None => process.env_remove(name),
+        };
+    }
+    // `detached: true`: its own process group, so a terminal's Ctrl+C does not reach it.
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::process_group(&mut process, 0);
+    // On Windows, libuv's `detached` and `windowsHide`: no console, so closing the terminal does not end it, its
+    // own group for Ctrl+Break, and no window.
+    #[cfg(windows)]
+    std::os::windows::process::CommandExt::creation_flags(
+        &mut process,
+        DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW,
+    );
+    Ok(process)
 }
 
 fn exit_failure() -> ExitStatus {
@@ -167,6 +178,20 @@ mod tests {
         let mut lines = stderr.lines();
         assert_eq!(lines.next(), Some("set-unset"));
         assert_eq!(lines.next().map(str::trim), Some(contender.pid.to_string().as_str()));
+    }
+
+    #[test]
+    fn strips_inherited_appimage_env_unless_explicitly_set() {
+        let stripped = build_command(&["opencode".into()], &[]).unwrap();
+        let envs: Vec<_> = stripped.get_envs().collect();
+        for name in ["APPIMAGE", "APPDIR", "ARGV0", "OWD"] {
+            assert!(envs.contains(&(name.as_ref(), None)), "missing removal for {name}: {envs:?}");
+        }
+        let explicit =
+            build_command(&["opencode".into()], &[("APPIMAGE".to_owned(), Some("explicit".to_owned()))]).unwrap();
+        let envs: Vec<_> = explicit.get_envs().collect();
+        assert!(envs.contains(&("APPIMAGE".as_ref(), Some("explicit".as_ref()))), "{envs:?}");
+        assert!(!envs.contains(&("APPIMAGE".as_ref(), None)), "{envs:?}");
     }
 
     #[test]

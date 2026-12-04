@@ -149,6 +149,51 @@ export function scheme(name: string, source?: Secret | Credential) {
   return render(source)
 }
 
+/**
+ * API key authentication as plain data: the key the caller passes, else the first of `env` that is set, sent as
+ * `<header>: <prefix><key>`. Read when a request is sent, never when a provider is made.
+ */
+export interface ApiKey {
+  readonly type: "api-key"
+  readonly env: ReadonlyArray<string>
+  readonly header: string
+  readonly prefix: string
+}
+
+/** `Authorization: Bearer` unless `header` or `prefix` say otherwise; another header gets no prefix by default. */
+export const apiKey = (
+  env: string | ReadonlyArray<string>,
+  options: { readonly header?: string; readonly prefix?: string } = {},
+): ApiKey => {
+  const header = options.header ?? "authorization"
+  return {
+    type: "api-key",
+    env: typeof env === "string" ? [env] : env,
+    header,
+    prefix: options.prefix ?? (header === "authorization" ? "Bearer " : ""),
+  }
+}
+
+/** A provider's authentication: API key data, or a definition for anything else (signing, OAuth, ...). */
+export type Authentication = ApiKey | Definition
+
+export const isApiKey = (auth: Authentication): auth is ApiKey => "type" in auth && auth.type === "api-key"
+
+/**
+ * The definition for `auth` with the caller's key: `false` sends no credential, an explicit key wins over the
+ * environment.
+ */
+export const fromAuthentication = (
+  auth: Authentication | undefined,
+  key?: string | Redacted.Redacted | Config.Config<string | Redacted.Redacted> | false,
+): Definition => {
+  if (auth === undefined) return none
+  if (!isApiKey(auth)) return auth
+  if (key === false) return none
+  const credential = auth.env.reduce((loaded, name) => loaded.orElse(config(name)), optional(key, "apiKey"))
+  return fromCredential(credential, (secret) => ({ [auth.header]: `${auth.prefix}${secret}` }))
+}
+
 const toAIError = (error: AuthError): AIError => {
   if (error instanceof AIError) return error
   const message =

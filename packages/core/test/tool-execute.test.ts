@@ -5,7 +5,7 @@ import { CodeModeDiffs } from "@opencode/core/codemode/diffs"
 import { CodeModeApi } from "@opencode/core/codemode/api"
 import { CodeModeTool } from "@opencode/core/codemode/tool"
 import { ai, LanguageModel } from "@opencode/ai/effect"
-import { OpenAI } from "@opencode/ai/providers"
+import { openai } from "@opencode/ai/providers"
 import { compileRequest } from "@opencode/ai/testing"
 import { Location } from "@opencode/core/location"
 import { AbsolutePath } from "@opencode/core/schema"
@@ -110,7 +110,7 @@ test("execute rows cap long input strings, and cut them to a preview once a scri
 })
 
 test("with full_codemode, raw-text models set execute's timeout and background on a first line", async () => {
-  const base = OpenAI.model("gpt-5.4", { apiKey: "test" })
+  const base = openai({ apiKey: "test" }).model("gpt-5.4")
   const model = LanguageModel.update(base, {
     capabilities: { ...base.capabilities, tools: { ...base.capabilities?.tools, freeform: ["text", "lark", "regex"] } },
   })

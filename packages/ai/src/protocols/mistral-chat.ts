@@ -1,7 +1,5 @@
 import { Effect, Schema } from "effect"
-import { Auth } from "../route/auth.js"
-import { Route } from "../route/client.js"
-import { Endpoint } from "../route/endpoint.js"
+import { Api } from "../api.js"
 import { Framing } from "../route/framing.js"
 import { Protocol } from "../route/protocol.js"
 import { HttpTransport } from "../route/transport/index.js"
@@ -723,7 +721,7 @@ const finishEvents = Effect.fnUntraced(function* (state: ParserState) {
   const lifecycle = closed.completedTools.length > 0 ? Lifecycle.start(closed.lifecycle) : closed.lifecycle
   events.push(...closed.completedTools)
   const reason =
-    state.finish.reason === "stop" && closed.completedTools.some(StreamEvent.is.toolCall)
+    state.finish.reason === "stop" && closed.completedTools.some((event) => event.type === "tool-call")
       ? "tool-calls"
       : state.finish.reason
   Lifecycle.finish(lifecycle, events, { ...state.finish, reason, usage: closed.usage })
@@ -754,13 +752,12 @@ export const protocol = Protocol.make({
 export const framing = Framing.sseWithDone
 export const httpTransport = HttpTransport.sseJson.with<MistralBody>().with({ framing })
 
-export const route = Route.make({
-  id: ADAPTER,
-  provider: "mistral",
-  providerMetadataKey: "mistral",
+/** Mistral's Chat Completions dialect. */
+export const api = Api.http({
+  name: "mistral-chat",
+  kind: "language",
   protocol,
-  endpoint: Endpoint.path(PATH, { baseURL: DEFAULT_BASE_URL }),
-  auth: Auth.none,
+  path: PATH,
   transport: httpTransport,
 })
 

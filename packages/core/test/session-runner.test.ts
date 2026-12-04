@@ -18,10 +18,9 @@ import {
   type UserMessage,
   TextPart,
 } from "@opencode/ai/effect"
-import { OpenAIChat } from "@opencode/ai/protocols/openai-chat"
-import { AnthropicMessages, OpenAIResponses } from "@opencode/ai/protocols"
+import { AnthropicMessages, OpenAIChat, OpenAIResponses } from "@opencode/ai/internal/protocols"
 import { TestLLM, compileRequest } from "@opencode/ai/testing"
-import { RequestExecutor } from "@opencode/ai/route"
+import { RequestExecutor } from "@opencode/ai/internal"
 import type { SessionHooks } from "@opencode/plugin/effect/session"
 import { Database } from "@opencode/core/database/database"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
@@ -40,6 +39,7 @@ import { Job } from "@opencode/core/job"
 import { AbsolutePath } from "@opencode/core/schema"
 import { Session } from "@opencode/core/session"
 import { Snapshot } from "@opencode/core/snapshot"
+import { StepFailedError } from "@opencode/core/session/error"
 import { SessionEvent } from "@opencode/core/session/event"
 import { SessionCompaction } from "@opencode/core/session/compaction"
 import { SessionInbox } from "@opencode/core/session/inbox"
@@ -142,9 +142,13 @@ const testLLM = Layer.unwrap(
 type ModelLimit = { readonly context: number; readonly input?: number; readonly output: number }
 const defaultModelLimit = { context: 200_000, output: 32_000 }
 const modelLimits = new Map<string, ModelLimit>()
-const testModel = (id: string, limit: ModelLimit = defaultModelLimit) => {
+const testModel = (id: string, limit: ModelLimit = defaultModelLimit): LanguageModel => {
   modelLimits.set(id, limit)
-  return LanguageModel.make({ id, provider: "fake", route: OpenAIChat.route })
+  return LanguageModel.make({
+    id,
+    provider: "fake",
+    api: OpenAIChat.api.with({ baseURL: "https://api.openai.com/v1", metadataKey: "openai" }),
+  })
 }
 const model = testModel("fake-model")
 const defaultSystem = SessionSystemPrompt.make([])
@@ -252,6 +256,11 @@ const makeRunnerState = (compaction?: SessionRunnerModel.Resolved["compaction"])
     skillBaselines: new Map<Agent.ID, string>(),
     authorizations: new Array<Tool.Context>(),
     executions: new Array<string>(),
+    settlements: new Array<{
+      readonly sessionID: Session.ID
+      readonly exit: Exit.Exit<void, SessionRunner.RunError>
+      readonly reason?: "user"
+    }>(),
     closedTransports: new Array<Session.ID>(),
     spans: new Array<Tracer.NativeSpan>(),
     blockTools: (count = 1) =>
@@ -476,13 +485,27 @@ const layer = Layer.unwrap(
       SessionExecution.Service,
       Effect.gen(function* () {
         const sessionRunner = yield* SessionRunner.Service
-        function drain(sessionID: Session.ID, at: SessionRunner.Position): Effect.Effect<void, SessionRunner.RunError> {
+        function drain(
+          sessionID: Session.ID,
+          at: SessionRunner.Position,
+          stopReason: ((reason: "user") => Effect.Effect<void>) | undefined,
+        ): Effect.Effect<void, SessionRunner.RunError> {
           return sessionRunner
-            .drain({ sessionID, at })
-            .pipe(Effect.flatMap((result) => (result._tag === "Complete" ? Effect.void : drain(sessionID, result.at))))
+            .drain({ sessionID, at, stopReason })
+            .pipe(
+              Effect.flatMap((result) =>
+                result._tag === "Complete" ? Effect.void : drain(sessionID, result.at, stopReason),
+              ),
+            )
         }
-        const coordinator = yield* SessionRunCoordinator.make<Session.ID, SessionRunner.RunError>({
-          drain: (sessionID, force) => drain(sessionID, { _tag: "Fresh", forced: force }),
+        let coordinator: SessionRunCoordinator.Coordinator<Session.ID, SessionRunner.RunError, "user">
+        coordinator = yield* SessionRunCoordinator.make<Session.ID, SessionRunner.RunError, "user">({
+          drain: (sessionID, force) =>
+            drain(sessionID, { _tag: "Fresh", forced: force }, (reason) =>
+              coordinator.interrupt(sessionID, reason).pipe(Effect.asVoid),
+            ),
+          settled: (sessionID, exit, reason) =>
+            Effect.sync(() => void state.settlements.push({ sessionID, exit, reason })),
         })
         return SessionExecution.Service.of({
           active: coordinator.active,
@@ -2274,7 +2297,11 @@ describe("SessionRunnerLLM", () => {
   })
 
   scenario("uses the selected model family prompt when the agent does not override it", function* (s) {
-    s.currentModel = LanguageModel.make({ id: "gpt-5", provider: "openai", route: OpenAIChat.route })
+    s.currentModel = LanguageModel.make({
+      id: "gpt-5",
+      provider: "openai",
+      api: OpenAIChat.api.with({ baseURL: "https://api.openai.com/v1", metadataKey: "openai" }),
+    })
     yield* s.admit("First")
 
     yield* s.llm.push(TestLLM.text("Done", "text-provider-prompt"))
@@ -2288,7 +2315,11 @@ describe("SessionRunnerLLM", () => {
   })
 
   scenario("uses the selected model family prompt when the agent system override is empty", function* (s) {
-    s.currentModel = LanguageModel.make({ id: "gpt-5", provider: "openai", route: OpenAIChat.route })
+    s.currentModel = LanguageModel.make({
+      id: "gpt-5",
+      provider: "openai",
+      api: OpenAIChat.api.with({ baseURL: "https://api.openai.com/v1", metadataKey: "openai" }),
+    })
     const agent = yield* Agent.Service
     yield* agent.transform((editor) =>
       editor.update(Agent.ID.make("build"), (agent) => {
@@ -2602,7 +2633,11 @@ describe("SessionRunnerLLM", () => {
   })
 
   scenario("records a same-model effort switch as a cache-preserving effort update", function* (s) {
-    s.currentModel = LanguageModel.make({ id: "claude-opus-5", provider: "anthropic", route: AnthropicMessages.route })
+    s.currentModel = LanguageModel.make({
+      id: "claude-opus-5",
+      provider: "anthropic",
+      api: AnthropicMessages.api.with({ baseURL: "https://api.anthropic.com/v1", metadataKey: "anthropic" }),
+    })
     const model = { id: ID.make("claude-opus-5"), providerID: Provider.ID.make("anthropic") }
     yield* s.bus.publish(SessionEvent.ModelSelected, {
       sessionID,
@@ -2681,12 +2716,12 @@ describe("SessionRunnerLLM", () => {
 
     yield* register("alpha", 12)
     yield* s.runPrompt("First")
-    expect(catalogOf(s.requests.at(-1))).toContain(`- alpha (12 tools)\n${signature("alpha", 0)}`)
+    expect(catalogOf(s.requests.at(-1))).toContain("- alpha (12 tools, none shown)")
 
     const beta = yield* register("beta", 1)
     yield* s.runPrompt("Second")
     expect(updates(s.requests.at(-1))).toEqual([
-      `The Code Mode tool catalog has changed.\n\nNew tools are available:\n- beta (1 tool)\n${signature("beta", 0)}`,
+      "The Code Mode tool catalog has changed.\n\nNew tools are available:\n- beta (1 tool, none shown)",
     ])
     // The next step rebuilds the same catalog and has nothing to say.
     yield* s.runPrompt("Again")
@@ -2709,7 +2744,7 @@ describe("SessionRunnerLLM", () => {
     yield* s.session.compact({ sessionID })
     yield* s.resume
     const latest = yield* s.runPrompt("Fifth")
-    expect(catalogOf(s.requests.at(-1))).toContain(signature("alpha", 12))
+    expect(catalogOf(s.requests.at(-1))).toContain("- alpha (13 tools, none shown)")
     expect(catalogOf(s.requests.at(-1))).not.toContain("- beta")
     expect(updates(s.requests.at(-1))).toEqual([])
 
@@ -2717,7 +2752,7 @@ describe("SessionRunnerLLM", () => {
     const forked = yield* s.session.fork({ sessionID, before: latest.id })
     yield* s.session.prompt({ sessionID: forked.id, text: "Forked", resume: false })
     yield* s.session.resume(forked.id)
-    expect(catalogOf(s.requests.at(-1))).toContain(signature("alpha", 12))
+    expect(catalogOf(s.requests.at(-1))).toContain("- alpha (13 tools, none shown)")
     expect(updates(s.requests.at(-1))).toEqual([])
   })
 
@@ -3104,9 +3139,13 @@ describe("SessionRunnerLLM", () => {
     })
   })
 
-  for (const route of [OpenAIChat.route, OpenAIResponses.route, AnthropicMessages.route]) {
+  for (const api of [
+    OpenAIChat.api.with({ baseURL: "https://api.openai.com/v1" }),
+    OpenAIResponses.api.with({ baseURL: "https://api.openai.com/v1" }),
+    AnthropicMessages.api.with({ baseURL: "https://api.anthropic.com/v1" }),
+  ]) {
     for (const reason of ["manual", "auto"] as const) {
-      scenario(`preserves the session request prefix during ${reason} compaction (${route.id})`, function* (s) {
+      scenario(`preserves the session request prefix during ${reason} compaction (${api.protocol.id})`, function* (s) {
         const agents = yield* Agent.Service
         const hooks = yield* PluginHooks.Service
         const compaction = yield* SessionCompaction.Service
@@ -3116,9 +3155,9 @@ describe("SessionRunnerLLM", () => {
         const agentID = Agent.ID.make("reviewer")
         const variant = Model.VariantID.make("test-variant")
         s.currentModel = LanguageModel.make({
-          id: route === AnthropicMessages.route ? "claude-sonnet-4-6" : "gpt-5",
-          provider: route === AnthropicMessages.route ? "anthropic" : "openai",
-          route,
+          id: api.name === "messages" ? "claude-sonnet-4-6" : "gpt-5",
+          provider: api.name === "messages" ? "anthropic" : "openai",
+          api,
         })
         yield* agents.transform((editor) =>
           editor.update(agentID, (agent) => {
@@ -3206,7 +3245,7 @@ describe("SessionRunnerLLM", () => {
         // Compare wire content without the cache breakpoints that move to the new final message.
         const before = yield* compileRequest({ ...normal, cache: "none" })
         const after = yield* compileRequest({ ...compact, cache: "none" })
-        const key = route === OpenAIResponses.route ? "input" : "messages"
+        const key = api.name === "responses" ? "input" : "messages"
         const input = Schema.decodeUnknownSync(Schema.Array(Schema.Unknown))
         const prefix = input(before.body[key])
         expect(input(after.body[key]).slice(0, prefix.length)).toEqual([...prefix])
@@ -3235,7 +3274,7 @@ describe("SessionRunnerLLM", () => {
                 : TestLLM.text("Let me search the codebase. I will fill in ## Objective later.", "invalid-summary")
           yield* s.llm.push(
             invalid.map((event) =>
-              StreamEvent.is.finish(event)
+              event.type === "finish"
                 ? { ...event, providerMetadata: { openai: { responseId: "rejected-summary-state" } } }
                 : event,
             ),
@@ -3870,7 +3909,15 @@ describe("SessionRunnerLLM", () => {
   })
 
   scenario("automatically persists native windows, retains earlier users, and waits for fresh usage", function* (s) {
-    s.currentModel = LanguageModel.make({ id: "native", provider: "openai", route: OpenAIResponses.route })
+    s.currentModel = LanguageModel.make({
+      id: "native",
+      provider: "openai",
+      api: OpenAIResponses.api.with({
+        baseURL: "https://api.openai.com/v1",
+        metadataKey: "openai",
+        options: { providerOptions: { store: false, include: ["reasoning.encrypted_content"] } },
+      }),
+    })
     modelLimits.set("native", { context: 11_000, output: 1_000 })
     s.compaction = { type: "native" }
     const agents = yield* Agent.Service
@@ -3922,7 +3969,15 @@ describe("SessionRunnerLLM", () => {
   })
 
   scenario("recovers an overflowing native window with another native compaction", function* (s) {
-    s.currentModel = LanguageModel.make({ id: "native", provider: "openai", route: OpenAIResponses.route })
+    s.currentModel = LanguageModel.make({
+      id: "native",
+      provider: "openai",
+      api: OpenAIResponses.api.with({
+        baseURL: "https://api.openai.com/v1",
+        metadataKey: "openai",
+        options: { providerOptions: { store: false, include: ["reasoning.encrypted_content"] } },
+      }),
+    })
     modelLimits.set("native", { context: 11_000, output: 1_000 })
     s.compaction = { type: "native" }
     const checkpoint = (encrypted: string) =>
@@ -5787,7 +5842,7 @@ describe("SessionRunnerLLM", () => {
     ])
   })
 
-  scenario("interrupts runner continuation on a decline after settling an ordinary tool error", function* (s) {
+  scenario("settles a decline as the user's stop after an ordinary tool error", function* (s) {
     const registry = yield* Tool.Service
     yield* transformTools(
       registry,
@@ -5829,8 +5884,13 @@ describe("SessionRunnerLLM", () => {
 
     const exit = yield* s.resume.pipe(Effect.exit)
 
+    // The step still stops, but it records the user's stop first: the execution settles as an
+    // interruption the user caused rather than a shutdown the next server would resume.
     expect(exit._tag).toBe("Failure")
     if (exit._tag === "Failure") expect(Cause.hasInterruptsOnly(exit.cause)).toBe(true)
+    expect(s.settlements.find((settlement) => settlement.sessionID === sessionID)?.reason).toBe("user")
+    const execution = yield* SessionExecution.Service
+    expect(yield* execution.isActive(sessionID)).toBe(false)
     expect(s.requests).toHaveLength(1)
     expect(yield* s.context).toMatchObject([
       Expected.user("Call declined"),
@@ -5840,6 +5900,43 @@ describe("SessionRunnerLLM", () => {
           { id: "call-declined" },
           { error: { type: "aborted", message: "The user declined this tool call" } },
         ),
+        // The decline stops the sibling that was still running, so its wrapped decline settles as interrupted.
+        Expected.failedTool(
+          { id: "call-wrapped" },
+          { error: { type: "aborted", message: "Tool execution interrupted" } },
+        ),
+      ]),
+    ])
+  })
+
+  scenario("settles a decline a tool error wraps", function* (s) {
+    const registry = yield* Tool.Service
+    yield* transformTools(
+      registry,
+      {
+        wrapped: {
+          name: "wrapped",
+          description: "Fail with a decline attached to a tool error",
+          input: Schema.Struct({}),
+          output: Schema.Struct({}),
+          execute: () =>
+            Effect.fail(new Tool.Error({ message: "Wrapped decline", error: new Permission.DeclinedError() })),
+        },
+      },
+      { codemode: false },
+    )
+    yield* s.admit("Call wrapped")
+
+    yield* s.llm.push(TestLLM.toolCall("call-wrapped", "wrapped", {}))
+
+    const exit = yield* s.resume.pipe(Effect.exit)
+
+    expect(exit._tag).toBe("Failure")
+    if (exit._tag === "Failure") expect(Cause.hasInterruptsOnly(exit.cause)).toBe(true)
+    expect(s.requests).toHaveLength(1)
+    expect(yield* s.context).toMatchObject([
+      Expected.user("Call wrapped"),
+      Expected.assistant({}, [
         Expected.failedTool(
           { id: "call-wrapped" },
           { error: { type: "aborted", message: "The user declined this tool call" } },
@@ -6357,6 +6454,265 @@ describe("SessionRunnerLLM", () => {
     ).toHaveLength(1)
   })
 
+  scenario("lets a retry hook retry a content-filter finish before output", function* (s) {
+    const hooks = yield* PluginHooks.Service
+    const retries: PluginHooks.Domains["session"]["retry"][] = []
+    yield* hooks.register("session", "retry", (event) =>
+      Effect.sync(() => {
+        retries.push({ ...event, decision: { ...event.decision } })
+        event.decision = { retry: true, delay: 0 }
+      }),
+    )
+    yield* s.llm.push(
+      TestLLM.complete({
+        reason: "content-filter",
+        raw: "refusal",
+        detail: "Output flagged by safety filter.",
+      }),
+      TestLLM.text("Recovered", "content-filter-retry-before-output"),
+    )
+
+    yield* s.runPrompt("Blocked before output")
+
+    expect(retries).toEqual([
+      expect.objectContaining({
+        sessionID,
+        agent: "build",
+        attempt: 2,
+        decision: { retry: false },
+        error: {
+          type: "provider.content-filter",
+          message: "Provider blocked the response: Output flagged by safety filter.",
+        },
+      }),
+    ])
+    expect(s.requests).toHaveLength(2)
+    expect(s.requests[1]?.messages).toEqual(s.requests[0]?.messages)
+    const eventTypes = yield* recordedEventTypes(sessionID)
+    expect(eventTypes).toContain("session.retry.scheduled.1")
+    expect(eventTypes).not.toContain("session.step.failed.1")
+    const context = yield* s.context
+    expect(context).toMatchObject([
+      Expected.user("Blocked before output"),
+      Expected.assistant({ finish: "stop" }, [Expected.text("Recovered")]),
+    ])
+    yield* replaySessionProjection(sessionID)
+    expect((yield* s.context).filter((message) => message.type === "assistant")).toHaveLength(1)
+  })
+
+  scenario("lets a retry hook retry a content-filter finish after partial output", function* (s) {
+    const hooks = yield* PluginHooks.Service
+    const retries: PluginHooks.Domains["session"]["retry"][] = []
+    yield* hooks.register("session", "retry", (event) =>
+      Effect.sync(() => {
+        retries.push({ ...event, decision: { ...event.decision } })
+        event.decision = { retry: true, delay: 0 }
+      }),
+    )
+    yield* s.llm.push(
+      TestLLM.complete(
+        {
+          reason: "content-filter",
+          raw: "SAFETY",
+          detail: "Output flagged by safety filter.",
+        },
+        StreamEvent.textStart({ id: "partial" }),
+        StreamEvent.textDelta({ id: "partial", text: "Partial" }),
+      ),
+      TestLLM.text("Recovered", "content-filter-retry-after-output"),
+    )
+
+    yield* s.runPrompt("Blocked after partial output")
+
+    expect(retries).toEqual([
+      expect.objectContaining({
+        sessionID,
+        agent: "build",
+        attempt: 2,
+        decision: { retry: false },
+        error: {
+          type: "provider.content-filter",
+          message: "Provider blocked the response: Output flagged by safety filter.",
+        },
+      }),
+    ])
+    expect(s.requests).toHaveLength(2)
+    expect(s.requests[1]?.messages).toMatchObject([
+      { role: "user", content: [{ type: "text", text: "Blocked after partial output" }] },
+    ])
+    const context = yield* s.context
+    expect(context).toMatchObject([
+      Expected.user("Blocked after partial output"),
+      Expected.assistant(
+        {
+          finish: "content-filter",
+          rawFinish: "SAFETY",
+          error: {
+            type: "provider.content-filter",
+            message: "Provider blocked the response: Output flagged by safety filter.",
+          },
+        },
+        [Expected.text("Partial")],
+      ),
+      Expected.assistant({ finish: "stop" }, [Expected.text("Recovered")]),
+    ])
+    const assistants = context.filter((message) => message.type === "assistant")
+    expect(new Set(assistants.map((message) => message.id)).size).toBe(2)
+    const eventTypes = yield* recordedEventTypes(sessionID)
+    expect(eventTypes).toContain("session.step.failed.1")
+    expect(eventTypes).toContain("session.retry.scheduled.1")
+    yield* replaySessionProjection(sessionID)
+    expect(yield* s.context).toMatchObject(context)
+  })
+
+  scenario("preserves a settled local tool when a retry hook retries a content-filter finish", function* (s) {
+    const hooks = yield* PluginHooks.Service
+    const retries: PluginHooks.Domains["session"]["retry"][] = []
+    yield* hooks.register("session", "retry", (event) =>
+      Effect.sync(() => {
+        retries.push({ ...event, decision: { ...event.decision } })
+        event.decision = { retry: true, delay: 0 }
+      }),
+    )
+    yield* s.llm.push(
+      TestLLM.complete(
+        { reason: "content-filter" },
+        StreamEvent.toolCall({ id: "call-before-filter-retry", name: "echo", input: { text: "settled" } }),
+        StreamEvent.textStart({ id: "refused-tail" }),
+        StreamEvent.textDelta({ id: "refused-tail", text: "Refused tail" }),
+      ),
+      TestLLM.text("Recovered after tool", "content-filter-retry-after-tool"),
+    )
+
+    yield* s.runPrompt("Tool then content-filter")
+
+    expect(retries).toEqual([
+      expect.objectContaining({
+        sessionID,
+        decision: { retry: false },
+        error: { type: "provider.content-filter", message: "Provider blocked the response" },
+      }),
+    ])
+    expect(s.executions).toEqual(["settled"])
+    expect(s.requests).toHaveLength(2)
+    expect(s.requests[1]?.messages.slice(-2)).toMatchObject([
+      {
+        role: "assistant",
+        content: [{ type: "tool-call", id: "call-before-filter-retry", name: "echo", input: { text: "settled" } }],
+      },
+      { role: "tool", content: [{ type: "tool-result", id: "call-before-filter-retry" }] },
+    ])
+    expect(JSON.stringify(s.requests[1]?.messages)).not.toContain("Refused tail")
+    expect(yield* s.context).toMatchObject([
+      Expected.user("Tool then content-filter"),
+      Expected.assistant({ finish: "content-filter", error: { type: "provider.content-filter" } }, [
+        Expected.completedTool(
+          { id: "call-before-filter-retry", name: "echo" },
+          { content: [Expected.text("settled")] },
+        ),
+        Expected.text("Refused tail"),
+      ]),
+      Expected.assistant({ finish: "stop" }, [Expected.text("Recovered after tool")]),
+    ])
+  })
+
+  scenario("fails with StepFailedError when a retry hook leaves content-filter unretried", function* (s) {
+    const hooks = yield* PluginHooks.Service
+    const retries: PluginHooks.Domains["session"]["retry"][] = []
+    yield* hooks.register("session", "retry", (event) =>
+      Effect.sync(() => {
+        retries.push({ ...event, decision: { ...event.decision } })
+      }),
+    )
+    yield* s.llm.push(
+      TestLLM.complete({
+        reason: "content-filter",
+        detail: "Output flagged by safety filter.",
+      }),
+    )
+
+    const failure = yield* s.runPrompt("Blocked and unretried").pipe(Effect.flip)
+
+    expect(failure).toBeInstanceOf(StepFailedError)
+    expect(failure).toMatchObject({
+      error: {
+        type: "provider.content-filter",
+        message: "Provider blocked the response: Output flagged by safety filter.",
+      },
+    })
+    expect(retries).toEqual([
+      expect.objectContaining({
+        sessionID,
+        attempt: 2,
+        decision: { retry: false },
+        error: {
+          type: "provider.content-filter",
+          message: "Provider blocked the response: Output flagged by safety filter.",
+        },
+      }),
+    ])
+    expect(s.requests).toHaveLength(1)
+    const eventTypes = yield* recordedEventTypes(sessionID)
+    expect(eventTypes).toContain("session.step.failed.1")
+    expect(eventTypes).not.toContain("session.retry.scheduled.1")
+  })
+
+  scenario("does not retry a content-filter finish when a tool call was declined", function* (s) {
+    const registry = yield* Tool.Service
+    yield* transformTools(
+      registry,
+      {
+        declined: {
+          name: "declined",
+          description: "Fail because the user declined approval",
+          input: Schema.Struct({}),
+          output: Schema.Struct({}),
+          execute: () => Effect.die(new Permission.DeclinedError()),
+        },
+      },
+      { codemode: false },
+    )
+    const hooks = yield* PluginHooks.Service
+    const retries: PluginHooks.Domains["session"]["retry"][] = []
+    yield* hooks.register("session", "retry", (event) =>
+      Effect.sync(() => {
+        retries.push({ ...event, decision: { ...event.decision } })
+        event.decision = { retry: true, delay: 0 }
+      }),
+    )
+    yield* s.llm.push(
+      TestLLM.complete(
+        { reason: "content-filter" },
+        StreamEvent.toolCall({ id: "call-declined-filter", name: "declined", input: {} }),
+      ),
+      TestLLM.text("Must not run", "unused-after-decline"),
+    )
+
+    const exit = yield* s.runPrompt("Declined before content-filter").pipe(Effect.exit)
+
+    expect(Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause)).toBe(true)
+    expect(retries).toEqual([
+      expect.objectContaining({
+        sessionID,
+        decision: { retry: false },
+        error: { type: "provider.content-filter", message: "Provider blocked the response" },
+      }),
+    ])
+    expect(s.requests).toHaveLength(1)
+    const eventTypes = yield* recordedEventTypes(sessionID)
+    expect(eventTypes).toContain("session.step.failed.1")
+    expect(eventTypes).not.toContain("session.retry.scheduled.1")
+    expect(yield* s.context).toMatchObject([
+      Expected.user("Declined before content-filter"),
+      Expected.assistant({ finish: "content-filter", error: { type: "provider.content-filter" } }, [
+        Expected.failedTool(
+          { id: "call-declined-filter" },
+          { error: { type: "aborted", message: "The user declined this tool call" } },
+        ),
+      ]),
+    ])
+  })
+
   scenario("does not recover context overflow after durable assistant output", function* (s) {
     yield* s.llm.push(
       TestLLM.failAfter(
@@ -6437,6 +6793,27 @@ describe("SessionRunnerLLM", () => {
     const events = yield* recordedEventTypes(sessionID)
     expect(events.filter((type) => type === "session.retry.scheduled.1")).toHaveLength(1)
     expect(events).not.toContain("session.synthetic.1")
+  })
+
+  scenario("settles the retry projection when interrupted during retry backoff", function* (s) {
+    yield* s.admit("Interrupt retry backoff")
+    yield* s.llm.push(Stream.fail(providerUnavailable()), TestLLM.text("Must not run", "unused-retry"))
+    const scheduled = yield* subscribeRetries(s)
+    const run = yield* s.resume.pipe(Effect.forkChild)
+    yield* Queue.take(scheduled)
+    yield* s.session.interrupt(sessionID)
+    yield* Fiber.await(run)
+
+    const assistant = requireAssistant(yield* s.context)
+    expect(assistant).toMatchObject({
+      finish: "error",
+      error: { type: "aborted", message: "Step interrupted" },
+    })
+    expect(assistant.retry).toBeUndefined()
+    expect(assistant.time.completed).toBeDefined()
+    expect(
+      (yield* recordedEventTypes(sessionID)).filter((type) => type.startsWith("session.step.failed.")),
+    ).toHaveLength(1)
   })
 
   scenario("immediately rebuilds once after explicit continuation rejection", function* (s) {
@@ -7728,6 +8105,36 @@ describe("SessionRunnerLLM", () => {
     yield* TestClock.adjust("100 millis")
     expect(deltas.pollUnsafe()).toBeDefined()
     expect(Array.from(yield* Fiber.join(deltas)).map((event) => event.data.delta)).toEqual(["Checking the project."])
+    yield* Fiber.interrupt(running)
+  })
+
+  scenario("includes the text streamed so far when the session is read mid-stream", function* (s) {
+    const paused = yield* Deferred.make<void>()
+    yield* s.admit("Check before running a command")
+    yield* s.llm.push(
+      Stream.concat(
+        Stream.fromIterable([
+          StreamEvent.textStart({ id: "text" }),
+          StreamEvent.textDelta({ id: "text", text: "Hel" }),
+        ]),
+        Stream.fromEffect(Deferred.succeed(paused, undefined)).pipe(Stream.flatMap(() => Stream.never)),
+      ),
+    )
+    const running = yield* s.resume.pipe(Effect.forkScoped)
+    yield* Deferred.await(paused)
+
+    // Deltas are broadcast in batches; before the batch, a read matches what clients received.
+    expect((yield* s.messages).findLast((message) => message.type === "assistant")).toMatchObject({
+      type: "assistant",
+      content: [{ type: "text", text: "" }],
+    })
+    yield* TestClock.adjust("100 millis")
+
+    // A client that opens the session now reads the text streamed so far before the part ends.
+    expect((yield* s.messages).findLast((message) => message.type === "assistant")).toMatchObject({
+      type: "assistant",
+      content: [{ type: "text", text: "Hel" }],
+    })
     yield* Fiber.interrupt(running)
   })
 

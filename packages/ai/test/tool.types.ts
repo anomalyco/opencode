@@ -2,13 +2,18 @@ import { Effect, Schema } from "effect"
 import { toStandardJsonSchema } from "@valibot/to-json-schema"
 import * as v from "valibot"
 import { z } from "zod"
-import { ai, type ExecutableTool, toDefinitions, tool, ToolRuntime } from "../src/effect.js"
+import { ai, type ExecutableTool, LanguageModel, type Tool, tool, ToolRuntime } from "../src/effect.js"
+import { toDefinitions } from "../src/tool.js"
 import * as OpenAIChat from "../src/protocols/openai-chat.js"
-import { Auth } from "../src/route.js"
-import { AI } from "../src/index.js"
+import { Auth } from "../src/route/auth.js"
+import { PromiseAPI } from "./lib/promise-api.js"
 
 const request = ai.request({
-  model: OpenAIChat.route.with({ auth: Auth.bearer("fixture") }).model({ id: "gpt-4o-mini" }),
+  model: LanguageModel.make({
+    id: "gpt-4o-mini",
+    provider: "openai",
+    api: OpenAIChat.api.with({ baseURL: "https://api.openai.com/v1", auth: Auth.bearer("fixture") }),
+  }),
   prompt: "Use the tool.",
 })
 
@@ -62,7 +67,7 @@ tool({
   execute: (input) => Effect.succeed(input.code),
 })
 
-AI.tool({
+PromiseAPI.tool({
   name: "run_code",
   description: "Run JavaScript.",
   input: code,
@@ -79,7 +84,7 @@ tool({
   freeform: { type: "text" },
 })
 
-AI.tool({
+PromiseAPI.tool({
   name: "run_code",
   description: "Run JavaScript.",
   input: Schema.Struct({ code: Schema.String, language: Schema.String }),
@@ -88,7 +93,7 @@ AI.tool({
   execute: () => undefined,
 })
 
-AI.tool({
+PromiseAPI.tool({
   name: "run_code",
   description: "Run JavaScript.",
   input: Schema.Struct({ code: Schema.optional(Schema.String) }),
@@ -104,15 +109,20 @@ const sum = {
   output: Schema.Number,
   toModelOutput: ({ output }: { readonly output: number }) => [{ type: "text" as const, text: String(output) }],
 }
-const declared: AI.Tool<typeof sum.input, typeof Schema.Number> = AI.tool(sum)
+const declared: Tool<typeof sum.input, typeof Schema.Number> = PromiseAPI.tool(sum)
 const effectSum: ExecutableTool = tool({ ...sum, execute: ({ a, b }) => Effect.succeed(a + b) })
-const promiseSum: AI.ExecutableTool = AI.tool({ ...sum, execute: async ({ a, b }) => a + b })
-toDefinitions([declared, effectSum, promiseSum, AI.tool({ name: "dynamic", description: "Look up.", input: {} })])
+const promiseSum: ExecutableTool = PromiseAPI.tool({ ...sum, execute: async ({ a, b }) => a + b })
+toDefinitions([
+  declared,
+  effectSum,
+  promiseSum,
+  PromiseAPI.tool({ name: "dynamic", description: "Look up.", input: {} }),
+])
 
 // @ts-expect-error The Effect tool's execute returns an Effect.
 tool({ ...sum, execute: ({ a, b }) => a + b })
 // @ts-expect-error The execute result must match `output`.
-AI.tool({ ...sum, execute: async () => "3" })
+PromiseAPI.tool({ ...sum, execute: async () => "3" })
 
 type Equal<A, B> = [A, B] extends [B, A] ? true : false
 const raw = { type: "object", properties: { city: { type: "string" } } }
@@ -123,19 +133,19 @@ tool({
   output: { type: "object" },
   execute: (input) => Effect.succeed(true satisfies Equal<typeof input, unknown>),
 })
-AI.tool({ name: "raw", description: "Raw JSON Schema input.", input: raw, execute: (input) => input })
+PromiseAPI.tool({ name: "raw", description: "Raw JSON Schema input.", input: raw, execute: (input) => input })
 // @ts-expect-error `parameters` is now `input`.
 tool({ name: "old", description: "Old option.", parameters: Schema.String })
 // @ts-expect-error `jsonSchema` is now `input`.
-AI.tool({ name: "old", description: "Old option.", jsonSchema: raw })
+PromiseAPI.tool({ name: "old", description: "Old option.", jsonSchema: raw })
 // @ts-expect-error `success` is now `output`.
 tool({ name: "old", description: "Old option.", input: Schema.String, success: Schema.String })
 // @ts-expect-error `outputSchema` is now `output`.
-AI.tool({ name: "old", description: "Old option.", input: raw, outputSchema: { type: "object" } })
+PromiseAPI.tool({ name: "old", description: "Old option.", input: raw, outputSchema: { type: "object" } })
 // @ts-expect-error A JSON Schema `output` goes with a JSON Schema `input`; an Effect Schema `input` takes an Effect Schema `output`.
 tool({ name: "mixed", description: "Mixed.", input: Schema.String, output: { type: "object" } })
 // @ts-expect-error An Effect Schema `output` goes with an Effect Schema `input`; a JSON Schema `input` takes a JSON Schema `output`.
-AI.tool({ name: "mixed", description: "Mixed.", input: raw, output: Schema.String })
+PromiseAPI.tool({ name: "mixed", description: "Mixed.", input: raw, output: Schema.String })
 
 const zodCity = z.object({ city: z.string(), unit: z.string().default("C") })
 
@@ -157,7 +167,7 @@ tool({
   execute: () => Effect.succeed({ forecast: 1 }),
 })
 
-AI.tool({
+PromiseAPI.tool({
   name: "zod_code",
   description: "Run JavaScript.",
   input: z.object({ code: z.string() }),
@@ -166,7 +176,7 @@ AI.tool({
   execute: (input) => input.missing,
 })
 
-AI.tool({
+PromiseAPI.tool({
   name: "valibot",
   description: "Type Valibot input and output.",
   input: toStandardJsonSchema(v.object({ city: v.string() })),

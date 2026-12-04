@@ -2,29 +2,45 @@ import { describe, expect, test } from "bun:test"
 import { Effect, Layer } from "effect"
 import { HttpClientRequest } from "effect/http"
 import { AI, ai, Media } from "../../src/effect.js"
-import { CloudflareWorkersAI } from "../../src/providers.js"
-import { ProviderConfigurationError } from "../../src/schema/index.js"
+import { CloudflareWorkersAI } from "../../src/providers/cloudflare-workers-ai.js"
+import { CloudflareShared } from "../../src/providers/cloudflare-shared.js"
 import { it } from "../lib/effect.js"
 import { dynamicResponse, fixedResponse } from "../lib/http.js"
 
-const workers = CloudflareWorkersAI.configure({ accountId: "test-account", apiKey: "test" })
+const workers = CloudflareWorkersAI.cloudflareWorkersAI({ accountId: "test-account", apiKey: "test" })
+const imageModel = (id: string) => workers.model(id, { api: "cloudflare-workers-ai-images" })
 
 describe("Cloudflare Workers AI Images", () => {
-  test("derives the Run API base only from an /ai/v1 base", () => {
-    expect(CloudflareWorkersAI.runBaseURL({ baseURL: "https://proxy.test/client/v4/accounts/a/ai/v1" })).toBe(
-      "https://proxy.test/client/v4/accounts/a/ai/run",
-    )
-    const gateway = CloudflareWorkersAI.configure({
-      baseURL: "https://gateway.ai.cloudflare.com/v1/a/g/workers-ai/v1",
-      apiKey: "test",
-    })
-    expect(() => gateway.image("@cf/black-forest-labs/flux-1-schnell")).toThrow(ProviderConfigurationError)
-  })
+  it.effect("derives the Run API base only from an /ai/v1 base", () =>
+    Effect.gen(function* () {
+      expect(
+        CloudflareShared.runBaseURL(
+          { baseURL: "https://proxy.test/client/v4/accounts/a/ai/v1" },
+          "cloudflare-workers-ai",
+          "CloudflareWorkersAI",
+        ),
+      ).toBe("https://proxy.test/client/v4/accounts/a/ai/run")
+      const gateway = CloudflareWorkersAI.cloudflareWorkersAI({
+        baseURL: "https://gateway.ai.cloudflare.com/v1/a/g/workers-ai/v1",
+        apiKey: "test",
+      })
+      const error = yield* ai.image
+        .generate({
+          model: gateway.model("@cf/black-forest-labs/flux-1-schnell", { api: "cloudflare-workers-ai-images" }),
+          prompt: "test",
+        })
+        .pipe(Effect.provide(AI.layer.pipe(Layer.provide(fixedResponse("{}")))), Effect.flip)
+      expect(error.reason).toMatchObject({
+        _tag: "InvalidRequest",
+        message: "CloudflareWorkersAI needs accountId or a baseURL ending in /ai/v1 to derive the Run API base",
+      })
+    }),
+  )
 
   it.effect("posts JSON inputs to the Run API and decodes the base64 envelope", () =>
     Effect.gen(function* () {
       const response = yield* ai.image.generate({
-        model: workers.image("@cf/leonardo/lucid-origin"),
+        model: imageModel("@cf/leonardo/lucid-origin"),
         prompt: "A red apple",
         providerOptions: { width: 512, height: 256, seed: 7, steps: 4, guidance: 3 },
         http: { body: { guidance: 5 } },
@@ -69,7 +85,7 @@ describe("Cloudflare Workers AI Images", () => {
   )
 
   it.effect("rejects an envelope without an image", () =>
-    ai.image.generate({ model: workers.image("@cf/black-forest-labs/flux-1-schnell"), prompt: "test" }).pipe(
+    ai.image.generate({ model: imageModel("@cf/black-forest-labs/flux-1-schnell"), prompt: "test" }).pipe(
       Effect.provide(
         AI.layer.pipe(
           Layer.provide(
@@ -87,7 +103,7 @@ describe("Cloudflare Workers AI Images", () => {
   it.effect("sends FLUX.2 input images as numbered multipart files", () =>
     ai.image
       .generate({
-        model: workers.image("@cf/black-forest-labs/flux-2-klein-4b"),
+        model: imageModel("@cf/black-forest-labs/flux-2-klein-4b"),
         prompt: "Put the cat from image 1 in image 0",
         images: [Media.bytes(new Uint8Array([1, 2]), "image/png"), Media.base64("AwQ=", "image/jpeg")],
       })
@@ -121,7 +137,7 @@ describe("Cloudflare Workers AI Images", () => {
   it.effect("sends the first input image of a JSON model as image_b64", () =>
     ai.image
       .generate({
-        model: workers.image("@cf/lykon/dreamshaper-8-lcm"),
+        model: imageModel("@cf/lykon/dreamshaper-8-lcm"),
         prompt: "Make it green",
         images: [Media.bytes(new Uint8Array([1, 2, 3]), "image/png")],
       })
@@ -144,8 +160,8 @@ describe("Cloudflare Workers AI Images", () => {
       const image = Media.bytes(new Uint8Array([1]), "image/png")
       const errors = yield* Effect.forEach(
         [
-          { model: workers.image("@cf/black-forest-labs/flux-2-dev"), prompt: "test", n: 2 },
-          { model: workers.image("@cf/lykon/dreamshaper-8-lcm"), prompt: "test", images: [image, image] },
+          { model: imageModel("@cf/black-forest-labs/flux-2-dev"), prompt: "test", n: 2 },
+          { model: imageModel("@cf/lykon/dreamshaper-8-lcm"), prompt: "test", images: [image, image] },
         ],
         (request) => ai.image.generate(request).pipe(Effect.flip),
       )

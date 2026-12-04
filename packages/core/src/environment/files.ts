@@ -26,6 +26,8 @@ export class WrongKind extends Schema.TaggedError<WrongKind>()("Environment.Wron
 export class Failed extends Schema.TaggedError<Failed>()("Environment.Failed", {
   path: Schema.String,
   cause: Schema.Defect(),
+  /** True when the failure came from a temporary link or transport drop rather than the target path itself. */
+  transient: Schema.optionalKey(Schema.Boolean),
 }) {}
 
 export interface FilesImpl {

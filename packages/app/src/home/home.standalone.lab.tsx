@@ -174,6 +174,8 @@ function HomeLab(props: HomeArgs) {
 
         return true
       },
+      regenerateTitle: (_, session) => setActivity(`Regenerate title ${session.title}`),
+      regeneratingTitle: () => false,
       export: (_, session) => setActivity(`Export ${session.title}`),
       exporting: () => false,
       showDelete: async (_, session) => setActivity(`Delete ${session.title}`),

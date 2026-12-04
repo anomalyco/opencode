@@ -143,6 +143,8 @@ const CONTENT_POLICY_CODES = new Set([
   "blocklist",
   "image_safety",
   "content_blocked",
+  // NewAPI-based proxies report their word filter as HTTP 500 with this `error.code`.
+  "sensitive_words_detected",
 ])
 // OpenCode Zen replaces upstream codes outside its allow-list but keeps the original
 // as a `[code]` label at the start of the rewritten message.

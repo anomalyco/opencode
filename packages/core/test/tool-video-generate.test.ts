@@ -5,8 +5,12 @@ import type { Media } from "@opencode/ai/effect"
 import { BlobStore } from "@opencode/core/blob-store"
 import { Bus } from "@opencode/core/bus"
 import { Config } from "@opencode/core/config"
+import { Environment } from "@opencode/core/environment/index"
 import { Generate } from "@opencode/core/generate"
+import { Job } from "@opencode/core/job"
 import { Location } from "@opencode/core/location"
+import { AbsolutePath } from "@opencode/core/schema"
+import { Machines } from "@opencode/core/machine/machines"
 import { Model } from "@opencode/core/model"
 import { Permission } from "@opencode/core/permission"
 import { Plugin } from "@opencode/core/plugin"
@@ -20,6 +24,7 @@ import { VideoGenerateTool } from "@opencode/core/tool/plugin/video-generate"
 import { Document, Event, Info } from "@opencode/schema/config"
 import { ConfigExperimental } from "@opencode/schema/config/experimental"
 import { Effect, Layer, Schedule, Stream } from "effect"
+import { makeWorker } from "./fixture/machine-worker"
 import { advance } from "./lib/clock"
 import { testEffect } from "./lib/effect"
 import { permissionLayer } from "./lib/permission"
@@ -33,6 +38,8 @@ const fixture = {
   starts: [] as Generate.VideoInput[],
   reads: [] as { model: Model.Ref; id: string }[],
   assertions: [] as Permission.AssertInput[],
+  denyAction: undefined as string | undefined,
+  denyResource: undefined as RegExp | undefined,
   /** How many videos a finished job returns. */
   videos: 1,
 }
@@ -40,8 +47,21 @@ const fixture = {
 const it = testEffect(
   makePluginTestLayer(
     permissionLayer({
-      assertNotDenied: () => Effect.void,
-      assert: (input) => Effect.sync(() => void fixture.assertions.push(input)),
+      assertNotDenied: (input) =>
+        fixture.denyResource && input.resources.some((resource) => fixture.denyResource?.test(resource))
+          ? Effect.fail(
+              new Permission.BlockedError({ rules: [], permission: input.action, resources: input.resources }),
+            )
+          : Effect.void,
+      assert: (input) => {
+        fixture.assertions.push(input)
+        return fixture.denyAction === input.action ||
+          (fixture.denyResource && input.resources.some((r) => fixture.denyResource?.test(r)))
+          ? Effect.fail(
+              new Permission.BlockedError({ rules: [], permission: input.action, resources: input.resources }),
+            )
+          : Effect.void
+      },
     }),
     Layer.succeed(
       Generate.Service,
@@ -89,6 +109,8 @@ const setup = (providerID = "test") =>
     fixture.starts.length = 0
     fixture.reads.length = 0
     fixture.assertions.length = 0
+    fixture.denyAction = undefined
+    fixture.denyResource = undefined
     fixture.videos = 1
     const plugins = yield* Plugin.Service
     const sessions = yield* Session.Service
@@ -127,13 +149,13 @@ const setup = (providerID = "test") =>
     return { session, run, notice, directory: location.directory }
   })
 
-const configure = (video_generate: ConfigExperimental.Info["video_generate"]) =>
+const configure = (video_generate: ConfigExperimental.Info["video_generate"], machines?: boolean) =>
   Effect.gen(function* () {
     const config = yield* Config.Test
     yield* config.setEntries([
       new Document({
         type: "document",
-        info: new Info({ experimental: new ConfigExperimental.Info({ video_generate }) }),
+        info: new Info({ experimental: new ConfigExperimental.Info({ video_generate, machines }) }),
       }),
     ])
     const bus = yield* Bus.Service
@@ -236,6 +258,102 @@ describe("generate_video", () => {
         ["webfetch", ["https://example.test/motion.mp4"]],
       ])
       expect(fixture.assertions[0]?.sessionID).toBe(session.id)
+    }),
+  )
+
+  it.effect(
+    "saves multi-video outputs inside a Windows machine's dotted directory and names blobs with remote basenames",
+    () =>
+      Effect.gen(function* () {
+        yield* configure(undefined, true)
+        yield* videoModel("test", "director")
+        const machines = yield* Machines.Service
+        const id = yield* machines.add("win")
+        const worker = yield* makeWorker({ connect: (connection) => machines.connect(id, connection) }, undefined, {
+          os: "win32",
+          home: "C:\\Users\\worker",
+          shell: "pwsh",
+        })
+        yield* worker.restore
+        const machine = yield* machines.get(id)
+        yield* machine.files.mkdir("C:\\Users\\worker\\Project.v2")
+
+        const { run, notice, directory, session } = yield* setup()
+        fixture.videos = 2
+
+        const result = yield* run({ prompt: "a launch", path: "win:C:\\Users\\worker\\Project.v2\\out" }).pipe(
+          Effect.provideService(Environment.CurrentWorkingDirectory, {
+            absolute: AbsolutePath.make("C:\\Users\\worker\\Other"),
+            environment: machine,
+          }),
+        )
+        const jobs = yield* Job.Service
+        expect(yield* jobs.pendingBackground).toMatchObject([
+          {
+            id: result.metadata?.jobID,
+            recovery: {
+              kind: "video",
+              sessionID: session.id,
+              path: "C:\\Users\\worker\\Project.v2\\out",
+              target: {
+                base: { absolute: "C:\\Users\\worker\\Project.v2", environment: { id: "win" } },
+                cwd: { absolute: "C:\\Users\\worker\\Other", environment: { id: "win" } },
+                authorizedExternal: ["win:C:/Users/worker/Project.v2/*"],
+              },
+            },
+          },
+        ])
+        expect(yield* notice(result)).toContain(
+          "Saved 2 videos: C:\\Users\\worker\\Project.v2\\out, C:\\Users\\worker\\Project.v2\\out-1.",
+        )
+        expect(new Uint8Array((yield* machine.files.read("C:\\Users\\worker\\Project.v2\\out")).bytes)).toEqual(
+          Uint8Array.of(...MP4, 0),
+        )
+        expect(new Uint8Array((yield* machine.files.read("C:\\Users\\worker\\Project.v2\\out-1")).bytes)).toEqual(
+          Uint8Array.of(...MP4, 1),
+        )
+        const blobs = yield* BlobStore.Service
+        expect((yield* blobs.list({ sessionID: session.id })).data).toMatchObject([
+          { sessionID: session.id, name: "out-1" },
+          { sessionID: session.id, name: "out" },
+        ])
+        expect(yield* Effect.promise(() => fs.readdir(directory))).toEqual([])
+        expect(fixture.assertions.filter((item) => item.action === "external_directory")).toHaveLength(1)
+      }),
+  )
+
+  it.effect("enforces edit deny and overwrite checks on derived -1 outputs and blocks workspace-root escapes", () =>
+    Effect.gen(function* () {
+      yield* videoModel("test", "director")
+      const { run, notice, directory } = yield* setup()
+      fixture.videos = 2
+
+      // Workspace-root path ("." -> directory) would write directory-1 outside the workspace; external_directory runs in foreground.
+      fixture.denyAction = "external_directory"
+      const escaped = yield* run({ prompt: "escape", path: "." })
+      expect(escaped.status).toBe("error")
+      expect(fixture.starts).toEqual([])
+      expect(fixture.assertions.map((item) => [item.action, item.resources])).toEqual([
+        ["generate_video", ["test/director"]],
+        ["external_directory", [path.join(path.dirname(directory), "*").replaceAll("\\", "/")]],
+      ])
+
+      // An edit deny rule matching *-1* rejects the derived output before writing it.
+      fixture.denyAction = undefined
+      fixture.denyResource = /-1\.mp4$/
+      const denied = yield* run({ prompt: "two takes", path: "take.mp4" })
+      expect(yield* notice(denied)).toContain("Permission denied: edit")
+      expect(yield* Effect.promise(() => Bun.file(path.join(directory, "take-1.mp4")).exists())).toBe(false)
+
+      // Pre-existing take-1.mp4 triggers an explicit edit assertion on overwrite.
+      fixture.assertions.length = 0
+      fixture.denyResource = undefined
+      yield* Effect.promise(() => fs.writeFile(path.join(directory, "take-1.mp4"), "old"))
+      expect(yield* notice(yield* run({ prompt: "two takes", path: "take.mp4" }))).toContain("Saved 2 videos:")
+      expect(fixture.assertions.filter((item) => item.action === "edit").map((item) => item.resources)).toEqual([
+        ["take.mp4"],
+        ["take-1.mp4"],
+      ])
     }),
   )
 })
