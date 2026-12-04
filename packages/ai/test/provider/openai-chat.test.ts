@@ -1383,22 +1383,27 @@ describe("OpenAI Chat route", () => {
     }),
   )
 
-  it.effect("reports the cost the endpoint billed", () =>
+  it.effect("reports the cost the endpoint billed, which wins over the model's estimate", () =>
     Effect.gen(function* () {
-      const response = yield* ai
-        .generate(request)
-        .pipe(
+      const priced = {
+        ...request,
+        model: LanguageModel.update(model, { cost: { text: { input: { price: 1 }, output: { price: 2 } } } }),
+      }
+      const cost = (billed: object) =>
+        ai.generate(priced).pipe(
           Effect.provide(
             fixedResponse(
               sseEvents(
                 deltaChunk({ content: "Hello" }, "stop"),
-                usageChunk({ prompt_tokens: 5, completion_tokens: 2, cost: 0, opencode: { allowance: 0.0042 } }),
+                usageChunk({ prompt_tokens: 5, completion_tokens: 2, ...billed }),
               ),
             ),
           ),
+          Effect.map((response) => response.usage?.cost),
         )
 
-      expect(response.usage).toMatchObject({ inputTokens: 5, outputTokens: 2, cost: 0 })
+      expect(yield* cost({ cost: 0, opencode: { allowance: 0.0042 } })).toEqual({ usd: 0, source: "provider" })
+      expect(yield* cost({})).toEqual({ usd: 9 / 1_000_000, source: "estimate" })
     }),
   )
 
@@ -1434,7 +1439,11 @@ describe("OpenAI Chat route", () => {
         ),
       )
 
-      expect(response.usage).toMatchObject({ inputTokens: 5, outputTokens: 2, cost: 0.04473525 })
+      expect(response.usage).toMatchObject({
+        inputTokens: 5,
+        outputTokens: 2,
+        cost: { usd: 0.04473525, source: "provider" },
+      })
     }),
   )
 

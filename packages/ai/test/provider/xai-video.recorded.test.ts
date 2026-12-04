@@ -47,7 +47,7 @@ describe("xAI Video recorded", () => {
         expect(response.videos).toHaveLength(1)
         expect(response.videos[0].source.type).toBe("url")
         expect(response.videos[0].info?.durationSeconds).toBe(2)
-        expect(response.usage).toEqual({ cost: 0.16 })
+        expect(response.usage).toEqual({ cost: { usd: 0.16, source: "provider" } })
         expect((yield* response.videos[0].bytes()).length).toBeGreaterThan(0)
       }),
     { timeout: 15 * 60 * 1000 },

@@ -242,7 +242,7 @@ export const toResponse = (
               inputTokens: data.usage.input_tokens,
               outputTokens: data.usage.output_tokens,
               totalTokens: ProviderShared.totalTokens(data.usage.input_tokens, data.usage.output_tokens, undefined),
-              cost: data.usage.cost,
+              cost: data.usage.cost === undefined ? undefined : ProviderShared.charged(data.usage.cost),
             }),
       providerMetadata: {
         [providerMetadataKey]: {

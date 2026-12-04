@@ -28,7 +28,7 @@ describe("xAI Images recorded", () => {
 
       expect(response.images).toHaveLength(1)
       expect(response.images[0].mediaType.startsWith("image/")).toBe(true)
-      expect(response.usage).toEqual({ cost: 0.02 })
+      expect(response.usage).toEqual({ cost: { usd: 0.02, source: "provider" } })
       expect((yield* response.images[0].bytes()).length).toBeGreaterThan(0)
     }),
   )
@@ -49,7 +49,7 @@ describe("xAI Images recorded", () => {
       })
 
       expect(response.images[0].mediaType).toMatch(/^image\/(jpeg|png)$/)
-      expect(response.usage).toEqual({ cost: 0.022 })
+      expect(response.usage).toEqual({ cost: { usd: 0.022, source: "provider" } })
       expect(dimensions(yield* response.images[0].bytes())).toEqual({ width: 1024, height: 1024 })
     }),
   )

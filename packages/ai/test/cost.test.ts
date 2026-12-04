@@ -1,0 +1,57 @@
+import { describe, expect, test } from "bun:test"
+import { estimateCost } from "../src/cost.js"
+import { Usage, type Cost } from "../src/schema/index.js"
+
+const cases: ReadonlyArray<readonly [name: string, cost: Cost, usage: Usage, usd: number]> = [
+  [
+    "per-token prices with cache reads, the first cache write lifetime and reasoning at the output price",
+    { text: { input: { price: 2, cache: { read: 0.2, write: { "5m": 2.5, "1h": 4 } } }, output: { price: 10 } } },
+    new Usage({
+      inputTokens: 1000,
+      nonCachedInputTokens: 600,
+      cacheReadInputTokens: 300,
+      cacheWriteInputTokens: 100,
+      outputTokens: 500,
+      reasoningTokens: 200,
+    }),
+    (600 * 2 + 300 * 0.2 + 100 * 2.5 + 500 * 10) / 1_000_000,
+  ],
+  [
+    "an override whose context condition holds",
+    {
+      text: {
+        input: { price: 2, overrides: [{ when: { context: { gt: 1000 } }, price: 4 }] },
+        output: { price: 10, overrides: [{ when: { context: { gt: 1000 } }, price: 15 }] },
+      },
+    },
+    new Usage({ inputTokens: 2000, outputTokens: 100 }),
+    (2000 * 4 + 100 * 15) / 1_000_000,
+  ],
+  [
+    "a matching multiplier on text, one naming an unknown condition skipped, web search per 1,000 unscaled",
+    {
+      text: { input: { price: 2 }, output: { price: 10 } },
+      webSearch: { price: 10 },
+      multipliers: [
+        { when: { serviceTier: { equals: "priority" } }, factor: { text: 2 } },
+        { when: { not: { region: { equals: "global" } } }, factor: 1.1 },
+      ],
+    },
+    new Usage({ inputTokens: 1000, outputTokens: 100, webSearches: 3 }),
+    ((1000 * 2 + 100 * 10) * 2) / 1_000_000 + (3 * 10) / 1000,
+  ],
+  [
+    "per-image output and per-second audio input",
+    { image: { output: { price: 0.04, unit: "image" } }, audio: { input: { price: 0.001, unit: "second" } } },
+    new Usage({ image: { output: { images: 2 } }, audio: { input: { seconds: 30 } } }),
+    2 * 0.04 + 30 * 0.001,
+  ],
+]
+
+describe("estimateCost", () => {
+  test.each(cases)("%s", (_, cost, usage, usd) => {
+    expect(
+      estimateCost(cost, usage, { context: usage.inputTokens, serviceTier: "priority", batch: false }),
+    ).toBeCloseTo(usd, 12)
+  })
+})

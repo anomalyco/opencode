@@ -5,6 +5,7 @@ import { Endpoint } from "./endpoint.js"
 import { RequestExecutor } from "./executor.js"
 import type { HttpMiddleware, TransportRuntime, WebSocketChannelExecutor } from "./transport/index.js"
 import { applyCachePolicy } from "../cache-policy.js"
+import { costFacts, estimateCost } from "../cost.js"
 import { applyEffortUpdates } from "../effort-updates.js"
 import { mapToolUpdates, planToolUpdates } from "../tool-updates.js"
 import { normalizeToolHistory } from "../tool-history.js"
@@ -23,6 +24,8 @@ import {
   LanguageModel,
   Message,
   StreamEvent,
+  type Cost,
+  Usage,
   InvalidProviderOutputError,
   InvalidRequestError,
   ToolEntry,
@@ -422,9 +425,19 @@ const streamRequestWith = (runtime: TransportRuntime) => (request: LLMRequest, o
   Stream.unwrap(
     Effect.gen(function* () {
       const compiled = yield* compile(request, options)
-      return streamPrepared(compiled.api, compiled.prepared, compiled.request, runtime, options)
+      const stream = streamPrepared(compiled.api, compiled.prepared, compiled.request, runtime, options)
+      const cost = compiled.request.model.cost
+      return cost === undefined ? stream : stream.pipe(Stream.map((event) => priced(event, cost, compiled.body)))
     }),
   )
+
+// A host's reported charge wins; without one, a model with prices gets its estimate when its usage arrives.
+const priced = (event: StreamEvent, cost: Cost, body: unknown): StreamEvent => {
+  if ((event.type !== "step-finish" && event.type !== "finish") || event.usage === undefined) return event
+  if (event.usage.cost !== undefined) return event
+  const usd = estimateCost(cost, event.usage, costFacts(event.usage, body))
+  return { ...event, usage: new Usage({ ...event.usage, cost: { usd, source: "estimate" } }) }
+}
 
 export const generateWith = (stream: TextOperations["stream"]) =>
   Effect.fn("LLM.generate")(function* (request: LLMRequest, options?: StreamOptions) {

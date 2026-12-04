@@ -197,7 +197,7 @@ describe("ai.video.status / result / cancel / OpenRouter", () => {
         mediaType: "video/mp4",
         expiresAt: 1794633487000,
       })
-      expect(response.usage).toEqual({ cost: 0.03 })
+      expect(response.usage).toEqual({ cost: { usd: 0.03, source: "provider" } })
       expect(response.providerMetadata).toEqual({
         openrouter: { id: "gen-vid-1-abc", generationId: "gen-vid-1-abc", cost: 0.03, isByok: false },
       })

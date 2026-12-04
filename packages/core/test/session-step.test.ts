@@ -209,7 +209,7 @@ it.effect("records the cost the endpoint reports instead of the catalog price", 
     yield* llm.push(
       TestLLM.complete({
         reason: "stop",
-        usage: { inputTokens: 10, outputTokens: 4, nonCachedInputTokens: 10, cost: 0 },
+        usage: { inputTokens: 10, outputTokens: 4, nonCachedInputTokens: 10, cost: { usd: 0, source: "provider" } },
       }),
     )
     yield* steps.attempt({
