@@ -272,6 +272,11 @@ pub fn view<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> El {
             ),
         ),
     ]);
+    // The New question UI always sends with Enter; the submit key setting applies only to Classic
+    // (`packages/app/src/settings/general/general.tsx:339-341`, `opencode#68047`).
+    if st.question_composer() {
+        rows.retain(|(id, _)| *id != "settings-question-submit-key");
+    }
     if s.narrow() {
         let bottom = st.mobile_titlebar == TitlebarPosition::Bottom;
         let control = switch(p, "mobile-titlebar-bottom-switch", bottom).on_press(|s: &mut H| toggle_mobile_titlebar(s));

@@ -2,12 +2,12 @@
 //! `question-answer-composer.css`, `opencode#66825`): preset answers in a raised card above,
 //! and a composer-styled custom answer field with the single Next/Send icon button 8 pt below.
 
-use rune::{Anim, Color, El, Key, KeyEvent, Shadow, Spring, TextEdit, TextStyle, Tx, col, el, icon, row, text};
+use rune::{Color, El, Key, KeyEvent, Shadow, Spring, TextEdit, TextStyle, Tx, col, el, icon, row, text};
 use rune_theme_opencode::icons as ic;
 
 use super::classic::{self, DESC, LABEL, MIN_H, PANE_GAP, QUESTION, advance, back, enter_field, progress, shortcut};
 use super::*;
-use crate::dock::{face_transition, flat};
+use crate::dock::{Variant, button, face_transition, flat};
 use crate::focus::FocusExt;
 use crate::palette::{Elevate as _, Pal};
 use crate::style::readable;
@@ -182,6 +182,10 @@ pub fn face<S: DockHost>(s: &S, p: &Pal) -> Option<Vec<El>> {
                         d.focus = i;
                         d.active_option = Some(i);
                         d.keyboard = tx.focus_visible();
+                        // Single-choice clicks answer and advance (`opencode#68047`).
+                        if !f.multi(tab) {
+                            next(s, &f, tx);
+                        }
                     })
             } else {
                 row_el.disabled(true).focusable(false)
@@ -323,7 +327,8 @@ pub fn face<S: DockHost>(s: &S, p: &Pal) -> Option<Vec<El>> {
     let input_wrap = row().key("q-field").grow(1.0).shrink().min_w(0.0).min_h(28.0).pl(input_pl).py(4.0).child(input);
 
     let last = f.last(tab);
-    let submit = submit_hint(s.dock_question_submit());
+    // The New question UI sends with Enter, as the chat composer does (`opencode#68047`).
+    let submit = submit_hint(SubmitKey::Enter);
     let advance_label = if last { opencode_i18n::t!("ui.promptInput.send") } else { opencode_i18n::t!("ui.common.next") };
     let advance_btn = composer_advance_button::<S>(p, last, advance_label, &submit, live);
 
@@ -429,61 +434,19 @@ fn option_mark(p: &Pal, multi: bool, picked: bool) -> El {
     el().key("mark").size(16.0, 20.0).center().child(b)
 }
 
-/// Single icon-only advance button in the composer footer (`session-question-dock-classic.tsx:762-770`):
-/// `arrow-up` submit button on the last question, `arrow-right` neutral button before it.
+/// Labelled Next / Send button in the composer footer (`session-question-dock-classic.tsx:1031-1047`,
+/// `opencode#68047`): `Submit` variant on the last question, `Neutral` before it, normal 28 pt height.
 fn composer_advance_button<S: DockHost>(p: &Pal, last: bool, label: &'static str, submit_hint: &str, live: bool) -> El {
-    let (fill, fg, hover, pressed) = if last {
-        let (h, pr) = if p.dark {
-            (Color::BLACK.alpha(0x14 as f32 / 255.0), p.v2.contrast_pressed)
-        } else {
-            (p.v2.contrast_hover, p.v2.contrast_pressed)
-        };
-        (p.q.submit, p.q.submit_text, h, pr)
-    } else {
-        let neutral = if p.dark && p.theme == 0 { flat(Color::WHITE.alpha(0.06), p.layer1) } else { p.q.neutral };
-        (neutral, p.text, p.hover, p.pressed)
-    };
-    let glyph = if last {
-        icon(&ic::ARROW_UP, 16.0).color(fg)
-    } else {
-        icon(&ic::ARROW_UP, 16.0).color(fg).rotate(std::f32::consts::FRAC_PI_2).mirror_in_rtl()
-    };
-    let mut b = el()
-        .key("q-next")
-        .role("button")
-        .label(label)
-        .size(28.0, 28.0)
-        .radius(6.0)
-        .center()
-        .fill(fill)
-        .hover_motion(Anim::INSTANT, Anim::INSTANT)
-        .child(glyph);
-    if live {
-        b = b
-            .focus_default(p)
-            .help(format!("{label} {submit_hint}"))
-            .help_above()
-            .hover(hover)
-            .press(pressed)
-            .on_press_tx(|s: &mut S, tx: &mut Tx| {
-                if let Some(f) = asking(s) {
-                    next(s, &f, tx);
-                }
-            });
-    } else {
-        b = b.opacity(if last { 0.4 } else { 0.5 }).disabled(true).focusable(false);
+    let variant = if last { Variant::Submit } else { Variant::Neutral };
+    let b = button(p, "q-next", label, variant, None, live).h(28.0).px(12.0);
+    if !live {
+        return b;
     }
-    if last {
-        let lit = if p.dark { 0.6 } else { 0.2 };
-        let (y, blur, drop) = if p.dark { (1.0, 2.0, 0.4) } else { (1.0, 1.5, 0.2) };
-        b = b
-            .gradient(Color::WHITE.alpha(lit), Color::WHITE.alpha(0.0))
-            .box_shadow(Pal::ring_out(p.q.submit_ring))
-            .shadow(y, blur, Color::BLACK.alpha(drop));
-    } else {
-        b = b.elevate(opencode_ui::toast::neutral_lift(p));
-    }
-    b
+    b.help(format!("{label} {submit_hint}")).help_above().on_press_tx(|s: &mut S, tx: &mut Tx| {
+        if let Some(f) = asking(s) {
+            next(s, &f, tx);
+        }
+    })
 }
 
 /// Keys while the composer-integrated question dock shows (`listKeys` + `nav`,
@@ -582,7 +545,7 @@ pub fn key<S: DockHost>(s: &mut S, ev: &KeyEvent, tx: &mut Tx) -> bool {
         }
         _ => {}
     }
-    let enter_kind = enter(ev, s.dock_question_submit());
+    let enter_kind = enter(ev, SubmitKey::Enter);
     if enter_kind == Some(Enter::Submit) {
         if !tx.key_repeat() {
             dock(s, &f).keyboard = true;
@@ -620,6 +583,7 @@ pub fn key<S: DockHost>(s: &mut S, ev: &KeyEvent, tx: &mut Tx) -> bool {
         Key::Text(t) if t.chars().count() == 1 => t.chars().next().and_then(|c| c.to_digit(10)).filter(|d| *d >= 1).map(|d| d as usize - 1),
         _ => None,
     };
+    let is_digit = digit.is_some();
     let pick_idx = if matches!(&ev.key, Key::Text(t) if t == " ") || enter_kind == Some(Enter::Select) {
         active
     } else {
@@ -630,7 +594,12 @@ pub fn key<S: DockHost>(s: &mut S, ev: &KeyEvent, tx: &mut Tx) -> bool {
         select(s, &f, tab, i);
         let d = dock(s, &f);
         (d.focus, d.active_option, d.keyboard) = (i, Some(i), true);
-        reveal_option(tab, i, tx);
+        // A number key answers a single-choice question and advances (`opencode#68047`).
+        if is_digit && !f.multi(tab) {
+            next(s, &f, tx);
+        } else {
+            reveal_option(tab, i, tx);
+        }
     }
     true
 }
@@ -709,7 +678,7 @@ fn typed_key<S: DockHost>(s: &mut S, ev: &KeyEvent, tx: &mut Tx) -> bool {
             return true;
         }
     }
-    match enter(ev, s.dock_question_submit()) {
+    match enter(ev, SubmitKey::Enter) {
         Some(Enter::Submit) => {
             if !tx.key_repeat() {
                 dock(s, &f).keyboard = true;

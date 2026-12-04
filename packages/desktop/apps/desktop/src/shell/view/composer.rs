@@ -125,8 +125,8 @@ impl session_view::dock::DockHost for App {
         self.settings.auto_accept
     }
     fn dock_question_composer(&self) -> bool {
-        // Test fixtures keep the Classic dock unless a scene opts in (`settings/model.tsx:492-496`).
-        self.settings.question_composer_with_default(self.live())
+        // On by default in every build (`settings/model.tsx`, `opencode#68047`).
+        self.settings.question_composer()
     }
     fn dock_question_submit(&self) -> session_view::dock::question::SubmitKey {
         match self.settings.question_submit {

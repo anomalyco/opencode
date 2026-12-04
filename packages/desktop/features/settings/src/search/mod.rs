@@ -226,6 +226,9 @@ pub fn index(s: &dyn SettingsHost) -> Vec<Entry> {
         if (proto || new_nav) && *target == "settings-tab-layout" {
             continue;
         }
+        if s.settings().question_composer() && *target == "settings-question-submit-key" {
+            continue;
+        }
         add(page.clone(), target, *title, *section, *description, keywords);
     }
     if crate::new_navigation::available() {
