@@ -478,52 +478,6 @@ fn a_busy_tab_paints_on_its_own_and_stops_when_idle() {
     }
 }
 
-// Reopening the rail mounts its pulses again. The idle tab's earlier prompt is not a new one, so only the working tab
-// shows the working background.
-#[test]
-fn reopening_the_rail_pulses_only_the_working_tab() {
-    let h = mount(120, json!({ "tabs": { "layout": "vertical" } }));
-    h.open("ses_b");
-    h.wait_for("Write the docs");
-    // A prompt delivered to the background tab counts one prompt pulse and leaves it idle.
-    let ids = json!({ "sessionID": "ses_a", "inboxID": "msg_queued" });
-    let item = json!({ "item": { "type": "user", "delivery": "steer", "payload": { "text": "Again" } } });
-    h.tui.data.apply(vec![
-        support::event("ses_a", "session.inbox.enqueued", 1, support::merge(ids.clone(), item)),
-        support::event("ses_a", "session.inbox.delivered", 2, ids),
-        support::event("ses_b", "session.execution.started", 1, json!({ "sessionID": "ses_b" })),
-    ]);
-    let status = |id: &str| h.tui.tabs.status(&h.tui, id);
-    let ready =
-        h.app.wait_until(WAIT, || status("ses_a").prompt_pulse == 1 && !status("ses_a").busy && status("ses_b").busy);
-    assert!(ready, "ses_a {:?}, ses_b {:?}", status("ses_a"), status("ses_b"));
-    h.app.drag((41, 10), (5, 10));
-    assert!(h.app.wait_until(WAIT, || h.tui.frame.rail_width(&h.tui) == 6), "no compact rail");
-    h.app.render();
-    h.app.drag((6, 10), (40, 10));
-    let opened = h.app.wait_until(WAIT, || h.tui.frame.rail_width(&h.tui) == 41);
-    assert!(opened, "the rail did not open: {}", h.tui.frame.rail_width(&h.tui));
-    h.app.render();
-    h.app.advance(std::time::Duration::from_millis(300));
-    let capture = h.app.render();
-    // The backgrounds across a tab's title and detail rows, left of the splitter in the rail's last column: one while
-    // the tab rests, more where a pulse paints.
-    let backgrounds = |title: &str| {
-        let text = capture.text();
-        let row = text.lines().position(|line| line.chars().take(41).collect::<String>().contains(title));
-        let row = row.unwrap_or_else(|| panic!("no {title} tab:\n{text}")) as u32;
-        let mut colors = Vec::new();
-        (row..row + 2).flat_map(|y| (0..40).map(move |x| (x, y))).for_each(|(x, y)| {
-            let bg = capture.cell(x, y).unwrap().bg;
-            if !colors.contains(&bg) {
-                colors.push(bg);
-            }
-        });
-        colors.len()
-    };
-    assert_eq!(backgrounds("Fix the parser"), 1, "the idle tab pulses");
-    assert!(backgrounds("Write the docs") > 1, "the working tab does not pulse");
-}
 // `tabs.select` is `route.navigate`, a reconcile of the route store: the session already shown stays as it is. A
 // remount scrolled the transcript to its end for a frame, then back to the row it was read at (a flicker).
 #[test]

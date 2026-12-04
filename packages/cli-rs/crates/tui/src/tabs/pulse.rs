@@ -474,6 +474,15 @@ mod tests {
     }
 
     #[test]
+    fn a_prompt_counted_before_mount_does_not_flash() {
+        let prompted = Input { prompt_pulse: 3, ..Input::default() };
+        let mut pulse = Pulse::mount(true, prompted);
+        assert_eq!(pulse.flash.clock, None, "an earlier prompt flashed at mount");
+        pulse.set(Input { prompt_pulse: 4, ..prompted });
+        assert_eq!(pulse.flash.clock, Some(0.0), "a new prompt does not flash");
+    }
+
+    #[test]
     fn unread_glow_intensity_follows_the_tab_width() {
         assert_eq!(unread_glow_intensity(1, 30), 1.0);
         assert!(unread_glow_intensity(12, 30) < 0.1);
