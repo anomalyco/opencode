@@ -1167,6 +1167,64 @@ describe("SessionRestart background recovery", () => {
     }),
   )
 
+  it.live("stops a dead worker's shells without releasing them with full_codemode off", () =>
+    Effect.gen(function* () {
+      const database = yield* Database.Service
+      const store = yield* SessionStore.Service
+      const jobs = yield* Job.Service
+      const bus = yield* Bus.Service
+      const worker = Session.ID.make("ses_dead_worker_shells_flag_off")
+      yield* seedSessions(database, [worker], {
+        time_suspended: Date.now(),
+        metadata: { [CodeModeAgents.METADATA_KEY]: { childID: worker, structured: false, closed: true } },
+      })
+      // A plain shell call and a backgrounded shell job are the two boot paths that stop a dead worker's commands.
+      const assistantMessageID = yield* seedShellCall(bus, worker, "call-shell-plain")
+      const daemon = yield* daemonShells()
+      const [direct, backgrounded] = yield* daemon.withShell("/project", (shell) =>
+        Effect.all([
+          shell.create({
+            shell: "/bin/sh",
+            command: "sleep 60",
+            cwd: "/tmp",
+            retain: true,
+            toolCall: { sessionID: worker, assistantMessageID, callID: "call-shell-plain" },
+          }),
+          shell.create({
+            shell: "/bin/sh",
+            command: "sleep 60",
+            cwd: "/tmp",
+            retain: true,
+          }),
+        ]),
+      )
+      yield* seedBackground(jobs, worker, [{ id: "call-background", shellID: backgrounded.id, command: "sleep 60" }])
+
+      const scope = yield* Scope.make()
+      yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void))
+      const shell = yield* daemon.openShell("/project")
+      const context = yield* buildExecution(
+        scope,
+        ({ sessionID }) => SessionInbox.promote(database.db, bus, sessionID, "steer").pipe(Effect.asVoid),
+        undefined,
+        undefined,
+        shell,
+        undefined,
+        { flagOverrides: "-full_codemode" },
+      )
+      yield* Context.get(context, SessionRestart.Service).resumeSuspendedSessions
+
+      const processOf = (id: string) => daemon.daemon.processes.find((item) => item.pipe?.metadata.id === id)
+      for (const command of [direct, backgrounded]) {
+        const process = processOf(command.id)
+        expect(process && daemon.signals(process.id)).toContain("SIGTERM")
+        // Without full_codemode no shell is retained for Code Mode, so the boot does not release it either.
+        expect(process?.pipe?.metadata).toHaveProperty("retain", true)
+      }
+      expect(yield* store.listSuspended()).toEqual([])
+    }),
+  )
+
   it.live("releases a Code Mode shell whose execute call ended but leaves a running script's alone", () =>
     Effect.gen(function* () {
       const database = yield* Database.Service

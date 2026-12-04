@@ -1028,7 +1028,19 @@ describe("Code Mode scripts across a graceful restart", () => {
       const gate = yield* Deferred.make<void>()
       const { tool, session, calls, store } = yield* bootScript(built, gate)
       const runID = calls[0]!.runID
-      const { app, sessions } = yield* bootNext(built, session, tool)
+      const { app, sessions, services } = yield* bootNext(built, session, tool)
+      // The job row survives the restart and its call still reads as running, but no snapshot can resume it. Its
+      // shell must be stopped and released rather than protected as a resumable script's.
+      const locationScope = yield* Scope.make()
+      yield* Effect.addFinalizer(() => Scope.close(locationScope, Exit.void))
+      const shell = Context.get(yield* Layer.buildWithScope(services, locationScope), Shell.Service)
+      const command = yield* shell.create({
+        shell: "/bin/sh",
+        command: "sleep 60",
+        cwd: "/tmp",
+        retain: true,
+        metadata: { sessionID: session.id, callID: calls[0]!.callID },
+      })
       yield* store.remove(runID)
       yield* insertRecoveryRow(built.db, session.id, runID)
       yield* Context.get(app, SessionRestart.Service).resumeSuspendedSessions
@@ -1044,6 +1056,11 @@ describe("Code Mode scripts across a graceful restart", () => {
       expect((yield* toolParts(sessions, session.id)).filter((part) => part.state.status === "running")).toEqual([])
       expect(tool.waits).toHaveLength(1)
       expect(tool.starts).toEqual(["work-1"])
+      const process = built.daemon.processes.find((item) => item.pipe?.metadata.id === command.id)
+      expect(
+        process && built.daemon.requests.some((request) => request.op === "signal" && request.id === process.id),
+      ).toBe(true)
+      expect(process?.pipe?.metadata).not.toHaveProperty("retain")
     }),
   )
 
