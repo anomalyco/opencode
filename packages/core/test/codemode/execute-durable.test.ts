@@ -1122,36 +1122,32 @@ describe("suspending every run for a planned handoff", () => {
     expect(Option.isNone(await run(store.read(data.runID), store))).toBe(true)
   })
 
-  test("saves a script whose only I/O is a fetch, with no daemon or terminal", async () => {
+  test("saves a fetch-only script with no daemon or terminal", async () => {
     const store = CodeModeSnapshots.memory()
-    await using server = Bun.serve({ port: 0, fetch: () => new Response("ok") })
-    const waiting = Promise.withResolvers<void>()
-    // The fetch is the script's only outside work; this call just parks the run after the fetch finishes.
-    const { phases } = executeTool(
-      registration("wait", idempotent(unreached)),
-      {
-        executeTool: () =>
-          Effect.sync(() => waiting.resolve()).pipe(Effect.andThen(Effect.never), Effect.as({ output: "done" })),
+    const called = Promise.withResolvers<void>()
+    const held = Promise.withResolvers<Response>()
+    await using server = Bun.serve({
+      port: 0,
+      fetch: () => {
+        called.resolve()
+        return held.promise
       },
-      true,
-    )
+    })
+    // The script's only outside work is a GET in flight, which fetch lets a suspend abort and send again on resume.
+    const { phases } = executeTool(registration("unused", unreached), {}, true)
     try {
       const data = startData(
         await run(
-          phases.start(
-            {
-              code: `const text = await (await fetch(${JSON.stringify(server.url.href)})).text(); await tools.wait({}); return text`,
-            },
-            context,
-          ),
+          phases.start({ code: `return (await fetch(${JSON.stringify(server.url.href)})).status` }, context),
           store,
         ),
       )
-      await waiting.promise
-      // The endpoint's hook: begin has run, and nothing but this server prepares the scripts.
+      await called.promise
+      // The endpoint's hook: begin has run, and nothing but this server prepares the scripts. No daemon exists.
       expect(await run(CodeModeHandoff.prepare, store)).toEqual([])
       expect(Option.isSome(await run(store.read(data.runID), store))).toBe(true)
     } finally {
+      held.resolve(new Response("ok"))
       await run(CodeModeHandoff.discard, store)
     }
   })
