@@ -1228,12 +1228,14 @@ describe("SessionRestart background recovery", () => {
       const bus = yield* Bus.Service
       const sessionID = Session.ID.make("ses_codemode_shell_resumable")
       yield* seedSessions(database, [sessionID], { time_suspended: Date.now() })
-      const execute = yield* seedToolCall(bus, sessionID, "call-execute", "execute")
+      // The job row carries only the run ID, so the part records both it and the job its script moved to.
+      const execute = yield* seedToolCall(bus, sessionID, "call-execute", "execute", { runID: "cm_script" })
       yield* bus.publish(SessionEvent.Tool.Success, {
         sessionID,
         assistantMessageID: execute.assistantMessageID,
         id: execute.callID,
         content: [{ type: "text", text: "Script is still running." }],
+        metadata: { jobID: "cm_script" },
         executed: false,
       })
       yield* jobs.start({

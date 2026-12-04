@@ -113,6 +113,18 @@ type Notices = Pick<Session.Interface, "synthetic">
 /** The data an execute call saves: the run its snapshot and remote work are keyed by. */
 const CodeModeRunData = Schema.Struct({ runID: Schema.String })
 
+// Records an execute call whose Code Mode shells a boot sweep must not stop: its script job may resume and wait on
+// the commands the call started. The sweep protects by call ID, because the job record carries only the run ID.
+const protectCodeModeCall = (
+  protectedCalls: Map<SessionSchema.ID, Set<string>>,
+  sessionID: SessionSchema.ID,
+  callID: string,
+) => {
+  const calls = protectedCalls.get(sessionID) ?? new Set<string>()
+  calls.add(callID)
+  protectedCalls.set(sessionID, calls)
+}
+
 // A running call whose durable data a previous server saved.
 type DurableCall = {
   readonly sessionID: SessionSchema.ID
@@ -633,6 +645,8 @@ export const layer = (options?: Options) =>
         sessionID: SessionSchema.ID,
         notices: Notices,
         pending: ReadonlySet<string>,
+        /** Execute calls whose shells the sweep must leave alone, by call ID, filled as calls resume. */
+        protectedCalls: Map<SessionSchema.ID, Set<string>>,
       ): Effect.fn.Return<void, never> {
         const session = yield* store.get(sessionID)
         if (!session) return
@@ -707,6 +721,9 @@ export const layer = (options?: Options) =>
                 execute: resumed.execute,
                 started: backgrounded(sessionID, call, call.runID),
               })
+              // The resumed script still waits on the commands this call started. Its part is completed now, so the
+              // sweep can no longer tell from the part alone that the script is live.
+              protectCodeModeCall(protectedCalls, sessionID, call.callID)
             }),
           { discard: true },
         )
@@ -736,10 +753,12 @@ export const layer = (options?: Options) =>
         readonly sessionID: SessionSchema.ID
         /** The session is a dead worker: none of its calls can resume. */
         readonly dead?: boolean
-        /** Its script job may still resume and wait on its commands. */
-        readonly resumable?: boolean
+        /**
+         * Execute call IDs whose script job may still resume and wait on the commands it started. Only that call's
+         * shells are spared; a shell another call started is settled as before.
+         */
+        readonly protected?: ReadonlySet<string>
       }) {
-        if (input.resumable) return
         if (!(yield* fullCodemode(input.sessionID))) return
         const shell = yield* shellOf(input.sessionID)
         if (!shell) return
@@ -775,6 +794,8 @@ export const layer = (options?: Options) =>
           running,
           (item) => {
             const status = calls.get(item.callID)
+            // A script job that may resume still waits on the command, so its call's shells stay retained.
+            if (input.dead !== true && input.protected?.has(item.callID) === true) return Effect.void
             // A plain shell call records its own ID here. Only a Code Mode command belongs to this sweep; shell
             // recovery reattaches or settles a direct call.
             if (status === undefined) return Effect.void
@@ -1288,14 +1309,15 @@ export const layer = (options?: Options) =>
             }),
             { discard: true },
           )
-          // A script job a restarted server will resume still waits on the commands its script started.
-          const resumableCodeModeSessions = new Set(
-            pending.flatMap((background) =>
-              background.status === "running" && background.recovery.kind === "codemode"
-                ? [background.recovery.sessionID]
-                : [],
-            ),
-          )
+          // A script job a restarted server will resume still waits on the commands its script started. The job record
+          // carries only its run ID, so map each running job to the execute call that owns those shells.
+          const protectedCodeModeCalls = new Map<SessionSchema.ID, Set<string>>()
+          for (const background of pending) {
+            if (background.status !== "running" || background.recovery.kind !== "codemode") continue
+            const call = yield* codeModeCallForRun(background.recovery.sessionID, background.id)
+            if (call !== undefined)
+              protectCodeModeCall(protectedCodeModeCalls, background.recovery.sessionID, call.callID)
+          }
           // Sessions whose script job is done but which may still own retained Code Mode shells.
           const settledCodeModeSessions = new Set(
             pending.flatMap((background) =>
@@ -1321,14 +1343,20 @@ export const layer = (options?: Options) =>
                   ),
                 ),
                 // A handoff can settle the foreground job before its row is written; recover that call from its snapshot.
-                recoverCodeModeCalls(sessionID, notices, pendingIDs).pipe(
+                recoverCodeModeCalls(sessionID, notices, pendingIDs, protectedCodeModeCalls).pipe(
                   Effect.catch((error) =>
                     Effect.logWarning("failed to resume a Code Mode script", { sessionID, error }),
                   ),
                 ),
               ]).pipe(
+                // Read the protection after recovery: a call resumed in this pass is protected only now.
                 Effect.andThen(
-                  settleCodeModeShells({ sessionID, resumable: resumableCodeModeSessions.has(sessionID) }).pipe(
+                  Effect.suspend(() =>
+                    settleCodeModeShells({
+                      sessionID,
+                      protected: protectedCodeModeCalls.get(sessionID),
+                    }),
+                  ).pipe(
                     Effect.catch((error) =>
                       Effect.logWarning("failed to settle orphaned Code Mode shells", { sessionID, error }),
                     ),
@@ -1337,13 +1365,17 @@ export const layer = (options?: Options) =>
               ),
             { discard: true },
           )
-          // A session that is not suspended can still own retained Code Mode shells after its script job ended.
+          // A session that is not suspended can still own retained Code Mode shells after its script job ended. A
+          // session can also have both a settled job and a resumable one; only the resumable call's shells are spared.
           yield* Effect.forEach(
             settledCodeModeSessions,
             (sessionID) =>
-              suspended.has(sessionID) || resumableCodeModeSessions.has(sessionID)
+              suspended.has(sessionID)
                 ? Effect.void
-                : settleCodeModeShells({ sessionID }).pipe(
+                : settleCodeModeShells({
+                    sessionID,
+                    protected: protectedCodeModeCalls.get(sessionID),
+                  }).pipe(
                     Effect.catch((error) =>
                       Effect.logWarning("failed to settle orphaned Code Mode shells", { sessionID, error }),
                     ),
