@@ -75,6 +75,14 @@ export function pickerSections<M extends Model>(input: {
 }
 
 /**
+ * The section that carries OpenCode's account switcher and Go meter: the first provider section of OpenCode's own models
+ * or Go's, so the header stays when Favorites, Recent, Free or a search empties one of them.
+ */
+export function accountSection<M>(sections: readonly PickerSection<M>[]) {
+  return sections.find((section) => !section.list && (section.key === "opencode" || section.key === "opencode-go"))?.key
+}
+
+/**
  * The picker's OpenCode accounts: its sign-in accounts, the active one first. API keys stay in Settings, so an active
  * key lists none.
  */

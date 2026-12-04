@@ -68,7 +68,7 @@ import { useIntegrations } from "@/providers/catalog/integrations"
 import { CONSOLE_INTEGRATION } from "@/providers/connect/dialog-machine"
 import { providerAccounts } from "@/settings/providers/accounts"
 import { useProviderAccountActions } from "@/settings/providers/account-actions"
-import { pickerSections, signInAccounts, splitFreeModels, type PickerSection } from "./picker-sections"
+import { accountSection, pickerSections, signInAccounts, splitFreeModels, type PickerSection } from "./picker-sections"
 import { WorkspaceHeader } from "./picker-header"
 import "@/settings/settings.css"
 import "@/shell/commands/dialog.css"
@@ -626,6 +626,8 @@ export function DialogSelectModel(props: { provider?: string; model?: ModelState
       searching: query.search.trim().length > 0,
     }),
   )
+
+  const headed = createMemo(() => (accounts().length > 0 ? accountSection(sections()) : undefined))
 
   // A row that still shows the same model in the same section keeps its object, so a narrower search re-renders none of
   // the rows that stay.
@@ -1221,9 +1223,9 @@ export function DialogSelectModel(props: { provider?: string; model?: ModelState
             section={(row) => row.section}
             header={(row) => (
               <span data-slot="model-dialog-header-label" class="flex min-w-0 flex-1 flex-col">
-                {/* OpenCode's own models head their section with the signed-in account and its Go usage. */}
+                {/* OpenCode's or Go's first section carries the signed-in account and its Go usage. */}
                 <Show
-                  when={!row.list && row.item.provider.id === "opencode" && accounts().length > 0}
+                  when={!row.list && row.section === headed()}
                   fallback={
                     <span data-slot="model-dialog-header-line" class="flex min-w-0 items-center gap-1.5">
                       <span class="min-w-0 truncate">

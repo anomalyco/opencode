@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { FREE_GROUP_KEY, pickerSections, signInAccounts, splitFreeModels } from "./picker-sections"
+import { accountSection, FREE_GROUP_KEY, pickerSections, signInAccounts, splitFreeModels } from "./picker-sections"
 
 const provider = (id: string, name: string, integrationID = id) => ({ id, name, integrationID })
 
@@ -110,6 +110,20 @@ test("omits hidden models from Favorites and Recent when they are absent from vi
   })
 
   expect(allHidden.map((section) => section.key)).toEqual(["opencode-go", "anthropic"])
+})
+
+test("the account header goes on OpenCode's or Go's first section, whichever is still listed", () => {
+  expect(accountSection(sections())).toBe("opencode-go")
+  expect(accountSection(sections({ groups: groups.filter((group) => group.category !== "opencode-go") }))).toBe(
+    "opencode",
+  )
+  // All of OpenCode's paid models moved to Favorites and Go is not listed: no provider section can carry it.
+  expect(
+    accountSection(sections({ groups: groups.filter((group) => group.category !== "opencode-go"), favorites: [opus] })),
+  ).toBeUndefined()
+  expect(accountSection(sections({ groups: [{ category: "opencode-go", items: [kimi] }], searching: true }))).toBe(
+    "opencode-go",
+  )
 })
 
 test("the account menu lists only sign-in accounts, and none while an API key is active", () => {
