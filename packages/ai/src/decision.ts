@@ -2,7 +2,7 @@ import { Effect, Schema } from "effect"
 import { AI } from "./ai.js"
 import type { Execute } from "./decision-client.js"
 import { Media } from "./media.js"
-import { tryRequest } from "./media-model.js"
+import { tryRequest, type builtRoute } from "./media-model.js"
 import {
   AIError,
   type BaseRequest,
@@ -204,7 +204,8 @@ export class DecisionModel<Options extends DecisionOptions = DecisionOptions> {
   declare protected readonly _Options: Options
   readonly id: ModelID
   readonly provider: ProviderID
-  readonly route: DecisionModelRoute<Options>
+  /** Its name; how it encodes requests and reaches its host stays internal. */
+  readonly route: DecisionModel.Route
   /** Deployment `http` settings, below each request's own. */
   readonly transport?: TransportOptions
   readonly compatibility?: DecisionModelCompatibility
@@ -214,7 +215,8 @@ export class DecisionModel<Options extends DecisionOptions = DecisionOptions> {
   constructor(input: DecisionModel.Input<Options>) {
     this.id = input.id
     this.provider = input.provider
-    this.route = input.route
+    // The full route is the view's runtime value; `routeOf` reads it back.
+    this.route = input.route as DecisionModel.Route
     this.transport = input.transport
     this.compatibility = input.compatibility
     this.providerOptions = input.providerOptions
@@ -230,10 +232,17 @@ export class DecisionModel<Options extends DecisionOptions = DecisionOptions> {
 }
 
 export namespace DecisionModel {
+  /** A decision model's route as public types show it. */
+  export interface Route {
+    readonly id: string
+    readonly [builtRoute]: true
+  }
+
   export interface Input<Options extends DecisionOptions = DecisionOptions> {
     readonly id: ModelID
     readonly provider: ProviderID
-    readonly route: DecisionModelRoute<Options>
+    /** A model copied from another passes the route it carries. */
+    readonly route: DecisionModelRoute<Options> | Route
     readonly transport?: TransportOptions
     readonly compatibility?: DecisionModelCompatibility
     readonly providerOptions?: ProviderOptions

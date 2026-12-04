@@ -1,6 +1,6 @@
 import { describe, expect } from "bun:test"
 import { Effect } from "effect"
-import { Speech } from "../../src/experimental.js"
+import { Speech } from "../../src/speech.js"
 import { Deepgram } from "../../src/providers/deepgram.js"
 import { recordedTests } from "../recorded-test.js"
 import { TEXT, collectSpeech } from "./speech-recording.js"

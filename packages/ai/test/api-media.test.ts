@@ -45,13 +45,13 @@ const sent = (model: Model, options: Options = {}) =>
 const run = (model: Model, options: Options): Effect.Effect<unknown, unknown, AI.Service> => {
   if (model instanceof ImageModel) return ai.image.generate({ model, prompt: "A red circle" })
   if (model instanceof SpeechModel)
-    return ai.experimental.speech.generate({
+    return ai.speech.generate({
       model,
       text: "Hello",
       voice: options.voice === false ? undefined : "voice-1",
     })
   if (model instanceof TranscriptionModel)
-    return ai.experimental.transcription.generate({
+    return ai.transcription.generate({
       model,
       audio: Media.bytes(Uint8Array.from([1, 2, 3]), "audio/mpeg"),
     })

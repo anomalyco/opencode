@@ -2,7 +2,7 @@ import { Effect, Schema } from "effect"
 import { AI } from "./ai.js"
 import type { Execute } from "./embedding-client.js"
 import { Media } from "./media.js"
-import { tryRequest } from "./media-model.js"
+import { tryRequest, type builtRoute } from "./media-model.js"
 import {
   type AIError,
   type BaseRequest,
@@ -50,7 +50,8 @@ export class EmbeddingModel<Options extends EmbeddingOptions = EmbeddingOptions>
   declare protected readonly _Options: Options
   readonly id: ModelID
   readonly provider: ProviderID
-  readonly route: EmbeddingModelRoute<Options>
+  /** Its name; how it encodes requests and reaches its host stays internal. */
+  readonly route: EmbeddingModel.Route
   /** Deployment `http` settings, below each request's own. */
   readonly transport?: TransportOptions
   /** Defaults under each request's `providerOptions`, such as options a provider package reads from its settings. */
@@ -59,7 +60,8 @@ export class EmbeddingModel<Options extends EmbeddingOptions = EmbeddingOptions>
   constructor(input: EmbeddingModel.Input<Options>) {
     this.id = input.id
     this.provider = input.provider
-    this.route = input.route
+    // The full route is the view's runtime value; `routeOf` reads it back.
+    this.route = input.route as EmbeddingModel.Route
     this.transport = input.transport
     this.providerOptions = input.providerOptions
   }
@@ -74,10 +76,17 @@ export class EmbeddingModel<Options extends EmbeddingOptions = EmbeddingOptions>
 }
 
 export namespace EmbeddingModel {
+  /** An embedding model's route as public types show it. */
+  export interface Route {
+    readonly id: string
+    readonly [builtRoute]: true
+  }
+
   export interface Input<Options extends EmbeddingOptions = EmbeddingOptions> {
     readonly id: ModelID
     readonly provider: ProviderID
-    readonly route: EmbeddingModelRoute<Options>
+    /** A model copied from another passes the route it carries. */
+    readonly route: EmbeddingModelRoute<Options> | Route
     readonly transport?: TransportOptions
     readonly providerOptions?: ProviderOptions
   }

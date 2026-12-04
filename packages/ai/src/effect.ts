@@ -21,11 +21,8 @@ export const ai = {
   decision: Decision,
   embedding: Embedding,
   video: Video,
-  /** Experimental: may change without compatibility guarantees. */
-  experimental: {
-    speech: Speech,
-    transcription: Transcription,
-  },
+  speech: Speech,
+  transcription: Transcription,
 } as const
 
 export { AI } from "./ai.js"

@@ -5,7 +5,7 @@ import {
   TranscriptionModel,
   type TranscriptionEvent,
   type TranscriptionOptions,
-} from "../src/experimental.js"
+} from "../src/transcription.js"
 import { AssemblyAI } from "../src/providers/assemblyai.js"
 import { Deepgram } from "../src/providers/deepgram.js"
 import { OpenAI } from "../src/providers/openai.js"

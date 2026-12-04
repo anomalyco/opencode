@@ -258,22 +258,20 @@ describe("HTTP transport timeouts", () => {
         "video.status": ai.video.status(timedVideo, "job"),
         "video.result": ai.video.result(timedVideo, "job"),
         "video.cancel": ai.video.cancel(timedVideo, "job"),
-        "experimental.speech.generate": ai.experimental.speech.generate({
+        "speech.generate": ai.speech.generate({
           model: timedSpeech,
           text: "Hello",
         }),
-        "experimental.speech.stream": drain(ai.experimental.speech.stream({ model: timedSpeech, text: "Hello" })),
-        "experimental.transcription.generate": ai.experimental.transcription.generate({
+        "speech.stream": drain(ai.speech.stream({ model: timedSpeech, text: "Hello" })),
+        "transcription.generate": ai.transcription.generate({
           model: timedTranscription,
           audio,
         }),
-        "experimental.transcription.stream": drain(
-          ai.experimental.transcription.stream({ model: timedTranscription, audio }),
-        ),
-        "experimental.transcription.start": ai.experimental.transcription.start({ model: timedTranscription, audio }),
-        "experimental.transcription.status": ai.experimental.transcription.status(timedTranscription, "tr_1"),
-        "experimental.transcription.result": ai.experimental.transcription.result(timedTranscription, "tr_1"),
-        "experimental.transcription.cancel": ai.experimental.transcription.cancel(timedTranscription, "tr_1"),
+        "transcription.stream": drain(ai.transcription.stream({ model: timedTranscription, audio })),
+        "transcription.start": ai.transcription.start({ model: timedTranscription, audio }),
+        "transcription.status": ai.transcription.status(timedTranscription, "tr_1"),
+        "transcription.result": ai.transcription.result(timedTranscription, "tr_1"),
+        "transcription.cancel": ai.transcription.cancel(timedTranscription, "tr_1"),
       }
       const local = [
         "request",
@@ -283,8 +281,8 @@ describe("HTTP transport timeouts", () => {
         "decision.request",
         "embedding.request",
         "video.request",
-        "experimental.speech.request",
-        "experimental.transcription.request",
+        "speech.request",
+        "transcription.request",
       ]
       const listMethods = (value: object, prefix = ""): Array<string> =>
         Object.entries(value).flatMap(([key, entry]) => {

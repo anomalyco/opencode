@@ -1,11 +1,12 @@
 import { Effect, Stream } from "effect"
 import { resultEvents, wait, type AwaitOptions, type Job, type Observation, type Status } from "./generation.js"
+import { routeOf, type MediaModel } from "./media-model.js"
 import type { MediaRoute } from "./route/media.js"
 import { AIError, UnsupportedOperationError, type ProviderID } from "./schema/index.js"
 
 /** A media request whose model carries the route that executes it. */
 export interface RoutedRequest<Self extends MediaRoute.MediaRequest, Event, Response> extends MediaRoute.MediaRequest {
-  readonly model: MediaRoute.MediaRequest["model"] & { readonly route: MediaRoute.AnyRoute<Self, Event, Response> }
+  readonly model: MediaRoute.MediaRequest["model"] & MediaModel<MediaRoute.AnyRoute<Self, Event, Response>, unknown>
 }
 
 /** `start`, `status`, `result` and `cancel` fail with `UnsupportedOperation` on inline and stream routes. */
@@ -45,23 +46,24 @@ export const operations = <Req extends RoutedRequest<Req, Event, Response>, Even
   input: Input<Event, Response>,
 ): Interface<Req, Event, Response> => {
   const start = (request: Req) => {
-    const route = request.model.route
+    const route = routeOf(request.model)
     if (route.kind !== "queued") return Effect.fail(notQueued(input.modality, route, "start"))
     return route.start(request, execute)
   }
   const generation = `${/^[aeiou]/.test(input.modality) ? "an" : "a"} ${input.modality} generation`
   const attach = (model: Req["model"], id: string, operation: string) => {
-    if (model.route.kind !== "queued") return Effect.fail(notQueued(input.modality, model.route, operation))
-    return model.route.attach(model, id, execute)
+    const route = routeOf(model)
+    if (route.kind !== "queued") return Effect.fail(notQueued(input.modality, route, operation))
+    return route.attach(model, id, execute)
   }
   return {
     generate: (request, options) => {
-      const route = request.model.route
+      const route = routeOf(request.model)
       if (route.kind !== "queued") return route.generate(request, execute)
       return start(request).pipe(Effect.flatMap((started) => wait(started, options)))
     },
     stream: (request, options) => {
-      const route = request.model.route
+      const route = routeOf(request.model)
       if (route.kind === "stream") return route.stream(request, execute)
       if (route.kind === "queued")
         return Stream.unwrap(

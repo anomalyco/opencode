@@ -1,6 +1,12 @@
 import { Effect } from "effect"
 import type { HttpClientResponse } from "effect/http"
-import { EmbeddingModel, EmbeddingResponse, type EmbeddingOptions, type EmbeddingRequest } from "../embedding.js"
+import {
+  EmbeddingModel,
+  type EmbeddingModelRoute,
+  EmbeddingResponse,
+  type EmbeddingOptions,
+  type EmbeddingRequest,
+} from "../embedding.js"
 import {
   mergeTransport,
   ProviderID,
@@ -83,14 +89,19 @@ export const make = (input: MakeInput): Route => {
     model: <Options extends EmbeddingOptions>(model: {
       readonly id: string
       readonly providerOptions?: ProviderOptions
-    }) =>
-      EmbeddingModel.make<Options>({
+    }) => {
+      const modelRoute: EmbeddingModelRoute<Options> = {
+        id: route.id,
+        generate: split(route.maxValues, transport(route).generate),
+      }
+      return EmbeddingModel.make<Options>({
         id: model.id,
         provider,
         transport: mergeTransport(route),
         providerOptions: model.providerOptions,
-        route: { id: route.id, generate: split(route.maxValues, transport(route).generate) },
-      }),
+        route: modelRoute,
+      })
+    },
   }
 }
 
@@ -131,7 +142,7 @@ const split =
     )
   }
 
-type Generate = EmbeddingModel["route"]["generate"]
+type Generate = EmbeddingModelRoute["generate"]
 
 // The HTTP plumbing (URL, query, auth, headers, `http` overlays, surrogate sanitizing) is the one media routes use.
 const transport = (route: Omit<Route, "model">) =>
