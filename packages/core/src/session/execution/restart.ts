@@ -720,7 +720,8 @@ export const layer = (options?: Options) =>
 
       // Running commands a Code Mode script started record the execute call as `metadata.callID`. When that call will
       // not resume — its session is a dead worker, or its part is no longer running — nobody waits on the command:
-      // stop it and release the retained shell. A running part or a script job that may resume still waits on it.
+      // stop it and release the retained shell. A running part or a script job that may resume still waits on it, and
+      // a plain shell call records its own ID rather than an execute call's, so it is left to shell recovery.
       const settleCodeModeShells = Effect.fnUntraced(function* (input: {
         readonly sessionID: SessionSchema.ID
         /** The session is a dead worker: none of its calls can resume. */
@@ -737,38 +738,39 @@ export const layer = (options?: Options) =>
             : [],
         )
         if (running.length === 0) return
-        // A dead worker never resumes, so every command it left is orphaned. Otherwise only a command whose execute
-        // part settled is: a running part may still be resumed and wait on it.
-        const parts = input.dead
-          ? []
-          : yield* db
-              .select({ callID: SessionPartTable.call_id, data: SessionPartTable.data })
-              .from(SessionPartTable)
-              .where(
-                and(
-                  eq(SessionPartTable.session_id, input.sessionID),
-                  eq(SessionPartTable.type, "tool"),
-                  inArray(
-                    SessionPartTable.call_id,
-                    running.map((item) => item.callID),
-                  ),
-                ),
-              )
-              .all()
-              .pipe(Effect.orDie)
-        const resumed = new Set(
+        const parts = yield* db
+          .select({ callID: SessionPartTable.call_id, data: SessionPartTable.data })
+          .from(SessionPartTable)
+          .where(
+            and(
+              eq(SessionPartTable.session_id, input.sessionID),
+              eq(SessionPartTable.type, "tool"),
+              inArray(
+                SessionPartTable.call_id,
+                running.map((item) => item.callID),
+              ),
+            ),
+          )
+          .all()
+          .pipe(Effect.orDie)
+        const calls = new Map(
           parts.flatMap((row) =>
-            row.callID !== null &&
-            row.data.type === "tool" &&
-            row.data.name === "execute" &&
-            row.data.state.status === "running"
-              ? [row.callID]
+            row.callID !== null && row.data.type === "tool" && row.data.name === "execute"
+              ? [[row.callID, row.data.state.status] as const]
               : [],
           ),
         )
         yield* Effect.forEach(
           running,
-          (item) => (resumed.has(item.callID) ? Effect.void : stopAndReleaseShell(shell, item.id)),
+          (item) => {
+            const status = calls.get(item.callID)
+            // A plain shell call records its own ID here. Only a Code Mode command belongs to this sweep; shell
+            // recovery reattaches or settles a direct call.
+            if (status === undefined) return Effect.void
+            // A running part may still be resumed and wait on the command. A dead worker never resumes.
+            if (!input.dead && status === "running") return Effect.void
+            return stopAndReleaseShell(shell, item.id)
+          },
           { discard: true },
         )
       })

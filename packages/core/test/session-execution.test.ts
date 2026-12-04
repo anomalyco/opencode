@@ -1182,11 +1182,12 @@ describe("SessionRestart background recovery", () => {
         executed: false,
       })
       yield* seedToolCall(bus, sessionID, "call-execute-running", "execute")
+      yield* seedShellCall(bus, sessionID, "call-shell-plain")
 
       const daemon = yield* daemonShells()
-      const [ended, running] = yield* daemon.withShell("/project", (shell) =>
+      const [ended, running, plain] = yield* daemon.withShell("/project", (shell) =>
         Effect.all(
-          ["call-execute-finished", "call-execute-running"].map((callID) =>
+          ["call-execute-finished", "call-execute-running", "call-shell-plain"].map((callID) =>
             shell.create({
               shell: "/bin/sh",
               command: "sleep 60",
@@ -1212,9 +1213,11 @@ describe("SessionRestart background recovery", () => {
       const processOf = (id: string) => daemon.daemon.processes.find((item) => item.pipe?.metadata.id === id)
       expect(daemon.signals(processOf(ended.id)?.id ?? 0)).toContain("SIGTERM")
       expect(processOf(ended.id)?.pipe?.metadata).not.toHaveProperty("retain")
-      expect(daemon.signals(processOf(running.id)?.id ?? 0)).toEqual([])
-      expect(processOf(running.id)?.pipe?.metadata).toHaveProperty("retain", true)
-      expect(processOf(running.id)?.lifecycle.status).toBe("running")
+      for (const untouched of [running, plain]) {
+        expect(daemon.signals(processOf(untouched.id)?.id ?? 0)).toEqual([])
+        expect(processOf(untouched.id)?.pipe?.metadata).toHaveProperty("retain", true)
+        expect(processOf(untouched.id)?.lifecycle.status).toBe("running")
+      }
     }),
   )
 
