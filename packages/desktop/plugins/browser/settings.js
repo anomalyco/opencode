@@ -136,12 +136,13 @@ function advancedSummary(i18n, caps) {
 // `choices.tsx` `Glyph`: the browser's own icon at 20 pt (`size-5`, square), or a 20 pt box holding
 // a muted 16 pt icon where it has none.
 function glyph(name, image) {
-    if (image != null) {
-        return ui.image({ image, w: 20, h: 20, fit: "contain", shrink: false });
-    }
-    return ui.row({ w: 20, h: 20, center: true, shrink: false }, [
+    const fallback = ui.row({ w: 20, h: 20, center: true, shrink: false }, [
         ui.icon(name, { size: 16, color: "icon-weak" }),
     ]);
+    if (image != null) {
+        return ui.image({ image, w: 20, h: 20, fit: "contain", shrink: false }, fallback);
+    }
+    return fallback;
 }
 
 // `settings.tsx` `Identity` in a row of its own: the icon, the name with an optional aside as a

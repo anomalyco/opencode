@@ -31,13 +31,14 @@ const NAME = Object.freeze({ size: 13, weight: "medium", lineHeight: 16, color: 
 
 // `choices.tsx` `Glyph`: the browser's own icon at 20 (16 in a menu), or the muted globe.
 function glyph(env, sourceId) {
-    const image = sourceId ? env.icon(sourceId) : null;
-    if (image != null) {
-        return ui.image({ image, w: 20, h: 20, fit: "contain", shrink: false });
-    }
-    return ui.row({ w: 20, h: 20, center: true, shrink: false }, [
+    const fallback = ui.row({ w: 20, h: 20, center: true, shrink: false }, [
         ui.icon("outline-globe", { size: 16, color: "icon-weak" }),
     ]);
+    const image = sourceId ? env.icon(sourceId) : null;
+    if (image != null) {
+        return ui.image({ image, w: 20, h: 20, fit: "contain", shrink: false }, fallback);
+    }
+    return fallback;
 }
 
 function messageText(message, props) {

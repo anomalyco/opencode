@@ -2183,12 +2183,16 @@ module.exports = plugin.defineWindow((ctx) => {
             } else if (typeof res === "string") {
                 kind = res;
             }
-            if (kind === "rgba") {
-                image = Images.FromRgba(data, width, height);
-            } else if (kind === "png") {
-                image = Images.FromEncoded(data);
-            } else if (kind == null) {
-                return null;
+            try {
+                if (kind === "rgba") {
+                    image = Images.FromRgba(data, width, height);
+                } else if (kind === "png") {
+                    image = Images.FromEncoded(data);
+                } else if (kind == null) {
+                    return null;
+                }
+            } catch (_e) {
+                image = null;
             }
         }
         importIcons[browserId] = image != null ? image : false;
