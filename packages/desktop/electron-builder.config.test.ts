@@ -14,9 +14,9 @@ import { verifyPreviewBinding } from "./script/preview-binding"
 const { FileMatcher } = createRequire(import.meta.resolve("electron-builder"))("app-builder-lib/out/fileMatcher")
 
 const channels = [
-  { channel: "dev", appId: "ai.opencode.desktop.dev", feed: "dev" },
-  { channel: "beta", appId: "ai.opencode.desktop.beta", feed: "beta" },
-  { channel: "prod", appId: "ai.opencode.desktop", feed: "latest" },
+  { channel: "dev", appId: "ai.opencode.desktop.dev", feed: "dev", rpmName: "opencode-dev" },
+  { channel: "beta", appId: "ai.opencode.desktop.beta", feed: "beta", rpmName: "opencode-beta" },
+  { channel: "prod", appId: "ai.opencode.desktop", feed: "latest", rpmName: "opencode-desktop" },
 ] as const
 
 function load(channel: string, target?: string): Configuration {
@@ -48,7 +48,7 @@ function trimFilter(dir: string, config: Configuration) {
   ]).createFilter()
 }
 
-test.each(channels)("channel identity for $channel", ({ channel, appId, feed }) => {
+test.each(channels)("channel identity for $channel", ({ channel, appId, feed, rpmName }) => {
   const config = load(channel)
   expect(config.appId).toBe(appId)
   // Every published channel updates from its own feed on the update service.
@@ -67,6 +67,7 @@ test.each(channels)("channel identity for $channel", ({ channel, appId, feed }) 
   // window association (StartupWMClass/desktop file basename) is unchanged.
   expect(config.linux?.syncDesktopName).toBe(true)
   expect(config.linux?.desktop?.entry?.StartupWMClass).toBe(appId)
+  expect(config.rpm?.packageName).toBe(rpmName)
 
   for (const fpm of [config.deb?.fpm, config.rpm?.fpm]) {
     expect(fpm).toContainEqual(expect.stringContaining(`/usr/share/metainfo/${appId}.metainfo.xml`))
