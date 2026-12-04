@@ -114,10 +114,7 @@ export const Plugin = {
           yield* sessions
             .setMetadata({
               sessionID: childID,
-              metadata: {
-                ...(current.metadata ?? {}),
-                [CodeModeAgents.METADATA_KEY]: { childID, structured: false, closed: true },
-              },
+              metadata: CodeModeAgents.closedMetadata(childID, current.metadata),
             })
             .pipe(Effect.ignore)
         }

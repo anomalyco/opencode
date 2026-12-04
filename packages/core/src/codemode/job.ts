@@ -6,6 +6,7 @@ import { extension } from "mime-types"
 import { Flag } from "../flag.js"
 import { Job } from "../job.js"
 import { CodeModeAgents } from "./agents.js"
+import { CodeModeTool } from "./tool.js"
 import { BackgroundResult } from "../session/background-result.js"
 import type { Session } from "../session.js"
 import { SessionMessage } from "../session/message.js"
@@ -85,7 +86,13 @@ const finish = (
       exit.value.content.filter((part) => part.type === "text").length === 1
     const bounded = single ? Exit.succeed(yield* output.truncate(exit.value)) : exit
     yield* Deferred.done(result, bounded)
-    if (Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause)) return yield* Effect.failCause(exit.cause)
+    if (Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause)) {
+      // A handoff that saved this script leaves it to the next server, which resumes it and reports how it ended.
+      // Settling the job here would publish it as cancelled while this server is still up; a failed handoff releases
+      // the job to settle cancelled.
+      yield* CodeModeTool.parkSaved(id)
+      return yield* Effect.failCause(exit.cause)
+    }
     const text = Exit.isFailure(bounded)
       ? Cause.pretty(bounded.cause)
       : bounded.value.content.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("\n")
@@ -247,7 +254,10 @@ export const make = Effect.fnUntraced(function* (
                     options?.timeout === undefined ? BLOCK_TIMEOUT : Duration.millis(options.timeout),
                   ),
                 ),
-            ).pipe(Effect.onInterrupt(() => jobs.cancel(id)))
+            ).pipe(
+              // A saved script's job belongs to the next server; only an unsaved one is cancelled with this step.
+              Effect.onInterrupt(() => (CodeModeTool.savedRun(id) ? Effect.void : jobs.cancel(id))),
+            )
         if (Option.isSome(blocked) && blocked.value?.type === "finished") return yield* Deferred.await(result)
         const job = yield* jobs.background(id)
         if (!job?.notificationID) return yield* Effect.interrupt

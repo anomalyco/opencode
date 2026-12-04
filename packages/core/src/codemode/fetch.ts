@@ -174,7 +174,7 @@ export const extension = Extension.make({
         // fetch only accepts a string method, and a request with anything else may be a write it would reject. Never
         // treat one as a read: the suspend would abort it and a resume would send it again.
         if (isRecord(init) && init.method !== undefined && typeof init.method !== "string") return false
-        const { method } = display(args)
+        const method = isRecord(init) && typeof init.method === "string" ? init.method.toUpperCase() : "GET"
         return method === "GET" || method === "HEAD"
       },
       takesFunctions: true,

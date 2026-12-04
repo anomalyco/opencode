@@ -3,12 +3,15 @@ export * as CodeModeSnapshots from "./snapshots.js"
 import { Context, Duration, Effect, Layer, Option, Schema } from "effect"
 
 /** What a suspended run saves beside its program: the build it ran on, its run and session, and its call rows. */
-export type Header = {
-  readonly fingerprint: string
-  readonly runID: string
-  readonly sessionID: string
-  readonly state: Schema.Json
-}
+export const Header = Schema.Struct({
+  fingerprint: Schema.String,
+  runID: Schema.String,
+  sessionID: Schema.String,
+  /** Opaque run state: step rows, the call.key -> row map and diff baselines. */
+  state: Schema.Json,
+})
+
+export type Header = typeof Header.Type
 
 export type Saved = { readonly header: Header; readonly bytes: Uint8Array }
 
