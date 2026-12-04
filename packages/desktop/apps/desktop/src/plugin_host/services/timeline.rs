@@ -349,7 +349,7 @@ pub fn turns_version_for(app: &App, sid: &str) -> u64 {
     let mut h = std::hash::DefaultHasher::new();
     sid.hash(&mut h);
     if !sid.is_empty() {
-        app.family_transcript_version(sid).hash(&mut h);
+        (rune::Tracked::id(&app.transcripts), app.own_transcript_version(sid)).hash(&mut h);
         app.session(sid).and_then(|i| i.revert.as_deref()).hash(&mut h);
         app.busy(sid).hash(&mut h);
     }

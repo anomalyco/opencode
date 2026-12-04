@@ -7,7 +7,7 @@ use std::sync::{Arc, Condvar, Mutex, PoisonError, mpsc::{Receiver, Sender, chann
 use std::time::Duration;
 use rune::time::Instant;
 
-use opencode_kit::{client::Server, model::{self, Message}};
+use opencode_kit::{client::Server, model::Message};
 use rune::Waker;
 use serde_json::Value;
 
@@ -506,15 +506,14 @@ impl crate::App {
         let id = &page.key.id;
         let stale = self.page_key(id).updated > page.key.updated;
         let added = page.messages.iter().filter(|m| !self.transcripts.get(id).is_some_and(|t| t.messages.iter().any(|old| old.id() == m.id()))).count();
-        let first = !self.transcripts.contains_key(id);
-        if first {
-            self.transcripts.insert(id.clone(), model::Transcript { session: id.clone(), messages: vec![] });
-        }
-        let Some(t) = self.transcript_edits.get_mut(&mut self.transcripts, id) else { return };
+        let first = !rune::Tracked::untracked(&self.transcripts).contains_key(id);
+        let t = self.transcript_edits.get_or_insert_mut(&mut self.transcripts, id);
         let mut messages = page.messages.clone();
         // Memory and older history must never rewind a live delta or local echo.
         if page.history || stale { messages.retain(|m| !t.messages.iter().any(|old| old.id() == m.id())); }
+        let before_reconcile = t.messages.len();
         crate::attachments::reconcile(&mut self.composer_ext.attach.echoes, t, &messages);
+        let echo_dropped = t.messages.len() != before_reconcile;
         let delivered: Vec<_> = messages.iter().map(|m| m.id().to_owned()).collect();
         // The latest page landing on a boot preview it doesn't reach: the preview was the
         // place's turn (`restore::preview`), and the messages between it and the page are still
@@ -554,7 +553,10 @@ impl crate::App {
                 None => t.merge_from(messages),
             }
         };
-        self.transcript_edits.touched(dirty);
+        let dirty = if echo_dropped { 0 } else { dirty };
+        if first || dirty != usize::MAX {
+            self.transcript_edits.touched(id, if first { 0 } else { dirty });
+        }
         self.settle_inbox(id, &delivered);
         if cold { self.launch.cold_transcript = None; }
         // A timeline read up from its end (a place kept from the last run) isn't carried to it.

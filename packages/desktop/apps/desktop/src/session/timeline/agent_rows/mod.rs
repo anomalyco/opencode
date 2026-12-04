@@ -27,7 +27,7 @@ impl AgentRowsHost for App {
     }
 
     fn transcript(&self, id: &str) -> Option<&Transcript> {
-        self.transcripts.get(id)
+        rune::Tracked::untracked(&self.transcripts).get(id)
     }
 
     fn running_sessions(&self) -> &HashSet<String> {

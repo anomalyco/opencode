@@ -178,7 +178,7 @@ fn last_blocking<'a>(s: &'a App, session: &str) -> Option<(&'a str, Option<i64>)
     if s.root_of(session) != session || s.stops.has(session) || !s.session_busy(session) {
         return None;
     }
-    s.transcripts.get(session)?.open_reply()?.parts.iter().rev().find_map(|p| match p {
+    rune::Tracked::untracked(&s.transcripts).get(session)?.open_reply()?.parts.iter().rev().find_map(|p| match p {
         Part::Tool { id, name, status: ToolStatus::Running, metadata, .. }
             if name == "shell" || (name == "execute" && metadata["background"] == true) =>
         {

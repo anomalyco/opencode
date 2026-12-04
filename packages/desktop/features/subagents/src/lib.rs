@@ -77,6 +77,11 @@ pub trait SubagentsHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback 
     fn transcripts_version(&self) -> Option<u64> {
         None
     }
+    /// Monotonic version of `session`'s own transcript, used to memoize followable shell calls
+    /// across interleaved subagent/background streams.
+    fn transcript_version(&self, _session: &str) -> Option<u64> {
+        self.transcripts_version()
+    }
     /// Session `session`'s first message that may have changed since version `since` of
     /// [`Self::transcripts_version`], when only a streamed reply's writes came between; `None`
     /// when anything else may have changed it.

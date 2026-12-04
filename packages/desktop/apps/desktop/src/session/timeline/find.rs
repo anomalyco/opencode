@@ -32,8 +32,8 @@ impl FindHost for App {
         self.transcripts.get(session)
     }
 
-    fn transcript_version(&self, _session: &str) -> u64 {
-        rune::Tracked::version(&self.transcripts)
+    fn transcript_version(&self, session: &str) -> u64 {
+        self.own_transcript_version(session)
     }
 
     fn session_revert(&self, session: &str) -> Option<&str> {

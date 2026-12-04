@@ -1,0 +1,358 @@
+//! Per-session transcript edit ledger so interleaved subagent and background streams never
+//! collapse `transcript_changed_from` to `None` (`from = 0`) or rebuild an unrelated timeline.
+
+use std::cell::Cell;
+use std::collections::{HashMap, VecDeque};
+use std::hash::{Hash, Hasher};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use opencode_kit::model::{Message, Part, Transcript};
+
+use crate::App;
+
+const RING_CAP: usize = 16;
+const MAP_RING_CAP: usize = 32;
+const LOCAL_BITS: u32 = 26;
+const LOCAL_MASK: u64 = (1 << LOCAL_BITS) - 1;
+const EPOCH_MASK: u64 = (1 << (64 - LOCAL_BITS)) - 1;
+
+/// Process-wide monotonic epoch allocator (2^38 = 274 billion unique epochs per process).
+/// Guarantees every `TranscriptEdits` instance, `Tracked` cell, and reopened session gets a
+/// globally unique non-reusable epoch with zero cell-ID bit truncation.
+static NEXT_EPOCH: AtomicU64 = AtomicU64::new(1);
+
+fn next_epoch() -> u64 {
+    let ep = NEXT_EPOCH.fetch_add(1, Ordering::Relaxed);
+    assert!(ep <= EPOCH_MASK, "TranscriptEdits epoch space exhausted");
+    ep
+}
+
+fn pack_version(epoch: u64, local: u64) -> u64 {
+    ((epoch & EPOCH_MASK) << LOCAL_BITS) | (local & LOCAL_MASK)
+}
+
+#[derive(Clone, Copy, Default)]
+struct RingSpan {
+    from_edit: u64,
+    to_edit: u64,
+    low: usize,
+}
+
+struct SessionEditLog {
+    epoch: u64,
+    /// `own_version` held right before edit 1 when this log started on an already-present
+    /// transcript (`Some(pack_version(base_epoch, 0))`), or `None` when freshly inserted.
+    prev_base: Option<u64>,
+    edits: u64,
+    ring: [RingSpan; RING_CAP],
+    head: usize,
+    len: usize,
+}
+
+impl SessionEditLog {
+    fn new(prev_base: Option<u64>) -> Self {
+        Self {
+            epoch: next_epoch(),
+            prev_base,
+            edits: 0,
+            ring: [RingSpan::default(); RING_CAP],
+            head: 0,
+            len: 0,
+        }
+    }
+
+    fn note(&mut self, low: usize) -> bool {
+        if self.edits >= LOCAL_MASK {
+            return false;
+        }
+        let edit = self.edits + 1;
+        self.edits = edit;
+        if self.len > 0 {
+            let last = (self.head + self.len - 1) % RING_CAP;
+            if self.ring[last].low == low && self.ring[last].to_edit + 1 == edit {
+                self.ring[last].to_edit = edit;
+                return true;
+            }
+        }
+        let span = RingSpan { from_edit: edit, to_edit: edit, low };
+        if self.len < RING_CAP {
+            let idx = (self.head + self.len) % RING_CAP;
+            self.ring[idx] = span;
+            self.len += 1;
+        } else {
+            self.ring[self.head] = span;
+            self.head = (self.head + 1) % RING_CAP;
+        }
+        true
+    }
+
+    fn changed_from(&self, since_local: u64) -> Option<usize> {
+        if since_local == self.edits {
+            return Some(usize::MAX);
+        }
+        if since_local > self.edits || self.len == 0 {
+            return None;
+        }
+        if self.ring[self.head].from_edit > since_local + 1 {
+            return None;
+        }
+        let mut low = usize::MAX;
+        for i in 0..self.len {
+            let span = self.ring[(self.head + i) % RING_CAP];
+            if span.to_edit > since_local {
+                low = low.min(span.low);
+            }
+        }
+        Some(low)
+    }
+}
+
+struct MapEditSpan {
+    to_ver: u64,
+    session: String,
+}
+
+/// Per-session edit ledger over `App::transcripts`. Unaccounted writes (stories, local echoes,
+/// bulk clears, server swaps) advance `Tracked::version(map)` past `accounted_to`, automatically
+/// rolling into a fresh globally unique epoch without manual bookkeeping at cold call sites.
+#[derive(Default)]
+pub(crate) struct TranscriptEdits {
+    cell: u32,
+    accounted_to: u64,
+    base_epoch: u64,
+    /// Memoizes `(cell, map_ver, epoch)` across read-only calls after an unaccounted map mutation.
+    unaccounted: Cell<(u32, u64, u64)>,
+    map_covered_from: u64,
+    last_write_ver: u64,
+    sessions: HashMap<String, SessionEditLog>,
+    map_ring: VecDeque<MapEditSpan>,
+}
+
+impl TranscriptEdits {
+    fn sync_before_write(&mut self, cell: u32, before: u64) {
+        if self.base_epoch == 0 || self.cell != cell || self.accounted_to != before {
+            let (uc, uv, uep) = self.unaccounted.get();
+            self.base_epoch = if uc == cell && uv == before && uep != 0 { uep } else { next_epoch() };
+            self.cell = cell;
+            self.map_covered_from = before;
+            self.sessions.clear();
+            self.map_ring.clear();
+        }
+        self.accounted_to = before + 1;
+        self.last_write_ver = before + 1;
+    }
+
+    fn record_map_edit(&mut self, id: &str) {
+        let ver = self.last_write_ver;
+        if let Some(back) = self.map_ring.back_mut()
+            && back.session == id
+        {
+            back.to_ver = ver;
+            return;
+        }
+        if self.map_ring.len() >= MAP_RING_CAP
+            && let Some(evicted) = self.map_ring.pop_front()
+        {
+            self.map_covered_from = evicted.to_ver;
+        }
+        self.map_ring.push_back(MapEditSpan { to_ver: ver, session: id.to_owned() });
+    }
+
+    pub(crate) fn get_mut<'a>(
+        &mut self,
+        map: &'a mut rune::Tracked<HashMap<String, Transcript>>,
+        id: &str,
+    ) -> Option<&'a mut Transcript> {
+        let (cell, before) = (rune::Tracked::id(map), rune::Tracked::version(map));
+        let rows = &mut **map;
+        self.sync_before_write(cell, before);
+        rows.get_mut(id)
+    }
+
+    pub(crate) fn get_or_insert_mut<'a>(
+        &mut self,
+        map: &'a mut rune::Tracked<HashMap<String, Transcript>>,
+        id: &str,
+    ) -> &'a mut Transcript {
+        let (cell, before) = (rune::Tracked::id(map), rune::Tracked::version(map));
+        let rows = &mut **map;
+        self.sync_before_write(cell, before);
+        if !rows.contains_key(id) {
+            // A newly inserted or reopened session gets its own non-reusable epoch with
+            // `prev_base: None` so prior versions from before a tab close never match.
+            self.sessions.insert(id.to_owned(), SessionEditLog::new(None));
+        }
+        rows.entry(id.to_owned())
+            .or_insert_with(|| Transcript { session: id.to_owned(), messages: Vec::new() })
+    }
+
+    pub(crate) fn remove(
+        &mut self,
+        map: &mut rune::Tracked<HashMap<String, Transcript>>,
+        id: &str,
+    ) {
+        let (cell, before) = (rune::Tracked::id(map), rune::Tracked::version(map));
+        let rows = &mut **map;
+        self.sync_before_write(cell, before);
+        let removed = rows.remove(id).is_some();
+        self.sessions.remove(id);
+        // Advance `base_epoch` on removal without keeping tombstones so a removed session can
+        // never observe its pre-removal version again, and notify `Sessions.Changed` watchers.
+        self.base_epoch = next_epoch();
+        if removed {
+            self.record_map_edit(id);
+        }
+    }
+
+    /// Records that the preceding accounted write mutated `id` starting at message `at`.
+    pub(crate) fn touched(&mut self, id: &str, at: usize) {
+        let base_ver = pack_version(self.base_epoch, 0);
+        let ok = match self.sessions.get_mut(id) {
+            Some(log) => log.note(at),
+            None => {
+                let mut log = SessionEditLog::new(Some(base_ver));
+                let ok = log.note(at);
+                self.sessions.insert(id.to_owned(), log);
+                ok
+            }
+        };
+        if !ok {
+            self.base_epoch = next_epoch();
+            self.map_covered_from = self.accounted_to;
+            self.sessions.clear();
+            self.map_ring.clear();
+            return;
+        }
+        self.record_map_edit(id);
+    }
+
+    fn unaccounted_version(&self, cell: u32, now: u64) -> u64 {
+        let (uc, uv, uep) = self.unaccounted.get();
+        let ep = if uc == cell && uv == now && uep != 0 {
+            uep
+        } else {
+            let fresh = next_epoch();
+            self.unaccounted.set((cell, now, fresh));
+            fresh
+        };
+        pack_version(ep, 0)
+    }
+
+    pub(crate) fn own_version(&self, cell: u32, now: u64, session: &str) -> u64 {
+        if self.base_epoch != 0 && cell == self.cell && now == self.accounted_to {
+            match self.sessions.get(session) {
+                Some(log) => pack_version(log.epoch, log.edits),
+                None => pack_version(self.base_epoch, 0),
+            }
+        } else {
+            self.unaccounted_version(cell, now)
+        }
+    }
+
+    pub(crate) fn changed_from(&self, cell: u32, now: u64, session: &str, since: u64) -> Option<usize> {
+        let current = self.own_version(cell, now, session);
+        if since == current {
+            return Some(usize::MAX);
+        }
+        if self.base_epoch == 0 || cell != self.cell || now != self.accounted_to {
+            return None;
+        }
+        let log = self.sessions.get(session)?;
+        let since_epoch = (since >> LOCAL_BITS) & EPOCH_MASK;
+        let since_local = since & LOCAL_MASK;
+        if since_epoch == log.epoch {
+            log.changed_from(since_local)
+        } else if log.prev_base == Some(since) {
+            log.changed_from(0)
+        } else {
+            None
+        }
+    }
+
+    /// Unique session IDs whose transcripts mutated (or were removed) between map versions `from`
+    /// and `to`, when every write in `(from, to]` was accounted and still fits in `map_ring`.
+    pub(crate) fn edited_sessions(&self, cell: u32, from: u64, to: u64) -> Option<Vec<&str>> {
+        if self.base_epoch == 0 || cell != self.cell || to != self.accounted_to || from > to || from < self.map_covered_from {
+            return None;
+        }
+        let mut out: Vec<&str> = Vec::new();
+        for span in &self.map_ring {
+            if span.to_ver > from && !out.contains(&span.session.as_str()) {
+                out.push(span.session.as_str());
+            }
+        }
+        Some(out)
+    }
+}
+
+fn first_line_trimmed(text: &str) -> Option<&str> {
+    text.lines()
+        .map(str::trim)
+        .find(|l| !l.is_empty())
+        .map(|l| l.trim_start_matches(['#', '*', '-', ' ']))
+}
+
+impl App {
+    /// Monotonic version of `session`'s own transcript: unaffected by sibling subagent or
+    /// unrelated root session stream deltas, and globally unique across servers and tab reopens.
+    pub(crate) fn own_transcript_version(&self, session: &str) -> u64 {
+        let (cell, now) = (rune::Tracked::id(&self.transcripts), rune::Tracked::version(&self.transcripts));
+        self.transcript_edits.own_version(cell, now, session)
+    }
+
+    /// Session `session`'s first message that may have changed since [`Self::own_transcript_version`]
+    /// returned `since`. Survives interleaved multi-subagent and background streams.
+    pub(crate) fn transcript_changed_from(&self, session: &str, since: u64) -> Option<usize> {
+        let (cell, now) = (rune::Tracked::id(&self.transcripts), rune::Tracked::version(&self.transcripts));
+        self.transcript_edits.changed_from(cell, now, session, since)
+    }
+
+    /// Stamp for `"timeline-fade"` covering `shown`'s own transcript plus the exact summary bits
+    /// mounted `a-*` subagent cards can read from loaded child transcripts via `agent_run`
+    /// (last tool step and, once idle, first line of the child's final answer — never child
+    /// text/reasoning token deltas while running).
+    pub(crate) fn shown_transcript_stamp(&self, shown: &str) -> (u32, u64, u64) {
+        let cell = rune::Tracked::id(&self.transcripts);
+        let own = self.own_transcript_version(shown);
+        let running = rune::Tracked::untracked(&self.running);
+        let mut child_acc: u64 = 0;
+        for (cid, ct) in rune::Tracked::untracked(&self.transcripts) {
+            if cid == shown {
+                continue;
+            }
+            if let Some(info) = self.session(cid)
+                && info.parent.as_deref() != Some(shown)
+            {
+                continue;
+            }
+            let is_running = running.contains(cid);
+            let mut h = std::hash::DefaultHasher::new();
+            cid.hash(&mut h);
+            ct.messages.len().hash(&mut h);
+            if let Some(a) = ct.messages.iter().rev().find_map(|m| match m {
+                Message::Assistant(a) => Some(a),
+                _ => None,
+            }) {
+                a.id.hash(&mut h);
+                a.completed.hash(&mut h);
+                a.error.is_some().hash(&mut h);
+                let tool = a.parts.iter().rev().find_map(|p| match p {
+                    Part::Tool { id, name, input, .. } => {
+                        Some((id.as_str(), crate::agent_rows::step_of(name, input)))
+                    }
+                    _ => None,
+                });
+                tool.hash(&mut h);
+                if !is_running {
+                    let line = a.parts.iter().rev().find_map(|p| match p {
+                        Part::Text { text } => first_line_trimmed(text),
+                        _ => None,
+                    });
+                    line.hash(&mut h);
+                }
+            }
+            child_acc = child_acc.wrapping_add(h.finish());
+        }
+        (cell, own, child_acc)
+    }
+}

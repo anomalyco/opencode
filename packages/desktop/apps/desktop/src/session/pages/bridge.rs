@@ -62,9 +62,13 @@ impl App {
         let id = page.key.id.clone();
         match &page.read_of {
             ReadOf::One => {
-                if let Some(t) = self.transcript_edits.get_mut(&mut self.transcripts, &id) {
+                if rune::Tracked::untracked(&self.transcripts).contains_key(&id)
+                    && let Some(t) = self.transcript_edits.get_mut(&mut self.transcripts, &id)
+                {
                     let from = t.merge_from(page.messages.clone());
-                    self.transcript_edits.touched(from);
+                    if from != usize::MAX {
+                        self.transcript_edits.touched(&id, from);
+                    }
                 }
             }
             ReadOf::Before(cursor) if self.pages.bridges.get(&id).is_some_and(|h| h.awaits(cursor)) => {

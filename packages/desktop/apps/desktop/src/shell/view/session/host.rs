@@ -111,7 +111,7 @@ impl session_view::TimelineHost for App {
         rune::Tracked::untracked(&self.transcripts).get(session)
     }
     fn transcript_version(&self, session: &str) -> Option<u64> {
-        Some(self.family_transcript_version(session).1)
+        Some(self.own_transcript_version(session))
     }
     fn transcript_changed_from(&self, session: &str, since: u64) -> Option<usize> {
         App::transcript_changed_from(self, session, since)

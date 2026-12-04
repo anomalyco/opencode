@@ -44,6 +44,10 @@ impl SubagentsHost for App {
         Some(rune::Tracked::version(&self.transcripts))
     }
 
+    fn transcript_version(&self, session: &str) -> Option<u64> {
+        Some(self.own_transcript_version(session))
+    }
+
     fn transcript_changed_from(&self, session: &str, since: u64) -> Option<usize> {
         App::transcript_changed_from(self, session, since)
     }

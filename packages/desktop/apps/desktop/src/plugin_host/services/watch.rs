@@ -65,8 +65,9 @@ pub fn fire_watched(app: &App, i: usize, vm: u64) -> bool {
             if previous.as_ref() == Some(&inputs) {
                 continue;
             }
-            let only = previous.filter(|p| p.server == inputs.server && p.shared == inputs.shared && p.transcript.0 == inputs.transcript.0)
-                .and_then(|p| app.transcript_edits.only(inputs.transcript.0, p.transcript.1, inputs.transcript.1));
+            let edited = previous
+                .filter(|p| p.server == inputs.server && p.shared == inputs.shared && p.transcript.0 == inputs.transcript.0)
+                .and_then(|p| app.transcript_edits.edited_sessions(inputs.transcript.0, p.transcript.1, inputs.transcript.1));
             let mut key_buf = String::with_capacity(64);
             let mut compare = |id: &str, v| {
                 key_buf.clear();
@@ -90,9 +91,11 @@ pub fn fire_watched(app: &App, i: usize, vm: u64) -> bool {
                     fired |= super::super::fire_named(app, i, &name, session_data(app, id));
                 }
             };
-            if let Some(id) = only {
-                if let Some(info) = app.session(id) {
-                    compare(id, super::session::session_version_for(app, info, app.subtree_running(id)));
+            if let Some(ids) = edited {
+                for id in ids {
+                    if let Some(info) = app.session(id) {
+                        compare(id, super::session::session_version_for(app, info, app.subtree_running(id)));
+                    }
                 }
             } else {
                 let running_ancestors = running_ancestors(app);

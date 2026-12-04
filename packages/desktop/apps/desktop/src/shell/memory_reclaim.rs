@@ -140,7 +140,7 @@ pub(crate) fn on_tab_closed(s: &mut App, server: &ServerKey, id: &str, was_shown
         for sid in std::iter::once(id.clone()).chain(subagents) {
             if !other_unreported {
                 s.pages.forget(&sid);
-                s.transcripts.remove(&sid);
+                s.transcript_edits.remove(&mut s.transcripts, &sid);
                 s.context_windows.forget(active_server.as_str(), &sid);
             }
             dropped_ids.push(sid);
@@ -303,9 +303,8 @@ fn sweep_current_server(s: &mut App, other_unreported: bool, full_rest: bool, is
         s.context_windows.retain(active_server.as_str(), &keep_id);
     }
     if removed {
-        let transcripts = &mut *s.transcripts;
         for id in &gone {
-            transcripts.remove(id);
+            s.transcript_edits.remove(&mut s.transcripts, id);
         }
     }
     let keep_dirs: HashSet<String> = s

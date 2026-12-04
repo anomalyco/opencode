@@ -62,7 +62,7 @@ pub(super) fn session_body(s: &App, p: &Pal, id: &str, page: El, with_header: bo
                 session_view::style::permanent_cpu_canvas(),
                 crate::plugin_host::surfaces_version(s),
                 crate::plugin_host::ui::tooltip::slot_version_any(s, &["slot:session.message.footer:", "slot:session.header:"]),
-                s.family_transcript_version(shown),
+                s.shown_transcript_stamp(shown),
                 (
                     crate::speech::listening(s),
                     session_view::timeline::projection_wanted(),
