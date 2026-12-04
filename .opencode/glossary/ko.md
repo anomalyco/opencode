@@ -24,6 +24,9 @@ Use the loanword developers already say, and keep one Korean term per English te
 - variant → `Variant`
 - custom → `커스텀`, customize → `커스터마이징`
 - toggle → `토글`
+- review → `검토` (not `리뷰`)
+- thinking → `생각`
+- exit code → `종료 코드`
 - merge → `머지`
 - queue → `큐`
 - config → `설정`

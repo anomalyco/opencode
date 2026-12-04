@@ -7,7 +7,7 @@ export default {
   "empty.git": "커밋되지 않은 변경 사항이 아직 없습니다",
   "empty.branch": "아직 브랜치 변경 사항이 없습니다",
   "git.title": "Git 저장소 생성",
-  "git.description": "이 프로젝트의 변경 사항을 추적, 리뷰하고 되돌릴 수 있습니다",
+  "git.description": "이 프로젝트의 변경 사항을 추적, 검토하고 되돌릴 수 있습니다",
   loadingChanges: "변경 사항 로딩 중…",
   noChanges: "변경 없음",
   "settings.wrapLines.title": "줄 바꿈",
