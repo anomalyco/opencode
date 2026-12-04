@@ -435,15 +435,8 @@ pub(crate) fn project_or_dir(project: Option<&model::Project>, dir: &str) -> Str
 
 /// The sidebar as a region: a keystroke elsewhere builds none of it. Everything it shows is
 /// `Tracked` state it reads, but the palette, the chrome, the language (its direction) and the
-/// plugins' sidebar items, which are its inputs.
+/// plugins' sidebar items and measured scrollbar gutters, which are shared with its inner regions.
 fn sidebar_region(s: &App, p: &Pal) -> El {
-    let inputs = (
-        (p.theme, p.generation, p.dark),
-        format!("{:?}", chrome()),
-        opencode_i18n::locale().id(),
-        crate::plugin_host::surfaces_version(s),
-        crate::plugin_host::ui::tooltip::slot_version_any(s, &["slot:sidebar.header:", "slot:sidebar.section:", "titlebar:"]),
-        crate::keymap::overrides::version(),
-    );
+    let inputs = sidebar::region_inputs(s, p);
     rune::region_with("sidebar", inputs, || sidebar(s, p))
 }

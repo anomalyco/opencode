@@ -4,7 +4,7 @@
 //! (`cursor <= arrived`), Markdown-safe (never flashes unclosed `*`, `` ` ``, `[label](url`, or
 //! dangling block markers), strictly monotonic, and draining over 80 ms when a turn ends.
 
-use std::collections::{HashMap, HashSet};
+use std::{cell::Cell, collections::{HashMap, HashSet}};
 
 use rune::Tx;
 
@@ -24,7 +24,8 @@ pub struct Hold {
     drip: HashMap<String, HashMap<String, HashMap<usize, Drip>>>,
     poll: Poll,
     pending: Vec<(usize, usize)>,
-    last_poll: f64,
+    // Bookkeeping only: advancing the clock must not invalidate the timeline's regions.
+    last_poll: Cell<f64>,
     /// Keys that already completed a drip so switching tabs back to a live session never replays
     /// an already-settled short preamble from 0.
     seen: HashSet<PartKey>,
@@ -286,7 +287,7 @@ pub fn poll<S: TimelineHost>(s: &mut S, now: f64, tx: &mut Tx) -> bool {
         _ => None,
     };
     if prior.is_some_and(|(v, _)| Some(v) == version) && s.line_hold().pending.is_empty() {
-        s.line_hold_mut().last_poll = now;
+        s.line_hold().last_poll.set(now);
         return false;
     }
     let from = prior.map_or(0, |(v, _)| {
@@ -328,7 +329,7 @@ pub fn poll<S: TimelineHost>(s: &mut S, now: f64, tx: &mut Tx) -> bool {
             let d = hold.drip.entry(sid.clone()).or_default().entry(a.id.clone()).or_default().entry(i)
                 .or_insert_with(|| Drip::new(text.len(), live, already_seen, instant, now, if justified { crate::paragraph_hold::release(text, held_live) } else { text.len() }));
             // Skipped settled parts still experience the same per-frame dt on their next delta.
-            if existing { d.last_tick = hold.last_poll; }
+            if existing { d.last_tick = hold.last_poll.get(); }
             d.message = mi;
             let (c, wake) = if justified { d.step_held(text, held_live, instant, now, step_dt, width) } else { d.step(text, live, instant, now, step_dt) };
             changed |= c;
@@ -360,7 +361,7 @@ pub fn poll<S: TimelineHost>(s: &mut S, now: f64, tx: &mut Tx) -> bool {
         (Some(version), Some(len)) => Poll::Current { session: sid, version, live, instant, len },
         _ => Poll::Unversioned,
     };
-    hold.last_poll = now;
+    hold.last_poll.set(now);
     *s.line_hold_mut() = hold;
     if next.is_finite() {
         tx.wake_after(std::time::Duration::from_secs_f64(next.max(0.0)));
