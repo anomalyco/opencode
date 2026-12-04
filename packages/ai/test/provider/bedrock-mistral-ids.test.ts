@@ -1,7 +1,7 @@
 import { expect } from "bun:test"
 import { Effect, Schema } from "effect"
 import { ai, Message, ToolCallPart } from "../../src/effect.js"
-import { AmazonBedrock } from "../../src/providers.js"
+import { AmazonBedrock } from "../../src/providers/amazon-bedrock.js"
 import { BedrockConverse } from "../../src/protocols/bedrock-converse.js"
 import { compileRequest } from "../../src/route/client.js"
 import { it } from "../lib/effect.js"

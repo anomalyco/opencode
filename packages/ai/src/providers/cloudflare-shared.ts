@@ -5,6 +5,16 @@ import { ProviderConfigurationError, ProviderID } from "../schema/index.js"
 
 type AccountURL = { readonly accountId?: string; readonly baseURL?: string }
 
+/** Environment variables Cloudflare AI Gateway reads its token from. */
+export const gatewayAuthEnvVars = ["CLOUDFLARE_API_TOKEN", "CF_AIG_TOKEN"] as const
+
+/** Environment variables Cloudflare Workers AI reads its key from. */
+export const workersAIAuthEnvVars = [
+  "CLOUDFLARE_API_KEY",
+  "CLOUDFLARE_WORKERS_AI_TOKEN",
+  "CLOUDFLARE_API_TOKEN",
+] as const
+
 const invalid = (provider: string, message: string) =>
   Effect.fail(new ProviderConfigurationError({ provider: ProviderID.make(provider), message }))
 

@@ -2,28 +2,26 @@ import { describe, expect, test } from "bun:test"
 import { ConfigProvider, Effect } from "effect"
 import { HttpClientRequest } from "effect/http"
 import { ai, Message, ToolDefinition } from "../../src/effect.js"
-import {
-  AmazonBedrock,
-  Anthropic,
-  AnthropicCompatible,
-  Azure,
-  Baseten,
-  Cerebras,
-  CloudflareAIGateway,
-  CloudflareWorkersAI,
-  DeepInfra,
-  DeepSeek,
-  Fireworks,
-  Google,
-  GoogleVertex,
-  Groq,
-  OpenAI,
-  OpenAICompatible,
-  OpenAICompatibleResponses,
-  OpenRouter,
-  TogetherAI,
-  XAI,
-} from "../../src/providers/index.js"
+import { AmazonBedrock } from "../../src/providers/amazon-bedrock.js"
+import { Anthropic } from "../../src/providers/anthropic.js"
+import { AnthropicCompatible } from "../../src/providers/anthropic-compatible.js"
+import { Azure } from "../../src/providers/azure.js"
+import { Baseten } from "../../src/providers/baseten.js"
+import { Cerebras } from "../../src/providers/cerebras.js"
+import { CloudflareAIGateway } from "../../src/providers/cloudflare-ai-gateway.js"
+import { CloudflareWorkersAI } from "../../src/providers/cloudflare-workers-ai.js"
+import { DeepInfra } from "../../src/providers/deepinfra.js"
+import { DeepSeek } from "../../src/providers/deepseek.js"
+import { Fireworks } from "../../src/providers/fireworks.js"
+import { Google } from "../../src/providers/google.js"
+import { GoogleVertex } from "../../src/providers/google-vertex.js"
+import { Groq } from "../../src/providers/groq.js"
+import { OpenAI } from "../../src/providers/openai.js"
+import { OpenAICompatible } from "../../src/providers/openai-compatible.js"
+import { OpenAICompatibleResponses } from "../../src/providers/openai-compatible-responses.js"
+import { OpenRouter } from "../../src/providers/openrouter.js"
+import { TogetherAI } from "../../src/providers/togetherai.js"
+import { XAI } from "../../src/providers/xai.js"
 import { compileRequest } from "../../src/route/client.js"
 import { it } from "../lib/effect.js"
 import { dynamicResponse } from "../lib/http.js"

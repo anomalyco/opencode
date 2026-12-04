@@ -1,13 +1,11 @@
 import * as Anthropic from "../../src/providers/anthropic.js"
 import * as AnthropicCompatible from "../../src/providers/anthropic-compatible.js"
-import {
-  Cerebras,
-  CloudflareAIGateway,
-  CloudflareWorkersAI,
-  DeepInfra,
-  DeepSeek,
-  TogetherAI,
-} from "../../src/providers/index.js"
+import { Cerebras } from "../../src/providers/cerebras.js"
+import { CloudflareAIGateway } from "../../src/providers/cloudflare-ai-gateway.js"
+import { CloudflareWorkersAI } from "../../src/providers/cloudflare-workers-ai.js"
+import { DeepInfra } from "../../src/providers/deepinfra.js"
+import { DeepSeek } from "../../src/providers/deepseek.js"
+import { TogetherAI } from "../../src/providers/togetherai.js"
 import * as Google from "../../src/providers/google.js"
 import * as OpenAI from "../../src/providers/openai.js"
 import * as OpenAICompatible from "../../src/providers/openai-compatible.js"

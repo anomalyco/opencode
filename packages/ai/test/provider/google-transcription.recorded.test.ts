@@ -1,7 +1,7 @@
 import { describe, expect } from "bun:test"
 import { Effect, Stream } from "effect"
 import { Transcription, TranscriptionEvent } from "../../src/experimental.js"
-import { Google } from "../../src/providers.js"
+import { Google } from "../../src/providers/google.js"
 import { recordedTests } from "../recorded-test.js"
 import { TRANSCRIPT, audio, audioRecording, dialog } from "./transcription-recording.js"
 

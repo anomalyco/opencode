@@ -1,7 +1,7 @@
 import { describe, expect } from "bun:test"
 import { Effect, Schedule } from "effect"
 import { ai, type VideoStatus } from "../../src/effect.js"
-import { BytePlus } from "../../src/providers.js"
+import { BytePlus } from "../../src/providers/byteplus.js"
 import { recordedTests } from "../recorded-test.js"
 import { queuedPoll } from "./queued-recording.js"
 

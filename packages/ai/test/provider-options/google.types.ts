@@ -1,5 +1,5 @@
 import { ai } from "../../src/effect.js"
-import { Google } from "../../src/providers.js"
+import { Google } from "../../src/providers/google.js"
 
 const model = Google.model("gemini-2.5-pro")
 

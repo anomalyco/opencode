@@ -2,16 +2,14 @@ import { describe, expect } from "bun:test"
 import { Effect, Layer } from "effect"
 import { HttpClientRequest } from "effect/http"
 import { AI, ai, DecisionUsage, Media } from "../src/effect.js"
-import {
-  Baseten,
-  CloudflareWorkersAI,
-  Google,
-  OpenAI,
-  OpenCode,
-  OpenRouter,
-  TypeSafeAI,
-  VercelAIGateway,
-} from "../src/providers.js"
+import { Baseten } from "../src/providers/baseten.js"
+import { CloudflareWorkersAI } from "../src/providers/cloudflare-workers-ai.js"
+import { Google } from "../src/providers/google.js"
+import { OpenAI } from "../src/providers/openai.js"
+import { OpenCode } from "../src/providers/opencode.js"
+import { OpenRouter } from "../src/providers/openrouter.js"
+import { TypeSafeAI } from "../src/providers/typesafe-ai.js"
+import { VercelAIGateway } from "../src/providers/vercel-ai-gateway.js"
 import { it } from "./lib/effect.js"
 import { dynamicResponse, json, type Handler } from "./lib/http.js"
 

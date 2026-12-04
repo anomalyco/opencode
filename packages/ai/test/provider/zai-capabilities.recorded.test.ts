@@ -1,7 +1,7 @@
 import { expect } from "bun:test"
 import { Effect } from "effect"
 import { ai, StreamEvent, Media, Message, ToolDefinition } from "../../src/effect.js"
-import { ZAI } from "../../src/providers.js"
+import { ZAI } from "../../src/providers/zai.js"
 import { recordedTests } from "../recorded-test.js"
 import { generateResponse } from "../lib/response.js"
 

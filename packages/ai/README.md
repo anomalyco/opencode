@@ -9,16 +9,16 @@ Effect `FileSystem` is needed:
 
 ```ts
 import { ai, Message } from "@opencode/ai"
-import { OpenAI } from "@opencode/ai/providers"
+import { openai } from "@opencode/ai/providers"
 
-const openai = OpenAI.openai({ apiKey: process.env.OPENAI_API_KEY })
+const provider = openai({ apiKey: process.env.OPENAI_API_KEY })
 
-const input = { model: openai.model("gpt-4o-mini"), prompt: "Say hello." }
+const input = { model: provider.model("gpt-4o-mini"), prompt: "Say hello." }
 console.log(await ai.text(input)) // just the answer's text
 const response = await ai.generate(input) // { message, usage?, finish }
 console.log(Message.text(response.message), response.usage?.totalTokens, response.finish.reason)
 // also Message.reasoning(response.message), Message.toolCalls(response.message)
-const generated = await ai.image.generate({ model: openai.model("gpt-image-2", { api: "openai-images" }), prompt: "A lighthouse" })
+const generated = await ai.image.generate({ model: provider.model("gpt-image-2", { api: "openai-images" }), prompt: "A lighthouse" })
 await ai.write(generated.images[0], "./lighthouse.png") // also ai.file(path), ai.bytes(asset), ai.base64(asset), ai.materialize(asset)
 for await (const event of ai.stream(ai.request(input))) {
   // StreamEvent
@@ -38,7 +38,7 @@ const client = AI.make({
     return next(request)
   },
 })
-await client.text({ model: openai.model("gpt-4o-mini"), prompt: "Hello", http: { timeout: 30_000 } })
+await client.text({ model: provider.model("gpt-4o-mini"), prompt: "Hello", http: { timeout: 30_000 } })
 await client.dispose()
 ```
 
@@ -48,13 +48,13 @@ The Effect API lives at `@opencode/ai/effect`. Its `ai` has the same namespaces 
 ```ts
 import { Effect } from "effect"
 import { ai, AI, Message } from "@opencode/ai/effect"
-import { OpenAI } from "@opencode/ai/providers"
+import { openai } from "@opencode/ai/providers"
 
-const openai = OpenAI.openai({ apiKey: process.env.OPENAI_API_KEY })
+const provider = openai({ apiKey: process.env.OPENAI_API_KEY })
 
 const program = Effect.gen(function* () {
   const response = yield* ai.generate({
-    model: openai.model("gpt-4o-mini"), // `{ api: "chat-completions" }` selects the Chat Completions API instead
+    model: provider.model("gpt-4o-mini"), // `{ api: "chat-completions" }` selects the Chat Completions API instead
     system: "You are concise.",
     prompt: "Say hello in one short sentence.",
     maxTokens: 40,
@@ -238,16 +238,16 @@ const events = ai
 
 ### Google Interactions
 
-`Google.google({ apiKey }).model(modelID, { api: "interactions" })` selects the Interactions API; `.model(modelID)` still selects
+`google({ apiKey }).model(modelID, { api: "interactions" })` selects the Interactions API; `.model(modelID)` still selects
 GenerateContent. The package entrypoint is `@opencode/ai/providers/google/interactions`.
 
-For Vertex AI, use `GoogleVertex.googleVertex({ project, location: "global" }).model(modelID, { api: "interactions" })` or
+For Vertex AI, use `googleVertex({ project, location: "global" }).model(modelID, { api: "interactions" })` or
 `@opencode/ai/providers/google-vertex/interactions`. It uses Application Default Credentials by default, accepts
 an explicit `accessToken`, and supports Express mode with `apiKey`. Vertex metadata and raw usage
 live under `providerMetadata.vertex`. The default is still full-history replay with `store: false`.
 
 ```ts
-const model = Google.google({ apiKey }).model("gemini-3.8-flash", { api: "interactions" })
+const model = google({ apiKey }).model("gemini-3.8-flash", { api: "interactions" })
 const response =
   yield *
   ai.generate({
@@ -277,7 +277,7 @@ import { ai, Media } from "@opencode/ai/effect"
 
 const image = Effect.gen(function* () {
   const response = yield* ai.image.generate({
-    model: openai.model("gpt-image-2", { api: "openai-images" }),
+    model: provider.model("gpt-image-2", { api: "openai-images" }),
     prompt: "A robot tending a rooftop garden",
     aspect: "1:1",
     resolution: "1K",
@@ -361,12 +361,12 @@ select the same API, and `responses` selects its Responses API; credentials defa
 
 ```ts
 import { ai, Message } from "@opencode/ai/effect"
-import { Venice } from "@opencode/ai/providers"
+import { venice } from "@opencode/ai/providers"
 import { Effect } from "effect"
 
 const program = Effect.gen(function* () {
   const response = yield* ai.generate({
-    model: Venice.venice({ apiKey: process.env.VENICE_API_KEY }).model("qwen3-6-27b", { api: "chat-completions" }),
+    model: venice({ apiKey: process.env.VENICE_API_KEY }).model("qwen3-6-27b", { api: "chat-completions" }),
     prompt: "Explain this design.",
     providerOptions: {
       reasoningEffort: "high",
@@ -397,10 +397,10 @@ values, or a `score` on ordered levels, each with the probability of every optio
 ```ts
 import { Effect } from "effect"
 import { ai, AI, Media } from "@opencode/ai/effect"
-import { OpenAI } from "@opencode/ai/providers"
+import { openai } from "@opencode/ai/providers"
 
 const program = ai.decision.generate({
-  model: OpenAI.openai().model("gpt-6-luna", { api: "openai-decisions" }),
+  model: openai().model("gpt-6-luna", { api: "openai-decisions" }),
   input: [
     { type: "text", text: "I was charged twice. Please refund the duplicate payment." },
     { type: "media", media: Media.url("https://example.com/receipt.png", { mediaType: "image/png" }) },
@@ -439,24 +439,24 @@ Media goes wherever the host reads it, and a kind the host has no place for fail
 
 ```ts
 import {
-  Baseten,
-  CloudflareAIGateway,
-  CloudflareWorkersAI,
-  DigitalOcean,
-  OpenCode,
-  OpenRouter,
-  TypeSafeAI,
-  VercelAIGateway,
+  baseten,
+  cloudflareAIGateway,
+  cloudflareWorkersAI,
+  digitalocean,
+  opencode,
+  openrouter,
+  typesafeAI,
+  vercelAIGateway,
 } from "@opencode/ai/providers"
 
-TypeSafeAI.typesafeAI().model("jev-latest")
-OpenCode.opencode().model("jev-1.13")
-OpenRouter.openrouter().model("typesafe/jev-1.13", { api: "system-one" })
-VercelAIGateway.vercelAIGateway().model("typesafe-ai/jev", { api: "openai-decisions" })
-Baseten.baseten().model("decision-models/baseten-elephant-9b-latest", { api: "baseten-system-one" })
-DigitalOcean.digitalocean().model("typesafe-jev-1.13.0", { api: "system-one" })
-CloudflareWorkersAI.cloudflareWorkersAI({ accountId }).model("@cf/cloudflare/clef", { api: "cloudflare-run-decisions" })
-CloudflareAIGateway.cloudflareAIGateway({ accountId }).model("typesafe/jev", { api: "cloudflare-run-decisions" })
+typesafeAI().model("jev-latest")
+opencode().model("jev-1.13")
+openrouter().model("typesafe/jev-1.13", { api: "system-one" })
+vercelAIGateway().model("typesafe-ai/jev", { api: "openai-decisions" })
+baseten().model("decision-models/baseten-elephant-9b-latest", { api: "baseten-system-one" })
+digitalocean().model("typesafe-jev-1.13.0", { api: "system-one" })
+cloudflareWorkersAI({ accountId }).model("@cf/cloudflare/clef", { api: "cloudflare-run-decisions" })
+cloudflareAIGateway({ accountId }).model("typesafe/jev", { api: "cloudflare-run-decisions" })
 ```
 
 OpenAI and Vercel AI Gateway use OpenAI's `/v1/decisions` API. TypeSafe, OpenCode, OpenRouter, Baseten and
@@ -468,10 +468,10 @@ Embedding models turn each value into a vector, returned in value order.
 
 ```ts
 import { ai } from "@opencode/ai"
-import { OpenAI } from "@opencode/ai/providers"
+import { openai } from "@opencode/ai/providers"
 
 const response = await ai.embedding.generate({
-  model: OpenAI.openai().model("text-embedding-3-small", { api: "openai-embeddings" }),
+  model: openai().model("text-embedding-3-small", { api: "openai-embeddings" }),
   values: ["I was charged twice.", "How do I reset my password?"],
   dimensions: 256,
   inputType: "document",
@@ -487,26 +487,26 @@ token count, and its raw usage stays in `providerMetadata`. Media values fail th
 
 ```ts
 import {
-  Alibaba,
-  Azure,
-  Cohere,
-  DeepInfra,
-  DigitalOcean,
-  Fireworks,
-  OpenAICompatible,
-  OpenRouter,
-  VercelAIGateway,
+  alibaba,
+  azure,
+  cohere,
+  deepinfra,
+  digitalocean,
+  fireworks,
+  openaiCompatible,
+  openrouter,
+  vercelAIGateway,
 } from "@opencode/ai/providers"
 
-OpenRouter.openrouter().model("openai/text-embedding-3-small", { api: "openai-embeddings" })
-VercelAIGateway.vercelAIGateway().model("openai/text-embedding-3-small", { api: "openai-embeddings" })
-Cohere.cohere().model("embed-v4.0", { api: "openai-embeddings" })
-DeepInfra.deepinfra().model("BAAI/bge-m3", { api: "openai-embeddings" })
-Fireworks.fireworks().model("nomic-ai/nomic-embed-text-v1.5", { api: "openai-embeddings" })
-DigitalOcean.digitalocean().model("bge-m3", { api: "openai-embeddings" })
-Alibaba.alibaba({ region: "ap-southeast-1" }).model("text-embedding-v4", { api: "openai-embeddings" })
-Azure.azure({ resourceName }).model("text-embedding-3-small", { api: "openai-embeddings" })
-OpenAICompatible.openaiCompatible({ provider: "nvidia", baseURL: "https://integrate.api.nvidia.com/v1" }).model(
+openrouter().model("openai/text-embedding-3-small", { api: "openai-embeddings" })
+vercelAIGateway().model("openai/text-embedding-3-small", { api: "openai-embeddings" })
+cohere().model("embed-v4.0", { api: "openai-embeddings" })
+deepinfra().model("BAAI/bge-m3", { api: "openai-embeddings" })
+fireworks().model("nomic-ai/nomic-embed-text-v1.5", { api: "openai-embeddings" })
+digitalocean().model("bge-m3", { api: "openai-embeddings" })
+alibaba({ region: "ap-southeast-1" }).model("text-embedding-v4", { api: "openai-embeddings" })
+azure({ resourceName }).model("text-embedding-3-small", { api: "openai-embeddings" })
+openaiCompatible({ provider: "nvidia", baseURL: "https://integrate.api.nvidia.com/v1" }).model(
   "nvidia/nemotron-3.5-embed-1b",
 , { api: "openai-embeddings" })
 ```
@@ -521,26 +521,26 @@ is `outputDimensionality`, `inputType` becomes `taskType` `RETRIEVAL_QUERY` or `
 task into the text instead (`task: search result | query: …`, `title: none | text: …`).
 
 ```ts
-import { Google, GoogleVertex } from "@opencode/ai/providers"
+import { google, googleVertex } from "@opencode/ai/providers"
 
 const response = await ai.embedding.generate({
-  model: Google.google().model("gemini-embedding-2", { api: "google-embed-content" }),
+  model: google().model("gemini-embedding-2", { api: "google-embed-content" }),
   values: [await ai.file("./receipt.png"), "A receipt for two coffees."],
   dimensions: 768,
 })
 
-GoogleVertex.googleVertex({ project, location: "global" }).model("gemini-embedding-2", { api: "openai-embeddings" })
+googleVertex({ project, location: "global" }).model("gemini-embedding-2", { api: "openai-embeddings" })
 ```
 
-`GoogleVertex.googleVertex().model(id, { api: "openai-embeddings" })` picks the API from the model id: `gemini-embedding-2*` uses `embedContent`,
+`googleVertex().model(id, { api: "openai-embeddings" })` picks the API from the model id: `gemini-embedding-2*` uses `embedContent`,
 and every other model (`gemini-embedding-001`, `text-embedding-005`, `text-multilingual-embedding-002`) uses the
 text-only `:predict` API, which also works with Express Mode keys. On `:predict`, `inputType` and the `taskType` and
 `title` options go on each instance (`task_type`, `title`), and `dimensions`, `autoTruncate` and other options go under
 `parameters`.
 
 ```ts
-GoogleVertex.googleVertex({ apiKey }).model("text-embedding-005", { api: "openai-embeddings" })
-GoogleVertex.googleVertex({ apiKey }).model("gemini-embedding-001", { api: "openai-embeddings" })
+googleVertex({ apiKey }).model("text-embedding-005", { api: "openai-embeddings" })
+googleVertex({ apiKey }).model("gemini-embedding-001", { api: "openai-embeddings" })
 ```
 
 The Gemini API sends up to 100 values per `batchEmbedContents` request, and Vertex `:predict` up to 250 per request
@@ -559,16 +559,16 @@ Responses (`.responses`). These routes use HTTP/SSE.
 
 ```ts
 import { ai } from "@opencode/ai/effect"
-import { Alibaba } from "@opencode/ai/providers"
+import { alibaba } from "@opencode/ai/providers"
 
-const alibaba = Alibaba.alibaba({
+const provider = alibaba({
   region: "ap-southeast-1", // Singapore
   apiKey: process.env.DASHSCOPE_API_KEY,
   // workspaceID: "llm-your-workspace", // use a workspace-dedicated endpoint
 })
 
 const request = ai.request({
-  model: alibaba.model("qwen3.8-max"),
+  model: provider.model("qwen3.8-max"),
   prompt: "Explain this design.",
   providerOptions: { reasoningEffort: "medium" },
 })
@@ -613,7 +613,7 @@ shared host; the entry above follows the base URL table. Dedicated hosts can be 
 - **Responses:** `reasoningEffort` → `reasoning.effort`, plus `enableThinking`, `store`,
   `previousResponseId`, and `conversation`. Omitted `store` retains the API's default (`true`);
   set it to `false` for client-managed history. `previousResponseId` requires a stored response.
-  Hosted tools are `Alibaba.webSearch()`, `Alibaba.webExtractor()`, and `Alibaba.codeInterpreter()`.
+  Hosted tools are `webSearch()`, `webExtractor()`, and `codeInterpreter()` from `@opencode/ai/providers/alibaba`.
   Web extraction is used together with web search. Hosted calls/results carry `providerExecuted: true`.
 
 Omitted options preserve provider defaults. Effort values pass through unchanged and accept future
@@ -639,11 +639,11 @@ hours. A complete `baseURL` for images includes `/api/v1`.
 
 ```ts
 import { ai } from "@opencode/ai/effect"
-import { ZAI, ZAICodingPlan } from "@opencode/ai/providers"
+import { zai, zaiCodingPlan } from "@opencode/ai/providers"
 
-const zai = ZAI.zai({ apiKey: process.env.ZAI_API_KEY })
+const provider = zai({ apiKey: process.env.ZAI_API_KEY })
 const request = ai.request({
-  model: zai.model("glm-5.3"), // also zai.model("glm-5.3", { api: "chat-completions" })
+  model: provider.model("glm-5.3"), // also provider.model("glm-5.3", { api: "chat-completions" })
   prompt: "Explain this design.",
   providerOptions: {
     reasoningEffort: "high",
@@ -651,7 +651,7 @@ const request = ai.request({
   },
 })
 
-const coding = ZAICodingPlan.zaiCodingPlan({ apiKey: process.env.ZAI_API_KEY })
+const coding = zaiCodingPlan({ apiKey: process.env.ZAI_API_KEY })
 const messages = ai.request({
   model: coding.model("glm-5.3", { api: "messages" }),
   prompt: "Explain this design.",
@@ -705,24 +705,24 @@ Moonshot defaults to Chat Completions, with Messages and Responses selectors for
 
 ```ts
 import { ai } from "@opencode/ai/effect"
-import { Moonshot } from "@opencode/ai/providers"
+import { moonshot } from "@opencode/ai/providers"
 
-const moonshot = Moonshot.moonshot({ apiKey: process.env.MOONSHOT_API_KEY })
+const provider = moonshot({ apiKey: process.env.MOONSHOT_API_KEY })
 
 const request = ai.request({
-  model: moonshot.model("kimi-k3"), // also moonshot.model("kimi-k3", { api: "chat-completions" })
+  model: provider.model("kimi-k3"), // also provider.model("kimi-k3", { api: "chat-completions" })
   prompt: "Explain the tradeoffs in this design.",
   providerOptions: { reasoningEffort: "high" },
 })
 
 const messages = ai.request({
-  model: moonshot.model("kimi-k3", { api: "messages" }),
+  model: provider.model("kimi-k3", { api: "messages" }),
   prompt: "Explain the tradeoffs in this design.",
   providerOptions: { effort: "high" },
 })
 
 const responses = ai.request({
-  model: moonshot.model("kimi-k3", { api: "responses" }),
+  model: provider.model("kimi-k3", { api: "responses" }),
   prompt: "Explain the tradeoffs in this design.",
   providerOptions: { reasoningEffort: "high" },
 })
@@ -767,11 +767,11 @@ MiniMax defaults to its Messages API and reads `MINIMAX_API_KEY` when `apiKey` i
 ```ts
 import { Effect } from "effect"
 import { ai, AI, Message } from "@opencode/ai/effect"
-import { MiniMax } from "@opencode/ai/providers"
+import { minimax } from "@opencode/ai/providers"
 
-const minimax = MiniMax.minimax({ apiKey: process.env.MINIMAX_API_KEY })
+const provider = minimax({ apiKey: process.env.MINIMAX_API_KEY })
 const request = ai.request({
-  model: minimax.model("MiniMax-M3"), // also minimax.model("MiniMax-M3", { api: "messages" })
+  model: provider.model("MiniMax-M3"), // also provider.model("MiniMax-M3", { api: "messages" })
   prompt: "What is 173 multiplied by 219?",
   providerOptions: { thinking: { type: "adaptive" } },
   maxTokens: 1536,
@@ -796,8 +796,8 @@ M2.x models always think, even when a disabling option is supplied. For tool con
 assistant message in history before adding `Message.tool(...)` results; this preserves reasoning and any signatures.
 
 The default API bases are `https://api.minimax.io/anthropic/v1` for Messages and `https://api.minimax.io/v1` for
-Chat, Responses and Images. `MiniMax.minimax({ baseURL })` replaces every API's base, including its version prefix;
-use `https://api.minimax.cn/v1` for the mainland China platform. `minimax.model("image-01", { api: "minimax-images" })` (also
+Chat, Responses and Images. `minimax({ baseURL })` replaces every API's base, including its version prefix;
+use `https://api.minimax.cn/v1` for the mainland China platform. `minimax().model("image-01", { api: "minimax-images" })` (also
 `@opencode/ai/providers/minimax/images`) generates images; see [MiniMax images](#minimax-images).
 
 ## Meta
@@ -805,11 +805,11 @@ use `https://api.minimax.cn/v1` for the mainland China platform. `minimax.model(
 Use Meta's direct [Model API](https://dev.meta.ai/docs/overview) with `META_API_KEY`:
 
 ```ts
-import { Meta } from "@opencode/ai/providers"
+import { meta } from "@opencode/ai/providers"
 
-const meta = Meta.meta() // or Meta.meta({ apiKey })
+const provider = meta() // or meta({ apiKey })
 const request = ai.request({
-  model: meta.model("muse-spark-1.3", { api: "responses" }), // meta.model(...) also selects Responses
+  model: provider.model("muse-spark-1.3", { api: "responses" }), // provider.model(...) also selects Responses
   prompt: "What is 173 multiplied by 219? Reply with the integer.",
   providerOptions: { reasoningEffort: "low" },
   maxTokens: 1024,
@@ -836,7 +836,7 @@ with `display: "omitted"`, preserving encrypted `redacted_thinking` in the assis
 `providerOptions: { effort: "low" }` for depth or `thinking: { type: "enabled", budgetTokens: 1024 }`
 for budget compatibility (with `maxTokens > 1024`).
 
-Add `tools: [Meta.webSearch()]` to a Spark Responses or Messages request for hosted web search.
+Add `tools: [webSearch()]` (from `@opencode/ai/providers/meta`) to a Spark Responses or Messages request for hosted web search.
 Responses exposes hosted results and URL citations in text-part `providerMetadata.meta.annotations`.
 To include search result lists, set `include: ["reasoning.encrypted_content", "web_search_call.results"]`.
 Messages exposes hosted search calls; the recorded Messages API stream does not supply structured
@@ -848,14 +848,14 @@ Use `ai.image.generate` for one-off generation or editing:
 import { ai, Media } from "@opencode/ai/effect"
 
 const generation = ai.image.generate({
-  model: meta.model("muse-image-1.0", { api: "meta-images" }),
+  model: provider.model("muse-image-1.0", { api: "meta-images" }),
   prompt: "A flat black square on a white background.",
   n: 1,
   providerOptions: { reasoningStrength: "low" },
 })
 
 const edit = ai.image.generate({
-  model: meta.model("muse-image-1.0", { api: "meta-images" }),
+  model: provider.model("muse-image-1.0", { api: "meta-images" }),
   prompt: "Make the square purple.",
   images: [Media.bytes(imageBytes, "image/webp")],
   providerOptions: { reasoningStrength: "low", outputFormat: "png" },
@@ -865,7 +865,7 @@ const edit = ai.image.generate({
 The default image format is WEBP; `outputFormat` also accepts PNG/JPEG and `responseFormat: "url"`
 returns a signed URL. `aspect` lowers to Meta's `size`, which is only an aspect-ratio hint: Meta renders about 2.5
 megapixels whatever you ask, so `resolution` is ignored. For conversational images, select
-`meta.model("muse-image-1.0", { api: "responses" })` with `tools: [Meta.imageGeneration({ reasoningStrength: "low" })]`.
+`meta.model("muse-image-1.0", { api: "responses" })` with `tools: [imageGeneration({ reasoningStrength: "low" })]` from `@opencode/ai/providers/meta`.
 Generated images are provider-executed tool results with file content. Retain the assistant message to
 replay the signed image handle on the next request. Muse Image accepts only the `image_generation` tool.
 
@@ -882,13 +882,13 @@ at that ratio, `"2K"` about 2048×2048). Exact sizes, seeds, masks, and output f
 
 ```ts
 import { ai, Media } from "@opencode/ai/effect"
-import { OpenAI } from "@opencode/ai/providers"
+import { openai } from "@opencode/ai/providers"
 
-const openai = OpenAI.openai({ apiKey: process.env.OPENAI_API_KEY })
+const provider = openai({ apiKey: process.env.OPENAI_API_KEY })
 
 const program = Effect.gen(function* () {
   const response = yield* ai.image.generate({
-    model: openai.model("gpt-image-2", { api: "openai-images" }),
+    model: provider.model("gpt-image-2", { api: "openai-images" }),
     prompt: "A robot tending a rooftop garden",
     n: 2,
     aspect: "16:9",
@@ -983,7 +983,7 @@ provider option on the routes that support it (OpenAI):
 
 ```ts
 const inpainted = ai.image.generate({
-  model: openai.model("gpt-image-2", { api: "openai-images" }),
+  model: provider.model("gpt-image-2", { api: "openai-images" }),
   prompt,
   images: [Media.bytes(sourceBytes, "image/png")],
   providerOptions: { mask: Media.bytes(maskBytes, "image/png") },
@@ -999,7 +999,7 @@ Provider-native image options belong to each request. Raw `http.body` fields hav
 
 ```ts
 const medium = ai.image.generate({
-  model: openai.model("gpt-image-2", { api: "openai-images" }),
+  model: provider.model("gpt-image-2", { api: "openai-images" }),
   prompt,
   providerOptions: { quality: "medium" },
   http,
@@ -1009,10 +1009,10 @@ const medium = ai.image.generate({
 xAI image models use the same request API with xAI-native controls:
 
 ```ts
-import { XAI } from "@opencode/ai/providers"
+import { xai } from "@opencode/ai/providers"
 
-const xai = ai.image.generate({
-  model: XAI.xai({ apiKey }).model("any-model-id", { api: "xai-images" }),
+const grok = ai.image.generate({
+  model: xai({ apiKey }).model("any-model-id", { api: "xai-images" }),
   prompt,
   n: 2,
   aspect: "16:9",
@@ -1028,11 +1028,11 @@ const xai = ai.image.generate({
 Google's current Gemini image models use the same direct API:
 
 ```ts
-import { Google } from "@opencode/ai/providers"
+import { google } from "@opencode/ai/providers"
 
 const googleProgram = Effect.gen(function* () {
   const response = yield* ai.image.generate({
-    model: Google.google({ apiKey }).model("any-model-id", { api: "google-images" }),
+    model: google({ apiKey }).model("any-model-id", { api: "google-images" }),
     prompt: "A robot tending a rooftop garden",
     aspect: "16:9",
     resolution: "2K",
@@ -1057,10 +1057,10 @@ their mapped aliases, and `http.body` is the final deep overlay. The selected mo
 Z.ai image models infer open Z.ai-native options from the selected model:
 
 ```ts
-import { ZAI } from "@opencode/ai/providers"
+import { zai } from "@opencode/ai/providers"
 
-const zai = ai.image.generate({
-  model: ZAI.zai({ apiKey }).model("any-model-id", { api: "zai-images" }),
+const glm = ai.image.generate({
+  model: zai({ apiKey }).model("any-model-id", { api: "zai-images" }),
   prompt,
   providerOptions: {
     quality: "hd",
@@ -1078,10 +1078,10 @@ persist the bytes promptly if they must remain available.
 ### MiniMax images
 
 ```ts
-import { MiniMax } from "@opencode/ai/providers"
+import { minimax } from "@opencode/ai/providers"
 
-const minimax = ai.image.generate({
-  model: MiniMax.minimax({ apiKey }).model("image-01", { api: "minimax-images" }),
+const images = ai.image.generate({
+  model: minimax({ apiKey }).model("image-01", { api: "minimax-images" }),
   prompt,
   n: 2,
   aspect: "16:9",
@@ -1115,17 +1115,20 @@ const previews = ai.image
 The provider may send fewer previews than requested when the final image is ready first.
 
 Imagen is not available: Google shut it down on the Gemini API, and Vertex discontinued the Imagen 4 models on
-2026-06-30. `Google.google().model(id, { api: "google-images" })` uses Gemini-native image models.
+2026-06-30. `google().model(id, { api: "google-images" })` uses Gemini-native image models.
 
 Conversational image generation remains part of the LLM interaction. OpenAI Responses exposes it through its hosted image tool:
 
 ```ts
+import { openai } from "@opencode/ai/providers"
+import { imageGeneration } from "@opencode/ai/providers/openai"
+
 const program = Effect.gen(function* () {
   const response = yield* ai.generate(
     ai.request({
-      model: OpenAI.openai({ apiKey }).model("gpt-5"),
+      model: openai({ apiKey }).model("gpt-5"),
       prompt: "Design a solarpunk rooftop garden, then show me.",
-      tools: [OpenAI.imageGeneration({ quality: "high" })],
+      tools: [imageGeneration({ quality: "high" })],
     }),
   )
 
@@ -1163,9 +1166,9 @@ is the same call as a normal status read. Models come from the video APIs of the
 ```ts
 import { Effect } from "effect"
 import { ai, Media } from "@opencode/ai/effect"
-import { XAI } from "@opencode/ai/providers"
+import { xai } from "@opencode/ai/providers"
 
-const model = XAI.xai({ apiKey: process.env.XAI_API_KEY }).model("grok-imagine-video-1.5", { api: "xai-video" })
+const model = xai({ apiKey: process.env.XAI_API_KEY }).model("grok-imagine-video-1.5", { api: "xai-video" })
 
 const program = Effect.gen(function* () {
   const job = yield* ai.video.start({
@@ -1215,14 +1218,14 @@ Provider notes:
   `reference_audios`, and `sound` to `generate_audio`, and leaves `aspect: "auto"` out when a start frame sets the
   shape. It has no reference video input. `providerOptions.mode: "edit" | "extend"` sends a native `video: { url }`
   source to `/videos/edits` or `/videos/extensions`.
-- **OpenRouter** (`OpenRouter.openrouter(...).model("google/veo-3.1", { api: "openrouter-video" })`) maps `start` and `end` to `frame_images`,
+- **OpenRouter** (`openrouter(...).model("google/veo-3.1", { api: "openrouter-video" })`) maps `start` and `end` to `frame_images`,
   references to `input_references` by kind (`image_url`, `video_url`, `audio_url`), `sound` to `generate_audio`, and
   `resolution` to its spelling (`4k` → `4K`), and leaves `aspect: "auto"` out so models that can follow the input image do.
   Frames and references are both sent; when both are present OpenRouter keeps the frames and drops the references. It
   rejects reference videos or audio that aren't http(s) URLs (inline images work). Routing and upstream parameters go under `providerOptions.provider` (`only`, `order`,
   `options: { <slug>: {...} }`), and `providerOptions.previous_job_id` edits or extends a finished job. Results are
   OpenRouter content URLs that download with the API key, which the asset carries; there is no cancel endpoint.
-- **Seedance** (`Volcengine.volcengine(...).model(...)` with `ARK_API_KEY`, `BytePlus.byteplus(...).model(...)` with
+- **Seedance** (`volcengine(...).model(...)` with `ARK_API_KEY`, `byteplus(...).model(...)` with
   `BYTEPLUS_API_KEY`) builds Ark's `content[]`: the prompt as a `text` item, `start` and `end` as `image_url` items
   with roles `first_frame` and `last_frame`, and references as `reference_image`, `reference_video` or
   `reference_audio` by kind. Your own `Media.ref(...)` assets go as `asset://<id>`. `duration` goes to `duration`,
@@ -1232,7 +1235,7 @@ Provider notes:
   `omni_reference_task_type`, `return_last_frame` and the rest go into the body as-is. `cancel` sends `DELETE`, which
   only cancels a queued task: Ark refuses it for a running one and deletes the record of a finished one. Video URLs
   expire 24 hours after the task finished.
-- **MiniMax** (`MiniMax.minimax(...).model(id, { api: "minimax-video" })`, or `@opencode/ai/providers/minimax/videos`) uses the v2 video API
+- **MiniMax** (`minimax(...).model(id, { api: "minimax-video" })`, or `@opencode/ai/providers/minimax/videos`) uses the v2 video API
   (H3 and later models). Video builds its `/v2` paths on the API host, so a `baseURL` shared with images or chat (`https://api.minimax.cn/v1`) loses its trailing
   `/v1`, and a bare host (`https://api.minimax.io`) works as is. On H3, `start`, `end` and `references` become `content[]` items with `first_frame`, `last_frame` and `reference_image` /
   `reference_video` / `reference_audio` roles, MiniMax file refs become `mm_file://` URLs, `aspect: "auto"` becomes
@@ -1240,7 +1243,7 @@ Provider notes:
   `ratio` for text-only prompts; nothing is filled in, so MiniMax rejects a request without them. H3 always has sound
   and has no field for it, so `sound` isn't sent. Cancel works only while a task is queued. Native fields such as
   `extra.prompt_expansion_mode` and `callback_url` go under `providerOptions`.
-- **Google** (`Google.google().model("gemini-omni-1.2-flash", { api: "google-interactions-video" })`) starts a background Gemini Omni interaction. Omni has no
+- **Google** (`google().model("gemini-omni-1.2-flash", { api: "google-interactions-video" })`) starts a background Gemini Omni interaction. Omni has no
   role field for media, so `start`, `end` and `references` go into `input` in that order (images, plus video
   references), and `generation_config.video_config.task` is set to `image_to_video` for frames only or
   `reference_to_video` for references only; with both, the prompt decides. `duration` becomes
@@ -1292,9 +1295,8 @@ and the Promise client exposes it under `ai.experimental`.
 - **`Realtime`** — `Realtime.connect` starts an OpenAI, xAI, or Gemini voice session and returns a WebRTC answer SDP or
   a short-lived WebSocket URL and token.
 
-The provider APIs for these modalities (speech, transcription, and `CloudflareWorkersAI.extractionModel`) and their
-protocol entrypoints (such as `@opencode/ai/protocols/openai-speech`) are
-part of the same experimental surface.
+The provider APIs for these modalities (speech, transcription, and `cloudflareWorkersAIExtractionModel`) are part of
+the same experimental surface.
 
 ### Speech generation
 
@@ -1307,14 +1309,14 @@ before any network call; provider-native controls live under `providerOptions`, 
 ```ts
 import { Media } from "@opencode/ai/effect"
 import { Speech } from "@opencode/ai/experimental"
-import { ElevenLabs, OpenAI } from "@opencode/ai/providers"
+import { elevenlabs, openai } from "@opencode/ai/providers"
 
-const openai = OpenAI.openai({ apiKey: process.env.OPENAI_API_KEY })
+const provider = openai({ apiKey: process.env.OPENAI_API_KEY })
 
 // The whole file, written to disk.
 const program = Effect.gen(function* () {
   const response = yield* Speech.generate({
-    model: openai.model("gpt-4o-mini-tts", { api: "openai-speech" }),
+    model: provider.model("gpt-4o-mini-tts", { api: "openai-speech" }),
     text: "Hello from OpenCode.",
     voice: "coral",
     format: "mp3",
@@ -1327,7 +1329,7 @@ const program = Effect.gen(function* () {
 
 // Chunks as they arrive: audio-delta* (interleaved with timestamps) then one finish carrying the assembled asset.
 const events = Speech.stream({
-  model: ElevenLabs.elevenlabs({ apiKey }).model("eleven_flash_v2_5"),
+  model: elevenlabs({ apiKey }).model("eleven_flash_v2_5"),
   text: "Hello from OpenCode.",
   voice: "JBFqnCBsd6RMkjVDRZzb",
   format: "pcm",
@@ -1395,16 +1397,16 @@ any network call; a route may return more than asked.
 import { Console, Effect, Stream } from "effect"
 import { Media } from "@opencode/ai/effect"
 import { Transcription } from "@opencode/ai/experimental"
-import { AssemblyAI, Deepgram, OpenAI } from "@opencode/ai/providers"
+import { assemblyai, deepgram, openai } from "@opencode/ai/providers"
 
-const openai = OpenAI.openai({ apiKey: process.env.OPENAI_API_KEY })
+const provider = openai({ apiKey: process.env.OPENAI_API_KEY })
 
 const program = Effect.gen(function* () {
   const audio = yield* Media.file("./call.mp3")
 
   // Speaker-labelled segments; labels are provider-native strings ("A", "0", "spk:0", "speaker_0").
   const response = yield* Transcription.generate({
-    model: Deepgram.deepgram({ apiKey }).model("nova-3", { api: "deepgram-transcription" }),
+    model: deepgram({ apiKey }).model("nova-3", { api: "deepgram-transcription" }),
     audio,
     diarize: true,
     timestamps: "word",
@@ -1415,13 +1417,13 @@ const program = Effect.gen(function* () {
   response.language // the provider's own value, lowercased ("en", "eng", "english", "en_us")
 
   // Text deltas as the model transcribes, then one finish carrying the whole transcript.
-  yield* Transcription.stream({ model: openai.model("gpt-4o-mini-transcribe", { api: "openai-transcription" }), audio }).pipe(
+  yield* Transcription.stream({ model: provider.model("gpt-4o-mini-transcribe", { api: "openai-transcription" }), audio }).pipe(
     Stream.tap((event) => (event.type === "text-delta" ? Console.log(event.delta) : Effect.void)),
     Stream.runDrain,
   )
 
   // Queued: persist the token with the provider and model ID (the token alone cannot pick the model), resume, and await.
-  const model = AssemblyAI.assemblyai({ apiKey }).model("universal-3-5-pro")
+  const model = assemblyai({ apiKey }).model("universal-3-5-pro")
   const generation = yield* Transcription.start({ model, audio })
   const resumed = yield* Transcription.resume(model, JSON.parse(JSON.stringify(generation.token)))
   const transcript = yield* resumed.await({ poll: { interval: "3 seconds" } })
@@ -1463,12 +1465,11 @@ match; other types are sent and answered as-is. Only Cloudflare's Clairic serves
 ```ts
 import { Effect } from "effect"
 import { AI } from "@opencode/ai/effect"
-import { Extraction } from "@opencode/ai/experimental"
-import { CloudflareWorkersAI } from "@opencode/ai/providers"
+import { cloudflareWorkersAIExtractionModel, Extraction } from "@opencode/ai/experimental"
 
 const response = await Effect.runPromise(
   Extraction.generate({
-    model: CloudflareWorkersAI.extractionModel("@cf/cloudflare/clairic", { accountId }),
+    model: cloudflareWorkersAIExtractionModel("@cf/cloudflare/clairic", { accountId }),
     input: "Invoice INV-2291, issued 2026-09-02, net 30. Total $1,080.00. Contact: Dana Ruiz, Priya Shah.",
     fields: {
       invoiceNumber: { type: "text" },
@@ -1634,10 +1635,10 @@ Enable OpenAI compaction with typed provider options:
 ```ts
 import { Effect } from "effect"
 import { ai, Message } from "@opencode/ai/effect"
-import { OpenAI } from "@opencode/ai/providers"
+import { openai } from "@opencode/ai/providers"
 
 const request = ai.request({
-  model: OpenAI.openai({ apiKey }).model("gpt-5.3-codex"),
+  model: openai({ apiKey }).model("gpt-5.3-codex"),
   messages,
   providerOptions: {
     contextManagement: [{ type: "compaction", compactThreshold: 200_000 }],
@@ -1780,13 +1781,12 @@ Normalized cache usage is read back into `response.usage.cacheReadInputTokens` a
 A provider is a function from settings to a provider value. Settings are the connection keys (`apiKey`, `baseURL`, `headers`, `body`) plus the provider's own settings; every other key is sent as a provider option. `provider.model(id)` returns a model on the provider's first language API, and `provider.model(id, { api })` picks another API by name. The model holds its API with the host's base URL, auth and `providerMetadata` key. Making a provider reads nothing: API keys and other environment fallbacks (`AWS_REGION`, Google Vertex's project and location) are read when a request is sent, and bad settings fail that request with a typed error.
 
 ```ts
-import { OpenAI, CloudflareAIGateway } from "@opencode/ai/providers"
+import { openai, cloudflareAIGateway } from "@opencode/ai/providers"
 
-const openai = OpenAI.openai({ apiKey: process.env.OPENAI_API_KEY }).model("gpt-4o-mini")
-const gateway = CloudflareAIGateway.model("workers-ai/@cf/meta/llama-3.1-8b-instruct", {
-  accountId,
-  gatewayApiKey: process.env.CLOUDFLARE_API_TOKEN,
-})
+const gpt = openai({ apiKey: process.env.OPENAI_API_KEY }).model("gpt-4o-mini")
+const gateway = cloudflareAIGateway({ accountId, gatewayApiKey: process.env.CLOUDFLARE_API_TOKEN }).model(
+  "workers-ai/@cf/meta/llama-3.1-8b-instruct",
+)
 ```
 
 For a provider that needs no key, such as a local server, pass `apiKey: false`: the package skips the environment lookup and sends no auth header (Amazon Bedrock and Google Vertex keep their own auth).
@@ -1796,13 +1796,13 @@ Included LLM providers: OpenAI, Anthropic, Google (Gemini), Google Vertex, Amazo
 Each named provider owns its module, endpoint and authentication. Providers with the same wire format share the protocol module's API:
 
 ```ts
-import { DeepSeek, Fireworks } from "@opencode/ai/providers"
+import { deepseek, fireworks } from "@opencode/ai/providers"
 
-const deepseek = DeepSeek.deepseek({ apiKey }).model("deepseek-chat")
-const fireworks = Fireworks.fireworks({ apiKey }).model("accounts/fireworks/models/my-model")
+const chat = deepseek({ apiKey }).model("deepseek-chat")
+const tuned = fireworks({ apiKey }).model("accounts/fireworks/models/my-model")
 ```
 
-The former `OpenAICompatible.baseten`, `.cerebras`, `.deepinfra`, `.deepseek`, `.fireworks`, `.groq`, and `.togetherai` presets are replaced by the top-level `Baseten`, `Cerebras`, `DeepInfra`, `DeepSeek`, `Fireworks`, `Groq`, and `TogetherAI` exports. Use `CloudflareAIGateway` and `CloudflareWorkersAI` directly; each has its own module. `OpenAICompatible` configures generic endpoints with an explicit `baseURL`.
+`@opencode/ai/providers` exports one function per provider (`openai`, `anthropic`, `google`, `deepseek`, …) and `Provider`. Each provider's package path (`@opencode/ai/providers/openai`) also exports its `model(modelID, settings)`, `Settings`, option types and hosted tools. `openaiCompatible` configures generic endpoints with an explicit `baseURL`.
 
 ### Provider entrypoints
 
@@ -1892,20 +1892,42 @@ ai.request({
 
 ## Providers and APIs
 
-`Provider.make({ id, baseURL, auth, metadataKey, apis })` builds a provider from plain data, with its APIs grouped by kind (`language`, `image`, `speech`, `transcription`, `video`, `embedding`, `decision`); the first API of each kind is that kind's default. `Provider.apiKey(env, { header, prefix })` is API key auth as data. Each protocol module exports an `api`; `api.with({ baseURL, metadataKey, query, auth, options, compatibility, capabilities })` returns a copy with what one host changes. `Api.make({ name, kind: "language", stream })` defines an API from one function. Unsupported request shapes fail during protocol lowering.
+`Provider.make({ id, baseURL, auth, metadataKey, apis })` from `@opencode/ai` (or `@opencode/ai/effect`) builds a provider from plain data, with its APIs grouped by kind (`language`, `image`, `speech`, `transcription`, `video`, `embedding`, `decision`); the first API of each kind is that kind's default. `Provider.apiKey(env, { header, prefix })` is API key auth as data. `@opencode/ai/apis` exports the built-in wire APIs by name: `ChatCompletions`, `Responses`, `OpenResponses`, `Messages`, `Gemini`, `Interactions`, `Converse`, `CohereChat`, `MistralChat`, `OpenAIImages`, `OpenAIEmbeddings` and `SystemOne`. `api.with({ baseURL, metadataKey, query, auth, options, compatibility, capabilities })` returns a copy with what one host changes. Unsupported request shapes fail during protocol lowering.
 
 ```ts
-import { Provider } from "@opencode/ai/providers"
-import { OpenAIChat } from "@opencode/ai/protocols/openai-chat"
+import { ai, Provider } from "@opencode/ai"
+import { ChatCompletions } from "@opencode/ai/apis"
 
 const local = Provider.make({
   id: "local",
   baseURL: "http://localhost:8080/v1",
   auth: Provider.apiKey("LOCAL_API_KEY"),
-  apis: { language: OpenAIChat.api },
+  apis: { language: ChatCompletions },
 })
 
-const model = local({ apiKey: false }).model("llama-3.3-70b")
+const text = await ai.text({ model: local({ apiKey: false }).model("llama-3.3-70b"), prompt: "Hello" })
+```
+
+`Api.make({ name, kind: "language", stream })` defines an API from one function. From `@opencode/ai`, `stream` is an async generator of `StreamEvent`s ending in a `finish`, given a `fetch` that sends through the request executor (timeout, TLS and middleware applied) and an abort `signal`; a thrown `AIError` fails the call as is. From `@opencode/ai/effect`, `stream` returns a `Stream` and gets an Effect `execute`.
+
+```ts
+import { ai, Api, Provider, StreamEvent } from "@opencode/ai"
+
+const echo = Api.make({
+  name: "echo",
+  kind: "language",
+  async *stream(request, model, { fetch }) {
+    const response = await fetch("https://echo.example/v1/answer", {
+      method: "POST",
+      body: JSON.stringify({ model: model.id, messages: request.messages }),
+    })
+    yield StreamEvent.textDelta({ id: "text-0", text: await response.text() })
+    yield StreamEvent.finish({ reason: "stop" })
+  },
+})
+
+const custom = Provider.make({ id: "custom", apis: { language: echo } })
+await ai.text({ model: custom().model("v1"), prompt: "hi" })
 ```
 
 ## Effect

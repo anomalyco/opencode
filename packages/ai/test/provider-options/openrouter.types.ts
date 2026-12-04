@@ -1,5 +1,5 @@
 import { ai } from "../../src/effect.js"
-import { OpenRouter } from "../../src/providers.js"
+import { OpenRouter } from "../../src/providers/openrouter.js"
 
 const model = OpenRouter.openrouter().model("anthropic/claude-sonnet-4.5")
 

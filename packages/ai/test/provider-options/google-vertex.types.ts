@@ -1,5 +1,5 @@
 import { ai } from "../../src/effect.js"
-import { GoogleVertex } from "../../src/providers.js"
+import { GoogleVertex } from "../../src/providers/google-vertex.js"
 
 const model = GoogleVertex.model("gemini-2.5-pro", { apiKey: "test" })
 

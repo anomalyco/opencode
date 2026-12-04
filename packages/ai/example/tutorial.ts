@@ -8,7 +8,7 @@ import { Auth } from "../src/route/auth.js"
 import { RequestExecutor } from "../src/route/executor.js"
 import { Framing } from "../src/route/framing.js"
 import { Protocol } from "../src/route/protocol.js"
-import { OpenAI } from "@opencode/ai/providers"
+import { openai } from "@opencode/ai/providers"
 
 /**
  * A runnable walkthrough of the LLM package use-site API.
@@ -29,8 +29,8 @@ import { OpenAI } from "@opencode/ai/providers"
 // API key defaults to `OPENAI_API_KEY`. `.model(id, { api })` picks the API:
 // the default language API (responses), `"chat-completions"`, or
 // `"openai-images"` for image generation.
-const openai = OpenAI.openai({ store: false })
-const model = LanguageModel.update(openai.model("gpt-4o-mini"), { options: { maxTokens: 160 } })
+const provider = openai({ store: false })
+const model = LanguageModel.update(provider.model("gpt-4o-mini"), { options: { maxTokens: 160 } })
 
 // 2. Build a provider-neutral request. This is useful when reusing one request
 // across generate and stream examples.
@@ -239,7 +239,7 @@ const generateFake = Effect.gen(function* () {
 // `Media.write` persists them through the Effect `FileSystem`.
 const generateImage = Effect.gen(function* () {
   const response = yield* ai.image.generate({
-    model: openai.model("gpt-image-1-mini", { api: "openai-images" }),
+    model: provider.model("gpt-image-1-mini", { api: "openai-images" }),
     prompt: "A flat black circle centered on a plain white background.",
     aspect: "1:1",
     // Exact pixel sizes and output formats are provider options.

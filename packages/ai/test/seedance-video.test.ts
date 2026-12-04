@@ -1,7 +1,8 @@
 import { describe, expect } from "bun:test"
 import { Effect, Layer } from "effect"
 import { AI, Media, ai } from "../src/effect.js"
-import { BytePlus, Volcengine } from "../src/providers.js"
+import { BytePlus } from "../src/providers/byteplus.js"
+import { Volcengine } from "../src/providers/volcengine.js"
 import { it } from "./lib/effect.js"
 import { dynamicResponse, json, observe, type Call } from "./lib/http.js"
 

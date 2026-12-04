@@ -12,7 +12,6 @@ import type { OpenAIProviderOptionsInput } from "./openai-options.js"
 import { CloudflareShared } from "./cloudflare-shared.js"
 
 const ID = "cloudflare-ai-gateway"
-export const authEnvVars = ["CLOUDFLARE_API_TOKEN", "CF_AIG_TOKEN"] as const
 
 type GatewayURL = AtLeastOne<{
   readonly accountId: string
@@ -69,7 +68,7 @@ export const cloudflareAIGateway = ({
   const native = baseURL === undefined
   const gatewayAuth = {
     auth: Auth.fromAuthentication(
-      Provider.apiKey(authEnvVars, { header: "cf-aig-authorization", prefix: "Bearer " }),
+      Provider.apiKey(CloudflareShared.gatewayAuthEnvVars, { header: "cf-aig-authorization", prefix: "Bearer " }),
       key,
     ),
   }
@@ -77,7 +76,7 @@ export const cloudflareAIGateway = ({
   return Provider.make({
     id: ID,
     baseURL: CloudflareShared.baseURL(location, ID, "CloudflareAIGateway"),
-    auth: Auth.fromAuthentication(Provider.apiKey(authEnvVars), key),
+    auth: Auth.fromAuthentication(Provider.apiKey(CloudflareShared.gatewayAuthEnvVars), key),
     apis: {
       language: [
         OpenAIChat.api.with<OpenAIProviderOptionsInput>({ options: { http: { headers: gatewayHeader } } }),

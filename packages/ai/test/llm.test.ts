@@ -9,7 +9,7 @@ import {
   ToolEntry,
   ToolNamespace,
 } from "../src/effect.js"
-import { OpenAI } from "../src/providers.js"
+import { OpenAI } from "../src/providers/openai.js"
 import * as OpenAIChat from "../src/protocols/openai-chat.js"
 import * as OpenAIResponses from "../src/protocols/openai-responses.js"
 import {

@@ -6,7 +6,12 @@ import {
   LanguageModel,
   type LLMRequest,
 } from "../../src/effect.js"
-import { Anthropic, Azure, AmazonBedrock, OpenAI, OpenAICompatibleResponses, XAI } from "../../src/providers.js"
+import { Anthropic } from "../../src/providers/anthropic.js"
+import { Azure } from "../../src/providers/azure.js"
+import { AmazonBedrock } from "../../src/providers/amazon-bedrock.js"
+import { OpenAI } from "../../src/providers/openai.js"
+import { OpenAICompatibleResponses } from "../../src/providers/openai-compatible-responses.js"
+import { XAI } from "../../src/providers/xai.js"
 import { Service } from "../../src/ai.js"
 import { AI } from "../../src/index.js"
 import type { WebSocketChannelExecutor } from "../../src/route/transport/index.js"

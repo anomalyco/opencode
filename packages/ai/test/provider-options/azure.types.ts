@@ -1,5 +1,5 @@
 import { ai } from "../../src/effect.js"
-import { Azure } from "../../src/providers.js"
+import { Azure } from "../../src/providers/azure.js"
 
 const model = Azure.model("deployment", { resourceName: "example" })
 

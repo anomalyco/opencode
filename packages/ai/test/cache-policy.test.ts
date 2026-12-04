@@ -3,18 +3,16 @@ import { Effect } from "effect"
 import { ai, CacheHint, CompactionPart, LanguageModel, Message, ProviderID, ToolCallPart } from "../src/effect.js"
 import { Auth } from "../src/route/auth.js"
 import { compileRequest } from "../src/route/client.js"
-import {
-  Alibaba,
-  AmazonBedrock,
-  AnthropicCompatible,
-  CloudflareAIGateway,
-  DigitalOcean,
-  GoogleVertex,
-  Meta,
-  MiniMax,
-  Moonshot,
-  ZAICodingPlan,
-} from "../src/providers.js"
+import { Alibaba } from "../src/providers/alibaba.js"
+import { AmazonBedrock } from "../src/providers/amazon-bedrock.js"
+import { AnthropicCompatible } from "../src/providers/anthropic-compatible.js"
+import { CloudflareAIGateway } from "../src/providers/cloudflare-ai-gateway.js"
+import { DigitalOcean } from "../src/providers/digitalocean.js"
+import { GoogleVertex } from "../src/providers/google-vertex.js"
+import { Meta } from "../src/providers/meta.js"
+import { MiniMax } from "../src/providers/minimax.js"
+import { Moonshot } from "../src/providers/moonshot.js"
+import { ZAICodingPlan } from "../src/providers/zai-coding-plan.js"
 import * as AnthropicMessages from "../src/protocols/anthropic-messages.js"
 import * as Gemini from "../src/protocols/gemini.js"
 import * as OpenAIChat from "../src/protocols/openai-chat.js"

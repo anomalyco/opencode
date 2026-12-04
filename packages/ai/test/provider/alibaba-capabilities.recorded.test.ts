@@ -1,7 +1,7 @@
 import { describe, expect } from "bun:test"
 import { Effect } from "effect"
 import { ai, StreamEvent, Media, Message, ToolDefinition } from "../../src/effect.js"
-import { Alibaba } from "../../src/providers.js"
+import { Alibaba } from "../../src/providers/alibaba.js"
 import { compileRequest } from "../../src/route/client.js"
 import { recordedTests } from "../recorded-test.js"
 import { generateResponse } from "../lib/response.js"

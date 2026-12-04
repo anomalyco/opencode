@@ -1,5 +1,5 @@
 import { ai } from "../../src/effect.js"
-import { OpenAICompatible } from "../../src/providers.js"
+import { OpenAICompatible } from "../../src/providers/openai-compatible.js"
 
 const model = OpenAICompatible.openaiCompatible({ baseURL: "https://compatible.example/v1" }).model("test-model")
 

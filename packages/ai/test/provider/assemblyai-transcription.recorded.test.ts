@@ -1,7 +1,7 @@
 import { describe, expect } from "bun:test"
 import { Effect } from "effect"
 import { Transcription } from "../../src/experimental.js"
-import { AssemblyAI } from "../../src/providers.js"
+import { AssemblyAI } from "../../src/providers/assemblyai.js"
 import { recordedTests } from "../recorded-test.js"
 import { TRANSCRIPT, audio, audioRecording } from "./transcription-recording.js"
 import { queuedPoll } from "./queued-recording.js"

@@ -1,5 +1,5 @@
 import { ai } from "../../src/effect.js"
-import { Venice } from "../../src/providers.js"
+import { Venice } from "../../src/providers/venice.js"
 
 ai.request({
   model: Venice.model("qwen3-6-27b"),

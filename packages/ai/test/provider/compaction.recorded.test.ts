@@ -1,7 +1,9 @@
 import { expect } from "bun:test"
 import { Effect } from "effect"
 import { ai, Message } from "../../src/effect.js"
-import { OpenAI, XAI, Anthropic } from "../../src/providers.js"
+import { OpenAI } from "../../src/providers/openai.js"
+import { XAI } from "../../src/providers/xai.js"
+import { Anthropic } from "../../src/providers/anthropic.js"
 import { recordedTests } from "../recorded-test.js"
 import { generateResponse } from "../lib/response.js"
 

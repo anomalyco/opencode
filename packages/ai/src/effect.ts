@@ -29,6 +29,8 @@ export const ai = {
 } as const
 
 export { AI } from "./ai.js"
+export { Api } from "./effect-api.js"
+export { Provider } from "./provider.js"
 export type { AIService } from "./ai.js"
 export { Generation } from "./generation.js"
 export type { AwaitOptions as GenerationAwaitOptions, Poll } from "./generation.js"

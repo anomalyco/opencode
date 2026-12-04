@@ -1,7 +1,7 @@
 import { describe, expect } from "bun:test"
 import { Effect } from "effect"
 import { Speech, SpeechEvent } from "../../src/experimental.js"
-import { ElevenLabs } from "../../src/providers.js"
+import { ElevenLabs } from "../../src/providers/elevenlabs.js"
 import { recordedTests } from "../recorded-test.js"
 import { TEXT, collectSpeech } from "./speech-recording.js"
 

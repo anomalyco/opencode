@@ -1,5 +1,5 @@
 import { ai } from "../../src/effect.js"
-import { OpenAI } from "../../src/providers.js"
+import { OpenAI } from "../../src/providers/openai.js"
 
 const selected = OpenAI.openai().model("gpt-5")
 const chat = OpenAI.openai().model("gpt-4o-mini", { api: "chat-completions" })

@@ -1,14 +1,12 @@
-import {
-  Anthropic,
-  Google,
-  Groq,
-  OpenAI,
-  OpenAICompatible,
-  OpenCode,
-  OpenRouter,
-  VercelAIGateway,
-  XAI,
-} from "../src/providers/index.js"
+import { Anthropic } from "../src/providers/anthropic.js"
+import { Google } from "../src/providers/google.js"
+import { Groq } from "../src/providers/groq.js"
+import { OpenAI } from "../src/providers/openai.js"
+import { OpenAICompatible } from "../src/providers/openai-compatible.js"
+import { OpenCode } from "../src/providers/opencode.js"
+import { OpenRouter } from "../src/providers/openrouter.js"
+import { VercelAIGateway } from "../src/providers/vercel-ai-gateway.js"
+import { XAI } from "../src/providers/xai.js"
 
 OpenAI.model("gpt-5")
 OpenAI.openai().model("gpt-5", { api: "chat-completions" })

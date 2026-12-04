@@ -120,9 +120,7 @@ const OpenRouterBody = Schema.StructWithRest(
   }),
   [JsonObject],
 )
-export type OpenRouterBody = Schema.Schema.Type<typeof OpenRouterBody>
-
-export const protocol = Protocol.make({
+const protocol = Protocol.make({
   id: "openrouter-chat",
   body: {
     schema: OpenRouterBody,

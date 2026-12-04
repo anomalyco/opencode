@@ -1,5 +1,5 @@
 import { ai } from "../../src/effect.js"
-import { Mistral } from "../../src/providers.js"
+import { Mistral } from "../../src/providers/mistral.js"
 
 const selected = Mistral.mistral().model("mistral-small-latest")
 

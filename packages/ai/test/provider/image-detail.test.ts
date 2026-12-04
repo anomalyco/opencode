@@ -1,7 +1,9 @@
 import { expect } from "bun:test"
 import { Effect, Schema } from "effect"
 import { ai, Media, Message } from "../../src/effect.js"
-import { OpenAI, Azure, XAI } from "../../src/providers.js"
+import { OpenAI } from "../../src/providers/openai.js"
+import { Azure } from "../../src/providers/azure.js"
+import { XAI } from "../../src/providers/xai.js"
 import { compileRequest } from "../../src/route/client.js"
 import { it } from "../lib/effect.js"
 

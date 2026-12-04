@@ -1,7 +1,7 @@
 import { describe, expect } from "bun:test"
 import { Effect, Stream } from "effect"
 import { Transcription } from "../../src/experimental.js"
-import { Deepgram } from "../../src/providers.js"
+import { Deepgram } from "../../src/providers/deepgram.js"
 import { recordedTests } from "../recorded-test.js"
 import { TRANSCRIPT, audio, audioRecording, dialog } from "./transcription-recording.js"
 
