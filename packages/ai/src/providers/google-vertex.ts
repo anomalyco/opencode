@@ -256,11 +256,11 @@ export const googleVertex = (
   return Provider.make({
     id: ID,
     metadataKey: "vertex",
-    auth,
     apis: {
       language: [
-        gemini.with<GeminiProviderOptionsInput>({ baseURL: publisher }),
+        gemini.with<GeminiProviderOptionsInput>({ baseURL: publisher, auth }),
         { ...GoogleInteractions.api, headers: serviceTierHeader }.with<GoogleInteractions.ProviderOptionsInput>({
+          auth,
           query: { alt: "sse" },
           baseURL:
             invalid !== undefined
@@ -297,14 +297,16 @@ export const googleVertex = (
           auth: oauth,
         }),
       ],
-      image: GoogleImages.api.with({ baseURL: publisher }),
+      image: GoogleImages.api.with({ baseURL: publisher, auth }),
       embedding: [
         // `gemini-embedding-001` takes one text per `:predict` request.
         GoogleVertexPredictEmbeddings.api.with<VertexEmbeddingOptions>({
           baseURL: publisher,
+          auth,
           maxValues: (modelID) => (modelID.startsWith("gemini-embedding-001") ? 1 : MAX_INSTANCES),
         }),
         GoogleVertexEmbedContent.api.with<VertexEmbeddingOptions>({
+          auth,
           baseURL: (modelID) =>
             chain(key, (resolved) =>
               resolved !== undefined && baseURL === undefined && !tuned(modelID) && invalid === undefined

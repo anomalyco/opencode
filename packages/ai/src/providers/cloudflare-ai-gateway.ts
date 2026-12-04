@@ -63,7 +63,7 @@ export const cloudflareAIGateway = ({
   return Provider.make({
     id: ID,
     baseURL: CloudflareShared.baseURL(location, ID, "CloudflareAIGateway"),
-    auth: Auth.fromAuthentication(Provider.apiKey(CloudflareShared.gatewayAuthEnvVars), key),
+    auth: Provider.apiKey(CloudflareShared.gatewayAuthEnvVars),
     apis: {
       language: [
         OpenAIChat.api.with<OpenAIProviderOptionsInput>({ options: { http: { headers: gatewayHeader } } }),
@@ -87,6 +87,7 @@ export const cloudflareAIGateway = ({
     },
   })({
     ...settings,
+    apiKey: key,
     headers: {
       ...(metadata === undefined ? {} : { "cf-aig-metadata": encodeJson(metadata) }),
       ...(cacheTtl === undefined ? {} : { "cf-aig-cache-ttl": String(cacheTtl) }),

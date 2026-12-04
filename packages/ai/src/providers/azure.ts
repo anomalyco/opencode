@@ -79,19 +79,21 @@ export const azure = ({
   const query = { "api-version": apiVersion ?? "v1", ...queryParams }
   const proxy =
     baseURL !== undefined && !(URL.canParse(baseURL) && new URL(baseURL).hostname.endsWith(".openai.azure.com"))
-  // Deployment-based URLs serve each model under `/deployments/<model>`.
-  const openai = useDeploymentBasedUrls
-    ? { baseURL: root === undefined ? invalid : (modelID: string) => `${root}/deployments/${modelID}`, query }
-    : proxy
-      ? { baseURL: root ?? invalid, query: queryParams }
-      : { baseURL: root === undefined ? invalid : `${root}/v1`, query }
   const key = (header: string) =>
     Auth.remove("authorization").andThen(
       Auth.fromAuthentication(Provider.apiKey("AZURE_OPENAI_API_KEY", { header }), settings.apiKey),
     )
+  // Deployment-based URLs serve each model under `/deployments/<model>`.
+  const openai = {
+    ...(useDeploymentBasedUrls
+      ? { baseURL: root === undefined ? invalid : (modelID: string) => `${root}/deployments/${modelID}`, query }
+      : proxy
+        ? { baseURL: root ?? invalid, query: queryParams }
+        : { baseURL: root === undefined ? invalid : `${root}/v1`, query }),
+    auth: key("api-key"),
+  }
   return Provider.make({
     id: "azure",
-    auth: key("api-key"),
     apis: {
       language: [
         responses.with<OpenAIProviderOptionsInput>({

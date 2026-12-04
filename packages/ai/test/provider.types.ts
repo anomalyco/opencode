@@ -1,4 +1,6 @@
 import { Config } from "effect"
+import { ChatCompletions } from "../src/apis.js"
+import { Auth } from "../src/route/auth.js"
 import type { ImageModel } from "../src/image.js"
 import { OpenAIChat } from "../src/protocols/openai-chat.js"
 import { Provider } from "../src/provider.js"
@@ -39,4 +41,28 @@ OpenAI.model("gpt-5.4", { apiKey: 123 })
 Azure.model("deployment")
 Azure.model("deployment", { apiKey: "azure-key", resourceName: "resource" })
 
-export { chat, image }
+// A model's API and a provider's APIs show their name and kind; the codec, transport and host stay internal.
+const name: "chat-completions" = local().apis.language.name
+// @ts-expect-error
+local().apis.language.protocol
+// @ts-expect-error
+chat.api.transport
+// @ts-expect-error
+chat.api.metadataKey
+// @ts-expect-error
+ChatCompletions.path
+ChatCompletions.with({ baseURL: "https://example.test", auth: Provider.apiKey("EXAMPLE_API_KEY") })
+// @ts-expect-error cache marker placement is internal.
+ChatCompletions.with({ cachePolicy: "none" })
+// @ts-expect-error per-model base URLs are internal.
+ChatCompletions.with({ baseURL: (modelID: string) => `https://example.test/${modelID}` })
+
+// Auth is data: an API key, its variables and header.
+Provider.make({
+  id: "signed",
+  // @ts-expect-error
+  auth: Auth.bearer("token"),
+  apis: { language: OpenAIChat.api },
+})
+
+export { chat, image, name }

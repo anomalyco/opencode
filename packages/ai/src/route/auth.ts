@@ -139,31 +139,23 @@ export function bearerHeader(name: string, source?: Secret | Credential) {
   return render(source)
 }
 
-/** `Authorization: <scheme> <secret>` for providers whose scheme is not `Bearer`, such as Deepgram's `Token`. */
-export function scheme(name: string): (source: Secret | Credential) => Definition
-export function scheme(name: string, source: Secret | Credential): Definition
-export function scheme(name: string, source?: Secret | Credential) {
-  const render = (input: Secret | Credential) =>
-    fromCredential(credentialInput(input), (secret) => ({ authorization: `${name} ${secret}` }))
-  if (source === undefined) return render
-  return render(source)
-}
-
 /**
  * API key authentication as plain data: the key the caller passes, else the first of `env` that is set, sent as
- * `<header>: <prefix><key>`. Read when a request is sent, never when a provider is made.
+ * `<header>: <prefix><key>`. Read when a request is sent, never when a provider is made. With `authToken`, a bearer
+ * `authToken` setting replaces the key; settings may not give both.
  */
 export interface ApiKey {
   readonly type: "api-key"
   readonly env: ReadonlyArray<string>
   readonly header: string
   readonly prefix: string
+  readonly authToken?: boolean
 }
 
 /** `Authorization: Bearer` unless `header` or `prefix` say otherwise; another header gets no prefix by default. */
 export const apiKey = (
   env: string | ReadonlyArray<string>,
-  options: { readonly header?: string; readonly prefix?: string } = {},
+  options: { readonly header?: string; readonly prefix?: string; readonly authToken?: boolean } = {},
 ): ApiKey => {
   const header = options.header ?? "authorization"
   return {
@@ -171,6 +163,7 @@ export const apiKey = (
     env: typeof env === "string" ? [env] : env,
     header,
     prefix: options.prefix ?? (header === "authorization" ? "Bearer " : ""),
+    ...(options.authToken === undefined ? {} : { authToken: options.authToken }),
   }
 }
 

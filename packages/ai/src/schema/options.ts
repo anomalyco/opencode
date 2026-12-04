@@ -327,10 +327,8 @@ export class LanguageModel<
   declare protected readonly _ProviderOptions: Options
   readonly id: ModelID
   readonly provider: ProviderID
-  /** The API the model is reached through, with its host's base URL, auth and metadata key. */
-  // Bodies are erased once an API is built.
-  // oxlint-disable-next-line typescript-eslint/no-explicit-any
-  readonly api: Api.Http<string, Compact, any>
+  /** The API the model is reached through. */
+  readonly api: Api.LanguageApi<string, ProviderOptions, Compact>
   readonly options?: RequestOptions
   readonly capabilities?: Capabilities
   readonly compatibility?: LanguageModelCompatibility
@@ -353,7 +351,7 @@ export class LanguageModel<
       provider: ProviderID.make(input.provider),
       api: input.api,
       // The API's options are a preset under the model's own.
-      options: mergeRequestOptions(apiOptions(input.api.options, input.id), input.options),
+      options: mergeRequestOptions(apiOptions((input.api as Api.Language).options, input.id), input.options),
       capabilities: input.capabilities,
       compatibility:
         input.compatibility === undefined ? undefined : LanguageModelCompatibility.make(input.compatibility),
@@ -375,8 +373,7 @@ export class LanguageModel<
 
   static update<Options extends ProviderOptions, Compact extends CompactionOperations | undefined>(
     model: LanguageModel<Options>,
-    // oxlint-disable-next-line typescript-eslint/no-explicit-any
-    patch: Partial<LanguageModel.Input<Compact>> & { readonly api: Api.Http<string, Compact, any> },
+    patch: Partial<LanguageModel.Input<Compact>> & { readonly api: Api.LanguageApi<string, ProviderOptions, Compact> },
   ): LanguageModel<Options, Compact>
   static update<Options extends ProviderOptions, Compact extends CompactionOperations | undefined>(
     model: LanguageModel<Options, Compact>,
@@ -403,8 +400,7 @@ export namespace LanguageModel {
   export type ConstructorInput<Compact extends CompactionOperations | undefined = CompactionOperations | undefined> = {
     readonly id: ModelID
     readonly provider: ProviderID
-    // oxlint-disable-next-line typescript-eslint/no-explicit-any
-    readonly api: Api.Http<string, Compact, any>
+    readonly api: Api.LanguageApi<string, ProviderOptions, Compact>
     readonly options?: RequestOptions
     readonly capabilities?: Capabilities
     readonly compatibility?: LanguageModelCompatibility
