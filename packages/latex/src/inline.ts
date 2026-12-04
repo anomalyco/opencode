@@ -106,7 +106,8 @@ function matrix(rows: MathNode[][], environment: MatrixEnvironment): MathNode {
   rows.forEach((row, index) => {
     if (index > 0) body.push({ type: "symbol", value: ";", role: "punctuation" }, { type: "space", width: 1 })
     row.forEach((cell, column) => {
-      if (column > 0 && !aligned) body.push({ type: "symbol", value: ",", role: "punctuation" }, { type: "space", width: 1 })
+      if (column > 0 && !aligned)
+        body.push({ type: "symbol", value: ",", role: "punctuation" }, { type: "space", width: 1 })
       const value = linear(cell)
       // Aligned cells are one row split at `&`: their atoms space across the split.
       if (value.type === "row" && aligned) body.push(...value.body)
