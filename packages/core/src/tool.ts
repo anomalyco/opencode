@@ -784,11 +784,14 @@ const layer = Layer.effect(
                         progress: () => Effect.void,
                       }
                       const context: Tool.Context = { ...call, tool: calls(reachable, call) }
+                      const waiting = Effect.suspend(() => phases.wait({ runID: input.runID }, context)).pipe(
+                        Effect.flatMap((result) => settle(codemode.tool, result)),
+                        Effect.provideService(CodeModeSnapshots.Service, snapshots),
+                      )
+                      // The job that runs this wait is outside the session's services, so hand it the version this
+                      // snapshot was checked against instead of letting it resolve one from its own context.
                       return Option.some(
-                        Effect.suspend(() => phases.wait({ runID: input.runID }, context)).pipe(
-                          Effect.flatMap((result) => settle(codemode.tool, result)),
-                          Effect.provideService(CodeModeSnapshots.Service, snapshots),
-                        ),
+                        Option.isSome(app) ? Effect.provideService(waiting, App.Service, app.value) : waiting,
                       )
                     }),
                 }),

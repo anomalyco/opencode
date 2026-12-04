@@ -8,6 +8,7 @@ import { AI, LanguageModel, StreamEvent } from "@opencode/ai/effect"
 import { OpenAIChat } from "@opencode/ai/internal/protocols"
 import { TestLLM } from "@opencode/ai/testing"
 import { Agent } from "@opencode/core/agent"
+import { App } from "@opencode/core/app"
 import { CodeModeSnapshotFile } from "@opencode/core/codemode/snapshot-file"
 import { CodeModeSnapshots } from "@opencode/core/codemode/snapshots"
 import { CodeModeTool } from "@opencode/core/codemode/tool"
@@ -91,7 +92,12 @@ const makeWorld = (fullCodemode = true) =>
     const spawns: ChildProcess.Command[] = []
     // A server: the whole app on the shared pieces, torn down when its scope closes. The daemon comes first, as in the
     // server's routes, so it is released after the sessions and jobs.
-    const server = (scope: Scope.Scope, flagOn = fullCodemode, snapshot?: Layer.Layer<Snapshot.Service>) =>
+    const server = (
+      scope: Scope.Scope,
+      flagOn = fullCodemode,
+      snapshot?: Layer.Layer<Snapshot.Service>,
+      version?: string,
+    ) =>
       Layer.buildWithScope(
         // The fake tool stands in for the tools a restarted server is allowed to take over.
         Layer.provide(
@@ -112,6 +118,7 @@ const makeWorld = (fullCodemode = true) =>
               Permission.node.replace(permissionLayer({ assert: () => Effect.void })),
               Watcher.node.replace(Watcher.configured({ enabled: false })),
               ...(snapshot ? [Snapshot.node.replace(snapshot)] : []),
+              ...(version ? [App.node.replace(App.layer({ version }))] : []),
               offlineModels,
               model,
             ],
@@ -650,6 +657,7 @@ describe("Code Mode scripts across a graceful restart", () => {
     built: Effect.Success<typeof world>,
     gate: Deferred.Deferred<void>,
     scripts: ReadonlyArray<Script> = [{ callID: "call-execute", code: "return await tools.fake_slow({})" }],
+    version?: string,
   ) =>
     Effect.gen(function* () {
       const tool = fakeSlow(gate)
@@ -665,7 +673,7 @@ describe("Code Mode scripts across a graceful restart", () => {
       )
       const first = yield* Scope.make()
       const store = yield* built.snapshots(first)
-      const one = yield* built.server(first)
+      const one = yield* built.server(first, undefined, undefined, version)
       const sessions = Context.get(one, Session.Service)
       const session = yield* create(sessions, built.project)
       const located = (app: Context.Context<LocationServiceMap.Service>) =>
@@ -688,7 +696,11 @@ describe("Code Mode scripts across a graceful restart", () => {
       expect(
         yield* Effect.forEach(
           calls,
-          (call) => CodeModeTool.suspend(call.runID).pipe(Effect.provideService(CodeModeSnapshots.Service, store)),
+          (call) =>
+            CodeModeTool.suspend(call.runID).pipe(
+              Effect.provideService(CodeModeSnapshots.Service, store),
+              Effect.provideService(App.Service, App.make({ version })),
+            ),
           { discard: false },
         ),
       ).toEqual(calls.map(() => true))
@@ -696,11 +708,16 @@ describe("Code Mode scripts across a graceful restart", () => {
       return { tool, session, calls, store }
     })
 
-  const bootNext = (built: Effect.Success<typeof world>, session: Session.Info, tool: ReturnType<typeof fakeSlow>) =>
+  const bootNext = (
+    built: Effect.Success<typeof world>,
+    session: Session.Info,
+    tool: ReturnType<typeof fakeSlow>,
+    version?: string,
+  ) =>
     Effect.gen(function* () {
       const second = yield* Scope.make()
       yield* Effect.addFinalizer(() => Scope.close(second, Exit.void))
-      const app = yield* built.server(second)
+      const app = yield* built.server(second, undefined, undefined, version)
       const sessions = Context.get(app, Session.Service)
       const located = Context.get(app, LocationServiceMap.Service).get(session.location)
       yield* Plugin.Service.use((plugins) => plugins.awaitActivation).pipe(Effect.provide(located))
@@ -743,6 +760,29 @@ describe("Code Mode scripts across a graceful restart", () => {
         text: expect.stringContaining("waited on work-1"),
         metadata: { jobID: runID, state: "completed" },
       })
+    }),
+  )
+
+  // The server saves its snapshot under the build's real version. The job that resumes it runs outside the session's
+  // Location services, so it must still see that version instead of taking the snapshot for another build's.
+  it.live("resumes a script whose snapshot was saved under a real build version", () =>
+    Effect.gen(function* () {
+      const built = yield* world
+      const gate = yield* Deferred.make<void>()
+      const { tool, session, calls } = yield* bootScript(built, gate, undefined, "local")
+      const runID = calls[0]!.runID
+      const { app, sessions } = yield* bootNext(built, session, tool, "local")
+      yield* Deferred.succeed(gate, undefined)
+      yield* Context.get(app, SessionRestart.Service).resumeSuspendedSessions
+
+      yield* waitFor(() => Effect.map(codeModeNotices(sessions, session.id), (notices) => notices.length > 0))
+      const notices = yield* codeModeNotices(sessions, session.id)
+      expect(notices).toHaveLength(1)
+      expect(notices[0]).toMatchObject({
+        text: expect.stringContaining("waited on work-1"),
+        metadata: { jobID: runID, state: "completed" },
+      })
+      expect(tool.starts).toEqual(["work-1"])
     }),
   )
 
