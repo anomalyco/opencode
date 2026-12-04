@@ -251,7 +251,7 @@ function ActiveTooltip(props: TooltipProps) {
       </div>
       <Show when={selectTooltipMounted(tooltip())}>
         <Root
-          gutter={4}
+          gutter={8}
           openDelay={600}
           skipDelayDuration={300}
           {...others}
