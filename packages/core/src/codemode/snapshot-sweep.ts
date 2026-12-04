@@ -4,6 +4,7 @@ import { and, eq, sql } from "drizzle-orm"
 import { Duration, Effect, Layer, Schedule } from "effect"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
 import { Database } from "../database/database.js"
+import { EnvironmentHost } from "../environment/host.js"
 import { Flag } from "../flag.js"
 import { JobTable } from "../job/sql.js"
 import { SessionMessageTable, SessionPartTable } from "../session/sql.js"
@@ -61,6 +62,10 @@ export const node = makeLocationNode({
   name: "codemode-snapshot-sweep",
   layer: Layer.effectDiscard(
     Effect.gen(function* () {
+      // Runtimes without a local execution plane (such as workerd) have no cache directory to sweep and must not hold
+      // an idle periodic timer open.
+      const host = yield* EnvironmentHost.Service
+      if (!host.available) return
       yield* sweep().pipe(
         // A database or filesystem defect must not take the cleanup fiber down for good.
         Effect.catchDefect((defect) => Effect.logWarning("failed to sweep Code Mode snapshots", { defect })),
@@ -69,5 +74,5 @@ export const node = makeLocationNode({
       )
     }),
   ),
-  deps: [Flag.node, Database.node, CodeModeSnapshotFile.node],
+  deps: [Flag.node, Database.node, CodeModeSnapshotFile.node, EnvironmentHost.node],
 })
