@@ -10,7 +10,7 @@ import {
   ModelID,
   ProviderID,
   ProviderMetadata,
-  ProviderOptions,
+  NativeOptions,
   Usage,
   type OpenString,
 } from "./schema/index.js"
@@ -209,8 +209,8 @@ export class DecisionModel<Options extends DecisionOptions = DecisionOptions> {
   /** Deployment `http` settings, below each request's own. */
   readonly transport?: TransportOptions
   readonly compatibility?: DecisionModelCompatibility
-  /** Defaults under each request's `providerOptions`, such as options a provider package reads from its settings. */
-  readonly providerOptions?: ProviderOptions
+  /** Defaults under each request's `native`, such as options a provider package reads from its settings. */
+  readonly native?: NativeOptions
 
   constructor(input: DecisionModel.Input<Options>) {
     this.id = input.id
@@ -219,7 +219,7 @@ export class DecisionModel<Options extends DecisionOptions = DecisionOptions> {
     this.route = input.route as DecisionModel.Route
     this.transport = input.transport
     this.compatibility = input.compatibility
-    this.providerOptions = input.providerOptions
+    this.native = input.native
   }
 
   static make<Options extends DecisionOptions = DecisionOptions>(input: DecisionModel.MakeInput<Options>) {
@@ -245,7 +245,7 @@ export namespace DecisionModel {
     readonly route: DecisionModelRoute<Options> | Route
     readonly transport?: TransportOptions
     readonly compatibility?: DecisionModelCompatibility
-    readonly providerOptions?: ProviderOptions
+    readonly native?: NativeOptions
   }
 
   export interface MakeInput<Options extends DecisionOptions = DecisionOptions>
@@ -269,7 +269,7 @@ const DecisionRequestSchema = Schema.Struct({
   model: DecisionModelSchema,
   input: Schema.Array(DecisionPart),
   questions: DecisionQuestionList,
-  providerOptions: Schema.optional(ProviderOptions),
+  native: Schema.optional(NativeOptions),
 })
 
 /** A normalized decision request, the plain object `ai.decision.request(...)` returns. */

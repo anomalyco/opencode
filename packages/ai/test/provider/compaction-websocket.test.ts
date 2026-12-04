@@ -37,7 +37,7 @@ testEffect(fixedResponse("unexpected HTTP fallback")).effect(
       const request = ai.request({
         model: OpenAI.openai({ apiKey: "test" }).model("gpt-5.3-codex"),
         prompt: "hello",
-        providerOptions: { contextManagement: [{ type: "compaction", compactThreshold: 100000 }] },
+        native: { contextManagement: [{ type: "compaction", compactThreshold: 100000 }] },
       })
       const first = yield* generateResponse(request, { webSocket })
       expect(first.message.content).toHaveLength(1)

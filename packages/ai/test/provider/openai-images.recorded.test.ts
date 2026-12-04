@@ -23,7 +23,7 @@ describe("OpenAI Images recorded", () => {
         model,
         prompt: "A simple flat black circle centered on a plain white background.",
         aspect: "1:1",
-        providerOptions: { outputFormat: "jpeg", quality: "low", outputCompression: 10 },
+        native: { outputFormat: "jpeg", quality: "low", outputCompression: 10 },
       })
 
       expect(response.images).toHaveLength(1)
@@ -54,7 +54,7 @@ describe("OpenAI Images recorded", () => {
               "image/jpeg",
             ),
           ],
-          providerOptions: { size: "1024x1024", outputFormat: "jpeg", quality: "low", outputCompression: 10 },
+          native: { size: "1024x1024", outputFormat: "jpeg", quality: "low", outputCompression: 10 },
         })
 
         expect(response.images[0].mediaType).toBe("image/jpeg")
@@ -71,7 +71,7 @@ describe("OpenAI Images recorded", () => {
             prompt: "A simple flat black circle centered on a plain white background.",
             aspect: "1:1",
             resolution: "1K",
-            providerOptions: { outputFormat: "jpeg", quality: "low", outputCompression: 10, partialImages: 1 },
+            native: { outputFormat: "jpeg", quality: "low", outputCompression: 10, partialImages: 1 },
           })
           .pipe(Stream.runCollect),
       )

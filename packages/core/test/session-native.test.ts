@@ -42,7 +42,7 @@ const model = SessionRunnerModel.resolved(
     api: OpenAIResponses.api.with({
       baseURL: "https://api.openai.com/v1",
       metadataKey: "openai",
-      options: { providerOptions: { store: false, include: ["reasoning.encrypted_content"] } },
+      options: { native: { store: false, include: ["reasoning.encrypted_content"] } },
     }),
   }),
   {

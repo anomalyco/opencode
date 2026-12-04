@@ -20,21 +20,21 @@ import { Auth, MissingCredentialError } from "../route/auth.js"
 import { Protocol } from "../route/protocol.js"
 import { HttpTransport } from "../route/transport/http.js"
 import { ProviderConfigurationError, ProviderID, type LLMRequest } from "../schema/index.js"
-import { statelessResponses, type OpenResponsesProviderOptionsInput } from "./open-responses-options.js"
-import type { OpenAIProviderOptionsInput } from "./openai-options.js"
+import { statelessResponses, type OpenResponsesNativeOptionsInput } from "./open-responses-options.js"
+import type { OpenAINativeOptionsInput } from "./openai-options.js"
 
 export type { VertexOptionsInput as GoogleVertexEmbeddingOptions } from "../protocols/google-vertex-embed-content.js"
 export type { OptionsInput as GoogleVertexPredictEmbeddingOptions } from "../protocols/google-vertex-predict-embeddings.js"
 export type GoogleInteractionsOptionsInput = GoogleInteractions.OptionsInput
 export type AnthropicOptionsInput = AnthropicMessages.OptionsInput
-export type AnthropicProviderOptionsInput = AnthropicMessages.ProviderOptionsInput
+export type AnthropicNativeOptionsInput = AnthropicMessages.NativeOptionsInput
 export type AnthropicThinkingInput = AnthropicMessages.ThinkingInput
 
 export interface GeminiOptionsInput extends Gemini.OptionsInput {
   readonly labels?: Readonly<Record<string, string>>
 }
 
-export type GeminiProviderOptionsInput = GeminiOptionsInput
+export type GeminiNativeOptionsInput = GeminiOptionsInput
 
 export interface Location {
   readonly baseURL?: string
@@ -107,7 +107,7 @@ const gemini = {
       ...Gemini.protocol.body,
       from: Effect.fn("GoogleVertex.fromRequest")(function* (request: LLMRequest) {
         const { serviceTier: _, ...body } = yield* Gemini.protocol.body.from(request)
-        const value = request.providerOptions?.labels
+        const value = request.native?.labels
         const labels = ProviderShared.isRecord(value)
           ? Object.fromEntries(
               Object.entries(value).filter((entry): entry is [string, string] => typeof entry[1] === "string"),
@@ -125,7 +125,7 @@ const gemini = {
 }
 
 function serviceTierHeader({ request }: { readonly request: LLMRequest }): Record<string, string> {
-  const serviceTier = request.providerOptions?.serviceTier
+  const serviceTier = request.native?.serviceTier
   return typeof serviceTier === "string" ? { "x-vertex-ai-llm-shared-request-type": serviceTier } : {}
 }
 
@@ -182,7 +182,7 @@ const mistral = {
  * `accessToken` or Application Default Credentials. The environment is read when a request is sent.
  */
 export const googleVertex = (
-  input: Provider.Settings<GeminiProviderOptionsInput> &
+  input: Provider.Settings<GeminiNativeOptionsInput> &
     Location &
     // Gemini, Interactions, images and embeddings take project credentials or an Express Mode API key.
     (| { readonly accessToken?: string; readonly apiKey?: never }
@@ -258,8 +258,8 @@ export const googleVertex = (
     metadataKey: "vertex",
     apis: {
       language: [
-        gemini.with<GeminiProviderOptionsInput>({ baseURL: publisher, auth }),
-        { ...GoogleInteractions.api, headers: serviceTierHeader }.with<GoogleInteractions.ProviderOptionsInput>({
+        gemini.with<GeminiNativeOptionsInput>({ baseURL: publisher, auth }),
+        { ...GoogleInteractions.api, headers: serviceTierHeader }.with<GoogleInteractions.NativeOptionsInput>({
           auth,
           query: { alt: "sse" },
           baseURL:
@@ -274,13 +274,13 @@ export const googleVertex = (
                   ),
                 )),
         }),
-        OpenAIChat.api.with<OpenAIProviderOptionsInput>({ baseURL: oauthOnly("Chat", openapi), auth: oauth }),
-        OpenResponses.api.with<OpenResponsesProviderOptionsInput>({
+        OpenAIChat.api.with<OpenAINativeOptionsInput>({ baseURL: oauthOnly("Chat", openapi), auth: oauth }),
+        OpenResponses.api.with<OpenResponsesNativeOptionsInput>({
           baseURL: oauthOnly("Responses", openapi),
           auth: oauth,
           options: statelessResponses,
         }),
-        messages.with<AnthropicMessages.ProviderOptionsInput>({
+        messages.with<AnthropicMessages.NativeOptionsInput>({
           baseURL: oauthOnly(
             "Messages",
             (project, location) =>
@@ -288,7 +288,7 @@ export const googleVertex = (
           ),
           auth: oauth,
         }),
-        mistral.with<MistralChat.ProviderOptionsInput>({
+        mistral.with<MistralChat.NativeOptionsInput>({
           baseURL: oauthOnly(
             "Mistral",
             (project, location) =>

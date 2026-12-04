@@ -705,7 +705,7 @@ describe("AI tools", () => {
             }),
           }),
           prompt: "Use the tool.",
-          providerOptions: { store: false, include: ["reasoning.encrypted_content"] },
+          native: { store: false, include: ["reasoning.encrypted_content"] },
         }),
         tools: [get_weather],
       }).pipe(Stream.runCollect, Effect.provide(layer))

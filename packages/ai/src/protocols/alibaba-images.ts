@@ -77,7 +77,7 @@ const fromRequest = Effect.fn("AlibabaImages.fromRequest")(function* (request: R
         input: { messages: [{ role: "user", content: [...images, { text: request.prompt }] }] },
         parameters: mergeJsonRecords(
           { size: size === undefined ? undefined : `${size.width}*${size.height}`, n: request.n },
-          nativeOptions(request.providerOptions),
+          nativeOptions(request.native),
         ),
       },
       request.http?.body,

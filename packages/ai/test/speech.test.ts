@@ -74,7 +74,7 @@ describe("Speech", () => {
   it.effect("describes OpenAI audio in the format the request body actually asked for", () =>
     Effect.gen(function* () {
       const [pcm, wav] = yield* Effect.all([
-        Speech.generate({ model: openai, text: "Hi", format: "mp3", providerOptions: { response_format: "pcm" } }),
+        Speech.generate({ model: openai, text: "Hi", format: "mp3", native: { response_format: "pcm" } }),
         Speech.generate({ model: openai, text: "Hi", http: { body: { response_format: "wav" } } }),
       ]).pipe(Effect.provide(respond("\u0001\u0002", "application/octet-stream")))
       expect(pcm.audio.mediaType).toBe("audio/pcm")
@@ -86,7 +86,7 @@ describe("Speech", () => {
 
   it.effect("describes Deepgram raw encodings in their default WAV container", () =>
     Effect.gen(function* () {
-      const response = yield* Speech.generate({ model: deepgram, text: "Hi", providerOptions: { encoding: "mulaw" } })
+      const response = yield* Speech.generate({ model: deepgram, text: "Hi", native: { encoding: "mulaw" } })
       expect(response.audio.mediaType).toBe("audio/wav")
       expect(response.audio.info?.format).toBe("wav")
     }).pipe(Effect.provide(respond("RIFF....WAVEfmt ", "audio/wav"))),
@@ -98,9 +98,9 @@ describe("Speech", () => {
         Speech.generate({
           model: deepgram,
           text: "Hi",
-          providerOptions: { encoding: "mulaw", container: "none", sampleRate: 16000 },
+          native: { encoding: "mulaw", container: "none", sampleRate: 16000 },
         }),
-        Speech.generate({ model: deepgram, text: "Hi", providerOptions: { encoding: "alaw", container: "none" } }),
+        Speech.generate({ model: deepgram, text: "Hi", native: { encoding: "alaw", container: "none" } }),
       ]).pipe(Effect.provide(respond("\u0001\u0002", "audio/basic")))
       expect(requested.audio.info).toEqual({ format: "pcm", encoding: "pcm_mulaw", sampleRate: 16000, channels: 1 })
       expect(defaulted.audio.info).toEqual({ format: "pcm", encoding: "pcm_alaw", sampleRate: 8000, channels: 1 })

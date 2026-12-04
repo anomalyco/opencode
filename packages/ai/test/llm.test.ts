@@ -140,20 +140,20 @@ describe("llm constructors", () => {
           options: {
             maxTokens: 100,
             temperature: 1,
-            providerOptions: { store: false, metadata: { model: true } },
+            native: { store: false, metadata: { model: true } },
             http: { body: { metadata: { model: true } }, headers: { "x-shared": "model" }, query: { model: "1" } },
           },
         }),
       }),
       prompt: "Say hello.",
       temperature: 0,
-      providerOptions: { store: true, metadata: { request: true } },
+      native: { store: true, metadata: { request: true } },
       http: { headers: { "x-shared": "request" }, body: { metadata: { request: true } }, query: { request: "1" } },
     })
 
     expect(request.temperature).toBe(0)
     expect(request.maxTokens).toBeUndefined()
-    expect(request.providerOptions).toEqual({ store: true, metadata: { request: true } })
+    expect(request.native).toEqual({ store: true, metadata: { request: true } })
     expect(request.http).toEqual({
       headers: { "x-shared": "request" },
       body: { metadata: { request: true } },
@@ -193,7 +193,7 @@ describe("llm constructors", () => {
       options: {
         maxTokens: 1_024,
         stop: ["END"],
-        providerOptions: { parallelToolCalls: false },
+        native: { parallelToolCalls: false },
         http: { body: { extra_body: true } },
       },
       compatibility: { sanitizer: "moonshot" },
@@ -201,11 +201,11 @@ describe("llm constructors", () => {
     const request = ai.request({ model, prompt: "Say hello." })
 
     expect(request.model.options).toMatchObject({ maxTokens: 1_024, stop: ["END"] })
-    expect(request.model.options?.providerOptions).toEqual({ parallelToolCalls: false })
+    expect(request.model.options?.native).toEqual({ parallelToolCalls: false })
     expect(request.model.options?.http).toEqual({ body: { extra_body: true } })
     expect(request.model.compatibility).toEqual({ sanitizer: "moonshot" })
     expect(request.maxTokens).toBeUndefined()
-    expect(request.providerOptions).toBeUndefined()
+    expect(request.native).toBeUndefined()
     expect(request.http).toBeUndefined()
   })
 

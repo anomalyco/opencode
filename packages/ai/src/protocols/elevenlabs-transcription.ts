@@ -103,7 +103,7 @@ const validate = (request: Request, overlay: Record<string, unknown>) => {
 }
 
 const fromRequest = Effect.fn("ElevenLabsTranscription.fromRequest")(function* (request: Request) {
-  const overlay = mergeJsonRecords(request.providerOptions, request.http?.body) ?? {}
+  const overlay = mergeJsonRecords(request.native, request.http?.body) ?? {}
   yield* validate(request, overlay)
   const form = new FormData()
   const url = ProviderShared.mediaUrl(request.audio)

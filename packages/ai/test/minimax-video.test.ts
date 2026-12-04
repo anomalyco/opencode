@@ -56,7 +56,7 @@ describe("MiniMax Video / H3 start", () => {
           aspect: "16:9",
           resolution: "768p",
           sound: true,
-          providerOptions: { extra: { prompt_expansion_mode: "disabled" }, future_option: true },
+          native: { extra: { prompt_expansion_mode: "disabled" }, future_option: true },
           http: { headers: { "x-request": "yes" }, query: { trace: "1" } },
         })
         .pipe(

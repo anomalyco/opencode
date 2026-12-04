@@ -80,9 +80,9 @@ const reference = (asset: Media.Asset) =>
 
 const fromRequest = Effect.fn("MetaImages.fromRequest")(function* (request: Request) {
   const images = yield* Effect.forEach(request.images ?? [], reference)
-  const { outputFormat, responseFormat, reasoningStrength, toolEnablement, ...native } = request.providerOptions ?? {}
+  const { outputFormat, responseFormat, reasoningStrength, toolEnablement, ...native } = request.native ?? {}
   if (native.size !== undefined && request.aspect !== undefined)
-    return yield* ProviderShared.invalidRequest("Meta providerOptions.size replaces aspect; set one or the other")
+    return yield* ProviderShared.invalidRequest("Meta native.size replaces aspect; set one or the other")
   const hint = request.aspect === undefined ? undefined : ImageSizing.fit({ aspect: request.aspect }, { multiple: 16 })
   const payload = yield* ProviderShared.validateWith(Schema.decodeUnknownEffect(Body))(
     mergeJsonRecords(

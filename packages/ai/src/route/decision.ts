@@ -9,13 +9,7 @@ import {
   type DecisionRequest,
   type DecisionResponse,
 } from "../decision.js"
-import {
-  mergeTransport,
-  ProviderID,
-  type AIError,
-  type ProviderOptions,
-  type TransportOptions,
-} from "../schema/index.js"
+import { mergeTransport, ProviderID, type AIError, type NativeOptions, type TransportOptions } from "../schema/index.js"
 import { Auth } from "./auth.js"
 import { Endpoint } from "./endpoint.js"
 import { RequestExecutor } from "./executor.js"
@@ -59,7 +53,7 @@ export interface Route extends TransportOptions {
   readonly model: <Options extends DecisionOptions = DecisionOptions>(input: {
     readonly id: string
     readonly compatibility?: DecisionModelCompatibility.Input
-    readonly providerOptions?: ProviderOptions
+    readonly native?: NativeOptions
   }) => DecisionModel<Options>
 }
 
@@ -86,14 +80,14 @@ export const make = (input: MakeInput): Route => {
     model: <Options extends DecisionOptions>(model: {
       readonly id: string
       readonly compatibility?: DecisionModelCompatibility.Input
-      readonly providerOptions?: ProviderOptions
+      readonly native?: NativeOptions
     }) => {
       const modelRoute: DecisionModelRoute<Options> = { id: route.id, generate: transport(route) }
       return DecisionModel.make<Options>({
         id: model.id,
         provider,
         transport: mergeTransport(route),
-        providerOptions: model.providerOptions,
+        native: model.native,
         compatibility:
           model.compatibility === undefined ? undefined : DecisionModelCompatibility.make(model.compatibility),
         route: modelRoute,

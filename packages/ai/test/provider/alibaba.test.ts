@@ -141,21 +141,21 @@ it.effect("Alibaba keeps native reasoning controls and future efforts on their s
         ai.request({
           model: provider.model("qwen3.8-max", { api: "chat-completions" }),
           prompt: "Hello",
-          providerOptions: { reasoningEffort: effort },
+          native: { reasoningEffort: effort },
         }),
       )
       const messages = yield* compileRequest(
         ai.request({
           model: provider.model("qwen3.8-max", { api: "messages" }),
           prompt: "Hello",
-          providerOptions: { effort },
+          native: { effort },
         }),
       )
       const responses = yield* compileRequest(
         ai.request({
           model: provider.model("qwen3.8-max", { api: "responses" }),
           prompt: "Hello",
-          providerOptions: { reasoningEffort: effort },
+          native: { reasoningEffort: effort },
         }),
       )
       expect(chat.body.reasoning_effort).toBe(effort)
@@ -174,7 +174,7 @@ it.effect("Alibaba keeps native reasoning controls and future efforts on their s
           tools: [tool],
           maxTokens: 1234,
           topK: 20,
-          providerOptions: {
+          native: {
             enableThinking,
             thinkingBudget: 512,
             preserveThinking: false,
@@ -210,7 +210,7 @@ it.effect("Alibaba keeps native reasoning controls and future efforts on their s
         ai.request({
           model: provider.model("qwen3.7-plus", { api: "responses" }),
           prompt: "Hello",
-          providerOptions: { enableThinking, store: false, previousResponseId: "resp_previous" },
+          native: { enableThinking, store: false, previousResponseId: "resp_previous" },
         }),
       )
       expect(responses.body).toMatchObject({
@@ -229,7 +229,7 @@ it.effect("Alibaba keeps native reasoning controls and future efforts on their s
         ai.request({
           model: provider.model("qwen3.7-plus", { api: "messages" }),
           prompt: "Hello",
-          providerOptions: { thinking },
+          native: { thinking },
         }),
       )
       expect(messages.body.thinking).toEqual({
@@ -249,7 +249,7 @@ it.effect("Alibaba fits explicit thinking budgets to half the output limit", () 
           model: provider.model("qwen3.7-plus", { api: "chat-completions" }),
           prompt: "hi",
           ...(maxTokens === undefined ? {} : { maxTokens }),
-          providerOptions: { enableThinking: true, thinkingBudget: 131_071 },
+          native: { enableThinking: true, thinkingBudget: 131_071 },
         }),
       ).pipe(Effect.map((prepared) => prepared.body.thinking_budget))
     const messages = yield* compileRequest(
@@ -257,7 +257,7 @@ it.effect("Alibaba fits explicit thinking budgets to half the output limit", () 
         model: provider.model("qwen3.7-plus", { api: "messages" }),
         prompt: "hi",
         maxTokens: 32_000,
-        providerOptions: { thinking: { type: "enabled", budgetTokens: 131_071 } },
+        native: { thinking: { type: "enabled", budgetTokens: 131_071 } },
       }),
     )
 
@@ -269,15 +269,14 @@ it.effect("Alibaba fits explicit thinking budgets to half the output limit", () 
 
 it.effect("Alibaba validates malformed options before execution", () =>
   Effect.gen(function* () {
-    for (const [api, providerOptions] of [
+    for (const [api, native] of [
       ["chat-completions", { preserveThinking: "false" }],
       ["messages", { thinking: { type: "enabled", budgetTokens: "512" } }],
       ["responses", { enableThinking: "false" }],
     ] as const) {
-      const model = Alibaba.alibaba({ region: "ap-southeast-1", apiKey: "fixture", ...providerOptions }).model(
-        "qwen3.8-max",
-        { api },
-      )
+      const model = Alibaba.alibaba({ region: "ap-southeast-1", apiKey: "fixture", ...native }).model("qwen3.8-max", {
+        api,
+      })
       const error = yield* compileRequest(ai.request({ model, prompt: "Hello" })).pipe(Effect.flip)
       expect(error.reason._tag).toBe("InvalidRequest")
     }
@@ -291,7 +290,7 @@ it.effect("Alibaba preserves unsigned and signed Messages thinking without a bud
         model: Alibaba.alibaba({ region: "ap-southeast-1", apiKey: "fixture" }).model("qwen3.8-max", {
           api: "messages",
         }),
-        providerOptions: { thinking: { type: "enabled" }, effort: "low" },
+        native: { thinking: { type: "enabled" }, effort: "low" },
         messages: [
           Message.user("Hello"),
           Message.assistant([
@@ -329,7 +328,7 @@ it.effect("Alibaba serializes Messages configuration, per-request controls, and 
           effort: "high",
         }).model("qwen3.8-max", { api: "messages" }),
         prompt: "Hello",
-        providerOptions: { effort: "low" },
+        native: { effort: "low" },
         http: { body: { output_config: { effort: "medium" }, extension: true } },
       }),
     )

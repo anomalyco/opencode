@@ -96,11 +96,11 @@ const OUTPUT_FORMATS: Readonly<Record<string, string>> = {
 
 /** WAV is served only by the non-streaming endpoints. */
 const outputFormat = Effect.fnUntraced(function* (request: MediaProtocol.Addressed<Request>) {
-  const format = request.providerOptions?.outputFormat ?? OUTPUT_FORMATS[request.format ?? "mp3"]
+  const format = request.native?.outputFormat ?? OUTPUT_FORMATS[request.format ?? "mp3"]
   if (format === undefined)
     return yield* route.unsupported(
       "media.format",
-      `${route.name} has no default output format for "${request.format}"; pass providerOptions.outputFormat`,
+      `${route.name} has no default output format for "${request.format}"; pass native.outputFormat`,
     )
   if (request.mode === "stream" && format.startsWith("wav_"))
     return yield* route.unsupported(
@@ -113,7 +113,7 @@ const outputFormat = Effect.fnUntraced(function* (request: MediaProtocol.Address
 const fromRequest = Effect.fn("ElevenLabsSpeech.fromRequest")(function* (request: MediaProtocol.Addressed<Request>) {
   if (request.voice === undefined)
     return yield* ProviderShared.invalidRequest(`${route.name} requires a voice id; pass it as \`voice\``)
-  const { outputFormat: _outputFormat, ...native } = request.providerOptions ?? {}
+  const { outputFormat: _outputFormat, ...native } = request.native ?? {}
   return MediaProtocol.json(
     mergeJsonRecords(
       {

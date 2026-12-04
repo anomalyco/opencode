@@ -22,7 +22,7 @@ describe("Vercel AI Gateway Images recorded", () => {
       const response = yield* ai.image.generate({
         model,
         prompt: "A simple flat black circle centered on a plain white background.",
-        providerOptions: { outputFormat: "webp" },
+        native: { outputFormat: "webp" },
       })
 
       expect(response.images).toHaveLength(1)

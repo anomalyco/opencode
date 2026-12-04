@@ -66,7 +66,7 @@ describe("Image", () => {
         n: 2,
         aspect: "1:1",
         resolution: "2K",
-        providerOptions: {
+        native: {
           outputFormat: "jpeg",
           quality: "future-quality",
           output_format: "avif",
@@ -178,11 +178,8 @@ describe("Image", () => {
       const xai = XAI.xai({ apiKey: "test", baseURL: "https://api.xai.test/v1" })
       const compatibleImage = (id: string) => model(id, { apiKey: "test", baseURL: "https://compatible.test/v1" })
       const xaiImage = (id: string) => xai.model(id, { api: "xai-images" })
-      const generate = (
-        model: Parameters<typeof ai.image.generate>[0]["model"],
-        providerOptions?: Record<string, unknown>,
-      ) =>
-        ai.image.generate({ model, prompt: "A lighthouse", providerOptions }).pipe(
+      const generate = (model: Parameters<typeof ai.image.generate>[0]["model"], native?: Record<string, unknown>) =>
+        ai.image.generate({ model, prompt: "A lighthouse", native }).pipe(
           Effect.provide(
             layer((input) => {
               bodies.push(JSON.parse(input.text))
@@ -338,7 +335,7 @@ describe("Image", () => {
           model: openai.model("gpt-image-2", { api: "openai-images" }),
           prompt: "A lighthouse",
           aspect: "16:9",
-          providerOptions: { size: "1024x1024" },
+          native: { size: "1024x1024" },
         })
         .pipe(Effect.flip)
       expect(conflict.reason._tag).toBe("InvalidRequest")
@@ -464,7 +461,7 @@ describe("Image", () => {
           baseURL: "https://api.openai.test/v1",
         }).model("future-image-model", { api: "openai-images" }),
         prompt: "A lighthouse in fog",
-        providerOptions: {
+        native: {
           outputFormat: "jpeg",
           output_format: "avif",
           outputCompression: 30,
@@ -512,7 +509,7 @@ describe("Image", () => {
           Media.bytes(Uint8Array.from([1, 2, 3]), "image/png"),
           Media.fromDataUrl("data:image/jpeg;base64,BAUG"),
         ],
-        providerOptions: {
+        native: {
           mask: Media.bytes(Uint8Array.from([7, 8, 9]), "image/png"),
           quality: "high",
           future_option: true,
@@ -554,7 +551,7 @@ describe("Image", () => {
         }),
         prompt: "Combine these images",
         images: [Media.url("https://example.test/source.png"), Media.ref("openai", "file_123")],
-        providerOptions: { mask: Media.ref("openai", "file_mask") },
+        native: { mask: Media.ref("openai", "file_mask") },
         http: { body: { future_option: true } },
       })
       .pipe(
@@ -609,7 +606,7 @@ describe("Image", () => {
           model: openrouter.model("openai/gpt-image-1-mini", { api: "openai-images" }),
           prompt: "Combine these images",
           images: [Media.bytes(Uint8Array.from([1, 2, 3]), "image/png"), Media.url("https://example.test/source.png")],
-          providerOptions: { quality: "low" },
+          native: { quality: "low" },
         })
         .pipe(
           Effect.provide(
@@ -633,7 +630,7 @@ describe("Image", () => {
             model: openrouter.model("openai/gpt-image-1-mini", { api: "openai-images" }),
             prompt: "Paint the masked area",
             images: [Media.bytes(Uint8Array.from([1, 2, 3]), "image/png")],
-            providerOptions: { mask: Media.bytes(Uint8Array.from([7, 8, 9]), "image/png") },
+            native: { mask: Media.bytes(Uint8Array.from([7, 8, 9]), "image/png") },
           })
           .pipe(Effect.flip)
         expect(error.reason._tag).toBe("UnsupportedOperation")
@@ -849,7 +846,7 @@ describe("Image", () => {
         prompt: "A robot tending a rooftop garden",
         aspect: "16:9",
         resolution: "2K",
-        providerOptions: {
+        native: {
           seed: 42,
           thinkingLevel: "HIGH",
           includeThoughts: true,
