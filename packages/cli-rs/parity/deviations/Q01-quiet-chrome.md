@@ -52,6 +52,16 @@ experiment, and with it off the Rust client draws what TypeScript draws. Delete 
   until the next reply ends.
 - Reason: a choice the user has not changed is not news. The border colour still shows the agent.
 
+## A box without its model row is balanced
+
+- TypeScript: the prompt box has a blank row above its content and the model row with its spacer below it, then a
+  half-height bottom edge (`packages/tui/src/component/prompt/index.tsx:1771,1938`).
+- Rust, quiet: while the model row is hidden, the blank row above the content gives way to a half-height top edge
+  that mirrors the bottom one, `╻` on the accent bar and then `▄` in the box's colour, so the content has half a
+  row above and half a row below (`crates/tui/src/prompt/editor.rs`, `Chrome`). With the row shown, the box is
+  today's.
+- Reason: hiding the row under the text left the text sitting low in the box.
+
 ## No provider in the model row
 
 - TypeScript: the row names the provider after the model (`packages/tui/src/component/prompt/metadata.tsx:79-84`).

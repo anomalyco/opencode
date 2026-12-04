@@ -231,6 +231,9 @@ pub struct Inner {
     body: View,
     edge: View,
     bottom: View,
+    /// The half-height edge above the text, which mirrors `bottom` while quiet chrome hides the model row.
+    top: View,
+    top_edge: View,
     metadata: Row,
     /// The metadata row's box, which [`Row::measure`] measures.
     meta: View,
@@ -298,7 +301,7 @@ impl Prompt {
     pub fn restyle(&self, tui: &Tui) {
         let inner = &self.inner;
         let theme = tui.page();
-        paint(&theme, &inner.textarea, &inner.body, &inner.edge);
+        paint(&theme, &inner.textarea, &inner.body, [&inner.edge, &inner.top_edge]);
         inner.metadata.root().fg(theme.text.base);
         let old = inner.theme.replace(theme.clone());
         parts::restyle(inner, &old, &theme);
@@ -373,7 +376,7 @@ impl Drop for Prompt {
     }
 }
 
-fn paint(theme: &Theme, textarea: &Textarea, body: &View, edge: &View) {
+fn paint(theme: &Theme, textarea: &Textarea, body: &View, edges: [&View; 2]) {
     let background = theme.decrease(&theme.background.raised.base, 1);
     textarea
         .colors(theme.text.base, background)
@@ -381,7 +384,31 @@ fn paint(theme: &Theme, textarea: &Textarea, body: &View, edge: &View) {
         .placeholder_color(theme.text.muted)
         .cursor_color(theme.text.base);
     body.bg(background);
-    edge.border_color(background);
+    for edge in edges {
+        edge.border_color(background);
+    }
+}
+
+/// How the prompt box frames its content (the attachments and the text): a blank row above it and the model row with
+/// its spacer below, or, while quiet chrome hides the model row, a half-height edge above it that mirrors the one
+/// below, so the text sits in the middle.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Chrome {
+    top_edge: bool,
+    meta: bool,
+}
+
+impl Chrome {
+    fn new(settled: bool) -> Self {
+        Self { top_edge: settled, meta: !settled }
+    }
+
+    /// The half rows of the box above and below its content: the edge or the blank row above; the model row and
+    /// its spacer, then the bottom edge below.
+    #[cfg(test)]
+    fn halves(self) -> (u16, u16) {
+        (if self.top_edge { 1 } else { 2 }, if self.meta { 4 } else { 0 } + 1)
+    }
 }
 
 pub fn mount(tui: &Tui, session: Option<&SessionID>) -> Prompt {
@@ -424,7 +451,21 @@ pub fn mount(tui: &Tui, session: Option<&SessionID>) -> Prompt {
         .basis(Length::Auto)
         .border_sides(Sides::BOTTOM)
         .border_chars(Some(border_chars(' ', ' ', '▀')));
-    paint(&theme, &textarea, &body, &edge);
+    let top_edge = View::new(app)
+        .height(1)
+        .grow(1.0)
+        .basis(Length::Auto)
+        .border_sides(Sides::TOP)
+        .border_chars(Some(border_chars(' ', ' ', '▄')));
+    paint(&theme, &textarea, &body, [&edge, &top_edge]);
+    let top = View::new(app)
+        .row()
+        .height(1)
+        .shrink(0.0)
+        .border_sides(Sides::LEFT)
+        .border_chars(Some(border_chars('╻', ' ', ' ')))
+        .visible(false)
+        .child(&top_edge);
     let bottom = View::new(app)
         .row()
         .height(1)
@@ -449,7 +490,7 @@ pub fn mount(tui: &Tui, session: Option<&SessionID>) -> Prompt {
         .child(&footer);
     let footer_row =
         View::new(app).row().width(Length::percent(100.0)).shrink(0.0).justify(Justify::SpaceBetween).gap(2);
-    let root = View::new(app).column().shrink(0.0).child(&frame).child(&bottom).child(&footer_row);
+    let root = View::new(app).column().shrink(0.0).child(&top).child(&frame).child(&bottom).child(&footer_row);
 
     let inner = Rc::new_cyclic(|this| Inner {
         tui: tui.weak(),
@@ -461,6 +502,8 @@ pub fn mount(tui: &Tui, session: Option<&SessionID>) -> Prompt {
         body,
         edge,
         bottom,
+        top,
+        top_edge,
         metadata,
         meta,
         theme: RefCell::new(theme),
@@ -791,12 +834,16 @@ impl Inner {
                 let selected = selection.as_ref().and_then(metadata::Used::selected);
                 metadata::settled(selected.as_ref(), replied.as_ref(), &display)
             });
-        self.meta.visible(!settled);
+        let chrome = Chrome::new(settled);
+        self.meta.visible(chrome.meta);
+        self.top.visible(chrome.top_edge);
+        self.body.padding_edge(Edge::Top, if chrome.top_edge { 0 } else { 1 });
         // Tinting produces an opaque border, even when the source token has alpha.
         let border =
             opencode_ui::theme::tint(theme.border.base, highlight, if display.agent.is_some() { 1.0 } else { 0.0 });
         self.frame.border_color(border);
         self.bottom.border_color(border);
+        self.top.border_color(border);
         self.metadata.set(&theme, mode, &display, highlight, self.app.size().0, quiet);
         if self.session.is_none() {
             self.textarea.placeholder(self.placeholder_text());
@@ -1239,6 +1286,14 @@ fn scanner(color: Color) -> ScannerOptions {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_box_without_its_model_row_pads_its_text_equally() {
+        // The attachments and the text, of any number of lines, sit between the paddings and move neither.
+        let (above, below) = Chrome::new(true).halves();
+        assert_eq!(above, below, "half rows above and below the text");
+        assert_eq!(Chrome::new(false), Chrome { top_edge: false, meta: true }, "with the row, today's box");
+    }
 
     fn message(value: Value) -> SessionMessageInfo {
         serde_json::from_value(value).unwrap()
