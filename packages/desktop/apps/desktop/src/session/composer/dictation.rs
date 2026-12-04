@@ -54,6 +54,11 @@ pub fn key_up(_: &mut App, _: &rune::KeyEvent, _: &mut rune::Tx) -> bool {
 }
 
 #[cfg(target_arch = "wasm32")]
+pub fn dismiss_error(_: &mut App) -> bool {
+    false
+}
+
+#[cfg(target_arch = "wasm32")]
 pub(crate) fn submit_mode(_: &mut App, _: crate::send::SubmitMode) -> bool {
     false
 }
@@ -135,6 +140,19 @@ impl Feature<App> for DictationFeature {
 
     fn register(&self, builder: &mut KernelBuilder<App>) {
         builder.register_slot(&DICTATION);
+        builder.register_escape_layer(
+            opencode_kernel::EscapeLayer::<App>::new(
+                "escape.dictation_error",
+                crate::overlays::escape_band::FALLBACK,
+                |s| s.kernel.slots.get(&DICTATION).error().is_some(),
+                |s, _, tx| {
+                    if dismiss_error(s) {
+                        tx.instant();
+                    }
+                },
+            )
+            .after("escape.toast"),
+        );
         // Precaution: dictation can call `App::submit`, mutating `route`/`tabs`/`sessions`/`projects`
         // read by `projects.home` and `project_switcher.poll`.
         builder

@@ -5,12 +5,12 @@
 
 use opencode_ui::focus::FocusExt;
 use hex_client::Fix;
-use rune::{El, Icon, MotionIntent, Spring, Tx, el, icon, row, text};
+use rune::{El, Icon, MotionIntent, Spring, Tx, el, icon, row, spacer, text};
 use opencode_ui::palette::Pal;
 use opencode_ui::style::{UI_SMALL, activity_ring_sized};
 
 use crate::machine::{Phase, Words};
-use crate::{DictationHost, apply_fix, resolve_backend, toggle};
+use crate::{DictationHost, apply_fix, dismiss_error, resolve_backend, toggle};
 
 const MIC: Icon = Icon {
     name: "outline-mic",
@@ -51,7 +51,7 @@ fn toolbar_button(host: &dyn DictationHost, p: &Pal) -> Option<(El, bool)> {
         // Inside the composer's clip its keyboard ring sits 2 in (`editor.css:70-73`).
         .focus_inset(p);
     b = match &d.phase {
-        Phase::Idle | Phase::Failed(_) => b
+        Phase::Idle | Phase::Failed { .. } => b
             .label_static(opencode_i18n::t!("rune.command.prompt.dictate"))
             .help(opencode_i18n::t!("rune.command.prompt.dictate"))
             .help_keys(host.dictate_keycaps())
@@ -86,6 +86,7 @@ pub fn toolbar<H: DictationHost + 'static>(host: &H, p: &Pal) -> Option<El> {
 struct StatusView {
     line: El,
     fix: Option<(El, Fix)>,
+    dismiss: Option<El>,
 }
 
 fn status_view(host: &dyn DictationHost, p: &Pal) -> Option<StatusView> {
@@ -96,16 +97,18 @@ fn status_view(host: &dyn DictationHost, p: &Pal) -> Option<StatusView> {
                 .child(activity_ring_sized(p, 12.0))
                 .child(text(opencode_i18n::t!("rune.dictation.preparing")).font(UI_SMALL).color(p.muted)),
             fix: None,
+            dismiss: None,
         }),
         Phase::Listening { heard: Some(w), .. } | Phase::Finishing { heard: Some(w), .. } => {
-            heard_line(line, p, w).map(|line| StatusView { line, fix: None })
+            heard_line(line, p, w).map(|line| StatusView { line, fix: None, dismiss: None })
         }
-        Phase::Failed(why) => {
-            // In a narrow composer the reason gives way, so its fix stays whole.
+        Phase::Failed { problem: why, .. } => {
+            // In a narrow composer the reason gives way, so its fix and dismiss button stay whole.
             let line = line.child(text(why.says.clone()).font(UI_SMALL).color(p.danger).truncate());
             Some(StatusView {
                 line,
                 fix: why.fix.map(|fix| (fix_button_el(p, fix), fix)),
+                dismiss: Some(dismiss_button_el(p)),
             })
         }
         _ => None,
@@ -116,12 +119,20 @@ fn status_view(host: &dyn DictationHost, p: &Pal) -> Option<StatusView> {
 /// far while it listens, or what went wrong with what to do about it.
 pub fn status<H: DictationHost + 'static>(host: &H, p: &Pal) -> Option<El> {
     let view = status_view(host, p)?;
-    match view.fix {
-        Some((button, fix)) => {
-            Some(view.line.child(button.on_press_tx(move |s: &mut H, tx: &mut Tx| apply_fix(s, fix, tx))))
-        }
-        None => Some(view.line),
+    let mut line = view.line;
+    if let Some((button, fix)) = view.fix {
+        line = line.child(button.on_press_tx(move |s: &mut H, tx: &mut Tx| apply_fix(s, fix, tx)));
     }
+    if let Some(dismiss) = view.dismiss {
+        line = line
+            .child(spacer().min_w(0.0))
+            .child(dismiss.on_press_tx(|s: &mut H, tx: &mut Tx| {
+                if dismiss_error(s) {
+                    tx.instant();
+                }
+            }));
+    }
+    Some(line)
 }
 
 /// The words so far: the settled text, cut at its start when the line is full, then the faint
@@ -152,4 +163,21 @@ fn fix_button_el(p: &Pal, fix: Fix) -> El {
         .press(p.pressed)
         .preserve_focus_on_press(true)
         .child(text(fix.label()).font(UI_SMALL).color(p.text))
+}
+
+/// Dismisses a failed dictation status line back to idle.
+fn dismiss_button_el(p: &Pal) -> El {
+    el().key("dictation-dismiss")
+        .role("button")
+        .label_static(opencode_i18n::t!("common.dismiss"))
+        .help(opencode_i18n::t!("common.dismiss"))
+        .size(20.0, 20.0)
+        .radius(4.0)
+        .center()
+        .hover(p.hover)
+        .press(p.pressed)
+        .preserve_focus_on_press(true)
+        .tab_index(-1)
+        .focus_inset(p)
+        .child(icon(&opencode_ui::widgets::DIALOG_CLOSE, 14.0).color(p.icon_muted))
 }
