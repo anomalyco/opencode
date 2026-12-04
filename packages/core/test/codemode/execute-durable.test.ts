@@ -2,19 +2,10 @@ import { describe, expect, test } from "bun:test"
 import { App } from "@opencode/core/app"
 import { CodeModeSnapshots } from "@opencode/core/codemode/snapshots"
 import { CodeModeTool } from "@opencode/core/codemode/tool"
-import { PluginHooks } from "@opencode/core/plugin/hooks"
 import { Agent } from "@opencode/schema/agent"
 import { Session } from "@opencode/schema/session"
 import { SessionMessage } from "@opencode/schema/session-message"
-import {
-  CallID,
-  durable as durableExecute,
-  durablePhases,
-  idempotent,
-  type Info,
-  type Result,
-} from "@opencode/schema/tool"
-import { LayerNode } from "@opencode/util/effect/layer-node"
+import { CallID, durable as durableExecute, durablePhases, idempotent, type Info } from "@opencode/schema/tool"
 import { Effect, Exit, Fiber, Option, Schema } from "effect"
 import { permissionService } from "../lib/permission"
 import { noToolCalls } from "../lib/tool"
@@ -125,41 +116,6 @@ const slow = () => {
   }
 }
 
-// The registry's plugin hooks around one call: a call run again after a suspend has its before-hook outcome recorded,
-// so it runs with what the first run's hook produced and without firing the hook again.
-const pluginRunner = (hooks: PluginHooks.Interface, work: (input: unknown) => Effect.Effect<Result>): Runner => ({
-  executeTool: (name, _tool, input, context) =>
-    Effect.gen(function* () {
-      const recorded = context.before?.recorded
-      const event =
-        recorded === undefined
-          ? yield* hooks.trigger("tool", "execute.before", {
-              tool: name,
-              codemode: true,
-              sessionID: context.sessionID,
-              agent: context.agent,
-              messageID: context.messageID,
-              id: context.id,
-              input,
-            })
-          : { tool: recorded.tool, input: recorded.input }
-      if (recorded === undefined) context.before?.record(event.tool, event.input)
-      const result = yield* work(event.input)
-      yield* hooks.trigger("tool", "execute.after", {
-        tool: event.tool,
-        codemode: true,
-        sessionID: context.sessionID,
-        agent: context.agent,
-        messageID: context.messageID,
-        id: context.id,
-        input: event.input,
-        status: "completed",
-        result,
-      })
-      return result
-    }),
-})
-
 // Shell-like durable work, kept outside any runtime and reconnected to through its data.
 const shellWork = () => {
   const work = new Map<number, PromiseWithResolvers<number>>()
@@ -234,132 +190,89 @@ describe("execute as a durable tool", () => {
     expect(Option.isNone(await run(store.read(data.runID), store))).toBe(true)
   })
 
-  test("a plugin before hook fires once across a suspend and its re-run uses the input it produced", async () => {
+  test("a suspend saves an idempotent call's before-hook outcome and a resume restores it", async () => {
     const store = CodeModeSnapshots.memory()
-    const events: Array<{ kind: "before" | "after"; id: string; input: unknown }> = []
     const called = Promise.withResolvers<void>()
-    let attempts = 0
-    const work = (input: unknown) =>
-      Effect.suspend(() => {
-        attempts++
-        called.resolve()
-        if (attempts === 1) return Effect.never
-        const { value } = Schema.decodeUnknownSync(Value)(input)
-        return Effect.succeed({ output: { value: value * 2 } })
-      })
+    const calls: Array<{ id: string; recorded: unknown }> = []
     const tool = registration("slow", idempotent(unreached))
-
-    const executed = await Effect.runPromise(
-      Effect.scoped(
-        Effect.gen(function* () {
-          const hooks = yield* PluginHooks.Service
-          yield* hooks.register("tool", "execute.before", (event) =>
-            Effect.sync(() => {
-              events.push({ kind: "before", id: event.id, input: event.input })
-              event.input = { value: 10 }
-            }),
-          )
-          yield* hooks.register("tool", "execute.after", (event) =>
-            Effect.sync(() => void events.push({ kind: "after", id: event.id, input: event.input })),
-          )
-
-          const first = executeTool(tool, pluginRunner(hooks, work))
-          const data = startData(
-            yield* first.phases.start({ code: "return (await tools.slow({ value: 1 })).value" }, context),
-          )
-          yield* Effect.promise(() => called.promise)
-          expect(yield* CodeModeTool.suspend(data.runID)).toBe(true)
-          const saved = Option.getOrThrow(yield* store.read(data.runID))
-          // The before hook's outcome is saved for the call's re-run.
-          const recorded = Schema.decodeUnknownSync(
-            Schema.Struct({
-              before: Schema.Record(
-                Schema.String,
-                Schema.Struct({ callID: Schema.String, tool: Schema.String, input: Value }),
-              ),
-            }),
-          )(saved.header.state)
-          expect(Object.values(recorded.before)).toEqual([
-            { callID: expect.any(String), tool: "slow", input: { value: 10 } },
-          ])
-
-          // A fresh runtime resumes from the saved run, restoring its before record.
-          return yield* executeTool(tool, pluginRunner(hooks, work)).phases.wait(data, context)
-        }),
-      ).pipe(
-        Effect.provide(LayerNode.compile(PluginHooks.node)),
-        Effect.provideService(CodeModeSnapshots.Service, store),
-        Effect.provideService(App.Service, App.make({ version: "1.0.0" })),
-      ),
-    )
-
-    expect(executed.output).toMatchObject({
-      output: "20",
-      toolCalls: [{ tool: "slow", status: "completed", input: { value: 1 } }],
+    const first = executeTool(tool, {
+      executeTool: (_name, _tool, _input, call) => {
+        calls.push({ id: call.id, recorded: call.before?.recorded })
+        call.before?.record("slow", { value: 10 })
+        called.resolve()
+        return Effect.never
+      },
     })
-    expect(attempts).toBe(2)
-    // The re-run fired no second before hook, and after fired once, for the same call.
-    expect(events.map((event) => event.kind)).toEqual(["before", "after"])
-    expect(events[0]!.input).toEqual({ value: 1 })
-    expect(events[1]!.input).toEqual({ value: 10 })
-    expect(events[0]!.id).toBe(events[1]!.id)
+    const data = startData(
+      await run(first.phases.start({ code: "return (await tools.slow({ value: 1 })).value" }, context), store),
+    )
+    await called.promise
+    expect(await run(CodeModeTool.suspend(data.runID), store)).toBe(true)
+
+    const saved = Option.getOrThrow(await run(store.read(data.runID), store))
+    const state = Schema.decodeUnknownSync(
+      Schema.Struct({
+        before: Schema.Record(
+          Schema.String,
+          Schema.Struct({ callID: Schema.String, tool: Schema.String, input: Value }),
+        ),
+      }),
+    )(saved.header.state)
+    expect(Object.values(state.before)).toEqual([{ callID: calls[0]!.id, tool: "slow", input: { value: 10 } }])
+
+    // A fresh runtime resumes from the saved run, and its runner sees the call ID and input the hook produced.
+    const resumed = executeTool(tool, {
+      executeTool: (_name, _tool, _input, call) => {
+        calls.push({ id: call.id, recorded: call.before?.recorded })
+        return Effect.succeed({ output: { value: 20 } })
+      },
+    })
+    expect((await run(resumed.phases.wait(data, context), store)).output).toMatchObject({ output: "20" })
+    expect(calls).toHaveLength(2)
+    expect(calls[1]).toMatchObject({
+      id: calls[0]!.id,
+      recorded: { tool: "slow", input: { value: 10 } },
+    })
   })
 
-  test("a before hook that rewrites its input to a value JSON cannot hold fires again on re-run", async () => {
+  test("a before-hook outcome JSON cannot hold is not saved and is not replayed", async () => {
     const store = CodeModeSnapshots.memory()
-    const events: Array<{ kind: "before" | "after"; id: string }> = []
     const called = Promise.withResolvers<void>()
-    let attempts = 0
-    const work = () =>
-      Effect.suspend(() => {
-        attempts++
-        called.resolve()
-        if (attempts === 1) return Effect.never
-        return Effect.succeed({ output: { value: 20 } })
-      })
-    const tool = registration("slow", idempotent(unreached))
+    const calls: Array<{ id: string; recorded: unknown }> = []
     const cyclic: Record<string, unknown> = {}
     cyclic.self = cyclic
-
-    const executed = await Effect.runPromise(
-      Effect.scoped(
-        Effect.gen(function* () {
-          const hooks = yield* PluginHooks.Service
-          yield* hooks.register("tool", "execute.before", (event) =>
-            Effect.sync(() => {
-              events.push({ kind: "before", id: event.id })
-              event.input = cyclic
-            }),
-          )
-          yield* hooks.register("tool", "execute.after", (event) =>
-            Effect.sync(() => void events.push({ kind: "after", id: event.id })),
-          )
-
-          const first = executeTool(tool, pluginRunner(hooks, work))
-          const data = startData(
-            yield* first.phases.start({ code: "return (await tools.slow({ value: 1 })).value" }, context),
-          )
-          yield* Effect.promise(() => called.promise)
-          expect(yield* CodeModeTool.suspend(data.runID)).toBe(true)
-          const saved = Option.getOrThrow(yield* store.read(data.runID))
-          // Nothing was recorded, so the re-run fires the hook again.
-          const state = Schema.decodeUnknownSync(
-            Schema.Struct({ before: Schema.Record(Schema.String, Schema.Unknown) }),
-          )(saved.header.state)
-          expect(state.before).toEqual({})
-
-          return yield* executeTool(tool, pluginRunner(hooks, work)).phases.wait(data, context)
-        }),
-      ).pipe(
-        Effect.provide(LayerNode.compile(PluginHooks.node)),
-        Effect.provideService(CodeModeSnapshots.Service, store),
-        Effect.provideService(App.Service, App.make({ version: "1.0.0" })),
-      ),
+    const tool = registration("slow", idempotent(unreached))
+    const first = executeTool(tool, {
+      executeTool: (_name, _tool, _input, call) => {
+        calls.push({ id: call.id, recorded: call.before?.recorded })
+        call.before?.record("slow", cyclic)
+        called.resolve()
+        return Effect.never
+      },
+    })
+    const data = startData(
+      await run(first.phases.start({ code: "return (await tools.slow({ value: 1 })).value" }, context), store),
     )
+    await called.promise
+    expect(await run(CodeModeTool.suspend(data.runID), store)).toBe(true)
 
-    expect(executed.output).toMatchObject({ output: "20" })
-    expect(attempts).toBe(2)
-    expect(events.map((event) => event.kind)).toEqual(["before", "before", "after"])
+    const saved = Option.getOrThrow(await run(store.read(data.runID), store))
+    const state = Schema.decodeUnknownSync(Schema.Struct({ before: Schema.Record(Schema.String, Schema.Unknown) }))(
+      saved.header.state,
+    )
+    expect(state.before).toEqual({})
+
+    // With nothing saved, the resumed call is a new call rather than a replay.
+    const resumed = executeTool(tool, {
+      executeTool: (_name, _tool, _input, call) => {
+        calls.push({ id: call.id, recorded: call.before?.recorded })
+        return Effect.succeed({ output: { value: 20 } })
+      },
+    })
+    expect((await run(resumed.phases.wait(data, context), store)).output).toMatchObject({ output: "20" })
+    expect(calls).toHaveLength(2)
+    expect(calls[1]!.recorded).toBeUndefined()
+    expect(calls[1]!.id).not.toBe(calls[0]!.id)
   })
 
   test("a run suspended during a durable call reconnects to its work on resume", async () => {
