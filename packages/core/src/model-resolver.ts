@@ -12,7 +12,7 @@ import {
   VideoModel,
   VideoModelSchema,
 } from "@opencode/ai/effect"
-import { Api, Auth, mergeTransport, type ProviderPackage } from "@opencode/ai/internal"
+import { Api, Auth, mergeTransport, ProviderShared, type ProviderPackage } from "@opencode/ai/internal"
 import { Context, Effect, Layer, Schema, Struct } from "effect"
 import { AISDK } from "./aisdk.js"
 import { Credential } from "./credential.js"
@@ -213,11 +213,8 @@ export const fromCatalogModel = (
     Effect.flatMap((resolved) => validateProviderVariables(model, resolved)),
     Effect.flatMap((resolved) => {
       // Reject provider compaction policies up front so the misconfiguration surfaces before any step runs.
-      if (
-        model.settings?.compaction?.type !== "native" ||
-        resolved.api.compact?.trigger ||
-        resolved.api.compact?.endpoint
-      )
+      const compact = Api.record(resolved.api).compact
+      if (model.settings?.compaction?.type !== "native" || compact?.trigger || compact?.endpoint)
         return Effect.succeed(resolved)
       return Effect.fail(
         new UnsupportedCompactionError({ providerID: model.providerID, modelID: model.id, route: resolved.api.name }),
@@ -273,11 +270,7 @@ const resolveCatalogModel = Effect.fn("ModelResolver.resolveCatalogModel")(funct
           ...mergeTransport(runtime.options, {
             http: {
               timeout: { total: timeouts.timeout, headers: timeouts.headerTimeout, chunk: timeouts.chunkTimeout },
-              encoding: defaultEncoding(
-                resolved,
-                configured,
-                typeof runtime.api.baseURL === "string" ? runtime.api.baseURL : undefined,
-              ),
+              encoding: defaultEncoding(resolved, configured, ProviderShared.baseURL(runtime)),
               tls: Provider.tls(configured),
             },
           }),
@@ -419,7 +412,7 @@ function validateProviderVariables(
   model: RuntimeInfo,
   resolved: LanguageModel,
 ): Effect.Effect<LanguageModel, UnresolvedProviderVariablesError> {
-  const baseURL = resolved.api.baseURL
+  const baseURL = Api.record(resolved.api).baseURL
   if (typeof baseURL !== "string") return Effect.succeed(resolved)
   const failure = unresolvedProviderVariables(model, baseURL)
   return failure ? Effect.fail(failure) : Effect.succeed(resolved)
@@ -554,7 +547,7 @@ export const layer = Layer.effect(
         credential === undefined &&
         !hasConfiguredAuth(runtimeInfo) &&
         usesAPIKeyAuth(runtimeInfo.package)
-          ? LanguageModel.update(model, { api: model.api.with({ auth: Auth.none }) })
+          ? LanguageModel.update(model, { api: Api.record(model.api).with({ auth: Auth.none }) })
           : model
       return {
         model: runtime,

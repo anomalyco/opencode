@@ -10,16 +10,6 @@ import type { LLMRequest } from "../schema/index.js"
 
 export type ReasoningEffort = "low" | "high" | "max" | (string & {})
 
-export type ChatOptionsInput = {
-  /** K3 always reasons; omitted effort uses the model's default. */
-  readonly reasoningEffort?: ReasoningEffort
-  /** K2.6 supports disabling thinking; K2.7 Code always thinks and preserves reasoning. */
-  readonly thinking?: {
-    readonly type: "enabled" | "disabled" | (string & {})
-    readonly keep?: "all" | (string & {}) | null
-  }
-}
-
 export type MessagesOptionsInput = {
   readonly effort?: ReasoningEffort
   readonly metadata?: AnthropicMessages.OptionsInput["metadata"]
@@ -31,11 +21,18 @@ export type ResponsesOptionsInput = {
 }
 
 const ChatOptions = Schema.Struct({
+  /** K3 always reasons; omitted effort uses the model's default. */
   reasoningEffort: Schema.optional(Schema.String),
+  /** K2.6 supports disabling thinking; K2.7 Code always thinks and preserves reasoning. */
   thinking: Schema.optional(
-    Schema.Struct({ type: Schema.String, keep: Schema.optional(Schema.NullOr(Schema.String)) }),
+    Schema.Struct({
+      type: ProviderShared.knownString<"enabled" | "disabled">(),
+      keep: Schema.optional(Schema.NullOr(Schema.String)),
+    }),
   ),
 })
+
+export type ChatOptionsInput = typeof ChatOptions.Encoded
 
 const chatProtocol = Protocol.make({
   id: "moonshot-chat",

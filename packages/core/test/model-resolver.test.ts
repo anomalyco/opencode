@@ -1,6 +1,6 @@
 import { describe, expect } from "bun:test"
 import { ai, LanguageModel, Message } from "@opencode/ai/effect"
-import { Auth } from "@opencode/ai/internal"
+import { Api, Auth } from "@opencode/ai/internal"
 import { OpenAIChat } from "@opencode/ai/internal/protocols"
 import { compileRequest } from "@opencode/ai/testing"
 import { ConfigProvider, Effect, Layer } from "effect"
@@ -149,7 +149,7 @@ describe("ModelResolver", () => {
         query: { "api-version": "2025-01-01-preview" },
       })
       expect(compatible).toMatchObject({ id: "legacy-deployment", provider: "azure" })
-      expect(compatible.api.baseURL).toBe("https://legacy-resource.cognitiveservices.azure.com/openai")
+      expect(Api.record(compatible.api).baseURL).toBe("https://legacy-resource.cognitiveservices.azure.com/openai")
     }),
   )
 
@@ -177,9 +177,9 @@ describe("ModelResolver", () => {
           }),
         )
         expect(String(selected.provider)).toBe(providerID)
-        expect(selected.api.protocol.id).toBe(protocol)
-        expect(selected.api.metadataKey).toBe(metadataKey)
-        expect(selected.api.baseURL).toBe("https://provider.example/v1/openai")
+        expect(Api.record(selected.api).protocol.id).toBe(protocol)
+        expect(Api.record(selected.api).metadataKey).toBe(metadataKey)
+        expect(Api.record(selected.api).baseURL).toBe("https://provider.example/v1/openai")
         const prepared = yield* compileRequest(ai.request({ model: selected, prompt: "Hello" }))
         expect(prepared.body.messages).toEqual([{ role: "user", content: "Hello" }])
         expect(prepared.body).not.toHaveProperty("apiKey")
@@ -269,7 +269,7 @@ describe("ModelResolver", () => {
           settings: Provider.mergeOverlay({ region: "us-west-2" }, catalog.settings),
         })
 
-        expect(resolved.api.baseURL).toBe("https://bedrock-mantle.us-west-2.api.aws/openai/v1")
+        expect(Api.record(resolved.api).baseURL).toBe("https://bedrock-mantle.us-west-2.api.aws/openai/v1")
       }),
     ),
   )
@@ -287,7 +287,7 @@ describe("ModelResolver", () => {
           }),
         )
 
-        expect(resolved.api.baseURL).toBe("https://bedrock-mantle.us-west-2.api.aws/openai/v1")
+        expect(Api.record(resolved.api).baseURL).toBe("https://bedrock-mantle.us-west-2.api.aws/openai/v1")
       }),
     ),
   )
@@ -302,14 +302,14 @@ describe("ModelResolver", () => {
               settings: { accessKeyId: "AKIDEXAMPLE", secretAccessKey: "secret" },
             }),
           )
-          const headers = yield* Auth.fromAuthentication(resolved.api.auth).apply({
+          const headers = yield* Auth.fromAuthentication(Api.record(resolved.api).auth).apply({
             request: ai.request({ model: resolved, prompt: "Hello" }),
             method: "POST",
-            url: `${String(resolved.api.baseURL)}/model`,
+            url: `${String(Api.record(resolved.api).baseURL)}/model`,
             body: "{}",
             headers: Headers.empty,
           })
-          return { baseURL: resolved.api.baseURL, authorization: headers.authorization }
+          return { baseURL: Api.record(resolved.api).baseURL, authorization: headers.authorization }
         })
 
         const converse = yield* signed("@ai-sdk/amazon-bedrock", "anthropic.claude-sonnet-4-6")
@@ -374,7 +374,7 @@ describe("ModelResolver", () => {
             settings: { apiKey: "", baseURL: "https://openai.example/v1" },
           }),
         )
-        const headers = yield* Auth.fromAuthentication(resolved.api.auth).apply({
+        const headers = yield* Auth.fromAuthentication(Api.record(resolved.api).auth).apply({
           request: ai.request({ model: resolved, prompt: "Hello" }),
           method: "POST",
           url: "https://openai.example/v1/responses",
@@ -472,10 +472,10 @@ describe("ModelResolver", () => {
         yield* Effect.forEach(selections, (selection) =>
           Effect.gen(function* () {
             const resolved = yield* resolver.resolveModel(selection)
-            const headers = yield* Auth.fromAuthentication(resolved.model.api.auth).apply({
+            const headers = yield* Auth.fromAuthentication(Api.record(resolved.model.api).auth).apply({
               request: ai.request({ model: resolved.model, prompt: "Hello" }),
               method: "POST",
-              url: String(resolved.model.api.baseURL),
+              url: String(Api.record(resolved.model.api).baseURL),
               body: "{}",
               headers: Headers.fromInput(resolved.model.options?.http?.headers),
             })
@@ -501,7 +501,7 @@ describe("ModelResolver", () => {
           }),
         )
         const exit = yield* Effect.exit(
-          Auth.fromAuthentication(resolved.api.auth).apply({
+          Auth.fromAuthentication(Api.record(resolved.api).auth).apply({
             request: ai.request({ model: resolved, prompt: "Hello" }),
             method: "POST",
             url: "https://google.example.com/v1",
@@ -539,7 +539,7 @@ describe("ModelResolver", () => {
       )
       const request = ai.request({ model: resolved, prompt: "Hello", maxTokens: 10 })
       const prepared = yield* compileRequest(request)
-      const headers = yield* Auth.fromAuthentication(resolved.api.auth).apply({
+      const headers = yield* Auth.fromAuthentication(Api.record(resolved.api).auth).apply({
         request,
         method: "POST",
         url: "https://compatible.example/v1/chat/completions",
@@ -550,7 +550,7 @@ describe("ModelResolver", () => {
       expect(headers.authorization).toBe("Bearer settings-secret")
       expect(resolved.api.name).toBe("chat-completions")
       expect(String(resolved.provider)).toBe("deepseek")
-      expect(resolved.api.metadataKey).toBe("deepseek")
+      expect(Api.record(resolved.api).metadataKey).toBe("deepseek")
       expect(resolved.compatibility?.reasoningField).toBe("vendor_reasoning")
       expect(resolved.compatibility?.requireReasoning).toBe(true)
       expect(resolved.compatibility?.maxTokensField).toBe("max_completion_tokens")
@@ -559,7 +559,7 @@ describe("ModelResolver", () => {
       expect(resolved.compatibility?.requireSignature).toBe(false)
       expect(prepared.body).toMatchObject({ max_completion_tokens: 10 })
       expect(prepared.body).not.toHaveProperty("max_tokens")
-      expect(resolved.api.baseURL).toBe("https://compatible.example/v1")
+      expect(Api.record(resolved.api).baseURL).toBe("https://compatible.example/v1")
       expect(resolved.options?.http?.body).toBeUndefined()
     }),
   )
@@ -572,7 +572,7 @@ describe("ModelResolver", () => {
         })
         const resolved = yield* ModelResolver.fromCatalogModel(catalog)
 
-        expect(resolved.api.baseURL).toBe("https://api.acme.test/v1")
+        expect(Api.record(resolved.api).baseURL).toBe("https://api.acme.test/v1")
         expect(catalog.settings?.baseURL).toBe("https://${ACME_HOST}/v1")
       }),
     ),
@@ -762,7 +762,7 @@ describe("ModelResolver", () => {
         }),
         credential,
       )
-      const headers = yield* Auth.fromAuthentication(resolved.api.auth).apply({
+      const headers = yield* Auth.fromAuthentication(Api.record(resolved.api).auth).apply({
         request: ai.request({ model: resolved, prompt: "Hello" }),
         method: "POST",
         url: "https://openai.example/v1/responses",
@@ -802,7 +802,7 @@ describe("ModelResolver", () => {
           credential,
         )
         const authorize = (resolved: LanguageModel) =>
-          Auth.fromAuthentication(resolved.api.auth).apply({
+          Auth.fromAuthentication(Api.record(resolved.api).auth).apply({
             request: ai.request({ model: resolved, prompt: "Hello" }),
             method: "POST",
             url: "https://cli-resource.openai.azure.com/openai/v1/responses",
@@ -810,7 +810,7 @@ describe("ModelResolver", () => {
             headers: Headers.empty,
           })
 
-        expect(azure.api.baseURL).toBe("https://cli-resource.openai.azure.com/openai/v1")
+        expect(Api.record(azure.api).baseURL).toBe("https://cli-resource.openai.azure.com/openai/v1")
         expect((yield* authorize(azure))["api-key"]).toBe("azure-cli")
         expect((yield* authorize(foundry)).authorization).toBe("Bearer azure-cli")
       }),
@@ -842,7 +842,7 @@ describe("ModelResolver", () => {
       )
 
       expect(failure).toBeInstanceOf(ModelResolver.ModelConfigurationError)
-      expect(resolved.api.baseURL).toBe("https://configured-resource.openai.azure.com/openai/v1")
+      expect(Api.record(resolved.api).baseURL).toBe("https://configured-resource.openai.azure.com/openai/v1")
       expect(resolved.options?.http?.body).toBeUndefined()
     }),
   )
@@ -895,7 +895,7 @@ describe("ModelResolver", () => {
         messages: [Message.user("Hello"), Message.system("Updated instructions.")],
       })
       const prepared = yield* compileRequest(request)
-      const headers = yield* Auth.fromAuthentication(resolved.api.auth).apply({
+      const headers = yield* Auth.fromAuthentication(Api.record(resolved.api).auth).apply({
         request,
         method: "POST",
         url: "https://chatgpt.com/backend-api/codex/responses",
@@ -937,7 +937,7 @@ describe("ModelResolver", () => {
       )
 
       expect(resolved.api.name).toBe("chat-completions")
-      expect(resolved.api.baseURL).toBe("https://compatible.example/v1")
+      expect(Api.record(resolved.api).baseURL).toBe("https://compatible.example/v1")
     }),
   )
 
@@ -974,7 +974,7 @@ describe("ModelResolver", () => {
         }),
       )
       const request = ai.request({ model: resolved, prompt: "Hello" })
-      const headers = yield* Auth.fromAuthentication(resolved.api.auth).apply({
+      const headers = yield* Auth.fromAuthentication(Api.record(resolved.api).auth).apply({
         request,
         method: "POST",
         url: "https://openai.example/v1/responses",
@@ -982,7 +982,7 @@ describe("ModelResolver", () => {
         headers: Headers.empty,
       })
 
-      expect(resolved.api.baseURL).toBe("https://openai.example/v1")
+      expect(Api.record(resolved.api).baseURL).toBe("https://openai.example/v1")
       expect(headers.authorization).toBe("Bearer oauth-token")
       expect(headers["chatgpt-account-id"]).toBeUndefined()
     }),
@@ -1422,14 +1422,14 @@ describe("ModelResolver", () => {
       expect(cerebras.options?.providerOptions).toEqual({ reasoningEffort: "high" })
       expect(String(cerebras.provider)).toBe("test-provider")
       expect(deepinfra.api.name).toBe("chat-completions")
-      expect(deepinfra.api.baseURL).toBe("https://deepinfra.example/provider-root/openai")
+      expect(Api.record(deepinfra.api).baseURL).toBe("https://deepinfra.example/provider-root/openai")
       expect(deepinfra.options?.providerOptions).toEqual({ reasoningEffort: "none" })
       expect(String(deepinfra.provider)).toBe("test-provider")
       expect(togetherai.api.name).toBe("chat-completions")
       expect(togetherai.options?.providerOptions).toEqual({ reasoningEffort: "high" })
       expect(String(togetherai.provider)).toBe("test-provider")
       expect(groq.api.name).toBe("chat-completions")
-      expect(groq.api.protocol.id).toBe("groq-chat")
+      expect(Api.record(groq.api).protocol.id).toBe("groq-chat")
       expect(groq.options?.providerOptions).toEqual({ reasoningEffort: "high", parallelToolCalls: false })
       expect(String(groq.provider)).toBe("test-provider")
       expect(mistral.api.name).toBe("mistral-chat")
@@ -1450,7 +1450,7 @@ describe("ModelResolver", () => {
       expect(bedrock.options?.http?.body).toEqual({ serviceTier: { type: "priority" } })
       expect(mantle.api.name).toBe("chat-completions")
       expect(mantle.options?.topP).toBe(0.6)
-      expect(workers.api.baseURL).toBe("https://api.cloudflare.com/client/v4/accounts/account/ai/v1")
+      expect(Api.record(workers.api).baseURL).toBe("https://api.cloudflare.com/client/v4/accounts/account/ai/v1")
     }),
   )
 

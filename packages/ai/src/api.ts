@@ -42,19 +42,114 @@ export type { BaseURL } from "./route/endpoint.js"
 export type Kind = "language" | "image" | "speech" | "transcription" | "video" | "embedding" | "decision"
 
 /**
- * Where and how one host serves an API. An API from a protocol module sets none of these; a provider sets them with
- * `with` when its APIs differ, and fills the rest from its own settings when it builds a model.
+ * Where one host serves an API and how it authenticates: what `with` sets on any API. `baseURL` is a string, or an
+ * effect that reads the environment when a request is sent and fails on bad settings.
  */
-export interface Connection {
-  /**
-   * A string, or an effect that reads the environment when a request is sent and fails on bad settings; by model ID
-   * for hosts that serve some models elsewhere.
-   */
-  readonly baseURL?: BaseURL | ((modelID: string) => BaseURL)
+export interface HostSettings {
+  readonly baseURL?: BaseURL
   readonly query?: Readonly<Record<string, string>>
-  readonly auth?: Auth.Authentication
+  readonly auth?: Auth.ApiKey
   /** `providerMetadata` namespace this API's models emit and read. */
   readonly metadataKey?: string
+}
+
+/** What `with` sets on a language API. Options, capabilities and compatibility merge over the API's. */
+export interface LanguageSettings extends HostSettings {
+  readonly options?: RequestOptions
+  readonly capabilities?: Capabilities
+  readonly compatibility?: LanguageModelCompatibility.Input
+}
+
+/** What `with` sets on a media, decision or embedding API. Headers merge over the API's. */
+export interface MediaSettings extends HostSettings {
+  readonly headers?: Record<string, string>
+}
+
+/**
+ * An API as models and providers show it: its name and kind, and `with` for what one host changes. How it encodes
+ * requests and reaches its host stays internal.
+ */
+export interface Ref<Name extends string = string, K extends Kind = Kind> {
+  readonly name: Name
+  readonly kind: K
+}
+
+export interface LanguageApi<
+  Name extends string = string,
+  Options extends ProviderOptions = ProviderOptions,
+  Compact extends CompactionOperations | undefined = CompactionOperations | undefined,
+> extends Ref<Name, "language"> {
+  /** A copy with `settings` applied; the type argument names the provider options its models take. */
+  readonly with: <Next extends ProviderOptions = Options>(
+    settings: LanguageSettings,
+  ) => LanguageApi<Name, Next, Compact>
+  /** Type only: the provider options this API's models take. */
+  readonly "~options"?: Options
+  /** Type only: the compaction this API's models support. */
+  readonly "~compact"?: Compact
+}
+
+export interface MediaApi<
+  Name extends string = string,
+  K extends MediaKind = MediaKind,
+  Request extends MediaRoute.MediaRequest = MediaRoute.MediaRequest,
+> extends Ref<Name, K> {
+  readonly with: (settings: MediaSettings) => MediaApi<Name, K, Request>
+  /** Type only: the requests this API's models take. */
+  readonly "~request"?: Request
+}
+
+export interface DecisionApi<Name extends string = string, Options extends DecisionOptions = DecisionOptions>
+  extends Ref<Name, "decision"> {
+  /** `compatibility`: how the host takes media, for every model on this API. */
+  readonly with: <Next extends DecisionOptions = Options>(
+    settings: MediaSettings & { readonly compatibility?: DecisionModelCompatibility.Input },
+  ) => DecisionApi<Name, Next>
+  /** Type only: the provider options this API's models take. */
+  readonly "~options"?: Options
+}
+
+export interface EmbeddingApi<Name extends string = string, Options extends EmbeddingOptions = EmbeddingOptions>
+  extends Ref<Name, "embedding"> {
+  /** `maxValues`: the most values one request may carry. */
+  readonly with: <Next extends EmbeddingOptions = Options>(
+    settings: MediaSettings & { readonly maxValues?: number },
+  ) => EmbeddingApi<Name, Next>
+  /** Type only: the provider options this API's models take. */
+  readonly "~options"?: Options
+}
+
+/** Any API, as models and providers show it. */
+export type AnyApi =
+  // oxlint-disable-next-line typescript-eslint/no-explicit-any
+  | LanguageApi<string, any, any>
+  // oxlint-disable-next-line typescript-eslint/no-explicit-any
+  | MediaApi<string, MediaKind, any>
+  // oxlint-disable-next-line typescript-eslint/no-explicit-any
+  | DecisionApi<string, any>
+  // oxlint-disable-next-line typescript-eslint/no-explicit-any
+  | EmbeddingApi<string, any>
+
+/** What public types show of an API. */
+export type Public<A> =
+  A extends LanguageApi<infer Name, infer Options, infer Compact>
+    ? LanguageApi<Name, Options, Compact>
+    : A extends MediaApi<infer Name, infer K, infer Request>
+      ? MediaApi<Name, K, Request>
+      : A extends DecisionApi<infer Name, infer Options>
+        ? DecisionApi<Name, Options>
+        : A extends EmbeddingApi<infer Name, infer Options>
+          ? EmbeddingApi<Name, Options>
+          : never
+
+/**
+ * Where and how one host serves an API. An API from a protocol module sets none of these; a provider sets them with
+ * `with` when its APIs differ, and fills the rest from its own settings when it builds a model. Internally the base
+ * URL may depend on the model ID and auth may be any definition (signing, OAuth, ...).
+ */
+export interface Connection extends Omit<HostSettings, "baseURL" | "auth"> {
+  readonly baseURL?: BaseURL | ((modelID: string) => BaseURL)
+  readonly auth?: Auth.Authentication
 }
 
 /**
@@ -90,7 +185,8 @@ export interface Http<
   Compact extends CompactionOperations | undefined = CompactionOperations | undefined,
   Body = unknown,
   Options extends ProviderOptions = ProviderOptions,
-> extends LanguagePatch {
+> extends LanguagePatch,
+    LanguageApi<Name, Options, Compact> {
   readonly name: Name
   readonly kind: "language"
   /** Body encoding (`protocol.body`) and stream decoding (`protocol.stream`). */
@@ -105,8 +201,6 @@ export interface Http<
   readonly compact: Compact
   /** A copy with `patch` applied; the type argument names the provider options its models take. */
   readonly with: <Next extends ProviderOptions = Options>(patch: LanguagePatch) => Http<Name, Compact, Body, Next>
-  /** Type only: the provider options this API's models take. */
-  readonly "~options"?: Options
 }
 
 /** The model each media kind binds to; a media API's requests carry one. */
@@ -137,7 +231,8 @@ export interface Media<
   Name extends string = string,
   K extends MediaKind = MediaKind,
   Request extends MediaRoute.MediaRequest = MediaRoute.MediaRequest,
-> extends MediaPatch {
+> extends MediaPatch,
+    MediaApi<Name, K, Request> {
   readonly name: Name
   readonly kind: K
   readonly protocol: MediaProtocolOf<Request>
@@ -164,15 +259,14 @@ export interface DecisionPatch extends MediaPatch {
 
 /** A built-in decision API: a JSON request and response on one path. */
 export interface Decision<Name extends string = string, Options extends DecisionOptions = DecisionOptions>
-  extends DecisionPatch {
+  extends DecisionPatch,
+    DecisionApi<Name, Options> {
   readonly name: Name
   readonly kind: "decision"
   readonly protocol: DecisionRoute.Protocol
   readonly path: EndpointPart<MediaProtocol.Body, DecisionRequest>
   /** A copy with `patch` applied; the type argument names the provider options its models take. */
   readonly with: <Next extends DecisionOptions = Options>(patch: DecisionPatch) => Decision<Name, Next>
-  /** Type only: the provider options this API's models take. */
-  readonly "~options"?: Options
 }
 
 /** What `with` sets on an embedding API. */
@@ -185,15 +279,14 @@ export type MaxValues = number | ((modelID: string) => number | undefined)
 
 /** A built-in embedding API: a JSON request and response on one path. */
 export interface Embedding<Name extends string = string, Options extends EmbeddingOptions = EmbeddingOptions>
-  extends EmbeddingPatch {
+  extends EmbeddingPatch,
+    EmbeddingApi<Name, Options> {
   readonly name: Name
   readonly kind: "embedding"
   readonly protocol: EmbeddingRoute.Protocol
   readonly path: EndpointPart<MediaProtocol.Body, EmbeddingRequest>
   /** A copy with `patch` applied; the type argument names the provider options its models take. */
   readonly with: <Next extends EmbeddingOptions = Options>(patch: EmbeddingPatch) => Embedding<Name, Next>
-  /** Type only: the provider options this API's models take. */
-  readonly "~options"?: Options
 }
 
 export type StreamFunction = (
@@ -220,6 +313,21 @@ export type Language = Http<string, any, any, any>
 
 // oxlint-disable-next-line typescript-eslint/no-explicit-any
 export type Any = Http<string, any, any, any> | Media | Decision<string, any> | Embedding<string, any>
+
+/** The full record behind an API a model or provider shows, for internal callers that read its codec and host. */
+export function record<
+  Name extends string,
+  Options extends ProviderOptions,
+  Compact extends CompactionOperations | undefined,
+>(
+  api: LanguageApi<Name, Options, Compact>,
+  // oxlint-disable-next-line typescript-eslint/no-explicit-any
+): Http<Name, Compact, any, Options>
+export function record(api: AnyApi): Any
+export function record(api: AnyApi): Any {
+  // Every API is built by `http` or `make`, so the view is the record itself.
+  return api as Any
+}
 
 /** A media API's models: the provider they report and the models it builds. */
 export interface MediaBinding<Model> {
@@ -523,18 +631,20 @@ const embedding = (api: Embedding, provider: string): JsonBinding<EmbeddingModel
  * The model's API with its base URL read: settings are checked and the environment read now, so a caller that builds a
  * model ahead of its requests can fail a misconfigured one before any request.
  */
-export const resolveBaseURL = (model: LanguageModel) =>
-  Endpoint.baseURL(baseURL(model.api.baseURL, model.id)).pipe(
+export const resolveBaseURL = (model: LanguageModel) => {
+  const api = record(model.api)
+  return Endpoint.baseURL(baseURL(api.baseURL, model.id)).pipe(
     Effect.flatMap((url) =>
       url === undefined
         ? Effect.fail(
             new ProviderConfigurationError({
               provider: model.provider,
-              message: `${model.provider}/${model.api.name} needs a baseURL`,
+              message: `${model.provider}/${api.name} needs a baseURL`,
             }),
           )
-        : Effect.succeed(url === model.api.baseURL ? model.api : model.api.with({ baseURL: url })),
+        : Effect.succeed(url === api.baseURL ? api : api.with({ baseURL: url })),
     ),
   )
+}
 
 export * as Api from "./api.js"

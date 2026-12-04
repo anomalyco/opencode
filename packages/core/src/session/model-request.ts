@@ -18,7 +18,7 @@ import {
   UserMessage,
   TextPart,
 } from "@opencode/ai/effect"
-import type { StreamOptions } from "@opencode/ai/internal"
+import { Api, ProviderShared, type StreamOptions } from "@opencode/ai/internal"
 import type {
   SessionCompaction,
   SessionContext,
@@ -111,7 +111,7 @@ export const baseTranscript = (input: {
   readonly initial: ReadonlyArray<Instructions.Rendered>
   readonly messages: ReadonlyArray<SessionMessage.Info>
 }) => {
-  const providerMetadataKey = input.model.model.api.metadataKey ?? input.model.model.provider
+  const providerMetadataKey = Api.record(input.model.model.api).metadataKey ?? input.model.model.provider
   return {
     providerMetadataKey,
     system: [
@@ -356,7 +356,7 @@ export const layer = Layer.effect(
         providerOptions: Object.keys(providerOptions).length === 0 ? undefined : providerOptions,
       })
 
-      const baseURL = typeof base.model.api.baseURL === "string" ? base.model.api.baseURL : undefined
+      const baseURL = ProviderShared.baseURL(base.model)
       const modelHook = yield* hooks.trigger("session", "model.request", {
         ...scope,
         baseURL,

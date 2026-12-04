@@ -1,24 +1,23 @@
 import { Effect, Schema } from "effect"
 import { Api } from "../api.js"
 import { OpenAIChat } from "../protocols/openai-chat.js"
-import { ProviderShared } from "../protocols/shared.js"
+import { lenient, ProviderShared } from "../protocols/shared.js"
 import { Provider } from "../provider.js"
 import { Protocol } from "../route/protocol.js"
 import type { LLMRequest } from "../schema/index.js"
 import type { OpenAIProviderOptionsInput } from "./openai-options.js"
 
-export type ProviderOptions = Pick<OpenAIProviderOptionsInput, "reasoningEffort"> & {
-  /** Controls visible reasoning on GPT-OSS; other models always use parsed reasoning. */
-  readonly includeReasoning?: boolean
-  readonly parallelToolCalls?: boolean
-  readonly serviceTier?: "on_demand" | "flex" | "auto" | "performance" | (string & {})
-  readonly user?: string
-}
-
 const Options = Schema.Struct({
+  /** Controls visible reasoning on GPT-OSS; other models always use parsed reasoning. */
   includeReasoning: Schema.optional(Schema.Boolean),
   user: Schema.optional(Schema.String),
+  // Chat Completions sends it; Groq names its own tiers.
+  serviceTier: lenient(ProviderShared.knownString<"on_demand" | "flex" | "auto" | "performance">()),
 })
+
+// Chat Completions reads the effort and parallel tool calls itself.
+export type ProviderOptions = typeof Options.Encoded &
+  Pick<OpenAIProviderOptionsInput, "reasoningEffort" | "parallelToolCalls">
 
 const protocol = Protocol.make({
   id: "groq-chat",

@@ -1,6 +1,7 @@
 export * as SessionStep from "./step.js"
 
 import { AI, AIError, ContentPolicyError, InvalidProviderOutputError, type ToolCall } from "@opencode/ai/effect"
+import { Api } from "@opencode/ai/internal"
 import type { Agent } from "@opencode/schema/agent"
 import { Cause, Clock, Data, Deferred, Effect, Exit, Fiber, Option, Stream } from "effect"
 import { SessionError } from "@opencode/schema/session-error"
@@ -92,7 +93,7 @@ export const make = Effect.gen(function* () {
       assistantMessageID: input.assistantMessageID,
       agent: input.agent,
       model: input.model.ref,
-      providerMetadataKey: input.model.model.api.metadataKey ?? input.model.model.provider,
+      providerMetadataKey: Api.record(input.model.model.api).metadataKey ?? input.model.model.provider,
       pendingSnapshot: Fiber.join(pendingStartSnapshot),
       started,
     })

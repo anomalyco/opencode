@@ -1,6 +1,7 @@
 import { Tool } from "@opencode/schema/tool"
 import { Effect, Option, Predicate, Schema, SchemaGetter, SchemaTransformation } from "effect"
 import { Headers, HttpClientRequest } from "effect/http"
+import { Api } from "../api.js"
 import { Media } from "../media.js"
 import {
   InvalidProviderOutputError,
@@ -8,6 +9,7 @@ import {
   UnsupportedOperationError,
   AIError,
   AssistantMessage,
+  type LanguageModel,
   type LLMRequest,
   SystemMessage,
   ToolDefinition,
@@ -593,7 +595,9 @@ function compressBodyAsync(
 }
 
 /** The model's base URL once it is read; protocols see requests whose model URL is resolved. */
-export const baseURL = (model: { readonly api: { readonly baseURL?: unknown } }) =>
-  typeof model.api.baseURL === "string" ? model.api.baseURL : undefined
+export const baseURL = (model: LanguageModel) => {
+  const url = Api.record(model.api).baseURL
+  return typeof url === "string" ? url : undefined
+}
 
 export * as ProviderShared from "./shared.js"
