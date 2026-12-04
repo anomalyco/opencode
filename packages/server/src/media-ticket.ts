@@ -6,7 +6,6 @@ import { AbsolutePath } from "@opencode/core/schema"
 import { MEDIA_TICKET_QUERY } from "@opencode/protocol/groups/media"
 import type { HttpServerRequest } from "effect/http"
 import type { ServerAuth } from "./auth"
-import { requestRef } from "./location"
 
 /** The routes a ticket may cover, by the path Effect matched, so authorization and dispatch agree exactly. */
 const ROUTE_TARGETS = new Map<string, ServerAuth.MediaTicketTarget["route"]>([
@@ -23,10 +22,7 @@ const FS_READ_PREFIX = "/api/fs/read/"
  * Reads a relative media URL into the exact target it names, or nothing when it is not one of the media read routes.
  * Both minting and verification use this, so a ticket always covers the bytes the URL will actually request.
  */
-export function parseMediaTicketUrl(
-  rawUrl: string,
-  fallbackDirectory: string,
-): ServerAuth.MediaTicketTarget | undefined {
+export function parseMediaTicketUrl(rawUrl: string): ServerAuth.MediaTicketTarget | undefined {
   if (!rawUrl.startsWith("/") || rawUrl.startsWith("//")) return undefined
   if (/[\r\n\0]/.test(rawUrl)) return undefined
   const url = URL.parse(rawUrl, "http://localhost")
@@ -37,7 +33,9 @@ export function parseMediaTicketUrl(
     if (rawPath.length === 0) return undefined
     const path = decodePath(rawPath)
     if (path === undefined) return undefined
-    const directory = url.searchParams.get("location[directory]") || fallbackDirectory
+    // Browser media elements cannot send x-opencode-directory, so fs.read URLs must carry location[directory] explicitly.
+    const directory = url.searchParams.get("location[directory]")
+    if (!directory) return undefined
     return { route: "fs.read", path, directory: canonicalDirectory(directory) }
   }
 
@@ -55,18 +53,18 @@ export function parseMediaTicketUrl(
   return undefined
 }
 
-/**
- * The target a ticket would need to authorize this request. Uses the path Effect matched rather than a raw URL prefix,
- * so a request can never be authorized for one route and dispatched to another, and only GET and HEAD can carry one.
- */
 /** Whether an inbound GET/HEAD carries a query ticket for a media read route so outer dispatch lets authorization check it. */
 export function hasMediaTicketRequest(request: HttpServerRequest.HttpServerRequest): boolean {
   if (request.method !== "GET" && request.method !== "HEAD") return false
   const url = URL.parse(request.url, "http://localhost")
   if (!url || !url.searchParams.get(MEDIA_TICKET_QUERY)) return false
-  return parseMediaTicketUrl(request.url, requestRef(request).directory) !== undefined
+  return parseMediaTicketUrl(request.url) !== undefined
 }
 
+/**
+ * The target a ticket would need to authorize this request. Uses the path Effect matched rather than a raw URL prefix,
+ * so a request can never be authorized for one route and dispatched to another, and only GET and HEAD can carry one.
+ */
 export function mediaTicketTargetFromRequest(
   routePath: string,
   request: HttpServerRequest.HttpServerRequest,
@@ -74,7 +72,7 @@ export function mediaTicketTargetFromRequest(
   if (request.method !== "GET" && request.method !== "HEAD") return undefined
   const expected = ROUTE_TARGETS.get(routePath)
   if (expected === undefined) return undefined
-  const target = parseMediaTicketUrl(request.url, requestRef(request).directory)
+  const target = parseMediaTicketUrl(request.url)
   if (target?.route !== expected) return undefined
   return target
 }

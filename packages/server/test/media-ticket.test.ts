@@ -76,19 +76,19 @@ const mint = (server: Server, url: string, headers: Record<string, string> = {})
 const withTicket = (url: string, ticket: string) =>
   `${url}${url.includes("?") ? "&" : "?"}ticket=${encodeURIComponent(ticket)}`
 
-test("only the media read routes can be ticketed", () => {
+test("only the media read routes can be ticketed, and fs.read requires location[directory]", () => {
   // A trailing slash is the same Location, and the ticket records the canonical directory.
-  expect(parseMediaTicketUrl("/api/fs/read/a%20b.txt?location[directory]=/work/", "/fallback")).toEqual({
+  expect(parseMediaTicketUrl("/api/fs/read/a%20b.txt?location[directory]=/work/")).toEqual({
     route: "fs.read",
     path: "a b.txt",
     directory: "/work",
   })
-  expect(parseMediaTicketUrl("/api/experimental/blob/blob_x/content", "/fallback")).toEqual({
+  expect(parseMediaTicketUrl("/api/experimental/blob/blob_x/content")).toEqual({
     route: "blob.content",
     id: "blob_x",
   })
-  expect(parseMediaTicketUrl("/api/experimental/blob/blob%2Fx/content", "/fallback")).toBeUndefined()
-  expect(parseMediaTicketUrl(`/api/experimental/media/${pngHash}`, "/fallback")).toEqual({
+  expect(parseMediaTicketUrl("/api/experimental/blob/blob%2Fx/content")).toBeUndefined()
+  expect(parseMediaTicketUrl(`/api/experimental/media/${pngHash}`)).toEqual({
     route: "media.get",
     hash: pngHash,
   })
@@ -100,10 +100,12 @@ test("only the media read routes can be ticketed", () => {
     "/api/experimental/fs/write?path=a",
     "/api/experimental/machine/file/read?path=/work/clip.mp4",
     "/api/fs/read/",
+    "/api/fs/read/clip.mp4",
+    "/api/fs/read/clip.mp4?location[directory]=",
     `/api/experimental/media/${"A".repeat(64)}`,
     "/api/fs/read/a\r\nHost: evil.com",
   ])
-    expect({ rejected, target: parseMediaTicketUrl(rejected, "/fallback") }).toEqual({ rejected, target: undefined })
+    expect({ rejected, target: parseMediaTicketUrl(rejected) }).toEqual({ rejected, target: undefined })
 })
 
 it.live("a media ticket reads one file across Range and HEAD requests and never another file or directory", () =>
@@ -215,10 +217,10 @@ it.effect("minting reads the caller's clock, so a ticket expires one hour after 
         headers: { "x-opencode-ticket": "1" },
       }),
     )
-    const minted = yield* ticket("/api/fs/read/clip.mp4", request)
+    const minted = yield* ticket("/api/fs/read/clip.mp4?location[directory]=/work", request)
     const issued = "ticket" in minted.data ? minted.data.ticket : undefined
     if (!issued) throw new Error("Expected a media ticket")
-    const target = parseMediaTicketUrl("/api/fs/read/clip.mp4", process.cwd())
+    const target = parseMediaTicketUrl("/api/fs/read/clip.mp4?location[directory]=/work")
     if (!target) throw new Error("Expected an fs read target")
 
     expect(ServerAuth.verifyMediaTicket(issued, target, config, yield* Clock.currentTimeMillis)).toBe(true)
@@ -268,7 +270,7 @@ it.live("an expired ticket is unauthorized while a fresh one for the same URL re
   Effect.gen(function* () {
     const { project, server } = yield* boot("secret")
     const route = `/api/fs/read/clip.mp4?${new URLSearchParams({ "location[directory]": project })}`
-    const target = parseMediaTicketUrl(route, project)
+    const target = parseMediaTicketUrl(route)
     if (!target) throw new Error("Expected an fs read target")
     const config = { password: Option.some("secret"), username: "opencode" }
 
@@ -294,8 +296,10 @@ it.live("minting a ticket requires the page header, an allowed origin, and a med
       "//evil.com/api/fs/read/a",
       "/api/session",
       "/api/experimental/fs/write?path=a",
+      "/api/fs/read/clip.mp4",
     ]) {
-      const response = yield* mint(server, url)
+      // Even with x-opencode-directory on the mint request, fs.read without location[directory] is rejected.
+      const response = yield* mint(server, url, { "x-opencode-directory": "/work" })
       expect({ url, status: response.status }).toEqual({ url, status: 400 })
     }
 
@@ -304,7 +308,7 @@ it.live("minting a ticket requires the page header, an allowed origin, and a med
         const response = await server.fetch("http://opencode.local/api/experimental/media/ticket", {
           method: "POST",
           headers: { ...authHeaders, "content-type": "application/json", ...headers },
-          body: JSON.stringify({ url: "/api/fs/read/clip.mp4" }),
+          body: JSON.stringify({ url: "/api/fs/read/clip.mp4?location[directory]=/work" }),
         })
         return response.status
       })
@@ -317,7 +321,7 @@ it.live("minting a ticket requires the page header, an allowed origin, and a med
 it.live("without a password a ticket request succeeds with no ticket", () =>
   Effect.gen(function* () {
     const { server } = yield* boot()
-    const response = yield* mint(server, "/api/fs/read/clip.mp4")
+    const response = yield* mint(server, "/api/fs/read/clip.mp4?location[directory]=/work")
     expect(response.status).toBe(200)
     expect(response.body).toEqual({ data: {} })
   }),

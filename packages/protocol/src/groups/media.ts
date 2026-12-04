@@ -32,7 +32,7 @@ export const MediaGetEndpoint = HttpApiEndpoint.get("media.get", "/api/experimen
 export const MediaTicketPayload = Schema.Struct({
   url: Schema.String.annotate({
     description:
-      "Relative API path and query for one media read route (/api/fs/read/*, /api/experimental/blob/:id/content, or /api/experimental/media/:hash).",
+      "Relative API path and query for one media read route (/api/fs/read/*?location[directory]=..., /api/experimental/blob/:id/content, or /api/experimental/media/:hash).",
   }),
 }).annotate({ identifier: "Media.TicketPayload" })
 export type MediaTicketPayload = typeof MediaTicketPayload.Type

@@ -7,7 +7,6 @@ import { type HttpServerRequest, HttpServerResponse } from "effect/http"
 import { ServerAuth } from "../auth"
 import { ContentHeaders } from "../content-headers"
 import { CorsConfig, isAllowedRequestOrigin } from "../cors"
-import { requestRef } from "../location"
 import { parseMediaTicketUrl } from "../media-ticket"
 
 const INLINE_IMAGE_MIMES = new Set(["image/png", "image/jpeg", "image/gif", "image/webp"])
@@ -55,7 +54,7 @@ export const makeMediaTicket = Effect.gen(function* () {
         !isAllowedRequestOrigin(request.headers.origin, request.headers.host, cors)
       )
         return yield* new ForbiddenError({ message: "Invalid media ticket request" })
-      const target = parseMediaTicketUrl(url, requestRef(request).directory)
+      const target = parseMediaTicketUrl(url)
       if (!target)
         return yield* new InvalidRequestError({ message: "URL is not an allowed media read route", field: "url" })
       const issued = ServerAuth.issueMediaTicket(target, config, yield* Clock.currentTimeMillis)
