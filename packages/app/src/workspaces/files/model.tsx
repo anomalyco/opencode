@@ -10,7 +10,7 @@ import { getDirectory, getFilename, isMachinePath } from "@opencode/util/path"
 import { useWorkspaceLocation } from "@/workspaces/location"
 import { useLanguage } from "@/runtime/i18n/language"
 import { usePluginAttachment } from "@/runtime/plugin/host-apis"
-import { createPathHelpers } from "./path"
+import { createPathHelpers, samePath } from "./path"
 import { artifactKind, artifactMime } from "@opencode/util/artifact"
 import { usePlatform } from "@/runtime/platform/platform"
 import { fileStreamUrl, machineFileStreamUrl, serverRelativeUrl } from "@/runtime/server/api"
@@ -385,19 +385,48 @@ export const { use: useFile, provider: FileProvider, context: FileContext } = cr
 
     // The server watches a file for 24 hours from the latest request, so file tabs ask when they open or are shown,
     // and the open tabs ask again on reconnect (a restarted server forgets its watches). Older servers lack the route.
-    const watch = (input: string) => {
+    // Files outside the workspace are watched from their own directory, as they are read.
+    const watchTarget = (input: string) => {
       const file = path.normalize(input)
 
-      if (!file || path.absolute(file)) return
-      void serverSDK.api.experimental.file.watch({ path: file, location: { directory: scope() } }).catch(() => {})
+      if (!file || isVirtualSkill(file)) return
+
+      if (path.absolute(file)) return { path: getFilename(file), location: { directory: getDirectory(file) } }
+
+      return { path: file, location: { directory: scope() } }
+    }
+
+    const watch = (input: string) => {
+      const target = watchTarget(input)
+
+      if (!target) return
+      void serverSDK.api.experimental.file.watch(target).catch(() => {})
     }
 
     const unwatch = (input: string) => {
-      const file = path.normalize(input)
+      const target = watchTarget(input)
 
-      if (!file || path.absolute(file)) return
-      void serverSDK.api.experimental.file.unwatch({ path: file, location: { directory: scope() } }).catch(() => {})
+      if (!target) return
+      void serverSDK.api.experimental.file.unwatch(target).catch(() => {})
     }
+
+    // A file outside the workspace changes under its own directory's location, which the workspace's event stream
+    // filters out, so its open tab listens on the server's stream. The server resolves the path natively (backslashes on
+    // Windows) while the tab keeps the link's spelling, so they are matched without regard to separators or drive case.
+    createEffect(() => {
+      const stop = serverSDK.event.on("filesystem.changed", (event) => {
+        const file = path.normalize(event.data.file)
+
+        if (!file || !path.absolute(file)) return
+        const loaded = store.machine.status === "active" ? Object.keys(store.machine.files) : []
+
+        new Set([...loaded, ...attachment.files.opened()]).forEach((key) => {
+          if (path.absolute(key) && samePath(key, file)) void load(key, { force: true, silent: true })
+        })
+      })
+
+      onCleanup(stop)
+    })
 
     createEffect(() => {
       const stop = serverSDK.event.on("server.connected", () => attachment.files.opened().forEach(watch))

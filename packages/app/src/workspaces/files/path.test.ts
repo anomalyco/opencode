@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { createPathHelpers, stripQueryAndHash, unquoteGitPath } from "./path"
+import { createPathHelpers, samePath, stripQueryAndHash, unquoteGitPath } from "./path"
 
 describe("file path helpers", () => {
   test.each([
@@ -32,6 +32,18 @@ describe("file path helpers", () => {
     expect(posix.normalize("lnx:/repo/src/app.ts")).toBe("lnx:/repo/src/app.ts")
     expect(posix.absolute("lnx:/repo/src/app.ts")).toBe(true)
     expect(windows.absolute("win:C:/repo/a.png")).toBe(true)
+  })
+
+  // The server reports a change under the path it resolved; a tab opened from a chat link keeps the link's spelling.
+  test.each([
+    ["C:/Users/me/Temp/notes.md", "C:\\Users\\me\\Temp\\notes.md", true],
+    ["c:/Users/me/Temp/notes.md", "C:\\Users\\me\\Temp\\notes.md", true],
+    ["\\\\server\\share\\notes.md", "\\\\SERVER\\share\\notes.md", true],
+    ["C:/Users/me/Temp/notes.md", "C:\\Users\\me\\Temp\\other.md", false],
+    ["/tmp/elsewhere/notes.md", "/tmp/elsewhere/notes.md", true],
+    ["/tmp/elsewhere/notes.md", "/tmp/elsewhere/Notes.md", false],
+  ])("compares %p with %p as the same file: %p", (a, b, expected) => {
+    expect(samePath(a, b)).toBe(expected)
   })
 
   test("expands the server's home folder", () => {

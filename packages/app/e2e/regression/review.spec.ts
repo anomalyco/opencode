@@ -1014,6 +1014,51 @@ test("a file changed during its read shows the change", async ({ page }) => {
   await expect(panel.getByText("before change", { exact: true })).toHaveCount(0)
 })
 
+// A file outside the workspace was never watched, and its change arrives under its own directory's location, so its
+// tab kept the first contents.
+test("a file outside the workspace shows its change", async ({ page }) => {
+  const reads: string[] = []
+  const watches: string[] = []
+  page.on("request", (request) => {
+    if (request.method() === "POST" && request.url().includes("/api/experimental/fs/watch")) {
+      watches.push(`${new URL(request.url()).searchParams.get("location[directory]")}|${request.postData()}`)
+    }
+  })
+
+  const messages = [
+    { id: "msg_prompt", type: "user", text: "Write the notes", time: { created: 1 } },
+    {
+      id: "msg_reply",
+      type: "assistant",
+      agent: "build",
+      model: { id: "test", providerID: "opencode" },
+      content: [{ type: "text", text: "Wrote [notes.md](/tmp/elsewhere/notes.md)." }],
+      time: { created: 2, completed: 3 },
+    },
+  ] satisfies SessionMessageInfo[]
+
+  const workspace = await openSession(page, {
+    name: "OutsideFileChange",
+    fileList: () => [],
+    fileContent: (path) => {
+      reads.push(path)
+
+      return reads.length > 1 ? "after change" : "before change"
+    },
+    pageMessages: () => ({ items: messages }),
+  })
+
+  const panel = page.locator("#review-panel")
+  await page.getByRole("link", { name: "notes.md", exact: true }).click()
+  await expect(panel.getByText("before change", { exact: true })).toBeVisible()
+  await expect.poll(() => watches.some((item) => item.startsWith("/tmp/elsewhere/|"))).toBe(true)
+
+  await workspace.push([filesystemEvent("/tmp/elsewhere/", "/tmp/elsewhere/notes.md", "change")])
+
+  await expect(panel.getByText("after change", { exact: true })).toBeVisible()
+  expect(reads).toEqual(["notes.md", "notes.md"])
+})
+
 test("artifact actions copy and download content, switch source, and follow the selected file's capabilities", async ({
   page,
   context,
