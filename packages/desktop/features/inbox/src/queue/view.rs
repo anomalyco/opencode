@@ -516,7 +516,7 @@ fn queue_row<H: QueueHost + 'static>(p: &Pal, session: &str, r: &QueueRow, ids: 
                 tx.motion(opencode_ui::roll::SLIDE);
                 tx.follow_edge();
                 tx.unclipped_flights();
-                if let Some(gate) = s.pending_launch_gate() {
+                if let Some(gate) = s.pending_launch_gate(&is) {
                     tx.launch_gated(from.clone(), format!("u-{is}/bubble"), gate);
                 } else {
                     tx.launch(from.clone(), format!("u-{is}/bubble"));

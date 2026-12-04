@@ -197,7 +197,15 @@ pub fn turn_tail<S: TimelineHost>(s: &S, p: &Pal, t: &Transcript, row_key: &str,
         },
     });
     let has_retry = retry.is_some();
-    let (status_el, working_drawn) = status_row(s, p, session, &tk, words, thought_heading, thought_toggle, working, delay_working_in, hint_lane, fades, retry);
+    // The turn the prompt in flight opens (`tail-{turn}` names its prompt): its lane waits for
+    // the bubble to land. A steer flying to `Pending` under a running turn leaves that turn be.
+    let landing = fades.is_some_and(|f| row_key.strip_prefix("tail-").is_some_and(|turn| f.launched(turn)));
+    let (status_el, working_drawn) = status_row(s, p, session, &tk, words, thought_heading, thought_toggle, working, delay_working_in, hint_lane, landing, fades, retry);
+    // Once the reply has words the turn seals into its settled lane, which lays out taller (the
+    // gap under Copy) than this one; riding that row's growing bottom would lift the retiring
+    // line 9 pt onto Copy's slot. It keeps its own place instead: never above its layout, still
+    // riding down while the row shrinks. (Rune follow-up: leaving nodes shouldn't ride_bottom.)
+    let status_el = if has_text { status_el.ride_bottom(f32::MAX) } else { status_el };
     // Collapse empty tool-only lanes once Working finishes its 90 ms exit.
     let lane_h = if !has_text && !interrupted && !working && !working_drawn && !has_retry {
         0.0
@@ -332,7 +340,10 @@ pub fn settled_tail<S: TimelineHost>(s: &S, p: &Pal, t: &Transcript, reply: Opti
         .hover_group_shared(settled_hover(hover_id))
         .hover_group_focus()
         .hover_motion(INSTANT, INSTANT)
-        .child(footer)
+        // Under `lane`, as `turn_tail` holds it (`wrap_tail`), so sealing a run's tail into
+        // this footer keeps the lane and its Copy row: only the status line leaves, on its own
+        // 90 ms fade, rather than the whole lane fading slowly as it collapses.
+        .child(col().key("lane").w_full().child(footer))
         .children((!plugin_footer.is_empty()).then(|| col().key("plugin-message-footer").w_full().mt(4.0).gap(4.0).children(plugin_footer)))
 }
 
@@ -432,9 +443,10 @@ fn retry_note<S: TimelineHost>(s: &S, p: &Pal, r: &Retry) -> El {
 /// room, so the hint starts the lane while a thought stands in for the words. On the active
 /// session's last lane (`fades`) Working fades on its track, its sweep running until it is out,
 /// its words changing in one slot; what sits beside it shows there too, the hint fading out
-/// once the run ends. A retry's countdown (`retry`) stands where the hint would.
+/// once the run ends. A retry's countdown (`retry`) stands where the hint would. The lane of
+/// the turn a launched prompt opens (`landing`) waits, unseen, until that prompt's bubble lands.
 #[allow(clippy::too_many_arguments)]
-fn status_row<S: TimelineHost>(s: &S, p: &Pal, session: &str, turn_key: &str, words: &'static str, thought_heading: Option<(String, String)>, thought_toggle: Option<ThoughtToggle>, working: bool, delay_in: bool, hint_lane: bool, fades: Option<&crate::working::Fades>, retry: Option<El>) -> (El, bool) {
+fn status_row<S: TimelineHost>(s: &S, p: &Pal, session: &str, turn_key: &str, words: &'static str, thought_heading: Option<(String, String)>, thought_toggle: Option<ThoughtToggle>, working: bool, delay_in: bool, hint_lane: bool, landing: bool, fades: Option<&crate::working::Fades>, retry: Option<El>) -> (El, bool) {
     use crate::working::{H, LANE, ROW_TOP};
     let reduced = s.reduced_motion();
     let drawn = match fades {
@@ -483,7 +495,10 @@ fn status_row<S: TimelineHost>(s: &S, p: &Pal, session: &str, turn_key: &str, wo
         // (`matched_crop`): a plain flight scales its contents to cover the moving frame, so
         // "Thinking" with a heading flying to a narrower "Working" drew the words twice as big.
         status_pair = status_pair
-            .matched(format!("working-status/{session}"))
+            // Keyed by launch (`Fades::launches`): a prompt launched into the timeline opens its
+            // turn under a new key, so the line doesn't fly from the last turn across the rising
+            // bubble; it waits there for the bubble instead (`landing`, below).
+            .matched(format!("working-status/{session}/{}", fades.map_or(0, |f| f.launches())))
             .matched_crop()
             .matched_motion(opencode_ui::roll::SLIDE);
     }
@@ -522,6 +537,11 @@ fn status_row<S: TimelineHost>(s: &S, p: &Pal, session: &str, turn_key: &str, wo
             .hover_group_focus()
             .hover_motion(crate::style::HOVER_FADE, crate::style::HOVER_FADE)
             .on_press_tx(crate::disclosure::set::<S>(toggle.key, toggle.default_open, toggle.hold));
+    }
+    // The turn a launched prompt opens shows its lane once that prompt's bubble lands, as
+    // `Pending` does (`parts::pending_footer_row`).
+    if let Some(f) = fades.filter(|_| landing && !reduced) {
+        status = status.live_opacity(f.binding_pending());
     }
     (status, drawn)
 }

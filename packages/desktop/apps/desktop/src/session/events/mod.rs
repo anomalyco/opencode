@@ -307,7 +307,7 @@ impl App {
             let from = if smooth && e.done.queued_delivery && at_end {
                 if let Some(qid) = e.data["inboxID"].as_str() {
                     tx.motion(opencode_ui::roll::SLIDE);
-                    let gate = session_view::TimelineHost::working_state(self).fades.pending_gate.clone();
+                    let gate = session_view::TimelineHost::working_state(self).fades.launch(qid);
                     tx.launch_gated(format!("queued-{qid}"), format!("u-{qid}/bubble"), gate);
                 }
                 e.data["inboxID"].as_str().map(|id| format!("u-{id}"))

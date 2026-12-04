@@ -77,7 +77,7 @@ impl App {
                     tx.motion(opencode_ui::roll::SLIDE);
                     tx.follow_edge();
                     tx.unclipped_flights();
-                    let gate = session_view::TimelineHost::working_state(self).fades.pending_gate.clone();
+                    let gate = session_view::TimelineHost::working_state(self).fades.launch(&first.id);
                     tx.launch_gated(from, format!("u-{}/bubble", first.id), gate);
                 } else {
                     tx.instant();

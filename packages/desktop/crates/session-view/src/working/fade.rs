@@ -33,6 +33,18 @@ pub struct Fades {
     /// `Tx::launch_gated` while any prompt bubble is launching into the timeline, then released
     /// to `1.0` the exact frame it settles so `Pending` never pops early or collides with a flight.
     pub pending_gate: Live<f32>,
+    /// The prompt whose bubble `Tx::launch_gated` last flew into the timeline (see [`Self::launch`]).
+    launched: RefCell<Launched>,
+}
+
+/// The last prompt bubble launched into the timeline, and how many launches there have been.
+/// The count keys the status line's match (`timeline::tail::status_row`), so a launch never
+/// pairs the last turn's line with the turn it opens and flies it across the rising bubble,
+/// while a steer delivered with nothing in flight still glides it down.
+#[derive(Debug, Default)]
+struct Launched {
+    count: u64,
+    prompt: String,
 }
 
 impl Default for Fades {
@@ -42,6 +54,7 @@ impl Default for Fades {
             interrupted: Fade::default(),
             footer: Fade::default(),
             pending_gate: Live::new(1.0),
+            launched: RefCell::default(),
         }
     }
 }
@@ -65,6 +78,24 @@ impl Fades {
     /// Ends the fades that are out by `now`. True when one did, so the lane builds again.
     pub fn settle(&mut self, now: f64) -> bool {
         self.working.settle(now) | self.interrupted.settle(now) | self.footer.settle(now)
+    }
+    /// Prompt `prompt`'s bubble launches into the timeline: the gate `Tx::launch_gated` holds
+    /// at 0 until it lands, noting the prompt so its own turn's lane waits for it ([`Self::launched`]).
+    pub fn launch(&self, prompt: &str) -> Live<f32> {
+        let mut l = self.launched.borrow_mut();
+        l.count += 1;
+        l.prompt.clear();
+        l.prompt.push_str(prompt);
+        self.pending_gate.clone()
+    }
+    /// Whether `prompt`'s bubble was the last launched: its turn's lane follows the gate, unseen
+    /// until it lands.
+    pub fn launched(&self, prompt: &str) -> bool {
+        self.launched.borrow().prompt == prompt
+    }
+    /// How many bubbles have launched, which keys the status line's match.
+    pub fn launches(&self) -> u64 {
+        self.launched.borrow().count
     }
     /// Opacity binding for `Pending`: fades out fast (70 ms) when a steer launches so the flying
     /// bubble never crosses visible text, then fades in gently (140 ms) once the flight settles.
