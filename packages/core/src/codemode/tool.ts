@@ -196,12 +196,16 @@ const executionServices = (
   services?: Context.Context<Services>,
   api?: Context.Context<Api>,
   agents?: Context.Context<Agents>,
+  runID?: string,
 ) =>
   Effect.map(Effect.abortSignal, (signal) =>
     Context.merge(
       Context.merge((mode.full && services) || Context.empty(), api ?? Context.empty()),
       (mode.agents && agents) || Context.make(CodeModeAgents.Service, CodeModeAgents.unavailable),
-    ).pipe(Context.add(CodeModeExecution.Service, { ...context, signal }), Context.add(Permission.Service, permission)),
+    ).pipe(
+      Context.add(CodeModeExecution.Service, { ...context, signal, ...(runID === undefined ? {} : { runID }) }),
+      Context.add(Permission.Service, permission),
+    ),
   )
 
 // Invariant model-facing guidance; the changing tool catalog is delivered through Instructions. With `full_codemode`,
@@ -650,7 +654,7 @@ export const create = (
             lock.withPermit(Ref.get(trailing).pipe(Effect.flatMap((pending) => (pending ? publish : Effect.void)))),
           ),
           // Readers outlive the fetch call that returned them, up to the end of this program's scope.
-          Effect.provide(yield* executionServices(context, permission, mode, services, api, agents)),
+          Effect.provide(yield* executionServices(context, permission, mode, services, api, agents, runID)),
           Effect.provideService(CodeModeDiffs.Service, diffs),
         )
         if (executed.ok === "suspended") return undefined
