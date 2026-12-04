@@ -4,6 +4,7 @@ import type { ComposerDelivery } from "@/composer/adapter"
 import type { ComposerStateTarget } from "@/composer/submission-state"
 import type { ContextItem, ImageAttachmentPart, PathAttachmentPart, Prompt } from "@/composer/state"
 import { appendPrompt, clonePrompt, isAttachment, promptLength } from "@/composer/prompt-parts"
+import { deduplicateAttached } from "@opencode/session-ui/message-file"
 import { readPromptPresentation } from "@/composer/comment-note"
 import type { NoteComment, QuoteComment } from "@/composer/schema"
 import { type BlobReference, createLegacyBlobReference } from "@/runtime/persistence/drafts"
@@ -873,7 +874,7 @@ export function queuedPromptRows(
         quotes: quotes.length - (preview ? 1 : 0),
         attachments: edit
           ? edit.attachments
-          : (item.payload.files?.length ?? 0) + (presentation?.attachments.length ?? 0),
+          : deduplicateAttached(queuedPromptFiles(item)).length + (presentation?.attachments.length ?? 0),
         pending: moves.some(([old, next]) => old === item.id || next === item.id) ? true : undefined,
       },
     ]
@@ -931,25 +932,13 @@ export function queuedPromptText(item: QueuedPrompt) {
 // to it as image parts that an edit can remove or extend, and path references
 // return as path parts. Mentions and `file://` context stay in the payload; see
 // editedPromptInput.
-export function queuedPromptAttachments(item: QueuedPrompt): (ImageAttachmentPart | PathAttachmentPart)[] {
+export function queuedPromptFiles(item: QueuedPrompt): readonly PromptAttachment[] {
   // Opted-in reads leave stored files as `media:` refs, which the generated inbox type does not describe.
-  const files: readonly PromptAttachment[] = item.payload.files ?? []
-  const seen = new Map<string, Set<string>>()
+  return item.payload.files ?? []
+}
 
-  const inline = files.filter((file) => {
-    if (!isComposerAttachment(file)) return false
-
-    if (!file.mention?.text) return true
-    const metadata = JSON.stringify([file.mime, file.name ?? null, file.description ?? null, file.mention.text])
-    const payload = "uri" in file ? file.uri : file.data
-    const payloads = seen.get(metadata) ?? new Set<string>()
-
-    if (payloads.has(payload)) return false
-    payloads.add(payload)
-    seen.set(metadata, payloads)
-
-    return true
-  })
+export function queuedPromptAttachments(item: QueuedPrompt): (ImageAttachmentPart | PathAttachmentPart)[] {
+  const inline = deduplicateAttached(queuedPromptFiles(item).filter(isComposerAttachment))
 
   return [
     ...inline.map(

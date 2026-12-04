@@ -192,7 +192,7 @@ export function createComposerEditor(input: {
   function addPart(part: ComposerPersistedState["prompt"][number]) {
     if (isAttachment(part)) return false
 
-    if (part.type === "file" || part.type === "agent" || part.type === "skill" || part.type === "attachment") {
+    if (part.type === "file" || part.type === "agent") {
       draft.addMention(part)
 
       return true
@@ -689,8 +689,11 @@ export function createComposerEditor(input: {
     },
     mentionAttachment(attachment: ComposerAttachment) {
       const current = draft.state.prompt
-      const cursor = draft.state.cursor ?? promptLength(current)
-      const inserted = insertAttachmentMention(current, cursor, attachment)
+
+      if (!current.some((part) => isAttachment(part) && part.id === attachment.id)) return
+      const cursor = Math.min(draft.state.cursor ?? promptLength(current), promptLength(current))
+      const range = readState().popover.type === "context" ? activeMentionRange(current, cursor) : undefined
+      const inserted = insertAttachmentMention(current, cursor, attachment, range)
       draft.setPrompt(inserted.prompt, inserted.cursor)
       dispatch({ type: "popover.close" })
       dispatch(DRAFT_EDITED)
@@ -853,6 +856,26 @@ export function createComposerEditor(input: {
 
 export type ComposerEditorModel = ReturnType<typeof createComposerEditor>
 
+function activeMentionRange(prompt: ComposerPersistedState["prompt"], cursor: number) {
+  let offset = 0
+
+  for (const part of prompt) {
+    if (isAttachment(part)) continue
+    const start = offset
+    const end = start + part.content.length
+    offset = end
+
+    if (part.type !== "text" || cursor < start || cursor > end) continue
+    const index = part.content.slice(0, cursor - start).lastIndexOf("@")
+
+    if (index >= 0) return { start: start + index, end: cursor }
+
+    return undefined
+  }
+
+  return undefined
+}
+
 export function shouldHandlePasteAsAttachment(
   clipboard: (Pick<DataTransfer, "types"> & { items: ArrayLike<Pick<DataTransferItem, "kind">> }) | null,
   readClipboardImage: boolean,
@@ -862,7 +885,6 @@ export function shouldHandlePasteAsAttachment(
   // Word, Excel and other Office apps add RTF and a rendered image beside the text; paste the text.
   // Browsers' "Copy image" also puts text/plain and text/html next to the image, but never RTF.
   if (types.includes("text/plain") && types.includes("text/rtf")) return false
-
   if (Array.from(clipboard?.items ?? []).some((item) => item.kind === "file")) return true
 
   if (types.some((type) => type.startsWith("text/"))) return false

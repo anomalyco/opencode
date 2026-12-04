@@ -462,4 +462,29 @@ describe("attachmentMentionLabels", () => {
       "5": ".env-2",
     })
   })
+
+  test("preserves existing pill labels and avoids colliding with them after siblings are removed", () => {
+    const labels = attachmentMentionLabels(
+      [
+        { type: "path", id: "b", filename: "shot.png", mime: "image/png", path: "/b/shot.png" },
+        { type: "path", id: "c", filename: "shot.png", mime: "image/png", path: "/c/shot.png" },
+      ],
+      [
+        {
+          type: "attachment",
+          attachmentID: "b",
+          filename: "shot.png",
+          mime: "image/png",
+          content: "@shot-2.png",
+          start: 0,
+          end: 11,
+        },
+      ],
+    )
+
+    expect(Object.fromEntries(labels)).toEqual({
+      b: "shot-2.png",
+      c: "shot.png",
+    })
+  })
 })

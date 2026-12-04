@@ -5,6 +5,8 @@ import type { ComposerDelivery, ComposerSession } from "@/composer/adapter"
 import type { ComposerStateTarget } from "@/composer/submission-state"
 import type { ImageAttachmentPart, Prompt } from "@/composer/state"
 import { clonePrompt, promptLength } from "@/composer/prompt-parts"
+import { deduplicateAttached } from "@opencode/session-ui/message-file"
+import { readPromptPresentation } from "@/composer/comment-note"
 import { buildPromptRequest } from "@/composer/request"
 import { type BlobReference, blobDataUrl } from "@/runtime/persistence/drafts"
 import { pinPromptMedia } from "@/composer/media"
@@ -523,6 +525,78 @@ function storedFileUri(file: PromptAttachment) {
 // to the original's model-visible text survive. Ambient composer context (open
 // review comments) stays out: it belongs to the next fresh prompt, not to a
 // queued edit.
+function mentionOccurrences(text: string, label: string) {
+  const ranges: { start: number; end: number; text: string }[] = []
+
+  if (!label) return ranges
+  let from = 0
+
+  while (from <= text.length - label.length) {
+    const start = text.indexOf(label, from)
+
+    if (start < 0) break
+    ranges.push({ start, end: start + label.length, text: label })
+    from = start + label.length
+  }
+
+  return ranges
+}
+
+// Restores mentions for queued attachments whose structured pills degraded to plain text when the edit loaded,
+// whenever their original mention text still appears in the edited text and no fresh pill replaced them.
+export function reattachQueuedAttachmentMentions(item: QueuedPrompt | undefined, prompt: Prompt, text: string): Prompt {
+  if (!item) return prompt
+  const existing = new Set(prompt.flatMap((part) => (part.type === "attachment" ? [part.attachmentID] : [])))
+
+  const files: readonly PromptAttachment[] = item.payload.files ?? []
+  const inlineFiles = deduplicateAttached(files.filter(isComposerAttachment))
+
+  const pathFiles = readPromptPresentation(item.payload.metadata)?.attachments ?? []
+  const extras: Prompt[number][] = []
+
+  for (const part of prompt) {
+    if (part.type === "image" && !existing.has(part.id) && part.id.startsWith(`${item.id}:file:`)) {
+      const index = Number(part.id.slice(`${item.id}:file:`.length))
+      const label = inlineFiles[index]?.mention?.text
+
+      if (!label) continue
+
+      for (const range of mentionOccurrences(text, label)) {
+        extras.push({
+          type: "attachment",
+          attachmentID: part.id,
+          filename: part.filename,
+          mime: part.mime,
+          content: range.text,
+          start: range.start,
+          end: range.end,
+        })
+      }
+    }
+
+    if (part.type === "path" && !existing.has(part.id) && part.id.startsWith(`${item.id}:path:`)) {
+      const index = Number(part.id.slice(`${item.id}:path:`.length))
+      const labels = [...new Set((pathFiles[index]?.mentions ?? []).map((entry) => entry.text))]
+
+      for (const label of labels) {
+        for (const range of mentionOccurrences(text, label)) {
+          extras.push({
+            type: "attachment",
+            attachmentID: part.id,
+            filename: part.filename,
+            mime: part.mime,
+            content: range.text,
+            start: range.start,
+            end: range.end,
+          })
+        }
+      }
+    }
+  }
+
+  return extras.length ? [...prompt, ...extras] : prompt
+}
+
 async function editedPromptInput(
   sessionID: string,
   directory: string,
@@ -536,7 +610,8 @@ async function editedPromptInput(
       .map(async (part) => ({ ...part, dataUrl: await blobDataUrl(part.blob, part.mime) })),
   )
 
-  const request = buildPromptRequest({ prompt, context: [], images, text, sessionDirectory: directory })
+  const resolvedPrompt = reattachQueuedAttachmentMentions(item, prompt, text)
+  const request = buildPromptRequest({ prompt: resolvedPrompt, context: [], images, text, sessionDirectory: directory })
   const payload = item?.payload
   const display = item ? queuedPromptText(item) : ""
   const notes = payload && display && payload.text.startsWith(display) ? payload.text.slice(display.length) : ""

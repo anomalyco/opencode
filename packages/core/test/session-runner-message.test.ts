@@ -767,6 +767,45 @@ Earlier work
     ])
   })
 
+  test("preserves file:// media labels for relative path mentions without labeling unrelated inline media", () => {
+    const localData = Base64.make("AAECAw==")
+    const inlineData = Base64.make("BAUGBw==")
+    const location = path.resolve("/repo/src/assets/logo.png")
+    const messages = toLLMMessages(
+      [
+        SessionMessage.User.make({
+          id: id("user-file-uri-media-mention"),
+          type: "user",
+          text: "Inspect @src/assets/logo.png",
+          files: [
+            FileAttachment.make({
+              data: localData,
+              mime: "image/png",
+              source: { type: "uri", uri: pathToFileURL(location).href },
+              name: "logo.png",
+              mention: { start: 8, end: 28, text: "@src/assets/logo.png" },
+            }),
+            FileAttachment.make({
+              data: inlineData,
+              mime: "image/png",
+              source: { type: "inline" },
+              name: "clipboard.png",
+            }),
+          ],
+          time: { created },
+        }),
+      ],
+      model,
+    )
+
+    expect(messages[0]?.content).toEqual([
+      { type: "text", text: "Inspect @src/assets/logo.png" },
+      { type: "text", text: `Attached file: ${location}` },
+      { type: "media", media: Media.base64(localData, "image/png"), filename: "logo.png" },
+      { type: "media", media: Media.base64(inlineData, "image/png"), filename: "clipboard.png" },
+    ])
+  })
+
   test("replays durable tool media into canonical tool messages without structured base64", () => {
     const messages = toLLMMessages(
       [

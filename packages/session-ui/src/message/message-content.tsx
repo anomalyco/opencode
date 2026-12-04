@@ -610,12 +610,7 @@ export function CurrentUserMessageDisplay(props: {
   const renderBody = () => (
     <>
       <Show when={props.text}>
-        <CurrentHighlightedText
-          text={props.text}
-          files={inlineFiles()}
-          agents={agents()}
-          references={references()}
-        />
+        <CurrentHighlightedText text={props.text} files={inlineFiles()} agents={agents()} references={references()} />
       </Show>
       <Show when={comments().length > 0}>
         <UserMessageQuotes comments={comments()} />
@@ -649,11 +644,7 @@ export function CurrentUserMessageDisplay(props: {
               </Tooltip>
             </div>
           </Show>
-          <div
-            data-slot="user-message-text"
-            dir="auto"
-            onCopy={copySessionReferences}
-          >
+          <div data-slot="user-message-text" dir="auto" onCopy={copySessionReferences}>
             <Show when={props.fold} fallback={renderBody()}>
               <UserMessageFold
                 id={`${props.message.id}-text`}

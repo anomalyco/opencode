@@ -67,14 +67,11 @@ const isMediaAttachment = (file: FileAttachment) => imageMimes.has(file.mime) ||
 
 const mediaLabel = (file: FileAttachment, labelAllInline: boolean) => {
   const location = attachmentLocation(file)
+  if (location !== undefined) return `Attached file: ${location}`
+
+  if (file.source.type !== "inline") return undefined
   const mention = file.mention?.text
   const mentionName = mention?.startsWith("@") ? mention.slice(1) : undefined
-
-  if (location !== undefined) {
-    if (mentionName && mentionName !== location && mentionName !== getFilename(location))
-      return `Attached file (${mention}): ${location}`
-    return `Attached file: ${location}`
-  }
 
   if (mentionName) {
     if (file.name && file.name !== mentionName && getFilename(file.name) !== mentionName)
@@ -82,7 +79,10 @@ const mediaLabel = (file: FileAttachment, labelAllInline: boolean) => {
     return `Attached file: ${file.name ?? mentionName}`
   }
 
-  if (!mention && labelAllInline && file.name) return `Attached file: ${file.name}`
+  if (labelAllInline) {
+    if (mention) return file.name ? `Attached file (${mention}): ${file.name}` : `Attached file: ${mention}`
+    if (file.name) return `Attached file: ${file.name}`
+  }
   return undefined
 }
 
@@ -97,7 +97,9 @@ const attachmentContent = (file: FileAttachment, labelAllInline = false): Array<
 }
 
 const userAttachmentContent = (files: readonly FileAttachment[]) => {
-  const labelAllInline = files.some((file) => isMediaAttachment(file) && file.mention?.text.startsWith("@"))
+  const labelAllInline = files.some(
+    (file) => isMediaAttachment(file) && file.source.type === "inline" && file.mention?.text.startsWith("@"),
+  )
   const eligible = files.filter(
     (file) => isMediaAttachment(file) && file.source.type === "inline" && file.mention?.text,
   )

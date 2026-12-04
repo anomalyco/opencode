@@ -136,6 +136,7 @@ describe("Composer attachment ownership", () => {
         const state = target()
         state.capture.set([{ type: "text", content: "Compare", start: 0, end: 7 }], 7)
         let blobCount = 0
+        let mentionOnPaste = true
 
         const attachments = createComposerAttachments({
           capture: () => state.capture,
@@ -153,12 +154,16 @@ describe("Composer attachment ownership", () => {
           duplicate() {},
           onError: rejectTest,
           onUploadError: rejectTest,
-          store: async () => {
+          store: async (file) => {
+            const text = await file.text()
+
+            if (text === "first") return { id: "blob-first", url: "blob:first" }
             const id = `blob-${++blobCount}`
 
             return { id, url: `blob:${id}` }
           },
           readClipboardImage: async () => new File(["native"], "shot.png", { type: "image/png" }),
+          shouldMentionPaste: () => mentionOnPaste,
         })
 
         const transfer = (file?: File) => {
@@ -189,11 +194,35 @@ describe("Composer attachment ownership", () => {
             }),
           )
 
+          // Pasting an already-attached image reuses the existing attachment and inserts another mention.
+          await attachments.handlePaste(
+            new ClipboardEvent("paste", {
+              cancelable: true,
+              clipboardData: transfer(new File(["first"], "shot.png", { type: "image/png" })),
+            }),
+          )
+
+          // Pasting an image while in shell mode attaches without inserting a mention.
+          mentionOnPaste = false
+          await attachments.handlePaste(
+            new ClipboardEvent("paste", {
+              cancelable: true,
+              clipboardData: transfer(new File(["shell"], "shell.png", { type: "image/png" })),
+            }),
+          )
+          mentionOnPaste = true
+
           // Adding an image through picker/drop attaches without creating a mention.
           await attachments.addAttachments([new File(["dropped"], "drop.png", { type: "image/png" })])
 
           const images = state.prompt.prompt.filter((part) => part.type === "image")
-          expect(images.map((part) => part.filename)).toEqual(["shot.png", "shot.png", "spec.pdf", "drop.png"])
+          expect(images.map((part) => part.filename)).toEqual([
+            "shot.png",
+            "shot.png",
+            "spec.pdf",
+            "shell.png",
+            "drop.png",
+          ])
 
           const inline = state.prompt.prompt.filter((part) => part.type !== "image" && part.type !== "path")
           expect(inline).toEqual([
@@ -218,8 +247,18 @@ describe("Composer attachment ownership", () => {
               end: 29,
             },
             { type: "text", content: " ", start: 29, end: 30 },
+            {
+              type: "attachment",
+              attachmentID: images[0]!.id,
+              filename: "shot.png",
+              mime: "image/png",
+              content: "@shot.png",
+              start: 30,
+              end: 39,
+            },
+            { type: "text", content: " ", start: 39, end: 40 },
           ])
-          expect(state.prompt.cursor).toBe(30)
+          expect(state.prompt.cursor).toBe(40)
           dispose()
           resolveTest()
         })().catch((error) => {

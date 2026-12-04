@@ -9,7 +9,7 @@ import type {
   ComposerPersistedState,
   ComposerPrompt,
 } from "../types"
-import { isAttachment, promptLength } from "../prompt-parts"
+import { isAttachment, mergeAdjacentText, promptLength, withOffsets } from "../prompt-parts"
 
 type ComposerStateStore = [
   Store<ComposerPersistedState> | Accessor<Store<ComposerPersistedState>>,
@@ -201,32 +201,4 @@ function insertMention(
   if (!inserted && start === end) parts.push(mention, { type: "text", content: " ", start: 0, end: 0 })
 
   return withOffsets(parts)
-}
-
-function mergeAdjacentText(prompt: ComposerPrompt): ComposerPrompt {
-  return prompt.reduce<ComposerPrompt>((merged, part) => {
-    const previous = merged.at(-1)
-
-    if (part.type === "text" && previous?.type === "text") {
-      merged[merged.length - 1] = { ...previous, content: previous.content + part.content }
-
-      return merged
-    }
-
-    merged.push(part)
-
-    return merged
-  }, [])
-}
-
-function withOffsets(prompt: ComposerPrompt): ComposerPrompt {
-  let offset = 0
-
-  return prompt.map((part) => {
-    if (isAttachment(part)) return part
-    const next = { ...part, start: offset, end: offset + part.content.length }
-    offset = next.end
-
-    return next
-  })
 }

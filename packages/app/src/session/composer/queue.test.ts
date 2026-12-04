@@ -2,7 +2,8 @@ import { describe, expect, test } from "bun:test"
 import type { SessionInboxInfo } from "@opencode/client/promise"
 import { extractPromptFromMessage } from "@/composer/prompt"
 import { blobDataUrl, setMediaBlobLoader } from "@/runtime/persistence/drafts"
-import { undoQueuedPrompt } from "./queue"
+import { buildPromptRequest } from "@/composer/request"
+import { reattachQueuedAttachmentMentions, undoQueuedPrompt } from "./queue"
 import { queuedPromptAttachments, queuedPromptRows, type SentEdit } from "./queue-machine"
 
 const queued = [
@@ -227,20 +228,20 @@ describe("queuedPromptAttachments", () => {
         files: [
           { data: "aGk=", mime: "image/png", source: { type: "inline" as const }, name: "shot.png" },
           { data: "aGk=", mime: "application/pdf", source: { type: "inline" as const } },
-        {
-          data: "YmJi",
-          mime: "image/png",
-          source: { type: "inline" as const },
-          name: "hero.png",
-          mention: { start: 0, end: 9, text: "@hero.png" },
-        },
-        {
-          data: "YmJi",
-          mime: "image/png",
-          source: { type: "inline" as const },
-          name: "hero.png",
-          mention: { start: 14, end: 23, text: "@hero.png" },
-        },
+          {
+            data: "YmJi",
+            mime: "image/png",
+            source: { type: "inline" as const },
+            name: "hero.png",
+            mention: { start: 0, end: 9, text: "@hero.png" },
+          },
+          {
+            data: "YmJi",
+            mime: "image/png",
+            source: { type: "inline" as const },
+            name: "hero.png",
+            mention: { start: 14, end: 23, text: "@hero.png" },
+          },
         ],
       },
     } satisfies SessionInboxInfo
@@ -266,6 +267,84 @@ describe("queuedPromptAttachments", () => {
         filename: "hero.png",
         mime: "image/png",
         blob: { id: "data:image/png;base64,YmJi", url: "data:image/png;base64,YmJi" },
+      },
+    ])
+    expect(queuedPromptRows([item])[0]?.attachments).toBe(3)
+  })
+
+  test("preserves surviving app, TUI, and path attachment mentions through a queue edit", () => {
+    const item = {
+      ...queued[0],
+      payload: {
+        text: "Compare @shot-2.png and [Image 1] with @clip-2.mp4\nAttached file (@clip-2.mp4): `/tmp/clip.mp4`",
+        files: [
+          {
+            data: "AAA",
+            mime: "image/png",
+            source: { type: "inline" as const },
+            name: "shot.png",
+            mention: { start: 8, end: 19, text: "@shot-2.png" },
+          },
+          {
+            data: "BBB",
+            mime: "image/png",
+            source: { type: "inline" as const },
+            name: "tui.png",
+            mention: { start: 24, end: 33, text: "[Image 1]" },
+          },
+        ],
+        metadata: {
+          displayText: "Compare @shot-2.png and [Image 1] with @clip-2.mp4",
+          comments: [],
+          attachments: [
+            {
+              name: "clip.mp4",
+              mime: "video/mp4",
+              path: "/tmp/clip.mp4",
+              mentions: [{ start: 39, end: 50, text: "@clip-2.mp4" }],
+            },
+          ],
+        },
+      },
+    } satisfies SessionInboxInfo
+
+    const editedText = "Updated @shot-2.png + [Image 1] + @clip-2.mp4"
+    const attachments = queuedPromptAttachments(item)
+
+    const prompt = reattachQueuedAttachmentMentions(
+      item,
+      [{ type: "text", content: editedText, start: 0, end: editedText.length }, ...attachments],
+      editedText,
+    )
+
+    const request = buildPromptRequest({
+      prompt,
+      context: [],
+      images: attachments.flatMap((part) => (part.type === "image" ? [{ ...part, dataUrl: part.blob.url }] : [])),
+      text: editedText,
+      sessionDirectory: "/repo",
+    })
+
+    expect(request.files).toEqual([
+      {
+        uri: "data:image/png;base64,AAA",
+        mime: "image/png",
+        name: "shot.png",
+        mention: { start: 8, end: 19, text: "@shot-2.png" },
+      },
+      {
+        uri: "data:image/png;base64,BBB",
+        mime: "image/png",
+        name: "tui.png",
+        mention: { start: 22, end: 31, text: "[Image 1]" },
+      },
+    ])
+    expect(request.attachments).toEqual([
+      {
+        name: "clip.mp4",
+        mime: "video/mp4",
+        path: "/tmp/clip.mp4",
+        mentions: [{ start: 34, end: 45, text: "@clip-2.mp4" }],
       },
     ])
   })

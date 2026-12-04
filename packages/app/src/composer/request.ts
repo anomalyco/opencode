@@ -1,16 +1,14 @@
 import { encodeFilePath, getFilename } from "@opencode/util/path"
 import { parseSessionMention } from "@opencode/util/session-mention"
-import { serializePrompt } from "./prompt-parts"
+import { collectAttachmentMentions, pathAttachmentReferences, serializePrompt } from "./prompt-parts"
 import type { FileSelection } from "@/workspaces/files/model"
 import type {
   AgentPart,
-  AttachmentMentionPart,
   ContextItem,
   FileAttachmentPart,
   ImageAttachmentPart,
   NoteComment,
   NoteContextItem,
-  PathAttachmentPart,
   Prompt,
   QuoteComment,
   QuoteContextItem,
@@ -87,10 +85,6 @@ const isFileAttachment = (part: Prompt[number]): part is FileAttachmentPart => p
 const isAgentAttachment = (part: Prompt[number]): part is AgentPart => part.type === "agent"
 
 const isSkillAttachment = (part: Prompt[number]): part is SkillPart => part.type === "skill"
-
-const isAttachmentMention = (part: Prompt[number]): part is AttachmentMentionPart => part.type === "attachment"
-
-const isPathAttachment = (part: Prompt[number]): part is PathAttachmentPart => part.type === "path"
 
 /** The sent form of a note: optional display fields, link and live subject travel only when present. */
 export function noteComment(item: NoteContextItem, comment: string) {
@@ -209,13 +203,7 @@ export function buildPromptRequest(input: BuildPromptRequestInput): PromptReques
     return [file, ...mentioned(comment)]
   })
 
-  const attachmentMentions = new Map<string, { start: number; end: number; text: string }[]>()
-
-  for (const part of prompt.filter(isAttachmentMention)) {
-    const mentions = attachmentMentions.get(part.attachmentID) ?? []
-    mentions.push({ start: part.start, end: part.end, text: part.content })
-    attachmentMentions.set(part.attachmentID, mentions)
-  }
+  const attachmentMentions = collectAttachmentMentions(prompt)
 
   const inline = input.images.flatMap((attachment) => {
     const base = {
@@ -232,14 +220,7 @@ export function buildPromptRequest(input: BuildPromptRequestInput): PromptReques
   })
 
   // Like comments, path references reach the model as text and the message UI through metadata.
-  const attachments = input.prompt.filter(isPathAttachment).map((part) => {
-    const mentions = attachmentMentions.get(part.id)
-    const reference: PromptAttachmentReference = { name: part.filename, mime: part.mime, path: part.path }
-
-    if (mentions?.length) reference.mentions = mentions
-
-    return reference
-  })
+  const attachments = pathAttachmentReferences(input.prompt, attachmentMentions)
 
   return {
     // Quotes lead, like an email reply, and the rest follows the user's own text.

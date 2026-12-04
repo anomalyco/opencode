@@ -176,18 +176,34 @@ test("ranks attached media first, selects it immediately on Enter, and matches s
   }
 })
 
-test("mentionAttachment inserts a linked @mention at the caret and closes an open popover", async () => {
+test("mentionAttachment replaces an active @query, closes the popover, and ignores detached items", async () => {
   const first = { type: "path" as const, id: "att_1", filename: "shot.png", mime: "image/png", path: "/a/shot.png" }
   const second = { type: "path" as const, id: "att_2", filename: "shot.png", mime: "image/png", path: "/b/shot.png" }
+
+  const detached = {
+    type: "path" as const,
+    id: "att_gone",
+    filename: "gone.png",
+    mime: "image/png",
+    path: "/c/gone.png",
+  }
+
   const value = setup({})
 
   try {
     value.editor.onInput(
-      "Look at",
-      [{ type: "text", content: "Look at", start: 0, end: 7 }, first, second],
-      7,
+      "Look at @sh",
+      [{ type: "text", content: "Look at @sh", start: 0, end: 11 }, first, second],
+      11,
     )
+    await flush()
+    expect(value.editor.state.popover.type).toBe("context")
+
+    value.editor.mentionAttachment(detached)
+    expect(value.editor.state.popover.type).toBe("context")
+
     value.editor.mentionAttachment(second)
+    expect(value.editor.state.popover.type).toBe("closed")
 
     expect(unwrap(value.editor.parts())).toEqual([
       { type: "text", content: "Look at ", start: 0, end: 8 },

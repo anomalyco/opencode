@@ -1,5 +1,8 @@
+import type { PromptAttachmentReference } from "./comment-note"
 import type { AttachmentMentionPart, ContentPart, ImageAttachmentPart, PathAttachmentPart, Prompt } from "./state"
 import { parseSessionMention, serializeSessionMention } from "@opencode/util/session-mention"
+
+export type InlinePart = Exclude<ContentPart, ImageAttachmentPart | PathAttachmentPart>
 
 export function serializePrompt(prompt: Prompt): Prompt {
   // Editor offsets measure titles; wire offsets measure stable session tokens.
@@ -28,13 +31,90 @@ export function isAttachment(part: ContentPart): part is ImageAttachmentPart | P
   return part.type === "image" || part.type === "path"
 }
 
-/** Assigns each attachment a unique mention name, suffixing duplicates before the file extension. */
-export function attachmentMentionLabels(attachments: readonly (ImageAttachmentPart | PathAttachmentPart)[]) {
-  const taken = new Set(attachments.map((attachment) => attachment.filename))
+export function mergeAdjacentText(prompt: Prompt): Prompt {
+  return prompt.reduce<Prompt>((merged, part) => {
+    const previous = merged.at(-1)
+
+    if (part.type === "text" && previous?.type === "text") {
+      merged[merged.length - 1] = { ...previous, content: previous.content + part.content }
+
+      return merged
+    }
+
+    merged.push(part)
+
+    return merged
+  }, [])
+}
+
+export function withOffsets(prompt: Prompt): Prompt {
+  let offset = 0
+
+  return prompt.map((part) => {
+    if (isAttachment(part)) return part
+    const next = { ...part, start: offset, end: offset + part.content.length }
+    offset = next.end
+
+    return next
+  })
+}
+
+export function collectAttachmentMentions(prompt: Prompt) {
+  const result = new Map<string, { start: number; end: number; text: string }[]>()
+
+  for (const part of prompt) {
+    if (part.type !== "attachment") continue
+    const list = result.get(part.attachmentID) ?? []
+    list.push({ start: part.start, end: part.end, text: part.content })
+    result.set(part.attachmentID, list)
+  }
+
+  return result
+}
+
+export function pathAttachmentReferences(
+  prompt: Prompt,
+  mentions: ReadonlyMap<string, { start: number; end: number; text: string }[]>,
+) {
+  return prompt.flatMap((part): PromptAttachmentReference[] => {
+    if (part.type !== "path") return []
+    const list = mentions.get(part.id)
+    const reference: PromptAttachmentReference = { name: part.filename, mime: part.mime, path: part.path }
+
+    if (list?.length) reference.mentions = list
+
+    return [reference]
+  })
+}
+
+/**
+ * Assigns each attachment a unique mention name, preserving labels already used by existing pills for that
+ * attachment and suffixing duplicates before the file extension without colliding with existing names or pills.
+ */
+export function attachmentMentionLabels(
+  attachments: readonly (ImageAttachmentPart | PathAttachmentPart)[],
+  existingMentions: readonly AttachmentMentionPart[] = [],
+) {
+  const locked = new Map<string, string>()
   const seen = new Set<string>()
+  const taken = new Set(attachments.map((attachment) => attachment.filename))
+
+  for (const part of existingMentions) {
+    const name = part.content.startsWith("@") ? part.content.slice(1) : part.content
+
+    if (!name) continue
+
+    if (!locked.has(part.attachmentID)) locked.set(part.attachmentID, name)
+    seen.add(name)
+    taken.add(name)
+  }
 
   return new Map(
     attachments.map((attachment) => {
+      const existing = locked.get(attachment.id)
+
+      if (existing) return [attachment.id, existing] as const
+
       if (!seen.has(attachment.filename)) {
         seen.add(attachment.filename)
 
@@ -56,15 +136,17 @@ export function attachmentMentionLabels(attachments: readonly (ImageAttachmentPa
   )
 }
 
-/** Inserts an inline mention for `attachment` at `cursor`, adding surrounding spaces only where needed. */
+/** Inserts an inline mention for `attachment` at `cursor` (or replaces `range`), adding spaces only where needed. */
 export function insertAttachmentMention(
   prompt: Prompt,
   cursor: number,
   attachment: ImageAttachmentPart | PathAttachmentPart,
+  range?: { start: number; end: number },
 ) {
-  const inline = prompt.filter((part) => !isAttachment(part))
+  const inline = prompt.filter((part): part is InlinePart => !isAttachment(part))
   const attachments = prompt.filter(isAttachment)
-  const label = attachmentMentionLabels(attachments).get(attachment.id) ?? attachment.filename
+  const existingMentions = inline.filter((part): part is AttachmentMentionPart => part.type === "attachment")
+  const label = attachmentMentionLabels(attachments, existingMentions).get(attachment.id) ?? attachment.filename
 
   const mention: AttachmentMentionPart = {
     type: "attachment",
@@ -77,13 +159,14 @@ export function insertAttachmentMention(
   }
 
   const text = inline.map((part) => part.content).join("")
-  const pos = Math.max(0, Math.min(cursor, text.length))
-  const beforeChar = pos > 0 ? text[pos - 1] : undefined
-  const afterChar = pos < text.length ? text[pos] : undefined
+  const startPos = Math.max(0, Math.min(range?.start ?? cursor, text.length))
+  const endPos = Math.max(startPos, Math.min(range?.end ?? cursor, text.length))
+  const beforeChar = startPos > 0 ? text[startPos - 1] : undefined
+  const afterChar = endPos < text.length ? text[endPos] : undefined
   const leadingSpace = beforeChar !== undefined && !/\s/.test(beforeChar)
   const trailingSpace = afterChar === undefined || !/\s/.test(afterChar)
 
-  const inserted: Exclude<ContentPart, ImageAttachmentPart | PathAttachmentPart>[] = [
+  const inserted: InlinePart[] = [
     ...(leadingSpace ? [{ type: "text" as const, content: " ", start: 0, end: 0 }] : []),
     mention,
     ...(trailingSpace ? [{ type: "text" as const, content: " ", start: 0, end: 0 }] : []),
@@ -92,17 +175,17 @@ export function insertAttachmentMention(
   let offset = 0
   let placed = false
 
-  const nextInline = inline.flatMap<Exclude<ContentPart, ImageAttachmentPart | PathAttachmentPart>>((part) => {
-    const start = offset
-    const end = start + part.content.length
-    offset = end
+  const nextInline = inline.flatMap<InlinePart>((part) => {
+    const partStart = offset
+    const partEnd = partStart + part.content.length
+    offset = partEnd
 
-    if (placed) return [part]
+    if (placed) return partEnd <= endPos ? [] : [part]
 
-    if (part.type === "text" && pos >= start && pos <= end) {
+    if (part.type === "text" && startPos >= partStart && endPos <= partEnd) {
       placed = true
-      const before = part.content.slice(0, pos - start)
-      const after = part.content.slice(pos - start)
+      const before = part.content.slice(0, startPos - partStart)
+      const after = part.content.slice(endPos - partStart)
 
       return [
         ...(before ? [{ type: "text" as const, content: before, start: 0, end: 0 }] : []),
@@ -111,7 +194,7 @@ export function insertAttachmentMention(
       ]
     }
 
-    if (pos > start) return [part]
+    if (startPos > partStart) return [part]
     placed = true
 
     return [...inserted, part]
@@ -119,32 +202,11 @@ export function insertAttachmentMention(
 
   if (!placed) nextInline.push(...inserted)
 
-  const merged = nextInline.reduce<Exclude<ContentPart, ImageAttachmentPart | PathAttachmentPart>[]>((acc, part) => {
-    const previous = acc.at(-1)
+  const normalized = withOffsets(mergeAdjacentText([...nextInline, ...attachments]))
+  // Step past an existing space too so typing right after inserting never abuts the pill.
+  const nextCursor = startPos + (leadingSpace ? 1 : 0) + mention.content.length + 1
 
-    if (part.type === "text" && previous?.type === "text") {
-      acc[acc.length - 1] = { ...previous, content: previous.content + part.content }
-
-      return acc
-    }
-
-    acc.push(part)
-
-    return acc
-  }, [])
-
-  let cursorOffset = 0
-
-  const normalized = merged.map((part) => {
-    const next = { ...part, start: cursorOffset, end: cursorOffset + part.content.length }
-    cursorOffset = next.end
-
-    return next
-  })
-
-  const nextCursor = pos + (leadingSpace ? 1 : 0) + mention.content.length + (trailingSpace ? 1 : 0)
-
-  return { prompt: [...normalized, ...attachments] satisfies Prompt, cursor: nextCursor }
+  return { prompt: normalized, cursor: nextCursor }
 }
 
 export function clonePrompt(prompt: Prompt): Prompt {

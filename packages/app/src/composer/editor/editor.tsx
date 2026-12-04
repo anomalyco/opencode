@@ -1937,9 +1937,7 @@ function ComposerSuggestionIcon(props: {
     if (attachment?.mime.startsWith("image/") && props.preview)
       return <ComposerSuggestionImage attachment={attachment} preview={props.preview} />
 
-    return (
-      <FileIcon node={{ path: attachment?.filename ?? props.item.label, type: "file" }} class="size-4 shrink-0" />
-    )
+    return <FileIcon node={{ path: attachment?.filename ?? props.item.label, type: "file" }} class="size-4 shrink-0" />
   }
 
   if (props.item.kind === "session") return <Icon name="comment" class="shrink-0" />

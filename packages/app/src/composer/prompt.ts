@@ -10,6 +10,7 @@ import type { PromptAttachment, SessionMessageUser } from "@opencode/client/prom
 import { commentContextItem, readPromptPresentation } from "./comment-note"
 import { buildPromptRequest } from "./request"
 import { contextItemKey, type FileContextItem } from "./schema"
+import { getFilename } from "@opencode/util/path"
 import { createPathHelpers, decodeFilePath, stripFileProtocol, stripQueryAndHash } from "@/workspaces/files/path"
 import { Skill } from "@opencode/schema/skill"
 import { Session } from "@opencode/schema/session"
@@ -153,15 +154,19 @@ export function extractPromptFromMessage(
       const key = JSON.stringify([file.mime, file.name ?? null, file.description ?? null, mention.text, dataUrl])
       const existing = restoredInline.get(key)
 
-      const image =
-        existing ??
-        ({
-          type: "image",
-          id: `${message.id}:file:${attachments.length}`,
-          filename: file.name ?? attachmentName,
-          mime: file.mime,
-          blob: createLegacyBlobReference(dataUrl),
-        } satisfies ImageAttachmentPart)
+      const rawName = file.name ?? attachmentName
+      const basename = getFilename(rawName) || rawName
+
+      const createdImage: ImageAttachmentPart = {
+        type: "image",
+        id: `${message.id}:file:${attachments.length}`,
+        filename: basename,
+        mime: file.mime,
+        blob: createLegacyBlobReference(dataUrl),
+      }
+
+      if (basename !== rawName) createdImage.sourcePath = rawName
+      const image = existing ?? createdImage
 
       if (!existing) {
         restoredInline.set(key, image)

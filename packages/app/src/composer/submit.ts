@@ -1,10 +1,18 @@
 import { SessionMessage } from "@opencode/schema/session-message"
 import type { SessionMessageUser } from "@opencode/client/promise"
 import { createEffect, createSignal, onCleanup, untrack, type Accessor } from "solid-js"
-import type { PromptAttachmentReference, PromptComment } from "./comment-note"
+import type { PromptComment } from "./comment-note"
 import type { PromptHistoryComment } from "./history/entry"
 import { isCommentItem, type ContextItem, type ImageAttachmentPart, type Prompt } from "./state"
-import { appendPrompt, clonePrompt, isAttachment, promptLength, serializePrompt } from "./prompt-parts"
+import {
+  appendPrompt,
+  clonePrompt,
+  collectAttachmentMentions,
+  isAttachment,
+  pathAttachmentReferences,
+  promptLength,
+  serializePrompt,
+} from "./prompt-parts"
 import type {
   ComposerAdapter,
   ComposerDelivery,
@@ -601,14 +609,7 @@ function handoffMessage(
 ): SessionMessageUser {
   const serialized = serializePrompt(value.prompt)
   const text = submissionText(serialized)
-  const attachmentMentions = new Map<string, { start: number; end: number; text: string }[]>()
-
-  for (const part of serialized) {
-    if (part.type !== "attachment") continue
-    const mentions = attachmentMentions.get(part.attachmentID) ?? []
-    mentions.push({ start: part.start, end: part.end, text: part.content })
-    attachmentMentions.set(part.attachmentID, mentions)
-  }
+  const attachmentMentions = collectAttachmentMentions(serialized)
 
   return {
     id: value.id,
@@ -630,15 +631,7 @@ function handoffMessage(
     }),
     metadata: {
       displayText: text,
-      attachments: value.prompt.flatMap((part) => {
-        if (part.type !== "path") return []
-        const mentions = attachmentMentions.get(part.id)
-        const reference: PromptAttachmentReference = { name: part.filename, mime: part.mime, path: part.path }
-
-        if (mentions?.length) reference.mentions = mentions
-
-        return [reference]
-      }),
+      attachments: pathAttachmentReferences(value.prompt, attachmentMentions),
       comments: value.context.flatMap((item): PromptComment[] => {
         if (item.type === "quote") return [quoteComment(item)]
 
