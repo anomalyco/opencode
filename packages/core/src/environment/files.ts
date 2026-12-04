@@ -119,6 +119,53 @@ export const paginate = <E>(
   })
 }
 
+const FIRST_CHUNK_BYTES = 256 * 1024
+const READS_AHEAD = 3
+
+/**
+ * Like `paginate`, for a backend whose reads cross a link: the first read is small and goes alone, so the first bytes
+ * go out after one round trip instead of sharing the link with the reads behind it. Each next read doubles up to
+ * `REMOTE_CHUNK_BYTES`, with up to `READS_AHEAD` in flight at once, emitted in order, so the link stays busy without
+ * reading further ahead of a slow consumer. Ends at the first short read; reads still in flight then are interrupted.
+ * With `inFlight`, reads are halved until `READS_AHEAD` of them fit in that many bytes.
+ */
+export const readAhead = <E>(
+  options: StreamOptions | undefined,
+  read: (offset: number, length: number) => Effect.Effect<Uint8Array, E>,
+  inFlight = Infinity,
+): Stream.Stream<Uint8Array, E> => {
+  const start = Math.max(0, options?.offset ?? 0)
+  const end = options?.bytesToRead === undefined ? Infinity : start + Math.max(0, options.bytesToRead)
+  if (end <= start) return Stream.empty
+  let largest = REMOTE_CHUNK_BYTES
+  while (largest > 1 && largest * READS_AHEAD > inFlight) largest /= 2
+  const first = Math.min(FIRST_CHUNK_BYTES, largest, end - start)
+  const rest = function* () {
+    let offset = start + first
+    let size = Math.min(FIRST_CHUNK_BYTES * 2, largest)
+    while (offset < end) {
+      const length = Math.min(size, end - offset)
+      yield { offset, length }
+      offset += length
+      size = Math.min(size * 2, largest)
+    }
+  }
+  const reads = (ranges: Iterable<{ offset: number; length: number }>, concurrency: number) =>
+    Stream.fromIterable(ranges, { chunkSize: 1 }).pipe(
+      Stream.mapEffect(
+        (range) =>
+          Effect.map(read(range.offset, range.length), (bytes) => ({ bytes, short: bytes.length < range.length })),
+        { concurrency },
+      ),
+    )
+  return reads([{ offset: start, length: first }], 1).pipe(
+    Stream.concat(reads(rest(), READS_AHEAD)),
+    Stream.takeUntil((chunk) => chunk.short),
+    Stream.map((chunk) => chunk.bytes),
+    Stream.filter((bytes) => bytes.length > 0),
+  )
+}
+
 /** Streams a file using the backend's native handle stream when available, or chunked `read` pagination otherwise. */
 export const stream = (
   files: Files,

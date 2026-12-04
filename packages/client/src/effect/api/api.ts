@@ -2706,6 +2706,21 @@ export type ExperimentalMachineUpdateOperation<E = never> = (
   input: ExperimentalMachineUpdateInput,
 ) => Effect.Effect<ExperimentalMachineUpdateOutput, E>
 
+export type ExperimentalMachineFileReadInput = { readonly path: string }
+export type ExperimentalMachineFileReadOutput = globalThis.Uint8Array
+export type ExperimentalMachineFileReadOperation<E = never> = (
+  input: ExperimentalMachineFileReadInput,
+) => Effect.Effect<ExperimentalMachineFileReadOutput, E>
+
+export type ExperimentalMachineFileListInput = { readonly path: string }
+export type ExperimentalMachineFileListOutput = ReadonlyArray<{
+  readonly path: string
+  readonly type: "file" | "directory"
+}>
+export type ExperimentalMachineFileListOperation<E = never> = (
+  input: ExperimentalMachineFileListInput,
+) => Effect.Effect<ExperimentalMachineFileListOutput, E>
+
 export type ExperimentalPushGetOutput = Push.Info
 export type ExperimentalPushGetOperation<E = never> = () => Effect.Effect<ExperimentalPushGetOutput, E>
 
@@ -2884,6 +2899,10 @@ export interface ExperimentalApi<E = never> {
     readonly add: ExperimentalMachineAddOperation<E>
     readonly remove: ExperimentalMachineRemoveOperation<E>
     readonly update: ExperimentalMachineUpdateOperation<E>
+    readonly file: {
+      readonly read: ExperimentalMachineFileReadOperation<E>
+      readonly list: ExperimentalMachineFileListOperation<E>
+    }
   }
   readonly push: {
     readonly get: ExperimentalPushGetOperation<E>

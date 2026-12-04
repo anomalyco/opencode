@@ -1,3 +1,5 @@
+import { isMachinePath } from "@opencode/util/path"
+
 export function stripFileProtocol(input: string) {
   if (!input.startsWith("file://")) return input
 
@@ -123,9 +125,13 @@ export function createPathHelpers(scope: () => string, home: () => string = () =
     return path
   }
 
-  /** Whether a normalized path points outside the workspace root. */
+  /** Whether a normalized path points outside the workspace root, including a file on a paired machine. */
   const absolute = (path: string) =>
-    path.startsWith("skill://") || /^[A-Za-z]:[/\\]/.test(path) || path.startsWith("/") || path.startsWith("\\\\")
+    path.startsWith("skill://") ||
+    /^[A-Za-z]:[/\\]/.test(path) ||
+    path.startsWith("/") ||
+    path.startsWith("\\\\") ||
+    isMachinePath(path)
 
   const normalizeDir = (input: string) => {
     const path = normalize(input)
