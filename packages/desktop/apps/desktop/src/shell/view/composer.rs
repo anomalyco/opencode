@@ -352,6 +352,14 @@ impl ComposerHost for App {
         if crate::keys::global(self, ev, tx) {
             return true;
         }
+        // The prompt keeps ⌘Z and ⇧⌘Z while it has typing to undo or redo; past that they reach
+        // the archives, as they would with nothing focused.
+        if let Some(redo) = crate::undo::undo_chord(ev) {
+            let (undos, redos) = self.composer.history_len();
+            if (if redo { redos } else { undos }) == 0 && !self.composer.is_composing() && crate::undo::key(self, ev, tx) {
+                return true;
+            }
+        }
         if crate::keymap::Bind::SubmitFirst.matches_tx(ev, tx) {
             if !tx.key_repeat() {
                 self.submit_mode(crate::send::SubmitMode::QueueFirst, tx);

@@ -1,3 +1,4 @@
+pub mod archive;
 pub mod branches;
 pub mod cutoff;
 pub mod focus;
@@ -9,3 +10,4 @@ pub mod send;
 pub mod send_failed;
 pub mod stop;
 pub mod submit;
+pub mod trail;

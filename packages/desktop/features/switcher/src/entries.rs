@@ -28,6 +28,9 @@ pub const HOME_COMMON: [&str; 5] = ["settings", "previous-tab", "next-tab", "pre
 /// Search commands' own entry: the commands-only palette doesn't list itself.
 pub const COMMAND_SEARCH_ID: &str = "commands";
 
+/// The command that opens the archived sessions' search.
+pub const ARCHIVED_SEARCH_ID: &str = "sessions.archived";
+
 #[derive(Clone, Debug, PartialEq, Hash)]
 pub enum Action {
     /// A session on the server the window works against.
@@ -329,6 +332,11 @@ pub(crate) fn matches_for(host: &dyn SwitcherHost, q: &str) -> Vec<Entry> {
     // A project's tasks live in its inbox.
     let sessions = session_index::session_matches(host, q, group, listed);
     match sw.mode {
+        // Beyond Desktop, where archived sessions show only once something is typed
+        // (`palette.ts:435-441`): the recent rows end with the way to the archived ones.
+        SwitcherMode::Sessions if q.is_empty() => {
+            return searched_sessions(host, q, group, listed, sessions).into_iter().chain(archived_entry(host)).collect();
+        }
         SwitcherMode::Sessions | SwitcherMode::Archived => return searched_sessions(host, q, group, listed, sessions),
         // Projects ahead of the sessions (`DialogSessionSearch`'s `items`).
         SwitcherMode::QuickOpen => return quick_open::projects(host, q).into_iter().chain(searched_sessions(host, q, group, listed, sessions)).collect(),
@@ -385,6 +393,24 @@ fn searched_sessions(host: &dyn SwitcherHost, q: &str, group: &'static str, list
         return sessions.into_iter().take(RECENT_SESSIONS).collect();
     }
     rank(sessions)
+}
+
+/// The "Show archived sessions" command as the empty session search's last row, under Archived.
+fn archived_entry(host: &dyn SwitcherHost) -> Option<Entry> {
+    let c = host.palette_commands().into_iter().find(|c| c.id == ARCHIVED_SEARCH_ID)?;
+    Some(Entry {
+        key: format!("command:{}", c.id),
+        action: Action::Command(c.id),
+        title: c.title,
+        project: String::new(),
+        description: String::new(),
+        hint: c.hint,
+        chord: c.chord,
+        group: opencode_i18n::t!("sidebar.inbox.section.archived"),
+        updated: None,
+        open: false,
+        archived: false,
+    })
 }
 
 /// Settings' rows for the query (`createSettingsPaletteEntries`): the settings search's best

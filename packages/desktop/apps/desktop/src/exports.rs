@@ -32,6 +32,7 @@ pub(crate) use crate::session::{
     events::{incoming, stream::pace as stream_pace},
     inbox::{
         model as inbox_model, moves as archive_moves, order as inbox_order, queue, send, send_failed, stop, submit,
+        trail as archive_trail,
     },
     menu as session_menu,
     menu::view as session_menu_view,

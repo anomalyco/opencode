@@ -5,8 +5,8 @@
 
 pub use opencode_ui::toast::{
     ActionMeta, ComposerClearance, DURATION, FailureNotice, ToastButton, ToastHost, dismiss,
-    dismiss_id, fail, fail_details, from_server, hotkey, key, noted, plain, poll, say, show,
-    succeed, uploads_shown, view, visibility, waiting, write_title,
+    dismiss_id, fail, fail_details, from_server, hotkey, key, noted, plain, poll, retitle, say,
+    show, succeed, uploads_shown, view, visibility, waiting, write_title,
 };
 
 use std::path::Path;

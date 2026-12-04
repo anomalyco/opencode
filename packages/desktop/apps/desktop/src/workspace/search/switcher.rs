@@ -174,6 +174,23 @@ impl SwitcherHost for App {
         App::unarchive_session_locally(self, id);
     }
 
+    fn unarchive_row(&mut self, server: &ServerKey, id: &str) -> bool {
+        // A session the window never listed (the server found it, or another server's list has
+        // it) is listed first, archived, so its move has somewhere to come back to.
+        let seed = self.switcher().known_session(server, id).cloned();
+        crate::servers::runtime::with_server(self, server, |s| {
+            if s.session(id).is_none()
+                && !s.inbox_archived().iter().any(|a| a.id == id)
+                && let Some(info) = seed
+            {
+                s.sessions.push(info);
+            }
+            s.session_search.invalidate();
+            s.unarchive_session_sent(id)
+        })
+        .unwrap_or(false)
+    }
+
     fn palette_commands(&self) -> Vec<PaletteCommand> {
         App::palette_commands(self)
             .into_iter()
@@ -449,6 +466,15 @@ impl Feature<App> for SwitcherFeature {
             )
             .bind_id(Bind::SessionSearch.id()),
         );
+        // Beyond Desktop, which shows archived sessions only typed into a session search or in
+        // the Inbox's Archived section: the archived ones alone, newest first, each restored as
+        // it's picked (`SwitcherMode::Archived`).
+        builder.add_command(CommandEntry::<App>::from_key(
+            crate::switcher::ARCHIVED_SEARCH_ID,
+            opencode_i18n::key!("rune.command.session.archived"),
+            crate::commands::order::SESSIONS_ARCHIVED,
+            |s, tx| s.open_archived_search(tx),
+        ));
         // `quick.open` (`titlebar.tsx`): the session search with recent projects ahead.
         builder.add_command(
             CommandEntry::<App>::from_key(

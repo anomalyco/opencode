@@ -4,13 +4,16 @@
 use std::sync::OnceLock;
 
 use rune::{Anim, Curve, Easing, Key, KeyEvent, LiveRegion, Tx};
-use rune_kit::{ToastEffect, ToastEvent, ToastPage, ToastStackState};
+use rune_kit::{ToastEffect, ToastEvent, ToastPage, ToastStackState, ToastTimer};
 
 use super::{DURATION, Entry, FailureNotice, MOVE, STACK, Shown, ToastAction, ToastHost};
 
 /// `pulseToast`'s length and peak.
 const PULSE_SECS: f32 = 0.16;
 const PULSE_PEAK: f32 = 1.025;
+/// How long a pulse asked for in a change waits, so it rises in a later frame's commit: the
+/// change that asked may land at once (a tab closed, a page opened), and its rise with it.
+const PULSE_WAIT: f64 = 0.012;
 
 /// Desktop's `pulseToast`: a toast shown again while it's in front grows 2.5% and back over
 /// 160 ms on one ease-out (`element.animate([{ scale: 1 }, { scale: 1.025 }, { scale: 1 }], {
@@ -19,6 +22,8 @@ const PULSE_PEAK: f32 = 1.025;
 pub(super) enum Pulse {
     #[default]
     Still,
+    /// Asked for at `at`: it rises once a later frame polls.
+    Pending { id: u64, at: f64 },
     /// Growing to the peak, which it reaches at `until`.
     Rising { id: u64, until: f64 },
     /// Back to its size, which it reaches at `until`.
@@ -27,6 +32,8 @@ pub(super) enum Pulse {
 
 pub(super) enum PulseEvent {
     Start { id: u64, now: f64 },
+    /// Start in a later frame (`Pulse::Pending`).
+    Later { id: u64, now: f64 },
     Tick { now: f64 },
 }
 
@@ -36,6 +43,10 @@ impl Pulse {
         let (rise, fall) = pulse_phases();
         *self = match (*self, event) {
             (_, PulseEvent::Start { id, now }) => Pulse::Rising { id, until: now + f64::from(rise) },
+            (_, PulseEvent::Later { id, now }) => Pulse::Pending { id, at: now },
+            (Pulse::Pending { id, at }, PulseEvent::Tick { now }) if now + 1e-3 >= at + PULSE_WAIT => {
+                Pulse::Rising { id, until: now + f64::from(rise) }
+            }
             (Pulse::Rising { id, until }, PulseEvent::Tick { now }) if now + 1e-3 >= until => {
                 Pulse::Falling { id, until: until + f64::from(fall) }
             }
@@ -48,6 +59,7 @@ impl Pulse {
     pub(super) fn due(&self) -> Option<f64> {
         match *self {
             Pulse::Still => None,
+            Pulse::Pending { at, .. } => Some(at + PULSE_WAIT),
             Pulse::Rising { until, .. } | Pulse::Falling { until, .. } => Some(until),
         }
     }
@@ -158,6 +170,36 @@ pub fn show<S: ToastHost>(s: &mut S, entry: Entry<S::CustomAction>, secs: Option
         e.id = front;
     }
     front
+}
+
+/// Toast `id`, if it still shows, says `title` now, comes to the front and starts its `secs`
+/// again, pulsing as a toast shown again in front does: a count that grows while it shows ("3
+/// sessions archived") changes in place instead of stacking a toast per step. Its key follows its
+/// title, as `show` makes it. The pulse rises in a later frame (`Pulse::Pending`). Whether it
+/// still showed.
+pub fn retitle<S: ToastHost>(s: &mut S, id: u64, title: &str, secs: f64) -> bool {
+    let now = s.clock();
+    let entries = s.toast_mut().stack.entries_mut();
+    let Some(at) = entries.iter().position(|e| e.id == id) else { return false };
+    // The front is the last entry.
+    entries[at..].rotate_left(1);
+    let Some(e) = entries.last_mut() else { return false };
+    if let Shown::Status(entry) = &mut e.options {
+        entry.title = title.to_owned();
+    }
+    let rest = e.key.find('\u{1f}').map_or("", |i| &e.key[i..]);
+    e.key = format!("{title}{rest}");
+    e.timer = match e.timer {
+        ToastTimer::Forever => ToastTimer::Forever,
+        ToastTimer::Paused { .. } => ToastTimer::Paused { left: secs },
+        ToastTimer::Running { .. } => ToastTimer::Running { due: now + secs },
+    };
+    s.set_status(title.to_owned());
+    s.announce(title.to_owned(), LiveRegion::Polite);
+    if !s.reduced_motion() {
+        s.toast_mut().pulse.step(PulseEvent::Later { id, now });
+    }
+    true
 }
 
 /// Shows a message that leaves after [`DURATION`] s.

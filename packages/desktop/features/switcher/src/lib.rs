@@ -19,6 +19,7 @@ pub mod search_index;
 pub mod servers;
 mod session_index;
 pub mod shown;
+mod unarchive;
 pub mod view;
 
 use std::cell::RefCell;
@@ -35,7 +36,7 @@ use rune::{Chord, Direction, El, Key, KeyEvent, Latest, Phase, PointerEvent, Tex
 use opencode_ui::palette::Pal;
 
 pub use entries::{
-    Action, COMMAND_SEARCH_ID, COMMON, COMMON_VIEW, Entry, HOME_COMMON, MATCHES, Move, RECENT, RECENT_SESSIONS, active, entries, matches, merged_roots, merged_roots_for, move_for, project_label,
+    ARCHIVED_SEARCH_ID, Action, COMMAND_SEARCH_ID, COMMON, COMMON_VIEW, Entry, HOME_COMMON, MATCHES, Move, RECENT, RECENT_SESSIONS, active, entries, matches, merged_roots, merged_roots_for, move_for, project_label,
     rank, target,
 };
 pub use poll::{fetch_live_find, poll};
@@ -46,6 +47,7 @@ pub use search_index::{
 };
 pub use servers::RemoteSeed;
 pub use session_index::parse_session_id;
+pub use unarchive::{restore_replied, unarchive};
 pub use view::{dialog, highlighted, relative_time, snippet_line, snippet_line_parts, view};
 
 /// Overlay stack identifier for the command/file/session switcher (`opencode_kernel::OverlayStack`).
@@ -184,9 +186,10 @@ pub trait SwitcherHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback +
     }
     fn switch_server(&mut self, _server: &ServerKey) {}
     /// Dispatches an unarchive write for `id`; returns `true` when sent to a live server.
-    fn unarchive_session(&mut self, _id: String) -> bool {
-        false
-    }
+    fn unarchive_session(&mut self, _id: String) -> bool { false }
+    /// Lists archived session `id` on `server` again at once, as the Inbox's Unarchive does (a
+    /// refusal files it back); whether its write went.
+    fn unarchive_row(&mut self, _server: &ServerKey, _id: &str) -> bool { false }
     fn unarchive_session_locally(&mut self, _id: &str) {}
 
     // Commands & settings
@@ -590,32 +593,6 @@ pub fn run_action(host: &mut dyn SwitcherHost, action: Action, tx: &mut Tx) {
             host.reveal_setting(&id, tx);
         }
     }
-}
-
-/// The server answered a restore of archived session `id` (or it timed out, `ok` false).
-pub fn restore_replied(host: &mut dyn SwitcherHost, id: String, ok: bool, why: &str, tx: &mut Tx) {
-    let ours = matches!(&host.switcher().restore, Restore::Restoring { session, .. } if *session == id);
-    if !ours {
-        // Restored after the dialog stopped waiting: it shows as restored, and no tab opens.
-        if ok {
-            host.unarchive_session_locally(&id);
-        }
-        return;
-    }
-    host.switcher_mut().restore = Restore::Idle;
-    if !ok {
-        let title = opencode_i18n::t!("common.requestFailed");
-        host.toast_fail(title.to_owned(), (if why.is_empty() { title } else { why }).to_owned());
-        return;
-    }
-    if host.session(&id).is_none()
-        && let Some(s) = host.switcher().loaded.iter().find(|s| s.id == id).cloned()
-    {
-        host.push_session(s);
-    }
-    host.unarchive_session_locally(&id);
-    close(host, false);
-    host.open_inbox_session(&id, tx);
 }
 
 /// ⌘K and ⇧⌘P toggle "Search everything", ⇧⌘F "Search sessions" and ⌘P,

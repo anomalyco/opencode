@@ -1,0 +1,110 @@
+//! Archive and Unarchive, made in the window (`inbox.archive`, `inbox.unarchive`): the session
+//! moves at once and its write goes; `moves` puts it back if the server refuses, and
+//! `crate::undo` offers an archive back (its toast, ⌘Z).
+
+use opencode_kit::model::SessionInfo;
+use rune::Tx;
+
+use crate::{App, Route};
+
+impl App {
+    /// Archive (`inbox.archive`): beyond Desktop, which waits for the server, the session leaves
+    /// the list and its tabs at once; a refusal puts it back (`archive_moves`).
+    pub fn archive_session(&mut self, id: &str, tx: &mut Tx) {
+        self.archive_session_as(id, crate::undo::By::Person, tx);
+    }
+
+    /// [`Self::archive_session`], made `by` a person or by ⇧⌘Z redoing an undone archive.
+    pub(crate) fn archive_session_as(&mut self, id: &str, by: crate::undo::By, tx: &mut Tx) {
+        let now = *self.now_ms;
+        let here = crate::servers::runtime::active(self).clone();
+        // Capture the pre-archive inbox row order before marking the session archived (`opencode#66558`).
+        self.record_inbox_shown();
+        let gone_key = crate::tabs::session_uid(&here, id);
+        let archive_current = self.nav_current().as_deref() == Some(gone_key.as_str());
+        let Some(info) = self.sessions.iter_mut().find(|s| s.id == id) else { return };
+        info.archived = Some(info.archived.unwrap_or(now));
+        let info = info.clone();
+        self.inbox_file(info);
+        let tab = self.tabs.iter().find(|t| t.is(&here, id) && !t.is_draft()).map(crate::tabs::Tab::uid);
+        let was = match &tab {
+            None => super::moves::TabWas::Absent,
+            Some(uid) if self.current_tab().as_deref() == Some(uid.as_str()) => super::moves::TabWas::Shown,
+            Some(_) => super::moves::TabWas::Behind,
+        };
+        let successor = archive_current
+            .then(|| self.pick_inbox_successor(&here, &[id.to_owned()]))
+            .flatten();
+        let has_successor = successor.is_some();
+        if let Some(next) = successor {
+            // Open the successor before closing the archived tab (`opencode#66558`).
+            self.open_inbox_session(&next, tx);
+        }
+        if let Some(uid) = &tab {
+            self.close_tab(uid, tx);
+        } else {
+            if archive_current && !has_successor {
+                self.go_home(tx);
+            }
+            let routed_family = matches!(&*self.route, Route::Session { id: rid, .. }
+                if rid == id
+                    || self.ancestors(rid).any(|a| a == id)
+                    || self.ancestors(id).any(|a| a == rid.as_str())
+            );
+            if !routed_family {
+                self.hibernate_browser_tabs_for_session(id);
+            }
+        }
+        let sent = crate::servers::runtime::with_server(self, &here, |s| {
+            let sent = s.write(opencode_kit::client::Write::Archive(id.to_owned()));
+            s.archive_move_sent(id, super::moves::Was::Listed { tab: was }, sent, tx);
+            sent
+        })
+        .unwrap_or(false);
+        if sent {
+            // Beyond Desktop: the toast offers it back, tab and all, and so does ⌘Z.
+            // As it showed: the page shown (a tab or not, as under the Inbox layout), a tab behind it, or neither.
+            let shown = if archive_current { super::moves::TabWas::Shown } else { was };
+            crate::undo::archived(self, (here, id.to_owned()), shown, by);
+        }
+    }
+
+    /// Moves an archived root session to the front of the archived list (`inbox-archive.ts`, `opencode#67546`).
+    pub(crate) fn inbox_file(&mut self, info: SessionInfo) {
+        if info.parent.is_some() { return; }
+        let here = crate::servers::runtime::active(self).clone();
+        self.hide_home_project_sessions(&here, std::slice::from_ref(&info.id));
+        let filed = &mut self.sidebar_inbox.archives.entry(here).or_default().list;
+        filed.retain(|a| a.id != info.id); filed.insert(0, info);
+    }
+
+    /// Unarchive (`inbox.unarchive`): beyond Desktop, which waits for the server, it comes back
+    /// to its group at once; a refusal files it again (`archive_moves`).
+    pub fn unarchive_session(&mut self, id: &str) {
+        self.unarchive_session_sent(id);
+    }
+
+    /// [`Self::unarchive_session`]; whether its write went.
+    pub(crate) fn unarchive_session_sent(&mut self, id: &str) -> bool {
+        let was = self.session(id).or_else(|| self.inbox_archived().iter().find(|a| a.id == id)).and_then(|i| i.archived);
+        self.unarchive_session_locally(id);
+        let sent = self.write(opencode_kit::client::Write::Unarchive(id.to_owned()));
+        if let Some(at) = was {
+            // Putting an archived session back opens no tab: nothing here acts on the window.
+            self.archive_move_sent(id, super::moves::Was::Archived(at), sent, &mut Tx::default());
+        }
+        sent
+    }
+
+    /// Shows the session as restored: off the archived list, and among the sessions, not
+    /// archived (`inbox-model.ts` `move`).
+    pub(crate) fn unarchive_session_locally(&mut self, id: &str) {
+        let here = crate::servers::runtime::active(self).clone();
+        let filed = self.sidebar_inbox.archives.get_mut(&here).and_then(|a| a.list.iter().position(|a| a.id == id).map(|at| a.list.remove(at)));
+        match self.sessions.iter_mut().find(|s| s.id == id) {
+            Some(info) => info.archived = None,
+            None => if let Some(info) = filed { self.sessions.insert(0, SessionInfo { archived: None, ..info }); },
+        }
+        self.invalidate_home_project_sessions(&here);
+    }
+}

@@ -23,8 +23,8 @@ mod state;
 mod view;
 
 pub use state::{
-    dismiss, dismiss_id, fail, fail_details, from_server, hotkey, key, noted, plain, poll, say,
-    show, succeed, uploads_shown, visibility, waiting, write_title,
+    dismiss, dismiss_id, fail, fail_details, from_server, hotkey, key, noted, plain, poll, retitle,
+    say, show, succeed, uploads_shown, visibility, waiting, write_title,
 };
 pub use view::{neutral_lift, view};
 

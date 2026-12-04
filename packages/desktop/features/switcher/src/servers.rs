@@ -67,6 +67,13 @@ impl Remote {
         self.known.iter().find(|s| s.id == id)
     }
 
+    /// Its copy of session `id` says `archived` now.
+    pub(crate) fn set_archived(&mut self, id: &str, archived: Option<i64>) {
+        for s in self.known.iter_mut().filter(|s| s.id == id) {
+            s.archived = archived;
+        }
+    }
+
     pub fn loading(&self, q: &str) -> bool {
         self.source.query() != Some(q) || self.source.loading()
     }

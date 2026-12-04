@@ -390,7 +390,7 @@ fn entry_row<H: SwitcherHost + 'static>(s: &H, p: &Pal, e: &Entry, active: bool,
     let action = e.action.clone();
     let keyed = e.action.clone();
     let hover = e.key.clone();
-    let unhide = unhide_button(s, p, e);
+    let unhide = row_button(s, p, e);
     let r = entry_row_shell(s, p, e, active, q, w, fulltext, unhide)
         .on_key(move |s: &mut H, ev, tx: &mut Tx| crate::row_key(s, &keyed, ev, tx))
         // Only a moving pointer takes the row (`SearchList`'s `onMouseMove`), and not `on_hover`:
@@ -503,11 +503,10 @@ fn unhide_target(s: &dyn SwitcherHost, e: &Entry) -> Option<(ServerKey, String)>
     s.is_session_hidden(&server, &id).then_some((server, id))
 }
 
-fn unhide_button_shell(p: &Pal) -> (El, f32) {
-    let label = t!("sidebar.recent.unhide");
+fn ghost_button_shell(p: &Pal, key: &'static str, label: &'static str) -> (El, f32) {
     let w = rune::text::measure(label, &[], UI, None).0 + 16.0;
     let button = row()
-        .key("unhide")
+        .key(key)
         .role("button")
         .label(label.to_owned())
         .w(w)
@@ -524,11 +523,16 @@ fn unhide_button_shell(p: &Pal) -> (El, f32) {
 
 /// A hidden session's Unhide, a small ghost-muted button after its row in the session search
 /// (`DialogSessionSearch`'s `unhide`): it brings the session back to Recent and closes the dialog.
-fn unhide_button<H: SwitcherHost + 'static>(s: &H, p: &Pal, e: &Entry) -> Option<(El, f32)> {
-    let (server, id) = unhide_target(s, e)?;
-    let (shell, w) = unhide_button_shell(p);
-    let button = shell.on_press_tx(move |s: &mut H, tx: &mut Tx| crate::unhide_and_close(s, &server, &id, tx));
-    Some((button, w))
+/// An archived session's row has Unarchive there instead, as the Inbox's archived row has it in
+/// its menu (`inbox.tsx:1105`): the session is listed again and the dialog stays on the rest.
+fn row_button<H: SwitcherHost + 'static>(s: &H, p: &Pal, e: &Entry) -> Option<(El, f32)> {
+    if let Some((server, id)) = unhide_target(s, e) {
+        let (shell, w) = ghost_button_shell(p, "unhide", t!("sidebar.recent.unhide"));
+        return Some((shell.on_press_tx(move |s: &mut H, tx: &mut Tx| crate::unhide_and_close(s, &server, &id, tx)), w));
+    }
+    let (server, id) = crate::unarchive::unarchive_target(s, e)?;
+    let (shell, w) = ghost_button_shell(p, "unarchive", t!("sidebar.inbox.unarchive"));
+    Some((shell.on_press_tx(move |s: &mut H, tx: &mut Tx| crate::unarchive::unarchive_row(s, &server, &id, tx)), w))
 }
 
 /// A full text row's line of context (`UI_SMALL`, `text-faint`): what matched in the accent, an

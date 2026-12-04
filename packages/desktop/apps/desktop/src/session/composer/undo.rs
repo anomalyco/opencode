@@ -5,14 +5,16 @@
 //! Desktop does it, except a delete, which the server can't undo: it's only hidden until the toast
 //! goes, sent then (at once when the app quits), and Undo shows it again. A closed draft tab and a
 //! closed window stay reopenable after the toast (⇧⌘T, Reopen closed window), across a restart
-//! too; the others' way back ends with their toast.
+//! too; archives stay for ⌘Z and ⇧⌘Z a while longer (`archive_trail`), and archives made while
+//! their toast shows join it; the others' way back ends with their toast.
 //!
 //! One machine for every window's offers: an offer lives exactly as long as its toast.
 
 use opencode_kit::servers::ServerKey;
-use rune::Tx;
+use rune::{KeyEvent, Tx};
 
 use crate::App;
+use crate::archive_trail::{self, Archived, Batch, TabWas};
 
 /// How long an offer's toast shows.
 pub const SECS: f64 = 8.0;
@@ -24,8 +26,9 @@ pub enum Undoable {
     DraftTab { draft: String },
     /// Window `id`, closed while others stayed: it opens again with its tabs and drafts.
     Window { id: String },
-    /// Session `session` on `server`, archived: it comes back, with its tab.
-    Archived { server: ServerKey, session: String },
+    /// Sessions archived while one toast showed: they come back, with their tabs. The batch is
+    /// `archive_trail`'s, named by the toast's id.
+    Archived,
     /// A server added by address, removed: it's listed again where it was, password and all.
     Server { server: crate::servers::Server, index: usize },
     /// Session `session` on `server` and its subagents (`hidden`), deleted: off the list at once,
@@ -62,6 +65,17 @@ struct Offer {
 #[derive(Default)]
 pub struct Undos {
     offers: Vec<Offer>,
+    /// The archives ⌘Z and ⇧⌘Z walk through, and the Archive shortcut's hold.
+    trail: archive_trail::Trail,
+}
+
+/// Who made an archive.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum By {
+    /// A person (or the app for them): it starts a new line, so ⇧⌘Z has nothing to redo.
+    Person,
+    /// ⇧⌘Z, archiving an undone batch again: what's left to redo stays.
+    Redo,
 }
 
 pub enum Event {
@@ -135,21 +149,145 @@ pub fn offer_now(s: &mut App, title: &str, what: Undoable) {
     let _ = s.composer_ext.undos.step(Event::Offered { toast, what });
 }
 
-/// The archive of `session` on `server` didn't hold (its server refused it): nothing is left to
-/// offer back, so its offer goes, with its toast.
-pub fn withdraw_archived(s: &mut App, server: &ServerKey, session: &str) {
-    let held = |o: &&Offer| matches!(&o.what, Undoable::Archived { server: on, session: id } if on == server && id == session);
-    let toasts: Vec<u64> = s.composer_ext.undos.offers.iter().filter(held).map(|o| o.toast).collect();
-    for toast in toasts {
-        let _ = s.composer_ext.undos.step(Event::ToastClosed(toast));
-        crate::status_toast::dismiss_id(s, toast);
+/// `session` was just archived (`by`), having shown as `was`: the toast offering the newest
+/// archives back counts it in while it shows, else a toast of its own offers it. A story's
+/// archive, which goes nowhere, is offered too (its Undo puts it back in the story); a fixture's
+/// isn't.
+pub fn archived(s: &mut App, session: Archived, was: TabWas, by: By) {
+    if !s.live() && s.fixture_run.stage.is_none() {
+        return;
     }
+    let open = s.composer_ext.undos.trail.newest().map(|(t, _)| t).filter(|t| s.composer_ext.undos.offers(*t));
+    let toast = open.unwrap_or_else(|| {
+        let toast = crate::status_toast::undoable(s, &archived_title(1));
+        let _ = s.composer_ext.undos.step(Event::Offered { toast, what: Undoable::Archived });
+        toast
+    });
+    let now = *s.clock;
+    let event = archive_trail::Event::Archived { toast, session, was, redo: by == By::Redo, now };
+    if let Some(archive_trail::Effect::Count { count, .. }) = s.composer_ext.undos.trail.step(event)
+        && open.is_some()
+    {
+        crate::status_toast::retitle(s, toast, &archived_title(count), SECS);
+    }
+}
+
+fn archived_title(count: usize) -> String {
+    match count {
+        1 => opencode_i18n::t!("rune.undo.sessionArchived").to_owned(),
+        _ => opencode_i18n::t!("rune.undo.sessionsArchived", count = count),
+    }
+}
+
+/// The archive of `session` on `server` didn't hold (its server refused it): it leaves its
+/// batch, and a batch left with nothing goes, with its toast.
+pub fn withdraw_archived(s: &mut App, server: &ServerKey, session: &str) {
+    let refused = archive_trail::Event::Refused((server.clone(), session.to_owned()));
+    let Some(archive_trail::Effect::Count { toast, count }) = s.composer_ext.undos.trail.step(refused) else { return };
+    if count > 0 {
+        crate::status_toast::retitle(s, toast, &archived_title(count), SECS);
+        return;
+    }
+    let _ = s.composer_ext.undos.step(Event::ToastClosed(toast));
+    crate::status_toast::dismiss_id(s, toast);
 }
 
 /// Toast `toast`'s Undo.
 pub fn pressed(s: &mut App, toast: u64, tx: &mut Tx) {
     let Some(Effect::Run(what)) = s.composer_ext.undos.step(Event::UndoPressed(toast)) else { return };
+    if let Undoable::Archived = what {
+        if let Some(archive_trail::Effect::Unarchive(batch)) = s.composer_ext.undos.trail.step(archive_trail::Event::UndoPressed { toast }) {
+            restore(s, batch, tx);
+        }
+        return;
+    }
     run(s, what, tx);
+}
+
+/// ⌘Z or ⇧⌘Z (Edit › Undo and Redo send them) with no text field to take it: the newest archives
+/// come back, or the last ones brought back are archived again. A held key's repeats do
+/// nothing, so holding ⌘Z can't empty the trail. Whether it took the key.
+pub fn key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    let Some(redo) = undo_chord(ev) else { return false };
+    // Settings, a dialog, a menu, a model picker, a lightbox, a plugin's popover or Search
+    // sessions has the keys: ⌘Z is theirs, or nothing.
+    if s.settings_open() || !s.kernel.overlays.is_empty() || crate::popup::modal_open_below_popup(s) || s.plugins.overlay.is_open() {
+        return false;
+    }
+    if !s.composer_ext.undos.trail.can(redo, *s.clock) {
+        return false;
+    }
+    if tx.key_repeat() {
+        return true;
+    }
+    if redo {
+        if let Some(archive_trail::Effect::Archive(sessions)) = s.composer_ext.undos.trail.step(archive_trail::Event::Redo) {
+            for (server, id) in sessions {
+                crate::servers::runtime::with_server(s, &server, |s| s.archive_session_as(&id, By::Redo, tx));
+            }
+        }
+        return true;
+    }
+    let now = *s.clock;
+    if let Some(archive_trail::Effect::Unarchive(batch)) = s.composer_ext.undos.trail.step(archive_trail::Event::Undo { now }) {
+        // Its toast, if it still shows, has nothing left to offer.
+        let _ = s.composer_ext.undos.step(Event::ToastClosed(batch.toast));
+        crate::status_toast::dismiss_id(s, batch.toast);
+        let count = batch.sessions.len();
+        restore(s, batch, tx);
+        let title = match count {
+            1 => opencode_i18n::t!("rune.undo.sessionRestored").to_owned(),
+            _ => opencode_i18n::t!("rune.undo.sessionsRestored", count = count),
+        };
+        crate::status_toast::say(s, title, "");
+    }
+    true
+}
+
+/// Whether `ev` is Undo (`Some(false)`) or Redo: ⌘Z and ⇧⌘Z, and Ctrl+Y off macOS.
+pub fn undo_chord(ev: &KeyEvent) -> Option<bool> {
+    match ev.edit_command()? {
+        'z' => Some(ev.mods.shift),
+        'y' if !cfg!(target_os = "macos") => Some(true),
+        _ => None,
+    }
+}
+
+/// The Archive shortcut (⇧⌘S) was pressed: it runs unless a press that archived came less than
+/// `archive_trail::HOLD_SECS` before, which would archive the session the last one opened. A
+/// held press says so by showing the archive toast again. One with nothing to archive (Home, a
+/// draft, Settings, a subagent's page, a session archived already) neither waits on the hold nor
+/// starts it. Whether it ran.
+pub fn shortcut(s: &mut App, tx: &mut Tx) -> bool {
+    let archives = matches!(s.open_root_archived(), Some((_, false)));
+    let event = archive_trail::Event::Shortcut { repeat: tx.key_repeat(), now: *s.clock };
+    if archives && let Some(archive_trail::Effect::Held) = s.composer_ext.undos.trail.step(event) {
+        if let Some((toast, count)) = s.composer_ext.undos.trail.newest().filter(|(t, _)| s.composer_ext.undos.offers(*t)) {
+            crate::status_toast::retitle(s, toast, &archived_title(count), SECS);
+        }
+        return true;
+    }
+    crate::commands::run_bind(s, crate::keymap::Bind::ArchiveSession, tx)
+}
+
+/// Brings `batch` back, each session as it showed: a tab behind the page goes back in its
+/// place, a session with no tab is only listed again, and the page shown opens again (the first
+/// archived, as it did). The Inbox layout keeps no tabs: its page opens as its row would.
+fn restore(s: &mut App, batch: Batch, tx: &mut Tx) {
+    for ((server, session), was) in batch.sessions.into_iter().rev() {
+        crate::servers::runtime::with_server(s, &server, |s| s.unarchive_session(&session));
+        match was {
+            TabWas::Absent => {}
+            TabWas::Behind => {
+                s.put_back_closed(&session);
+            }
+            TabWas::Shown if s.tab_layout() == crate::layout_state::TabLayout::Inbox => {
+                crate::servers::runtime::switch(s, &server);
+                s.open(&session, tx);
+            }
+            TabWas::Shown => s.reopen_closed(Some(&session), false, tx),
+        }
+    }
 }
 
 /// Toast `toast` went: what it held back is done now (the next poll wakes for its answer).
@@ -183,10 +321,8 @@ fn run(s: &mut App, what: Undoable, tx: &mut Tx) {
     match what {
         Undoable::DraftTab { draft } => s.reopen_closed(Some(&draft), false, tx),
         Undoable::Window { id } => crate::windows::reopen(s, &id),
-        Undoable::Archived { server, session } => {
-            crate::servers::runtime::with_server(s, &server, |s| s.unarchive_session(&session));
-            s.reopen_closed(Some(&session), false, tx);
-        }
+        // Its batch is the trail's (`pressed`).
+        Undoable::Archived => {}
         Undoable::Server { server, index } => crate::servers::put_back(server, index),
         Undoable::Deleted { server, hidden, .. } => s.undelete(&server, hidden),
         Undoable::Unqueued { session, removed } => s.unwithdraw(&session, removed),

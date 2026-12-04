@@ -128,7 +128,9 @@ const TABLE: &[Entry] = &[
         true
     }),
     // Archive session, which toggles (`use-session-commands.tsx:609-614`, `keybind: "mod+shift+s"`).
-    cmd(Bind::ArchiveSession, Phase::AfterPlugins, true),
+    // Beyond Desktop, a press right after one archives nothing: that one opened the next session
+    // (`archive_trail`).
+    direct(Bind::ArchiveSession, Phase::AfterPlugins, true, |s, tx| crate::undo::shortcut(s, tx)),
     // Desktop numbers the first nine it shows (`titlebar-tab-numbers`).
     direct(Bind::Tab1, Phase::AfterPlugins, true, |s, tx| {
         s.select_nth(0, tx);
