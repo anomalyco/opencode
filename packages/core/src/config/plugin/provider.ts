@@ -1,12 +1,12 @@
 export * as ConfigProviderPlugin from "./provider.js"
 
 import type { ModelEditor } from "@opencode/plugin/effect/model"
-import type { ProviderEditor } from "@opencode/plugin/effect/provider"
+import type { ProviderEditor, ProviderRecord } from "@opencode/plugin/effect/provider"
 import { define } from "@opencode/plugin/effect/plugin"
 import { Document, type Entry } from "@opencode/schema/config"
 import { ConfigProvider } from "@opencode/schema/config/provider"
 import { Money } from "@opencode/schema/money"
-import { Effect } from "effect"
+import { Effect, type Types } from "effect"
 import { Config } from "../../config.js"
 import { Model } from "../../model.js"
 import { Provider } from "../../provider.js"
@@ -61,14 +61,14 @@ export const Plugin = define({
         const { current, source, changed } = overlayProvider(providers, providerID, item)
         const definitions = new Map<string, { readonly inherit: boolean; readonly base?: Model.Info }>()
         for (const [id, config] of Object.entries(item.models ?? {})) {
-          const base = source?.models.get(config.modelID ?? id) ?? source?.models.get(id)
+          const base = baseModel(source, id, config)
           const inherit = changed || !current?.models.has(id)
           // Bind the source at this point in the provider fold. Later source edits/removal
           // and its credential availability must not change an already-defined alias.
           definitions.set(id, { inherit, base: base && structuredClone(base) })
           if (!inherit) continue
           providers.models.update(providerID, id, (model) => {
-            if (base) Object.assign(model, structuredClone(base))
+            if (base) inheritBase(model, base, id, config)
             if (item.package !== undefined) model.package = undefined
           })
         }
@@ -161,7 +161,7 @@ export function integrate(providers: ProviderEditor, document: ConfigIntegration
     // package and URL. Its models are complete here, so later model transforms and config apply on top.
     for (const [id, config] of Object.entries(item.models ?? {})) {
       overlay(providers.models, providers.get(providerID)?.provider.package, item, providerID, id, config, {
-        base: source?.models.get(config.modelID ?? id) ?? source?.models.get(id),
+        base: baseModel(source, id, config),
       })
     }
     const configured = providers.get(providerID)
@@ -173,6 +173,18 @@ export function integrate(providers: ProviderEditor, document: ConfigIntegration
         sourceConnection: document.connection,
       })
   }
+}
+
+type ModelConfig = NonNullable<ConfigProvider.Info["models"]>[string]
+
+function baseModel(source: ProviderRecord | undefined, id: string, config: ModelConfig) {
+  return source?.models.get(config.base ?? config.modelID ?? id) ?? source?.models.get(id)
+}
+
+/** Resets a model to its base. A `base` alias takes the base's metadata but keeps requesting its own ID. */
+function inheritBase(model: Types.DeepMutable<Model.Info>, base: Model.Info, id: string, config: ModelConfig) {
+  Object.assign(model, structuredClone(base))
+  if (config.base !== undefined) model.modelID = Model.ID.make(id)
 }
 
 /** Applies one configured provider, first copying its source when `canonical` points it at another provider. */
@@ -211,12 +223,12 @@ function overlay(
   item: ConfigProvider.Info,
   providerID: string,
   id: string,
-  config: NonNullable<ConfigProvider.Info["models"]>[string],
+  config: ModelConfig,
   inherit: { readonly base: Model.Info | undefined } | undefined,
 ) {
   models.update(providerID, id, (model) => {
     if (inherit) {
-      if (inherit.base) Object.assign(model, structuredClone(inherit.base))
+      if (inherit.base) inheritBase(model, inherit.base, id, config)
       if (item.package !== undefined) model.package = undefined
       if (item.settings?.baseURL !== undefined && model.settings) delete model.settings.baseURL
     }

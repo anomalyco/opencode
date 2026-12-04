@@ -20682,6 +20682,10 @@
           "modelID": {
             "type": "string"
           },
+          "base": {
+            "type": "string",
+            "description": "Catalog model to inherit capabilities, limits, cost and variants from, while requests keep using this model's own ID. For aliases such as Vercel AI Gateway virtual models."
+          },
           "type": {
             "$ref": "#/components/schemas/Model.Type"
           },

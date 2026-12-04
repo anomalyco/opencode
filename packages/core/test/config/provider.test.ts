@@ -728,6 +728,89 @@ describe("ConfigProviderPlugin.Plugin", () => {
     )
   }
 
+  it.effect("inherits a base model's metadata while requesting the alias ID", () =>
+    Effect.gen(function* () {
+      const providers = yield* Provider.Service
+      const models = yield* Model.Service
+      const providerID = Provider.ID.make("gateway")
+      const baseID = Model.ID.make("openai/gpt-example")
+      const cost = {
+        input: Money.USDPerMillionTokens.make(1),
+        output: Money.USDPerMillionTokens.make(2),
+        cache: { read: Money.USDPerMillionTokens.zero, write: Money.USDPerMillionTokens.zero },
+      }
+      yield* providers.transform((editor) => {
+        editor.models.update(providerID, baseID, (model) => {
+          model.modelID = Model.ID.make("openai/gpt-example-2026")
+          model.name = "GPT Example"
+          model.limit = { context: 400000, output: 128000 }
+          model.cost = [cost]
+          model.variants = [
+            { id: Model.VariantID.make("none"), settings: { reasoningEffort: "none" } },
+            { id: Model.VariantID.make("xhigh"), settings: { reasoningEffort: "xhigh" } },
+          ]
+        })
+      })
+      yield* addPlugin([
+        new Document({
+          type: "document",
+          info: decode({
+            providers: {
+              gateway: {
+                models: {
+                  "vmc/alias": { base: baseID, name: "Alias" },
+                  "vmc/routed": { base: baseID, modelID: "vmc/routed-v2" },
+                },
+              },
+            },
+          }),
+        }),
+      ])
+
+      const alias = required(yield* models.get(providerID, Model.ID.make("vmc/alias")))
+      expect(alias.modelID).toBe(Model.ID.make("vmc/alias"))
+      expect(alias.name).toBe("Alias")
+      expect(alias.limit).toEqual({ context: 400000, output: 128000 })
+      expect(alias.cost).toEqual([cost])
+      expect(alias.variants.map((variant) => variant.id)).toEqual([
+        Model.VariantID.make("none"),
+        Model.VariantID.make("xhigh"),
+      ])
+      expect(required(yield* models.get(providerID, Model.ID.make("vmc/routed"))).modelID).toBe(
+        Model.ID.make("vmc/routed-v2"),
+      )
+      expect(required(yield* models.get(providerID, baseID)).name).toBe("GPT Example")
+    }),
+  )
+
+  it.effect("migrates a legacy base and keeps the alias's own overrides", () =>
+    Effect.gen(function* () {
+      const providers = yield* Provider.Service
+      const models = yield* Model.Service
+      const providerID = Provider.ID.make("gateway")
+      yield* providers.transform((editor) => {
+        editor.models.update(providerID, Model.ID.make("openai/gpt-example"), (model) => {
+          model.limit = { context: 400000, output: 128000 }
+          model.variants = [{ id: Model.VariantID.make("xhigh"), settings: { reasoningEffort: "xhigh" } }]
+        })
+      })
+      const result = ConfigNormalize.normalize({
+        provider: {
+          gateway: {
+            models: { "vmc/alias": { base: "openai/gpt-example", limit: { context: 200000, output: 64000 } } },
+          },
+        },
+      })
+      if (result.type !== "normalized") throw new Error("Expected normalized config")
+      expect(result.diagnostics).toEqual([])
+      yield* addPlugin([new Document({ type: "document", info: decode(result.encoded) })])
+
+      const alias = required(yield* models.get(providerID, Model.ID.make("vmc/alias")))
+      expect(alias.modelID).toBe(Model.ID.make("vmc/alias"))
+      expect(alias.limit).toEqual({ context: 200000, output: 64000 })
+      expect(alias.variants.map((variant) => variant.id)).toEqual([Model.VariantID.make("xhigh")])
+    }),
+  )
   it.effect("preserves existing catalog metadata when migrated fields are omitted", () =>
     Effect.gen(function* () {
       const providers = yield* Provider.Service
