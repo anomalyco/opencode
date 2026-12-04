@@ -2,26 +2,26 @@
   "generated_at": "2026-12-04",
   "upstream_repo": "anomalyco/opencode",
   "upstream_reference_base": "f6e0c2d0833ffe772035f221fed923e1cd5fb408",
-  "upstream_head": "1b10653cd4e597ec8ce6526db3735711f4d75cdf",
+  "upstream_head": "3fed2773f14e5985c36dbfaacff08177ecf29a69",
   "upstream_pre_window_base": "3751be8138ebcf33343eb3f3d011b32fc814103c",
   "rune_desktop_repo": "anomalyco/opencode-rune",
-  "rune_desktop_head": "0eeafbd65d",
-  "post_1114_commit_count": 1303,
-  "post_1114_in_ledger": 451,
-  "post_1114_skipped": 852,
+  "rune_desktop_head": "4ee7f3e484",
+  "post_1114_commit_count": 1311,
+  "post_1114_in_ledger": 457,
+  "post_1114_skipped": 854,
   "post_1114_skipped_breakdown": {
-    "test-only": 56,
+    "test-only": 57,
     "ci-bench-deps": 44,
     "docs-site-data": 128,
     "tui-only": 46,
-    "cli-acp-only": 50,
+    "cli-acp-only": 51,
     "server-core-ai-codemode-internal": 528
   },
   "pre_1114_carryover_rows": 15,
-  "total_ledger_rows": 472,
+  "total_ledger_rows": 478,
   "status_counts": {
-    "have it": 351,
-    "not applicable": 119,
+    "have it": 356,
+    "not applicable": 120,
     "differs on purpose": 1,
     "partly": 1,
     "missing": 0
@@ -12289,6 +12289,173 @@
       "depends_on": "none",
       "risks": "none",
       "workstream": "UPSTREAM"
+    },
+    {
+      "id": "UP-452",
+      "window": "post-1120",
+      "pr": 68275,
+      "sha": "8befdccc73",
+      "title": "fix(app): remember the vertical tabs sidebar's width",
+      "merged": "2026-12-04",
+      "packages": [
+        "app"
+      ],
+      "main_files": [
+        "packages/app/src/shell/shell.tsx",
+        "packages/app/src/shell/state/layout.tsx"
+      ],
+      "summary": "Persists the vertical tabs sidebar's width under layout.tabsSidebarWidth (default 240 px) apart from stale legacy layout.sidebar.width.",
+      "size": "XS",
+      "status": "have it",
+      "rune_files": [
+        "features/restore/src/lib.rs",
+        "features/restore/src/persist.rs"
+      ],
+      "status_evidence": "PR #2413 (dev 6b5ffd58bb) restores finite layout.tabsSidebarWidth clamped to [136, 640] in features/restore/src/lib.rs and persists layout.tabsSidebarWidth in features/restore/src/persist.rs while updating only layout.sidebar.opened.",
+      "depends_on": "none",
+      "risks": "none",
+      "workstream": "UPSTREAM"
+    },
+    {
+      "id": "UP-453",
+      "window": "post-1120",
+      "pr": 68281,
+      "sha": "8b9000c6e5",
+      "title": "fix(client): report startup failures when stderr stays open",
+      "merged": "2026-12-04",
+      "packages": [
+        "client"
+      ],
+      "main_files": [
+        "packages/client/src/service-contender.ts"
+      ],
+      "summary": "Stops waiting indefinitely for stderr pipe EOF after a failed background service contender exits, capping the post-exit stderr drain at 100 ms so descendants inheriting stderr do not suppress startup failure errors.",
+      "size": "XS",
+      "status": "have it",
+      "rune_files": [
+        "apps/desktop/src/workspace/servers/sidecar/service.rs"
+      ],
+      "status_evidence": "PR #2415 (dev 8198bb9f03) adds STDERR_DRAIN (100 ms) and Contender::stderr_eof so failed contender exits wait up to 100 ms or until EOF before reaping stderr_text(), while clean exits and normal EOF reap immediately.",
+      "depends_on": "none",
+      "risks": "none",
+      "workstream": "UPSTREAM"
+    },
+    {
+      "id": "UP-454",
+      "window": "post-1120",
+      "pr": 68277,
+      "sha": "b2f1864f33",
+      "title": "feat(desktop): add a setting to turn off automatic update checks",
+      "merged": "2026-12-04",
+      "packages": [
+        "gui-plugins"
+      ],
+      "main_files": [
+        "packages/gui-plugins/src/updater/contract.ts",
+        "packages/gui-plugins/src/updater/i18n/en.ts",
+        "packages/gui-plugins/src/updater/machine.ts",
+        "packages/gui-plugins/src/updater/main.ts",
+        "packages/gui-plugins/src/updater/section.tsx"
+      ],
+      "summary": "Adds an opt-out Check for updates automatically setting under Settings > Preferences > Updates (default true) that suppresses scheduled launch and 10-minute background checks while keeping manual checks working.",
+      "size": "S",
+      "status": "have it",
+      "rune_files": [
+        "features/updater/src/lib.rs",
+        "features/updater/src/service.rs",
+        "apps/desktop/src/surfaces/updater.rs",
+        "apps/desktop/src/dialogs/settings/updater_fallback.rs",
+        "plugins/updater/plugin.toml",
+        "plugins/updater/locales/en.json",
+        "plugins/updater/init.js",
+        "plugins/updater/view.js"
+      ],
+      "status_evidence": "PR #2416 (dev 89fc19b52c) adds AUTO_CHECK_PREF (default true), gates Message::Tick in UpdaterService::poll, syncs plugin.updater/autoCheck via sync_auto_check_pref, and adds the settings-auto-check switch in plugins/updater and updater_fallback.rs.",
+      "depends_on": "none",
+      "risks": "none",
+      "workstream": "UPSTREAM"
+    },
+    {
+      "id": "UP-455",
+      "window": "post-1120",
+      "pr": 68047,
+      "sha": "c5146b7d5e",
+      "title": "feat(app): turn on the New question UI in every build",
+      "merged": "2026-12-04",
+      "packages": [
+        "app"
+      ],
+      "main_files": [
+        "packages/app/src/runtime/i18n/en.ts",
+        "packages/app/src/session/requests/session-question-dock-classic.tsx",
+        "packages/app/src/settings/experimental/experimental.tsx",
+        "packages/app/src/settings/general/general.tsx",
+        "packages/app/src/settings/model.tsx",
+        "packages/app/src/settings/search-catalog.ts"
+      ],
+      "summary": "Enables the New question UI by default in every build, switches its footer button to a labelled normal-size Next/Send button, makes single-choice clicks and number keys commit immediately, uses Enter to send, and hides the classic submit-key setting while active.",
+      "size": "M",
+      "status": "have it",
+      "rune_files": [
+        "apps/desktop/src/shell/view/composer.rs",
+        "crates/opencode-i18n/locales/official/en.json",
+        "crates/session-view/src/dock/question/composer.rs",
+        "features/settings/src/pages/general.rs",
+        "features/settings/src/prefs.rs",
+        "features/settings/src/search/mod.rs"
+      ],
+      "status_evidence": "PR #2418 (dev 4ee7f3e484) turns question_composer_available() on in every build with default true, hides settings-question-submit-key in General settings and search while active, replaces the footer icon button with a labelled 28 pt Next/Send button, commits single-choice options on click or 1..9, fixes composer submit key to Enter, and updates the description copy.",
+      "depends_on": "none",
+      "risks": "none",
+      "workstream": "UPSTREAM"
+    },
+    {
+      "id": "UP-456",
+      "window": "post-1120",
+      "pr": 68288,
+      "sha": "bff29f1643",
+      "title": "fix(desktop): keep an update already staged instead of unpacking it on every start",
+      "merged": "2026-12-04",
+      "packages": [
+        "desktop"
+      ],
+      "main_files": [
+        "packages/desktop/resources/windows/installer.nsh"
+      ],
+      "summary": "Updates Electron's Windows NSIS --stage preInit macro to check whether the target update directory is already unpacked and exit 0 without deleting and re-extracting staged.7z on every start.",
+      "size": "XS",
+      "status": "have it",
+      "rune_files": [
+        "features/updater/src/windows.rs",
+        "features/updater/src/windows/receipt.rs"
+      ],
+      "status_evidence": "[verified-hunks] Holds by construction in Rune's native Windows folder-swap updater (zero NSIS .nsh files): sweep() (features/updater/src/windows.rs:637-704) preserves the active staged .ready-* folder via keep_ready, and Windows::stage() (windows.rs:191-213) checks receipt::staged_dir_if_matches() first and reuses the matching staged directory via verify_quick() without re-downloading or re-unpacking.",
+      "depends_on": "none",
+      "risks": "none",
+      "workstream": "UPSTREAM"
+    },
+    {
+      "id": "UP-457",
+      "window": "post-1120",
+      "pr": 68276,
+      "sha": "671816d096",
+      "title": "fix(desktop): download update deltas one byte range at a time",
+      "merged": "2026-12-04",
+      "packages": [
+        "desktop"
+      ],
+      "main_files": [
+        "packages/desktop/electron-builder.config.ts",
+        "packages/desktop/script/pack.ts"
+      ],
+      "summary": "Sets useMultipleRangeRequest: false in electron-builder publish configs and serializes all publish fields into resources/app-update.yml so electron-updater requests one byte range per request.",
+      "size": "XS",
+      "status": "not applicable",
+      "rune_files": [],
+      "status_evidence": "[verified-hunks] Electron electron-builder / electron-updater app-update.yml multi-range blockmap workaround only; Rune downloads whole ocpatch-v1 delta files and archives via a single plain GET in features/updater/src/engine.rs:207-253 with zero Range/blockmap requests.",
+      "depends_on": "none",
+      "risks": "none",
+      "workstream": "N/A"
     }
   ],
   "browser_security_review": {
