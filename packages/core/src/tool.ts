@@ -341,7 +341,9 @@ const layer = Layer.effect(
 
     // Nothing between start returning and wait running can be interrupted, so started work is always waited on, left
     // saved for the next process during a handoff, or cancelled. `handoff` is the step's combined signal: the daemon
-    // ticket, or with `full_codemode` a planned Code Mode handoff that issued no ticket.
+    // ticket, or with `full_codemode` a planned Code Mode handoff that issued no ticket. A tool with a `saved`
+    // predicate says whether this call is one the next process will resume; one that isn't is cancelled even during a
+    // handoff, so a run that failed to save doesn't keep going until the process exits.
     const runDurable = (
       phases: Tool.DurableOptions<unknown>,
       input: unknown,
@@ -363,7 +365,10 @@ const layer = Layer.effect(
               restore(Effect.suspend(() => phases.wait(data, context))).pipe(
                 Effect.onExit((exit) =>
                   Exit.isSuccess(exit) ||
-                  (Cause.hasInterruptsOnly(exit.cause) && Exit.isSuccess(saved) && handoff?.() === true)
+                  (Cause.hasInterruptsOnly(exit.cause) &&
+                    Exit.isSuccess(saved) &&
+                    handoff?.() === true &&
+                    (phases.saved === undefined || phases.saved(data)))
                     ? Effect.void
                     : Effect.ignoreCause(Effect.suspend(() => phases.cancel(data, context))),
                 ),

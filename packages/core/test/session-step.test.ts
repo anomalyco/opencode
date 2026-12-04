@@ -511,6 +511,94 @@ it.live("stops a running sibling tool when another tool's permission is declined
   }),
 )
 
+// A tool that ends interrupted on its own is not a step failure: its siblings keep running, so a saved handoff call
+// doesn't take the other calls in its step down with it.
+it.live("does not stop a sibling when a call ends interrupted without the step failing", () =>
+  Effect.gen(function* () {
+    const db = (yield* Database.Service).db
+    const llm = yield* TestLLM.Test
+    const sessionID = Session.ID.create()
+    const assistantMessageID = SessionMessage.ID.create()
+    const steps = yield* SessionStep.make.pipe(
+      Effect.provide(
+        Layer.mock(Snapshot.Service)({
+          capture: () => Effect.succeed(undefined),
+          files: () => Effect.succeed([]),
+        }),
+      ),
+    )
+    yield* db
+      .insert(ProjectTable)
+      .values({ id: Project.ID.global, worktree: AbsolutePath.make("/project"), sandboxes: [] })
+      .onConflictDoNothing()
+      .run()
+    yield* db
+      .insert(SessionTable)
+      .values({ id: sessionID, project_id: Project.ID.global, slug: "step", directory: "/project", version: "test" })
+      .run()
+    const model = SessionRunnerModel.resolved(
+      LanguageModel.make({
+        id: "test-model",
+        provider: "test",
+        api: OpenAIChat.api.with({ baseURL: "https://api.openai.com/v1", metadataKey: "openai" }),
+      }),
+      {
+        capabilities: { tools: true, input: ["text"], output: ["text"] },
+        limit: { context: 100_000, output: 1_000 },
+        cost: [],
+      },
+    )
+    yield* llm.push(
+      TestLLM.complete(
+        { reason: "tool-calls", usage: { inputTokens: 1, outputTokens: 1 } },
+        StreamEvent.toolCall({ id: "call-exits", name: "test", input: {} }),
+        StreamEvent.toolCall({ id: "call-sibling", name: "test", input: {} }),
+      ),
+    )
+    const exit = yield* Deferred.make<void>()
+    const siblingStarted = yield* Deferred.make<void>()
+    const release = yield* Deferred.make<void>()
+    const stopped = yield* Deferred.make<void>()
+    const attempt = yield* steps
+      .attempt({
+        isLocationClosed: () => false,
+        interruption: () => undefined,
+        handoffPrepared: () => false,
+        codeModeHandoffPrepared: () => false,
+        sessionID,
+        assistantMessageID,
+        agent: Agent.defaultID,
+        model,
+        prepared: {
+          retry: () => Effect.void,
+          request: ai.request({ model: model.model, prompt: "Run two tools" }),
+          options: {},
+          executeTool: (input) =>
+            input.call.id === "call-exits"
+              ? Deferred.await(exit).pipe(Effect.andThen(Effect.interrupt))
+              : Deferred.succeed(siblingStarted, undefined).pipe(
+                  Effect.andThen(Deferred.await(release)),
+                  Effect.as({ content: [{ type: "text" as const, text: "done" }] }),
+                  Effect.onInterrupt(() => Deferred.succeed(stopped, undefined)),
+                ),
+        },
+        retry: () => Effect.succeed({ retry: false }),
+        recoverContinuation: true,
+        recoverOverflow: Effect.succeed(false),
+        recoverSignature: Effect.succeed(false),
+      })
+      .pipe(Effect.forkChild({ startImmediately: true }))
+    yield* Deferred.await(siblingStarted)
+    yield* Deferred.succeed(exit, undefined)
+    // Give the step's failure watch time to see the interrupt and act if it treated it as a failure.
+    yield* Effect.sleep(20)
+    expect(yield* Deferred.isDone(stopped)).toBe(false)
+    yield* Deferred.succeed(release, undefined)
+    yield* Fiber.await(attempt)
+    expect(yield* Deferred.isDone(stopped)).toBe(false)
+  }),
+)
+
 // Without a handoff nothing will take the calls over, so they settle here however the step was interrupted.
 for (const reason of ["shutdown", undefined] as const)
   it.live(

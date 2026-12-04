@@ -19,6 +19,11 @@ export const makePersistentPtyHandoff = Effect.fn("PersistentPtyHandoff.make")(f
    */
   readonly prepare?: () => Effect.Effect<unknown>
   /**
+   * Runs when the handoff fails after `prepare` may have saved scripts. Code Mode cancels those runs and lets scripts
+   * start again, since no next server is coming; without one, a failed handoff only clears the signal.
+   */
+  readonly discard?: () => Effect.Effect<void>
+  /**
    * The daemon handoff's share of the client's request budget. Defaults to 1s when a Code Mode prepare hook needs part
    * of that budget, and to no cap without one so a slower restart with only terminals behaves as before. `null` disables
    * the cap explicitly.
@@ -52,7 +57,14 @@ export const makePersistentPtyHandoff = Effect.fn("PersistentPtyHandoff.make")(f
     // A failed or abandoned handoff must not leave scripts thinking the next server will take them.
     Effect.onExit((exit) =>
       Exit.isFailure(exit)
-        ? Effect.sync(() => input.handoff.clear()).pipe(Effect.andThen(Effect.suspend(() => invalidate ?? Effect.void)))
+        ? Effect.uninterruptible(
+            Effect.gen(function* () {
+              // Cancel saved scripts before clearing the signal, so a later handoff starts from nothing.
+              if (input.discard) yield* Effect.ignoreCause(input.discard())
+              yield* Effect.sync(() => input.handoff.clear())
+              yield* Effect.suspend(() => invalidate ?? Effect.void)
+            }),
+          )
         : Effect.void,
     ),
   )
@@ -61,9 +73,13 @@ export const makePersistentPtyHandoff = Effect.fn("PersistentPtyHandoff.make")(f
   return {
     handoff,
     /** The client's fallback after a failed handoff: no ticket, no signal, and a later request starts over. */
-    shutdown: Effect.gen(function* () {
-      input.handoff.clear()
-      yield* invalidated
-    }),
+    shutdown: Effect.uninterruptible(
+      Effect.gen(function* () {
+        // No next server follows this path, so scripts the handoff saved are cancelled rather than resumed.
+        if (input.discard) yield* Effect.ignoreCause(input.discard())
+        input.handoff.clear()
+        yield* invalidated
+      }),
+    ),
   }
 })

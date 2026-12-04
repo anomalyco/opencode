@@ -1,6 +1,7 @@
 // A direct durable tool call across a graceful restart: server 1 saves the call's data and hands over mid-call, server 2
 // waits on the saved data in the background and tells the session how it ended.
 import { describe, expect } from "bun:test"
+import { readdir, stat } from "node:fs/promises"
 import path from "path"
 import { Context, Deferred, Effect, Exit, Layer, Option, Schema, Scope, Stream } from "effect"
 import type { ChildProcess } from "effect/process"
@@ -17,7 +18,9 @@ import { Database } from "@opencode/core/database/database"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { LayerNodePlatform } from "@opencode/core/effect/app-node-platform"
 import { Watcher } from "@opencode/core/filesystem/watcher"
+import { CodeModeHandoff } from "@opencode/core/codemode/handoff"
 import { ServerHandoff } from "@opencode/core/codemode/handoff-signal"
+import { Job } from "@opencode/core/job"
 import { LocationServiceMap } from "@opencode/core/location-service-map"
 import { Model } from "@opencode/core/model"
 import { Permission } from "@opencode/core/permission"
@@ -33,13 +36,12 @@ import { SessionRunnerModel } from "@opencode/core/session/runner/model"
 import { Shell } from "@opencode/core/shell"
 import { Snapshot } from "@opencode/core/snapshot"
 import { Tool } from "@opencode/core/tool"
-import { durable } from "@opencode/schema/tool"
+import { durable, idempotent } from "@opencode/schema/tool"
 import { Environment } from "@opencode/core/environment/index"
 import { Flag } from "@opencode/core/flag"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { Global } from "@opencode/util/global"
 import { eq } from "drizzle-orm"
-import { Job } from "@opencode/core/job"
 import { JobTable } from "@opencode/core/job/sql"
 import { SessionPartTable, SessionTable } from "@opencode/core/session/sql"
 import { fakeDaemon } from "./fixture/persistent-pty-daemon"
@@ -110,6 +112,8 @@ const makeWorld = (fullCodemode = true) =>
           AppNodeBuilder.build(
             LayerNode.group([
               ServerHandoff.node,
+              CodeModeSnapshotFile.node,
+              Job.node,
               PersistentPty.node,
               Shell.daemonNode,
               Session.node,
@@ -160,7 +164,16 @@ const makeWorld = (fullCodemode = true) =>
         AppNodeBuilder.build(LayerNode.group([CodeModeSnapshotFile.node]), [Global.node.replace(global)]),
         scope,
       ).pipe(Effect.map((services) => Context.get(services, CodeModeSnapshots.Service)))
-    return { llm: Context.get(llm, TestLLM.Test), project, server, boot, snapshots, db, daemon }
+    return {
+      llm: Context.get(llm, TestLLM.Test),
+      project,
+      server,
+      boot,
+      snapshots,
+      db,
+      daemon,
+      cache: path.join(root, "cache"),
+    }
   })
 const world = makeWorld()
 
@@ -232,6 +245,25 @@ const codeModeNotices = (sessions: Session.Interface, sessionID: Session.ID) =>
     Effect.map((messages) =>
       messages.filter((message) => message.type === "synthetic" && message.metadata?.source === "codemode"),
     ),
+  )
+
+// A saved run's snapshot file, and whether it is on disk.
+const snapshotFile = (cache: string, runID: string) =>
+  path.join(cache, CodeModeSnapshotFile.DIRECTORY, `${runID}.snapshot`)
+const snapshotExists = (cache: string, runID: string) =>
+  Effect.tryPromise(() => stat(snapshotFile(cache, runID))).pipe(
+    Effect.as(true),
+    Effect.orElseSucceed(() => false),
+  )
+const savedData = (parts: ReadonlyArray<{ state: unknown }>) =>
+  parts.flatMap((part) => {
+    const state = part.state as { data?: { runID?: unknown; shellID?: unknown } }
+    return [state.data ?? {}]
+  })
+const snapshotCount = (cache: string) =>
+  Effect.tryPromise(() => readdir(path.join(cache, CodeModeSnapshotFile.DIRECTORY))).pipe(
+    Effect.map((names) => names.filter((name) => name.endsWith(".snapshot")).length),
+    Effect.orElseSucceed(() => 0),
   )
 
 const until = (check: () => boolean) =>
@@ -457,6 +489,308 @@ describe("durable tool calls across a graceful restart", () => {
       Context.get(one.app, ServerHandoff.Service).begin()
       yield* Scope.close(one.scope, Exit.void)
       expect(tool.cancels).toEqual([])
+    }),
+  )
+
+  it.live("saves two scripts in one step and stops neither sibling", () =>
+    Effect.gen(function* () {
+      const { llm, project, server, cache } = yield* world
+      let turns = 0
+      yield* llm.serve((request) =>
+        request.tools.some((item) => item.name === "execute") && turns++ === 0
+          ? TestLLM.toolCalls(
+              StreamEvent.toolCall({
+                id: "call-execute-a",
+                name: "execute",
+                input: { code: "return (await tools.fake_wait({})).output" },
+              }),
+              StreamEvent.toolCall({
+                id: "call-execute-b",
+                name: "execute",
+                input: { code: "return (await tools.fake_wait({})).output" },
+              }),
+            )
+          : TestLLM.text("Done", "done"),
+      )
+      const first = yield* Scope.make()
+      yield* Effect.addFinalizer(() => Scope.close(first, Exit.void))
+      yield* Effect.addFinalizer(() => CodeModeTool.unblockStarts)
+      const one = yield* server(first)
+      const sessions = Context.get(one, Session.Service)
+      const session = yield* create(sessions, project)
+      const services = Context.get(one, LocationServiceMap.Service).get(session.location)
+      yield* Plugin.Service.use((plugins) => plugins.awaitActivation).pipe(Effect.provide(services))
+      const bothStarted = yield* Deferred.make<void>()
+      let started = 0
+      yield* Tool.Service.use((tools) =>
+        tools.transform((editor) =>
+          editor.add({
+            name: "fake_wait",
+            description: "Waits until a handoff suspends it.",
+            input: Schema.Struct({}),
+            execute: idempotent<{}>(() =>
+              Effect.sync(() => {
+                started += 1
+                if (started === 2) Deferred.doneUnsafe(bothStarted, Exit.void)
+              }).pipe(Effect.andThen(Effect.never)),
+            ),
+          }),
+        ),
+      ).pipe(Effect.provide(services), Scope.provide(first))
+      yield* sessions.prompt({ sessionID: session.id, text: "run both" })
+      yield* Deferred.await(bothStarted)
+      yield* waitFor(() =>
+        toolParts(sessions, session.id).pipe(
+          Effect.map((parts) => savedData(parts).filter((data) => typeof data.runID === "string").length === 2),
+        ),
+      )
+      const runIDs = savedData(yield* toolParts(sessions, session.id)).flatMap((data) =>
+        typeof data.runID === "string" ? [data.runID] : [],
+      )
+      expect(runIDs).toHaveLength(2)
+      for (const runID of runIDs) expect(yield* snapshotExists(cache, runID)).toBe(false)
+
+      Context.get(one, ServerHandoff.Service).begin()
+      // begin -> block and save -> the handoff's PTY step. Neither save may stop the other call in the step.
+      expect(yield* CodeModeHandoff.prepare.pipe(Effect.provide(one))).toEqual([])
+      for (const runID of runIDs) expect(yield* snapshotExists(cache, runID)).toBe(true)
+      yield* Scope.close(first, Exit.void)
+      for (const runID of runIDs) expect(yield* snapshotExists(cache, runID)).toBe(true)
+    }),
+  )
+
+  it.live("cancels a script a handoff could not save, with its blocked inner work", () =>
+    Effect.gen(function* () {
+      const { llm, project, server, cache } = yield* world
+      let turns = 0
+      yield* llm.serve((request) =>
+        request.tools.some((item) => item.name === "execute") && turns++ === 0
+          ? TestLLM.toolCall("call-execute", "execute", { code: "return await tools.fake_block({})" })
+          : TestLLM.text("Done", "done"),
+      )
+      const first = yield* Scope.make()
+      yield* Effect.addFinalizer(() => Scope.close(first, Exit.void))
+      yield* Effect.addFinalizer(() => CodeModeTool.unblockStarts)
+      const one = yield* server(first)
+      const sessions = Context.get(one, Session.Service)
+      const session = yield* create(sessions, project)
+      const services = Context.get(one, LocationServiceMap.Service).get(session.location)
+      yield* Plugin.Service.use((plugins) => plugins.awaitActivation).pipe(Effect.provide(services))
+      const started = yield* Deferred.make<void>()
+      const interrupted = yield* Deferred.make<void>()
+      yield* Tool.Service.use((tools) =>
+        tools.transform((editor) =>
+          editor.add({
+            name: "fake_block",
+            description: "Cannot be detached by a suspend.",
+            input: Schema.Struct({}),
+            execute: () =>
+              Deferred.succeed(started, undefined).pipe(
+                Effect.andThen(Effect.never),
+                Effect.onInterrupt(() => Deferred.succeed(interrupted, undefined)),
+              ),
+          }),
+        ),
+      ).pipe(Effect.provide(services), Scope.provide(first))
+      yield* sessions.prompt({ sessionID: session.id, text: "run it" })
+      yield* Deferred.await(started)
+      yield* waitFor(() =>
+        toolParts(sessions, session.id).pipe(
+          Effect.map((parts) => savedData(parts).some((data) => typeof data.runID === "string")),
+        ),
+      )
+      const runID = savedData(yield* toolParts(sessions, session.id)).flatMap((data) =>
+        typeof data.runID === "string" ? [data.runID] : [],
+      )[0]
+      if (runID === undefined) return yield* Effect.die(new Error("no execute run ID"))
+
+      Context.get(one, ServerHandoff.Service).begin()
+      // start -> block -> save: a call that cannot be detached is reported unsaved and gets no snapshot.
+      expect(yield* CodeModeHandoff.prepare.pipe(Effect.provide(one))).toEqual([runID])
+      expect(yield* snapshotExists(cache, runID)).toBe(false)
+      yield* Scope.close(first, Exit.void)
+      // Its call was not saved, so the interrupt cancels it and stops the work it was blocked on.
+      expect(yield* Deferred.isDone(interrupted)).toBe(true)
+      expect(yield* snapshotExists(cache, runID)).toBe(false)
+    }),
+  )
+
+  it.live("saves a script beside a direct shell in one step and leaves the shell running", () =>
+    Effect.gen(function* () {
+      const { llm, project, server, daemon, cache } = yield* world
+      let turns = 0
+      yield* llm.serve((request) =>
+        request.tools.some((item) => item.name === "execute") && turns++ === 0
+          ? TestLLM.toolCalls(
+              StreamEvent.toolCall({
+                id: "call-execute",
+                name: "execute",
+                input: { code: "return (await tools.fake_wait({})).output" },
+              }),
+              StreamEvent.toolCall({ id: "call-shell", name: "shell", input: { command: "sleep 60" } }),
+            )
+          : TestLLM.text("Done", "done"),
+      )
+      const first = yield* Scope.make()
+      yield* Effect.addFinalizer(() => Scope.close(first, Exit.void))
+      yield* Effect.addFinalizer(() => CodeModeTool.unblockStarts)
+      const one = yield* server(first)
+      const sessions = Context.get(one, Session.Service)
+      const session = yield* create(sessions, project)
+      const services = Context.get(one, LocationServiceMap.Service).get(session.location)
+      yield* Plugin.Service.use((plugins) => plugins.awaitActivation).pipe(Effect.provide(services))
+      const started = yield* Deferred.make<void>()
+      yield* Tool.Service.use((tools) =>
+        tools.transform((editor) =>
+          editor.add({
+            name: "fake_wait",
+            description: "Waits until a handoff suspends it.",
+            input: Schema.Struct({}),
+            execute: idempotent<{}>(() => Deferred.succeed(started, undefined).pipe(Effect.andThen(Effect.never))),
+          }),
+        ),
+      ).pipe(Effect.provide(services), Scope.provide(first))
+      yield* sessions.prompt({ sessionID: session.id, text: "run both" })
+      yield* Deferred.await(started)
+      // The model's shell call runs as a Code Mode call, so its shell ID is not on a direct part: wait for its daemon
+      // command instead.
+      yield* waitFor(() =>
+        Effect.gen(function* () {
+          const parts = yield* toolParts(sessions, session.id)
+          const shellStarted = daemon.processes.some(
+            (item) => item.mode === "pipe" && item.lifecycle.status === "running",
+          )
+          return savedData(parts).some((item) => typeof item.runID === "string") && shellStarted
+        }),
+      )
+      const runID = savedData(yield* toolParts(sessions, session.id)).flatMap((item) =>
+        typeof item.runID === "string" ? [item.runID] : [],
+      )[0]
+      if (runID === undefined) return yield* Effect.die(new Error("no execute run ID"))
+
+      Context.get(one, ServerHandoff.Service).begin()
+      expect(yield* CodeModeHandoff.prepare.pipe(Effect.provide(one))).toEqual([])
+      expect(yield* snapshotExists(cache, runID)).toBe(true)
+      // The daemon ticket comes after the save pass, as in the endpoint.
+      expect(yield* Context.get(one, PersistentPty.Service).handoff()).not.toBeNull()
+      yield* Scope.close(first, Exit.void)
+      // The saved script is the next server's, and the shell it shared a step with was not stopped by its save.
+      expect(yield* snapshotExists(cache, runID)).toBe(true)
+      expect(
+        daemon.processes.filter((item) => item.mode === "pipe" && item.lifecycle.status === "running"),
+      ).toHaveLength(1)
+    }),
+  )
+
+  it.live("leaves a saved background script running instead of publishing it as cancelled", () =>
+    Effect.gen(function* () {
+      const { llm, project, server, cache } = yield* world
+      let turns = 0
+      yield* llm.serve((request) =>
+        request.tools.some((item) => item.name === "execute") && turns++ === 0
+          ? TestLLM.toolCall("call-execute", "execute", {
+              code: "return (await tools.fake_wait({})).output",
+              background: true,
+            })
+          : TestLLM.text("Done", "done"),
+      )
+      const first = yield* Scope.make()
+      yield* Effect.addFinalizer(() => Scope.close(first, Exit.void))
+      yield* Effect.addFinalizer(() => CodeModeTool.unblockStarts)
+      const one = yield* server(first)
+      const sessions = Context.get(one, Session.Service)
+      const session = yield* create(sessions, project)
+      const services = Context.get(one, LocationServiceMap.Service).get(session.location)
+      yield* Plugin.Service.use((plugins) => plugins.awaitActivation).pipe(Effect.provide(services))
+      const started = yield* Deferred.make<void>()
+      yield* Tool.Service.use((tools) =>
+        tools.transform((editor) =>
+          editor.add({
+            name: "fake_wait",
+            description: "Waits until a handoff suspends it.",
+            input: Schema.Struct({}),
+            execute: idempotent<{}>(() => Deferred.succeed(started, undefined).pipe(Effect.andThen(Effect.never))),
+          }),
+        ),
+      ).pipe(Effect.provide(services), Scope.provide(first))
+      yield* sessions.prompt({ sessionID: session.id, text: "run it" })
+      yield* Deferred.await(started)
+      const jobs = Context.get(one, Job.Service)
+      const jobID = yield* Effect.gen(function* () {
+        while (true) {
+          const running = yield* jobs.runningBackground
+          const job = running.find((item) => item.kind === "codemode")
+          if (job) return job.jobID
+          yield* Effect.sleep(5)
+        }
+      })
+
+      const before = yield* snapshotCount(cache)
+
+      Context.get(one, ServerHandoff.Service).begin()
+      expect(yield* CodeModeHandoff.prepare.pipe(Effect.provide(one))).toEqual([])
+      expect(yield* snapshotCount(cache)).toBe(before + 1)
+      // The script's own call ended at the save; its job must stay running for the next server, not become a
+      // cancelled notice while this one is still up.
+      expect((yield* jobs.get(jobID))?.status).toBe("running")
+      yield* Scope.close(first, Exit.void)
+      expect((yield* jobs.get(jobID))?.status).toBe("running")
+    }),
+  )
+
+  it.live("cancels a saved background script when the handoff fails", () =>
+    Effect.gen(function* () {
+      const { llm, project, server, cache } = yield* world
+      let turns = 0
+      yield* llm.serve((request) =>
+        request.tools.some((item) => item.name === "execute") && turns++ === 0
+          ? TestLLM.toolCall("call-execute", "execute", {
+              code: "return (await tools.fake_wait({})).output",
+              background: true,
+            })
+          : TestLLM.text("Done", "done"),
+      )
+      const first = yield* Scope.make()
+      yield* Effect.addFinalizer(() => Scope.close(first, Exit.void))
+      yield* Effect.addFinalizer(() => CodeModeTool.unblockStarts)
+      const one = yield* server(first)
+      const sessions = Context.get(one, Session.Service)
+      const session = yield* create(sessions, project)
+      const services = Context.get(one, LocationServiceMap.Service).get(session.location)
+      yield* Plugin.Service.use((plugins) => plugins.awaitActivation).pipe(Effect.provide(services))
+      const started = yield* Deferred.make<void>()
+      yield* Tool.Service.use((tools) =>
+        tools.transform((editor) =>
+          editor.add({
+            name: "fake_wait",
+            description: "Waits until a handoff suspends it.",
+            input: Schema.Struct({}),
+            execute: idempotent<{}>(() => Deferred.succeed(started, undefined).pipe(Effect.andThen(Effect.never))),
+          }),
+        ),
+      ).pipe(Effect.provide(services), Scope.provide(first))
+      yield* sessions.prompt({ sessionID: session.id, text: "run it" })
+      yield* Deferred.await(started)
+      const jobs = Context.get(one, Job.Service)
+      const jobID = yield* Effect.gen(function* () {
+        while (true) {
+          const running = yield* jobs.runningBackground
+          const job = running.find((item) => item.kind === "codemode")
+          if (job) return job.jobID
+          yield* Effect.sleep(5)
+        }
+      })
+      const before = yield* snapshotCount(cache)
+
+      Context.get(one, ServerHandoff.Service).begin()
+      expect(yield* CodeModeHandoff.prepare.pipe(Effect.provide(one))).toEqual([])
+      expect(yield* snapshotCount(cache)).toBe(before + 1)
+      expect((yield* jobs.get(jobID))?.status).toBe("running")
+
+      // No next server is coming: the saved snapshot and its job are cancelled, and the signal is cleared.
+      yield* CodeModeHandoff.discard.pipe(Effect.provide(one))
+      expect(yield* snapshotCount(cache)).toBe(before)
+      yield* waitFor(() => jobs.get(jobID).pipe(Effect.map((job) => job?.status === "cancelled")))
     }),
   )
 

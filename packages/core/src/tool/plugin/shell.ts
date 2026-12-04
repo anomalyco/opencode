@@ -749,6 +749,9 @@ export const Plugin = {
           onNone: () => Effect.void,
           onSome: cancel,
         }),
+      // Only a command the daemon runs and has been handed over is resumed; a Code Mode handoff without a daemon
+      // ticket must still stop this one.
+      saved: (data) => !data.automation && Schema.is(ID)(data.shellID) && shell.handoffPrepared(data.shellID),
     })
 
     // The descriptions name the selected shell, so they're rebuilt whenever it changes.

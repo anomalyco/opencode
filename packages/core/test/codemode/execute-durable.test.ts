@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test"
 import { App } from "@opencode/core/app"
+import { CodeModeHandoff } from "@opencode/core/codemode/handoff"
 import { CodeModeSnapshots } from "@opencode/core/codemode/snapshots"
 import { CodeModeTool } from "@opencode/core/codemode/tool"
 import { Job } from "@opencode/core/job"
@@ -49,10 +50,11 @@ type Runner = {
 }
 
 // A fresh inventory each time, so each execute tool runs its own runtime, as in a fresh process.
-const executeTool = (tool: Info, runner: Runner) => {
+const executeTool = (tool: Info | ReadonlyArray<Info>, runner: Runner, full = false) => {
+  const tools = Array.isArray(tool) ? tool : [tool]
   const created = CodeModeTool.create(
-    { tools: new Map([[tool.name, tool]]) },
-    CodeModeTool.plain,
+    { tools: new Map(tools.map((item) => [item.name, item])) },
+    full ? { full: true, agents: false } : CodeModeTool.plain,
     (name, _tool, input, call) => runner.executeTool?.(name, _tool, input, call) ?? Effect.die("no tool runner"),
     allowAll,
     undefined,
@@ -631,7 +633,7 @@ describe("execute as a durable tool", () => {
     expect(Option.isNone(await run(store.read(waited.runID), store))).toBe(true)
   })
 
-  test("a run whose snapshot can't be written keeps running", async () => {
+  test("a run whose snapshot can't be written ends unsaved instead of continuing here", async () => {
     const memory = CodeModeSnapshots.memory()
     const store: CodeModeSnapshots.Interface = { ...memory, write: () => Effect.die(new Error("disk full")) }
     const first = slow()
@@ -641,7 +643,10 @@ describe("execute as a durable tool", () => {
     )
     await first.called
     expect(await run(CodeModeTool.suspend(data.runID), store)).toBe(false)
-    expect((await run(phases.wait(data, context), store)).output).toMatchObject({ output: "3" })
+    // Nothing was saved, so the run is not relaunched and cannot be waited on.
+    const exit = await runExit(phases.wait(data, context), store)
+    expect(Exit.isFailure(exit) && Option.getOrUndefined(Exit.findErrorOption(exit))?.message).toContain("was lost")
+    expect(Option.isNone(await run(store.read(data.runID), store))).toBe(true)
   })
 
   test("a cancel after a resumed run suspends again removes its snapshot", async () => {
@@ -988,5 +993,186 @@ describe("execute as a durable tool", () => {
     } finally {
       server.stop(true)
     }
+  })
+})
+
+describe("suspending every run for a planned handoff", () => {
+  test("saves a run waiting on a detachable call", async () => {
+    const store = CodeModeSnapshots.memory()
+    const first = slow()
+    const { phases } = executeTool(registration("slow", idempotent(unreached)), first.runner, true)
+    const data = startData(
+      await run(phases.start({ code: "return (await tools.slow({ value: 1 })).output" }, context), store),
+    )
+    await first.called
+    expect(await run(CodeModeTool.suspendAll, store)).toEqual([])
+    expect(Option.isSome(await run(store.read(data.runID), store))).toBe(true)
+  })
+
+  test("reports a blocked run unsaved and its cancel stops the inner work", async () => {
+    const store = CodeModeSnapshots.memory()
+    const called = Promise.withResolvers<void>()
+    const cancelled = Promise.withResolvers<void>()
+    const { phases } = executeTool(
+      registration("block", unreached),
+      {
+        executeTool: () =>
+          Effect.sync(() => called.resolve()).pipe(
+            Effect.andThen(Effect.never),
+            Effect.onInterrupt(() => Effect.sync(() => cancelled.resolve())),
+            Effect.as({ output: "done" }),
+          ),
+      },
+      true,
+    )
+    const data = startData(
+      await run(phases.start({ code: "return (await tools.block({ value: 1 })).output" }, context), store),
+    )
+    await called.promise
+    const started = Date.now()
+    // A call that can't be detached has no second attempt: the run is left to its call's cancel.
+    expect(await run(CodeModeTool.suspendAll, store)).toEqual([data.runID])
+    expect(Date.now() - started).toBeLessThan(1_000)
+    expect(Option.isNone(await run(store.read(data.runID), store))).toBe(true)
+    await run(phases.cancel(data), store)
+    await cancelled.promise
+  })
+
+  test("does nothing without full Code Mode", async () => {
+    const store = CodeModeSnapshots.memory()
+    const called = Promise.withResolvers<void>()
+    const { phases } = executeTool(registration("block", unreached), {
+      executeTool: () =>
+        Effect.sync(() => called.resolve()).pipe(Effect.andThen(Effect.never), Effect.as({ output: "done" })),
+    })
+    const data = startData(
+      await run(phases.start({ code: "return (await tools.block({ value: 1 })).output" }, context), store),
+    )
+    await called.promise
+    expect(await run(CodeModeTool.suspendAll, store)).toEqual([])
+    expect(Option.isNone(await run(store.read(data.runID), store))).toBe(true)
+    await run(phases.cancel(data), store)
+  })
+
+  test("reports a failed write unsaved, and its running waiter ends interrupted", async () => {
+    const memory = CodeModeSnapshots.memory()
+    const writing = Promise.withResolvers<void>()
+    const gate = Promise.withResolvers<void>()
+    const store: CodeModeSnapshots.Interface = {
+      ...memory,
+      write: () =>
+        Effect.andThen(
+          Effect.promise(() => {
+            writing.resolve()
+            return gate.promise
+          }),
+          Effect.die(new Error("disk full")),
+        ),
+    }
+    const first = slow()
+    const { phases } = executeTool(registration("slow", idempotent(unreached)), first.runner, true)
+    const data = startData(
+      await run(phases.start({ code: "const a = await tools.slow({ value: 1 }); return a.value + 1" }, context), store),
+    )
+    await first.called
+    const suspending = run(CodeModeTool.suspend(data.runID), store)
+    await writing.promise
+    // The waiter joins while the failed write is still in flight, so it sees the run stop without a snapshot.
+    const waiting = runExit(phases.wait(data, context), store)
+    gate.resolve()
+    expect(await suspending).toBe(false)
+    const exit = await waiting
+    expect(Exit.isFailure(exit) && Exit.hasInterrupts(exit)).toBe(true)
+    expect(await run(CodeModeTool.suspendAll, store)).toEqual([])
+    expect(Option.isNone(await run(memory.read(data.runID), memory))).toBe(true)
+  })
+
+  test("reports a failed write unsaved from the handoff's own save pass", async () => {
+    const memory = CodeModeSnapshots.memory()
+    const store: CodeModeSnapshots.Interface = {
+      ...memory,
+      // Throw while preparing the write, so the failure is a defect rather than a SuspendError.
+      write: () => {
+        throw new Error("disk full")
+      },
+    }
+    const first = slow()
+    const { phases } = executeTool(registration("slow", idempotent(unreached)), first.runner, true)
+    const data = startData(
+      await run(phases.start({ code: "const a = await tools.slow({ value: 1 }); return a.value + 1" }, context), store),
+    )
+    await first.called
+    expect(await run(CodeModeTool.suspendAll, store)).toEqual([data.runID])
+    expect(Option.isNone(await run(memory.read(data.runID), memory))).toBe(true)
+    await run(phases.cancel(data), store)
+  })
+
+  test("cancels saved runs and removes their snapshots when a handoff is discarded", async () => {
+    const store = CodeModeSnapshots.memory()
+    const first = slow()
+    const { phases } = executeTool(registration("slow", idempotent(unreached)), first.runner, true)
+    const data = startData(
+      await run(phases.start({ code: "return (await tools.slow({ value: 1 })).output" }, context), store),
+    )
+    await first.called
+    await run(CodeModeTool.blockStarts, store)
+    expect(await run(CodeModeTool.suspendAll, store)).toEqual([])
+    expect(Option.isSome(await run(store.read(data.runID), store))).toBe(true)
+    await run(CodeModeHandoff.discard, store)
+    expect(Option.isNone(await run(store.read(data.runID), store))).toBe(true)
+  })
+
+  test("saves a script whose only I/O is a fetch, with no daemon or terminal", async () => {
+    const store = CodeModeSnapshots.memory()
+    await using server = Bun.serve({ port: 0, fetch: () => new Response("ok") })
+    const waiting = Promise.withResolvers<void>()
+    // The fetch is the script's only outside work; this call just parks the run after the fetch finishes.
+    const { phases } = executeTool(
+      registration("wait", idempotent(unreached)),
+      {
+        executeTool: () =>
+          Effect.sync(() => waiting.resolve()).pipe(Effect.andThen(Effect.never), Effect.as({ output: "done" })),
+      },
+      true,
+    )
+    try {
+      const data = startData(
+        await run(
+          phases.start(
+            {
+              code: `const text = await (await fetch(${JSON.stringify(server.url.href)})).text(); await tools.wait({}); return text`,
+            },
+            context,
+          ),
+          store,
+        ),
+      )
+      await waiting.promise
+      // The endpoint's hook: begin has run, and nothing but this server prepares the scripts.
+      expect(await run(CodeModeHandoff.prepare, store)).toEqual([])
+      expect(Option.isSome(await run(store.read(data.runID), store))).toBe(true)
+    } finally {
+      await run(CodeModeHandoff.discard, store)
+    }
+  })
+
+  test("refuses a new full script while a handoff prepares, and allows it again after a failure", async () => {
+    const store = CodeModeSnapshots.memory()
+    const full = executeTool(registration("unused", unreached), {}, true)
+    const plain = executeTool(registration("unused", unreached), {})
+    await run(CodeModeTool.blockStarts, store)
+    try {
+      const refused = await runExit(full.phases.start({ code: "return 1" }, context), store)
+      expect(Exit.isFailure(refused) && Option.getOrUndefined(Exit.findErrorOption(refused))?.message).toContain(
+        "server is restarting",
+      )
+      // Flag off is untouched by the handoff.
+      const data = startData(await run(plain.phases.start({ code: "return 1" }, context), store))
+      await run(plain.phases.cancel(data), store)
+    } finally {
+      await run(CodeModeTool.unblockStarts, store)
+    }
+    const data = startData(await run(full.phases.start({ code: "return 1" }, context), store))
+    await run(full.phases.cancel(data), store)
   })
 })
