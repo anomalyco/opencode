@@ -175,6 +175,8 @@ export interface Interface {
   readonly remove: (id: Shell.ID) => Effect.Effect<void, NotFoundError>
   // Clears a retained shell, so the exited cap may evict it now that its call has read the result.
   readonly release: (id: Shell.ID) => Effect.Effect<void, NotFoundError>
+  /** Whether the command runs in the process daemon, which a planned handoff gives the next server, not spawned here. */
+  readonly survives: (id: Shell.ID) => Effect.Effect<boolean>
   /** Runs `effect` until it ends or the server stops, outliving this Location (e.g. a job's completion notice). */
   readonly watch: DaemonInterface["watch"]
   /** Whether the server is handing its daemon commands over to the next one, which takes them over. */
@@ -1001,6 +1003,7 @@ const layer = () =>
         output,
         remove: Effect.fn("Shell.remove")((id: Shell.ID) => withRun(id, (_run, pool) => pool.remove(id))),
         release: Effect.fn("Shell.release")((id: Shell.ID) => withRun(id, (_run, pool) => pool.release(id))),
+        survives: (id: Shell.ID) => Effect.sync(() => daemonRuns?.get(id) !== undefined),
         watch: daemon.watch,
         handoffPrepared: daemon.handoffPrepared,
       })

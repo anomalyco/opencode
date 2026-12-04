@@ -113,6 +113,8 @@ const DurableData = Schema.Struct({
   background: Schema.Boolean,
   automation: Schema.Boolean,
   timeoutBackgrounds: Schema.Boolean,
+  // Absent in a snapshot saved before the daemon was recorded; those commands ran in the daemon.
+  daemon: Schema.optionalKey(Schema.Boolean),
 })
 type Data = typeof DurableData.Type
 
@@ -593,6 +595,7 @@ export const Plugin = {
               background,
               automation: context.automation !== undefined,
               timeoutBackgrounds,
+              daemon: yield* shell.survives(info.id),
             }
             return data
           }).pipe(Effect.onError(() => (listener ? Fiber.interrupt(listener) : Effect.void)))
@@ -748,6 +751,13 @@ export const Plugin = {
         Option.match(decodeData(data), {
           onNone: () => Effect.void,
           onSome: cancel,
+        }),
+      // Only a daemon command is handed to the next server. A spawned one, for a remote machine or workspace or
+      // without a daemon, dies with this server, so a script waiting on it can't be saved.
+      survives: (data) =>
+        Option.match(decodeData(data), {
+          onNone: () => true,
+          onSome: (data) => data.daemon !== false,
         }),
     })
 

@@ -242,6 +242,8 @@ type LocalRun = {
   readonly state: () => RunState
   /** Continues a suspended run here from its state, when its snapshot couldn't be saved. */
   readonly relaunch?: (state: CodeMode.Snapshot) => Effect.Effect<LocalRun>
+  /** The first in-flight durable call whose work can't outlive this process, if any. */
+  readonly unsavable: () => { readonly key: string; readonly name: string } | undefined
   /** Set while a suspend saves the run: the run continued here when the save failed, or undefined once saved. */
   saving?: Deferred.Deferred<LocalRun | undefined>
 }
@@ -288,6 +290,13 @@ const fingerprint = Effect.map(Effect.serviceOption(App.Service), (app) =>
 const lost = (runID: string) =>
   new ToolError({ message: `Script ${runID} was lost: its saved state is gone or from another OpenCode build.` })
 
+// A call whose work this process carries can't be handed to the next server, so a suspend must leave the run running.
+const blocked = (call: { readonly key: string; readonly name: string }) =>
+  new CodeMode.SuspendError({
+    message: `The run can't be suspended: ${call.name} is running work that a restart would lose.`,
+    running: [{ key: call.key, path: call.name }],
+  })
+
 /**
  * Saves a running execute call to the snapshot store and ends it here without cancelling its work, so a later `wait`
  * resumes it. Fails, leaving the run running, while it is in a host call that can't be detached. A failed snapshot
@@ -312,8 +321,18 @@ export const suspend: (
     Effect.gen(function* () {
       // Set before the run stops, so its waiter learns whether it was saved or continues here.
       run.saving = saving
+      // The work is still there to answer, so the run keeps going and the handoff leaves it to end interrupted.
+      const unsavable = run.unsavable()
+      if (unsavable !== undefined) return yield* Effect.fail(blocked(unsavable))
       const outcome = yield* program.suspend()
       if (outcome.ok !== "suspended") return false
+      // A call may start after the check above and before the run stops. It can't be saved either, so continue the run
+      // here as a failed write does, and report it as blocked.
+      const late = run.unsavable()
+      if (late !== undefined) {
+        if (run.relaunch !== undefined) yield* Deferred.succeed(saving, yield* run.relaunch(outcome.state))
+        return yield* Effect.fail(blocked(late))
+      }
       const written = yield* Effect.exit(
         store.write(
           runID,
@@ -573,6 +592,13 @@ export const create = (
         state,
         relaunch: (snapshot) =>
           launch(runID, context, runtime(inventory).resume(snapshot, { extensions: runExtensions(mode) }), state()),
+        unsavable: () =>
+          Array.from(durableCalls).flatMap(([key, call]) => {
+            if (call.data === undefined) return []
+            const tool = inventory.tools.get(call.name)
+            if (tool === undefined) return []
+            return durablePhases(tool.execute)?.survives?.(call.data) === false ? [{ key, name: call.name }] : []
+          })[0],
       }
       runs.set(runID, local)
       return local
@@ -618,6 +644,7 @@ export const create = (
               durable: {},
               diffs: CodeModeDiffs.make().state(),
             }),
+            unsavable: () => undefined,
           })
           return { runID }
         }

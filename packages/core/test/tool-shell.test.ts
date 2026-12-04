@@ -11,6 +11,7 @@ import {
   Exit,
   Fiber,
   Layer,
+  Option,
   Queue,
   Schedule,
   Schema,
@@ -31,6 +32,7 @@ import { Bus } from "@opencode/core/bus"
 import { CodeModeAgents } from "@opencode/core/codemode/agents"
 import { CodeModeCatalog } from "@opencode/core/codemode/catalog"
 import { CodeModeJob } from "@opencode/core/codemode/job"
+import { CodeModeSnapshots } from "@opencode/core/codemode/snapshots"
 import { CodeModeTool } from "@opencode/core/codemode/tool"
 import { Config } from "@opencode/core/config"
 import { Environment } from "@opencode/core/environment/index"
@@ -253,6 +255,9 @@ const fakeDaemonLayer = AppNodeBuilder.build(nodes, [
   ),
 ])
 const fakeDaemonIt = testEffect(fakeDaemonLayer.pipe(Layer.provide(noFlagOverrides)))
+const fakeDaemonCodeModeIt = testEffect(
+  fakeDaemonLayer.pipe(Layer.provide(Layer.succeed(Flag.Overrides, "full_codemode"))),
+)
 const permissionIt = testEffect(
   AppNodeBuilder.build(LayerNode.group([nodes, PermissionSaved.node]), [
     SessionExecution.node.replace(executionNode),
@@ -383,6 +388,27 @@ const durableShell = (
         Effect.sync(() => void (counters.cancels += 1)).pipe(Effect.andThen(durable.cancel(data, context))),
     }),
   })
+}
+
+// The execute tool over the registry's shell, with a durable runner that calls the shell's own phases. A test holds
+// the script and suspends it as a handoff does, without a model step.
+const scriptOverShell = (shell: Info, permission: Permission.Interface) => {
+  const phases = durablePhases(shell.execute)
+  if (phases === undefined) throw new Error("shell is not registered as a durable tool")
+  return CodeModeTool.create(
+    { tools: new Map([["shell", shell]]) },
+    { full: true, agents: false },
+    () => Effect.die("The script only calls the shell."),
+    permission,
+    undefined,
+    undefined,
+    undefined,
+    {
+      start: (_name, _tool, input, context) => phases.start(input, context),
+      wait: (_name, _tool, data, context) => phases.wait(data, context),
+      cancel: (_name, _tool, data, context) => phases.cancel(data, context).pipe(Effect.asVoid),
+    },
+  )
 }
 
 const withScanner = <A, E, R>(
@@ -1266,6 +1292,87 @@ describe("ShellTool", () => {
           const finished = yield* Shell.Service.use((shell) => shell.get(shellID))
           expect(finished.status).toBe("exited")
         }),
+      )
+    }),
+  )
+
+  codeModeIt.live("won't save a script whose spawned shell can't survive a restart", () =>
+    withTempDir((tmp) => {
+      reset()
+      const snapshots = CodeModeSnapshots.memory()
+      return withSession(tmp.path, (registry) =>
+        Effect.gen(function* () {
+          const info = (yield* registry.list()).find((tool) => tool.id === "shell")!
+          const context: Context = {
+            sessionID,
+            ...toolIdentity,
+            id: CallID.make("call-execute-spawned-shell"),
+            progress: () => Effect.void,
+            tool: noToolCalls,
+          }
+          const created = scriptOverShell(info, yield* Permission.Service)
+          const phases = durablePhases(created.execute)
+          if (phases === undefined) throw new Error("execute is not durable")
+          const gate = path.join(tmp.path, "gate")
+          const command = isWindows
+            ? `[Console]::Out.Write('started'); while (!(Test-Path ${JSON.stringify(gate)})) { Start-Sleep -Milliseconds 20 }; [Console]::Out.Write('done')`
+            : `printf started; while [ ! -f ${JSON.stringify(gate)} ]; do sleep 0.02; done; printf done`
+          const started = yield* phases.start(
+            { code: `return await tools.shell(${JSON.stringify({ command })})` },
+            context,
+          )
+          const data = Schema.decodeUnknownSync(Schema.Struct({ runID: Schema.String }))(started)
+          const shellInfo = yield* runningShell(command)
+          expect(yield* Shell.Service.use((shell) => shell.survives(shellInfo.id))).toBe(false)
+
+          const exit = yield* Effect.exit(CodeModeTool.suspend(data.runID))
+          expect(Exit.isFailure(exit)).toBe(true)
+          const blocked = Exit.isFailure(exit) ? Option.getOrUndefined(Exit.findErrorOption(exit)) : undefined
+          expect(blocked).toBeInstanceOf(CodeMode.SuspendError)
+          expect((blocked as CodeMode.SuspendError).running).toEqual([{ key: expect.any(String), path: "shell" }])
+          // A blocked suspend saves nothing and leaves the script running, to end interrupted with its server.
+          expect((yield* Shell.Service.use((shell) => shell.get(shellInfo.id))).status).toBe("running")
+
+          yield* Effect.promise(() => Bun.write(gate, ""))
+          const result = yield* phases.wait(data, context)
+          expect(JSON.parse(result.output.output)).toMatchObject({ exitCode: 0, output: "starteddone" })
+        }).pipe(Effect.provideService(CodeModeSnapshots.Service, snapshots)),
+      )
+    }),
+  )
+
+  fakeDaemonCodeModeIt.live("saves a script whose daemon shell can survive a restart", () =>
+    withTempDir((tmp) => {
+      reset()
+      const snapshots = CodeModeSnapshots.memory()
+      return withSession(tmp.path, (registry) =>
+        Effect.gen(function* () {
+          const info = (yield* registry.list()).find((tool) => tool.id === "shell")!
+          const context: Context = {
+            sessionID,
+            ...toolIdentity,
+            id: CallID.make("call-execute-daemon-shell"),
+            progress: () => Effect.void,
+            tool: noToolCalls,
+          }
+          const created = scriptOverShell(info, yield* Permission.Service)
+          const phases = durablePhases(created.execute)
+          if (phases === undefined) throw new Error("execute is not durable")
+          const started = yield* phases.start(
+            { code: `return await tools.shell(${JSON.stringify({ command: idleCommand })})` },
+            context,
+          )
+          const data = Schema.decodeUnknownSync(Schema.Struct({ runID: Schema.String }))(started)
+          const shellInfo = yield* runningShell(idleCommand)
+          expect(yield* Shell.Service.use((shell) => shell.survives(shellInfo.id))).toBe(true)
+
+          expect(yield* CodeModeTool.suspend(data.runID)).toBe(true)
+          // A suspend detaches the call; the daemon keeps the command for the resumed run.
+          expect((yield* Shell.Service.use((shell) => shell.get(shellInfo.id))).status).toBe("running")
+          fake!.exit(fake!.processes[0]!.id, 0)
+          const result = yield* phases.wait(data, context)
+          expect(JSON.parse(result.output.output)).toMatchObject({ exitCode: 0 })
+        }).pipe(Effect.provideService(CodeModeSnapshots.Service, snapshots)),
       )
     }),
   )
