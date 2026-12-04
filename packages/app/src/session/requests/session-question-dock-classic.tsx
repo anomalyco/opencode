@@ -150,7 +150,8 @@ export const SessionQuestionDockClassic: Component<{
   const language = useLanguage()
   const command = useCommand()
   const settings = useSettings()
-  const submitKey = settings.general.questionSubmitKey
+  // The New question UI sends with Enter, as the chat composer does; the submit key setting is the classic dock's.
+  const submitKey = (): QuestionSubmitKey => (props.composer ? "enter" : settings.general.questionSubmitKey())
 
   const form = createQuestionDock({
     ...(props.respond ? { respond: props.respond } : { sdk: useServerSDK() }),

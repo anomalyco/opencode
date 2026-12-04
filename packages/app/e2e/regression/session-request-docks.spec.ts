@@ -283,19 +283,20 @@ test.describe("question dock keys", () => {
     expect((await reply).postDataJSON()).toEqual({ answer: { q0: "extended" } })
   })
 
-  test("with Cmd/Ctrl+Enter set to submit, Enter marks answers and breaks custom lines", async ({ page }) => {
+  test("on the classic dock with Cmd/Ctrl+Enter set to submit, Enter marks answers and breaks custom lines", async ({
+    page,
+  }) => {
     await mockServer(page, {
       forms: [includeForm("frm_question_mod_enter")],
-      seed: { settings: { general: { questionSubmitKey: "mod+enter" } } },
+      seed: { settings: { general: { questionComposer: false, questionSubmitKey: "mod+enter" } } },
     })
     await page.goto(sessionHref(sessionID))
     await expectSessionTitle(page, title)
 
     const question = page.locator('[data-component="dock-prompt"][data-kind="question"]')
-    const list = question.getByRole("listbox")
-    const files = question.getByRole("option", { name: "Changed files", exact: true })
-    const input = question.getByRole("textbox", { name: "Type your answer…", exact: true })
-    const send = question.getByRole("button", { name: "Send", exact: true })
+    const files = question.getByRole("checkbox", { name: "Changed files", exact: true })
+    const input = question.getByRole("textbox", { name: "Type your own answer…", exact: true })
+    const submit = question.getByRole("button", { name: "Submit", exact: true })
     const replies: unknown[] = []
     page.on("request", (request) => {
       if (
@@ -305,10 +306,9 @@ test.describe("question dock keys", () => {
         replies.push(request.postDataJSON())
     })
 
-    await expect(send).toHaveAttribute("aria-keyshortcuts", "Meta+Enter Control+Enter")
-    await expect(list).toBeFocused()
-    await list.press("Enter")
-    await expect(files).toHaveAttribute("aria-selected", "true")
+    await expect(submit).toHaveAttribute("aria-keyshortcuts", "Meta+Enter Control+Enter")
+    await files.press("Enter")
+    await expect(files).toBeChecked()
 
     await input.click()
     await input.pressSequentially("One")
@@ -320,6 +320,32 @@ test.describe("question dock keys", () => {
     const reply = waitForReply(page, "frm_question_mod_enter")
     await input.press("Control+Enter")
     expect((await reply).postDataJSON()).toEqual({ answer: { q0: ["files", "One\nTwo"] } })
+  })
+
+  test("the New question UI sends with Enter whatever the submit key setting", async ({ page }) => {
+    await mockServer(page, {
+      forms: [includeForm("frm_question_ignores_key")],
+      seed: { settings: { general: { questionSubmitKey: "mod+enter" } } },
+    })
+    await page.goto(sessionHref(sessionID))
+    await expectSessionTitle(page, title)
+
+    const question = page.locator('[data-component="dock-prompt"][data-kind="question"]')
+    const input = question.getByRole("textbox", { name: "Type your answer…", exact: true })
+
+    await expect(question.getByRole("button", { name: "Send", exact: true })).toHaveAttribute(
+      "aria-keyshortcuts",
+      "Enter Meta+Enter Control+Enter",
+    )
+    await input.click()
+    await input.pressSequentially("One")
+    await input.press("Shift+Enter")
+    await input.pressSequentially("Two")
+    await expect(input).toHaveValue("One\nTwo")
+
+    const reply = waitForReply(page, "frm_question_ignores_key")
+    await input.press("Enter")
+    expect((await reply).postDataJSON()).toEqual({ answer: { q0: ["One\nTwo"] } })
   })
 
   test("refits a wrapped custom answer when the dock narrows and widens", async ({ page }) => {
