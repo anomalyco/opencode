@@ -64,6 +64,7 @@ type OnIntegrationConnected = (integrationID?: string) => void
 const CANCELLED = Symbol("cancelled")
 const CUSTOM = Symbol("custom")
 const OPEN = Symbol("open")
+const OPENAI_COMPATIBLE_PACKAGE = "@opencode/ai/providers/openai-compatible"
 const SUBMIT = Symbol("submit")
 // Device-flow codes such as "R283-GOUEO"; when present they are copied instead of the URL.
 const OAUTH_CODE = /[A-Z0-9]{4}-[A-Z0-9]{4,5}/
@@ -107,6 +108,8 @@ export function DialogIntegration(
   const data = useData()
   const currentLocation = useLocation()
   const dialog = useDialog()
+  const client = useClient()
+  const toast = useToast()
   const theme = useTheme().surface("dialog")
   const location = currentLocation.ref ?? data.location.default()
   // The MCP dialog signs its servers in through `integrationID`; the connect menu leaves them to it.
@@ -131,7 +134,21 @@ export function DialogIntegration(
   })
 
   const options = createMemo(() => {
-    return integrations().map((integration) => {
+    const custom =
+      props.integrationID === undefined
+        ? [
+            {
+              title: "Add custom provider",
+              value: "custom-provider",
+              searchText: "custom provider api key base url",
+              description: "OpenAI-compatible provider with API key + base URL",
+              category: "Custom",
+              disabled: false,
+              onSelect: () => void addCustomProvider(dialog, location, data, client, toast, props.onConnected),
+            },
+          ]
+        : []
+    return [...custom, ...integrations().map((integration) => {
       const methods = connectMethods(integration)
       const credentials = credentialConnections(integration)
       let category = "Services"
@@ -156,7 +173,7 @@ export function DialogIntegration(
           return selectMethod(integration, methods, location, dialog, props.onConnected)
         },
       }
-    })
+    })]
   })
 
   return (
@@ -1329,6 +1346,93 @@ async function connected(
     return
   }
   dialog.clear()
+}
+
+async function addCustomProvider(
+  dialog: ReturnType<typeof useDialog>,
+  location: LocationRef,
+  data: ReturnType<typeof useData>,
+  client: ReturnType<typeof useClient>,
+  toast: ReturnType<typeof useToast>,
+  onConnected?: OnIntegrationConnected,
+) {
+  const answer = await formAnswer(dialog, "Add custom provider", [
+    {
+      key: "id",
+      type: "string",
+      title: "Provider ID",
+      description: "Used as model prefix, e.g. myprovider/model. No slashes.",
+      placeholder: "myprovider",
+      required: true,
+      minLength: 1,
+      pattern: "^[a-zA-Z0-9._-]+$",
+    },
+    {
+      key: "name",
+      type: "string",
+      title: "Display name",
+      placeholder: "My Provider",
+      required: false,
+    },
+    {
+      key: "baseURL",
+      type: "string",
+      title: "Base URL",
+      description: "OpenAI-compatible endpoint, e.g. https://llm.example.com/v1",
+      placeholder: "https://llm.example.com/v1",
+      format: "uri",
+      required: true,
+    },
+    {
+      key: "apiKey",
+      type: "string",
+      title: "API key",
+      description: "Stored as a provider credential. Leave empty for keyless providers.",
+      placeholder: "sk-...",
+      required: false,
+    },
+  ])
+  if (answer === null) return
+
+  const id = typeof answer.id === "string" ? answer.id.trim() : ""
+  const name = typeof answer.name === "string" && answer.name.trim() ? answer.name.trim() : id
+  const baseURL = typeof answer.baseURL === "string" ? answer.baseURL.trim() : ""
+  const apiKey = typeof answer.apiKey === "string" ? answer.apiKey.trim() : ""
+  if (!id || !baseURL) return
+
+  await client.api.experimental.config
+    .update({
+      providers: {
+        [id]: {
+          name,
+          package: OPENAI_COMPATIBLE_PACKAGE,
+          settings: { baseURL },
+        },
+      },
+    })
+    .then(async () => {
+      if (!apiKey) return
+      await client.api.integration.connect.key({
+        integrationID: id,
+        location: locationQuery(location),
+        key: apiKey,
+        label: name,
+      })
+    })
+    .then(async () => {
+      data.location.integration.invalidate(location)
+      data.location.model.invalidate(location)
+      data.location.provider.invalidate(location)
+      await Promise.all([
+        data.location.integration.sync(location),
+        data.location.model.sync(location),
+        data.location.provider.sync(location),
+      ])
+      toast.show({ variant: "success", message: `Added custom provider ${name}` })
+      dialog.clear()
+      onConnected?.(id)
+    })
+    .catch((cause) => toast.error(cause))
 }
 
 function locationQuery(location: LocationRef) {
