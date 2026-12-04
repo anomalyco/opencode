@@ -14,6 +14,7 @@ const MINUTE: f64 = 60_000.0;
 const HOUR: f64 = 60.0 * MINUTE;
 const DAY: f64 = 24.0 * HOUR;
 const WEEKDAYS: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+const DAY_NAMES: [&str; 7] = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
 
 /// The schedule in words: "Weekdays at 9:00 AM", "Every 15 minutes", "Once, Dec 2, 10:00 AM", "push from github".
 /// A cron expression with no plain form shows as written after "Cron".
@@ -292,37 +293,40 @@ fn cron_words(cron: &str) -> Option<String> {
     }
 }
 
-/// The days of a cron weekday field in words: "Weekdays", "Weekends", "Mondays", "Mon, Wed, Fri".
+/// The days of a cron weekday field in words: "Weekdays", "Weekends", "Mondays", "Mon, Wed, Fri". It reads the field as
+/// the server's parser does (`effect`'s `Cron.parse`): values 0 to 7 or `sun` to `sat`, ranges `a-b` with `a` not
+/// after `b`, steps `/n` from 1 to 7, and 7 as Sunday once a range is counted out. A field it refuses has no words.
 fn days(field: &str) -> Option<String> {
-    let day = |text: &str| -> Option<usize> {
-        let index = match text.parse::<usize>() {
-            Ok(number) if number <= 7 => number % 7,
-            Ok(_) => return None,
-            Err(_) => WEEKDAYS.iter().position(|name| name.eq_ignore_ascii_case(text))?,
-        };
-        Some(index)
+    let number = |text: &str| -> Option<usize> {
+        text.bytes().all(|byte| byte.is_ascii_digit()).then(|| text.parse().ok()).flatten()
+    };
+    let value = |text: &str| -> Option<usize> {
+        let value = WEEKDAYS.iter().position(|name| name.eq_ignore_ascii_case(text)).or_else(|| number(text))?;
+        (value <= 7).then_some(value)
     };
     let mut set = [false; 7];
     for part in field.split(',') {
-        match part.split_once('-') {
-            Some((from, to)) => {
-                let from = day(from)?;
-                // `5-0` and `5-7` both end on Sunday.
-                let to = day(to).map(|to| if to == 0 && from > 0 { 7 } else { to })?;
-                if from > to {
-                    return None;
-                }
-                (from..=to).for_each(|index| set[index % 7] = true);
-            }
-            None => set[day(part)?] = true,
+        let (range, step) = match part.split_once('/') {
+            Some((range, step)) => (range, Some(number(step).filter(|step| (1..=7).contains(step))?)),
+            None => (part, None),
+        };
+        // A single value with a step runs to the end of the week, as `5/1` is Friday to Sunday.
+        let (from, to) = match (range, range.split_once('-')) {
+            ("*", _) => (0, 7),
+            (_, Some((from, to))) => (value(from)?, value(to)?),
+            (single, None) => (value(single)?, if step.is_some() { 7 } else { value(single)? }),
+        };
+        if from > to {
+            return None;
         }
+        (from..=to).step_by(step.unwrap_or(1)).for_each(|day| set[day % 7] = true);
     }
     let chosen: Vec<usize> = (0..7).filter(|index| set[*index]).collect();
     Some(match chosen[..] {
         [1, 2, 3, 4, 5] => "Weekdays".to_owned(),
         [0, 6] => "Weekends".to_owned(),
         [0, 1, 2, 3, 4, 5, 6] => "Every day".to_owned(),
-        [one] => format!("{}s", ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"][one]),
+        [one] => format!("{}s", DAY_NAMES[one]),
         _ => chosen.iter().map(|index| WEEKDAYS[*index]).collect::<Vec<_>>().join(", "),
     })
 }
@@ -336,6 +340,7 @@ pub(super) mod tests {
         AutomationTriggerEvent, AutomationTriggerEvery, BlobImageTime, ProjectID, SessionID,
     };
     use opencode_util::rng::SplitMix64;
+    use std::collections::BTreeSet;
 
     const NOW: f64 = 1_764_669_600_000.0;
     pub(in crate::plugins::automations) const STATUSES: [AutomationStatus; 3] =
@@ -457,6 +462,26 @@ pub(super) mod tests {
             let cron = plain_cron(&mut rng);
             let words = cron_words(&cron).unwrap_or_else(|| panic!("{cron:?} has no words"));
             assert!(!words.contains(&cron) && !words.contains('*'), "{cron:?} -> {words:?}");
+        }
+        // Every weekday range the server takes (`a` not after `b`, 7 is Sunday), and each single day, is worded as exactly
+        // the days it fires on.
+        let named = |words: &str| -> BTreeSet<usize> {
+            match words {
+                "Every day" => (0..7).collect(),
+                "Weekdays" => (1..6).collect(),
+                "Weekends" => [0, 6].into(),
+                _ => words
+                    .split(", ")
+                    .map(|day| (0..7).find(|at| day == WEEKDAYS[*at] || day == format!("{}s", DAY_NAMES[*at])).unwrap())
+                    .collect(),
+            }
+        };
+        for (a, b) in (0..=7).flat_map(|a| (a..=7).map(move |b| (a, b))) {
+            for field in [format!("{a}-{b}"), format!("{a}")] {
+                let words = cron_words(&format!("0 9 * * {field}")).unwrap();
+                let fired: BTreeSet<usize> = (a..=if field.contains('-') { b } else { a }).map(|day| day % 7).collect();
+                assert_eq!(named(words.strip_suffix(" at 9:00 AM").unwrap()), fired, "{field} -> {words}");
+            }
         }
     }
 
