@@ -13,7 +13,21 @@ import { MachineTable } from "@opencode/core/machine/sql"
 import { eq } from "drizzle-orm"
 import { randomBytes } from "node:crypto"
 import path from "node:path"
-import { Cause, Context, Deferred, Effect, Fiber, Layer, Option, PlatformError, Queue, Scheduler, Stream } from "effect"
+import {
+  Cause,
+  Context,
+  Deferred,
+  Effect,
+  Fiber,
+  Layer,
+  Logger,
+  Option,
+  PlatformError,
+  Queue,
+  Scheduler,
+  Scope,
+  Stream,
+} from "effect"
 import { ChildProcess } from "effect/process"
 import { TestClock } from "effect/testing"
 import { makePeers, makeWorker, type Peers } from "./fixture/machine-worker"
@@ -27,6 +41,12 @@ const cause = (error: PlatformError.PlatformError) => error.reason.cause
 
 const dial = (machines: Machines.Interface, id: Environment.ID) =>
   makeWorker({ connect: (connection) => machines.connect(id, connection) })
+
+/** The recovery id of an unconfirmed forward, read from the error's value rather than its message. */
+const forwardID = (error: Machines.PeerError) => {
+  if (!(error instanceof Machines.ForwardUnknown)) throw new Error("expected the forward recovery error")
+  return error.forwardID
+}
 
 const connection = (os: string, arch: string) =>
   Effect.map(Queue.unbounded<Exclude<Machine.FromWorker, Machine.Hello>, Cause.Done>(), (queue) => ({
@@ -875,6 +895,129 @@ const pairedPeer = (machines: Machines.Interface, name: string, peers: Peers) =>
     return { id, worker, key: key.toString("base64url"), files: Environment.makeFiles(worker.files) }
   })
 
+/** A connected pair and the ports shared by the forward tests. */
+const forwardPair = (
+  machines: Machines.Interface,
+): Effect.Effect<
+  {
+    peers: Peers
+    gpu: Effect.Success<ReturnType<typeof pairedPeer>>
+    pro: Effect.Success<ReturnType<typeof pairedPeer>>
+    from: { machine: Environment.ID; port: number }
+    to: { machine: Environment.ID; port: number }
+  },
+  unknown,
+  Scope.Scope
+> =>
+  Effect.gen(function* () {
+    const peers = makePeers()
+    const gpu = yield* pairedPeer(machines, "gpu", peers)
+    const pro = yield* pairedPeer(machines, "pro", peers)
+    return {
+      peers,
+      gpu,
+      pro,
+      from: { machine: gpu.id, port: 3000 },
+      to: { machine: pro.id, port: 8000 },
+    }
+  })
+
+type ForwardPair = Effect.Success<ReturnType<typeof forwardPair>>
+
+/** A forward the worker processed, but whose reply the home never received. */
+const unansweredForward = (
+  machines: Machines.Interface,
+  pair: ForwardPair,
+  type: "peer-allow" | "peer-forward" = "peer-forward",
+) =>
+  Effect.gen(function* () {
+    const initial = yield* machines.forward(pair.from, pair.to)
+    yield* machines.unforward(initial)
+    const worker = type === "peer-allow" ? pair.pro.worker : pair.gpu.worker
+    worker.drop("home", "peer")
+    const pending = yield* Effect.forkChild(machines.forward(pair.from, pair.to).pipe(Effect.flip), {
+      startImmediately: true,
+    })
+    yield* TestClock.adjust("60 seconds")
+    return yield* Fiber.join(pending)
+  })
+
+it.effect("keeps a forward cleanup id across a home restart", () =>
+  Effect.gen(function* () {
+    const tmp = yield* tmpdirScoped()
+    const peers = makePeers()
+    const gpu = machineID("gpu")
+    const pro = machineID("pro")
+    let home: Machines.Interface | undefined
+    const worker = (id: Environment.ID) =>
+      makeWorker(
+        {
+          connect: (connection) => {
+            if (!home) return Effect.die("home is not running")
+            return home.connect(id, connection)
+          },
+        },
+        peers,
+      )
+    const sender = yield* worker(gpu)
+    const receiver = yield* worker(pro)
+    const layers = tempLayers(tmp.path)
+    const id = yield* Effect.scoped(
+      Effect.gen(function* () {
+        const machines = yield* Machines.Service
+        home = machines
+        for (const name of [gpu, pro]) {
+          yield* machines.add(name)
+          const printed = yield* invite(machines, name)
+          yield* machines.join({ secret: printed.secret, key: randomBytes(32) })
+        }
+        yield* sender.restore
+        yield* receiver.restore
+        const id = yield* machines.forward({ machine: gpu, port: 3000 }, { machine: pro, port: 8000 })
+        expect(peers.forwards.size).toBe(1)
+        expect(peers.allows.size).toBe(1)
+        yield* sender.cut
+        yield* receiver.cut
+        return id
+      }).pipe(Effect.provide(layers, { local: true })),
+    )
+    const logs: Array<unknown> = []
+    yield* Effect.scoped(
+      Effect.gen(function* () {
+        const machines = yield* Machines.Service
+        home = machines
+        expect(JSON.stringify(logs)).toContain(id)
+        expect(JSON.stringify(logs)).not.toContain([...peers.allows.keys()][0])
+        expect(yield* machines.unforward(id).pipe(Effect.flip)).toBeInstanceOf(Machine.Unknown)
+        yield* sender.restore
+        yield* receiver.restore
+        expect(yield* machines.unforward(id)).toBe(true)
+        expect(peers.forwards.size).toBe(0)
+        expect(peers.allows.size).toBe(0)
+        expect(yield* machines.unforward(id)).toBe(false)
+      }).pipe(Effect.provide(layers, { local: true })),
+    ).pipe(Effect.provide(Logger.layer([Logger.make(({ message }) => void logs.push(message))])))
+  }),
+)
+
+it.effect("does not give a forward grant to a replacement worker", () =>
+  Effect.gen(function* () {
+    const tmp = yield* tmpdirScoped()
+    yield* Effect.scoped(
+      Effect.gen(function* () {
+        const machines = yield* Machines.Service
+        const pair = yield* forwardPair(machines)
+        const id = yield* machines.forward(pair.from, pair.to)
+        const printed = yield* invite(machines, pair.pro.id, true)
+        yield* machines.join({ secret: printed.secret, key: randomBytes(32) })
+        expect(yield* machines.unforward(id).pipe(Effect.flip)).toBeInstanceOf(Machine.Unknown)
+        expect(pair.pro.worker.received.filter((message) => message.type === "peer-revoke")).toHaveLength(0)
+        expect(pair.peers.forwards.size).toBe(0)
+      }),
+    ).pipe(Effect.provide(tempLayers(tmp.path), { local: true }))
+  }),
+)
+
 it.effect("links two machines once, the sender dialling the receiver's key, keeping the link across reconnects", () =>
   Effect.gen(function* () {
     const tmp = yield* tmpdirScoped()
@@ -926,6 +1069,253 @@ it.effect("revokes the receive when the send fails", () =>
         expect(error).toBeInstanceOf(Machine.PeerFailed)
         expect(peers.receives.size).toBe(0)
         expect(pro.worker.received.map((message) => message.type)).toContain("peer-revoke")
+      }),
+    ).pipe(Effect.provide(tempLayers(tmp.path), { local: true }))
+  }),
+)
+
+it.effect("refuses a peer link to the same machine or to one that never paired", () =>
+  Effect.gen(function* () {
+    const tmp = yield* tmpdirScoped()
+    yield* Effect.scoped(
+      Effect.gen(function* () {
+        const machines = yield* Machines.Service
+        const gpu = yield* pairedPeer(machines, "gpu", makePeers())
+        const pro = yield* machines.add("pro")
+        const same = yield* machines
+          .copy({ machine: gpu.id, path: "/a" }, { machine: gpu.id, path: "/b" })
+          .pipe(Effect.flip)
+        expect(same).toMatchObject({ _tag: "Machine.PeerFailed", reason: "both ends are on the same machine" })
+        const unpaired = yield* machines
+          .forward({ machine: gpu.id, port: 3000 }, { machine: pro, port: 8000 })
+          .pipe(Effect.flip)
+        expect(unpaired).toMatchObject({ _tag: "Machine.PeerFailed", machine: pro, reason: "not paired" })
+      }),
+    ).pipe(Effect.provide(tempLayers(tmp.path), { local: true }))
+  }),
+)
+
+it.effect("lets a transfer finish when the sender's answer is lost, without revoking it", () =>
+  Effect.gen(function* () {
+    const tmp = yield* tmpdirScoped()
+    yield* Effect.scoped(
+      Effect.gen(function* () {
+        const machines = yield* Machines.Service
+        const peers = makePeers()
+        const gpu = yield* pairedPeer(machines, "gpu", peers)
+        const pro = yield* pairedPeer(machines, "pro", peers)
+        yield* gpu.files.write("/a", bytes("one"))
+        // Link first, so the next answer gpu gives is the one to its send.
+        yield* machines.copy({ machine: gpu.id, path: "/a" }, { machine: pro.id, path: "/b" })
+        gpu.worker.drop("home", "peer")
+        const copying = yield* Effect.forkChild(
+          machines.copy({ machine: gpu.id, path: "/a" }, { machine: pro.id, path: "/c" }),
+          { startImmediately: true },
+        )
+        while (Option.isNone(yield* pro.files.stat("/c").pipe(Effect.option))) yield* Effect.yieldNow
+        yield* gpu.worker.cut
+        expect(yield* Fiber.join(copying).pipe(Effect.flip)).toBeInstanceOf(Machine.Unknown)
+        expect(text((yield* pro.files.read("/c")).bytes)).toBe("one")
+        expect(pro.worker.received.map((message) => message.type)).not.toContain("peer-revoke")
+      }),
+    ).pipe(Effect.provide(tempLayers(tmp.path), { local: true }))
+  }),
+)
+
+it.effect("leaves no grant or listener when a worker refuses a forward", () =>
+  Effect.gen(function* () {
+    for (const [type, message] of [
+      ["peer-allow", "port is unavailable"],
+      ["peer-forward", "port is busy"],
+    ] as const) {
+      const tmp = yield* tmpdirScoped()
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          const machines = yield* Machines.Service
+          const pair = yield* forwardPair(machines)
+          const worker = type === "peer-allow" ? pair.pro.worker : pair.gpu.worker
+          worker.refuse(type, message)
+          const error = yield* machines.forward(pair.from, pair.to).pipe(Effect.flip)
+          expect(error).toBeInstanceOf(Machine.PeerFailed)
+          expect(error.message).toContain(message)
+          expect(pair.peers.allows.size).toBe(0)
+          expect(pair.peers.forwards.size).toBe(0)
+          if (type === "peer-allow")
+            expect(pair.gpu.worker.received.map((entry) => entry.type)).not.toContain("peer-forward")
+        }),
+      ).pipe(Effect.provide(tempLayers(tmp.path), { local: true }))
+    }
+  }),
+)
+
+it.effect("revokes both ends when one refuses", () =>
+  Effect.gen(function* () {
+    const tmp = yield* tmpdirScoped()
+    yield* Effect.scoped(
+      Effect.gen(function* () {
+        const machines = yield* Machines.Service
+        const pair = yield* forwardPair(machines)
+        const id = yield* machines.forward(pair.from, pair.to)
+        pair.pro.worker.refuse("peer-revoke", "not ready")
+        expect(yield* machines.unforward(id).pipe(Effect.flip)).toBeInstanceOf(Machines.ForwardUnknown)
+        expect(pair.gpu.worker.received.map((message) => message.type)).toContain("peer-revoke")
+        expect(pair.pro.worker.received.map((message) => message.type)).toContain("peer-revoke")
+        expect(pair.peers.forwards.size).toBe(0)
+        expect(yield* machines.unforward(id)).toBe(true)
+        expect(pair.peers.allows.size).toBe(0)
+      }),
+    ).pipe(Effect.provide(tempLayers(tmp.path), { local: true }))
+  }),
+)
+
+it.effect("refuses the server itself as a forward end", () =>
+  Effect.gen(function* () {
+    const tmp = yield* tmpdirScoped()
+    yield* Effect.scoped(
+      Effect.gen(function* () {
+        const machines = yield* Machines.Service
+        const gpu = yield* pairedPeer(machines, "gpu", makePeers())
+        const error = yield* machines
+          .forward({ machine: Environment.localID, port: 3000 }, { machine: gpu.id, port: 8000 })
+          .pipe(Effect.flip)
+        expect(error).toBeInstanceOf(Machine.PeerFailed)
+        expect(error.message).toContain(Machines.LOCAL_PEER_REASON)
+      }),
+    ).pipe(Effect.provide(tempLayers(tmp.path), { local: true }))
+  }),
+)
+
+it.effect("forgets a forward record it can no longer read", () =>
+  Effect.gen(function* () {
+    const tmp = yield* tmpdirScoped()
+    yield* Effect.scoped(
+      Effect.gen(function* () {
+        const machines = yield* Machines.Service
+        const kv = yield* KV.Service
+        const id = crypto.randomUUID()
+        yield* kv.set(`machine.forward:${id}`, { unreadable: true })
+        expect(yield* machines.unforward(id).pipe(Effect.flip)).toBeInstanceOf(Machines.ForwardRecordInvalid)
+        expect(yield* machines.unforward(id, { force: true })).toBe(true)
+        expect(yield* machines.unforward(id)).toBe(false)
+      }),
+    ).pipe(Effect.provide(tempLayers(tmp.path), { local: true }))
+  }),
+)
+
+it.effect("clears a pending forward after its peer link is gone", () =>
+  Effect.gen(function* () {
+    const tmp = yield* tmpdirScoped()
+    yield* Effect.scoped(
+      Effect.gen(function* () {
+        const machines = yield* Machines.Service
+        const pair = yield* forwardPair(machines)
+        const id = forwardID(yield* unansweredForward(machines, pair))
+        yield* pair.gpu.worker.restart
+        yield* pair.pro.worker.restart
+        expect(yield* machines.unforward(id)).toBe(true)
+        expect(pair.peers.forwards.size).toBe(0)
+        expect(pair.peers.allows.size).toBe(0)
+      }),
+    ).pipe(Effect.provide(tempLayers(tmp.path), { local: true }))
+  }),
+)
+
+it.effect("drops forward records when their peer link is replaced", () =>
+  Effect.gen(function* () {
+    const tmp = yield* tmpdirScoped()
+    yield* Effect.scoped(
+      Effect.gen(function* () {
+        const machines = yield* Machines.Service
+        const pair = yield* forwardPair(machines)
+        yield* pair.gpu.files.write("/a", bytes("one"))
+        const id = yield* machines.forward(pair.from, pair.to)
+        yield* pair.pro.worker.restart
+        yield* machines.copy({ machine: pair.gpu.id, path: "/a" }, { machine: pair.pro.id, path: "/b" })
+        expect(yield* machines.unforward(id)).toBe(false)
+      }),
+    ).pipe(Effect.provide(tempLayers(tmp.path), { local: true }))
+  }),
+)
+
+it.effect("keeps the cleanup id when a delayed forward runs after a revoke", () =>
+  Effect.gen(function* () {
+    const tmp = yield* tmpdirScoped()
+    yield* Effect.scoped(
+      Effect.gen(function* () {
+        const machines = yield* Machines.Service
+        const peers = makePeers()
+        const pro = yield* pairedPeer(machines, "pro", peers)
+        const gpu = yield* machines.add("gpu")
+        yield* machines.join({ secret: (yield* invite(machines, gpu)).secret, key: randomBytes(32) })
+        let delayed: (() => void) | undefined
+        const worker = yield* makeWorker(
+          {
+            connect: (connection) =>
+              machines.connect(gpu, {
+                ...connection,
+                send: (message) => {
+                  if (message.type === "peer-forward") {
+                    delayed = () => connection.send(message)
+                    return
+                  }
+                  connection.send(message)
+                },
+              }),
+          },
+          peers,
+        )
+        yield* worker.restore
+        const pending = yield* Effect.forkChild(
+          machines.forward({ machine: gpu, port: 3000 }, { machine: pro.id, port: 8000 }).pipe(Effect.flip),
+          { startImmediately: true },
+        )
+        yield* TestClock.adjust("60 seconds")
+        const id = forwardID(yield* Fiber.join(pending))
+        if (!delayed) throw new Error("expected the delayed request")
+        expect(yield* machines.unforward(id).pipe(Effect.flip)).toBeInstanceOf(Machine.Unknown)
+        delayed()
+        expect(peers.forwards.size).toBe(1)
+        expect(yield* machines.unforward(id).pipe(Effect.flip)).toBeInstanceOf(Machine.Unknown)
+        expect(peers.forwards.size).toBe(0)
+      }),
+    ).pipe(Effect.provide(tempLayers(tmp.path), { local: true }))
+  }),
+)
+
+it.effect("keeps a cleanup id when a forward reply is lost", () =>
+  Effect.gen(function* () {
+    for (const type of ["peer-allow", "peer-forward"] as const) {
+      const tmp = yield* tmpdirScoped()
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          const machines = yield* Machines.Service
+          const pair = yield* forwardPair(machines)
+          const id = forwardID(yield* unansweredForward(machines, pair, type))
+          expect(yield* machines.unforward(id).pipe(Effect.flip)).toBeInstanceOf(Machine.Unknown)
+          expect(pair.peers.allows.size).toBe(0)
+          expect(pair.peers.forwards.size).toBe(0)
+        }),
+      ).pipe(Effect.provide(tempLayers(tmp.path), { local: true }))
+    }
+  }),
+)
+
+it.effect("cleans up a forward when its caller interrupts before the reply", () =>
+  Effect.gen(function* () {
+    const tmp = yield* tmpdirScoped()
+    yield* Effect.scoped(
+      Effect.gen(function* () {
+        const machines = yield* Machines.Service
+        const pair = yield* forwardPair(machines)
+        const initial = yield* machines.forward(pair.from, pair.to)
+        yield* machines.unforward(initial)
+        pair.gpu.worker.drop("home", "peer")
+        const pending = yield* Effect.forkChild(machines.forward(pair.from, pair.to), { startImmediately: true })
+        yield* Effect.yieldNow
+        expect(pair.peers.forwards.size).toBe(1)
+        yield* Fiber.interrupt(pending)
+        expect(pair.peers.allows.size).toBe(0)
+        expect(pair.peers.forwards.size).toBe(0)
       }),
     ).pipe(Effect.provide(tempLayers(tmp.path), { local: true }))
   }),

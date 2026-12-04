@@ -125,5 +125,3 @@
 .automations-search [data-component="text-input-v2"]:has(input:not(:placeholder-shown)):not([data-disabled]) {
   background: var(--v2-overlay-simple-overlay-hover);
 }
-
-

@@ -173,8 +173,8 @@ export function replacements(options: Options): LayerNode.Replacements {
   return [
     Database.node.replace(Database.configuredClient(sqliteLayer({ storage: options.storage }))),
     Identity.node.replace(Identity.kvNode),
-    // Evaluate `experimental.machines` directly from inline config + overrides so waking a DO with hibernated
-    // sockets never boots the config Location or arms `LocationActivity`'s idle-sweep timer.
+    // Evaluate machine flags directly from inline config + overrides so waking a DO with hibernated sockets
+    // never boots the config Location or arms `LocationActivity`'s idle-sweep timer.
     MachinesFlag.node.replace(MachinesFlag.inline(options.config?.content)),
     Workspace.node.replace(
       Workspace.configured({

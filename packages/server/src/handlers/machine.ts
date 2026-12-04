@@ -10,6 +10,7 @@ import { describeRefusal } from "@opencode/core/machine/driver"
 import { Frames } from "@opencode/core/machine/frames"
 import { Identity } from "@opencode/core/machine/identity"
 import { Iroh } from "@opencode/core/machine/iroh"
+import { ConfigFlag } from "@opencode/schema/config/flag"
 import { Join } from "@opencode/core/machine/join"
 import { Link } from "@opencode/core/machine/link"
 import { Machines } from "@opencode/core/machine/machines"
@@ -64,23 +65,28 @@ export const Watch = Context.Reference<(sockets: WebSocketServer) => void>("@ope
   defaultValue: () => () => {},
 })
 
-const baseConfigMachinesEnabled = Effect.gen(function* () {
-  const global = yield* Global.Service
-  const locations = yield* LocationServiceMap.Service
-  return Flag.enabled("machines").pipe(
-    Effect.provide(locations.get(Location.Ref.make({ directory: AbsolutePath.make(global.config) }))),
-    Effect.orElseSucceed(() => false),
-  )
-})
+/** Whether a flag is on in the server's base configuration. */
+const flagEnabled = (key: ConfigFlag.Key) =>
+  Effect.gen(function* () {
+    const global = yield* Global.Service
+    const locations = yield* LocationServiceMap.Service
+    return Flag.enabled(key).pipe(
+      Effect.provide(locations.get(Location.Ref.make({ directory: AbsolutePath.make(global.config) }))),
+      Effect.orElseSucceed(() => false),
+    )
+  })
+
+const baseConfigMachinesEnabled = flagEnabled("machines")
 
 /**
- * Server-level `machines` flag provider. Defaults to reading `Flag.enabled("machines")` from the server's base
- * configuration Location; workerd replaces it with `MachinesFlag.inline` so waking a Durable Object with hibernated
- * machine sockets never boots a Location or arms `LocationActivity`'s sweep timer.
+ * Server-level machine flag provider. Defaults to reading the flags from the server's base configuration Location;
+ * workerd replaces it with `MachinesFlag.inline` so waking a Durable Object with hibernated machine sockets never
+ * boots a Location or arms `LocationActivity`'s sweep timer.
  */
 export namespace MachinesFlag {
   export interface Interface {
     readonly enabled: Effect.Effect<boolean>
+    readonly relay: Effect.Effect<boolean>
   }
 
   export class Service extends Context.Service<Service, Interface>()("@opencode/MachineLink/MachinesFlag") {}
@@ -89,7 +95,11 @@ export namespace MachinesFlag {
     service: Service,
     layer: Layer.effect(
       Service,
-      Effect.map(baseConfigMachinesEnabled, (enabled) => Service.of({ enabled })),
+      Effect.gen(function* () {
+        const enabled = yield* baseConfigMachinesEnabled
+        const relay = yield* flagEnabled("machines_relay")
+        return Service.of({ enabled, relay })
+      }),
     ),
     deps: [Global.node, LocationServiceMap.node],
   })
@@ -108,6 +118,10 @@ export namespace MachinesFlag {
               Flag.Overrides,
               (overrides) => Flag.resolve({ entries, channel: app.channel, overrides }).machines.enabled,
             ),
+            relay: Effect.map(
+              Flag.Overrides,
+              (overrides) => Flag.resolve({ entries, channel: app.channel, overrides }).machines_relay.enabled,
+            ),
           })
         }),
       ),
@@ -120,6 +134,13 @@ export const machinesEnabled = Effect.gen(function* () {
   const flag = Option.getOrUndefined(yield* Effect.serviceOption(MachinesFlag.Service))
   if (flag) return flag.enabled
   return yield* baseConfigMachinesEnabled
+})
+
+/** Whether Iroh machine links may fall back to public relays. */
+export const machinesRelayEnabled = Effect.gen(function* () {
+  const flag = Option.getOrUndefined(yield* Effect.serviceOption(MachinesFlag.Service))
+  if (flag) return flag.relay
+  return yield* flagEnabled("machines_relay")
 })
 
 /** Sends the close and drops the connection at once, without the time a machine has to answer it. */
@@ -342,13 +363,14 @@ export const makeMachineLink = Effect.gen(function* () {
  */
 export const makeMachine = Effect.gen(function* () {
   const enabled = yield* machinesEnabled
+  const relay = yield* machinesRelayEnabled
   const machines = yield* Machines.Service
   const requireEnabled = Effect.gen(function* () {
     if (yield* enabled) return
     return yield* new ForbiddenError({ message: "Machines are disabled; enable experimental.machines" })
   })
   const iroh = yield* Effect.cached(
-    Iroh.listen(enabled).pipe(
+    Iroh.listen({ admit: enabled, relay }).pipe(
       Effect.tapError((error) =>
         Effect.logWarning("Machines connect over WebSockets only: Iroh is unavailable", error),
       ),

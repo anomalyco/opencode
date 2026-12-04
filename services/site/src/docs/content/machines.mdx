@@ -1,0 +1,184 @@
+---
+title: "Machines"
+description: "Use experimental machine paths to run tools on paired computers."
+---
+
+Machines let OpenCode run supported tools on another computer. Enable the
+experimental flag on the server that owns your session.
+
+```jsonc title="opencode.jsonc"
+{
+  "$schema": "https://opencode.ai/config.json",
+  "experimental": {
+    "machines": true,
+  },
+}
+```
+
+This feature and its worker protocol can change between versions. You need a
+compatible worker running on each remote computer. The `opencode machine` CLI
+prints an invitation but does not install or start a worker.
+
+In an OpenCode source checkout, the project-local `machines` skill guides an
+agent through these tasks. To make that skill available in other projects,
+copy `.opencode/skills/machines` to `~/.config/opencode/skills/machines`.
+See [Skills](/skills) for other ways to share it.
+
+## Pair a machine
+
+On the computer running the OpenCode service, add a name and list the machines.
+
+```bash
+opencode machine add homelab
+opencode machine list
+```
+
+Give the printed `ocjoin_` string to the compatible worker using that worker's
+instructions. Treat the string as a secret. It expires after five minutes and
+can be used once; an attempt can consume it even if pairing fails. Creating a
+new invitation for the same name invalidates the previous invitation.
+
+The worker needs a route to the server. When the printed addresses cannot be
+reached from the remote computer, pass an external HTTP or HTTPS server URL.
+Use an address and network access appropriate for your security requirements.
+
+When Iroh is available, the home also advertises an Iroh route and uses public
+address lookup. Links are direct by default. To allow a fallback to public
+relays, opt in with `experimental.machines_relay`. Without it, a link that
+needs a relay fails instead of using one. The setting is read when the Iroh
+listener starts, so restart the server after changing it.
+
+```jsonc title="opencode.jsonc"
+{
+  "experimental": {
+    "machines_relay": true,
+  },
+}
+```
+
+Iroh encrypts the link, but the lookup and relay services are external network
+services. The machine list shows the carrier and, for Iroh, whether the path is
+`direct` or `relayed`.
+
+```bash
+opencode machine add homelab --url https://opencode.example.com
+```
+
+`unpaired` means no worker has joined yet. `offline` means it paired but no
+worker is connected. `online` means its worker is connected. `incompatible`
+means the last connection was refused. The worker must reconnect after a lost
+link.
+
+To replace the key of an already paired machine, add it with `--replace`. The
+previous worker loses access once the new worker joins. Do not use this option
+just to reconnect an existing worker.
+
+```bash
+opencode machine add homelab --replace
+```
+
+## Run tools on a machine
+
+Name the machine in the path, or ask the agent to work on that machine.
+
+```text
+Run the tests in homelab:~/project and report the result.
+```
+
+The `read`, `write`, `edit`, and `patch` tools accept machine paths. Set the
+`shell` tool's `workdir` to a machine path to run a command there. Paths after
+the name must be absolute or start with `~/`.
+
+```text
+Read homelab:/work/project/README.md.
+```
+
+The path refers to the remote computer's filesystem. It does not mount or sync
+the server's local files. `grep` and `glob` do not search another machine; use
+the shell on that machine to run a search command instead.
+
+If a connection drops during a command, its outcome can be unknown. Check the
+remote process before repeating a command that may have started.
+
+## Transfer files and forward ports
+
+The `machine` Code Mode namespace can list machines, copy or move one file
+between two machines, and forward a loopback port between two machines. Both
+ends must be different paired machines whose workers support the peer operation.
+
+Copy one file to another machine.
+
+```js
+return await tools.machine.copy({
+  from: "homelab:~/report.pdf",
+  to: "gpu:/srv/report.pdf",
+})
+```
+
+Use `machine.move` with the same input to remove the source once the copy is
+written. Each path must be one file, not a directory.
+
+Forward a loopback port. In this example `homelab` listens on port 3000 and
+connects to port 8000 on `gpu`. Both ports are on their respective machines'
+loopback interfaces.
+
+```js
+return await tools.machine.forward({
+  from: { machine: "homelab", port: 3000 },
+  to: { machine: "gpu", port: 8000 },
+})
+```
+
+Use the returned ID with `machine.unforward` to stop the forward. These peer
+operations do not accept the OpenCode server itself as `local`. For a dev server
+on a remote computer, use a separate transfer or tunnelling method.
+
+### Clean up an uncertain forward
+
+An error that reports an unknown outcome includes the ID to retry with
+`machine.unforward`. The home keeps the ID and grant in its database until
+cleanup is confirmed, so it survives a home restart and the home logs the IDs
+that may need cleanup at startup. It does not log grant tokens. A record is
+also discarded when its peer link is replaced, because the forward ends with
+that link.
+
+- If a worker is offline, retry when it reconnects.
+- If a machine was removed or its paired key changed, cleanup cannot be
+  confirmed through its replacement. Check the original worker, then forget the
+  record with `force`.
+- If the home cannot read the stored record, only `force` clears it.
+- If creation did not receive a reply, a worker might still process it after a
+  revoke. While the original peer link is alive, `unforward` keeps reporting
+  an unknown outcome and keeps the ID, even when both revokes return. Once that
+  link is gone and both revokes succeed, the home clears the record. Check the
+  original workers before using `force`.
+
+```js
+return await tools.machine.unforward({ id: "<id>", force: true })
+```
+
+`force` removes only the home's record and stops nothing. Use it after you check
+the workers yourself; afterward the home can no longer clean up that forward.
+
+If forward creation is interrupted, the home attempts cleanup and logs the ID
+when it cannot confirm it. Protect the home database and its backups. They
+contain the grants for forwards that have not been cleaned up.
+
+## Troubleshoot
+
+Check the flag, the service, and the machine's current status first.
+
+```bash
+opencode service status
+opencode machine list
+```
+
+- If the worker cannot connect, check that it can reach an address in the
+  invitation and that it is compatible with the server version.
+- If pairing fails or the invitation expires, print a new invitation. Do not
+  paste the string, credentials, or private keys into logs or issue reports.
+- If a paired machine is offline, check its worker and network connection.
+- If `local` is rejected by a peer operation, use two paired machines or a
+  separate transfer or tunnelling method.
+
+See [Troubleshooting](/troubleshooting) for service diagnostics and log safety.

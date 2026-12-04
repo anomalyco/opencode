@@ -24,6 +24,23 @@ import {
 
 /** How long a start whose connection was lost waits for the worker to come back before it is reported unknown. */
 const START_GRACE = "15 seconds"
+/** The worker has 30 seconds to accept a peer link; leave time for the reply to reach the home. */
+const PEER_CONTROL_DEADLINE = "45 seconds"
+/**
+ * Which peer requests must settle within {@link PEER_CONTROL_DEADLINE}. A handshake or a control call that changes
+ * state answers promptly or not at all, while a file transfer may still be running when the home stops waiting, so it
+ * keeps no short deadline. Exhaustive, so a new request has to choose.
+ */
+export const USES_CONTROL_DEADLINE = {
+  "peer-accept": true,
+  "peer-connect": true,
+  "peer-allow": true,
+  "peer-forward": true,
+  "peer-close": true,
+  "peer-revoke": true,
+  "peer-receive": false,
+  "peer-send": false,
+} satisfies Record<PeerCall["type"], boolean>
 /** How long an update waits for the worker's first answer. */
 const UPDATE_DEADLINE = "30 seconds"
 /** The worker refuses a stdin write larger than 64 KiB. */
@@ -69,6 +86,13 @@ export class Unknown extends Schema.TaggedError<Unknown>()("Machine.Unknown", { 
   }
 }
 
+/** A peer control request that did not answer within the control deadline, so its outcome is unknown. */
+export class PeerTimeout extends Unknown {
+  override get message() {
+    return `${this.machine}'s peer request timed out; the outcome is unknown`
+  }
+}
+
 /** Why the worker can no longer give a process back. */
 export const LostReason = Schema.Union([
   /** A new worker instance answered: every process the old one held is gone. */
@@ -79,7 +103,6 @@ export const LostReason = Schema.Union([
   Schema.TaggedStruct("Refused", { detail: Schema.String }),
 ])
 export type LostReason = typeof LostReason.Type
-
 export class ProcessLost extends Schema.TaggedError<ProcessLost>()("Machine.ProcessLost", {
   machine: Environment.ID,
   reason: LostReason,
@@ -727,15 +750,13 @@ export const make = (id: Environment.ID): Interface => {
       return {
         pid: started.pid,
         exit: Deferred.await(started.process.exited).pipe(
-          Effect.map(
-            (exit): Environment.SpawnedFileExit => ({
-              code: exit.code,
-              ...(exit.code === null ? { signal: exit.signal } : {}),
-              bytes: exit.bytes,
-              ...(exit.lines === undefined ? {} : { lines: exit.lines }),
-              ...(exit.outputError === undefined ? {} : { outputError: exit.outputError }),
-            }),
-          ),
+          Effect.map((exit): Environment.SpawnedFileExit => ({
+            code: exit.code,
+            ...(exit.code === null ? { signal: exit.signal } : {}),
+            bytes: exit.bytes,
+            ...(exit.lines === undefined ? {} : { lines: exit.lines }),
+            ...(exit.outputError === undefined ? {} : { outputError: exit.outputError }),
+          })),
           Effect.mapError(platform("exitCode")),
         ),
         kill: started.stop,
@@ -813,7 +834,16 @@ export const make = (id: Environment.ID): Interface => {
       const reply = Deferred.makeUnsafe<PeerReply, Unknown>()
       current.peers.set(peerID, reply)
       current.send({ ...request, req: peerID })
-      return Deferred.await(reply).pipe(
+      const wait = Deferred.await(reply)
+      const settled = USES_CONTROL_DEADLINE[request.type]
+        ? wait.pipe(
+            Effect.timeoutOrElse({
+              duration: PEER_CONTROL_DEADLINE,
+              orElse: () => Effect.fail(new PeerTimeout({ machine: id })),
+            }),
+          )
+        : wait
+      return settled.pipe(
         Effect.flatMap((answer) => {
           if (!answer.ok) return Effect.fail(new PeerFailed({ machine: id, reason: answer.message }))
           if (link() !== current) return Effect.void
