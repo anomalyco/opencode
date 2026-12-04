@@ -2,25 +2,25 @@
   "generated_at": "2026-12-04",
   "upstream_repo": "anomalyco/opencode",
   "upstream_reference_base": "f6e0c2d0833ffe772035f221fed923e1cd5fb408",
-  "upstream_head": "52db6c52fe5f7e251d0b131e59ab279f08b0d835",
+  "upstream_head": "cc092e9de75de3e86014d42b18c87006d8d3e150",
   "upstream_pre_window_base": "3751be8138ebcf33343eb3f3d011b32fc814103c",
   "rune_desktop_repo": "anomalyco/opencode-rune",
-  "rune_desktop_head": "bb295d3895",
-  "post_1114_commit_count": 1239,
-  "post_1114_in_ledger": 439,
-  "post_1114_skipped": 800,
+  "rune_desktop_head": "d564b6ccb5",
+  "post_1114_commit_count": 1243,
+  "post_1114_in_ledger": 441,
+  "post_1114_skipped": 802,
   "post_1114_skipped_breakdown": {
     "test-only": 53,
     "ci-bench-deps": 43,
     "docs-site-data": 128,
     "tui-only": 44,
     "cli-acp-only": 41,
-    "server-core-ai-codemode-internal": 491
+    "server-core-ai-codemode-internal": 493
   },
   "pre_1114_carryover_rows": 15,
-  "total_ledger_rows": 460,
+  "total_ledger_rows": 462,
   "status_counts": {
-    "have it": 341,
+    "have it": 343,
     "not applicable": 117,
     "differs on purpose": 1,
     "partly": 1,
@@ -11929,6 +11929,69 @@
         "features/connect/src/picker_reads.rs"
       ],
       "status_evidence": "PR #2339 (dev bb295d3895) adds is_retryable_catalog_error, 500 ms to 5 s uncapped backoff while connected, and connected check in CatalogEvent::Reply.",
+      "depends_on": "none",
+      "risks": "none",
+      "workstream": "UPSTREAM"
+    },
+    {
+      "id": "UP-440",
+      "window": "post-1120",
+      "pr": 68097,
+      "sha": "1859a2ec22",
+      "title": "fix(client): wait for the full text of a part opened mid-stream",
+      "merged": "2026-12-03",
+      "packages": [
+        "client",
+        "core"
+      ],
+      "main_files": [
+        "packages/client/src/solid/data.ts"
+      ],
+      "summary": "Tracks text and reasoning parts whose started event the client saw, ignores tail deltas onto empty parts read mid-stream (waiting for ended's full text), and clears tracked parts on message reload.",
+      "size": "S",
+      "status": "have it",
+      "rune_files": [
+        "crates/opencode-kit/src/model/transcript.rs"
+      ],
+      "status_evidence": "PR #2350 (dev d564b6ccb5) tracks streaming text/reasoning parts across session.{text,reasoning}.{started,delta,ended} and clears them in Transcript::merge_from.",
+      "depends_on": "none",
+      "risks": "none",
+      "workstream": "UPSTREAM"
+    },
+    {
+      "id": "UP-441",
+      "window": "post-1120",
+      "pr": 68146,
+      "sha": "cc092e9de7",
+      "title": "refactor(browser): add tunnel failure diagnostics and retry transient prewarm errors",
+      "merged": "2026-12-03",
+      "packages": [
+        "gui-plugins",
+        "plugin-browser"
+      ],
+      "main_files": [
+        "packages/gui-plugins/src/browser/network-machine.ts",
+        "packages/gui-plugins/src/browser/network.ts",
+        "packages/gui-plugins/src/browser/pane.ts",
+        "packages/gui-plugins/src/browser/tunnel-client.ts",
+        "packages/gui-plugins/src/browser/tunnel-log.ts",
+        "packages/plugin-browser/src/proxy.ts"
+      ],
+      "summary": "Adds an explicit browser tunnel prewarm retry state machine for transient ticket/WebSocket failures and structured, redacted, deduplicated failure diagnostics across tunnel prewarm and 502 proxy rejections.",
+      "size": "L",
+      "status": "have it",
+      "rune_files": [
+        "crates/opencode-kit/src/client/browser_rpc/http.rs",
+        "crates/opencode-kit/src/client/browser_rpc/machine.rs",
+        "crates/opencode-kit/src/client/browser_rpc/tunnel/client.rs",
+        "crates/opencode-kit/src/client/browser_rpc/tunnel/diag.rs",
+        "crates/opencode-kit/src/client/browser_rpc/tunnel/proxy.rs",
+        "crates/opencode-kit/src/client/browser_rpc/tunnel/stream.rs",
+        "apps/desktop/src/surfaces/browser/rpc/diag_log.rs",
+        "apps/desktop/src/surfaces/browser/rpc/tunnel.rs",
+        "apps/desktop/src/workspace/system/export_logs.rs"
+      ],
+      "status_evidence": "PR #2342 (dev 846ec83cd) adds persistent redacted tunnel diagnostics (diag_log.rs, diag.rs, export_logs.rs), structured ticket/WS error classification, 502 proxy rejection logging, and in-place transient prewarm retries.",
       "depends_on": "none",
       "risks": "none",
       "workstream": "UPSTREAM"
