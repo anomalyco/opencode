@@ -270,10 +270,10 @@ const startJob = Effect.fnUntraced(function* (
     run: finished(shell, info).pipe(
       Effect.tap((output) => Deferred.succeed(settled, output)),
       Effect.map((output) => resultMessages(output, input.timeout?.()).join("\n\n")),
-      // Interrupting the job (its registry closing) stops the command too, unless the server is handing its daemon
-      // over: then the command keeps running for the next server, which still needs its result.
+      // Interrupting the job (its registry closing) stops the command too, unless the server is handing this daemon
+      // command over: then it keeps running for the next server, which still needs its result.
       Effect.onInterrupt(() =>
-        shell.handoffPrepared()
+        shell.handoffPrepared(info.id)
           ? Effect.void
           : shell.stop(info.id, "killed").pipe(Effect.ignore, Effect.andThen(releasing)),
       ),
@@ -725,8 +725,8 @@ export const Plugin = {
       Effect.gen(function* () {
         yield* release(data.shellID)
         if (!Schema.is(ID)(data.shellID)) return
-        // A handed-over call is resumed by the next server, which still needs the finished command.
-        if (!data.automation && shell.handoffPrepared()) return
+        // A handed-over daemon command is resumed by the next server, which still needs the finished command.
+        if (!data.automation && shell.handoffPrepared(data.shellID)) return
         // The call is over without reading a result, so nothing needs the shell kept.
         yield* shell.release(data.shellID).pipe(Effect.ignore)
         if (data.automation) return yield* shell.stop(data.shellID, "killed").pipe(Effect.ignore)

@@ -43,6 +43,7 @@ import { Reference } from "./reference.js"
 import { Rpc } from "./rpc.js"
 import { WebSearch } from "./websearch.js"
 import { ReferenceInstructions } from "./reference/instructions.js"
+import { ServerHandoff } from "./codemode/handoff-signal.js"
 import { SessionRunnerLLM } from "./session/runner/llm.js"
 import { SessionRunnerModel } from "./session/runner/model.js"
 import { SessionCompaction } from "./session/compaction.js"
@@ -118,6 +119,7 @@ const nodes = [
   SessionContext.node,
   Snapshot.node,
   SessionRunnerLLM.node,
+  ServerHandoff.node,
   Vcs.node,
   // Start repository watches only after boot-critical filesystem and Git work.
   LocationWatcher.node,

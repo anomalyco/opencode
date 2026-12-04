@@ -1,3 +1,4 @@
+import { ServerHandoff } from "@opencode/core/codemode/handoff-signal"
 import { PersistentPty } from "@opencode/core/persistent-pty"
 import { PtyTicket } from "@opencode/core/pty/ticket"
 import {
@@ -23,6 +24,7 @@ import { makeBrowserTunnel } from "./experimental/browser-tunnel"
 import { makeAutomation } from "./automation"
 import { makeJob } from "./job"
 import { makeMachine, makeMachineLink } from "./machine"
+import { makePersistentPtyHandoff } from "./persistent-pty-handoff"
 import { makeMediaGet } from "./media"
 import { makePush } from "./push"
 import { makeSpace } from "./space"
@@ -33,6 +35,15 @@ export const PersistentPtyHandler = HttpApiBuilder.group(Api, "server.experiment
     const tickets = yield* PtyTicket.Service
     const cors = yield* CorsConfig
     const pty = yield* PersistentPty.Service
+    const signal = yield* ServerHandoff.Service
+    const endpoint = yield* makePersistentPtyHandoff({
+      pty,
+      handoff: signal,
+      // The durable Code Mode handoff fills this in. With no scripts to save yet, leave the daemon handoff its previous
+      // timing rather than spending the client's request budget on a cap.
+      prepare: () => Effect.void,
+      timeout: null,
+    })
     const artifact = yield* makeArtifact
     const job = yield* makeJob
     const space = yield* makeSpace
@@ -132,6 +143,7 @@ export const PersistentPtyHandler = HttpApiBuilder.group(Api, "server.experiment
       .handle(
         "persistentPty.shutdown",
         Effect.fnUntraced(function* () {
+          yield* endpoint.shutdown
           yield* pty.shutdown().pipe(mapUnavailable)
           return HttpApiSchema.NoContent.make()
         }),
@@ -139,7 +151,7 @@ export const PersistentPtyHandler = HttpApiBuilder.group(Api, "server.experiment
       .handle(
         "persistentPty.handoff",
         Effect.fnUntraced(function* () {
-          return { handoff: yield* pty.handoff().pipe(mapUnavailable) }
+          return yield* endpoint.handoff.pipe(mapUnavailable)
         }),
       )
       .handle(

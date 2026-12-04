@@ -340,7 +340,8 @@ const layer = Layer.effect(
     })
 
     // Nothing between start returning and wait running can be interrupted, so started work is always waited on, left
-    // saved for the next process during a handoff, or cancelled.
+    // saved for the next process during a handoff, or cancelled. `handoff` is the step's combined signal: the daemon
+    // ticket, or with `full_codemode` a planned Code Mode handoff that issued no ticket.
     const runDurable = (
       phases: Tool.DurableOptions<unknown>,
       input: unknown,
