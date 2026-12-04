@@ -8,12 +8,21 @@ import { MCP_CLIENT_PATH } from "@opencode/protocol/groups/mcp"
 import { BROWSER_TUNNEL_PATH, hasBrowserTunnelUpgrade } from "@opencode/protocol/groups/experimental/browser-tunnel"
 import { isWebSocketUpgrade, MACHINE_LINK_PATH } from "@opencode/protocol/groups/machine"
 import { PAIRING_CONNECT_PATH } from "@opencode/protocol/groups/server"
-import { Effect, Layer, Redacted } from "effect"
+import { MEDIA_TICKET_QUERY } from "@opencode/protocol/groups/media"
+import { Clock, Effect, Layer, Redacted } from "effect"
 import { Base64 } from "effect/encoding"
-import { HttpEffect, HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http"
+import { HttpEffect, HttpRouter, HttpServerRequest, HttpServerResponse, UrlParams } from "effect/http"
+import { mediaTicketTargetFromRequest } from "../media-ticket"
 
 const AUTH_TOKEN_QUERY = "auth_token"
 const WWW_AUTHENTICATE = 'Basic realm="Secure Area"'
+
+/** Retains Effect's default redacted URL params and adds OpenCode's query credentials for tracing and error URLs. */
+export const redactedUrlParamsLayer = Layer.succeed(UrlParams.CurrentRedactedNames, [
+  ...UrlParams.CurrentRedactedNames.defaultValue(),
+  MEDIA_TICKET_QUERY,
+  AUTH_TOKEN_QUERY,
+])
 
 function emptyCredential() {
   return { username: "", password: Redacted.make("") }
@@ -103,6 +112,14 @@ export const authorizationLayer = Layer.effect(
         // Browser stream tunnel upgrades authenticate with a short-lived, single-use attachment-bound ticket
         // in the x-opencode-browser-ticket header, consumed atomically by the handler.
         if (route.route.path === BROWSER_TUNNEL_PATH && hasBrowserTunnelUpgrade(request)) return yield* effect
+        // A media element cannot send credentials, so a short-lived ticket in the query stands in for them. It covers
+        // one read route and its exact arguments, so a ticket for one file never reads another.
+        const mediaTicket = url.searchParams.get(MEDIA_TICKET_QUERY)
+        if (mediaTicket) {
+          const target = mediaTicketTargetFromRequest(route.route.path, request)
+          if (target && ServerAuth.verifyMediaTicket(mediaTicket, target, config, yield* Clock.currentTimeMillis))
+            return yield* effect
+        }
         if (yield* authorizedRequest(request, config)) return yield* effect
         if (challengeRequest(request))
           yield* HttpEffect.appendPreResponseHandler((_request, response) =>

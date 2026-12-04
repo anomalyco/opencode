@@ -20,6 +20,8 @@ import { NetAddress } from "effect/net"
 import { createServer } from "node:http"
 import { ServerAuth } from "./auth"
 import { isAllowedCorsOrigin } from "./cors"
+import { hasMediaTicketRequest } from "./media-ticket"
+import { redactedUrlParamsLayer } from "./middleware/authorization"
 import { machinesEnabled } from "./handlers/machine"
 import { authorizedRequest, unauthorizedResponse } from "./middleware/authorization"
 import { withoutParentSpan } from "./request-tracing"
@@ -94,7 +96,7 @@ export const start = Effect.fn("ServerProcess.start")(function* <E, R>(
       ),
       errorResponseLogger,
     )
-    .pipe(Effect.provide(NodeHttpServer.layerHttpServices), withoutParentSpan)
+    .pipe(Effect.provide(Layer.merge(NodeHttpServer.layerHttpServices, redactedUrlParamsLayer)), withoutParentSpan)
   if (lifecycle)
     yield* lifecycle.onListen(bound.http.address, shutdown.open.pipe(Effect.asVoid)).pipe(
       Effect.flatMap((cleanup) =>
@@ -230,6 +232,7 @@ function dispatch(
         (!hasPtyConnectTicketURL(url) &&
           !hasPersistentPtyConnectTicketURL(url) &&
           !hasMcpClientTicketURL(url) &&
+          !hasMediaTicketRequest(request) &&
           !hasBrowserTunnelUpgrade(request) &&
           // With machines off the link's path is an unknown route, and gets this 401 like one.
           !(isMachineLinkUpgrade(request) && (yield* machines)))) &&

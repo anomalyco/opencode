@@ -59,7 +59,7 @@ import { SpaceStore } from "./space-store"
 import { CorsConfig } from "./cors"
 import { handlers } from "./handlers"
 import { MachinesFlag } from "./handlers/machine"
-import { authorizationLayer } from "./middleware/authorization"
+import { authorizationLayer, redactedUrlParamsLayer } from "./middleware/authorization"
 import { schemaErrorLayer } from "./middleware/schema-error"
 import { defectResponseLayer } from "./middleware/defect-response"
 import { ServerPairing } from "./pairing"
@@ -254,6 +254,7 @@ function makeRoutes(
         HttpRouter.provideRequest(requestServices),
         Layer.merge(defectResponseLayer),
         Layer.provideMerge(services),
+        Layer.merge(redactedUrlParamsLayer),
         // MCP server names are path parameters, and clients name servers longer than find-my-way's default 100 characters.
         Layer.provideMerge(
           HttpRouter.layer.pipe(Layer.provide(Layer.succeed(HttpRouter.RouterConfig)({ maxParamLength: 512 }))),

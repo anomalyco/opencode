@@ -355,6 +355,8 @@ export type SpaceRevision = number
 
 export type PersistentPtyHandoff = { directory: string; instanceID: string; ticket: string; expiresAt: number }
 
+export type MediaTicketResponse = { data: { ticket?: string; expiresAt?: number } }
+
 export type BlobListCursor = string
 
 export type AutomationID = string
@@ -4981,6 +4983,10 @@ export type ExperimentalPersistentPtyConnectTokenOutput = { data: PtyTicketConne
 export type ExperimentalMediaGetInput = { readonly hash: string }
 
 export type ExperimentalMediaGetOutput = globalThis.Uint8Array
+
+export type ExperimentalMediaTicketInput = { readonly "x-opencode-ticket"?: string | undefined; readonly url: string }
+
+export type ExperimentalMediaTicketOutput = MediaTicketResponse["data"]
 
 export type ExperimentalBlobListInput = {
   readonly sessionID?: string | undefined

@@ -169,6 +169,7 @@ it.live("serves stored media as refs only to clients that opt in while experimen
         expect(image.headers.get("content-disposition")).toBe("attachment")
         expect(image.headers.get("cache-control")).toBe("private, max-age=31536000, immutable")
         expect(image.headers.get("etag")).toBe(`"${hash(png)}"`)
+        expect(image.headers.get("referrer-policy")).toBe("no-referrer")
         expect(image.headers.get("x-content-type-options")).toBe("nosniff")
         expect(image.headers.get("content-security-policy")).toBe(ContentHeaders.CONTENT_SECURITY_POLICY)
         expect(Buffer.from(await image.arrayBuffer()).toString("base64")).toBe(png)

@@ -132,7 +132,7 @@ function serveFile(
   const lastModified = Option.getOrUndefined(Option.map(file.mtime, (mtime) => mtime.toUTCString()))
   // Clients must revalidate after agent edits; no-transform keeps compression from changing Content-Length.
   const validators = {
-    "cache-control": "no-cache, no-transform",
+    "cache-control": "private, no-cache, no-transform",
     etag,
     ...(lastModified === undefined ? {} : { "last-modified": lastModified }),
   }

@@ -23,7 +23,7 @@ import { makeBrowserTunnel } from "./experimental/browser-tunnel"
 import { makeAutomation } from "./automation"
 import { makeJob } from "./job"
 import { makeMachine, makeMachineLink } from "./machine"
-import { makeMediaGet } from "./media"
+import { makeMediaGet, makeMediaTicket } from "./media"
 import { makePush } from "./push"
 import { makeSpace } from "./space"
 import { type Outbound, runPtySocket } from "./pty-socket"
@@ -37,6 +37,7 @@ export const PersistentPtyHandler = HttpApiBuilder.group(Api, "server.experiment
     const job = yield* makeJob
     const space = yield* makeSpace
     const mediaGet = yield* makeMediaGet
+    const mediaTicket = yield* makeMediaTicket
     const blob = yield* makeBlob
     const automation = yield* makeAutomation
     const machine = yield* makeMachine
@@ -46,6 +47,7 @@ export const PersistentPtyHandler = HttpApiBuilder.group(Api, "server.experiment
 
     return handlers
       .handleRaw("media.get", (ctx) => mediaGet(ctx.params.hash, ctx.request))
+      .handle("media.ticket", (ctx) => mediaTicket(ctx.payload.url, ctx.request))
       .handle("blob.list", (ctx) => blob.list(ctx.query))
       .handleRaw("blob.create", (ctx) => blob.create(ctx.query, ctx.request))
       .handle("blob.get", (ctx) => blob.get(ctx.params.blobID))

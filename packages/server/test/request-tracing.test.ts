@@ -85,3 +85,44 @@ it.live("handler spans nest under their request, not under server startup", () =
     expect(create?.traceId).not.toBe(startup?.traceId)
   }).pipe(Effect.withTracer(tracer), Effect.scoped)
 })
+
+it.live("redacts ticket and auth_token query parameters from server request spans", () => {
+  const spans: Tracer.NativeSpan[] = []
+  const tracer = Tracer.make({
+    span(options) {
+      const span = new Tracer.NativeSpan(options)
+      spans.push(span)
+      return span
+    },
+  })
+  return Effect.gen(function* () {
+    const server = yield* ServerProcess.start<never, never>({
+      hostname: "127.0.0.1",
+      port: 0,
+      password: "secret",
+      app: { version: "test" },
+      database: { path: ":memory:" },
+      fs: { filewatcher: false },
+    })
+    const secretAuth = btoa("opencode:secret")
+    const secretTicket = "1893456000.example-ticket-signature"
+    const url = new URL("/api/session", HttpServer.formatAddress(server.address))
+    url.searchParams.set("ticket", secretTicket)
+    url.searchParams.set("auth_token", secretAuth)
+    const response = yield* Effect.promise(() => fetch(url))
+    expect(response.status).toBe(200)
+
+    const request = spans.find((span) => span.kind === "server" && span.attributes.get("url.path") === "/api/session")
+    expect(request).toBeDefined()
+    const urlFull = String(request!.attributes.get("url.full") ?? "")
+    const urlQuery = String(request!.attributes.get("url.query") ?? "")
+    expect(urlFull).toContain("ticket=REDACTED")
+    expect(urlFull).toContain("auth_token=REDACTED")
+    expect(urlQuery).toContain("ticket=REDACTED")
+    expect(urlQuery).toContain("auth_token=REDACTED")
+    expect(urlFull).not.toContain(secretTicket)
+    expect(urlFull).not.toContain(secretAuth)
+    expect(urlQuery).not.toContain(secretTicket)
+    expect(urlQuery).not.toContain(secretAuth)
+  }).pipe(Effect.withTracer(tracer), Effect.scoped)
+})

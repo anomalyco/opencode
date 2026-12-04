@@ -18,8 +18,10 @@ export const defectResponseLayer = HttpRouter.middleware(
           if (response.status !== 500 || response.body._tag !== "Empty") return yield* Effect.failCause(cause)
           const request = yield* HttpServerRequest.HttpServerRequest
           const ref = `err_${crypto.randomUUID().slice(0, 8)}`
+          // Only the pathname: a query can carry a ticket, an auth token, or another caller's secret.
+          const pathname = URL.parse(request.url, "http://localhost")?.pathname ?? request.url.split(/[?#]/)[0]
           yield* Effect.logError("request failed", cause).pipe(
-            Effect.annotateLogs({ ref, route: `${request.method} ${request.url}` }),
+            Effect.annotateLogs({ ref, route: `${request.method} ${pathname}` }),
           )
           const body = yield* respond(
             new UnknownError({

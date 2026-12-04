@@ -249,6 +249,8 @@ import type {
   ExperimentalPersistentPtyConnectTokenOutput,
   ExperimentalMediaGetInput,
   ExperimentalMediaGetOutput,
+  ExperimentalMediaTicketInput,
+  ExperimentalMediaTicketOutput,
   ExperimentalBlobListInput,
   ExperimentalBlobListOutput,
   ExperimentalBlobCreateInput,
@@ -1612,6 +1614,19 @@ export function make(options: ClientOptions) {
             },
             requestOptions,
           ),
+        ticket: (input: ExperimentalMediaTicketInput, requestOptions?: RequestOptions) =>
+          request<{ readonly data: ExperimentalMediaTicketOutput }>(
+            {
+              method: "POST",
+              path: `/api/experimental/media/ticket`,
+              headers: { "x-opencode-ticket": input["x-opencode-ticket"] },
+              body: { url: input["url"] },
+              successStatus: 200,
+              declaredStatuses: [400, 401, 403],
+              empty: false,
+            },
+            requestOptions,
+          ).then((value) => value.data),
       },
       blob: {
         list: (input?: ExperimentalBlobListInput, requestOptions?: RequestOptions) =>

@@ -247,6 +247,8 @@ import type {
   ExperimentalPersistentPtyRemoveOutput,
   ExperimentalPersistentPtyConnectTokenInput,
   ExperimentalPersistentPtyConnectTokenOutput,
+  ExperimentalMediaTicketInput,
+  ExperimentalMediaTicketOutput,
   ExperimentalBlobListInput,
   ExperimentalBlobListOutput,
   ExperimentalBlobCreateInput,
@@ -1669,6 +1671,18 @@ const EndpointExperimentalPersistentPtyConnectToken =
       ),
     )
 
+const EndpointExperimentalMediaTicket =
+  (raw: RawClient["server.experimental"]) => (input: ExperimentalMediaTicketInput) =>
+    preserveEffect<ExperimentalMediaTicketOutput>()(
+      raw["media.ticket"]({
+        headers: { "x-opencode-ticket": input["x-opencode-ticket"] },
+        payload: { url: input["url"] },
+      }).pipe(
+        Effect.mapError(mapClientError),
+        Effect.map((value) => value.data),
+      ),
+    )
+
 const EndpointExperimentalBlobList = (raw: RawClient["server.experimental"]) => (input?: ExperimentalBlobListInput) =>
   preserveEffect<ExperimentalBlobListOutput>()(
     raw["blob.list"]({
@@ -2044,6 +2058,7 @@ const adaptGroupExperimental = (raw: RawClient["server.experimental"]) => ({
     remove: EndpointExperimentalPersistentPtyRemove(raw),
     connectToken: EndpointExperimentalPersistentPtyConnectToken(raw),
   },
+  media: { ticket: EndpointExperimentalMediaTicket(raw) },
   blob: {
     list: EndpointExperimentalBlobList(raw),
     create: EndpointExperimentalBlobCreate(raw),

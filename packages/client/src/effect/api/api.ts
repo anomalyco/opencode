@@ -2452,6 +2452,12 @@ export type ExperimentalPersistentPtyConnectTokenOperation<E = never> = (
   input: ExperimentalPersistentPtyConnectTokenInput,
 ) => Effect.Effect<ExperimentalPersistentPtyConnectTokenOutput, E>
 
+export type ExperimentalMediaTicketInput = { readonly "x-opencode-ticket"?: string | undefined; readonly url: string }
+export type ExperimentalMediaTicketOutput = { readonly ticket?: string; readonly expiresAt?: number }
+export type ExperimentalMediaTicketOperation<E = never> = (
+  input: ExperimentalMediaTicketInput,
+) => Effect.Effect<ExperimentalMediaTicketOutput, E>
+
 export type ExperimentalBlobListInput = {
   readonly sessionID?: Session.ID | undefined
   readonly limit?: number | undefined
@@ -2852,6 +2858,7 @@ export interface ExperimentalApi<E = never> {
     readonly remove: ExperimentalPersistentPtyRemoveOperation<E>
     readonly connectToken: ExperimentalPersistentPtyConnectTokenOperation<E>
   }
+  readonly media: { readonly ticket: ExperimentalMediaTicketOperation<E> }
   readonly blob: {
     readonly list: ExperimentalBlobListOperation<E>
     readonly create: ExperimentalBlobCreateOperation<E>
