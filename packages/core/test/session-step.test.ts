@@ -126,6 +126,7 @@ for (const fixture of [
             Effect.succeed(retry ? { retry: true, attempt: 2, delay: 0 } : { retry: false }),
           recoverContinuation: true,
           recoverOverflow: Effect.succeed(false),
+          recoverSignature: Effect.succeed(false),
         })
         .pipe(Effect.exit)
       expect(Exit.isSuccess(result)).toBe(fixture.finish === "stop")
@@ -226,6 +227,7 @@ it.effect("records the cost the endpoint reports instead of the catalog price", 
       retry: () => Effect.succeed({ retry: false }),
       recoverContinuation: true,
       recoverOverflow: Effect.succeed(false),
+      recoverSignature: Effect.succeed(false),
     })
 
     const message = yield* db
@@ -325,6 +327,7 @@ const stopTwoTools = (how: {
         retry: () => Effect.succeed({ retry: false }),
         recoverContinuation: true,
         recoverOverflow: Effect.succeed(false),
+        recoverSignature: Effect.succeed(false),
       })
       .pipe(Effect.forkChild({ startImmediately: true }))
     yield* Deferred.await(listening)
@@ -477,6 +480,7 @@ it.live("stops a running sibling tool when another tool's permission is declined
         retry: () => Effect.succeed({ retry: false }),
         recoverContinuation: true,
         recoverOverflow: Effect.succeed(false),
+        recoverSignature: Effect.succeed(false),
       })
       .pipe(Effect.exit, Effect.timeoutOption("2 seconds"))
     // The decline arrives while the sibling runs, so the step must stop it instead of waiting for it.
@@ -587,6 +591,7 @@ const declineOneTool = (how: { locationClosed: boolean }) =>
         retry: () => Effect.succeed({ retry: false }),
         recoverContinuation: true,
         recoverOverflow: Effect.succeed(false),
+        recoverSignature: Effect.succeed(false),
       })
       .pipe(Effect.exit)
     return { exit, stops }
@@ -706,6 +711,7 @@ for (const finish of ["stop", "content-filter"] as const) {
             retry: () => Effect.succeed({ retry: false }),
             recoverContinuation: true,
             recoverOverflow: Effect.succeed(false),
+            recoverSignature: Effect.succeed(false),
           })
           .pipe(Effect.exit)
         expect(Exit.isSuccess(result)).toBe(finish === "stop")

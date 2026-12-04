@@ -18,7 +18,6 @@ import { SessionEvent } from "../event.js"
 import { SessionInbox } from "../inbox.js"
 import { SessionBackground } from "../background.js"
 import { Job } from "../../job.js"
-import { KV } from "../../kv.js"
 import { SessionHistory } from "../history.js"
 import { SessionModelRequest } from "../model-request.js"
 import { SessionModelTransport } from "../model-transport.js"
@@ -66,7 +65,7 @@ const layer = Layer.effect(
     const steps = yield* SessionStep.make
     const cwd = yield* SessionCwd.make
     const pty = yield* PersistentPty.Service
-    const kv = yield* KV.Service
+    const signatures = yield* ThinkingSignature.Service
     // Title generation starts once input is visible and must not delay model execution.
     const titles = yield* FiberMap.make<SessionSchema.ID, void, never>()
 
@@ -347,11 +346,11 @@ const layer = Layer.effect(
                     .pipe(Effect.map((result) => result.status === "completed"))
                 : Effect.succeed(false),
             ),
-            recoverSignature: Effect.suspend(() =>
-              recoverSignature
-                ? ThinkingSignature.reject(kv, loaded.model).pipe(Effect.as(true))
-                : Effect.succeed(false),
-            ),
+            recoverSignature: Effect.sync(() => {
+              if (!recoverSignature) return false
+              signatures.reject(loaded.model)
+              return true
+            }),
           })
           .pipe(Effect.provideService(Environment.CurrentWorkingDirectory, activeCwd))
         retryAttempt = undefined
@@ -507,8 +506,8 @@ export const node = makeLocationNode({
     Plugin.node,
     PluginHooks.node,
     Job.node,
-    KV.node,
     SessionTitle.node,
+    ThinkingSignature.node,
     Snapshot.node,
     PersistentPty.node,
     ToolOutput.node,

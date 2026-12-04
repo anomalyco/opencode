@@ -112,6 +112,7 @@ it.effect("settles a step whose provider repeats a tool call id", () =>
         retry: () => Effect.succeed({ retry: false }),
         recoverContinuation: true,
         recoverOverflow: Effect.succeed(false),
+        recoverSignature: Effect.succeed(false),
       })
       .pipe(Effect.exit)
 
