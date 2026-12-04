@@ -12617,6 +12617,78 @@
         "summary": "Read media blob"
       }
     },
+    "/api/experimental/media/ticket": {
+      "post": {
+        "tags": ["experimental"],
+        "operationId": "experimental.media.ticket",
+        "parameters": [
+          {
+            "name": "x-opencode-ticket",
+            "in": "header",
+            "schema": {
+              "type": "string"
+            },
+            "required": false,
+            "description": "Must be 1; requests without it are refused."
+          }
+        ],
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Media.TicketResponse",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Media.TicketResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "InvalidRequestError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InvalidRequestErrorEncoded"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "UnauthorizedError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnauthorizedErrorEncoded"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "ForbiddenError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ForbiddenErrorEncoded"
+                }
+              }
+            }
+          }
+        },
+        "description": "Issue a short-lived, stateless ticket for one media read URL, so a browser media element can fetch it without credentials. Send the x-opencode-ticket: 1 header from the server's own origin. The ticket covers the exact route and arguments, expires after one hour, and stops working when the server password changes. Create a new one for each read. Experimental: may change without compatibility guarantees.",
+        "summary": "Create media read ticket",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Media.TicketPayload"
+              }
+            }
+          },
+          "required": true
+        }
+      }
+    },
     "/api/experimental/blob": {
       "get": {
         "tags": ["experimental"],
@@ -24544,6 +24616,38 @@
           }
         },
         "required": ["_tag", "server", "message"],
+        "additionalProperties": false
+      },
+      "Media.TicketPayload": {
+        "type": "object",
+        "properties": {
+          "url": {
+            "type": "string",
+            "description": "Relative API path and query for one media read route (/api/fs/read/*?location[directory]=..., /api/experimental/blob/:id/content, or /api/experimental/media/:hash)."
+          }
+        },
+        "required": ["url"],
+        "additionalProperties": false
+      },
+      "Media.TicketResponse": {
+        "type": "object",
+        "properties": {
+          "data": {
+            "type": "object",
+            "properties": {
+              "ticket": {
+                "type": "string"
+              },
+              "expiresAt": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              }
+            },
+            "additionalProperties": false
+          }
+        },
+        "required": ["data"],
         "additionalProperties": false
       },
       "MediaHash": {
