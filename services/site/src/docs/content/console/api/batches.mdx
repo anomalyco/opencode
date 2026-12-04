@@ -269,7 +269,11 @@ Batches run on OpenCode's paid [models](/console/models#pricing) that have a bat
 ## Billing
 
 When you submit a batch, its estimated cost is held from your [balance](/console/billing). Each request is estimated at
-its input, with each image counted as 4,784 tokens, plus its output limit, or 1,024 output tokens without one.
+its input, with each image counted as 4,784 tokens, plus its output limit.
+
+A request without an output limit gets one of 1,024 tokens (`max_completion_tokens` for Chat Completions,
+`max_output_tokens` for Responses), so its answer can't cost more than it held. Set your own limit for longer answers;
+the hold grows with it.
 
 - A batch your balance, or your pay-later credit limit, can't cover returns `402` with the estimate and what's
   available.
