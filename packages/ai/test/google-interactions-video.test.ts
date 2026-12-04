@@ -47,7 +47,7 @@ describe("ai.video.start / Google Interactions", () => {
         .start({
           model,
           prompt: "A balloon drifts upward",
-          duration: "3 seconds",
+          duration: 3,
           aspect: "9:16",
           resolution: "4K",
           sound: true,

@@ -9,7 +9,7 @@ import { ElevenLabs } from "../src/providers/elevenlabs.js"
 import { Google } from "../src/providers/google.js"
 import { OpenAI } from "../src/providers/openai.js"
 import { it } from "./lib/effect.js"
-import { dynamicResponse, json, observe, settle, type Call } from "./lib/http.js"
+import { dynamicResponse, json, observe, type Call } from "./lib/http.js"
 import { sseEvents } from "./lib/sse.js"
 
 const layer = (handler: Parameters<typeof dynamicResponse>[0]) =>
@@ -348,105 +348,101 @@ describe("Transcription", () => {
     }),
   )
 
-  it.effect(
-    "uploads inline audio to AssemblyAI, resumes polling from a persisted token, and surfaces failed transcripts",
-    () =>
-      Effect.gen(function* () {
-        const calls: Array<{
-          readonly method: string
-          readonly url: string
-          readonly auth: string | null
-          readonly body: string
-        }> = []
-        const json = (value: unknown) => ({
-          body: JSON.stringify(value),
-          init: { headers: { "content-type": "application/json" } },
-        })
-        const polls = () => calls.filter((call) => call.url.endsWith("/tr_1")).length
-        const failed = JSON.stringify({ id: "tr_2", status: "error", error: "Audio file could not be decoded" })
-        const program = Effect.gen(function* () {
-          const started = yield* Transcription.start({ model: assemblyai, audio, diarize: true, speakers: 2 })
-          expect(started.status).toBe("running")
-          const resumed = yield* Transcription.resume(assemblyai, JSON.parse(JSON.stringify(started.token)))
-          const response = yield* resumed.await({ poll: { interval: "1 second" } })
-          const errored = yield* Transcription.resume(assemblyai, { transcriptID: "tr_2" })
-          const refreshed = yield* errored.refresh()
-          expect(refreshed.snapshot).toEqual({ id: "tr_2", status: "error", reason: "failed" })
-          expect(refreshed.terminal).toBe(true)
-          const failure = yield* errored.await().pipe(Effect.flip)
-          return { response, failure }
-        }).pipe(
-          Effect.provide(
-            layer((input) =>
-              Effect.gen(function* () {
-                const web = yield* HttpClientRequest.toWeb(input.request).pipe(Effect.orDie)
-                calls.push({
-                  method: web.method,
-                  url: web.url,
-                  auth: web.headers.get("authorization"),
-                  body: input.text,
-                })
-                if (web.url.endsWith("/tr_2"))
-                  return input.respond(failed, { headers: { "content-type": "application/json" } })
-                const reply = web.url.endsWith("/v2/upload")
-                  ? json({ upload_url: "https://cdn.assemblyai.test/upload/1" })
-                  : web.method === "POST"
-                    ? json({ id: "tr_1", status: "queued" })
-                    : polls() < 3
-                      ? json({ id: "tr_1", status: "processing" })
-                      : json({
-                          id: "tr_1",
-                          status: "completed",
-                          text: "Hello there.",
-                          words: [
-                            { text: "Hello", start: 250, end: 700, confidence: 0.9, speaker: "A" },
-                            { text: "there.", start: 700, end: 1250, confidence: 0.8, speaker: "B" },
-                          ],
-                          utterances: [
-                            { text: "Hello", start: 250, end: 700, speaker: "A" },
-                            { text: "there.", start: 700, end: 1250, speaker: "B" },
-                          ],
-                          language_code: "en_us",
-                          audio_duration: 2,
-                        })
-                return input.respond(reply.body, reply.init)
-              }),
-            ),
+  it.effect("uploads inline audio to AssemblyAI, reads the job by ID, and surfaces failed transcripts", () =>
+    Effect.gen(function* () {
+      const calls: Array<{
+        readonly method: string
+        readonly url: string
+        readonly auth: string | null
+        readonly body: string
+      }> = []
+      const json = (value: unknown) => ({
+        body: JSON.stringify(value),
+        init: { headers: { "content-type": "application/json" } },
+      })
+      const polls = () => calls.filter((call) => call.url.endsWith("/tr_1")).length
+      const failed = JSON.stringify({ id: "tr_2", status: "error", error: "Audio file could not be decoded" })
+      const program = Effect.gen(function* () {
+        const job = yield* Transcription.start({ model: assemblyai, audio, diarize: true, speakers: 2 })
+        expect(job).toEqual({ id: "tr_1" })
+        expect(yield* Transcription.status(assemblyai, job.id)).toEqual({ status: "running" })
+        expect(yield* Transcription.status(assemblyai, job.id)).toEqual({ status: "running" })
+        const response = yield* Transcription.result(assemblyai, job.id)
+        expect(yield* Transcription.status(assemblyai, "tr_2")).toEqual({ status: "error", reason: "failed" })
+        const failure = yield* Transcription.result(assemblyai, "tr_2").pipe(Effect.flip)
+        return { response, failure }
+      }).pipe(
+        Effect.provide(
+          layer((input) =>
+            Effect.gen(function* () {
+              const web = yield* HttpClientRequest.toWeb(input.request).pipe(Effect.orDie)
+              calls.push({
+                method: web.method,
+                url: web.url,
+                auth: web.headers.get("authorization"),
+                body: input.text,
+              })
+              if (web.url.endsWith("/tr_2"))
+                return input.respond(failed, { headers: { "content-type": "application/json" } })
+              const reply = web.url.endsWith("/v2/upload")
+                ? json({ upload_url: "https://cdn.assemblyai.test/upload/1" })
+                : web.method === "POST"
+                  ? json({ id: "tr_1", status: "queued" })
+                  : polls() < 3
+                    ? json({ id: "tr_1", status: "processing" })
+                    : json({
+                        id: "tr_1",
+                        status: "completed",
+                        text: "Hello there.",
+                        words: [
+                          { text: "Hello", start: 250, end: 700, confidence: 0.9, speaker: "A" },
+                          { text: "there.", start: 700, end: 1250, confidence: 0.8, speaker: "B" },
+                        ],
+                        utterances: [
+                          { text: "Hello", start: 250, end: 700, speaker: "A" },
+                          { text: "there.", start: 700, end: 1250, speaker: "B" },
+                        ],
+                        language_code: "en_us",
+                        audio_duration: 2,
+                      })
+              return input.respond(reply.body, reply.init)
+            }),
           ),
-        )
+        ),
+      )
 
-        const { response, failure } = yield* settle(program, 5)
+      const { response, failure } = yield* program
 
-        expect(calls.slice(0, 2).map((call) => [call.method, call.url, call.auth])).toEqual([
-          ["POST", "https://assemblyai.test/v2/upload", "aai-key"],
-          ["POST", "https://assemblyai.test/v2/transcript", "aai-key"],
-        ])
-        expect(JSON.parse(calls[1].body)).toEqual({
-          audio_url: "https://cdn.assemblyai.test/upload/1",
-          speech_models: ["universal-3-5-pro"],
-          language_detection: true,
-          speaker_labels: true,
-          speakers_expected: 2,
-        })
-        expect(calls[2].url).toBe("https://assemblyai.test/v2/transcript/tr_1")
-        expect(response.segments).toEqual([
-          { text: "Hello", startSeconds: 0.25, endSeconds: 0.7, speaker: "A" },
-          { text: "there.", startSeconds: 0.7, endSeconds: 1.25, speaker: "B" },
-        ])
-        expect(response.words?.[1]).toEqual({
-          text: "there.",
-          startSeconds: 0.7,
-          endSeconds: 1.25,
-          speaker: "B",
-          confidence: 0.8,
-        })
-        expect(response).toMatchObject({
-          text: "Hello there.",
-          language: "en_us",
-          usage: { type: "seconds", seconds: 2 },
-        })
-        expect(failure.reason).toMatchObject({ _tag: "ProviderInternal", body: failed })
-      }),
+      expect(calls.slice(0, 2).map((call) => [call.method, call.url, call.auth])).toEqual([
+        ["POST", "https://assemblyai.test/v2/upload", "aai-key"],
+        ["POST", "https://assemblyai.test/v2/transcript", "aai-key"],
+      ])
+      expect(JSON.parse(calls[1].body)).toEqual({
+        audio_url: "https://cdn.assemblyai.test/upload/1",
+        speech_models: ["universal-3-5-pro"],
+        language_detection: true,
+        speaker_labels: true,
+        speakers_expected: 2,
+      })
+      expect(calls[2].url).toBe("https://assemblyai.test/v2/transcript/tr_1")
+      expect(response.segments).toEqual([
+        { text: "Hello", startSeconds: 0.25, endSeconds: 0.7, speaker: "A" },
+        { text: "there.", startSeconds: 0.7, endSeconds: 1.25, speaker: "B" },
+      ])
+      expect(response.words?.[1]).toEqual({
+        text: "there.",
+        startSeconds: 0.7,
+        endSeconds: 1.25,
+        speaker: "B",
+        confidence: 0.8,
+      })
+      expect(response).toMatchObject({
+        text: "Hello there.",
+        language: "en_us",
+        usage: { type: "seconds", seconds: 2 },
+      })
+      expect(failure.reason).toMatchObject({ _tag: "ProviderInternal", body: failed })
+    }),
   )
 
   it.effect("enables AssemblyAI speaker labels when only an expected speaker count is given", () =>
@@ -578,10 +574,16 @@ describe("Transcription", () => {
     }),
   )
 
+  it.effect("fails cancel as unsupported without sending a request, since AssemblyAI has no cancel endpoint", () =>
+    Effect.gen(function* () {
+      const error = yield* Transcription.cancel(assemblyai, "tr_1").pipe(Effect.flip)
+      expect(error.reason).toMatchObject({ _tag: "UnsupportedOperation", operation: "transcription.cancel" })
+    }).pipe(Effect.provide(layer(() => Effect.die("cancel reached the network")))),
+  )
+
   it.effect("rejects reading an AssemblyAI result before the transcript finishes", () =>
     Effect.gen(function* () {
-      const generation = yield* Transcription.resume(assemblyai, { transcriptID: "tr_1" })
-      const error = yield* generation.result().pipe(Effect.flip)
+      const error = yield* Transcription.result(assemblyai, "tr_1").pipe(Effect.flip)
       expect(error.reason._tag).toBe("InvalidRequest")
       expect(error.message).toBe("AssemblyAI generation tr_1 has not finished; await it before reading the result")
       expect(error.reason.body).toBe(JSON.stringify({ id: "tr_1", status: "processing" }))

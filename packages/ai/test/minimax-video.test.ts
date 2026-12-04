@@ -52,7 +52,7 @@ describe("MiniMax Video / H3 start", () => {
             Media.url("https://example.test/voice.mp3", { mediaType: "audio/mpeg" }),
             Media.ref("minimax", "file_1"),
           ],
-          duration: "6 seconds",
+          duration: 6,
           aspect: "16:9",
           resolution: "768p",
           sound: true,
@@ -164,7 +164,7 @@ describe("MiniMax Video / H3 start", () => {
         },
       }
       const error = yield* ai.video
-        .start({ model: h3, prompt: "x", resolution: "480p", duration: "4 seconds" })
+        .start({ model: h3, prompt: "x", resolution: "480p", duration: 4 })
         .pipe(Effect.flip, Effect.provide(layer((input) => Effect.succeed(json(input, body, { status: 400 })))))
       expect(error.reason._tag).toBe("InvalidRequest")
     }),

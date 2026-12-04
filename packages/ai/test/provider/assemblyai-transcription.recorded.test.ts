@@ -25,8 +25,10 @@ describe("AssemblyAI Transcription recorded", () => {
     "uploads, submits, and polls a transcript",
     () =>
       Effect.gen(function* () {
-        const generation = yield* Transcription.start({ model, audio: yield* audio, diarize: true })
-        const response = yield* generation.await({ poll: queuedPoll })
+        const response = yield* Transcription.generate(
+          { model, audio: yield* audio, diarize: true },
+          { poll: queuedPoll },
+        )
 
         expect(response.text).toMatch(TRANSCRIPT)
         expect(response.words?.[0]).toMatchObject({ text: "Hello", speaker: "A" })

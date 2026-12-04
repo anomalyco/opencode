@@ -4,7 +4,7 @@ import { Api } from "../api.js"
 import { Media } from "../media.js"
 import { MediaProtocol } from "../route/media-protocol.js"
 import { mergeJsonRecords, tokenUsage, type OpenString } from "../schema/index.js"
-import { VideoModel, VideoResponse, seconds, type VideoRequest } from "../video.js"
+import { VideoModel, VideoResponse, type VideoRequest } from "../video.js"
 import { GoogleInteractions } from "./google-interactions.js"
 import { optionalNull } from "./shared.js"
 import { GeminiGenerateContent } from "./utils/gemini-generate-content.js"
@@ -138,7 +138,7 @@ const fromRequest = Effect.fn("GoogleInteractionsVideo.fromRequest")(function* (
     // `auto` follows the input image, which Omni expresses by leaving the ratio out.
     aspect_ratio: request.aspect === "auto" ? undefined : request.aspect,
     resolution: request.resolution?.toLowerCase(),
-    duration: request.duration === undefined ? undefined : `${seconds(request.duration)}s`,
+    duration: request.duration === undefined ? undefined : `${request.duration}s`,
   }
   const videoTask = task(request)
   return MediaProtocol.json(
@@ -164,17 +164,16 @@ const fromRequest = Effect.fn("GoogleInteractionsVideo.fromRequest")(function* (
 
 const decodeStart = route.decodeStarted(Interaction, (value) => ({
   token: value.id,
-  snapshot: { id: value.id, ...MediaProtocol.status(STATUS, value.status) },
+  status: MediaProtocol.status(STATUS, value.status),
 }))
 
 const decodeInteraction = route.decodeJson(Interaction)
 
 const decodeStatus = Effect.fn("GoogleInteractionsVideo.decodeStatus")(function* (
   response: HttpClientResponse.HttpClientResponse,
-  context: MediaProtocol.PollContext<Token>,
 ) {
   const output = yield* decodeInteraction(response)
-  return { id: context.token, ...MediaProtocol.status(STATUS, output.value.status) }
+  return MediaProtocol.status(STATUS, output.value.status)
 })
 
 const decodeResult = Effect.fn("GoogleInteractionsVideo.decodeResult")(function* (

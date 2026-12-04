@@ -39,7 +39,7 @@ export type Request = TranscriptionRequest<TranscriptionModel<AssemblyAITranscri
 // 2. Token and response schemas
 // ---------------------------------------------------------------------------
 
-export const Token = Schema.Struct({ transcriptID: Schema.String })
+export const Token = Schema.String
 export type Token = Schema.Schema.Type<typeof Token>
 
 const Upload = Schema.Struct({ upload_url: Schema.String })
@@ -133,17 +133,16 @@ const decodeStart = Effect.fn("AssemblyAITranscription.decodeStart")(function* (
 ) {
   const output = yield* decodeTranscript(response)
   return {
-    token: { transcriptID: output.value.id },
-    snapshot: { id: output.value.id, ...MediaProtocol.status(STATUS, output.value.status) },
+    token: output.value.id,
+    status: MediaProtocol.status(STATUS, output.value.status),
   }
 })
 
 const decodeStatus = Effect.fn("AssemblyAITranscription.decodeStatus")(function* (
   response: HttpClientResponse.HttpClientResponse,
-  context: MediaProtocol.PollContext<Token>,
 ) {
   const output = yield* decodeTranscript(response)
-  return { id: context.token.transcriptID, ...MediaProtocol.status(STATUS, output.value.status) }
+  return MediaProtocol.status(STATUS, output.value.status)
 })
 
 const seconds = (milliseconds: number) => milliseconds / 1000
@@ -158,7 +157,7 @@ const decodeResult = Effect.fn("AssemblyAITranscription.decodeResult")(function*
   const error = transcript.error ?? undefined
   if (status === "failed")
     return yield* output.ended("failed", `${route.name} transcription failed${error === undefined ? "" : `: ${error}`}`)
-  if (status !== "completed") return yield* output.pending(context.token.transcriptID)
+  if (status !== "completed") return yield* output.pending(context.token)
   const duration = transcript.audio_duration ?? undefined
   return new TranscriptionResponse({
     text: transcript.text ?? "",
@@ -188,7 +187,7 @@ const decodeResult = Effect.fn("AssemblyAITranscription.decodeResult")(function*
 // 7. Protocol and route
 // ---------------------------------------------------------------------------
 
-const transcriptPath = (token: Token) => `${PATH}/${token.transcriptID}`
+const transcriptPath = (token: Token) => `${PATH}/${token}`
 
 export const protocol = MediaProtocol.queued<Request, TranscriptionResponse, Token>(route, {
   token: Token,

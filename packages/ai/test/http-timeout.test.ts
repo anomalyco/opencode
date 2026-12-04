@@ -252,6 +252,8 @@ describe("HTTP transport timeouts", () => {
           }),
           values: ["hello"],
         }),
+        "video.generate": ai.video.generate({ model: timedVideo, prompt: "A kite" }),
+        "video.stream": drain(ai.video.stream({ model: timedVideo, prompt: "A kite" })),
         "video.start": ai.video.start({ model: timedVideo, prompt: "A kite" }),
         "video.status": ai.video.status(timedVideo, "job"),
         "video.result": ai.video.result(timedVideo, "job"),
@@ -269,9 +271,9 @@ describe("HTTP transport timeouts", () => {
           ai.experimental.transcription.stream({ model: timedTranscription, audio }),
         ),
         "experimental.transcription.start": ai.experimental.transcription.start({ model: timedTranscription, audio }),
-        "experimental.transcription.resume": ai.experimental.transcription.resume(timedTranscription, {
-          transcriptID: "tr_1",
-        }),
+        "experimental.transcription.status": ai.experimental.transcription.status(timedTranscription, "tr_1"),
+        "experimental.transcription.result": ai.experimental.transcription.result(timedTranscription, "tr_1"),
+        "experimental.transcription.cancel": ai.experimental.transcription.cancel(timedTranscription, "tr_1"),
       }
       const local = [
         "request",

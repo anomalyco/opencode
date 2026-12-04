@@ -39,7 +39,7 @@ describe("ai.video.start / OpenRouter", () => {
           prompt: "A red balloon floats up",
           start: Media.image(Media.fromDataUrl("data:image/png;base64,AQID")),
           end: "https://example.test/last.png",
-          duration: "6 seconds",
+          duration: 6,
           aspect: "16:9",
           resolution: "4k",
           sound: false,

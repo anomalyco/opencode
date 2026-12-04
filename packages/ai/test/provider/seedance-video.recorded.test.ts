@@ -27,7 +27,7 @@ describe("Seedance Video recorded", () => {
           prompt: "A single red balloon drifting slowly upward against a clear blue sky.",
           aspect: "16:9",
           resolution: "480p",
-          duration: "4 seconds",
+          duration: 4,
           sound: false,
         })
         const observed: Array<VideoStatus> = []
