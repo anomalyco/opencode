@@ -269,6 +269,21 @@ impl Updater {
     }
 }
 
+/// Opt-out preference: check for updates automatically at launch and every 10 minutes while
+/// running (`packages/gui-plugins/src/updater/{contract,machine,main,section}.ts`, `opencode#68277`).
+/// Defaults to `true`. Manual checks always run regardless of this setting.
+static AUTO_CHECK_PREF: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+/// Updates whether automatic update checks run at launch and every 10 minutes.
+pub fn set_auto_check(enabled: bool) {
+    AUTO_CHECK_PREF.store(enabled, std::sync::atomic::Ordering::Release);
+}
+
+/// Whether automatic update checks are currently enabled.
+pub fn auto_check_enabled() -> bool {
+    AUTO_CHECK_PREF.load(std::sync::atomic::Ordering::Acquire)
+}
+
 /// Opt-in preference: install a downloaded update automatically when the app quits
 /// (`packages/gui-plugins/src/updater/{contract,main,platform,section}.ts`, `opencode#66501`).
 /// Defaults to `false`.

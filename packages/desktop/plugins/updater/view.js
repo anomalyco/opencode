@@ -29,6 +29,24 @@ view.section = function (i18n, v, input) {
         rows.push(
             ui.settingsRow(
                 {
+                    id: "settings-auto-check",
+                    title: i18n.T("autoCheck.title"),
+                    description: i18n.T("autoCheck.description"),
+                },
+                ui.switch({
+                    key: "auto-check-switch",
+                    label: i18n.T("autoCheck.title"),
+                    disabled: input.autoCheckDisabled,
+                    checked: input.autoCheckDisabled ? false : input.autoCheck,
+                    onChange: (event) => {
+                        input.toggleAutoCheck(event.checked === true);
+                    },
+                })
+            )
+        );
+        rows.push(
+            ui.settingsRow(
+                {
                     id: "settings-install-on-quit",
                     title: i18n.T("installOnQuit.title"),
                     description: i18n.T("installOnQuit.description"),

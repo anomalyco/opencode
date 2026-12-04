@@ -10,6 +10,10 @@ app = "app.js"
 [[stores]]
 name = "releaseNotes"
 
+# Opt-out: check for updates automatically at launch and every 10 minutes (opencode#68277).
+[[stores]]
+name = "autoCheck"
+
 # Opt-in: install downloaded updates automatically when OpenCode quits (opencode#66501).
 [[stores]]
 name = "installOnQuit"
@@ -23,6 +27,12 @@ id = "settings-release-notes"
 page = "general"
 title = "Release notes"
 description = "Show What's New popups after updates"
+
+[[settings_search]]
+id = "settings-auto-check"
+page = "general"
+title = "Check for updates automatically"
+description = "Check when OpenCode starts and every 10 minutes while it runs"
 
 [[settings_search]]
 id = "settings-install-on-quit"

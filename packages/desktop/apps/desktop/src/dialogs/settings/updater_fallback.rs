@@ -82,6 +82,14 @@ fn release_notes_enabled() -> bool {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+fn auto_check_enabled() -> bool {
+    crate::plugin_host::stores::text("updater", "plugin.updater", "autoCheck")
+        .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
+        .and_then(|v| v.as_bool().or_else(|| v.get("enabled")?.as_bool()))
+        .unwrap_or(true)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 fn install_on_quit_enabled() -> bool {
     crate::plugin_host::stores::text("updater", "plugin.updater", "installOnQuit")
         .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
@@ -157,7 +165,35 @@ fn view(app: &App, p: &Pal) -> El {
     let mut rows = vec![crate::settings::pages::revealed(p, lit_notes, 20.0, notes_row)];
     #[cfg(not(target_arch = "wasm32"))]
     {
-        let quit_disabled = phase.is_none() || phase == Some("disabled");
+        let pref_disabled = phase.is_none() || phase == Some("disabled");
+        let auto_on = !pref_disabled && auto_check_enabled();
+        let auto_title = msg("autoCheck.title", "Check for updates automatically");
+        let auto_desc = msg(
+            "autoCheck.description",
+            "Check when OpenCode starts and every 10 minutes while it runs",
+        );
+        let mut auto_sw = rune_kit::Switch::new(auto_on)
+            .web()
+            .disabled(pref_disabled)
+            .build(opencode_ui::palette::kit(p))
+            .key("auto-check-switch")
+            .padding(4.0)
+            .labelled_by("title")
+            .described_by("about");
+        if !pref_disabled {
+            auto_sw = auto_sw.on_press(move |s: &mut App| {
+                let next = !auto_on;
+                crate::plugin_host::stores::set("plugin.updater", "autoCheck", format!("{{\"enabled\":{next}}}"));
+                crate::plugin_host::services::store::store_changed("updater", "autoCheck");
+                opencode_feature_updater::set_auto_check(next);
+                rune::Tracked::touch(&s.plugins);
+            });
+        }
+        let auto_row = crate::settings::setting(p, "settings-auto-check", &auto_title, &auto_desc, auto_sw);
+        let lit_auto = crate::settings::search::reveal_of(app, "settings-auto-check");
+        rows.push(crate::settings::pages::revealed(p, lit_auto, 20.0, auto_row));
+
+        let quit_disabled = pref_disabled;
         let quit_on = !quit_disabled && install_on_quit_enabled();
         let quit_title = msg("installOnQuit.title", "Install updates on quit");
         let quit_desc = msg(

@@ -240,9 +240,11 @@ impl UpdaterService {
                     self.dispatch(event);
                 }
                 Ok(Message::Tick) => {
-                    let t = self.ticket();
-                    self.own.insert(t);
-                    self.dispatch(Event::CheckRequested(t));
+                    if super::auto_check_enabled() {
+                        let t = self.ticket();
+                        self.own.insert(t);
+                        self.dispatch(Event::CheckRequested(t));
+                    }
                 }
                 Ok(Message::Event(event)) => self.dispatch(event),
                 Err(TryRecvError::Empty | TryRecvError::Disconnected) => break,

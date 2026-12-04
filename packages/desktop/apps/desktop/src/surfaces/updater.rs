@@ -187,7 +187,32 @@ static PENDING_DIALOG_INSTALL: std::sync::atomic::AtomicBool = std::sync::atomic
 
 #[cfg(not(target_arch = "wasm32"))]
 thread_local! {
+    static AUTO_CHECK_STORE_VER: std::cell::Cell<u64> = const { std::cell::Cell::new(u64::MAX) };
     static INSTALL_ON_QUIT_STORE_VER: std::cell::Cell<u64> = const { std::cell::Cell::new(u64::MAX) };
+}
+
+/// Syncs `plugin.updater` / `autoCheck` (`{"enabled": bool}` or bool, default `true`) into
+/// `opencode_feature_updater::set_auto_check` whenever the store version changes
+/// (`packages/gui-plugins/src/updater/main.ts:33-40`, `opencode#68277`).
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn sync_auto_check_pref() {
+    let ver = crate::plugin_host::services::store::store_version("updater", "autoCheck");
+    let changed = AUTO_CHECK_STORE_VER.with(|v| {
+        if v.get() == ver {
+            false
+        } else {
+            v.set(ver);
+            true
+        }
+    });
+    if !changed {
+        return;
+    }
+    let enabled = crate::plugin_host::stores::text("updater", "plugin.updater", "autoCheck")
+        .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
+        .and_then(|v| v.as_bool().or_else(|| v.get("enabled")?.as_bool()))
+        .unwrap_or(true);
+    opencode_feature_updater::set_auto_check(enabled);
 }
 
 /// Syncs `plugin.updater` / `installOnQuit` (`{"enabled": bool}`, default `false`) into
@@ -217,7 +242,10 @@ pub(crate) fn sync_install_on_quit_pref() {
 /// Starts the update service after the first frame when this build updates itself.
 pub fn start_if_packaged(s: &mut App) {
     #[cfg(not(target_arch = "wasm32"))]
-    opencode_feature_updater::start_if_packaged(s);
+    {
+        sync_auto_check_pref();
+        opencode_feature_updater::start_if_packaged(s);
+    }
     #[cfg(target_arch = "wasm32")]
     let _ = s;
 }
@@ -344,6 +372,7 @@ impl Feature<App> for UpdaterFeature {
     fn register(&self, builder: &mut KernelBuilder<App>) {
         builder.register_slot(&UPDATER);
         builder.schedule(crate::tick::stage::INGEST_LOCAL, "updater.poll", |s, _, tx| {
+            sync_auto_check_pref();
             sync_install_on_quit_pref();
             if PENDING_DIALOG_INSTALL.swap(false, std::sync::atomic::Ordering::AcqRel) && !opencode_feature_updater::is_suppressed() {
                 let lang = opencode_i18n::locale().id();
