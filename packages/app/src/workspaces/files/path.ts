@@ -1,9 +1,7 @@
 import { isMachinePath } from "@opencode/util/path"
 
 export function stripFileProtocol(input: string) {
-  if (!input.startsWith("file://")) return input
-
-  return input.slice("file://".length)
+  return input.replace(/^file:\/\//i, "")
 }
 
 export function stripQueryAndHash(input: string) {
