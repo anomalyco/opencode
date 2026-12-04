@@ -29,7 +29,7 @@ import { CodeMode } from "@opencode/codemode"
 import { Tool } from "@opencode/schema/tool"
 import { Identifier } from "@opencode/schema/identifier"
 import { isRecord } from "@opencode/util/record"
-import { Cause, Context, Effect, Exit, Layer, Option, Ref, Result, Schema, SchemaIssue, Stream, Types } from "effect"
+import { Context, Effect, Exit, Layer, Option, Ref, Result, Schema, SchemaIssue, Stream, Types } from "effect"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
 import type { Agent } from "./agent.js"
 import { App } from "./app.js"
@@ -147,8 +147,6 @@ export interface CheckInput {
 type Call = Omit<Tool.Context, "tool"> & {
   /** Another call from inside this one, which has no running part of its own. */
   readonly nested?: boolean
-  /** Whether this server is handing its work to the next one; see `Snapshot.execute`. */
-  readonly handoff?: () => boolean
   /**
    * A Code Mode call's `tool.execute.before` outcome. A call run again after a suspend skips the hook and runs with
    * what the first run's hook produced.
@@ -171,11 +169,6 @@ export interface Snapshot {
     readonly progress?: (update: Tool.Metadata) => Effect.Effect<void>
     /** Completes when the user asks the call to stop; see `Tool.Context.cancel`. */
     readonly cancel?: Effect.Effect<void>
-    /**
-     * Whether this server is handing its work to the next one. A direct durable call then stays running, with its data
-     * saved on the part, for the next process to wait on instead of being cancelled.
-     */
-    readonly handoff?: () => boolean
     /** Surviving request definitions, keyed by the names advertised after session context hooks. */
     readonly definitions?: ReadonlyMap<string, ToolDefinition>
   }) => Effect.Effect<NormalizedResult, Tool.Error>
@@ -323,15 +316,17 @@ const layer = Layer.effect(
         "session.id": context.sessionID,
         "gen_ai.agent.name": context.agent,
       })
-      const { handoff, nested, ...rest } = context
+      const { nested: _, ...rest } = context
       const phases = Tool.durablePhases(tool.execute)
-      // A direct durable call runs its phases here, to save its data on the running part for a restarted server to
-      // wait on. Nested and Code Mode calls, and every call without full_codemode, run the durable execute itself,
-      // which cancels on any failure.
+      // Only execute saves its run ID on the running part for a restarted server to wait on; any other durable call
+      // runs the durable execute itself, which always cancels on failure.
       const runnable =
-        phases === undefined || context.codemode === true || nested === true || !flags.current().full_codemode.enabled
+        phases === undefined ||
+        tool.name !== "execute" ||
+        context.codemode === true ||
+        !flags.current().full_codemode.enabled
           ? tool
-          : { ...tool, execute: (decoded: unknown, call: Tool.Context) => runDurable(phases, decoded, call, handoff) }
+          : { ...tool, execute: (decoded: unknown, call: Tool.Context) => runDurable(phases, decoded, call) }
       const execution = yield* execute(runnable, input, { ...rest, tool: calls(reachable, context) }).pipe(
         Effect.map((value) => Result.succeed(value)),
         Effect.catchTag("Tool.Error", (failure) => Effect.succeed(Result.fail(failure))),
@@ -339,40 +334,25 @@ const layer = Layer.effect(
       return yield* complete(tool, name, input, context, execution)
     })
 
-    // Nothing between start returning and wait running can be interrupted, so started work is always waited on, left
-    // saved for the next process during a handoff, or cancelled. `handoff` is the step's combined signal: the daemon
-    // ticket, or with `full_codemode` a planned Code Mode handoff that issued no ticket. A tool with a `saved`
-    // predicate says whether this call is one the next process will resume; one that isn't is cancelled even during a
-    // handoff, so a run that failed to save doesn't keep going until the process exits.
-    const runDurable = (
-      phases: Tool.DurableOptions<unknown>,
-      input: unknown,
-      context: Tool.Context,
-      handoff: (() => boolean) | undefined,
-    ) =>
+    // Nothing between start returning and wait running can be interrupted, so started work is always waited on or
+    // cancelled. The run ID stays on the running part so a restarted server can wait on the saved script again.
+    const runDurable = (phases: Tool.DurableOptions<unknown>, input: unknown, context: Tool.Context) =>
       Effect.uninterruptibleMask((restore) =>
         Effect.flatMap(restore(Effect.suspend(() => phases.start(input, context))), (data) =>
-          Effect.flatMap(
-            Effect.exit(
-              bus.publish(SessionEvent.Tool.Durable, {
-                sessionID: context.sessionID,
-                assistantMessageID: context.messageID,
-                id: context.id,
-                data,
-              }),
-            ),
-            (saved) =>
-              restore(Effect.suspend(() => phases.wait(data, context))).pipe(
-                Effect.onExit((exit) =>
-                  Exit.isSuccess(exit) ||
-                  (Cause.hasInterruptsOnly(exit.cause) &&
-                    Exit.isSuccess(saved) &&
-                    handoff?.() === true &&
-                    (phases.saved === undefined || phases.saved(data)))
-                    ? Effect.void
-                    : Effect.ignoreCause(Effect.suspend(() => phases.cancel(data, context))),
-                ),
+          Effect.andThen(
+            bus.publish(SessionEvent.Tool.Durable, {
+              sessionID: context.sessionID,
+              assistantMessageID: context.messageID,
+              id: context.id,
+              data,
+            }),
+            restore(Effect.suspend(() => phases.wait(data, context))).pipe(
+              Effect.onExit((exit) =>
+                Exit.isSuccess(exit)
+                  ? Effect.void
+                  : Effect.ignoreCause(Effect.suspend(() => phases.cancel(data, context))),
               ),
+            ),
           ),
         ),
       )
@@ -737,7 +717,6 @@ const layer = Layer.effect(
                 id: Tool.CallID.make(input.call.id),
                 progress: input.progress ?? (() => Effect.void),
                 cancel: input.cancel,
-                handoff: input.handoff,
               }
               const context: Tool.Context = { ...call, tool: calls(reachable, call) }
               const initialName = input.definitions?.get(input.call.name)?.name ?? input.call.name
