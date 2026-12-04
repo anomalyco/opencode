@@ -323,6 +323,7 @@ impl ProjectsHost for App {
         self.kernel.slots.get_mut(&crate::session_menu::MENUS).on = None;
         crate::subagents::shells::set_open(self, false);
         *self.kernel.slots.get_mut(&crate::todos::TODO_OPEN) = false;
+        self.composer.focused = false;
         restore_composer
     }
 

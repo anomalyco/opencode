@@ -17,12 +17,13 @@ pub mod sidebar;
 
 use std::collections::{BTreeMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
+use std::rc::Rc;
 
 use opencode_kit::client::{DEFAULT_SERVER, Write};
 use opencode_kit::model::{LocationInfo, Project, ProjectIcon, SessionInfo};
 use opencode_kit::path;
 use opencode_kit::servers::ServerKey;
-use rune::{FileDialogOptions, Tx};
+use rune::Tx;
 use serde_json::{Map, Value, json};
 
 pub use host::{
@@ -388,25 +389,29 @@ fn project_containing<'a>(host: &'a dyn ProjectsHost, dir: &str) -> Option<&'a P
         .max_by_key(|p| p.directory.len())
 }
 
-/// Opens the native folder chooser (`⌘O`, "Open project") and opens the chosen folder.
+/// Opens the project folder chooser (`⌘O`, "Open project") for the active server — the native OS
+/// folder dialog when the server shares this computer's filesystem, or [`remote_picker`] otherwise
+/// (WSL, SSH, remote HTTP, or another loopback port) — and opens the chosen folder
+/// (`packages/app/src/workspaces/selection/picker.tsx:29-76`).
 pub fn open_project_dialog(host: &mut dyn ProjectsHost, tx: &mut Tx) {
     tx.instant();
+    let server = host.active_server();
     let restore_composer = host.before_open_project_dialog();
     host.project_state_mut().home_menu_open = false;
-    let options = FileDialogOptions { title: opencode_i18n::t!("command.project.open").into(), ..Default::default() };
-    host.open_folder_dialog(
-        options,
-        tx,
-        Box::new(move |h, result, tx| match result {
-            Ok(Some(path)) => open_project_dir(h, &path.to_string_lossy(), true, tx),
-            Ok(None) => {
-                if restore_composer {
-                    h.restore_composer_focus();
-                }
-            }
-            Err(e) => h.toast_fail(opencode_i18n::t!("rune.status.folderPickerFailed"), &e),
-        }),
-    );
+    let title: String = opencode_i18n::t!("command.project.open").into();
+    let target = server.clone();
+    let on_pick: remote_picker::OnPick = Rc::new(move |h, dir, tx| {
+        if h.active_server() != target {
+            h.switch_server(&target);
+        }
+        open_project_dir(h, &dir, true, tx);
+    });
+    let on_cancel: Option<remote_picker::OnCancel> = restore_composer.then(|| {
+        Rc::new(|h: &mut dyn ProjectsHost, _tx: &mut Tx| {
+            h.restore_composer_focus();
+        }) as remote_picker::OnCancel
+    });
+    remote_picker::pick_settling(host, &server, title, tx, on_pick, on_cancel);
 }
 
 /// Adds `raw_dir` as a project and, when `start_session` is true, opens a new session in it.

@@ -129,8 +129,10 @@ pub fn server_for(conn: &ServerConn) -> Option<opencode_kit::client::Server> {
     }
     let http = conn.http()?;
     let server = opencode_kit::client::Server::anonymous(&http.url);
-    Some(match http.password.as_deref().filter(|p| !p.is_empty()) {
+    let server = match http.password.as_deref().filter(|p| !p.is_empty()) {
         Some(p) => server.with_password(p),
         None => server,
-    })
+    };
+    let own = crate::servers::runtime::own_server();
+    Some(if conn.local(own.as_ref().map(|o| o.base.as_str())) { server } else { server.with_remote_files() })
 }
