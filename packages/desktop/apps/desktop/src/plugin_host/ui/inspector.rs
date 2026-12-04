@@ -565,14 +565,16 @@ fn last_error_text(lp: &Plugin) -> Option<String> {
 }
 
 fn error_banner(p: &Pal, err: &str) -> El {
-    let body = col()
+    let content = col()
         .w_full()
         .px(16.0)
         .py(8.0)
         .gap(4.0)
-        .fill(p.layer2)
         .child(text(t!("rune.plugins.inspector.error.title")).font(SECTION_TITLE).color(p.danger))
         .child(text(err.to_owned()).font(MONO).color(p.text).wrap().w_full());
+    // A long stack trace stays in the banner instead of crushing the logs and REPL below it.
+    let body = col().w_full().max_h(160.0).fill(p.layer2);
+    let body = session_view::scroller::scroller("plugin-inspector-error-scroll").build::<App>(p, body, content);
     col().key("plugin-inspector-error-banner").w_full().child(body).child(rule(1.0, p.danger))
 }
 

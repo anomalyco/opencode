@@ -128,16 +128,18 @@ pub fn surface(s: &App, p: &Pal, tab_id: u64, scale: f32) -> Option<El> {
                     |app: &mut App| &mut app.workspace_panes.browser.host,
                 )
                 .map(|surface| {
+                    // The clip goes on a child: on the card it would clip the card's own shadow too.
+                    // `border_layout` keeps the child from painting over the 1 pt border.
                     let card = el()
                         .key("browser-ext-popup-card")
                         .pin(Some(4.0), Some(8.0), None, None)
                         .radius(8.0)
                         .fill(p.bg_base)
                         .border(1.0, p.border)
+                        .border_layout()
                         .elevate(p.overlay)
-                        .clip_rounded(8.0)
                         .on_press(|_: &mut App| {})
-                        .child(surface);
+                        .child(col().clip_rounded((8.0 - session_view::scroller::border_width(1.0)).max(0.0)).child(surface));
                     el().key("browser-ext-popup-backdrop")
                         .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
                         .on_press(|app: &mut App| {

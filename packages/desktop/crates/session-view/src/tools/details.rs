@@ -257,18 +257,12 @@ pub fn overlay<S: TimelineHost>(s: &S, p: &Pal, cx: &Cx<S>) -> Vec<El> {
 
     let (code_max_h, out_max_h) = zone_height_budget(max_dialog_h, hairline, code_natural, second_natural);
 
-    let mut sheet = col()
-        .key("execute-dialog")
-        .role("dialog")
-        .label_static(opencode_i18n::t!("ui.tool.execute"))
-        .w(w)
-        .max_h(max_dialog_h)
-        .radius(RADIUS)
-        .fill(sp.bg)
-        .elevate(sp.elevation)
+    // The clip goes on a child: on the card it would clip the card's own shadow too.
+    let mut body = col()
+        .w_full()
+        .shrink()
+        .min_h(0.0)
         .clip_rounded(RADIUS)
-        .transition(Transition::none())
-        .modal(true, close)
         .child(build_header(p, &sp, &d, close))
         .child(el().key("head-rule").w_full().h(hairline).fill(p.border))
         .child(zone(
@@ -285,7 +279,7 @@ pub fn overlay<S: TimelineHost>(s: &S, p: &Pal, cx: &Cx<S>) -> Vec<El> {
         ));
 
     if let Some((err, nat_h)) = d.error.as_ref().zip(second_natural) {
-        sheet = sheet.child(el().key("zone-rule").w_full().h(hairline).fill(p.border)).child(zone(
+        body = body.child(el().key("zone-rule").w_full().h(hairline).fill(p.border)).child(zone(
             s,
             p,
             &sp,
@@ -308,7 +302,7 @@ pub fn overlay<S: TimelineHost>(s: &S, p: &Pal, cx: &Cx<S>) -> Vec<El> {
                 session: session.to_owned(), call_id: id.to_owned(), first: first.to_owned(), last: last.to_owned(), bytes,
             },
         };
-        sheet = sheet.child(el().key("zone-rule").w_full().h(hairline).fill(p.border)).child(zone(
+        body = body.child(el().key("zone-rule").w_full().h(hairline).fill(p.border)).child(zone(
             s,
             p,
             &sp,
@@ -321,6 +315,19 @@ pub fn overlay<S: TimelineHost>(s: &S, p: &Pal, cx: &Cx<S>) -> Vec<El> {
             content,
         ));
     }
+
+    let sheet = col()
+        .key("execute-dialog")
+        .role("dialog")
+        .label_static(opencode_i18n::t!("ui.tool.execute"))
+        .w(w)
+        .max_h(max_dialog_h)
+        .radius(RADIUS)
+        .fill(sp.bg)
+        .elevate(sp.elevation)
+        .transition(Transition::none())
+        .modal(true, close)
+        .child(body);
 
     let scrim = el().key("execute-scrim").absolute(0.0, 0.0).w_full().h_full().fill(sp.scrim).transition(Transition::none());
     let modal = col().key("execute-modal").absolute(0.0, 0.0).w_full().h_full().items_center().pt(size.top(win_h)).transition(Transition::none()).child(sheet).raise();

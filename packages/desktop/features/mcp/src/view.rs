@@ -174,7 +174,7 @@ fn detail<H: McpHost + 'static>(s: &H, p: &Pal, dir: &str, name: &str, error: &s
         .disabled(busy)
         .on_press_tx(move |s: &mut H, tx: &mut Tx| crate::toggle_from_ui(s, &d2, &n2, true, tx))
         .build(kit(p));
-    build_detail_layout(p, name, error, DetailButtons { back, close, copy_btn, disable_btn, retry_btn })
+    build_detail_layout::<H>(p, name, error, DetailButtons { back, close, copy_btn, disable_btn, retry_btn })
 }
 
 struct DetailButtons {
@@ -319,7 +319,7 @@ fn close_button_shell(p: &Pal) -> El {
         .child(icon(&DIALOG_CLOSE, 16.0).color(p.icon_muted))
 }
 
-fn build_detail_layout(p: &Pal, name: &str, error: &str, buttons: DetailButtons) -> El {
+fn build_detail_layout<H: 'static>(p: &Pal, name: &str, error: &str, buttons: DetailButtons) -> El {
     let header = row()
         .key("mcp-error-header")
         .w_full()
@@ -346,23 +346,35 @@ fn build_detail_layout(p: &Pal, name: &str, error: &str, buttons: DetailButtons)
     col()
         .key("mcp-error")
         .w_full()
+        .shrink()
+        .min_h(0.0)
         .child(header)
         .child(
             col()
                 .key("mcp-error-details")
                 .w_full()
+                .shrink()
+                .min_h(0.0)
                 .px(16.0)
                 .pb(16.0)
                 .gap(12.0)
-                .child(
+                .child(scroller("mcp-error-scroll").build::<H>(
+                    p,
+                    // A long server stack stays in its block, so Copy / Disable / Retry never leave the card.
+                    col()
+                        .w_full()
+                        .max_h(240.0)
+                        .shrink()
+                        .min_h(0.0)
+                        .radius(6.0)
+                        .fill(p.layer3)
+                        .clip_rounded(6.0),
                     col()
                         .w_full()
                         .py(8.0)
                         .px(12.0)
-                        .radius(6.0)
-                        .fill(p.layer3)
                         .child(text(error.to_owned()).font(ERROR).color(p.text).wrap_anywhere().selectable(true).selection_style(p.field_selection)),
-                )
+                ))
                 .child(actions),
         )
 }
