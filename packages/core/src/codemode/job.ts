@@ -103,6 +103,11 @@ const deliver = (input: {
   readonly sessionID: SessionSchema.ID
   readonly notificationID: SessionMessage.ID
   readonly worker: boolean
+  /**
+   * For a resumed job: whether its session was durably marked closed. No worker is open yet at boot, so the in-process
+   * handle set cannot tell a torn-down worker from one waiting for this notice.
+   */
+  readonly closed?: Effect.Effect<boolean>
   readonly result: Deferred.Deferred<Tool.NormalizedResult, Tool.Error>
   readonly scope: Scope.Scope
 }) =>
@@ -110,7 +115,9 @@ const deliver = (input: {
     const { info } = yield* input.jobs.wait({ id: input.id })
     // Session removal or worker teardown cancels the job and removes its outbox row.
     if (!info || info.status === "cancelled") return
-    if (CodeModeAgents.isStopping(input.sessionID) || (input.worker && !CodeModeAgents.isOpenWorker(input.sessionID))) {
+    const closed =
+      input.closed === undefined ? input.worker && !CodeModeAgents.isOpenWorker(input.sessionID) : yield* input.closed
+    if (CodeModeAgents.isStopping(input.sessionID) || closed) {
       yield* input.jobs.completeBackground(input.notificationID)
       return
     }
@@ -155,6 +162,8 @@ export const resume = Effect.fnUntraced(function* (input: {
   readonly background: Job.Background
   readonly sessionID: SessionSchema.ID
   readonly worker: boolean
+  /** Whether the session's persisted marker says its worker was torn down; see `deliver`. */
+  readonly closed: Effect.Effect<boolean>
   readonly execute: Effect.Effect<Tool.NormalizedResult, Tool.Error>
   readonly started: Effect.Effect<void>
 }) {
@@ -177,6 +186,7 @@ export const resume = Effect.fnUntraced(function* (input: {
     sessionID: input.sessionID,
     notificationID: input.background.notificationID,
     worker: input.worker,
+    closed: input.closed,
     result,
     scope: input.scope,
   })

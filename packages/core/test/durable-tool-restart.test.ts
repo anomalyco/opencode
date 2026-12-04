@@ -9,6 +9,7 @@ import { OpenAIChat } from "@opencode/ai/internal/protocols"
 import { TestLLM } from "@opencode/ai/testing"
 import { Agent } from "@opencode/core/agent"
 import { App } from "@opencode/core/app"
+import { CodeModeAgents } from "@opencode/core/codemode/agents"
 import { CodeModeSnapshotFile } from "@opencode/core/codemode/snapshot-file"
 import { CodeModeSnapshots } from "@opencode/core/codemode/snapshots"
 import { CodeModeTool } from "@opencode/core/codemode/tool"
@@ -37,8 +38,9 @@ import { Flag } from "@opencode/core/flag"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { Global } from "@opencode/util/global"
 import { eq } from "drizzle-orm"
+import { Job } from "@opencode/core/job"
 import { JobTable } from "@opencode/core/job/sql"
-import { SessionPartTable } from "@opencode/core/session/sql"
+import { SessionPartTable, SessionTable } from "@opencode/core/session/sql"
 import { fakeDaemon } from "./fixture/persistent-pty-daemon"
 import { recordingEnvironmentLayer } from "./fixture/environment"
 import { tempGlobalLayer } from "./fixture/global"
@@ -110,6 +112,7 @@ const makeWorld = (fullCodemode = true) =>
               Session.node,
               LocationServiceMap.node,
               SessionRestart.node,
+              Job.node,
             ]),
             [
               Global.node.replace(global),
@@ -506,7 +509,7 @@ describe("durable tool calls across a graceful restart", () => {
         yield* Plugin.Service.use((plugins) => plugins.awaitActivation).pipe(Effect.provide(located(two)))
         yield* tool.register(located(two), second, yield* Deferred.make<void>())
         yield* Context.get(two, SessionRestart.Service).resumeSuspendedSessions
-        yield* Effect.sleep(50)
+        yield* Context.get(two, Session.Service).wait(session.id)
         expect(tool.waits).toHaveLength(1)
       }),
     )
@@ -591,7 +594,7 @@ describe("durable tool calls across a graceful restart", () => {
         yield* Plugin.Service.use((plugins) => plugins.awaitActivation).pipe(Effect.provide(located(two)))
         yield* tool.register(located(two), second)
         yield* Context.get(two, SessionRestart.Service).resumeSuspendedSessions
-        yield* Effect.sleep(50)
+        yield* resumed.wait(session.id)
         expect(tool.waits).toHaveLength(1)
         expect(yield* codeModeNotices(resumed, session.id)).toHaveLength(0)
       }),
@@ -631,33 +634,37 @@ describe("durable tool calls across a graceful restart", () => {
     )
 })
 
-// A Code Mode durable tool whose wait reconnects to the same work in a fresh process.
-const fakeSlow = (gate: Deferred.Deferred<void>) => {
+// A Code Mode durable tool whose wait reconnects to the same work in a fresh process. A server where full_codemode is
+// off registers it as a direct tool, like shell.
+const fakeSlow = (gate: Deferred.Deferred<void>, codemode = true) => {
   const starts: string[] = []
   const waits: Array<{ token: string }> = []
+  const cancels: Array<{ token: string }> = []
+  const info: Tool.Info = {
+    name: "fake_slow",
+    description: "Waits until the test lets it finish.",
+    input: Schema.Struct({}),
+    options: { codemode },
+    execute: durable<{}, undefined, { token: string }>({
+      start: () => Effect.sync(() => (starts.push("work-1"), { token: "work-1" })),
+      wait: (data) =>
+        Effect.sync(() => waits.push(data)).pipe(
+          Effect.andThen(Deferred.await(gate)),
+          Effect.as({ content: `waited on ${data.token}` }),
+        ),
+      cancel: (data) => Effect.sync(() => cancels.push(data)),
+    }),
+  }
   return {
     starts,
     waits,
+    cancels,
+    info,
     register: (services: ReturnType<LocationServiceMap.Interface["get"]>, scope: Scope.Scope) =>
-      Tool.Service.use((tools) =>
-        tools.transform((editor) =>
-          editor.add({
-            name: "fake_slow",
-            description: "Waits until the test lets it finish.",
-            input: Schema.Struct({}),
-            options: { codemode: true },
-            execute: durable<{}, undefined, { token: string }>({
-              start: () => Effect.sync(() => (starts.push("work-1"), { token: "work-1" })),
-              wait: (data) =>
-                Effect.sync(() => waits.push(data)).pipe(
-                  Effect.andThen(Deferred.await(gate)),
-                  Effect.as({ content: `waited on ${data.token}` }),
-                ),
-              cancel: () => Effect.void,
-            }),
-          }),
-        ),
-      ).pipe(Effect.provide(services), Scope.provide(scope)),
+      Tool.Service.use((tools) => tools.transform((editor) => editor.add(info))).pipe(
+        Effect.provide(services),
+        Scope.provide(scope),
+      ),
   }
 }
 
@@ -707,6 +714,7 @@ describe("Code Mode scripts across a graceful restart", () => {
     gate: Deferred.Deferred<void>,
     scripts: ReadonlyArray<Script> = [{ callID: "call-execute", code: "return await tools.fake_slow({})" }],
     version?: string,
+    worker = false,
   ) =>
     Effect.gen(function* () {
       const tool = fakeSlow(gate)
@@ -725,6 +733,24 @@ describe("Code Mode scripts across a graceful restart", () => {
       const one = yield* built.server(first, undefined, undefined, version)
       const sessions = Context.get(one, Session.Service)
       const session = yield* create(sessions, built.project)
+      if (worker) {
+        const parent = yield* create(sessions, built.project)
+        yield* built.db
+          .update(SessionTable)
+          .set({ parent_id: parent.id })
+          .where(eq(SessionTable.id, session.id))
+          .run()
+          .pipe(Effect.orDie)
+        yield* sessions
+          .setMetadata({
+            sessionID: session.id,
+            metadata: {
+              ...(session.metadata ?? {}),
+              [CodeModeAgents.METADATA_KEY]: { childID: session.id, structured: false },
+            },
+          })
+          .pipe(Effect.orDie)
+      }
       const located = (app: Context.Context<LocationServiceMap.Service>) =>
         Context.get(app, LocationServiceMap.Service).get(session.location)
       yield* Plugin.Service.use((plugins) => plugins.awaitActivation).pipe(Effect.provide(located(one)))
@@ -754,7 +780,7 @@ describe("Code Mode scripts across a graceful restart", () => {
         ),
       ).toEqual(calls.map(() => true))
       yield* Scope.close(first, Exit.void)
-      return { tool, session, calls, store }
+      return { tool, session, calls, store, sessions }
     })
 
   const bootNext = (
@@ -763,6 +789,8 @@ describe("Code Mode scripts across a graceful restart", () => {
     tool: ReturnType<typeof fakeSlow>,
     version?: string,
     flagOn = true,
+    activation = true,
+    registerTool = true,
   ) =>
     Effect.gen(function* () {
       const second = yield* Scope.make()
@@ -770,8 +798,8 @@ describe("Code Mode scripts across a graceful restart", () => {
       const app = yield* built.server(second, flagOn, undefined, version)
       const sessions = Context.get(app, Session.Service)
       const located = Context.get(app, LocationServiceMap.Service).get(session.location)
-      yield* Plugin.Service.use((plugins) => plugins.awaitActivation).pipe(Effect.provide(located))
-      yield* tool.register(located, second)
+      if (activation) yield* Plugin.Service.use((plugins) => plugins.awaitActivation).pipe(Effect.provide(located))
+      if (registerTool) yield* tool.register(located, second)
       return { app, sessions, services: located }
     })
 
@@ -887,6 +915,32 @@ describe("Code Mode scripts across a graceful restart", () => {
     }),
   )
 
+  it.live("cancelling a resumed job stops its script and inner work", () =>
+    Effect.gen(function* () {
+      const built = yield* world
+      const gate = yield* Deferred.make<void>()
+      const { tool, session, calls, store } = yield* bootScript(built, gate)
+      const runID = calls[0]!.runID
+      const { app, sessions } = yield* bootNext(built, session, tool)
+      yield* Context.get(app, SessionRestart.Service).resumeSuspendedSessions
+      yield* until(() => tool.waits.length === 2)
+      expect(tool.cancels).toEqual([])
+
+      const jobs = Context.get(app, Job.Service)
+      yield* jobs.cancel(runID)
+      yield* waitFor(() => Effect.sync(() => tool.cancels.length === 1))
+      // The script's inner durable work is stopped and its snapshot and local run are gone.
+      expect(tool.cancels).toEqual([{ token: "work-1" }])
+      expect(Option.isNone(yield* store.read(runID))).toBe(true)
+      expect((yield* jobs.background(runID))?.status).toBe("cancelled")
+      expect(yield* CodeModeTool.suspend(runID).pipe(Effect.provideService(CodeModeSnapshots.Service, store))).toBe(
+        false,
+      )
+      yield* sessions.wait(session.id)
+      expect(yield* codeModeNotices(sessions, session.id)).toHaveLength(0)
+    }),
+  )
+
   it.live("does not resume a codemode job the user cancelled", () =>
     Effect.gen(function* () {
       const built = yield* world
@@ -906,6 +960,7 @@ describe("Code Mode scripts across a graceful restart", () => {
       expect(notices[0]).toMatchObject({ metadata: { jobID: runID, state: "cancelled" } })
       // The cancel drops the snapshot, so a later sweep cannot resume the call through its leftover part.
       expect(Option.isNone(yield* store.read(runID))).toBe(true)
+      expect(tool.cancels).toEqual([{ token: "work-1" }])
     }),
   )
 
@@ -927,6 +982,8 @@ describe("Code Mode scripts across a graceful restart", () => {
         text: expect.stringContaining("Interrupted by server restart."),
         metadata: { jobID: runID, state: "cancelled" },
       })
+      // The notice settles the execute part, so a second crash cannot report the same run again.
+      expect((yield* toolParts(sessions, session.id)).filter((part) => part.state.status === "running")).toEqual([])
       expect(tool.waits).toHaveLength(1)
       expect(tool.starts).toEqual(["work-1"])
     }),
@@ -957,6 +1014,9 @@ describe("Code Mode scripts across a graceful restart", () => {
       })
       expect(Option.isNone(yield* store.read(runID))).toBe(true)
       expect(tool.waits).toHaveLength(1)
+      expect(tool.cancels).toEqual([{ token: "work-1" }])
+      // The notice settles the running part too, so no later sweep reports the same run again.
+      expect((yield* toolParts(sessions, session.id)).filter((part) => part.state.status === "running")).toEqual([])
     }),
   )
 
@@ -987,7 +1047,7 @@ describe("Code Mode scripts across a graceful restart", () => {
       // A second restart finds no running part, so it neither resumes the call nor repeats the notice.
       const again = yield* bootNext(built, session, tool)
       yield* Context.get(again.app, SessionRestart.Service).resumeSuspendedSessions
-      yield* Effect.sleep(50)
+      yield* again.sessions.wait(session.id)
       expect(yield* codeModeNotices(again.sessions, session.id)).toHaveLength(1)
       expect(tool.waits).toHaveLength(1)
     }),
@@ -1016,6 +1076,7 @@ describe("Code Mode scripts across a graceful restart", () => {
       expect(tool.waits).toHaveLength(1)
       expect(tool.starts).toEqual(["work-1"])
       expect((yield* toolParts(sessions, session.id)).filter((part) => part.state.status === "running")).toEqual([])
+      expect(tool.cancels).toEqual([{ token: "work-1" }])
     }),
   )
 
@@ -1023,14 +1084,19 @@ describe("Code Mode scripts across a graceful restart", () => {
     Effect.gen(function* () {
       const built = yield* world
       const gate = yield* Deferred.make<void>()
-      const { tool, session, calls, store } = yield* bootScript(built, gate)
+      const { session, calls, store } = yield* bootScript(built, gate)
       const runID = calls[0]!.runID
+      // With the flag off the new server registers a durable tool as direct, like shell, not in the Code Mode inventory.
+      const tool = fakeSlow(gate, false)
       const { app, sessions } = yield* bootNext(built, session, tool, undefined, false)
       yield* Context.get(app, SessionRestart.Service).resumeSuspendedSessions
+      yield* sessions.wait(session.id)
 
       expect(Option.isNone(yield* store.read(runID))).toBe(true)
-      expect(tool.waits).toHaveLength(1)
-      expect(tool.starts).toEqual(["work-1"])
+      expect(tool.waits).toHaveLength(0)
+      expect(tool.starts).toEqual([])
+      // The registry still finds the saved tool, so the work its snapshot named is stopped.
+      expect(tool.cancels).toEqual([{ token: "work-1" }])
       // Without the flag there is no Code Mode restart notice, as on dev.
       expect(yield* codeModeNotices(sessions, session.id)).toHaveLength(0)
     }),

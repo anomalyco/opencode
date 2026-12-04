@@ -113,6 +113,18 @@ export interface Interface extends State.Transformable<Editor> {
   readonly codeModeTools: (paths: ReadonlyArray<string>) => Effect.Effect<ReadonlyMap<string, RegisteredTool>>
   readonly snapshot: (policy?: PermissionPolicy.Policy, options?: SnapshotOptions) => Effect.Effect<Snapshot>
   /**
+   * Discards a saved Code Mode run a restarted server will not resume, through the execute tool's cancel phase: the
+   * work its calls had running is stopped and its snapshot removed. Looks tools up in the whole registry, so it works
+   * with full_codemode off and when a request's policy hides execute or an inner durable tool.
+   */
+  readonly discard: (input: {
+    readonly sessionID: SessionSchema.ID
+    readonly agent: Agent.ID
+    readonly messageID: SessionMessage.ID
+    readonly callID: Tool.CallID
+    readonly runID: string
+  }) => Effect.Effect<void>
+  /**
    * Runs a Code Mode program with no model step over only the Code Mode tools named in `tools` (still subject to
    * whole-tool permission filtering and each tool's own executor policy).
    */
@@ -151,17 +163,6 @@ export interface NormalizedResult extends Tool.Result {
 export interface Snapshot {
   readonly definitions: ReadonlyArray<ToolDefinition>
   readonly codeModeCatalog?: CodeModeCatalog.Inventory
-  /**
-   * Discards a saved Code Mode run a restarted server will not resume, through the execute tool's cancel phase: the
-   * work its calls had running is stopped and its snapshot removed.
-   */
-  readonly discard?: (input: {
-    readonly sessionID: SessionSchema.ID
-    readonly agent: Agent.ID
-    readonly messageID: SessionMessage.ID
-    readonly callID: Tool.CallID
-    readonly runID: string
-  }) => Effect.Effect<void>
   readonly execute: (input: {
     readonly sessionID: SessionSchema.ID
     readonly agent: Agent.ID
@@ -722,25 +723,6 @@ const layer = Layer.effect(
                 .map(([name]) => data.definitions.get(name)!),
               ...(codemode ? [codemode.definition] : []),
             ],
-            discard: (input) => {
-              if (codemode === undefined) return Effect.void
-              const phases = Tool.durablePhases(codemode.tool.execute)
-              if (phases === undefined) return Effect.void
-              const call: Call = {
-                sessionID: input.sessionID,
-                agent: input.agent,
-                messageID: input.messageID,
-                id: input.callID,
-                progress: () => Effect.void,
-              }
-              return CodeModeTool.discard({
-                store: snapshots,
-                runID: input.runID,
-                sessionID: input.sessionID,
-                context: { ...call, tool: calls(reachable, call) },
-                cancel: phases.cancel,
-              })
-            },
             execute: Effect.fnUntraced(function* (input: Parameters<Snapshot["execute"]>[0]) {
               const call: Call = {
                 sessionID: input.sessionID,
@@ -808,33 +790,35 @@ const layer = Layer.effect(
                         progress: () => Effect.void,
                       }
                       const context: Tool.Context = { ...call, tool: calls(reachable, call) }
-                      // The same check the wait makes, so a snapshot this build can't resume is discarded here
-                      // instead of starting a job that can only report the script lost.
-                      const saved = yield* CodeModeTool.read({
+                      // Read and validate once; the wait resumes from this snapshot instead of reading it again.
+                      const saved = yield* codemode.tool.read({
                         store: snapshots,
                         runID: input.runID,
                         sessionID: input.sessionID,
                         version: Option.isSome(app) ? app.value.version : "unknown",
                         context,
-                        cancel: phases.cancel,
                       })
                       if (Option.isNone(saved)) return Option.none()
-                      const waiting = Effect.suspend(() => phases.wait({ runID: input.runID }, context)).pipe(
-                        Effect.flatMap((result) =>
-                          Effect.gen(function* () {
-                            // The outer execute's after hook runs once, when the resumed script settles.
-                            const settled = yield* settle(codemode.tool, result)
-                            return yield* complete(
-                              codemode.tool,
-                              "execute",
-                              input.input,
-                              context,
-                              Result.succeed(settled),
-                            )
-                          }),
-                        ),
-                        Effect.provideService(CodeModeSnapshots.Service, snapshots),
-                      )
+                      const waiting = Effect.suspend(() => {
+                        // One data object for the wait and its cancel, so a second planned handoff that suspended
+                        // this run keeps the new snapshot instead of cancelling it.
+                        const data = { runID: input.runID }
+                        return Effect.gen(function* () {
+                          const result = yield* Effect.suspend(() => codemode.tool.resume(saved.value, data, context))
+                          // The outer execute's after hook runs once, when the resumed script settles.
+                          return Result.succeed(yield* settle(codemode.tool, result))
+                        }).pipe(
+                          // A wait that fails or is interrupted stops the run, except a planned handoff's suspend.
+                          Effect.onExit((exit) =>
+                            Exit.isSuccess(exit)
+                              ? Effect.void
+                              : Effect.ignoreCause(Effect.suspend(() => phases.cancel(data, context))),
+                          ),
+                          // Report a failed wait through the after hook too, as a direct call does.
+                          Effect.catchTag("Tool.Error", (failure) => Effect.succeed(Result.fail(failure))),
+                          Effect.flatMap((result) => complete(codemode.tool, "execute", input.input, context, result)),
+                        )
+                      }).pipe(Effect.provideService(CodeModeSnapshots.Service, snapshots))
                       // The job that runs this wait is outside the session's services, so hand it the version this
                       // snapshot was checked against instead of letting it resolve one from its own context.
                       return Option.some(
@@ -889,6 +873,35 @@ const layer = Layer.effect(
             ),
           ),
         )
+      }),
+      discard: Effect.fn("Tool.discard")(function* (input) {
+        const data = state.get()
+        const call: Call = {
+          sessionID: input.sessionID,
+          agent: input.agent,
+          messageID: input.messageID,
+          id: input.callID,
+          progress: () => Effect.void,
+        }
+        const context: Tool.Context = { ...call, tool: calls(data.tools, call) }
+        // Read the snapshot once and validate it before cancelling anything: another run's or session's belongs to
+        // its own caller.
+        const saved = yield* snapshots.read(input.runID)
+        yield* CodeModeTool.cancelLive(input.runID, input.sessionID)
+        if (Option.isNone(saved)) return
+        const header = saved.value.header
+        if (header.runID !== input.runID || header.sessionID !== input.sessionID) return
+        const savedState = Schema.decodeUnknownOption(CodeModeTool.RunState)(header.state)
+        if (Option.isSome(savedState))
+          yield* CodeModeTool.cancelWork({
+            state: savedState.value,
+            context,
+            // Every registered tool, not this request's filtered inventory: an inner shell or durable tool still runs
+            // when full_codemode is off or a policy hides it.
+            tools: data.tools,
+            durable: durableRunner(data.tools, data.tools),
+          })
+        yield* snapshots.remove(input.runID)
       }),
     })
   }),
