@@ -90,12 +90,19 @@ export const LiteLLMPlugin = define({
   effect: Effect.fn(function* (ctx) {
     if (!(yield* Flag.enabled("litellm"))) return
     const config = yield* Effect.serviceOption(Config.Service)
+    const providers = yield* Provider.Service
     const cache = yield* SharedCache.Service
     const http = HttpClient.filterStatusOk(yield* HttpClient.HttpClient)
     const readSettings = Effect.fnUntraced(function* () {
       return foldSettings(Option.isSome(config) ? yield* config.value.entries() : [], providerID, undefined)
     })
     const configured = { settings: yield* readSettings() }
+    // Chat requests send the catalog provider's headers and fall back to its `settings.apiKey` without a connection, as
+    // config and other plugins leave them, so discovery reads the same.
+    const requestAuth = Effect.fnUntraced(function* () {
+      const provider = yield* providers.get(providerID)
+      return { headers: provider?.headers ?? {}, apiKey: configuredAPIKey(provider?.settings) }
+    })
 
     const discovered = yield* ProviderRefresh.start({
       integrationID,
@@ -105,7 +112,10 @@ export const LiteLLMPlugin = define({
       active: ctx.integration.connection.active(integrationID),
       reload: ctx.provider.reload(),
       load: Effect.fn("LiteLLMPlugin.load")(function* (current, options) {
+        // The connection is the one requests use: a saved key first, then the integration's env variables, which
+        // include a configured provider's `env` list.
         const { connection, credential } = yield* activeCredential(ctx, integrationID)
+        const request = yield* requestAuth()
         // Config overlays the provider's settings after this plugin, so it also wins for discovery.
         const root = resolveRoot(
           configured.settings?.baseURL ??
@@ -113,24 +123,37 @@ export const LiteLLMPlugin = define({
             baseURLEnv.map((name) => process.env[name]).find(Boolean),
         )
         if (!root) return { connection, value: undefined, poll: false }
-        const apiKey = credential?.type === "key" ? credential.key : configuredAPIKey(configured.settings)
-        const key = `litellm:${IntegrationConnection.key(connection) ?? "settings"}:${apiKey ? SharedCache.fingerprint(apiKey) : ""}:${root}`
+        const apiKey = credential?.type === "key" ? credential.key : request.apiKey
+        const key = `litellm:${IntegrationConnection.key(connection) ?? "settings"}:${fingerprint(apiKey)}:${fingerprint(JSON.stringify(request.headers))}:${root}`
         const previous = current?.key === key ? current : undefined
         const models = yield* cache
-          .get({ key, ...options, load: fetchModels(http, root, apiKey, ctx.app) })
+          .get({ key, ...options, load: fetchModels(http, root, { apiKey, headers: request.headers }, ctx.app) })
           .pipe(Effect.orElseSucceed(() => previous?.models))
         if (!models) return { connection, value: previous, poll: true }
         return { connection, value: { key, baseURL: `${root}/v1`, models }, poll: true }
       }),
     })
 
-    yield* ctx.event.subscribe({ types: ["config.updated"] }).pipe(
+    const inputs = Effect.fnUntraced(function* () {
+      const request = yield* requestAuth()
+      const connection = yield* ctx.integration.connection.active(integrationID)
+      return [
+        resolveRoot(configured.settings?.baseURL),
+        IntegrationConnection.key(connection),
+        fingerprint(request.apiKey),
+        fingerprint(JSON.stringify(request.headers)),
+      ].join(":")
+    })
+    const watched = { inputs: yield* inputs() }
+    // Config's own plugin applies the provider's headers, key and env variables after this one starts, and again after
+    // each config change, so discovery follows the catalog as well as the config.
+    yield* ctx.event.subscribe({ types: ["config.updated", "provider.updated", "integration.updated"] }).pipe(
       Stream.runForEach(() =>
         Effect.gen(function* () {
-          const next = yield* readSettings()
-          const before = configKey(configured.settings)
-          configured.settings = next
-          if (configKey(next) === before) return
+          configured.settings = yield* readSettings()
+          const next = yield* inputs()
+          if (next === watched.inputs) return
+          watched.inputs = next
           yield* ctx.integration.reload()
           yield* discovered.refresh
         }),
@@ -190,14 +213,21 @@ export const LiteLLMPlugin = define({
   }),
 } satisfies PluginInternal.InternalPlugin)
 
-function fetchModels(http: HttpClient.HttpClient, root: string, apiKey: string | undefined, app: App.Info) {
+function fetchModels(
+  http: HttpClient.HttpClient,
+  root: string,
+  auth: { readonly apiKey: string | undefined; readonly headers: Readonly<Record<string, string>> },
+  app: App.Info,
+) {
   const get = (path: string) =>
     http
       .execute(
         HttpClientRequest.get(`${root}${path}`).pipe(
           HttpClientRequest.acceptJson,
           HttpClientRequest.setHeader("User-Agent", App.useragent(app)),
-          (request) => (apiKey ? HttpClientRequest.bearerToken(request, apiKey) : request),
+          // Like a chat request: the provider's headers, then the key's Authorization over them.
+          HttpClientRequest.setHeaders(auth.headers),
+          (request) => (auth.apiKey ? HttpClientRequest.bearerToken(request, auth.apiKey) : request),
         ),
       )
       .pipe(Effect.flatMap(HttpClientResponse.schemaBodyJson(List)), Effect.timeout("15 seconds"))
@@ -287,7 +317,6 @@ function configuredAPIKey(settings: Provider.Settings | undefined) {
   return typeof settings?.apiKey === "string" && settings.apiKey !== "" ? settings.apiKey : undefined
 }
 
-function configKey(settings: Provider.Settings | undefined) {
-  const apiKey = configuredAPIKey(settings)
-  return `${resolveRoot(settings?.baseURL) ?? ""}:${apiKey ? SharedCache.fingerprint(apiKey) : ""}`
+function fingerprint(secret: string | undefined) {
+  return secret ? SharedCache.fingerprint(secret) : ""
 }

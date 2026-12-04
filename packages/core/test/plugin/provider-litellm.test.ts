@@ -31,6 +31,10 @@ const unset = {
   LITELLM_PROXY_URL: undefined,
 }
 
+const unauthorized = {
+  error: { message: "Authentication Error, No api key passed in.", type: "auth_error", param: null, code: "401" },
+}
+
 type Reply = { readonly status: number; readonly body: unknown }
 
 const proxy = Effect.acquireRelease(
@@ -39,12 +43,18 @@ const proxy = Effect.acquireRelease(
       info: { status: 200, body: captured.model_info } as Reply,
       models: { status: 200, body: captured.models } as Reply,
       requests: [] as { readonly path: string; readonly authorization: string | null }[],
+      headers: [] as Headers[],
+      // Like a proxy with a master key, which answers 401 without one of its key headers.
+      requireKey: false,
     }
     const server = Bun.serve({
       port: 0,
       fetch: (request) => {
         const path = new URL(request.url).pathname
         state.requests.push({ path, authorization: request.headers.get("authorization") })
+        state.headers.push(request.headers)
+        if (state.requireKey && !request.headers.has("authorization") && !request.headers.has("x-litellm-api-key"))
+          return Response.json(unauthorized, { status: 401 })
         const reply = path === "/v1/model/info" ? state.info : path === "/v1/models" ? state.models : undefined
         if (!reply) return new Response(null, { status: 404 })
         return Response.json(reply.body, { status: reply.status })
@@ -69,6 +79,18 @@ const configure = Effect.fn(function* (providers?: unknown, flag = true) {
 const install = Effect.fn(function* () {
   const plugin = yield* Plugin.Service
   yield* LiteLLMPlugin.effect(yield* PluginHost.make(plugin, "test"))
+})
+
+// Built-in provider plugins activate before config's, as they do in the app, so the first discovery can run before
+// config has added its headers and env variables to the catalog.
+const installWithConfig = Effect.fn(function* (requests: readonly unknown[]) {
+  yield* install()
+  yield* eventually(
+    Effect.sync(() => requests.length),
+    (count) => count > 0,
+  )
+  const plugin = yield* Plugin.Service
+  yield* ConfigProviderPlugin.Plugin.effect(yield* PluginHost.make(plugin, "test"))
 })
 
 const connect = Effect.fn(function* (key: string, baseURL: string) {
@@ -275,6 +297,41 @@ describe("LiteLLMPlugin", () => {
         }),
       )
     }),
+  )
+
+  it.effect("sends the provider's configured headers to discovery", () =>
+    withEnv(unset, () =>
+      Effect.gen(function* () {
+        const litellm = yield* proxy
+        litellm.state.requireKey = true
+        yield* configure({
+          litellm: {
+            settings: { baseURL: litellm.origin },
+            headers: { "x-litellm-api-key": "Bearer sk-header", "X-Tenant": "engineering" },
+          },
+        })
+        yield* installWithConfig(litellm.state.requests)
+
+        expect(yield* discoveredModel("claude-sonnet")).toBeDefined()
+        const sent = litellm.state.headers.at(-1)
+        expect(sent?.get("x-litellm-api-key")).toBe("Bearer sk-header")
+        expect(sent?.get("x-tenant")).toBe("engineering")
+      }),
+    ),
+  )
+
+  it.effect("uses a key from the provider's configured env variables", () =>
+    withEnv({ ...unset, CORP_LITELLM_KEY: "sk-corp" }, () =>
+      Effect.gen(function* () {
+        const litellm = yield* proxy
+        litellm.state.requireKey = true
+        yield* configure({ litellm: { env: ["CORP_LITELLM_KEY"], settings: { baseURL: litellm.origin } } })
+        yield* installWithConfig(litellm.state.requests)
+
+        expect(yield* discoveredModel("claude-sonnet")).toBeDefined()
+        expect(litellm.state.requests.at(-1)).toEqual({ path: "/v1/model/info", authorization: "Bearer sk-corp" })
+      }),
+    ),
   )
 
   it.effect("does nothing while its flag is off", () =>
