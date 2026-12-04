@@ -31,6 +31,7 @@ import type {
   OutputType,
   LLMLoopInput,
   LLMRequestInput,
+  LoopTools,
   RequestTools,
 } from "./text.js"
 import { Text } from "./text.js"
@@ -43,7 +44,6 @@ import {
 } from "./transcription.js"
 import { ToolFailure, build } from "./tool.js"
 import type {
-  ExecutableTool,
   NoExecute,
   ToolExecuteContext,
   ToolInput,
@@ -176,7 +176,7 @@ const make = (options: ClientOptions = {}) => {
   function loop<
     const Model extends LanguageModel,
     S extends OutputSchema,
-    Tools extends ReadonlyArray<ExecutableTool> = ReadonlyArray<ExecutableTool>,
+    Tools extends LoopTools = LoopTools,
     const Choice extends ToolChoice.Input = ToolChoice.Input,
   >(
     input: LLMLoopInput<Model, Tools, Choice> & { readonly schema: S },
@@ -184,7 +184,7 @@ const make = (options: ClientOptions = {}) => {
   ): AsyncIterable<LoopObjectEvent<OutputType<S>>>
   function loop<
     const Model extends LanguageModel,
-    Tools extends ReadonlyArray<ExecutableTool> = ReadonlyArray<ExecutableTool>,
+    Tools extends LoopTools = LoopTools,
     const Choice extends ToolChoice.Input = ToolChoice.Input,
   >(input: LLMLoopInput<Model, Tools, Choice>, options?: PromiseOptions<StreamOptions>): AsyncIterable<StreamEvent>
   function loop(input: LLMLoopInput & { readonly schema?: OutputSchema }, options?: PromiseOptions<StreamOptions>) {
