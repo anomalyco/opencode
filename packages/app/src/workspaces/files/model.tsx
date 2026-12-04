@@ -236,6 +236,9 @@ export const { use: useFile, provider: FileProvider, context: FileContext } = cr
           : serverSDK.api.file.read(request, { signal })
         ).then((data) => fileContentFromBytes(file, data))
 
+      // When the URL's ticket expires, a minute early so a load near the end still gets a working one.
+      let expires: number | undefined
+
       const streamUrl = (): Promise<string | undefined> => {
         if (!streamedKinds.has(artifactKind(file))) return Promise.resolve(undefined)
 
@@ -247,7 +250,11 @@ export const { use: useFile, provider: FileProvider, context: FileContext } = cr
         if (!serverSDK.http.password) return Promise.resolve(machineFileStreamUrl(serverSDK.http, file))
 
         return serverSDK.api.experimental.machine.file.ticket({ path: file }, { signal }).then(
-          (ticket) => serverRelativeUrl(serverSDK.http, ticket.url),
+          (ticket) => {
+            expires = ticket.expires === undefined ? undefined : ticket.expires - 60_000
+
+            return serverRelativeUrl(serverSDK.http, ticket.url)
+          },
           () => undefined,
         )
       }
@@ -255,9 +262,21 @@ export const { use: useFile, provider: FileProvider, context: FileContext } = cr
       return streamUrl().then((url) => {
         if (!url) return download()
 
-        return headStreamedFile(platform.fetch ?? fetch, url, signal).then((response) =>
-          response.ok ? streamedFileContent(file, url, response) : download(),
-        )
+        return headStreamedFile(platform.fetch ?? fetch, url, signal).then((response) => {
+          if (!response.ok) return download()
+
+          const content = streamedFileContent(file, url, response)
+
+          // A ticketed URL stops working when its ticket expires, so the content goes stale then: the next load reads
+          // it again with a new ticket.
+          if (expires !== undefined)
+            setTimeout(
+              () => dispatch({ type: "content.expired", path: file, content }),
+              Math.max(0, expires - Date.now()),
+            )
+
+          return content
+        })
       })
     }
 
