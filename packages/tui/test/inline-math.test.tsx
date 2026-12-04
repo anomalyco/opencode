@@ -49,10 +49,10 @@ test("draws inline math through the renderer and keeps other dollars", async () 
   }
 })
 
-test("shows TeX that does not render as typed, without delimiters", async () => {
-  const output = await setup({ content: "Here $bad$ stays.", renderer: upper })
+test("shows TeX that does not render as typed, with its delimiters", async () => {
+  const output = await setup({ content: "Here $bad$ and \\(bad\\) stay, $a$ and $bad$ too.", renderer: upper })
   try {
-    expect(output.captureCharFrame()).toContain("Here bad stays.")
+    expect(output.captureCharFrame()).toContain("Here $bad$ and \\(bad\\) stay, <A> and $bad$ too.")
   } finally {
     output.renderer.destroy()
   }

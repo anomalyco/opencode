@@ -21,12 +21,15 @@ export function createInlineMath(renderer: () => InlineMathRenderer | undefined)
 
   const math: MarkdownInlineHook = (spans, context) => {
     const render = untrack(renderer)
-    // With markers shown, math keeps its source and delimiters; TeX that does not parse shows as typed.
+    // With markers shown, math keeps its source and delimiters.
     if (!render || !context.conceal) return spans
+    // Math spans come in source order, so each one's typed form is searched for after the previous one.
+    let from = 0
     return spans.map((span) => {
       if (span.math === undefined) return span
-      const text = render(span.math)
-      return text ? { ...span, text } : span
+      const typed = typedMath(context.source, span.math, from)
+      from = typed?.end ?? from
+      return { ...span, text: render(span.math) || typed?.text || span.text }
     })
   }
 
@@ -48,4 +51,16 @@ export function createInlineMath(renderer: () => InlineMathRenderer | undefined)
     // An earlier hook without a filter already sees every block.
     renderable.inlineHookFilter = previous && !filter ? undefined : [...(filter ?? []), ...MATH_FILTER]
   }
+}
+
+/**
+ * OpenTUI's math spans hold the TeX without its delimiters, so TeX that does not render takes them back from the
+ * block's source: the first `$…$` or `\(…\)` around it at or after `from`.
+ */
+function typedMath(source: string, tex: string, from: number) {
+  return [`$${tex}$`, `\\(${tex}\\)`]
+    .map((text) => ({ text, start: source.indexOf(text, from) }))
+    .filter((match) => match.start >= 0)
+    .toSorted((a, b) => a.start - b.start)
+    .map((match) => ({ text: match.text, end: match.start + match.text.length }))[0]
 }
