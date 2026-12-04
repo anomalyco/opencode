@@ -217,6 +217,10 @@ const make = (options: ClientOptions = {}) => {
     /** Decoded asset bytes, downloading `url` sources through the executor. */
     bytes: (asset: Media.Asset, options?: AssetRunOptions) => run(asset.bytes(), options),
     base64: (asset: Media.Asset, options?: AssetRunOptions) => run(asset.base64(), options),
+    /** The asset as a `data:<mediaType>;base64,` URL, downloading `url` sources like `bytes`. */
+    dataUrl: (asset: Media.Asset, options?: AssetRunOptions) => run(asset.dataUrl(), options),
+    /** Yields the asset's bytes as they download; inline sources yield their bytes at once. */
+    chunks: (asset: Media.Asset, options?: AssetRunOptions) => iterate(asset.stream(), options),
     /** Pull a `url` asset into owned bytes before the provider URL expires. */
     materialize: (asset: Media.Asset, options?: AssetRunOptions) => run(asset.materialize(), options),
     /** Read a file into an asset like `Media.file`: sniffed media type, then the extension's. */
@@ -333,43 +337,40 @@ const make = (options: ClientOptions = {}) => {
       result: (model: VideoModel, id: string, options?: RunOptions) => run(Video.result(model, id), options),
       cancel: (model: VideoModel, id: string, options?: RunOptions) => run(Video.cancel(model, id), options),
     },
-    /** Experimental: may change without compatibility guarantees. */
-    experimental: {
-      speech: {
-        request: Speech.request,
-        generate: <const Model extends SpeechModel>(
-          input: SpeechRequestInput<Model> | SpeechRequest,
-          options?: RunOptions,
-        ) => run(Speech.generate(input), options),
-        stream: <const Model extends SpeechModel>(
-          input: SpeechRequestInput<Model> | SpeechRequest,
-          options?: RunOptions,
-        ) => iterate(Speech.stream(input), options),
-      },
-      transcription: {
-        request: Transcription.request,
-        generate: <const Model extends TranscriptionModel>(
-          input: TranscriptionRequestInput<Model> | TranscriptionRequest,
-          options?: GenerationAwaitOptions & RunOptions,
-        ) => run(Transcription.generate(input, { poll: options?.poll }), options),
-        stream: <const Model extends TranscriptionModel>(
-          input: TranscriptionRequestInput<Model> | TranscriptionRequest,
-          options?: GenerationAwaitOptions & RunOptions,
-        ) => iterate(Transcription.stream(input, { poll: options?.poll }), options),
-        /** Submit a transcription on a queued route and return its `{ id }` at once; nothing polls. */
-        start: <const Model extends TranscriptionModel>(
-          input: TranscriptionRequestInput<Model> | TranscriptionRequest,
-          options?: RunOptions,
-        ) => run(Transcription.start(input), options),
-        /** One status read for a job ID. */
-        status: (model: TranscriptionModel, id: string, options?: RunOptions) =>
-          run(Transcription.status(model, id), options),
-        /** The finished transcript; fails while the job is still running. */
-        result: (model: TranscriptionModel, id: string, options?: RunOptions) =>
-          run(Transcription.result(model, id), options),
-        cancel: (model: TranscriptionModel, id: string, options?: RunOptions) =>
-          run(Transcription.cancel(model, id), options),
-      },
+    speech: {
+      request: Speech.request,
+      generate: <const Model extends SpeechModel>(
+        input: SpeechRequestInput<Model> | SpeechRequest,
+        options?: RunOptions,
+      ) => run(Speech.generate(input), options),
+      stream: <const Model extends SpeechModel>(
+        input: SpeechRequestInput<Model> | SpeechRequest,
+        options?: RunOptions,
+      ) => iterate(Speech.stream(input), options),
+    },
+    transcription: {
+      request: Transcription.request,
+      generate: <const Model extends TranscriptionModel>(
+        input: TranscriptionRequestInput<Model> | TranscriptionRequest,
+        options?: GenerationAwaitOptions & RunOptions,
+      ) => run(Transcription.generate(input, { poll: options?.poll }), options),
+      stream: <const Model extends TranscriptionModel>(
+        input: TranscriptionRequestInput<Model> | TranscriptionRequest,
+        options?: GenerationAwaitOptions & RunOptions,
+      ) => iterate(Transcription.stream(input, { poll: options?.poll }), options),
+      /** Submit a transcription on a queued route and return its `{ id }` at once; nothing polls. */
+      start: <const Model extends TranscriptionModel>(
+        input: TranscriptionRequestInput<Model> | TranscriptionRequest,
+        options?: RunOptions,
+      ) => run(Transcription.start(input), options),
+      /** One status read for a job ID. */
+      status: (model: TranscriptionModel, id: string, options?: RunOptions) =>
+        run(Transcription.status(model, id), options),
+      /** The finished transcript; fails while the job is still running. */
+      result: (model: TranscriptionModel, id: string, options?: RunOptions) =>
+        run(Transcription.result(model, id), options),
+      cancel: (model: TranscriptionModel, id: string, options?: RunOptions) =>
+        run(Transcription.cancel(model, id), options),
     },
     dispose: () => runtime.dispose(),
   }

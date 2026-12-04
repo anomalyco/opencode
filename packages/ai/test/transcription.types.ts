@@ -5,7 +5,7 @@ import {
   TranscriptionModel,
   type TranscriptionEvent,
   type TranscriptionOptions,
-} from "../src/experimental.js"
+} from "../src/transcription.js"
 import { AssemblyAI } from "../src/providers/assemblyai.js"
 import { Deepgram } from "../src/providers/deepgram.js"
 import { OpenAI } from "../src/providers/openai.js"
@@ -50,3 +50,10 @@ const streamed = Transcription.stream({
 })
 type StreamEvent = Assert<Equal<StreamItem<typeof streamed>, TranscriptionEvent>>
 void (true satisfies StreamEvent)
+
+// Audio takes plain data like every other media input.
+Transcription.generate({ model: deepgram, audio: Uint8Array.from([1, 2, 3]) })
+Transcription.generate({ model: deepgram, audio: new URL("https://example.com/call.mp3") })
+Transcription.generate({ model: deepgram, audio: "data:audio/mpeg;base64,AQID" })
+// @ts-expect-error audio is required.
+Transcription.generate({ model: deepgram })

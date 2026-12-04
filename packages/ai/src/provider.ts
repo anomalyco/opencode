@@ -48,6 +48,40 @@ type DefaultApi<A extends Apis> = [NonNullable<A["language"]>] extends [never]
 
 type Named<A extends Apis, Name> = [Name] extends [never] ? DefaultApi<A> : Extract<ApiOf<A>, { readonly name: Name }>
 
+/** The kinds a provider has an accessor for: every kind but language, which `model` serves. */
+export type ModelKind = Exclude<Api.Kind, "language">
+
+const KINDS: ReadonlyArray<ModelKind> = ["image", "video", "embedding", "decision", "speech", "transcription"]
+
+type KindApi<A extends Apis, K extends Api.Kind> = Listed<NonNullable<A[K]>>
+
+type KindName<A extends Apis, K extends Api.Kind> =
+  KindApi<A, K> extends { readonly name: infer Name extends string } ? Name : never
+
+type NamedOfKind<A extends Apis, K extends Api.Kind, Name> = [Name] extends [never]
+  ? First<NonNullable<A[K]>>
+  : Extract<KindApi<A, K>, { readonly name: Name }>
+
+/**
+ * One accessor per kind the provider serves: a model on that kind's first API unless `api` names another of it. A kind
+ * `A` may leave out (as in the plain `Apis`) gets an optional accessor, so `Provider` stays a supertype of every
+ * provider.
+ */
+export type Accessors<A extends Apis> = {
+  readonly [K in ServedKind<A> as {} extends Pick<A, K> ? never : K]: Accessor<A, K>
+} & {
+  readonly [K in ServedKind<A> as {} extends Pick<A, K> ? K : never]?: Accessor<A, K>
+}
+
+type ServedKind<A extends Apis> = {
+  [K in ModelKind]: K extends keyof A ? ([NonNullable<A[K]>] extends [never] ? never : K) : never
+}[ModelKind]
+
+type Accessor<A extends Apis, K extends Api.Kind> = <const Name extends KindName<A, K> = never>(
+  modelID: string,
+  options?: { readonly api?: Name },
+) => ModelOf<NamedOfKind<A, K, Name>>
+
 /** The provider options a language API's models take. */
 export type OptionsOf<T> = T extends Api.LanguageApi<string, infer Options, infer _Compact> ? Options : ProviderOptions
 
@@ -111,7 +145,8 @@ export interface Input<A extends Apis> {
   readonly apis: A
 }
 
-export interface Provider<A extends Apis = Apis> {
+/** `image`, `video`, `embedding`, `decision`, `speech` and `transcription` exist for the kinds it serves. */
+export type Provider<A extends Apis = Apis> = Accessors<A> & {
   readonly id: ProviderID
   readonly apis: Shown<A>
   /** A model on this provider: its first language API unless `api` names another. */
@@ -143,14 +178,17 @@ type Without<T, K> = { [P in keyof T as P extends K ? never : P]: T[P] }
  */
 export const make =
   <const A extends Apis>(input: Input<A>) =>
-  (settings?: Settings<OptionsOf<DefaultApi<A>>>): Provider<A> => ({
-    id: ProviderID.make(input.id),
-    apis: input.apis as Shown<A>,
-    model: <const Name extends ApiName<A> = never, Options extends ProviderOptions = OptionsOf<Named<A, Name>>>(
-      modelID: string,
-      options?: { readonly api?: Name },
-    ) => bind(input, settings ?? {}, select(input, options?.api), modelID) as ModelOf<Named<A, Name>, Options>,
-  })
+  (settings?: Settings<OptionsOf<DefaultApi<A>>>): Provider<A> => {
+    const model = (kind: ModelKind | undefined) => (modelID: string, options?: { readonly api?: string }) =>
+      bind(input, settings ?? {}, select(input, kind, options?.api), modelID)
+    // Each accessor's types narrow `api` to its kind's names and the model to its API's; the runtime is one `bind`.
+    return {
+      ...Object.fromEntries(KINDS.filter((kind) => input.apis[kind] !== undefined).map((kind) => [kind, model(kind)])),
+      id: ProviderID.make(input.id),
+      apis: input.apis as Shown<A>,
+      model: model(undefined),
+    } as Provider<A>
+  }
 
 /**
  * The `model(modelID, settings)` a package path exports: the provider built from the settings, and the model on the
@@ -174,12 +212,14 @@ const listed = (apis: Apis): ReadonlyArray<Api.AnyApi> =>
     value === undefined ? [] : Array.isArray(value) ? value : [value as Api.AnyApi],
   )
 
-const select = <A extends Apis>(input: Input<A>, name: string | undefined): Api.AnyApi => {
-  const apis = listed(input.apis)
-  const language = listed({ language: input.apis.language })
-  const selected = name === undefined ? (language[0] ?? apis[0]) : apis.find((api) => api.name === name)
+// `model` picks from every API, defaulting to the first language one; an accessor picks from its kind's.
+const select = <A extends Apis>(input: Input<A>, kind: ModelKind | undefined, name: string | undefined): Api.AnyApi => {
+  const apis = listed(kind === undefined ? input.apis : { [kind]: input.apis[kind] })
+  const first = kind === undefined ? listed({ language: input.apis.language })[0] : undefined
+  const selected = name === undefined ? (first ?? apis[0]) : apis.find((api) => api.name === name)
   // A name outside the provider's APIs is a type error; only untyped callers reach this.
-  if (selected === undefined) throw new Error(`${input.id} serves no API named ${name}`)
+  if (selected === undefined)
+    throw new Error(`${input.id} serves no ${kind === undefined ? "" : `${kind} `}API named ${name}`)
   return selected
 }
 

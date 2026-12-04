@@ -3,6 +3,7 @@ import type { HttpClientResponse } from "effect/http"
 import {
   DecisionModel,
   DecisionModelCompatibility,
+  type DecisionModelRoute,
   type DecisionOptions,
   type DecisionPart,
   type DecisionRequest,
@@ -87,7 +88,7 @@ export const make = (input: MakeInput): Route => {
       readonly compatibility?: DecisionModelCompatibility.Input
       readonly providerOptions?: ProviderOptions
     }) => {
-      const send = transport(route)
+      const modelRoute: DecisionModelRoute<Options> = { id: route.id, generate: transport(route) }
       return DecisionModel.make<Options>({
         id: model.id,
         provider,
@@ -95,7 +96,7 @@ export const make = (input: MakeInput): Route => {
         providerOptions: model.providerOptions,
         compatibility:
           model.compatibility === undefined ? undefined : DecisionModelCompatibility.make(model.compatibility),
-        route: { id: route.id, generate: send },
+        route: modelRoute,
       })
     },
   }

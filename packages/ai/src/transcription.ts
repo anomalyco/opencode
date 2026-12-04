@@ -95,8 +95,10 @@ export type TranscriptionModelOptions<Model> = Model extends TranscriptionModel<
 /** Input accepted by `Transcription.request` and the calls; a `TranscriptionRequest` is also a valid input. */
 export type TranscriptionRequestInput<Model extends TranscriptionModel = TranscriptionModel> = Omit<
   TranscriptionRequest<Model>,
-  "providerOptions"
+  "audio" | "providerOptions"
 > & {
+  /** An asset or plain data with a detectable type: bytes, an `ArrayBuffer`, a `URL`, or a data, http(s) or base64 string. */
+  readonly audio: Media.Input
   readonly providerOptions?: NoInfer<TranscriptionModelOptions<Model>>
 }
 
@@ -144,7 +146,8 @@ export class TranscriptionResponse extends Schema.Class<TranscriptionResponse>("
 
 export const TranscriptionTextDeltaEvent = Schema.Struct({
   type: Schema.tag("text-delta"),
-  delta: Schema.String,
+  /** Transcript text since the previous delta, like text streaming's `TextDelta`. */
+  text: Schema.String,
 }).annotate({ identifier: "Transcription.Event.TextDelta" })
 
 export const TranscriptionSegmentEvent = Schema.Struct({
@@ -182,6 +185,7 @@ export const request = <const Model extends TranscriptionModel>(
   input: TranscriptionRequestInput<Model>,
 ): TranscriptionRequest<Model> => ({
   ...input,
+  audio: Media.make(input.audio),
 })
 
 const validate = Schema.decodeUnknownSync(TranscriptionRequestSchema)

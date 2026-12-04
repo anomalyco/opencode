@@ -2,7 +2,7 @@ import { describe, expect } from "bun:test"
 import { Effect, Layer, Stream } from "effect"
 import { HttpClientRequest } from "effect/http"
 import { AI, Media } from "../src/effect.js"
-import { Transcription, type TranscriptionEvent } from "../src/experimental.js"
+import { Transcription, type TranscriptionEvent } from "../src/transcription.js"
 import { AssemblyAI } from "../src/providers/assemblyai.js"
 import { Deepgram } from "../src/providers/deepgram.js"
 import { ElevenLabs } from "../src/providers/elevenlabs.js"
@@ -271,9 +271,39 @@ describe("Transcription", () => {
         ),
       )
 
-      expect(events).toEqual([{ type: "text-delta", delta: "Hel" }])
+      expect(events).toEqual([{ type: "text-delta", text: "Hel" }])
       expect(error.reason).toMatchObject({ _tag: "InvalidProviderOutput", classification: "incomplete-stream" })
       expect(error.reason.http?.status).toBe(200)
+    }),
+  )
+
+  it.effect("takes audio as an asset or plain bytes, URLs and data URLs, sending what the asset would", () =>
+    Effect.gen(function* () {
+      const bytes = Uint8Array.from([0x49, 0x44, 0x33, 1, 2, 3])
+      const send = (input: Media.Input) => {
+        const calls: Array<Call> = []
+        return Transcription.generate({ model: deepgram, audio: input }).pipe(
+          Effect.provide(
+            layer((request) =>
+              observe(calls, request).pipe(
+                Effect.as(json(request, { results: { channels: [{ alternatives: [{ transcript: "Hi." }] }] } })),
+              ),
+            ),
+          ),
+          Effect.map(() => ({ type: calls[0].headers.get("content-type"), body: calls[0].body })),
+        )
+      }
+      const asset = yield* send(audio)
+      expect(asset.type).toBe("audio/mpeg")
+      expect(yield* send(bytes)).toEqual(asset)
+      expect(yield* send(bytes.buffer)).toEqual(asset)
+      expect(yield* send(`data:audio/mpeg;base64,${Buffer.from(bytes).toString("base64")}`)).toEqual(asset)
+      expect(yield* send(new URL("https://a.test/call.mp3"))).toEqual(yield* send(Media.url("https://a.test/call.mp3")))
+      expect(yield* send("https://a.test/call.mp3")).toEqual({
+        type: "application/json",
+        body: JSON.stringify({ url: "https://a.test/call.mp3" }),
+      })
+      expect(Transcription.request({ model: deepgram, audio }).audio).toBe(audio)
     }),
   )
 

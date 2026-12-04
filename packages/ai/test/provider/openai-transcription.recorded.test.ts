@@ -1,6 +1,6 @@
 import { describe, expect } from "bun:test"
 import { Effect, Stream } from "effect"
-import { Transcription, TranscriptionEvent } from "../../src/experimental.js"
+import { Transcription, TranscriptionEvent } from "../../src/transcription.js"
 import { OpenAI } from "../../src/providers/openai.js"
 import { recordedTests } from "../recorded-test.js"
 import { TRANSCRIPT, audio, audioRecording } from "./transcription-recording.js"
@@ -43,7 +43,7 @@ describe("OpenAI Transcription recorded", () => {
       const finish = events.at(-1)
       if (finish === undefined || finish.type !== "finish") throw new Error("Expected a finish event")
 
-      const deltas = events.filter((event) => event.type === "text-delta").map((event) => event.delta)
+      const deltas = events.filter((event) => event.type === "text-delta").map((event) => event.text)
       expect(deltas.length).toBeGreaterThan(1)
       expect(deltas.join("")).toBe(finish.text)
       expect(finish.text).toMatch(TRANSCRIPT)

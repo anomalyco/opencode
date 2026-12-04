@@ -1,7 +1,17 @@
 import { describe, expect, test } from "bun:test"
 import { Effect, Layer } from "effect"
-import { ai, AI, AIError, LanguageModel, StreamEvent, Media, RawEvent } from "@opencode/ai/effect"
-import { Speech } from "@opencode/ai/experimental"
+import {
+  ai,
+  AI,
+  AIError,
+  ImageModel,
+  LanguageModel,
+  StreamEvent,
+  Media,
+  RawEvent,
+  SpeechModel,
+  TranscriptionModel,
+} from "@opencode/ai/effect"
 import { Api, RequestExecutor, WebSocketTransport } from "@opencode/ai/internal"
 import {
   alibaba,
@@ -67,8 +77,18 @@ describe("public exports", () => {
     expect(ai.video.cancel).toBeFunction()
     expect(AI.fetchLayer).toBeDefined()
     expect(promise.ai.video.start).toBeFunction()
-    expect(Speech.generate).toBeFunction()
-    expect(Speech.stream).toBeFunction()
+    expect(ai.speech.generate).toBeFunction()
+    expect(ai.speech.stream).toBeFunction()
+    expect(ai.transcription.generate).toBeFunction()
+    expect(promise.ai.speech.stream).toBeFunction()
+    expect(promise.ai.transcription.start).toBeFunction()
+    expect(promise.SpeechModel).toBe(SpeechModel)
+    expect(promise.TranscriptionModel).toBe(TranscriptionModel)
+    expect(promise.ai.dataUrl).toBeFunction()
+    const experimental = await import("@opencode/ai/experimental")
+    expect(Object.keys(experimental).filter((name) => /^(Speech|Transcription)/.test(name))).toEqual([])
+    expect(experimental.Realtime).toBeDefined()
+    expect(experimental.Extraction).toBeDefined()
     expect(TestLLM.testLayer).toBeFunction()
     expect(TestLLM.Test.of).toBeFunction()
     expect(ai.decision.generate).toBeFunction()
@@ -223,6 +243,29 @@ describe("public exports", () => {
     expect(aura.model("aura-2-thalia-en").route.id).toBe("deepgram-speech")
     expect(aura.model("nova-3", { api: "deepgram-transcription" }).route.kind).toBe("inline")
     expect(assemblyai({ apiKey: "fixture" }).model("universal-3-5-pro").route.kind).toBe("queued")
+  })
+
+  test("provider kind accessors build each kind's model on its first API unless one is named", () => {
+    const gpt = openai({ apiKey: "fixture" })
+    expect(gpt.image("gpt-image-2")).toBeInstanceOf(ImageModel)
+    expect(gpt.image("gpt-image-2").route.id).toBe("openai-images")
+    expect(gpt.speech("gpt-4o-mini-tts").route.id).toBe("openai-speech")
+    expect(gpt.transcription("gpt-4o-transcribe").route.id).toBe("openai-transcription")
+    expect(gpt.decision("gpt-6-luna").route.id).toBe("openai-decisions")
+    expect(gpt.embedding("text-embedding-3-small").route.id).toBe("openai-embeddings")
+    expect(google({ apiKey: "fixture" }).video("veo-3.1-generate-preview").route.id).toBe("google-interactions-video")
+    expect(vercelAIGateway().decision("typesafe-ai/jev", { api: "openai-decisions" }).route.id).toBe("openai-decisions")
+    expect(elevenlabs({ apiKey: "fixture" }).transcription("scribe_v2").route.id).toBe("elevenlabs-transcription")
+    expect(Object.keys(xai({ apiKey: "fixture" })).filter((key) => key !== "model")).toEqual([
+      "image",
+      "video",
+      "id",
+      "apis",
+    ])
+    expect(() =>
+      // @ts-expect-error the name is another kind's API.
+      gpt.image("gpt-image-2", { api: "openai-speech" }),
+    ).toThrow("openai serves no image API named openai-speech")
   })
 
   test("protocol modules expose their APIs", () => {
