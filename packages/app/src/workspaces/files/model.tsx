@@ -13,7 +13,7 @@ import { usePluginAttachment } from "@/runtime/plugin/host-apis"
 import { createPathHelpers } from "./path"
 import { artifactKind, artifactMime } from "@opencode/util/artifact"
 import { usePlatform } from "@/runtime/platform/platform"
-import { fileStreamUrl, machineFileStreamUrl } from "@/runtime/server/api"
+import { fileStreamUrl, machineFileStreamUrl, serverRelativeUrl } from "@/runtime/server/api"
 import { fileContentFromBytes, headStreamedFile, streamedFileContent, streamedKinds } from "./artifact"
 import { approxBytes, createFileContentCache } from "./content-cache"
 import {
@@ -225,7 +225,8 @@ export const { use: useFile, provider: FileProvider, context: FileContext } = cr
 
     // Media plays from the server's ranged reads, so only a HEAD runs here, for the file's size. A failed HEAD has no
     // body; the full read that follows reports the server's error. The API's request queue bounds the download's wait
-    // for a response, and its body may take as long as it needs. A file on a paired machine reads through the server.
+    // for a response, and its body may take as long as it needs. A file on a paired machine reads through the server,
+    // which with a password streams it from a URL carrying a ticket for that path; one it fails to issue downloads.
     const read = (file: string, request: { path: string; location: { directory: string } }, signal: AbortSignal) => {
       const machine = isMachinePath(file)
 
@@ -235,17 +236,48 @@ export const { use: useFile, provider: FileProvider, context: FileContext } = cr
           : serverSDK.api.file.read(request, { signal })
         ).then((data) => fileContentFromBytes(file, data))
 
-      const url = !streamedKinds.has(artifactKind(file))
-        ? undefined
-        : machine
-          ? machineFileStreamUrl(serverSDK.http, file)
-          : fileStreamUrl(serverSDK.http, { path: request.path, directory: request.location.directory })
+      // When the URL's ticket expires, a minute early so a load near the end still gets a working one.
+      let expires: number | undefined
 
-      if (!url) return download()
+      const streamUrl = (): Promise<string | undefined> => {
+        if (!streamedKinds.has(artifactKind(file))) return Promise.resolve(undefined)
 
-      return headStreamedFile(platform.fetch ?? fetch, url, signal).then((response) =>
-        response.ok ? streamedFileContent(file, url, response) : download(),
-      )
+        if (!machine)
+          return Promise.resolve(
+            fileStreamUrl(serverSDK.http, { path: request.path, directory: request.location.directory }),
+          )
+
+        if (!serverSDK.http.password) return Promise.resolve(machineFileStreamUrl(serverSDK.http, file))
+
+        return serverSDK.api.experimental.machine.file.ticket({ path: file }, { signal }).then(
+          (ticket) => {
+            expires = ticket.expires === undefined ? undefined : ticket.expires - 60_000
+
+            return serverRelativeUrl(serverSDK.http, ticket.url)
+          },
+          () => undefined,
+        )
+      }
+
+      return streamUrl().then((url) => {
+        if (!url) return download()
+
+        return headStreamedFile(platform.fetch ?? fetch, url, signal).then((response) => {
+          if (!response.ok) return download()
+
+          const content = streamedFileContent(file, url, response)
+
+          // A ticketed URL stops working when its ticket expires, so the content goes stale then: the next load reads
+          // it again with a new ticket.
+          if (expires !== undefined)
+            setTimeout(
+              () => dispatch({ type: "content.expired", path: file, content }),
+              Math.max(0, expires - Date.now()),
+            )
+
+          return content
+        })
+      })
     }
 
     // Built-in and virtual skills register `skill://` (or legacy `/builtin/`) paths.

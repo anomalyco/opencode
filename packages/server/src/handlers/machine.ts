@@ -4,6 +4,7 @@ import { App } from "@opencode/core/app"
 import { Config } from "@opencode/core/config"
 import { Environment } from "@opencode/core/environment/index"
 import { EnvironmentPath } from "@opencode/core/environment/path"
+import { Environments } from "@opencode/core/environments"
 import { Flag } from "@opencode/core/flag"
 import { Location } from "@opencode/core/location"
 import { LocationServiceMap } from "@opencode/core/location-services"
@@ -15,6 +16,8 @@ import { Join } from "@opencode/core/machine/join"
 import { Link } from "@opencode/core/machine/link"
 import { Machines } from "@opencode/core/machine/machines"
 import { AbsolutePath } from "@opencode/core/schema"
+import { Workspace } from "@opencode/core/workspace"
+import { WorkspaceDriver } from "@opencode/core/workspace/driver"
 import {
   ConflictError,
   FileNotFoundError,
@@ -22,8 +25,13 @@ import {
   InvalidRequestError,
   MachineNotFoundError,
   ServiceUnavailableError,
+  UnauthorizedError,
 } from "@opencode/protocol/errors"
-import { isWebSocketUpgrade } from "@opencode/protocol/groups/machine"
+import {
+  isWebSocketUpgrade,
+  MACHINE_FILE_READ_PATH,
+  MACHINE_FILE_TICKET_QUERY,
+} from "@opencode/protocol/groups/machine"
 import type { Machine } from "@opencode/schema/machine"
 import { makeGlobalNode } from "@opencode/util/effect/app-node"
 import { FSUtil } from "@opencode/util/fs-util"
@@ -34,6 +42,8 @@ import { HttpApiSchema } from "effect/http-api"
 import { Socket } from "effect/socket"
 import { IncomingMessage } from "node:http"
 import path from "node:path"
+import { ServerAuth } from "../auth"
+import { authorizedRequest } from "../middleware/authorization"
 import { ContentHeaders } from "../content-headers"
 import { serveFile } from "./fs"
 
@@ -356,6 +366,8 @@ export const makeMachineLink = Effect.gen(function* () {
 export const makeMachine = Effect.gen(function* () {
   const enabled = yield* machinesEnabled
   const machines = yield* Machines.Service
+  const environments = yield* Environments.Service
+  const auth = yield* ServerAuth.Config
   const requireEnabled = Effect.gen(function* () {
     if (yield* enabled) return
     return yield* new ForbiddenError({ message: "Machines are disabled; enable experimental.machines" })
@@ -389,35 +401,65 @@ export const makeMachine = Effect.gen(function* () {
       service: machine,
     })
 
-  // A machine path's environment and its absolute path there, by that machine's own rules (see FileAccess.place).
-  const locate = Effect.fnUntraced(function* (text: string) {
+  // A workspace whose provider could not wake it, or is no longer registered.
+  const unavailable = (workspace: string, cause?: unknown) =>
+    new ServiceUnavailableError({
+      message: `workspace ${workspace} is unavailable${cause instanceof Error && cause.message ? `: ${cause.message}` : ""}`,
+      service: workspace,
+    })
+
+  // A machine or workspace path's environment and the path as written there, before anything is asked of it.
+  const parse = Effect.fnUntraced(function* (text: string) {
     yield* requireEnabled
     const parsed = EnvironmentPath.parse(text)
-    if (!parsed || !Schema.is(Machines.Name)(parsed.environment) || text.includes("\u0000"))
+    if (
+      !parsed ||
+      !(Workspace.isID(parsed.environment) || Schema.is(Machines.Name)(parsed.environment)) ||
+      text.includes("\u0000")
+    )
       return yield* new InvalidRequestError({
         message: `Not a machine path: ${JSON.stringify(text)}. Write <machine>:/… or <machine>:~/…`,
         field: "path",
       })
-    const machine = parsed.environment
+    return { machine: parsed.environment, written: parsed.path }
+  })
+
+  // A paired machine, ready to take work.
+  const machineEnvironment = Effect.fnUntraced(function* (machine: Environment.ID) {
     yield* machines.ready(machine).pipe(
       Effect.catchTags({
         "Machines.NotFound": (error) => Effect.fail(new MachineNotFoundError({ machine, message: error.message })),
         "Machine.NotSent": (error) => Effect.fail(offline(machine, error)),
       }),
     )
-    const environment = yield* machines
+    return yield* machines
       .get(machine)
       .pipe(
         Effect.catchTag("Machines.NotFound", (error) =>
           Effect.fail(new MachineNotFoundError({ machine, message: error.message })),
         ),
       )
+  })
+
+  // A workspace that exists, without waking it: its first file call does.
+  const workspaceEnvironment = (workspace: Environment.ID) =>
+    environments
+      .lookup(workspace)
+      .pipe(Effect.mapError((error) => new MachineNotFoundError({ machine: workspace, message: error.message })))
+
+  // A machine or workspace path's environment and its absolute path there, by that environment's own rules (see
+  // FileAccess.place).
+  const locate = Effect.fnUntraced(function* (text: string) {
+    const { machine, written } = yield* parse(text)
+    const workspace = Workspace.isID(machine)
+    const environment = workspace ? yield* workspaceEnvironment(machine) : yield* machineEnvironment(machine)
     const rules = environment.path
     const windows = rules === path.win32
-    const written = parsed.path
     const home =
       (written === "~" || written.startsWith("~/") || (windows && written.startsWith("~\\"))) && environment.home
-        ? yield* environment.home.pipe(Effect.mapError(() => offline(machine)))
+        ? yield* environment.home.pipe(
+            Effect.mapError((cause) => (workspace ? unavailable(machine, cause) : offline(machine))),
+          )
         : undefined
     const rooted = home === undefined ? written : rules.join(home, written.slice(1))
     // A UNC share (`\\server\share`, `\\?\UNC\…`) or a device path (`\\.\…`, `\\?\…`) is refused before the machine
@@ -449,6 +491,11 @@ export const makeMachine = Effect.gen(function* () {
         "Environment.WrongKind": () =>
           Effect.fail(new FileNotFoundError({ path: text, message: `${kind} not found: ${text}` })),
         "Environment.Failed": (error) => {
+          // A workspace is woken by its first file call, so its provider's failure to connect surfaces here.
+          if (error.cause instanceof WorkspaceDriver.Error || error.cause instanceof WorkspaceDriver.ProviderNotFound)
+            return Effect.fail(unavailable(machine, error.cause))
+          if (error.cause instanceof Workspace.NotFound)
+            return Effect.fail(new MachineNotFoundError({ machine, message: error.cause.message }))
           if (error.transient || error.cause instanceof NotSent)
             return Effect.fail(offline(machine, error.cause instanceof NotSent ? error.cause : undefined))
           // The machine answered and refused, such as a file it may not open or a listing too large to send.
@@ -464,10 +511,25 @@ export const makeMachine = Effect.gen(function* () {
     )
 
   return {
+    fileTicket: Effect.fn("MachineHandler.fileTicket")(function* (text: string) {
+      yield* parse(text)
+      // Without a password the read takes no credentials, so the URL needs no ticket.
+      const issued = ServerAuth.required(auth) ? ServerAuth.issueFileTicket(auth, text) : undefined
+      if (!issued) return { data: { url: `${MACHINE_FILE_READ_PATH}?${new URLSearchParams({ path: text })}` } }
+      const query = new URLSearchParams({ path: text, [MACHINE_FILE_TICKET_QUERY]: issued.ticket })
+      return { data: { url: `${MACHINE_FILE_READ_PATH}?${query}`, expires: issued.expires } }
+    }),
     fileRead: Effect.fn("MachineHandler.fileRead")(function* (
       text: string,
       request: HttpServerRequest.HttpServerRequest,
+      ticket: string | undefined,
     ) {
+      if (ServerAuth.required(auth)) {
+        if (ticket && !ServerAuth.verifyFileTicket(ticket, text, auth))
+          return yield* new UnauthorizedError({ message: "File ticket is invalid, expired or for another path" })
+        if (!ticket && !(yield* authorizedRequest(request, auth)))
+          return yield* new UnauthorizedError({ message: "Authentication required" })
+      }
       const file = yield* locate(text)
       // A one-byte read follows symlinks, checks the kind, size and mtime, and opens the file, so a file the machine may
       // not open is refused before any header is sent. A zero-byte read skips opening it.
