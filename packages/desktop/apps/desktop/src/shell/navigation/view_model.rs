@@ -166,7 +166,7 @@ pub enum StatusBucket {
 pub enum SectionHeading {
     Pinned,
     Status(StatusBucket),
-    Project { name: String },
+    Project { project_id: Option<String>, name: String },
     Server { name: String },
     Group(NavGroup),
     Running,
@@ -520,21 +520,32 @@ pub fn project(input: &ViewInput, settings: &NavigationSettings) -> ListView {
             specs.push(Spec { id: "status:recent".into(), kind: SectionKind::Group, heading: Some(SectionHeading::Status(StatusBucket::Recent)), entries: build_entries(rec, cmp_recent) });
         }
         GroupBy::Project => {
-            let mut buckets: HashMap<String, (usize, String, Vec<&NavSession>)> = HashMap::new();
+            struct ProjectBucket<'a> {
+                rank: usize,
+                project_id: Option<String>,
+                name: String,
+                list: Vec<&'a NavSession>,
+            }
+            let mut buckets: HashMap<String, ProjectBucket<'_>> = HashMap::new();
             for s in ungrouped_sessions {
-                let (bid, rank, name) = match &s.project_id {
+                let (bid, rank, project_id, name) = match &s.project_id {
                     Some(pid) => {
                         let name = input.projects.iter().find(|p| p.server == s.server && p.id == *pid).map_or_else(|| s.project_name.clone(), |p| p.name.clone());
-                        (format!("project:{}", nav_key(&s.server, pid)), 0usize, name)
+                        (format!("project:{}", nav_key(&s.server, pid)), 0usize, Some(pid.clone()), name)
                     }
-                    None => ("project:none".to_owned(), 1usize, String::new()),
+                    None => ("project:none".to_owned(), 1usize, None, String::new()),
                 };
-                buckets.entry(bid).or_insert_with(|| (rank, name, Vec::new())).2.push(s);
+                buckets.entry(bid).or_insert_with(|| ProjectBucket { rank, project_id, name, list: Vec::new() }).list.push(s);
             }
-            let mut ordered: Vec<(String, usize, String, Vec<&NavSession>)> = buckets.into_iter().map(|(id, (r, n, list))| (id, r, n, list)).collect();
-            ordered.sort_by(|a, b| a.1.cmp(&b.1).then_with(|| rune::text::compare_names(&a.2, &b.2)));
-            for (id, _, name, list) in ordered {
-                specs.push(Spec { id, kind: SectionKind::Group, heading: Some(SectionHeading::Project { name }), entries: build_entries(list, cmp_recent) });
+            let mut ordered: Vec<(String, ProjectBucket<'_>)> = buckets.into_iter().collect();
+            ordered.sort_by(|a, b| a.1.rank.cmp(&b.1.rank).then_with(|| rune::text::compare_names(&a.1.name, &b.1.name)));
+            for (id, bucket) in ordered {
+                specs.push(Spec {
+                    id,
+                    kind: SectionKind::Group,
+                    heading: Some(SectionHeading::Project { project_id: bucket.project_id, name: bucket.name }),
+                    entries: build_entries(bucket.list, cmp_recent),
+                });
             }
         }
         GroupBy::Server => {
@@ -648,7 +659,7 @@ pub fn collect_input(s: &App) -> ViewInput {
             let uid = crate::tabs::session_uid(&here, &info.id);
             let st = session_status(s, &here, info);
             let project = s.project_for_session(info);
-            let project_id = project.map(|p| p.id.clone()).or_else(|| (!info.project.is_empty()).then(|| info.project.clone()));
+            let project_id = project.map(|p| p.id.clone()).or_else(|| (!info.project.is_empty() && info.project != "global").then(|| info.project.clone()));
             let project_name = project.map(|p| p.name.clone()).unwrap_or_else(|| opencode_kit::path::basename(&info.directory).to_owned());
             let hidden = crate::session_menu::preferences::hidden(&here, &info.id);
             let hidden_at = crate::session_menu::preferences::hidden_at(&here, &info.id);

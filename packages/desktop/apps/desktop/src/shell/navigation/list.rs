@@ -212,8 +212,8 @@ fn section_title(heading: &SectionHeading) -> String {
         SectionHeading::Status(StatusBucket::Attention) => t!("navigation.section.attention").to_owned(),
         SectionHeading::Status(StatusBucket::Running) => t!("navigation.section.running").to_owned(),
         SectionHeading::Status(StatusBucket::Recent) => t!("navigation.section.recent").to_owned(),
-        SectionHeading::Project { name } if name.is_empty() => t!("navigation.section.noProject").to_owned(),
-        SectionHeading::Project { name } | SectionHeading::Server { name } => name.clone(),
+        SectionHeading::Project { name, .. } if name.is_empty() => t!("navigation.section.noProject").to_owned(),
+        SectionHeading::Project { name, .. } | SectionHeading::Server { name } => name.clone(),
         SectionHeading::Group(g) => g.name.clone(),
         SectionHeading::Running => t!("navigation.section.running").to_owned(),
         SectionHeading::Archived => t!("navigation.section.archived").to_owned(),
@@ -225,8 +225,15 @@ fn render_section(s: &App, p: &Pal, sec: &Section, layout: Option<&RowLayout>, m
     if let Some(heading) = &sec.heading {
         let title = section_title(heading);
         let sec_id = sec.id.clone();
+        // Match `packages/app/src/shell/navigation/list.tsx` (`SectionView` `leading`): group color
+        // dot, project avatar, or server icon.
         let dot = match heading {
             SectionHeading::Group(g) => Some(el().size(8.0, 8.0).radius(4.0).fill(groups::swatch_color(p, g.color))),
+            SectionHeading::Project { project_id: Some(pid), name } => {
+                let proj = s.project(pid);
+                Some(el().key("avatar").size(16.0, 16.0).center().child(crate::icons::badge(s, p, proj, name)))
+            }
+            SectionHeading::Server { .. } => Some(icon(&ic::SERVER, 12.0).color(p.icon_muted)),
             _ => None,
         };
         let hidden_dot = sec.hidden_mark.map(|m| {
@@ -299,11 +306,12 @@ fn render_section(s: &App, p: &Pal, sec: &Section, layout: Option<&RowLayout>, m
 }
 
 fn render_section_rows(s: &App, p: &Pal, sec: &Section, layout: Option<&RowLayout>, multi_server: bool, actions: &[RowAction]) -> El {
+    let under_project = matches!(sec.heading, Some(SectionHeading::Project { .. }));
     let mut list = col().w_full().gap(2.0);
     for r in &sec.rows {
         list = list.child(match r {
             Row::Draft(d) => render_draft_row(p, d),
-            Row::Session(sr) => render_session_row(s, p, sr, layout, multi_server, actions),
+            Row::Session(sr) => render_session_row(s, p, sr, layout, multi_server, under_project, actions),
         });
     }
     list
@@ -340,18 +348,38 @@ fn status_mark(p: &Pal, st: Status) -> Option<El> {
     }
 }
 
+fn session_project<'a>(s: &'a App, sr: &SessionRow) -> Option<&'a opencode_kit::model::Project> {
+    if let Some(si) = s.session(&sr.session.id) {
+        return s.project_for_session(si);
+    }
+    if let Some(si) = s.inbox_archived().iter().find(|a| a.id == sr.session.id) {
+        return s.project_for_session(si);
+    }
+    sr.session.project_id.as_deref().filter(|id| *id != "global").and_then(|id| s.project(id))
+}
+
+struct LayoutCtx<'a> {
+    layout: &'a RowLayout,
+    multi_server: bool,
+    under_project: bool,
+}
+
 fn render_layout_item(
     s: &App,
     p: &Pal,
     sr: &SessionRow,
-    layout: &RowLayout,
+    ctx: &LayoutCtx<'_>,
     item: RowItem,
     title: &str,
-    multi_server: bool,
 ) -> Option<El> {
     let info = &sr.session;
     match item {
-        RowItem::ProjectIcon => (sr.depth == 0).then(|| el().size(14.0, 14.0).radius(3.0).fill(p.layer2)),
+        // Match `packages/app/src/shell/navigation/row.tsx` (`RowLines` `projectIcon`): 16 pt
+        // project avatar via `crates/project-icon`, omitted on subagents and under Project headers.
+        RowItem::ProjectIcon => (!ctx.under_project && sr.depth == 0).then(|| {
+            let project = session_project(s, sr);
+            el().key("avatar").size(16.0, 16.0).center().child(crate::icons::badge(s, p, project, &info.project_name))
+        }),
         RowItem::Title => Some(
             text(title.to_owned())
                 .font(UI_MED)
@@ -369,10 +397,11 @@ fn render_layout_item(
                 (!age.is_empty()).then(|| text(age).font(SUB_META).color(p.faint))
             }
         }
-        RowItem::ProjectName => (!info.project_name.is_empty()).then(|| text(info.project_name.clone()).font(SUB_META).color(p.faint).truncate()),
+        RowItem::ProjectName => (!ctx.under_project && !info.project_name.is_empty())
+            .then(|| text(info.project_name.clone()).font(SUB_META).color(p.faint).truncate()),
         RowItem::Branch => info.branch.as_ref().map(|br| {
             let mut r = row().gap(3.0).center_y().child(icon(&ic::BRANCH, 12.0).color(p.icon_muted));
-            if layout.form(FormItem::Branch) == ItemForm::Name {
+            if ctx.layout.form(FormItem::Branch) == ItemForm::Name {
                 r = r.child(text(br.clone()).font(SUB_META).color(p.faint).truncate());
             }
             r
@@ -384,9 +413,9 @@ fn render_layout_item(
                 .child(icon(&ic::OUTLINE_WORKTREE, 12.0).color(p.icon_muted))
                 .child(text(wt.clone()).font(SUB_META).color(p.faint).truncate())
         }),
-        RowItem::Server => multi_server.then(|| {
+        RowItem::Server => ctx.multi_server.then(|| {
             let mut r = row().gap(3.0).center_y().child(icon(&ic::SERVER, 12.0).color(p.icon_muted));
-            if layout.form(FormItem::Server) == ItemForm::Name {
+            if ctx.layout.form(FormItem::Server) == ItemForm::Name {
                 r = r.child(text(info.server.as_str().to_owned()).font(SUB_META).color(p.faint).truncate());
             }
             r
@@ -397,7 +426,15 @@ fn render_layout_item(
     }
 }
 
-fn render_session_row(s: &App, p: &Pal, sr: &SessionRow, layout: Option<&RowLayout>, multi_server: bool, actions: &[RowAction]) -> El {
+fn render_session_row(
+    s: &App,
+    p: &Pal,
+    sr: &SessionRow,
+    layout: Option<&RowLayout>,
+    multi_server: bool,
+    under_project: bool,
+    actions: &[RowAction],
+) -> El {
     let info = &sr.session;
     let title = crate::tabs::tab_title(&info.title);
     let indent = (sr.depth.min(3) as f32) * 14.0;
@@ -410,11 +447,12 @@ fn render_session_row(s: &App, p: &Pal, sr: &SessionRow, layout: Option<&RowLayo
     let detailed = layout.is_some();
 
     let body = if let Some(layout) = layout {
+        let ctx = LayoutCtx { layout, multi_server, under_project };
         let mut stack = col().grow(1.0).shrink().min_w(0.0).gap(1.0);
         for lane in [&layout.line1, &layout.line2] {
             let cells: Vec<El> = lane
                 .iter()
-                .filter_map(|&item| render_layout_item(s, p, sr, layout, item, &title, multi_server))
+                .filter_map(|&item| render_layout_item(s, p, sr, &ctx, item, &title))
                 .collect();
             if !cells.is_empty() {
                 stack = stack.child(row().w_full().gap(6.0).center_y().children(cells));
@@ -424,7 +462,7 @@ fn render_session_row(s: &App, p: &Pal, sr: &SessionRow, layout: Option<&RowLayo
             stack = stack.child(text(t!("navigation.archived.hidden")).font(SUB_META).color(p.faint).truncate());
         }
         stack
-    } else {
+    } else if under_project || sr.depth > 0 {
         row()
             .grow(1.0)
             .shrink()
@@ -433,6 +471,28 @@ fn render_session_row(s: &App, p: &Pal, sr: &SessionRow, layout: Option<&RowLayo
             .center_y()
             .children(mark)
             .child(text(title.clone()).font(UI_MED).color(if sr.archived { p.faint } else { p.text }).grow(1.0).shrink().min_w(0.0).truncate())
+    } else {
+        // Match `packages/app/src/shell/navigation/row.tsx` (`NavigationSessionRow` compact
+        // `TabNavItem`): 16 pt project avatar (activity ring while working, unread cutout when
+        // unread), with trailing dot for attention/failure.
+        let project = session_project(s, sr);
+        let leading = match sr.status {
+            Status::Working => el().key("avatar").size(16.0, 16.0).center().child(session_view::style::activity_ring_sized(p, 12.0)),
+            Status::Unread => crate::icons::session_avatar(s, p, project, &info.project_name, false, true).key("avatar"),
+            _ => el().key("avatar").size(16.0, 16.0).center().child(crate::icons::badge(s, p, project, &info.project_name)),
+        };
+        let trailing = matches!(sr.status, Status::Approval | Status::Question | Status::Failed)
+            .then(|| status_mark(p, sr.status))
+            .flatten();
+        row()
+            .grow(1.0)
+            .shrink()
+            .min_w(0.0)
+            .gap(8.0)
+            .center_y()
+            .child(leading)
+            .child(text(title.clone()).font(UI_MED).color(if sr.archived { p.faint } else { p.text }).grow(1.0).shrink().min_w(0.0).truncate())
+            .children(trailing)
     };
 
     let h = if detailed { 44.0 } else { 28.0 };

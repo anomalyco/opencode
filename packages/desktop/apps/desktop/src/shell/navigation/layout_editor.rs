@@ -45,46 +45,57 @@ fn save(s: &mut App, tx: &mut Tx) {
     tx.instant();
 }
 
-fn sample_item_el(p: &Pal, item: RowItem, layout: &RowLayout, title: &str, branch: &str, server: Option<&str>, age: &str, subagents: usize) -> Option<El> {
+struct SampleRow<'a> {
+    key: &'static str,
+    title: &'a str,
+    branch: &'a str,
+    server: Option<&'a str>,
+    age: &'a str,
+    subagents: usize,
+    dot: Option<Color>,
+}
+
+fn sample_item_el(s: &App, p: &Pal, item: RowItem, layout: &RowLayout, sample: &SampleRow<'_>) -> Option<El> {
     match item {
-        RowItem::ProjectIcon => Some(el().size(14.0, 14.0).radius(3.0).fill(p.layer2)),
-        RowItem::Title => Some(text(title.to_owned()).font(UI_MED).color(p.text).grow(1.0).shrink().min_w(0.0).truncate()),
-        RowItem::Time => Some(text(age.to_owned()).font(SUB_META).color(p.faint)),
+        // Match `packages/app/src/shell/navigation/layout-editor.tsx` preview rows (`directory: "/opencode"`).
+        RowItem::ProjectIcon => Some(el().key("avatar").size(16.0, 16.0).center().child(crate::icons::badge(s, p, None, "opencode"))),
+        RowItem::Title => Some(text(sample.title.to_owned()).font(UI_MED).color(p.text).grow(1.0).shrink().min_w(0.0).truncate()),
+        RowItem::Time => Some(text(sample.age.to_owned()).font(SUB_META).color(p.faint)),
         RowItem::ProjectName => Some(text("opencode".to_owned()).font(SUB_META).color(p.faint).truncate()),
         RowItem::Branch => {
             let mut r = row().gap(3.0).center_y().child(icon(&ic::BRANCH, 12.0).color(p.icon_muted));
             if layout.form(FormItem::Branch) == ItemForm::Name {
-                r = r.child(text(branch.to_owned()).font(SUB_META).color(p.faint).truncate());
+                r = r.child(text(sample.branch.to_owned()).font(SUB_META).color(p.faint).truncate());
             }
             Some(r)
         }
         RowItem::Worktree => Some(text("opencode-sidebar".to_owned()).font(SUB_META).color(p.faint).truncate()),
         RowItem::Server => {
-            let name = server?;
+            let name = sample.server?;
             let mut r = row().gap(3.0).center_y().child(icon(&ic::SERVER, 12.0).color(p.icon_muted));
             if layout.form(FormItem::Server) == ItemForm::Name {
                 r = r.child(text(name.to_owned()).font(SUB_META).color(p.faint).truncate());
             }
             Some(r)
         }
-        RowItem::Subagents => (subagents > 0).then(|| text(format!("+{subagents}")).font(SUB_META).color(p.faint)),
+        RowItem::Subagents => (sample.subagents > 0).then(|| text(format!("+{}", sample.subagents)).font(SUB_META).color(p.faint)),
     }
 }
 
-fn preview_row(p: &Pal, layout: &RowLayout, key: &'static str, title: &str, branch: &str, server: Option<&str>, age: &str, subagents: usize, dot: Option<Color>) -> El {
-    let mut c = col().key(key).w_full().px(8.0).py(5.0).gap(2.0).radius(6.0);
+fn preview_row(s: &App, p: &Pal, layout: &RowLayout, sample: &SampleRow<'_>) -> El {
+    let mut c = col().key(sample.key).w_full().px(8.0).py(5.0).gap(2.0).radius(6.0);
     for (idx, lane) in [&layout.line1, &layout.line2].into_iter().enumerate() {
         if lane.is_empty() {
             continue;
         }
         let mut line = row().w_full().gap(6.0).center_y();
         if idx == 0
-            && let Some(col) = dot
+            && let Some(col) = sample.dot
         {
             line = line.child(el().size(6.0, 6.0).radius(3.0).fill(col));
         }
         for &item in lane {
-            if let Some(node) = sample_item_el(p, item, layout, title, branch, server, age, subagents) {
+            if let Some(node) = sample_item_el(s, p, item, layout, sample) {
                 line = line.child(node);
             }
         }
@@ -219,10 +230,10 @@ pub fn view(s: &App, p: &Pal, cx: &Cx<App>) -> Vec<El> {
         .radius(8.0)
         .border(0.5, p.border_muted)
         .fill(p.bg_deep)
-        .child(preview_row(p, layout, "nle-sample-1", t!("navigation.status.working"), "dev", None, "now", 2, Some(p.accent)))
-        .child(preview_row(p, layout, "nle-sample-2", t!("navigation.status.approval"), "sidebar-tests", None, "2m", 0, Some(p.v1_icon_warning)))
-        .child(preview_row(p, layout, "nle-sample-3", t!("navigation.status.unread"), "dev", Some("devbox"), "14m", 0, Some(p.bg_accent)))
-        .child(preview_row(p, layout, "nle-sample-4", t!("navigation.status.failed"), "redirects", None, "3h", 0, Some(p.danger)));
+        .child(preview_row(s, p, layout, &SampleRow { key: "nle-sample-1", title: t!("navigation.status.working"), branch: "dev", server: None, age: "now", subagents: 2, dot: Some(p.accent) }))
+        .child(preview_row(s, p, layout, &SampleRow { key: "nle-sample-2", title: t!("navigation.status.approval"), branch: "sidebar-tests", server: None, age: "2m", subagents: 0, dot: Some(p.v1_icon_warning) }))
+        .child(preview_row(s, p, layout, &SampleRow { key: "nle-sample-3", title: t!("navigation.status.unread"), branch: "dev", server: Some("devbox"), age: "14m", subagents: 0, dot: Some(p.bg_accent) }))
+        .child(preview_row(s, p, layout, &SampleRow { key: "nle-sample-4", title: t!("navigation.status.failed"), branch: "redirects", server: None, age: "3h", subagents: 0, dot: Some(p.danger) }));
 
     let mut lanes = col().w_full().gap(12.0);
     for lane in Lane::ALL {
