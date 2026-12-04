@@ -28,8 +28,8 @@ const TRIGGER_INSET: f32 = 6.0;
 /// any stuck file header) starts: `GROUP_GAP` less the trigger's 6 pt bottom overhang
 /// (`timeline-next.css:487-494`, `16 + 6 + 20 = 42` total below `sticky_top`).
 const HEADER_PAD: f32 = GROUP_GAP - TRIGGER_INSET;
-/// A step's least height when a shut group is measured for the pinned end's sweep cap: its 28 pt
-/// trigger row, so a dozen steps already count as tall enough to hold the header.
+/// A step's least height for the pinned-end collapse sweep cap when the open row has not yet been
+/// measured: its 28 pt trigger row.
 const STEP_HINT: f32 = 28.0;
 
 /// The folded row (`ContextGroup`): its label, and when open, every step in order, 14 in from a

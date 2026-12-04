@@ -1,6 +1,6 @@
 //! Whether a session's timeline follows its end, as Desktop's follow machine
 //! (`app/src/session/timeline/machine.ts:22-30`, `FollowState`) and its virtualizer
-//! (`virtualizer.tsx:379-385`: `anchorTo` "end" while following, else "start").
+//! (`virtualizer.tsx:401-403`: `anchorTo` "end" while following, else "start").
 //!
 //! - `Following`: the newest content holds at the bottom of the view; Rune's `stick_bottom`
 //!   keeps it there.

@@ -116,17 +116,6 @@ impl Marks {
         self.at_top.set(at_top);
     }
 
-    /// Empty room below the timeline's presented stack inside its viewport on the last drawn frame.
-    /// Assumes no `"above"` spacer is mounted (`!more_above`).
-    pub fn spare_below(&self) -> Option<f32> {
-        let [_, vy, _, vh] = self.view.get();
-        let [_, sy, _, sh] = self.stack.get();
-        if vh <= 0.0 || sh <= 0.0 {
-            return None;
-        }
-        Some(((vy + vh) - (sy + sh)).max(0.0))
-    }
-
     /// How far the timeline's first row is scrolled above the viewport's content top when row 0 is
     /// visible (so virtualized `before` is zero). Assumes no `"above"` spacer is mounted
     /// (`!more_above`); returns `None` once row 0 scrolls out of view or before the first draw.
