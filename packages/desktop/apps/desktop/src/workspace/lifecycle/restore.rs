@@ -369,6 +369,10 @@ impl RestoreHost for App {
         self.launch.cold_transcript.as_ref().is_some_and(|cold| cold.id == id)
     }
 
+    fn is_session_busy(&self, id: &str) -> bool {
+        self.session_busy(id)
+    }
+
     fn set_cold_transcript(&mut self, cold: Option<ColdTranscript>) {
         self.launch.cold_transcript = cold;
     }

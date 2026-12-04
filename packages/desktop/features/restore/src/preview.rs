@@ -16,7 +16,7 @@ use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::Arc;
 
-use opencode_kit::model::{Message, Transcript, preview};
+use opencode_kit::model::{CompactionStatus, Message, Part, ToolStatus, Transcript, preview};
 use opencode_kit::servers::ServerKey;
 
 use crate::{RestoreHost, RestoreRoute};
@@ -132,16 +132,35 @@ fn write_preview(host: &mut dyn RestoreHost, server: &str, id: &str, msg_stamp: 
     });
 }
 
+/// Whether session `id` is still actively running (between agent steps, running tools,
+/// streaming, or compacting): skips intermediate preview/copy rewrites until the turn settles.
+fn is_busy(host: &dyn RestoreHost, id: &str, messages: &[Message]) -> bool {
+    if host.is_session_busy(id) {
+        return true;
+    }
+    match messages.last() {
+        Some(Message::Assistant(a)) => {
+            (a.completed.is_none() && a.error.is_none())
+                || a.parts.iter().any(|p| matches!(p, Part::Tool { status: ToolStatus::Pending | ToolStatus::Running, .. }))
+        }
+        Some(Message::Note { step, .. }) => {
+            step.completed.is_none()
+                || step.parts.iter().any(|p| matches!(p, Part::Tool { status: ToolStatus::Pending | ToolStatus::Running, .. }))
+        }
+        Some(Message::Compaction(c)) => c.status == CompactionStatus::Running,
+        _ => false,
+    }
+}
+
 /// The shown session's place moved and held still (`places`): its preview runs from the
-/// place's turn now. Not while streaming, and not while the transcript is still the boot
+/// place's turn now. Not while busy/streaming, and not while the transcript is still the boot
 /// record's.
 pub fn preview_place(host: &mut dyn RestoreHost) {
     let RestoreRoute::Session { server, id } = host.route() else { return };
     let (msg_stamp, turn) = {
         let Some(t) = host.transcript(&id) else { return };
-        let streaming = matches!(t.messages.last(), Some(Message::Assistant(a)) if a.completed.is_none());
         // Nor while history fills the gap under a place's preview: the transcript has a hole.
-        if streaming || t.messages.is_empty() || host.is_cold_transcript(&id) || host.has_pages_gap(&id) {
+        if is_busy(host, &id, &t.messages) || t.messages.is_empty() || host.is_cold_transcript(&id) || host.has_pages_gap(&id) {
             return;
         }
         (stamp(&t.messages), place_turn(host, &id, &t.messages))
@@ -155,16 +174,16 @@ pub fn poll_preview(host: &mut dyn RestoreHost, now: bool) {
     let RestoreRoute::Session { server, id } = host.route() else { return };
     let (msg_stamp, turn, copy) = {
         let Some(t) = host.transcript(&id) else { return };
-        let streaming = matches!(t.messages.last(), Some(Message::Assistant(a)) if a.completed.is_none());
+        let busy = is_busy(host, &id, &t.messages);
         // A transcript with a gap under a place's preview keeps the preview and copy it came from.
-        if (streaming && !now) || t.messages.is_empty() || host.has_pages_gap(&id) {
+        if (busy && !now) || t.messages.is_empty() || host.has_pages_gap(&id) {
             return;
         }
         let msg_stamp = stamp(&t.messages);
         // The session's copy for reading it later (`copies`), once it has settled.
         // A transcript that's still the boot record's two turns would overwrite a fuller copy.
         let cold = host.is_cold_transcript(&id);
-        let copy = (!streaming && !cold && crate::copies::copy_due(host, &id, msg_stamp)).then(|| {
+        let copy = (!busy && !cold && crate::copies::copy_due(host, &id, msg_stamp)).then(|| {
             rune::marks::mark("state.copy.encode");
             let bytes = crate::copies::encode(&t.messages);
             rune::marks::mark("state.copy.encoded");

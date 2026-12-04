@@ -8,10 +8,31 @@ pub use query::{Coverage, Hit, Scope, SearchSurface};
 #[derive(Default)]
 pub(crate) enum State { #[default] BeforeFrame, Ready(Work), Unavailable(String) }
 
-pub(crate) enum Work { Pending, Drained }
+pub(crate) enum Work { Pending, Cooling, Drained }
 
 impl State {
-    pub(crate) fn changed(&mut self) { if let Self::Ready(work) = self { *work = Work::Pending; } }
+    /// Marks search work dirty and coalesces background indexing until the cooldown timer fires
+    /// (or an active search query promotes it). Returns `true` when the writer should arm the timer.
+    pub(crate) fn changed(&mut self) -> bool {
+        match self {
+            Self::Ready(work @ (Work::Drained | Work::Cooling)) => {
+                *work = Work::Cooling;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Promotes cooled dirty work to `Pending` (timer fired or active search query arrived).
+    pub(crate) fn promote(&mut self) {
+        if let Self::Ready(work @ Work::Cooling) = self {
+            *work = Work::Pending;
+        }
+    }
+
+    pub(crate) fn has_work(&self) -> bool {
+        matches!(self, Self::Ready(Work::Pending | Work::Cooling))
+    }
 }
 
 use rusqlite::{Connection, TransactionBehavior};

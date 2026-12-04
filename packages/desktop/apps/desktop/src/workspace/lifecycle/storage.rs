@@ -561,8 +561,8 @@ pub fn doc(key: &str) -> Lookup {
 /// Sets or removes a document. An unchanged one writes nothing. A draft goes into the draft
 /// journal first (a memory copy), so a kill keeps it even while the database's commit waits.
 pub fn set_doc(key: &str, value: Option<String>) {
-    let rev = opencode_storage::journal::record(key, value.as_deref());
-    put_doc(key, value, rev);
+    let (rev, journaled) = opencode_storage::journal::record_journaled(key, value.as_deref());
+    put_doc(key, value, rev, !journaled);
 }
 
 /// A draft whose words a prompt takes (`send_failed`): removed without a journal record, since
@@ -570,14 +570,14 @@ pub fn set_doc(key: &str, value: Option<String>) {
 /// settles ([`opencode_storage::OutboxPut::clear_documents`]).
 pub fn hand_off_doc(key: &str) -> u64 {
     let rev = opencode_storage::journal::latest(key);
-    put_doc(key, None, 0);
+    put_doc(key, None, 0, true);
     rev
 }
 
-fn put_doc(key: &str, value: Option<String>, rev: u64) {
+fn put_doc(key: &str, value: Option<String>, rev: u64, commit: bool) {
     with(
         |s| {
-            if s.documents().set_rev(key, value.clone(), rev) { s.commit_soon(); }
+            if s.documents().set_rev(key, value.clone(), rev) && commit { s.commit_soon(); }
         },
         |boot, queued| {
             let current = queued.doc(key).unwrap_or_else(|| boot.document(key).map(str::to_owned));

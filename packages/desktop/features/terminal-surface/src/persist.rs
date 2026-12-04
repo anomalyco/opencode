@@ -302,9 +302,10 @@ impl Snapshot {
 
 const SAVE_DELAY: Duration = Duration::from_millis(1000);
 /// Delay and minimum gap for passive OSC title-only saves so shells/spinners updating their
-/// window title repeatedly do not re-capture and rewrite 2,000-row VT buffers every second.
-const TITLE_SAVE_DELAY: Duration = Duration::from_secs(30);
-const TITLE_SAVE_COOLDOWN: Duration = Duration::from_secs(60);
+/// window title repeatedly do not re-capture and rewrite 2,000-row VT buffers continuously
+/// (structural changes still save in 1 s, and window close / app quit flush immediately).
+const TITLE_SAVE_DELAY: Duration = Duration::from_secs(60);
+const TITLE_SAVE_COOLDOWN: Duration = Duration::from_secs(300);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum SaveUrgency {

@@ -7,7 +7,10 @@
 
 use rune::machine::{Attempt, Effects, Seq};
 
-pub const IDLE_CHECKPOINT_MS: u64 = 5_000;
+/// Quiet period before rebuilding the boot record and truncating the WAL during an active
+/// session (2 minutes; clean quit checkpoints immediately, and `UNSYNCED_FOR` still syncs `-wal`
+/// every 30 s with zero `pwrite` amplification).
+pub const IDLE_CHECKPOINT_MS: u64 = 120_000;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum WalState {

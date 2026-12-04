@@ -82,10 +82,16 @@ impl Batch {
 }
 
 const STATE_MS: u64 = 250;
-const DOCS_MS: u64 = 500;
+/// Drafts already land in the memory-mapped draft journal on each keystroke (and non-journaled
+/// docs still call `commit_soon`, while hide/close/quit flush immediately), so coalescing SQLite
+/// document writes for 2 s avoids rewriting whole B-tree pages during continuous typing.
+const DOCS_MS: u64 = 2_000;
 const WINDOWS_MS: u64 = 250;
 const PREVIEWS_MS: u64 = 500;
 const CACHES_MS: u64 = 1000;
+/// Quiet delay before running background FTS5 indexing after a commit dirties a draft or copy;
+/// an active search query promotes `Cooling` to `Pending` immediately.
+const SEARCH_INDEX_DELAY: Duration = Duration::from_secs(5);
 
 /// A timer a machine armed: its attempt and when it's due.
 type Armed = Option<(Attempt, Instant)>;
@@ -97,6 +103,7 @@ pub(crate) struct Writer {
     wal_file: WalFile,
     cache: Arc<Mutex<Cache>>,
     search: super::search::State,
+    search_cache: super::search::index::IndexCache,
     clock: fn() -> i64,
     seq: Seq,
     state: WriteBehindState<StateKey, Value>,
@@ -167,6 +174,7 @@ impl Writer {
             },
             origin: if created { super::search::Origin::Made } else { super::search::Origin::Found },
             search: super::search::State::BeforeFrame,
+            search_cache: super::search::index::IndexCache::default(),
             clock,
             seq,
             state: WriteBehindState::Idle,
@@ -235,10 +243,14 @@ impl Writer {
                         if matches!(self.search, super::search::State::BeforeFrame) { None } else { q.queries.pop() }
                     };
                     if let Some(query) = query {
+                        if matches!(self.search, super::search::State::Ready(super::search::Work::Cooling)) {
+                            self.search.promote();
+                            self.timers.insert("search", None);
+                        }
                         match &self.search {
-                            super::search::State::Ready(work) => {
+                            super::search::State::Ready(_) => {
                                 use super::search::query::Completion;
-                                match query.run(&mut self.conn, &urgent, admitted, matches!(work, super::search::Work::Pending)) {
+                                match query.run(&mut self.conn, &urgent, admitted, self.search.has_work()) {
                                     Completion::Done => {},
                                     Completion::Yield(q) => super::lock_queue(&queue).queries.replace(q),
                                     Completion::AwaitIndex(q) => super::lock_queue(&queue).queries.wait(q),
@@ -254,7 +266,7 @@ impl Writer {
                         use super::search::index::Step;
                         // Derived data: unsynced like every commit here (`commit`).
                         self.conn.execute_batch(UNSYNCED).ok();
-                        let stepped = super::search::index::step(&mut self.conn, &urgent);
+                        let stepped = super::search::index::step(&mut self.conn, &urgent, &mut self.search_cache);
                         self.conn.execute_batch(SYNCED).ok();
                         match stepped {
                             Ok(Step::Done { key, work_us, commit_us }) => {
@@ -351,6 +363,7 @@ impl Writer {
                 self.gc_effects(effects);
             }
             "reserve" => self.reserve_step(),
+            "search" => self.search.promote(),
             _ => self.wal_event(WalEvent::TimerFired { attempt }),
         }
     }
@@ -389,7 +402,6 @@ impl Writer {
         let now = (self.clock)();
         let boot = batches.iter().any(Batch::touches_boot);
         let docs = batches.iter().any(|b| matches!(b, Batch::Docs(..)));
-        let changed_search = batches.iter().any(|b| match b { Batch::Docs(_, rows) => rows.keys().any(|k| k.contains(".dat:draft:")), Batch::Caches(_, rows) => rows.keys().any(|k| k.starts_with("rune.copy\n")), _=>false });
         let mut fresh: Vec<String> = Vec::new();
         let revs: Vec<(String, u64)> = batches
             .iter()
@@ -400,23 +412,25 @@ impl Writer {
             .collect();
         // Every write-behind commit is unsynced, as the kill-safe tier's: at NORMAL the first
         // commit after a checkpoint syncs the WAL's new header, and on a busy disk that one sync
-        // held the writer (and every commit behind it) for seconds. The synced checkpoint every
-        // 30 s / 16 MB (`bound_unsynced`), when writes go quiet and at quit bounds a power cut's
-        // loss as before.
+        // held the writer (and every commit behind it) for seconds. Syncing `-wal` every 30 s,
+        // checkpointing past 16 MB or after quiet, and checkpointing at quit bounds power-cut loss.
+        let changes_before = self.conn.total_changes();
         let unstamp = boot && self.stamp == Stamp::Carried;
+        let mut search_dirty = false;
         self.conn.execute_batch(UNSYNCED).ok();
         let result = (|| -> rusqlite::Result<()> {
             let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
-            if unstamp {
-                super::boot_record::unstamp(&tx)?;
-            }
             for b in &batches {
-                apply(&tx, b, now, &self.touched, &mut fresh)?;
+                search_dirty |= apply(&tx, b, now, &self.touched, &mut fresh)?;
+            }
+            if unstamp && self.conn.total_changes() != changes_before {
+                super::boot_record::unstamp(&tx)?;
             }
             tx.commit()
         })();
         self.conn.execute_batch(SYNCED).ok();
-        if result.is_ok() {
+        let wrote = self.conn.total_changes() != changes_before;
+        if result.is_ok() && wrote {
             if unstamp {
                 self.stamp = Stamp::Moved;
             }
@@ -441,7 +455,7 @@ impl Writer {
         if !ok {
             return;
         }
-        if changed_search { self.search.changed(); }
+        if search_dirty { self.arm_search_index(); }
         super::journal::settle(revs.iter().map(|(k, rev)| (k.as_str(), *rev)));
         for id in fresh {
             self.touched.insert(id, now);
@@ -509,7 +523,7 @@ impl Writer {
                     if r.is_ok() {
                         outbox::cached(&mut self.cache().outbox, &w);
                         super::journal::settle(clear.iter().filter(|(_, rev)| *rev > 0).map(|(k, rev)| (k.as_str(), *rev)));
-                        self.search.changed();
+                        self.arm_search_index();
                         rune::marks::mark("outbox.synced");
                     }
                     answer(done, r);
@@ -561,15 +575,28 @@ impl Writer {
             }
             Cmd::GetBlob { id, done } => done(sql::read_blob(&self.conn, &id).ok().flatten()),
             Cmd::GetPreview { server, session, done } => {
-                let row = self.conn.prepare_cached("SELECT updated_at, data FROM session_preview WHERE server = ?1 AND session = ?2").and_then(|mut s| s.query_row([&server, &session], |r| Ok((r.get(0)?, r.get(1)?))).optional());
-                done(row.ok().flatten());
+                let row: Option<(i64, Vec<u8>)> = self.conn.prepare_cached("SELECT updated_at, data FROM session_preview WHERE server = ?1 AND session = ?2").and_then(|mut s| s.query_row([&server, &session], |r| Ok((r.get(0)?, r.get(1)?))).optional()).ok().flatten();
+                if let Some((at, ref bytes)) = row {
+                    self.cache().preview_sums.insert((server, session), (at, twox_hash::XxHash3_64::oneshot(bytes)));
+                }
+                done(row);
             }
             Cmd::GetCache { key, version, done } => {
-                let row: Option<Vec<u8>> = self.conn.prepare_cached("SELECT data FROM cache WHERE key = ?1 AND version = ?2").and_then(|mut s| s.query_row(rusqlite::params![key, version], |r| r.get(0)).optional()).ok().flatten();
+                let row: Option<Vec<u8>> = self.conn.prepare_cached("SELECT data FROM cache WHERE key = ?1 AND version = ?2").and_then(|mut s| s.query_row(rusqlite::params![&key, version], |r| r.get(0)).optional()).ok().flatten();
+                if let Some(ref bytes) = row {
+                    self.cache().cache_sums.insert(key, (version, twox_hash::XxHash3_64::oneshot(bytes)));
+                }
                 done(row);
             }
         }
         false
+    }
+
+    fn arm_search_index(&mut self) {
+        if self.search.changed() {
+            let attempt = self.seq.next();
+            self.timers.insert("search", Some((attempt, Instant::now() + SEARCH_INDEX_DELAY)));
+        }
     }
 
     fn cache(&self) -> std::sync::MutexGuard<'_, Cache> {

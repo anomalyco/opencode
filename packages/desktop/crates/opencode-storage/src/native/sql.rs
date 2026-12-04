@@ -66,7 +66,7 @@ pub fn touch_blob(conn: &Connection, id: &str, now_ms: i64) -> rusqlite::Result<
 pub fn put_state(conn: &Connection, name: &str, key: &str, value: Option<&str>, now_ms: i64) -> rusqlite::Result<()> {
     match value {
         Some(v) => conn
-            .prepare_cached("INSERT INTO state (name, key, value, updated_at) VALUES (?1, ?2, ?3, ?4) ON CONFLICT (name, key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at")?
+            .prepare_cached("INSERT INTO state (name, key, value, updated_at) VALUES (?1, ?2, ?3, ?4) ON CONFLICT (name, key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at WHERE state.value != excluded.value")?
             .execute(params![name, key, v, now_ms])
             .map(drop),
         None => conn.prepare_cached("DELETE FROM state WHERE name = ?1 AND key = ?2")?.execute(params![name, key]).map(drop),
@@ -79,11 +79,14 @@ pub fn read_namespace(conn: &Connection, name: &str) -> rusqlite::Result<BTreeMa
     rows.collect()
 }
 
-pub fn put_document(conn: &Connection, key: &str, value: Option<&str>) -> rusqlite::Result<()> {
-    match value {
-        Some(v) => conn.prepare_cached("INSERT INTO document (key, value) VALUES (?1, ?2) ON CONFLICT (key) DO UPDATE SET value = excluded.value")?.execute(params![key, v]).map(drop),
-        None => conn.prepare_cached("DELETE FROM document WHERE key = ?1")?.execute([key]).map(drop),
-    }
+pub fn put_document(conn: &Connection, key: &str, value: Option<&str>) -> rusqlite::Result<bool> {
+    let changed = match value {
+        Some(v) => conn
+            .prepare_cached("INSERT INTO document (key, value) VALUES (?1, ?2) ON CONFLICT (key) DO UPDATE SET value = excluded.value WHERE document.value != excluded.value")?
+            .execute(params![key, v])?,
+        None => conn.prepare_cached("DELETE FROM document WHERE key = ?1")?.execute([key])?,
+    };
+    Ok(changed > 0)
 }
 
 pub fn put_window(conn: &Connection, id: &str, frame: Option<&WindowFrame>, now_ms: i64) -> rusqlite::Result<()> {

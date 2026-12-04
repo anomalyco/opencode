@@ -128,23 +128,31 @@ pub(crate) fn namespace_of(key: &str) -> Option<&str> {
 /// Records draft `key`'s new text (none: cleared) and returns its revision, for the writer to
 /// store beside it; 0 without a journal (a run in memory, a profile that couldn't reserve one).
 pub fn record(key: &str, text: Option<&str>) -> u64 {
+    record_journaled(key, text).0
+}
+
+/// Like [`record`], also reporting whether `text`'s bytes landed in the memory-mapped journal
+/// (so a kill preserves this exact draft without an immediate SQLite WAL commit). Clears
+/// (`None`), oversized drafts, and unavailable/contended journals return `false` so the caller
+/// still commits promptly via `Storage::commit_soon`.
+pub fn record_journaled(key: &str, text: Option<&str>) -> (u64, bool) {
     if !is_draft_key(key) {
-        return 0;
+        return (0, false);
     }
     if JOURNAL.get().is_none() && !(HOLDING.load(Ordering::Acquire) && hold(key, text)) {
-        return 0;
+        return (0, false);
     }
-    let Some(j) = JOURNAL.get().filter(|j| j.open.load(Ordering::Acquire)) else { return 0 };
+    let Some(j) = JOURNAL.get().filter(|j| j.open.load(Ordering::Acquire)) else { return (0, false) };
     let seq = j.seq.fetch_add(1, Ordering::AcqRel) + 1;
     if j.busy.compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed).is_err() {
-        return seq;
+        return (seq, false);
     }
     // SAFETY: `busy` is ours.
     #[allow(unsafe_code)]
     let inner = unsafe { &mut *j.inner.get() };
-    inner.write(j, key, seq, text);
+    let written = inner.write(j, key, seq, text);
     j.busy.store(false, Ordering::Release);
-    seq
+    (seq, written)
 }
 
 /// The revision of draft `key`'s newest change (what a send that takes its words settles).
@@ -229,14 +237,16 @@ pub(crate) fn is_clean() -> bool {
 }
 
 impl Inner {
-    fn write(&mut self, j: &Journal, key: &str, seq: u64, text: Option<&str>) {
+    fn write(&mut self, j: &Journal, key: &str, seq: u64, text: Option<&str>) -> bool {
         let at = text.and_then(|t| self.append(j, key, seq, t));
+        let written = at.is_some();
         match self.index.get_mut(key) {
             Some(e) => *e = Entry { seq, at },
             None => {
                 self.index.insert(key.to_owned(), Entry { seq, at });
             }
         }
+        written
     }
 
     /// Appends a record in the active half, moving to the other half when it's full.

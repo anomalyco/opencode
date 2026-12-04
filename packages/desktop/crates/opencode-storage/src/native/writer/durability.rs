@@ -25,8 +25,11 @@ const REPAGE_MAX: i64 = 64 * 1024 * 1024;
 pub(super) const UNSYNCED: &str = "PRAGMA synchronous = OFF; PRAGMA wal_autocheckpoint = 0";
 pub(super) const SYNCED: &str = "PRAGMA synchronous = NORMAL; PRAGMA wal_autocheckpoint = 1000";
 const DURABLE: &str = "PRAGMA synchronous = FULL; PRAGMA wal_autocheckpoint = 0";
-/// The longest unsynced commits pile up, and the most WAL they fill, before a checkpoint syncs them.
+/// The longest unsynced commits wait before `SyncWal` syncs `-wal` in place (zero `pwrite`
+/// amplification), and the most WAL they fill before a `PASSIVE` checkpoint bounds `-wal` size.
 const UNSYNCED_FOR: Duration = Duration::from_secs(30);
+const UNSYNCED_FOR_MS: u64 = 30_000;
+const SYNC_THEN_CHECKPOINT_MS: u64 = IDLE_CHECKPOINT_MS.saturating_sub(UNSYNCED_FOR_MS);
 const UNSYNCED_BYTES: u64 = 16 * 1024 * 1024;
 
 /// Lazily opened handle to `<db>-wal`, kept open across `Clean` and `Dirty` because
@@ -154,7 +157,7 @@ fn wal_step(seq: &mut Seq, state: &mut Wal, event: WalEvent) -> Effects<WalEffec
         (Wal::Clean, WalEvent::OpenedDirty { boot_stale, now }) => {
             let attempt = seq.next();
             *state = Wal::Dirty { attempt, boot_stale, sync: WalSync::Unsynced { since: now, base_bytes: 0 } };
-            Effects::one(WalEffect::ArmTimer { attempt, delay_ms: IDLE_CHECKPOINT_MS })
+            Effects::one(WalEffect::ArmTimer { attempt, delay_ms: UNSYNCED_FOR_MS.min(IDLE_CHECKPOINT_MS) })
         }
         // Marks the boot record stale without recording a new commit; preserves sync status.
         (s, WalEvent::BootStale) => {
@@ -162,9 +165,13 @@ fn wal_step(seq: &mut Seq, state: &mut Wal, event: WalEvent) -> Effects<WalEffec
                 Wal::Clean => WalSync::Synced { base_bytes: 0 },
                 Wal::Dirty { sync, .. } => sync,
             };
+            let delay_ms = match sync {
+                WalSync::Unsynced { .. } => UNSYNCED_FOR_MS.min(IDLE_CHECKPOINT_MS),
+                WalSync::Synced { .. } => IDLE_CHECKPOINT_MS,
+            };
             let attempt = seq.next();
             *state = Wal::Dirty { attempt, boot_stale: true, sync };
-            Effects::one(WalEffect::ArmTimer { attempt, delay_ms: IDLE_CHECKPOINT_MS })
+            Effects::one(WalEffect::ArmTimer { attempt, delay_ms })
         }
         (s, WalEvent::DurableCommitted { boot, wal_bytes }) => {
             let prev_boot = matches!(s, Wal::Dirty { boot_stale: true, .. });
@@ -186,15 +193,22 @@ fn wal_step(seq: &mut Seq, state: &mut Wal, event: WalEvent) -> Effects<WalEffec
             let boot_stale = prev_boot || boot;
             // Stay Unsynced until PassiveCheckpointed or WalSynced confirms durability.
             *state = Wal::Dirty { attempt, boot_stale, sync: WalSync::Unsynced { since, base_bytes } };
-            if now.saturating_duration_since(since) >= UNSYNCED_FOR || wal_bytes - base_bytes >= UNSYNCED_BYTES {
+            let elapsed = now.saturating_duration_since(since);
+            if wal_bytes - base_bytes >= UNSYNCED_BYTES {
+                // Bound `-wal` growth once it exceeds UNSYNCED_BYTES.
                 Effects::two(WalEffect::PassiveCheckpoint, WalEffect::ArmTimer { attempt, delay_ms: IDLE_CHECKPOINT_MS })
+            } else if elapsed >= UNSYNCED_FOR {
+                // Sync `-wal` directly at the 30 s power-cut bound without rewriting main DB pages.
+                Effects::two(WalEffect::SyncWal, WalEffect::ArmTimer { attempt, delay_ms: IDLE_CHECKPOINT_MS })
             } else {
-                Effects::one(WalEffect::ArmTimer { attempt, delay_ms: IDLE_CHECKPOINT_MS })
+                let rem = UNSYNCED_FOR.saturating_sub(elapsed).as_millis() as u64;
+                Effects::one(WalEffect::ArmTimer { attempt, delay_ms: rem.clamp(1, IDLE_CHECKPOINT_MS) })
             }
         }
-        (Wal::Dirty { attempt, boot_stale, .. }, WalEvent::PassiveCheckpointed) => {
+        (Wal::Dirty { boot_stale, .. }, WalEvent::PassiveCheckpointed) => {
+            let attempt = seq.next();
             *state = Wal::Dirty { attempt, boot_stale, sync: WalSync::Synced { base_bytes: 0 } };
-            Effects::none()
+            Effects::one(WalEffect::ArmTimer { attempt, delay_ms: IDLE_CHECKPOINT_MS })
         }
         (Wal::Dirty { attempt, boot_stale, sync }, WalEvent::PassiveCheckpointIncomplete { now }) => {
             let sync = match sync {
@@ -204,20 +218,24 @@ fn wal_step(seq: &mut Seq, state: &mut Wal, event: WalEvent) -> Effects<WalEffec
             *state = Wal::Dirty { attempt, boot_stale, sync };
             Effects::one(WalEffect::SyncWal)
         }
-        (Wal::Dirty { attempt, boot_stale, .. }, WalEvent::WalSynced { wal_bytes }) => {
+        (Wal::Dirty { boot_stale, .. }, WalEvent::WalSynced { wal_bytes }) => {
+            let attempt = seq.next();
             *state = Wal::Dirty { attempt, boot_stale, sync: WalSync::Synced { base_bytes: wal_bytes } };
-            Effects::none()
+            Effects::one(WalEffect::ArmTimer { attempt, delay_ms: SYNC_THEN_CHECKPOINT_MS.max(1) })
         }
-        (Wal::Dirty { attempt, boot_stale, sync }, WalEvent::WalSyncFailed { now }) => {
-            let sync = match sync {
-                WalSync::Unsynced { since, base_bytes } => WalSync::Unsynced { since, base_bytes },
-                WalSync::Synced { base_bytes } => WalSync::Unsynced { since: now, base_bytes },
+        (Wal::Dirty { boot_stale, sync, .. }, WalEvent::WalSyncFailed { now }) => {
+            let base_bytes = match sync {
+                WalSync::Unsynced { base_bytes, .. } | WalSync::Synced { base_bytes } => base_bytes,
             };
-            *state = Wal::Dirty { attempt, boot_stale, sync };
-            Effects::none()
+            let attempt = seq.next();
+            *state = Wal::Dirty { attempt, boot_stale, sync: WalSync::Unsynced { since: now, base_bytes } };
+            Effects::one(WalEffect::ArmTimer { attempt, delay_ms: IDLE_CHECKPOINT_MS })
         }
-        (Wal::Dirty { attempt, boot_stale, .. }, WalEvent::TimerFired { attempt: fired }) if attempt == fired => {
-            Effects::one(WalEffect::Checkpoint { rebuild_boot: boot_stale })
+        (Wal::Dirty { attempt, boot_stale, sync }, WalEvent::TimerFired { attempt: fired }) if attempt == fired => {
+            match sync {
+                WalSync::Unsynced { .. } => Effects::one(WalEffect::SyncWal),
+                WalSync::Synced { .. } => Effects::one(WalEffect::Checkpoint { rebuild_boot: boot_stale }),
+            }
         }
         (Wal::Dirty { boot_stale, .. }, WalEvent::QuitRequested) => {
             Effects::two(WalEffect::CancelTimer, WalEffect::Checkpoint { rebuild_boot: boot_stale })

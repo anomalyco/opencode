@@ -117,7 +117,10 @@ fn move_first(plugin: &str, ns: &str, name: &str, key: &str) {
         (Some(serde_json::to_string(list).unwrap_or_default()), evicted)
     });
     if let Some(order) = changed {
-        crate::storage::set(ns, &index, order);
+        let ns_owned = ns.to_owned();
+        crate::storage::with_storage(move |s| {
+            s.state().set(&ns_owned, &index, order);
+        });
     }
     for gone in evicted {
         crate::storage::delete(ns, &gone);

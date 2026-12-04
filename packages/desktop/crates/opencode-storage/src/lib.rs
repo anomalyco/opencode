@@ -24,11 +24,16 @@ mod stores;
 /// even while the database's writes wait on a busy disk. A no-op on the web.
 pub mod journal {
     #[cfg(not(target_arch = "wasm32"))]
-    pub use crate::native::journal::{is_draft_key, latest, record};
+    pub use crate::native::journal::{is_draft_key, latest, record, record_journaled};
 
     #[cfg(target_arch = "wasm32")]
     pub fn record(_key: &str, _text: Option<&str>) -> u64 {
         0
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub fn record_journaled(_key: &str, _text: Option<&str>) -> (u64, bool) {
+        (0, false)
     }
 
     #[cfg(target_arch = "wasm32")]

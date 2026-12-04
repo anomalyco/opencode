@@ -13,8 +13,10 @@ use crate::machine::draft_gc::BLOB_GRACE_MS;
 use crate::machine::write_behind::WriteBehindEvent;
 
 /// One batch's rows. Documents' long strings become chunks here (never on the caller's thread);
-/// a chunk this run touched within half the grace period isn't touched again.
-pub(super) fn apply(tx: &Connection, batch: &Batch, now: i64, touched: &HashMap<String, i64>, fresh: &mut Vec<String>) -> rusqlite::Result<()> {
+/// a chunk this run touched within half the grace period isn't touched again. Returns `true` when
+/// any search-indexed entity (draft or session copy) actually changed on disk.
+pub(super) fn apply(tx: &Connection, batch: &Batch, now: i64, touched: &HashMap<String, i64>, fresh: &mut Vec<String>) -> rusqlite::Result<bool> {
+    let mut search_dirty = false;
     match batch {
         Batch::State(_, rows) => {
             for ((name, key), value) in rows {
@@ -28,32 +30,35 @@ pub(super) fn apply(tx: &Connection, batch: &Batch, now: i64, touched: &HashMap<
         }
         Batch::Docs(_, rows) => {
             for (key, (value, rev)) in rows {
-                crate::native::search::index::draft(tx,key,now)?;
                 if *rev > 0 {
                     crate::native::journal::put_rev(tx, key, *rev)?;
                 }
-                let Some(text) = value else {
-                    sql::put_document(tx, key, None)?;
-                    continue;
+                let changed = match value {
+                    None => sql::put_document(tx, key, None)?,
+                    Some(text) => {
+                        let (stored, chunks) = sql::encode_text(text);
+                        for (id, data) in &chunks {
+                            if touched.get(id).is_some_and(|t| now - t < BLOB_GRACE_MS / 2) {
+                                continue;
+                            }
+                            if !sql::insert_blob(tx, id, data, now)? {
+                                sql::touch_blob(tx, id, now)?;
+                            }
+                            fresh.push(id.clone());
+                        }
+                        sql::put_document(tx, key, Some(&stored))?
+                    }
                 };
-                let (stored, chunks) = sql::encode_text(text);
-                for (id, data) in &chunks {
-                    if touched.get(id).is_some_and(|t| now - t < BLOB_GRACE_MS / 2) {
-                        continue;
-                    }
-                    if !sql::insert_blob(tx, id, data, now)? {
-                        sql::touch_blob(tx, id, now)?;
-                    }
-                    fresh.push(id.clone());
+                if changed && crate::native::search::index::draft(tx, key, now)? {
+                    search_dirty = true;
                 }
-                sql::put_document(tx, key, Some(&stored))?;
             }
         }
         Batch::Previews(_, rows) => {
             for ((server, session), value) in rows {
                 match value {
                     Some((at, data)) => tx
-                        .prepare_cached("INSERT INTO session_preview (server, session, updated_at, data) VALUES (?1, ?2, ?3, ?4) ON CONFLICT (server, session) DO UPDATE SET updated_at = excluded.updated_at, data = excluded.data")?
+                        .prepare_cached("INSERT INTO session_preview (server, session, updated_at, data) VALUES (?1, ?2, ?3, ?4) ON CONFLICT (server, session) DO UPDATE SET updated_at = excluded.updated_at, data = excluded.data WHERE session_preview.updated_at != excluded.updated_at OR session_preview.data != excluded.data")?
                         .execute(rusqlite::params![server, session, at, &**data])?,
                     None => tx.prepare_cached("DELETE FROM session_preview WHERE server = ?1 AND session = ?2")?.execute([server, session])?,
                 };
@@ -61,17 +66,20 @@ pub(super) fn apply(tx: &Connection, batch: &Batch, now: i64, touched: &HashMap<
         }
         Batch::Caches(_, rows) => {
             for (key, value) in rows {
-                if key.starts_with("rune.copy\n") { crate::native::search::index::mark(tx,key,now)?; }
-                match value {
+                let changed = match value {
                     Some((version, data)) => tx
-                        .prepare_cached("INSERT INTO cache (key, version, data, touched_at) VALUES (?1, ?2, ?3, ?4) ON CONFLICT (key) DO UPDATE SET version = excluded.version, data = excluded.data, touched_at = excluded.touched_at")?
+                        .prepare_cached("INSERT INTO cache (key, version, data, touched_at) VALUES (?1, ?2, ?3, ?4) ON CONFLICT (key) DO UPDATE SET version = excluded.version, data = excluded.data, touched_at = excluded.touched_at WHERE cache.version != excluded.version OR cache.data != excluded.data")?
                         .execute(rusqlite::params![key, version, &**data, now])?,
                     None => tx.prepare_cached("DELETE FROM cache WHERE key = ?1")?.execute([key])?,
                 };
+                if changed > 0 && key.starts_with("rune.copy\n") {
+                    crate::native::search::index::mark(tx, key, now)?;
+                    search_dirty = true;
+                }
             }
         }
     }
-    Ok(())
+    Ok(search_dirty)
 }
 
 /// How a batch's write went, as its machine's event.
