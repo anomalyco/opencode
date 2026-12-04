@@ -111,3 +111,13 @@ experiment, and with it off the Rust client draws what TypeScript draws. Delete 
   The config is left as it is. The palette says "Show sidebar" or "Hide sidebar".
 - Reason: a quick hide is not a permanent, global preference edit, and a title should say what the command will
   do.
+
+## A mark for the hidden tabs that need the user
+
+- TypeScript: the tabs always show, so their markers are the only sign that another session waits, failed or
+  finished unread (`packages/tui/src/component/session-tabs-rail.tsx`).
+- Rust, quiet: while the vertical tabs are hidden, the left end of the prompt footer leads with a mark when another
+  open tab waits on a permission or a question, failed, or finished unread: the rail's glyph and colour for the most
+  pressing of them (`!`, `?`, `•`) and how many need the user, `! 1`, `• 2` (`crates/tui/src/tabs/mod.rs`,
+  `attention_mark`). A tab that only works shows nothing. A click on it shows the tabs.
+- Reason: hiding the tabs must not hide the one thing they tell you that nothing else on screen does.

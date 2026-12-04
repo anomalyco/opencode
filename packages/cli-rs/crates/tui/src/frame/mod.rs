@@ -338,6 +338,7 @@ pub fn refresh(tui: &Tui) {
     } else {
         rail::sync_tooltip(tui);
     }
+    sync_attention(tui);
     tui.app.request_redraw();
 }
 
@@ -345,6 +346,15 @@ pub fn refresh(tui: &Tui) {
 pub(crate) fn observe_markers(tui: &Tui, changes: &Changes) {
     strip::observe(&tui.frame.strip, tui, changes);
     rail::observe(&tui.frame.rail, tui);
+    sync_attention(tui);
+}
+
+/// Brings the prompt's mark of the tabs that need the user up to the tabs.
+fn sync_attention(tui: &Tui) {
+    let prompt = tui.prompt.current.borrow().upgrade();
+    if let Some(prompt) = prompt {
+        prompt.sync_attention(tui);
+    }
 }
 
 /// Request frames until the unread marker stops fading.

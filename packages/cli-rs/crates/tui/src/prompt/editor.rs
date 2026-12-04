@@ -242,6 +242,9 @@ pub struct Inner {
     followed: Cell<bool>,
     footer_row: View,
     location_box: View,
+    /// The mark of the open tabs that need the user while the tabs are hidden, and what it last showed.
+    attention: Text,
+    attention_shown: RefCell<Option<(&'static str, usize, Color)>>,
     location_width: Cell<u16>,
     footer_slots: RefCell<(Option<opencode_plugin::SlotInput>, Vec<opencode_plugin::SlotMount>)>,
     hovered: Cell<bool>,
@@ -433,12 +436,14 @@ pub fn mount(tui: &Tui, session: Option<&SessionID>) -> Prompt {
     let footer = Text::new(app, "").truncate(true).wrap(WrapMode::None);
     let staging = super::r#move::Move::new(app, opencode_ui::motion::enabled(tui.config().info.animations));
     let editor_file = Text::new(app, "").truncate(true).wrap(WrapMode::None).shrink(1.0);
+    let attention = Text::new(app, "").wrap(WrapMode::None).shrink(0.0).visible(false);
     let location_box = View::new(app)
         .row()
         .grow(1.0)
         .shrink(1.0)
         .min_width(0)
         .gap(1)
+        .child(&attention)
         .child(&running)
         .child(staging.root())
         .child(&footer);
@@ -465,6 +470,8 @@ pub fn mount(tui: &Tui, session: Option<&SessionID>) -> Prompt {
         followed: Cell::new(false),
         footer_row,
         location_box,
+        attention,
+        attention_shown: RefCell::default(),
         location_width: Cell::new(app.size().0),
         footer_slots: RefCell::default(),
         hovered: Cell::new(false),
@@ -839,7 +846,29 @@ impl Inner {
         // `<Show>`: no file, no child, so the row keeps no gap for it.
         self.editor_file.visible(!file.is_empty());
         self.editor_file.set_text(vec![file.fg(color)]);
+        self.sync_attention(tui);
         self.mount_footer(tui);
+        self.app.request_redraw();
+    }
+
+    /// Shows how many other open tabs need the user while the tabs are hidden (quiet chrome): `! 1`, `• 2`.
+    pub(crate) fn sync_attention(&self, tui: &Tui) {
+        let mark = crate::frame::rail_hidden(tui).then(|| {
+            let viewed = self.session.as_ref().map(|session| tui.data.read(|state| state.root(session).to_owned()));
+            let others = tui.tabs.open_ids(tui).into_iter().filter(|id| Some(id) != viewed.as_ref());
+            crate::tabs::attention_mark(others.map(|id| tui.tabs.status(tui, &id)).collect::<Vec<_>>())
+        });
+        let theme = tui.page();
+        let shown =
+            mark.flatten().map(|(status, glyph, count)| (glyph, count, crate::tabs::mark_color(&status, &theme)));
+        if *self.attention_shown.borrow() == shown {
+            return;
+        }
+        self.attention.visible(shown.is_some());
+        if let Some((glyph, count, color)) = shown {
+            self.attention.set_text(vec![glyph.fg(color), format!(" {count}").fg(theme.text.muted)]);
+        }
+        *self.attention_shown.borrow_mut() = shown;
         self.app.request_redraw();
     }
 
@@ -1008,6 +1037,17 @@ fn connect_location(inner: &Rc<Inner>) {
             && let Some(tui) = prompt.tui.upgrade()
         {
             prompt.refresh(&tui);
+        }
+    }));
+    inner.attention.mouse_pointer(opencode_ui::click_pointer(true));
+    inner.attention.on_mouse(bind!(inner, |prompt, _, event| {
+        if event.kind != MouseEventKind::Up(MouseButton::Left) {
+            return;
+        }
+        if let Some(tui) = prompt.tui.upgrade()
+            && crate::frame::rail_hidden(&tui)
+        {
+            crate::frame::toggle_rail(&tui);
         }
     }));
     inner.footer.on_hover(bind!(inner, |prompt, _, hovered| {

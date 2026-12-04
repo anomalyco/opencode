@@ -789,6 +789,28 @@ pub fn status(state: &State, session: &(impl AsRef<str> + ?Sized), prompt_pulse:
     Status { unread, prompt_pulse, attention, busy }
 }
 
+/// The mark the hidden tabs leave at the footer's left end (quiet chrome): the most pressing state among `others`,
+/// the open tabs the user is not viewing, its glyph as the rail draws it, and how many of them need the user. A tab
+/// waiting on the user comes first, then a failure, then an unread finish; a tab that only works needs nothing.
+pub(crate) fn attention_mark(others: impl IntoIterator<Item = Status>) -> Option<(Status, &'static str, usize)> {
+    let rank = |status: &Status| match (status.attention, status.unread) {
+        (Some(Attention::Permission), _) => Some(0),
+        (Some(Attention::Question), _) => Some(1),
+        (None, Some(_)) if status.busy => None,
+        (None, Some(Unread::Error)) => Some(2),
+        (None, Some(Unread::Activity)) => Some(3),
+        (None, None) => None,
+    };
+    let needs: Vec<(usize, Status)> = others.into_iter().filter_map(|status| Some((rank(&status)?, status))).collect();
+    let (rank, top) = *needs.iter().min_by_key(|(rank, _)| *rank)?;
+    Some((top, ["!", "?", strip::UNREAD_MARKER, strip::UNREAD_MARKER][rank], needs.len()))
+}
+
+/// The colour the rail gives `status`'s marker.
+pub(crate) fn mark_color(status: &Status, theme: &opencode_ui::theme::Theme) -> opentui::prelude::Color {
+    strip::feedback(status, theme).unwrap_or(theme.accent().step(200))
+}
+
 /// Posts `session.view` for the open root session once per idle watermark, while the terminal has focus.
 /// Viewed state is server-global, so this runs with tabs off too.
 fn acknowledge(tui: &Tui) {
@@ -841,4 +863,32 @@ fn acknowledge(tui: &Tui) {
             )));
         }),
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_mark_shows_iff_another_tab_waits_failed_or_finished_unread() {
+        let mut states = Vec::new();
+        for unread in [None, Some(Unread::Activity), Some(Unread::Error)] {
+            for attention in [None, Some(Attention::Permission), Some(Attention::Question)] {
+                states.extend([false, true].map(|busy| Status { unread, attention, busy, prompt_pulse: 0 }));
+            }
+        }
+        let needs = |status: &Status| status.attention.is_some() || status.unread.is_some() && !status.busy;
+        // Every list of up to three tabs.
+        for length in 0..=3 {
+            for index in 0..states.len().pow(length) {
+                let tabs: Vec<Status> =
+                    (0..length).map(|at| states[index / states.len().pow(at) % states.len()]).collect();
+                let mark = attention_mark(tabs.iter().copied());
+                let count = tabs.iter().filter(|status| needs(status)).count();
+                assert_eq!(mark.map(|(_, _, count)| count), (count > 0).then_some(count), "{tabs:?}");
+                let waits = tabs.iter().any(|status| status.attention.is_some());
+                assert!(mark.is_none_or(|(_, glyph, _)| waits == matches!(glyph, "!" | "?")), "{tabs:?}");
+            }
+        }
+    }
 }
