@@ -215,6 +215,24 @@ describe("SessionModelRequest.unsupportedParts", () => {
   })
 })
 
+describe("SessionModelRequest.unsupportedParts audio and video", () => {
+  test("refuses audio and video on protocols that cannot carry them, even when the model lists them", () => {
+    const messages = [
+      Message.user([
+        { type: "media", media: Media.base64("AAAA", "audio/wav"), filename: "clip.wav" },
+        { type: "media", media: Media.base64("AAAA", "video/mp4"), filename: "clip.mp4" },
+      ]),
+    ]
+    const accepts = capabilities(["text", "audio", "video"])
+
+    expect(unsupportedParts(messages, accepts, "google", "generate-content")).toEqual(messages)
+    expect(unsupportedParts(messages, accepts, "openrouter", "chat-completions")[0]?.content).toEqual([
+      TextPart.make('ERROR: Cannot read "clip.wav" (this model does not support audio input). Inform the user.'),
+      TextPart.make('ERROR: Cannot read "clip.mp4" (this model does not support video input). Inform the user.'),
+    ])
+  })
+})
+
 describe("SessionModelRequest.boundMedia", () => {
   test("preserves images below the trigger", () => {
     const messages = [Message.user({ type: "media", media: Media.base64("aGVsbG8=", "image/png") })]
