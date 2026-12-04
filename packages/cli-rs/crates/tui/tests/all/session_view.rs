@@ -12,6 +12,7 @@ use opencode_api::memory::{Memory, Route as MemoryRoute};
 use opencode_api::transport::{BoxFuture, Request, Response, Transport};
 use opencode_plugin::abi;
 use opencode_tui::{Deps, Tui};
+use opencode_ui::theme::TerminalColors;
 use opentui::prelude::*;
 use opentui::testing::TestApp;
 use serde_json::{Value, json};
@@ -596,7 +597,7 @@ fn a_session_view_lets_go_of_its_settings_listeners() {
 }
 
 /// A finished turn of 24 commands and an answer of `lines` paragraphs, summarized at Low verbosity, after `earlier`
-/// prompts.
+/// prompts, in the system theme, whose page background is transparent, and with no toast on screen.
 fn mount_tall(earlier: usize, lines: usize) -> Harness {
     let mut content: Vec<Value> = (0..24)
         .map(|index| {
@@ -625,7 +626,7 @@ fn mount_tall(earlier: usize, lines: usize) -> Harness {
         let id = format!("user-{index:02}");
         json!({ "type": "user", "id": id, "text": format!("Earlier {index}"), "time": { "created": index } })
     }));
-    let mut routes = location_routes("/a", None, 10.0);
+    let mut routes = location_routes("/a", None, 0.0);
     routes.extend([
         MemoryRoute::json(
             "GET",
@@ -637,8 +638,16 @@ fn mount_tall(earlier: usize, lines: usize) -> Harness {
         MemoryRoute::json("GET", "/api/session/ses_tall/message", 200, &json!({ "data": tall, "cursor": {} })),
         MemoryRoute::json("GET", "/api/session/ses_tall/inbox", 200, &json!({ "data": [] })),
         MemoryRoute::json("GET", "/api/session/ses_tall/permission", 200, &json!({ "data": [] })),
+        MemoryRoute::json("GET", "/api/experimental/migration/v1", 200, &json!({ "status": "completed" })),
     ]);
-    let h = mount_with(100, "ses_tall", json!({ "animations": false, "session": { "verbosity": "low" } }), routes);
+    let config = json!({ "animations": false, "theme": { "name": "system" }, "session": { "verbosity": "low" } });
+    let h = mount_with(100, "ses_tall", config, routes);
+    // The terminal's answer to the palette probe, which the system theme is built from.
+    let (background, foreground) = (Some("#101018".to_owned()), Some("#e0e0e0".to_owned()));
+    let colors =
+        TerminalColors { default_background: background, default_foreground: foreground, ..Default::default() };
+    h.tui.theme.borrow_mut().palette(colors);
+    h.tui.theme_changed();
     h.wait_for("Tall answer");
     h.wait_for("24 commands");
     h
@@ -661,9 +670,10 @@ fn toggling_a_summary_never_moves_it() {
     panic!("the summary never left the screen:\n{}", h.app.text());
 }
 
-/// Anywhere inside an open group whose header is above the view, the first line shows the header, and a click there or
-/// "Collapse group" closes the group with the header on that line. At the tail the header is on that line, and below
-/// it the rows fill the view exactly, so no offset here clamps on closing.
+/// Anywhere inside an open group whose header is above the view, the first line shows the header and nothing of the row
+/// beneath, also on a transparent page, and a click there or "Collapse group" closes the group with the header on that
+/// line. At the tail the header is on that line, and below it the rows fill the view exactly, so no offset here clamps
+/// on closing.
 #[test]
 fn an_open_group_shows_its_header_on_the_first_line() {
     let h = mount_tall(48, 9);
@@ -673,7 +683,8 @@ fn an_open_group_shows_its_header_on_the_first_line() {
         h.app.render();
         (0..steps).for_each(|_| h.app.scroll(30, 10, true));
         h.app.advance(Duration::from_millis(600));
-        assert_eq!(support::at(&h.app.text(), "− 24 commands"), Some((x, top)), "{}", h.app.text());
+        let first = h.app.text().lines().nth(usize::from(top)).unwrap_or_default().trim_end().to_owned();
+        assert_eq!(first, format!("{:1$}− 24 commands", "", usize::from(x)), "{}", h.app.text());
         match command {
             true => drop(h.tui.keymap.dispatch("session.group.collapse", None)),
             false => h.app.click(x, top),
