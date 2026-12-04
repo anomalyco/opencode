@@ -60,8 +60,7 @@ function linuxExecutableName(appId: string): string {
   return appId.replace(/\.desktop$/, "")
 }
 
-const getBase = (appId: string): Configuration => {
-  const target = getCurrentCli()
+const getBase = (appId: string, target: ReturnType<typeof getCurrentCli>): Configuration => {
   const binding = previewBinding(target.os, target.cpu)
   const desktopName = `${appId}.desktop`
 
@@ -235,19 +234,26 @@ const getBase = (appId: string): Configuration => {
 export function getConfig() {
   const channel = resolveChannel()
   const appId = APP_IDS[channel]
-  const base = getBase(appId)
+  const target = getCurrentCli()
+  const feed = channel === "prod" ? "latest" : channel
+
+  const base = {
+    ...getBase(appId, target),
+    appId,
+    publish: {
+      provider: "generic",
+      url: `https://opencode.ai/update/api/${feed}/desktop/opencode/`,
+      channel: "latest",
+      // The files service returns the full installer for multipart range requests that bypass its cache (#68009).
+      useMultipleRangeRequest: target.os === "win32" ? false : undefined,
+    },
+  } satisfies Configuration
 
   switch (channel) {
     case "dev": {
       return {
         ...base,
-        appId,
         productName: "OpenCode Dev",
-        publish: {
-          provider: "generic",
-          url: "https://opencode.ai/update/api/dev/desktop/opencode/",
-          channel: "latest",
-        },
         deb: { fpm: [...previewCompressionFpm("deb"), metainfoFpm(appId)] },
         rpm: {
           packageName: "opencode-dev",
@@ -259,14 +265,8 @@ export function getConfig() {
     case "beta": {
       return {
         ...base,
-        appId,
         productName: "OpenCode Beta",
         protocols: { name: "OpenCode Beta", schemes: ["opencode"] },
-        publish: {
-          provider: "generic",
-          url: "https://opencode.ai/update/api/beta/desktop/opencode/",
-          channel: "latest",
-        },
         deb: { fpm: [...previewCompressionFpm("deb"), metainfoFpm(appId)] },
         rpm: {
           packageName: "opencode-beta",
@@ -278,7 +278,6 @@ export function getConfig() {
     case "prod": {
       return {
         ...base,
-        appId,
         productName: "OpenCode",
         protocols: { name: "OpenCode", schemes: ["opencode"] },
         // An Icon Composer package compiles to Assets.car, which macOS 26 and later draw the app icon from
@@ -286,16 +285,27 @@ export function getConfig() {
         mac: { ...base.mac, icon: "resources/icons/icon.icon" },
         // The DMG volume icon would otherwise use the same actool-generated ICNS.
         dmg: { icon: "resources/icons/icon.icns" },
-        publish: {
-          provider: "generic",
-          url: "https://opencode.ai/update/api/latest/desktop/opencode/",
-          channel: "latest",
-        },
         deb: { fpm: [metainfoFpm(appId), legacyDesktopEntryFpm] },
         rpm: { packageName: "opencode", fpm: [rpmNoBuildIdLinksFpm, metainfoFpm(appId), legacyDesktopEntryFpm] },
       }
     }
   }
+}
+
+// Electron Builder does not write app-update.yml for --dir builds.
+export async function writeUpdateConfig(resources: string, publish: ReturnType<typeof getConfig>["publish"]) {
+  const name: string = (await Bun.file(new URL("./package.json", import.meta.url)).json()).name
+  await Bun.write(
+    path.join(resources, "app-update.yml"),
+    Bun.YAML.stringify(
+      {
+        ...publish,
+        updaterCacheDirName: `${name.replace(/[/\\:*?"<>|]/g, "").toLowerCase()}-updater`,
+      },
+      null,
+      2,
+    ),
+  )
 }
 
 export default getConfig()
