@@ -1,5 +1,6 @@
 export * as CodeModeTool from "./tool.js"
 
+import { isDeepStrictEqual } from "node:util"
 import { ToolFailure, type ToolDefinition } from "@opencode/ai/effect"
 import { CodeMode, Namespace, Tool } from "@opencode/codemode"
 import type {
@@ -498,7 +499,7 @@ export const create = (
                       const value = jsonValue(input)
                       // A re-run can't restore a value JSON cannot hold, or one the round trip changes such as a Date,
                       // so it fires the hook again instead.
-                      if (value === undefined || !Bun.deepEquals(value, input)) return
+                      if (value === undefined || !isDeepStrictEqual(value, input)) return
                       beforeCalls.set(key, { callID: id, tool, input: value })
                     },
                   },
