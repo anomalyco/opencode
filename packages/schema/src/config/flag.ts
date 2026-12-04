@@ -13,7 +13,6 @@ export const registry = {
   artifacts: "Enable experimental artifacts backed by pluggable providers.",
   console_watches:
     "Watch Slack threads, GitHub pull requests, issues, commits and Actions runs, and the workspace's MCP servers' events through OpenCode Console, and wake sessions when they change.",
-  recommended_api: "Use each model's recommended API from models.dev instead of the first API it lists.",
   model_speeds:
     "Offer a model's faster and slower service tiers (fast, flex…) as speeds of that model: one entry in the model picker with a speed selector, instead of a separate entry per tier such as gpt-5.5-fast.",
   full_codemode: "Enable the full Code Mode work in progress.",
@@ -27,11 +26,13 @@ export const registry = {
   opencode_api:
     'Let Code Mode scripts call the OpenCode HTTP API with fetch("opencode:///api/..."), in-process and already signed in, with calls checked as the equivalent opencode api shell command. On by default in local and dev builds and unavailable in releases.',
   mcp_skills:
-    "Load skills from MCP servers that offer them (the io.modelcontextprotocol/skills extension), named <server>:<skill>. A server that offers skills no longer has its instructions included.",
+    "Load skills from MCP servers that offer them (the io.modelcontextprotocol/skills extension), named <server>:<skill>.",
   compaction_jobs:
     "List a session's subagents, with their session IDs, and its running background jobs in its compaction checkpoints, so the agent can still continue or account for them after compacting.",
   sqlite_fts:
     "Build an SQLite full-text index of session titles and message text in the background, and enable the opencode.session.search and opencode.session.read tools. The index covers every session in the database and starts while any loaded location enables it; SQLite keeps it current from then on, also after this is turned off.",
+  google_ai_plan:
+    "Offer Sign in with Google (AI Ultra), which runs Gemini models on the user's Google AI plan instead of an API key.",
   browser_stream_tunnel:
     "Stream remote desktop browser TCP traffic over one prewarmed, ticket-authenticated binary WebSocket per live browser attachment instead of per-chunk RPC.",
 } as const satisfies Record<string, string>
@@ -43,4 +44,4 @@ export const ui: readonly Key[] = ["full_codemode"]
 export const optInOnly: ReadonlySet<Key> = new Set(["todo"])
 
 /** Flags that stay off outside local and dev builds, whatever `OPENCODE_FLAGS` or config say. */
-export const localOnly: ReadonlySet<Key> = new Set(["opencode_api"])
+export const localOnly: ReadonlySet<Key> = new Set(["opencode_api", "google_ai_plan"])

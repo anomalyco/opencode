@@ -189,6 +189,23 @@ describe("file content machine", () => {
     expect(transitionFileContent(step.state, succeeded(1, before)).state).toBe(step.state)
   })
 
+  test("content whose URL expired stays shown and the next plain load reads it again, unless it was reread", () => {
+    const loaded = replay([requested(), succeeded(1, before)])
+    const expired = transitionFileContent(loaded.state, { type: "content.expired", path: "a.ts", content: before })
+
+    expect(expired.effects).toEqual([])
+    expect(entry(expired.state)).toEqual({ status: "ready", content: before, stale: true })
+    expect(transitionFileContent(expired.state, requested()).effects).toEqual([
+      { type: "read", directory: "/repo", path: "a.ts", attempt: 2 },
+    ])
+
+    const reread = replay([requested(), succeeded(1, before), requested(true), succeeded(2, after)])
+
+    expect(transitionFileContent(reread.state, { type: "content.expired", path: "a.ts", content: before }).state).toBe(
+      reread.state,
+    )
+  })
+
   test("eviction forgets a loaded file and steps a refresh down to a first load", () => {
     const loaded = replay([
       requested(),

@@ -1,4 +1,6 @@
 import { Effect, Schema } from "effect"
+import { Api } from "../api.js"
+import { Framing } from "../route/framing.js"
 import { Protocol } from "../route/protocol.js"
 import type { LanguageModelCompatibility, Capabilities } from "../schema/index.js"
 import { OpenAIChat } from "./openai-chat.js"
@@ -65,7 +67,7 @@ export const protocol = Protocol.make({
       search_options: Options.fields.searchOptions,
     }),
     from: Effect.fn("AlibabaChat.fromRequest")(function* (req) {
-      const opts = yield* ProviderShared.validateWith(Schema.decodeUnknownEffect(Options))(req.providerOptions ?? {})
+      const opts = yield* ProviderShared.validateWith(Schema.decodeUnknownEffect(Options))(req.native ?? {})
       return {
         ...(yield* OpenAIChat.fromRequest(req, { cacheControl: cacheControl() })),
         enable_thinking: opts.enableThinking,
@@ -90,6 +92,17 @@ export const protocol = Protocol.make({
     }),
   },
   stream: OpenAIChat.protocol.stream,
+})
+
+/** Alibaba's Chat Completions dialect. */
+export const api = Api.http({
+  name: "chat-completions",
+  kind: "language",
+  protocol,
+  path: OpenAIChat.PATH,
+  framing: Framing.sse,
+  capabilities,
+  cachePolicy: "qwen",
 })
 
 export * as AlibabaChat from "./alibaba-chat.js"

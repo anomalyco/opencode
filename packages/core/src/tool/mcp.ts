@@ -54,7 +54,16 @@ export const layer = Layer.effect(
             for (const tool of discovered) {
               editor.add({
                 name: tool.name,
-                options: { namespace: namespace(tool.server), codemode: tool.codemode !== false },
+                options: {
+                  namespace: namespace(tool.server),
+                  // MCP only defines idempotentHint for tools that write; a read-only tool is safe to repeat too.
+                  codemode:
+                    tool.codemode === false
+                      ? false
+                      : tool.annotations?.readOnlyHint === true || tool.annotations?.idempotentHint === true
+                        ? { idempotent: true }
+                        : true,
+                },
                 description: tool.description ?? "",
                 input: tool.inputSchema as JsonSchema.JsonSchema,
                 output: (tool.outputSchema ?? {}) as JsonSchema.JsonSchema,

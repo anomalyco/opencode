@@ -71,22 +71,11 @@ const exclusions = [
   /too many tokens(?: per day)?, please wait/i,
 ]
 
-export const isContextOverflow = (message: string) =>
+export const isContextOverflowMessage = (message: string) =>
   !exclusions.some((pattern) => pattern.test(message)) &&
   (patterns.some((pattern) => pattern.test(message)) || /^4(?:00|13)\s*(status code)?\s*\(no body\)/i.test(message))
 
 const isPayloadTooLarge = (message: string) => payloadPatterns.some((pattern) => pattern.test(message))
-
-export const isContextOverflowFailure = (failure: unknown) =>
-  failure instanceof AIError &&
-  failure.reason._tag === "InvalidRequest" &&
-  failure.reason.classification === "context-overflow"
-
-/**
- * Whether a failed call may succeed when sent again: rate limits, provider-side failures, transport failures that did
- * not deliver an accepted write, and unrecognized failures. Callers decide which calls are safe to repeat.
- */
-export const isRetryable = (error: AIError) => error.isRetryable
 
 // OpenCode Zen reports account caps as typed 429/402 errors that are not throttles.
 const QUOTA_CODES = new Set([
@@ -141,6 +130,8 @@ const CONTENT_POLICY_CODES = new Set([
   "blocklist",
   "image_safety",
   "content_blocked",
+  // NewAPI-based proxies report their word filter as HTTP 500 with this `error.code`.
+  "sensitive_words_detected",
 ])
 // OpenCode Zen replaces upstream codes outside its allow-list but keeps the original
 // as a `[code]` label at the start of the rewritten message.
@@ -159,6 +150,8 @@ const QUOTA_TEXT =
 // under `invalid_request_error`. The Vercel AI Gateway drops OpenAI's `moderation_blocked` code.
 const CONTENT_POLICY_TEXT =
   /violating our usage policy|blocked by content filtering policy|content[-_\s]?policy|rejected (?:as a result of our|by the) safety system|detected potentially unsafe or sensitive content|rejected in accordance with our terms of use/i
+// Anthropic: "messages.1.content.0: Invalid `signature` in `thinking` block".
+const THINKING_SIGNATURE_TEXT = /invalid \W?signature\W? in \W?thinking\W? block/i
 const SERVER_ERROR_TEXT =
   /\b(?:try again|(?:please |you can )?retry (?:the |this |your )?request|try (?:the |this |your )?request again|(?:currently |temporarily )?at capacity|overloaded|temporarily unavailable|service[-_\s]?unavailable|(?:server|internal)[-_\s]?error|server (?:is )?busy|provider returned (?:an )?error|resource[-_\s]?exhausted|upstream (?:connect|connection|request)|request buffer limit while retrying upstream)\b/i
 
@@ -239,11 +232,13 @@ export function classifyProviderFailure(input: ProviderFailure): AIError["reason
       codes.includes("request_too_large") ||
       // 429 bodies are throttles even when their wording matches an overflow phrase, e.g. Cerebras's
       // "too many tokens processed". Text matching stays on for 4xx and mid-stream errors without a status.
-      (input.status !== 429 && !codes.includes("throttlingexception") && isContextOverflow(text)))
+      (input.status !== 429 && !codes.includes("throttlingexception") && isContextOverflowMessage(text)))
   )
     return new InvalidRequestError({ ...details, classification: "context-overflow" })
   if (input.status === 413 || isPayloadTooLarge(text))
     return new InvalidRequestError({ ...details, classification: "payload-too-large" })
+  if (clientScoped && input.status !== 429 && THINKING_SIGNATURE_TEXT.test(input.message))
+    return new InvalidRequestError({ ...details, classification: "invalid-reasoning" })
   if (codes.some((code) => CONTENT_POLICY_CODES.has(code)) || (clientScoped && CONTENT_POLICY_TEXT.test(input.message)))
     return new ContentPolicyError(details)
   if (

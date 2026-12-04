@@ -495,7 +495,13 @@ test("restores dropped tool files from the server once they are shown again", as
 test("restoring dropped tool files keeps live progress made while the server read was in flight", async () => {
   const listeners = new Set<Parameters<CreateDataInput["event"]["listen"]>[0]>()
   const screenshot = `data:image/png;base64,${"A".repeat(4096)}`
-  const tool = (id: string, state: object) => ({ type: "tool", id, name: "execute", time: { created: 1, ran: 1 }, state })
+  const tool = (id: string, state: object) => ({
+    type: "tool",
+    id,
+    name: "execute",
+    time: { created: 1, ran: 1 },
+    state,
+  })
   const running = { status: "running", input: {}, metadata: {} }
   const assistant = (content: object[]) => ({
     id: "msg_assistant",
@@ -554,7 +560,11 @@ test("restoring dropped tool files keeps live progress made while the server rea
     read.resolve(
       Response.json({
         data: assistant([
-          tool("call_shot", { status: "completed", input: {}, content: [{ type: "file", uri: screenshot, mime: "image/png" }] }),
+          tool("call_shot", {
+            status: "completed",
+            input: {},
+            content: [{ type: "file", uri: screenshot, mime: "image/png" }],
+          }),
           tool("call_work", running),
         ]),
       }),
@@ -1945,6 +1955,55 @@ test.each([
   }
 })
 
+test("clears retry from a completed assistant when a user interrupt leaves the backoff", async () => {
+  const setup = activityFixture(() => Response.json({ data: {} }))
+  try {
+    const sessionID = "ses_refresh"
+    const assistantMessageID = "msg_retry_after_output"
+    const model = { providerID: "provider", id: "model" }
+    setup.emit({
+      id: "evt_retry_start",
+      created: 1,
+      type: "session.step.started",
+      durable: { aggregateID: sessionID, seq: 1, version: 1 },
+      data: { sessionID, assistantMessageID, agent: "build", model, started: 1 },
+    } as OpenCodeEvent)
+    setup.emit({
+      id: "evt_retry_failed",
+      created: 2,
+      type: "session.step.failed",
+      durable: { aggregateID: sessionID, seq: 2, version: 1 },
+      data: { sessionID, assistantMessageID, error: { type: "provider.transport", message: "Disconnected" } },
+    } as OpenCodeEvent)
+    setup.emit({
+      id: "evt_retry_scheduled",
+      created: 3,
+      type: "session.retry.scheduled",
+      durable: { aggregateID: sessionID, seq: 3, version: 1 },
+      data: {
+        sessionID,
+        assistantMessageID,
+        attempt: 2,
+        at: 2_000,
+        error: { type: "provider.transport", message: "Disconnected" },
+      },
+    } as OpenCodeEvent)
+    expect(setup.data.session.message.get(sessionID, assistantMessageID)?.retry).toBeDefined()
+
+    setup.emit({
+      id: "evt_retry_interrupted",
+      created: 4,
+      type: "session.execution.interrupted",
+      durable: { aggregateID: sessionID, seq: 4, version: 1 },
+      data: { sessionID, reason: "user" },
+    } as OpenCodeEvent)
+
+    expect(setup.data.session.message.get(sessionID, assistantMessageID)?.retry).toBeUndefined()
+  } finally {
+    setup.dispose()
+  }
+})
+
 test("adds running sessions created while disconnected to their family", async () => {
   const root = { ...session(0), id: "ses_root" }
   const child = { ...session(0), id: "ses_child", parentID: "ses_root" }
@@ -2128,3 +2187,158 @@ async function wait(check: () => boolean) {
     await Bun.sleep(10)
   }
 }
+
+test("a text or reasoning part already open when its message was read waits for its full text", async () => {
+  const listeners = new Set<Parameters<CreateDataInput["event"]["listen"]>[0]>()
+  const api = OpenCode.make({
+    baseUrl: "http://opencode.local",
+    fetch: async () =>
+      Response.json({
+        data: [
+          {
+            id: "msg_assistant",
+            type: "assistant",
+            agent: "build",
+            model: { providerID: "provider", id: "model" },
+            time: { created: 1 },
+            // Mid-stream, the server reads open parts back empty: their deltas so far are not stored.
+            content: [
+              { type: "reasoning", text: "", time: { created: 1 } },
+              { type: "text", text: "" },
+            ],
+          },
+        ],
+        cursor: {},
+      }),
+  })
+  const setup = createRoot((dispose) => ({
+    data: createData({
+      api: () => api,
+      directory: "/project",
+      event: {
+        on: () => () => {},
+        listen(handler) {
+          listeners.add(handler)
+          return () => listeners.delete(handler)
+        },
+      },
+    }),
+    dispose,
+  }))
+  let seq = 0
+  const emit = (type: string, data: object) => {
+    const event = {
+      id: `evt_${++seq}`,
+      created: 2,
+      type,
+      durable: { aggregateID: "ses_midstream", seq, version: 1 },
+      data: { sessionID: "ses_midstream", assistantMessageID: "msg_assistant", ordinal: 0, ...data },
+    } as OpenCodeEvent
+    listeners.forEach((listener) => listener({ name: event.type, details: event }))
+  }
+  const content = () => setup.data.session.message.get("ses_midstream", "msg_assistant")
+  try {
+    await setup.data.session.message.sync("ses_midstream")
+    emit("session.reasoning.delta", { delta: "nking" })
+    emit("session.text.delta", { delta: "lo" })
+    // Only the tail of each part arrived here, so neither shows it.
+    expect(content()).toMatchObject({
+      content: [
+        { type: "reasoning", text: "" },
+        { type: "text", text: "" },
+      ],
+    })
+
+    emit("session.reasoning.ended", { text: "Thinking" })
+    emit("session.text.ended", { text: "Hello" })
+    expect(content()).toMatchObject({
+      content: [
+        { type: "reasoning", text: "Thinking" },
+        { type: "text", text: "Hello" },
+      ],
+    })
+
+    // A part this client saw start streams as usual.
+    emit("session.text.started", { ordinal: 1 })
+    emit("session.text.delta", { ordinal: 1, delta: "Hi" })
+    expect(content()).toMatchObject({ content: [{}, {}, { type: "text", text: "Hi" }] })
+  } finally {
+    setup.dispose()
+  }
+})
+
+test("a start seen before its message was read does not mark the loaded part as streaming", async () => {
+  const listeners = new Set<Parameters<CreateDataInput["event"]["listen"]>[0]>()
+  const api = OpenCode.make({
+    baseUrl: "http://opencode.local",
+    fetch: async () =>
+      Response.json({
+        data: [
+          {
+            id: "msg_assistant",
+            type: "assistant",
+            agent: "build",
+            model: { providerID: "provider", id: "model" },
+            time: { created: 1 },
+            content: [
+              { type: "reasoning", text: "", time: { created: 1 } },
+              { type: "text", text: "" },
+            ],
+          },
+        ],
+        cursor: {},
+      }),
+  })
+  const setup = createRoot((dispose) => ({
+    data: createData({
+      api: () => api,
+      directory: "/project",
+      event: {
+        on: () => () => {},
+        listen(handler) {
+          listeners.add(handler)
+          return () => listeners.delete(handler)
+        },
+      },
+    }),
+    dispose,
+  }))
+  let seq = 0
+  const emit = (type: string, data: object) => {
+    const event = {
+      id: `evt_${++seq}`,
+      created: 2,
+      type,
+      durable: { aggregateID: "ses_midstream", seq, version: 1 },
+      data: { sessionID: "ses_midstream", assistantMessageID: "msg_assistant", ordinal: 0, ...data },
+    } as OpenCodeEvent
+    listeners.forEach((listener) => listener({ name: event.type, details: event }))
+  }
+  const content = () => setup.data.session.message.get("ses_midstream", "msg_assistant")
+  try {
+    // The session is not loaded yet, so this start must not make the later read look streamable.
+    emit("session.text.started", { ordinal: 0 })
+    emit("session.text.delta", { delta: "Hel" })
+    await setup.data.session.message.sync("ses_midstream")
+    emit("session.text.delta", { delta: "lo" })
+    expect(content()).toMatchObject({ content: [{}, { type: "text", text: "" }] })
+
+    emit("session.text.ended", { text: "Hello" })
+    expect(content()).toMatchObject({ content: [{}, { type: "text", text: "Hello" }] })
+
+    // A reload replaces the open part with the server's empty read, so its key must not survive.
+    emit("session.text.started", { ordinal: 1 })
+    emit("session.text.delta", { ordinal: 1, delta: "Hi" })
+    expect(content()).toMatchObject({ content: [{}, {}, { type: "text", text: "Hi" }] })
+    setup.data.session.message.invalidate("ses_midstream")
+    await setup.data.session.message.sync("ses_midstream")
+    expect(content()).toMatchObject({ content: [{}, { type: "text", text: "" }] })
+    emit("session.text.delta", { ordinal: 1, delta: "lo" })
+    expect(content()).toMatchObject({ content: [{}, { type: "text", text: "" }] })
+
+    emit("session.text.ended", { ordinal: 1, text: "Hello" })
+    expect(content()).toMatchObject({ content: [{}, { type: "text", text: "Hello" }] })
+  } finally {
+    setup.dispose()
+  }
+})

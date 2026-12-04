@@ -1,9 +1,9 @@
 import { Effect, Schema, SchemaGetter, Stream } from "effect"
+import { Api } from "../api.js"
 import { classifyProviderFailure } from "../provider-error.js"
 import { Framing } from "../route/framing.js"
 import { MediaProtocol } from "../route/media-protocol.js"
-import { MediaRoute } from "../route/media.js"
-import { AIError, mergeJsonRecords, tokenUsage, type MediaUsage } from "../schema/index.js"
+import { AIError, mergeJsonRecords, Usage } from "../schema/index.js"
 import {
   TranscriptionFinishEvent,
   TranscriptionModel,
@@ -54,7 +54,7 @@ const Segment = Schema.Struct({
   speaker: Schema.optional(Schema.String),
 })
 
-const Usage = Schema.Union([
+const NativeUsage = Schema.Union([
   Schema.Struct({
     type: Schema.Literal("tokens"),
     input_tokens: Schema.optional(Schema.Number),
@@ -76,7 +76,7 @@ const transcriptFields = {
   words: Schema.optional(
     Schema.Array(Schema.Struct({ word: Schema.String, start: Schema.Number, end: Schema.Number })),
   ),
-  usage: Schema.optional(Usage),
+  usage: Schema.optional(NativeUsage),
 }
 
 const EVENT_TYPES = new Set(["transcript.text.delta", "transcript.text.segment", "transcript.text.done", "error"])
@@ -198,7 +198,7 @@ const fromRequest = Effect.fn("OpenAITranscription.fromRequest")(function* (requ
       stream: streamsEvents(request) ? true : undefined,
     },
     {
-      overlay: mergeJsonRecords(request.providerOptions, request.http?.body),
+      overlay: mergeJsonRecords(request.native, request.http?.body),
       reserved: RESERVED_FORM_FIELDS,
       repeatArrays: "key[]",
     },
@@ -229,7 +229,7 @@ const onEvent = Effect.fnUntraced(function* (state: State, frame: string) {
     })
   if (event.type === "transcript.text.done") return [{ ...state, transcript: event }, []] as const
   if (event.type === "transcript.text.delta")
-    return [state, event.delta.length === 0 ? [] : [TranscriptionTextDeltaEvent.make({ delta: event.delta })]] as const
+    return [state, event.delta.length === 0 ? [] : [TranscriptionTextDeltaEvent.make({ text: event.delta })]] as const
   const next = segment(event)
   state.segments.push(next)
   return [state, [TranscriptionSegmentEvent.make({ segment: next })]] as const
@@ -240,14 +240,16 @@ const step = (state: State, frame: Frame) =>
     ? onEvent(state, frame)
     : decodeTranscript(frame.document).pipe(Effect.map((transcript) => [{ ...state, transcript }, []] as const))
 
-const usage = (value: Transcript["usage"]): MediaUsage | undefined => {
+const usage = (value: Transcript["usage"]) => {
   if (value === undefined) return undefined
-  if (value.type === "duration") return { type: "seconds", seconds: value.seconds }
-  return tokenUsage({
-    input: value.input_tokens,
-    output: value.output_tokens,
-    total: value.total_tokens,
-    details: { openai: value },
+  if (value.type === "duration")
+    return new Usage({ audio: { input: { seconds: value.seconds } }, providerMetadata: { openai: value } })
+  return new Usage({
+    inputTokens: value.input_tokens,
+    outputTokens: value.output_tokens,
+    totalTokens: value.total_tokens,
+    audio: ProviderShared.tokenFlow(value.input_token_details?.audio_tokens, undefined),
+    providerMetadata: { openai: value },
   })
 }
 
@@ -283,13 +285,15 @@ export const protocol = MediaProtocol.stream<Request, TranscriptionEvent, Frame,
   finish,
 })
 
-export const model = (input: MediaRoute.ModelInput) =>
-  TranscriptionModel.fromRoute<OpenAITranscriptionOptions, Frame, State>(
-    { protocol, baseURL: DEFAULT_BASE_URL, path: PATH },
-    input,
-  )
+/** The API any host of this format binds with its own base URL and auth. */
+export const api = Api.http({
+  name: "openai-transcription",
+  kind: "transcription",
+  protocol,
+  path: PATH,
+})
 
 export const OpenAITranscription = {
   protocol,
-  model,
+  api,
 } as const

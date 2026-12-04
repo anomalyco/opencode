@@ -4,38 +4,37 @@ import * as TestClock from "effect/testing/TestClock"
 import {
   ai,
   AIError,
-  isRetryable,
-  LLMEvent,
+  StreamEvent,
   Media,
   Message,
   ToolCallPart,
   ToolDefinition,
   Usage,
+  MediaPart,
+  LanguageModel,
 } from "../../src/effect.js"
-import { Auth, LLMClient } from "../../src/route.js"
+import { Auth } from "../../src/route/auth.js"
 import { compileRequest } from "../../src/route/client.js"
 import * as Gemini from "../../src/protocols/gemini.js"
-import { Google } from "../../src/providers.js"
+import { Google } from "../../src/providers/google.js"
 import { it } from "../lib/effect.js"
 import { dynamicResponse, fixedResponse } from "../lib/http.js"
 import { sseEvents, sseRaw } from "../lib/sse.js"
+import { generateResponse } from "../lib/response.js"
 
-const model = Gemini.route
-  .with({
-    endpoint: { baseURL: "https://generativelanguage.test/v1beta/" },
-    auth: Auth.header("x-goog-api-key", "test"),
-  })
-  .model({ id: "gemini-2.5-flash" })
+const geminiApi = Gemini.api.with({
+  baseURL: "https://generativelanguage.test/v1beta/",
+  auth: Auth.header("x-goog-api-key", "test"),
+  metadataKey: "google",
+})
 
-const gemini3 = Gemini.route
-  .with({
-    endpoint: { baseURL: "https://generativelanguage.test/v1beta/" },
-    auth: Auth.header("x-goog-api-key", "test"),
-  })
-  .model({ id: "gemini-3-flash-preview" })
+const geminiModel = (id: string) => LanguageModel.make({ id, provider: "google", api: geminiApi })
+
+const model = geminiModel("gemini-2.5-flash")
+
+const gemini3 = geminiModel("gemini-3-flash-preview")
 
 const request = ai.request({
-  id: "req_1",
   model,
   system: "You are concise.",
   prompt: "Say hello.",
@@ -60,7 +59,7 @@ describe("Gemini route", () => {
     Effect.gen(function* () {
       const prepared = yield* compileRequest({
         ...request,
-        providerOptions: {
+        native: {
           cachedContent: "cachedContents/example",
           safetySettings: [{ category: "HARM_CATEGORY_HATE_SPEECH", threshold: "BLOCK_ONLY_HIGH" }],
           serviceTier: "priority",
@@ -69,13 +68,13 @@ describe("Gemini route", () => {
       })
       const filtered = yield* compileRequest({
         ...request,
-        providerOptions: { thinkingConfig: { thinkingBudget: "invalid", includeThoughts: false } },
+        native: { thinkingConfig: { thinkingBudget: "invalid", includeThoughts: false } },
       })
       const defaulted = yield* compileRequest({
         ...request,
-        providerOptions: { thinkingConfig: { thinkingLevel: "high" } },
+        native: { thinkingConfig: { thinkingLevel: "high" } },
       })
-      const emptySafetySettings = yield* compileRequest({ ...request, providerOptions: { safetySettings: [] } })
+      const emptySafetySettings = yield* compileRequest({ ...request, native: { safetySettings: [] } })
 
       expect(prepared.body.generationConfig?.thinkingConfig).toEqual({
         thinkingBudget: 0,
@@ -102,7 +101,7 @@ describe("Gemini route", () => {
         compileRequest({
           ...request,
           maxTokens,
-          providerOptions: { thinkingConfig: { thinkingBudget: budget } },
+          native: { thinkingConfig: { thinkingBudget: budget } },
         }).pipe(Effect.map((prepared) => prepared.body.generationConfig?.thinkingConfig?.thinkingBudget))
 
       expect(yield* thinkingBudget(32_768)).toBe(16_000)
@@ -303,12 +302,7 @@ describe("Gemini route", () => {
       const legacy = yield* compileRequest(ai.request({ model, messages }))
       const older = yield* compileRequest(
         ai.request({
-          model: Gemini.route
-            .with({
-              endpoint: { baseURL: "https://generativelanguage.test/v1beta/" },
-              auth: Auth.header("x-goog-api-key", "test"),
-            })
-            .model({ id: "gemini-1.5-flash" }),
+          model: geminiModel("gemini-1.5-flash"),
           messages,
         }),
       )
@@ -337,12 +331,7 @@ describe("Gemini route", () => {
     Effect.gen(function* () {
       const prepared = yield* compileRequest(
         ai.request({
-          model: Gemini.route
-            .with({
-              endpoint: { baseURL: "https://generativelanguage.test/v1beta/" },
-              auth: Auth.header("x-goog-api-key", "test"),
-            })
-            .model({ id: "gemma-3-27b-it" }),
+          model: geminiModel("gemma-3-27b-it"),
           messages: [
             Message.assistant([ToolCallPart.make({ id: "call_1", name: "lookup", input: { query: "weather" } })]),
             Message.tool({ id: "call_1", name: "lookup", result: "done", resultType: "text" }),
@@ -374,7 +363,6 @@ describe("Gemini route", () => {
     Effect.gen(function* () {
       const prepared = yield* compileRequest(
         ai.request({
-          id: "req_tool_result",
           model,
           tools: [
             {
@@ -602,7 +590,7 @@ describe("Gemini route", () => {
     Effect.gen(function* () {
       const uri = "https://example.test/clip.mp4"
       const messages = [
-        Message.user(Message.media(Media.url(uri, { mediaType: "video/mp4" }))),
+        Message.user(MediaPart.make(Media.url(uri, { mediaType: "video/mp4" }))),
         Message.assistant([ToolCallPart.make({ id: "call_video", name: "read", input: {} })]),
         Message.tool({
           id: "call_video",
@@ -639,7 +627,7 @@ describe("Gemini route", () => {
 
       const interactions = yield* compileRequest(
         ai.request({
-          model: Google.configure({ apiKey: "test" }).interactions("gemini-3-flash-preview"),
+          model: Google.google({ apiKey: "test" }).model("gemini-3-flash-preview", { api: "interactions" }),
           messages,
         }),
       )
@@ -669,7 +657,7 @@ describe("Gemini route", () => {
       const error = yield* compileRequest(
         ai.request({
           model: gemini3,
-          prompt: Message.media(Media.url("https://example.test/image.png", { mediaType: "image/png" })),
+          prompt: MediaPart.make(Media.url("https://example.test/image.png", { mediaType: "image/png" })),
         }),
       ).pipe(Effect.flip)
       expect(error.reason._tag).toBe("InvalidRequest")
@@ -804,7 +792,6 @@ describe("Gemini route", () => {
     Effect.gen(function* () {
       const prepared = yield* compileRequest(
         ai.request({
-          id: "req_tool_choice_none",
           model,
           prompt: "Say hello.",
           tools: [ToolDefinition.make({ name: "lookup", description: "Lookup data", inputSchema: { type: "object" } })],
@@ -824,7 +811,6 @@ describe("Gemini route", () => {
     Effect.gen(function* () {
       const prepared = yield* compileRequest(
         ai.request({
-          id: "req_schema_patch",
           model,
           prompt: "Use the tool.",
           tools: [
@@ -988,7 +974,7 @@ describe("Gemini route", () => {
           opencode: { allowance: 0.0042 },
         },
       })
-      const response = yield* LLMClient.generate(request).pipe(Effect.provide(fixedResponse(body)))
+      const response = yield* ai.generate(request).pipe(Effect.provide(fixedResponse(body)))
 
       expect(response.usage).toMatchObject({ inputTokens: 8, outputTokens: 2, cost: 0 })
     }),
@@ -1016,7 +1002,7 @@ describe("Gemini route", () => {
           },
         },
       )
-      const response = yield* LLMClient.generate(request).pipe(Effect.provide(fixedResponse(body)))
+      const response = yield* ai.generate(request).pipe(Effect.provide(fixedResponse(body)))
 
       expect(response.usage).toMatchObject({
         inputTokens: 751,
@@ -1065,7 +1051,7 @@ describe("Gemini route", () => {
           },
         },
       )
-      const response = yield* LLMClient.generate(request).pipe(Effect.provide(fixedResponse(body)))
+      const response = yield* generateResponse(request).pipe(Effect.provide(fixedResponse(body)))
 
       expect(response.text).toBe("Hello!")
       expect(response.reasoning).toBe("thinking")
@@ -1095,7 +1081,6 @@ describe("Gemini route", () => {
         },
       })
       expect(response.events).toEqual([
-        { type: "step-start", index: 0 },
         { type: "reasoning-start", id: "reasoning-0" },
         { type: "reasoning-delta", id: "reasoning-0", text: "thinking" },
         { type: "reasoning-end", id: "reasoning-0" },
@@ -1104,15 +1089,9 @@ describe("Gemini route", () => {
         { type: "text-delta", id: "text-0", text: "!" },
         { type: "text-end", id: "text-0" },
         {
-          type: "step-finish",
-          index: 0,
-          reason: { normalized: "stop", raw: "STOP" },
-          usage,
-          providerMetadata: undefined,
-        },
-        {
           type: "finish",
-          reason: { normalized: "stop", raw: "STOP" },
+          reason: "stop",
+          raw: "STOP",
           usage,
         },
       ])
@@ -1158,7 +1137,7 @@ describe("Gemini route", () => {
           ],
         },
       )
-      const response = yield* LLMClient.generate(request).pipe(Effect.provide(fixedResponse(body)))
+      const response = yield* generateResponse(request).pipe(Effect.provide(fixedResponse(body)))
       const starts = response.events.filter((event) => event.type === "reasoning-start")
       const deltas = response.events.filter((event) => event.type === "reasoning-delta")
       const ends = response.events.filter((event) => event.type === "reasoning-end")
@@ -1209,7 +1188,7 @@ describe("Gemini route", () => {
 
   it.effect("ignores unknown response parts", () =>
     Effect.gen(function* () {
-      const response = yield* LLMClient.generate(request).pipe(
+      const response = yield* generateResponse(request).pipe(
         Effect.provide(
           fixedResponse(
             sseEvents({
@@ -1232,13 +1211,13 @@ describe("Gemini route", () => {
       )
 
       expect(response.text).toBe("Hello world")
-      expect(response.finishReason).toEqual({ normalized: "stop", raw: "STOP" })
+      expect(response.finish).toEqual({ reason: "stop", raw: "STOP" })
     }),
   )
 
   it.effect("rejects malformed recognized response parts", () =>
     Effect.gen(function* () {
-      const error = yield* LLMClient.generate(request).pipe(
+      const error = yield* ai.generate(request).pipe(
         Effect.provide(
           fixedResponse(
             sseEvents({
@@ -1251,7 +1230,7 @@ describe("Gemini route", () => {
 
       expect(error).toBeInstanceOf(AIError)
       expect(error.reason).toMatchObject({ _tag: "InvalidProviderOutput" })
-      expect(error.message).toContain("Invalid google/gemini stream event")
+      expect(error.message).toContain("Invalid google/generate-content stream event")
     }),
   )
 
@@ -1275,7 +1254,7 @@ describe("Gemini route", () => {
           },
         ],
       })
-      const response = yield* LLMClient.generate({
+      const response = yield* generateResponse({
         ...request,
         tools: [ToolDefinition.make({ name: "lookup", description: "Lookup data", inputSchema: { type: "object" } })],
       }).pipe(Effect.provide(fixedResponse(body)))
@@ -1360,7 +1339,7 @@ describe("Gemini route", () => {
           },
         ],
       })
-      const response = yield* LLMClient.generate(request).pipe(Effect.provide(fixedResponse(body)))
+      const response = yield* generateResponse(request).pipe(Effect.provide(fixedResponse(body)))
       const delta = response.events.find((event) => event.type === "text-delta")
       expect(delta).toMatchObject({
         id: "text-0",
@@ -1395,7 +1374,7 @@ describe("Gemini route", () => {
           },
         ],
       })
-      const response = yield* LLMClient.generate(request).pipe(Effect.provide(fixedResponse(body)))
+      const response = yield* generateResponse(request).pipe(Effect.provide(fixedResponse(body)))
       const delta = response.events.find((event) => event.type === "text-delta")
       const end = response.events.find((event) => event.type === "text-end")
 
@@ -1529,7 +1508,7 @@ describe("Gemini route", () => {
         ],
         usageMetadata: { promptTokenCount: 5, candidatesTokenCount: 1 },
       })
-      const response = yield* LLMClient.generate({
+      const response = yield* generateResponse({
         ...request,
         tools: [ToolDefinition.make({ name: "lookup", description: "Lookup data", inputSchema: { type: "object" } })],
       }).pipe(Effect.provide(fixedResponse(body)))
@@ -1550,7 +1529,6 @@ describe("Gemini route", () => {
         input: { query: "weather" },
       })
       expect(response.events).toEqual([
-        { type: "step-start", index: 0 },
         {
           type: "tool-call",
           id: response.toolCalls[0].id,
@@ -1560,15 +1538,9 @@ describe("Gemini route", () => {
           providerMetadata: undefined,
         },
         {
-          type: "step-finish",
-          index: 0,
-          reason: { normalized: "tool-calls", raw: "STOP" },
-          usage,
-          providerMetadata: undefined,
-        },
-        {
           type: "finish",
-          reason: { normalized: "tool-calls", raw: "STOP" },
+          reason: "tool-calls",
+          raw: "STOP",
           usage,
         },
       ])
@@ -1592,12 +1564,12 @@ describe("Gemini route", () => {
           },
         ],
       })
-      const response = yield* LLMClient.generate({
+      const response = yield* generateResponse({
         ...request,
         tools: [ToolDefinition.make({ name: "lookup", description: "Lookup data", inputSchema: { type: "object" } })],
       }).pipe(Effect.provide(fixedResponse(body)))
 
-      expect(response.events.slice(1, 8)).toEqual([
+      expect(response.events.slice(0, 7)).toEqual([
         { type: "text-start", id: "text-0" },
         { type: "text-delta", id: "text-0", text: "before" },
         { type: "text-end", id: "text-0" },
@@ -1620,13 +1592,13 @@ describe("Gemini route", () => {
         { type: "tool-call", id: "call_1", name: "lookup", input: { query: "weather" } },
         { type: "text", text: "after" },
       ])
-      expect(response.finishReason).toEqual({ normalized: "tool-calls", raw: "STOP" })
+      expect(response.finish).toEqual({ reason: "tool-calls", raw: "STOP" })
     }),
   )
 
   it.effect("defaults omitted function call args to an empty object", () =>
     Effect.gen(function* () {
-      const response = yield* LLMClient.generate({
+      const response = yield* generateResponse({
         ...request,
         tools: [ToolDefinition.make({ name: "ping", description: "Ping", inputSchema: { type: "object" } })],
       }).pipe(
@@ -1656,7 +1628,7 @@ describe("Gemini route", () => {
         tools: [ToolDefinition.make({ name: "lookup", description: "Lookup data", inputSchema: { type: "object" } })],
       }
       for (const finishReason of [undefined, "FINISH_REASON_UNSPECIFIED"] as const) {
-        const response = yield* LLMClient.generate(toolRequest).pipe(
+        const response = yield* ai.generate(toolRequest).pipe(
           Effect.provide(
             fixedResponse(
               sseEvents({
@@ -1674,7 +1646,7 @@ describe("Gemini route", () => {
             ),
           ),
         )
-        expect(response.finishReason).toEqual({ normalized: "tool-calls", raw: undefined })
+        expect(response.finish).toEqual({ reason: "tool-calls", raw: undefined })
       }
     }),
   )
@@ -1695,7 +1667,7 @@ describe("Gemini route", () => {
           },
         ],
       })
-      const response = yield* LLMClient.generate({
+      const response = yield* generateResponse({
         ...request,
         tools: [ToolDefinition.make({ name: "lookup", description: "Lookup data", inputSchema: { type: "object" } })],
       }).pipe(Effect.provide(fixedResponse(body)))
@@ -1715,7 +1687,8 @@ describe("Gemini route", () => {
       expect(response.toolCalls[0].id).not.toBe(response.toolCalls[1].id)
       expect(response.events.at(-1)).toMatchObject({
         type: "finish",
-        reason: { normalized: "tool-calls", raw: "STOP" },
+        reason: "tool-calls",
+        raw: "STOP",
       })
     }),
   )
@@ -1736,7 +1709,7 @@ describe("Gemini route", () => {
           },
         ],
       })
-      const response = yield* LLMClient.generate({
+      const response = yield* generateResponse({
         ...request,
         tools: [ToolDefinition.make({ name: "lookup", description: "Lookup data", inputSchema: { type: "object" } })],
       }).pipe(Effect.provide(fixedResponse(body)))
@@ -1767,8 +1740,8 @@ describe("Gemini route", () => {
         ...request,
         tools: [ToolDefinition.make({ name: "lookup", description: "Lookup data", inputSchema: { type: "object" } })],
       }
-      const first = yield* LLMClient.generate(req).pipe(Effect.provide(fixedResponse(body)))
-      const second = yield* LLMClient.generate(req).pipe(Effect.provide(fixedResponse(body)))
+      const first = yield* generateResponse(req).pipe(Effect.provide(fixedResponse(body)))
+      const second = yield* generateResponse(req).pipe(Effect.provide(fixedResponse(body)))
 
       expect(first.toolCalls[0].id).toMatch(/^tool_[0-9a-zA-Z]+$/)
       expect(second.toolCalls[0].id).toMatch(/^tool_[0-9a-zA-Z]+$/)
@@ -1778,35 +1751,37 @@ describe("Gemini route", () => {
 
   it.effect("maps length and content-filter finish reasons", () =>
     Effect.gen(function* () {
-      const length = yield* LLMClient.generate(request).pipe(
+      const length = yield* generateResponse(request).pipe(
         Effect.provide(
           fixedResponse(
             sseEvents({ candidates: [{ content: { role: "model", parts: [] }, finishReason: "MAX_TOKENS" }] }),
           ),
         ),
       )
-      const filtered = yield* LLMClient.generate(request).pipe(
+      const filtered = yield* generateResponse(request).pipe(
         Effect.provide(
           fixedResponse(sseEvents({ candidates: [{ content: { role: "model", parts: [] }, finishReason: "SAFETY" }] })),
         ),
       )
 
-      expect(length.events.map((event) => event.type)).toEqual(["step-start", "step-finish", "finish"])
+      expect(length.events.map((event) => event.type)).toEqual(["finish"])
       expect(length.events.at(-1)).toMatchObject({
         type: "finish",
-        reason: { normalized: "length", raw: "MAX_TOKENS" },
+        reason: "length",
+        raw: "MAX_TOKENS",
       })
-      expect(filtered.events.map((event) => event.type)).toEqual(["step-start", "step-finish", "finish"])
+      expect(filtered.events.map((event) => event.type)).toEqual(["finish"])
       expect(filtered.events.at(-1)).toMatchObject({
         type: "finish",
-        reason: { normalized: "content-filter", raw: "SAFETY" },
+        reason: "content-filter",
+        raw: "SAFETY",
       })
     }),
   )
 
   it.effect("preserves candidate-less prompt safety blocks as content-filter outcomes", () =>
     Effect.gen(function* () {
-      const blocked = yield* LLMClient.generate(request).pipe(
+      const blocked = yield* generateResponse(request).pipe(
         Effect.provide(
           fixedResponse(
             sseEvents({
@@ -1819,21 +1794,24 @@ describe("Gemini route", () => {
           ),
         ),
       )
-      const blockedWithUsage = yield* LLMClient.generate(request).pipe(
-        Effect.provide(
-          fixedResponse(
-            sseEvents(
-              { promptFeedback: { blockReason: "SAFETY" } },
-              { usageMetadata: { promptTokenCount: 7, totalTokenCount: 7 } },
+      const blockedWithUsage = yield* ai
+        .generate(request)
+        .pipe(
+          Effect.provide(
+            fixedResponse(
+              sseEvents(
+                { promptFeedback: { blockReason: "SAFETY" } },
+                { usageMetadata: { promptTokenCount: 7, totalTokenCount: 7 } },
+              ),
             ),
           ),
-        ),
-      )
+        )
 
-      expect(blocked.events.map((event) => event.type)).toEqual(["step-start", "step-finish", "finish"])
+      expect(blocked.events.map((event) => event.type)).toEqual(["finish"])
       expect(blocked.events.at(-1)).toMatchObject({
         type: "finish",
-        reason: { normalized: "content-filter", raw: "FUTURE_SAFETY_REASON" },
+        reason: "content-filter",
+        raw: "FUTURE_SAFETY_REASON",
         providerMetadata: {
           google: {
             promptFeedback: {
@@ -1844,7 +1822,7 @@ describe("Gemini route", () => {
           },
         },
       })
-      expect(blockedWithUsage.finishReason).toEqual({ normalized: "content-filter", raw: "SAFETY" })
+      expect(blockedWithUsage.finish).toEqual({ reason: "content-filter", raw: "SAFETY" })
       expect(blockedWithUsage.usage).toMatchObject({ inputTokens: 7, totalTokens: 7 })
     }),
   )
@@ -1860,12 +1838,14 @@ describe("Gemini route", () => {
       ] as const
 
       for (const [raw, normalized] of reasons) {
-        const response = yield* LLMClient.generate(request).pipe(
-          Effect.provide(
-            fixedResponse(sseEvents({ candidates: [{ content: { role: "model", parts: [] }, finishReason: raw }] })),
-          ),
-        )
-        expect(response.finishReason).toEqual({ normalized, raw })
+        const response = yield* ai
+          .generate(request)
+          .pipe(
+            Effect.provide(
+              fixedResponse(sseEvents({ candidates: [{ content: { role: "model", parts: [] }, finishReason: raw }] })),
+            ),
+          )
+        expect(response.finish).toEqual({ reason: normalized, raw })
       }
 
       for (const raw of [
@@ -1877,16 +1857,13 @@ describe("Gemini route", () => {
         "MALFORMED_RESPONSE",
       ]) {
         const event = { candidates: [{ finishReason: raw, finishMessage: "Provider detail" }], responseId: "failure" }
-        const error = yield* LLMClient.generate(request).pipe(
-          Effect.provide(fixedResponse(sseEvents(event))),
-          Effect.flip,
-        )
+        const error = yield* ai.generate(request).pipe(Effect.provide(fixedResponse(sseEvents(event))), Effect.flip)
         expect(error).toMatchObject({
           _tag: "AI.Error",
           reason: { _tag: "InvalidProviderOutput", body: JSON.stringify(event), http: { status: 200 } },
           message: `Gemini stopped with ${raw}`,
         })
-        expect(isRetryable(error)).toBe(
+        expect(error.isRetryable).toBe(
           raw === "MALFORMED_RESPONSE" || raw === "MALFORMED_FUNCTION_CALL" || raw === "UNEXPECTED_TOOL_CALL",
         )
       }
@@ -1895,9 +1872,9 @@ describe("Gemini route", () => {
 
   it.effect("leaves total usage undefined when component counts are missing", () =>
     Effect.gen(function* () {
-      const response = yield* LLMClient.generate(request).pipe(
-        Effect.provide(fixedResponse(sseEvents({ usageMetadata: { thoughtsTokenCount: 1 } }))),
-      )
+      const response = yield* ai
+        .generate(request)
+        .pipe(Effect.provide(fixedResponse(sseEvents({ usageMetadata: { thoughtsTokenCount: 1 } }))))
 
       expect(response.usage).toMatchObject({ reasoningTokens: 1 })
       expect(response.usage?.totalTokens).toBeUndefined()
@@ -1906,7 +1883,7 @@ describe("Gemini route", () => {
 
   it.effect("survives explicit null usage counts", () =>
     Effect.gen(function* () {
-      const response = yield* LLMClient.generate(request).pipe(
+      const response = yield* generateResponse(request).pipe(
         Effect.provide(
           fixedResponse(
             sseEvents(
@@ -1928,7 +1905,7 @@ describe("Gemini route", () => {
 
   it.effect("survives null candidates, content, parts, and finish reason", () =>
     Effect.gen(function* () {
-      const response = yield* LLMClient.generate(request).pipe(
+      const response = yield* generateResponse(request).pipe(
         Effect.provide(
           fixedResponse(
             sseEvents(
@@ -1944,13 +1921,13 @@ describe("Gemini route", () => {
       )
 
       expect(response.text).toBe("Hello")
-      expect(response.finishReason).toEqual({ normalized: "stop", raw: "STOP" })
+      expect(response.finish).toEqual({ reason: "stop", raw: "STOP" })
     }),
   )
 
   it.effect("treats a null thought flag on a text part as visible output", () =>
     Effect.gen(function* () {
-      const response = yield* LLMClient.generate(request).pipe(
+      const response = yield* generateResponse(request).pipe(
         Effect.provide(
           fixedResponse(
             sseEvents({
@@ -1971,14 +1948,13 @@ describe("Gemini route", () => {
 
   it.effect("fails invalid stream events", () =>
     Effect.gen(function* () {
-      const error = yield* LLMClient.generate(request).pipe(
-        Effect.provide(fixedResponse(sseRaw("data: {not json}"))),
-        Effect.flip,
-      )
+      const error = yield* ai
+        .generate(request)
+        .pipe(Effect.provide(fixedResponse(sseRaw("data: {not json}"))), Effect.flip)
 
       expect(error).toBeInstanceOf(AIError)
       expect(error.reason).toMatchObject({ _tag: "InvalidProviderOutput" })
-      expect(error.message).toContain("Invalid google/gemini stream event")
+      expect(error.message).toContain("Invalid google/generate-content stream event")
     }),
   )
 
@@ -1986,7 +1962,6 @@ describe("Gemini route", () => {
     Effect.gen(function* () {
       const prepared = yield* compileRequest(
         ai.request({
-          id: "req_media",
           model,
           messages: [
             Message.user("Draw a cat"),
@@ -2016,12 +1991,7 @@ describe("Gemini route", () => {
 
 describe("Gemini response continuation", () => {
   const continuedRequest = ai.request({
-    model: Gemini.route
-      .with({
-        endpoint: { baseURL: "https://generativelanguage.test/v1beta/" },
-        auth: Auth.header("x-goog-api-key", "test"),
-      })
-      .model({ id: "gemini-test" }),
+    model: geminiModel("gemini-test"),
     prompt: "Count.",
     tools: [ToolDefinition.make({ name: "lookup", description: "Lookup data", inputSchema: { type: "object" } })],
   })
@@ -2082,24 +2052,22 @@ describe("Gemini response continuation", () => {
         ),
         sseEvents(text(" DONE", { finishReason: "STOP" })),
       ])
-      const response = yield* LLMClient.generate(continuedRequest).pipe(Effect.provide(server.layer))
+      const response = yield* generateResponse(continuedRequest).pipe(Effect.provide(server.layer))
 
       expect(response.text).toBe("THIRTEEN THOUSAND TWO HUNDRED SEVENTY-TWO DONE")
       expect(response.reasoning).toBe("plan")
       expect(response.events.filter((event) => event.type !== "text-delta").map((event) => event.type)).toEqual([
-        "step-start",
         "reasoning-start",
         "reasoning-delta",
         "reasoning-end",
         "text-start",
         "text-end",
-        "step-finish",
         "finish",
       ])
       expect(response.events.find((event) => event.type === "reasoning-end")).toMatchObject({
         providerMetadata: { google: { thoughtSignature: "sig_1" } },
       })
-      expect(response.finishReason).toEqual({ normalized: "stop", raw: "STOP" })
+      expect(response.finish).toEqual({ reason: "stop", raw: "STOP" })
       expect(server.bodies).toHaveLength(3)
       expect(server.bodies[0]).not.toHaveProperty("continuationToken")
       expect(server.bodies[1]).toEqual({ ...server.bodies[0], continuationToken: "token-1" })
@@ -2126,7 +2094,7 @@ describe("Gemini response continuation", () => {
           ],
         }),
       ])
-      const response = yield* LLMClient.generate(continuedRequest).pipe(Effect.provide(server.layer))
+      const response = yield* generateResponse(continuedRequest).pipe(Effect.provide(server.layer))
 
       expect(response.text).toBe("Looking it up.")
       expect(response.events.filter((event) => event.type === "text-start")).toHaveLength(1)
@@ -2134,7 +2102,7 @@ describe("Gemini response continuation", () => {
         id: "call_1",
         providerMetadata: { google: { thoughtSignature: "call_sig" } },
       })
-      expect(response.finishReason).toEqual({ normalized: "tool-calls", raw: "STOP" })
+      expect(response.finish).toEqual({ reason: "tool-calls", raw: "STOP" })
     }),
   )
 
@@ -2146,11 +2114,13 @@ describe("Gemini response continuation", () => {
         }),
         sseEvents(text(" THOUSAND", { finishReason: "STOP" })),
       ])
-      const response = yield* LLMClient.generate(continuedRequest).pipe(Effect.provide(server.layer))
+      const response = yield* generateResponse(continuedRequest).pipe(Effect.provide(server.layer))
 
       expect(response.text).toBe("THIRTEEN THOUSAND")
-      expect(response.finishReason).toEqual({ normalized: "stop", raw: "STOP" })
-      expect(response.events.filter(LLMEvent.is.finish).map((event) => event.providerMetadata)).toEqual([undefined])
+      expect(response.finish).toEqual({ reason: "stop", raw: "STOP" })
+      expect(response.events.filter((event) => event.type === "finish").map((event) => event.providerMetadata)).toEqual(
+        [undefined],
+      )
     }),
   )
 
@@ -2160,10 +2130,10 @@ describe("Gemini response continuation", () => {
         { dropped: chunks(text("THIRTEEN"), text(" THOUSAND", { continuationToken: "checkpoint-1" })) },
         sseEvents(text(" TWO", { finishReason: "STOP" })),
       ])
-      const response = yield* LLMClient.generate(continuedRequest).pipe(Effect.provide(server.layer))
+      const response = yield* generateResponse(continuedRequest).pipe(Effect.provide(server.layer))
 
       expect(response.text).toBe("THIRTEEN THOUSAND TWO")
-      expect(response.finishReason).toEqual({ normalized: "stop", raw: "STOP" })
+      expect(response.finish).toEqual({ reason: "stop", raw: "STOP" })
       expect(server.bodies[1]).toEqual({ ...server.bodies[0], continuationToken: "checkpoint-1" })
     }),
   )
@@ -2185,7 +2155,7 @@ describe("Gemini response continuation", () => {
           usageMetadata: { promptTokenCount: 32910, candidatesTokenCount: 100, totalTokenCount: 33010 },
         }),
       ])
-      const response = yield* LLMClient.generate(continuedRequest).pipe(Effect.provide(server.layer))
+      const response = yield* ai.generate(continuedRequest).pipe(Effect.provide(server.layer))
 
       expect(response.usage).toEqual(
         new Usage({
@@ -2212,7 +2182,7 @@ describe("Gemini response continuation", () => {
         sseEvents(text("THIRTEEN", { continuationToken: "checkpoint-1" })),
         sseEvents(text(" THOUSAND", { finishReason: "STOP" })),
       ])
-      const response = yield* LLMClient.generate(continuedRequest).pipe(Effect.provide(server.layer))
+      const response = yield* generateResponse(continuedRequest).pipe(Effect.provide(server.layer))
 
       expect(response.text).toBe("THIRTEEN THOUSAND")
       expect(server.bodies[1]).toEqual({ ...server.bodies[0], continuationToken: "checkpoint-1" })
@@ -2222,7 +2192,7 @@ describe("Gemini response continuation", () => {
   it.effect("fails a stream dropped before any checkpoint", () =>
     Effect.gen(function* () {
       const server = scripted([{ dropped: chunks(text("Partial")) }])
-      const error = yield* LLMClient.generate(continuedRequest).pipe(Effect.provide(server.layer), Effect.flip)
+      const error = yield* ai.generate(continuedRequest).pipe(Effect.provide(server.layer), Effect.flip)
 
       expect(error.reason._tag).toBe("Transport")
       expect(server.bodies).toHaveLength(1)
@@ -2244,11 +2214,12 @@ describe("Gemini response continuation", () => {
           },
         }),
       ])
-      const fiber = yield* LLMClient.generate({ ...continuedRequest, timeout: 1_000 }).pipe(
-        Effect.provide(server.layer),
-        Effect.flip,
-        Effect.forkChild({ startImmediately: true }),
-      )
+      const fiber = yield* ai
+        .generate({
+          ...continuedRequest,
+          http: { ...continuedRequest.http, timeout: 1_000 },
+        })
+        .pipe(Effect.provide(server.layer), Effect.flip, Effect.forkChild({ startImmediately: true }))
       yield* Deferred.await(stalled)
       yield* TestClock.adjust("1 second")
       const error = yield* Fiber.join(fiber)
@@ -2261,7 +2232,7 @@ describe("Gemini response continuation", () => {
   it.effect("fails a continuation without a token", () =>
     Effect.gen(function* () {
       const server = scripted([sseEvents(text("Partial"), continuation())])
-      const error = yield* LLMClient.generate(continuedRequest).pipe(Effect.provide(server.layer), Effect.flip)
+      const error = yield* ai.generate(continuedRequest).pipe(Effect.provide(server.layer), Effect.flip)
 
       expect(error).toMatchObject({
         reason: { _tag: "InvalidProviderOutput", http: { status: 200 } },
@@ -2276,9 +2247,9 @@ describe("Gemini response continuation", () => {
       const server = scripted([
         sseEvents(text("Partial", { finishReason: "MAX_TOKENS", continuationToken: "token-1" })),
       ])
-      const response = yield* LLMClient.generate(continuedRequest).pipe(Effect.provide(server.layer))
+      const response = yield* ai.generate(continuedRequest).pipe(Effect.provide(server.layer))
 
-      expect(response.finishReason).toEqual({ normalized: "length", raw: "MAX_TOKENS" })
+      expect(response.finish).toEqual({ reason: "length", raw: "MAX_TOKENS" })
       expect(server.bodies).toHaveLength(1)
     }),
   )
@@ -2311,7 +2282,7 @@ describe("Gemini response continuation", () => {
         sseEvents({ ...continuation("token-3"), usageMetadata: usage[2] }),
         sseEvents({ ...text("b", { finishReason: "STOP" }), usageMetadata: usage[3] }),
       ])
-      const response = yield* LLMClient.generate(continuedRequest).pipe(Effect.provide(server.layer))
+      const response = yield* ai.generate(continuedRequest).pipe(Effect.provide(server.layer))
 
       expect(response.usage).toEqual(
         new Usage({

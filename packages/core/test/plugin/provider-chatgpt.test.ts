@@ -2,12 +2,13 @@ import { Money } from "@opencode/schema/money"
 import { Agent } from "@opencode/schema/agent"
 import { Session } from "@opencode/core/session"
 import { ai, AIError, HttpContext, Message, RateLimitError } from "@opencode/ai/effect"
-import { classifyProviderFailure } from "@opencode/ai/route"
+import { classifyProviderFailure } from "@opencode/ai/internal"
 import { compileRequest } from "@opencode/ai/testing"
 import { describe, expect } from "bun:test"
 // import { DateTime, Deferred, Effect, Schedule } from "effect"
 import { Effect, Schedule } from "effect"
 import { HttpClient, HttpClientResponse } from "effect/http"
+import { TestClock } from "effect/testing"
 import { exportJWK, generateKeyPair, SignJWT } from "jose"
 import { App } from "@opencode/core/app"
 import { Credential } from "@opencode/core/credential"
@@ -30,8 +31,9 @@ import { PluginTestLayer } from "./fixture"
 
 const it = testEffect(PluginTestLayer)
 
+// The account's live model list is unavailable, so the models.dev list decides.
 const unavailableModels = HttpClient.make((request) =>
-  Effect.succeed(HttpClientResponse.fromWeb(request, Response.json({}, { status: 503 }))),
+  Effect.succeed(HttpClientResponse.fromWeb(request, Response.json({}, { status: 404 }))),
 )
 
 const addPlugin = Effect.fn(function* (http = unavailableModels) {
@@ -337,7 +339,7 @@ describe("ChatGPTPlugin", () => {
           model: Model.Ref.make({ providerID: Provider.ID.openai, id: Model.ID.make("gpt-5.5") }),
           hook: (event: PluginHooks.Domains["session"]["retry"]) =>
             hooks.trigger("session", "retry", event).pipe(Effect.asVoid),
-          retry: SessionRunnerRetry.isRetryable(cause),
+          retry: cause.isRetryable,
         }
         expect(input.error.response?.body).toBe(body)
         expect(input.retry).toBe(true)
@@ -409,7 +411,7 @@ describe("ChatGPTPlugin", () => {
             rawBody: JSON.stringify({ type: "response.failed", response: { error: { code } } }),
           }),
         })
-        expect(SessionRunnerRetry.isRetryable(cause)).toBe(true)
+        expect(cause.isRetryable).toBe(true)
         const decision = yield* decide({
           cause,
           error: toSessionError(cause),
@@ -920,6 +922,73 @@ describe("ChatGPTPlugin", () => {
           .map((model) => model.id)
           .sort(),
       ).toEqual([Model.ID.make("gpt-6-sol"), Model.ID.make("gpt-7")])
+    }),
+  )
+
+  it.effect("lets the account's own list replace the models.dev list once it loads", () =>
+    Effect.gen(function* () {
+      const catalog = yield* Provider.Service
+      const models = yield* Model.Service
+      const credentials = yield* Credential.Service
+      yield* catalog.transform((catalog) => {
+        catalog.update(Provider.ID.openai, (draft) => {
+          draft.package = "@opencode/ai/providers/openai"
+        })
+        for (const id of ["gpt-6-sol", "gpt-6.2-sol"])
+          catalog.models.update(Provider.ID.openai, Model.ID.make(id), () => {})
+        catalog.models.update(Provider.ID.openai, Model.ID.make("gpt-6.2-sol-fast"), (model) => {
+          model.modelID = Model.ID.make("gpt-6.2-sol")
+        })
+      })
+      yield* credentials.create({
+        integrationID: Integration.ID.make("openai"),
+        value: Credential.OAuth.make({
+          type: "oauth",
+          methodID: Integration.MethodID.make("chatgpt-token-sharing"),
+          access: "chatgpt-token",
+          refresh: "refresh",
+          expires: Date.now() + 60 * 60_000,
+          metadata: { clientID: "oaiapp_issued" },
+        }),
+      })
+      const requests: string[] = []
+      yield* addPlugin(
+        HttpClient.make((request) => {
+          requests.push(`${request.url} ${request.headers.authorization}`)
+          return Effect.succeed(
+            HttpClientResponse.fromWeb(
+              request,
+              Response.json({
+                models: [
+                  {
+                    slug: "gpt-6.2-sol",
+                    visibility: "list",
+                    supported_in_api: true,
+                    service_tiers: [{ id: "priority" }],
+                  },
+                ],
+              }),
+            ),
+          )
+        }),
+      ).pipe(
+        Effect.provideService(ModelsDev.Service, subscriptionCatalog({ current: { "openai-chatgpt": ["gpt-6-sol"] } })),
+      )
+      const available = models.available().pipe(
+        Effect.map((all) =>
+          all
+            .filter((model) => model.providerID === Provider.ID.openai)
+            .map((model) => String(model.id))
+            .sort()
+            .join(),
+        ),
+      )
+      const deadline = performance.now() + 15_000
+      while ((yield* available) !== "gpt-6.2-sol,gpt-6.2-sol-fast") {
+        if (performance.now() > deadline) throw new Error(`still ${yield* available}`)
+        yield* TestClock.withLive(Effect.sleep("1 millis"))
+      }
+      expect(requests[0]).toBe("https://api.openai.com/v1/models Bearer chatgpt-token")
     }),
   )
 

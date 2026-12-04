@@ -1,6 +1,6 @@
 import type { SessionMessageAssistant, SessionMessageInfo } from "@opencode/client/promise"
 import { Predicate } from "effect"
-import { TimelineRow } from "./timeline-row"
+import { TimelineRow, type PartRef } from "./timeline-row"
 
 type Tool = Extract<SessionMessageAssistant["content"][number], { type: "tool" }>
 
@@ -22,6 +22,8 @@ export function scriptOutputLayout(
   messageByID: ReadonlyMap<string, SessionMessageInfo>,
   /** The flat execute layout (`full_codemode`); without it every Output row stays under its steps. */
   flat: boolean,
+  /** Which timeline draws the rows; the New timeline reads a script's changes from the row after its own row only. */
+  timeline: "current" | "next" = "current",
 ): ScriptOutputLayout {
   const afterChanges = new Set<string>()
   const outputAfter = new Map<string, Tool>()
@@ -39,14 +41,7 @@ export function scriptOutputLayout(
     return part?.type === "tool" && part.name === "execute" ? part : undefined
   }
 
-  // The changes of the script at refs[from - 1] that come next, in order.
-  const changesOf = (refs: readonly { messageID: string; partID: string }[], from: number, scriptID: string) => {
-    const end = refs.findIndex((ref, index) => index >= from && !ref.partID.startsWith(`${scriptID}:file:`))
-
-    return refs.slice(from, end < 0 ? refs.length : end)
-  }
-
-  const place = (tool: Tool, changes: readonly { messageID: string; partID: string }[]) => {
+  const place = (tool: Tool, changes: readonly PartRef[]) => {
     const last = changes.at(-1)
 
     if (!last) return
@@ -65,9 +60,12 @@ export function scriptOutputLayout(
 
       // Its changes follow it in the same group.
       if (at < refs.length - 1) return place(tool, changesOf(refs, at + 1, tool.id))
-      const next = rows[index + 1]
 
       // Or they are the row after its own, drawn as cards.
+      const next = rows[index + 1]
+
+      if (timeline === "next") return place(tool, changesAfter(row, next))
+
       if (!next || !Predicate.isTagged(next, "AssistantPart") || !TimelineRow.scriptChanges(next)) return
       const nextRefs = next.group.type === "part" ? [next.group.ref] : next.group.refs
 
@@ -76,4 +74,23 @@ export function scriptOutputLayout(
   })
 
   return { afterChanges, outputAfter }
+}
+
+/**
+ * The changes a part row's script made that the next row starts with, drawn as cards right under it. A script inside a
+ * group, or changes that start another script's or a direct call's, have none here.
+ */
+export function changesAfter(row: TimelineRow.TimelineRow, next: TimelineRow.TimelineRow | undefined) {
+  if (!Predicate.isTagged(row, "AssistantPart") || row.group.type !== "part") return []
+
+  if (!next || !Predicate.isTagged(next, "AssistantPart") || next.group.type !== "file") return []
+
+  return changesOf(next.group.refs, 0, row.group.ref.partID)
+}
+
+// The changes of the script `scriptID` that come next from refs[from], in order.
+function changesOf(refs: readonly PartRef[], from: number, scriptID: string) {
+  const end = refs.findIndex((ref, index) => index >= from && !ref.partID.startsWith(`${scriptID}:file:`))
+
+  return refs.slice(from, end < 0 ? refs.length : end)
 }

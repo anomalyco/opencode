@@ -612,10 +612,11 @@ impl GroupView {
             if cx.app().selected_text().is_some_and(|text| !text.is_empty()) {
                 return;
             }
-            let (Some((_, id)), Some(kind)) = (inner.id.borrow().clone(), inner.kind.get()) else { return };
+            let (Some((group, id)), Some(kind)) = (inner.id.borrow().clone(), inner.kind.get()) else { return };
             let open = inner.settings.expanded(&id, kind);
             inner.settings.expanded.borrow_mut().insert(id, !open);
-            inner.events.send(RowEvent::Toggled);
+            // Only the Low summary keeps its line, as in TS (`toggle(event.currentTarget)`).
+            inner.events.send(RowEvent::Toggled((kind == Kind::Activity).then_some(group)));
         }));
         inner.header.on_hover(bind!(inner, |inner, _, hovered| {
             inner.hover.set(hovered);

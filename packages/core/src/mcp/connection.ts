@@ -20,6 +20,12 @@ export type Kind = (typeof KINDS)[number]
  * What a connection reports to its owner. Each runs inline, in order, so the owner can keep its own
  * state and publish in step with the connection.
  */
+export interface Snapshot {
+  readonly tools: ReadonlyArray<McpClient.Tool> | undefined
+  readonly instructions: string | undefined
+  readonly skills: ReadonlyArray<McpClient.Skill> | undefined
+}
+
 export interface Events {
   /** An attempt is about to connect. */
   readonly connecting: Effect.Effect<void>
@@ -33,7 +39,9 @@ export interface Events {
    * The live connection ended on its own: it closed, or the server refused its credential. Runs under the lock; the
    * owner decides how to stop.
    */
-  readonly closed: (failure: Failure) => Effect.Effect<void>
+  readonly closed: (failure: Failure, snapshot?: Snapshot) => Effect.Effect<void>
+  /** A request found the session expired, before the connection stops and reconnects. */
+  readonly expired?: Effect.Effect<void>
   /** A catalog changed: the server said so, or the connection was torn down and every catalog emptied. */
   readonly changed: (kind: Kind) => Effect.Effect<void>
   /**
@@ -110,8 +118,8 @@ export interface Connection {
   readonly start: Effect.Effect<void>
   readonly stop: Effect.Effect<void>
   /**
-   * Runs a request against `client` and, if that request observed a session expiry, reconnects and
-   * runs it once more against the replacement. Any other failure passes through.
+   * Runs a request against `client` and, if that request observed a session expiry or was cut off by the
+   * reconnect after one, reconnects and runs it once more against the replacement. Any other failure passes through.
    */
   readonly recovering: <A, E extends Error>(
     client: McpClient.Connection,
@@ -126,7 +134,7 @@ interface Connected {
   readonly client: McpClient.Connection
   readonly tools: ReadonlyArray<McpClient.Tool>
   readonly prompts: ReadonlyArray<McpClient.Prompt>
-  readonly skills: ReadonlyArray<McpClient.Skill>
+  readonly skills: ReadonlyArray<McpClient.Skill> | undefined
 }
 
 // A connection exists only once it is connected: until then an attempt owns its scope, so no exit leaves it open.
@@ -193,6 +201,10 @@ export function make(input: Input): Connection {
       ? client.skills.list().pipe(
           Effect.map((skills) => update(client, { skills })),
           Effect.andThen(input.events.changed("skills")),
+          // A failed refresh keeps the last list, or none yet.
+          Effect.catch((error) =>
+            Effect.logWarning("mcp skills list failed", { server: input.spec.name, error: error.message }),
+          ),
         )
       : Effect.void
 
@@ -202,6 +214,7 @@ export function make(input: Input): Connection {
     Effect.gen(function* () {
       if (current()?.client !== client) return
       yield* Effect.logInfo("mcp session expired, reconnecting", { server: input.spec.name })
+      if (input.events.expired) yield* input.events.expired
       yield* stop
       yield* start
     }).pipe(input.lock)
@@ -226,7 +239,7 @@ export function make(input: Input): Connection {
       )
     return attempt(client).pipe(
       Effect.catchIf(
-        (error) => error instanceof McpError.SessionExpiredError,
+        (error) => error instanceof McpError.SessionExpiredError || error instanceof McpError.RequestInterruptedError,
         (error) =>
           recover(client).pipe(
             Effect.flatMap(() => {
@@ -297,7 +310,8 @@ export function make(input: Input): Connection {
                   client: opened.client,
                   tools: opened.tools,
                   prompts: [],
-                  skills: [],
+                  // Not listed yet when the server offers MCP Skills.
+                  skills: opened.client.skills ? undefined : [],
                 }
                 // In the same step as the state, so no interruption can leave a live client unwatched.
                 watch(opened.client)

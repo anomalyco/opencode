@@ -868,6 +868,68 @@ fn lists_models_of_a_provider_declared_only_in_config() {
 }
 
 #[test]
+fn search_ties_keep_the_servers_newest_first_order() {
+    // Every row matches `openai` only through its provider name, so all three score the same; fuzzysort's heap
+    // returns such ties permuted, and the picker keeps the server's order (newest first) instead.
+    let provider = json!({ "id": "openai", "name": "OpenAI", "activation": "enabled", "package": "openai" });
+    let (h, _home) = picker(
+        provider,
+        json!([
+            support::model("openai", "gpt-6.2-sol", "GPT-6.2 Sol"),
+            support::model("openai", "gpt-6.1-terra", "GPT-6.1 Terra"),
+            support::model("openai", "gpt-5.6-luna", "GPT-5.6 Luna"),
+        ]),
+    );
+    h.app.type_text("openai");
+    // The provider shows inline only on search rows.
+    let screen = h.wait_for("Luna OpenAI");
+    let at = |name: &str| screen.find(name).unwrap_or_else(|| panic!("no {name}:\n{screen}"));
+    assert!(at("GPT-6.2 Sol") < at("GPT-6.1 Terra") && at("GPT-6.1 Terra") < at("GPT-5.6 Luna"), "{screen}");
+    assert!(fixtures_dir().join("../deviations/E16-model-search-ties.md").exists());
+}
+
+#[test]
+fn free_model_search_ties_keep_the_servers_order() {
+    let provider = json!({ "id": "opencode", "name": "OpenCode", "activation": "auto", "package": "opencode" });
+    let free = json!({ "cost": [{ "input": 0, "output": 0, "cache": { "read": 0, "write": 0 } }] });
+    let models = ["Pickle 3", "Pickle 2", "Pickle 1", "Grok"]
+        .map(|name| support::merge(support::model("opencode", name, name), free.clone()));
+    let (h, _home) = picker(provider, json!(models));
+    h.wait_for("Free models");
+    h.app.type_text("pickle");
+    h.wait_gone("Grok");
+    let screen = h.app.text();
+    let at = |name: &str| screen.find(name).unwrap_or_else(|| panic!("no {name}:\n{screen}"));
+    assert!(at("Pickle 3") < at("Pickle 2") && at("Pickle 2") < at("Pickle 1"), "{screen}");
+}
+
+/// Opens the model picker on a server with one provider and `models` in server order. The directory is the home.
+fn picker(provider: Value, models: Value) -> (support::Harness, opencode_util::temp::TempDir) {
+    let dir = "/tmp/opencode/app";
+    let fake = support::Fake::new(move |seen| match (seen.method.as_str(), seen.path.as_str()) {
+        ("GET", "/api/location") => (200, support::location(dir)),
+        ("GET", "/api/session") => (200, json!({ "data": [], "cursor": {} })),
+        ("GET", "/api/provider") => (200, support::list(dir, json!([provider.clone()]))),
+        ("GET", "/api/model") => (200, support::list(dir, models.clone())),
+        _ => support::base(seen, dir),
+    });
+    let home = opencode_util::temp::tempdir().unwrap();
+    let deps = Deps {
+        directory: dir.into(),
+        roots: support::roots(support::home_paths(home.path()), "test"),
+        route: Route::Home,
+        ..support::deps(Arc::new(fake))
+    };
+    let h = support::mount(100, 34, deps);
+    let local = h.tui.local.clone();
+    assert!(h.app.wait_until(WAIT, || {
+        local.ready() && local.catalog_ready() && !local.providers(|providers| providers.is_empty())
+    }));
+    model::show(&local, None);
+    h.wait_for("esc");
+    (h, home)
+}
+#[test]
 fn opens_the_free_models_list_without_a_connection_or_a_configured_provider() {
     let dir = "/tmp/opencode/app";
     let free = support::merge(

@@ -11,15 +11,9 @@ afterEach(() => {
 })
 
 describe("data flags", () => {
-  test("a local build turns every flag on", () => {
+  test("DATA_FLAGS ignores names that aren't flags", () => {
     delete process.env.STAGE
-    delete process.env.DATA_FLAGS
-    expect(enabledDataFlags()).toContain("share")
-  })
-
-  test("DATA_FLAGS turns a flag off by name", () => {
-    delete process.env.STAGE
-    process.env.DATA_FLAGS = "-share"
-    expect(enabledDataFlags()).not.toContain("share")
+    process.env.DATA_FLAGS = "unknown,-other"
+    expect(enabledDataFlags()).toEqual([])
   })
 })

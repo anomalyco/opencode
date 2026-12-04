@@ -1,6 +1,6 @@
 import { ImagePreview } from "@opencode/ui/image-preview"
 import { useDialog } from "@opencode/ui/context/dialog"
-import type { ReferenceInfo } from "@opencode/client/promise"
+import type { ReferenceInfo, SessionInfo } from "@opencode/client/promise"
 import type { Links, MountedSession } from "@opencode/plugin/gui"
 import { createComponent, createEffect, createMemo, createSignal, on, onCleanup } from "solid-js"
 import { Predicate } from "effect"
@@ -205,6 +205,10 @@ export function createComposerModel(adapter: ComposerAdapter, options?: { queue?
 
   const skills = createMemo(() => data.location.skill.list({ directory: sdk().directory }) ?? [])
 
+  // Keep searched sessions local until one is actually picked, so opening `@` does not flush the global session
+  // store once per search result across every open tab.
+  const searchedSessions = new Map<string, SessionInfo>()
+
   const sessions = createServerSessionEntries({
     server: server.key,
     known: createKnownServerSessions(() => server.ctx),
@@ -212,13 +216,13 @@ export function createComposerModel(adapter: ComposerAdapter, options?: { queue?
     projects: server.ctx.projects.list,
     load: async (search, signal) => {
       const page = await serverSDK.api.session.list({ parentID: null, search, archived: false, limit: 50 }, { signal })
-      page.data.forEach(data.session.remember)
+      page.data.forEach((session) => searchedSessions.set(session.id, session))
 
       return page
     },
     get: async (sessionID, signal) => {
       const session = await serverSDK.api.session.get({ sessionID }, { signal })
-      data.session.remember(session)
+      searchedSessions.set(session.id, session)
 
       return session
     },
@@ -471,6 +475,14 @@ export function createComposerModel(adapter: ComposerAdapter, options?: { queue?
       if (adapter.kind === "active-session") adapter.setEditor(editor)
     },
     onSuggestionSelect(item) {
+      if (item.kind === "session" && item.mention?.type === "session") {
+        const session = searchedSessions.get(item.mention.id)
+
+        if (session) data.session.remember(session)
+
+        return
+      }
+
       if (item.kind !== "command") return
       const selected = slashCommands().find((entry) => entry.id === item.id)
 

@@ -47,7 +47,9 @@ export const Plugin = {
         editor.add({
           name,
           // Pinned so quick questions call it without searching the catalog first.
-          options: flags.current().full_codemode.enabled ? { codemode: { pinned: true } } : { codemode: false },
+          options: flags.current().full_codemode.enabled
+            ? { codemode: { pinned: true, idempotent: true } }
+            : { codemode: false },
           description,
           input: Input,
           output: Output,

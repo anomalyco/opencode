@@ -6,6 +6,7 @@ import { Config } from "@opencode/core/config"
 import { Generate } from "@opencode/core/generate"
 import { Job } from "@opencode/core/job"
 import { Location } from "@opencode/core/location"
+import { Machines } from "@opencode/core/machine/machines"
 import { Model } from "@opencode/core/model"
 import { Permission } from "@opencode/core/permission"
 import { Plugin } from "@opencode/core/plugin"
@@ -20,7 +21,9 @@ import { Document, Event, Info } from "@opencode/schema/config"
 import { ConfigExperimental } from "@opencode/schema/config/experimental"
 import type { ImageRequest, ImageResult } from "@opencode/schema/generate"
 import { Global } from "@opencode/util/global"
-import { Effect, Layer, Schedule, Stream } from "effect"
+import { Deferred, Effect, Layer, Schedule, Stream } from "effect"
+import { makeWorker } from "./fixture/machine-worker"
+import { tmpdirScoped } from "./fixture/tmpdir"
 import { testEffect } from "./lib/effect"
 import { permissionLayer } from "./lib/permission"
 import { executeTool, toolIdentity } from "./lib/tool"
@@ -39,12 +42,20 @@ const fixture = {
   gate: Effect.void as Effect.Effect<void>,
   failure: undefined as Generate.Error | undefined,
   deny: undefined as string | undefined,
+  denyResource: undefined as RegExp | undefined,
 }
 
 const it = testEffect(
   makePluginTestLayer(
     permissionLayer({
-      assertNotDenied: (input) => Effect.sync(() => void fixture.checked.push(input)),
+      assertNotDenied: (input) => {
+        fixture.checked.push(input)
+        return fixture.denyResource && input.resources.some((r) => fixture.denyResource?.test(r))
+          ? Effect.fail(
+              new Permission.BlockedError({ rules: [], permission: input.action, resources: input.resources }),
+            )
+          : Effect.void
+      },
       assert: (input) =>
         Effect.sync(() => void fixture.assertions.push(input)).pipe(
           Effect.andThen(
@@ -99,6 +110,7 @@ const setup = (providerID = "test") =>
     fixture.gate = Effect.void
     fixture.failure = undefined
     fixture.deny = undefined
+    fixture.denyResource = undefined
     const plugins = yield* Plugin.Service
     const sessions = yield* Session.Service
     const location = yield* Location.Service
@@ -137,13 +149,13 @@ const setup = (providerID = "test") =>
     return { session, run, notice, directory: location.directory }
   })
 
-const configure = (image_generate: ConfigExperimental.Info["image_generate"]) =>
+const configure = (image_generate: ConfigExperimental.Info["image_generate"], machines?: boolean) =>
   Effect.gen(function* () {
     const config = yield* Config.Test
     yield* config.setEntries([
       new Document({
         type: "document",
-        info: new Info({ experimental: new ConfigExperimental.Info({ image_generate }) }),
+        info: new Info({ experimental: new ConfigExperimental.Info({ image_generate, machines }) }),
       }),
     ])
     const bus = yield* Bus.Service
@@ -269,6 +281,7 @@ describe("generate_image", () => {
         ["edit", ["out.png"]],
         ["read", ["in.png"]],
       ])
+      expect(fixture.checked.map((item) => [item.action, item.resources])).toEqual([["edit", ["out.png"]]])
       expect(fixture.assertions[0]?.sessionID).toBe(session.id)
 
       // Running again with the same path replaces the file, like the write tool.
@@ -319,6 +332,54 @@ describe("generate_image", () => {
     }),
   )
 
+  it.live("preserves Windows dotted directories on MIME extension changes and authorizes the changed remote path", () =>
+    Effect.gen(function* () {
+      yield* configure(undefined, true)
+      yield* imageModel("test", "painter", (model) => {
+        model.capabilities.input = ["text", "image"]
+      })
+      const machines = yield* Machines.Service
+      const id = yield* machines.add("win")
+      const worker = yield* makeWorker({ connect: (c) => machines.connect(id, c) }, undefined, {
+        os: "win32",
+        home: "C:\\Users\\worker",
+        shell: "pwsh",
+      })
+      yield* worker.restore
+      const machine = yield* machines.get(id)
+      yield* machine.files.mkdir("C:\\Users\\worker\\Project.v2")
+      yield* machine.files.write("C:\\Users\\worker\\Project.v2\\in.png", Buffer.from(PNG, "base64"))
+
+      const { run, notice, directory } = yield* setup()
+      fixture.result = { images: [{ type: "image", data: JPEG, mime: "image/jpeg" }] }
+
+      const result = yield* run({
+        prompt: "a cat",
+        images: ["win:C:\\Users\\worker\\Project.v2\\in.png"],
+        path: "win:C:\\Users\\worker\\Project.v2\\out",
+      })
+      expect(yield* notice(result)).toContain("Saved image: C:\\Users\\worker\\Project.v2\\out.jpg (test/painter).")
+      expect(fixture.requests[0]?.images).toEqual([{ data: PNG, mime: "image/png", name: "in.png" }])
+      expect(
+        Buffer.from((yield* machine.files.read("C:\\Users\\worker\\Project.v2\\out.jpg")).bytes).toString("base64"),
+      ).toBe(JPEG)
+      expect(yield* Effect.promise(() => fs.readdir(directory))).toEqual([])
+      expect(fixture.checked.map((item) => [item.action, item.resources])).toEqual([
+        ["external_directory", ["win:C:/Users/worker/Project.v2/*"]],
+        ["edit", ["win:C:/Users/worker/Project.v2/out.jpg"]],
+      ])
+
+      // Replacing an existing remote file under the detected extension prompts edit on out.jpg without re-prompting external_directory.
+      fixture.assertions.length = 0
+      yield* notice(yield* run({ prompt: "a cat", path: "win:C:\\Users\\worker\\Project.v2\\out" }))
+      expect(fixture.assertions.filter((item) => item.action === "edit").map((item) => item.resources)).toEqual([
+        ["win:C:/Users/worker/Project.v2/out"],
+        ["win:C:/Users/worker/Project.v2/out.jpg"],
+      ])
+      expect(fixture.assertions.filter((item) => item.action === "external_directory")).toHaveLength(1)
+    }),
+  )
+
   it.live("reports a failed generation in the completion notice", () =>
     Effect.gen(function* () {
       yield* imageModel("test", "painter")
@@ -356,12 +417,49 @@ describe("generate_image", () => {
   it.live("starts no job when a permission is denied", () =>
     Effect.gen(function* () {
       yield* imageModel("test", "painter")
-      const { run } = yield* setup()
+      const { run, notice, directory } = yield* setup()
       fixture.deny = "edit"
       const result = yield* run({ prompt: "x", path: "out.png" })
       expect(result.status).toBe("error")
       expect(fixture.assertions.map((item) => item.action)).toEqual(["generate_image", "edit"])
       expect(fixture.requests).toEqual([])
+
+      // Workspace-root path ("." -> directory + ".png") catches the parent external directory in the foreground before any paid call.
+      fixture.assertions.length = 0
+      fixture.deny = "external_directory"
+      const escaped = yield* run({ prompt: "x", path: "." })
+      expect(escaped.status).toBe("error")
+      expect(fixture.assertions.map((item) => [item.action, item.resources])).toEqual([
+        ["generate_image", ["test/painter"]],
+        ["external_directory", [path.join(path.dirname(directory), "*").replaceAll("\\", "/")]],
+      ])
+      expect(fixture.requests).toEqual([])
+
+      // A single foreground "once" approval for an external output directory completes without a second background prompt.
+      fixture.assertions.length = 0
+      fixture.checked.length = 0
+      fixture.deny = undefined
+      const outsideDir = (yield* tmpdirScoped()).path
+      fixture.result = { images: [{ type: "image", data: JPEG, mime: "image/jpeg" }] }
+      const release = yield* Deferred.make<void>()
+      fixture.gate = Deferred.await(release)
+      const externalOut = path.join(outsideDir, "out")
+      const onceResult = yield* run({ prompt: "x", path: externalOut })
+      fixture.deny = "external_directory"
+      yield* Deferred.succeed(release, undefined)
+      expect(yield* notice(onceResult)).toContain(`Saved image: ${externalOut}.jpg (test/painter).`)
+      expect(fixture.assertions.filter((item) => item.action === "external_directory")).toHaveLength(1)
+
+      // A deny rule added while the background call is running blocks writing before disk access.
+      fixture.deny = undefined
+      fixture.result = { images: [{ type: "image", data: PNG, mime: "image/png" }] }
+      const releaseDenied = yield* Deferred.make<void>()
+      fixture.gate = Deferred.await(releaseDenied)
+      const deniedExact = yield* run({ prompt: "x", path: "exact-denied.png" })
+      fixture.denyResource = /^exact-denied\.png$/
+      yield* Deferred.succeed(releaseDenied, undefined)
+      expect(yield* notice(deniedExact)).toContain("Permission denied: edit")
+      expect(yield* Effect.promise(() => Bun.file(path.join(directory, "exact-denied.png")).exists())).toBe(false)
     }),
   )
 
