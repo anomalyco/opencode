@@ -570,7 +570,7 @@ function toolMessage(input: ToolMessage) {
     if (part.type !== "tool-result" || part.result.type !== "content") return toolResultPart(part)
     const value = part.result.value.filter((item) => {
       if (item.type !== "file") return true
-      if (!item.mime.startsWith("image/") && item.mime !== "application/pdf") return true
+      if (!/^(image|audio|video)\//.test(item.mime) && item.mime !== "application/pdf") return true
       media.push({
         type: "file",
         mediaType: item.mime,

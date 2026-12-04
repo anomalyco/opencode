@@ -1160,7 +1160,7 @@ export const recentUserMessages = (
   const users = messages
     .filter((message) => message.type === "user")
     .map((message) => ({ ...message, skills: undefined }))
-  const sendable = SessionModelRequest.boundImages(
+  const sendable = SessionModelRequest.boundMedia(
     SessionModelRequest.unsupportedParts(toLLMMessages(users, model.ref), model.capabilities),
   )
   return sendable.slice(oldestToDrop(sendable, estimateMessage, keep))
@@ -1178,7 +1178,7 @@ export const estimatePrompt = (context: SessionContext.Loaded): Estimate => {
   // TODO: Pass compaction history the runner has already shaped. This and `recentUserMessages` repeat the
   // runner's unsupported-media and image-budget passes; here the image budget only sees images since the anchor,
   // so image-heavy sessions can estimate high.
-  const sent = SessionModelRequest.boundImages(
+  const sent = SessionModelRequest.boundMedia(
     SessionModelRequest.unsupportedParts(base.messages, context.model.capabilities),
   )
   // The anchor's usage covers its own output, but not its local tool results, which the provider never saw.
