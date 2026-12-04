@@ -1,10 +1,11 @@
 //! Built-in list of the server's automations for the current directory's project, behind the `automations`
-//! experiment: pause, resume, run now and delete on a row, and its detail on enter.
+//! experiment: pause, resume, run now and delete on a row, its detail on enter, and a new one started from it.
 
 use opencode_api::client::{Call, Client};
 use opencode_api::generated::{
-    AutomationID, AutomationInfo, ExperimentalAutomationDeleteInput, ExperimentalAutomationListInput,
-    ExperimentalAutomationPauseInput, ExperimentalAutomationResumeInput, ExperimentalAutomationRunInput,
+    AutomationID, AutomationInfo, CommandInfo, CommandListInput, ExperimentalAutomationDeleteInput,
+    ExperimentalAutomationListInput, ExperimentalAutomationPauseInput, ExperimentalAutomationResumeInput,
+    ExperimentalAutomationRunInput, LocationQueryInput,
 };
 use opencode_plugin::abi::{
     self, Action, Command, ComposerEdit, Dialog, Gutter, Host, PanelSize, RequestId, Route, Select, SelectAction,
@@ -35,6 +36,13 @@ const DELETE_KEY: &str = "ctrl+d";
 const SESSION: &str = "opencode.automations.session";
 const FIX: &str = "opencode.automations.fix";
 const BACK: &str = "opencode.automations.back";
+const NEW: &str = "opencode.automations.new";
+/// The value of the row an empty list shows to start a new automation; an automation's ID starts with `aut_`.
+const NEW_ROW: &str = "new";
+/// The server's command that asks the agent to create an automation.
+const CREATE: &str = "automation";
+/// A plain `n` would take the letter from the filter.
+const NEW_KEY: &str = "ctrl+n";
 const LIST: &str = "automations";
 
 pub fn plugin() -> abi::Plugin {
@@ -63,6 +71,9 @@ struct State {
     refused: RefCell<Option<String>>,
     /// The automation whose detail shows.
     detail: RefCell<Option<String>>,
+    /// The request for the server's commands, and their names once it answers.
+    commands_asked: Cell<Option<RequestId>>,
+    commands: RefCell<Option<Vec<String>>>,
 }
 
 #[derive(Clone, Copy)]
@@ -83,8 +94,10 @@ fn setup(setup: &mut abi::Setup) -> Result<(), String> {
         opened.armed.replace(None);
         opened.refused.replace(None);
         opened.detail.replace(None);
-        host.dialog(Dialog::Select(list(&opened)));
+        opened.commands.replace(None);
+        host.dialog(select(&opened));
         opened.fetch(host);
+        opened.fetch_commands(host);
     });
     setup.command(Command::new(FOLLOW), |host, input| host.set_enabled(OPEN, input == Some("on")));
     let picked = state.clone();
@@ -102,7 +115,15 @@ fn setup(setup: &mut abi::Setup) -> Result<(), String> {
         if back.detail.take().is_some() {
             back.armed.replace(None);
             back.refused.replace(None);
-            host.dialog(Dialog::Select(list(&back)));
+            host.dialog(select(&back));
+        }
+    });
+    let new = state.clone();
+    setup.command(Command::new(NEW), move |host, _| {
+        if new.creatable() && host.dialog_open(LIST) {
+            new.leave(host);
+            host.navigate(Route::Home);
+            host.edit_composer(ComposerEdit::Set { text: format!("/{CREATE} ") });
         }
     });
     let session = state.clone();
@@ -129,7 +150,12 @@ fn setup(setup: &mut abi::Setup) -> Result<(), String> {
         });
     }
     setup.on_reply(move |host, id, reply| {
-        if state.asked.get() == Some(id) {
+        if state.commands_asked.get() == Some(id) {
+            state.commands_asked.set(None);
+            let names =
+                data::<Vec<CommandInfo>>(reply).map(|commands| commands.into_iter().map(|command| command.name));
+            state.commands.replace(Some(names.map(Iterator::collect).unwrap_or_default()));
+        } else if state.asked.get() == Some(id) {
             state.asked.set(None);
             state.list.replace(Some(data::<Vec<AutomationInfo>>(reply)));
         } else if state.acting.borrow_mut().remove(&id).is_some() {
@@ -154,6 +180,19 @@ impl State {
             Ok(id) => self.asked.set(Some(id)),
             Err(error) => drop(self.list.replace(Some(Err(error)))),
         }
+    }
+
+    /// The server's commands where the list was opened: they say whether it can create an automation.
+    fn fetch_commands(&self, host: &dyn Host) {
+        let location = Some(LocationQueryInput { directory: Some(self.directory.borrow().clone()) });
+        let call = Client::command_list_call(&CommandListInput { location }).expect("the command input encodes");
+        if let Ok(id) = host.try_fetch(fetch_of(call)) {
+            self.commands_asked.set(Some(id));
+        }
+    }
+
+    fn creatable(&self) -> bool {
+        self.commands.borrow().iter().flatten().any(|name| name == CREATE)
     }
 
     /// Runs `act` on `row` if the row offers it; `None` pauses an active row and resumes a paused one. A delete runs on
@@ -204,14 +243,14 @@ impl State {
         let shown = self.detail.borrow().clone();
         let Some(id) = shown else {
             if host.dialog_open(LIST) {
-                host.dialog(Dialog::Select(list(self)));
+                host.dialog(select(self));
             }
             return;
         };
         let row = self.list.borrow().iter().flatten().flatten().find(|row| row.id.as_str() == id).cloned();
         let Some(row) = row else {
             self.detail.replace(None);
-            return host.dialog(Dialog::Select(list(self)));
+            return host.dialog(select(self));
         };
         let refused = self.refused.borrow();
         let shown = detail::Shown {
@@ -251,13 +290,19 @@ fn call(act: Act, automation_id: AutomationID) -> Call {
     .expect("the automation inputs encode")
 }
 
-fn list(state: &State) -> Select {
-    let (now, zone) = (time::now_ms() as f64, Zone::Local);
+fn select(state: &State) -> Dialog {
+    Dialog::Select(list(state, time::now_ms() as f64, Zone::Local))
+}
+
+fn list(state: &State, now: f64, zone: Zone) -> Select {
+    let creatable = state.creatable();
     let list = state.list.borrow();
     let mut rows: Vec<&AutomationInfo> = list.iter().flatten().flatten().collect();
     rows.sort_by(|a, b| format::order(a, b));
     let empty = match &*list {
         None => Span::new("Loading automations…").fg("text.muted"),
+        // The select shows it also when the filter matches no row.
+        Some(Ok(rows)) if !rows.is_empty() => Span::new("No automation matches").fg("text.muted"),
         Some(Ok(_)) => Span::new("No automations in this project").fg("text.muted"),
         // The server turns automations off with a 403 whose message says so.
         Some(Err(error)) if error.contains("Automations are disabled") => {
@@ -269,7 +314,7 @@ fn list(state: &State) -> Select {
     };
     let armed = state.armed.borrow().clone();
     let acting: Vec<String> = state.acting.borrow().values().cloned().collect();
-    let options = rows
+    let mut options: Vec<SelectOption> = rows
         .iter()
         .map(|automation| {
             let id = automation.id.as_str();
@@ -281,9 +326,17 @@ fn list(state: &State) -> Select {
             option
         })
         .collect();
+    let mut note =
+        state.refused.borrow().as_deref().map(|error| Span::new(first_line(error)).fg("text.feedback.error.base"));
+    // An empty list that can start one shows the row that does, and says it is empty under it.
+    if creatable && matches!(&*list, Some(Ok(rows)) if rows.is_empty()) {
+        options.push(SelectOption::new("New automation", NEW_ROW).action(Action::command(NEW)));
+        note = note.or(Some(empty.clone()));
+    }
     // Each action shows on the rows that offer it, so the footer lists only the keys of the highlighted row.
     let except = |offers: fn(&Offered) -> bool| -> Vec<String> {
-        rows.iter().filter(|row| !offers(&format::offered(row))).map(|row| row.id.as_str().to_owned()).collect()
+        let skipped = rows.iter().filter(|row| !offers(&format::offered(row)));
+        skipped.map(|row| row.id.as_str().to_owned()).chain([NEW_ROW.to_owned()]).collect()
     };
     let action = |title: &str, key: &str, name: &str, hidden: Vec<String>| SelectAction {
         title: title.to_owned(),
@@ -296,7 +349,9 @@ fn list(state: &State) -> Select {
         disabled: false,
         hidden_all: false,
     };
+    let new = SelectAction { rowless: true, hidden_all: !creatable, ..action("new", NEW_KEY, NEW, Vec::new()) };
     let actions = vec![
+        new,
         action("pause", "space", TOGGLE, except(|offered| offered.pause)),
         action("resume", "space", TOGGLE, except(|offered| offered.resume)),
         action("run now", "ctrl+r", RUN, except(|offered| offered.run)),
@@ -307,10 +362,7 @@ fn list(state: &State) -> Select {
         .size(PanelSize::Large)
         .empty(empty)
         .actions(actions)
-        .maybe(
-            state.refused.borrow().as_deref().map(|error| Span::new(first_line(error)).fg("text.feedback.error.base")),
-            Select::note,
-        )
+        .maybe(note, Select::note)
 }
 
 fn first_line(text: &str) -> &str {
@@ -333,4 +385,32 @@ fn option(automation: &AutomationInfo, now: f64, zone: Zone) -> SelectOption {
             }),
             SelectOption::footer_color,
         )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use format::tests::automation;
+    use opencode_util::rng::SplitMix64;
+
+    #[test]
+    fn new_is_offered_only_where_the_server_has_the_automation_command() {
+        let mut rng = SplitMix64(19);
+        for _ in 0..500 {
+            let names = ["automation", "automations", "Automation", "review"];
+            let commands = (rng.below(4) > 0)
+                .then(|| names.iter().filter(|_| rng.below(2) == 0).map(|name| name.to_string()).collect::<Vec<_>>());
+            let rows: Vec<AutomationInfo> = (0..rng.below(3)).map(|id| automation(&mut rng, id)).collect();
+            let exists = commands.iter().flatten().any(|name| name == "automation");
+            let state = State {
+                list: RefCell::new(Some(Ok(rows.clone()))),
+                commands: RefCell::new(commands),
+                ..State::default()
+            };
+            let select = list(&state, 0.0, Zone::Fixed(0));
+            let key = select.actions.iter().any(|action| action.key.as_deref() == Some(NEW_KEY) && !action.hidden_all);
+            let row = select.options.iter().any(|option| option.value == NEW_ROW);
+            assert_eq!((key, row), (exists, exists && rows.is_empty()));
+        }
+    }
 }
