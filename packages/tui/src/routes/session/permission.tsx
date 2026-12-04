@@ -61,6 +61,7 @@ function EditBody(props: { file?: string; diff?: string; patch?: string }) {
             showLineNumbers={true}
             width="100%"
             wrapMode="word"
+            emphasis={config.diffs?.emphasis ?? "word"}
             fg={theme.text.base}
             addedBg={theme.diff.background.added}
             removedBg={theme.diff.background.removed}
