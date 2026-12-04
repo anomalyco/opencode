@@ -266,11 +266,14 @@ pub fn face<S: DockHost>(s: &S, p: &Pal) -> Option<Vec<El>> {
         crate::scroller::scroller("permission-input").build::<S>(p, col().w_full().max_h(INPUT_MAX_H).mt(8.0), list)
     });
     let patterns = (!resources.is_empty()).then(|| {
-        // No bar, as Desktop hides it (`message-part.css:1604-1612`).
+        // The user approves every command in this list, so its scrollbar thumb stays visible without
+        // hover whenever the list overflows (`message-part.css:1747-1766`, `opencode#68250`).
         let list = col().key("permission-pattern-list").w_full().gap(6.0).pt(1.0).pb(8.0).children(resources.iter().enumerate().map(|(i, r)| {
             text(r.clone()).key(format!("pattern-{i}")).font(CODE).color(p.v1_text_base).wrap_anywhere()
         }));
-        crate::scroller::scroller("permission-patterns").hidden(col().w_full().max_h(PATTERNS_MAX_H).scroll_edge_fade(16.0).mt(8.0).mb(16.0), list)
+        crate::scroller::scroller("permission-patterns")
+            .always_visible()
+            .build::<S>(p, col().w_full().max_h(PATTERNS_MAX_H).scroll_edge_fade(16.0).mt(8.0).mb(16.0), list)
     });
     let body = col()
         .key("permission")

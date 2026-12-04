@@ -131,13 +131,14 @@ pub struct Scroller {
     spec: ScrollSpec,
     bar: Bar,
     stable: bool,
+    always: bool,
     both_axes: bool,
 }
 
 /// A vertical scroll container keyed `key`, with `scrollbar.css`'s bar unless [`Scroller::bar`]
 /// says otherwise.
 pub fn scroller(key: impl Into<String>) -> Scroller {
-    Scroller { key: Rc::from(key.into()), spec: ScrollSpec { stick_bottom: false }, bar: Bar::Native, stable: false, both_axes: false }
+    Scroller { key: Rc::from(key.into()), spec: ScrollSpec { stick_bottom: false }, bar: Bar::Native, stable: false, always: false, both_axes: false }
 }
 
 impl Scroller {
@@ -151,6 +152,13 @@ impl Scroller {
     /// (`scrollbar-gutter: stable`), so text doesn't rewrap when it starts to scroll.
     pub fn stable_gutter(mut self) -> Self {
         self.stable = true;
+        self
+    }
+
+    /// Keeps the scroll bar visible whenever its content overflows, without waiting for hover or
+    /// scrolling ([`ScrollBarStyle::always_visible`]).
+    pub fn always_visible(mut self) -> Self {
+        self.always = true;
         self
     }
 
@@ -181,6 +189,7 @@ impl Scroller {
         let viewport = viewport.key(self.key.to_string()).scroll(self.spec);
         let viewport = if self.both_axes { viewport.scroll_xy() } else { viewport };
         let attach = |el: El, style: ScrollBarStyle| {
+            let style = if self.always { style.always_visible() } else { style };
             if self.both_axes {
                 el.scroll_bars_xy_styled(style, style.horizontal())
             } else {
@@ -188,7 +197,10 @@ impl Scroller {
             }
         };
         match self.bar {
-            Bar::Native => native::<S>(p, self.key, self.stable, self.both_axes, viewport, content),
+            Bar::Native => {
+                let bar = if self.always { native_bar(p).always_visible() } else { native_bar(p) };
+                native::<S>(bar, self.key, self.stable, self.both_axes, viewport, content)
+            }
             Bar::ScrollView => attach(viewport.child(content), ScrollBarStyle::scroll_view(kit(p))),
             Bar::MenuScroll => attach(viewport.child(content), ScrollBarStyle::menu_scroll(p.border_muted, p.q.border_strong)),
             Bar::Styled(style) => attach(viewport.child(content), style),
@@ -206,8 +218,7 @@ fn tree_bar(fg: Color, bg: Color) -> ScrollBarStyle {
 
 /// `scrollbar.css`'s bar: the content's 8 point gutter while it overflows, measured from both
 /// heights, and the bar in it. Only a change in whether it overflows runs the view again.
-fn native<S: 'static>(p: &Pal, key: Rc<str>, stable: bool, both_axes: bool, viewport: El, content: El) -> El {
-    let bar = native_bar(p);
+fn native<S: 'static>(bar: ScrollBarStyle, key: Rc<str>, stable: bool, both_axes: bool, viewport: El, content: El) -> El {
     let attach = |el: El| {
         if both_axes {
             el.scroll_bars_xy_styled(bar, bar.horizontal())
