@@ -200,6 +200,7 @@ export const track = Effect.fnUntraced(function* (input: {
   yield* Effect.gen(function* () {
     const info = (yield* input.jobs.wait({ id: input.videoID })).info
     if (!info || info.status === "running") return
+    if (info.quiet) return yield* input.jobs.completeBackground(input.notificationID)
     yield* input.sessions.synthetic({
       id: input.notificationID,
       sessionID: input.sessionID,

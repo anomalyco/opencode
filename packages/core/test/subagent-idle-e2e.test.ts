@@ -466,7 +466,7 @@ describe("subagent idle reports end to end", () => {
         const first = yield* deliveredReports(h, h.parent.id)
         expect(first).toHaveLength(1)
         expect(first[0]?.text).toContain(
-          `<background-result kind="subagent" sessionID="${outputSessionID(launched.metadata)}" state="running"`,
+          `<background-result kind="subagent" id="${outputSessionID(launched.metadata)}" sessionID="${outputSessionID(launched.metadata)}" state="running"`,
         )
         expect(first[0]?.metadata?.state).toBe("completed")
         expect(first[0]!.text).toContain("Started tests")
@@ -479,7 +479,7 @@ describe("subagent idle reports end to end", () => {
         expect(second).toHaveLength(2)
         expect(second[1]!.id).not.toBe(first[0]!.id)
         expect(second[1]?.text).toContain(
-          `<background-result kind="subagent" sessionID="${outputSessionID(launched.metadata)}" state="completed"`,
+          `<background-result kind="subagent" id="${outputSessionID(launched.metadata)}" sessionID="${outputSessionID(launched.metadata)}" state="completed"`,
         )
         expect(second[1]?.metadata?.state).toBe("completed")
         expect(second[1]!.text).toContain("Tests green")
@@ -509,7 +509,7 @@ describe("subagent idle reports end to end", () => {
         const launched = yield* h.call("call-launch")
         const childID = outputSessionID(launched.metadata)
         yield* waitForReports(h, h.parent.id, 1)
-        const text = `<background-result kind="subagent" sessionID="${childID}" state="completed" description="review">\n${quote}\n</background-result>`
+        const text = `<background-result kind="subagent" id="${childID}" sessionID="${childID}" state="completed" description="review">\n${quote}\n</background-result>`
         expect((yield* deliveredReports(h, h.parent.id))[0]).toMatchObject({
           text,
           metadata: { source: "subagent", childID, agent: "reviewer", state: "completed" },
@@ -654,7 +654,7 @@ describe("subagent idle reports end to end", () => {
         // never sends its own `<background-result kind="subagent">` report to the root.
         expect(
           rootReports.some((report) =>
-            report.text.includes(`<background-result kind="subagent" sessionID="${grandchildID}"`),
+            report.text.includes(`<background-result kind="subagent" id="${grandchildID}" sessionID="${grandchildID}"`),
           ),
         ).toBe(false)
         expect(yield* h.jobs.pendingBackground).toEqual([])

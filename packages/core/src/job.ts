@@ -79,6 +79,8 @@ export type Info = {
   error?: string
   metadata?: Record<string, unknown>
   notificationID?: SessionMessage.ID
+  /** Cancelled with `quiet`: the caller reported the cancel itself, so no completion notice follows. */
+  quiet?: true
 }
 
 type Active = {
@@ -174,7 +176,8 @@ export interface Interface {
   readonly block: (input: BlockInput) => Effect.Effect<BlockResult | undefined>
   readonly background: (id: string) => Effect.Effect<Info | undefined>
   readonly backgroundAll: (input: BackgroundAllInput) => Effect.Effect<Info[]>
-  readonly cancel: (id: string) => Effect.Effect<Info | undefined>
+  /** With `quiet`, no completion notice follows and the job's outbox row is removed. */
+  readonly cancel: (id: string, options?: { readonly quiet?: boolean }) => Effect.Effect<Info | undefined>
   readonly cancelSession: (sessionID: SessionSchema.ID) => Effect.Effect<Info[]>
   readonly pendingBackground: Effect.Effect<readonly Background[]>
   readonly runningBackground: Effect.Effect<readonly Recovery[]>
@@ -556,7 +559,7 @@ export const make = Effect.gen(function* () {
     return result.map((item) => item.info)
   })
 
-  const cancelInternal = Effect.fnUntraced(function* (id: string, persist = true) {
+  const cancelInternal = Effect.fnUntraced(function* (id: string, persist = true, quiet = false) {
     const completed_at = yield* Clock.currentTimeMillis
     const result = yield* SynchronizedRef.modifyEffect(
       state.jobs,
@@ -572,10 +575,12 @@ export const make = Effect.gen(function* () {
             ...job.info,
             status: "cancelled" as const,
             completed_at,
+            ...(quiet ? { quiet: true as const } : {}),
           },
         }
         // Settling work owns its outbox row: the settlement commit writes or deletes it.
-        if (persist && !job.settling) yield* persistBackground(next)
+        if (quiet && job.info.notificationID) yield* deleteBackgroundRow(job.info.notificationID)
+        else if (persist && !job.settling) yield* persistBackground(next)
         return [
           {
             info: snapshot(next),
@@ -597,7 +602,9 @@ export const make = Effect.gen(function* () {
     return result.info
   })
 
-  const cancel: Interface["cancel"] = Effect.fn("Job.cancel")((id) => cancelInternal(id, true))
+  const cancel: Interface["cancel"] = Effect.fn("Job.cancel")((id, options) =>
+    cancelInternal(id, true, options?.quiet === true),
+  )
 
   const cancelSession: Interface["cancelSession"] = Effect.fn("Job.cancelSession")(function* (sessionID) {
     const ids = [...(yield* SynchronizedRef.get(state.jobs)).values()]
@@ -709,7 +716,13 @@ export const make = Effect.gen(function* () {
       return yield* SynchronizedRef.modify(state.jobs, (jobs): readonly [SubagentReportState, Map<string, Active>] => {
         const job = jobs.get(id)
         // A generation reports at most once, even when an earlier attempt only observed a cancel.
-        if (!job?.isBackgrounded || job.reported || !job.info.notificationID || job.recovery?.kind !== "subagent") {
+        if (
+          !job?.isBackgrounded ||
+          job.reported ||
+          job.info.quiet ||
+          !job.info.notificationID ||
+          job.recovery?.kind !== "subagent"
+        ) {
           return [{ mode: "none" }, jobs]
         }
         const live = job.info.status === "running" && !job.settling

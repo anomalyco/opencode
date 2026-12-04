@@ -120,8 +120,12 @@ export const make = Effect.fnUntraced(function* (
         yield* Effect.gen(function* () {
           const { info } = yield* jobs.wait({ id })
           // Session removal or worker teardown cancels the job and removes its outbox row.
-          if (!info || info.status === "cancelled") return
-          if (CodeModeAgents.isStopping(sessionID) || (worker && !CodeModeAgents.isOpenWorker(sessionID))) {
+          if (!info || (info.status === "cancelled" && !info.quiet)) return
+          if (
+            info.quiet ||
+            CodeModeAgents.isStopping(sessionID) ||
+            (worker && !CodeModeAgents.isOpenWorker(sessionID))
+          ) {
             yield* jobs.completeBackground(notificationID)
             return
           }

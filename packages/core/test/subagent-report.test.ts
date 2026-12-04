@@ -66,7 +66,7 @@ describe("SubagentReport settlement", () => {
           type: "synthetic",
           payload: {
             text: [
-              `<background-result kind="subagent" sessionID="${child}" state="completed" description="Direct audit">`,
+              `<background-result kind="subagent" id="${child}" sessionID="${child}" state="completed" description="Direct audit">`,
               "Investigation complete",
               "</background-result>",
             ].join("\n"),
@@ -286,7 +286,7 @@ describe("SubagentReport settlement", () => {
         {
           payload: {
             text: [
-              `<background-result kind="subagent" sessionID="${child}" state="running" description="Background audit">`,
+              `<background-result kind="subagent" id="${child}" sessionID="${child}" state="running" description="Background audit">`,
               "Started tests",
               "",
               "Background work still running:",

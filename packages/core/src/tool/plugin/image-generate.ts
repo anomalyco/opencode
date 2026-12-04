@@ -213,6 +213,7 @@ export const Plugin = {
       function* (input: { sessionID: SessionSchema.ID; id: string; notificationID: SessionMessage.ID; file: string }) {
         const info = (yield* jobs.wait({ id: input.id })).info
         if (!info || info.status === "running") return
+        if (info.quiet) return yield* jobs.completeBackground(input.notificationID)
         yield* sessions.synthetic({
           id: input.notificationID,
           sessionID: input.sessionID,

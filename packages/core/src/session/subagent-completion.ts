@@ -86,7 +86,7 @@ export const deliver = Effect.fnUntraced(function* <E>(
     sessionID: recovery.parentSessionID,
     description: recovery.description,
     text: BackgroundResult.render(
-      `kind="subagent" sessionID="${recovery.childSessionID}" state="${state}" description="${recovery.description}"`,
+      `kind="subagent" id="${recovery.childSessionID}" sessionID="${recovery.childSessionID}" state="${state}" description="${recovery.description}"`,
       formatted,
     ),
     metadata: { source: "subagent", childID: recovery.childSessionID, agent: recovery.agent, state: input.status },

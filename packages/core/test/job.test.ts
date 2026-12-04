@@ -512,6 +512,12 @@ describe("Job", () => {
       yield* jobs.cancel("shell_cancel_one")
       yield* jobs.cancelSession(SessionSchema.ID.make("ses_cancel_hook"))
       expect(cancelled).toEqual(["shell_cancel_one", "shell_cancel_session"])
+      // A quiet cancel runs the hook too, marks the job so no notice follows, and leaves no outbox row.
+      const quiet = yield* start("shell_cancel_quiet")
+      yield* jobs.background(quiet.id)
+      expect(yield* jobs.cancel(quiet.id, { quiet: true })).toMatchObject({ status: "cancelled", quiet: true })
+      expect(cancelled).toContain("shell_cancel_quiet")
+      expect((yield* jobs.pendingBackground).map((job) => job.id)).not.toContain(quiet.id)
     }),
   )
 

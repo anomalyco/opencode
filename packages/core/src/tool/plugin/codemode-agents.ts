@@ -169,11 +169,7 @@ export const Plugin = {
       })
 
     // Only inspects assistant messages created after `afterID`, so a later ask() never reads a prior turn's output.
-    const recordedOutput = (
-      childID: SessionSchema.ID,
-      output: CodeModeAgents.Output,
-      afterID?: SessionMessage.ID,
-    ) =>
+    const recordedOutput = (childID: SessionSchema.ID, output: CodeModeAgents.Output, afterID?: SessionMessage.ID) =>
       sessions.messages({ sessionID: childID, order: "desc", type: "assistant" }).pipe(
         Effect.map((messages) => {
           for (const message of messages) {
@@ -380,10 +376,7 @@ export const Plugin = {
             metadata: { ...(parent.metadata ?? {}), [CodeModeAgents.METADATA_KEY]: markerFor(undefined) },
             // Deny-by-default subagents such as `explore` strip tools outside their allowlist; let workers return
             // structured answers on any ask() turn.
-            permissions: [
-              ...(parent.permissions ?? []),
-              { action: OUTPUT_TOOL, resource: "*", effect: "allow" },
-            ],
+            permissions: [...(parent.permissions ?? []), { action: OUTPUT_TOOL, resource: "*", effect: "allow" }],
           })
           const workerScope = yield* Scope.fork(pluginScope)
           CodeModeAgents.openWorker(child.id)
