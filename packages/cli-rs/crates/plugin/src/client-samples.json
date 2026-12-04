@@ -155,6 +155,8 @@
 "experimental.machine.add":{"name":"s0","reach":[{"type":"url","url":"s2"}],"replace":true},
 "experimental.machine.remove":{"name":"s0"},
 "experimental.machine.update":{"name":"s0","version":"s0","mode":"drain"},
+"experimental.machine.file.read":{"path":"s0"},
+"experimental.machine.file.list":{"path":"s0"},
 "experimental.push.get":{},
 "experimental.push.device.register":{"deviceID":"s0","callbackURL":"s0","expiresAt":2,"publicKey":"s0","platform":"android","name":"s0","settings":{"default":"all"}},
 "experimental.push.device.remove":{"deviceID":"s0"},
