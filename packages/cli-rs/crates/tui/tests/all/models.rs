@@ -930,6 +930,25 @@ fn a_title_lists_its_model_from_the_first_provider_first() {
         assert_eq!(found.first().map(|option| &option.value), Some(&first), "{title}");
     }
 }
+#[test]
+fn every_row_shows_its_provider_in_one_aligned_column() {
+    let (providers, models) = corpus_catalog();
+    let names: Vec<String> = providers.as_array().unwrap().iter().map(|p| p["name"].as_str().unwrap().into()).collect();
+    let (h, _home) = serve(providers, models.clone(), support::decode(PICKER));
+    // A favorite's row ends with a marker that the others lack.
+    h.tui.local.toggle_favorite(&Model::new("openai", "gpt-6.1-terra"));
+    h.app.resize(100, 120);
+    model::show(&h.tui.local, None);
+    let screen = h.wait_for("Search models");
+    // Where each row's provider column starts: after the two cells before a column, on a line that is not a header.
+    let column = |line: &str| {
+        let at = names.iter().filter(|name| line.trim() != name.as_str());
+        at.filter_map(|name| line.rfind(&format!("  {name}"))).max().map(|at| line[..at].chars().count())
+    };
+    let columns: Vec<usize> = screen.lines().filter_map(column).collect();
+    assert_eq!(columns.len(), models.as_array().unwrap().len(), "{screen}");
+    assert!(columns.windows(2).all(|pair| pair[0] == pair[1]), "{screen}");
+}
 /// The corpus catalog, cut from models.dev (`packages/core/src/models-dev/snapshot.txt`) with its release dates: the
 /// providers, in the picker's provider order, and the models in server order (newest first).
 fn corpus_catalog() -> (Value, Value) {

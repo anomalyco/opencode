@@ -90,8 +90,24 @@ pub struct SelectOption<T> {
     pub detail: Option<Detail>,
     /// Replaces the footer with a value that can be changed.
     pub choice: Option<Choice>,
+    /// Fixed-width cells between the title and the footer. None by default.
+    pub columns: Vec<Column>,
     pub on_select: Option<OnDialog>,
 }
+
+/// A fixed-width cell of a row, in the row's secondary color. The rows of one list give their columns the same widths
+/// so that they line up. When the row cannot fit every column next to a title of [`COLUMN_TITLE`] cells, it leaves
+/// out the last ones first.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Column {
+    pub text: String,
+    pub width: u32,
+    /// Aligns the text to the right of its cell, as for numbers.
+    pub right: bool,
+}
+
+/// The cells a row keeps for its title before it shows a column.
+pub const COLUMN_TITLE: u32 = 24;
 
 impl<T> SelectOption<T> {
     pub fn new(title: impl Into<String>, value: T) -> Self {
@@ -117,6 +133,7 @@ impl<T> SelectOption<T> {
             gutter: None,
             detail: None,
             choice: None,
+            columns: Vec::new(),
             on_select: None,
         }
     }
@@ -410,6 +427,7 @@ impl<T: PartialEq> Row<T> {
             && row.footer_fg == option.footer_fg
             && row.footer_overhang == option.footer_overhang
             && row.choice == option.choice
+            && row.columns == option.columns
             && match (&row.gutter, &option.gutter) {
                 (None, None) => true,
                 (Some(a), Some(b)) => Rc::ptr_eq(a, b),
@@ -1399,7 +1417,7 @@ impl<T: Clone + PartialEq + 'static> Select<T> {
         active: bool,
     ) -> View {
         let current = self.props().current.as_ref() == Some(&option.value);
-        option_row(&self.0.cx, option, description, footer, active, current)
+        option_row(&self.0.cx, option, description, footer, active, current, self.0.width.get())
     }
 
     fn row_mouse(&self, row: &View, value: T) {
@@ -1545,6 +1563,7 @@ fn option_row<T>(
     footer: Option<&str>,
     active: bool,
     current: bool,
+    width: u32,
 ) -> View {
     let app = &cx.app;
     let theme = &cx.theme;
@@ -1582,6 +1601,19 @@ fn option_row<T>(
     row.add(
         &Text::new(app, spans).grow(1.0).basis(Length::Auto).fg(text).overflow(Overflow::Hidden).wrap(WrapMode::None),
     );
+    // The same room on every row, footer or not, so that the columns kept line up: two cells for a footer marker.
+    let mut room = width.saturating_sub(COLUMN_TITLE + 2);
+    // Each column takes two cells before it: the row's gap and a margin.
+    for column in &option.columns {
+        if column.width + 2 > room {
+            break;
+        }
+        room -= column.width + 2;
+        let cell = truncate(&column.text, column.width as usize);
+        let cell = if column.right { format!("{cell:>0$}", column.width as usize) } else { cell };
+        let text = Text::new(app, cell).width(column.width).shrink(0.0).fg(secondary).wrap(WrapMode::None);
+        row.add(&text.margin_edge(Edge::Left, 1));
+    }
     let footer = match &option.choice {
         Some(choice) => {
             let text = match (active, choice.open) {
@@ -1607,6 +1639,9 @@ fn option_row<T>(
             cell.margin_edge(Edge::Right, -(overhang as i32));
         }
         row.add(&cell);
+    } else if !option.columns.is_empty() {
+        // The cell of a footer marker, so that the columns line up with those of a row that has one.
+        row.add(&Text::new(app, " ").width(1).shrink(0.0));
     }
     // A row with its own background, like a destructive confirmation, draws its bar in that color.
     let bar = option.bg.unwrap_or(theme.text.formfield.focused);

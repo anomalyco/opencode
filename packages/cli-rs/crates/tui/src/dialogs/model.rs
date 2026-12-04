@@ -30,6 +30,8 @@ struct Row {
     priority: bool,
     /// The position in the recent models, or `usize::MAX`: ranks search results under the `model-picker` experiment.
     recent: usize,
+    /// The context window, the price, the release month and the status tag (`facts`).
+    facts: [String; 4],
 }
 
 impl Row {
@@ -59,6 +61,8 @@ struct Catalog {
     providers: fuzzy::Targets<2>,
     /// The `model-picker` experiment is on.
     experiment: bool,
+    /// With the experiment, the widths of the rows' columns: the provider, then the `facts`.
+    widths: Option<[u32; 5]>,
     marker: Color,
 }
 
@@ -134,7 +138,8 @@ fn open(local: &Rc<Local>, integration: Option<String>, filter: String) {
             build(cx, &local, integration.clone(), &filter)
         }, else View::new(&cx.app)),
         None,
-        DialogOptions::default(),
+        // The `model-picker` experiment's rows carry columns of facts.
+        DialogOptions::new(if local.experiment("model-picker") { DialogSize::Large } else { DialogSize::Medium }),
     );
 }
 
@@ -295,6 +300,7 @@ impl Catalog {
                     pinned: favorites_set.contains(&model_key) || recents_set.contains(&model_key),
                     priority: priority_set.contains(&model_key),
                     recent: recents.iter().position(|item| key(item) == model_key).unwrap_or(usize::MAX),
+                    facts: facts(model),
                 }
             })
             .collect();
@@ -314,6 +320,19 @@ impl Catalog {
             [Some(row.title.as_str()), row.category.as_deref(), ids[0], ids[1]]
         });
         let providers = fuzzy::Targets::new(&rows, |row| [Some(row.provider_name()), Some(row.provider_id())]);
+        // Each column as wide as its longest text, up to a cap; a column no row fills takes no room.
+        let widest = |text: &dyn Fn(&Row) -> &str, cap: usize| {
+            rows.iter().map(|row| text(row).chars().count()).max().unwrap_or(0).min(cap) as u32
+        };
+        let widths = experiment.then(|| {
+            [
+                widest(&|row| row.provider_name(), 16),
+                widest(&|row| &row.facts[0], 6),
+                widest(&|row| &row.facts[1], 14),
+                widest(&|row| &row.facts[2], 8),
+                widest(&|row| &row.facts[3], 5),
+            ]
+        });
         Self {
             connected,
             sections,
@@ -323,6 +342,7 @@ impl Catalog {
             targets,
             providers,
             experiment,
+            widths,
             marker,
         }
     }
@@ -389,6 +409,7 @@ impl Catalog {
                     let mut option = SelectOption::new(row.title.clone(), row.value.clone());
                     option.description = Some(row.provider_name.clone());
                     marked(&mut option, row.favorite, self.marker);
+                    self.columns(&mut option, row);
                     option
                 })
                 .collect();
@@ -402,6 +423,7 @@ impl Catalog {
                 option.search_footer = Some(if row.favorite { "*".to_owned() } else { String::new() });
             }
             marked(&mut option, row.favorite, self.marker);
+            self.columns(&mut option, row);
             option
         };
         if !self.connected {
@@ -411,14 +433,62 @@ impl Catalog {
         }
         let listed = self.rows.iter().filter(|row| !self.sections || !row.pinned);
         let (free, paid): (Vec<&Row>, Vec<&Row>) = listed.partition(|row| row.category.as_deref() == Some("Free"));
+        // A deprecated favorite has no row, and keeps its provider inline.
+        let pinned = |mut option: SelectOption<Model>| {
+            if let Some(row) = self.rows.iter().find(|row| row.value == option.value) {
+                self.columns(&mut option, row);
+            }
+            option
+        };
         self.favorites
             .iter()
             .chain(&self.recents)
             .cloned()
+            .map(pinned)
             .chain(paid.into_iter().map(option))
             .chain(free.into_iter().map(option))
             .collect()
     }
+}
+
+impl Catalog {
+    /// With the experiment, moves the provider out of the description into the first of the row's columns.
+    fn columns(&self, option: &mut SelectOption<Model>, row: &Row) {
+        let Some(widths) = self.widths else { return };
+        option.description = None;
+        option.search_description = None;
+        let texts = std::iter::once(row.provider_name()).chain(row.facts.iter().map(String::as_str));
+        option.columns = texts
+            .zip(widths)
+            .enumerate()
+            .filter(|(_, (_, width))| *width > 0)
+            .map(|(at, (text, width))| select::Column { text: text.to_owned(), width, right: matches!(at, 1 | 2) })
+            .collect();
+    }
+}
+
+/// The facts a row shows under the `model-picker` experiment: the context window, the price in dollars per million
+/// input and output tokens (or `Free`), the release month, and `beta` or `alpha` from the status.
+fn facts(model: &ModelInfo) -> [String; 4] {
+    let price = match model.cost.first() {
+        _ if is_free(model) => "Free".to_owned(),
+        Some(cost) => format!("${}/${}", dollars(cost.input), dollars(cost.output)),
+        None => String::new(),
+    };
+    // Release dates are days, so the month is read in UTC.
+    let released = model.time.released as i64;
+    let month = if released > 0 {
+        let date = opencode_util::time::Date::from_days(released.div_euclid(86_400_000));
+        format!("{} {}", opencode_util::time::MONTHS[date.month as usize - 1], date.year)
+    } else {
+        String::new()
+    };
+    let tag = match model.status {
+        ModelInfoStatus::Beta => "beta",
+        ModelInfoStatus::Alpha => "alpha",
+        _ => "",
+    };
+    [tokens(model.limit.context), price, month, tag.to_owned()]
 }
 
 /// Marks a favorite in the trailing slot, which only marks favorites.

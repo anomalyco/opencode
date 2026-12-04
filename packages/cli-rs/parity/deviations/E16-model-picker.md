@@ -23,6 +23,12 @@ from E16-model-search-ties.
    (`gpt-6.2-sol`); any other fuzzy match. For a `provider/model` query the part after the `/` decides the tier.
    Inside a tier: favorites when the picker opened, then recent models by position, then list order. TypeScript ranks
    by fuzzysort's score, which favors short titles, then moves free models and favorites first.
+4. Rows with facts. The picker opens at the Large size (88 columns), and every model row shows, in aligned columns
+   after its title: the provider (instead of the provider inline on search, Favorites and Recent rows), the context
+   window, the price in dollars per million input and output tokens or `Free`, the release month (UTC), and `beta`
+   or `alpha` from the model's status. When a row cannot fit them next to a 24-cell title, it leaves out columns from
+   the right. The columns use the row's secondary text color. TypeScript shows the title and, on those rows, the
+   provider inline.
 
 **Reason.** A person often knows a model by its ID or as `provider/model`, the form the CLI and config use, and today
 those queries find nothing. The rules sit behind one experiment so the lead can try them before they replace the
