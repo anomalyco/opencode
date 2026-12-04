@@ -5,7 +5,7 @@
 # fails in opentui-sys, which prints OPENTUI_LIB_HINT as its advice. Values set in the shell win (CI, cross-target
 # builds).
 [env]
-OPENTUI_LIB_DIR = { value = ".opentui/v0.9.10/host", relative = true, force = false }
+OPENTUI_LIB_DIR = { value = ".opentui/v0.9.13/host", relative = true, force = false }
 OPENTUI_LIB_HINT = { value = "run `bun run opentui:native` in packages/cli-rs, or build through `bun run cargo`, which runs it first", force = false }
 
 # The musl targets have no rustflags: they link statically, with Rust's default crt-static, and Zig (cargo zigbuild)

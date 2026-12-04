@@ -1,8 +1,9 @@
 import type { ProviderPackage } from "../../provider-package.js"
-import { MiniMax } from "../minimax.js"
-import { toConfig } from "../settings.js"
+import { Provider } from "../../provider.js"
+import { minimax, type ChatOptionsInput, type Settings as MiniMaxSettings } from "../minimax.js"
 
-export type Settings = MiniMax.Settings<MiniMax.ChatOptionsInput>
+export type Settings = MiniMaxSettings<ChatOptionsInput>
 
-export const model: ProviderPackage.Model<Settings, MiniMax.ChatOptionsInput> = (modelID, settings) =>
-  MiniMax.configure(toConfig(settings)).chat(modelID)
+export const model: ProviderPackage.Model<Settings, ChatOptionsInput> = Provider.entrypoint(minimax, {
+  api: "chat-completions",
+})

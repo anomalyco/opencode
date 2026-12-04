@@ -20,7 +20,7 @@ import { AbsolutePath } from "@opencode/schema/schema"
 export type Subscriber<D extends Event.Definition = Event.Definition> = (event: Event.Payload<D>) => Effect.Effect<void>
 export type Unsubscribe = Effect.Effect<void>
 
-export const latestSequence = Effect.fn("Bus.latestSequence")(function* (
+export const latestSequence = Effect.fnUntraced(function* (
   db: Database.Interface["db"],
   aggregateID: string,
 ) {

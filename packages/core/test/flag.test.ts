@@ -30,15 +30,18 @@ const document = (experimental?: ConstructorParameters<typeof ConfigExperimental
     info: new Info(experimental === undefined ? {} : { experimental: new ConfigExperimental.Info(experimental) }),
   })
 
-// Opt-in-only flags stay off under the build defaults and both wildcards.
+// Opt-in-only flags stay off under the build defaults and both wildcards; local-only flags follow `local`.
 const every = (
   state: Flag.State,
-  opencode_api: Flag.State = { enabled: false, source: "default" },
+  local: Flag.State = { enabled: false, source: "default" },
 ): Record<Flag.Key, Flag.State> => ({
   ...Record.map(ConfigFlag.registry, (_, key) =>
-    ConfigFlag.optInOnly.has(key) ? { enabled: false, source: "default" } : state,
+    ConfigFlag.optInOnly.has(key)
+      ? { enabled: false, source: "default" }
+      : ConfigFlag.localOnly.has(key)
+        ? local
+        : state,
   ),
-  opencode_api,
 })
 
 describe("Flag.resolve", () => {

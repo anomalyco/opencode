@@ -1,6 +1,6 @@
 import { expect } from "bun:test"
 import { Effect, Stream } from "effect"
-import { ai, LLMClient } from "../../src/effect.js"
+import { AI, ai } from "../../src/effect.js"
 import { Azure, OpenAI } from "../../src/providers.js"
 import { testEffect } from "../lib/effect.js"
 import { dynamicResponse, fixedResponse } from "../lib/http.js"
@@ -8,7 +8,7 @@ import { sseEvents } from "../lib/sse.js"
 
 const checkpoint = { type: "compaction", id: "cmp_1", encrypted_content: "opaque" }
 const request = ai.request({
-  model: OpenAI.configure({ apiKey: "fixture" }).responses("fixture"),
+  model: OpenAI.openai({ apiKey: "fixture" }).model("fixture"),
   prompt: "hello",
 })
 const trigger = { mechanism: "trigger" } as const
@@ -135,7 +135,7 @@ testEffect(
 ).effect("keeps explicit verbosity on a trigger checkpoint for prompt cache reuse", () =>
   ai.compact(
     ai.request({
-      model: OpenAI.configure({ apiKey: "fixture" }).responses("gpt-5.5"),
+      model: OpenAI.openai({ apiKey: "fixture" }).model("gpt-5.5"),
       prompt: "Hello.",
       providerOptions: { textVerbosity: "low" },
       http: { body: { text: { format: { type: "json_object" } } } },
@@ -158,7 +158,7 @@ testEffect(
 ).effect("keeps the effective body-overlay verbosity and text formatting", () =>
   ai.compact(
     ai.request({
-      model: OpenAI.configure({ apiKey: "fixture" }).responses("gpt-5.5"),
+      model: OpenAI.openai({ apiKey: "fixture" }).model("gpt-5.5"),
       prompt: "Hello.",
       maxTokens: 20_000,
       providerOptions: { textVerbosity: "low" },
@@ -183,7 +183,7 @@ testEffect(
     const error = yield* ai
       .compact(
         ai.request({
-          model: OpenAI.configure({ apiKey: "fixture" }).responses("gpt-5.5"),
+          model: OpenAI.openai({ apiKey: "fixture" }).model("gpt-5.5"),
           prompt: "Hello.",
           maxTokens: 128,
         }),
@@ -279,9 +279,9 @@ testEffect(dynamicResponse(() => Effect.die("Must reject before sending"))).effe
   "endpoint support does not grant trigger support, including for untyped callers",
   () =>
     Effect.gen(function* () {
-      const client = yield* LLMClient.Service
+      const client = yield* AI.Service
       const unsupported = ai.request({
-        model: Azure.configure({ resourceName: "fixture" }).responses("fixture"),
+        model: Azure.azure({ resourceName: "fixture" }).model("fixture"),
         prompt: "Hello",
       })
       expect(ai.canCompact(unsupported)).toBe(true)

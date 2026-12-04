@@ -1,16 +1,6 @@
 import { describe, expect } from "bun:test"
 import { Effect, Layer } from "effect"
-import {
-  ai,
-  DecisionClient,
-  type DecisionModel,
-  EmbeddingClient,
-  type EmbeddingModel,
-  ImageClient,
-  type ImageModel,
-  VideoClient,
-  type VideoModel,
-} from "../../src/effect.js"
+import { AI, ai, type DecisionModel, type EmbeddingModel, type ImageModel, type VideoModel } from "../../src/effect.js"
 import { it } from "../lib/effect.js"
 import { dynamicResponse, observe, type Call } from "../lib/http.js"
 
@@ -25,7 +15,7 @@ const sentImage = (model: ImageModel) =>
     const calls: Array<Call> = []
     yield* ai.image
       .generate({ model, prompt: "A red circle" })
-      .pipe(Effect.exit, Effect.provide(ImageClient.layer.pipe(Layer.provide(record(calls)))))
+      .pipe(Effect.exit, Effect.provide(AI.layer.pipe(Layer.provide(record(calls)))))
     return calls
   })
 
@@ -34,7 +24,7 @@ const sentVideo = (model: VideoModel) =>
     const calls: Array<Call> = []
     yield* ai.video
       .start({ model, prompt: "A red circle" })
-      .pipe(Effect.exit, Effect.provide(VideoClient.layer.pipe(Layer.provide(record(calls)))))
+      .pipe(Effect.exit, Effect.provide(AI.layer.pipe(Layer.provide(record(calls)))))
     return calls
   })
 
@@ -47,7 +37,7 @@ const sentDecision = (model: DecisionModel) =>
         input: [{ type: "text", text: "The sky is red." }],
         questions: [{ name: "red", type: "predicate", instructions: "Is the sky red?" }],
       })
-      .pipe(Effect.exit, Effect.provide(DecisionClient.layer.pipe(Layer.provide(record(calls)))))
+      .pipe(Effect.exit, Effect.provide(AI.layer.pipe(Layer.provide(record(calls)))))
     return calls
   })
 
@@ -56,7 +46,7 @@ const sentEmbedding = (model: EmbeddingModel) =>
     const calls: Array<Call> = []
     yield* ai.embedding
       .generate({ model, values: ["The sky is red."] })
-      .pipe(Effect.exit, Effect.provide(EmbeddingClient.layer.pipe(Layer.provide(record(calls)))))
+      .pipe(Effect.exit, Effect.provide(AI.layer.pipe(Layer.provide(record(calls)))))
     return calls
   })
 
@@ -91,6 +81,18 @@ const expectRequest = (
 }
 
 const images: ReadonlyArray<Case<ImageModel>> = [
+  {
+    // Settings from config may omit the TypeScript-required baseURL; the protocol's own host is used.
+    name: "openai-compatible without a baseURL",
+    load: async () => {
+      const { model } = await import("@opencode/ai/providers/openai-compatible/images")
+      // oxlint-disable-next-line no-restricted-globals -- Config JSON reaches package entrypoints untyped.
+      return Reflect.apply(model, undefined, ["gpt-image-2", { ...shared, apiKey: "compatible-key" }])
+    },
+    url: "https://api.openai.com/v1/images/generations",
+    auth: ["authorization", "Bearer compatible-key"],
+    provider: "openai-compatible",
+  },
   {
     name: "openai-compatible",
     load: async () => {
@@ -240,6 +242,18 @@ const images: ReadonlyArray<Case<ImageModel>> = [
 
 const decisions: ReadonlyArray<Case<DecisionModel>> = [
   {
+    // Settings from config may omit the TypeScript-required baseURL; the protocol's own host is used.
+    name: "openai-compatible without a baseURL",
+    load: async () => {
+      const { model } = await import("@opencode/ai/providers/openai-compatible/decisions")
+      // oxlint-disable-next-line no-restricted-globals -- Config JSON reaches package entrypoints untyped.
+      return Reflect.apply(model, undefined, ["jev-latest", { ...shared, apiKey: "compatible-key" }])
+    },
+    url: "https://api.typesafe.ai/v1/systemone",
+    auth: ["authorization", "Bearer compatible-key"],
+    provider: "openai-compatible",
+  },
+  {
     name: "typesafe-ai",
     load: async () => {
       const { model } = await import("@opencode/ai/providers/typesafe-ai/decisions")
@@ -361,6 +375,18 @@ const decisions: ReadonlyArray<Case<DecisionModel>> = [
 ]
 
 const embeddings: ReadonlyArray<Case<EmbeddingModel>> = [
+  {
+    // Settings from config may omit the TypeScript-required baseURL; the protocol's own host is used.
+    name: "openai-compatible without a baseURL",
+    load: async () => {
+      const { model } = await import("@opencode/ai/providers/openai-compatible/embeddings")
+      // oxlint-disable-next-line no-restricted-globals -- Config JSON reaches package entrypoints untyped.
+      return Reflect.apply(model, undefined, ["text-embedding-3-small", { ...shared, apiKey: "compatible-key" }])
+    },
+    url: "https://api.openai.com/v1/embeddings",
+    auth: ["authorization", "Bearer compatible-key"],
+    provider: "openai-compatible",
+  },
   {
     name: "openai",
     load: async () => {
@@ -543,12 +569,12 @@ const videos: ReadonlyArray<Case<VideoModel>> = [
     auth: ["authorization", "Bearer minimax-key"],
   },
   {
-    name: "minimax (minimax-cn, Hailuo)",
+    name: "minimax (minimax-cn)",
     load: async () => {
       const { model } = await import("@opencode/ai/providers/minimax/videos")
-      return model("MiniMax-Hailuo-2.3", { ...shared, apiKey: "minimax-key", baseURL: "https://api.minimax.cn" })
+      return model("MiniMax-H3", { ...shared, apiKey: "minimax-key", baseURL: "https://api.minimax.cn" })
     },
-    url: "https://api.minimax.cn/v1/video_generation",
+    url: "https://api.minimax.cn/v2/video_generation",
     auth: ["authorization", "Bearer minimax-key"],
   },
   {

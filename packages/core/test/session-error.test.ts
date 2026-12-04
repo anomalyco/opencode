@@ -15,7 +15,7 @@ import {
   ToolFailure,
   HttpContext,
 } from "@opencode/ai/effect"
-import { RequestExecutor } from "@opencode/ai/route"
+import { RequestExecutor } from "@opencode/ai/internal"
 import { Permission } from "@opencode/core/permission"
 import { ID } from "@opencode/core/model"
 import { ModelResolver } from "@opencode/core/model-resolver"

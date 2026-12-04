@@ -5,9 +5,9 @@ import { XAI } from "../../src/providers.js"
 import { recordedTests } from "../recorded-test.js"
 import { queuedPoll } from "./queued-recording.js"
 
-const model = XAI.configure({
+const model = XAI.xai({
   apiKey: process.env.XAI_API_KEY ?? "fixture",
-}).video("grok-imagine-video-1.5")
+}).model("grok-imagine-video-1.5", { api: "xai-video" })
 
 const recorded = recordedTests({
   prefix: "xai-video",
@@ -45,9 +45,9 @@ describe("xAI Video recorded", () => {
 
         const response = yield* ai.video.result(model, job.id)
         expect(response.videos).toHaveLength(1)
-        expect(response.video.source.type).toBe("url")
-        expect(response.video.info?.durationSeconds).toBe(2)
-        expect((yield* response.video.bytes()).length).toBeGreaterThan(0)
+        expect(response.videos[0].source.type).toBe("url")
+        expect(response.videos[0].info?.durationSeconds).toBe(2)
+        expect((yield* response.videos[0].bytes()).length).toBeGreaterThan(0)
       }),
     { timeout: 15 * 60 * 1000 },
   )

@@ -880,7 +880,16 @@ impl State {
                 status: tag::Running,
                 input: data.input.clone(),
                 metadata: Default::default(),
+                data: None,
             });
+        });
+    }
+
+    pub(crate) fn on_tool_durable(&mut self, data: &SessionToolDurableData) {
+        self.edit_tool(&data.session_id, &data.assistant_message_id, &data.id, |tool| {
+            if let SessionMessageAssistantToolState::Running(state) = &mut tool.state {
+                state.data = Some(data.data.clone());
+            }
         });
     }
 
@@ -1194,6 +1203,7 @@ fn edit_session(event: &V2Event) -> Option<&SessionID> {
         V2Event::SessionToolInputStarted(event) => &event.data.session_id,
         V2Event::SessionToolInputEnded(event) => &event.data.session_id,
         V2Event::SessionToolCalled(event) => &event.data.session_id,
+        V2Event::SessionToolDurable(event) => &event.data.session_id,
         V2Event::SessionToolSuccess(event) => &event.data.session_id,
         V2Event::SessionToolFailed(event) => &event.data.session_id,
         V2Event::SessionRetryScheduled(event) => &event.data.session_id,

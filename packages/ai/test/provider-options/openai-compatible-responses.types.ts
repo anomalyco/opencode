@@ -1,7 +1,7 @@
 import { ai } from "../../src/effect.js"
 import { OpenAICompatibleResponses } from "../../src/providers.js"
 
-const model = OpenAICompatibleResponses.configure({ baseURL: "https://example.com" }).model("model")
+const model = OpenAICompatibleResponses.openaiCompatibleResponses({ baseURL: "https://example.com" }).model("model")
 
 ai.request({ model, prompt: "Hello", providerOptions: { reasoningSummary: "detailed" } })
 ai.request({ model, prompt: "Hello", providerOptions: { reasoningEffort: "high" } })

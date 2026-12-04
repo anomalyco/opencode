@@ -15,7 +15,7 @@ import { Provider } from "../provider.js"
 import { Command } from "../command.js"
 import { Config } from "../config.js"
 import { Credential } from "../credential.js"
-import { llmClient } from "../effect/app-node-platform.js"
+import { aiClient } from "../effect/app-node-platform.js"
 import { ConfigAgentPlugin } from "../config/plugin/agent.js"
 import { ConfigCommandPlugin } from "../config/plugin/command.js"
 import { ConfigFormatterPlugin } from "../config/plugin/formatter.js"
@@ -57,6 +57,7 @@ import { Permission } from "../permission.js"
 import { Reference } from "../reference.js"
 import { WebSearch } from "../websearch.js"
 import { Ripgrep } from "../ripgrep.js"
+import { RipgrepBinary } from "../ripgrep/binary.js"
 import { Automation } from "../automation.js"
 import { Session } from "../session.js"
 import { SessionCompaction } from "../session/compaction.js"
@@ -159,7 +160,7 @@ const nodes = [
   Integration.node,
   Job.node,
   KV.node,
-  llmClient,
+  aiClient,
   Location.node,
   Machines.node,
   ModelsDev.node,
@@ -170,6 +171,7 @@ const nodes = [
   Reference.node,
   WebSearch.node,
   Ripgrep.node,
+  RipgrepBinary.node,
   Automation.node,
   Session.node,
   SessionCompaction.node,

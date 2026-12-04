@@ -1,9 +1,7 @@
 import { Effect, Schema } from "effect"
 import { Base64 } from "effect/encoding"
 import { Headers } from "effect/http"
-import { Route } from "../route/client.js"
-import { Auth } from "../route/auth.js"
-import { Endpoint } from "../route/endpoint.js"
+import { Api } from "../api.js"
 import { Protocol } from "../route/protocol.js"
 import { HttpTransport } from "../route/transport/index.js"
 import type { LLMRequest, ToolChanges, ToolDefinition, ToolEntry } from "../schema/index.js"
@@ -294,7 +292,7 @@ const lowerToolChoice = (
   tools: ReadonlyArray<ToolEntry>,
   custom: ReadonlyMap<string, OpenAIFreeform.Custom>,
 ) =>
-  ProviderShared.matchToolChoice(NAME, toolChoice, {
+  ProviderShared.matchToolChoice(toolChoice, {
     auto: () => "auto" as const,
     none: () => "none" as const,
     required: () => "required" as const,
@@ -338,7 +336,7 @@ const fromRequest = Effect.fn("OpenAIResponses.fromRequest")(function* (request:
       request.tools.length === 0 && !addsTools(request)
         ? undefined
         : (OpenResponses.allowedToolChoice(options, custom) ??
-          (request.toolChoice ? yield* lowerToolChoice(request.toolChoice, request.tools, custom) : undefined)),
+          (request.toolChoice ? lowerToolChoice(request.toolChoice, request.tools, custom) : undefined)),
   }
 })
 
@@ -412,9 +410,6 @@ export const protocol = Protocol.make({
   namespaces: true,
 })
 
-const endpoint = Endpoint.path<OpenAIResponsesBody>(PATH, { baseURL: DEFAULT_BASE_URL })
-const auth = Auth.none
-
 export const httpTransport = HttpTransport.sseJson.with<OpenAIResponsesBody>()
 export const channelTransport = OpenResponsesChannel.transport<OpenAIResponsesBody>
 export const transport = channelTransport({
@@ -424,22 +419,22 @@ export const transport = channelTransport({
   headers: (headers) => Headers.set(headers, "openai-beta", headers["openai-beta"] ?? WEBSOCKET_PROTOCOL_HEADER),
 })
 
-export const route = Route.make({
-  compact: {
-    endpoint: ResponsesCompaction.make(adapter, (request) => {
-      const custom = OpenAIFreeform.tools(request)
-      return Effect.forEach(request.tools, (tool) => lowerToolEntry(tool, custom))
-    }),
-    trigger: ResponsesCheckpoint.make(checkpointBody),
-  },
-  id: ADAPTER,
-  provider: "openai",
-  providerMetadataKey: "openai",
+const compact = {
+  endpoint: ResponsesCompaction.make(adapter, (request) => {
+    const custom = OpenAIFreeform.tools(request)
+    return Effect.forEach(request.tools, (tool) => lowerToolEntry(tool, custom))
+  }),
+  trigger: ResponsesCheckpoint.make(checkpointBody),
+}
+
+/** OpenAI Responses over the reusable WebSocket channel, with `/responses/compact` and in-band compaction. */
+export const api = Api.http({
+  name: "responses",
+  kind: "language",
   protocol,
-  endpoint,
-  auth,
+  path: PATH,
   transport,
-  options: { providerOptions: { store: false, include: ["reasoning.encrypted_content"] } },
+  compact,
 })
 
 export * as OpenAIResponses from "./openai-responses.js"

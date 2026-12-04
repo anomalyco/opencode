@@ -3,13 +3,13 @@ import {
   AIError,
   AssistantMessage,
   InvalidProviderOutputError,
-  LLMResponse,
+  type LLMResponse,
+  type TextResponse,
   ResponseFold,
   Message,
   Usage,
-  LLMEvent,
+  StreamEvent,
   ToolCallPart,
-  ToolChoice,
   type Finish,
   type FinishDetails,
   type LLMRequest,
@@ -27,10 +27,12 @@ export const pendingCalls = (response: LLMResponse, answerTool?: string): Readon
   if (answerTool !== undefined && response.toolCalls.some((call) => call.name === answerTool)) return []
   return [
     ...response.toolCalls.filter((call) => call.providerExecuted !== true).map((call) => ({ call })),
-    ...response.events.filter(LLMEvent.is.toolInputError).map((event) => ({
-      call: invalidCall(event),
-      error: `Invalid tool arguments: the input is not valid JSON. Received: ${event.raw}`,
-    })),
+    ...response.events
+      .filter((event) => event.type === "tool-input-error")
+      .map((event) => ({
+        call: invalidCall(event),
+        error: `Invalid tool arguments: the input is not valid JSON. Received: ${event.raw}`,
+      })),
   ]
 }
 
@@ -77,7 +79,7 @@ export const nextRequest = (
   ...request,
   toolChoice:
     !keepForcedChoice && (request.toolChoice?.type === "required" || request.toolChoice?.type === "tool")
-      ? new ToolChoice({ type: "auto", disableParallelToolUse: request.toolChoice.disableParallelToolUse })
+      ? { type: "auto" as const, disableParallelToolUse: request.toolChoice.disableParallelToolUse }
       : request.toolChoice,
   messages: [...request.messages, ...stepMessages(response, calls, results)],
 })
@@ -112,10 +114,10 @@ export const addUsage = (total: Usage | undefined, step: Usage | undefined) => {
 
 /** The result of `collect`: every step of a stream from `stream` or `loop`, folded into one value. */
 export interface Collected {
-  /** Text of the final step. */
-  readonly text: string
+  /** The final step's assistant message, the same one the terminal `finish` carries. */
+  readonly message: AssistantMessage
   /** One response per model call, in order. */
-  readonly steps: ReadonlyArray<LLMResponse>
+  readonly steps: ReadonlyArray<TextResponse>
   /** Each step's assistant message followed by its tool results, ready to append to the request's messages. */
   readonly messages: ReadonlyArray<Message>
   /** Usage from the terminal `finish`, summed across steps for a loop. */
@@ -131,14 +133,14 @@ export type CollectResult<Event> = "object" extends keyof FinishOf<Event>
   : Collected
 
 /** Run a stream from `stream` or `loop` to the end and fold its events into the final result. */
-export function collect<Event extends LLMEvent, E, R>(
+export function collect<Event extends StreamEvent, E, R>(
   events: Stream.Stream<Event, E, R>,
 ): Effect.Effect<CollectResult<Event>, E | AIError, R>
 export function collect<E, R>(
-  events: Stream.Stream<LLMEvent, E, R>,
+  events: Stream.Stream<StreamEvent, E, R>,
 ): Effect.Effect<Collected & { readonly object?: unknown }, E | AIError, R> {
   return Effect.suspend(() => {
-    const steps: LLMResponse[] = []
+    const steps: TextResponse[] = []
     const messages: Message[] = []
     let step = ResponseFold.empty()
     // Only `loop` emits step events. Between a `step-finish` and the next `step-start`, tool results come from the
@@ -149,15 +151,9 @@ export function collect<E, R>(
     let invalid: ReadonlyArray<ToolCallPart> = []
     let finish: Finish | undefined
     const close = (finish: FinishDetails, usage: Usage | undefined) => {
-      const response = new LLMResponse({
-        message: step.message,
-        events: step.events,
-        usage: usage ?? step.usage,
-        finish,
-      })
-      steps.push(response)
-      assistant = messages.push(response.message) - 1
-      invalid = step.events.filter(LLMEvent.is.toolInputError).map(invalidCall)
+      steps.push(ResponseFold.result(step.message, usage ?? step.usage, finish))
+      assistant = messages.push(step.message) - 1
+      invalid = step.events.filter((event) => event.type === "tool-input-error").map(invalidCall)
       step = ResponseFold.empty()
     }
     return Stream.runForEach(events, (event) =>
@@ -199,8 +195,15 @@ export function collect<E, R>(
               }),
             }),
           )
+        // A `finish` always closes a step first. With `schema`, it carries the final message with the answer tool's
+        // call turned into JSON text, so that one replaces the folded message.
+        const last = steps.length - 1
+        if ("object" in finish && finish.message !== undefined) {
+          messages[assistant] = finish.message
+          steps[last] = { ...steps[last], message: finish.message }
+        }
         const result = {
-          text: steps.at(-1)?.text ?? "",
+          message: steps[last].message,
           steps,
           messages,
           usage: finish.usage,

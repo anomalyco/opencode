@@ -5,8 +5,9 @@ import { Google } from "../../src/providers.js"
 import { recordedTests } from "../recorded-test.js"
 import { TRANSCRIPT, audio, audioRecording, dialog } from "./transcription-recording.js"
 
-const model = Google.configure({ apiKey: process.env.GOOGLE_GENERATIVE_AI_API_KEY ?? "fixture" }).transcription(
+const model = Google.google({ apiKey: process.env.GOOGLE_GENERATIVE_AI_API_KEY ?? "fixture" }).model(
   "gemini-3.5-transcribe",
+  { api: "google-transcription" },
 )
 
 const recorded = recordedTests({
@@ -43,10 +44,10 @@ describe("Google Transcription recorded", () => {
         yield* Stream.runCollect(Transcription.stream({ model, audio: yield* dialog, diarize: true })),
       )
       const finish = events.at(-1)
-      if (finish === undefined || !TranscriptionEvent.is.finish(finish)) throw new Error("Expected a finish event")
+      if (finish === undefined || finish.type !== "finish") throw new Error("Expected a finish event")
 
       expect(finish.text).toMatch(/release ship\? Yes, it shipped this morning\.$/)
-      const speakers = events.filter(TranscriptionEvent.is.segment).map((event) => event.segment.speaker)
+      const speakers = events.filter((event) => event.type === "segment").map((event) => event.segment.speaker)
       expect(speakers).toHaveLength(2)
       expect(new Set(speakers).size).toBe(2)
     }),

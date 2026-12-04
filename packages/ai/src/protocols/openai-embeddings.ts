@@ -1,8 +1,8 @@
 import { Effect, Schema } from "effect"
 import { Base64 } from "effect/encoding"
+import { Api } from "../api.js"
 import { EmbeddingResponse, EmbeddingUsage, type EmbeddingRequest } from "../embedding.js"
 import { EmbeddingRoute } from "../route/embedding.js"
-import { Endpoint } from "../route/endpoint.js"
 import { MediaProtocol } from "../route/media-protocol.js"
 import { AIError, UnsupportedOperationError, mergeJsonRecords, type OpenString } from "../schema/index.js"
 
@@ -92,14 +92,15 @@ export const protocol = EmbeddingRoute.protocol({
   },
 })
 
-export const route = EmbeddingRoute.make({
-  id: ID,
-  provider: "openai",
+/** The API any host of this format binds with its own base URL and auth. */
+export const api = Api.http({
+  name: "openai-embeddings",
+  kind: "embedding",
   protocol,
-  endpoint: Endpoint.path(PATH, { baseURL: DEFAULT_BASE_URL }),
+  path: PATH,
 })
 
 export const OpenAIEmbeddings = {
   protocol,
-  route,
+  api,
 } as const

@@ -1,8 +1,7 @@
 import { describe, expect } from "bun:test"
 import { Effect } from "effect"
-import { ai } from "../../src/effect.js"
+import { AI, ai } from "../../src/effect.js"
 import { Anthropic, Google, OpenAI } from "../../src/providers.js"
-import { LLMClient } from "../../src/route.js"
 import { it } from "../lib/effect.js"
 import { fixedResponse } from "../lib/http.js"
 import { sseEvents } from "../lib/sse.js"
@@ -12,17 +11,17 @@ describe("provider error retention", () => {
   const cases = [
     {
       name: "Anthropic",
-      model: Anthropic.configure(options).model("claude"),
+      model: Anthropic.anthropic(options).model("claude"),
       event: { type: "error", error: { type: "rate_limit_error", message: "Slow down", details: { opaque: [1, 2] } } },
     },
     {
       name: "OpenAI Chat",
-      model: OpenAI.configure(options).chat("gpt"),
+      model: OpenAI.openai(options).model("gpt", { api: "chat-completions" }),
       event: { error: { code: "rate_limit_exceeded", message: "Slow down", details: { opaque: [1, 2] } } },
     },
     {
       name: "OpenAI Responses",
-      model: OpenAI.configure(options).responses("gpt"),
+      model: OpenAI.openai(options).model("gpt"),
       event: {
         type: "response.failed",
         response: {
@@ -34,7 +33,7 @@ describe("provider error retention", () => {
     },
     {
       name: "Gemini",
-      model: Google.configure(options).model("gemini"),
+      model: Google.google(options).model("gemini"),
       event: { error: { code: 429, status: "RESOURCE_EXHAUSTED", message: "Slow down", details: { opaque: [1, 2] } } },
     },
   ]
@@ -43,7 +42,7 @@ describe("provider error retention", () => {
     it.effect(`retains the complete ${entry.name} event and HTTP context`, () =>
       Effect.gen(function* () {
         const body = JSON.stringify({ ...entry.event, trace: { opaque: "outer" } })
-        const error = yield* LLMClient.generate(ai.request({ model: entry.model, prompt: "hello" })).pipe(
+        const error = yield* AI.generate(ai.request({ model: entry.model, prompt: "hello" })).pipe(
           Effect.provide(
             fixedResponse(sseEvents(body), {
               headers: { "content-type": "text/event-stream", "x-provider-trace": "trace-1" },
@@ -68,8 +67,8 @@ describe("provider error retention", () => {
         error: { code: 429, status: "RESOURCE_EXHAUSTED", details: { opaque: [1, 2] } },
         trace: { opaque: "outer" },
       })
-      const error = yield* LLMClient.generate(
-        ai.request({ model: Google.configure(options).model("gemini"), prompt: "hello" }),
+      const error = yield* AI.generate(
+        ai.request({ model: Google.google(options).model("gemini"), prompt: "hello" }),
       ).pipe(
         Effect.provide(
           fixedResponse(sseEvents(body), {
@@ -90,8 +89,8 @@ describe("provider error retention", () => {
   it.effect("rejects a malformed non-record Gemini error", () =>
     Effect.gen(function* () {
       const body = JSON.stringify({ error: "RESOURCE_EXHAUSTED", trace: { opaque: "outer" } })
-      const error = yield* LLMClient.generate(
-        ai.request({ model: Google.configure(options).model("gemini"), prompt: "hello" }),
+      const error = yield* AI.generate(
+        ai.request({ model: Google.google(options).model("gemini"), prompt: "hello" }),
       ).pipe(Effect.provide(fixedResponse(sseEvents(body))), Effect.flip)
 
       expect(error.reason._tag).toBe("InvalidProviderOutput")
@@ -104,8 +103,8 @@ describe("provider error retention", () => {
   it.effect("rejects and retains an explicit null Gemini error", () =>
     Effect.gen(function* () {
       const body = JSON.stringify({ error: null, trace: { opaque: "outer" } })
-      const error = yield* LLMClient.generate(
-        ai.request({ model: Google.configure(options).model("gemini"), prompt: "hello" }),
+      const error = yield* AI.generate(
+        ai.request({ model: Google.google(options).model("gemini"), prompt: "hello" }),
       ).pipe(
         Effect.provide(fixedResponse(sseEvents(body), { headers: { "x-provider-trace": "trace-null" } })),
         Effect.flip,
@@ -121,8 +120,8 @@ describe("provider error retention", () => {
   it.effect("retains malformed provider frames and the original decode cause", () =>
     Effect.gen(function* () {
       const body = '{"type":"error","error":{"message":42,"opaque":{"nested":true}},"trace":"outer"}'
-      const error = yield* LLMClient.generate(
-        ai.request({ model: Anthropic.configure(options).model("claude"), prompt: "hello" }),
+      const error = yield* AI.generate(
+        ai.request({ model: Anthropic.anthropic(options).model("claude"), prompt: "hello" }),
       ).pipe(Effect.provide(fixedResponse(sseEvents(body))), Effect.flip)
       expect(error.reason._tag).toBe("InvalidProviderOutput")
       expect(error.reason.body).toBe(body)
@@ -134,14 +133,11 @@ describe("provider error retention", () => {
   it.effect("retains the HTTP response context when a channel falls back", () =>
     Effect.gen(function* () {
       const body = '{"type":"error","error":{"code":"rate_limit_exceeded","message":"Slow down","extra":42}}'
-      const error = yield* LLMClient.generate(
-        ai.request({ model: OpenAI.configure(options).responses("gpt"), prompt: "hello" }),
-        {
-          webSocket: {
-            execute: (exchange) => Effect.succeed({ frames: exchange.fallback(), complete: Effect.void }),
-          },
+      const error = yield* AI.generate(ai.request({ model: OpenAI.openai(options).model("gpt"), prompt: "hello" }), {
+        webSocket: {
+          execute: (exchange) => Effect.succeed({ frames: exchange.fallback(), complete: Effect.void }),
         },
-      ).pipe(
+      }).pipe(
         Effect.provide(fixedResponse(sseEvents(body), { headers: { "x-provider-trace": "fallback-1" } })),
         Effect.flip,
       )

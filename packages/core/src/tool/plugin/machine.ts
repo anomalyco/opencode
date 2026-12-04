@@ -22,9 +22,7 @@ const FileInput = Schema.Struct({
 const FileOutput = Schema.Struct({ from: Schema.String, to: Schema.String })
 
 const Port = Schema.Struct({
-  machine: Environment.ID.check(
-    Schema.makeFilter((id) => id !== Environment.localID, { expected: Machines.LOCAL_PEER_REASON }),
-  ),
+  machine: Machines.Name,
   port: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 65_535 })),
 })
 const ForwardInput = Schema.Struct({
@@ -96,10 +94,10 @@ export const Plugin = {
         editor.add({
           name: "list",
           description:
-            "List the machines: each one's name (`id`) and `status`: `online` with its system and chip (`os`, `arch`), `offline`, `unpaired` while it is still waiting to join, or `incompatible` with the `reason` its worker was refused.",
+            "List the machines: each one's name (`id`) and `status`: `online` with its system, chip and worker version (`os`, `arch`, `version`), `offline`, `unpaired` while it is still waiting to join, or `incompatible` with the `reason` its worker was refused.",
           input: Schema.Struct({}),
           output: ListOutput,
-          options: { namespace: "machine", codemode: true },
+          options: { namespace: "machine", codemode: { idempotent: true } },
           execute: () => Effect.map(machines.list(), (list) => ({ output: { machines: list } })),
         })
         editor.add({
@@ -137,7 +135,10 @@ export const Plugin = {
                 save: [`${from} ${to}`],
                 ...Permission.invocation(context),
               })
-              const id = yield* machines.forward(input.from, input.to)
+              const id = yield* machines.forward(
+                { machine: Environment.ID.make(input.from.machine), port: input.from.port },
+                { machine: Environment.ID.make(input.to.machine), port: input.to.port },
+              )
               return { output: { id }, content: `Forwarding ${from} to ${to} (${id}).` }
             }).pipe(Effect.mapError((error) => new ToolFailure({ message: "Unable to forward the port", error }))),
         })

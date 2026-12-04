@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test"
-import { ai } from "../src/index.js"
+import { ai, Message } from "../src/index.js"
 import { Anthropic, OpenAICompatible } from "../src/providers.js"
 import { sseEvents } from "./lib/sse.js"
 
@@ -53,15 +53,15 @@ describe("apiKey: false", () => {
   test("an OpenAI-compatible model sends no Authorization header", async () => {
     const model = OpenAICompatible.model("local", { apiKey: false, baseURL: baseURL() })
     const response = await ai.generate({ model, prompt: "hi" })
-    expect(response.text).toBe("ok")
+    expect(Message.text(response.message)).toBe("ok")
     expect(lastHeaders().get("authorization")).toBeNull()
   })
 
   test("custom headers are the only auth sent", async () => {
-    const model = OpenAICompatible.configure({
+    const model = OpenAICompatible.openaiCompatible({
       apiKey: false,
       baseURL: baseURL(),
-      http: { headers: { "x-gateway-token": "t" } },
+      headers: { "x-gateway-token": "t" },
     }).model("local")
     await ai.generate({ model, prompt: "hi" })
     expect(lastHeaders().get("authorization")).toBeNull()
@@ -69,7 +69,9 @@ describe("apiKey: false", () => {
   })
 
   test("image models share the keyless auth", async () => {
-    const model = OpenAICompatible.configure({ apiKey: false, baseURL: baseURL() }).image("gpt-image-2")
+    const model = OpenAICompatible.openaiCompatible({ apiKey: false, baseURL: baseURL() }).model("gpt-image-2", {
+      api: "openai-images",
+    })
     const response = await ai.image.generate({ model, prompt: "a lighthouse" })
     expect(response.images).toHaveLength(1)
     expect(lastHeaders().get("authorization")).toBeNull()
@@ -78,7 +80,7 @@ describe("apiKey: false", () => {
   test("Anthropic sends no x-api-key header", async () => {
     const model = Anthropic.model("claude-local", { apiKey: false, baseURL: baseURL() })
     const response = await ai.generate({ model, prompt: "hi" })
-    expect(response.text).toBe("ok")
+    expect(Message.text(response.message)).toBe("ok")
     expect(lastHeaders().get("x-api-key")).toBeNull()
     expect(lastHeaders().get("authorization")).toBeNull()
   })

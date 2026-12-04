@@ -19,10 +19,10 @@ describe("Extraction recorded", () => {
   cloudflareWorkersAI.effect("extracts invoice fields", () =>
     Effect.gen(function* () {
       const response = yield* Extraction.generate({
-        model: CloudflareWorkersAI.configure({
+        model: CloudflareWorkersAI.extractionModel("@cf/cloudflare/clairic", {
           accountId: process.env.CLOUDFLARE_ACCOUNT_ID ?? "fixture-account",
           apiKey: process.env.CLOUDFLARE_API_KEY ?? "fixture",
-        }).experimental.extraction("@cf/cloudflare/clairic"),
+        }),
         input:
           "Invoice INV-2291 from Northwind Supply, issued 2026-09-02, net 30. 4 pallets at $250.00 each, shipping $80.00. Contact: Dana Ruiz, Priya Shah.",
         fields: {

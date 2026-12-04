@@ -26,7 +26,7 @@ export const addsTools = (request: LLMRequest) =>
 
 /** The changes this route sends in place: the model's `tools.updates` that the protocol's encoding covers. */
 export const toolUpdateKinds = (request: LLMRequest) => {
-  const encoding = request.model.route.toolUpdates
+  const encoding = request.model.api.protocol.toolUpdates
   return (request.model.capabilities?.tools?.updates ?? []).filter((kind) => encoding?.kinds.includes(kind))
 }
 
@@ -59,7 +59,7 @@ const plan = (request: LLMRequest, supported: ReadonlyArray<ToolUpdate>): LLMReq
     message.role === "system" && message.tools !== undefined ? [{ index, ...message.tools }] : [],
   )
   if (changes.length === 0) return request
-  const encoding = request.model.route.toolUpdates
+  const encoding = request.model.api.protocol.toolUpdates
   const declarable = (tool: ToolEntry) => encoding?.declarable?.(tool) ?? true
   const firstTurn = request.messages.findIndex((message) => message.role !== "system")
   const steps = changes.reduce<{

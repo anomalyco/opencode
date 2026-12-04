@@ -1,14 +1,15 @@
 import { describe, expect } from "bun:test"
 import { Effect, Layer, Schema } from "effect"
 import type { HttpClientResponse } from "effect/http"
-import { ai, ImageClient, ImageModel, ImageResponse, Media, type ImageRequest } from "../src/effect.js"
+import { AI, ai, ImageModel, ImageResponse, Media, type ImageRequest } from "../src/effect.js"
 import { Google } from "../src/providers.js"
-import { Auth, MediaProtocol } from "../src/route.js"
+import { Auth } from "../src/route/auth.js"
+import { MediaProtocol } from "../src/route/media-protocol.js"
 import { it } from "./lib/effect.js"
 import { dynamicResponse, json, observe, settle, type Call } from "./lib/http.js"
 
 const layer = (handler: Parameters<typeof dynamicResponse>[0]) =>
-  ImageClient.layer.pipe(Layer.provideMerge(dynamicResponse(handler)))
+  AI.layer.pipe(Layer.provideMerge(dynamicResponse(handler)))
 
 // No shipped image protocol is queued, so this test-only one exercises the job calls over the real route machinery.
 const route = MediaProtocol.identity({ id: "test-queued-image", name: "Queued Image", provider: "test" })
@@ -177,7 +178,7 @@ describe("ai.image.start / status / result / cancel", () => {
 
   it.effect("every job call fails with UnsupportedOperation on an inline route before sending", () =>
     Effect.gen(function* () {
-      const inline = Google.configure({ apiKey: "test" }).image("gemini-3.1-flash-image")
+      const inline = Google.google({ apiKey: "test" }).model("gemini-3.1-flash-image", { api: "google-images" })
       const errors = yield* Effect.all(
         [
           ai.image.start({ model: inline, prompt: "A lighthouse" }),

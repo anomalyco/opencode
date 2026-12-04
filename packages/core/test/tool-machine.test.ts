@@ -266,17 +266,17 @@ describe("MachineTools", () => {
     }).pipe(Effect.provide(graph)),
   )
 
-  on.effect("refuses a forward through this server", () =>
+  on.effect("rejects wildcard or reserved machine names in machine.forward before asking permission", () =>
     Effect.gen(function* () {
       const registry = yield* setup("machines")
-      yield* paired(yield* Machines.Service, "gpu", makePeers())
       assertions.length = 0
-      expect(
-        yield* run(
-          registry,
-          `return await tools.machine.forward({ from: { machine: "local", port: 3000 }, to: { machine: "gpu", port: 8000 } })`,
-        ),
-      ).toContain(Machines.LOCAL_PEER_REASON)
+      for (const bad of [
+        `return await tools.machine.forward({ from: { machine: "*", port: 3000 }, to: { machine: "gpu", port: 8000 } })`,
+        `return await tools.machine.forward({ from: { machine: "pro", port: 3000 }, to: { machine: "*", port: 8000 } })`,
+        `return await tools.machine.forward({ from: { machine: "local", port: 3000 }, to: { machine: "gpu", port: 8000 } })`,
+      ]) {
+        expect(yield* run(registry, bad)).toContain("machine:")
+      }
       expect(assertions).toEqual([])
     }).pipe(Effect.provide(graph)),
   )

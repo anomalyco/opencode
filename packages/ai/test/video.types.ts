@@ -1,17 +1,16 @@
 import { Effect } from "effect"
 import {
   Media,
-  VideoClient,
   VideoModel,
   VideoResponse,
   ai,
+  AI,
   type VideoJob,
   type VideoModelOptions,
   type VideoOptions,
   type VideoRequest,
   type VideoStatus,
 } from "../src/effect.js"
-import type { Service } from "../src/video-client.js"
 import { Anthropic, OpenAI, XAI } from "../src/providers.js"
 
 type Requirements<T> = T extends Effect.Effect<infer _A, infer _E, infer R> ? R : never
@@ -42,7 +41,7 @@ ai.video.start({
 })
 ai.video.start({ model: custom, prompt: "A kitten", duration: "1 second", aspect: "auto", resolution: "2k" })
 
-const xai = XAI.configure({ apiKey: "test" }).video("grok-imagine-video-1.5")
+const xai = XAI.xai({ apiKey: "test" }).model("grok-imagine-video-1.5", { api: "xai-video" })
 ai.video.start({
   model: xai,
   prompt: "Waves",
@@ -62,9 +61,12 @@ ai.video.start({ model: xai, prompt: "Waves", providerOptions: { reference_audio
 ai.video.start({ model: custom, prompt: "A kitten", providerOptions: { personGeneration: "everyone" } })
 
 // @ts-expect-error Language models cannot be used for video requests.
-ai.video.start({ model: Anthropic.configure({ apiKey: "test" }).model("claude-sonnet-4-5"), prompt: "A kitten" })
-// @ts-expect-error Image models cannot be used for video requests.
-ai.video.start({ model: OpenAI.configure({ apiKey: "test" }).image("gpt-image-2"), prompt: "A kitten" })
+ai.video.start({ model: Anthropic.anthropic({ apiKey: "test" }).model("claude-sonnet-4-5"), prompt: "A kitten" })
+ai.video.start({
+  // @ts-expect-error Image models cannot be used for video requests.
+  model: OpenAI.openai({ apiKey: "test" }).model("gpt-image-2", { api: "openai-images" }),
+  prompt: "A kitten",
+})
 
 // @ts-expect-error Start and end frames are images; a plain asset of any kind needs `Media.image(...)`.
 ai.video.start({ model: xai, prompt: "A kitten", start: Media.bytes(Uint8Array.from([1]), "video/mp4") })
@@ -96,8 +98,8 @@ const request = ai.video.request({
 const typedRequest: VideoRequest<VideoModel<CustomOptions>> = request
 void typedRequest
 
-const started = VideoClient.start(request)
-type StartRequirements = Assert<Equal<Requirements<typeof started>, Service>>
+const started = AI.Service.use((client) => client.video.start(request))
+type StartRequirements = Assert<Equal<Requirements<typeof started>, AI.Service>>
 type StartSuccess = Assert<Equal<Success<typeof started>, VideoJob>>
 void (true satisfies StartRequirements)
 void (true satisfies StartSuccess)

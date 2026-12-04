@@ -1,9 +1,9 @@
 import { describe, expect } from "bun:test"
 import { Effect } from "effect"
-import { ai, Message } from "../../src/effect.js"
-import { LLMClient } from "../../src/route.js"
+import { AI, ai, Message } from "../../src/effect.js"
 import { AmazonBedrock } from "../../src/providers.js"
 import { recordedTests } from "../recorded-test.js"
+import { generateResponse } from "../lib/response.js"
 
 const RECORDING_REGION = process.env.BEDROCK_RECORDING_REGION ?? "us-east-1"
 
@@ -44,7 +44,7 @@ const recorded = recordedTests({
 describe("Bedrock Converse thinking binding recorded", () => {
   recorded.effect.with("accepts the default binding with no thinking configured", { tags: ["reasoning"] }, () =>
     Effect.gen(function* () {
-      const response = yield* LLMClient.generate(
+      const response = yield* generateResponse(
         ai.request({
           model: AmazonBedrock.model(modelID, {
             apiKey: process.env.AWS_BEARER_TOKEN_BEDROCK ?? "fixture",
@@ -67,7 +67,7 @@ describe("Bedrock Converse thinking binding recorded", () => {
     { tags: ["reasoning"] },
     () =>
       Effect.gen(function* () {
-        const turn = yield* LLMClient.generate(first)
+        const turn = yield* generateResponse(first)
         // The signed thinking block is what Bedrock binds to the first system prompt.
         expect(turn.message.content.some((part) => part.type === "reasoning")).toBe(true)
 
@@ -82,13 +82,13 @@ describe("Bedrock Converse thinking binding recorded", () => {
           ],
         }
 
-        const bound = yield* LLMClient.generate(next)
+        const bound = yield* generateResponse(next)
         expect(bound.finish?.reason).toBe("stop")
         expect(bound.text).toMatch(/\d/)
 
         // The same replay is rejected when the caller asks for the default `error` behavior, proving the check is
         // enforced and that the default `drop_block` is what let the request above through.
-        const rejected = yield* LLMClient.generate({
+        const rejected = yield* AI.generate({
           ...next,
           model: model({ prefix_mismatch_behavior: "error" }),
         }).pipe(Effect.flip)

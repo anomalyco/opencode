@@ -1,9 +1,13 @@
-import { Config, Effect, Formatter, Schema, Stream } from "effect"
+import { Effect, Formatter, Schema, Stream } from "effect"
 import { HttpClientResponse } from "effect/http"
 import { NodeFileSystem } from "@effect/platform-node"
-import { ai, AIClient, Media, Message, ProviderID, ToolRuntime } from "@opencode/ai/effect"
+import { AI, ai, LanguageModel, Media, Message, ProviderID, ToolRuntime } from "@opencode/ai/effect"
 import { tool } from "@opencode/ai/effect"
-import { Route, Auth, Endpoint, Framing, Protocol, RequestExecutor } from "@opencode/ai/route"
+import { Api } from "../src/api.js"
+import { Auth } from "../src/route/auth.js"
+import { RequestExecutor } from "../src/route/executor.js"
+import { Framing } from "../src/route/framing.js"
+import { Protocol } from "../src/route/protocol.js"
 import { OpenAI } from "@opencode/ai/providers"
 
 /**
@@ -20,25 +24,18 @@ import { OpenAI } from "@opencode/ai/providers"
  * hover imports and local values to see how the public API is typed.
  */
 
-const apiKey = Config.Redacted("OPENAI_API_KEY")
-
-// 1. Configure a provider. The configured facade records provider identity,
-// deployment options, authentication, and defaults. Per-modality selectors pick
-// the API: `.responses(...)` / `.chat(...)` for LLM calls and `.image(...)` for
-// image generation.
-const openai = OpenAI.configure({
-  apiKey,
-  maxTokens: 160,
-  providerOptions: {
-    store: false,
-  },
-})
-const model = openai.responses("gpt-4o-mini")
+// 1. Create a provider from flat settings. Connection settings (`apiKey`,
+// `baseURL`, `headers`, ...) sit next to provider options such as `store`. The
+// API key defaults to `OPENAI_API_KEY`. `.model(id, { api })` picks the API:
+// the default language API (responses), `"chat-completions"`, or
+// `"openai-images"` for image generation.
+const openai = OpenAI.openai({ store: false })
+const model = LanguageModel.update(openai.model("gpt-4o-mini"), { options: { maxTokens: 160 } })
 
 // 2. Build a provider-neutral request. This is useful when reusing one request
 // across generate and stream examples.
 //
-// Options can live on both the configured route/provider facade and the request:
+// Options can live on both the model and the request:
 //
 //   - `maxTokens`, `temperature`, `topP`, `topK`, penalties, `seed` and `stop`:
 //     common controls set at the top level.
@@ -49,7 +46,7 @@ const model = openai.responses("gpt-4o-mini")
 //   - `http`: last-resort serializable overlays for final request body, headers,
 //     and query params. Prefer typed `providerOptions` when a field is stable.
 //
-// Route/provider options are defaults. Request options override them for this call.
+// Model options are defaults. Request options override them for this call.
 const request = ai.request({
   model,
   system: "You are concise and practical.",
@@ -59,17 +56,17 @@ const request = ai.request({
   affinity: "tutorial-joke",
 })
 
-// 3. `generate` sends the request and collects the event stream into one
-// response object. `response.text` is the collected text output.
+// 3. `generate` sends the request and folds the event stream into one result:
+// the assistant `message`, `usage` and `finish`. `ai.text` returns just the text.
 const generateOnce = Effect.gen(function* () {
   const response = yield* ai.generate(request)
 
   console.log("\n== generate ==")
-  console.log("generated text:", response.text)
+  console.log("generated text:", Message.text(response.message))
   console.log("usage", Formatter.formatJson(response.usage, { space: 2 }))
 })
 
-// 4. `stream` exposes provider output as common `LLMEvent`s for UIs that want
+// 4. `stream` exposes provider output as common `StreamEvent`s for UIs that want
 // incremental text, reasoning, tool input, usage, or finish events.
 const streamText = ai.stream(request).pipe(
   Stream.tap((event) =>
@@ -199,24 +196,23 @@ const FakeProtocol = Protocol.make<FakeBody, string, string, void>({
   },
 })
 
-// A route is the runnable binding for that protocol. It adds the deployment
+// An API is the runnable binding for that protocol. It adds the deployment
 // axes that the protocol deliberately does not know: URL, auth, and framing.
-const FakeAdapter = Route.make({
-  id: "fake-echo",
-  provider: "fake-echo",
+const FakeApi = Api.http({
+  name: "echo",
+  kind: "language",
   protocol: FakeProtocol,
-  endpoint: Endpoint.path("/v1/echo", { baseURL: "https://fake.local" }),
-  auth: Auth.passthrough,
+  path: "/v1/echo",
   framing: Framing.sse,
-})
+}).with({ baseURL: "https://fake.local", auth: Auth.passthrough })
 
-// A provider module exports a configured facade. Configuration happens before
-// model selection; model selectors accept ids only.
+// A provider is created from settings before model selection; model selectors
+// accept ids only.
 const FakeEcho = {
   id: ProviderID.make("fake-echo"),
-  configure: () => ({
+  provider: () => ({
     id: ProviderID.make("fake-echo"),
-    model: (id: string) => FakeAdapter.model({ id }),
+    model: (id: string) => LanguageModel.make({ id, provider: "fake-echo", api: FakeApi }),
   }),
 }
 
@@ -233,17 +229,17 @@ const fakeExecutor = RequestExecutor.middleware((request) =>
 )
 
 const generateFake = Effect.gen(function* () {
-  const response = yield* ai.generate({ model: FakeEcho.configure().model("echo-1"), prompt: "Say hello." })
+  const response = yield* ai.generate({ model: FakeEcho.provider().model("echo-1"), prompt: "Say hello." })
   console.log("\n== fake provider ==")
-  console.log("generated text:", response.text)
+  console.log("generated text:", Message.text(response.message))
 })
 
-// 8. Image generation uses the same facade and the same request/generate shape.
+// 8. Image generation uses the same provider and the same request/generate shape.
 // `response.images[0]` is a `Media.Asset`: bytes decode lazily and are cached, and
 // `Media.write` persists them through the Effect `FileSystem`.
 const generateImage = Effect.gen(function* () {
   const response = yield* ai.image.generate({
-    model: openai.image("gpt-image-1-mini"),
+    model: openai.model("gpt-image-1-mini", { api: "openai-images" }),
     prompt: "A flat black circle centered on a plain white background.",
     aspect: "1:1",
     // Exact pixel sizes and output formats are provider options.
@@ -258,10 +254,10 @@ const generateImage = Effect.gen(function* () {
 })
 
 // Provide every modality client and the HTTP request executor once with
-// `AIClient.layer`; `AIClient.layerWith(executor)` swaps the executor, as the
+// `AI.fetchLayer`; `AI.layerWith(executor)` swaps the executor, as the
 // fake example does. One example runs at a time so the tutorial does not spend
 // tokens on every path.
-const examples: Record<string, Effect.Effect<void, unknown, AIClient.Services>> = {
+const examples: Record<string, Effect.Effect<void, unknown, AI.Services>> = {
   generate: generateOnce,
   stream: streamText,
   tools: streamWithTools,
@@ -277,6 +273,4 @@ const name = process.argv[2] ?? "tools"
 if (!Object.hasOwn(examples, name))
   throw new Error(`Unknown example ${name}; pick one of ${Object.keys(examples).join(", ")}`)
 
-Effect.runPromise(
-  examples[name].pipe(Effect.provide(name === "fake" ? AIClient.layerWith(fakeExecutor) : AIClient.layer)),
-)
+Effect.runPromise(examples[name].pipe(Effect.provide(name === "fake" ? AI.layerWith(fakeExecutor) : AI.fetchLayer)))

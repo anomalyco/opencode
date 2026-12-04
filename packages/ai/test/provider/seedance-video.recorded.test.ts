@@ -6,9 +6,9 @@ import { recordedTests } from "../recorded-test.js"
 import { queuedPoll } from "./queued-recording.js"
 
 // Seedance 2.0 mini is the cheapest 2.x model; 480p and 4 seconds are the lowest settings it accepts.
-const model = BytePlus.configure({
+const model = BytePlus.byteplus({
   apiKey: process.env.BYTEPLUS_API_KEY ?? "fixture",
-}).video("dreamina-seedance-2-0-mini-260615")
+}).model("dreamina-seedance-2-0-mini-260615", { api: "seedance-video" })
 
 const recorded = recordedTests({
   prefix: "seedance-video",
@@ -42,10 +42,10 @@ describe("Seedance Video recorded", () => {
 
         const response = yield* ai.video.result(model, job.id)
         expect(response.videos).toHaveLength(1)
-        expect(response.video.source.type).toBe("url")
-        expect(response.video.expiresAt).toBeGreaterThan(0)
+        expect(response.videos[0].source.type).toBe("url")
+        expect(response.videos[0].expiresAt).toBeGreaterThan(0)
         expect(response.usage?.type).toBe("tokens")
-        expect((yield* response.video.bytes()).length).toBeGreaterThan(0)
+        expect((yield* response.videos[0].bytes()).length).toBeGreaterThan(0)
       }),
     { timeout: 15 * 60 * 1000 },
   )

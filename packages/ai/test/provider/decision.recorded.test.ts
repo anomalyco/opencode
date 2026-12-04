@@ -120,24 +120,39 @@ const digitalocean = recordedTests({
 
 describe("Decision recorded", () => {
   typesafe.effect("decides choice score and predicate questions", () =>
-    assertDecision(TypeSafeAI.configure({ apiKey: process.env.TYPESAFE_API_KEY ?? "fixture" }).decision("jev-latest")),
+    assertDecision(
+      TypeSafeAI.typesafeAI({ apiKey: process.env.TYPESAFE_API_KEY ?? "fixture" }).model("jev-latest", {
+        api: "system-one",
+      }),
+    ),
   )
 
   opencode.effect("decides choice score and predicate questions", () =>
-    assertDecision(OpenCode.configure({ apiKey: process.env.OPENCODE_API_KEY ?? "fixture" }).decision("jev-1.13-free")),
+    assertDecision(
+      OpenCode.opencode({ apiKey: process.env.OPENCODE_API_KEY ?? "fixture" }).model("jev-1.13-free", {
+        api: "system-one",
+      }),
+    ),
   )
 
   openrouter.effect("decides choice score and predicate questions", () =>
     assertDecision(
-      OpenRouter.configure({ apiKey: process.env.OPENROUTER_API_KEY ?? "fixture" }).decision("typesafe/jev-1.13"),
+      OpenRouter.openrouter({ apiKey: process.env.OPENROUTER_API_KEY ?? "fixture" }).model("typesafe/jev-1.13", {
+        api: "system-one",
+      }),
     ),
   )
 
   openai.effect("decides choice score and predicate questions about JSON state", () =>
-    assertDecision(OpenAI.configure({ apiKey: process.env.OPENAI_API_KEY ?? "fixture" }).decision("gpt-6-luna"), {
-      ticket,
-      plan: "pro",
-    }).pipe(
+    assertDecision(
+      OpenAI.openai({ apiKey: process.env.OPENAI_API_KEY ?? "fixture" }).model("gpt-6-luna", {
+        api: "openai-decisions",
+      }),
+      {
+        ticket,
+        plan: "pro",
+      },
+    ).pipe(
       Effect.map((response) => {
         expect(response.providerMetadata?.openai).toMatchObject({ model: "gpt-6-luna", usage: { input_tokens: 430 } })
         expect(response.usage?.outputTokens).toBe(0)
@@ -147,7 +162,9 @@ describe("Decision recorded", () => {
 
   google.effect("decides choice score and predicate questions", () =>
     assertDecision(
-      Google.configure({ apiKey: process.env.GOOGLE_API_KEY ?? "fixture" }).decision("gemini-decision-1"),
+      Google.google({ apiKey: process.env.GOOGLE_API_KEY ?? "fixture" }).model("gemini-decision-1", {
+        api: "google-decisions",
+      }),
     ).pipe(
       Effect.map((response) => {
         expect(response.usage?.outputTokens).toBe(0)
@@ -158,33 +175,39 @@ describe("Decision recorded", () => {
 
   cloudflareWorkersAI.effect("decides choice score and predicate questions", () =>
     assertDecision(
-      CloudflareWorkersAI.configure({
+      CloudflareWorkersAI.cloudflareWorkersAI({
         accountId: process.env.CLOUDFLARE_ACCOUNT_ID ?? "fixture-account",
         apiKey: process.env.CLOUDFLARE_API_KEY ?? "fixture",
-      }).decision("@cf/cloudflare/clef"),
+      }).model("@cf/cloudflare/clef", { api: "cloudflare-run-decisions" }),
     ),
   )
 
   cloudflareAIGateway.effect("decides choice score and predicate questions", () =>
     assertDecision(
-      CloudflareAIGateway.configure({
+      CloudflareAIGateway.cloudflareAIGateway({
         accountId: process.env.CLOUDFLARE_ACCOUNT_ID ?? "fixture-account",
         gatewayApiKey: process.env.CLOUDFLARE_API_TOKEN ?? "fixture",
-      }).decision("typesafe/jev"),
+      }).model("typesafe/jev", { api: "cloudflare-run-decisions" }),
     ),
   )
 
   baseten.effect("decides choice score and predicate questions", () =>
     assertDecision(
-      Baseten.configure({ apiKey: process.env.BASETEN_API_KEY ?? "fixture" }).decision(
+      Baseten.baseten({ apiKey: process.env.BASETEN_API_KEY ?? "fixture" }).model(
         "decision-models/baseten-elephant-9b-latest",
+        { api: "baseten-system-one" },
       ),
     ),
   )
 
   digitalocean.effect("decides choice score and predicate questions", () =>
     assertDecision(
-      DigitalOcean.configure({ apiKey: process.env.DIGITALOCEAN_API_KEY ?? "fixture" }).decision("typesafe-jev-1.13.0"),
+      DigitalOcean.digitalocean({ apiKey: process.env.DIGITALOCEAN_API_KEY ?? "fixture" }).model(
+        "typesafe-jev-1.13.0",
+        {
+          api: "system-one",
+        },
+      ),
     ),
   )
 })

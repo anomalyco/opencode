@@ -1,4 +1,6 @@
-import type { MiniMax } from "../minimax.js"
+import { Provider } from "../../provider.js"
+import { minimax, type MiniMaxVideoOptions, type Settings as MiniMaxSettings } from "../minimax.js"
 
-export { videoModel as model } from "../minimax.js"
-export type Settings = MiniMax.Settings<MiniMax.MiniMaxVideoOptions>
+export type Settings = MiniMaxSettings<MiniMaxVideoOptions>
+
+export const model = Provider.entrypoint(minimax, { api: "minimax-video" })

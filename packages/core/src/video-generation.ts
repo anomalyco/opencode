@@ -1,6 +1,7 @@
 export * as VideoGeneration from "./video-generation.js"
 
 import { randomUUID } from "node:crypto"
+import path from "node:path"
 import { and, eq, sql } from "drizzle-orm"
 import {
   type VideoCompleted,
@@ -24,6 +25,7 @@ import { KVTable } from "./kv/sql.js"
 import { Location } from "./location.js"
 import { LocationServiceMap } from "./location-service-map.js"
 import { AbsolutePath } from "./schema.js"
+import { SessionSchema } from "./session/schema.js"
 
 export class NotFoundError extends Schema.TaggedError<NotFoundError>()("VideoGeneration.NotFoundError", {
   id: Schema.String,
@@ -32,7 +34,7 @@ export class NotFoundError extends Schema.TaggedError<NotFoundError>()("VideoGen
 
 const INTERVAL = Duration.seconds(5)
 const DEADLINE = Duration.hours(2)
-/** How long a finished job's record is kept. Its videos are blobs, which keep their own week-long retention. */
+/** How long a finished job's record is kept. Its videos are blobs, which stay until they're deleted. */
 const RETENTION = Duration.hours(24)
 const PREFIX = "video:"
 /**
@@ -42,9 +44,26 @@ const PREFIX = "video:"
 const LEADER = "video-leader"
 const TTL = Duration.minutes(1)
 
+const WINDOWS_DRIVE_OR_UNC = /^(?:[A-Za-z]:[\\/]|\\\\|\/\/)/
+
+/** Where the job's `index`th video is saved: the path itself for the first, then `cat-1.mp4`, `cat-2.mp4`, … */
+export function videoPath(file: string, index: number) {
+  if (index === 0) return file
+  const extension = WINDOWS_DRIVE_OR_UNC.test(file)
+    ? path.win32.extname(file)
+    : file.startsWith("/")
+      ? path.posix.extname(file)
+      : path.extname(file)
+  return `${file.slice(0, file.length - extension.length)}-${index}${extension}`
+}
+
 export interface StartOptions {
   /** Where the model and its credentials are resolved; defaults to the server's base configuration. */
   readonly location?: Location.Ref
+  /** Session the generated video blobs are labelled with. */
+  readonly sessionID?: SessionSchema.ID
+  /** File name the generated video blobs are labelled with; further videos get `-1`, `-2`, … before the extension. */
+  readonly name?: string
 }
 
 export interface Interface {
@@ -62,7 +81,13 @@ export class Service extends Context.Service<Service, Interface>()("@opencode/Vi
 // `remote` is the provider's ID for the job; it never leaves this service.
 const fields = { model: Model.Ref, location: Location.Ref, created: Schema.Finite }
 const Job = Schema.Union([
-  Schema.Struct({ status: Schema.Literal("running"), remote: Schema.String, ...fields }),
+  Schema.Struct({
+    status: Schema.Literal("running"),
+    remote: Schema.String,
+    sessionID: Schema.optionalKey(SessionSchema.ID),
+    name: Schema.optionalKey(Schema.String),
+    ...fields,
+  }),
   Schema.Struct({
     status: Schema.Literal("completed"),
     blobs: Schema.Array(BlobStore.ID),
@@ -135,7 +160,7 @@ const layer = Layer.effect(
         .get()
         .pipe(Effect.orDie)
       if (updated === undefined && outcome.status === "completed")
-        yield* Effect.forEach(outcome.blobs, blobs.remove, { discard: true })
+        yield* Effect.forEach(outcome.blobs, (blob) => blobs.remove(blob).pipe(Effect.ignore), { discard: true })
     })
 
     const generate = <A>(
@@ -154,22 +179,31 @@ const layer = Layer.effect(
     const download = Effect.fnUntraced(function* (job: Running) {
       const videos = yield* generate(job.location, (service) => service.video.result(job.model, job.remote))
       const written: BlobStore.ID[] = []
-      yield* Effect.forEach(videos, (video) =>
-        blobs.write(video.stream).pipe(
-          Effect.tap((blob) => Effect.sync(() => written.push(blob.id))),
-          Effect.flatMap((blob) =>
-            blob.bytes > 0
-              ? Effect.void
-              : Effect.fail(
-                  new Generate.ProviderRequestError({
-                    providerID: job.model.providerID,
-                    reason: "provider",
-                    message: "The provider returned an empty video",
-                  }),
-                ),
+      yield* Effect.forEach(videos, (video, index) =>
+        blobs
+          .write(video.stream, {
+            sessionID: job.sessionID,
+            name: job.name === undefined ? undefined : videoPath(job.name, index),
+          })
+          .pipe(
+            Effect.tap((blob) => Effect.sync(() => written.push(blob.id))),
+            Effect.flatMap((blob) =>
+              blob.bytes > 0
+                ? Effect.void
+                : Effect.fail(
+                    new Generate.ProviderRequestError({
+                      providerID: job.model.providerID,
+                      reason: "provider",
+                      message: "The provider returned an empty video",
+                    }),
+                  ),
+            ),
           ),
+      ).pipe(
+        Effect.onError(() =>
+          Effect.forEach(written, (blob) => blobs.remove(blob).pipe(Effect.ignore), { discard: true }),
         ),
-      ).pipe(Effect.onError(() => Effect.forEach(written, blobs.remove, { discard: true })))
+      )
       return written
     })
 
@@ -209,7 +243,15 @@ const layer = Layer.effect(
         const created = yield* Clock.currentTimeMillis
         yield* kv.set(
           PREFIX + id,
-          encode({ status: "running", remote: started.id, model: input.model, location, created }),
+          encode({
+            status: "running",
+            remote: started.id,
+            model: input.model,
+            location,
+            created,
+            ...(options?.sessionID === undefined ? {} : { sessionID: options.sessionID }),
+            ...(options?.name === undefined ? {} : { name: options.name }),
+          }),
         )
         return { id, status: "running" } as const
       })
@@ -225,10 +267,8 @@ const layer = Layer.effect(
       if (job.status === "error")
         return { id, status: "error", reason: job.reason, error: job.error } satisfies VideoJob
       // A deleted blob is dropped.
-      const found = yield* Effect.forEach(job.blobs, (blob) => blobs.read(blob).pipe(Effect.option))
-      const infos = found.flatMap((blob) =>
-        Option.isSome(blob) ? [{ id: blob.value.id, mime: blob.value.mime, bytes: blob.value.bytes }] : [],
-      )
+      const found = yield* Effect.forEach(job.blobs, (blob) => blobs.get(blob).pipe(Effect.option))
+      const infos = found.flatMap(Option.toArray)
       if (infos.length === 0) return yield* missing
       return { id, status: "completed", blobs: infos } satisfies VideoJob
     })

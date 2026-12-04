@@ -1,5 +1,6 @@
 import type {
   SessionMessageAssistant,
+  SessionMessageAssistantTool,
   SessionMessageInfo,
   SessionMessageUser,
   SessionStatus,
@@ -56,6 +57,7 @@ import {
 } from "../timeline/steer-arrival-machine"
 import { Badge } from "@opencode/ui/badge"
 import { attached } from "../components/message-file"
+import { findSourceExecute } from "./codemode"
 import { CompactionMessage, CompactionQueued } from "./compaction"
 import { unwrapErrorMessage } from "./errors"
 import { TimelineEventItem, TimelineEventRow } from "./event-row"
@@ -112,13 +114,18 @@ export function createNextTimelineRowRenderer(input: {
   anchor?: (messageID: string) => string | undefined
   /** Scrolls to and expands the tool call named by its ID or by the shell ID a backgrounded shell call reports. */
   revealPart?: (target: string) => boolean
+  /** Flatten Code Mode scripts into native rows even when `full_codemode` is on. */
+  flattenCodeMode?: Accessor<boolean>
 }) {
   const i18n = useI18n()
   const data = useData()
   const sourcesHost = useSources()
+  const flattenCodeMode = () => input.flattenCodeMode?.() ?? false
+  const flatExecuteBlock = () => data.flag("full_codemode") && !flattenCodeMode()
   // Cached timelines retain file-change subgroup identities alongside their disclosure choices.
   const patchGroupKeys = input.disclosure.patchGroupKeys ?? new Map<string, string>()
   const patchPartKeys = new WeakMap<SessionMessageAssistant["content"][number], string>()
+  const executeSourceByTool = new WeakMap<SessionMessageAssistantTool, SessionMessageAssistantTool>()
 
   const turns = createMemo(() => {
     const messages = [...input.projection.messageByID().values()]
@@ -367,6 +374,10 @@ export function createNextTimelineRowRenderer(input: {
 
           if (content?.type === "tool") {
             patchPartKeys.set(content, `${ref.messageID}:${ref.partID}`)
+            const message = input.projection.messageByID().get(ref.messageID)
+            const source = message?.type === "assistant" ? findSourceExecute(message.content, content) : undefined
+
+            if (source) executeSourceByTool.set(content, source)
 
             return [content]
           }
@@ -454,6 +465,8 @@ export function createNextTimelineRowRenderer(input: {
             onOpenChange={(open) => input.disclosure.set(key(), open)}
             onSizeChange={onSizeChange}
             onRevealShell={input.revealPart}
+            flattenCodeMode={flattenCodeMode()}
+            sourceExecute={(tool) => executeSourceByTool.get(tool)}
           />
         </div>
       )
@@ -719,6 +732,7 @@ export function createNextTimelineRowRenderer(input: {
                 toolOpen={input.disclosure.value(disclosureKey()) ?? defaultOpen()}
                 onToolOpenChange={(open) => input.disclosure.set(disclosureKey(), open)}
                 onContentRendered={onSizeChange}
+                flattenCodeMode={flattenCodeMode()}
               />
             )}
           </Show>
@@ -805,10 +819,10 @@ export function createNextTimelineRowRenderer(input: {
 
   // Each row's only space is the gap below it, which sets the row below apart. A message joining the user's message
   // above sits its run's 4 px below it instead, which its turn gap springs to.
-  // Scripts' rows, by key, whose own changes are drawn as cards in the row right after them (only with `full_codemode`).
+  // Scripts' rows, by key, whose own changes are drawn as cards in the row right after them (only with flat Execute).
   const beforeChanges = createMemo(
     () => {
-      if (!data.flag("full_codemode")) return new Set<string>()
+      if (!flatExecuteBlock()) return new Set<string>()
       const rows = input.projection.rows()
 
       return new Set(
@@ -853,7 +867,7 @@ export function createNextTimelineRowRenderer(input: {
     </div>
   )
 
-  function Notice(props: { messageID: string; grouped?: boolean }) {
+  function Notice(props: { messageID: string; alongside?: string; from?: string; grouped?: boolean }) {
     const inset = () => (props.grouped ? "" : padding())
     const message = createMemo(() => input.projection.messageByID().get(props.messageID))
 
@@ -877,35 +891,49 @@ export function createNextTimelineRowRenderer(input: {
       return value?.type === "location-switched" ? value : undefined
     })
 
-    // Switching the agent or the model changes who answers next, so both draw as the same separator.
+    // Switching the agent or the model changes who answers next, so both draw as the same separator. Switching both
+    // before one prompt draws one, naming the agent and then the model the next turn runs with. After several model
+    // switches, the change is the one since the first of them.
     const switched = createMemo(() => {
-      const value = message()
+      const messages = [message(), props.alongside ? input.projection.messageByID().get(props.alongside) : undefined]
+      const agent = messages.find((value) => value?.type === "agent-switched")
+      const model = messages.find((value) => value?.type === "model-switched")
 
-      if (value?.type === "agent-switched")
+      const lead =
+        agent?.type === "agent-switched"
+          ? i18n.t("ui.timeline.notice.agentSwitched", { agent: capitalizeAgent(agent.agent) })
+          : undefined
+
+      if (model?.type !== "model-switched")
+        return lead ? { label: lead, lead: undefined, providerID: undefined, variant: undefined } : undefined
+      const match = data.store.provider?.all?.get(model.model.providerID)
+      const info = match?.models?.[model.model.id]
+
+      if (lead)
         return {
-          label: i18n.t("ui.timeline.notice.agentSwitched", { agent: capitalizeAgent(value.agent) }),
-          providerID: undefined,
-          variant: undefined,
+          lead,
+          label: info?.name ?? model.model.id,
+          providerID: model.model.providerID,
+          variant: model.model.variant,
         }
-
-      if (value?.type !== "model-switched") return undefined
-      const match = data.store.provider?.all?.get(value.model.providerID)
-      const variantOnly = value.previous?.providerID === value.model.providerID && value.previous.id === value.model.id
-      const variant = value.model.variant ?? "default"
+      const start = props.from ? input.projection.messageByID().get(props.from) : model
+      const previous = start?.type === "model-switched" ? start.previous : undefined
+      const variantOnly = previous?.providerID === model.model.providerID && previous.id === model.model.id
+      const variant = model.model.variant ?? "default"
 
       // A model's faster and slower speeds are models of their own ("gpt-5.5-fast"), so moving between them is a
       // change of speed.
-      const info = match?.models?.[value.model.id]
-      const before = value.previous?.providerID === value.model.providerID && match?.models?.[value.previous.id]
+      const before = previous?.providerID === model.model.providerID && match?.models?.[previous.id]
 
       if (
         info &&
         before &&
         !variantOnly &&
-        (before.speed?.base ?? value.previous?.id) === (info.speed?.base ?? value.model.id)
+        (before.speed?.base ?? previous?.id) === (info.speed?.base ?? model.model.id)
       )
         return {
-          providerID: value.model.providerID,
+          lead: undefined,
+          providerID: model.model.providerID,
           variant: undefined,
           label: info.speed
             ? i18n.t("ui.sessionTimeline.notice.speedSwitched", { speed: info.speed.id })
@@ -913,14 +941,15 @@ export function createNextTimelineRowRenderer(input: {
         }
 
       return {
-        providerID: value.model.providerID,
-        variant: variantOnly ? undefined : value.model.variant,
+        lead: undefined,
+        providerID: model.model.providerID,
+        variant: variantOnly ? undefined : model.model.variant,
         label: variantOnly
           ? variant === "default"
             ? i18n.t("ui.sessionTimeline.notice.variantDefault")
             : i18n.t("ui.sessionTimeline.notice.variantSwitched", { variant })
           : i18n.t("ui.sessionTimeline.notice.modelSwitched", {
-              model: match?.models?.[value.model.id]?.name ?? value.model.id,
+              model: info?.name ?? model.model.id,
             }),
       }
     })
@@ -1034,7 +1063,7 @@ export function createNextTimelineRowRenderer(input: {
                           component={href() ? "a" : "div"}
                           data-slot="session-timeline-notice"
                           data-outcome={content().outcome}
-                          class={`block w-full truncate ${props.grouped ? "py-1" : ""} text-13-regular leading-text-compact text-v2-text-text-faint ${inset()}`}
+                          class={`block w-full truncate text-13-regular leading-text-compact text-v2-text-text-faint ${inset()}`}
                           classList={{ "cursor-pointer hover:text-v2-text-text-base": clickable() }}
                           href={href()}
                           role={clickable() && !href() ? (shellID() ? "button" : "link") : undefined}
@@ -1066,7 +1095,7 @@ export function createNextTimelineRowRenderer(input: {
                       }
                     >
                       <div data-slot="session-timeline-notice" class={`w-full ${inset()}`}>
-                        <div class="flex min-h-5 min-w-0 items-center gap-2 overflow-hidden">
+                        <div class="flex min-h-4 min-w-0 items-center gap-2 overflow-hidden">
                           <bdi
                             dir="auto"
                             class="shrink-0 text-[13px] font-[530] leading-text-compact tracking-[-0.04px] text-v2-text-text-faint"
@@ -1092,7 +1121,12 @@ export function createNextTimelineRowRenderer(input: {
             >
               {(switched) => (
                 <div data-slot="session-timeline-notice" data-type={message()?.type} class={`w-full ${inset()}`}>
-                  <Separator label={switched().label} providerID={switched().providerID} variant={switched().variant} />
+                  <Separator
+                    lead={switched().lead}
+                    label={switched().label}
+                    providerID={switched().providerID}
+                    variant={switched().variant}
+                  />
                 </div>
               )}
             </Show>
@@ -1334,7 +1368,7 @@ export function createNextTimelineRowRenderer(input: {
 
       return (
         <Frame row={current()}>
-          <Notice messageID={current().messageID} />
+          <Notice messageID={current().messageID} alongside={current().alongside} from={current().from} />
         </Frame>
       )
     }
@@ -1640,7 +1674,7 @@ export function createNextTimelineRowRenderer(input: {
 
   // Where each script's Output row goes, from the rows: after its changes when they are drawn right after it.
   const scriptOutput = createMemo(() =>
-    scriptOutputLayout(input.projection.rows(), input.projection.messageByID(), data.flag("full_codemode"), "next"),
+    scriptOutputLayout(input.projection.rows(), input.projection.messageByID(), flatExecuteBlock(), "next"),
   )
 
   const scriptPlacement: ScriptOutputPlacement = {
@@ -1650,11 +1684,20 @@ export function createNextTimelineRowRenderer(input: {
 
   function Row(props: { row: Accessor<TimelineRow.TimelineRow>; onSizeChange?: () => void }) {
     return (
-      <ScriptOutputProvider value={scriptPlacement}>
-        <Show when={TimelineRow.key(props.row())} keyed>
-          {(_key) => render(props.row, props.onSizeChange)}
-        </Show>
-      </ScriptOutputProvider>
+      <Show
+        when={!flattenCodeMode()}
+        fallback={
+          <Show when={TimelineRow.key(props.row())} keyed>
+            {(_key) => render(props.row, props.onSizeChange)}
+          </Show>
+        }
+      >
+        <ScriptOutputProvider value={scriptPlacement}>
+          <Show when={TimelineRow.key(props.row())} keyed>
+            {(_key) => render(props.row, props.onSizeChange)}
+          </Show>
+        </ScriptOutputProvider>
+      </Show>
     )
   }
 

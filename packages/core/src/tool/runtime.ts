@@ -1,4 +1,5 @@
-import { emptyInputJsonSchema, ToolFailure, type ToolDefinition } from "@opencode/ai/effect"
+import { ToolFailure, type ToolDefinition } from "@opencode/ai/effect"
+import { emptyInputJsonSchema } from "@opencode/ai/internal"
 import { isRecord } from "@opencode/util/record"
 import { Tool } from "@opencode/schema/tool"
 import type { StandardJSONSchemaV1, StandardSchemaV1 } from "@standard-schema/spec"
@@ -38,19 +39,17 @@ export const definition = (tool: Tool.Info<any, any>, codemode = false): ToolDef
   }
 }
 
-export const execute = (tool: Tool.Info<any, any>, input: unknown, context: Tool.Context) =>
+/** The input a tool call receives, checked against its direct or Code Mode input schema. */
+export const decode = (tool: Tool.Info<any, any>, input: unknown, codemode = false) =>
+  decodeInput(tool, codemodeOverrides(tool, codemode)?.input ?? tool.input, input)
+
+/** A tool's result checked against its direct or Code Mode output schema, with its content normalized. */
+export const settle = (tool: Tool.Info<any, any>, result: Tool.Result, codemode = false) =>
   Effect.gen(function* () {
-    const overrides = codemodeOverrides(tool, context.codemode === true)
-    const decoded = yield* decodeInput(tool, overrides?.input ?? tool.input, input)
-    // Tool implementations declare `Tool.Error` but plugins can fail with anything at
-    // runtime. A foreign typed failure would slip past every `catchTag("Tool.Error")`
-    // downstream and leave its call permanently unsettled, so the declared contract is
-    // enforced here at the untrusted boundary. Declines tunnel through as defects and
-    // interrupts are not errors; neither is touched.
-    const result = yield* tool.execute(decoded, context).pipe(Effect.mapError(settleError))
-    const outputSchema = overrides?.output ?? tool.output
+    const outputSchema = codemodeOverrides(tool, codemode)?.output ?? tool.output
     if (outputSchema === undefined) {
-      if ("output" in result) return yield* Effect.die(new Error("Tool result declared output without an output schema"))
+      if ("output" in result)
+        return yield* Effect.die(new Error("Tool result declared output without an output schema"))
       return {
         output: undefined,
         content: normalizeContent(result.content),
@@ -66,7 +65,19 @@ export const execute = (tool: Tool.Info<any, any>, input: unknown, context: Tool
     }
   })
 
-const settleError = (error: unknown): Tool.Error => {
+export const execute = (tool: Tool.Info<any, any>, input: unknown, context: Tool.Context) =>
+  Effect.gen(function* () {
+    const decoded = yield* decode(tool, input, context.codemode === true)
+    // Tool implementations declare `Tool.Error` but plugins can fail with anything at
+    // runtime. A foreign typed failure would slip past every `catchTag("Tool.Error")`
+    // downstream and leave its call permanently unsettled, so the declared contract is
+    // enforced here at the untrusted boundary. Declines tunnel through as defects and
+    // interrupts are not errors; neither is touched.
+    const result = yield* tool.execute(decoded, context).pipe(Effect.mapError(settleError))
+    return yield* settle(tool, result, context.codemode === true)
+  })
+
+export const settleError = (error: unknown): Tool.Error => {
   const settlement = findSettlement(error)
   if (settlement) {
     const message = settlementMessage(settlement)

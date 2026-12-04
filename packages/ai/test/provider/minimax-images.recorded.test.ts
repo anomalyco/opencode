@@ -5,7 +5,9 @@ import { MiniMax } from "../../src/providers.js"
 import { dimensions } from "../lib/image.js"
 import { recordedTests } from "../recorded-test.js"
 
-const model = MiniMax.configure({ apiKey: process.env.MINIMAX_API_KEY ?? "fixture" }).image("image-01")
+const model = MiniMax.minimax({ apiKey: process.env.MINIMAX_API_KEY ?? "fixture" }).model("image-01", {
+  api: "minimax-images",
+})
 
 const recorded = recordedTests({
   prefix: "minimax-images",

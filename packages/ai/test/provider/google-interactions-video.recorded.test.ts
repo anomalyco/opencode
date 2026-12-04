@@ -5,9 +5,9 @@ import { Google } from "../../src/providers.js"
 import { recordedTests } from "../recorded-test.js"
 import { queuedPoll } from "./queued-recording.js"
 
-const model = Google.configure({
+const model = Google.google({
   apiKey: process.env.GOOGLE_GENERATIVE_AI_API_KEY ?? "fixture",
-}).video("gemini-omni-1.2-flash")
+}).model("gemini-omni-1.2-flash", { api: "google-interactions-video" })
 
 const recorded = recordedTests({
   prefix: "google-interactions-video",
@@ -40,8 +40,8 @@ describe("Google Interactions Video recorded", () => {
 
         const response = yield* ai.video.result(model, job.id)
         expect(response.videos).toHaveLength(1)
-        expect(response.video.mediaType).toBe("video/mp4")
-        expect((yield* response.video.bytes()).length).toBeGreaterThan(0)
+        expect(response.videos[0].mediaType).toBe("video/mp4")
+        expect((yield* response.videos[0].bytes()).length).toBeGreaterThan(0)
       }),
     { timeout: 15 * 60 * 1000 },
   )

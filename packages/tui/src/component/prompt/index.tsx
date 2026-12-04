@@ -31,7 +31,13 @@ import { expandPromptInputPastedText, realignPromptInputMentions } from "../../p
 import { parseSlashHead } from "../../prompt/parse"
 import { createStore, produce, unwrap } from "solid-js/store"
 import { emptyPrompt, usePromptHistory, type ChipData, type PromptInfo, type PromptPartRef } from "../../prompt/history"
-import { appendToSessionPrompt, registerComposer, saveDraft, takeDraft } from "./draft-stash"
+import {
+  appendToSessionPrompt,
+  forgetRestoredSessionPrompt,
+  registerComposer,
+  saveDraft,
+  takeDraft,
+} from "./draft-stash"
 import { usePromptRestore } from "../../prompt/restore"
 import { Skill } from "@opencode/schema/skill"
 import { computePromptTraits } from "../../prompt/traits"
@@ -364,6 +370,18 @@ export function Prompt(props: PromptProps) {
     extmarkToPart: new Map(),
     interrupt: 0,
   })
+  // A single escape arms the interrupt for five seconds. The arm belongs to the run it was
+  // pressed in, so leaving that run clears it and the next run starts unarmed.
+  createEffect(
+    on(
+      status,
+      (value) => {
+        if (value !== "running") setStore("interrupt", 0)
+      },
+      { defer: true },
+    ),
+  )
+
   const history = usePromptHistory(() => ({ ...unwrap(store.prompt), mode: store.mode }))
   let disposed = false
   let pasteQueue = Promise.resolve()
@@ -419,7 +437,7 @@ export function Prompt(props: PromptProps) {
     // Nothing of an answer is lost and the prompt is back in the composer, so drop it for good instead of leaving a
     // "reverted" notice to redo from.
     await client.api.session.revert.commit({ sessionID })
-    appendToSessionPrompt(sessionID, restored, renderer.widthMethod)
+    appendToSessionPrompt(sessionID, restored, renderer.widthMethod, { redoable: false })
   }
 
   const imageAttachments = createMemo(() =>
@@ -733,8 +751,10 @@ export function Prompt(props: PromptProps) {
   }
 
   function resetComposer() {
+    forgetRestoredSessionPrompt(stashSessionID)
     history.reset()
     input.extmarks.clear()
+    setStore("interrupt", 0)
     setStore("prompt", emptyPrompt())
     setStore("extmarkToPart", new Map())
     input.clear()
