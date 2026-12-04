@@ -271,7 +271,7 @@ Batches run on OpenCode's paid [models](/console/models#pricing) that have a bat
 When you submit a batch, its estimated cost is held from your [balance](/console/billing). Each request is estimated at
 its input, with each image counted as 4,784 tokens, plus its output limit.
 
-A request without an output limit gets one of 1,024 tokens (`max_completion_tokens` for Chat Completions,
+A request without an output limit gets one of 8,192 tokens (`max_completion_tokens` for Chat Completions,
 `max_output_tokens` for Responses). Set your own limit for longer answers; the hold grows with it. Grok models'
 output limit doesn't include their reasoning, so a Grok batch holds four times each request's output limit.
 
