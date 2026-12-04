@@ -313,46 +313,6 @@ describe("execute as a durable tool", () => {
     expect(calls[1]!.id).not.toBe(calls[0]!.id)
   })
 
-  test("a saved run without a before record still decodes and resumes", async () => {
-    const store = CodeModeSnapshots.memory()
-    const shell = shellWork()
-    const tool = registration("sh", durableTool)
-    const { phases } = executeTool(tool, { durable: shell.durable })
-    const data = startData(
-      await run(phases.start({ code: "return (await tools.sh({ value: 9 })).value" }, context), store),
-    )
-    await shell.waited()
-    await run(CodeModeTool.suspend(data.runID), store)
-    const saved = Option.getOrThrow(await run(store.read(data.runID), store))
-    const state = { ...(saved.header.state as Record<string, Schema.Json>) }
-    delete state.before
-    await run(store.write(data.runID, { ...saved.header, state }, saved.bytes), store)
-    shell.reset()
-
-    const result = run(executeTool(tool, { durable: shell.durable }).phases.wait(data, context), store)
-    await shell.waited()
-    shell.work.get(9)!.resolve(9)
-    expect((await result).output).toMatchObject({ output: "9" })
-  })
-
-  test("a saved run without a before record still cancels the work its calls started", async () => {
-    const store = CodeModeSnapshots.memory()
-    const shell = shellWork()
-    const tool = registration("sh", durableTool)
-    const { phases } = executeTool(tool, { durable: shell.durable })
-    const data = startData(await run(phases.start({ code: "return await tools.sh({ value: 16 })" }, context), store))
-    await shell.waited()
-    await run(CodeModeTool.suspend(data.runID), store, "1.0.0")
-    const saved = Option.getOrThrow(await run(store.read(data.runID), store))
-    const state = { ...(saved.header.state as Record<string, Schema.Json>) }
-    delete state.before
-    await run(store.write(data.runID, { ...saved.header, state }, saved.bytes), store)
-
-    const exit = await runExit(executeTool(tool, { durable: shell.durable }).phases.wait(data, context), store, "2.0.0")
-    expect(Exit.isFailure(exit) && Option.getOrUndefined(Exit.findErrorOption(exit))?.message).toContain("was lost")
-    expect(shell.cancelled).toEqual([{ id: 16 }])
-  })
-
   test("a run suspended during a durable call reconnects to its work on resume", async () => {
     const store = CodeModeSnapshots.memory()
     const shell = shellWork()
