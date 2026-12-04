@@ -118,31 +118,33 @@ fn flush_switch_run(t: &Transcript, run: &[RowSpec], out: &mut Vec<RowSpec>) {
 
 /// Notes on each divider row in `out` what sits beside it.
 pub(super) fn stack(t: &Transcript, out: &mut [RowSpec]) {
-    let shown: Vec<usize> = (0..out.len()).collect();
-    let kinds: Vec<Kind> = shown.iter().map(|&i| kind(t, &out[i].content)).collect();
-    for (k, &i) in shown.iter().enumerate() {
-        if kinds[k] != Kind::Divider {
+    if !out.iter().any(|r| kind(t, &r.content) == Kind::Divider) {
+        return;
+    }
+    let kinds: Vec<Kind> = out.iter().map(|r| kind(t, &r.content)).collect();
+    for (i, &k) in kinds.iter().enumerate() {
+        if k != Kind::Divider {
             continue;
         }
-        let above = match k.checked_sub(1).map(|j| kinds[j]) {
+        let above = match i.checked_sub(1).map(|j| kinds[j]) {
             Some(Kind::Divider) => Beside::Divider,
             Some(Kind::Prompt) => Beside::Spaced,
             _ => Beside::Other,
         };
-        let below = match kinds.get(k + 1) {
+        let below = match kinds.get(i + 1) {
             Some(Kind::Divider) => Beside::Divider,
             Some(Kind::Prompt | Kind::Roomy) | None => Beside::Spaced,
             Some(Kind::Other) => Beside::Other,
         };
         // The row above holds the room over the divider's words (`Over`).
-        let over = if k > 0 { Over::Above } else { Over::Own };
+        let over = if i > 0 { Over::Above } else { Over::Own };
         let run = Run { above, below, over };
         match &mut out[i].content {
             RowContent::Notice { run: r, .. } | RowContent::Compaction { run: r, .. } | RowContent::CompactionQueued(r) | RowContent::TurnDivider(r) => *r = run,
             _ => {}
         }
-        if k > 0 {
-            out[shown[k - 1]].divider = Some(above);
+        if i > 0 {
+            out[i - 1].divider = Some(above);
         }
     }
 }

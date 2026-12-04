@@ -28,7 +28,7 @@ mod wrap;
 pub use dividers::divider_runs;
 pub use parts::*;
 pub use tail::*;
-pub use projection::{Projection, poll as projection_poll, rows, wanted as projection_wanted};
+pub use projection::{Projection, TurnMeta, poll as projection_poll, rows, wanted as projection_wanted};
 
 thread_local! {
     pub static ROW_BUILDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
@@ -235,7 +235,7 @@ pub fn timeline<S: TimelineHost>(s: &S, p: &Pal, id: &str, t: Option<&Transcript
     // Eager construction is the benchmark and regression-test reference.
     if eager && let Some(t) = t {
         stack = stack.virtualize(80.0)
-            .children((0..specs.len()).filter_map(|i| specs.get(i)).map(|r| marks.row(&r.key, r.build(s, p, t, e.word_fade, latest_copy).key(r.key.clone()))));
+            .children((0..specs.len()).filter_map(|i| specs.get(i)).map(|r| marks.row(&r.key, r.build(s, p, t, &specs, e.word_fade, latest_copy).key(r.key.clone()))));
     } else if t.is_some() {
         let layout = row_height::layout(s, p);
         let height_id = id.to_owned();
@@ -261,7 +261,7 @@ pub fn timeline<S: TimelineHost>(s: &S, p: &Pal, id: &str, t: Option<&Transcript
                 // (official `session/timeline/virtualizer.tsx`, opencode#65921), not a control
                 // somewhere else.
                 let (row_el, shape) = s.with_transcript(&id, |t| (
-                    r.build(s, &p, t, e.word_fade, latest_copy), row_height::shape(s, t, r, layout),
+                    r.build(s, &p, t, &specs, e.word_fade, latest_copy), row_height::shape(s, t, r, layout),
                 )).unwrap_or_else(|| (col(), None));
                 let row_el = if s.timeline_highlighted_row(&id) == Some(r.key.as_str()) { row_el.fill(p.accent.alpha(0.12)).radius(8.0) } else { row_el };
                 marks.row_shaped(&r.key, row_el, shape).focus_return(format!("scroll-{id}"))
@@ -360,9 +360,10 @@ pub fn timeline<S: TimelineHost>(s: &S, p: &Pal, id: &str, t: Option<&Transcript
 
 /// Transcript `t`'s rows, top to bottom, projected afresh ([`rows`] keeps them while what they
 /// read holds).
+#[allow(dead_code)]
 pub(crate) fn project<S: TimelineHost>(s: &S, t: &Transcript) -> Vec<RowSpec> {
     let inputs = span::Inputs::read(s, t);
-    span::project(s, t, &inputs, 0..inputs.shown, true)
+    span::project(s, t, &inputs, 0..inputs.shown, true).flatten()
 }
 
 /// The first message of transcript `t`'s row keyed `key`, if it has one.
@@ -395,6 +396,10 @@ pub fn row_keys<S: TimelineHost>(s: &S, t: &Transcript) -> Vec<String> {
 /// 16 (`rhythm` knows what it stands under). With `older` messages still to land above it
 /// doesn't start the session.
 pub fn prompt_images(out: &mut Vec<RowSpec>, id: &str, older: bool, above: bool) -> f32 {
+    prompt_images_in(out, id, older, above)
+}
+
+pub(super) fn prompt_images_in(out: &mut Vec<RowSpec>, id: &str, older: bool, above: bool) -> f32 {
     let start = out.is_empty() && !older;
     let gallery = attachments::any(id);
     if gallery {

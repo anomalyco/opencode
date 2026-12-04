@@ -5,14 +5,9 @@
 //!
 //! So a long transcript's rows are kept in spans (`span`): the newest span, from the last prompt
 //! a turn can't run past, projects when its row structure changes; older spans project once, and again
-//! only when a message in them changes (their stamp, `stamps_of`). A session shown for the
-//! first time, its reader at its end, projects its newest spans, enough for its first screens and
-//! their overscan, and the rest on the frame after ([`poll`]), so its first frame costs what a
-//! short session's does. A page of older messages landing above moves the spans down.
-//!
-//! What a projection reads besides the messages is in [`Global`] (a change projects every span
-//! again) and [`Tail`] (only the newest). A host that can't version its transcripts
-//! (`TimelineHost::transcript_version`) projects them whole on every build, as before.
+//! only when a message in them changes (their stamp, `stamps_of`). Within a long turn, frozen
+//! 64-step prefix chunks (`turn_cache`) share immutable `Rc<[RowSpec]>` slices directly with
+//! [`Projection`], while mutable per-turn bounds (`end`, `live`) sit in [`Projection::turns`].
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -22,7 +17,7 @@ use std::rc::Rc;
 
 use opencode_kit::model::{self, Message, NoticeKind, Part, Transcript};
 
-use super::span::{self, Inputs};
+use super::span::{self, Inputs, SpanOut};
 use super::{RowSpec, dividers, rhythm};
 use crate::TimelineHost;
 
@@ -31,16 +26,27 @@ const SPAN: usize = 1500;
 /// How many messages the first build of a session projects, newest first: its first screens.
 const FIRST: usize = 300;
 
-/// A transcript's rows: its spans' rows in order, with the rows where two spans meet spaced
-/// against each other (`seams`).
+/// Mutable turn-wide bounds and liveness shared across all chunks of a turn.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TurnMeta {
+    pub start: usize,
+    pub end: usize,
+    pub live: bool,
+}
+
+/// A transcript's rows: its spans' and turn chunks' rows in order, with the rows where two
+/// chunks meet spaced against each other (`seams`).
 #[derive(Default)]
 pub struct Projection {
-    spans: Vec<Rc<Vec<RowSpec>>>,
-    /// The index of each span's first row.
+    spans: Vec<Rc<[RowSpec]>>,
+    /// The index of each chunk's first row.
     starts: Vec<usize>,
     len: usize,
-    /// The rows where spans meet, spaced against their neighbours, by index.
-    seams: Vec<(usize, RowSpec)>,
+    /// The rows where chunks meet, spaced against their neighbours, by index.
+    seams: Vec<(usize, Rc<RowSpec>)>,
+    /// Per-turn `(start, end, live)` sorted ascending by `start`.
+    turns: Vec<TurnMeta>,
+    older: bool,
     /// Which projection made the rows: a virtual list keeps the keys of the last commit given
     /// the same one (`El::virtual_rows_version`).
     pub generation: u64,
@@ -49,7 +55,14 @@ pub struct Projection {
 impl Projection {
     /// `same`: the rows' keys are the previous projection's (`generation`), in the same order.
     /// `older`: messages are still to land above the first row.
-    fn new(spans: Vec<Rc<Vec<RowSpec>>>, t: &Transcript, same: Option<u64>, older: bool) -> Projection {
+    fn new(
+        spans: Vec<Rc<[RowSpec]>>,
+        turns: Vec<TurnMeta>,
+        prev: Option<&Projection>,
+        t: &Transcript,
+        same: Option<u64>,
+        older: bool,
+    ) -> Projection {
         let mut starts = Vec::with_capacity(spans.len());
         let mut len = 0;
         for s in &spans {
@@ -61,8 +74,8 @@ impl Projection {
             GENERATION.set(g);
             g
         });
-        let mut p = Projection { spans, starts, len, seams: Vec::new(), generation };
-        p.seams = p.space_seams(t);
+        let mut p = Projection { spans, starts, len, seams: Vec::new(), turns, older, generation };
+        p.seams = p.space_seams(t, prev);
         // The first row with messages still to land above takes no room over it: the row that
         // lands above it brings the room between them (`rhythm::space_at`), so the first row is
         // the same row before and after (official `packages/app/AGENTS.md`, "Rows that load
@@ -72,6 +85,7 @@ impl Projection {
                 *top = 0.0;
             }
             dividers::wait(&mut first.content);
+            let first = Rc::new(first);
             match p.seams.first_mut().filter(|(at, _)| *at == 0) {
                 Some(seam) => seam.1 = first,
                 None => p.seams.insert(0, (0, first)),
@@ -99,29 +113,62 @@ impl Projection {
         (0..self.len).filter_map(|i| self.get(i))
     }
 
-    /// Row `i` as its span projected it.
+    /// Current `(end, live)` for the turn starting at message `start`, falling back to
+    /// `(default_end, default_live)` when absent.
+    #[inline]
+    pub fn turn_bounds(&self, start: usize, default_end: usize, default_live: bool) -> (usize, bool) {
+        if let Some(last) = self.turns.last()
+            && last.start == start
+        {
+            return (last.end, last.live);
+        }
+        match self.turns.binary_search_by_key(&start, |m| m.start) {
+            Ok(i) => (self.turns[i].end, self.turns[i].live),
+            Err(_) => (default_end, default_live),
+        }
+    }
+
+    /// Row `i` as its chunk projected it.
     fn base(&self, i: usize) -> Option<&RowSpec> {
         let k = self.starts.partition_point(|&s| s <= i).checked_sub(1)?;
         self.spans[k].get(i - self.starts[k])
     }
 
-    /// Where two spans meet, each span spaced its rows among themselves: the last row of the one
-    /// above and the first of the one below learn what's beside them (`dividers`, `rhythm`): the
-    /// upper one takes the room between them, which the lower one was built with over it.
-    fn space_seams(&self, t: &Transcript) -> Vec<(usize, RowSpec)> {
-        let mut out: Vec<(usize, RowSpec)> = Vec::new();
-        for &seam in self.starts.iter().skip(1).filter(|&&s| s > 0 && s < self.len) {
+    /// Where two chunks meet, each chunk spaced its rows among themselves: the last row of the one
+    /// above and the first of the one below learn what's beside them (`dividers`, `rhythm`).
+    /// Unchanged `Rc::ptr_eq` chunk pairs reuse their previously computed seam rows directly.
+    fn space_seams(&self, t: &Transcript, prev: Option<&Projection>) -> Vec<(usize, Rc<RowSpec>)> {
+        let mut out: Vec<(usize, Rc<RowSpec>)> = Vec::new();
+        for (k, &seam) in self.starts.iter().enumerate().skip(1).filter(|&(_, &s)| s > 0 && s < self.len) {
+            if seam >= 2
+                && self.spans[k - 1].len() >= 2
+                && self.spans[k].len() >= 2
+                && let Some(prev) = prev
+                && let Ok(pk) = prev.starts.binary_search(&seam)
+                && pk >= 1
+                && Rc::ptr_eq(&self.spans[k - 1], &prev.spans[pk - 1])
+                && Rc::ptr_eq(&self.spans[k], &prev.spans[pk])
+                && let Ok(i0) = prev.seams.binary_search_by_key(&(seam - 1), |(at, _)| *at)
+                && let Some((at1, r1)) = prev.seams.get(i0 + 1).filter(|(at, _)| *at == seam)
+            {
+                if out.last().is_some_and(|(i, _)| *i == seam - 1) {
+                    out.pop();
+                }
+                out.push((seam - 1, prev.seams[i0].1.clone()));
+                out.push((*at1, r1.clone()));
+                continue;
+            }
             let from = seam.saturating_sub(2);
             let to = (seam + 2).min(self.len);
             let mut window: Vec<RowSpec> = (from..to).filter_map(|i| self.base(i).cloned()).collect();
             let at = seam - 1 - from..seam + 1 - from;
             dividers::stack_at(t, &mut window, at.clone());
             rhythm::space_at(t, &mut window, at.clone());
-            // A span of one row meets a span on both sides: the seam under it knows its room.
+            // A chunk of one row meets a chunk on both sides: the seam under it knows its room.
             if out.last().is_some_and(|(i, _)| *i == seam - 1) {
                 out.pop();
             }
-            out.extend(at.map(|j| (from + j, window[j].clone())));
+            out.extend(at.map(|j| (from + j, Rc::new(window[j].clone()))));
         }
         out
     }
@@ -157,11 +204,11 @@ struct Tail {
     inbox: u64,
 }
 
-/// A span above the newest: its messages, their stamp, and its rows.
+/// A span above the newest: its messages, their stamp, and its projected chunks/turns.
 struct Kept {
     range: Range<usize>,
     stamp: u64,
-    rows: Rc<Vec<RowSpec>>,
+    out: SpanOut,
 }
 
 /// A session's projection as it stands.
@@ -173,7 +220,7 @@ struct Session {
     /// The spans above the newest, oldest first, running to `newest`'s start; the first starts
     /// below the transcript's start until they're all projected.
     spans: Vec<Kept>,
-    newest: (Range<usize>, Rc<Vec<RowSpec>>),
+    newest: (Range<usize>, SpanOut),
     /// Structural revisions of the active span, updated only from the host's first edit.
     newest_shapes: Vec<u64>,
     /// The first projected message's id: where it stands now says how many messages landed
@@ -216,7 +263,11 @@ thread_local! {
 
 /// Transcript `t`'s rows: kept while what they read holds, projected only where it doesn't.
 pub fn rows<S: TimelineHost>(s: &S, t: &Transcript) -> Rc<Projection> {
-    let whole = |s: &S| Rc::new(Projection::new(vec![Rc::new(super::project(s, t))], t, None, s.more_above(&t.session)));
+    let whole = |s: &S| {
+        let inp = Inputs::read(s, t);
+        let out = span::project(s, t, &inp, 0..inp.shown, true);
+        Rc::new(Projection::new(out.chunks, out.turns, None, t, None, s.more_above(&t.session)))
+    };
     let Some(version) = s.transcript_version(&t.session) else { return whole(s) };
     let fold_user = s.fold_user_messages();
     let inp = Inputs::read(s, t);
@@ -276,13 +327,13 @@ fn tail_of<S: TimelineHost>(s: &S, t: &Transcript, inp: &Inputs) -> Tail {
 fn first<S: TimelineHost>(s: &S, t: &Transcript, inp: &Inputs, global: Global, version: u64, tail: Tail, partial: bool) -> Session {
     let messages = &t.messages[..inp.shown];
     let start = newest_start(messages, 0);
-    let newest = (start..inp.shown, Rc::new(span::project(s, t, inp, start..inp.shown, true)));
+    let newest = (start..inp.shown, span::project(s, t, inp, start..inp.shown, true));
     let mut spans = Vec::new();
     let mut top = start;
     while top > 0 && (!partial || inp.shown - top < FIRST) {
         let range = older(messages, top, if partial { FIRST } else { SPAN });
         top = range.start;
-        spans.push(Kept { stamp: 0, rows: Rc::new(span::project(s, t, inp, range.clone(), false)), range });
+        spans.push(Kept { stamp: 0, out: span::project(s, t, inp, range.clone(), false), range });
     }
     spans.reverse();
     stamp_all(t, inp, &mut spans);
@@ -313,7 +364,7 @@ fn update<S: TimelineHost>(s: &S, t: &Transcript, inp: &Inputs, mut k: Session, 
             k.fill = Fill::Idle;
             for sp in &mut k.spans {
                 sp.range = sp.range.start + by..sp.range.end + by;
-                sp.rows = Rc::new(sp.rows.iter().map(|r| shifted(r, by)).collect());
+                sp.out.shift_by(by);
             }
             k.newest.0 = k.newest.0.start + by..k.newest.0.end + by;
             // A page that landed above a whole projection is the span above it.
@@ -322,7 +373,7 @@ fn update<S: TimelineHost>(s: &S, t: &Transcript, inp: &Inputs, mut k: Session, 
                 if !span::boundary(messages, end) {
                     return Err(k.global);
                 }
-                let mut page = vec![Kept { stamp: 0, rows: Rc::new(span::project(s, t, inp, 0..end, false)), range: 0..end }];
+                let mut page = vec![Kept { stamp: 0, out: span::project(s, t, inp, 0..end, false), range: 0..end }];
                 stamp_all(t, inp, &mut page);
                 page.append(&mut k.spans);
                 k.spans = page;
@@ -341,7 +392,7 @@ fn update<S: TimelineHost>(s: &S, t: &Transcript, inp: &Inputs, mut k: Session, 
         stamps_of(t, inp, &ranges, from, &mut stamps);
         for (sp, stamp) in k.spans.iter_mut().zip(stamps) {
             if sp.stamp != stamp {
-                sp.rows = Rc::new(span::project(s, t, inp, sp.range.clone(), false));
+                sp.out = span::project(s, t, inp, sp.range.clone(), false);
                 sp.stamp = stamp;
             }
         }
@@ -349,10 +400,9 @@ fn update<S: TimelineHost>(s: &S, t: &Transcript, inp: &Inputs, mut k: Session, 
     }
     // Whether older messages remain above is the transcript's first span's to read (its first
     // row starts the session, or stands under what is still to land): it projects again when
-    // that changes, whether or not a message did. Kept, a newest page's first prompt stayed the
-    // session's start (8 over it) under the page that later landed above it.
+    // that changes, whether or not a message did.
     if k.tail.older != tail.older && let Some(sp) = k.spans.first_mut().filter(|sp| sp.range.start == 0) {
-        sp.rows = Rc::new(span::project(s, t, inp, sp.range.clone(), false));
+        sp.out = span::project(s, t, inp, sp.range.clone(), false);
         stamp_all(t, inp, &mut k.spans[..1]);
     }
     // The newest span starts where the spans above end, and splits at each prompt since.
@@ -364,7 +414,7 @@ fn update<S: TimelineHost>(s: &S, t: &Transcript, inp: &Inputs, mut k: Session, 
     let mut added = Vec::new();
     while from < start {
         let end = (from + 1..=start).find(|&c| c == start || (c - from >= SPAN && span::boundary(messages, c))).unwrap_or(start);
-        added.push(Kept { stamp: 0, rows: Rc::new(span::project(s, t, inp, from..end, false)), range: from..end });
+        added.push(Kept { stamp: 0, out: span::project(s, t, inp, from..end, false), range: from..end });
         from = end;
     }
     stamp_all(t, inp, &mut added);
@@ -376,7 +426,7 @@ fn update<S: TimelineHost>(s: &S, t: &Transcript, inp: &Inputs, mut k: Session, 
     // A reasoning word changes what its row draws, not which rows the turn projects. Reuse
     // the rows as well as their keys; each mounted row still reads the current transcript.
     if shifted || changed || k.tail != tail {
-        k.newest = (range, Rc::new(span::project(s, t, inp, start..inp.shown, true)));
+        k.newest = (range, span::project(s, t, inp, start..inp.shown, true));
     }
     k.version = version;
     k.tail = tail;
@@ -387,7 +437,7 @@ fn update<S: TimelineHost>(s: &S, t: &Transcript, inp: &Inputs, mut k: Session, 
 }
 
 /// Row `r` of messages that moved down `by`: the same row, at the messages' new places.
-fn shifted(r: &RowSpec, by: usize) -> RowSpec {
+pub(super) fn shifted(r: &RowSpec, by: usize) -> RowSpec {
     use super::RowContent::*;
     let mut r = r.clone();
     match &mut r.content {
@@ -423,7 +473,7 @@ fn fill<S: TimelineHost>(s: &S, t: &Transcript, inp: &Inputs, mut k: Session) ->
     if top > 0 {
         let range = older(messages, top, SPAN);
         top = range.start;
-        let mut sp = vec![Kept { stamp: 0, rows: Rc::new(span::project(s, t, inp, range.clone(), false)), range }];
+        let mut sp = vec![Kept { stamp: 0, out: span::project(s, t, inp, range.clone(), false), range }];
         stamp_all(t, inp, &mut sp);
         climbed.extend(sp);
     }
@@ -438,20 +488,66 @@ fn fill<S: TimelineHost>(s: &S, t: &Transcript, inp: &Inputs, mut k: Session) ->
     (assemble(t, inp, k), true)
 }
 
+/// Compares row keys across two chunked lists, skipping `Rc::ptr_eq` aligned chunks in `O(1)`.
+fn same_keys(old: &[Rc<[RowSpec]>], old_len: usize, next: &[Rc<[RowSpec]>], next_len: usize) -> bool {
+    if old_len != next_len {
+        return false;
+    }
+    let (mut ia, mut oa, mut ib, mut ob) = (0, 0, 0, 0);
+    while ia < old.len() && ib < next.len() {
+        let (a, b) = (&old[ia], &next[ib]);
+        if oa == 0 && ob == 0 && a.len() == b.len() && Rc::ptr_eq(a, b) {
+            ia += 1;
+            ib += 1;
+            continue;
+        }
+        let n = (a.len() - oa).min(b.len() - ob);
+        for j in 0..n {
+            if a[oa + j].key != b[ob + j].key {
+                return false;
+            }
+        }
+        oa += n;
+        ob += n;
+        if oa == a.len() {
+            ia += 1;
+            oa = 0;
+        }
+        if ob == b.len() {
+            ib += 1;
+            ob = 0;
+        }
+    }
+    ia == old.len() && ib == next.len()
+}
+
 /// The session's rows from its spans. While a reply streams only its newest span projects again,
-/// usually to the same rows: the projection then keeps its generation, so the timeline's list
-/// keeps the keys it holds instead of asking each row's again.
+/// sharing frozen `turn_cache` `Rc<[RowSpec]>` chunks directly; when keys stay identical, the
+/// projection keeps its generation so `virtual_rows` skips key re-collection.
 fn assemble(t: &Transcript, inp: &Inputs, mut k: Session) -> Session {
-    let spans: Vec<Rc<Vec<RowSpec>>> = k.spans.iter().map(|sp| sp.rows.clone()).chain(std::iter::once(k.newest.1.clone())).collect();
+    let chunk_cap = k.spans.iter().map(|sp| sp.out.chunks.len()).sum::<usize>() + k.newest.1.chunks.len();
+    let turn_cap = k.spans.iter().map(|sp| sp.out.turns.len()).sum::<usize>() + k.newest.1.turns.len();
+    let mut spans = Vec::with_capacity(chunk_cap);
+    let mut turns = Vec::with_capacity(turn_cap);
+    for sp in &k.spans {
+        spans.extend(sp.out.chunks.iter().cloned());
+        turns.extend_from_slice(&sp.out.turns);
+    }
+    spans.extend(k.newest.1.chunks.iter().cloned());
+    turns.extend_from_slice(&k.newest.1.turns);
+    let older = inp.older || k.top() > 0;
     let old = &k.rows.spans;
-    if old.len() == spans.len() && old.iter().zip(&spans).all(|(a, b)| Rc::ptr_eq(a, b)) {
+    if k.rows.older == older
+        && k.rows.turns == turns
+        && old.len() == spans.len()
+        && old.iter().zip(&spans).all(|(a, b)| Rc::ptr_eq(a, b))
+    {
         return k;
     }
-    let same = (old.len() == spans.len()
-        && old.iter().zip(&spans).rev().skip(1).all(|(a, b)| Rc::ptr_eq(a, b))
-        && old.last().zip(spans.last()).is_some_and(|(a, b)| a.len() == b.len() && a.iter().zip(b.iter()).all(|(x, y)| x.key == y.key)))
-        .then_some(k.rows.generation);
-    k.rows = Rc::new(Projection::new(spans, t, same, inp.older || k.top() > 0));
+    let new_len: usize = spans.iter().map(|c| c.len()).sum();
+    let same = same_keys(old, k.rows.len, &spans, new_len).then_some(k.rows.generation);
+    let prev = Some(&*k.rows);
+    k.rows = Rc::new(Projection::new(spans, turns, prev, t, same, older));
     k
 }
 
@@ -467,6 +563,7 @@ fn older(messages: &[Message], top: usize, size: usize) -> Range<usize> {
     let start = (1..=want).rev().find(|&c| span::boundary(messages, c)).unwrap_or(0);
     start..top
 }
+
 fn stamp_all(t: &Transcript, inp: &Inputs, spans: &mut [Kept]) {
     let ranges: Vec<Range<usize>> = spans.iter().map(|s| s.range.clone()).collect();
     let mut stamps = vec![0; ranges.len()];
@@ -481,17 +578,11 @@ fn hasher() -> impl Hasher {
 }
 
 /// Each span's stamp: everything about its messages its rows show, the prompts that start the
-/// next span, and the run under way where it starts. A message changing in a way a row shows
-/// changes its span's stamp; one that doesn't (a word of a settled reply is drawn from the
-/// transcript when the row builds) needn't. Spans that read only messages before `from` (none of
-/// them changed) keep the stamp `out` holds.
+/// next span, and the run under way where it starts.
 fn stamps_of(t: &Transcript, inp: &Inputs, ranges: &[Range<usize>], from: usize, out: &mut [u64]) {
     let messages = &t.messages[..inp.shown];
     for (k, r) in ranges.iter().enumerate() {
-        // A span's rows read the prompts that start the next one (the turn above runs to their
-        // end), the run under way where it starts, and, the transcript's first, whether older
-        // messages remain above it: a span that stood first and no longer does projects again.
-        let end = if r.end < messages.len() { super::delivery::end(&[], messages, r.end) } else { r.end };
+        let end = if r.end < messages.len() { super::delivery::end(0..0, &[], messages, r.end, &inp.detail) } else { r.end };
         if end <= from {
             continue;
         }
@@ -566,8 +657,6 @@ fn shape(m: &Message, detail: &crate::detail::Detail, script_diffs: bool, flatte
         }
         Message::Notice(n) => {
             (3u8, &n.id, std::mem::discriminant(&n.kind), crate::detail::notice_placement(n, detail), crate::turn_errors::is_divider(n)).hash(&mut h);
-            // A refetched report can change its link to the initiating call or its outcome.
-            // Those change grouping even when the notice kind and placement stay the same.
             match &n.kind {
                 NoticeKind::Finished(f) => (&f.agent, f.subagent, std::mem::discriminant(&f.outcome), &f.shell, &f.child).hash(&mut h),
                 NoticeKind::Job { id, script, required, .. } => (id, script.map(|s| std::mem::discriminant(&s)), required).hash(&mut h),

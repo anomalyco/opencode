@@ -1,14 +1,17 @@
 //! Incremental turn projection. A nonempty, separately placed text part flushes every open
-//! group (`turns::fold_with_flags`), so the messages through it form a reusable prefix.
-//! Keep the uncertain suffix: a later tool can still turn its text into commentary or join
-//! its thoughts/calls. Unknown edits, history replacement and detail changes rebuild it.
+//! group (`turns::fold_with_flags`), so the messages through it form an immutable reusable
+//! `Rc<[RowSpec]>` prefix chunk. Mutable per-turn bounds (`end`, `live`) live on
+//! [`super::Projection::turn_bounds`] so unchanged prefix chunks share across frames without
+//! cloning their rows.
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
+use std::rc::Rc;
 
-use opencode_kit::model::{Part, Transcript};
+use opencode_kit::model::{Message, NoticeKind, Part, Transcript};
 
-use super::{RowContent, RowSpec};
+use super::span::SpanBuilder;
+use super::{RowContent, RowSpec, TurnMeta, interrupted, parts, rhythm};
 use crate::TimelineHost;
 use crate::detail::{Category, Detail, Placement};
 use crate::turns::Entry;
@@ -16,18 +19,32 @@ use crate::turns::Entry;
 const CHUNK: usize = 64;
 const KEPT: usize = 256;
 
+type Flags = (Detail, bool, bool, bool, u32);
+
 struct Chunk {
     end: usize,
     blocks: usize,
-    rows: Vec<RowSpec>,
+    rows: Rc<[RowSpec]>,
+    last_step: Option<usize>,
+    last_reply: Option<usize>,
+    aborted: bool,
+    has_idle: bool,
+    changed_files: Vec<String>,
 }
 
 struct Turn {
     version: u64,
     start: usize,
-    flags: (Detail, bool, bool, u32),
+    flags: Flags,
     chunks: Vec<Chunk>,
     last_used: u64,
+}
+
+pub(super) struct PrefixHit {
+    pub cursor: usize,
+    pub last_step: Option<usize>,
+    pub last_reply: Option<usize>,
+    pub aborted: bool,
 }
 
 thread_local! {
@@ -35,49 +52,169 @@ thread_local! {
     static LRU_TICK: Cell<u64> = const { Cell::new(0) };
 }
 
+fn flags_of(detail: &Detail, script_diffs: bool, flatten: bool, turn_diffs: bool) -> Flags {
+    (*detail, script_diffs, flatten, turn_diffs, crate::scroller::device_scale().to_bits())
+}
+
+/// Fast-forwards `span::project` past unchanged frozen prefix chunks starting at `start`.
+/// Requires strict `c.end < from && c.end < limit` so message `cursor` itself is also unchanged
+/// and still belongs to this turn.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn prefix<S: TimelineHost>(
+    s: &S,
+    t: &Transcript,
+    start: usize,
+    limit: usize,
+    detail: &Detail,
+    script_diffs: bool,
+    flatten: bool,
+    turn_diffs: bool,
+    changed_out: Option<&mut BTreeSet<String>>,
+) -> Option<PrefixHit> {
+    let version = s.transcript_version(&t.session)?;
+    if detail.placement(Category::Commentary) != Placement::Separate {
+        return None;
+    }
+    let flags = flags_of(detail, script_diffs, flatten, turn_diffs);
+    let key = (s.transcript_source_id(), t.session.clone(), t.messages.get(start)?.id().to_owned());
+    TURNS.with_borrow(|cache| {
+        let turn = cache.get(&key).filter(|k| k.start == start && k.flags == flags)?;
+        let from = if turn.version == version {
+            usize::MAX
+        } else {
+            s.transcript_changed_from(&t.session, turn.version).unwrap_or(0)
+        };
+        let keep = turn.chunks.iter().take_while(|c| !c.has_idle && c.end < from && c.end < limit).count();
+        if keep == 0 {
+            return None;
+        }
+        let kept = &turn.chunks[..keep];
+        if let Some(out) = changed_out {
+            for c in kept {
+                out.extend(c.changed_files.iter().cloned());
+            }
+        }
+        Some(PrefixHit {
+            cursor: kept[keep - 1].end,
+            last_step: kept.iter().rev().find_map(|c| c.last_step),
+            last_reply: kept.iter().rev().find_map(|c| c.last_reply),
+            aborted: kept[keep - 1].aborted,
+        })
+    })
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn rows<S: TimelineHost>(
-    s: &S, t: &Transcript, out: &mut Vec<RowSpec>, steps: &[Entry],
-    start: usize, end: usize, live: bool, detail: &Detail, script_diffs: bool, flatten: bool,
+    s: &S,
+    t: &Transcript,
+    out: &mut SpanBuilder,
+    steps: &[Entry],
+    prefix_end: usize,
+    start: usize,
+    end: usize,
+    live: bool,
+    detail: &Detail,
+    script_diffs: bool,
+    flatten: bool,
+    turn_diffs: bool,
 ) {
+    if end > start {
+        out.push_turn(TurnMeta { start, end, live });
+    }
+    let total_len = (prefix_end - start) + steps.len();
     // With grouped/hidden commentary, future calls can change placement before the suffix.
     // The ordinary fold remains the authority for those turns and for unversioned hosts.
     let Some(version) = s.transcript_version(&t.session) else {
-        return super::turn_rows(out, steps, start, end, live, detail, script_diffs, flatten);
+        let fallback;
+        let all = if prefix_end > start {
+            fallback = super::entries(&t.messages[start..end], detail);
+            &fallback[..]
+        } else {
+            steps
+        };
+        return super::turn_rows(&mut out.pending, all, start, end, live, detail, script_diffs, flatten);
     };
-    if steps.len() < CHUNK || end - start != steps.len()
-        || detail.placement(Category::Commentary) != Placement::Separate
-    {
-        return super::turn_rows(out, steps, start, end, live, detail, script_diffs, flatten);
+    if total_len < CHUNK || end - start != total_len || detail.placement(Category::Commentary) != Placement::Separate {
+        let fallback;
+        let all = if prefix_end > start {
+            fallback = super::entries(&t.messages[start..end], detail);
+            &fallback[..]
+        } else {
+            steps
+        };
+        return super::turn_rows(&mut out.pending, all, start, end, live, detail, script_diffs, flatten);
     }
     let key = (s.transcript_source_id(), t.session.clone(), t.messages[start].id().to_owned());
-    let flags = (*detail, script_diffs, flatten, crate::scroller::device_scale().to_bits());
-    let mut turn = TURNS.with_borrow_mut(|cache| cache.remove(&key))
+    let flags = flags_of(detail, script_diffs, flatten, turn_diffs);
+    let mut turn = TURNS
+        .with_borrow_mut(|cache| cache.remove(&key))
         .filter(|k| k.start == start && k.flags == flags)
         .unwrap_or(Turn { version, start, flags, chunks: Vec::new(), last_used: 0 });
-    let from = if turn.version == version { end } else {
-        s.transcript_changed_from(&t.session, turn.version).unwrap_or(0).min(end)
+    let from = if turn.version == version {
+        usize::MAX
+    } else {
+        s.transcript_changed_from(&t.session, turn.version).unwrap_or(0)
     };
     turn.chunks.truncate(turn.chunks.iter().take_while(|c| c.end <= from && c.end < end).count());
     let mut cursor = turn.chunks.last().map_or(start, |c| c.end);
     let mut blocks = turn.chunks.iter().map(|c| c.blocks).sum::<usize>();
+    let recovered;
+    let (slice_base, slice_entries): (usize, &[Entry]) = if cursor < prefix_end {
+        recovered = super::entries(&t.messages[cursor..prefix_end], detail)
+            .into_iter()
+            .chain(steps.iter().copied())
+            .collect::<Vec<_>>();
+        (cursor, &recovered)
+    } else {
+        (prefix_end, steps)
+    };
     // Never freeze the last entry: its live text, retry/error and trailing thought placement
     // still depend on the turn's state even when the transcript version didn't move.
-    let last_barrier = steps[..steps.len() - 1].iter().rposition(barrier).map(|i| start + i + 1);
+    let tail_avail = end - cursor;
+    let tail_slice = &slice_entries[cursor - slice_base..end - slice_base];
+    let last_barrier = tail_slice[..tail_avail.saturating_sub(1)]
+        .iter()
+        .rposition(barrier)
+        .map(|i| cursor + i + 1);
     for next in cursor + 1..end {
-        if (next - cursor < CHUNK && Some(next) != last_barrier) || !barrier(&steps[next - start - 1]) {
+        if (next - cursor < CHUNK && Some(next) != last_barrier) || !barrier(&slice_entries[next - slice_base - 1]) {
             continue;
         }
-        let chunk = project(steps, start, cursor, next, blocks, true, detail, script_diffs, flatten);
+        let chunk = project_chunk(
+            t,
+            &slice_entries[cursor - slice_base..next - slice_base],
+            start,
+            cursor,
+            next,
+            blocks,
+            detail,
+            script_diffs,
+            flatten,
+        );
         blocks += chunk.blocks;
         cursor = next;
         turn.chunks.push(chunk);
     }
-    for chunk in &turn.chunks {
-        append(out, chunk, end, live, true);
+    if turn.chunks.iter().any(|c| !c.rows.is_empty()) {
+        out.flush_pending(t);
+        for chunk in &turn.chunks {
+            if !chunk.rows.is_empty() {
+                out.push_chunk(chunk.rows.clone());
+            }
+        }
     }
-    let tail = project(steps, start, cursor, end, blocks, live, detail, script_diffs, flatten);
-    append(out, &tail, end, live, false);
+    project_tail(
+        &mut out.pending,
+        &slice_entries[cursor - slice_base..end - slice_base],
+        start,
+        cursor,
+        end,
+        blocks,
+        live,
+        detail,
+        script_diffs,
+        flatten,
+    );
     let tick = LRU_TICK.get().wrapping_add(1);
     LRU_TICK.set(tick);
     turn.version = version;
@@ -94,17 +231,12 @@ pub(super) fn rows<S: TimelineHost>(
 
 fn barrier(entry: &Entry) -> bool {
     let Entry::Step(a) = entry else { return false };
-    a.error.is_none() && a.retry.is_none()
+    a.error.is_none()
+        && a.retry.is_none()
         && matches!(a.parts.last(), Some(Part::Text { text }) if !text.trim().is_empty())
 }
 
-#[allow(clippy::too_many_arguments)]
-fn project(
-    steps: &[Entry], start: usize, from: usize, end: usize, blocks: usize,
-    live: bool, detail: &Detail, script_diffs: bool, flatten: bool,
-) -> Chunk {
-    let mut rows = Vec::new();
-    super::turn_rows(&mut rows, &steps[from - start..end - start], from, end, live, detail, script_diffs, flatten);
+fn relocate_rows(rows: &mut [RowSpec], start: usize, from: usize, blocks: usize, frozen_prefix: bool) -> usize {
     let count = rows.iter().filter(|r| matches!(r.content, RowContent::Turn { .. } | RowContent::TurnText { .. })).count();
     for (i, row) in rows.iter_mut().enumerate() {
         match &mut row.content {
@@ -114,40 +246,99 @@ fn project(
                 *at = start;
                 *block += blocks;
                 let by = (from - start) as u32;
-                if let Some(loc) = loc { loc.entry += by; }
+                if let Some(loc) = loc {
+                    loc.entry += by;
+                }
                 if let super::TurnRowKind::Calls { script_loc: Some(sl), .. } = kind {
                     sl.entry += by;
                 }
                 if let Some(group) = group {
-                    for loc in std::rc::Rc::make_mut(group) { loc.entry += by; }
+                    for loc in Rc::make_mut(group) {
+                        loc.entry += by;
+                    }
                 }
-                if i == 0 && from > start { *pt = super::part_gap(Some(false), true); }
+                if i == 0 && from > start {
+                    *pt = super::part_gap(Some(false), true);
+                }
             }
-            RowContent::TurnText { pt, .. } if i == 0 && from > start => {
-                *pt = super::part_gap(Some(false), false);
+            RowContent::TurnText { live, pt, .. } => {
+                if frozen_prefix {
+                    *live = false;
+                    row.streaming = false;
+                }
+                if i == 0 && from > start {
+                    *pt = super::part_gap(Some(false), false);
+                }
             }
             RowContent::ToolImages { start: at, .. } => *at = start,
             _ => {}
         }
     }
-    Chunk { end, blocks: count, rows }
+    count
 }
 
-fn append(out: &mut Vec<RowSpec>, chunk: &Chunk, end: usize, live: bool, prefix: bool) {
-    out.extend(chunk.rows.iter().cloned().map(|mut row| {
-        match &mut row.content {
-            RowContent::Turn { end: to, live: running, shimmers, .. } => {
-                *to = end;
-                *running = live;
-                *shimmers &= live;
+#[allow(clippy::too_many_arguments)]
+fn project_chunk(
+    t: &Transcript,
+    steps: &[Entry],
+    start: usize,
+    from: usize,
+    end: usize,
+    blocks: usize,
+    detail: &Detail,
+    script_diffs: bool,
+    flatten: bool,
+) -> Chunk {
+    let mut rows = Vec::new();
+    super::turn_rows(&mut rows, steps, from, end, true, detail, script_diffs, flatten);
+    let count = relocate_rows(&mut rows, start, from, blocks, true);
+    rhythm::space(t, &mut rows);
+    let mut last_step = None;
+    let mut last_reply = None;
+    let mut aborted = false;
+    let mut has_idle = false;
+    let mut changed_set = BTreeSet::new();
+    for (i, m) in t.messages[from..end].iter().enumerate() {
+        let mi = from + i;
+        match m {
+            Message::Assistant(a) => {
+                last_step = Some(mi);
+                if parts::last_reply_text(m).is_some() {
+                    last_reply = Some(mi);
+                }
+                aborted = a.failure.as_ref().is_some_and(|f| interrupted(&f.kind));
+                changed_set.extend(a.changed.iter().cloned());
             }
-            RowContent::ToolImages { end: to, .. } => *to = end,
-            RowContent::TurnText { live, .. } if prefix => {
-                *live = false;
-                row.streaming = false;
-            }
+            Message::Notice(n) if n.kind == NoticeKind::Idle => has_idle = true,
             _ => {}
         }
-        row
-    }));
+    }
+    Chunk {
+        end,
+        blocks: count,
+        rows: rows.into(),
+        last_step,
+        last_reply,
+        aborted,
+        has_idle,
+        changed_files: changed_set.into_iter().collect(),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn project_tail(
+    out: &mut Vec<RowSpec>,
+    steps: &[Entry],
+    start: usize,
+    from: usize,
+    end: usize,
+    blocks: usize,
+    live: bool,
+    detail: &Detail,
+    script_diffs: bool,
+    flatten: bool,
+) {
+    let base = out.len();
+    super::turn_rows(out, steps, from, end, live, detail, script_diffs, flatten);
+    relocate_rows(&mut out[base..], start, from, blocks, false);
 }

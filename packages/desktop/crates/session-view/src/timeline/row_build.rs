@@ -16,9 +16,9 @@ use super::group_hash::{
     steps_have_async_markdown, steps_may_have_math,
 };
 use super::{
-    EAGER_ROWS, Place, ROW_BUILDS, RowContent, RowSpec, TurnRowKind, attachments, entries,
-    footer_text, parts, prompt_dir, prompt_meta, reply_hover, rhythm, settled_tail, turn_of,
-    turn_tail, user_bubble,
+    EAGER_ROWS, Place, Projection, ROW_BUILDS, RowContent, RowSpec, TurnRowKind, attachments,
+    entries, footer_text, parts, prompt_dir, prompt_meta, reply_hover, rhythm, settled_tail,
+    turn_of, turn_tail, user_bubble,
 };
 use crate::TimelineHost;
 use crate::activity::label::step_event;
@@ -75,6 +75,7 @@ impl RowSpec {
         s: &S,
         p: &Pal,
         t: &Transcript,
+        proj: &Projection,
         fade: f32,
         latest_copy: Option<usize>,
     ) -> El {
@@ -160,13 +161,15 @@ impl RowSpec {
                     }
                 }
                 RowContent::Turn { start, end, block, kind, live, shimmers, pt, loc, group, .. } => {
+                    let (end, live) = proj.turn_bounds(*start, *end, *live);
+                    let shimmers = *shimmers && live;
                     let detail = s.timeline_detail();
                     let script_diffs = s.full_codemode(&t.session);
                     let flatten_cm = s.flatten_code_mode();
                     let flat_exec = script_diffs && !flatten_cm;
                     let turn_cx = cx.turn(s, detail, script_diffs, flatten_cm);
                     match kind {
-                        TurnRowKind::Group { after_changes } if !*shimmers => {
+                        TurnRowKind::Group { after_changes } if !shimmers => {
                             let disclosure = self.disclosure();
                             let open = s.expanded().contains(&disclosure);
                             let shutting = !open && crate::disclosure::is_shutting(s, &disclosure);
@@ -174,7 +177,7 @@ impl RowSpec {
                             let range = group
                                 .as_ref()
                                 .and_then(|at| at.first().zip(at.last()))
-                                .map_or(*start..*end, |(first, last)| {
+                                .map_or(*start..end, |(first, last)| {
                                     *start + first.entry as usize..*start + last.entry as usize + 1
                                 });
                             let mut can_memo = true;
@@ -186,7 +189,7 @@ impl RowSpec {
                                         {
                                             m.hold();
                                         }
-                                        if steps_have_async_markdown(&steps) || calls_busy(&steps, *live) {
+                                        if steps_have_async_markdown(&steps) || calls_busy(&steps, live) {
                                             can_memo = false;
                                             None
                                         } else {
@@ -212,7 +215,7 @@ impl RowSpec {
                                     slice_hash,
                                     (open || shutting).then_some((*start, range.end)),
                                     (group.is_none().then_some(*block), group),
-                                    [*live, open, shutting, after],
+                                    [live, open, shutting, after],
                                     [pt.to_bits(), fade.to_bits()],
                                     s.expanded().stamp("r-"),
                                     open_aux,
@@ -225,11 +228,11 @@ impl RowSpec {
                                         let extra_after = extra_after_for(&steps, after);
                                         return self.wrap(
                                             s,
-                                            turns::group(s, p, &t.session, &self.key, &steps, at, *start..range.end, *live, fade, &extra_after).pt(*pt),
+                                            turns::group(s, p, &t.session, &self.key, &steps, at, *start..range.end, live, fade, &extra_after).pt(*pt),
                                         );
                                     }
-                                    let blocks = turns::fold_with_flags(&entries(&t.messages[*start..*end], &detail), *live, &detail, script_diffs, flatten_cm);
-                                    self.wrap(s, turns::block_row(s, p, &t.session, &blocks, *block, *start..*end, *live, fade, *pt, flat_exec))
+                                    let blocks = turns::fold_with_flags(&entries(&t.messages[*start..end], &detail), live, &detail, script_diffs, flatten_cm);
+                                    self.wrap(s, turns::block_row(s, p, &t.session, &blocks, *block, *start..end, live, fade, *pt, flat_exec))
                                 });
                             }
                         }
@@ -312,7 +315,7 @@ impl RowSpec {
                                 }
                             }
                         }
-                        TurnRowKind::Thought { thinking } if !*shimmers => {
+                        TurnRowKind::Thought { thinking } if !shimmers => {
                             if let Some(at) = group
                                 && let Some((first, last)) = at.first().zip(at.last())
                             {
@@ -323,7 +326,7 @@ impl RowSpec {
                                         _ => String::new(),
                                     };
                                     let open = !rkey.is_empty()
-                                        && crate::disclosure::is_open(s, &rkey, *live && *thinking && detail.expanded(Category::Thinking));
+                                        && crate::disclosure::is_open(s, &rkey, live && *thinking && detail.expanded(Category::Thinking));
                                     let shutting = !rkey.is_empty() && crate::disclosure::is_shutting(s, &rkey);
                                     if (open || shutting) && steps_may_have_math(&steps)
                                         && let Some(m) = s.math_client()
@@ -336,7 +339,7 @@ impl RowSpec {
                                             turn_cx,
                                             group_hash::of(s, t, range.clone(), true, &detail, script_diffs, flatten_cm),
                                             group,
-                                            [*live, *thinking, open, shutting],
+                                            [live, *thinking, open, shutting],
                                             [pt.to_bits(), fade.to_bits()],
                                             copied,
                                         );
@@ -345,7 +348,7 @@ impl RowSpec {
                                             let Some(steps) = steps_from_locs(at, &t.messages[*start..range.end], script_diffs) else {
                                                 return self.wrap(s, col());
                                             };
-                                            self.wrap(s, turns::thought_row(s, p, &steps, *live, *thinking, fade, *pt))
+                                            self.wrap(s, turns::thought_row(s, p, &steps, live, *thinking, fade, *pt))
                                         });
                                     }
                                 }
@@ -359,7 +362,7 @@ impl RowSpec {
                                 let hi_entry = script_loc.map_or(last.entry, |sl| sl.entry.max(last.entry));
                                 let range = *start + lo_entry as usize..*start + hi_entry as usize + 1;
                                 if let Some(steps) = steps_from_locs(at, &t.messages[*start..range.end], script_diffs)
-                                    && !calls_busy(&steps, *live)
+                                    && !calls_busy(&steps, live)
                                 {
                                     let after = flat_exec && *after_changes;
                                     let eff_script = script_loc.filter(|_| flat_exec);
@@ -368,7 +371,7 @@ impl RowSpec {
                                         turn_cx,
                                         group_hash::detail_of(s, t, range.clone(), &detail, script_diffs, flatten_cm),
                                         (group, *ckind, after, eff_script),
-                                        *live,
+                                        live,
                                         pt.to_bits(),
                                         aux,
                                     );
@@ -383,7 +386,7 @@ impl RowSpec {
                                             Some(st) => turns::output_after_from_script(st, &steps),
                                             None => HashMap::new(),
                                         };
-                                        self.wrap(s, turns::calls_row(s, p, &t.session, *ckind, &steps, *live, after, &out_after, *pt))
+                                        self.wrap(s, turns::calls_row(s, p, &t.session, *ckind, &steps, live, after, &out_after, *pt))
                                     });
                                 }
                             }
@@ -642,7 +645,10 @@ impl RowSpec {
                 settled_tail(s, p, t, *reply, *anchor, *interrupted, *sources, reply.is_some() && latest_copy == *reply)
             }
             RowContent::UserImages { id, pt } => attachments::view(s, p, id).map_or_else(col, |a| col().w_full().child(a)).pt(*pt),
-            RowContent::ToolImages { start, end, tools } => attachments::tool_images(s, p, &t.messages[*start..*end], tools),
+            RowContent::ToolImages { start, end, tools } => {
+                let (end, _) = proj.turn_bounds(*start, *end, false);
+                attachments::tool_images(s, p, &t.messages[*start..end], tools)
+            }
             RowContent::TurnText { message, part, live, pt } => match &t.messages[*message] {
                 Message::Assistant(a) => match &a.parts[*part] {
                     Part::Text { text: body } => {
@@ -653,6 +659,7 @@ impl RowSpec {
                 _ => unreachable!(),
             },
             RowContent::Turn { start, end, block, kind, live, pt, loc, group, .. } => {
+                let (end, live) = proj.turn_bounds(*start, *end, *live);
                 let detail = s.timeline_detail();
                 let script_diffs = s.full_codemode(&t.session);
                 let flatten_cm = s.flatten_code_mode();
@@ -667,7 +674,7 @@ impl RowSpec {
                             let extra_after = extra_after_for(&steps, flat_exec && *after_changes);
                             return self.wrap(
                                 s,
-                                turns::group(s, p, &t.session, &self.key, &steps, at, *start..grp_end, *live, fade, &extra_after).pt(*pt),
+                                turns::group(s, p, &t.session, &self.key, &steps, at, *start..grp_end, live, fade, &extra_after).pt(*pt),
                             );
                         }
                     }
@@ -681,14 +688,14 @@ impl RowSpec {
                     }
                     TurnRowKind::Subagent => {
                         if let Some(at) = loc
-                            && let Some(step) = at.step(&t.messages[*start..*end], script_diffs)
+                            && let Some(step) = at.step(&t.messages[*start..end], script_diffs)
                         {
                             return self.wrap(s, turns::subagent_row(s, p, &t.session, &step).pt(*pt));
                         }
                     }
                     TurnRowKind::Question => {
                         if let Some(at) = loc
-                            && let Some(Step::Tool { id, status, input, metadata, .. }) = at.step(&t.messages[*start..*end], script_diffs)
+                            && let Some(Step::Tool { id, status, input, metadata, .. }) = at.step(&t.messages[*start..end], script_diffs)
                         {
                             return self.wrap(s, crate::question_row::view(s, p, &t.session, id, status, input, metadata).pt(*pt));
                         }
@@ -698,7 +705,7 @@ impl RowSpec {
                             && let Some(last) = at.last()
                             && let Some(steps) = steps_from_locs(at, &t.messages[*start..*start + last.entry as usize + 1], script_diffs)
                         {
-                            return self.wrap(s, turns::thought_row(s, p, &steps, *live, *thinking, fade, *pt));
+                            return self.wrap(s, turns::thought_row(s, p, &steps, live, *thinking, fade, *pt));
                         }
                     }
                     TurnRowKind::Calls { kind: ckind, after_changes, script_loc } => {
@@ -713,19 +720,19 @@ impl RowSpec {
                                     Some(st) => turns::output_after_from_script(st, &steps),
                                     None => HashMap::new(),
                                 };
-                                return self.wrap(s, turns::calls_row(s, p, &t.session, *ckind, &steps, *live, after, &out_after, *pt));
+                                return self.wrap(s, turns::calls_row(s, p, &t.session, *ckind, &steps, live, after, &out_after, *pt));
                             }
                         }
                     }
                     TurnRowKind::Fallback => {}
                 }
-                let blocks = turns::fold_with_flags(&entries(&t.messages[*start..*end], &detail), *live, &detail, script_diffs, flatten_cm);
+                let blocks = turns::fold_with_flags(&entries(&t.messages[*start..end], &detail), live, &detail, script_diffs, flatten_cm);
                 match blocks.get(*block) {
                     Some(Block::Text { body, live, msg, part, .. }) => {
                         let mi = start + msg;
                         return self.text_row(s, p, t, mi, *part, body, fade, *live, *pt, footer_text(t, mi, *part));
                     }
-                    _ => turns::block_row(s, p, &t.session, &blocks, *block, *start..*end, *live, fade, *pt, flat_exec),
+                    _ => turns::block_row(s, p, &t.session, &blocks, *block, *start..end, live, fade, *pt, flat_exec),
                 }
             }
         };

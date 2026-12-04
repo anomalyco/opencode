@@ -450,7 +450,8 @@ fn row_message_id(
                 message_id_at(t, *message)
             }
             RowContent::Turn { start, end, .. } | RowContent::ToolImages { start, end, .. } => {
-                t.messages.get(*start..*end).and_then(|slice| {
+                let (end, _) = rows.turn_bounds(*start, *end, false);
+                t.messages.get(*start..end).and_then(|slice| {
                     slice.iter().find_map(|m| match m {
                         Message::Assistant(a) => Some(a.id.clone()),
                         _ => None,
@@ -498,7 +499,8 @@ fn find_row_for_message(app: &App, sid: &str, message_id: &str) -> Option<(Strin
                 }
             }
             RowContent::Turn { start, end, .. } => {
-                if t.messages.get(*start..*end).is_some_and(|s| {
+                let (end, _) = rows.turn_bounds(*start, *end, false);
+                if t.messages.get(*start..end).is_some_and(|s| {
                     s.iter().any(|m| matches!(m, Message::Assistant(a) if a.id == message_id))
                 }) {
                     return Some((r.key.clone(), false));

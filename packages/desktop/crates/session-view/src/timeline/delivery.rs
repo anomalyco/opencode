@@ -4,17 +4,52 @@
 use super::*;
 use crate::detail::{Detail, Placement, notice_placement};
 
+fn step_has_job(a: &model::Assistant, id: &str) -> bool {
+    a.parts.iter().any(|p| matches!(p, Part::Tool { metadata, .. } if metadata["jobID"].as_str() == Some(id)))
+}
+
+fn turn_owns_job(
+    prefix: std::ops::Range<usize>,
+    steps: &[Entry],
+    messages: &[Message],
+    id: &str,
+    detail: &Detail,
+) -> bool {
+    for e in steps.iter().rev() {
+        match e {
+            Entry::Skip | Entry::Idle => return false,
+            Entry::Step(a) if step_has_job(a, id) => return true,
+            Entry::Step(_) | Entry::Notice(_) => {}
+        }
+    }
+    for m in messages[prefix].iter().rev() {
+        match m {
+            Message::Assistant(a) if step_has_job(a, id) => return true,
+            Message::Note { step, .. } if step_has_job(step, id) => return true,
+            Message::Assistant(_) | Message::Note { .. } => {}
+            Message::Notice(n) if n.kind == model::NoticeKind::Idle => return false,
+            Message::Notice(n) if crate::detail::notice_folds(n, detail) => {}
+            _ => return false,
+        }
+    }
+    false
+}
+
 /// Consecutive prompts, including only intervening notices we can positively tie to this
 /// turn's calls. Never cross an idle marker, control message or new assistant step.
-pub(super) fn end(steps: &[Entry], messages: &[Message], first: usize) -> usize {
+pub(super) fn end(
+    prefix: std::ops::Range<usize>,
+    steps: &[Entry],
+    messages: &[Message],
+    first: usize,
+    detail: &Detail,
+) -> usize {
     let mut end = first + 1;
     while let Some(m) = messages.get(end) {
         match m {
             Message::User { .. } => {}
             Message::Notice(model::Notice { kind: model::NoticeKind::Job { id, .. }, .. })
-                if steps.iter().rev().take_while(|e| !matches!(e, Entry::Skip | Entry::Idle)).any(|e| matches!(e,
-                    Entry::Step(a) if a.parts.iter().any(|p| matches!(p,
-                        Part::Tool { metadata, .. } if metadata["jobID"].as_str() == Some(id.as_str()))))) => {}
+                if turn_owns_job(prefix.clone(), steps, messages, id, detail) => {}
             _ => break,
         }
         end += 1;
@@ -22,8 +57,17 @@ pub(super) fn end(steps: &[Entry], messages: &[Message], first: usize) -> usize 
     end
 }
 
-pub(super) fn rows(out: &mut Vec<RowSpec>, messages: &[Message], span: std::ops::Range<usize>,
-    older: bool, detail: &Detail, fold: &impl Fn(&str) -> Fold, pending: Option<&InboxItem>) {
+#[allow(clippy::too_many_arguments)]
+pub(super) fn rows(
+    out: &mut Vec<RowSpec>,
+    has_prior: bool,
+    messages: &[Message],
+    span: std::ops::Range<usize>,
+    older: bool,
+    detail: &Detail,
+    fold: &impl Fn(&str) -> Fold,
+    pending: Option<&InboxItem>,
+) {
     for i in span.clone() {
         if let Message::Notice(n) = &messages[i] && notice_placement(n, detail) == Placement::Separate {
             out.push(RowSpec { key: format!("n-{}", n.id), content: RowContent::Notice { message: i, alongside: None, from: None, run: Run::default(), pt: rhythm::NOTICE_PT }, streaming: false, under: 0.0, divider: None });
@@ -37,7 +81,7 @@ pub(super) fn rows(out: &mut Vec<RowSpec>, messages: &[Message], span: std::ops:
         let Message::User { id, text } = m else { continue };
         let above = prev.is_some_and(|p| joins(p, m));
         let below = prompts.peek().map_or_else(|| at_end && pending.is_some_and(|n| prompts_join(text, n)), |n| joins(m, &messages[*n]));
-        let top = prompt_images(out, id, older, above);
+        let top = prompt_images_in(out, id, older || has_prior, above);
         if !text.trim().is_empty() || !model::user_comments(id).is_empty() {
             out.push(RowSpec { key: format!("u-{id}"), content: RowContent::User { message: i, above, below, top, fold: fold(id) }, streaming: false, under: 0.0, divider: None });
         }
