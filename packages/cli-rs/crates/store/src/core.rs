@@ -477,6 +477,7 @@ impl State {
             V2Event::SessionToolInputStarted(event) => self.on_tool_input_started(event),
             V2Event::SessionToolInputEnded(event) => self.on_tool_input_ended(&event.data),
             V2Event::SessionToolCalled(event) => self.on_tool_called(event),
+            V2Event::SessionToolDurable(event) => self.on_tool_durable(&event.data),
             V2Event::SessionToolProgress(event) => self.on_tool_progress(&event.data),
             V2Event::SessionToolSuccess(event) => self.on_tool_success(event),
             V2Event::SessionToolFailed(event) => self.on_tool_failed(event),
