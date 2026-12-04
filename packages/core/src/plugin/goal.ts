@@ -38,6 +38,26 @@ const Verdict = Schema.Struct({
 type Verdict = typeof Verdict.Type
 const decodeVerdict = Schema.decodeUnknownOption(Schema.fromJsonString(Verdict))
 
+/** Keep only the tail of a gate's output, so a runaway gate cannot hold
+ *  hundreds of megabytes while the timeout runs down. */
+async function readGateStream(stream: ReadableStream<Uint8Array>): Promise<string> {
+  const reader = stream.getReader()
+  const decoder = new TextDecoder()
+  let text = ""
+  let dropped = 0
+  for (;;) {
+    const { done, value } = await reader.read()
+    if (done) break
+    text += decoder.decode(value, { stream: true })
+    if (text.length > MAX_GATE_OUTPUT * 2) {
+      const cut = text.length - MAX_GATE_OUTPUT
+      dropped += cut
+      text = text.slice(cut)
+    }
+  }
+  return dropped === 0 ? text : `[${dropped} earlier characters omitted]\n${text}`
+}
+
 const USAGE = 'Usage: /goal [--gate "<command>"] <objective> | pause | resume | clear'
 // A gate is quoted so an objective can follow it without the quotes leaking in.
 const GATE = /^--gate\s+(?:"([^"]+)"|'([^']+)')\s+([\s\S]*)$/
@@ -116,21 +136,40 @@ export const Plugin = define({
             cwd,
             stdout: "pipe",
             stderr: "pipe",
-            // A gate that never exits would hold the goal open forever.
-            timeout: GATE_TIMEOUT_MS,
-            killSignal: "SIGKILL",
+            // Its own process group, so a compound command's children go with
+            // the timeout: killing /bin/sh alone left `bun test` running.
+            detached: true,
           }),
         ),
       ).pipe(Effect.catchCause(() => Effect.succeed(undefined)))
       if (!child) return { code: -1, output: "The gate command could not be started." }
+      // A gate that never exits would hold the goal open forever. The group is
+      // what gets the signal; the direct child alone can leave a daemon behind.
+      const stop = setTimeout(() => {
+        try {
+          process.kill(-child.pid, "SIGKILL")
+        } catch {
+          try {
+            child.kill("SIGKILL")
+          } catch {
+            // Already gone.
+          }
+        }
+      }, GATE_TIMEOUT_MS)
       const [code, stdout, stderr] = yield* Effect.all(
         [
           Effect.promise(() => child.exited),
-          Effect.promise(() => new Response(child.stdout as ReadableStream).text()),
-          Effect.promise(() => new Response(child.stderr as ReadableStream).text()),
+          // A stream that fails to read is not a defect in the hook: the
+          // exit code still decides, and the reason says what was lost.
+          Effect.promise(() => readGateStream(child.stdout as ReadableStream<Uint8Array>)).pipe(
+            Effect.catchCause(() => Effect.succeed("[the gate's output could not be read]")),
+          ),
+          Effect.promise(() => readGateStream(child.stderr as ReadableStream<Uint8Array>)).pipe(
+            Effect.catchCause(() => Effect.succeed("[the gate's error output could not be read]")),
+          ),
         ],
         { concurrency: "unbounded" },
-      )
+      ).pipe(Effect.ensuring(Effect.sync(() => clearTimeout(stop))))
       const output = (stdout + stderr).trim().slice(-MAX_GATE_OUTPUT)
       return { code, output: output || "(the gate printed nothing)" }
     })
@@ -437,6 +476,11 @@ export const Plugin = define({
               return yield* write(input.sessionID, undefined)
             }
 
+            // A line that opens with --gate but does not parse is a usage
+            // error: silently turning the whole string into the objective
+            // would drop the gate the member asked for.
+            if (text.startsWith("--gate") && !GATE.test(text))
+              return yield* Effect.fail(new Error(USAGE))
             const gated = text.match(GATE)
             const gateCommand = gated ? (gated[1] ?? gated[2]) : undefined
             const objective = gated ? gated[3].trim() : text
