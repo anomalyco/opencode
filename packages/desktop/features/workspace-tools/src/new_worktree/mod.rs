@@ -72,7 +72,7 @@ pub struct NewWorktree {
     /// (`None`: the checkout's current branch).
     drafts: HashMap<String, Option<String>>,
     /// Each project's worktree inventory (`/api/worktree`), its own checkout left out.
-    listed: HashMap<String, Vec<String>>,
+    listed: HashMap<String, path::Directories>,
     /// Those of them OpenCode made, with a `strategy` (`managedWorkspaceDirectories`).
     managed: HashMap<String, Vec<String>>,
     /// The existing worktree a draft of each project last ran in, where Cycle session location
@@ -304,12 +304,19 @@ pub fn start_write(host: &dyn NewWorktreeHost, session: String, prompt: Prompt) 
 /// Every folder other than its checkout that a session of `project` can run in: the
 /// server's inventory, then the project's sandboxes (`workspaceSelectionDirectories`).
 pub fn project_worktrees(host: &dyn NewWorktreeHost, project: &str, root: &str) -> Vec<String> {
-    let listed = host.new_worktree().listed.get(project).cloned().unwrap_or_default();
+    let listed = host.new_worktree().listed.get(project).map(|dirs| dirs.as_slice()).unwrap_or_default();
     let mut out: Vec<String> = Vec::new();
-    for dir in listed.into_iter().chain(project_sandboxes(project)) {
-        if !path::same(path::trim(&dir), path::trim(root)) && !out.iter().any(|d| path::same(path::trim(d), path::trim(&dir))) {
-            out.push(dir);
-        }
+    // Keep first occurrence/order and `path::same` semantics, including Unix case, without
+    // comparing each worktree with the whole prefix. The header asks for this union too.
+    let mut seen: HashMap<Vec<u8>, Vec<usize>> = HashMap::new();
+    for dir in listed.iter().cloned().chain(project_sandboxes(project)) {
+        let trimmed = path::trim(&dir);
+        if path::same(trimmed, path::trim(root)) { continue; }
+        let key: Vec<u8> = trimmed.bytes().map(|b| if b == b'\\' { b'/' } else { b.to_ascii_lowercase() }).collect();
+        let candidates = seen.entry(key).or_default();
+        if candidates.iter().any(|&i| path::same(path::trim(&out[i]), trimmed)) { continue; }
+        candidates.push(out.len());
+        out.push(dir);
     }
     out
 }
@@ -319,13 +326,21 @@ pub fn managed_worktrees(host: &dyn NewWorktreeHost, project: &str) -> Vec<Strin
     host.new_worktree().managed.get(project).cloned().unwrap_or_default()
 }
 
+/// An exact worktree in inventory order and server spelling, without building the picker.
+pub fn worktree_at(host: &dyn NewWorktreeHost, project: &str, dir: &str) -> Option<String> {
+    host.new_worktree().listed.get(project).and_then(|dirs| dirs.get(dir)).map(str::to_owned)
+        .or_else(|| opencode_kit::project::project_sandbox_at(project, dir))
+}
+
 /// Membership doesn't need the picker's owned, deduplicated list.
 pub fn has_worktree_at(host: &dyn NewWorktreeHost, project: &Project, dir: &str) -> bool {
     let root = path::trim(&project.directory);
     let dir = path::trim(dir.trim());
-    let matches = |s: &String| path::same(path::trim(s.trim()), dir) && !path::same(path::trim(s.trim()), root);
-    host.new_worktree().listed.get(&project.id).is_some_and(|dirs| dirs.iter().any(matches))
-        || project_sandboxes(&project.id).iter().any(matches)
+    // Membership follows the same inventory union as `workspaceSelectionDirectories`
+    // (packages/app/src/workspaces/paths.ts), without cloning it for every session watcher.
+    if path::same(dir, root) { return false; }
+    host.new_worktree().listed.get(&project.id).is_some_and(|dirs| dirs.contains(dir))
+        || opencode_kit::project::project_has_sandbox(&project.id, dir)
 }
 
 /// Asks the server for `project`'s worktrees (the worktree step opening, or one changing).
@@ -348,7 +363,7 @@ pub fn worktrees_listed(host: &mut dyn NewWorktreeHost, project: String, directo
     // `project_sandboxes` for the session header, location card, and saved boot list.
     set_project_sandboxes(&project, directories.clone());
     host.new_worktree_mut().managed.insert(project.clone(), managed);
-    host.new_worktree_mut().listed.insert(project, directories);
+    host.new_worktree_mut().listed.insert(project, directories.into());
     host.invalidate_session_search();
 }
 

@@ -373,6 +373,8 @@ impl App {
     /// Shows tab `key` (`tab_at`): a session tab opens its session, a draft tab its new-session
     /// page.
     pub fn select_tab(&mut self, key: &str, tx: &mut Tx) {
+        #[cfg(feature = "frame-profile")]
+        let _profile = crate::tab_profile::scope("select_tab");
         let Some(tab) = self.tab(key).cloned() else { return self.open(key, tx) };
         let changing = self.current_tab().as_deref() != Some(tab.uid().as_str());
         if changing && (tab.is_draft() || tab.server != *crate::servers::runtime::active(self)) {

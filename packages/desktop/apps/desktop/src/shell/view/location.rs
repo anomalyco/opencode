@@ -76,6 +76,13 @@ pub fn worktree_name(s: &App, project: Option<&opencode_kit::model::Project>, di
     if project.id == "global" || opencode_kit::path::same(opencode_kit::path::trim(&project.directory), opencode_kit::path::trim(dir)) {
         return None;
     }
+    // An exact match is necessarily the longest containing worktree (SessionLocation's
+    // rule above). Preserve its server spelling; a subfolder still uses the full search.
+    if let Some(worktree) = s.project_worktree_at(&project.id, dir)
+        && opencode_kit::path::same(opencode_kit::path::trim(&worktree), opencode_kit::path::trim(dir))
+    {
+        return Some(opencode_kit::path::basename(&worktree).to_owned());
+    }
     s.project_worktrees(&project.id, &project.directory)
         .into_iter()
         .filter(|w| opencode_kit::path::contains(w, dir))

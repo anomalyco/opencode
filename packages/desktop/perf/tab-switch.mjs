@@ -4,11 +4,15 @@
 import { writeFileSync } from "node:fs";
 
 const now = 1792659400000;
+const count = Number(process.argv[3] || 480);
+const worktrees = Number(process.argv[4] || 0);
+const directory = i => `/workspace/worktrees/example-project/long-lived-feature-branch-${String(i).padStart(5, "0")}`;
+const project = "project_profile";
 const tabs = ["ses_profile_tab1", "ses_profile_tab2", "ses_profile_tab3"];
 const markdown = "# Review the change\n\nA **completed** response with `inline code`, [documentation](https://example.com), and a list.\n\n- Keep the cached page.\n- Refresh after a stream gap.\n\n```typescript\nexport function open(id: string) {\n  return pages.get(id)\n}\n```\n\n| Field | Value |\n| --- | --- |\n| Ready | Yes |\n\n".repeat(12);
-const messages = Object.fromEntries(tabs.map((sid, tab) => [sid, Array.from({ length: 480 }, (_, i) => {
+const messages = Object.fromEntries(tabs.map((sid, tab) => [sid, Array.from({ length: count }, (_, i) => {
   const id = `msg_profile_${tab}_${String(i).padStart(5, "0")}`;
-  const created = now - (480 - i) * 1000;
+  const created = now - (count - i) * 1000;
   if (i % 12 === 0) return { id, type: "user", text: `Review change ${i / 12} in tab ${tab + 1}.`, time: { created } };
   return {
     id, type: "assistant", agent: "build", model: { id: "example", providerID: "example" },
@@ -23,9 +27,9 @@ const messages = Object.fromEntries(tabs.map((sid, tab) => [sid, Array.from({ le
   };
 })]));
 writeFileSync(process.argv[2], JSON.stringify({
-  now, home: "/workspace", projects: [], tabs, open: tabs[0], messages,
-  sessions: tabs.map((id, i) => ({
-    id, title: `Heavy tab ${i + 1}`, location: { directory: "/workspace" },
+  now, home: "/workspace", projects: worktrees ? [{ id: project, canonical: "/workspace/main", vcs: "git", sandboxes: Array.from({ length: worktrees }, (_, i) => directory(i)) }] : [], tabs, open: tabs[0], messages,
+  sessions: [...tabs, ...Array.from({length: 1497}, (_, i) => `ses_sidebar_${i}`)].map((id, i) => ({
+    id, title: `Heavy tab ${i + 1}`, projectID: worktrees ? project : "", location: { directory: worktrees ? directory(i % worktrees) : "/workspace" },
     time: { created: now - 500000, updated: now, idle: now, viewed: now },
   })),
 }));

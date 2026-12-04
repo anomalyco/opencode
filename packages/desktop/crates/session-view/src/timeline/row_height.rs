@@ -8,8 +8,11 @@ use super::{RowContent, RowSpec};
 
 pub(super) fn layout<S: TimelineHost>(s: &S, p: &Pal, id: &str) -> u64 {
     let max_w = crate::style::content_w();
-    let viewport_w = rune::memo::layout_with(&format!("scroll-{id}"), |r| r[2])
-        .or_else(|| s.timeline_frame().and_then(|k| rune::memo::layout_with(k, |r| r[2])));
+    // Track the host frame even while this tab's scroll is mounted. A lazy fallback drops
+    // that layout dependency until remount and causes extra region/layout passes on switches.
+    // Keep the actual viewport width in the seed key so narrower panes still invalidate it.
+    let frame_w = s.timeline_frame().and_then(|k| rune::memo::layout_with(k, |r| r[2]));
+    let viewport_w = rune::memo::layout_with(&format!("scroll-{id}"), |r| r[2]).or(frame_w);
     let col_w = viewport_w.map(|w| (w - crate::style::sides()).clamp(0.0, max_w));
     let mut h = DefaultHasher::new();
     (

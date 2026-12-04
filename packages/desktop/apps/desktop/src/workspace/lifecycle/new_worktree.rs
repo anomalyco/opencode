@@ -162,6 +162,10 @@ impl App {
         opencode_feature_workspace_tools::new_worktree::project_worktrees(self, project, root)
     }
 
+    pub(crate) fn project_worktree_at(&self, project: &str, dir: &str) -> Option<String> {
+        opencode_feature_workspace_tools::new_worktree::worktree_at(self, project, dir)
+    }
+
     pub(crate) fn has_worktree_at(&self, project: &Project, dir: &str) -> bool {
         opencode_feature_workspace_tools::new_worktree::has_worktree_at(self, project, dir)
     }

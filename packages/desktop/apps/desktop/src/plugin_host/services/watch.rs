@@ -72,6 +72,8 @@ impl SessionInputs {
 
 /// Fires plugin `i`'s watched signals whose state moved. True when any fired.
 pub fn fire_watched(app: &App, i: usize, vm: u64) -> bool {
+    #[cfg(feature = "frame-profile")]
+    let _profile = crate::tab_profile::scope("plugin_watches");
     let half = app.plugins.list[i].half.clone();
     let names: Vec<String> = half.signals.borrow().keys().filter(|(v, _)| *v == vm).map(|(_, n)| n.clone()).collect();
     if names.is_empty() {

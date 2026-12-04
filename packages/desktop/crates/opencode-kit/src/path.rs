@@ -3,6 +3,9 @@
 //! client runs on (Desktop's `getFilename`, `getDirectory` and `containsDirectory` in
 //! `packages/util/src/path.ts`).
 
+mod directories;
+pub use directories::Directories;
+
 /// Both separators, for `split` and `trim_end_matches`.
 pub const SEPARATORS: [char; 2] = ['/', '\\'];
 

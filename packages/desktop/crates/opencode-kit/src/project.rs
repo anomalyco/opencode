@@ -31,8 +31,8 @@ fn int_of(v: &Value) -> i64 {
 
 static SANDBOX_VERSION: AtomicU64 = AtomicU64::new(0);
 
-fn sandbox_store() -> &'static Mutex<HashMap<String, Vec<String>>> {
-    static STORE: OnceLock<Mutex<HashMap<String, Vec<String>>>> = OnceLock::new();
+fn sandbox_store() -> &'static Mutex<HashMap<String, crate::path::Directories>> {
+    static STORE: OnceLock<Mutex<HashMap<String, crate::path::Directories>>> = OnceLock::new();
     STORE.get_or_init(Default::default)
 }
 
@@ -43,7 +43,17 @@ pub fn project_sandboxes_version() -> u64 {
 
 /// Non-canonical worktree directories the server reported on project `id` (`sandboxes`).
 pub fn project_sandboxes(id: &str) -> Vec<String> {
-    sandbox_store().lock().unwrap_or_else(PoisonError::into_inner).get(id).cloned().unwrap_or_default()
+    sandbox_store().lock().unwrap_or_else(PoisonError::into_inner).get(id).map(|dirs| dirs.as_slice().to_vec()).unwrap_or_default()
+}
+
+/// Membership for project resolution, without copying or scanning the picker inventory.
+pub fn project_has_sandbox(id: &str, directory: &str) -> bool {
+    sandbox_store().lock().unwrap_or_else(PoisonError::into_inner).get(id).is_some_and(|dirs| dirs.contains(directory))
+}
+
+/// The first matching sandbox in server spelling; only that directory is copied.
+pub fn project_sandbox_at(id: &str, directory: &str) -> Option<String> {
+    sandbox_store().lock().unwrap_or_else(PoisonError::into_inner).get(id)?.get(directory).map(str::to_owned)
 }
 
 /// Records the non-canonical worktree directories for project `id`.
@@ -56,10 +66,10 @@ pub fn set_project_sandboxes(id: &str, sandboxes: Vec<String>) {
         let mut store = sandbox_store().lock().unwrap_or_else(PoisonError::into_inner);
         if sandboxes.is_empty() {
             store.remove(id).is_some()
-        } else if store.get(id).is_some_and(|old| old == &sandboxes) {
+        } else if store.get(id).is_some_and(|old| old.as_slice() == sandboxes) {
             false
         } else {
-            store.insert(id.to_owned(), sandboxes);
+            store.insert(id.to_owned(), sandboxes.into());
             true
         }
     };
@@ -89,7 +99,7 @@ pub fn add_project_sandbox(id: &str, sandbox: String) {
     let added = {
         let mut store = sandbox_store().lock().unwrap_or_else(PoisonError::into_inner);
         let entry = store.entry(id.to_owned()).or_default();
-        if entry.iter().any(|existing| norm(existing) == needle) {
+        if entry.as_slice().iter().any(|existing| norm(existing) == needle) {
             false
         } else {
             entry.push(sandbox.clone());
@@ -230,7 +240,7 @@ pub fn directory_vcs(directory: &str) -> Option<bool> {
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .iter()
-        .flat_map(|(id, dirs)| dirs.iter().map(move |d| (id, d)))
+        .flat_map(|(id, dirs)| dirs.as_slice().iter().map(move |d| (id, d)))
         .filter(|(_, root)| crate::path::contains(root, directory))
         .max_by_key(|(_, root)| crate::path::trim(root).len())
         .map(|(id, root)| (crate::path::trim(root).len(), id.clone()));

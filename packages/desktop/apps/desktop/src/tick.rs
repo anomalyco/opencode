@@ -167,6 +167,8 @@ impl App {
 }
 
 pub(crate) fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
+    #[cfg(feature = "frame-profile")]
+    let _profile = crate::tab_profile::scope("poll");
     session_view::scroller::set_device_scale(windows::view_scale(s));
     *s.clock = now;
     s.sync_history();
