@@ -120,7 +120,7 @@ rune_register::register!(crate::stories::STORY_LIST: crate::stories::Story = [
         scene: |s| crate::stories::watch(s, crate::stories::session_view),
         knobs: MORPH_KNOBS,
         keys: MORPH_KEYS,
-        variants: &[],
+        variants: &[("Loop", 0), ("Server arrival", 1)],
     },
     crate::stories::Story::session("Question dock/Under a queue", UNDER_QUEUE_KEYS).knobs(MORPH_KNOBS),
     crate::stories::Story::session("Timeline/Question answers", KEYS).knobs(crate::stories::ROW_KNOBS).variants(VARIANTS),
@@ -208,6 +208,14 @@ fn long(s: &App) -> Value {
 
 fn morph_open(s: &mut App, tx: &mut Play<App>) {
     s.finish_stream();
+    if *s.fixture_run.variant == 1 {
+        // Queue the events now so arrival runs only in poll, without a Play input commit.
+        let now = *s.clock;
+        s.schedule(now + 0.5, "form.created", form(s, &[0]));
+        s.schedule(now + 2.1, "form.replied", replied(s));
+        tx.wake_at(now + 0.5);
+        return;
+    }
     tx.after(0.5, morph_ask);
 }
 

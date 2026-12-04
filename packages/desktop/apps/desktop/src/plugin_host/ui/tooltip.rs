@@ -448,7 +448,8 @@ pub(crate) fn poll(app: &mut App, tx: &mut Tx) -> bool {
         }
     }
     if visual_changed {
-        tx.instant();
+        // Deferred tooltip content must not snap the rest of this frame.
+        tx.animated();
         return true;
     }
     let _ = changed;
@@ -534,6 +535,7 @@ fn build_card(p: &Pal, tip: PendingTooltip) -> El {
         .elevate(p.floating)
         .transition(Transition::none())
         .motion(Spring::NONE)
+        .instant_changes()
         .inert()
         .anchored_fit(tip.anchor, tip.side, tip.align, tip.gap)
         .anchored_round()

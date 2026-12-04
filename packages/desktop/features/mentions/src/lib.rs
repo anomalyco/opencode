@@ -691,8 +691,10 @@ pub fn poll(host: &mut dyn MentionsHost, tx: &mut Tx) -> bool {
     };
     run_search(host, effects, tx);
     if changed && host.mention_query().is_some() {
-        tx.instant();
         host.refresh_suggestions(tx);
+        // Async results are not the keystroke that started the search.
+        // This also covers a refresh that closes an empty whitespace query.
+        tx.animated();
     }
     changed
 }

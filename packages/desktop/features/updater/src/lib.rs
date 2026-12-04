@@ -486,7 +486,8 @@ pub fn poll(s: &mut dyn UpdaterHost, tx: &mut Tx) -> bool {
         }
         (false, _) => {}
     }
-    tx.instant();
+    // Worker progress can share a frame with a dock or toast transition.
+    tx.animated();
     true
 }
 

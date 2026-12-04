@@ -317,13 +317,13 @@ fn toast_timers<S: ToastHost>(s: &mut S, now: f64, tx: &mut Tx) -> bool {
     }
     let uploads = s.toast().stack.entries().iter().find(|e| matches!(e.options, Shown::Uploads)).map(|e| e.id);
     if let Some(id) = uploads.filter(|_| !s.has_uploads()) {
-        tx.instant();
+        tx.animated();
         step(s, ToastEvent::Dismissed { id: Some(id), now }, Some(tx));
         return true;
     }
     let Some(due) = s.toast().stack.next_due() else { return false };
     if now + 1e-3 >= due {
-        tx.instant();
+        tx.animated();
         step(s, ToastEvent::Tick { now }, Some(tx));
         return true;
     }

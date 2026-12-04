@@ -1,6 +1,6 @@
 //! Toast notifications at the window's bottom-right, matching OpenCode Desktop's `Toast.Region`
-//! (`packages/ui/src/feedback/toast/toast.tsx`, `toast.css`), with instant entrance and exit
-//! (`docs/kit-design.md`).
+//! (`packages/ui/src/feedback/toast/toast.tsx`, `toast.css`), with instant entrance and a
+//! downward exit on expiry. Explicit keyboard and button dismissals remain immediate.
 //!
 //! Toasts stack as Sonner stacks them (`rune_kit::ToastStack`): the newest in front, up to two
 //! more peeking behind it; hovering the stack spreads them out, and while hovered or while the

@@ -1,7 +1,7 @@
 //! Rendering for the toast notification stack (`Toast.Region` / `.toast-v2`), composer/dock
 //! clearance placement, card chrome, and action buttons.
 
-use rune::{Anim, Color, El, Icon, Shadow, Spring, TextStyle, Transition, Tx, col, el, icon, row, spacer, text};
+use rune::{Anim, Color, Edge, El, Icon, Shadow, Spring, SpringPair, TextStyle, Transition, Tx, col, el, icon, row, spacer, text};
 use rune_kit::{ToastEntry, ToastEvent};
 use crate::palette::{Elevate as _, Pal};
 
@@ -11,6 +11,13 @@ use super::{CONTENT_FADE, ComposerClearance, Entry, FADE, MOVE, STACK, Shown, To
 const INSTANT: Anim = Anim::INSTANT;
 const TITLE: TextStyle = TextStyle::new(13.0, 530.0).lh(20.0).tracking(-0.04);
 const DESC: TextStyle = TextStyle::new(13.0, 440.0).lh(20.0).tracking(-0.04);
+
+// `packages/ui/src/feedback/toast/toast.css` keeps removal and stack movement animated.
+// Keep the instant entrance; a timed dismissal travels down on a short zero-bounce spring.
+fn exit_transition() -> Transition {
+    Transition::asymmetric(Transition::none(), Transition::move_edge(Edge::Bottom))
+        .springs(SpringPair { enter: Spring::NONE, exit: Spring::new(0.25, 0.0) })
+}
 
 /// Sonner's close glyph, which `toast.css` draws at 16 px: two strokes 6 to 18 across 24, 1.5
 /// wide with round caps.
@@ -46,6 +53,8 @@ pub fn view<S: ToastHost>(s: &S, p: &Pal) -> Option<El> {
     // a press on a toast focuses it as one on a toast's `li` does.
     let mut stack = el()
         .key(STACK)
+        // When the last toast leaves, its parent carries the exit instead of the card.
+        .transition(exit_transition())
         .role("region")
         .label("Notifications alt+T")
         .w(w)
@@ -72,6 +81,7 @@ pub fn view<S: ToastHost>(s: &S, p: &Pal) -> Option<El> {
         let (pulse, scale_motion) = s.toast().pulse.of(e.id).unwrap_or((1.0, MOVE));
         stack = stack.child(
             card.offset(0.0, -at.lift)
+                .transition(exit_transition())
                 .offset_motion(MOVE)
                 .scale(at.scale * pulse)
                 .scale_motion(scale_motion)

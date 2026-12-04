@@ -89,10 +89,19 @@ fn toast_start(s: &mut App, tx: &mut Play<App>) {
     s.finish_stream();
     crate::status_toast::dismiss(s);
     tx.instant();
+    if *s.fixture_run.variant == 1 {
+        tx.after(0.5, |s, _| {
+            crate::status_toast::show(s, crate::status_toast::Entry::new("Export saved", Some("Ready to share".into()), false), Some(3.0));
+        });
+        tx.after(1.0, |s, _| {
+            crate::status_toast::show(s, crate::status_toast::Entry::new("Link copied", None, false), Some(1.0));
+        });
+        return;
+    }
     tx.after(0.5, |s, _| crate::status_toast::succeed(s, "Copied", "~/code/lumen"));
 }
 
 rune_register::register!(crate::stories::STORY_LIST: Story = [
     Story::session("Popover/Menus", KEYS).knobs(&[motion::GROUP]).variants(VARIANTS),
-    Story::session("Components/Toast", TOAST_KEYS),
+    Story::session("Components/Toast", TOAST_KEYS).variants(&[("Single", 0), ("Expiry stack", 1)]),
 ]);
