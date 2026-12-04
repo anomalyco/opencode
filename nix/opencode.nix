@@ -1,5 +1,6 @@
 {
   lib,
+  libxcb,
   stdenvNoCC,
   callPackage,
   bun,
@@ -65,7 +66,8 @@ stdenvNoCC.mkDerivation (finalAttrs: {
 
     install -Dm755 dist/cli-*/bin/opencode $out/bin/opencode
 
-    # OpenTUI dlopens Wayland for clipboard images.
+    # OpenTUI dlopens Wayland for clipboard images, and libxcb for the X11
+    # clipboard fallback used when the compositor has no data-control protocol.
     wrapProgram $out/bin/opencode \
       --prefix PATH : ${
         lib.makeBinPath (
@@ -76,7 +78,7 @@ stdenvNoCC.mkDerivation (finalAttrs: {
           ++ lib.optional stdenvNoCC.hostPlatform.isDarwin sysctl
         )
       } ${lib.optionalString stdenvNoCC.hostPlatform.isLinux ''
-        --prefix LD_LIBRARY_PATH : ${lib.makeLibraryPath [ wayland ]}
+        --prefix LD_LIBRARY_PATH : ${lib.makeLibraryPath [ wayland libxcb ]}
       ''}
 
     ln -s opencode $out/bin/opencode2
