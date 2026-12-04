@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto"
 import fs from "node:fs/promises"
 import path from "node:path"
 import { Effect, Stream } from "effect"
@@ -97,12 +98,55 @@ export const localFiles: Files = {
               ),
           ),
         ),
+  writeStream: (value, chunks) =>
+    Effect.gen(function* () {
+      const temporary = path.join(path.dirname(value), `.opencode-copy-${randomUUID()}.tmp`)
+      let moved = false
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          // Stage privately (0600) so secrets are never briefly world-readable while streaming.
+          const handle = yield* Effect.acquireRelease(
+            Effect.uninterruptible(attempt(temporary, () => fs.open(temporary, "wx", 0o600))),
+            (file) =>
+              Effect.promise(() => file.close()).pipe(
+                Effect.ignore,
+                Effect.andThen(
+                  moved ? Effect.void : Effect.promise(() => fs.rm(temporary, { force: true })).pipe(Effect.ignore),
+                ),
+              ),
+          )
+          yield* Stream.runForEach(chunks, (bytes) =>
+            bytes.length === 0
+              ? Effect.void
+              : Effect.uninterruptible(attempt(temporary, () => writeAll(handle, bytes))),
+          )
+          yield* Effect.uninterruptible(
+            attempt(value, async () => {
+              const existing = await fs.lstat(value).catch(() => undefined)
+              if (existing?.isFile() && process.platform !== "win32") await handle.chmod(existing.mode & 0o7777)
+              await handle.close()
+              await fs.rename(temporary, value)
+              moved = true
+            }),
+          )
+        }),
+      )
+    }),
 }
 
 export const makeLocalDriver = (spawner: ChildProcessSpawner["Service"]): Driver => ({
   spawner,
   overrides: localFiles,
 })
+
+const writeAll = async (handle: fs.FileHandle, bytes: Uint8Array) => {
+  let offset = 0
+  while (offset < bytes.length) {
+    const written = await handle.write(bytes, offset, bytes.length - offset)
+    if (written.bytesWritten === 0) throw new Error("Short write to temporary file")
+    offset += written.bytesWritten
+  }
+}
 
 const readRange = async (handle: fs.FileHandle, offset: number, length: number) => {
   if (length <= 0) return new Uint8Array(0)
