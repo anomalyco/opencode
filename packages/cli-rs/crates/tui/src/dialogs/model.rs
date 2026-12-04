@@ -32,6 +32,10 @@ struct Row {
     recent: usize,
     /// The context window, the price, the release month and the status tag (`facts`).
     facts: [String; 4],
+    /// The model's variant IDs.
+    variants: Vec<String>,
+    /// With the experiment, the saved variant of the current or a recent model, shown beside its title.
+    saved: Option<String>,
 }
 
 impl Row {
@@ -63,6 +67,8 @@ struct Catalog {
     experiment: bool,
     /// With the experiment, the widths of the rows' columns: the provider, then the `facts`.
     widths: Option<[u32; 5]>,
+    /// The variant a search names for each model it lists, which Enter sets with the model.
+    picked: RefCell<Vec<(Model, String)>>,
     marker: Color,
 }
 
@@ -171,7 +177,23 @@ fn build(cx: &Rc<opencode_ui::dialog::DialogCx>, local: &Rc<Local>, integration:
     props.current = local.standard();
     props.search_in_title = true;
     props.title_placeholder = Some("Search models".to_owned());
-    props.on_select = Some(Rc::new(bind!(local, |local, option: &SelectOption<Model>| choose(&local, &option.value))));
+    props.on_select = Some(Rc::new({
+        let catalog = catalog.clone();
+        bind!(local, |local, option: &SelectOption<Model>| {
+            let picked = catalog.borrow().as_ref().and_then(|catalog| {
+                catalog
+                    .picked
+                    .borrow()
+                    .iter()
+                    .find(|(model, _)| *model == option.value)
+                    .map(|(_, variant)| variant.clone())
+            });
+            match picked {
+                Some(variant) => choose_variant(&local, &option.value, &variant),
+                None => choose(&local, &option.value),
+            }
+        })
+    }));
     let connect = Rc::new(bind!(local, |local| connect(&local)));
     let provider_title = if connected { "connect integration" } else { "view all integrations" };
     let favorite_title = bind!(local, |local, option: Option<&SelectOption<Model>>| {
@@ -301,10 +323,18 @@ impl Catalog {
                     priority: priority_set.contains(&model_key),
                     recent: recents.iter().position(|item| key(item) == model_key).unwrap_or(usize::MAX),
                     facts: facts(model),
+                    variants: model.variants.iter().map(|variant| variant.id.clone()).collect(),
+                    saved: None,
                 }
             })
             .collect();
         let experiment = local.experiment("model-picker");
+        if experiment {
+            let current = local.standard();
+            for row in rows.iter_mut().filter(|row| row.recent != usize::MAX || current.as_ref() == Some(&row.value)) {
+                row.saved = local.saved_variant(&row.value).filter(|variant| row.variants.contains(variant));
+            }
+        }
         if experiment && connected {
             let rank = |row: &Row| {
                 POPULAR_PROVIDERS.iter().position(|id| *id == row.provider_id()).unwrap_or(POPULAR_PROVIDERS.len())
@@ -343,6 +373,7 @@ impl Catalog {
             providers,
             experiment,
             widths,
+            picked: RefCell::default(),
             marker,
         }
     }
@@ -385,10 +416,35 @@ impl Catalog {
         matches.sort_by(|&a, &b| scores[b].get().total_cmp(&scores[a].get()).then(a.cmp(&b)));
         matches
     }
+
+    /// With the experiment, a search of several words where one names a variant of the models the others find: those
+    /// models, the variant, and the other words.
+    fn variant_search(&self, needle: &str) -> Option<(Vec<usize>, String, String)> {
+        let words: Vec<&str> = needle.split_whitespace().collect();
+        if !self.experiment || words.len() < 2 {
+            return None;
+        }
+        words.iter().enumerate().find_map(|(at, word)| {
+            let rest = words.iter().enumerate().filter(|(other, _)| *other != at).map(|(_, word)| *word);
+            let rest = rest.collect::<Vec<_>>().join(" ");
+            let found: Vec<usize> = self
+                .search(&rest)
+                .into_iter()
+                .filter(|&index| self.rows[index].variants.iter().any(|variant| variant.eq_ignore_ascii_case(word)))
+                .collect();
+            (!found.is_empty()).then(|| (found, word.to_lowercase(), rest))
+        })
+    }
+
     fn options(&self, query: &str) -> Vec<SelectOption<Model>> {
+        self.picked.borrow_mut().clear();
         let needle = query.trim();
         if !needle.is_empty() {
-            let mut matches = self.search(needle);
+            let (mut matches, variant, needle) = match self.variant_search(needle) {
+                Some((found, variant, rest)) => (found, Some(variant), rest),
+                None => (self.search(needle), None, needle.to_owned()),
+            };
+            let needle = needle.as_str();
             if self.experiment {
                 let search = needle.split_once('/').map_or(needle, |(_, model)| model.trim()).to_lowercase();
                 matches.sort_by_cached_key(|&index| {
@@ -409,7 +465,13 @@ impl Catalog {
                     let mut option = SelectOption::new(row.title.clone(), row.value.clone());
                     option.description = Some(row.provider_name.clone());
                     marked(&mut option, row.favorite, self.marker);
-                    self.columns(&mut option, row);
+                    let named = variant
+                        .as_ref()
+                        .and_then(|variant| row.variants.iter().find(|id| id.eq_ignore_ascii_case(variant)).cloned());
+                    if let Some(named) = &named {
+                        self.picked.borrow_mut().push((row.value.clone(), named.clone()));
+                    }
+                    self.columns(&mut option, row, named.as_deref());
                     option
                 })
                 .collect();
@@ -423,7 +485,7 @@ impl Catalog {
                 option.search_footer = Some(if row.favorite { "*".to_owned() } else { String::new() });
             }
             marked(&mut option, row.favorite, self.marker);
-            self.columns(&mut option, row);
+            self.columns(&mut option, row, None);
             option
         };
         if !self.connected {
@@ -437,7 +499,7 @@ impl Catalog {
         // A deprecated favorite has no row, and keeps its provider inline.
         let pinned = |mut option: SelectOption<Model>| {
             if let Some(row) = self.rows.iter().find(|row| row.value == option.value) {
-                self.columns(&mut option, row);
+                self.columns(&mut option, row, None);
             }
             option
         };
@@ -453,9 +515,13 @@ impl Catalog {
 }
 
 impl Catalog {
-    /// With the experiment, moves the provider out of the description into the first of the row's columns.
-    fn columns(&self, option: &mut SelectOption<Model>, row: &Row) {
+    /// With the experiment, moves the provider out of the description into the first of the row's columns, and shows
+    /// `variant` (or the saved one) beside the title.
+    fn columns(&self, option: &mut SelectOption<Model>, row: &Row, variant: Option<&str>) {
         let Some(widths) = self.widths else { return };
+        if let Some(variant) = variant.or(row.saved.as_deref()) {
+            option.title = format!("{} · {variant}", row.title);
+        }
         option.description = None;
         option.search_description = None;
         let texts = std::iter::once(row.provider_name()).chain(row.facts.iter().map(String::as_str));
@@ -595,6 +661,13 @@ pub fn choose(local: &Rc<Local>, model: &Model) {
         crate::dialogs::variant::show(local);
         return;
     }
+    local.dialogs.clear();
+}
+
+/// Selects `model` and `variant` in one step, without the variant dialog (the `model-picker` experiment).
+fn choose_variant(local: &Rc<Local>, model: &Model, variant: &str) {
+    local.set(model, true);
+    local.set_variant(Some(variant));
     local.dialogs.clear();
 }
 

@@ -983,6 +983,35 @@ fn every_model_stays_in_its_provider_group_and_the_current_one_is_marked_once() 
         h.tui.dialogs.clear();
     }
 }
+#[test]
+fn a_title_word_and_a_variant_select_the_model_with_that_variant() {
+    let (providers, models) = corpus_catalog();
+    let (h, _home) = serve(providers, models.clone(), support::decode(PICKER));
+    let local = h.tui.local.clone();
+    for info in
+        models.as_array().unwrap().iter().filter(|info| info["variants"].as_array().is_some_and(|v| !v.is_empty()))
+    {
+        let model = Model::new(info["providerID"].as_str().unwrap(), info["id"].as_str().unwrap());
+        for variant in info["variants"].as_array().unwrap().iter().map(|variant| variant["id"].as_str().unwrap()) {
+            for word in info["name"].as_str().unwrap().split_whitespace() {
+                h.tui.dialogs.clear();
+                model::show(&local, None);
+                h.wait_for("esc");
+                h.app.type_text(&format!("{word} {variant}"));
+                h.app.press("return");
+                assert_eq!(
+                    (local.current(), local.variant().as_deref()),
+                    (Some(model.clone()), Some(variant)),
+                    "{word}"
+                );
+                // The model's rows show the variant it now runs with.
+                let titles =
+                    model::options(&local, "").into_iter().filter(|row| row.value == model).map(|row| row.title);
+                assert!(titles.collect::<Vec<_>>().iter().all(|title| title.ends_with(&format!(" · {variant}"))));
+            }
+        }
+    }
+}
 /// The corpus catalog, cut from models.dev (`packages/core/src/models-dev/snapshot.txt`) with its release dates: the
 /// providers, in the picker's provider order, and the models in server order (newest first).
 fn corpus_catalog() -> (Value, Value) {
@@ -1055,7 +1084,7 @@ fn corpus_catalog() -> (Value, Value) {
 #[test]
 fn model_picker_corpus() {
     // (query, provider, model, keystrokes today, keystrokes with the `model-picker` experiment). The empty query means
-    // the model used last.
+    // the model used last; `model#variant` asks for the variant too.
     type Row = (&'static str, &'static str, &'static str, Option<usize>, Option<usize>);
     const CORPUS: &[Row] = &[
         ("", "anthropic", "claude-opus-5-5", Some(1), Some(1)),
@@ -1069,7 +1098,7 @@ fn model_picker_corpus() {
         ("gpt-6.1-terra", "openai", "gpt-6.1-terra", None, Some(14)),
         ("openai/gpt", "openai", "gpt-6.2-sol", None, Some(11)),
         ("openai/6.2", "openai", "gpt-6.2-sol", None, Some(11)),
-        ("astra high", "openai", "gpt-6-astra", None, None),
+        ("astra high", "openai", "gpt-6-astra#high", None, Some(11)),
         ("x-ai/grok", "openrouter", "x-ai/grok-4.7", None, Some(10)),
     ];
     let (providers, models) = corpus_catalog();
@@ -1079,11 +1108,12 @@ fn model_picker_corpus() {
             .iter()
             .map(|&(query, provider, id, ..)| {
                 let (h, _home) = serve(providers.clone(), models.clone(), support::decode(config));
+                let (id, variant) = id.split_once('#').map_or((id, None), |(id, variant)| (id, Some(variant)));
                 let intended = Model::new(provider, id);
                 if query.is_empty() {
                     h.tui.local.set(&intended, true);
                 }
-                keystrokes(&h, query, &intended)
+                keystrokes(&h, query, &intended, variant)
             })
             .collect()
     };
@@ -1095,9 +1125,14 @@ fn model_picker_corpus() {
     assert!(fixtures_dir().join("../deviations/E16-model-picker.md").exists());
 }
 
-/// Keystrokes to choose `intended` by searching `query`: Enter after 0, 1, 2, … down presses until it is chosen;
-/// `None` when nothing matches or the presses wrap around. Also the models chosen before it.
-fn keystrokes(h: &support::Harness, query: &str, intended: &Model) -> (Option<usize>, Vec<Model>) {
+/// Keystrokes to choose `intended`, with `variant` if given, by searching `query`: Enter after 0, 1, 2, … down presses
+/// until it is chosen; `None` when nothing matches or the presses wrap around. Also the models chosen before it.
+fn keystrokes(
+    h: &support::Harness,
+    query: &str,
+    intended: &Model,
+    variant: Option<&str>,
+) -> (Option<usize>, Vec<Model>) {
     let mut above = Vec::new();
     for downs in 0.. {
         h.tui.dialogs.clear();
@@ -1110,7 +1145,7 @@ fn keystrokes(h: &support::Harness, query: &str, intended: &Model) -> (Option<us
         }
         h.app.press("return");
         let model = h.tui.local.current().unwrap();
-        if model == *intended {
+        if model == *intended && variant.is_none_or(|variant| h.tui.local.variant().as_deref() == Some(variant)) {
             return (Some(query.chars().count() + downs + 1), above);
         }
         // A model chosen before means the presses wrapped around; a recent one moves up only among those above.

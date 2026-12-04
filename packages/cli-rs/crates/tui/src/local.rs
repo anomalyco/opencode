@@ -649,6 +649,11 @@ impl Local {
             .or_else(|| self.fallback().filter(|model| self.is_valid(model)))
     }
 
+    /// The variant `model` runs with when selected: the saved one, else the agent's or the configured one.
+    pub(crate) fn saved_variant(&self, model: &Model) -> Option<String> {
+        self.preferred(model).variant
+    }
+
     fn preferred(&self, model: &Model) -> Selection {
         // A model runs at the speed last used with it.
         let speed = self.state.borrow().preference.speed.get(&model.key()).cloned();

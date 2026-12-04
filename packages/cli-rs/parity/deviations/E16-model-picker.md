@@ -33,6 +33,12 @@ from E16-model-search-ties.
    no group loses rows. The current-model marker shows once, on the first copy, and the list opens with that copy
    highlighted. Favoriting either copy marks both, and the highlight stays on the copy it was on. TypeScript lists a
    model once: Favorites and Recent take it out of its provider group.
+6. Variants in the picker. The current model's rows and the recent models' rows show the variant they run with, as
+   `GPT-6.2 Sol · high`. In a search of several words, a word that equals a variant ID of the models the other words
+   find (case aside) names that variant: `astra high` lists GPT-6 Astra as `GPT-6 Astra · high`, and Enter selects
+   the model and sets the variant in one step, without the variant dialog. The variant is saved under the model's own
+   key in `model.json`, as the variant dialog saves it. A search that names no variant works as above. TypeScript
+   shows no variant in the picker, and `high` matches nothing.
 
 **Reason.** A person often knows a model by its ID or as `provider/model`, the form the CLI and config use, and today
 those queries find nothing. The rules sit behind one experiment so the lead can try them before they replace the
