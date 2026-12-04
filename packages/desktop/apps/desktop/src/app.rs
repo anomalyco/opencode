@@ -421,6 +421,7 @@ impl App {
         crate::background_notice::sync_keep_running(self.settings.keep_service_running);
         *self.layout = layout_state::Shell::at_rest(self.settings.effective_tab_layout());
         tabs::pins::restore(self);
+        tabs::snooze::restore(self);
         crate::shell::navigation::groups::restore(self);
         tabs::navigation_switch::restore(self);
         view::sidebar::recent_view::restore(self);

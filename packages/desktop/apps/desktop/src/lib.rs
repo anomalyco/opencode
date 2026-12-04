@@ -240,6 +240,8 @@ pub(crate) fn rune_app(spec: AppSpec<App>) -> rune::App<App> {
             // selection, link, and pop-up menus with the app's themed drawn popup menu.
             .on_popup_menu(popup::on_rune_popup_menu)
             .on_open_url(deep_links::open)
+            // A sleep stops the window's clock but not the wall's: snoozed tabs re-check on wake.
+            .on_power(tabs::snooze::on_power)
             // The page's server's copy of the session data moves into the window whose turn it is.
             .turn_scope(servers::runtime::enter, servers::runtime::leave)
             .on_modifiers(view::home_modifiers)

@@ -114,6 +114,9 @@ pub struct Settings {
     /// High-readability › Justified text (`justifiedText`, default false): replies' prose set
     /// justified with total-fit line breaks. Read [`Settings::justified_text`].
     pub justified_text: Option<bool>,
+    /// Experimental › Snooze tabs (`snoozeTabs`, Rune's own, off by default): a tab's menu puts it
+    /// away for a while and it comes back on its own (`apps/desktop/src/shell/tabs/snooze`).
+    pub snooze_tabs: Option<bool>,
     /// Flatten Code Mode scripts into native rows (`newCodeModeTimeline`, `opencode#67515`).
     pub new_code_mode_timeline: Option<bool>,
     /// macOS: Option in the terminal is Meta (Esc and the key, for a shell's word motions) instead
@@ -210,6 +213,7 @@ impl Default for Settings {
             smooth_timeline: None,
             readability: None,
             justified_text: None,
+            snooze_tabs: None,
             new_code_mode_timeline: None,
             terminal_option_meta: false,
             terminal_marks: Vec::new(),
@@ -256,6 +260,7 @@ impl Settings {
             if let Some(on) = self.smooth_timeline { m.insert("smoothTimelineV2".into(), json!(on)); }
             if let Some(on) = self.readability { m.insert("readability".into(), json!(on)); }
             if let Some(on) = self.justified_text { m.insert("justifiedText".into(), json!(on)); }
+            if let Some(on) = self.snooze_tabs { m.insert("snoozeTabs".into(), json!(on)); }
             if let Some(on) = self.new_code_mode_timeline { m.insert("newCodeModeTimeline".into(), json!(on)); }
         }
         v
@@ -363,6 +368,7 @@ impl Settings {
             smooth_timeline: v["smoothTimelineV2"].as_bool(),
             readability: v["readability"].as_bool(),
             justified_text: v["justifiedText"].as_bool(),
+            snooze_tabs: v["snoozeTabs"].as_bool(),
             new_code_mode_timeline: v["newCodeModeTimeline"].as_bool(),
             terminal_option_meta: v["terminal"]["optionAsMeta"].as_bool().unwrap_or(false),
             terminal_marks: v["terminal"]["marks"]

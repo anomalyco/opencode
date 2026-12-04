@@ -240,6 +240,10 @@ impl crate::Settings {
     pub fn justified_text(&self) -> bool {
         self.readability() && self.justified_text.unwrap_or(false)
     }
+    /// Experimental › Snooze tabs: a tab's menu offers Snooze (off by default).
+    pub fn snooze_tabs(&self) -> bool {
+        self.snooze_tabs.unwrap_or(false)
+    }
 
     pub fn new_code_mode_timeline(&self) -> bool {
         self.new_code_mode_timeline.unwrap_or(false)

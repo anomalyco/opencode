@@ -1,7 +1,8 @@
 //! `+` and New session's right-click: Desktop's "Recently closed" menu
 //! (`recently-closed-tabs-menu.tsx`), 224 pt wide, under its "Search recently closed" field. Up
 //! to ten closed tabs that had a prompt, newest first, reopen at the end of the strip; recent
-//! sessions without a tab fill the rest of ten and open as a new tab. Each row leads with its
+//! sessions without a tab fill the rest of ten and open as a new tab. With Experimental › Snooze
+//! tabs on, the snoozed tabs lead it. Each row leads with its
 //! project's avatar, and the field narrows both lists by title.
 
 use rune::{PopupAnchor, Tx};
@@ -29,7 +30,9 @@ pub fn open(s: &mut App, at: impl Into<PopupAnchor>, tx: &mut Tx) {
         |s: &mut App, picked, tx| {
             tx.instant();
             let Some(picked) = picked else { return };
-            if let Some(id) = picked.strip_prefix("closed:") {
+            if let Some(uid) = picked.strip_prefix("wake:") {
+                crate::tabs::snooze::wake(s, uid, crate::tabs::snooze::How::Picked, tx);
+            } else if let Some(id) = picked.strip_prefix("closed:") {
                 s.reopen_closed(Some(id), true, tx);
             } else if let Some(id) = picked.strip_prefix("recent:") {
                 s.open(id, tx);
@@ -68,13 +71,20 @@ fn menu(s: &App, query: &str) -> Menu {
         s.sessions
             .iter()
             .filter(|i| i.parent.is_none() && !s.tabs.iter().any(|t| t.id == i.id) && !entries.iter().any(|e| e.tab.id == i.id) && matches(&i.title))
+            // A snoozed session is listed once, under Snoozed.
+            .filter(|i| !crate::tabs::snooze::holds(s, crate::servers::runtime::active(s), &i.id))
             .collect()
     };
     // Newest first (`compareSessionTime`), using clamped recency (`recent_page.active_ms`).
     recent.sort_by(|a, b| s.recent_page.active_ms(b).cmp(&s.recent_page.active_ms(a)).then_with(|| a.id.cmp(&b.id)));
     let recent: Vec<Item> = recent.into_iter().take(LIMIT - closed.len()).map(|i| row("recent", &i.id, &i.title, &i.directory)).collect();
-    let none = closed.is_empty() && recent.is_empty();
+    // Experimental › Snooze tabs: the snoozed tabs lead, so one is reachable with no tab left.
+    let snoozed: Vec<Item> = crate::tabs::snooze::rows(s, matches);
+    let none = closed.is_empty() && recent.is_empty() && snoozed.is_empty();
     let mut menu = Menu::new(opencode_i18n::t!("home.recentlyClosed")).width(WIDTH).rows_before_scroll(13.5);
+    if !snoozed.is_empty() {
+        menu = menu.group(opencode_i18n::t!("rune.tabs.snooze.snoozed")).items(snoozed);
+    }
     if !closed.is_empty() {
         menu = menu.group(opencode_i18n::t!("home.recentlyClosed")).items(closed);
     }

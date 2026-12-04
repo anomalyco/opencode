@@ -73,7 +73,9 @@ fn orphaned() -> Vec<(String, usize)> {
         .filter_map(|name| {
             let id = name.strip_prefix("opencode.window.")?.strip_suffix(".dat")?;
             let tabs = boot.state(name, "tabs").and_then(|t| serde_json::from_str::<Vec<Value>>(t).ok()).map_or(0, |t| t.len());
-            Some((id.to_owned(), tabs))
+            // Snoozed tabs are the window's tabs too, away for a while.
+            let snoozed = boot.state(name, crate::tabs::snooze::KEY).map_or(0, crate::tabs::snooze::count_row);
+            Some((id.to_owned(), tabs + snoozed))
         })
         .collect();
     windows.sort_by_key(|(id, _)| !ours(id));

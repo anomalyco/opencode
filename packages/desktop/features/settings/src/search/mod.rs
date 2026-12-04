@@ -420,6 +420,7 @@ const ROWS: &[Row] = &[
     (Page::Experimental, "settings-smooth-timeline", key!("rune.settings.experimental.row.smoothTimeline.title"), None, Some(key!("rune.settings.experimental.row.smoothTimeline.description")), "motion animation pending working queue steer tray delivery"),
     (Page::Experimental, "settings-readability", key!("rune.settings.experimental.row.readability.title"), None, Some(key!("rune.settings.experimental.row.readability.description")), "readability contrast line width measure typography halation font"),
     (Page::Experimental, "settings-justified-text", key!("rune.settings.experimental.row.justifiedText.title"), None, Some(key!("rune.settings.experimental.row.justifiedText.description")), "justified justify text align typography paragraphs flush knuth plass"),
+    (Page::Experimental, "settings-snooze-tabs", key!("rune.settings.experimental.row.snoozeTabs.title"), None, Some(key!("rune.settings.experimental.row.snoozeTabs.description")), "snooze later remind hide tabs away come back timer"),
     (Page::Experimental, "settings-sidebar-organize", key!("settings.experimental.row.sidebarOrganize.title"), None, Some(key!("settings.experimental.row.sidebarOrganize.description")), "vertical side tabs projects recents organize sidebar"),
     (Page::Appearance, "settings-color-scheme", key!("settings.general.row.colorScheme.title"), None, None, "dark mode light mode system"),
     (Page::Appearance, "settings-theme", key!("settings.general.row.theme.title"), None, None, ""),

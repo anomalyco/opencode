@@ -1,5 +1,5 @@
 //! Settings › Experimental (`settings/experimental/experimental.tsx`): Organize vertical sidebar,
-//! New question UI and Smooth timeline; then the host's Developer section (Rewind).
+//! New question UI, Smooth timeline and Rune's own Snooze tabs; then the host's Developer section (Rewind).
 
 use opencode_i18n::t;
 use opencode_ui::popup::PopupHost;
@@ -28,6 +28,10 @@ fn toggle_smooth_timeline(s: &mut dyn SettingsHost) {
 
 fn toggle_readability(s: &mut dyn SettingsHost) {
     change_settings(s, |x| x.readability = Some(!x.readability()));
+}
+
+fn toggle_snooze_tabs(s: &mut dyn SettingsHost) {
+    change_settings(s, |x| x.snooze_tabs = Some(!x.snooze_tabs()));
 }
 
 fn toggle_justified_text(s: &mut dyn SettingsHost) {
@@ -154,6 +158,16 @@ pub fn view<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> El {
                 t!("rune.settings.experimental.row.readability.title"),
                 t!("rune.settings.experimental.row.readability.description"),
                 switch(p, "readability-switch", st.readability()).on_press(|s: &mut H| toggle_readability(s)),
+            ),
+        ),
+        (
+            "settings-snooze-tabs",
+            setting(
+                p,
+                "settings-snooze-tabs",
+                t!("rune.settings.experimental.row.snoozeTabs.title"),
+                t!("rune.settings.experimental.row.snoozeTabs.description"),
+                switch(p, "snooze-tabs-switch", st.snooze_tabs()).on_press(|s: &mut H| toggle_snooze_tabs(s)),
             ),
         ),
     ]);

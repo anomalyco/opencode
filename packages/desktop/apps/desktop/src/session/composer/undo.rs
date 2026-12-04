@@ -1,6 +1,6 @@
 //! One way back for what the app lets a person throw away, beyond Desktop (which has none of
 //! these): a draft tab closed with words or files in it, a window closed with its tabs, a session
-//! archived or deleted, a server removed. Each is offered back for as long as its toast shows (8 s,
+//! archived or deleted, a server removed, a tab snoozed. Each is offered back for as long as its toast shows (8 s,
 //! held while the pointer is on it): its `Undo` runs the inverse. Each is done at once, as
 //! Desktop does it, except a delete, which the server can't undo: it's only hidden until the toast
 //! goes, sent then (at once when the app quits), and Undo shows it again. A closed draft tab and a
@@ -41,6 +41,8 @@ pub enum Undoable {
     /// Several sessions deleted at once (`tabs::sections::delete`), each on its server with its
     /// subagents: as `Deleted`, sent only when the toast goes.
     DeletedMany(Vec<(ServerKey, String, Vec<opencode_kit::model::SessionInfo>)>),
+    /// Tab `uid`, snoozed (`tabs::snooze`): it comes back in its place, shown if it was.
+    Snoozed { uid: String, shown: bool },
 }
 
 impl Undoable {
@@ -125,6 +127,14 @@ pub fn offer(s: &mut App, title: &str, what: Undoable) {
     let _ = s.composer_ext.undos.step(Event::Offered { toast, what });
 }
 
+/// [`offer`] in every run, a story's too: for what is done at once and put back without a
+/// server.
+pub fn offer_now(s: &mut App, title: &str, what: Undoable) {
+    debug_assert!(!what.deferred());
+    let toast = crate::status_toast::undoable(s, title);
+    let _ = s.composer_ext.undos.step(Event::Offered { toast, what });
+}
+
 /// The archive of `session` on `server` didn't hold (its server refused it): nothing is left to
 /// offer back, so its offer goes, with its toast.
 pub fn withdraw_archived(s: &mut App, server: &ServerKey, session: &str) {
@@ -187,5 +197,6 @@ fn run(s: &mut App, what: Undoable, tx: &mut Tx) {
                 s.undelete(&server, hidden);
             }
         }
+        Undoable::Snoozed { uid, shown } => crate::tabs::snooze::wake(s, &uid, crate::tabs::snooze::How::Undone { shown }, tx),
     }
 }
