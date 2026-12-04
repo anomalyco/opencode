@@ -34,9 +34,25 @@ describe("pendingCalls", () => {
     expect(pendingCalls(cutOff(read, invalid))).toEqual([])
   })
 
-  test("returns nothing once the answer tool is called", () => {
-    expect(pendingCalls(step(read, answer), "generate_object")).toEqual([])
-    expect(pendingCalls(step(read, answer)).map((item) => item.call.id)).toEqual(["call-1", "call-3"])
+  test("returns nothing when the answer tool is the step's only client call", () => {
+    expect(pendingCalls(step(answer), "generate_object")).toEqual([])
+    expect(pendingCalls(step(hosted, answer), "generate_object")).toEqual([])
+    expect(pendingCalls(step(answer)).map((item) => item.call.id)).toEqual(["call-3"])
+  })
+
+  test("runs the other calls of a step that also answers, and asks for the answer again", () => {
+    expect(pendingCalls(step(read, answer), "generate_object")).toEqual([
+      { call: read },
+      {
+        call: answer,
+        error:
+          "Not accepted: generate_object was called alongside other tools. Call it again once you have their results.",
+      },
+    ])
+    expect(pendingCalls(step(answer, invalid), "generate_object").map((item) => item.call.id)).toEqual([
+      "call-3",
+      "call-4",
+    ])
   })
 })
 
@@ -63,6 +79,20 @@ describe("nextRequest", () => {
     expect(nextRequest(request, response, calls, results, false).toolChoice?.type).toBe("auto")
     expect(nextRequest(request, response, calls, results, true).toolChoice?.type).toBe("required")
     expect(nextRequest(request, response, calls, results, false).messages[1].content).toEqual([calls[0].call])
+  })
+
+  test("does not replay an answer call the assistant message already holds", () => {
+    const request = ai.request({ model, prompt: "Read the file." })
+    const response = step(read, answer)
+    const calls = pendingCalls(response, "generate_object")
+    const results = calls.map(() => ({ result: { type: "text", value: "ok" } as const, events: [] }))
+    const next = nextRequest(request, response, calls, results, true)
+
+    expect(next.messages[1]).toBe(response.message)
+    expect(next.messages.slice(2).map((message) => message.content[0])).toEqual([
+      expect.objectContaining({ type: "tool-result", id: "call-1" }),
+      expect.objectContaining({ type: "tool-result", id: "call-3" }),
+    ])
   })
 })
 
