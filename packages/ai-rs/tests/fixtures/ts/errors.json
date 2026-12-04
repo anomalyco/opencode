@@ -1,0 +1,81 @@
+[
+  {
+    "_tag": "RateLimit",
+    "message": "Rate limited",
+    "body": "{\"error\":{\"code\":\"rate_limit_exceeded\"}}",
+    "http": {
+      "url": "https://api.example.com/v1/x",
+      "status": 429,
+      "headers": {
+        "retry-after": "2"
+      }
+    },
+    "retryAfterMs": 2000,
+    "rateLimit": {
+      "retryAfterMs": 2000,
+      "limit": {
+        "requests": "60"
+      }
+    }
+  },
+  {
+    "_tag": "InvalidRequest",
+    "message": "prompt is too long",
+    "body": "{\"error\":{\"message\":\"prompt is too long\"}}",
+    "http": {
+      "url": "https://api.example.com/v1/x",
+      "status": 400,
+      "headers": {}
+    },
+    "classification": "context-overflow"
+  },
+  {
+    "_tag": "Authentication",
+    "message": "Invalid API key",
+    "http": {
+      "url": "https://api.example.com/v1/x",
+      "status": 401,
+      "headers": {}
+    }
+  },
+  {
+    "_tag": "ProviderInternal",
+    "message": "Overloaded",
+    "http": {
+      "url": "https://api.example.com/v1/x",
+      "status": 529,
+      "headers": {
+        "x-should-retry": "true"
+      }
+    }
+  },
+  {
+    "_tag": "Transport",
+    "message": "socket hang up",
+    "transport": "http",
+    "operation": "read",
+    "code": "ECONNRESET",
+    "url": "https://api.example.com",
+    "phase": "receive",
+    "delivery": "ambiguous",
+    "recovery": "retry-full"
+  },
+  {
+    "_tag": "InvalidProviderOutput",
+    "message": "Stream ended early",
+    "classification": "incomplete-stream",
+    "route": "openai-chat"
+  },
+  {
+    "_tag": "UnsupportedOperation",
+    "message": "nope",
+    "operation": "compaction",
+    "provider": "openai",
+    "route": "chat-completions"
+  },
+  {
+    "_tag": "Timeout",
+    "message": "timed out",
+    "timeoutMs": 1000
+  }
+]

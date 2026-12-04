@@ -1,0 +1,200 @@
+{
+  "cassette": "alibaba-messages/qwen-3-8-max-replays-reasoning-through-a-tool-loop-and-follow-up#0",
+  "events": [
+    {
+      "type": "reasoning-start",
+      "id": "reasoning-0",
+      "providerMetadata": {
+        "anthropic": {
+          "signature": ""
+        }
+      }
+    },
+    {
+      "type": "reasoning-delta",
+      "id": "reasoning-0",
+      "text": "2"
+    },
+    {
+      "type": "reasoning-delta",
+      "id": "reasoning-0",
+      "text": "19 ×"
+    },
+    {
+      "type": "reasoning-delta",
+      "id": "reasoning-0",
+      "text": " 173"
+    },
+    {
+      "type": "reasoning-delta",
+      "id": "reasoning-0",
+      "text": " = 37"
+    },
+    {
+      "type": "reasoning-delta",
+      "id": "reasoning-0",
+      "text": "887."
+    },
+    {
+      "type": "reasoning-delta",
+      "id": "reasoning-0",
+      "text": " ≤"
+    },
+    {
+      "type": "reasoning-delta",
+      "id": "reasoning-0",
+      "text": " 380"
+    },
+    {
+      "type": "reasoning-delta",
+      "id": "reasoning-0",
+      "text": "00, affordable"
+    },
+    {
+      "type": "reasoning-delta",
+      "id": "reasoning-0",
+      "text": ". Then call get"
+    },
+    {
+      "type": "reasoning-delta",
+      "id": "reasoning-0",
+      "text": "_weather Paris"
+    },
+    {
+      "type": "reasoning-delta",
+      "id": "reasoning-0",
+      "text": "."
+    },
+    {
+      "type": "reasoning-end",
+      "id": "reasoning-0",
+      "providerMetadata": {
+        "anthropic": {
+          "signature": ""
+        }
+      }
+    },
+    {
+      "type": "tool-input-start",
+      "id": "toolu_4b23422a5a214d5897e91ff2",
+      "name": "get_weather"
+    },
+    {
+      "type": "tool-input-delta",
+      "id": "toolu_4b23422a5a214d5897e91ff2",
+      "name": "get_weather",
+      "text": "{\"city\": \"Paris",
+      "input": {
+        "city": "Paris"
+      }
+    },
+    {
+      "type": "tool-input-delta",
+      "id": "toolu_4b23422a5a214d5897e91ff2",
+      "name": "get_weather",
+      "text": "\"",
+      "input": {
+        "city": "Paris"
+      }
+    },
+    {
+      "type": "tool-input-delta",
+      "id": "toolu_4b23422a5a214d5897e91ff2",
+      "name": "get_weather",
+      "text": "}",
+      "input": {
+        "city": "Paris"
+      }
+    },
+    {
+      "type": "tool-input-end",
+      "id": "toolu_4b23422a5a214d5897e91ff2",
+      "name": "get_weather"
+    },
+    {
+      "type": "tool-call",
+      "id": "toolu_4b23422a5a214d5897e91ff2",
+      "name": "get_weather",
+      "input": {
+        "city": "Paris"
+      }
+    },
+    {
+      "type": "finish",
+      "reason": "tool-calls",
+      "raw": "tool_use",
+      "usage": {
+        "inputTokens": 351,
+        "outputTokens": 60,
+        "nonCachedInputTokens": 351,
+        "cacheReadInputTokens": 0,
+        "cacheWriteInputTokens": 0,
+        "totalTokens": 411,
+        "providerMetadata": {
+          "anthropic": {
+            "input_tokens": 351,
+            "output_tokens": 60,
+            "cache_creation_input_tokens": 0,
+            "cache_read_input_tokens": 0,
+            "cache_creation": {
+              "ephemeral_5m_input_tokens": 0
+            },
+            "prompt_tokens_details": {
+              "cached_tokens": 0
+            }
+          }
+        }
+      }
+    }
+  ],
+  "result": {
+    "message": {
+      "role": "assistant",
+      "content": [
+        {
+          "type": "reasoning",
+          "text": "219 × 173 = 37887. ≤ 38000, affordable. Then call get_weather Paris.",
+          "providerMetadata": {
+            "anthropic": {
+              "signature": ""
+            }
+          }
+        },
+        {
+          "type": "tool-call",
+          "id": "toolu_4b23422a5a214d5897e91ff2",
+          "name": "get_weather",
+          "input": {
+            "city": "Paris"
+          }
+        }
+      ]
+    },
+    "usage": {
+      "inputTokens": 351,
+      "outputTokens": 60,
+      "nonCachedInputTokens": 351,
+      "cacheReadInputTokens": 0,
+      "cacheWriteInputTokens": 0,
+      "totalTokens": 411,
+      "providerMetadata": {
+        "anthropic": {
+          "input_tokens": 351,
+          "output_tokens": 60,
+          "cache_creation_input_tokens": 0,
+          "cache_read_input_tokens": 0,
+          "cache_creation": {
+            "ephemeral_5m_input_tokens": 0
+          },
+          "prompt_tokens_details": {
+            "cached_tokens": 0
+          }
+        }
+      }
+    },
+    "finish": {
+      "reason": "tool-calls",
+      "raw": "tool_use"
+    }
+  }
+}

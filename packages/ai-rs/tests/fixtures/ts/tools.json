@@ -1,0 +1,45 @@
+[
+  {
+    "type": "tool",
+    "name": "get_weather",
+    "description": "Get current weather for a city.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "city": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "city"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "type": "tool",
+    "name": "get_time",
+    "description": "Get current weather for a city.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "city": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "city"
+      ],
+      "additionalProperties": false
+    },
+    "outputSchema": {
+      "type": "string"
+    },
+    "cache": {
+      "type": "persistent"
+    },
+    "native": {
+      "strict": true
+    }
+  }
+]

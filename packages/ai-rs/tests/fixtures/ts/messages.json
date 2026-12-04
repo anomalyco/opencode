@@ -1,0 +1,156 @@
+[
+  {
+    "role": "user",
+    "content": [
+      {
+        "type": "text",
+        "text": "What is in this image, and the weather in Paris?"
+      },
+      {
+        "type": "media",
+        "media": {
+          "source": {
+            "type": "base64",
+            "data": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
+            "mediaType": "image/png"
+          }
+        }
+      },
+      {
+        "type": "media",
+        "media": {
+          "source": {
+            "type": "url",
+            "url": "https://example.com/cat.jpg",
+            "mediaType": "image/jpeg"
+          }
+        },
+        "filename": "cat.jpg"
+      }
+    ]
+  },
+  {
+    "role": "assistant",
+    "content": [
+      {
+        "type": "reasoning",
+        "text": "Thinking about it.",
+        "providerMetadata": {
+          "anthropic": {
+            "signature": "sig_123"
+          }
+        }
+      },
+      {
+        "type": "reasoning",
+        "text": "",
+        "encrypted": "gAAAAB-encrypted"
+      },
+      {
+        "type": "text",
+        "text": "Let me check."
+      },
+      {
+        "type": "tool-call",
+        "id": "call_1",
+        "name": "get_weather",
+        "input": {
+          "city": "Paris"
+        }
+      },
+      {
+        "type": "tool-call",
+        "id": "call_2",
+        "name": "get_weather",
+        "input": {
+          "city": "Rome"
+        },
+        "providerExecuted": true
+      }
+    ]
+  },
+  {
+    "role": "tool",
+    "content": [
+      {
+        "type": "tool-result",
+        "id": "call_1",
+        "name": "get_weather",
+        "result": {
+          "type": "json",
+          "value": {
+            "temperature": 22,
+            "condition": "sunny"
+          }
+        }
+      }
+    ]
+  },
+  {
+    "role": "tool",
+    "content": [
+      {
+        "type": "tool-result",
+        "id": "call_2",
+        "name": "get_weather",
+        "result": {
+          "type": "text",
+          "value": "cloudy"
+        }
+      },
+      {
+        "type": "tool-result",
+        "id": "call_3",
+        "name": "get_weather",
+        "result": {
+          "type": "error",
+          "value": "boom"
+        }
+      },
+      {
+        "type": "tool-result",
+        "id": "call_4",
+        "name": "get_weather",
+        "result": {
+          "type": "content",
+          "value": [
+            {
+              "type": "text",
+              "text": "see file"
+            },
+            {
+              "type": "file",
+              "uri": "file:///tmp/a.png",
+              "mime": "image/png",
+              "name": "a.png"
+            }
+          ]
+        }
+      }
+    ]
+  },
+  {
+    "role": "system",
+    "content": [
+      {
+        "type": "text",
+        "text": "Mid-conversation instruction."
+      }
+    ]
+  },
+  {
+    "id": "msg_1",
+    "role": "user",
+    "content": [
+      {
+        "type": "text",
+        "text": "Thanks!"
+      }
+    ],
+    "providerMetadata": {
+      "openai": {
+        "itemId": "x"
+      }
+    }
+  }
+]

@@ -1,0 +1,198 @@
+{
+  "cassette": "groq-chat/streams-text-with-usage#0",
+  "events": [
+    {
+      "type": "raw",
+      "data": {
+        "id": "chatcmpl-660048b0-3c99-4215-a582-e116b77eb881",
+        "object": "chat.completion.chunk",
+        "created": 1787755209,
+        "model": "openai/gpt-oss-20b",
+        "system_fingerprint": "fp_66891002f6",
+        "choices": [
+          {
+            "index": 0,
+            "delta": {
+              "role": "assistant",
+              "content": ""
+            },
+            "logprobs": null,
+            "finish_reason": null
+          }
+        ],
+        "x_groq": {
+          "id": "req_01m0z87915eep9bpf10gg7331e",
+          "seed": 94036161
+        }
+      }
+    },
+    {
+      "type": "raw",
+      "data": {
+        "id": "chatcmpl-660048b0-3c99-4215-a582-e116b77eb881",
+        "object": "chat.completion.chunk",
+        "created": 1787755209,
+        "model": "openai/gpt-oss-20b",
+        "system_fingerprint": "fp_66891002f6",
+        "choices": [
+          {
+            "index": 0,
+            "delta": {
+              "content": "hello"
+            },
+            "logprobs": null,
+            "finish_reason": null
+          }
+        ]
+      }
+    },
+    {
+      "type": "text-start",
+      "id": "text-0"
+    },
+    {
+      "type": "text-delta",
+      "id": "text-0",
+      "text": "hello"
+    },
+    {
+      "type": "raw",
+      "data": {
+        "id": "chatcmpl-660048b0-3c99-4215-a582-e116b77eb881",
+        "object": "chat.completion.chunk",
+        "created": 1787755209,
+        "model": "openai/gpt-oss-20b",
+        "system_fingerprint": "fp_66891002f6",
+        "choices": [
+          {
+            "index": 0,
+            "delta": {},
+            "logprobs": null,
+            "finish_reason": "stop"
+          }
+        ],
+        "x_groq": {
+          "id": "req_01m0z87915eep9bpf10gg7331e",
+          "usage": {
+            "queue_time": 0.10886435,
+            "prompt_tokens": 78,
+            "prompt_time": 0.003693734,
+            "completion_tokens": 20,
+            "completion_time": 0.020459983,
+            "total_tokens": 98,
+            "total_time": 0.024153717,
+            "completion_tokens_details": {
+              "reasoning_tokens": 10
+            }
+          }
+        },
+        "usage": {
+          "queue_time": 0.10886435,
+          "prompt_tokens": 78,
+          "prompt_time": 0.003693734,
+          "completion_tokens": 20,
+          "completion_time": 0.020459983,
+          "total_tokens": 98,
+          "total_time": 0.024153717,
+          "completion_tokens_details": {
+            "reasoning_tokens": 10
+          }
+        }
+      }
+    },
+    {
+      "type": "raw",
+      "data": {
+        "id": "chatcmpl-660048b0-3c99-4215-a582-e116b77eb881",
+        "object": "chat.completion.chunk",
+        "created": 1787755209,
+        "model": "openai/gpt-oss-20b",
+        "system_fingerprint": "fp_66891002f6",
+        "choices": [],
+        "usage": {
+          "queue_time": 0.10886435,
+          "prompt_tokens": 78,
+          "prompt_time": 0.003693734,
+          "completion_tokens": 20,
+          "completion_time": 0.020459983,
+          "total_tokens": 98,
+          "total_time": 0.024153717,
+          "completion_tokens_details": {
+            "reasoning_tokens": 10
+          }
+        },
+        "service_tier": "on_demand"
+      }
+    },
+    {
+      "type": "raw",
+      "data": "[DONE]"
+    },
+    {
+      "type": "text-end",
+      "id": "text-0"
+    },
+    {
+      "type": "finish",
+      "reason": "stop",
+      "raw": "stop",
+      "usage": {
+        "inputTokens": 78,
+        "outputTokens": 20,
+        "nonCachedInputTokens": 78,
+        "reasoningTokens": 10,
+        "totalTokens": 98,
+        "providerMetadata": {
+          "openai": {
+            "prompt_tokens": 78,
+            "completion_tokens": 20,
+            "total_tokens": 98,
+            "completion_tokens_details": {
+              "reasoning_tokens": 10
+            },
+            "queue_time": 0.10886435,
+            "prompt_time": 0.003693734,
+            "completion_time": 0.020459983,
+            "total_time": 0.024153717
+          }
+        }
+      }
+    }
+  ],
+  "result": {
+    "message": {
+      "role": "assistant",
+      "content": [
+        {
+          "type": "text",
+          "text": "hello"
+        }
+      ]
+    },
+    "usage": {
+      "inputTokens": 78,
+      "outputTokens": 20,
+      "nonCachedInputTokens": 78,
+      "reasoningTokens": 10,
+      "totalTokens": 98,
+      "providerMetadata": {
+        "openai": {
+          "prompt_tokens": 78,
+          "completion_tokens": 20,
+          "total_tokens": 98,
+          "completion_tokens_details": {
+            "reasoning_tokens": 10
+          },
+          "queue_time": 0.10886435,
+          "prompt_time": 0.003693734,
+          "completion_time": 0.020459983,
+          "total_time": 0.024153717
+        }
+      }
+    },
+    "finish": {
+      "reason": "stop",
+      "raw": "stop"
+    }
+  }
+}

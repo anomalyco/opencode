@@ -1,0 +1,11 @@
+[
+  {
+    "role": "system",
+    "content": [
+      {
+        "type": "effort",
+        "effort": "medium"
+      }
+    ]
+  }
+]

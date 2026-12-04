@@ -1,0 +1,82 @@
+{
+  "cassette": "anthropic-messages-cache/writes-then-reads-cache-control-on-identical-second-call#1",
+  "events": [
+    {
+      "type": "text-start",
+      "id": "text-0"
+    },
+    {
+      "type": "text-delta",
+      "id": "text-0",
+      "text": "Hi."
+    },
+    {
+      "type": "text-end",
+      "id": "text-0"
+    },
+    {
+      "type": "finish",
+      "reason": "stop",
+      "raw": "end_turn",
+      "usage": {
+        "inputTokens": 5761,
+        "outputTokens": 5,
+        "nonCachedInputTokens": 9,
+        "cacheReadInputTokens": 5752,
+        "cacheWriteInputTokens": 0,
+        "totalTokens": 5766,
+        "providerMetadata": {
+          "anthropic": {
+            "input_tokens": 9,
+            "output_tokens": 5,
+            "cache_creation_input_tokens": 0,
+            "cache_read_input_tokens": 5752,
+            "cache_creation": {
+              "ephemeral_5m_input_tokens": 0,
+              "ephemeral_1h_input_tokens": 0
+            },
+            "service_tier": "standard",
+            "inference_geo": "not_available"
+          }
+        }
+      }
+    }
+  ],
+  "result": {
+    "message": {
+      "role": "assistant",
+      "content": [
+        {
+          "type": "text",
+          "text": "Hi."
+        }
+      ]
+    },
+    "usage": {
+      "inputTokens": 5761,
+      "outputTokens": 5,
+      "nonCachedInputTokens": 9,
+      "cacheReadInputTokens": 5752,
+      "cacheWriteInputTokens": 0,
+      "totalTokens": 5766,
+      "providerMetadata": {
+        "anthropic": {
+          "input_tokens": 9,
+          "output_tokens": 5,
+          "cache_creation_input_tokens": 0,
+          "cache_read_input_tokens": 5752,
+          "cache_creation": {
+            "ephemeral_5m_input_tokens": 0,
+            "ephemeral_1h_input_tokens": 0
+          },
+          "service_tier": "standard",
+          "inference_geo": "not_available"
+        }
+      }
+    },
+    "finish": {
+      "reason": "stop",
+      "raw": "end_turn"
+    }
+  }
+}

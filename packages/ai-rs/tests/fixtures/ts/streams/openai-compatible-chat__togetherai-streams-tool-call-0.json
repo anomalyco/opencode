@@ -1,0 +1,86 @@
+{
+  "cassette": "openai-compatible-chat/togetherai-streams-tool-call#0",
+  "events": [
+    {
+      "type": "tool-input-start",
+      "id": "call_yu1mxtmex7x48nximi9c8jpo",
+      "name": "get_weather"
+    },
+    {
+      "type": "tool-input-delta",
+      "id": "call_yu1mxtmex7x48nximi9c8jpo",
+      "name": "get_weather",
+      "text": "{\"city\":\"Paris\"}",
+      "input": {
+        "city": "Paris"
+      }
+    },
+    {
+      "type": "tool-input-end",
+      "id": "call_yu1mxtmex7x48nximi9c8jpo",
+      "name": "get_weather"
+    },
+    {
+      "type": "tool-call",
+      "id": "call_yu1mxtmex7x48nximi9c8jpo",
+      "name": "get_weather",
+      "input": {
+        "city": "Paris"
+      }
+    },
+    {
+      "type": "finish",
+      "reason": "tool-calls",
+      "raw": "tool_calls",
+      "usage": {
+        "inputTokens": 194,
+        "outputTokens": 19,
+        "nonCachedInputTokens": 194,
+        "cacheReadInputTokens": 0,
+        "totalTokens": 213,
+        "providerMetadata": {
+          "togetherai": {
+            "prompt_tokens": 194,
+            "completion_tokens": 19,
+            "total_tokens": 213,
+            "cached_tokens": 0
+          }
+        }
+      }
+    }
+  ],
+  "result": {
+    "message": {
+      "role": "assistant",
+      "content": [
+        {
+          "type": "tool-call",
+          "id": "call_yu1mxtmex7x48nximi9c8jpo",
+          "name": "get_weather",
+          "input": {
+            "city": "Paris"
+          }
+        }
+      ]
+    },
+    "usage": {
+      "inputTokens": 194,
+      "outputTokens": 19,
+      "nonCachedInputTokens": 194,
+      "cacheReadInputTokens": 0,
+      "totalTokens": 213,
+      "providerMetadata": {
+        "togetherai": {
+          "prompt_tokens": 194,
+          "completion_tokens": 19,
+          "total_tokens": 213,
+          "cached_tokens": 0
+        }
+      }
+    },
+    "finish": {
+      "reason": "tool-calls",
+      "raw": "tool_calls"
+    }
+  }
+}

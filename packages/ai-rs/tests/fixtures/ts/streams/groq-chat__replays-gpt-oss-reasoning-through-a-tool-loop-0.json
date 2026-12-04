@@ -1,0 +1,255 @@
+{
+  "cassette": "groq-chat/replays-gpt-oss-reasoning-through-a-tool-loop#0",
+  "events": [
+    {
+      "type": "reasoning-start",
+      "id": "reasoning-0",
+      "providerMetadata": {
+        "openai": {
+          "reasoningField": "reasoning"
+        }
+      }
+    },
+    {
+      "type": "reasoning-delta",
+      "id": "reasoning-0",
+      "text": "We",
+      "providerMetadata": {
+        "openai": {
+          "reasoningField": "reasoning"
+        }
+      }
+    },
+    {
+      "type": "reasoning-delta",
+      "id": "reasoning-0",
+      "text": " need",
+      "providerMetadata": {
+        "openai": {
+          "reasoningField": "reasoning"
+        }
+      }
+    },
+    {
+      "type": "reasoning-delta",
+      "id": "reasoning-0",
+      "text": " to",
+      "providerMetadata": {
+        "openai": {
+          "reasoningField": "reasoning"
+        }
+      }
+    },
+    {
+      "type": "reasoning-delta",
+      "id": "reasoning-0",
+      "text": " call",
+      "providerMetadata": {
+        "openai": {
+          "reasoningField": "reasoning"
+        }
+      }
+    },
+    {
+      "type": "reasoning-delta",
+      "id": "reasoning-0",
+      "text": " function",
+      "providerMetadata": {
+        "openai": {
+          "reasoningField": "reasoning"
+        }
+      }
+    },
+    {
+      "type": "reasoning-delta",
+      "id": "reasoning-0",
+      "text": " lookup",
+      "providerMetadata": {
+        "openai": {
+          "reasoningField": "reasoning"
+        }
+      }
+    },
+    {
+      "type": "reasoning-delta",
+      "id": "reasoning-0",
+      "text": "_weather",
+      "providerMetadata": {
+        "openai": {
+          "reasoningField": "reasoning"
+        }
+      }
+    },
+    {
+      "type": "reasoning-delta",
+      "id": "reasoning-0",
+      "text": " for",
+      "providerMetadata": {
+        "openai": {
+          "reasoningField": "reasoning"
+        }
+      }
+    },
+    {
+      "type": "reasoning-delta",
+      "id": "reasoning-0",
+      "text": " Paris",
+      "providerMetadata": {
+        "openai": {
+          "reasoningField": "reasoning"
+        }
+      }
+    },
+    {
+      "type": "reasoning-delta",
+      "id": "reasoning-0",
+      "text": ",",
+      "providerMetadata": {
+        "openai": {
+          "reasoningField": "reasoning"
+        }
+      }
+    },
+    {
+      "type": "reasoning-delta",
+      "id": "reasoning-0",
+      "text": " then",
+      "providerMetadata": {
+        "openai": {
+          "reasoningField": "reasoning"
+        }
+      }
+    },
+    {
+      "type": "reasoning-delta",
+      "id": "reasoning-0",
+      "text": " report",
+      "providerMetadata": {
+        "openai": {
+          "reasoningField": "reasoning"
+        }
+      }
+    },
+    {
+      "type": "reasoning-delta",
+      "id": "reasoning-0",
+      "text": ".",
+      "providerMetadata": {
+        "openai": {
+          "reasoningField": "reasoning"
+        }
+      }
+    },
+    {
+      "type": "tool-input-start",
+      "id": "fc_db90d537-d954-4c54-86ed-0fe04424fbb3",
+      "name": "lookup_weather"
+    },
+    {
+      "type": "tool-input-delta",
+      "id": "fc_db90d537-d954-4c54-86ed-0fe04424fbb3",
+      "name": "lookup_weather",
+      "text": "{\"city\":\"Paris\"}",
+      "input": {
+        "city": "Paris"
+      }
+    },
+    {
+      "type": "reasoning-end",
+      "id": "reasoning-0",
+      "providerMetadata": {
+        "openai": {
+          "reasoningField": "reasoning"
+        }
+      }
+    },
+    {
+      "type": "tool-input-end",
+      "id": "fc_db90d537-d954-4c54-86ed-0fe04424fbb3",
+      "name": "lookup_weather"
+    },
+    {
+      "type": "tool-call",
+      "id": "fc_db90d537-d954-4c54-86ed-0fe04424fbb3",
+      "name": "lookup_weather",
+      "input": {
+        "city": "Paris"
+      }
+    },
+    {
+      "type": "finish",
+      "reason": "tool-calls",
+      "raw": "tool_calls",
+      "usage": {
+        "inputTokens": 169,
+        "outputTokens": 37,
+        "nonCachedInputTokens": 169,
+        "reasoningTokens": 14,
+        "totalTokens": 206,
+        "providerMetadata": {
+          "openai": {
+            "prompt_tokens": 169,
+            "completion_tokens": 37,
+            "total_tokens": 206,
+            "completion_tokens_details": {
+              "reasoning_tokens": 14
+            },
+            "queue_time": 0.057877384,
+            "prompt_time": 0.008344781,
+            "completion_time": 0.0500934,
+            "total_time": 0.058438181
+          }
+        }
+      }
+    }
+  ],
+  "result": {
+    "message": {
+      "role": "assistant",
+      "content": [
+        {
+          "type": "reasoning",
+          "text": "We need to call function lookup_weather for Paris, then report.",
+          "providerMetadata": {
+            "openai": {
+              "reasoningField": "reasoning"
+            }
+          }
+        },
+        {
+          "type": "tool-call",
+          "id": "fc_db90d537-d954-4c54-86ed-0fe04424fbb3",
+          "name": "lookup_weather",
+          "input": {
+            "city": "Paris"
+          }
+        }
+      ]
+    },
+    "usage": {
+      "inputTokens": 169,
+      "outputTokens": 37,
+      "nonCachedInputTokens": 169,
+      "reasoningTokens": 14,
+      "totalTokens": 206,
+      "providerMetadata": {
+        "openai": {
+          "prompt_tokens": 169,
+          "completion_tokens": 37,
+          "total_tokens": 206,
+          "completion_tokens_details": {
+            "reasoning_tokens": 14
+          },
+          "queue_time": 0.057877384,
+          "prompt_time": 0.008344781,
+          "completion_time": 0.0500934,
+          "total_time": 0.058438181
+        }
+      }
+    },
+    "finish": {
+      "reason": "tool-calls",
+      "raw": "tool_calls"
+    }
+  }
+}

@@ -1,0 +1,61 @@
+[
+  {
+    "type": "compaction",
+    "provider": "openai",
+    "id": "cmp_1",
+    "encrypted": "enc"
+  },
+  {
+    "type": "compaction",
+    "provider": "anthropic",
+    "text": "summary"
+  },
+  {
+    "type": "compaction",
+    "provider": "anthropic",
+    "text": null
+  },
+  {
+    "type": "effort",
+    "effort": "high",
+    "previous": "low"
+  },
+  {
+    "type": "effort"
+  },
+  {
+    "type": "media",
+    "media": {
+      "source": {
+        "type": "url",
+        "url": "https://example.com/v.mp4",
+        "expiresAt": 1700000000000
+      }
+    }
+  },
+  {
+    "type": "media",
+    "media": {
+      "source": {
+        "type": "ref",
+        "provider": "openai",
+        "id": "file_123",
+        "mediaType": "application/pdf"
+      }
+    }
+  },
+  {
+    "type": "media",
+    "media": {
+      "source": {
+        "type": "bytes",
+        "data": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
+        "mediaType": "image/png"
+      },
+      "info": {
+        "width": 1,
+        "height": 1
+      }
+    }
+  }
+]

@@ -1,0 +1,30 @@
+[workspace]
+
+[package]
+name = "opencode-ai"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+description = "Provider-neutral LLM inference: the Rust port of @opencode/ai"
+license = "MIT"
+repository = "https://github.com/anomalyco/opencode"
+publish = false
+
+[dependencies]
+indexmap = { version = "2", features = ["serde"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+thiserror = "2"
+
+[dev-dependencies]
+pretty_assertions = "1"
+
+[lints.rust]
+unsafe_code = "deny"
+unused_must_use = "deny"
+
+[lints.clippy]
+dbg_macro = "deny"
+todo = "warn"
+# Parts, events and tool entries are plain data matched by value; boxing their larger variants would cost every caller.
+large_enum_variant = "allow"

@@ -1,0 +1,5 @@
+# Same pin as packages/cli-rs, so both Rust packages build and lint with one toolchain.
+[toolchain]
+channel = "1.99.1"
+profile = "minimal"
+components = ["rustfmt", "clippy"]

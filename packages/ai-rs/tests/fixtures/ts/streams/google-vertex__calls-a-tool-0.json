@@ -1,0 +1,77 @@
+{
+  "cassette": "google-vertex/calls-a-tool#0",
+  "events": [
+    {
+      "type": "tool-call",
+      "id": "call_554608",
+      "name": "lookup_weather",
+      "input": {
+        "city": "Paris"
+      },
+      "providerMetadata": {
+        "google": {
+          "thoughtSignature": "AY89a19hRAmVFgUw7vo3hvQF7VpSnCGYSRXo34+yjCySmgHtvL/4LEf6V2F12glreaWUixVINDFWR+DLprZZxayR8gb+wZMWssV0Cbv1fDPYV6qxggRiLEKnG6A7UY+vmhXUO5IAtL06Ud24IYd+3QI0T05gzSnwqy7Uotw9J5B8LSr76MvbDncgyeWcBhZSpxxi2XPJxZqR6N/7gwxRSW3KMBp0CKHnU4MF+t0fN1oQ2uSWCxQAYW0nq8TQL6nYYgShN35VeGJ5+UvJ8OIYC0COQ1u/VNdqmJs2uRs3dHGzXzDSWdb/lIcqtzyKRLsIa7RWYmF1xZhEQZkXGGf9yco8e1OOovYhR/cEwE2+aw1scl3Deg2+D2R1PiFwwoZuMV+lIj3IwNexjLd56ZO/7QpzaX2K97b11duH4mBjgfG0x7c3+r9raD17quokhgW1ffoPiXiaemvD6mA84kkDIc4jxSnwNwuVxTgUkEwswub1C1lrlnzzeLHjnMvdopdHIViDsdcfRnXkhIwGyvr+QBSuz7yF1V/Vw+9MxYVVNM/7eQPpMxjJHpHTBMWqtzkC9zE6wK2iWr49AJm8ZpMS8a9uhW0OAksUslv5gvWKDEecaufO/66w+xltgnvDh2NVJuthULuG+nWnxGRq4ZbX00s3p0/J1vqQZcLsi37RpAs75g=="
+        }
+      }
+    },
+    {
+      "type": "finish",
+      "reason": "tool-calls",
+      "raw": "STOP",
+      "usage": {
+        "inputTokens": 39,
+        "outputTokens": 117,
+        "nonCachedInputTokens": 39,
+        "reasoningTokens": 101,
+        "totalTokens": 156,
+        "providerMetadata": {
+          "google": {
+            "thoughtsTokenCount": 101,
+            "promptTokenCount": 39,
+            "candidatesTokenCount": 16,
+            "totalTokenCount": 156
+          }
+        }
+      }
+    }
+  ],
+  "result": {
+    "message": {
+      "role": "assistant",
+      "content": [
+        {
+          "type": "tool-call",
+          "id": "call_554608",
+          "name": "lookup_weather",
+          "input": {
+            "city": "Paris"
+          },
+          "providerMetadata": {
+            "google": {
+              "thoughtSignature": "AY89a19hRAmVFgUw7vo3hvQF7VpSnCGYSRXo34+yjCySmgHtvL/4LEf6V2F12glreaWUixVINDFWR+DLprZZxayR8gb+wZMWssV0Cbv1fDPYV6qxggRiLEKnG6A7UY+vmhXUO5IAtL06Ud24IYd+3QI0T05gzSnwqy7Uotw9J5B8LSr76MvbDncgyeWcBhZSpxxi2XPJxZqR6N/7gwxRSW3KMBp0CKHnU4MF+t0fN1oQ2uSWCxQAYW0nq8TQL6nYYgShN35VeGJ5+UvJ8OIYC0COQ1u/VNdqmJs2uRs3dHGzXzDSWdb/lIcqtzyKRLsIa7RWYmF1xZhEQZkXGGf9yco8e1OOovYhR/cEwE2+aw1scl3Deg2+D2R1PiFwwoZuMV+lIj3IwNexjLd56ZO/7QpzaX2K97b11duH4mBjgfG0x7c3+r9raD17quokhgW1ffoPiXiaemvD6mA84kkDIc4jxSnwNwuVxTgUkEwswub1C1lrlnzzeLHjnMvdopdHIViDsdcfRnXkhIwGyvr+QBSuz7yF1V/Vw+9MxYVVNM/7eQPpMxjJHpHTBMWqtzkC9zE6wK2iWr49AJm8ZpMS8a9uhW0OAksUslv5gvWKDEecaufO/66w+xltgnvDh2NVJuthULuG+nWnxGRq4ZbX00s3p0/J1vqQZcLsi37RpAs75g=="
+            }
+          }
+        }
+      ]
+    },
+    "usage": {
+      "inputTokens": 39,
+      "outputTokens": 117,
+      "nonCachedInputTokens": 39,
+      "reasoningTokens": 101,
+      "totalTokens": 156,
+      "providerMetadata": {
+        "google": {
+          "thoughtsTokenCount": 101,
+          "promptTokenCount": 39,
+          "candidatesTokenCount": 16,
+          "totalTokenCount": 156
+        }
+      }
+    },
+    "finish": {
+      "reason": "tool-calls",
+      "raw": "STOP"
+    }
+  }
+}
