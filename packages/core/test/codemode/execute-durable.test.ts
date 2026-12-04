@@ -217,7 +217,7 @@ describe("execute as a durable tool", () => {
     const data = startData(await run(phases.start({ code: "return await tools.sh({ value: 3 })" }, context), store))
     await shell.waited()
     await run(CodeModeTool.suspend(data.runID), store)
-    await run(phases.cancel(data), store)
+    await run(phases.cancel(data, context), store)
     expect(Option.isNone(await run(store.read(data.runID), store))).toBe(true)
     const exit = await runExit(phases.wait(data, context), store)
     expect(Exit.isFailure(exit) && String(Exit.findErrorOption(exit).pipe(Option.getOrUndefined)?.message)).toContain(
@@ -234,7 +234,7 @@ describe("execute as a durable tool", () => {
     await shell.waited()
     await run(CodeModeTool.suspend(data.runID), store)
     expect(shell.cancelled).toEqual([])
-    await run(phases.cancel(data), store)
+    await run(phases.cancel(data, context), store)
     expect(shell.cancelled).toEqual([{ id: 11 }])
     expect(Option.isNone(await run(store.read(data.runID), store))).toBe(true)
   })
@@ -267,32 +267,18 @@ describe("execute as a durable tool", () => {
     expect(Option.isSome(await run(store.read(data.runID), store))).toBe(true)
   })
 
-  test("a snapshot saved before work and origin were added still resumes", async () => {
+  test("a cancel from another session leaves the snapshot and its work alone", async () => {
     const store = CodeModeSnapshots.memory()
     const shell = shellWork()
     const tool = registration("sh", durableTool)
     const { phases } = executeTool(tool, { durable: shell.durable })
-    const data = startData(
-      await run(phases.start({ code: "return (await tools.sh({ value: 15 })).value" }, context), store),
-    )
+    const data = startData(await run(phases.start({ code: "return await tools.sh({ value: 15 })" }, context), store))
     await shell.waited()
     await run(CodeModeTool.suspend(data.runID), store)
-    const saved = Option.getOrThrow(await run(store.read(data.runID), store))
-    const state = { ...(saved.header.state as Record<string, Schema.Json>) }
-    delete state.work
-    delete state.origin
-    await run(store.write(data.runID, { ...saved.header, state }, saved.bytes), store)
-    shell.reset()
-
-    const resumed = executeTool(tool, { durable: shell.durable })
-    const result = run(resumed.phases.wait(data, context), store)
-    await shell.waited()
-    shell.work.get(15)!.resolve(15)
-    expect((await result).output).toMatchObject({
-      output: "15",
-      toolCalls: [{ tool: "sh", status: "completed", input: { value: 15 } }],
-    })
+    const other = { ...context, sessionID: Session.ID.make("ses_other_session") }
+    await run(phases.cancel(data, other), store)
     expect(shell.cancelled).toEqual([])
+    expect(Option.isSome(await run(store.read(data.runID), store))).toBe(true)
   })
 
   test("a resume that fails as lost cancels the work its calls started", async () => {
@@ -426,7 +412,7 @@ describe("execute as a durable tool", () => {
     await shell.waited()
     const suspended = run(CodeModeTool.suspend(cancelled.runID), store)
     await writing.promise
-    const cancel = run(phases.cancel(cancelled), store)
+    const cancel = run(phases.cancel(cancelled, context), store)
     gate.resolve()
     await Promise.all([suspended, cancel])
     expect(Option.isNone(await run(store.read(cancelled.runID), store))).toBe(true)
@@ -457,7 +443,7 @@ describe("execute as a durable tool", () => {
     await writing.promise
     const interrupted = Effect.runPromise(Fiber.interrupt(fiber))
     const wait = runExit(phases.wait(waited, context), store)
-    const cancel = run(phases.cancel(waited), store)
+    const cancel = run(phases.cancel(waited, context), store)
     gate.resolve()
     await Promise.all([interrupted, cancel])
     const exit = await wait
@@ -493,7 +479,7 @@ describe("execute as a durable tool", () => {
     await run(CodeModeTool.suspend(data.runID), store)
     expect(Exit.hasInterrupts(await wait)).toBe(true)
     // A real cancel, from the call's saved data rather than the waiter that saw the suspend.
-    await run(resumed.phases.cancel({ ...data }), store)
+    await run(resumed.phases.cancel({ ...data }, context), store)
     expect(Option.isNone(await run(store.read(data.runID), store))).toBe(true)
   })
 
@@ -565,7 +551,7 @@ describe("execute as a durable tool", () => {
           Schema.Struct({ state: Schema.Struct({ durable: Schema.Record(Schema.String, Schema.Unknown) }) }),
         )(saved.header).state.durable,
       ),
-    ).toEqual([{ index: 1, input: { value: 2 } }])
+    ).toEqual([{ index: 1, input: { value: 2 }, name: "sh", data: { id: 2 } }])
   })
 
   test("a suspend saves an edit's change whose result left optional fields undefined", async () => {
@@ -692,7 +678,7 @@ describe("execute as a durable tool", () => {
     }
     expect(state.diffs.files).toEqual([])
     expect(state.files).toEqual([])
-    expect(Object.values(state.durable)).toEqual([{ index: 0, input: { value: 1 } }])
+    expect(Object.values(state.durable)).toEqual([{ index: 0, input: { value: 1 }, name: "edit", data: {} }])
 
     work = Promise.withResolvers<void>()
     waited = Promise.withResolvers<void>()

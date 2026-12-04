@@ -181,7 +181,7 @@ export interface DurableOptions<
 > {
   readonly start: (input: Input, context: Context) => Effect.Effect<Data, Error>
   readonly wait: (data: Data, context: Context) => Effect.Effect<Result<Output>, Error>
-  readonly cancel: (data: Data) => Effect.Effect<void, Error>
+  readonly cancel: (data: Data, context: Context) => Effect.Effect<void, Error>
 }
 
 /** An execute whose work survives a Code Mode suspend and reconnects through its JSON data. */
@@ -218,7 +218,9 @@ export const durable = <
         Effect.flatMap(restore(Effect.suspend(() => options.start(input, context))), (data) =>
           restore(Effect.suspend(() => options.wait(data, context))).pipe(
             Effect.onExit((exit) =>
-              Exit.isSuccess(exit) ? Effect.void : Effect.ignoreCause(Effect.suspend(() => options.cancel(data))),
+              Exit.isSuccess(exit)
+                ? Effect.void
+                : Effect.ignoreCause(Effect.suspend(() => options.cancel(data, context))),
             ),
           ),
         ),

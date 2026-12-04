@@ -477,7 +477,7 @@ export const layer = (options?: Options) =>
             yield* Deferred.succeed(settled, result)
             return contentText(normalized.content)
           }),
-          cancel: Effect.suspend(() => phases.cancel(data)).pipe(Effect.ignore, Effect.asVoid),
+          cancel: Effect.suspend(() => phases.cancel(data, context)).pipe(Effect.ignore, Effect.asVoid),
         })
         yield* bus.publish(SessionEvent.Tool.Success, {
           sessionID: input.session.id,
