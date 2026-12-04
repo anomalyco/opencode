@@ -281,6 +281,9 @@ describe("MCP reconnect", () => {
         servers: { fixture: remote(server.url, { pool: true }) },
       })
       yield* place.settled("fixture")
+      // The prompt list a connect starts in the background would otherwise race the call into the expired session:
+      // its reconnect can cut the call off, which then fails rather than being sent again.
+      yield* until("the prompts listing", place.mcp.prompts(), (prompts) => prompts.length > 0)
 
       yield* server.restart()
       expect((yield* echo(place)).isError).toBe(false)
