@@ -1,52 +1,54 @@
 export * as CodeModeSnapshotSweep from "./snapshot-sweep.js"
 
-import { and, eq, sql } from "drizzle-orm"
+import { sql } from "drizzle-orm"
 import { Duration, Effect, Layer, Schedule } from "effect"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
 import { Database } from "../database/database.js"
 import { EnvironmentHost } from "../environment/host.js"
 import { Flag } from "../flag.js"
 import { JobTable } from "../job/sql.js"
-import { SessionMessageTable, SessionPartTable } from "../session/sql.js"
+import { SessionMessageTable, SessionPartTable, SessionTable } from "../session/sql.js"
 import { CodeModeSnapshotFile } from "./snapshot-file.js"
 import { CodeModeSnapshots } from "./snapshots.js"
 
 /**
  * The run IDs a snapshot still belongs to: an execute call whose part is running, and a Code Mode job that has not
- * settled. A backgrounded script's call is completed, so its job row is the only reference left.
+ * settled. A backgrounded script's call is completed, so its job row is the only reference left. A job's ID is its
+ * script's run ID, so the snapshot is named after the job.
  */
 export const keep = Effect.fn("CodeModeSnapshotSweep.keep")(function* () {
   const db = (yield* Database.Service).db
-  // Tool parts live in their own rows, or inline in the message when part rows are off.
-  const parts = yield* db
+  // Only a session holding an execution claim can have a running call. A backgrounded script's session may be idle,
+  // so its running job rows are included too; the part and message reads are then bounded by the session_id indexes.
+  const runs = yield* db
     .all<{ readonly runID: unknown }>(
       sql`
+        WITH active AS (
+          SELECT id FROM ${SessionTable} WHERE time_suspended IS NOT NULL
+          UNION
+          SELECT session_id FROM ${JobTable} WHERE kind = 'codemode' AND status = 'running'
+        )
         SELECT json_extract(part.data, '$.state.data.runID') AS runID
         FROM ${SessionPartTable} AS part
-        WHERE part.type = 'tool'
+        WHERE part.session_id IN (SELECT id FROM active)
+          AND part.type = 'tool'
           AND json_extract(part.data, '$.state.status') = 'running'
           AND json_extract(part.data, '$.state.data.runID') IS NOT NULL
         UNION ALL
         SELECT json_extract(content.value, '$.state.data.runID') AS runID
         FROM ${SessionMessageTable} AS message, json_each(message.data, '$.content') AS content
-        WHERE message.type = 'assistant'
+        WHERE message.session_id IN (SELECT id FROM active)
+          AND message.type = 'assistant'
           AND json_array_length(message.data, '$.content') > 0
           AND json_extract(content.value, '$.type') = 'tool'
           AND json_extract(content.value, '$.state.status') = 'running'
           AND json_extract(content.value, '$.state.data.runID') IS NOT NULL
+        UNION ALL
+        SELECT id AS runID FROM ${JobTable} WHERE kind = 'codemode' AND status = 'running'
       `,
     )
     .pipe(Effect.orDie)
-  const jobs = yield* db
-    .select({ id: JobTable.id })
-    .from(JobTable)
-    .where(and(eq(JobTable.kind, "codemode"), eq(JobTable.status, "running")))
-    .all()
-    .pipe(Effect.orDie)
-  return new Set([
-    ...parts.flatMap((part) => (typeof part.runID === "string" ? [part.runID] : [])),
-    ...jobs.map((job) => job.id),
-  ])
+  return new Set(runs.flatMap((run) => (typeof run.runID === "string" ? [run.runID] : [])))
 })
 
 /** Deletes snapshots no running call or job refers to, and stale temporary files. Only with full Code Mode on. */

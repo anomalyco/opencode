@@ -56,7 +56,7 @@ const assistant = (part: SessionMessage.AssistantTool) =>
   })
 
 const withSweep = <A, E, R>(
-  fullCodemode: boolean,
+  options: { readonly fullCodemode: boolean; readonly claimed?: boolean },
   body: (input: {
     readonly store: CodeModeSnapshots.Interface
     readonly db: Database.Interface["db"]
@@ -70,7 +70,7 @@ const withSweep = <A, E, R>(
       const layer = AppNodeBuilder.build(LayerNode.group([CodeModeSnapshotFile.node, Flag.node, Database.node]), [
         Global.node.replace(Global.layerWith({ cache, state: path.join(tmp.path, "state") })),
         Database.node.replace(Layer.succeedContext(database)),
-        Flag.node.replace(Flag.testLayer([], { overrides: fullCodemode ? "full_codemode" : "-full_codemode" })),
+        Flag.node.replace(Flag.testLayer([], { overrides: options.fullCodemode ? "full_codemode" : "-full_codemode" })),
       ])
       return yield* Effect.gen(function* () {
         const store = yield* CodeModeSnapshots.Service
@@ -90,6 +90,7 @@ const withSweep = <A, E, R>(
             version: "test",
             time_created: NOW,
             time_updated: NOW,
+            ...(options.claimed === false ? {} : { time_suspended: NOW }),
           })
           .run()
           .pipe(Effect.orDie)
@@ -197,7 +198,7 @@ describe("CodeModeSnapshotSweep", () => {
   )
 
   it.live("keeps a snapshot a running execute call refers to", () =>
-    withSweep(true, ({ store, db, root }) =>
+    withSweep({ fullCodemode: true }, ({ store, db, root }) =>
       Effect.gen(function* () {
         yield* write(store, "cmr_running")
         yield* write(store, "cmr_stale")
@@ -211,7 +212,7 @@ describe("CodeModeSnapshotSweep", () => {
   )
 
   it.live("keeps a snapshot a running call's inline part refers to", () =>
-    withSweep(true, ({ store, db, root }) =>
+    withSweep({ fullCodemode: true }, ({ store, db, root }) =>
       Effect.gen(function* () {
         yield* write(store, "cmr_inline")
         yield* writeMessage(db, executePart("cmr_inline"), true)
@@ -223,8 +224,10 @@ describe("CodeModeSnapshotSweep", () => {
   )
 
   it.live("keeps a snapshot a running Code Mode job refers to", () =>
-    withSweep(true, ({ store, db, root }) =>
+    withSweep({ fullCodemode: true, claimed: false }, ({ store, db, root }) =>
       Effect.gen(function* () {
+        // A backgrounded script may leave its session idle; only its running job row still refers to the run. A Code
+        // Mode job owns its script's run ID, so the snapshot is named after the job.
         yield* write(store, "cm_sweep_job")
         yield* write(store, "cmr_stale")
         yield* writeJob(db)
@@ -238,7 +241,7 @@ describe("CodeModeSnapshotSweep", () => {
   )
 
   it.live("removes a snapshot no running call or job refers to", () =>
-    withSweep(true, ({ store, root }) =>
+    withSweep({ fullCodemode: true }, ({ store, root }) =>
       Effect.gen(function* () {
         yield* write(store, "cmr_stale")
         yield* age(snapshot(root, "cmr_stale"))
@@ -249,7 +252,7 @@ describe("CodeModeSnapshotSweep", () => {
   )
 
   it.live("removes a stale temporary file", () =>
-    withSweep(true, ({ root }) =>
+    withSweep({ fullCodemode: true }, ({ root }) =>
       Effect.gen(function* () {
         yield* Effect.promise(() => mkdir(root, { recursive: true }))
         const temporary = path.join(root, "cmr_partial.tmp")
@@ -262,7 +265,7 @@ describe("CodeModeSnapshotSweep", () => {
   )
 
   it.live("does nothing with full_codemode off", () =>
-    withSweep(false, ({ store, root }) =>
+    withSweep({ fullCodemode: false }, ({ store, root }) =>
       Effect.gen(function* () {
         yield* write(store, "cmr_kept")
         const temporary = path.join(root, "cmr_partial.tmp")
