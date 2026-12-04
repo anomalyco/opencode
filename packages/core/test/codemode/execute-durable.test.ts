@@ -1006,6 +1006,46 @@ describe("execute as a durable tool", () => {
       server.stop(true)
     }
   })
+
+  test("a response the script dropped does not block a suspend", async () => {
+    const store = CodeModeSnapshots.memory()
+    const requests: Array<string> = []
+    const server = Bun.serve({
+      port: 0,
+      fetch: (request) => {
+        requests.push(request.method)
+        return new Response("posted")
+      },
+    })
+    const first = slow()
+    const { phases } = executeTool(registration("slow", idempotent(unreached)), first.runner)
+    try {
+      const url = `http://127.0.0.1:${server.port}/`
+      const data = startData(
+        await run(
+          phases.start(
+            {
+              code: `await fetch(${JSON.stringify(url)}, { method: "POST", body: "hi" }); await tools.slow({ value: 1 }); return 1`,
+            },
+            context,
+          ),
+          store,
+        ),
+      )
+      await first.called
+      // The script no longer holds the response; its unread body may still be alive in the host.
+      Bun.gc(true)
+      expect(await run(CodeModeTool.suspend(data.runID), store)).toBe(true)
+      const resumed = await run(
+        executeTool(registration("slow", idempotent(unreached)), first.runner).phases.wait(data, context),
+        store,
+      )
+      expect(resumed.output.output).toBe("1")
+      expect(requests).toEqual(["POST"])
+    } finally {
+      server.stop(true)
+    }
+  })
 })
 
 describe("suspending every run for a planned handoff", () => {
