@@ -153,6 +153,50 @@ export const AIErrorReason = Schema.Union([
 ]).pipe(Schema.toTaggedUnion("_tag"))
 export type AIErrorReason = Schema.Schema.Type<typeof AIErrorReason>
 
+/** Fields of a failure the provider reported, in a failed response or a mid-stream error event. */
+interface ProviderReport {
+  /** HTTP status of the failed response; absent for an error reported mid-stream. */
+  readonly status?: number
+  /** The provider's error code from the response body or `x-amzn-errortype`, such as `"model_not_found"`. */
+  readonly code?: string
+}
+
+interface RetryAfter {
+  /** Delay the provider asked for before retrying, from `retry-after` style headers. */
+  readonly retryAfterMs?: number
+}
+
+/**
+ * What went wrong, as plain data. Narrow on `kind` to read the fields that kind of failure carries:
+ *
+ * - `rate-limit`: throttled; send again later. `quota-exceeded`: out of credits or plan limits; waiting rarely helps.
+ * - `context-overflow`: the request is longer than the model's context window. `payload-too-large`: the request
+ *   body is over the provider's size limit.
+ * - `invalid-request`: the provider rejected the request as sent, such as an unknown model or a bad parameter.
+ * - `auth`: missing, invalid or unauthorized credentials. `content-filter`: blocked by the provider's content policy.
+ * - `provider`: the provider failed: a server error, an overload, malformed output or an unrecognized error.
+ * - `timeout`: a request, response or caller-supplied deadline elapsed. `network`: the connection failed.
+ * - `unsupported`: the model's route does not implement the operation; detected before any request.
+ */
+export type AIErrorDetails =
+  | ({ readonly kind: "rate-limit" } & ProviderReport & RetryAfter)
+  | ({ readonly kind: "quota-exceeded" } & ProviderReport & RetryAfter)
+  | ({ readonly kind: "context-overflow" } & ProviderReport)
+  | ({ readonly kind: "payload-too-large" } & ProviderReport)
+  | ({ readonly kind: "invalid-request"; readonly parameter?: string } & ProviderReport)
+  | ({ readonly kind: "auth" } & ProviderReport)
+  | ({ readonly kind: "content-filter" } & ProviderReport)
+  | ({ readonly kind: "provider" } & ProviderReport & RetryAfter)
+  | { readonly kind: "timeout"; readonly timeoutMs?: number }
+  | {
+      readonly kind: "network"
+      /** The system or WebSocket error code, such as `"ECONNRESET"`. */
+      readonly code?: string
+    }
+  | { readonly kind: "unsupported"; readonly operation: string }
+
+export type AIErrorKind = AIErrorDetails["kind"]
+
 export class AIError extends Schema.TaggedError<AIError>()("AI.Error", {
   reason: AIErrorReason,
 }) {
@@ -172,38 +216,44 @@ export class AIError extends Schema.TaggedError<AIError>()("AI.Error", {
     return this.reason.message
   }
 
-  /** HTTP status of the failed response, when the failure came from one. */
-  get status(): number | undefined {
-    return this.reason.http?.status
-  }
-
-  /** The provider's error code from the response body or `x-amzn-errortype`, or the transport's system error code. */
-  get code(): string | undefined {
-    if (this.reason._tag === "Transport" && this.reason.code !== undefined) return this.reason.code
-    return [
-      ...(this.reason.body === undefined ? [] : providerCodes(this.reason.body)),
-      ...awsErrorType(this.reason.http?.headers["x-amzn-errortype"]),
-    ][0]
-  }
-
-  /** Delay the provider asked for before retrying, from `retry-after` style headers. */
-  get retryAfterMs(): number | undefined {
-    if (this.reason._tag === "RateLimit") return this.reason.retryAfterMs ?? this.reason.rateLimit?.retryAfterMs
-    if (this.reason._tag === "QuotaExceeded" || this.reason._tag === "ProviderInternal") return this.reason.retryAfterMs
-    return undefined
-  }
-
-  /**
-   * The provider's `x-should-retry` answer for a failed response. A successful response's header was sent before the
-   * failure happened, such as a connection dropped while the body streams, so it says nothing about it.
-   */
-  get retryHint(): boolean | undefined {
-    const http = this.reason.http
-    if (http === undefined || http.status < 400) return undefined
-    const header = http.headers["x-should-retry"]
-    if (header === "true") return true
-    if (header === "false") return false
-    return undefined
+  /** What went wrong, as plain data discriminated by `kind`. Read from `reason`, which keeps every detail. */
+  get details(): AIErrorDetails {
+    const reason = this.reason
+    switch (reason._tag) {
+      case "RateLimit":
+        return {
+          kind: "rate-limit",
+          ...report(reason),
+          retryAfterMs: reason.retryAfterMs ?? reason.rateLimit?.retryAfterMs,
+        }
+      case "QuotaExceeded":
+        return { kind: "quota-exceeded", ...report(reason), retryAfterMs: reason.retryAfterMs }
+      case "InvalidRequest":
+        if (reason.classification === "context-overflow") return { kind: "context-overflow", ...report(reason) }
+        if (reason.classification === "payload-too-large") return { kind: "payload-too-large", ...report(reason) }
+        return { kind: "invalid-request", ...report(reason), parameter: reason.parameter }
+      case "Authentication":
+        return { kind: "auth", ...report(reason) }
+      case "ContentPolicy":
+        return { kind: "content-filter", ...report(reason) }
+      case "ProviderInternal":
+        return { kind: "provider", ...report(reason), retryAfterMs: reason.retryAfterMs }
+      case "InvalidProviderOutput":
+      case "UnknownProvider":
+        return { kind: "provider", ...report(reason) }
+      case "Timeout":
+        return { kind: "timeout", timeoutMs: reason.timeoutMs }
+      // The executor reports its request and response deadlines as a transport failure with code `Timeout`.
+      case "Transport":
+        if (reason.code === "Timeout") return { kind: "timeout" }
+        return { kind: "network", code: reason.code ?? report(reason).code }
+      case "UnsupportedOperation":
+        return { kind: "unsupported", operation: reason.operation }
+      default: {
+        const exhaustive: never = reason
+        return exhaustive
+      }
+    }
   }
 
   /**
@@ -211,7 +261,8 @@ export class AIError extends Schema.TaggedError<AIError>()("AI.Error", {
    * not deliver an accepted write, and unrecognized failures. Callers decide which calls are safe to repeat.
    */
   get isRetryable(): boolean {
-    if (this.retryHint !== undefined) return this.retryHint
+    const hint = retryHint(this)
+    if (hint !== undefined) return hint
     switch (this.reason._tag) {
       case "RateLimit":
       case "ProviderInternal":
@@ -243,6 +294,27 @@ export class AIError extends Schema.TaggedError<AIError>()("AI.Error", {
       }
     }
   }
+}
+
+const report = (reason: AIErrorReason): ProviderReport => ({
+  status: reason.http?.status,
+  code: [
+    ...(reason.body === undefined ? [] : providerCodes(reason.body)),
+    ...awsErrorType(reason.http?.headers["x-amzn-errortype"]),
+  ][0],
+})
+
+/**
+ * The provider's `x-should-retry` answer for a failed response. A successful response's header was sent before the
+ * failure happened, such as a connection dropped while the body streams, so it says nothing about it.
+ */
+export const retryHint = (error: AIError): boolean | undefined => {
+  const http = error.reason.http
+  if (http === undefined || http.status < 400) return undefined
+  const header = http.headers["x-should-retry"]
+  if (header === "true") return true
+  if (header === "false") return false
+  return undefined
 }
 
 /** Return `error` with `partial` attached, or unchanged when there is no partial output. */

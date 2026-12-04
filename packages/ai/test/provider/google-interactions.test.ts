@@ -1,6 +1,7 @@
 import { describe, expect } from "bun:test"
 import { Deferred, Effect, Fiber, Stream } from "effect"
-import { ai, isRetryable, LanguageModel, Media, Message, MediaPart, ToolDefinition } from "../../src/effect.js"
+import { ai, LanguageModel, Media, Message, MediaPart, ToolDefinition } from "../../src/effect.js"
+import { isRetryable } from "../../src/provider-error.js"
 import { GoogleInteractions } from "../../src/protocols/google-interactions.js"
 import { Google } from "../../src/providers/google.js"
 import { Auth } from "../../src/route/auth.js"

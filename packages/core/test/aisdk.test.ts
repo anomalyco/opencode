@@ -14,7 +14,6 @@ import {
   CompactionPart,
   HttpContext,
   InvalidRequestError,
-  isContextOverflow,
   Media,
   Message,
   ProviderID,
@@ -22,7 +21,7 @@ import {
   TransportError,
   UnknownProviderError,
 } from "@opencode/ai/effect"
-import { RequestExecutor } from "@opencode/ai/internal"
+import { isContextOverflow, RequestExecutor } from "@opencode/ai/internal"
 import { compileRequest } from "@opencode/ai/testing"
 import { expect } from "bun:test"
 import { Effect, Layer, Stream } from "effect"

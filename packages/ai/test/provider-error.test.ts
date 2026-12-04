@@ -1,7 +1,27 @@
 import { describe, expect, test } from "bun:test"
-import { isContextOverflow, isRetryable } from "../src/effect.js"
-import { AIError, HttpContext, RateLimitError, TransportError } from "../src/schema/index.js"
-import { classifyProviderFailure, isContextOverflowMessage, providerErrorMessage } from "../src/provider-error.js"
+import {
+  AIError,
+  AuthenticationError,
+  ContentPolicyError,
+  HttpContext,
+  InvalidProviderOutputError,
+  InvalidRequestError,
+  ProviderInternalError,
+  QuotaExceededError,
+  RateLimitError,
+  TimeoutError,
+  TransportError,
+  UnknownProviderError,
+  UnsupportedOperationError,
+} from "../src/schema/index.js"
+import { retryHint } from "../src/schema/errors.js"
+import {
+  classifyProviderFailure,
+  isContextOverflow,
+  isContextOverflowMessage,
+  isRetryable,
+  providerErrorMessage,
+} from "../src/provider-error.js"
 
 describe("provider error classification", () => {
   test("classifies provider token limit messages as context overflow", () => {
@@ -779,7 +799,7 @@ describe("provider error messages", () => {
   })
 })
 
-describe("AIError getters", () => {
+describe("AIError details", () => {
   const rateLimit = new AIError({
     reason: new RateLimitError({
       message: "Rate limit reached",
@@ -800,17 +820,55 @@ describe("AIError getters", () => {
     reason: new TransportError({ message: "socket hang up", transport: "http", operation: "request" }),
   })
 
-  test("status", () => {
-    expect([rateLimit.status, invalidRequest.status, transport.status]).toEqual([429, 404, undefined])
-  })
-
-  test("code", () => {
-    expect([rateLimit.code, invalidRequest.code, transport.code]).toEqual([undefined, "model_not_found", undefined])
+  test("reads each kind's fields from the reason", () => {
+    expect([rateLimit.details, invalidRequest.details, transport.details]).toStrictEqual([
+      { kind: "rate-limit", status: 429, code: undefined, retryAfterMs: 2000 },
+      { kind: "invalid-request", status: 404, code: "model_not_found", parameter: undefined },
+      { kind: "network", code: undefined },
+    ])
     expect(
       new AIError({
         reason: new TransportError({ message: "reset", transport: "http", operation: "read", code: "ECONNRESET" }),
-      }).code,
-    ).toBe("ECONNRESET")
+      }).details,
+    ).toStrictEqual({ kind: "network", code: "ECONNRESET" })
+  })
+
+  test("names every reason's kind", () => {
+    const kindOf = (reason: AIError["reason"]) => new AIError({ reason }).details.kind
+    const message = "failed"
+    expect(
+      [
+        new InvalidRequestError({ message, classification: "context-overflow" }),
+        new InvalidRequestError({ message, classification: "payload-too-large" }),
+        new InvalidRequestError({ message }),
+        new UnsupportedOperationError({ message, operation: "compact" }),
+        new AuthenticationError({ message }),
+        new RateLimitError({ message }),
+        new QuotaExceededError({ message }),
+        new ContentPolicyError({ message }),
+        new ProviderInternalError({ message }),
+        new TransportError({ message, transport: "http", operation: "request", code: "Timeout" }),
+        new TransportError({ message, transport: "websocket", operation: "read" }),
+        new InvalidProviderOutputError({ message }),
+        new UnknownProviderError({ message }),
+        new TimeoutError({ message, timeoutMs: 1000 }),
+      ].map(kindOf),
+    ).toEqual([
+      "context-overflow",
+      "payload-too-large",
+      "invalid-request",
+      "unsupported",
+      "auth",
+      "rate-limit",
+      "quota-exceeded",
+      "content-filter",
+      "provider",
+      "timeout",
+      "network",
+      "provider",
+      "provider",
+      "timeout",
+    ])
   })
 
   test("isRetryable", () => {
@@ -831,17 +889,9 @@ describe("AIError getters", () => {
         }),
       })
 
-    expect([failure(500, "false").retryHint, failure(500, "true").retryHint]).toEqual([false, true])
-    expect([failure(200, "false").retryHint, failure(200, "true").retryHint]).toEqual([undefined, undefined])
+    expect([retryHint(failure(500, "false")), retryHint(failure(500, "true"))]).toEqual([false, true])
+    expect([retryHint(failure(200, "false")), retryHint(failure(200, "true"))]).toEqual([undefined, undefined])
     expect(failure(500, "false").isRetryable).toBe(false)
     expect(failure(200, "false").isRetryable).toBe(true)
-  })
-
-  test("retryAfterMs", () => {
-    expect([rateLimit.retryAfterMs, invalidRequest.retryAfterMs, transport.retryAfterMs]).toEqual([
-      2000,
-      undefined,
-      undefined,
-    ])
   })
 })

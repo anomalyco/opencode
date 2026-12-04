@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test"
 import { Effect } from "effect"
-import { ai, isRetryable, StreamEvent, Media, Message, SystemPart } from "../../src/effect.js"
+import { ai, StreamEvent, Media, Message, SystemPart } from "../../src/effect.js"
+import { isRetryable } from "../../src/provider-error.js"
 import { Cohere } from "../../src/providers/cohere.js"
 import { compileRequest } from "../../src/route/client.js"
 import { it } from "../lib/effect.js"

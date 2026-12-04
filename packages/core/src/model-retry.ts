@@ -1,6 +1,7 @@
 export * as ModelRetry from "./model-retry.js"
 
-import { AIError, isRetryable } from "@opencode/ai/effect"
+import { AIError } from "@opencode/ai/effect"
+import { isRetryable, retryHint } from "@opencode/ai/internal"
 import { Clock, Duration, Effect, Pull, Schedule } from "effect"
 
 interface Input {
@@ -108,7 +109,8 @@ const ONE_SHOT_RETRIES = 3
 const NOT_SENT_CODES = new Set(["ECONNREFUSED", "ENOTFOUND", "EAI_AGAIN"])
 
 const notRun = (error: AIError) => {
-  if (error.retryHint !== undefined) return error.retryHint
+  const hint = retryHint(error)
+  if (hint !== undefined) return hint
   const reason = error.reason
   if (reason._tag === "RateLimit") return true
   if (reason._tag === "ProviderInternal") return reason.http?.status === 503 || reason.http?.status === 529

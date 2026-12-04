@@ -1,6 +1,7 @@
 export * as GoalPlugin from "./goal.js"
 
-import { isContextOverflow, Message } from "@opencode/ai/effect"
+import { Message } from "@opencode/ai/effect"
+import { isContextOverflow } from "@opencode/ai/internal"
 import { define } from "@opencode/plugin/effect/plugin"
 import type { SessionIdleBackground } from "@opencode/plugin/effect/session"
 import { Goal } from "@opencode/schema/goal"

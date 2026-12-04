@@ -6,14 +6,13 @@ import {
   AIError,
   type ContentPart,
   InvalidProviderOutputError,
-  isContextOverflow,
   type LLMRequest,
   Message,
   type ToolEntry,
   UnknownProviderError,
   type Usage,
 } from "@opencode/ai/effect"
-import type { StreamOptions } from "@opencode/ai/internal"
+import { isContextOverflow, type StreamOptions } from "@opencode/ai/internal"
 import type { SessionCompactionResult } from "@opencode/plugin/effect/session"
 import type { SessionError } from "@opencode/schema/session-error"
 import { makeLocationNode } from "@opencode/util/effect/app-node"

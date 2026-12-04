@@ -4,7 +4,6 @@ import * as TestClock from "effect/testing/TestClock"
 import {
   ai,
   AIError,
-  isRetryable,
   StreamEvent,
   Media,
   Message,
@@ -15,6 +14,7 @@ import {
   LanguageModel,
 } from "../../src/effect.js"
 import { Auth } from "../../src/route/auth.js"
+import { isRetryable } from "../../src/provider-error.js"
 import { compileRequest } from "../../src/route/client.js"
 import * as Gemini from "../../src/protocols/gemini.js"
 import { Google } from "../../src/providers/google.js"

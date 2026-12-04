@@ -2,15 +2,8 @@ import { describe, expect } from "bun:test"
 import { Deferred, Effect, Fiber, Layer, Ref, Stream } from "effect"
 import { Headers, HttpClientError, HttpClientRequest, HttpClientResponse } from "effect/http"
 import { Socket } from "effect/socket"
-import {
-  ai,
-  AIError,
-  HttpContext,
-  InvalidProviderOutputError,
-  isRetryable,
-  LanguageModel,
-  TransportError,
-} from "../src/effect.js"
+import { ai, AIError, HttpContext, InvalidProviderOutputError, LanguageModel, TransportError } from "../src/effect.js"
+import { isRetryable } from "../src/provider-error.js"
 import { RequestExecutor, type HttpMiddleware } from "../src/route/executor.js"
 import { WebSocketTransport, type WebSocketChannelExecutor } from "../src/route/transport/index.js"
 import { OpenAIChat } from "../src/protocols/openai-chat.js"

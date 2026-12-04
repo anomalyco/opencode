@@ -189,29 +189,50 @@ decode failure is an `AIError` whose `partial` holds the response.
 
 ### Errors
 
-Every failure is an `AIError`. `reason._tag` names the kind (`RateLimit`, `InvalidRequest`, `Transport`, ...), and
-getters read the common fields without digging into `reason` or the raw body:
+Every failure is an `AIError`. `error.details` says what went wrong as plain data: narrow on `details.kind` to read the
+fields that kind carries. `error.isRetryable` says whether the same request may succeed when sent again.
 
 ```ts
 try {
   await ai.generate({ model, prompt: "Hi" })
 } catch (error) {
   if (!(error instanceof AIError)) throw error
-  error.status // HTTP status, when the failure came from a response
-  error.code // provider error code such as "model_not_found", when known
-  error.retryAfterMs // delay the provider asked for, when known
+  const details = error.details
+  switch (details.kind) {
+    case "rate-limit":
+      details.retryAfterMs // delay the provider asked for, when known
+      break
+    case "context-overflow":
+      // compact the conversation, then send it again
+      break
+    case "invalid-request":
+      details.status // HTTP status, when the provider answered with one
+      details.code // provider error code such as "model_not_found", when known
+      break
+  }
+  if (error.isRetryable) {
+    // send the same request again
+  }
 }
 ```
 
-`isRetryable` and `isContextOverflow` take any failure and say whether it is an `AIError` worth sending again, or one the
-provider rejected because the request is longer than the model's context window:
+| `kind`              | Meaning                                                                                | Fields                           |
+| ------------------- | -------------------------------------------------------------------------------------- | -------------------------------- |
+| `rate-limit`        | Throttled; send again later                                                            | `status`, `code`, `retryAfterMs` |
+| `quota-exceeded`    | Out of credits or plan limits; waiting rarely helps                                    | `status`, `code`, `retryAfterMs` |
+| `context-overflow`  | The request is longer than the model's context window                                  | `status`, `code`                 |
+| `payload-too-large` | The request body is over the provider's size limit                                     | `status`, `code`                 |
+| `invalid-request`   | The provider rejected the request as sent, such as an unknown model or a bad parameter | `status`, `code`, `parameter`    |
+| `auth`              | Missing, invalid or unauthorized credentials                                           | `status`, `code`                 |
+| `content-filter`    | Blocked by the provider's content policy                                               | `status`, `code`                 |
+| `provider`          | The provider failed: a server error, an overload, malformed output or an unknown error | `status`, `code`, `retryAfterMs` |
+| `timeout`           | A request, response or caller-supplied deadline elapsed                                | `timeoutMs`                      |
+| `network`           | The connection failed                                                                  | `code`, such as `"ECONNRESET"`   |
+| `unsupported`       | The model's route does not implement the operation; detected before any request        | `operation`                      |
 
-```ts
-import { isContextOverflow, isRetryable } from "@opencode/ai"
-
-isContextOverflow(error) // compact the conversation, then send it again
-isRetryable(error) // send the same request again, after error.retryAfterMs when set
-```
+`status` is absent when the provider reported the failure mid-stream rather than in a failed response. `error.message`
+is the provider's or transport's message, and `error.reason` keeps the full detail the kind is read from, such as the raw
+response body and headers.
 
 ### Raw provider events
 
