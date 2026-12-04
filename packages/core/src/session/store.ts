@@ -59,8 +59,6 @@ export interface Interface {
   readonly list: (input?: ListInput) => Effect.Effect<Session.Info[]>
   readonly messages: (input: MessagesInput) => Effect.Effect<SessionMessage.Info[], MessageDecodeError>
   readonly context: (sessionID: Session.ID) => Effect.Effect<SessionMessage.Info[], MessageDecodeError>
-  /** The model of the most recently updated unarchived top-level Session that has one. */
-  readonly recentModel: () => Effect.Effect<Model.Ref | undefined>
   /** The model the Session's latest assistant message ran on, read without loading the message. */
   readonly lastModel: (sessionID: Session.ID) => Effect.Effect<Model.Ref | undefined>
   /**
@@ -107,8 +105,7 @@ export interface Interface {
 
 export class Service extends Context.Service<Service, Interface>()("@opencode/SessionStore") {}
 
-const decodeModelRef = Schema.decodeUnknownOption(Model.Ref)
-const decodeModelRefJson = Schema.decodeUnknownOption(Schema.fromJsonString(Model.Ref))
+const decodeModelRef = Schema.decodeUnknownOption(Schema.fromJsonString(Model.Ref))
 
 const layer = Layer.effect(
   Service,
@@ -213,17 +210,6 @@ const layer = Layer.effect(
         )
       }),
       context: Effect.fn("SessionStore.context")((sessionID) => SessionHistory.load(db, sessionID, "latest")),
-      recentModel: Effect.fn("SessionStore.recentModel")(function* () {
-        const row = yield* db
-          .select({ model: SessionTable.model })
-          .from(SessionTable)
-          .where(and(isNull(SessionTable.parent_id), isNull(SessionTable.time_archived), isNotNull(SessionTable.model)))
-          .orderBy(desc(SessionTable.time_updated))
-          .limit(1)
-          .get()
-          .pipe(Effect.orDie)
-        return row?.model ? Option.getOrUndefined(decodeModelRef(row.model)) : undefined
-      }),
       lastModel: Effect.fn("SessionStore.lastModel")(function* (sessionID) {
         const row = yield* db
           .select({ model: sql<string | null>`json_extract(${SessionMessageTable.data}, '$.model')` })
@@ -233,7 +219,7 @@ const layer = Layer.effect(
           .limit(1)
           .get()
           .pipe(Effect.orDie)
-        return row?.model ? Option.getOrUndefined(decodeModelRefJson(row.model)) : undefined
+        return row?.model ? Option.getOrUndefined(decodeModelRef(row.model)) : undefined
       }),
       lastAssistantAfter: Effect.fn("SessionStore.lastAssistantAfter")(function* (input) {
         let cursorSeq: number | undefined

@@ -1,13 +1,14 @@
 import { Model } from "@opencode/schema/model"
-import { interleavedCompatibility } from "@opencode/schema/model-compatibility"
 import { Provider } from "./provider.js"
 import type { DeepMutable } from "./schema.js"
 import { Context, Effect, Layer, Stream } from "effect"
+import { and, desc, isNotNull, isNull } from "drizzle-orm"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
 import { Bus } from "./bus.js"
 import { State } from "./state.js"
 import { Location } from "./location.js"
-import { SessionStore } from "./session/store.js"
+import { Database } from "./database/database.js"
+import { SessionTable } from "./session/sql.js"
 import { freeze } from "immer"
 import { AISDKNative } from "./aisdk-native.js"
 
@@ -99,7 +100,7 @@ const layer = Layer.effect(
     const providers = yield* Provider.Service
     const bus = yield* Bus.Service
     const location = yield* Location.Service
-    const sessions = yield* SessionStore.Service
+    const { db } = yield* Database.Service
     const disableFree = ["1", "true"].includes(process.env.OPENCODE_DISABLE_FREE_MODELS?.toLowerCase() ?? "")
     let input: Provider.Snapshot | undefined
     const state: State.Interface<Data, Editor> = State.create<Data, Editor>({
@@ -320,9 +321,17 @@ const layer = Layer.effect(
         const configured = enabled(value.data.defaultModel)
         if (configured) return configured
         // Without a configured default, follow the last unarchived top-level Session, across all projects.
-        const recent = yield* sessions.recentModel()
+        const recent = yield* db
+          .select({ model: SessionTable.model })
+          .from(SessionTable)
+          .where(and(isNull(SessionTable.parent_id), isNull(SessionTable.time_archived), isNotNull(SessionTable.model)))
+          .orderBy(desc(SessionTable.time_updated))
+          .limit(1)
+          .get()
+          .pipe(Effect.orDie)
         return (
-          enabled(recent && { providerID: recent.providerID, modelID: recent.id }) ?? value.available.find(supportsText)
+          enabled(recent?.model ? { providerID: recent.model.providerID, modelID: recent.model.id } : undefined) ??
+          value.available.find(supportsText)
         )
       }),
       small: Effect.fn("Model.small")(function* (providerID) {
@@ -345,7 +354,7 @@ const layer = Layer.effect(
 export const node = makeLocationNode({
   service: Service,
   layer,
-  deps: [Provider.node, Bus.node, Location.node, SessionStore.node],
+  deps: [Provider.node, Bus.node, Location.node, Database.node],
 })
 
 // Signed out, only free OpenCode models are enabled. Clients default to the first available model, so keep
@@ -372,7 +381,11 @@ export function supportsText(model: Pick<Info, "capabilities">) {
   )
 }
 
-export const compatibility = interleavedCompatibility
+export function compatibility(input: unknown): Compatibility | undefined {
+  if (typeof input === "string") return { reasoningField: input }
+  if (typeof input !== "object" || input === null || Array.isArray(input) || !("field" in input)) return undefined
+  return typeof input.field === "string" ? { reasoningField: input.field } : undefined
+}
 
 export function parse(input: string): { providerID: Provider.ID; modelID: ID } {
   const index = input.indexOf("/")

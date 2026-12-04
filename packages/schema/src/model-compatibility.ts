@@ -52,13 +52,6 @@ export const Compatibility = Schema.Struct({
   mediaInput: MediaInput.pipe(optional),
 }).annotate({ identifier: "Model.Compatibility" })
 
-/** Reads models.dev and V1 `interleaved`: a reasoning field name, or `{ field }`. */
-export function interleavedCompatibility(input: unknown): Compatibility | undefined {
-  if (typeof input === "string") return { reasoningField: input }
-  if (typeof input !== "object" || input === null || Array.isArray(input) || !("field" in input)) return undefined
-  return typeof input.field === "string" ? { reasoningField: input.field } : undefined
-}
-
 // Provider defaults inherited by its models. Model-version features stay model-only.
 export interface ProviderCompatibility extends Schema.Schema.Type<typeof ProviderCompatibility> {}
 export const ProviderCompatibility = Schema.Struct(
