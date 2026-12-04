@@ -23,12 +23,15 @@ from E16-model-search-ties.
    (`gpt-6.2-sol`); any other fuzzy match. For a `provider/model` query the part after the `/` decides the tier.
    Inside a tier: favorites when the picker opened, then recent models by position, then list order. TypeScript ranks
    by fuzzysort's score, which favors short titles, then moves free models and favorites first.
-4. Rows with facts. The picker opens at the Large size (88 columns), and every model row shows, in aligned columns
-   after its title: the provider (instead of the provider inline on search, Favorites and Recent rows), the context
-   window, the price in dollars per million input and output tokens or `Free`, the release month (UTC), and `beta`
-   or `alpha` from the model's status. When a row cannot fit them next to a 24-cell title, it leaves out columns from
-   the right. The columns use the row's secondary text color. TypeScript shows the title and, on those rows, the
-   provider inline.
+4. Facts for the highlighted model. The picker opens at the Large size (88 columns). A row shows its title, with its
+   variant, then the favorite marker. Where no header names the provider (Favorites, Recent, Free and search
+   results), its provider shows between them, in a column as wide as the longest provider name (up to 32 cells) so
+   that names such as `Anomaly / OpenCode Go` show whole; a row too narrow for both cuts its title. One line
+   under the list shows the highlighted model's facts, each only when the model has it: the context window, the price
+   in dollars per million input and output tokens or `Free`, the release month (UTC), and `beta` or `alpha` from the
+   model's status, as in `1M context · $4/$20 per 1M tokens · Oct 2026`. The line stays while the highlight moves,
+   empty on an `N older` row. TypeScript shows the title and, on search, Favorites and Recent rows, the provider
+   inline.
 5. Favorites and Recent are shortcuts. A model listed under Favorites or Recent stays in its provider group too, so
    no group loses rows. The current-model marker shows once, on the first copy, and the list opens with that copy
    highlighted. Favoriting either copy marks both, and the highlight stays on the copy it was on. TypeScript lists a

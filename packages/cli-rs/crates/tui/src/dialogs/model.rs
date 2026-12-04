@@ -30,8 +30,8 @@ struct Row {
     priority: bool,
     /// The position in the recent models, or `usize::MAX`: ranks search results under the `model-picker` experiment.
     recent: usize,
-    /// The context window, the price, the release month and the status tag (`facts`).
-    facts: [String; 4],
+    /// The line of facts shown under the list while the row is highlighted (`facts`).
+    facts: String,
     /// The model's variant IDs.
     variants: Vec<String>,
     /// With the experiment, the saved variant of the current or a recent model, shown beside its title.
@@ -67,8 +67,8 @@ struct Catalog {
     providers: fuzzy::Targets<2>,
     /// The `model-picker` experiment is on.
     experiment: bool,
-    /// With the experiment, the widths of the rows' columns: the provider, then the `facts`.
-    widths: Option<[u32; 5]>,
+    /// With the experiment, the width of the rows' provider column.
+    provider_width: Option<u32>,
     /// The variant a search names for each model it lists, which Enter sets with the model.
     picked: RefCell<Vec<(Model, String)>>,
     /// Both experiments are on: older versions collapse into one row per group.
@@ -152,7 +152,8 @@ fn open(local: &Rc<Local>, integration: Option<String>, filter: String) {
             build(cx, &local, integration.clone(), &filter)
         }, else View::new(&cx.app)),
         None,
-        // The `model-picker` experiment's rows carry columns of facts.
+        // The `model-picker` experiment's rows carry a provider column, and a line of facts follows the list: Large
+        // fits long provider names beside titles with a variant, and the whole line of facts.
         DialogOptions::new(if local.experiment("model-picker") { DialogSize::Large } else { DialogSize::Medium }),
     );
 }
@@ -377,18 +378,10 @@ impl Catalog {
         });
         let providers = fuzzy::Targets::new(&rows, |row| [Some(row.provider_name()), Some(row.provider_id())]);
         // Each column as wide as its longest text, up to a cap; a column no row fills takes no room.
-        let widest = |text: &dyn Fn(&Row) -> &str, cap: usize| {
-            rows.iter().map(|row| text(row).chars().count()).max().unwrap_or(0).min(cap) as u32
-        };
-        let widths = experiment.then(|| {
-            [
-                widest(&|row| row.provider_name(), 16),
-                widest(&|row| &row.facts[0], 6),
-                widest(&|row| &row.facts[1], 14),
-                widest(&|row| &row.facts[2], 8),
-                widest(&|row| &row.facts[3], 5),
-            ]
-        });
+        // The provider column is as wide as the longest provider name, so that names such as `Anomaly / OpenCode Go`
+        // show whole, up to a cap that leaves the title room.
+        let provider_width = experiment
+            .then(|| rows.iter().map(|row| row.provider_name().chars().count()).max().unwrap_or(0).min(32) as u32);
         Self {
             connected,
             sections,
@@ -398,7 +391,7 @@ impl Catalog {
             targets,
             providers,
             experiment,
-            widths,
+            provider_width,
             picked: RefCell::default(),
             collapse: experiment && local.experiment("model-picker-collapse"),
             current: local.standard(),
@@ -516,6 +509,10 @@ impl Catalog {
             }
             marked(&mut option, row.favorite, self.marker);
             self.columns(&mut option, row, None);
+            // Under its provider's header a row does not repeat the provider.
+            if option.category.as_deref() == Some(row.provider_name()) {
+                option.columns.clear();
+            }
             option
         };
         if !self.connected {
@@ -584,22 +581,17 @@ impl Catalog {
         options
     }
 
-    /// With the experiment, moves the provider out of the description into the first of the row's columns, and shows
+    /// With the experiment, moves the provider out of the description into a column, the facts under the list, and shows
     /// `variant` (or the saved one) beside the title.
     fn columns(&self, option: &mut SelectOption<Model>, row: &Row, variant: Option<&str>) {
-        let Some(widths) = self.widths else { return };
+        let Some(width) = self.provider_width else { return };
         if let Some(variant) = variant.or(row.saved.as_deref()) {
             option.title = format!("{} · {variant}", row.title);
         }
         option.description = None;
         option.search_description = None;
-        let texts = std::iter::once(row.provider_name()).chain(row.facts.iter().map(String::as_str));
-        option.columns = texts
-            .zip(widths)
-            .enumerate()
-            .filter(|(_, (_, width))| *width > 0)
-            .map(|(at, (text, width))| select::Column { text: text.to_owned(), width, right: matches!(at, 1 | 2) })
-            .collect();
+        option.columns = vec![select::Column { text: row.provider_name().to_owned(), width }];
+        option.detail = Some(select::Detail::Text(row.facts.clone()));
     }
 }
 
@@ -629,28 +621,28 @@ fn unversioned(title: &str) -> String {
     kept.split(|c: char| !c.is_alphanumeric()).filter(|word| !word.is_empty()).collect::<Vec<_>>().join(" ")
 }
 
-/// The facts a row shows under the `model-picker` experiment: the context window, the price in dollars per million
-/// input and output tokens (or `Free`), the release month, and `beta` or `alpha` from the status.
-fn facts(model: &ModelInfo) -> [String; 4] {
+/// The line of facts shown under the list for the highlighted model under the `model-picker` experiment, each only
+/// when the model has it: the context window, the price in dollars per million input and output tokens (or `Free`),
+/// the release month, and `beta` or `alpha` from the status.
+fn facts(model: &ModelInfo) -> String {
+    let context = (model.limit.context > 0).then(|| format!("{} context", tokens(model.limit.context)));
     let price = match model.cost.first() {
-        _ if is_free(model) => "Free".to_owned(),
-        Some(cost) => format!("${}/${}", dollars(cost.input), dollars(cost.output)),
-        None => String::new(),
+        _ if is_free(model) => Some("Free".to_owned()),
+        Some(cost) => Some(format!("${}/${} per 1M tokens", dollars(cost.input), dollars(cost.output))),
+        None => None,
     };
     // Release dates are days, so the month is read in UTC.
     let released = model.time.released as i64;
-    let month = if released > 0 {
+    let month = (released > 0).then(|| {
         let date = opencode_util::time::Date::from_days(released.div_euclid(86_400_000));
         format!("{} {}", opencode_util::time::MONTHS[date.month as usize - 1], date.year)
-    } else {
-        String::new()
-    };
+    });
     let tag = match model.status {
-        ModelInfoStatus::Beta => "beta",
-        ModelInfoStatus::Alpha => "alpha",
-        _ => "",
+        ModelInfoStatus::Beta => Some("beta".to_owned()),
+        ModelInfoStatus::Alpha => Some("alpha".to_owned()),
+        _ => None,
     };
-    [tokens(model.limit.context), price, month, tag.to_owned()]
+    [context, price, month, tag].into_iter().flatten().collect::<Vec<_>>().join(" · ")
 }
 
 /// Marks a favorite in the trailing slot, which only marks favorites.

@@ -20,6 +20,7 @@ use opencode_tui::local::{Files, Local};
 use opencode_tui::{Deps, Route};
 use opencode_ui::dialog::{DialogKeymap, Dialogs, route_keys};
 use opencode_ui::keymap::{Keybinds, Options};
+use opencode_ui::select;
 use opencode_ui::theme::{Catalog, Theme, ThemeMode};
 use opencode_ui::toast::Toasts;
 use opentui::prelude::*;
@@ -931,23 +932,36 @@ fn a_title_lists_its_model_from_the_first_provider_first() {
     }
 }
 #[test]
-fn every_row_shows_its_provider_in_one_aligned_column() {
+fn rows_show_the_whole_provider_where_no_header_names_it_and_the_detail_line_the_facts() {
     let (providers, models) = corpus_catalog();
-    let names: Vec<String> = providers.as_array().unwrap().iter().map(|p| p["name"].as_str().unwrap().into()).collect();
-    let (h, _home) = serve(providers, models.clone(), support::decode(PICKER));
-    // A favorite's row ends with a marker that the others lack.
-    h.tui.local.toggle_favorite(&Model::new("openai", "gpt-6.1-terra"));
-    h.app.resize(100, 120);
-    model::show(&h.tui.local, None);
-    let screen = h.wait_for("Search models");
-    // Where each row's provider column starts: after the two cells before a column, on a line that is not a header.
-    let column = |line: &str| {
-        let at = names.iter().filter(|name| line.trim() != name.as_str());
-        at.filter_map(|name| line.rfind(&format!("  {name}"))).max().map(|at| line[..at].chars().count())
-    };
-    let columns: Vec<usize> = screen.lines().filter_map(column).collect();
-    assert!(columns.len() >= models.as_array().unwrap().len(), "{screen}");
-    assert!(columns.windows(2).all(|pair| pair[0] == pair[1]), "{screen}");
+    let (h, _home) = serve(providers.clone(), models.clone(), support::decode(PICKER));
+    let local = h.tui.local.clone();
+    local.toggle_favorite(&Model::new("opencode", "big-pickle"));
+    local.set(&Model::new("digitalocean", "openai-o1"), true);
+    let name =
+        |id: &str| providers.as_array().unwrap().iter().find(|p| p["id"] == id).unwrap()["name"].as_str().unwrap();
+    let models = models.as_array().unwrap();
+    let searched = models.iter().flat_map(|info| model::options(&local, info["name"].as_str().unwrap()));
+    for row in model::options(&local, "").into_iter().chain(searched) {
+        let provider = name(&row.value.provider_id);
+        let shown: Vec<&str> = row.columns.iter().map(|column| column.text.as_str()).collect();
+        let want: &[&str] = if row.category.as_deref() == Some(provider) { &[] } else { &[provider] };
+        assert_eq!(shown, want, "{:?} under {:?}", row.value, row.category);
+    }
+    let listed = model::options(&local, "");
+    for info in models {
+        let value = Model::new(info["providerID"].as_str().unwrap(), info["id"].as_str().unwrap());
+        let date = opencode_util::time::Date::from_days(info["time"]["released"].as_i64().unwrap() / 86_400_000);
+        let month = format!("{} {}", opencode_util::time::MONTHS[date.month as usize - 1], date.year);
+        // The catalog's models have a 1K context, no price unless free, and no status tag.
+        let free = (value.provider_id == "opencode").then_some("Free");
+        let facts = ["1K context"].into_iter().chain(free).chain([month.as_str()]).collect::<Vec<_>>().join(" · ");
+        let row = listed.iter().find(|row| row.value == value).unwrap();
+        assert!(matches!(&row.detail, Some(select::Detail::Text(text)) if *text == facts), "{value:?}");
+    }
+    // The column fits the longest provider name whole.
+    model::show(&local, None);
+    assert!(h.wait_for("Favorites").contains("Anomaly / OpenCode "));
 }
 #[test]
 fn every_model_stays_in_its_provider_group_and_the_current_one_is_marked_once() {
@@ -1064,7 +1078,7 @@ fn older_versions_collapse_but_never_the_current_favorite_or_recent_models() {
 /// providers, in the picker's provider order, and the models in server order (newest first).
 fn corpus_catalog() -> (Value, Value) {
     const PROVIDERS: &[(&str, &str)] = &[
-        ("opencode", "OpenCode"),
+        ("opencode", "Anomaly / OpenCode"),
         ("openai", "OpenAI"),
         ("anthropic", "Anthropic"),
         ("github-copilot", "GitHub Copilot"),

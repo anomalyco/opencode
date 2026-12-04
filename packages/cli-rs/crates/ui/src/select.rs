@@ -95,19 +95,13 @@ pub struct SelectOption<T> {
     pub on_select: Option<OnDialog>,
 }
 
-/// A fixed-width cell of a row, in the row's secondary color. The rows of one list give their columns the same widths
-/// so that they line up. When the row cannot fit every column next to a title of [`COLUMN_TITLE`] cells, it leaves
-/// out the last ones first.
+/// A fixed-width cell of a row after its title, in the row's secondary color. The rows of one list give their columns
+/// the same widths so that they line up; a row too narrow for them cuts its title.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Column {
     pub text: String,
     pub width: u32,
-    /// Aligns the text to the right of its cell, as for numbers.
-    pub right: bool,
 }
-
-/// The cells a row keeps for its title before it shows a column.
-pub const COLUMN_TITLE: u32 = 24;
 
 impl<T> SelectOption<T> {
     pub fn new(title: impl Into<String>, value: T) -> Self {
@@ -1428,7 +1422,7 @@ impl<T: Clone + PartialEq + 'static> Select<T> {
         // A value shown twice is marked current once, on its first copy.
         let current = self.props().current.as_ref() == Some(&option.value)
             && self.index_of(&option.value) == self.index_in(&option.value, option.category.as_deref());
-        option_row(&self.0.cx, option, description, footer, active, current, self.0.width.get())
+        option_row(&self.0.cx, option, description, footer, active, current)
     }
 
     fn row_mouse(&self, row: &View, value: T, category: Option<String>) {
@@ -1574,7 +1568,6 @@ fn option_row<T>(
     footer: Option<&str>,
     active: bool,
     current: bool,
-    width: u32,
 ) -> View {
     let app = &cx.app;
     let theme = &cx.theme;
@@ -1612,16 +1605,9 @@ fn option_row<T>(
     row.add(
         &Text::new(app, spans).grow(1.0).basis(Length::Auto).fg(text).overflow(Overflow::Hidden).wrap(WrapMode::None),
     );
-    // The same room on every row, footer or not, so that the columns kept line up: two cells for a footer marker.
-    let mut room = width.saturating_sub(COLUMN_TITLE + 2);
     // Each column takes two cells before it: the row's gap and a margin.
     for column in &option.columns {
-        if column.width + 2 > room {
-            break;
-        }
-        room -= column.width + 2;
         let cell = truncate(&column.text, column.width as usize);
-        let cell = if column.right { format!("{cell:>0$}", column.width as usize) } else { cell };
         let text = Text::new(app, cell).width(column.width).shrink(0.0).fg(secondary).wrap(WrapMode::None);
         row.add(&text.margin_edge(Edge::Left, 1));
     }
