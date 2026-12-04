@@ -494,7 +494,7 @@ describe("MachineTools", () => {
     }).pipe(Effect.provide(makeGraph({ environment, directory: work })))
   })
 
-  on.effect("preserves existing local file permissions on overwrite and stages new files privately", () =>
+  on.effect("preserves existing local file permissions on overwrite and uses default umask for new files", () =>
     withTempDir((tmp) => {
       if (process.platform === "win32") return Effect.void
       const work = path.join(tmp.path, "work")
@@ -503,11 +503,13 @@ describe("MachineTools", () => {
         const secret = path.join(tmp.path, "secret.key")
         const script = path.join(tmp.path, "run.sh")
         const fresh = path.join(tmp.path, "fresh.bin")
+        const baseline = path.join(tmp.path, "baseline.bin")
         yield* Effect.promise(async () => {
           await fs.writeFile(secret, "old", { mode: 0o600 })
           await fs.chmod(secret, 0o600)
           await fs.writeFile(script, "#!/bin/sh", { mode: 0o755 })
           await fs.chmod(script, 0o755)
+          await fs.writeFile(baseline, "default-umask")
         })
         const registry = yield* setup("machines")
         const machines = yield* Machines.Service
@@ -527,9 +529,10 @@ describe("MachineTools", () => {
           `return await tools.machine.copy({ from: "gpu:/payload.bin", to: ${JSON.stringify(fresh)} })`,
         )
 
+        const defaultMode = (yield* Effect.promise(() => fs.stat(baseline))).mode & 0o777
         expect((yield* Effect.promise(() => fs.stat(secret))).mode & 0o777).toBe(0o600)
         expect((yield* Effect.promise(() => fs.stat(script))).mode & 0o777).toBe(0o755)
-        expect((yield* Effect.promise(() => fs.stat(fresh))).mode & 0o777).toBe(0o600)
+        expect((yield* Effect.promise(() => fs.stat(fresh))).mode & 0o777).toBe(defaultMode)
       }).pipe(Effect.provide(makeGraph({ directory: work })))
     }),
   )

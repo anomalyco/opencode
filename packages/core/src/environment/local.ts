@@ -104,9 +104,14 @@ export const localFiles: Files = {
       let moved = false
       yield* Effect.scoped(
         Effect.gen(function* () {
-          // Stage privately (0600) so secrets are never briefly world-readable while streaming.
+          // Stage replacements privately (0600) so restricted files never briefly widen; new files use default umask.
           const handle = yield* Effect.acquireRelease(
-            Effect.uninterruptible(attempt(temporary, () => fs.open(temporary, "wx", 0o600))),
+            Effect.uninterruptible(
+              attempt(temporary, async () => {
+                const initial = await fs.lstat(value).catch(() => undefined)
+                return fs.open(temporary, "wx", initial?.isFile() ? 0o600 : 0o666)
+              }),
+            ),
             (file) =>
               Effect.promise(() => file.close()).pipe(
                 Effect.ignore,
