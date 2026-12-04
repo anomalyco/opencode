@@ -1765,6 +1765,7 @@ test("a composer recalls and keeps prompts another window sends, and a recall re
     await second.editor.press("Enter")
     await expect(second.editor).toBeEmpty()
   }
+
   await expect.poll(() => readPromptHistory(other)).toEqual(["Sent in B2", "Sent in B"])
   await second.editor.press("ArrowUp")
   await expect(second.editor).toHaveText("Sent in B2")

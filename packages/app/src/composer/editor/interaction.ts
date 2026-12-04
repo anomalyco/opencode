@@ -366,6 +366,7 @@ export function createComposerEditor(input: {
     })),
   )
   // Rows that still read the same keep recall's place, as when another session's prompt joins a session-scoped history.
+
   createEffect(
     on(history, (items, _, previous?: ComposerSuggestion[]) => {
       if (

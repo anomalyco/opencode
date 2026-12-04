@@ -680,6 +680,7 @@ export function persisted<S extends Schema.ConstraintCodec<object, unknown>>(
     config.sync && typeof BroadcastChannel !== "undefined"
       ? new BroadcastChannel(`opencode.persist:${config.storage ?? "default"}:${config.key}`)
       : undefined
+
   const sync = channel ? messageSync(channel) : undefined
 
   if (channel) onCleanup(() => channel.close())

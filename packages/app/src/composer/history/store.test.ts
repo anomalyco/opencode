@@ -30,9 +30,11 @@ let current: Platform | undefined
 
 // The history reads its platform from context; spreading the real module keeps every other export.
 const real = await import("@/runtime/platform/platform")
+
 mock.module("@/runtime/platform/platform", () => ({ ...real, usePlatform: () => current }))
 
 const { useComposerHistory } = await import("./store")
+
 const { flushPersisted } = await import("@/runtime/persistence/persist")
 
 const historyIn = (platform: Platform) => {
@@ -156,6 +158,7 @@ test("the shared history keeps no reference to the composer that created it", as
 
     return owner
   })
+
   await settle()
   Bun.gc(true)
 
