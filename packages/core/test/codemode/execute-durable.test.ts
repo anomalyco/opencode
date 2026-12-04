@@ -937,6 +937,75 @@ describe("execute as a durable tool", () => {
       server.stop(true)
     }
   })
+
+  test("an unconsumed response blocks a suspend without sending the request again", async () => {
+    const store = CodeModeSnapshots.memory()
+    const requests: Array<string> = []
+    const server = Bun.serve({
+      port: 0,
+      fetch: (request) => {
+        requests.push(request.method)
+        return new Response("posted")
+      },
+    })
+    const first = slow()
+    const { phases } = executeTool(registration("slow", idempotent(unreached)), first.runner)
+    try {
+      const url = `http://127.0.0.1:${server.port}/`
+      const data = startData(
+        await run(
+          phases.start(
+            {
+              code: `const response = await fetch(${JSON.stringify(url)}, { method: "POST", body: "hi" }); await tools.slow({ value: 1 }); return await response.text()`,
+            },
+            context,
+          ),
+          store,
+        ),
+      )
+      await first.called
+      const suspended = await runExit(CodeModeTool.suspend(data.runID), store)
+      expect(Exit.isFailure(suspended) && String(Exit.findErrorOption(suspended).pipe(Option.getOrThrow))).toContain(
+        "body is still live",
+      )
+      expect(Option.isNone(await run(store.read(data.runID), store))).toBe(true)
+      // The refused suspend leaves the run and its response alone: no snapshot, no retry of the POST.
+      expect(requests).toEqual(["POST"])
+      await run(phases.cancel(data, context), store)
+    } finally {
+      server.stop(true)
+    }
+  })
+
+  test("a response whose body was consumed does not block a later suspend", async () => {
+    const store = CodeModeSnapshots.memory()
+    const server = Bun.serve({ port: 0, fetch: () => new Response("posted") })
+    const first = slow()
+    const { phases } = executeTool(registration("slow", idempotent(unreached)), first.runner)
+    try {
+      const data = startData(
+        await run(
+          phases.start(
+            {
+              code: `const response = await fetch(${JSON.stringify(server.url.href)}); const text = await response.text(); await tools.slow({ value: 1 }); return { text, status: response.status }`,
+            },
+            context,
+          ),
+          store,
+        ),
+      )
+      await first.called
+      expect(await run(CodeModeTool.suspend(data.runID), store)).toBe(true)
+      expect(Option.isSome(await run(store.read(data.runID), store))).toBe(true)
+      const resumed = await run(
+        executeTool(registration("slow", idempotent(unreached)), first.runner).phases.wait(data, context),
+        store,
+      )
+      expect(resumed.output.output).toBe('{"text":"posted","status":200}')
+    } finally {
+      server.stop(true)
+    }
+  })
 })
 
 describe("suspending every run for a planned handoff", () => {

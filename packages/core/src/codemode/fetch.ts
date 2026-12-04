@@ -81,8 +81,11 @@ const fetch = (input: string | URL, given: Init = {}) =>
         catch: (error) => error,
       })
       const location = response.headers.get("location")
-      if (!redirectStatuses.has(response.status) || location === null)
-        return new Extension.StreamingResponse(response, redirects > 0)
+      if (!redirectStatuses.has(response.status) || location === null) {
+        const result = new Extension.StreamingResponse(response, redirects > 0)
+        track(execution.runID, result.response, execution.signal)
+        return result
+      }
       yield* Effect.tryPromise({ try: async () => response.body?.cancel(), catch: (error) => error })
       if (redirects >= MAX_REDIRECTS)
         return yield* Effect.fail(new Error(`Too many redirects (more than ${MAX_REDIRECTS})`))
@@ -140,7 +143,9 @@ const fetchOpencode = (url: string, init: Init) =>
         signal: execution.signal,
       }),
     )
-    return new Extension.StreamingResponse(response, false)
+    const result = new Extension.StreamingResponse(response, false)
+    track(execution.runID, result.response, execution.signal)
+    return result
   })
 
 // The request a browser sends after a redirect: 303, and 301/302 after a POST, become a GET without a body, and
@@ -160,6 +165,63 @@ const redirected = (request: Init, status: number, from: string, to: URL): Init 
     headers: Array.from(headers),
     body: toGet ? undefined : request.body,
   }
+}
+
+/**
+ * A fetch response's body is live host state that a snapshot cannot keep: psychoscript saves the response's methods
+ * as lost. Remember each response whose body could still deliver data, so `suspend` refuses before it loses one.
+ */
+const liveResponses = new Map<string, Set<WeakRef<Response>>>()
+// The responses whose clone is watched, so a clone held after its source is dropped blocks a suspend too.
+const watched = new WeakSet<Response>()
+
+const liveBody = (response: Response) => {
+  const body = response.body
+  return body !== null && (!response.bodyUsed || body.locked)
+}
+
+const track = (runID: string | undefined, response: Response, signal: AbortSignal) => {
+  if (runID === undefined || signal.aborted || !liveBody(response)) return
+  const known = liveResponses.get(runID)
+  const tracked = known ?? new Set<WeakRef<Response>>()
+  if (known === undefined) {
+    liveResponses.set(runID, tracked)
+    // The run ended: a resume in this process tracks its own responses.
+    signal.addEventListener(
+      "abort",
+      () => {
+        if (liveResponses.get(runID) === tracked) liveResponses.delete(runID)
+      },
+      { once: true },
+    )
+  }
+  tracked.add(new WeakRef(response))
+  if (watched.has(response)) return
+  watched.add(response)
+  const clone = response.clone.bind(response)
+  Object.defineProperty(response, "clone", {
+    configurable: true,
+    value: () => {
+      const copy = clone()
+      // Bun's fetch and undici name Response differently; the object a clone gives is the same shape.
+      track(runID, copy as Response, signal)
+      return copy
+    },
+  })
+}
+
+/** Whether a run holds a fetch response whose body can still deliver data, which a snapshot cannot keep. */
+export const holdsLiveResponse = (runID: string) => {
+  const tracked = liveResponses.get(runID)
+  if (tracked === undefined) return false
+  const holding = new Set<WeakRef<Response>>()
+  for (const ref of tracked) {
+    const response = ref.deref()
+    if (response !== undefined && liveBody(response)) holding.add(ref)
+  }
+  if (holding.size === 0) liveResponses.delete(runID)
+  else liveResponses.set(runID, holding)
+  return holding.size > 0
 }
 
 export const extension = Extension.make({
