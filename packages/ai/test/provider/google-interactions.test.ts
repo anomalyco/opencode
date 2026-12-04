@@ -1,7 +1,9 @@
 import { describe, expect } from "bun:test"
 import { Deferred, Effect, Fiber, Stream } from "effect"
-import { AI, ai, isRetryable, Media, Message, MediaPart } from "../../src/effect.js"
+import { AI, ai, isRetryable, Media, Message, MediaPart, ToolDefinition } from "../../src/effect.js"
+import { GoogleInteractions } from "../../src/protocols/google-interactions.js"
 import { Google } from "../../src/providers.js"
+import { Auth } from "../../src/route.js"
 import { compileRequest } from "../../src/testing.js"
 import { it } from "../lib/effect.js"
 import { dynamicResponse, fixedResponse } from "../lib/http.js"
@@ -11,6 +13,51 @@ import { generateResponse } from "../lib/response.js"
 const model = Google.configure({ apiKey: "test", baseURL: "https://generativelanguage.test/v1beta" }).interactions(
   "gemini-3.8-flash",
 )
+
+const interactions = GoogleInteractions.route.with({
+  endpoint: { baseURL: "https://generativelanguage.test/v1beta" },
+  auth: Auth.header("x-goog-api-key", "test"),
+})
+const toolUpdates = { updates: ["add", "remove", "replace"] } as const
+const updating = interactions.model({ id: "gemini-4-neon", capabilities: { systemUpdates: true, tools: toolUpdates } })
+
+const defineTool = (name: string, description = `${name} tool`) =>
+  ToolDefinition.make({ name, description, inputSchema: { type: "object" } })
+const read = defineTool("read")
+const edit = defineTool("edit")
+const write = defineTool("write")
+const fn = (tool: ToolDefinition) => ({
+  type: "function",
+  name: tool.name,
+  description: tool.description,
+  parameters: tool.inputSchema,
+})
+const ui = (text: string) => ({ type: "user_input", content: [{ type: "text", text }] })
+const mo = (text: string) => ({ type: "model_output", content: [{ type: "text", text }] })
+const si = (
+  texts: ReadonlyArray<string>,
+  tools: { removed?: ReadonlyArray<string>; added?: ReadonlyArray<ToolDefinition> } = {},
+) => ({
+  type: "system_input",
+  ...(texts.length ? { content: texts.map((text) => ({ type: "text", text })) } : {}),
+  ...(tools.removed ? { removed_tools: tools.removed.map((name) => ({ type: "function", name })) } : {}),
+  ...(tools.added ? { added_tools: tools.added.map(fn) } : {}),
+})
+const wrapped = (text: string) => ui(`<system-update>\n${text}\n</system-update>`)
+const call = Message.assistant([{ type: "tool-call", id: "call_1", name: "read", input: { path: "a.txt" } }])
+const result = Message.tool({ id: "call_1", name: "read", result: { text: "contents" } })
+const loop = [
+  {
+    type: "function_call",
+    id: "call_1",
+    name: "read",
+    arguments: { path: "a.txt" },
+    signature: "skip_thought_signature_validator",
+  },
+  { type: "function_result", call_id: "call_1", name: "read", result: { text: "contents" } },
+]
+const compile = (input: Parameters<typeof ai.request>[0]) =>
+  compileRequest(ai.request(input)).pipe(Effect.map((prepared) => prepared.body))
 
 const generate = (...events: ReadonlyArray<unknown>) =>
   AI.generate(ai.request({ model, prompt: "Hi" })).pipe(Effect.provide(fixedResponse(sseEvents(...events))))
@@ -287,6 +334,228 @@ describe("Google Interactions", () => {
       })
     }),
   )
+
+  describe("system and tool updates", () => {
+    it.effect("sends a system update before the next user turn as a system_input", () =>
+      Effect.gen(function* () {
+        const messages = [
+          Message.user("One."),
+          Message.assistant("Done."),
+          Message.system("Reply in French."),
+          Message.user("Two."),
+        ]
+        const body = yield* compile({ model: updating, system: "Be helpful.", messages })
+        expect(body.system_instruction).toBe("Be helpful.")
+        expect(body.input).toEqual([ui("One."), mo("Done."), si(["Reply in French."]), ui("Two.")])
+
+        const after = yield* compile({
+          model: updating,
+          system: "Be helpful.",
+          messages: [
+            Message.user("One."),
+            Message.assistant("Done."),
+            Message.user("Two."),
+            Message.system("Reply in French."),
+          ],
+        })
+        expect(after.input).toEqual(body.input)
+      }),
+    )
+
+    it.effect("keeps today's wrapped user text without the capability", () =>
+      Effect.gen(function* () {
+        const body = yield* compile({
+          model,
+          tools: [read, edit],
+          messages: [
+            Message.user("One."),
+            Message.assistant("Done."),
+            Message.system("Reply in French."),
+            Message.tools({ add: [write], remove: ["edit"] }),
+            Message.user("Two."),
+          ],
+        })
+        expect(body.input).toEqual([ui("One."), mo("Done."), wrapped("Reply in French."), ui("Two.")])
+        expect(body.tools).toEqual([fn(read), fn(write)])
+      }),
+    )
+
+    it.effect("continues a tool loop after a placeholder model step", () =>
+      Effect.gen(function* () {
+        const history = [Message.user("Read a.txt."), call, result, Message.system("Reply in French.")]
+        const body = yield* compile({ model: updating, tools: [read], messages: history })
+        const expected = [ui("Read a.txt."), ...loop, mo("…"), si(["Reply in French."]), ui("Continue.")]
+        expect(body.input).toEqual(expected)
+
+        const replay = yield* compile({
+          model: updating,
+          tools: [read],
+          messages: [...history, Message.assistant("Fini.")],
+        })
+        expect(replay.input).toEqual([...expected, mo("Fini.")])
+      }),
+    )
+
+    it.effect("sends an update between a tool call and its result after the result", () =>
+      Effect.gen(function* () {
+        const body = yield* compile({
+          model: updating,
+          tools: [read],
+          messages: [Message.user("Read a.txt."), call, Message.system("Reply in French."), result],
+        })
+        expect(body.input).toEqual([ui("Read a.txt."), ...loop, mo("…"), si(["Reply in French."]), ui("Continue.")])
+      }),
+    )
+
+    it.effect("merges the text and tool updates of one boundary into one step", () =>
+      Effect.gen(function* () {
+        const body = yield* compile({
+          model: updating,
+          system: "Be helpful.",
+          tools: [read, edit],
+          messages: [
+            Message.user("One."),
+            call,
+            result,
+            Message.system("Reply in French."),
+            Message.tools({ add: [write], remove: ["edit"] }),
+            Message.system("Be brief."),
+          ],
+        })
+        expect(body.system_instruction).toBe("Be helpful.")
+        expect(body.tools).toEqual([fn(read), fn(edit)])
+        expect(body.input).toEqual([
+          ui("One."),
+          ...loop,
+          mo("…"),
+          si(["Reply in French.", "Be brief."], { removed: ["edit"], added: [write] }),
+          ui("Continue."),
+        ])
+      }),
+    )
+
+    it.effect("adds, removes and redefines function tools while top-level tools stay frozen", () =>
+      Effect.gen(function* () {
+        const v2 = defineTool("edit", "edit v2")
+        const body = yield* compile({
+          model: updating,
+          tools: [read, edit],
+          messages: [
+            Message.user("One."),
+            Message.assistant("A."),
+            Message.tools({ add: [write] }),
+            Message.user("Two."),
+            Message.assistant("B."),
+            Message.tools({ add: [v2] }),
+            Message.tools({ remove: ["write"] }),
+            Message.user("Three."),
+            Message.assistant("C."),
+            Message.tools({ add: [read], remove: ["read"] }),
+            Message.tools({ remove: ["read"] }),
+            Message.user("Four."),
+          ],
+        })
+        expect(body.tools).toEqual([fn(read), fn(edit)])
+        expect(body.input).toEqual([
+          ui("One."),
+          mo("A."),
+          si([], { added: [write] }),
+          ui("Two."),
+          mo("B."),
+          si([], { removed: ["edit", "write"], added: [v2] }),
+          ui("Three."),
+          mo("C."),
+          si([], { removed: ["read"] }),
+          ui("Four."),
+        ])
+      }),
+    )
+
+    it.effect("re-adds a tool removed earlier without removing it again", () =>
+      Effect.gen(function* () {
+        const body = yield* compile({
+          model: updating,
+          tools: [read, edit],
+          messages: [
+            Message.user("One."),
+            Message.assistant("A."),
+            Message.tools({ remove: ["edit"] }),
+            Message.user("Two."),
+            Message.assistant("B."),
+            Message.tools({ add: [edit] }),
+            Message.user("Three."),
+          ],
+        })
+        expect(body.tools).toEqual([fn(read), fn(edit)])
+        expect(body.input).toEqual([
+          ui("One."),
+          mo("A."),
+          si([], { removed: ["edit"] }),
+          ui("Two."),
+          mo("B."),
+          si([], { added: [edit] }),
+          ui("Three."),
+        ])
+      }),
+    )
+
+    it.effect("folds tool updates without system updates and keeps hosted tools unsupported", () =>
+      Effect.gen(function* () {
+        const toolsOnly = interactions.model({ id: "gemini-4-neon", capabilities: { tools: toolUpdates } })
+        const messages = [
+          Message.user("One."),
+          Message.assistant("A."),
+          Message.tools({ add: [write] }),
+          Message.user("Two."),
+        ]
+        const folded = yield* compile({ model: toolsOnly, tools: [read], messages })
+        expect(folded.tools).toEqual([fn(read), fn(write)])
+        expect(folded.input).toEqual([ui("One."), mo("A."), ui("Two.")])
+
+        const search = ToolDefinition.make({
+          name: "google_search",
+          description: "Search.",
+          inputSchema: { type: "object" },
+          native: { google: { type: "google_search" } },
+        })
+        const error = yield* compile({
+          model: updating,
+          tools: [read],
+          messages: [
+            Message.user("One."),
+            Message.assistant("A."),
+            Message.tools({ add: [search] }),
+            Message.user("Two."),
+          ],
+        }).pipe(Effect.flip)
+        expect(error.reason).toMatchObject({
+          _tag: "InvalidRequest",
+          message: "Google Interactions hosted tools are not supported",
+        })
+      }),
+    )
+
+    it.effect("starts a previous_interaction_id continuation with the update", () =>
+      Effect.gen(function* () {
+        const body = yield* compile({
+          model: updating,
+          tools: [read],
+          providerOptions: { previousInteractionId: "int_1" },
+          messages: [result, Message.system("Reply in French.")],
+        })
+        expect(body.previous_interaction_id).toBe("int_1")
+        expect(body.input).toEqual([loop[1], mo("…"), si(["Reply in French."]), ui("Continue.")])
+
+        const next = yield* compile({
+          model: updating,
+          tools: [read],
+          providerOptions: { previousInteractionId: "int_2" },
+          messages: [Message.system("Reply in French."), Message.user("Two.")],
+        })
+        expect(next.input).toEqual([si(["Reply in French."]), ui("Two.")])
+      }),
+    )
+  })
 })
 
 describe("Google Interactions response continuation", () => {
