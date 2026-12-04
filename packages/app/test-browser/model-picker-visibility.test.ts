@@ -39,7 +39,7 @@ const { ThemeProvider } = await import("@opencode/ui/theme/context")
 
 const { createMemoryStorage, DialogLabRuntime } = await import("@/lab/dialog-runtime")
 
-const { consoleModelGroup, ProviderModelSections } = await import("@/providers/models/provider-group")
+const { ProviderModelSections } = await import("@/providers/models/provider-group")
 
 const { DialogSelectModel } = await import("@/providers/models/select-dialog")
 
@@ -256,14 +256,14 @@ describe("DialogSelectModel visibility filtering", () => {
 })
 
 describe("ProviderModelSections direct provider visibility menu", () => {
-  test("exposes Enable all / Disable all on direct providers, OpenCode Free, and Console nested providers", () => {
-    const sonnet = makeModel({ id: "sonnet", name: "Sonnet", providerID: "anthropic", providerName: "Anthropic" })
+  test("lists every provider flat under its name as sent, with Enable all / Disable all, and OpenCode Free last", () => {
+    const sonnet = makeModel({ id: "sonnet", name: "Sonnet", providerID: "anthropic", providerName: "Qux" })
 
     const paid = makeModel({
       id: "opus",
       name: "Opus",
       providerID: "opencode",
-      providerName: "Acme / OpenCode",
+      providerName: "Foo / OpenCode",
       integrationID: "opencode",
       inputCost: 5,
     })
@@ -272,7 +272,7 @@ describe("ProviderModelSections direct provider visibility menu", () => {
       id: "big-pickle",
       name: "Big Pickle",
       providerID: "opencode",
-      providerName: "Acme / OpenCode",
+      providerName: "Foo / OpenCode",
       integrationID: "opencode",
       inputCost: 0,
     })
@@ -281,7 +281,7 @@ describe("ProviderModelSections direct provider visibility menu", () => {
       id: "gemini",
       name: "Gemini",
       providerID: "console-google",
-      providerName: "Acme / Google",
+      providerName: "Foo / Bar",
       integrationID: "opencode",
       inputCost: 2,
     })
@@ -297,7 +297,6 @@ describe("ProviderModelSections direct provider visibility menu", () => {
     const container = mount(() =>
       createComponent(ProviderModelSections, {
         groups,
-        managed: consoleModelGroup([paid, free, managedGoogle, sonnet]),
         expanded: () => true,
         disabled: false,
         onExpandedChange: () => {},
@@ -315,17 +314,20 @@ describe("ProviderModelSections direct provider visibility menu", () => {
       }),
     )
 
-    const directSections = [...container.querySelectorAll<HTMLElement>('[data-component="settings-models-provider"]')]
-    const nestedGroups = [...container.querySelectorAll<HTMLElement>('[data-component="provider-model-group"]')]
-    expect(directSections).toHaveLength(2)
-    expect(nestedGroups).toHaveLength(2)
+    const sections = [...container.querySelectorAll<HTMLElement>('[data-component="settings-models-provider"]')]
+    expect(container.querySelector('[data-component="provider-model-group"]')).toBeNull()
+    expect(sections.map((section) => section.querySelector(".settings-models-group-title")?.textContent)).toEqual([
+      "Foo / OpenCode",
+      "Foo / Bar",
+      "Qux",
+      "OpenCode Free",
+    ])
 
-    // Direct Anthropic provider, OpenCode Free section (listed last), and Console nested Google provider.
-    clickMenuAction(directSections[0], "Enable all models")
-    clickMenuAction(directSections[0], "Disable all models")
-    clickMenuAction(directSections[1], "Disable all models")
-    clickMenuAction(directSections[1], "Enable all models")
-    clickMenuAction(nestedGroups[1], "Disable all models")
+    clickMenuAction(sections[2], "Enable all models")
+    clickMenuAction(sections[2], "Disable all models")
+    clickMenuAction(sections[3], "Disable all models")
+    clickMenuAction(sections[3], "Enable all models")
+    clickMenuAction(sections[1], "Disable all models")
 
     expect(calls).toEqual([
       { providerID: "anthropic", visible: true, free: false },
@@ -336,7 +338,7 @@ describe("ProviderModelSections direct provider visibility menu", () => {
     ])
   })
 
-  test("separates direct paid OpenCode from OpenCode Free when not in a Console workspace", () => {
+  test("separates paid OpenCode from OpenCode Free", () => {
     const paid = makeModel({ id: "opus", name: "Opus", providerID: "opencode", providerName: "OpenCode", inputCost: 5 })
 
     const free = makeModel({
@@ -352,7 +354,6 @@ describe("ProviderModelSections direct provider visibility menu", () => {
     const container = mount(() =>
       createComponent(ProviderModelSections, {
         groups: [{ category: "opencode", items: [paid, free] }],
-        managed: consoleModelGroup([paid, free]),
         expanded: () => true,
         disabled: false,
         onExpandedChange: () => {},
@@ -379,7 +380,6 @@ describe("ProviderModelSections direct provider visibility menu", () => {
     const container = mount(() =>
       createComponent(ProviderModelSections, {
         groups: [{ category: "anthropic", items: [sonnet] }],
-        managed: undefined,
         expanded: () => true,
         disabled: false,
         onExpandedChange: () => {},
@@ -396,7 +396,6 @@ describe("ProviderModelSections direct provider visibility menu", () => {
     const container = mount(() =>
       createComponent(ProviderModelSections, {
         groups: [{ category: "anthropic", items: [sonnet] }],
-        managed: undefined,
         expanded: () => true,
         disabled: false,
         onExpandedChange: () => {},

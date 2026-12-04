@@ -1032,7 +1032,6 @@ export const dict = {
   "provider.connect.console.connected": "OpenCode bağlandı",
   "provider.connect.console.noModels":
     "Hesabınız bağlandı ancak bu Console çalışma alanında kullanılabilir model yok. Kurulumunu Console'da kontrol edip yenileyin.",
-  "provider.connect.console.modelsLoading": "Modelleriniz hâlâ yükleniyor. Tekrar kontrol etmek için yenileyin.",
   "provider.connect.console.refresh": "Modelleri yenile",
   "provider.connect.console.openingBrowser": "Tarayıcı açılıyor",
   "provider.connect.remote.label": "{{server}} üzerinde",
@@ -1450,8 +1449,6 @@ export const dict = {
   "settings.providers.account.switched.description": "Artık {{account}} kullanılıyor.",
   "settings.providers.account.removed.title": "{{account}} kaldırıldı",
   "settings.providers.account.removed.description": "{{provider}} artık bu hesabı kullanmayacak.",
-  "settings.providers.console.available.one": "{{count}} sağlayıcı kullanılabilir",
-  "settings.providers.console.available.other": "{{count}} sağlayıcı kullanılabilir",
   "settings.providers.tag.account": "Hesap",
   "settings.models.enableAll": "Tüm modelleri etkinleştir",
   "settings.models.disableAll": "Tüm modelleri devre dışı bırak",

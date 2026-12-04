@@ -137,17 +137,11 @@ function refreshingConsole() {
   return { ...refreshing, attempt: connectEffect(refreshing.effects, "refresh").attempt }
 }
 
-function consoleWithoutModels(pending: boolean) {
+function consoleWithoutModels() {
   const refreshing = refreshingConsole()
 
   return replay(
-    [
-      result(
-        refreshing.state,
-        { type: "refresh.succeeded", attempt: refreshing.attempt },
-        { pending, hasModels: false },
-      ),
-    ],
+    [result(refreshing.state, { type: "refresh.succeeded", attempt: refreshing.attempt }, { hasModels: false })],
     refreshing.state,
   )
 }
@@ -167,13 +161,7 @@ function claudeChecking(from: Run) {
   const refresh = connectEffect(saved.effects, "refresh")
 
   return replay(
-    [
-      result(
-        saved.state,
-        { type: "refresh.succeeded", attempt: refresh.attempt },
-        { pending: false, hasModels: false },
-      ),
-    ],
+    [result(saved.state, { type: "refresh.succeeded", attempt: refresh.attempt }, { hasModels: false })],
     saved.state,
   )
 }
@@ -199,12 +187,8 @@ test("Back from a pending OAuth sign-in to the provider list allows backdrop dis
 })
 
 test("Back from a Console connection without models returns to the sign-in methods", () => {
-  const empty = consoleWithoutModels(false)
-  expect(selectProviderDialogView(empty.state).body).toEqual({
-    kind: "no-models",
-    catalogPending: false,
-    refreshing: false,
-  })
+  const empty = consoleWithoutModels()
+  expect(selectProviderDialogView(empty.state).body).toEqual({ kind: "no-models", refreshing: false })
   expect(types(empty.effects)).toEqual(["connected.notify", "models.reveal", "toast.connected"])
 
   const methods = replay([goBack(empty.state)], empty.state)
@@ -218,13 +202,9 @@ test("Back from a Console connection without models returns to the sign-in metho
 })
 
 test("Back from a failed Console refresh returns to the sign-in methods", () => {
-  const empty = consoleWithoutModels(true)
+  const empty = consoleWithoutModels()
   const refreshing = replay([{ type: "connect.input", event: { type: "refresh" } }], empty.state)
-  expect(selectProviderDialogView(refreshing.state).body).toEqual({
-    kind: "no-models",
-    catalogPending: true,
-    refreshing: true,
-  })
+  expect(selectProviderDialogView(refreshing.state).body).toEqual({ kind: "no-models", refreshing: true })
   const attempt = connectEffect(refreshing.effects, "refresh").attempt
 
   const failed = replay(
@@ -239,14 +219,6 @@ test("Back from a failed Console refresh returns to the sign-in methods", () => 
   ])
 
   expect(selectProviderDialogView(replay([goBack(failed.state)], failed.state).state).body).toEqual(CONSOLE_START)
-})
-
-test("Back during the Console workspace wait stops the wait", () => {
-  const refreshing = refreshingConsole()
-  const back = replay([goBack(refreshing.state)], refreshing.state)
-
-  expect(back.effects).toContainEqual({ type: "settle.cancel" })
-  expect(selectProviderDialogView(back.state).body).toEqual(CONSOLE_START)
 })
 
 test("OpenCode starts on the account sign-in, and its API key step leads back to it", () => {
@@ -495,15 +467,14 @@ test("a credential saved after the dialog moved to another provider only reloads
   ])
 })
 
-test("Refresh on a Console connection whose models were still loading continues to the models", () => {
-  const empty = consoleWithoutModels(true)
-  expect(types(empty.effects)).toEqual(["connected.notify", "models.reveal"])
+test("Refresh on a Console connection without models continues to the models once they load", () => {
+  const empty = consoleWithoutModels()
 
   const refreshing = replay([{ type: "connect.input", event: { type: "refresh" } }], empty.state)
   const attempt = connectEffect(refreshing.effects, "refresh").attempt
 
   const models = replay(
-    [result(refreshing.state, { type: "refresh.succeeded", attempt }, { pending: false, hasModels: true })],
+    [result(refreshing.state, { type: "refresh.succeeded", attempt }, { hasModels: true })],
     refreshing.state,
   )
 
@@ -536,7 +507,7 @@ test("a connection without models closes the dialog", () => {
       result(
         refreshing.state,
         { type: "refresh.succeeded", attempt: connectEffect(refreshing.effects, "refresh").attempt },
-        { pending: false, hasModels: false },
+        { hasModels: false },
       ),
     ],
     refreshing.state,
@@ -573,7 +544,7 @@ test("a sign-in with a preset model selects it and closes instead of opening the
       result(
         refreshing.state,
         { type: "refresh.succeeded", attempt: connectEffect(refreshing.effects, "refresh").attempt },
-        { pending: false, hasModels: true, signInModel: selection },
+        { hasModels: true, signInModel: selection },
       ),
     ],
     refreshing.state,
@@ -591,7 +562,7 @@ test("a sign-in with a preset model selects it and closes instead of opening the
 })
 
 test("confirming a model closes once and keeps the outcome through disposal", () => {
-  const empty = consoleWithoutModels(true)
+  const empty = consoleWithoutModels()
   const refreshing = replay([{ type: "connect.input", event: { type: "refresh" } }], empty.state)
 
   const models = replay(
@@ -599,7 +570,7 @@ test("confirming a model closes once and keeps the outcome through disposal", ()
       result(
         refreshing.state,
         { type: "refresh.succeeded", attempt: connectEffect(refreshing.effects, "refresh").attempt },
-        { pending: false, hasModels: true },
+        { hasModels: true },
       ),
     ],
     refreshing.state,
@@ -616,7 +587,7 @@ test("confirming a model closes once and keeps the outcome through disposal", ()
 })
 
 test("closing the models step without a pick applies no model", () => {
-  const empty = consoleWithoutModels(true)
+  const empty = consoleWithoutModels()
   const refreshing = replay([{ type: "connect.input", event: { type: "refresh" } }], empty.state)
 
   const models = replay(
@@ -624,7 +595,7 @@ test("closing the models step without a pick applies no model", () => {
       result(
         refreshing.state,
         { type: "refresh.succeeded", attempt: connectEffect(refreshing.effects, "refresh").attempt },
-        { pending: false, hasModels: true },
+        { hasModels: true },
       ),
     ],
     refreshing.state,
@@ -661,7 +632,7 @@ test("a ChatGPT token sharing sign-in shows the welcome on close", () => {
       result(
         refreshing.state,
         { type: "refresh.succeeded", attempt: connectEffect(refreshing.effects, "refresh").attempt },
-        { pending: false, hasModels: true },
+        { hasModels: true },
       ),
     ],
     refreshing.state,
