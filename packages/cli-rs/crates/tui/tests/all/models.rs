@@ -916,6 +916,20 @@ fn every_model_is_found_by_its_id_and_by_provider_and_id() {
         }
     }
 }
+#[test]
+fn a_title_lists_its_model_from_the_first_provider_first() {
+    let (providers, models) = corpus_catalog();
+    let (h, _home) = serve(providers.clone(), models.clone(), support::decode(PICKER));
+    let rank = |info: &Value| providers.as_array().unwrap().iter().position(|p| p["id"] == info["providerID"]);
+    let models = models.as_array().unwrap();
+    for info in models {
+        let title = info["name"].as_str().unwrap();
+        let first = models.iter().filter(|other| other["name"] == title).min_by_key(|other| rank(other)).unwrap();
+        let found = model::options(&h.tui.local, title);
+        let first = Model::new(first["providerID"].as_str().unwrap(), first["id"].as_str().unwrap());
+        assert_eq!(found.first().map(|option| &option.value), Some(&first), "{title}");
+    }
+}
 /// The corpus catalog, cut from models.dev (`packages/core/src/models-dev/snapshot.txt`) with its release dates: the
 /// providers, in the picker's provider order, and the models in server order (newest first).
 fn corpus_catalog() -> (Value, Value) {
@@ -993,24 +1007,25 @@ fn model_picker_corpus() {
     const CORPUS: &[Row] = &[
         ("", "anthropic", "claude-opus-5-5", Some(1), Some(1)),
         ("openai", "openai", "gpt-6.2-sol", Some(7), Some(7)),
-        ("sol", "openai", "gpt-6.2-sol", Some(6), Some(6)),
-        ("6.2", "openai", "gpt-6.2-sol", Some(5), Some(5)),
+        ("sol", "openai", "gpt-6.2-sol", Some(6), Some(4)),
+        ("6.2", "openai", "gpt-6.2-sol", Some(5), Some(4)),
         ("luna", "openai", "gpt-6-luna", Some(5), Some(5)),
         ("opus", "anthropic", "claude-opus-5-5", Some(5), Some(5)),
-        ("claude", "anthropic", "claude-fable-5-2", Some(9), Some(9)),
-        ("gpt-6.2-sol", "openai", "gpt-6.2-sol", None, Some(13)),
+        ("claude", "anthropic", "claude-fable-5-2", Some(9), Some(7)),
+        ("gpt-6.2-sol", "openai", "gpt-6.2-sol", None, Some(12)),
         ("gpt-6.1-terra", "openai", "gpt-6.1-terra", None, Some(14)),
-        ("openai/gpt", "openai", "gpt-6.2-sol", None, Some(14)),
+        ("openai/gpt", "openai", "gpt-6.2-sol", None, Some(11)),
         ("openai/6.2", "openai", "gpt-6.2-sol", None, Some(11)),
         ("astra high", "openai", "gpt-6-astra", None, None),
         ("x-ai/grok", "openrouter", "x-ai/grok-4.7", None, Some(10)),
     ];
     let (providers, models) = corpus_catalog();
+    // Each row starts from a fresh state: choosing a model makes it a recent one, which ranks first.
     let measure = |config: &str| -> Vec<_> {
-        let (h, _home) = serve(providers.clone(), models.clone(), support::decode(config));
         CORPUS
             .iter()
             .map(|&(query, provider, id, ..)| {
+                let (h, _home) = serve(providers.clone(), models.clone(), support::decode(config));
                 let intended = Model::new(provider, id);
                 if query.is_empty() {
                     h.tui.local.set(&intended, true);
@@ -1021,14 +1036,16 @@ fn model_picker_corpus() {
     };
     let (off, on) = (measure("{}"), measure(PICKER));
     let measured: Vec<Row> =
-        CORPUS.iter().zip(off.iter().zip(&on)).map(|(row, (&off, &on))| (row.0, row.1, row.2, off, on)).collect();
-    assert_eq!(measured, CORPUS);
+        CORPUS.iter().zip(off.iter().zip(&on)).map(|(row, (off, on))| (row.0, row.1, row.2, off.0, on.0)).collect();
+    let above: Vec<_> = off.iter().zip(&on).map(|(off, on)| (&off.1, &on.1)).collect();
+    assert_eq!(measured, CORPUS, "the models above each intended one, off and on: {above:?}");
     assert!(fixtures_dir().join("../deviations/E16-model-picker.md").exists());
 }
+
 /// Keystrokes to choose `intended` by searching `query`: Enter after 0, 1, 2, … down presses until it is chosen;
-/// `None` when nothing matches or the presses wrap around.
-fn keystrokes(h: &support::Harness, query: &str, intended: &Model) -> Option<usize> {
-    let mut chosen = Vec::new();
+/// `None` when nothing matches or the presses wrap around. Also the models chosen before it.
+fn keystrokes(h: &support::Harness, query: &str, intended: &Model) -> (Option<usize>, Vec<Model>) {
+    let mut above = Vec::new();
     for downs in 0.. {
         h.tui.dialogs.clear();
         model::show(&h.tui.local, None);
@@ -1036,17 +1053,18 @@ fn keystrokes(h: &support::Harness, query: &str, intended: &Model) -> Option<usi
         h.app.type_text(query);
         (0..downs).for_each(|_| h.app.press("down"));
         if h.app.text().contains("No results found") {
-            return None;
+            return (None, above);
         }
         h.app.press("return");
         let model = h.tui.local.current().unwrap();
         if model == *intended {
-            return Some(query.chars().count() + downs + 1);
+            return (Some(query.chars().count() + downs + 1), above);
         }
-        if chosen.contains(&model) {
-            return None;
+        // A model chosen before means the presses wrapped around; a recent one moves up only among those above.
+        if above.contains(&model) {
+            return (None, above);
         }
-        chosen.push(model);
+        above.push(model);
     }
     unreachable!()
 }

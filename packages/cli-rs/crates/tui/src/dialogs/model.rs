@@ -28,6 +28,8 @@ struct Row {
     pinned: bool,
     /// A favorite when the dialog opened: first among search results (`prioritizeFavorites`).
     priority: bool,
+    /// The position in the recent models, or `usize::MAX`: ranks search results under the `model-picker` experiment.
+    recent: usize,
 }
 
 impl Row {
@@ -75,6 +77,42 @@ fn sort_rows<R: std::borrow::Borrow<Row>>(rows: &mut [R], grouped: bool) {
             if grouped { locale_compare(a.provider_name(), b.provider_name()) } else { std::cmp::Ordering::Equal };
         provider.then(name).then(b.free.cmp(&a.free))
     });
+}
+
+/// The provider order of the `model-picker` experiment, copied from the desktop app's `popularProviders`
+/// (`packages/app/src/providers/catalog/order.ts`); other providers follow by name.
+const POPULAR_PROVIDERS: &[&str] = &[
+    "opencode-go",
+    "opencode",
+    "google-ai-plan",
+    "openai",
+    "anthropic",
+    "claude-agent",
+    "github-copilot",
+    "google",
+    "openrouter",
+    "vercel",
+];
+
+/// The tier of a search match under the `model-picker` experiment, best first: the lowercase `search` names the
+/// row's provider (its name or ID starts with it); the title starts with it, or each of its words starts a title word;
+/// the title contains it once punctuation and spaces are dropped; any other match.
+fn tier(row: &Row, search: &str) -> u8 {
+    if [row.provider_name(), row.provider_id()].iter().any(|name| name.to_lowercase().starts_with(search)) {
+        return 0;
+    }
+    let title = row.title.to_lowercase();
+    let words = title.split(|c: char| !c.is_alphanumeric() && c != '.').filter(|word| !word.is_empty());
+    if title.starts_with(search)
+        || search.split_whitespace().all(|part| words.clone().any(|word| word.starts_with(part)))
+    {
+        return 1;
+    }
+    let squash = |text: &str| text.chars().filter(|c| c.is_alphanumeric()).collect::<String>();
+    if squash(&title).contains(&squash(search)) {
+        return 2;
+    }
+    3
 }
 
 pub fn show(local: &Rc<Local>, integration: Option<String>) {
@@ -256,11 +294,21 @@ impl Catalog {
                     free: is_free(model),
                     pinned: favorites_set.contains(&model_key) || recents_set.contains(&model_key),
                     priority: priority_set.contains(&model_key),
+                    recent: recents.iter().position(|item| key(item) == model_key).unwrap_or(usize::MAX),
                 }
             })
             .collect();
-        sort_rows(&mut rows, connected);
         let experiment = local.experiment("model-picker");
+        if experiment && connected {
+            let rank = |row: &Row| {
+                POPULAR_PROVIDERS.iter().position(|id| *id == row.provider_id()).unwrap_or(POPULAR_PROVIDERS.len())
+            };
+            rows.sort_by(|a, b| {
+                rank(a).cmp(&rank(b)).then_with(|| locale_compare(a.provider_name(), b.provider_name()))
+            });
+        } else {
+            sort_rows(&mut rows, connected);
+        }
         let targets = fuzzy::Targets::new(&rows, |row| {
             let ids = [row.value.model_id.as_str(), row.provider_id()].map(|id| experiment.then_some(id));
             [Some(row.title.as_str()), row.category.as_deref(), ids[0], ids[1]]
@@ -320,9 +368,19 @@ impl Catalog {
     fn options(&self, query: &str) -> Vec<SelectOption<Model>> {
         let needle = query.trim();
         if !needle.is_empty() {
-            let mut results: Vec<&Row> = self.search(needle).into_iter().map(|index| &self.rows[index]).collect();
-            sort_rows(&mut results, false);
-            results.sort_by_key(|row| !row.priority);
+            let mut matches = self.search(needle);
+            if self.experiment {
+                let search = needle.split_once('/').map_or(needle, |(_, model)| model.trim()).to_lowercase();
+                matches.sort_by_cached_key(|&index| {
+                    let row = &self.rows[index];
+                    (tier(row, &search), !row.priority, row.recent, index)
+                });
+            }
+            let mut results: Vec<&Row> = matches.into_iter().map(|index| &self.rows[index]).collect();
+            if !self.experiment {
+                sort_rows(&mut results, false);
+                results.sort_by_key(|row| !row.priority);
+            }
             return results
                 .into_iter()
                 .map(|row| {

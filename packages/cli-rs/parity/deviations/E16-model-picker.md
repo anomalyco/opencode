@@ -12,6 +12,18 @@ from E16-model-search-ties.
    model ID, which may hold a slash itself (`x-ai/grok` finds OpenRouter's `x-ai/grok-4.7`), or the provider's name or
    ID with the part before the first `/` and the model's title or ID with the part after it (`openai/gpt` and
    `openai/6.2`); an empty part matches every model.
+2. Providers in the desktop app's order. Wherever models are grouped by provider, the providers follow the desktop
+   app's `popularProviders` (`packages/app/src/providers/catalog/order.ts`: OpenCode Go, OpenCode, Google AI Plan,
+   OpenAI, Anthropic, Claude Agent, GitHub Copilot, Google, OpenRouter, Vercel), then the others by name; inside a
+   provider, the server's order (newest first), without moving free models first. TypeScript puts OpenCode Go and
+   OpenCode first and the others by name, free models first. "List order" below means this order.
+3. Search ranks in tiers. A match ranks by the first of these that holds: the query names its provider (the
+   provider's name or ID starts with the query); the title starts with the query, or each word of the query starts a
+   word of the title (`6.2 sol`, `gpt 6`); the title contains the query once punctuation and spaces are dropped
+   (`gpt-6.2-sol`); any other fuzzy match. For a `provider/model` query the part after the `/` decides the tier.
+   Inside a tier: favorites when the picker opened, then recent models by position, then list order. TypeScript ranks
+   by fuzzysort's score, which favors short titles, then moves free models and favorites first.
+
 **Reason.** A person often knows a model by its ID or as `provider/model`, the form the CLI and config use, and today
 those queries find nothing. The rules sit behind one experiment so the lead can try them before they replace the
 TypeScript behaviour (`next/model-picker/plan.md`). `parity/component/E.18a-settings.tsx` records the Experiments
