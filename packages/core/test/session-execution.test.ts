@@ -1167,6 +1167,149 @@ describe("SessionRestart background recovery", () => {
     }),
   )
 
+  it.live("cancels an orphaned worker's saved execute run and settles its call at boot", () =>
+    Effect.gen(function* () {
+      const database = yield* Database.Service
+      const store = yield* SessionStore.Service
+      const jobs = yield* Job.Service
+      const bus = yield* Bus.Service
+      const worker = Session.ID.make("ses_orphaned_worker_saved_run")
+      const runID = "cm_orphaned_worker_run"
+      // An agent.start() worker whose turn settled but whose marker never closed: no claim and no open handle, so a
+      // restart can only reach its saved run through the script job the worker left behind.
+      yield* seedSessions(database, [worker], {
+        metadata: { [CodeModeAgents.METADATA_KEY]: { childID: worker, structured: false } },
+      })
+      yield* seedToolCall(bus, worker, "call-execute", "execute", { runID })
+      yield* jobs.start({
+        id: runID,
+        type: "codemode",
+        recovery: { kind: "codemode", sessionID: worker, jobID: runID },
+        run: Effect.never,
+      })
+      yield* jobs.background(runID)
+
+      const cancels: string[] = []
+      const executeTool: Tool.Info & { readonly id: string } = {
+        id: "execute",
+        name: "execute",
+        description: "Records its cancel.",
+        input: Schema.Struct({}),
+        execute: Tool.durable<{}, undefined, { runID: string }>({
+          start: () => Effect.die("unused"),
+          wait: () => Effect.die("unused"),
+          cancel: (data) => Effect.sync(() => void cancels.push(data.runID)),
+        }),
+      }
+
+      const daemon = yield* daemonShells()
+      const command = yield* daemon.withShell("/project", (shell) =>
+        shell.create({
+          shell: "/bin/sh",
+          command: "sleep 60",
+          cwd: "/tmp",
+          retain: true,
+          metadata: { sessionID: worker, callID: "call-execute" },
+        }),
+      )
+      const scope = yield* Scope.make()
+      yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void))
+      const shell = yield* daemon.openShell("/project")
+      const context = yield* buildExecution(
+        scope,
+        ({ sessionID }) => SessionInbox.promote(database.db, bus, sessionID, "steer").pipe(Effect.asVoid),
+        undefined,
+        undefined,
+        shell,
+        Layer.mock(Tool.Service, {
+          list: () => Effect.succeed([executeTool]),
+          transform: () => Effect.die("unused"),
+        }),
+      )
+      yield* Context.get(context, SessionRestart.Service).resumeSuspendedSessions
+
+      // Boot runs the execute tool's cancel with the saved run ID, settles the part once, and stops the shell.
+      expect(cancels).toEqual([runID])
+      const parts = (yield* store.context(worker)).flatMap((message) =>
+        message.type === "assistant" ? message.content.filter((part) => part.type === "tool") : [],
+      )
+      expect(parts).toMatchObject([{ id: "call-execute", state: { status: "error", error: { type: "aborted" } } }])
+      // The worker has no turn left to promote the notice: it stays in its inbox, admitted once.
+      const notices = (yield* SessionInbox.list(database.db, worker)).filter(
+        (item) => item.type === "synthetic" && item.payload.metadata?.source === "codemode",
+      )
+      expect(notices).toHaveLength(1)
+      expect(notices[0]).toMatchObject({ payload: { metadata: { jobID: runID, state: "cancelled" } } })
+
+      const process = daemon.daemon.processes.find((item) => item.pipe?.metadata.id === command.id)
+      expect(process && daemon.signals(process.id)).toContain("SIGTERM")
+      expect(process?.pipe?.metadata).not.toHaveProperty("retain")
+      expect(yield* jobs.pendingBackground).toEqual([])
+      expect(CodeModeAgents.isClosedWorker(worker, (yield* store.get(worker))?.metadata)).toBe(true)
+    }),
+  )
+
+  it.live("discards a saved run whose worker call settled before the restart", () =>
+    Effect.gen(function* () {
+      const database = yield* Database.Service
+      const jobs = yield* Job.Service
+      const bus = yield* Bus.Service
+      const worker = Session.ID.make("ses_orphaned_worker_settled_call")
+      const runID = "cm_orphaned_settled_run"
+      yield* seedSessions(database, [worker], {
+        metadata: { [CodeModeAgents.METADATA_KEY]: { childID: worker, structured: false } },
+      })
+      // The shutdown settled the worker's call as interrupted but left its snapshot and the script's job row.
+      const execute = yield* seedToolCall(bus, worker, "call-execute", "execute", { runID })
+      yield* bus.publish(SessionEvent.Tool.Failed, {
+        sessionID: worker,
+        assistantMessageID: execute.assistantMessageID,
+        id: execute.callID,
+        error: { type: "aborted", message: "Tool execution interrupted" },
+        executed: false,
+      })
+      yield* jobs.start({
+        id: runID,
+        type: "codemode",
+        recovery: { kind: "codemode", sessionID: worker, jobID: runID },
+        run: Effect.never,
+      })
+      yield* jobs.background(runID)
+
+      const cancels: string[] = []
+      const executeTool: Tool.Info & { readonly id: string } = {
+        id: "execute",
+        name: "execute",
+        description: "Discards its saved run.",
+        input: Schema.Struct({}),
+        execute: Tool.durable<{}, undefined, { runID: string }>({
+          start: () => Effect.die("unused"),
+          wait: () => Effect.die("unused"),
+          cancel: (data) => Effect.sync(() => void cancels.push(data.runID)),
+        }),
+      }
+      const scope = yield* Scope.make()
+      yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void))
+      const context = yield* buildExecution(
+        scope,
+        ({ sessionID }) => SessionInbox.promote(database.db, bus, sessionID, "steer").pipe(Effect.asVoid),
+        undefined,
+        undefined,
+        undefined,
+        Layer.mock(Tool.Service, {
+          list: () => Effect.succeed([executeTool]),
+          transform: () => Effect.die("unused"),
+        }),
+      )
+      yield* Context.get(context, SessionRestart.Service).resumeSuspendedSessions
+
+      // The script job names the run even though its call is no longer running, so boot still cancels it.
+      expect(cancels).toEqual([runID])
+      expect(yield* SessionInbox.list(database.db, worker)).toEqual([])
+      expect(yield* jobs.pendingBackground).toEqual([])
+    }),
+  )
+
   it.live("stops a dead worker's shells without releasing them with full_codemode off", () =>
     Effect.gen(function* () {
       const database = yield* Database.Service
