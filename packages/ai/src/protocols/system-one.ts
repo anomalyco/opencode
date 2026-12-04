@@ -1,7 +1,6 @@
 import { Effect, Schema } from "effect"
 import {
   DecisionResponse,
-  DecisionUsage,
   type DecisionAnswer,
   type DecisionModelCompatibility,
   type DecisionPart,
@@ -12,7 +11,7 @@ import { Api } from "../api.js"
 import type { Media } from "../media.js"
 import { DecisionRoute } from "../route/decision.js"
 import { MediaProtocol } from "../route/media-protocol.js"
-import { AIError, UnsupportedOperationError, mergeJsonRecords } from "../schema/index.js"
+import { AIError, UnsupportedOperationError, Usage, mergeJsonRecords } from "../schema/index.js"
 import { encodeJson } from "../utils/json.js"
 import { JsonObject, ProviderShared } from "./shared.js"
 
@@ -239,7 +238,7 @@ export const toResponse = (
       usage:
         data.usage === undefined
           ? undefined
-          : new DecisionUsage({
+          : new Usage({
               inputTokens: data.usage.input_tokens,
               outputTokens: data.usage.output_tokens,
               totalTokens: ProviderShared.totalTokens(data.usage.input_tokens, data.usage.output_tokens, undefined),

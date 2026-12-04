@@ -115,7 +115,7 @@ const finish = (state: State, context: MediaProtocol.ResponseContext<Request>) =
         )
       : // Deepgram's default encoding is MP3; WAV is a container around any encoding.
         { mediaType, info: { format: container === "wav" ? "wav" : (format.encoding ?? "mp3") } }),
-    usage: SpeechStream.headerUsage("characters", headers["dg-char-count"]),
+    usage: SpeechStream.headerUsage("inputCharacters", headers["dg-char-count"]),
     providerMetadata:
       requestID === undefined && modelName === undefined
         ? undefined

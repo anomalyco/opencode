@@ -272,7 +272,11 @@ describe("ai.video.status / result / cancel / Seedance", () => {
         expiresAt: (1779348874 + 24 * 60 * 60) * 1000,
       })
       expect(response.videos[0].info).toEqual({ durationSeconds: 5 })
-      expect(response.usage).toEqual({ type: "tokens", output: 108900, total: 108900 })
+      expect(response.usage).toEqual({
+        outputTokens: 108900,
+        totalTokens: 108900,
+        video: { output: { tokens: 108900 } },
+      })
       expect(response.providerMetadata).toEqual({
         volcengine: {
           taskId: "cgt-1",

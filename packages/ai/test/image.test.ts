@@ -92,7 +92,7 @@ describe("Image", () => {
       })
       expect(yield* response.images[0].bytes()).toEqual(Uint8Array.from([1, 2, 3]))
       expect(response.images[0].info).toEqual({ format: "webp", width: 2048, height: 2048 })
-      expect(response.usage).toMatchObject({ type: "tokens", total: 12 })
+      expect(response.usage).toMatchObject({ inputTokens: 4, outputTokens: 8, totalTokens: 12 })
       expect(response.providerMetadata).toEqual({
         openai: { outputFormat: "webp", size: "2048x2048", quality: "high", background: "opaque" },
       })
@@ -885,10 +885,10 @@ describe("Image", () => {
       })
       expect(response.images[2].providerMetadata).toMatchObject({ google: { candidateIndex: 7, partIndex: 0 } })
       expect(response.usage).toMatchObject({
-        type: "tokens",
-        input: 5,
-        output: 10,
-        details: { reasoningTokens: 3, google: { serviceTier: "STANDARD" } },
+        inputTokens: 5,
+        outputTokens: 10,
+        reasoningTokens: 3,
+        providerMetadata: { google: { serviceTier: "STANDARD" } },
       })
       expect(response.providerMetadata).toEqual({
         google: {

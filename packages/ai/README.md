@@ -577,7 +577,7 @@ The Gemini API sends up to 100 values per `batchEmbedContents` request, and Vert
 (one for `gemini-embedding-001`, as Google documents). Vertex `embedContent` takes one value per request, so a call
 sends one request per value, four at a time, and needs project credentials: Vertex Express Mode API keys can't call
 `embedContent`. `gemini-embedding-2` runs in the `global`, `us` and `eu` Vertex locations. When a call
-is split into several requests, the vectors stay in value order, `usage.inputTokens` is their sum, and each request's
+is split into several requests, the vectors stay in value order, `usage` is their sum, and each request's
 metadata is listed in order under `providerMetadata.<provider>.responses`. The package entry points are
 `@opencode/ai/providers/google/embeddings` and `@opencode/ai/providers/google-vertex/embeddings`.
 
@@ -1360,7 +1360,7 @@ const program = Effect.gen(function* () {
     instructions: "Warm and unhurried.",
   })
   response.audio // Media.Asset with bytes; headerless PCM carries info.encoding / sampleRate / channels
-  response.usage // undefined: OpenAI reports tokens only on SSE streams (Gemini: tokens; ElevenLabs: credits; Deepgram: characters)
+  response.usage // undefined: OpenAI reports audio tokens only on SSE streams (Gemini: audio tokens; ElevenLabs: experimental.planCredits; Deepgram: experimental.inputCharacters)
   yield* Media.write(response.audio, "hello.mp3")
 })
 

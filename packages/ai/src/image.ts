@@ -3,14 +3,7 @@ import { ProgressEvent, type AwaitOptions, type Job, type Status } from "./gener
 import { Media } from "./media.js"
 import { MediaModel, composeRoute, tryRequest } from "./media-model.js"
 import { MediaRoute } from "./route/media.js"
-import {
-  AIError,
-  MediaUsage,
-  ProviderMetadata,
-  ProviderOptions,
-  type OpenString,
-  type BaseRequest,
-} from "./schema/index.js"
+import { AIError, ProviderMetadata, ProviderOptions, Usage, type OpenString, type BaseRequest } from "./schema/index.js"
 import { AI } from "./ai.js"
 
 // ---------------------------------------------------------------------------
@@ -112,7 +105,7 @@ export type ImageStatus = Status
 
 export class ImageResponse extends Schema.Class<ImageResponse>("Image.Response")({
   images: Schema.Array(Media.AssetSchema),
-  usage: Schema.optional(MediaUsage),
+  usage: Schema.optional(Usage),
   providerMetadata: Schema.optional(ProviderMetadata),
 }) {}
 
@@ -131,7 +124,7 @@ export const ImageOutputEvent = Schema.Struct({
 
 export const ImageFinishEvent = Schema.Struct({
   type: Schema.tag("finish"),
-  usage: Schema.optional(MediaUsage),
+  usage: Schema.optional(Usage),
   providerMetadata: Schema.optional(ProviderMetadata),
 }).annotate({ identifier: "Image.Event.Finish" })
 

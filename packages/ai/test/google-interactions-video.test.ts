@@ -18,7 +18,13 @@ const completed = {
   id: "v1_abc",
   status: "completed",
   model: "gemini-omni-1.2-flash",
-  usage: { total_input_tokens: 17, total_output_tokens: 5793, total_thought_tokens: 361, total_tokens: 6171 },
+  usage: {
+    total_input_tokens: 17,
+    total_output_tokens: 5793,
+    total_thought_tokens: 361,
+    total_tokens: 6171,
+    output_tokens_by_modality: [{ modality: "video", tokens: 5793 }],
+  },
   steps: [
     { type: "user_input", content: [{ type: "text", text: "x" }] },
     { type: "thought", signature: "sig" },
@@ -229,7 +235,14 @@ describe("ai.video.status / result / cancel / Google Interactions", () => {
       expect(response.videos[0].source.type).toBe("bytes")
       expect(response.videos[0].mediaType).toBe("video/mp4")
       expect(response.videos[0].inline()?.base64).toBe("AAAAIGZ0eXBpc29t")
-      expect(response.usage).toMatchObject({ type: "tokens", input: 17, output: 5793, total: 6171 })
+      // `total_output_tokens` leaves out the 361 thinking tokens, which `outputTokens` includes.
+      expect(response.usage).toMatchObject({
+        inputTokens: 17,
+        outputTokens: 6154,
+        reasoningTokens: 361,
+        totalTokens: 6171,
+        video: { output: { tokens: 5793 } },
+      })
       expect(response.providerMetadata).toEqual({
         google: { interactionId: "v1_abc", model: "gemini-omni-1.2-flash", status: "completed" },
       })

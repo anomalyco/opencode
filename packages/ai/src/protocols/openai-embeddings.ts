@@ -1,10 +1,10 @@
 import { Effect, Schema } from "effect"
 import { Base64 } from "effect/encoding"
 import { Api } from "../api.js"
-import { EmbeddingResponse, EmbeddingUsage, type EmbeddingRequest } from "../embedding.js"
+import { EmbeddingResponse, type EmbeddingRequest } from "../embedding.js"
 import { EmbeddingRoute } from "../route/embedding.js"
 import { MediaProtocol } from "../route/media-protocol.js"
-import { AIError, UnsupportedOperationError, mergeJsonRecords, type OpenString } from "../schema/index.js"
+import { AIError, UnsupportedOperationError, Usage, mergeJsonRecords, type OpenString } from "../schema/index.js"
 
 const ID = "openai-embeddings"
 const NAME = "OpenAI Embeddings"
@@ -80,7 +80,9 @@ export const protocol = EmbeddingRoute.protocol({
       return new EmbeddingResponse({
         embeddings,
         usage:
-          usage?.prompt_tokens === undefined ? undefined : new EmbeddingUsage({ inputTokens: usage.prompt_tokens }),
+          usage?.prompt_tokens === undefined
+            ? undefined
+            : new Usage({ inputTokens: usage.prompt_tokens, totalTokens: usage.total_tokens }),
         providerMetadata: {
           [context.providerMetadataKey]: {
             ...(output.value.model === undefined ? {} : { model: output.value.model }),

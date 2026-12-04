@@ -1,6 +1,6 @@
 import { describe, expect } from "bun:test"
 import { Effect, Layer } from "effect"
-import { AI, ai, EmbeddingUsage, Media } from "../src/effect.js"
+import { AI, ai, Media, Usage } from "../src/effect.js"
 import { Google } from "../src/providers/google.js"
 import { OpenAI } from "../src/providers/openai.js"
 import { OpenAICompatible } from "../src/providers/openai-compatible.js"
@@ -30,7 +30,7 @@ describe("Embedding", () => {
               [0.1, 0.2],
               [0.3, 0.4],
             ])
-            expect(response.usage).toEqual(new EmbeddingUsage({ inputTokens: 4 }))
+            expect(response.usage).toEqual(new Usage({ inputTokens: 4, totalTokens: 4 }))
             expect(response.providerMetadata).toEqual({
               openai: { model: "text-embedding-3-small", usage: { prompt_tokens: 4, total_tokens: 4 } },
             })
@@ -153,7 +153,7 @@ describe("Embedding", () => {
               [0.1, 0.2],
               [0.3, 0.4],
             ])
-            expect(response.usage).toEqual(new EmbeddingUsage({ inputTokens: 260 }))
+            expect(response.usage).toEqual(new Usage({ inputTokens: 260 }))
             expect(response.providerMetadata).toEqual({ google: { usageMetadata: { promptTokenCount: 260 } } })
           }),
         ),
@@ -247,7 +247,7 @@ describe("Embedding", () => {
         )
       expect(sizes.toSorted((a, b) => a - b)).toEqual([5, 100])
       expect(response.embeddings).toEqual(Array.from({ length: 105 }, (_, index) => [index]))
-      expect(response.usage).toEqual(new EmbeddingUsage({ inputTokens: 105 }))
+      expect(response.usage).toEqual(new Usage({ inputTokens: 105 }))
       expect(response.providerMetadata).toEqual({
         google: {
           responses: [{ usageMetadata: { promptTokenCount: 100 } }, { usageMetadata: { promptTokenCount: 5 } }],
@@ -298,7 +298,7 @@ describe("Embedding", () => {
         embedContentConfig: { outputDimensionality: 128, documentOcr: true },
       })
       expect(response.embeddings).toEqual([[1], [2]])
-      expect(response.usage).toEqual(new EmbeddingUsage({ inputTokens: 6 }))
+      expect(response.usage).toEqual(new Usage({ inputTokens: 6 }))
       expect(response.providerMetadata).toEqual({
         vertex: {
           responses: [
@@ -332,7 +332,7 @@ describe("Embedding", () => {
         Effect.tap((response) =>
           Effect.sync(() => {
             expect(response.embeddings).toEqual([[0.1], [0.2]])
-            expect(response.usage).toEqual(new EmbeddingUsage({ inputTokens: 5 }))
+            expect(response.usage).toEqual(new Usage({ inputTokens: 5 }))
             expect(response.providerMetadata).toEqual({
               vertex: {
                 statistics: [

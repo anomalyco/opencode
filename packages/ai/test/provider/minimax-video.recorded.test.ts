@@ -48,7 +48,12 @@ describe("MiniMax Video recorded", () => {
         expect(response.videos).toHaveLength(1)
         expect(response.videos[0].source.type).toBe("url")
         expect(response.videos[0].info?.durationSeconds).toBe(4)
-        expect(response.usage).toEqual({ type: "seconds", seconds: 4 })
+        expect(response.usage).toEqual({
+          inputTokens: 0,
+          outputTokens: 41664,
+          totalTokens: 41664,
+          video: { output: { seconds: 4, tokens: 41664 } },
+        })
         expect(response.providerMetadata?.minimax).toMatchObject({ model: "MiniMax-H3-Lite", resolution: "480P" })
       }),
     { timeout: 15 * 60 * 1000 },

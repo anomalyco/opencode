@@ -11,6 +11,7 @@ import {
   ProviderID,
   ProviderMetadata,
   ProviderOptions,
+  Usage,
 } from "./schema/index.js"
 
 // ---------------------------------------------------------------------------
@@ -126,15 +127,10 @@ export interface EmbeddingRequestInput<Model extends EmbeddingModel = EmbeddingM
   readonly inputType?: EmbeddingInputType
 }
 
-/** What embedding hosts report; their raw usage stays in the response's `providerMetadata`. */
-export class EmbeddingUsage extends Schema.Class<EmbeddingUsage>("Embedding.Usage")({
-  inputTokens: Schema.optional(Schema.Number),
-}) {}
-
 export class EmbeddingResponse extends Schema.Class<EmbeddingResponse>("Embedding.Response")({
   /** One vector per value, in value order. */
   embeddings: Schema.Array(Schema.Array(Schema.Number)),
-  usage: Schema.optional(EmbeddingUsage),
+  usage: Schema.optional(Usage),
   providerMetadata: Schema.optional(ProviderMetadata),
 }) {}
 

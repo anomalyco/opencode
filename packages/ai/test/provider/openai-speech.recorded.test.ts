@@ -32,7 +32,7 @@ describe("OpenAI Speech recorded", () => {
 
       expect(finish.audio.mediaType).toBe("audio/pcm")
       expect(finish.audio.info).toMatchObject({ encoding: "pcm_s16le", sampleRate: 24000, channels: 1 })
-      expect(finish.usage?.type).toBe("tokens")
+      expect(finish.usage?.audio?.output?.tokens).toBeGreaterThan(0)
     }),
   )
 })

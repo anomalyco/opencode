@@ -3,7 +3,7 @@ import type { HttpClientResponse } from "effect/http"
 import { Api } from "../api.js"
 import { Media } from "../media.js"
 import { MediaProtocol } from "../route/media-protocol.js"
-import { mergeJsonRecords, ProviderID } from "../schema/index.js"
+import { mergeJsonRecords, ProviderID, Usage } from "../schema/index.js"
 import { VideoModel, VideoResponse, type VideoRequest } from "../video.js"
 import { ProviderShared, optionalNull } from "./shared.js"
 
@@ -247,11 +247,11 @@ const decodeResult = Effect.fn("SeedanceVideo.decodeResult")(function* (
     usage:
       task.usage?.completion_tokens === undefined || task.usage.completion_tokens === null
         ? undefined
-        : {
-            type: "tokens",
-            output: task.usage.completion_tokens,
-            total: task.usage.total_tokens ?? undefined,
-          },
+        : new Usage({
+            outputTokens: task.usage.completion_tokens,
+            totalTokens: task.usage.total_tokens ?? undefined,
+            video: ProviderShared.tokenFlow(undefined, task.usage.completion_tokens),
+          }),
     providerMetadata: {
       [context.model.provider]: {
         taskId: context.token,

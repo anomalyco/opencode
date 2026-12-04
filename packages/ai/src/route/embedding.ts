@@ -1,19 +1,15 @@
 import { Effect } from "effect"
 import type { HttpClientResponse } from "effect/http"
-import {
-  EmbeddingModel,
-  EmbeddingResponse,
-  EmbeddingUsage,
-  type EmbeddingOptions,
-  type EmbeddingRequest,
-} from "../embedding.js"
+import { EmbeddingModel, EmbeddingResponse, type EmbeddingOptions, type EmbeddingRequest } from "../embedding.js"
 import {
   mergeTransport,
   ProviderID,
   type AIError,
   type ProviderOptions,
   type TransportOptions,
+  type Usage,
 } from "../schema/index.js"
+import { addUsage } from "../loop.js"
 import { Auth } from "./auth.js"
 import { Endpoint } from "./endpoint.js"
 import { MediaProtocol } from "./media-protocol.js"
@@ -101,8 +97,8 @@ export const make = (input: MakeInput): Route => {
 const CONCURRENCY = 4
 
 /**
- * Splits a request whose values exceed `maxValues` and joins the parts: vectors in value order, `inputTokens` summed
- * when every part reports it, and each part's metadata in order under `providerMetadata[key].responses`.
+ * Splits a request whose values exceed `maxValues` and joins the parts: vectors in value order, usage summed when
+ * every part reports it, and each part's metadata in order under `providerMetadata[key].responses`.
  */
 const split =
   (maxValues: number | undefined, generate: Generate): Generate =>
@@ -115,12 +111,11 @@ const split =
       concurrency: CONCURRENCY,
     }).pipe(
       Effect.map((responses) => {
-        const tokens = responses.map((response) => response.usage?.inputTokens)
         const keys = [...new Set(responses.flatMap((response) => Object.keys(response.providerMetadata ?? {})))]
         return new EmbeddingResponse({
           embeddings: responses.flatMap((response) => response.embeddings),
-          usage: tokens.every((count) => count !== undefined)
-            ? new EmbeddingUsage({ inputTokens: tokens.reduce((sum, count) => sum + count, 0) })
+          usage: responses.every((response) => response.usage !== undefined)
+            ? responses.reduce<Usage | undefined>((total, response) => addUsage(total, response.usage), undefined)
             : undefined,
           providerMetadata:
             keys.length === 0

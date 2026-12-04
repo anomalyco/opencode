@@ -5,7 +5,7 @@ import { Media } from "../media.js"
 import { MediaProtocol } from "../route/media-protocol.js"
 import { mergeJsonRecords } from "../schema/index.js"
 import { VideoModel, VideoResponse, type VideoRequest } from "../video.js"
-import { ProviderShared, optionalNull } from "./shared.js"
+import { JsonObject, ProviderShared, lenient, optionalNull } from "./shared.js"
 
 const route = MediaProtocol.identity({ id: "xai-video", name: "xAI Video", provider: "xai" })
 export const DEFAULT_BASE_URL = "https://api.x.ai/v1"
@@ -58,6 +58,7 @@ const VideoStatus = Schema.Struct({
     }),
   ),
   model: optionalNull(Schema.String),
+  usage: lenient(JsonObject),
 })
 
 const STATUS = {
@@ -181,11 +182,14 @@ const decodeResult = Effect.fn("XAIVideo.decodeResult")(function* (
         info: duration === undefined ? undefined : { durationSeconds: duration },
       }),
     ],
+    // xAI reports a USD cost (`cost_in_usd_ticks`) rather than tokens or seconds.
+    usage: ProviderShared.xaiUsage(decoded.usage),
     providerMetadata: {
       xai: {
         requestId: context.token,
         model: decoded.model ?? undefined,
         respectModeration: decoded.video?.respect_moderation ?? undefined,
+        usage: decoded.usage,
       },
     },
   })

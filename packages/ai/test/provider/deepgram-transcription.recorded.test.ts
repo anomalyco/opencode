@@ -30,7 +30,7 @@ describe("Deepgram Transcription recorded", () => {
         { text: response.text, startSeconds: expect.any(Number), endSeconds: expect.any(Number), speaker: "0" },
       ])
       expect(response.language).toBe("en")
-      expect(response.usage).toEqual({ type: "seconds", seconds: response.durationSeconds })
+      expect(response.usage).toEqual({ audio: { input: { seconds: response.durationSeconds } } })
 
       const events = Array.from(yield* Stream.runCollect(Transcription.stream(request)))
       expect(events.map((event) => event.type)).toEqual(["finish"])

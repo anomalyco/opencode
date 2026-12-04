@@ -96,8 +96,9 @@ export const addUsage = (total: Usage | undefined, step: Usage | undefined) => {
       | "cacheWriteInputTokens"
       | "reasoningTokens"
       | "totalTokens"
+      | "webSearches"
       | "cost",
-  ) => (total[key] === undefined && step[key] === undefined ? undefined : (total[key] ?? 0) + (step[key] ?? 0))
+  ) => addCount(total[key], step[key])
   return new Usage({
     // Context size describes the latest call, not a running total.
     contextTokens: step.contextTokens ?? total.contextTokens,
@@ -108,9 +109,36 @@ export const addUsage = (total: Usage | undefined, step: Usage | undefined) => {
     cacheWriteInputTokens: sum("cacheWriteInputTokens"),
     reasoningTokens: sum("reasoningTokens"),
     totalTokens: sum("totalTokens"),
+    webSearches: sum("webSearches"),
+    image: addFlow(total.image, step.image),
+    audio: addFlow(total.audio, step.audio),
+    video: addFlow(total.video, step.video),
+    experimental: addCounts(total.experimental, step.experimental),
     cost: sum("cost"),
   })
 }
+
+const addCount = (left: number | undefined, right: number | undefined) =>
+  left === undefined && right === undefined ? undefined : (left ?? 0) + (right ?? 0)
+
+const addCounts = <Counts extends Readonly<Record<string, number | undefined>>>(
+  left: Counts | undefined,
+  right: Counts | undefined,
+): Counts | undefined => {
+  if (left === undefined || right === undefined) return left ?? right
+  // Every key of a usage meter holds a count, so summing key by key keeps the meter's shape.
+  return Object.fromEntries(
+    [...new Set([...Object.keys(left), ...Object.keys(right)])].map((key) => [key, addCount(left[key], right[key])]),
+  ) as Counts
+}
+
+const addFlow = <Meter extends Readonly<Record<string, number | undefined>>>(
+  left: { readonly input?: Meter; readonly output?: Meter } | undefined,
+  right: { readonly input?: Meter; readonly output?: Meter } | undefined,
+) =>
+  left === undefined || right === undefined
+    ? (left ?? right)
+    : { input: addCounts(left.input, right.input), output: addCounts(left.output, right.output) }
 
 /** The result of `collect`: every step of a stream from `stream` or `loop`, folded into one value. */
 export interface Collected {

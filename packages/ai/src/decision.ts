@@ -11,6 +11,7 @@ import {
   ProviderID,
   ProviderMetadata,
   ProviderOptions,
+  Usage,
   type OpenString,
 } from "./schema/index.js"
 
@@ -280,18 +281,9 @@ export interface DecisionRequestInput<
   readonly questions: Questions
 }
 
-/** What decision hosts report; their raw usage stays in the response's `providerMetadata`. */
-export class DecisionUsage extends Schema.Class<DecisionUsage>("Decision.Usage")({
-  inputTokens: Schema.optional(Schema.Number),
-  outputTokens: Schema.optional(Schema.Number),
-  totalTokens: Schema.optional(Schema.Number),
-  /** USD the host says it charged for this request. */
-  cost: Schema.optional(Schema.Number),
-}) {}
-
 export class DecisionResponse extends Schema.Class<DecisionResponse>("Decision.Response")({
   answers: Schema.Array(DecisionAnswer),
-  usage: Schema.optional(DecisionUsage),
+  usage: Schema.optional(Usage),
   providerMetadata: Schema.optional(ProviderMetadata),
 }) {}
 
