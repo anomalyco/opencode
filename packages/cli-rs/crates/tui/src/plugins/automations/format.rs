@@ -1,9 +1,12 @@
 //! Words for the automations list: a schedule in plain words, a time relative to now, the note at the right of a row,
-//! the rows' order, and the actions a row offers. Each function takes "now" and the time zone, so none reads a clock.
+//! the rows' order, the actions a row offers, and what the detail panel says. Each function takes "now" and the time
+//! zone, so none reads a clock.
 
 use std::cmp::Ordering;
 
-use opencode_api::generated::{AutomationInfo, AutomationOutcome, AutomationStatus, AutomationTrigger};
+use opencode_api::generated::{
+    AutomationAction, AutomationInfo, AutomationOutcome, AutomationStatus, AutomationTarget, AutomationTrigger,
+};
 use opencode_api::js::locale_compare;
 use opencode_util::time::{self, DateTime, Zone};
 
@@ -140,6 +143,88 @@ pub fn offered(automation: &AutomationInfo) -> Offered {
     }
 }
 
+/// The session the last run used: the one the server's summary of a delivery names ("Prompted ses_…" or "Started
+/// subagent ses_…", the first line of the output, also of a code action's hand-off), else a prompt's target session,
+/// else the child a subagent target's last run started, `ses_<automation>_<run>`. A shell or code run without a
+/// hand-off uses none.
+pub fn run_session(automation: &AutomationInfo) -> Option<String> {
+    let first = automation.last_output.as_deref().and_then(|output| output.lines().next()).unwrap_or_default();
+    let summary = first.strip_prefix("Prompted ").or_else(|| first.strip_prefix("Started subagent "));
+    if let Some(id) = summary.filter(|id| id.starts_with("ses_") && !id.contains(char::is_whitespace)) {
+        return Some(id.to_owned());
+    }
+    let AutomationAction::Prompt(prompt) = &automation.action else { return None };
+    match &prompt.to {
+        _ if automation.run_count == 0 => None,
+        AutomationTarget::Object(target) => Some(target.session.as_str().to_owned()),
+        AutomationTarget::Object2(_) => Some(format!("ses_{}_{}", automation.id.as_str(), automation.run_count)),
+        AutomationTarget::Unknown(_) => None,
+    }
+}
+
+/// What the automation does, cut to `max` characters: "Shell: cargo test", "Code Mode: …", "Prompts ses_…: …".
+pub fn action(automation: &AutomationInfo, max: usize) -> String {
+    let text = match &automation.action {
+        AutomationAction::Prompt(prompt) => match &prompt.to {
+            AutomationTarget::Object(target) => format!("Prompts {}: {}", target.session.as_str(), prompt.prompt),
+            AutomationTarget::Object2(target) => {
+                format!("Prompts a new {} subagent: {}", target.subagent.as_str(), prompt.prompt)
+            }
+            AutomationTarget::Unknown(_) => format!("Prompts: {}", prompt.prompt),
+        },
+        AutomationAction::Code(code) => format!("Code Mode: {}", code.code),
+        AutomationAction::Shell(shell) => format!("Shell: {}", shell.command),
+        AutomationAction::Unknown(_) => format!("Runs a {} action", automation.action.tag()),
+    };
+    match text.char_indices().nth(max.saturating_sub(1)) {
+        Some((cut, _)) if text.chars().count() > max => format!("{}…", text[..cut].trim_end()),
+        _ => text,
+    }
+}
+
+/// The prompt of a session that fixes the automation, with the last 2000 characters of its output, as Rune desktop's
+/// (`automations.fixPromptWithError`).
+pub fn fix_prompt(automation: &AutomationInfo) -> String {
+    let head = format!("Fix the failing automation “{}” ({}).", automation.name, automation.id.as_str());
+    match automation.last_output.as_deref().map(str::trim).filter(|output| !output.is_empty()) {
+        Some(output) => {
+            let skip = output.chars().count().saturating_sub(2000);
+            format!("{head}\n\nError:\n{}", output.chars().skip(skip).collect::<String>())
+        }
+        None => head,
+    }
+}
+
+/// The status line of the detail: a failed last run first, then the status and when it last ran.
+pub fn status(automation: &AutomationInfo, now: f64, zone: Zone) -> (String, Tone) {
+    let failed = automation.last_outcome == Some(AutomationOutcome::Failed);
+    let ago = automation.last_run_at.map(|at| relative(at, now, zone));
+    let with = |text: &str| ago.as_ref().map_or_else(|| text.to_owned(), |ago| format!("{text} · {ago}"));
+    match automation.status {
+        AutomationStatus::Paused if failed => (with("Paused after a failure"), Tone::Warning),
+        _ if failed => (with("✗ Last run failed"), Tone::Error),
+        _ => {
+            let status = section(&automation.status).1;
+            (ago.map_or_else(|| status.to_owned(), |ago| format!("{status} · last ran {ago}")), Tone::Muted)
+        }
+    }
+}
+
+/// The schedule with the next run: "Every 15 minutes · next 10:45 AM (in 12m)".
+pub fn schedule_with_next(automation: &AutomationInfo, now: f64, zone: Zone) -> String {
+    let schedule = schedule(automation, zone);
+    let next = automation.next_due_at.filter(|_| automation.status == AutomationStatus::Active);
+    match next.and_then(|next| Some((zone.at(next as i64)?, next))) {
+        Some((when, next)) if next > now => {
+            let today = zone.at(now as i64).is_some_and(|today| today.date == when.date);
+            let at = if today { when.short_time() } else { date_time(&when) };
+            format!("{schedule} · next {at} ({})", relative(next, now, zone))
+        }
+        Some(_) => format!("{schedule} · due now"),
+        None => schedule,
+    }
+}
+
 /// "Dec 2, 10:00 AM".
 fn date_time(when: &DateTime) -> String {
     format!("{}, {}", when.month_day(), when.short_time())
@@ -243,19 +328,20 @@ fn days(field: &str) -> Option<String> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use opencode_api::generated::{
-        AutomationAction, AutomationActionShell, AutomationDuration, AutomationID, AutomationTriggerAt,
-        AutomationTriggerCron, AutomationTriggerEvent, AutomationTriggerEvery, BlobImageTime, ProjectID,
+        AgentID, AutomationActionCode, AutomationActionPrompt, AutomationActionShell, AutomationDuration, AutomationID,
+        AutomationTargetObject, AutomationTargetObject2, AutomationTriggerAt, AutomationTriggerCron,
+        AutomationTriggerEvent, AutomationTriggerEvery, BlobImageTime, ProjectID, SessionID,
     };
     use opencode_util::rng::SplitMix64;
 
     const NOW: f64 = 1_764_669_600_000.0;
-    const STATUSES: [AutomationStatus; 3] =
+    pub(in crate::plugins::automations) const STATUSES: [AutomationStatus; 3] =
         [AutomationStatus::Active, AutomationStatus::Paused, AutomationStatus::Done];
 
-    fn pick<'a, T>(rng: &mut SplitMix64, items: &'a [T]) -> &'a T {
+    pub(in crate::plugins::automations) fn pick<'a, T>(rng: &mut SplitMix64, items: &'a [T]) -> &'a T {
         &items[rng.below(items.len() as u64) as usize]
     }
 
@@ -270,6 +356,23 @@ mod tests {
             3 => format!("{minute} {hour} * * *"),
             4 => format!("{minute} {hour} * * {weekday}"),
             _ => format!("{minute} {hour} {} * *", rng.below(31) + 1),
+        }
+    }
+
+    fn action(rng: &mut SplitMix64) -> AutomationAction {
+        let prompt = |to| {
+            AutomationAction::Prompt(AutomationActionPrompt {
+                r#type: Default::default(),
+                prompt: "Summarize".into(),
+                to,
+            })
+        };
+        match rng.below(5) {
+            0 => prompt(AutomationTarget::Object(AutomationTargetObject { session: SessionID("ses_target".into()) })),
+            1 => prompt(AutomationTarget::Object2(AutomationTargetObject2 { subagent: AgentID("general".into()) })),
+            2 => AutomationAction::Code(AutomationActionCode { code: "return".into(), ..Default::default() }),
+            3 => AutomationAction::Shell(AutomationActionShell { command: "cargo test".into(), ..Default::default() }),
+            _ => AutomationAction::Unknown(serde_json::json!({ "type": "webhook" })),
         }
     }
 
@@ -318,7 +421,7 @@ mod tests {
         }
     }
 
-    fn automation(rng: &mut SplitMix64, id: u64) -> AutomationInfo {
+    pub(in crate::plugins::automations) fn automation(rng: &mut SplitMix64, id: u64) -> AutomationInfo {
         let time =
             |rng: &mut SplitMix64| (rng.below(3) > 0).then(|| NOW + (rng.below(40 * DAY as u64) as f64 - 20.0 * DAY));
         AutomationInfo {
@@ -329,16 +432,16 @@ mod tests {
             directory: "/project".into(),
             trigger: trigger(rng),
             tz: "UTC".into(),
-            action: AutomationAction::Shell(AutomationActionShell { command: "true".into(), ..Default::default() }),
+            action: action(rng),
             expires: None,
             status: pick(rng, &STATUSES).clone(),
             next_due_at: time(rng),
-            run_count: 0,
+            run_count: rng.below(4) as i64,
             last_run_at: time(rng),
             last_outcome: (rng.below(2) == 0).then(|| {
                 pick(rng, &[AutomationOutcome::Failed, AutomationOutcome::Fired, AutomationOutcome::Late]).clone()
             }),
-            last_output: None,
+            last_output: pick(rng, &[None, Some("Prompted ses_x"), Some("Exit code: 1\nboom")]).map(str::to_owned),
             state: None,
             time: BlobImageTime::default(),
         }
@@ -358,20 +461,32 @@ mod tests {
     }
 
     #[test]
-    fn run_now_is_offered_only_on_active_timers_and_pause_and_resume_never_together() {
-        let mut rng = SplitMix64(9);
-        let statuses = [&STATUSES[..], &[AutomationStatus::Unknown("archived".into())]].concat();
-        for status in statuses {
-            for _ in 0..200 {
-                let row = AutomationInfo { status: status.clone(), ..automation(&mut rng, 0) };
-                let event = matches!(row.trigger, AutomationTrigger::Event(_));
-                let offered = offered(&row);
-                assert_eq!(offered.run, status == AutomationStatus::Active && !event, "{status:?} {:?}", row.trigger);
-                assert_eq!(
-                    (offered.pause, offered.resume),
-                    (status == AutomationStatus::Active, status == AutomationStatus::Paused)
-                );
-                assert!(offered.delete);
+    fn the_run_session_is_the_one_the_server_delivered_the_last_run_to() {
+        let mut rng = SplitMix64(13);
+        for id in 0..2000 {
+            let mut row = automation(&mut rng, id);
+            let child = format!("ses_{}_{}", row.id.as_str(), row.run_count);
+            // What the server writes for the last run (`deliverySummary`, `handoffOutput`, a shell's exit code), and the
+            // session that run used.
+            let (output, used) = match (&row.action, row.run_count) {
+                (_, 0) => (None, None),
+                (AutomationAction::Prompt(prompt), _) => match &prompt.to {
+                    AutomationTarget::Object(to) => {
+                        (Some(format!("Prompted {}", to.session.as_str())), Some(to.session.0.clone()))
+                    }
+                    _ => (Some(format!("Started subagent {child}")), Some(child)),
+                },
+                (AutomationAction::Code(_), _) if rng.below(2) == 0 => {
+                    (Some("Prompted ses_owner\nlogs".to_owned()), Some("ses_owner".to_owned()))
+                }
+                (_, _) => (Some("Exit code: 1\nerror".to_owned()), None),
+            };
+            row.last_output = output;
+            assert_eq!(run_session(&row), used, "{:?}", row.action);
+            // A prompt run the server refused before delivery leaves its reason: the last delivered run's session stays.
+            if matches!(row.action, AutomationAction::Prompt(_)) {
+                row.last_output = Some("The session that created this automation no longer exists".to_owned());
+                assert_eq!(run_session(&row), used);
             }
         }
     }

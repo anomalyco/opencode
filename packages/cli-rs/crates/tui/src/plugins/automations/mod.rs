@@ -1,5 +1,5 @@
 //! Built-in list of the server's automations for the current directory's project, behind the `automations`
-//! experiment: pause, resume, run now and delete on a row.
+//! experiment: pause, resume, run now and delete on a row, and its detail on enter.
 
 use opencode_api::client::{Call, Client};
 use opencode_api::generated::{
@@ -7,7 +7,8 @@ use opencode_api::generated::{
     ExperimentalAutomationPauseInput, ExperimentalAutomationResumeInput, ExperimentalAutomationRunInput,
 };
 use opencode_plugin::abi::{
-    self, Action, Command, Dialog, Gutter, Host, PanelSize, RequestId, Select, SelectAction, SelectOption, Span,
+    self, Action, Command, ComposerEdit, Dialog, Gutter, Host, PanelSize, RequestId, Route, Select, SelectAction,
+    SelectOption, Span,
 };
 use opencode_util::time::{self, Zone};
 
@@ -15,6 +16,7 @@ use super::fetch::{data, fetch_of};
 
 use crate::prelude::*;
 
+pub mod detail;
 pub mod format;
 
 use format::{Offered, Tone};
@@ -30,6 +32,9 @@ const TOGGLE: &str = "opencode.automations.toggle";
 const RUN: &str = "opencode.automations.run";
 const DELETE: &str = "opencode.automations.delete";
 const DELETE_KEY: &str = "ctrl+d";
+const SESSION: &str = "opencode.automations.session";
+const FIX: &str = "opencode.automations.fix";
+const BACK: &str = "opencode.automations.back";
 const LIST: &str = "automations";
 
 pub fn plugin() -> abi::Plugin {
@@ -56,6 +61,8 @@ struct State {
     armed: RefCell<Option<String>>,
     /// The server's answer to the last action it refused.
     refused: RefCell<Option<String>>,
+    /// The automation whose detail shows.
+    detail: RefCell<Option<String>>,
 }
 
 #[derive(Clone, Copy)]
@@ -75,20 +82,49 @@ fn setup(setup: &mut abi::Setup) -> Result<(), String> {
         opened.list.replace(None);
         opened.armed.replace(None);
         opened.refused.replace(None);
+        opened.detail.replace(None);
         host.dialog(Dialog::Select(list(&opened)));
         opened.fetch(host);
     });
     setup.command(Command::new(FOLLOW), |host, input| host.set_enabled(OPEN, input == Some("on")));
-    // Picking a row does nothing yet.
-    setup.command(Command::new(PICK), |_, _| {});
+    let picked = state.clone();
+    setup.command(Command::new(PICK), move |host, key| {
+        if let Some(row) = picked.row(host, key) {
+            picked.armed.replace(None);
+            picked.refused.replace(None);
+            picked.detail.replace(Some(row.id.0));
+            picked.show(host);
+        }
+    });
+    // Escape on the detail, and nothing else, brings the list back: what leaves the detail for a session clears it first.
+    let back = state.clone();
+    setup.command(Command::new(BACK), move |host, _| {
+        if back.detail.take().is_some() {
+            back.armed.replace(None);
+            back.refused.replace(None);
+            host.dialog(Dialog::Select(list(&back)));
+        }
+    });
+    let session = state.clone();
+    setup.command(Command::new(SESSION), move |host, key| {
+        if let Some(id) = session.row(host, key).as_ref().and_then(format::run_session) {
+            session.leave(host);
+            host.navigate(Route::Session { id });
+        }
+    });
+    let fix = state.clone();
+    setup.command(Command::new(FIX), move |host, key| {
+        if let Some(row) = fix.row(host, key) {
+            fix.leave(host);
+            host.navigate(Route::Home);
+            host.edit_composer(ComposerEdit::Set { text: format::fix_prompt(&row) });
+        }
+    });
     for (name, act) in [(TOGGLE, None), (RUN, Some(Act::Run)), (DELETE, Some(Act::Delete))] {
         let state = state.clone();
         setup.command(Command::new(name), move |host, key| {
-            let rows = state.list.borrow().as_ref().and_then(|list| list.as_ref().ok()).cloned().unwrap_or_default();
-            let row =
-                key.filter(|_| host.dialog_open(LIST)).and_then(|key| rows.iter().find(|row| row.id.as_str() == key));
-            if let Some(row) = row {
-                state.act(host, row, act);
+            if let Some(row) = state.row(host, key) {
+                state.act(host, &row, act);
             }
         });
     }
@@ -149,11 +185,55 @@ impl State {
         self.show(host);
     }
 
-    /// Shows the list again while it is open: in place, with its filter and selection.
+    /// The row `key` names, while the list or its detail shows.
+    fn row(&self, host: &dyn Host, key: Option<&str>) -> Option<AutomationInfo> {
+        let key = key.filter(|_| host.dialog_open(LIST) || host.dialog_open(detail::PANEL))?;
+        let list = self.list.borrow();
+        list.as_ref()?.as_ref().ok()?.iter().find(|row| row.id.as_str() == key).cloned()
+    }
+
+    /// Closes the detail for somewhere else, without bringing the list back.
+    fn leave(&self, host: &dyn Host) {
+        self.detail.replace(None);
+        host.dialog(Dialog::Close { key: String::new() });
+    }
+
+    /// Shows the detail again, or the list once its automation is gone; else the list while it is open, in place, with
+    /// its filter and selection.
     fn show(&self, host: &dyn Host) {
-        if host.dialog_open(LIST) {
-            host.dialog(Dialog::Select(list(self)));
-        }
+        let shown = self.detail.borrow().clone();
+        let Some(id) = shown else {
+            if host.dialog_open(LIST) {
+                host.dialog(Dialog::Select(list(self)));
+            }
+            return;
+        };
+        let row = self.list.borrow().iter().flatten().flatten().find(|row| row.id.as_str() == id).cloned();
+        let Some(row) = row else {
+            self.detail.replace(None);
+            return host.dialog(Dialog::Select(list(self)));
+        };
+        let refused = self.refused.borrow();
+        let shown = detail::Shown {
+            directory: tilde(&row.directory),
+            armed: self.armed.borrow().as_deref() == Some(id.as_str()),
+            refused: refused.as_deref().map(first_line),
+        };
+        let panel = detail::panel(&row, time::now_ms() as f64, Zone::Local, shown);
+        host.dialog(Dialog::Dismissable {
+            dialog: Box::new(Dialog::Panel(panel)),
+            dismissed: Action::Command { name: BACK.to_owned(), input: None },
+        });
+    }
+}
+
+/// `directory` with the home directory as `~`.
+fn tilde(directory: &str) -> String {
+    let home = std::env::home_dir();
+    match home.as_deref().and_then(|home| std::path::Path::new(directory).strip_prefix(home).ok()) {
+        Some(rest) if rest.as_os_str().is_empty() => "~".to_owned(),
+        Some(rest) => format!("~/{}", rest.display()),
+        None => directory.to_owned(),
     }
 }
 

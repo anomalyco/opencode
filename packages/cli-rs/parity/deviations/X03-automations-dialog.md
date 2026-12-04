@@ -13,7 +13,9 @@ The Experiments dialog also lists `Automations`, off by default. With it on, `/a
 `Automations` open a list of the current directory's project's automations
 (`crates/tui/src/plugins/automations/mod.rs`): sections Active, Paused and Done, each row with its schedule in words
 and, on the right, its next run or its problem. On a row, space pauses or resumes it, ctrl+r runs it now, and ctrl+d
-pressed twice deletes it. With it off there is no command, no palette entry and no request.
+pressed twice deletes it. Enter opens its detail: the status, the schedule with the next run, the directory, what
+it does and the last output, with keys to open the last run's session, start a fix session, and the row's actions;
+escape goes back to the list. With it off there is no command, no palette entry and no request.
 `parity/component/E.18a-settings.tsx` records the Experiments dialog with the same registry as Rust, the
 `automations` entry added.
 
