@@ -20,7 +20,9 @@
  * - with no open model request and no deliverable work the Session goes idle, releases its claim
  *   and has settled every execution it started.
  *
- * The optional state holds only what the app can't tell: what was admitted, in which class, and
+ * One local host runs the real app: its `act` performs an action and replies with what the test
+ * needs to know, and `settle` waits until the app stops changing. The test's `reply` updates the
+ * optional state, which holds only what the app can't tell: what was admitted, in which class, and
  * what the user's last interrupt promised.
  *
  *   tear test models/runner.tear.ts --runs 200
@@ -30,9 +32,9 @@ import fs from "fs/promises"
 import { and, asc, eq, like } from "drizzle-orm"
 import { Context, Deferred, Effect, Exit, Layer, Scope, Stream } from "effect"
 import { AI, AIError, InvalidRequestError, LanguageModel } from "@opencode/ai/effect"
-import { OpenAIChat } from "@opencode/ai/protocols"
+import { OpenAIChat } from "@opencode/ai/internal/protocols"
 import { TestLLM } from "@opencode/ai/testing"
-import { assert, choice, expect, test, type Choice } from "@tear/mbt"
+import { assert, choice, expect, host, test, type Choice } from "@anomaly/tear/mbt"
 import { Bus } from "@opencode/core/bus"
 import { Database } from "@opencode/core/database/database"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
@@ -174,11 +176,18 @@ const models = Layer.succeed(
     select: (session) => Effect.fail(new SessionRunnerModel.ModelNotSelectedError({ sessionID: session.id })),
     resolve: () =>
       Effect.succeed(
-        SessionRunnerModel.resolved(LanguageModel.make({ id: "fake", provider: "test", route: OpenAIChat.route }), {
-          capabilities: { tools: true, input: ["text"], output: ["text"] },
-          cost: [],
-          limit: { context: 200_000, output: 32_000 },
-        }),
+        SessionRunnerModel.resolved(
+          LanguageModel.make({
+            id: "fake",
+            provider: "test",
+            api: OpenAIChat.api.with({ baseURL: "https://api.openai.com/v1", metadataKey: "openai" }),
+          }),
+          {
+            capabilities: { tools: true, input: ["text"], output: ["text"] },
+            cost: [],
+            limit: { context: 200_000, output: 32_000 },
+          },
+        ),
       ),
   }),
 )
@@ -321,20 +330,22 @@ class App {
 
 const pendingPrompts = (view: View) => view.inbox.filter((item) => item.type === "user")
 
-/** New input commits a staged revert before it is admitted: the staged prompts leave history. */
-function commitRevert(app: App, state: State) {
-  if (app.view.revert === undefined) return
-  state.reverted.push(...state.reverting)
-  state.reverting = []
-}
+/** What the runner host replies with: what an action did that the test's state needs. */
+type Reply =
+  | { readonly op: "prompt"; readonly id: string; readonly committed: boolean }
+  | { readonly op: "answer" }
+  | {
+      readonly op: "interrupt"
+      readonly interrupted: boolean
+      readonly parked: readonly string[]
+      readonly requests: number
+    }
+  | { readonly op: "input"; readonly committed: boolean; readonly wakes: boolean }
+  | { readonly op: "revert"; readonly reverting: readonly string[] }
+  | { readonly op: "unrevert" }
+  | { readonly op: "restart"; readonly suspended: boolean }
 
-export default test<App, Action, State>({
-  id: "core-session-runner",
-  description:
-    "the real session runner under prompts, model steps, interrupts, moves, compactions, reverts and restarts",
-  maxSteps: 24,
-  state: () => ({ admitted: [], parked: [], stopped: undefined, reverting: [], reverted: [] }),
-
+const runner = host<App, Action, Reply, View>({
   async open(ctx) {
     const root = await fs.mkdtemp(path.join(ctx.dataDir, "runner-"))
     const trial = await Effect.runPromise(Scope.make())
@@ -368,13 +379,112 @@ export default test<App, Action, State>({
       ),
     )
     app.sessionID = session.id
+    await app.settle()
     return app
   },
 
-  choices(app, ctx) {
-    const view = app.view
+  async act(app, action): Promise<Reply> {
+    const sessionID = app.sessionID
+    // New input commits a staged revert before it is admitted.
+    const committed = app.view.revert !== undefined
+    switch (action.op) {
+      case "prompt": {
+        const id = SessionMessage.ID.create()
+        const text = `prompt ${app.llm.requests}-${id.slice(-4)}`
+        await app.run(
+          Session.Service.use((sessions) => sessions.prompt({ sessionID, id, text, delivery: action.delivery })),
+        )
+        return { op: "prompt", id, committed }
+      }
+      case "finish":
+      case "fail":
+        app.llm.answer(action.call, action.op)
+        return { op: "answer" }
+      case "interrupt": {
+        const interrupted = await app.run(
+          Session.Service.use((sessions) => sessions.interrupt(sessionID, { resume: action.resume })),
+        )
+        const parked = action.resume
+          ? pendingPrompts(await app.read())
+              .filter((item) => item.delivery === "queue")
+              .map((item) => item.id)
+          : []
+        return { op: "interrupt", interrupted, parked, requests: app.llm.requests }
+      }
+      case "continue":
+        await app.run(
+          Session.Service.use((sessions) => sessions.resume(sessionID)).pipe(Effect.ignore, Effect.forkDetach),
+        )
+        return { op: "input", committed: false, wakes: true }
+      case "move": {
+        // A busy Session admits the move as input; an idle one applies it directly without waking.
+        const wakes = app.view.active
+        const target = app.view.location === app.dirs[0] ? app.dirs[1] : app.dirs[0]
+        await app.run(
+          SessionMove.Service.use((move) =>
+            move.move({ sessionID, directory: AbsolutePath.make(target), delivery: action.delivery }),
+          ),
+        )
+        return { op: "input", committed: false, wakes }
+      }
+      case "compact":
+        await app.run(Session.Service.use((sessions) => sessions.compact({ sessionID, delivery: action.delivery })))
+        return { op: "input", committed, wakes: true }
+      case "revert":
+        await app.run(
+          Session.Service.use((sessions) =>
+            sessions.revert.stage({ sessionID, messageID: SessionMessage.ID.make(action.message) }),
+          ),
+        )
+        return { op: "revert", reverting: app.view.users.slice(app.view.users.indexOf(action.message)) }
+      case "unrevert":
+        await app.run(Session.Service.use((sessions) => sessions.revert.clear(sessionID)))
+        return { op: "unrevert" }
+      case "restart": {
+        const suspended = app.view.claimed
+        await app.shutdown()
+        await app.boot()
+        await app.run(SessionRestart.Service.use((restart) => restart.resumeSuspendedSessions))
+        return { op: "restart", suspended }
+      }
+    }
+  },
+
+  settle: (app) => app.settle(),
+
+  observe: (app) => app.view,
+
+  async close(app) {
+    await app.shutdown().catch(() => undefined)
+    await Effect.runPromise(Scope.close(app.trial, Exit.void))
+    await fs.rm(app.root, { recursive: true, force: true })
+  },
+})
+
+/** New input commits a staged revert: the staged prompts leave history. */
+function commitRevert(state: State) {
+  state.reverted.push(...state.reverting)
+  state.reverting = []
+}
+
+/** New input wakes the Session with full reach: the user continued. */
+function continued(state: State) {
+  state.parked = []
+  state.stopped = undefined
+}
+
+export default test<Action, State, { runner: typeof runner }>({
+  id: "core-session-runner",
+  description:
+    "the real session runner under prompts, model steps, interrupts, moves, compactions, reverts and restarts",
+  maxSteps: 24,
+  hosts: { runner },
+  state: () => ({ admitted: [], parked: [], stopped: undefined, reverting: [], reverted: [] }),
+
+  choices(w) {
+    const view = w.apps.runner.view
     const out: Choice<Action>[] = []
-    if (ctx.state.admitted.length < 5) {
+    if (w.state.admitted.length < 5) {
       out.push(choice<Action>({ op: "prompt", delivery: "steer" }, 3))
       out.push(choice<Action>({ op: "prompt", delivery: "queue" }, 3))
     }
@@ -400,101 +510,52 @@ export default test<App, Action, State>({
     return out
   },
 
-  async act(app, action, ctx) {
-    const state = ctx.state
-    const sessionID = app.sessionID
-    switch (action.op) {
-      case "prompt": {
-        const id = SessionMessage.ID.create()
-        await app.run(
-          Session.Service.use((sessions) =>
-            sessions.prompt({ sessionID, id, text: `prompt ${state.admitted.length + 1}`, delivery: action.delivery }),
-          ),
-        )
-        state.admitted.push({ id, delivery: action.delivery })
-        commitRevert(app, state)
-        // New input wakes the Session with full reach: the user continued.
-        state.parked = []
-        state.stopped = undefined
-        return { admitted: id }
-      }
-      case "finish":
-      case "fail":
-        app.llm.answer(action.call, action.op)
-        return { answered: action.call }
-      case "interrupt": {
-        const interrupted = await app.run(
-          Session.Service.use((sessions) => sessions.interrupt(sessionID, { resume: action.resume })),
-        )
-        assert(interrupted, "interrupt-accepted", "interrupting a busy Session reports that it stopped a run")
-        if (action.resume) {
-          const view = await app.read()
-          state.parked = pendingPrompts(view)
-            .filter((item) => item.delivery === "queue")
-            .map((item) => item.id)
+  act(w, action) {
+    w.hosts.runner.send(action)
+  },
+
+  reply(w, sent, reply) {
+    const state = w.state
+    const action = sent.action as Action
+    const result = reply as Reply
+    switch (result.op) {
+      case "prompt":
+        if (action.op === "prompt") state.admitted.push({ id: result.id, delivery: action.delivery })
+        if (result.committed) commitRevert(state)
+        continued(state)
+        return
+      case "answer":
+        return
+      case "interrupt":
+        assert(result.interrupted, "interrupt-accepted", "interrupting a busy Session reports that it stopped a run")
+        if (action.op === "interrupt" && action.resume) {
+          state.parked = [...result.parked]
         } else {
           state.parked = []
-          state.stopped = { requests: app.llm.requests }
+          state.stopped = { requests: result.requests }
         }
-        return { interrupted }
-      }
-      case "continue":
-        await app.run(
-          Session.Service.use((sessions) => sessions.resume(sessionID)).pipe(Effect.ignore, Effect.forkDetach),
-        )
-        state.parked = []
-        state.stopped = undefined
-        return { continued: true }
-      case "move": {
-        const target = app.view.location === app.dirs[0] ? app.dirs[1] : app.dirs[0]
-        await app.run(
-          SessionMove.Service.use((move) =>
-            move.move({ sessionID, directory: AbsolutePath.make(target), delivery: action.delivery }),
-          ),
-        )
-        // Admitting a move wakes the Session like any new input.
-        state.parked = []
-        state.stopped = undefined
-        return { moving: target }
-      }
-      case "compact": {
-        await app.run(Session.Service.use((sessions) => sessions.compact({ sessionID, delivery: action.delivery })))
-        commitRevert(app, state)
-        state.parked = []
-        state.stopped = undefined
-        return { compacting: action.delivery }
-      }
-      case "revert": {
-        await app.run(
-          Session.Service.use((sessions) =>
-            sessions.revert.stage({ sessionID, messageID: SessionMessage.ID.make(action.message) }),
-          ),
-        )
-        state.reverting = app.view.users.slice(app.view.users.indexOf(action.message))
-        return { staged: action.message }
-      }
+        return
+      case "input":
+        if (result.committed) commitRevert(state)
+        if (result.wakes) continued(state)
+        return
+      case "revert":
+        state.reverting = [...result.reverting]
+        return
       case "unrevert":
-        await app.run(Session.Service.use((sessions) => sessions.revert.clear(sessionID)))
         state.reverting = []
-        return { cleared: true }
-      case "restart": {
-        const suspended = app.view.claimed
-        await app.shutdown()
-        await app.boot()
-        await app.run(SessionRestart.Service.use((restart) => restart.resumeSuspendedSessions))
+        return
+      case "restart":
         // Recovery resumes a claimed turn with full reach, as an at-least-once continuation; a
         // Session the user stopped holds no claim and stays stopped.
-        if (suspended) state.parked = []
-        return { restarted: suspended }
-      }
+        if (result.suspended) state.parked = []
+        return
     }
   },
 
-  quiet: (app) => app.settle(),
-
-  check(app, ctx) {
-    const view = app.view
-    const state = ctx.state
+  check(w) {
+    const view = w.apps.runner.view
+    const state = w.state
     const pending = new Set(view.inbox.map((item) => item.id))
     const admitted = new Set(state.admitted.map((item) => item.id))
 
@@ -550,13 +611,5 @@ export default test<App, Action, State>({
       assert(!view.claimed, "idle-releases-claim", "an idle Session still holds its execution claim")
       expect(view.started, "executions-settled").toEqual(view.terminals)
     }
-  },
-
-  observe: (app) => app.view,
-
-  async close(app) {
-    await app.shutdown().catch(() => undefined)
-    await Effect.runPromise(Scope.close(app.trial, Exit.void))
-    await fs.rm(app.root, { recursive: true, force: true })
   },
 })
