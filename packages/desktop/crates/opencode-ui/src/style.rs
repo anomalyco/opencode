@@ -411,7 +411,7 @@ fn hit_bg(p: &Pal) -> Color {
 ///
 /// Every value is Desktop's `markdown.css`: links with no underline until hovered, inline code
 /// at the text's size in the medium weight, code blocks on `background-stronger` coloured by
-/// the theme's `syntax-*` (shell commands plain on `layer-02`), invisible rules, outside list
+/// the theme's `syntax-*` (shell commands plain on `layer-02`), a hairline rule, outside list
 /// markers, the browser's disabled checkboxes, the Console's data table, and quotes in muted text
 /// 8 pt past a hairline rule (`markdown.css:258-265`).
 /// Selected text, and a quote's source while its comment is written, takes the timeline's
@@ -439,7 +439,10 @@ pub fn markdown_style(p: &Pal, color: Color, width: f32) -> MarkdownStyle {
         .shell_code(p.code_bg, p.border_muted, p.text)
         // `border-inline-start: 0.5px solid border-base`, `padding-inline-start: 0.5rem`, `text-muted`.
         .quote(p.border, 0.5, 8.0, p.muted)
-        .rule(Color::TRANSPARENT)
+        // A `---` divider: a 0.5 pt hairline in the subtlest border, 20 pt either side, so a
+        // heading after it keeps its own top margin (collapsed to the larger of the two).
+        .rule(p.border_muted)
+        .rule_margin(20.0, 20.0)
         .body_font(md_font(p.dark))
         .heading_font(1, h1)
         .heading_font(2, h2)
