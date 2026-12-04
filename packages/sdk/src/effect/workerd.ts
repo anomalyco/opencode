@@ -38,7 +38,7 @@ export type Interface = OpenCode.Interface &
      * A Promise, because the Durable Object's `fetch()` method returns one.
      */
     readonly fetch: (request: Request) => Promise<Response>
-    /** Suspends any workspaces past their idle threshold; run from the Durable Object's `alarm()` method. */
+    /** Runs due automations and suspends idle workspaces; run from the Durable Object's `alarm()` method. */
     readonly alarm: Effect.Effect<void>
   }
 
@@ -60,7 +60,7 @@ export const create = <R = never>(
       webSocketClose: created.host.served.webSocketClose,
       webSocketError: created.host.served.webSocketError,
       fetch: created.host.handler,
-      alarm: Effect.asVoid(created.sdk.workspace.suspendIdle()),
+      alarm: Effect.promise(created.host.served.alarm),
     })),
   )
 

@@ -1,7 +1,8 @@
 export * as ServerWorkerd from "./workerd"
 
-import { Context, Effect } from "effect"
+import { Context, Effect, Semaphore } from "effect"
 import type { Layer } from "effect"
+import { Automation } from "@opencode/core/automation"
 import { BlobStore } from "@opencode/core/blob-store"
 import { ConfigPluginSource } from "@opencode/core/config/plugin/source"
 import { Database } from "@opencode/core/database/database"
@@ -29,9 +30,8 @@ import { WorkerdMachineLink } from "./workerd-machine-link"
  * or disabled.
  *
  * - Database runs on the injected `DurableObjectStorage` SQLite.
- * - `Workspace` is configured with `keepWarm: 0`, `pollInterval: null`, and
- *   `storage.setAlarm` scheduling so the Durable Object can hibernate at zero
- *   idle cost. Callers forward the Durable Object's `alarm()` method to
+ * - Workspace suspension and scheduled automations share `storage.setAlarm`
+ *   so they can run after the Durable Object hibernates. Callers forward its `alarm()` method to
  *   `handler.alarm()` (or `opencode.alarm()` via `@opencode/sdk/workerd`).
  * - Watcher is disabled through its option flag; pty, fff, and photon native
  *   modules resolve to inert stubs under the `workerd` bundle condition (pass
@@ -94,7 +94,7 @@ export interface Options {
 
 export interface Handler extends WorkerdMachineLink.Hibernation {
   (request: Request): Promise<Response>
-  /** Suspends any workspaces past their idle threshold; call from the Durable Object's `alarm()` method. */
+  /** Runs due automations and suspends idle workspaces; call from the Durable Object's `alarm()` method. */
   readonly alarm: () => Promise<void>
 }
 
@@ -136,6 +136,7 @@ export const serve = Effect.fn("ServerWorkerd.serve")(function* (
   const link = yield* WorkerdMachineLink.make(options).pipe(Effect.provide(context))
   const handler = yield* ServerFetch.serve(context, ServerFetch.middleware(options))
   const run = Effect.runPromiseWith(yield* withoutParentSpan(Effect.context()))
+  const automation = Context.get(context, Automation.Service)
   const workspace = Context.get(context, Workspace.Service)
   const served: Handler = Object.assign(
     (request: Request) => {
@@ -143,7 +144,7 @@ export const serve = Effect.fn("ServerWorkerd.serve")(function* (
       return upgrade ? run(upgrade) : handler(request)
     },
     {
-      alarm: () => run(Effect.asVoid(workspace.suspendIdle())),
+      alarm: () => run(automation.tick.pipe(Effect.andThen(workspace.suspendIdle), Effect.asVoid)),
       webSocketMessage: link.webSocketMessage,
       webSocketClose: link.webSocketClose,
       webSocketError: link.webSocketError,
@@ -170,8 +171,10 @@ export function serverOptions(options: Options): ServerOptions {
 
 /** The workerd replacement graph, applied after the standard server replacements. */
 export function replacements(options: Options): LayerNode.Replacements {
+  const alarm = sharedAlarm(options.storage)
   return [
     Database.node.replace(Database.configuredClient(sqliteLayer({ storage: options.storage }))),
+    Automation.node.replace(Automation.alarmDriven((at) => alarm("automation", at))),
     Identity.node.replace(Identity.kvNode),
     // Evaluate `experimental.machines` directly from inline config + overrides so waking a DO with hibernated
     // sockets never boots the config Location or arms `LocationActivity`'s idle-sweep timer.
@@ -180,9 +183,8 @@ export function replacements(options: Options): LayerNode.Replacements {
       Workspace.configured({
         keepWarm: 0,
         pollInterval: null,
-        onIdleScheduled: (atMs) => Effect.tryPromise(() => options.storage.setAlarm(atMs)),
-        onIdleCleared: () =>
-          options.storage.deleteAlarm ? Effect.tryPromise(() => options.storage.deleteAlarm!()) : Effect.void,
+        onIdleScheduled: (at) => alarm("workspace", at),
+        onIdleCleared: () => alarm("workspace", undefined),
       }),
     ),
     // Kept here so ServerWorkerd.replacements stays self-contained when composed outside routes.ts.
@@ -198,4 +200,25 @@ export function replacements(options: Options): LayerNode.Replacements {
     ConfigPluginSource.node.replace(ConfigPluginSource.empty),
     ...(options.image === undefined ? [] : [Image.node.replace(Image.configured(options.image))]),
   ]
+}
+
+/** Each service rebuilds its deadline from SQLite on startup. The Durable Object has only one alarm slot. */
+function sharedAlarm(storage: DurableObjectStorage) {
+  const deadlines: { automation?: number; workspace?: number } = {}
+  const lock = Semaphore.makeUnsafe(1)
+  let armed = false
+  return (source: keyof typeof deadlines, at: number | undefined) =>
+    lock.withPermits(1)(
+      Effect.tryPromise(async () => {
+        deadlines[source] = at
+        const next = Math.min(deadlines.automation ?? Infinity, deadlines.workspace ?? Infinity)
+        if (Number.isFinite(next)) {
+          await storage.setAlarm(next)
+          armed = true
+        } else if (armed) {
+          await storage.deleteAlarm?.()
+          armed = false
+        }
+      }),
+    )
 }

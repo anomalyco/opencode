@@ -36,7 +36,7 @@ export type Interface = OpenCode.Interface &
      * Return it from the Durable Object's `fetch()` method.
      */
     readonly fetch: (request: Request) => Promise<Response>
-    /** Suspends any workspaces past their idle threshold; call from the Durable Object's `alarm()` method. */
+    /** Runs due automations and suspends idle workspaces; call from the Durable Object's `alarm()` method. */
     readonly alarm: () => Promise<void>
   }
 
@@ -52,8 +52,8 @@ export type Interface = OpenCode.Interface &
  *
  * Forward the Durable Object's `fetch()` to `opencode.fetch(request)` to serve
  * the HTTP API and machine links, and its `alarm()` to `opencode.alarm()` so
- * idle remote workspaces suspend while the Durable Object hibernates at zero
- * idle cost. Pass `state: ctx` and forward `webSocketMessage`,
+ * scheduled automations run and idle remote workspaces suspend after hibernation.
+ * Pass `state: ctx` and forward `webSocketMessage`,
  * `webSocketClose` and `webSocketError` too, so idle machine links let it
  * hibernate and carry on unchanged when it wakes.
  *
@@ -77,8 +77,6 @@ export const create = async (options: CreateOptions): Promise<Interface> => {
     webSocketClose: created.host.served.webSocketClose,
     webSocketError: created.host.served.webSocketError,
     fetch: created.host.handler,
-    alarm: async () => {
-      await created.host.runtime.runPromise(created.host.workspace.suspendIdle())
-    },
+    alarm: created.host.served.alarm,
   }
 }
