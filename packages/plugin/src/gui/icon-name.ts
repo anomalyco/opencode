@@ -18,6 +18,7 @@ export type AppIconName =
   | "bullet-list"
   | "calendar"
   | "check"
+  | "check-large"
   | "check-small"
   | "checklist"
   | "chevron-double-right"
