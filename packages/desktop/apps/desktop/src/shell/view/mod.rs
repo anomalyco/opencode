@@ -252,7 +252,6 @@ fn shell(s: &App, cx: &mut Cx<App>) -> El {
         *s.sidebar_open,
         s.can_tear(),
         crate::tab_hints::shown(s),
-        crate::keymap::overrides::version(),
         crate::plugin_host::surfaces_version(s),
         crate::plugin_host::ui::tooltip::slot_version_any(s, &["titlebar:"]),
     );
