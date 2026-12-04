@@ -1180,7 +1180,7 @@ export function subagentReport(id: string, created: number, report: SubagentRepo
     id,
     type: "synthetic",
     description: report.description,
-    text: `<background-result kind="subagent" id="${report.childID}" sessionID="${report.childID}" state="${report.state}" description="${report.description}">\n${report.body}\n</background-result>`,
+    text: `<background-result kind="subagent" sessionID="${report.childID}" state="${report.state}" description="${report.description}">\n${report.body}\n</background-result>`,
     metadata: { source: "subagent", childID: report.childID, agent: report.agent, state: report.state },
     time: { created },
   }

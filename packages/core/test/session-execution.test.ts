@@ -1730,7 +1730,7 @@ describe("SessionRestart background recovery", () => {
       expect(yield* SessionInbox.list(database.db, parent)).toMatchObject([
         {
           payload: {
-            text: `<background-result kind="subagent" id="${child}" sessionID="${child}" state="completed" description="Completed inspection">\n${output}\n</background-result>`,
+            text: `<background-result kind="subagent" sessionID="${child}" state="completed" description="Completed inspection">\n${output}\n</background-result>`,
             metadata: { state: "completed" },
           },
         },
@@ -1784,7 +1784,7 @@ describe("SessionRestart background recovery", () => {
         {
           type: "synthetic",
           payload: {
-            text: `<background-result kind="subagent" id="${child}" sessionID="${child}" state="running" description="Outbox inspection">\nStarted tests\n\nBackground work still running:\n- shell (sh_1): bun test\n</background-result>`,
+            text: `<background-result kind="subagent" sessionID="${child}" state="running" description="Outbox inspection">\nStarted tests\n\nBackground work still running:\n- shell (sh_1): bun test\n</background-result>`,
             metadata: { source: "subagent", childID: child, agent: "explore", state: "completed" },
           },
         },
