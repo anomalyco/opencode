@@ -693,8 +693,7 @@ fn draft_card(s: &App, p: &Pal, tab: &crate::tabs::Tab) -> El {
     let selected = matches!(&*s.route, Route::Draft(id) if *id == tab.id);
     let project = (tab.server == crate::servers::runtime::current()).then(|| s.project_at(&tab.directory)).flatten();
     let name = project_or_dir(project, &tab.directory);
-    let words = s.draft_text(&tab.id).unwrap_or_default();
-    let title = words.trim().lines().next().filter(|l| !l.trim().is_empty()).map_or_else(|| t!("command.session.new").to_owned(), |l| l.trim().to_owned());
+    let title = crate::tabs::draft_title(s.draft_text(&tab.id).as_deref());
     let (open, menu) = (tab.uid(), tab.uid());
     let card = col()
         .key(format!("ib-{}", tab.id))

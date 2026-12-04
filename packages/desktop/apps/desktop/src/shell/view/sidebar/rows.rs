@@ -42,11 +42,12 @@ pub(super) fn session_row(s: &App, p: &Pal, key: String, r: SessionRow) -> El {
         _ => None,
     };
     let start = 32.0 + 14.0 * r.depth as f32;
+    let title = crate::tabs::tab_title(&r.session.title);
     let open = id.clone();
     let mut row = row()
         .key(key)
         .role("button")
-        .label(r.session.title.clone())
+        .label(title.clone())
         .w_full()
         .h(28.0)
         .pl(start)
@@ -59,7 +60,7 @@ pub(super) fn session_row(s: &App, p: &Pal, key: String, r: SessionRow) -> El {
         .on_press_tx(move |s: &mut App, tx: &mut Tx| s.open(&open, tx));
     // Rename from its menu opens the Rename dialog (`project-session-row.tsx:185-197`).
     let target = Target::on(r.server, &id, Spot::Row);
-    row = row.child(text(r.session.title.clone()).key("title").font(UI_MED).color(if r.active { p.text } else { p.faint }).grow(1.0).shrink().truncate().dir(rune::Direction::Auto));
+    row = row.child(text(title).key("title").font(UI_MED).color(if r.active { p.text } else { p.faint }).grow(1.0).shrink().min_w(0.0).truncate().dir(rune::Direction::Auto));
     if let Some(label) = r.label {
         row = row.child(text(label).key("server").font(LABEL).color(p.faint).shrink().truncate());
     }

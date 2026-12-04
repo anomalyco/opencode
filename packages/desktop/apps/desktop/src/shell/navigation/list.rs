@@ -319,22 +319,33 @@ fn render_section_rows(s: &App, p: &Pal, sec: &Section, layout: Option<&RowLayou
 
 fn render_draft_row(p: &Pal, d: &DraftRow) -> El {
     let uid = d.uid.clone();
+    let title = crate::tabs::draft_title(Some(&d.draft.preview));
     row()
         .key(format!("nav-draft-{}", d.draft.id))
         .role("button")
-        .label(d.draft.preview.clone())
+        .label(title.clone())
         .w_full()
         .h(28.0)
         .px(8.0)
         .gap(8.0)
         .center_y()
         .radius(6.0)
+        .clip_soft(0.0)
         .fill(if d.selected { p.pressed } else { Color::TRANSPARENT })
         .hover(if d.selected { p.pressed } else { p.hover })
         .focus_inset(p)
         .on_press_tx(move |s: &mut App, tx: &mut Tx| s.select_tab(&uid, tx))
         .child(icon(&ic::EDIT, 14.0).color(p.icon_muted))
-        .child(text(d.draft.preview.clone()).font(UI_MED).color(p.text).truncate())
+        .child(
+            text(title)
+                .font(UI_MED)
+                .color(p.text)
+                .grow(1.0)
+                .shrink()
+                .min_w(0.0)
+                .truncate()
+                .dir(rune::Direction::Auto),
+        )
 }
 
 fn status_mark(p: &Pal, st: Status) -> Option<El> {

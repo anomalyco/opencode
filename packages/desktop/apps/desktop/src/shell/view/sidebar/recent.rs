@@ -697,13 +697,7 @@ fn drafts_strip(s: &App, p: &Pal, drafts: &[&crate::tabs::Tab], consolidated: bo
         let uid = tab.uid();
         let active_tab = selected == Some(uid.as_str());
         let shortcut = nav_order.iter().position(|u| u == &uid).filter(|&i| i < 9).map(|i| i + 1);
-        let words = s.draft_text(&tab.id).unwrap_or_default();
-        let title = words
-            .trim()
-            .lines()
-            .next()
-            .filter(|l| !l.trim().is_empty())
-            .map_or_else(|| t!("command.session.new").to_owned(), |l| l.trim().to_owned());
+        let title = crate::tabs::draft_title(s.draft_text(&tab.id).as_deref());
         let mut item = TabItem::new(uid.clone(), title).closable(true);
         item = match shortcut {
             Some(n) => item.avatar(crate::view::tab_strip::draft_avatar(p, active_tab, n, show_hints)),

@@ -697,7 +697,8 @@ pub fn collect_input(s: &App) -> ViewInput {
         .into_iter()
         .filter_map(|id| {
             let t = s.tabs.iter().find(|t| t.is_draft() && t.id == id)?;
-            let preview = s.draft_text(&t.id).unwrap_or_else(|| t!("command.session.new").to_owned());
+            // Single-line draft preview (`packages/app/src/shell/navigation/source.ts:146`).
+            let preview = crate::tabs::draft_title(s.draft_text(&t.id).as_deref());
             Some(NavDraft {
                 key: format!("draft:{}", t.id),
                 uid: t.uid(),
