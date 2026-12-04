@@ -145,6 +145,22 @@ describe("machine driver", () => {
     }),
   )
 
+  it.effect("serves no connection that arrives after the machine is closed", () =>
+    Effect.gen(function* () {
+      const machine = Machine.make(Environment.ID.make("gpu"))
+      const worker = yield* makeWorker(machine)
+      yield* worker.restore
+      machine.close(new Error("gone"))
+      yield* worker.restore
+      expect(machine.status()._tag).toBe("Disconnected")
+      expect(yield* machine.connected.pipe(Effect.flip)).toBeInstanceOf(Machine.NotSent)
+      expect((yield* machine.environment.files.stat("/work").pipe(Effect.flip))._tag).toBe("Environment.Failed")
+      // Nothing the dropped connection could answer was asked of it.
+      expect(worker.received).toEqual([])
+      yield* worker.cut
+    }),
+  )
+
   it.effect("reports NotSent when the worker never received the start", () =>
     Effect.gen(function* () {
       const { worker, environment } = yield* connected
@@ -665,6 +681,91 @@ describe("machine driver", () => {
       expect(worker.received.filter((m) => m.type === "attach" && m.id === second.id)).toEqual([
         { type: "attach", id: second.id, from: 0 },
       ])
+    }),
+  )
+})
+
+describe("machine file replies", () => {
+  /** A machine served one connection whose messages the test writes, recording what it sends. */
+  const serving = Effect.gen(function* () {
+    const machine = Machine.make(Environment.ID.make("gpu"))
+    const sent: Machine.ToWorker[] = []
+    const replies = yield* Queue.unbounded<Exclude<Machine.FromWorker, Machine.Hello>, Cause.Done>()
+    yield* Effect.forkChild(
+      machine.connect({
+        hello: hello(),
+        send: (message) => void sent.push(message),
+        messages: Stream.fromQueue(replies),
+      }),
+      { startImmediately: true },
+    )
+    return { machine, sent, replies }
+  })
+
+  it.effect("fails a call whose answer carries another call's result, and keeps serving", () =>
+    Effect.gen(function* () {
+      const link = yield* serving
+      const stat = yield* Effect.forkChild(link.machine.environment.files.stat("/work"), { startImmediately: true })
+      expect(link.sent).toEqual([{ type: "fs", req: 1, call: "stat", path: "/work" }])
+      Queue.offerUnsafe(link.replies, { type: "fs", req: 1, ok: true, result: null })
+      const error = yield* Fiber.join(stat).pipe(Effect.flip)
+      expect(error).toBeInstanceOf(Environment.Failed)
+      if (error instanceof Environment.Failed) expect(String(error.cause)).toContain("unexpected result")
+
+      // One bad answer fails its own call, not the link.
+      const next = yield* Effect.forkChild(link.machine.environment.files.stat("/work"), { startImmediately: true })
+      Queue.offerUnsafe(link.replies, {
+        type: "fs",
+        req: 2,
+        ok: true,
+        result: { type: "directory", size: 0, mtimeMs: 0 },
+      })
+      expect(yield* Fiber.join(next)).toEqual({ type: "directory", size: 0, mtimeMs: 0 })
+    }),
+  )
+
+  it.effect("reports a refusal the call cannot express as Failed, and the ones it can as themselves", () =>
+    Effect.gen(function* () {
+      const writing = yield* serving
+      const write = yield* Effect.forkChild(writing.machine.environment.files.write("/work/a", bytes("x")), {
+        startImmediately: true,
+      })
+      Queue.offerUnsafe(writing.replies, {
+        type: "fs",
+        req: 1,
+        ok: false,
+        error: { kind: "not_found", message: "gone" },
+      })
+      const refused = yield* Fiber.join(write).pipe(Effect.flip)
+      expect(refused).toBeInstanceOf(Environment.Failed)
+      if (refused instanceof Environment.Failed) expect(String(refused.cause)).toContain("gone")
+
+      const stating = yield* serving
+      const stat = yield* Effect.forkChild(stating.machine.environment.files.stat("/work"), {
+        startImmediately: true,
+      })
+      Queue.offerUnsafe(stating.replies, {
+        type: "fs",
+        req: 1,
+        ok: false,
+        error: { kind: "not_found", message: "gone" },
+      })
+      expect(yield* Fiber.join(stat).pipe(Effect.flip)).toBeInstanceOf(Environment.NotFound)
+
+      const listing = yield* serving
+      const list = yield* Effect.forkChild(listing.machine.environment.files.list("/work"), {
+        startImmediately: true,
+      })
+      Queue.offerUnsafe(listing.replies, {
+        type: "fs",
+        req: 1,
+        ok: false,
+        error: { kind: "wrong_kind", message: "a file", actual: "file" },
+      })
+      expect(yield* Fiber.join(list).pipe(Effect.flip)).toMatchObject({
+        _tag: "Environment.WrongKind",
+        actual: "file",
+      })
     }),
   )
 })

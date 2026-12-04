@@ -255,7 +255,7 @@ function spawnerLayer(input: {
       path,
       files: Environment.makeFiles(driver),
       spawner,
-      spawnToFile: Environment.execSpawnToFile(spawner),
+      spawnToFile: Environment.execSpawnToFile(spawner, path),
     }),
   )
 }

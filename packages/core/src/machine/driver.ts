@@ -7,8 +7,11 @@ import { Environment } from "../environment/index.js"
 import { Failed, NotFound, WrongKind, type DirEntry, type FileInfo } from "../environment/files.js"
 import { Frames } from "./frames.js"
 import {
+  ListResult,
   ProcessID,
+  ReadResult,
   Signal,
+  StatResult,
   UpdateState,
   Version,
   WORKER_VERSION,
@@ -164,10 +167,24 @@ export type PeerRequest<M = PeerCall> = M extends unknown ? Omit<M, "req"> : nev
 /** A machine's connection now: connected with its hello, or offline and why. */
 export type Status = Offline | { readonly _tag: "Connected"; readonly hello: Hello; readonly connection?: Transport }
 
+/** What a connection asks of the home serving it, beyond the messages it carries. */
+export interface ConnectOptions {
+  /** Peer links this home ended while the worker was away, closed on it as the connection is served. */
+  readonly closeLinks?: ReadonlyArray<PeerLink>
+  /** Told as the worker reports one of those links over. */
+  readonly linkClosed?: (link: PeerLink) => void
+}
+
 /** One connection from the worker, as the endpoint that accepted it hands it over. */
 export interface Connection {
   readonly describe?: () => Transport
   readonly hello: Hello
+  /**
+   * The worker key the link proved, base64url, when its handshake proved one. The home refuses the connection when its
+   * machine wears another key by the time it is served, since the worker behind this one no longer belongs to it. A
+   * link resumed from an older saved state carries none.
+   */
+  readonly key?: string
   /** Queues the message and returns. A message queued on a connection that is lost is dropped. */
   readonly send: (message: ToWorker) => void
   /** The messages after `hello`. Ends when the connection is lost. */
@@ -189,12 +206,18 @@ export interface Interface {
   readonly environment: Environment.Interface
   /**
    * Serves one connection until it is lost. A newer connection replaces it: the one being served counts as lost the
-   * moment the newer one arrives, and its end changes nothing after that.
+   * moment the newer one arrives, and its end changes nothing after that. A connection that arrives after `close` is
+   * not served.
    */
-  readonly connect: (connection: Connection) => Effect.Effect<void>
+  readonly connect: (connection: Connection, options?: ConnectOptions) => Effect.Effect<void>
   /**
-   * Ends the machine for good: loses its connection and fails every process still tracked with `error`, so nothing
-   * waits on an instance that will not be used again.
+   * Loses the current connection and fails every process still tracked with `error`, so nothing waits on a worker that
+   * will not serve the machine again. The next connection serves it as usual.
+   */
+  readonly disconnect: (error: Error) => void
+  /**
+   * Ends the machine for good: `disconnect` and no connection after it is served, so nothing reattaches to an instance
+   * that will not be used again.
    */
   readonly close: (error: Error) => void
   /** Records why a connection was refused, for `NotSent` to say until the next connection is served. */
@@ -234,6 +257,8 @@ interface Link {
   readonly busy: Connection["busy"]
   readonly hello: Hello
   readonly send: Connection["send"]
+  /** Told as the worker reports a link over, for the home to forget what it asked it to close. */
+  readonly closed?: (link: PeerLink) => void
   readonly lost: Deferred.Deferred<void>
   /** Requests sent on this connection and not yet answered (file calls, stdin writes, peer requests, updates). */
   readonly pending: Map<number, Pending>
@@ -261,6 +286,30 @@ interface Process {
 
 /** A file call as the files ask for it, before it is given a `req`. */
 type Call<M = FileCall> = M extends unknown ? Omit<M, "type" | "req"> : never
+
+/** Whether a worker's answer fits the call it answers, rather than another call's result decoded into it. */
+const matchesReply = (call: Call["call"], result: unknown) => {
+  switch (call) {
+    case "stat":
+      return Schema.is(StatResult)(result)
+    case "list":
+      return Schema.is(ListResult)(result)
+    case "read":
+      return Schema.is(ReadResult)(result)
+    case "write":
+    case "append":
+    case "remove":
+    case "mkdir":
+    case "move":
+      return result === null
+  }
+}
+
+/** The refusals each call's `Files` contract allows; every other kind is a failure the call has to report as `Failed`. */
+const allowsRefusal = (call: Call["call"], kind: "not_found" | "wrong_kind") => {
+  if (call === "stat" || call === "move") return kind === "not_found"
+  return call === "list" || call === "read"
+}
 
 /** A machine reached through a worker that dials in: its environment, and where the worker's connections arrive. */
 export const make = (id: Environment.ID): Interface => {
@@ -349,25 +398,41 @@ export const make = (id: Environment.ID): Interface => {
     settleGone(process, error)
   }
 
-  // Ends the machine for good: once its instance is dropped, nothing else can settle what it still tracks.
-  const close = (error: Error) => {
+  // Nothing is served after this: the machine is gone, whatever connection is on its way.
+  let closed = false
+
+  // Loses the current connection, and with it every process the worker held: nothing may outlive the worker serving it.
+  const disconnect = (error: Error) => {
     const current = link()
     if (current) lose(current)
     for (const [processID, process] of processes) gone(processID, process, error)
   }
 
-  const connect = (connection: Connection) =>
+  const close = (error: Error) => {
+    closed = true
+    disconnect(error)
+  }
+
+  const connect = (connection: Connection, options?: ConnectOptions) =>
     Effect.suspend(() => {
+      if (closed) return Effect.void
       const previous = link()
       if (previous) lose(previous)
+      // Links this home ended while the worker was away are not links of this connection: they are left out before
+      // anything counts them busy, and closed once the connection is served.
+      const ended = new Set(options?.closeLinks ?? [])
       const current: Link = {
         describe: connection.describe,
         busy: connection.busy,
         hello: connection.hello,
         send: connection.send,
+        closed: options?.linkClosed,
         lost: Deferred.makeUnsafe(),
         pending: new Watched(report),
-        links: new WatchedSet(report, connection.hello.links),
+        links: new WatchedSet(
+          report,
+          (connection.hello.links ?? []).filter((stale) => !ended.has(stale)),
+        ),
       }
       const restarted = connection.hello.instance !== instance
       instance = connection.hello.instance
@@ -401,6 +466,9 @@ export const make = (id: Environment.ID): Interface => {
       }
       state = { _tag: "Connected", link: current }
       report()
+      // The worker kept links this home ended while it was away: they close here, in the same step the connection is
+      // served, so a removal or a re-pair it missed leaves no Iroh link behind.
+      for (const stale of ended) current.send({ type: "peer-close", req: ++req, link: stale })
       for (const finish of lost) finish()
       Deferred.doneUnsafe(next, Effect.succeed(current))
       next = Deferred.makeUnsafe()
@@ -433,6 +501,7 @@ export const make = (id: Environment.ID): Interface => {
     }
     if (message.type === "peer-closed") {
       current.links.delete(message.link)
+      current.closed?.(message.link)
       return
     }
     const process = processes.get(message.id)
@@ -790,11 +859,19 @@ export const make = (id: Environment.ID): Interface => {
       ).pipe(Effect.mapError((cause) => new Failed({ path, cause, transient: true })))
     }).pipe(
       Effect.flatMap((reply): Effect.Effect<A, E | Failed> => {
-        if (reply.ok) return Effect.succeed(reply.result as A)
-        if (reply.error.kind === "not_found") return Effect.fail(new NotFound({ path }) as E)
-        if (reply.error.kind === "wrong_kind")
-          return Effect.fail(new WrongKind({ path, actual: reply.error.actual }) as E)
-        return Effect.fail(new Failed({ path, cause: new Error(reply.error.message) }))
+        if (!reply.ok) {
+          if (reply.error.kind === "not_found" && allowsRefusal(request.call, reply.error.kind))
+            return Effect.fail(new NotFound({ path }) as E)
+          if (reply.error.kind === "wrong_kind" && allowsRefusal(request.call, reply.error.kind))
+            return Effect.fail(new WrongKind({ path, actual: reply.error.actual }) as E)
+          // A refusal this call cannot report as itself is the failure its own contract allows instead.
+          return Effect.fail(new Failed({ path, cause: new Error(reply.error.message) }))
+        }
+        if (!matchesReply(request.call, reply.result))
+          return Effect.fail(
+            new Failed({ path, cause: new Error(`Worker answered ${request.call} with an unexpected result`) }),
+          )
+        return Effect.succeed(reply.result as A)
       }),
     )
 
@@ -865,6 +942,7 @@ export const make = (id: Environment.ID): Interface => {
 
   return {
     connect,
+    disconnect,
     close,
     peer,
     update,
