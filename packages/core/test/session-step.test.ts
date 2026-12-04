@@ -24,7 +24,7 @@ import { ToolOutput } from "@opencode/core/tool-output"
 import { Money } from "@opencode/schema/money"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { asc, eq } from "drizzle-orm"
-import { Cause, Deferred, Effect, Exit, Fiber, Layer, Option } from "effect"
+import { Cause, Deferred, Duration, Effect, Exit, Fiber, Layer, Option } from "effect"
 import { testEffect } from "./lib/effect"
 
 const it = testEffect(
@@ -590,18 +590,24 @@ const interruptOneOfTwoTools = (how: { handoff: boolean }) =>
       .pipe(Effect.forkChild({ startImmediately: true }))
     yield* Deferred.await(siblingStarted)
     yield* Deferred.succeed(exit, undefined)
-    // Give the step's failure watch time to see the interrupt and act if it treated it as a failure.
-    yield* Effect.sleep(20)
-    const whileSiblingRuns = yield* Deferred.isDone(stopped)
+    let stoppedWhileWaiting = false
+    if (how.handoff) {
+      // Nothing should stop the sibling during a handoff, so a moment later it is still waiting.
+      yield* Effect.sleep(20)
+      stoppedWhileWaiting = yield* Deferred.isDone(stopped)
+    } else {
+      // The step's failure watch stops the sibling; wait for it, bounded so a regression fails instead of hanging.
+      yield* Deferred.await(stopped).pipe(Effect.timeoutOption(Duration.seconds(2)))
+    }
     yield* Deferred.succeed(release, undefined)
     yield* Fiber.await(attempt)
-    return { whileSiblingRuns, stopped: yield* Deferred.isDone(stopped) }
+    return { stoppedWhileWaiting, stopped: yield* Deferred.isDone(stopped) }
   })
 
 it.live("does not stop a sibling when a call ends interrupted during a Code Mode handoff", () =>
   Effect.gen(function* () {
-    const { whileSiblingRuns, stopped } = yield* interruptOneOfTwoTools({ handoff: true })
-    expect(whileSiblingRuns).toBe(false)
+    const { stoppedWhileWaiting, stopped } = yield* interruptOneOfTwoTools({ handoff: true })
+    expect(stoppedWhileWaiting).toBe(false)
     expect(stopped).toBe(false)
   }),
 )
@@ -609,8 +615,8 @@ it.live("does not stop a sibling when a call ends interrupted during a Code Mode
 // Without that handoff an interrupt-only exit fails the step as it always has, and stops the rest.
 it.live("stops a sibling when a call ends interrupted outside a handoff", () =>
   Effect.gen(function* () {
-    const { whileSiblingRuns } = yield* interruptOneOfTwoTools({ handoff: false })
-    expect(whileSiblingRuns).toBe(true)
+    const { stopped } = yield* interruptOneOfTwoTools({ handoff: false })
+    expect(stopped).toBe(true)
   }),
 )
 
