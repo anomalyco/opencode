@@ -725,6 +725,30 @@ describe("machine update", () => {
     }),
   )
 
+  it.effect("keeps busy true without dipping when peer-accept settles into an active peer link", () =>
+    Effect.gen(function* () {
+      const link = yield* updating
+      const peerLink = Machine.PeerLink.make("peer-1")
+      const accept = yield* Effect.forkChild(
+        link.machine.peer({ type: "peer-accept", link: peerLink, key: "remote-key" }),
+        { startImmediately: true },
+      )
+      expect(link.busy).toEqual([false, true])
+      Queue.offerUnsafe(link.replies, { type: "peer", req: 1, ok: true })
+      yield* Fiber.join(accept)
+      expect(link.busy).toEqual([false, true])
+      expect(link.machine.links().has(peerLink)).toBe(true)
+
+      const close = yield* Effect.forkChild(link.machine.peer({ type: "peer-close", link: peerLink }), {
+        startImmediately: true,
+      })
+      Queue.offerUnsafe(link.replies, { type: "peer", req: 2, ok: true })
+      yield* Fiber.join(close)
+      expect(link.busy).toEqual([false, true, false])
+      expect(link.machine.links().has(peerLink)).toBe(false)
+    }),
+  )
+
   it.effect("fails with the reason a worker that refuses gives", () =>
     Effect.gen(function* () {
       const link = yield* updating
