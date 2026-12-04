@@ -18,7 +18,8 @@ export const make = (sessions: Session.Interface, jobs: Job.Interface) => {
     })
 
   // Stops and joins everything a worker owns: queued inbox items, background jobs, its active execution, and any
-  // descendants. Marks children stopping before cancelling their jobs so no late settlement reports to a parent.
+  // descendants. Marks children stopping before cancelling their jobs so no late settlement reports to a parent, and
+  // cancels jobs quietly so a notifier that runs after the marks are gone still sends nothing.
   const stopTree = (sessionID: SessionSchema.ID): Effect.Effect<void> =>
     Effect.gen(function* () {
       CodeModeAgents.markStopping(sessionID)
@@ -29,10 +30,10 @@ export const make = (sessions: Session.Interface, jobs: Job.Interface) => {
           const knownChildren = yield* sessions.list({ parentID: sessionID, limit: 1000 }).pipe(Effect.orDie)
           for (const item of knownChildren.data) CodeModeAgents.markStopping(item.id)
           yield* Effect.gen(function* () {
-            yield* jobs.cancelSession(sessionID)
+            yield* jobs.cancelSession(sessionID, { quiet: true })
             yield* sessions.interrupt(sessionID)
             yield* sessions.wait(sessionID).pipe(Effect.catchTag("Session.NotFoundError", () => Effect.void))
-            yield* jobs.cancelSession(sessionID)
+            yield* jobs.cancelSession(sessionID, { quiet: true })
             const children = yield* sessions.list({ parentID: sessionID, limit: 1000 }).pipe(Effect.orDie)
             for (const item of children.data) {
               stoppedChildren.add(item.id)

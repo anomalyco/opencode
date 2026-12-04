@@ -7,6 +7,9 @@ import { Job } from "../../job.js"
 import type { JobList } from "../../job/list.js"
 import { Session } from "../../session.js"
 import { SessionStopTree } from "../../session/stop-tree.js"
+import { SessionBackground } from "../../session/background.js"
+import { CodeModeAgents } from "../../codemode/agents.js"
+import { Automation } from "@opencode/schema/automation"
 
 export const name = "cancel"
 
@@ -48,21 +51,32 @@ export const Plugin = {
     // A subagent is a child session of the caller. Its job entry goes once it reports while its own work still runs, so
     // it's found by session too. Stopping it stops its jobs and subagents, waits until they're idle, and keeps every
     // report in the tree from reaching the caller, as `w.close()` does.
-    const stopSubagent = Effect.fnUntraced(function* (
-      callerID: Session.ID,
-      id: string,
-      listed: ReadonlyArray<JobList.Item>,
-    ) {
+    const stopSubagent = Effect.fnUntraced(function* (callerID: Session.ID, id: string) {
       const sessionID = Schema.decodeUnknownOption(Session.ID)(id)
       if (Option.isNone(sessionID)) return "missing" as const
-      const child = yield* sessions.get(sessionID.value).pipe(Effect.option)
-      if (Option.isNone(child) || child.value.parentID !== callerID) return "missing" as const
+      const found = yield* sessions.get(sessionID.value).pipe(Effect.option)
+      if (Option.isNone(found) || found.value.parentID !== callerID) return "missing" as const
+      const child = found.value
+      // An agent() worker belongs to its script, and an automation run to its automation.
+      if (Automation.isRunSession(child.id) || CodeModeAgents.sessionMarker(child.id, child.metadata) !== undefined)
+        return "missing" as const
+      // A job that is no longer running has a report on its way.
+      const generation = yield* jobs.currentGeneration(child.id)
+      if (generation && !generation.running) return "finished" as const
+      const active = yield* sessions.active
+      const lookup = {
+        get: (id: Session.ID) => sessions.get(id).pipe(Effect.option, Effect.map(Option.getOrUndefined)),
+      }
       const busy =
-        (yield* sessions.active).has(child.value.id) ||
-        listed.some((job) => job.status === "running" && (job.id === id || job.sessionID === id))
+        active.has(child.id) ||
+        generation?.running === true ||
+        (yield* SessionBackground.outstanding(jobs, lookup, child.id, active)).length > 0
       if (!busy) return "finished" as const
-      yield* stopTree(child.value.id)
-      return "cancelled" as const
+      yield* stopTree(child.id)
+      // A report admitted before the tree was marked stopping still waits in the caller's inbox while this call runs.
+      const inbox = yield* sessions.inbox(callerID).pipe(Effect.orElseSucceed(() => []))
+      const reported = inbox.some((item) => item.type === "synthetic" && item.payload.metadata?.childID === child.id)
+      return reported ? ("finished" as const) : ("cancelled" as const)
     })
 
     yield* ctx.tool
@@ -76,23 +90,16 @@ export const Plugin = {
           options: { codemode: false },
           execute: (input, context) =>
             Effect.gen(function* () {
-              const listed = yield* jobs.backgroundJobs
-              const running = new Map(
-                listed
-                  .filter((job) => job.sessionID === context.sessionID && job.status === "running")
-                  .map((job) => [job.id, job]),
-              )
-              const outcome = (id: string) => {
-                const job = running.get(id)
-                if (job && job.kind !== "subagent") return cancelJob(job)
-                return stopSubagent(context.sessionID, id, listed)
-              }
-              // Uninterruptible like Job.cancel: a stop that began runs to the end.
+              // Read per id: an earlier id's stop can take a while, and work finishes meanwhile.
+              const outcome = Effect.fnUntraced(function* (id: string) {
+                const job = (yield* jobs.backgroundJobs).find(
+                  (job) => job.id === id && job.sessionID === context.sessionID && job.status === "running",
+                )
+                if (job && job.kind !== "subagent") return yield* cancelJob(job)
+                return yield* stopSubagent(context.sessionID, id)
+              })
               const lines = yield* Effect.forEach([...new Set(input.ids)], (id) =>
-                outcome(id).pipe(
-                  Effect.uninterruptible,
-                  Effect.map((result) => line(id, result)),
-                ),
+                outcome(id).pipe(Effect.map((result) => line(id, result))),
               )
               return { output: lines.join("\n") }
             }),
