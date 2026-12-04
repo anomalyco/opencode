@@ -167,7 +167,6 @@ pub fn view(s: &App, p: &Pal) -> El {
                     .px(8.0)
                     .gap(6.0)
                     .center_y()
-                    .child(session_view::style::activity_ring_sized(p, 12.0))
                     .child(text(label).font(SECTION_HEAD).color(p.muted)),
             )
             .child(render_section_rows(s, p, sec, layout.as_ref(), multi_server, &settings.row_actions))
@@ -332,7 +331,8 @@ fn render_draft_row(p: &Pal, d: &DraftRow) -> El {
 
 fn status_mark(p: &Pal, st: Status) -> Option<El> {
     match st {
-        Status::Working => Some(session_view::style::activity_ring_sized(p, 12.0)),
+        // `ActivityRing`'s 14 (`navigation/row.tsx`).
+        Status::Working => Some(session_view::style::activity_ring_sized(p, 14.0)),
         Status::Approval | Status::Question => Some(el().size(7.0, 7.0).radius(3.5).fill(p.v1_icon_warning)),
         Status::Failed => Some(el().size(7.0, 7.0).radius(3.5).fill(p.danger)),
         Status::Unread => Some(el().size(7.0, 7.0).radius(3.5).fill(p.bg_accent)),

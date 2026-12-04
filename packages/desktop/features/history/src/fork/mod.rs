@@ -21,7 +21,7 @@ use rune::{Color, Cx, El, Key, KeyEvent, LocalTime, Spring, TextEdit, Transition
 use rune_theme_opencode::icons as ic;
 use session_view::palette::{Elevate as _, Pal};
 use session_view::scroller::{Bar, scroller};
-use session_view::style::{INSTANT, UI, activity_ring_sized, field};
+use session_view::style::{INSTANT, UI, field};
 
 use crate::rewind::{SavedDraft, draft_from_message_with};
 use machine::{Boundary, Effect, Event, Surface, Target};
@@ -654,7 +654,7 @@ fn row_shell(p: &Pal, item: &ForkableMessage, is_active: bool, is_pending: bool,
     let trailing = if is_pending {
         // Past `SLOW` the wait says what it waits for (Desktop's loader says nothing).
         let words = slow.then(|| text(opencode_i18n::t!("rune.fork.slow")).key("slow").font(UI).color(p.muted));
-        Some(row().key("pending").gap(6.0).center_y().children(words).child(activity_ring_sized(p, 12.0)))
+        Some(row().key("pending").gap(6.0).center_y().children(words).child(rune_kit::Loader::new().size(12.0).build(opencode_ui::palette::kit(p))))
     } else {
         (!item.time.is_empty()).then(|| text(item.time.clone()).key("time").font(TIME).color(p.muted))
     };

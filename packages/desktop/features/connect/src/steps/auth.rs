@@ -68,10 +68,18 @@ pub(super) fn confirmation_code(c: &Conn) -> Option<String> {
     })
 }
 
+/// `WaitingButton` (`step-actions.tsx`): the loading button with a 16 pt Soft Radar in
+/// `icon_muted` before its words, 6 in from the left (`!ps-1.5`), 6 apart.
 pub(super) fn wait_button(p: &Pal, title: &str) -> El {
+    let label = title.to_owned();
+    let spinner = opencode_ui::style::activity_ring_sized(p, 16.0);
     ui::button(title.to_owned(), ButtonVariant::Loading)
+        .label_with(move |font, ink| {
+            row().gap(6.0).center_y().child(spinner).child(text(label).key("label").font(font.features("\"tnum\"")).color(ink))
+        })
         .disabled(true)
         .build(kit(p))
+        .pl(6.0)
         .key("connect-waiting")
         .role("status")
         .busy(true)

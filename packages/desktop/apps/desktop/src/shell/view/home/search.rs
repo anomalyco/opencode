@@ -103,7 +103,7 @@ fn panel(s: &App, p: &Pal, selected: Option<&model::Project>, width: f32, window
         el()
     } else if s.home_search_loading() && results.is_empty() {
         // `px-4 py-3`, a 16 pt Loader.
-        row().key("home-search-loading").w_full().px(16.0).py(12.0).center().child(activity_ring_sized(p, 16.0))
+        row().key("home-search-loading").w_full().px(16.0).py(12.0).center().child(rune_kit::Loader::new().size(16.0).build(crate::palette::kit(p)))
     } else if results.is_empty() {
         // `my-1.5 px-4 pb-2`, 13/16 muted.
         row()

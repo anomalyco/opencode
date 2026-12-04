@@ -182,7 +182,7 @@ fn indicator(p: &Pal, mark: Indicator) -> El {
         Indicator::Unreachable => dot(crate::widgets::status_ink(p, "failed")),
         Indicator::Unknown => dot(p.icon_faint),
         Indicator::Auth => row().key("lock").w(6.0).h(14.0).center().role("status").label_static(t!("server.status.authentication")).child(icon(&ic::LOCK, 14.0).color(p.icon_muted)),
-        Indicator::Connecting => row().key("loader").w(6.0).h(14.0).center().role("status").label_static(t!("server.status.connecting")).child(session_view::style::activity_ring_sized(p, 12.0)),
+        Indicator::Connecting => row().key("loader").w(6.0).h(14.0).center().role("status").label_static(t!("server.status.connecting")).child(rune_kit::Loader::new().size(12.0).build(crate::palette::kit(p))),
         Indicator::Incompatible => icon(&ic::WARNING, 14.0).key("warning").color(token("icon-warning-base", p.v1_icon_warning)),
     }
 }
@@ -196,7 +196,7 @@ fn authenticate_button(p: &Pal, v: &ServerView) -> El {
     #[allow(deprecated)]
     let mut b = crate::widgets::button(label, rune_kit::ButtonVariant::Neutral).size(rune_kit::ButtonSize::Small);
     if connecting {
-        let ring = session_view::style::activity_ring_sized(p, 14.0);
+        let ring = rune_kit::Loader::new().size(14.0).build(crate::palette::kit(p));
         b = b.disabled(true).label_with(move |font, color| row().gap(6.0).center_y().child(ring).child(text(label).font(font).color(color)));
     } else {
         b = b.on_press_tx(move |s: &mut App, tx: &mut Tx| {

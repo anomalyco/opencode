@@ -572,7 +572,8 @@ fn queue_row<H: QueueHost + 'static>(p: &Pal, session: &str, r: &QueueRow, ids: 
     let words = reveal(line(p, r, &counts, words));
     let left = row().grow(1.0).shrink().min_w(0.0).gap(8.0).center_y().child(handle::<H>(p, session, &r.id, ids, st.index, st.changing || r.pending)).child(words);
     let actions = if r.pending {
-        row().key("actions").gap(4.0).center_y().child(opencode_ui::style::activity_ring_sized(p, 14.0))
+        // `Loader class="size-3.5 text-v2-text-text-faint"` (`queue-panel.tsx`).
+        row().key("actions").gap(4.0).center_y().child(rune_kit::Loader::new().size(14.0).color(p.faint).build(opencode_ui::palette::kit(p)))
     } else {
         let mut actions = reveal(row().key("actions").gap(4.0).center_y());
         if !st.editing {
