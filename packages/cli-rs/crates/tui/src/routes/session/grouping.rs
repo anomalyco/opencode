@@ -1028,6 +1028,14 @@ fn header_color(theme: &Theme, color: HeaderColor, hover: bool) -> Color {
     }
 }
 
+/// The page's background, opaque, so the row beneath the line does not show through. A theme that follows the
+/// terminal (`system`) leaves the page transparent, and a transparent cell keeps the glyph under it; the line then
+/// takes the terminal's own background, which hides what is under it as a solid colour does.
+fn opaque_page(theme: &Theme) -> Color {
+    let page = theme.background.base;
+    if page.a == u8::MAX { page } else { Color::default_with(page.r, page.g, page.b) }
+}
+
 /// An open group's header and where it is on screen ([`GroupView::open`]).
 pub struct Open {
     pub group: GroupId,
@@ -1056,7 +1064,6 @@ struct StuckInner {
 
 impl Stuck {
     pub fn new(app: &App, theme: Live) -> Self {
-        // Opaque on the page's background, so the row below does not show through.
         let root = View::new(app)
             .absolute()
             .position(Edge::Top, 0)
@@ -1064,7 +1071,7 @@ impl Stuck {
             .position(Edge::Right, 0)
             .height(1)
             .z_index(1)
-            .bg(theme.get().background.base)
+            .bg(opaque_page(&theme.get()))
             .mouse_pointer(MousePointer::POINTER)
             .visible(false);
         let inner = Rc::new(StuckInner {
@@ -1110,7 +1117,7 @@ impl Stuck {
 
     pub fn restyle(&self) {
         let inner = &self.0;
-        inner.root.bg(inner.theme.get().background.base);
+        inner.root.bg(opaque_page(&inner.theme.get()));
         recolor(&inner.painted, &inner.theme.get(), inner.hover.get());
     }
 }

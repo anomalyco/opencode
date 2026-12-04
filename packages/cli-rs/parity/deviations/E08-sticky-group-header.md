@@ -9,7 +9,8 @@ Rust (`Stuck` in `crates/tui/src/routes/session/grouping.rs`, `update_stuck` and
 
 - While an open group's header is above the view and its body reaches into it, a one-line copy of the header covers
   the transcript's first line: the same icon, label and spinner, kept in step while the group streams. With nested
-  open groups it copies the outermost. It is opaque, on `background.base`, the page's background.
+  open groups it copies the outermost. It is opaque, on `background.base`, the page's background, or on the
+  terminal's own background where that is transparent, as in the system theme.
 - A click on it closes the group and scrolls so the real header is on that line. Where the rows below cannot fill the
   view, the view clamps to the bottom and the header lands lower.
 - Scrolling never opens or closes a group. The wheel over the line scrolls the transcript. Hover over it highlights
