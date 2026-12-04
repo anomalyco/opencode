@@ -87,9 +87,7 @@ export const discover = Effect.fn("ConfigDiscovery.discover")(function* (options
   )
   const current = yield* fs.resolve(location.directory)
   const directories =
-    globalRoots.slice(0, configDirectories.length).includes(current) || options?.project === false
-      ? []
-      : yield* fs.up({ targets: ["."], start: location.directory }).pipe(Effect.orDie)
+    options?.project === false ? [] : yield* fs.up({ targets: ["."], start: location.directory }).pipe(Effect.orDie)
   const candidates = [".claude", ".agents", ".opencode", ...names.toReversed()]
   const discovered = yield* Effect.forEach(
     directories,
