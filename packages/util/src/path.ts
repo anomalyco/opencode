@@ -77,14 +77,15 @@ const MACHINE_NAME = /^[a-z][a-z0-9-]{1,62}$/
 
 /**
  * Splits a machine path, `gpu:/work/a.png`, `gpu:~/a.png` or `win:C:\a.png`, into its machine and path, as the
- * server's `EnvironmentPath.parse` reads it. A Windows drive (`C:\a`), a URL, `local:` or a relative rest is not one.
+ * server's `EnvironmentPath.parse` reads it. A Windows drive (`C:\a`), a URL, `local:` or a relative rest is not one, nor
+ * a rest that starts with two slashes or backslashes, a network share or device path the server refuses.
  */
 export function parseMachinePath(text: string) {
   const colon = text.indexOf(":")
   if (colon <= 1) return
   const machine = text.slice(0, colon)
   const path = text.slice(colon + 1)
-  if (machine === "local" || !MACHINE_NAME.test(machine) || path.startsWith("//")) return
+  if (machine === "local" || !MACHINE_NAME.test(machine) || /^[\\/]{2}/.test(path)) return
   if (!/^(?:\/|~|[A-Za-z]:[\\/]|\\)/.test(path)) return
   return { machine, path }
 }
@@ -97,7 +98,7 @@ export function isMachinePath(text: string) {
 export function machineFileURL(server: string, text: string, action: "read" | "list" = "read") {
   const parsed = parseMachinePath(text)
   if (!parsed) return
-  // Only drive and `~\` paths are Windows ones: a POSIX name may hold a `\`, and a UNC share keeps its backslashes.
+  // Only drive and `~\` paths are Windows ones: a POSIX name may hold a `\`.
   const path = /^(?:[A-Za-z]:|~\\)/.test(parsed.path) ? parsed.path.replaceAll("\\", "/") : parsed.path
   const query = new URLSearchParams({ path: `${parsed.machine}:${path}` })
   return `${server.replace(/\/+$/, "")}/api/experimental/machine/file/${action}?${query}`

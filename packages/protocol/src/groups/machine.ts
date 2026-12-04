@@ -79,6 +79,7 @@ const FILE_ERRORS = [
   ForbiddenError,
   MachineNotFoundError,
   FileNotFoundError,
+  ConflictError,
   ServiceUnavailableError,
 ] as const
 
@@ -127,7 +128,7 @@ export const MachineEndpoints = [
     annotations(
       "file.read",
       "Read a machine file",
-      "Stream one file on a paired machine with the same ETag, Last-Modified and single-range support as fs.read. A relative path is a 400 InvalidRequestError, an unknown machine or a missing file a 404, and an offline machine a 503 ServiceUnavailableError.",
+      "Stream one file on a paired machine with the same ETag, Last-Modified and single-range support as fs.read. A relative path is a 400 InvalidRequestError, a file the machine may not open a 403 ForbiddenError, an unknown machine or a missing file a 404, any other refusal by the machine a 409 ConflictError with its reason, and an offline machine a 503 ServiceUnavailableError.",
     ),
   ),
   HttpApiEndpoint.get("machine.file.list", "/api/experimental/machine/file/list", {
@@ -138,7 +139,7 @@ export const MachineEndpoints = [
     annotations(
       "file.list",
       "List a machine directory",
-      "List the files and directories directly in a directory on a paired machine, directories first. Errors as in file.read.",
+      "List the files and directories directly in a directory on a paired machine, directories first. A symlink is listed as what it points to, and a dangling one is left out. Errors as in file.read.",
     ),
   ),
 ] as const

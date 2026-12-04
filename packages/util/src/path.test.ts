@@ -116,7 +116,6 @@ describe("machine paths", () => {
     ["win:C:\\Users\\rootk\\a.txt", { machine: "win", path: "C:\\Users\\rootk\\a.txt" }],
     ["win:C:/Users/rootk/with space/a.txt", { machine: "win", path: "C:/Users/rootk/with space/a.txt" }],
     ["win:~\\a.txt", { machine: "win", path: "~\\a.txt" }],
-    ["win:\\\\server\\share\\a.txt", { machine: "win", path: "\\\\server\\share\\a.txt" }],
   ])("parses %s", (text, expected) => {
     expect(parseMachinePath(text)).toEqual(expected)
     expect(isMachinePath(text)).toBe(true)
@@ -134,6 +133,12 @@ describe("machine paths", () => {
     "gpu:a.png",
     "g:/a",
     "gpu:",
+    "win:\\\\server\\share\\a.txt",
+    "win:\\/server/share/a.txt",
+    "win:/\\server\\share\\a.txt",
+    "win://server/share/a.txt",
+    "win:\\\\?\\C:\\a.txt",
+    "win:\\\\.\\C:\\a.txt",
   ])("rejects %s", (text) => {
     expect(parseMachinePath(text)).toBeUndefined()
     expect(isMachinePath(text)).toBe(false)

@@ -448,10 +448,18 @@ export const makeMachine = Effect.gen(function* () {
           Effect.fail(new FileNotFoundError({ path: text, message: `${kind} not found: ${text}` })),
         "Environment.WrongKind": () =>
           Effect.fail(new FileNotFoundError({ path: text, message: `${kind} not found: ${text}` })),
-        "Environment.Failed": (error) =>
-          error.transient || error.cause instanceof NotSent
-            ? Effect.fail(offline(machine, error.cause instanceof NotSent ? error.cause : undefined))
-            : Effect.die(error),
+        "Environment.Failed": (error) => {
+          if (error.transient || error.cause instanceof NotSent)
+            return Effect.fail(offline(machine, error.cause instanceof NotSent ? error.cause : undefined))
+          // The machine answered and refused, such as a file it may not open or a listing too large to send.
+          const reason = error.cause instanceof Error ? error.cause.message : String(error.cause)
+          const message = `${machine} could not serve ${text}: ${reason}`
+          return Effect.fail(
+            /EACCES|EPERM|permission denied|access is denied/i.test(reason)
+              ? new ForbiddenError({ message })
+              : new ConflictError({ message, resource: text }),
+          )
+        },
       }),
     )
 
@@ -502,11 +510,39 @@ export const makeMachine = Effect.gen(function* () {
     fileList: Effect.fn("MachineHandler.fileList")(function* (text: string) {
       const file = yield* locate(text)
       const rules = file.environment.path
-      const items = yield* fileErrors(file.environment.files.list(file.absolute), file.machine, text, "Directory")
+      const items = yield* fileErrors(
+        file.environment.files.list(file.absolute).pipe(
+          // file.read follows a symlink, so the list shows one as what it points to. A zero-byte read finds that in
+          // one round trip; a dangling link, or one whose target the machine refuses, is left out.
+          Effect.flatMap((items) =>
+            Effect.forEach(
+              items,
+              (item) =>
+                item.type !== "symlink"
+                  ? Effect.succeed(item)
+                  : file.environment.files.read(rules.join(file.absolute, item.name), { offset: 0, length: 0 }).pipe(
+                      Effect.map((result) => ({ name: item.name, type: result.info.type })),
+                      Effect.catchTag("Environment.WrongKind", (error) =>
+                        Effect.succeed({ name: item.name, type: error.actual }),
+                      ),
+                      Effect.catchIf(
+                        (error) =>
+                          error._tag === "Environment.NotFound" || !(error.transient || error.cause instanceof NotSent),
+                        () => Effect.succeed(undefined),
+                      ),
+                    ),
+              { concurrency: 8 },
+            ),
+          ),
+        ),
+        file.machine,
+        text,
+        "Directory",
+      )
       return {
         data: items
           .flatMap((item) =>
-            item.type === "file" || item.type === "directory"
+            item?.type === "file" || item?.type === "directory"
               ? [
                   {
                     path: EnvironmentPath.resource(file.machine, rules.join(file.absolute, item.name), rules),
