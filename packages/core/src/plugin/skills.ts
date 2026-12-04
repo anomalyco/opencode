@@ -1,5 +1,6 @@
 export * as SkillsPlugin from "./skills.js"
 
+import { isContextOverflow } from "@opencode/ai/effect"
 import { Global } from "@opencode/util/global"
 import { define } from "@opencode/plugin/effect/plugin"
 import { Session } from "@opencode/schema/session"
@@ -166,7 +167,14 @@ export const Plugin = define({
                       ? "None yet."
                       : existing.map((skill) => `- ${skill.id}: ${skill.description ?? "(no description)"}`).join("\n"),
                 }) + (hint === "" ? "" : `\n\nCapture this in particular: ${hint}`),
-            })
+            }).pipe(
+              // The excerpt is sent on top of the whole history, so a long
+              // conversation overflows before the model answers. Say that in
+              // member words instead of failing in compaction.
+              Effect.catchIf(isContextOverflow, () =>
+                Effect.fail(new Error("This conversation is too long for /learn. Run it in a fresh session.")),
+              ),
+            )
             const draft = parseDraft(generated.text)
             if (!draft)
               return yield* Effect.fail(new Error("The model did not return one SKILL.md; nothing was written."))
