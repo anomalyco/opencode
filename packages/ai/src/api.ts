@@ -14,7 +14,8 @@ import type { Framing } from "./route/framing.js"
 import type { MediaProtocol } from "./route/media-protocol.js"
 import type { MediaRoute } from "./route/media.js"
 import { Protocol } from "./route/protocol.js"
-import { HttpTransport, type HttpMiddleware, type Transport } from "./route/transport/index.js"
+import { HttpTransport } from "./route/transport/http.js"
+import type { HttpMiddleware, Transport } from "./route/transport/index.js"
 import {
   mergeCapabilities,
   mergeRequestOptions,

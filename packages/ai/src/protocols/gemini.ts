@@ -3,12 +3,8 @@ import { Tool } from "@opencode/schema/tool"
 import { Api } from "../api.js"
 import type { EndpointInput } from "../route/endpoint.js"
 import { Protocol } from "../route/protocol.js"
-import {
-  HttpTransport,
-  type Transport,
-  type TransportExecution,
-  type TransportPrepareInput,
-} from "../route/transport/index.js"
+import { HttpTransport } from "../route/transport/http.js"
+import type { Transport, TransportExecution, TransportPrepareInput } from "../route/transport/index.js"
 import {
   AIError,
   InvalidProviderOutputError,

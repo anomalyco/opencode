@@ -10,7 +10,7 @@ import { SystemOne } from "../protocols/system-one.js"
 import { cacheControl } from "../protocols/utils/cache.js"
 import { Provider } from "../provider.js"
 import { Protocol } from "../route/protocol.js"
-import { HttpTransport } from "../route/transport/index.js"
+import { HttpTransport } from "../route/transport/http.js"
 import type { OpenString } from "../schema/index.js"
 import { statelessResponses, type OpenResponsesProviderOptionsInput } from "./open-responses-options.js"
 

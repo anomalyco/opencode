@@ -3,6 +3,7 @@
   "version": "2.4.4",
   "name": "@opencode/ai",
   "type": "module",
+  "sideEffects": false,
   "license": "MIT",
   "scripts": {
     "setup:recording-env": "bun run script/setup-recording-env.ts",

@@ -2,7 +2,7 @@ import { Effect, Schema } from "effect"
 import { Api } from "../api.js"
 import { Framing } from "../route/framing.js"
 import { Protocol } from "../route/protocol.js"
-import { HttpTransport } from "../route/transport/index.js"
+import { HttpTransport } from "../route/transport/http.js"
 import {
   AIError,
   InvalidProviderOutputError,
