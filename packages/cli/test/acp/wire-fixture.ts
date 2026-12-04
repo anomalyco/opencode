@@ -145,6 +145,11 @@ export type WireOptions = {
     readonly text: string
     readonly signal: AbortSignal
   }>
+  readonly onCommand?: Hook<{
+    readonly sessionID: string
+    readonly name: string
+    readonly args: string
+  }>
   readonly onInterrupt?: Hook<{ readonly sessionID: string }>
   readonly onFormCancel?: Hook<{ readonly sessionID: string; readonly formID: string }>
   readonly onFormReply?: Hook<FormReply>
@@ -860,6 +865,8 @@ function startServer(options: WireOptions, changed: () => void) {
       "/api/session/:sessionID/command": {
         POST: body(CommandBody, (req, input) => {
           fake.submissions.push({ kind: "command", sessionID: req.params.sessionID, ...input })
+          // The real server responds before the command's spawned events stream; match that order.
+          void emit(options.onCommand?.({ sessionID: req.params.sessionID, name: input.name, args: input.text }) ?? [])
           return noContent()
         }),
       },

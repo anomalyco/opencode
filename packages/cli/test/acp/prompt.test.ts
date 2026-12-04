@@ -295,6 +295,78 @@ describe("acp prompt turns over the wire", () => {
     })
   })
 
+  test("streams a slash command's turn to the client", async () => {
+    await using acp = await startSession({
+      onCommand: ({ sessionID }) => turn(sessionID, "msg_cmd", textDelta(sessionID, "msg_cmd", "accepted")),
+    })
+
+    const response = await acp.prompt(acp.sessionId, "/review")
+
+    expect(response.stopReason).toBe("end_turn")
+    const update = await acp.waitForUpdate((item) => item.update.sessionUpdate === "agent_message_chunk")
+    expect(update.update).toMatchObject({
+      sessionUpdate: "agent_message_chunk",
+      content: { type: "text", text: "accepted" },
+    })
+  })
+
+  test("a slash command that spawns no work ends the turn within the command idle timeout", async () => {
+    await using acp = await startSession()
+
+    const response = await acp.prompt(acp.sessionId, "/review")
+
+    expect(response.stopReason).toBe("end_turn")
+    expect(acp.updates.filter((item) => item.update.sessionUpdate === "agent_message_chunk")).toEqual([])
+  })
+
+  test("session/cancel during a slash command's streamed turn drains tool state", async () => {
+    const held = Promise.withResolvers<Response>()
+    await using acp = await startSession({
+      fetch: (request) =>
+        request.path.startsWith("/api/session/") && request.path.endsWith("/command") ? held.promise : undefined,
+      onInterrupt: ({ sessionID }) => [
+        toolFailed(sessionID, "call_cmd", { error: { type: "aborted", message: "interrupted" } }),
+        durableEvent("session.step.failed", {
+          sessionID,
+          assistantMessageID: "msg_cmd",
+          error: { type: "aborted", message: "interrupted" },
+          cost: 0,
+          tokens: { ...tokens(), input: 10, output: 1 },
+        }),
+        interrupted(sessionID),
+      ],
+    })
+
+    const prompt = acp.prompt(acp.sessionId, "/review")
+    await acp.until(
+      () => acp.server.requests.find((item) => item.path.endsWith("/command")),
+      "command request",
+    )
+    acp.server.send(
+      delivered(acp.sessionId, "msg_cmd"),
+      textDelta(acp.sessionId, "msg_cmd", "working"),
+      toolStarted(acp.sessionId, "call_cmd", "shell"),
+      toolCalled(acp.sessionId, "call_cmd", { command: "sleep 60" }),
+    )
+    await acp.waitForUpdate((item) => item.update.sessionUpdate === "tool_call")
+    held.resolve(new Response(null, { status: 204 }))
+    await acp.notify("session/cancel", { sessionId: acp.sessionId })
+
+    expect(await prompt).toEqual({
+      stopReason: "cancelled",
+      usage: { inputTokens: 10, outputTokens: 1, totalTokens: 11 },
+      _meta: {},
+    })
+    const before = receivedBeforeResponse(acp)
+    expect(before).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ sessionUpdate: "tool_call_update", toolCallId: "call_cmd", status: "failed" }),
+        expect.objectContaining({ sessionUpdate: "usage_update", used: 11 }),
+      ]),
+    )
+    expect(acp.server.interrupts).toEqual([acp.sessionId])
+  })
+
   test("offers skills as slash commands and attaches the skill a prompt names (#60434)", async () => {
     await using acp = await startWire()
     acp.server.catalog.skills = [
