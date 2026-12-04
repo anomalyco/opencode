@@ -87,7 +87,7 @@ fn name_script(s: &mut App, session: &str, job: &str, code: &str) {
             a.parts.retain(|p| !matches!(p, Part::Tool { id, .. } if *id == format!("call_{job}")));
             a.parts.push(call);
         }
-        None => t.messages.push(Message::Assistant(Assistant { id: "msg_story_script".into(), parts: vec![call], ..Default::default() })),
+        None => t.messages.push(Message::Assistant(Assistant { id: "msg_story_script".into(), parts: vec![call].into(), ..Default::default() })),
     }
 }
 

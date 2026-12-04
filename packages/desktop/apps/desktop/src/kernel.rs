@@ -265,6 +265,8 @@ pub fn build() -> Kernel<App> {
         .register_slot(&crate::app::OUTPUT_ERRORS)
         .register_slot(&crate::app::CODE_WRAP)
         .register_slot(&crate::app::MATH)
+        .register_slot(&crate::app::FRAMED)
+        .register_slot(&crate::app::FIXTURE_SENDS)
         .register_slot(&crate::session_catalog::CATALOG)
         .register_slot(&crate::session::meta::flags::FLAGS)
         .register_slot(&crate::shell::view::sidebar::recent::HOVERED_HEADER)
@@ -617,8 +619,8 @@ fn register_core_systems(b: &mut KernelBuilder<App>) {
         // A window with its own id saves its frame itself (`windows`), as AppKit's one autosave
         // name can't tell windows apart.
         #[cfg(not(target_arch = "wasm32"))]
-        if !*s.appearance_state.framed && s.window.id.is_empty() {
-            *s.appearance_state.framed = rune_mac::remember_frame("OpenCodeRuneMain");
+        if !*s.kernel.slots.untracked(&crate::app::FRAMED) && s.window.id.is_empty() {
+            *s.kernel.slots.get_mut(&crate::app::FRAMED) = rune_mac::remember_frame("OpenCodeRuneMain");
         }
         false
     })

@@ -337,8 +337,6 @@ pub struct SidebarInbox {
     pub(crate) focus_next: Option<(String, bool)>,
     /// Last visible inbox order for the open non-archived session (`inbox.tsx:214`, `opencode#66558`).
     pub(crate) shown: Option<(String, Vec<String>)>,
-    /// Focus-rescue state machine (`focus-rescue.tsx`, `opencode#65690`, `opencode#66547`).
-    pub(crate) focus: super::focus::FocusRescue,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]

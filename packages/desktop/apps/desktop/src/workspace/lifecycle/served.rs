@@ -33,7 +33,7 @@ impl Served {
         t.messages[from..].iter().map(|m| match (m, self.log.get(m.id())) {
             (Message::Assistant(a), Some(log)) => {
                 let mut a = a.clone();
-                a.parts = stored(log, &a.parts);
+                a.parts = stored(log, &a.parts).into();
                 Message::Assistant(a)
             }
             (m, _) => m.clone(),

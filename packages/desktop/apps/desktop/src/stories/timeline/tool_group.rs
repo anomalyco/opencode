@@ -23,7 +23,7 @@ const TOOLS: usize = 40;
 pub fn add_long_group(s: &mut App, session: &str) {
     let Some(t) = s.transcripts.get_mut(session) else { return };
     let names = ["read", "grep", "shell", "glob", "read", "execute", "skill"];
-    let parts = (0..TOOLS)
+    let parts: Vec<Part> = (0..TOOLS)
         .map(|k| {
             let name = names[k % names.len()];
             Part::Tool {
@@ -38,9 +38,9 @@ pub fn add_long_group(s: &mut App, session: &str) {
         })
         .collect();
     t.messages.push(Message::User { id: "msg_zzfold0".into(), text: "Look through the reconnect code again before you merge.".into() });
-    t.messages.push(Message::Assistant(Assistant { id: "msg_zzfold1".into(), completed: Some(1), parts, ..Default::default() }));
+    t.messages.push(Message::Assistant(Assistant { id: "msg_zzfold1".into(), completed: Some(1), parts: parts.into(), ..Default::default() }));
     let answer = vec![Part::Text { text: "Read it all again: the watchdog and the backoff hold up.".into() }];
-    t.messages.push(Message::Assistant(Assistant { id: "msg_zzfold2".into(), completed: Some(2), parts: answer, ..Default::default() }));
+    t.messages.push(Message::Assistant(Assistant { id: "msg_zzfold2".into(), completed: Some(2), parts: answer.into(), ..Default::default() }));
 }
 
 fn open(s: &mut App, tx: &mut Play<App>) {
@@ -148,7 +148,7 @@ fn tour_running(s: &mut App) {
         tool("call_live_search", "websearch", ToolStatus::Running, serde_json::json!({ "query": "kiln doctor exit codes" }), serde_json::Value::Null),
         tool("call_live_edit", "edit", ToolStatus::Pending, serde_json::Value::Null, serde_json::Value::Null),
     ];
-    t.messages.push(Message::Assistant(Assistant { id: "msg_zztourlive".into(), parts, ..Default::default() }));
+    t.messages.push(Message::Assistant(Assistant { id: "msg_zztourlive".into(), parts: parts.into(), ..Default::default() }));
     s.running.insert(crate::stories::fixture_ids::TOUR.into());
     s.timeline_fx.expanded.extend(["c-call_live_shell".to_owned(), "tool:call_live_shell".to_owned()]);
 }
@@ -160,13 +160,15 @@ fn long_command(s: &mut App) {
     let command = "D=/tmp/kiln-shots; perl -e 'alarm 60; exec @ARGV' \"/Applications/Browser.app/Contents/MacOS/Browser\" --headless=new --disable-gpu --no-first-run --user-data-dir=$(mktemp -d) --hide-scrollbars --force-device-scale-factor=1 --window-size=1600,3400 --screenshot=$D/full.png \"file://$D/index.html\" 2>&1 | tail -3; ls -la $D";
     for m in &mut t.messages {
         let Message::Assistant(a) = m else { continue };
-        for part in &mut a.parts {
+        a.parts.update_each(|_, part| {
             if let Part::Tool { id, input, .. } = part
                 && id == "call_shell_tour"
             {
                 input["command"] = command.into();
+                return true;
             }
-        }
+            false
+        });
     }
 }
 
@@ -184,7 +186,7 @@ fn shell_link(s: &mut App) {
         files: vec![],
         metadata: serde_json::json!({ "output": "https://kiln.example.com/releases/2026.1.0\npublished kiln 2026.1.0, the notes are at the address above\n" }),
     };
-    t.messages.push(Message::Assistant(Assistant { id: "msg_zztourlink".into(), parts: vec![part], ..Default::default() }));
+    t.messages.push(Message::Assistant(Assistant { id: "msg_zztourlink".into(), parts: vec![part].into(), ..Default::default() }));
     s.running.insert(crate::stories::fixture_ids::TOUR.into());
     s.timeline_fx.expanded.extend(["c-call_link_shell".to_owned(), "tool:call_link_shell".to_owned()]);
 }
@@ -222,7 +224,7 @@ fn codemode_scene(s: &mut App, full_codemode: bool, separate: bool) {
     let reply = Assistant {
         id: "msg_zzcodemode".into(),
         completed: Some(1),
-        parts: vec![call],
+        parts: vec![call].into(),
         ..Default::default()
     };
     if let Some(t) = s.transcripts.get_mut(&session)
@@ -262,7 +264,7 @@ fn codemode_bun_scene(s: &mut App) {
     let reply = Assistant {
         id: "msg_zzcodemode_bun".into(),
         completed: Some(1),
-        parts: vec![call],
+        parts: vec![call].into(),
         ..Default::default()
     };
     if let Some(t) = s.transcripts.get_mut(&session)
@@ -317,14 +319,14 @@ fn long_summary_scene(s: &mut App) {
 
     t.messages = vec![
         Message::User { id: "msg_ls_u1".into(), text: "Check collapsed summary headers.".into() },
-        Message::Assistant(Assistant { id: "msg_ls_a1".into(), completed: Some(1), parts: short_parts, ..Default::default() }),
-        Message::Assistant(Assistant { id: "msg_ls_a2".into(), completed: Some(2), parts: vec![Part::Text { text: "Short header baseline above.".into() }], ..Default::default() }),
+        Message::Assistant(Assistant { id: "msg_ls_a1".into(), completed: Some(1), parts: short_parts.into(), ..Default::default() }),
+        Message::Assistant(Assistant { id: "msg_ls_a2".into(), completed: Some(2), parts: vec![Part::Text { text: "Short header baseline above.".into() }].into(), ..Default::default() }),
         Message::User { id: "msg_ls_u2".into(), text: "Run the full browser verification pass.".into() },
-        Message::Assistant(Assistant { id: "msg_ls_a3".into(), completed: Some(3), parts: overflow_parts, ..Default::default() }),
-        Message::Assistant(Assistant { id: "msg_ls_a4".into(), completed: Some(4), parts: vec![Part::Text { text: "Overflowing secondary tool list above.".into() }], ..Default::default() }),
+        Message::Assistant(Assistant { id: "msg_ls_a3".into(), completed: Some(3), parts: overflow_parts.into(), ..Default::default() }),
+        Message::Assistant(Assistant { id: "msg_ls_a4".into(), completed: Some(4), parts: vec![Part::Text { text: "Overflowing secondary tool list above.".into() }].into(), ..Default::default() }),
         Message::User { id: "msg_ls_u3".into(), text: "Update the long filenames too.".into() },
-        Message::Assistant(Assistant { id: "msg_ls_a5".into(), completed: Some(5), parts: long_main_parts, ..Default::default() }),
-        Message::Assistant(Assistant { id: "msg_ls_a6".into(), completed: Some(6), parts: vec![Part::Text { text: "Long main filenames plus secondary tools above.".into() }], ..Default::default() }),
+        Message::Assistant(Assistant { id: "msg_ls_a5".into(), completed: Some(5), parts: long_main_parts.into(), ..Default::default() }),
+        Message::Assistant(Assistant { id: "msg_ls_a6".into(), completed: Some(6), parts: vec![Part::Text { text: "Long main filenames plus secondary tools above.".into() }].into(), ..Default::default() }),
     ];
 }
 
@@ -417,11 +419,11 @@ fn codemode_flattened_scene(s: &mut App) {
     };
     t.messages = vec![
         Message::User { id: "msg_cm_u1".into(), text: "Inspect Figma frame and scan 12 files.".into() },
-        Message::Assistant(Assistant { id: "msg_cm_a1".into(), completed: Some(1), parts: vec![flat_exec], ..Default::default() }),
-        Message::Assistant(Assistant { id: "msg_cm_a2".into(), completed: Some(2), parts: vec![Part::Text { text: "Flattened Code Mode calls above.".into() }], ..Default::default() }),
+        Message::Assistant(Assistant { id: "msg_cm_a1".into(), completed: Some(1), parts: vec![flat_exec].into(), ..Default::default() }),
+        Message::Assistant(Assistant { id: "msg_cm_a2".into(), completed: Some(2), parts: vec![Part::Text { text: "Flattened Code Mode calls above.".into() }].into(), ..Default::default() }),
         Message::User { id: "msg_cm_u2".into(), text: "Scan all 12 files in a fan-out loop.".into() },
-        Message::Assistant(Assistant { id: "msg_cm_a3".into(), completed: Some(3), parts: vec![fanout_exec], ..Default::default() }),
-        Message::Assistant(Assistant { id: "msg_cm_a4".into(), completed: Some(4), parts: vec![Part::Text { text: "Unflattened fan-out Script row above.".into() }], ..Default::default() }),
+        Message::Assistant(Assistant { id: "msg_cm_a3".into(), completed: Some(3), parts: vec![fanout_exec].into(), ..Default::default() }),
+        Message::Assistant(Assistant { id: "msg_cm_a4".into(), completed: Some(4), parts: vec![Part::Text { text: "Unflattened fan-out Script row above.".into() }].into(), ..Default::default() }),
     ];
     s.timeline_fx.expanded.insert("c-call_cm_flat:call:0".into());
     s.timeline_fx.expanded.insert("tool:call_cm_flat:call:1".into());
@@ -488,8 +490,8 @@ fn codemode_script_cards_scene(s: &mut App) {
     };
     t.messages = vec![
         Message::User { id: "msg_cmsc_u1".into(), text: "Export assets and update config, client, banner, and bundle.".into() },
-        Message::Assistant(Assistant { id: "msg_cmsc_a1".into(), completed: Some(1), parts: vec![exec], ..Default::default() }),
-        Message::Assistant(Assistant { id: "msg_cmsc_a2".into(), completed: Some(2), parts: vec![Part::Text { text: "Updated all four files.".into() }], ..Default::default() }),
+        Message::Assistant(Assistant { id: "msg_cmsc_a1".into(), completed: Some(1), parts: vec![exec].into(), ..Default::default() }),
+        Message::Assistant(Assistant { id: "msg_cmsc_a2".into(), completed: Some(2), parts: vec![Part::Text { text: "Updated all four files.".into() }].into(), ..Default::default() }),
     ];
     s.timeline_fx.expanded.insert("c-call_cm_cards".into());
 }
@@ -525,7 +527,7 @@ fn codemode_waiting_shell_scene(s: &mut App) {
     };
     t.messages = vec![
         Message::User { id: "msg_cmws_u1".into(), text: "Run the test suite via Code Mode.".into() },
-        Message::Assistant(Assistant { id: "msg_cmws_a1".into(), completed: None, parts: vec![exec, trailing_read], ..Default::default() }),
+        Message::Assistant(Assistant { id: "msg_cmws_a1".into(), completed: None, parts: vec![exec, trailing_read].into(), ..Default::default() }),
     ];
     s.running.insert(sid.into());
     s.timeline_fx.expanded.insert("c-call_cm_wait_shell:call:0".into());
@@ -574,8 +576,8 @@ fn codemode_flattened_experiment_scene(s: &mut App) {
     };
     t.messages = vec![
         Message::User { id: "msg_cmexp_u1".into(), text: "Enable the Code Mode timeline flag and check ENG-42.".into() },
-        Message::Assistant(Assistant { id: "msg_cmexp_a1".into(), completed: Some(1), parts: vec![exec], ..Default::default() }),
-        Message::Assistant(Assistant { id: "msg_cmexp_a2".into(), completed: Some(2), parts: vec![Part::Text { text: "Updated src/config.ts and fetched ENG-42.".into() }], ..Default::default() }),
+        Message::Assistant(Assistant { id: "msg_cmexp_a1".into(), completed: Some(1), parts: vec![exec].into(), ..Default::default() }),
+        Message::Assistant(Assistant { id: "msg_cmexp_a2".into(), completed: Some(2), parts: vec![Part::Text { text: "Updated src/config.ts and fetched ENG-42.".into() }].into(), ..Default::default() }),
     ];
     s.timeline_fx.expanded.insert("c-call_cm_exp:call:0".into());
 }
@@ -590,10 +592,10 @@ fn execute_sheet_variant(s: &mut App, variant: usize) {
     let Some(t) = s.transcripts.get_mut(sid) else { return };
     for m in &mut t.messages {
         let Message::Assistant(a) = m else { continue };
-        for part in &mut a.parts {
-            let Part::Tool { id, status, input, metadata, .. } = part else { continue };
+        a.parts.update_each(|_, part| {
+            let Part::Tool { id, status, input, metadata, .. } = part else { return false };
             if id != "call_execute_tour" {
-                continue;
+                return false;
             }
             match variant {
                 1 => {
@@ -682,6 +684,7 @@ fn execute_sheet_variant(s: &mut App, variant: usize) {
                     *metadata = json!({});
                 }
             }
-        }
+            true
+        });
     }
 }

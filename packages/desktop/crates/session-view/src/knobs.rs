@@ -80,6 +80,21 @@ pub const WORKING: Group = Group::new(
     &[WORKING_PACE, WORKING_SPEED, WORKING_PERIOD, WORKING_BAND, WORKING_UNIT, WORKING_INTENSITY, WORKING_SOFTNESS, WORKING_DIRECTION, WORKING_PAUSE],
 );
 
+/// Bit-exact stamp of all 9 `WORKING_*` shimmer knobs for `TurnTail` memo invalidation.
+pub fn working_knobs_stamp(k: &Knobs) -> [u64; 9] {
+    [
+        u64::from(k.get(&WORKING_PACE).to_bits()),
+        u64::from(k.get(&WORKING_SPEED).to_bits()),
+        secs(k, &WORKING_PERIOD).to_bits(),
+        u64::from(k.get(&WORKING_BAND).to_bits()),
+        u64::from(k.get(&WORKING_UNIT).to_bits()),
+        u64::from(k.get(&WORKING_INTENSITY).to_bits()),
+        u64::from(k.get(&WORKING_SOFTNESS).to_bits()),
+        u64::from(k.get(&WORKING_DIRECTION).to_bits()),
+        secs(k, &WORKING_PAUSE).to_bits(),
+    ]
+}
+
 /// A knob in seconds as an `f64`, to the microsecond: the decimal it was written as, not its
 /// nearest `f32`.
 pub fn secs(k: &Knobs, knob: &Knob) -> f64 {

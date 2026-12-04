@@ -23,13 +23,13 @@ pub fn messages() -> Vec<Message> {
     ];
     let mut out = vec![
         Message::User { id: "msg_zzshort0".into(), text: "Look at the Scrawl".into() },
-        Message::Assistant(Assistant { id: "msg_zzshort1".into(), completed: Some(1), parts, ..Default::default() }),
+        Message::Assistant(Assistant { id: "msg_zzshort1".into(), completed: Some(1), parts: parts.into(), ..Default::default() }),
     ];
     for (k, w) in ["weird animations", "when pasting", "and then it coming in", "with truncated item...", "bad"].iter().enumerate() {
         out.push(Message::User { id: format!("msg_zzshort2{k}"), text: (*w).into() });
     }
     let thinking = vec![Part::Reasoning { text: "Looking".into(), started: 0, completed: None }];
-    out.push(Message::Assistant(Assistant { id: "msg_zzshort3".into(), parts: thinking, ..Default::default() }));
+    out.push(Message::Assistant(Assistant { id: "msg_zzshort3".into(), parts: thinking.into(), ..Default::default() }));
     out
 }
 

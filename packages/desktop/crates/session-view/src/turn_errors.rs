@@ -206,14 +206,12 @@ pub fn error<S: TimelineHost>(s: &S, p: &Pal, a: &Assistant) -> El {
     row().key("error").w_full().gap(8.0).role("alert").label(message.clone()).child(mark(p)).child(titled(p, &message))
 }
 
-/// The Retry row's lines: what failed, and the attempt with its countdown at `now`.
-pub fn retry_copy(r: &Retry, now: i64) -> (String, String) {
+fn retry_copy_secs(r: &Retry, secs: i64) -> (String, String) {
     let message = if r.message.contains("exceeded your current quota") && r.message.contains("gemini") {
         opencode_i18n::t!("ui.sessionTurn.retry.geminiHot").to_owned()
     } else {
         unwrap_error(&r.message)
     };
-    let secs = countdown(r, now);
     let info = if secs > 0 {
         opencode_i18n::plural!("ui.sessionTurn.retry.attemptWaiting", secs, attempt = r.attempt)
     } else {
@@ -222,31 +220,59 @@ pub fn retry_copy(r: &Retry, now: i64) -> (String, String) {
     (message, info)
 }
 
+/// The Retry row's lines: what failed, and the attempt with its countdown at `now`.
+pub fn retry_copy(r: &Retry, now: i64) -> (String, String) {
+    retry_copy_secs(r, countdown(r, now))
+}
+
+/// [`retry_copy`] driven by `Working::retry_shown` and an untracked millisecond fallback so
+/// countdowns tick on exact `.5s` rounding boundaries without subscribing regions to 60 Hz `now_ms`.
+pub fn retry_copy_for<S: TimelineHost>(s: &S, r: &Retry) -> (String, String) {
+    let secs = s
+        .working_state()
+        .retry_shown
+        .filter(|&(attempt, at, _)| attempt == r.attempt && at == r.at)
+        .map_or_else(|| countdown(r, s.now_ms_untracked()), |(_, _, secs)| secs);
+    retry_copy_secs(r, secs)
+}
+
 /// Whole seconds to the next attempt, as Desktop rounds them.
 fn countdown(r: &Retry, now: i64) -> i64 {
+    if now >= r.at {
+        return 0;
+    }
     ((r.at - now) as f64 / 1000.0).round().max(0.0) as i64
 }
 
-/// Redraws the open session's countdown when its floored-second number changes, and wakes on
-/// whole-second boundaries through the final zero transition so `poll` and `retry_copy(...,
-/// s.now_second_ms())` agree on every tick.
-///
-/// Keyed per window via `Working::retry_shown` so multiple windows on the main thread never
-/// ping-pong redraws.
-pub fn poll<S: TimelineHost>(s: &S, tx: &mut Tx) -> bool {
-    let shown = &s.working_state().retry_shown;
+/// Redraws the open session's countdown when its rounded second count changes, waking right after
+/// each `.5s` rounding boundary (and `r.at`) so `poll` and `retry_copy_for` agree with zero
+/// whole-second floor lag.
+pub fn poll<S: TimelineHost>(s: &mut S, tx: &mut Tx) -> bool {
     let Some(id) = s.active_session_id() else {
-        return shown.replace(None).is_some();
+        if s.working_state().retry_shown.is_some() {
+            s.working_state_mut().retry_shown = None;
+            return true;
+        }
+        return false;
     };
     let now_ms = s.now_ms();
-    let sec_ms = s.now_second_ms();
     let retrying = s
-        .with_transcript(id, |t| if t.busy() { t.retrying().map(|r| (r.attempt, countdown(r, sec_ms))) } else { None })
+        .with_transcript(id, |t| if t.busy() { t.retrying().map(|r| (r.attempt, r.at, countdown(r, now_ms))) } else { None })
         .flatten();
-    let changed = shown.replace(retrying) != retrying;
-    if retrying.is_some_and(|(_, count)| count > 0) {
-        let left = 1_000 - now_ms.rem_euclid(1_000) + 1;
-        tx.wake_after(std::time::Duration::from_millis(left as u64));
+    let changed = s.working_state().retry_shown != retrying;
+    if changed {
+        s.working_state_mut().retry_shown = retrying;
+    }
+    if let Some((_, at, secs)) = retrying
+        && at > now_ms
+    {
+        let next_ms = if secs > 0 {
+            (at - (secs * 1_000 - 500) + 1).min(at)
+        } else {
+            at
+        };
+        let wait_ms = (next_ms - now_ms).max(1) as u64;
+        tx.wake_after(std::time::Duration::from_millis(wait_ms));
     }
     changed
 }

@@ -223,6 +223,7 @@ pub(super) fn rows<S: TimelineHost>(
 fn barrier(entry: &Entry) -> bool {
     let Entry::Step(a) = entry else { return false };
     a.error.is_none()
+        && a.failure.is_none()
         && a.retry.is_none()
         && matches!(a.parts.last(), Some(Part::Text { text }) if !text.trim().is_empty())
 }

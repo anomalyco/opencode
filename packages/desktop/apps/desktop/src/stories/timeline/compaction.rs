@@ -180,7 +180,7 @@ pub fn add_long_summary(s: &mut App, session: &str) {
     t.messages.push(Message::Compaction(c));
     t.messages.push(Message::User { id: "msg_zzlongafter0".into(), text: "Open this in my sidebar.".into() });
     let answer = vec![Part::Text { text: "Opened it in your sidebar.".into() }];
-    t.messages.push(Message::Assistant(Assistant { id: "msg_zzlongafter1".into(), completed: Some(1), parts: answer, ..Default::default() }));
+    t.messages.push(Message::Assistant(Assistant { id: "msg_zzlongafter1".into(), completed: Some(1), parts: answer.into(), ..Default::default() }));
 }
 
 fn long_summary() -> String {

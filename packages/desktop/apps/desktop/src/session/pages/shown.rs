@@ -35,4 +35,36 @@ impl crate::App {
         self.launch.shown_read = None;
         self.begin_open(id, tx);
     }
+
+    /// Drops a `PageResult` produced under an older connection epoch before send reconciliation,
+    /// transcript merging, or error handling, while requeuing any foreground/history read still awaited.
+    pub(super) fn discard_obsolete_page(&mut self, result: super::PageOutcome, tx: &mut rune::Tx) -> bool {
+        let (id, read_of, explicit_open) = match result {
+            Ok(page) => (page.key.id.clone(), page.read_of.clone(), page.explicit_open),
+            Err((key, read_of, explicit_open, _)) => (key.id, read_of, explicit_open),
+        };
+        match read_of {
+            super::bridge::ReadOf::Newest => {
+                let awaiting_open = self.opening.as_ref().is_some_and(|o| o.id == id && !o.received() && o.error().is_none());
+                let wanted_live = explicit_open && !crate::reconnect::down(self) && (self.route == crate::Route::here(id.clone()) || self.transcripts.contains_key(&id));
+                if (awaiting_open || wanted_live) && !self.queue.starts.has(&id)
+                    && let Some(pages) = &self.pages.pool
+                {
+                    pages.request(self.page_key(&id), true);
+                }
+                false
+            }
+            super::bridge::ReadOf::Before(cursor) => {
+                if self.pages.bridges.get(&id).is_some_and(|h| h.awaits(&cursor)) {
+                    self.pages.bridges.remove(&id);
+                    let wanted_live = !crate::reconnect::down(self) && (self.route == crate::Route::here(id.clone()) || self.transcripts.contains_key(&id));
+                    if wanted_live && !self.queue.starts.has(&id) && let Some(pages) = &self.pages.pool {
+                        pages.request(self.page_key(&id), true);
+                    }
+                }
+                self.step_history(&id, super::machines::HistoryEvent::Discarded { sent: &cursor, now: rune::time::Instant::now() }, tx)
+            }
+            super::bridge::ReadOf::One => false,
+        }
+    }
 }

@@ -37,16 +37,13 @@ pub enum Track {
     },
 }
 
+/// Complete state of sidebar inbox focus rescue, held untracked on `App` so global key/pointer
+/// modality tracking never bumps `Tracked<SidebarInbox>` or rebuilds the sidebar.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-struct Inner {
+pub struct FocusRescue {
     modality: Modality,
     track: Track,
 }
-
-/// Complete state of sidebar inbox focus rescue, wrapped in `RefCell` so global key/pointer
-/// modality tracking never bumps `Tracked<SidebarInbox>` or rebuilds the sidebar.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct FocusRescue(std::cell::RefCell<Inner>);
 
 pub enum FocusEvent<'a> {
     /// Any key event observed in capture phase (`focus-rescue.tsx:66-69`).
@@ -89,7 +86,8 @@ pub fn is_navigation_key(ev: &KeyEvent) -> bool {
         && matches!(ev.key, Key::Tab | Key::Up | Key::Down | Key::Left | Key::Right | Key::Home | Key::End)
 }
 
-fn step_inner(state: &mut Inner, event: FocusEvent<'_>) -> Effects<FocusEffect> {
+/// Pure state transition for [`FocusRescue`].
+pub fn step(state: &mut FocusRescue, event: FocusEvent<'_>) -> Effects<FocusEffect> {
     match event {
         FocusEvent::Key(ev) => {
             if is_navigation_key(ev) {
@@ -149,26 +147,21 @@ fn step_inner(state: &mut Inner, event: FocusEvent<'_>) -> Effects<FocusEffect> 
     }
 }
 
-/// Pure state transition for [`FocusRescue`].
-pub fn step(state: &FocusRescue, event: FocusEvent<'_>) -> Effects<FocusEffect> {
-    step_inner(&mut state.0.borrow_mut(), event)
-}
-
 impl FocusRescue {
     /// Whether rescued or follow-up focus should show its keyboard focus ring.
     pub fn ring(&self) -> bool {
-        self.0.borrow().modality == Modality::Keyboard
+        self.modality == Modality::Keyboard
     }
 
-    pub fn note_key(&self, ev: &KeyEvent) {
+    pub fn note_key(&mut self, ev: &KeyEvent) {
         let _ = step(self, FocusEvent::Key(ev));
     }
 
-    pub fn note_pointer(&self) {
+    pub fn note_pointer(&mut self) {
         let _ = step(self, FocusEvent::Pointer);
     }
 
-    pub fn note_order(&self, order: Vec<String>) {
+    pub fn note_order(&mut self, order: Vec<String>) {
         let _ = step(self, FocusEvent::OrderUpdated { order });
     }
 }

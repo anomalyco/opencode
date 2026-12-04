@@ -106,9 +106,6 @@ pub struct AppearanceState {
     pub(crate) background: rune::Tracked<background::Background>,
     /// The locale this window's view last built in (`language`).
     pub language: rune::Tracked<language::Applied>,
-    /// Whether AppKit is saving the window frame yet (`rune_mac::remember_frame`).
-    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
-    pub(crate) framed: rune::Tracked<bool>,
     pub icons: rune::Tracked<project_icon::Icons>,
 }
 
@@ -122,12 +119,11 @@ pub struct ComposerExt {
     pub undos: rune::Tracked<undo::Undos>,
 }
 
-/// Held sends, fixture send counter, and optimistic session starts.
+/// Held sends and optimistic session starts.
 #[derive(Default)]
 pub struct QueueState {
     /// A send held while a session opens (`submit.rs`).
     pub submit: rune::Tracked<submit::Submit>,
-    pub(crate) sends: rune::Tracked<u32>,
     /// Sessions shown before the server has them (`new_session.rs`).
     pub starts: rune::Tracked<new_session::Starts>,
 }

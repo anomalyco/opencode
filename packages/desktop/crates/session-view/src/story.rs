@@ -314,9 +314,12 @@ pub fn start_motion(s: &mut Host) {
 pub fn stream(s: &mut Host, more: &str) {
     if let Some(t) = s.talk.borrow_mut().as_mut()
         && let Some(Message::Assistant(a)) = t.messages.last_mut()
-        && let Some(Part::Text { text }) = a.parts.last_mut()
     {
-        text.push_str(more);
+        a.parts.update_last(|part| {
+            if let Part::Text { text } = part {
+                text.push_str(more);
+            }
+        });
     }
 }
 

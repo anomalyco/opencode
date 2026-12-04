@@ -193,33 +193,56 @@ impl TranscriptEdits {
         self.map_ring.push_back(MapEditSpan { to_ver: ver, session: id.to_owned() });
     }
 
-    pub(crate) fn get_mut<'a>(
+    /// Mutates an existing loaded transcript `id`, atomically recording its earliest modified
+    /// message index when `f` returns `Some(at)`. Does not touch `map` when `id` is absent.
+    pub(crate) fn edit<R>(
         &mut self,
-        map: &'a mut rune::Tracked<HashMap<String, Transcript>>,
+        map: &mut rune::Tracked<HashMap<String, Transcript>>,
         id: &str,
-    ) -> Option<&'a mut Transcript> {
+        f: impl FnOnce(&mut Transcript) -> (Option<usize>, R),
+    ) -> Option<R> {
+        if !rune::Tracked::untracked(map).contains_key(id) {
+            return None;
+        }
         let (cell, before) = (rune::Tracked::id(map), rune::Tracked::version(map));
         let rows = &mut **map;
         self.sync_before_write(cell, before);
-        rows.get_mut(id)
+        let t = rows.get_mut(id)?;
+        let (dirty, out) = f(t);
+        if let Some(at) = dirty {
+            self.touched(id, at);
+        }
+        Some(out)
     }
 
-    pub(crate) fn get_or_insert_mut<'a>(
+    /// Mutates or inserts transcript `id` (`f` receives `(transcript, is_first_insert)`),
+    /// atomically recording `0` on fresh insert or `at` when `f` returns `Some(at)`.
+    pub(crate) fn edit_or_insert<R>(
         &mut self,
-        map: &'a mut rune::Tracked<HashMap<String, Transcript>>,
+        map: &mut rune::Tracked<HashMap<String, Transcript>>,
         id: &str,
-    ) -> &'a mut Transcript {
+        f: impl FnOnce(&mut Transcript, bool) -> (Option<usize>, R),
+    ) -> R {
         let (cell, before) = (rune::Tracked::id(map), rune::Tracked::version(map));
         let rows = &mut **map;
         self.sync_before_write(cell, before);
-        if !rows.contains_key(id) {
+        let first = !rows.contains_key(id);
+        if first {
             // A newly inserted or reopened session gets its own non-reusable epoch with
             // `prev_base: None` so prior versions from before a tab close never match.
             self.keys_epoch = next_epoch();
             self.sessions.insert(id.to_owned(), SessionEditLog::new(None));
         }
-        rows.entry(id.to_owned())
-            .or_insert_with(|| Transcript { session: id.to_owned(), messages: Vec::new() })
+        let t = rows
+            .entry(id.to_owned())
+            .or_insert_with(|| Transcript { session: id.to_owned(), messages: Vec::new() });
+        let (dirty, out) = f(t, first);
+        if first {
+            self.touched(id, 0);
+        } else if let Some(at) = dirty {
+            self.touched(id, at);
+        }
+        out
     }
 
     pub(crate) fn remove(
@@ -235,7 +258,7 @@ impl TranscriptEdits {
         if removed {
             // Keep `base_epoch` untouched so every other open/loaded session retains warm caches;
             // rotate only `absent_epoch` for removed sessions (and if `id` ever reopens,
-            // `get_or_insert_mut` assigns a brand-new `next_epoch()`), while recording `id` in
+            // `edit_or_insert` assigns a brand-new `next_epoch()`), while recording `id` in
             // `map_ring` for `Sessions.Changed` watchers.
             self.absent_epoch = next_epoch();
             self.keys_epoch = next_epoch();
@@ -244,7 +267,7 @@ impl TranscriptEdits {
     }
 
     /// Records that the preceding accounted write mutated `id` starting at message `at`.
-    pub(crate) fn touched(&mut self, id: &str, at: usize) {
+    fn touched(&mut self, id: &str, at: usize) {
         let base_ver = pack_version(self.base_epoch, 0);
         let ok = match self.sessions.get_mut(id) {
             Some(log) => log.note(at),
@@ -364,26 +387,20 @@ fn hash_child_transcript(cid: &str, ct: &Transcript, is_running: bool) -> u64 {
     let mut h = std::hash::DefaultHasher::new();
     cid.hash(&mut h);
     ct.messages.len().hash(&mut h);
-    if let Some(a) = ct.messages.iter().rev().find_map(|m| match m {
-        Message::Assistant(a) => Some(a),
-        _ => None,
-    }) {
-        a.id.hash(&mut h);
-        a.completed.hash(&mut h);
-        a.error.is_some().hash(&mut h);
-        let tool = a.parts.iter().rev().find_map(|p| match p {
-            Part::Tool { id, name, input, .. } => {
-                Some((id.as_str(), crate::agent_rows::step_of(name, input)))
+    for m in &ct.messages {
+        let Message::Assistant(a) = m else { continue };
+        (&a.id, a.created, a.completed, a.error.is_some(), a.failure.is_some(), a.parts.len()).hash(&mut h);
+        let settle_text = !is_running || a.completed.is_some();
+        for p in &a.parts {
+            match p {
+                Part::Tool { id, name, status, input, .. } => {
+                    (0u8, id.as_str(), std::mem::discriminant(status), crate::agent_rows::step_of(name, input)).hash(&mut h);
+                }
+                Part::Text { text } => {
+                    (1u8, !text.trim().is_empty(), settle_text.then(|| first_line_trimmed(text))).hash(&mut h);
+                }
+                Part::Reasoning { .. } => {}
             }
-            _ => None,
-        });
-        tool.hash(&mut h);
-        if !is_running {
-            let line = a.parts.iter().rev().find_map(|p| match p {
-                Part::Text { text } => first_line_trimmed(text),
-                _ => None,
-            });
-            line.hash(&mut h);
         }
     }
     h.finish()

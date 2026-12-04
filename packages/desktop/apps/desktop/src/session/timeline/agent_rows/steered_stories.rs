@@ -130,7 +130,7 @@ pub fn finish(s: &mut App, tx: &mut Tx) {
     if !s.running.contains(CHILD) {
         return;
     }
-    let answer = Assistant { id: format!("msg_story_steered_{}", *s.now_ms), created: *s.now_ms - 400, completed: Some(*s.now_ms), parts: vec![Part::Text { text: ANSWER.into() }], ..Default::default() };
+    let answer = Assistant { id: format!("msg_story_steered_{}", *s.now_ms), created: *s.now_ms - 400, completed: Some(*s.now_ms), parts: vec![Part::Text { text: ANSWER.into() }].into(), ..Default::default() };
     s.transcripts.entry(CHILD.into()).or_insert_with(|| Transcript { session: CHILD.into(), messages: Vec::new() }).messages.push(Message::Assistant(answer));
     emit(s, "session.execution.succeeded", json!({ "sessionID": CHILD }), tx);
 }

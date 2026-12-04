@@ -35,7 +35,7 @@ pub(super) fn worker(q: Shared, fetch: Fetch, out: Sender<PageResult>, wake: Wak
                 if let Some(i) = pick_job(&inner.jobs, foreground)
                     && let Some(job) = inner.jobs.remove(i)
                 {
-                    inner.active.insert((job.key.clone(), job.cursor.clone(), job.foreground));
+                    inner.active.insert((job.epoch, job.key.clone(), job.cursor.clone(), job.foreground));
                     break job;
                 }
                 if worked {
@@ -61,7 +61,7 @@ pub(super) fn take_now(q: &Shared, foreground: bool) -> Option<Job> {
     let QueueState::Running(inner) = &mut *state else { return None };
     let i = pick_job(&inner.jobs, foreground)?;
     let job = inner.jobs.remove(i)?;
-    inner.active.insert((job.key.clone(), job.cursor.clone(), job.foreground));
+    inner.active.insert((job.epoch, job.key.clone(), job.cursor.clone(), job.foreground));
     Some(job)
 }
 
@@ -99,7 +99,8 @@ pub(super) fn read(q: &Shared, fetch: &Fetch, out: &Sender<PageResult>, wake: &W
             {
                 let mut state = q.0.lock().unwrap_or_else(PoisonError::into_inner);
                 if let QueueState::Running(inner) = &mut *state {
-                    if !page.history
+                    if job.epoch == inner.epoch
+                        && !page.history
                         && inner.ready.iter().all(|p| p.key.id != page.key.id
                             || (p.key.updated <= page.key.updated && (page.explicit_open || !p.explicit_open)))
                     {
@@ -110,10 +111,10 @@ pub(super) fn read(q: &Shared, fetch: &Fetch, out: &Sender<PageResult>, wake: &W
                         }
                     }
                     // Clear active before waking the UI thread so an immediate re-enqueue cannot race.
-                    inner.active.remove(&(job.key.clone(), job.cursor.clone(), job.foreground));
+                    inner.active.remove(&(job.epoch, job.key.clone(), job.cursor.clone(), job.foreground));
                 }
             }
-            if out.send(Ok(page)).is_ok() { wake(); }
+            if out.send((job.epoch, Ok(page))).is_ok() { wake(); }
         };
         let explicit_open = foreground || job.cursor.is_some();
         let mut effective_limit = job.limit.max(1);
@@ -143,18 +144,27 @@ pub(super) fn read(q: &Shared, fetch: &Fetch, out: &Sender<PageResult>, wake: &W
                             continue;
                         }
                     }
-                    if !foreground || !error.transient() {
+                    if !foreground || !error.transient() || epoch_changed(q, job.epoch) {
                         break Err(error);
                     }
                     eprintln!("opencode-rune: session read failed, retrying: {error}");
                     q.0.lock().unwrap_or_else(PoisonError::into_inner).step(QueueEvent::Health(LaneHealthEvent::TransientFailure(now())));
                     wake();
-                    if !pause(q, backoff(attempt)) { return false; }
+                    match pause(q, backoff(attempt), job.epoch) {
+                        Pause::Waited => {}
+                        Pause::Obsolete => break Err(error),
+                        Pause::Stopped => return false,
+                    }
                     attempt = attempt.saturating_add(1);
                 }
             }
         };
-        if answer.is_ok() { q.0.lock().unwrap_or_else(PoisonError::into_inner).step(QueueEvent::Health(LaneHealthEvent::Answered)); }
+        if answer.is_ok() {
+            let mut state = q.0.lock().unwrap_or_else(PoisonError::into_inner);
+            if matches!(&*state, QueueState::Running(inner) if inner.epoch == job.epoch) {
+                state.step(QueueEvent::Health(LaneHealthEvent::Answered));
+            }
+        }
         match answer {
             Ok(value) => {
                 if first { rune::marks::mark("session.read.received"); }
@@ -170,14 +180,14 @@ pub(super) fn read(q: &Shared, fetch: &Fetch, out: &Sender<PageResult>, wake: &W
                 {
                     let mut state = q.0.lock().unwrap_or_else(PoisonError::into_inner);
                     if let QueueState::Running(inner) = &mut *state {
-                        if job.cursor.is_none() {
+                        if job.epoch == inner.epoch && job.cursor.is_none() {
                             inner.failed.insert(job.key.clone(), Instant::now() + Duration::from_secs(30));
                         }
-                        inner.active.remove(&(job.key.clone(), job.cursor.clone(), job.foreground));
+                        inner.active.remove(&(job.epoch, job.key.clone(), job.cursor.clone(), job.foreground));
                     }
                 }
                 let read_of = bridge::ReadOf::of(job.cursor.as_deref(), job.one);
-                if out.send(Err((job.key.clone(), read_of, error))).is_ok() { wake(); }
+                if out.send((job.epoch, Err((job.key.clone(), read_of, explicit_open, error)))).is_ok() { wake(); }
             }
         }
     }
@@ -203,12 +213,26 @@ fn backoff(attempt: u32) -> Duration {
     unit * (2u32 << attempt.min(2))
 }
 
-/// Sleeps `total`; false if the pool stopped meanwhile.
-fn pause(q: &Shared, total: Duration) -> bool {
+enum Pause { Waited, Obsolete, Stopped }
+
+fn epoch_changed(q: &Shared, epoch: u64) -> bool {
+    !matches!(&*q.0.lock().unwrap_or_else(PoisonError::into_inner), QueueState::Running(inner) if inner.epoch == epoch)
+}
+
+/// Sleeps `total`, returning early if the pool stopped or `epoch` was superseded.
+fn pause(q: &Shared, total: Duration, epoch: u64) -> Pause {
     let until = Instant::now() + total;
     while Instant::now() < until {
-        if !q.0.lock().unwrap_or_else(PoisonError::into_inner).is_running() { return false; }
+        match &*q.0.lock().unwrap_or_else(PoisonError::into_inner) {
+            QueueState::Stopped => return Pause::Stopped,
+            QueueState::Running(inner) if inner.epoch != epoch => return Pause::Obsolete,
+            QueueState::Running(_) => {}
+        }
         rune::task::sleep(Duration::from_millis(10).min(until - Instant::now()));
     }
-    q.0.lock().unwrap_or_else(PoisonError::into_inner).is_running()
+    match &*q.0.lock().unwrap_or_else(PoisonError::into_inner) {
+        QueueState::Stopped => Pause::Stopped,
+        QueueState::Running(inner) if inner.epoch != epoch => Pause::Obsolete,
+        QueueState::Running(_) => Pause::Waited,
+    }
 }

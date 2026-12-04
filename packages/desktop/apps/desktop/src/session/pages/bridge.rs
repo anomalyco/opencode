@@ -62,14 +62,10 @@ impl App {
         let id = page.key.id.clone();
         match &page.read_of {
             ReadOf::One => {
-                if rune::Tracked::untracked(&self.transcripts).contains_key(&id)
-                    && let Some(t) = self.transcript_edits.get_mut(&mut self.transcripts, &id)
-                {
+                self.transcript_edits.edit(&mut self.transcripts, &id, |t| {
                     let from = t.merge_from(page.messages.clone());
-                    if from != usize::MAX {
-                        self.transcript_edits.touched(&id, from);
-                    }
-                }
+                    ((from != usize::MAX).then_some(from), ())
+                });
             }
             ReadOf::Before(cursor) if self.pages.bridges.get(&id).is_some_and(|h| h.awaits(cursor)) => {
                 let Some(held) = self.pages.bridges.remove(&id) else { return };
@@ -140,7 +136,7 @@ impl App {
     fn read_unsettled(&self, page: &Page) {
         let (Some(pool), Some(t), Some(first)) = (&self.pages.pool, self.transcripts.get(&page.key.id), page.messages.first()) else { return };
         for m in t.messages.iter().filter(|m| m.id() < first.id() && unsettled(m)).take(REFRESH) {
-            pool.enqueue(Job { key: page.key.clone(), cursor: Some(m.id().to_owned()), limit: 1, foreground: false, one: true });
+            pool.enqueue(Job { epoch: 0, key: page.key.clone(), cursor: Some(m.id().to_owned()), limit: 1, foreground: false, one: true });
         }
     }
 }

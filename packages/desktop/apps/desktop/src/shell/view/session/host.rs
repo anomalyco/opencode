@@ -28,6 +28,9 @@ impl session_view::TimelineHost for App {
     fn now_ms(&self) -> i64 {
         *self.now_ms
     }
+    fn now_ms_untracked(&self) -> i64 {
+        *rune::Tracked::untracked(&self.now_ms)
+    }
     fn now_minute_ms(&self) -> i64 {
         App::now_minute_ms(self)
     }

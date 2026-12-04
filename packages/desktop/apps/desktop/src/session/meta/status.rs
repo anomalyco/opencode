@@ -439,10 +439,8 @@ pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
         return false;
     }
     let layout = s.tab_layout();
-    let rr = rune::Tracked::untracked(&s.request_reads);
-    if !rr.has_timers() {
-        let layout_tag = u8::from(layout == TabLayout::Inbox);
-        let stamp: StatusPollStamp = (
+    let stamp_of = |s: &App| -> StatusPollStamp {
+        (
             [
                 rune::Tracked::version(&s.sessions),
                 rune::Tracked::version(&s.running),
@@ -465,13 +463,13 @@ pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
                 rune::Tracked::id(&s.request_reads),
                 rune::Tracked::id(&s.queue.starts),
             ],
-            layout_tag,
+            u8::from(layout == TabLayout::Inbox),
             s.settings_open(),
-        );
-        if rr.poll_stamp.get() == Some(stamp) {
-            return false;
-        }
-        rr.poll_stamp.set(Some(stamp));
+        )
+    };
+    let rr = rune::Tracked::untracked(&s.request_reads);
+    if !rr.has_timers() && rr.poll_stamp.get() == Some(stamp_of(s)) {
+        return false;
     }
     // Keep the open session's running and request-holding family synced once `Active` or
     // `Sessions` arrives after open/reconnect (`session/requests/model.ts:65-81`, `UP-115`).
@@ -526,5 +524,7 @@ pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
             }
         }
     }
+    let rr = rune::Tracked::untracked(&s.request_reads);
+    rr.poll_stamp.set((!rr.has_timers()).then(|| stamp_of(s)));
     false
 }

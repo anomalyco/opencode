@@ -60,6 +60,11 @@ pub(crate) static CODE_WRAP: opencode_kernel::Slot<std::collections::HashMap<Str
 /// This window's display math: its wake when an equation finishes, and its say in when cached
 /// bitmaps go (`rune_kit::math::Client`).
 pub(crate) static MATH: opencode_kernel::Slot<rune_kit::math::Client> = opencode_kernel::Slot::new();
+/// Whether AppKit is saving the main window frame yet (`rune_mac::remember_frame`).
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+pub(crate) static FRAMED: opencode_kernel::Slot<bool> = opencode_kernel::Slot::new();
+/// Monotonic fixture send counter for synthetic reply/prompt IDs.
+pub(crate) static FIXTURE_SENDS: opencode_kernel::Slot<u32> = opencode_kernel::Slot::new();
 
 #[derive(Default)]
 pub struct App {
@@ -89,6 +94,8 @@ pub struct App {
     pub layout: rune::Tracked<layout_state::Shell>,
     /// The Inbox layout's request times, branches and height (`inbox_model.rs`).
     pub sidebar_inbox: rune::Tracked<inbox_model::SidebarInbox>,
+    /// Untracked sidebar inbox focus-rescue state machine (`session/inbox/focus.rs`).
+    pub(crate) inbox_focus: crate::session::inbox::focus::FocusRescue,
     /// UI zoom, 1.0 = 100% (see `view::app`).
     pub zoom: rune::Tracked<f32>,
     /// Changed files' diffs (`turn_diffs.rs`).

@@ -69,7 +69,7 @@ pub fn add_reply_image(transcript: &mut Transcript, media: &MediaStore) {
     transcript.messages.push(Message::Assistant(Assistant {
         id: "msg_zzreplyimage1".into(),
         completed: Some(1),
-        parts,
+        parts: parts.into(),
         ..Default::default()
     }));
     media.fixture_media(TALL, Some(screenshot(1560, 1728)));

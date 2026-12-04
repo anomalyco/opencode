@@ -136,6 +136,21 @@ pub(crate) fn set_chrome(insets: ChromeInsets, zoom: f32, scale: f32, layout: Ta
     CHROME.with(|c| c.set(chrome));
 }
 
+impl std::hash::Hash for WindowChrome {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        [
+            self.lights_end.to_bits(),
+            self.row_h.to_bits(),
+            self.row_pad.to_bits(),
+            self.caption_w.to_bits(),
+            self.hairline.to_bits(),
+        ]
+        .hash(state);
+        self.layout.hash(state);
+        [self.narrow, self.bottom, self.caption_row].hash(state);
+    }
+}
+
 /// The window's chrome for the view being built.
 pub(crate) fn chrome() -> WindowChrome {
     CHROME.with(Cell::get)

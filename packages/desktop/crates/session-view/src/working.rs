@@ -77,8 +77,8 @@ pub struct Working {
     /// remounted sweeps always start from the current frame time without reading `s.clock()`
     /// (`Tracked<f64>`) inside view memos.
     poll_clock: std::cell::Cell<f64>,
-    /// Last retry `(attempt, countdown_secs)` drawn on this window's open session (`turn_errors::poll`).
-    pub(crate) retry_shown: std::cell::Cell<Option<(u32, i64)>>,
+    /// Last retry `(attempt, at_ms, countdown_secs)` drawn on this window's open session (`turn_errors::poll`).
+    pub(crate) retry_shown: Option<(u32, i64, i64)>,
     /// Monotonic counter incremented whenever the active session's `Working` state transitions
     /// (`sync`, `relabel`, `on_growth_settled`).
     transitions: u64,

@@ -389,8 +389,8 @@ pub fn project(input: &ViewInput, settings: &NavigationSettings) -> ListView {
         }
     }
 
-    specs.push(Spec { id: "working".into(), kind: SectionKind::Working, heading: Some(SectionHeading::Running), entries: SpecEntries::Sessions(build_entries(shelf_list, &cmp_started)) });
     specs.push(Spec { id: "archived".into(), kind: SectionKind::Archived, heading: Some(SectionHeading::Archived), entries: SpecEntries::Sessions(archived_entries) });
+    specs.push(Spec { id: "working".into(), kind: SectionKind::Working, heading: Some(SectionHeading::Running), entries: SpecEntries::Sessions(build_entries(shelf_list, &cmp_started)) });
 
     let make_session_row = |idx: usize, depth: usize| -> Row {
         let s = &input.sessions[idx];

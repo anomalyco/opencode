@@ -298,7 +298,7 @@ impl Line {
             Line::Toggle(Group::Archived) => {
                 let open = s.kernel.slots.get(&crate::restore::RESTORE).inbox.archived_expanded;
                 toggle_header(s, p, Group::Archived, open, false).on_press_tx(|s: &mut App, tx: &mut Tx| {
-                    if !tx.by_keys() { rune::Tracked::untracked(&s.sidebar_inbox).focus.note_pointer(); }
+                    if !tx.by_keys() { s.inbox_focus.note_pointer(); }
                     tx.instant();
                     s.toggle_inbox_archived();
                 })
@@ -314,7 +314,7 @@ impl Line {
                 // Focus stays on the button, which goes to the group's end as Show less, and
                 // the list stays where it is (`inbox.tsx`: the same button, its label changed).
                 ghost_button(p, "inbox-more", label).on_press_tx(|s: &mut App, tx: &mut Tx| {
-                    if !tx.by_keys() { rune::Tracked::untracked(&s.sidebar_inbox).focus.note_pointer(); }
+                    if !tx.by_keys() { s.inbox_focus.note_pointer(); }
                     tx.instant();
                     let opening = !s.kernel.slots.get(&crate::restore::RESTORE).inbox.recent_expanded;
                     s.toggle_inbox_recent();
@@ -328,7 +328,7 @@ impl Line {
                     let brought = order.group(Group::Recent).len().saturating_sub(first);
                     let near = brought as f32 * (CARD_H + 2.0) <= 1.5 * s.sidebar_inbox.height;
                     if opening && !near && let Some(row) = order.group(Group::Recent).get(first) {
-                        tx.focus(row.key.clone(), s.sidebar_inbox.focus.ring());
+                        tx.focus(row.key.clone(), s.inbox_focus.ring());
                     }
                 })
             }
@@ -402,7 +402,7 @@ fn header(p: &Pal, id: &str, label: &str) -> El {
 /// The Working header, on the shelf or in the list: its label shimmers while it's shut.
 fn working_header(s: &App, p: &Pal, open: bool) -> El {
     toggle_header(s, p, Group::Working, open, !open).on_press_tx(|s: &mut App, tx: &mut Tx| {
-        if !tx.by_keys() { rune::Tracked::untracked(&s.sidebar_inbox).focus.note_pointer(); }
+        if !tx.by_keys() { s.inbox_focus.note_pointer(); }
         tx.instant();
         s.toggle_inbox_working();
     })
@@ -533,7 +533,7 @@ fn card(s: &App, p: &Pal, e: &Entry<'_>, in_shelf: bool, group: Group, card_epoc
             if focused {
                 let order = crate::session::inbox::focus::visible_card_keys(s);
                 let _ = crate::session::inbox::focus::step(
-                    &rune::Tracked::untracked(&s.sidebar_inbox).focus,
+                    &mut s.inbox_focus,
                     crate::session::inbox::focus::FocusEvent::Focused {
                         key: follow_key.clone(),
                         group,
@@ -556,7 +556,7 @@ fn card(s: &App, p: &Pal, e: &Entry<'_>, in_shelf: bool, group: Group, card_epoc
             let now_epoch = epoch(&now_items, &order);
             let now_order = crate::session::inbox::focus::visible_card_keys_from(&order, ui, &now_drafts);
             let effects = crate::session::inbox::focus::step(
-                &rune::Tracked::untracked(&s.sidebar_inbox).focus,
+                &mut s.inbox_focus,
                 crate::session::inbox::focus::FocusEvent::Blurred {
                     key: &follow_key,
                     now_group,
@@ -583,11 +583,11 @@ fn card(s: &App, p: &Pal, e: &Entry<'_>, in_shelf: bool, group: Group, card_epoc
             }
         })
         .on_press_tx(move |s: &mut App, tx: &mut Tx| {
-            if !tx.by_keys() { rune::Tracked::untracked(&s.sidebar_inbox).focus.note_pointer(); }
+            if !tx.by_keys() { s.inbox_focus.note_pointer(); }
             s.open_inbox_session(&id, tx);
         })
         .on_secondary_press(move |s: &mut App, press: rune::PointerPress, tx: &mut Tx| {
-            rune::Tracked::untracked(&s.sidebar_inbox).focus.note_pointer();
+            s.inbox_focus.note_pointer();
             open_menu(s, &menu_id, archived, press, tx);
         })
         .child(

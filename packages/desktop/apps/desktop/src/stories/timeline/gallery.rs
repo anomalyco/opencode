@@ -78,7 +78,7 @@ fn setup(s: &mut App) {
             input,
             files: pictures().to_vec(),
             metadata: json!({}),
-        }],
+        }].into(),
         ..Default::default()
     };
     let session = sid(s);
@@ -141,7 +141,7 @@ fn setup_tool_result_images(s: &mut App) {
             input: json!({ "app": "Launcher" }),
             files,
             metadata: json!({}),
-        }],
+        }].into(),
         ..Default::default()
     };
     let session = sid(s);

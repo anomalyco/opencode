@@ -613,14 +613,22 @@ fn shape(m: &Message, detail: &crate::detail::Detail, script_diffs: bool, flatte
     let step = |h: &mut _, a: &model::Assistant| {
         (&a.id, a.completed.is_some(), a.error.is_some(), a.retry.is_some(), a.failure.as_ref().map(|f| super::interrupted(&f.kind)), &a.changed, a.parts.len()).hash(h);
         a.text_phases.hash(h);
+        crate::sources_chip::hash_assistant_sources(a, h);
         for p in &a.parts {
             match p {
-                Part::Text { text } => (
-                    0u8, text.trim().is_empty(), rhythm::prose_top_inset(text).to_bits(),
-                    rhythm::prose_bottom_trim(text).to_bits(),
-                    super::parts::footer_top(Some(text), false).to_bits(),
-                    super::parts::footer_top(Some(text), true).to_bits(),
-                ).hash(h),
+                Part::Text { text } => {
+                    (
+                        0u8, text.trim().is_empty(), rhythm::prose_top_inset(text).to_bits(),
+                        rhythm::prose_bottom_trim(text).to_bits(),
+                        super::parts::footer_top(Some(text), false).to_bits(),
+                        super::parts::footer_top(Some(text), true).to_bits(),
+                    ).hash(h);
+                    if text.contains("://") {
+                        for tok in text.split_whitespace().filter(|w| w.contains("://")) {
+                            tok.hash(h);
+                        }
+                    }
+                }
                 Part::Reasoning { text, started, completed } => (1u8, text.trim().is_empty(), started, completed).hash(h),
                 Part::Tool { id, name, status, input, metadata, files, .. } => {
                     (2u8, id, name, std::mem::discriminant(status), crate::detail::failed(name, status, metadata), metadata["jobID"].as_str(), crate::images::shows(files)).hash(h);

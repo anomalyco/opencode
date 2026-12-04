@@ -160,6 +160,8 @@ pub enum HistoryEvent<'a> {
     Landed { sent: &'a str, cursor: Option<String>, oldest: Option<Oldest>, added: usize },
     /// The history read for `sent` failed.
     Failed { sent: &'a str, now: Instant },
+    /// An in-flight history read for `sent` belonged to an older connection epoch and was discarded.
+    Discarded { sent: &'a str, now: Instant },
     /// The transcript was replaced by a newer read that does not adjoin what was loaded, leaving
     /// `cursor` above it (`None`: the start): older pages continue from there.
     Replaced { cursor: Option<String> },
@@ -206,6 +208,10 @@ impl History {
                 Some(History::Failed { cursor: expected.clone(), oldest: oldest.clone(), until: now + COOLDOWN }),
                 Effects::two(Repaint, WakeAfter(COOLDOWN)),
             ),
+            (Some(History::Filling { cursor: expected, oldest, .. }), HistoryEvent::Discarded { sent, now }) if sent == expected => (
+                Some(History::Filling { cursor: expected.clone(), oldest: oldest.clone(), attempt: seq.next(), at: now }),
+                Effects::two(Read { key: None, cursor: expected.clone(), limit: FIRST }, WakeAfter(LOAD_TIMEOUT)),
+            ),
             (Some(History::Filling { cursor, oldest, at, .. }), HistoryEvent::Tick { now }) => {
                 let waited = now.saturating_duration_since(*at);
                 if waited >= LOAD_TIMEOUT {
@@ -237,6 +243,10 @@ impl History {
             (Some(History::Loading { cursor: expected, oldest, .. }), HistoryEvent::Failed { sent, now }) if sent == expected => (
                 Some(History::Failed { cursor: expected.clone(), oldest: oldest.clone(), until: now + COOLDOWN }),
                 Effects::two(Repaint, WakeAfter(COOLDOWN)),
+            ),
+            (Some(History::Loading { cursor: expected, oldest, slow, .. }), HistoryEvent::Discarded { sent, now }) if sent == expected => (
+                Some(History::Loading { cursor: expected.clone(), oldest: oldest.clone(), attempt: seq.next(), at: now, slow: *slow }),
+                Effects::two(Read { key: None, cursor: expected.clone(), limit: OLDER }, WakeAfter(if *slow { LOAD_TIMEOUT } else { HOLD })),
             ),
             (Some(History::Loading { cursor, oldest, attempt, at, slow }), HistoryEvent::Tick { now }) => {
                 let waited = now.saturating_duration_since(*at);

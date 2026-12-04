@@ -7,7 +7,7 @@ use serde_json::Value;
 
 use super::{
     Assistant, CompactionStatus, Message, Part, Retry, StepError, Tokens, ToolStatus, compaction,
-    keep_tool_error, keep_tool_output, keep_tool_ran, model_of, next_part_gen, notice,
+    keep_tool_error, keep_tool_output, keep_tool_ran, model_of, notice,
     parse_attachments, replace_tool_metadata, s, set_user_created, strings, tool, tool_title,
 };
 
@@ -142,12 +142,19 @@ impl Transcript {
                     // OpenCode writes a part's text when the part ends: a page read mid-reply has
                     // it empty or short, and taking it would wipe what streamed (and the deltas
                     // after would run on from nothing).
-                    for (fresh_part, shown) in new.parts.iter_mut().zip(&old.parts) {
+                    new.parts.update_each(|idx, fresh_part| {
+                        let Some(shown) = old.parts.get(idx) else { return false };
                         match (fresh_part, shown) {
-                            (Part::Text { text: f }, Part::Text { text: o }) | (Part::Reasoning { text: f, .. }, Part::Reasoning { text: o, .. }) if o.starts_with(f.as_str()) => *f = o.clone(),
-                            _ => {}
+                            (Part::Text { text: f }, Part::Text { text: o })
+                            | (Part::Reasoning { text: f, .. }, Part::Reasoning { text: o, .. })
+                                if o.starts_with(f.as_str()) =>
+                            {
+                                *f = o.clone();
+                                true
+                            }
+                            _ => false,
                         }
-                    }
+                    });
                     for &(idx, phase) in &old.text_phases {
                         if new.text_phase(idx).is_none() {
                             new.set_text_phase(idx, phase);
@@ -285,19 +292,20 @@ impl Transcript {
                 let status = shell["status"].as_str().unwrap_or("exited");
                 *failed = status == "timeout" || (status == "exited" && shell["exit"].as_i64().is_some_and(|e| e != 0));
                 step.completed = Some(now);
-                if let Some(Part::Tool { status: tool_status, metadata, .. }) = step.parts.first_mut() {
-                    *tool_status = if status == "running" { ToolStatus::Running } else { ToolStatus::Completed };
-                    metadata["status"] = status.into();
-                    metadata["exit"] = shell["exit"].clone();
-                    metadata["truncated"] = d["output"]["truncated"].clone();
-                    if let Some(out) = d["output"]["output"].as_str() {
-                        metadata["output"] = out.into();
+                step.parts.update_first(|part| {
+                    if let Part::Tool { status: tool_status, metadata, .. } = part {
+                        *tool_status = if status == "running" { ToolStatus::Running } else { ToolStatus::Completed };
+                        metadata["status"] = status.into();
+                        metadata["exit"] = shell["exit"].clone();
+                        metadata["truncated"] = d["output"]["truncated"].clone();
+                        if let Some(out) = d["output"]["output"].as_str() {
+                            metadata["output"] = out.into();
+                        }
+                        if status == "timeout" {
+                            metadata["timeout"] = true.into();
+                        }
                     }
-                    if status == "timeout" {
-                        metadata["timeout"] = true.into();
-                    }
-                    step.bump_part_gen(0);
-                }
+                });
                 Some(at)
             }
             "session.step.started" => {
@@ -396,10 +404,7 @@ impl Transcript {
                 let at = slot(&a.parts, is_text, ordinal);
                 let idx = at.unwrap_or(a.parts.len());
                 match at {
-                    Some(i) => {
-                        a.parts[i] = part;
-                        a.bump_part_gen(i);
-                    }
+                    Some(i) => a.parts.set(i, part),
                     None => a.push_part(part),
                 }
                 let ord = stream_ordinal(&a.parts, is_text, ordinal);
@@ -415,22 +420,28 @@ impl Transcript {
                 let want_text = ty == "session.text.delta";
                 let ord = stream_ordinal(&a.parts, want_text, ordinal);
                 let at = slot(&a.parts, want_text, ordinal).or_else(|| slot(&a.parts, want_text, None));
-                match at.map(|k| (k, &mut a.parts[k])) {
+                match at.and_then(|k| a.parts.get(k).map(|p| (k, p))) {
                     Some((k, Part::Text { text })) => {
                         // A part read mid-stream came back empty and missed earlier deltas; wait
                         // for `session.text.ended`'s full text (`data.ts:1239`, `opencode#68097`).
                         if !is_streaming(&mid, want_text, ord) && text.is_empty() {
                             return None;
                         }
-                        text.push_str(delta);
-                        a.bump_part_gen(k);
+                        a.parts.update(k, |part| {
+                            if let Part::Text { text } = part {
+                                text.push_str(delta);
+                            }
+                        });
                     }
                     Some((k, Part::Reasoning { text, .. })) => {
                         if !is_streaming(&mid, want_text, ord) && text.is_empty() {
                             return None;
                         }
-                        text.push_str(delta);
-                        a.bump_part_gen(k);
+                        a.parts.update(k, |part| {
+                            if let Part::Reasoning { text, .. } = part {
+                                text.push_str(delta);
+                            }
+                        });
                     }
                     _ => {
                         if !is_streaming(&mid, want_text, ord) {
@@ -453,22 +464,26 @@ impl Transcript {
                 let ord = stream_ordinal(&a.parts, want_text, ordinal);
                 unmark_streaming(&mid, want_text, ord);
                 let idx = slot(&a.parts, want_text, ordinal).or_else(|| slot(&a.parts, want_text, None));
-                match idx.map(|k| (k, &mut a.parts[k])) {
-                    Some((k, Part::Text { text })) => {
-                        if let Some(f) = full {
-                            *text = f;
-                        }
+                match idx.and_then(|k| a.parts.get(k).map(|p| (k, p))) {
+                    Some((k, Part::Text { .. })) => {
+                        a.parts.update(k, |part| {
+                            if let (Part::Text { text }, Some(f)) = (part, full) {
+                                *text = f;
+                            }
+                        });
                         if let Some(phase) = super::TextPhase::parse(&d["native"]["phase"]) {
                             a.set_text_phase(k, phase);
                         }
-                        a.bump_part_gen(k);
                     }
-                    Some((k, Part::Reasoning { text, completed, .. })) => {
-                        if let Some(f) = full {
-                            *text = f;
-                        }
-                        *completed = Some(now);
-                        a.bump_part_gen(k);
+                    Some((k, Part::Reasoning { .. })) => {
+                        a.parts.update(k, |part| {
+                            if let Part::Reasoning { text, completed, .. } = part {
+                                if let Some(f) = full {
+                                    *text = f;
+                                }
+                                *completed = Some(now);
+                            }
+                        });
                     }
                     _ => {
                         let f = full?;
@@ -490,21 +505,19 @@ impl Transcript {
                 let (msg_at, a) = self.assistant_at(&mid)?;
                 let id = s(&d["id"]);
                 let input = d["input"].clone();
-                let found = a.parts.iter_mut().enumerate().find_map(|(pi, p)| match p {
-                    Part::Tool { id: tid, name, status, title, input: inp, metadata, .. } if *tid == id => {
-                        Some((pi, name, status, title, inp, metadata))
-                    }
-                    _ => None,
-                });
-                match found {
-                    Some((pi, name, status, title, inp, metadata)) => {
+                let found_idx = a.parts.iter().position(|p| matches!(p, Part::Tool { id: tid, .. } if *tid == id));
+                match found_idx {
+                    Some(pi) => {
                         if ty == "session.tool.called" {
-                            *status = ToolStatus::Running;
-                            *title = tool_title(name, &input);
-                            *inp = input;
-                            // `packages/client/src/solid/data.ts:1254-1261`: record when the tool began running.
-                            keep_tool_ran(metadata, &serde_json::json!({ "ran": now }));
-                            a.bump_part_gen(pi);
+                            a.parts.update(pi, |part| {
+                                if let Part::Tool { name, status, title, input: inp, metadata, .. } = part {
+                                    *status = ToolStatus::Running;
+                                    *title = tool_title(name, &input);
+                                    *inp = input;
+                                    // `packages/client/src/solid/data.ts:1254-1261`: record when the tool began running.
+                                    keep_tool_ran(metadata, &serde_json::json!({ "ran": now }));
+                                }
+                            });
                         }
                     }
                     None => {
@@ -529,9 +542,7 @@ impl Transcript {
             "session.tool.progress" => {
                 let (msg_at, a) = self.assistant_at(&mid)?;
                 let id = s(&d["id"]);
-                a.ensure_part_gens();
-                let mut hit = false;
-                for (pi, p) in a.parts.iter_mut().enumerate() {
+                let hit = a.parts.update_each(|_, p| {
                     // Progress counts only while the call runs, as the official reducer takes it:
                     // a late report never rewrites a finished call (a completed script reading
                     // as backgrounded).
@@ -541,17 +552,16 @@ impl Transcript {
                         && d["metadata"].is_object()
                     {
                         replace_tool_metadata(metadata, &d["metadata"]);
-                        a.part_gens[pi] = next_part_gen();
-                        hit = true;
+                        return true;
                     }
-                }
+                    false
+                });
                 hit.then_some(msg_at)
             }
             "session.tool.success" | "session.tool.failed" => {
                 let (msg_at, a) = self.assistant_at(&mid)?;
                 let id = s(&d["id"]);
-                a.ensure_part_gens();
-                for (pi, p) in a.parts.iter_mut().enumerate() {
+                a.parts.update_each(|_, p| {
                     if let Part::Tool { id: tid, status, files, metadata, .. } = p
                         && *tid == id
                     {
@@ -567,9 +577,10 @@ impl Transcript {
                         if !got.is_empty() {
                             *files = got;
                         }
-                        a.part_gens[pi] = next_part_gen();
+                        return true;
                     }
-                }
+                    false
+                });
                 Some(msg_at)
             }
             "session.step.ended" | "session.step.failed" => {

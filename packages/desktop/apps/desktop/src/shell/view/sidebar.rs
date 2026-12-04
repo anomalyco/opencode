@@ -213,12 +213,19 @@ fn surface_width(s: &App) -> f32 {
 pub(super) fn region_inputs(s: &App, p: &Pal) -> impl std::hash::Hash {
     (
         (p.theme, p.generation, p.dark),
-        format!("{:?}", chrome()),
+        chrome(),
         opencode_i18n::locale().id(),
         crate::plugin_host::surfaces_version(s),
         crate::plugin_host::ui::tooltip::slot_version_any(s, &["slot:sidebar.header:", "slot:sidebar.section:", "titlebar:"]),
         crate::keymap::overrides::version(),
-        opencode_kit::model::project_sandboxes_version(),
+        (
+            crate::servers::version(),
+            crate::servers::health::version(),
+            crate::servers::runtime::sidecar_stamp(),
+            crate::plugin_host::server_sources::version(),
+            crate::projects::home::store_version(),
+            opencode_kit::model::project_sandboxes_version(),
+        ),
         // Native gutters are measured after layout, outside Tracked state. A list must
         // rebuild once when its scrollbar appears/disappears, even if its rows are unchanged.
         ["tab-groups-scroll", "customize-scroll", "recent-scroll", "consolidated-scroll",

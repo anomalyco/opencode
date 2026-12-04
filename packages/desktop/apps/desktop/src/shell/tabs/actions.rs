@@ -665,6 +665,16 @@ impl App {
                 }
                 Some(tabs::session_uid(server, self.root_of(id)))
             }
+            (Route::Session { id, server }, NavSurface::NewNavSessions) if !self.settings_open() => {
+                let target = if self.settings.new_navigation.subagents
+                    && !self.session(id).is_some_and(|i| crate::view::is_automation(&i.title))
+                {
+                    id.as_str()
+                } else {
+                    self.root_of(id)
+                };
+                Some(tabs::session_uid(server, target))
+            }
             (
                 Route::Session { id, server },
                 NavSurface::Inbox
@@ -672,7 +682,6 @@ impl App {
                 | NavSurface::ConsolidatedList
                 | NavSurface::ConsolidatedSections
                 | NavSurface::ConsolidatedTabs
-                | NavSurface::NewNavSessions
                 | NavSurface::NewNavTabs,
             ) if !self.settings_open() => Some(tabs::session_uid(server, self.root_of(id))),
             _ => self.current_tab(),

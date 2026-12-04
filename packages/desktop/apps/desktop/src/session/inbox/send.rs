@@ -250,8 +250,12 @@ impl App {
                 }
                 self.commit_staged_revert(&id);
                 let selection = self.selection();
-                *self.queue.sends += 1;
-                let reply = format!("msg_zzzzreply{:04}", *self.queue.sends);
+                let send_no = {
+                    let slot = self.kernel.slots.get_mut(&crate::app::FIXTURE_SENDS);
+                    *slot += 1;
+                    *slot
+                };
+                let reply = format!("msg_zzzzreply{send_no:04}");
                 let at = *self.clock;
                 self.serve_choice(&id, &prompt, at);
                 for e in self.fixture_run.fixture["reply"].as_array().cloned().unwrap_or_default() {
@@ -259,7 +263,7 @@ impl App {
                     d["sessionID"] = id.clone().into();
                     d["assistantMessageID"] = reply.clone().into();
                     if let Some(call) = d["id"].as_str() {
-                        d["id"] = format!("{call}-{:04}", *self.queue.sends).into();
+                        d["id"] = format!("{call}-{send_no:04}").into();
                     }
                     if e["type"] == "session.step.started" {
                         d["agent"] = selection.agent.clone().into();
@@ -267,7 +271,7 @@ impl App {
                     }
                     self.schedule(at + e["t"].as_f64().unwrap_or(0.0), e["type"].as_str().unwrap_or(""), d);
                 }
-                let sent = format!("msg_zzzzsent{:04}", *self.queue.sends);
+                let sent = format!("msg_zzzzsent{send_no:04}");
                 // A server admits every prompt to its inbox as a steer, then delivers it once
                 // the run takes it up, as a live one does.
                 let item = serde_json::json!({ "type": "user", "delivery": "steer", "payload": { "text": text, "metadata": { "displayText": wire.display } } });

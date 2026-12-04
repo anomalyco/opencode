@@ -90,7 +90,7 @@ pub fn add_mixed(app: &mut App, id: &str) {
     let Some(t) = app.transcripts.get_mut(id) else { return };
     t.messages.push(Message::User { id: ASK_ID.into(), text: ASK.into() });
     let parts = vec![Part::Text { text: MIXED.into() }];
-    t.messages.push(Message::Assistant(Assistant { id: MIXED_ID.into(), completed: Some(1), parts, ..Default::default() }));
+    t.messages.push(Message::Assistant(Assistant { id: MIXED_ID.into(), completed: Some(1), parts: parts.into(), ..Default::default() }));
 }
 
 /// Streams `text` as reply `reply` into the open session, a few words at a time, `step` seconds

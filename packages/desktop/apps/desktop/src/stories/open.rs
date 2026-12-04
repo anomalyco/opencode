@@ -85,7 +85,7 @@ pub(crate) fn arrive(s: &mut App, picture: bool) {
     if picture {
         s.composer_ext.attach.fixture_media(MEDIA, Some(d.png.clone()));
     } else {
-        d.send.send(Ok(d.page.clone())).ok();
+        d.send.send((0, Ok(d.page.clone()))).ok();
     }
 }
 

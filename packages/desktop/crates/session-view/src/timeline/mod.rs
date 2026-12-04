@@ -238,7 +238,7 @@ pub fn timeline<S: TimelineHost>(s: &S, p: &Pal, id: &str, t: Option<&Transcript
         stack = stack.virtualize(80.0)
             .children((0..specs.len()).filter_map(|i| specs.get(i)).map(|r| marks.row(&r.key, r.build(s, p, t, &specs, e.word_fade, latest_copy).key(r.key.clone()))));
     } else if t.is_some() {
-        let layout = row_height::layout(s, p);
+        let layout = row_height::layout(s, p, id);
         let height_id = id.to_owned();
         let (height_marks, height_keys) = (marks.clone(), specs.clone());
         let keys = specs.clone();

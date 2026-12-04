@@ -86,7 +86,8 @@ pub fn collect_input(s: &App) -> ViewInput {
         }
     }
 
-    let mut requests_by_root: HashMap<&str, (bool, bool)> = HashMap::new();
+    let show_subagents = s.settings.new_navigation.subagents;
+    let mut requests_by_id: HashMap<&str, (bool, bool)> = HashMap::new();
     if !s.requests.is_empty() {
         let sent = s.kernel.slots.get(&crate::permission::PERMISSION_SENT);
         for (session, req_id) in &s.requests {
@@ -98,8 +99,14 @@ pub fn collect_input(s: &App) -> ViewInput {
             if !form && (sent.busy(req_id) || (s.auto_accepts(session) && !required)) {
                 continue;
             }
-            let root = s.root_of(session);
-            let slot = requests_by_root.entry(root).or_insert((false, false));
+            let target = if show_subagents
+                && s.session(session).is_some_and(|i| !crate::view::is_automation(&i.title))
+            {
+                session.as_str()
+            } else {
+                s.root_of(session)
+            };
+            let slot = requests_by_id.entry(target).or_insert((false, false));
             if form {
                 slot.1 = true;
             } else {
@@ -112,7 +119,6 @@ pub fn collect_input(s: &App) -> ViewInput {
         Route::Session { server, id } if *server == here => Some(id.as_str()),
         _ => None,
     };
-    let has_cross_server_tabs = s.tabs.iter().any(|t| !t.is_draft() && t.server != here);
     let projects_stamp: ProjectStamp = (
         (rune::Tracked::id(&s.projects), rune::Tracked::version(&s.projects)),
         (
@@ -155,17 +161,14 @@ pub fn collect_input(s: &App) -> ViewInput {
         if crate::view::is_automation(&info.title) {
             continue;
         }
-        let (has_perm, has_form) = requests_by_root.get(info.id.as_str()).copied().unwrap_or((false, false));
+        let (has_perm, has_form) = requests_by_id.get(info.id.as_str()).copied().unwrap_or((false, false));
         let st = if has_perm {
             Status::Approval
         } else if has_form {
             Status::Question
-        } else if has_cross_server_tabs
-            && !s.tabs.iter().any(|t| !t.is_draft() && t.id == info.id && t.server == here)
-            && s.tabs.iter().any(|t| !t.is_draft() && t.id == info.id)
-        {
+        } else if let Some(tab) = s.tabs.iter().find(|t| !t.is_draft() && t.server == here && t.id == info.id) {
             let muted = crate::session_menu::preferences::muted(&here, &info.id);
-            match s.tab_status(&info.id) {
+            match s.tab_status_of(tab) {
                 Some(TabStatus::Attention) => Status::Approval,
                 Some(TabStatus::Busy) => Status::Working,
                 Some(TabStatus::Failed) if !muted => Status::Failed,
@@ -330,7 +333,13 @@ pub fn collect_input(s: &App) -> ViewInput {
     } else {
         match &*s.route {
             Route::Session { server, id } => {
-                let target = if s.settings.new_navigation.subagents { id.as_str() } else { s.root_of(id) };
+                let target = if show_subagents
+                    && !s.session(id).is_some_and(|i| crate::view::is_automation(&i.title))
+                {
+                    id.as_str()
+                } else {
+                    s.root_of(id)
+                };
                 Some(nav_key(server, target))
             }
             Route::Draft(id) => Some(format!("draft:{id}")),

@@ -294,27 +294,27 @@ impl App {
         if ty == "session.usage.updated" {
             done.info |= self.usage_updated(&sid, data["cost"].as_f64());
         }
-        if Transcript::may_apply(ty)
-            && rune::Tracked::untracked(&self.transcripts).contains_key(&sid)
-            && let Some(t) = self.transcript_edits.get_mut(&mut self.transcripts, &sid)
-        {
-            let (dirty, reread) = if self.kernel.slots.untracked(&STREAM_GAPS).0.contains_key(&sid) {
-                let gaps = self.kernel.slots.get_mut(&STREAM_GAPS);
-                let Some(gapped) = gaps.0.get_mut(&sid) else { unreachable!("checked contains_key") };
-                let res = t.apply_caught_from(ty, data, now, gapped);
-                if gapped.is_empty() {
-                    gaps.0.remove(&sid);
+        if Transcript::may_apply(ty) {
+            let has_gap = self.kernel.slots.untracked(&STREAM_GAPS).0.contains_key(&sid);
+            let gaps_slot = &mut self.kernel.slots;
+            if let Some((applied, reread)) = self.transcript_edits.edit(&mut self.transcripts, &sid, |t| {
+                let (dirty, reread) = if has_gap {
+                    let gaps = gaps_slot.get_mut(&STREAM_GAPS);
+                    let Some(gapped) = gaps.0.get_mut(&sid) else { unreachable!("checked contains_key") };
+                    let res = t.apply_caught_from(ty, data, now, gapped);
+                    if gapped.is_empty() {
+                        gaps.0.remove(&sid);
+                    }
+                    res
+                } else {
+                    (t.apply_from(ty, data, now), false)
+                };
+                (dirty, (dirty.is_some(), reread))
+            }) {
+                done.transcript = applied;
+                if reread {
+                    self.reload_session(&sid);
                 }
-                res
-            } else {
-                (t.apply_from(ty, data, now), false)
-            };
-            done.transcript = dirty.is_some();
-            if let Some(at) = dirty {
-                self.transcript_edits.touched(&sid, at);
-            }
-            if reread {
-                self.reload_session(&sid);
             }
         }
         // A user's message can reach the transcript before the separate inbox delivery.

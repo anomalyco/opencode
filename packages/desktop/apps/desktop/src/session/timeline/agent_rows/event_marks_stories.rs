@@ -167,7 +167,7 @@ fn open(s: &mut App, _tx: &mut Play<App>) {
         4 => scripts_grouped(s),
         _ => notices(),
     };
-    let answer = Assistant { id: "msg_story_marks".into(), completed: Some(*s.now_ms), parts, ..Default::default() };
+    let answer = Assistant { id: "msg_story_marks".into(), completed: Some(*s.now_ms), parts: parts.into(), ..Default::default() };
     let Some(t) = s.transcripts.get_mut(&parent) else { return };
     t.messages.push(Message::Assistant(answer));
     for (k, kind) in kinds.into_iter().enumerate() {
@@ -192,7 +192,7 @@ fn switch_compaction_separators_scene(s: &mut App) {
         Message::Assistant(Assistant {
             id: "msg_sc_a1".into(),
             completed: Some(1),
-            parts: vec![Part::Text { text: "First turn done.".into() }],
+            parts: vec![Part::Text { text: "First turn done.".into() }].into(),
             ..Default::default()
         }),
         // 1. Agent + Model switched together before next prompt -> ONE separator ("Switched to Plan · claude-sonnet-4-5 · High")
@@ -208,7 +208,7 @@ fn switch_compaction_separators_scene(s: &mut App) {
         Message::Assistant(Assistant {
             id: "msg_sc_a2".into(),
             completed: Some(2),
-            parts: vec![Part::Text { text: "Second turn done.".into() }],
+            parts: vec![Part::Text { text: "Second turn done.".into() }].into(),
             ..Default::default()
         }),
         // 2. Round-trip cancelled agent switch (plan -> build -> plan) -> ZERO separators
@@ -224,7 +224,7 @@ fn switch_compaction_separators_scene(s: &mut App) {
         Message::Assistant(Assistant {
             id: "msg_sc_a3".into(),
             completed: Some(3),
-            parts: vec![Part::Text { text: "Third turn done.".into() }],
+            parts: vec![Part::Text { text: "Third turn done.".into() }].into(),
             ..Default::default()
         }),
         // 3. Multi-model switch (sonnet -> opus -> sonnet high) -> ONE "Switched to high" separator

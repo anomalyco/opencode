@@ -217,7 +217,7 @@ impl App {
         }
         self.sidebar_inbox.shown = Some((current, keys));
         let card_order = super::focus::visible_card_keys(self);
-        self.sidebar_inbox.focus.note_order(card_order);
+        self.inbox_focus.note_order(card_order);
     }
 
     /// Picks the inbox successor row after `gone` (sessions on `server`) left the list

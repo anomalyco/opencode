@@ -35,11 +35,33 @@ pub struct MessageFooterInfo<'a> {
     pub completed: bool,
 }
 
+impl std::hash::Hash for MessageFooterInfo<'_> {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        (
+            self.session_id,
+            self.message_id,
+            self.model,
+            self.provider,
+            [
+                self.input_tokens,
+                self.output_tokens,
+                self.reasoning_tokens,
+                self.cache_read_tokens,
+                self.cache_write_tokens,
+            ],
+            self.cost.to_bits(),
+            self.steps,
+            self.completed,
+        )
+            .hash(state);
+    }
+}
+
 /// Sums assistant step tokens, cost, model/provider, and step count for the turn containing `idx`.
 /// Returns `None` unless `t.messages[idx]` is an assistant message, so a pending user prompt
 /// without an assistant step yet never inherits the previous turn's metrics. Uses the first
 /// assistant message id in the turn so `messageId` stays stable across steps.
-fn turn_footer_info<'a>(t: &'a Transcript, idx: usize, completed: bool) -> Option<MessageFooterInfo<'a>> {
+pub(super) fn turn_footer_info<'a>(t: &'a Transcript, idx: usize, completed: bool) -> Option<MessageFooterInfo<'a>> {
     if !matches!(t.messages.get(idx), Some(Message::Assistant(_))) {
         return None;
     }
@@ -466,7 +488,7 @@ fn copy_press<S: TimelineHost>(s: &S, p: &Pal, button: El, session: &str, id: &s
 /// 5s · what failed", faint, cut to the lane's width, the whole message in a tooltip above it.
 /// The countdown moves in place (`turn_errors::poll` wakes for each second).
 fn retry_note<S: TimelineHost>(s: &S, p: &Pal, r: &Retry) -> El {
-    let (message, info) = crate::turn_errors::retry_copy(r, s.now_second_ms());
+    let (message, info) = crate::turn_errors::retry_copy_for(s, r);
     let message = crate::tools::plain::one_line_owned(message);
     row().key("retry").h(crate::working::H).gap(4.0).center_y().shrink().min_w(0.0).role("status")
         .hit().cursor(rune::Cursor::Help).help(r.message.clone()).help_above()

@@ -380,7 +380,7 @@ fn scene_browser_new_tab_links(s: &mut App) {
                     "- http://0.0.0.0:3000/dashboard",
                     "- https://pr-42.opencode-preview.vercel.app",
                 ].join("\n"),
-            }],
+            }].into(),
             ..Default::default()
         }));
     }

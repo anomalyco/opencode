@@ -460,9 +460,10 @@ fn arrival_open(s: &mut App, tx: &mut Play<App>) {
 }
 
 fn arrive(s: &mut App, tx: &mut Play<App>) {
-    *s.queue.sends += 1;
+    let sends = s.kernel.slots.get_mut(&crate::app::FIXTURE_SENDS);
+    *sends += 1;
+    let n = *sends as usize;
     let text = ["Sent from my phone: does this cover the laptop waking on battery too?", "And on a flaky hotel network?", "One more: what about a VPN dropping?"];
-    let n = *s.queue.sends as usize;
     emit(s, "session.prompted", json!({ "messageID": format!("{ARRIVED}{n}"), "text": text[(n - 1) % text.len()] }), tx);
 }
 
@@ -637,7 +638,7 @@ pub(crate) fn serve_pictures(w: &App) {
 /// A finished reply that shows the storybook's picture inline, at the end of the open session.
 pub(crate) fn add_picture_reply(s: &mut App) {
     let text = format!("Fixed: the first heartbeat after a wake now waits for the socket. Here it is after the fix:\n\n![The sidebar after the fix](/story/{REPLY_PICTURE})\n");
-    let reply = opencode_kit::model::Assistant { id: format!("{ARRIVED}imgreply"), completed: Some(1), parts: vec![opencode_kit::model::Part::Text { text }], ..Default::default() };
+    let reply = opencode_kit::model::Assistant { id: format!("{ARRIVED}imgreply"), completed: Some(1), parts: vec![opencode_kit::model::Part::Text { text }].into(), ..Default::default() };
     let session = sid(s);
     if let Some(t) = s.transcripts.get_mut(&session) { t.messages.push(Message::Assistant(reply)); }
 }

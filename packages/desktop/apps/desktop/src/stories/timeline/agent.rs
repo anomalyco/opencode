@@ -172,8 +172,9 @@ fn spawn_as(s: &mut App, tx: &mut Tx, titled: bool) {
         metadata: json!({ "sessionID": id, "status": "running" }),
     };
     if let Some(a) = last_answer(s, &parent) {
-        match a.parts.iter_mut().find(|p| matches!(p, Part::Tool { id, .. } if *id == call_id)) {
-            Some(written) => *written = call,
+        let pos = a.parts.iter().position(|p| matches!(p, Part::Tool { id, .. } if *id == call_id));
+        match pos {
+            Some(idx) => a.parts.set(idx, call),
             None => a.parts.push(call),
         }
     }
@@ -203,7 +204,7 @@ pub fn finish_oldest(s: &mut App, tx: &mut Tx) {
         let answer = Assistant {
             id: format!("msg_story_answer_{k:02}"),
             completed: Some(*s.now_ms),
-            parts: vec![Part::Text { text: ANSWERS[k % ANSWERS.len()].into() }],
+            parts: vec![Part::Text { text: ANSWERS[k % ANSWERS.len()].into() }].into(),
             ..Default::default()
         };
         s.transcripts.entry(id.clone()).or_insert_with(|| Transcript { session: id.clone(), messages: Vec::new() }).messages.push(Message::Assistant(answer));

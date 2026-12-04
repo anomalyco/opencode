@@ -50,6 +50,7 @@ struct NavCacheStamp {
     new_worktree: CellVer,
     draft_composer: Option<[CellVer; 3]>,
     servers_ver: u64,
+    servers_health_ver: u64,
     sidecar_stamp: u64,
     plugin_servers_ver: u64,
     home_store_ver: u64,
@@ -97,6 +98,27 @@ pub(crate) fn state_mut(s: &mut App) -> &mut NavState {
     s.kernel.slots.get_mut(&NEW_NAV)
 }
 
+fn focus_in_panes(tx: &rune::Tx) -> bool {
+    tx.focused().is_none_or(|f| {
+        f == "nav-sessions-panes"
+            || f.starts_with("nav-row-")
+            || f.starts_with("nav-draft-")
+            || f.starts_with("nav-sec-hdr-")
+            || f.starts_with("nav-more-")
+    })
+}
+
+/// Cancels any pending `DeferredFocus` in the root capture-phase preview before native list
+/// typeahead or element key handlers can consume unrelated keys.
+pub(crate) fn note_key_preview(s: &App, ev: &rune::KeyEvent, tx: &rune::Tx) {
+    let nav_step = ev.mods == rune::Mods::default()
+        && matches!(ev.key, rune::Key::Home | rune::Key::End | rune::Key::Up | rune::Key::Down)
+        && focus_in_panes(tx);
+    if !nav_step {
+        *state(s).deferred_focus.borrow_mut() = DeferredFocus::Idle;
+    }
+}
+
 pub struct NewNavigationFeature;
 
 impl Feature<App> for NewNavigationFeature {
@@ -116,9 +138,13 @@ impl Feature<App> for NewNavigationFeature {
         );
         builder.schedule(crate::tick::stage::REACT_SHELL, "new_navigation.poll", |s, now, tx| {
             let mut changed = false;
-            if let DeferredFocus::Row(key) = std::mem::take(&mut *state(s).deferred_focus.borrow_mut()) {
-                tx.focus(key, true);
-                changed = true;
+            if !tx.input_waiting()
+                && let DeferredFocus::Row(key) = std::mem::take(&mut *state(s).deferred_focus.borrow_mut())
+            {
+                if focus_in_panes(tx) && !s.composer.focused && !s.settings_open() && !s.popup.is_open() {
+                    tx.focus(key, true);
+                    changed = true;
+                }
             }
             changed | archive::poll(s, now, tx)
         });
@@ -173,6 +199,7 @@ pub fn cached_view(s: &App) -> (std::rc::Rc<view_model::ViewInput>, std::rc::Rc<
         new_worktree: slot(s, &crate::new_worktree::NEW_WORKTREE),
         draft_composer,
         servers_ver: crate::servers::version(),
+        servers_health_ver: crate::servers::health::version(),
         sidecar_stamp: crate::servers::runtime::sidecar_stamp(),
         plugin_servers_ver: crate::plugin_host::server_sources::version(),
         home_store_ver: crate::projects::home::store_version(),

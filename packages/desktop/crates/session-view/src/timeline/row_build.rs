@@ -88,7 +88,9 @@ impl RowSpec {
                     if let Message::Assistant(a) = &t.messages[*message]
                         && let Some(Part::Text { text: body }) = a.parts.get(*part)
                     {
-                        let dw = if body.contains("mermaid") { crate::genui::width(s).to_bits() } else { 0 };
+                        let may_ui = crate::genui::may_have_ui(body, *live);
+                        let ui_on = may_ui && s.code_block_lang("ui");
+                        let dw = if body.contains("mermaid") || ui_on { crate::genui::width(s).to_bits() } else { 0 };
                         let line = (
                             crate::experiments::version_key(k),
                             s.line_hold().paced(&t.session, &a.id, *part),
@@ -142,7 +144,7 @@ impl RowSpec {
                         let ver = (
                             cx.base,
                             body.as_str(),
-                            *live,
+                            [*live, ui_on],
                             [pt.to_bits(), fade.to_bits()],
                             dw,
                             s.diagrams().hidden_in(body),
@@ -366,7 +368,7 @@ impl RowSpec {
                                 {
                                     let after = flat_exec && *after_changes;
                                     let eff_script = script_loc.filter(|_| flat_exec);
-                                    let aux = cx.tools_aux(s, None, &steps);
+                                    let aux = cx.tools_aux(s, Some(&self.key), &steps);
                                     let ver = (
                                         turn_cx,
                                         group_hash::detail_of(s, t, range.clone(), &detail, script_diffs, flatten_cm),
@@ -436,16 +438,21 @@ impl RowSpec {
                 RowContent::TurnFooter { reply, anchor, interrupted, sources } => {
                     let keep_copy = reply.is_some() && latest_copy == *reply;
                     let meta = reply.map(|i| parts::reply_meta(s, t, i));
-                    let favicons = (*sources && k.get(&crate::knobs::SOURCES_ICONS) > 0.5)
+                    let chip = reply.filter(|_| *sources && !*interrupted).and_then(|i| parts::sources_of(s, t, i));
+                    let favicons = (chip.is_some() && k.get(&crate::knobs::SOURCES_ICONS) > 0.5)
                         .then(|| s.media_store().markdown.version());
+                    let footer_ver = s.message_footer_version();
+                    let footer_info = (footer_ver != 0)
+                        .then(|| super::tail::turn_footer_info(t, reply.unwrap_or(*anchor), true))
+                        .flatten();
                     let ids = (t.messages[*anchor].id(), reply.map(|i| t.messages[i].id()));
                     let ver = (
                         cx.base,
                         ids,
                         [*interrupted, *sources, keep_copy],
                         crate::copied::current(s),
-                        meta,
-                        (favicons, s.message_footer_version()),
+                        (meta, chip),
+                        (favicons, footer_ver, footer_info),
                     );
                     return rune::memo(self.key.clone(), ver, || {
                         ROW_BUILDS.set(ROW_BUILDS.get() + 1);
@@ -512,7 +519,7 @@ impl RowSpec {
                         let retry_stamp = matches!(tail_state, TurnTailState::Live(LiveActivity::Retrying))
                             .then(|| {
                                 crate::run_state::open_retry(t, s.session_revert(session))
-                                    .map(|r| crate::turn_errors::retry_copy(r, s.now_second_ms()))
+                                    .map(|r| crate::turn_errors::retry_copy_for(s, r))
                             })
                             .flatten();
                         let sources_on = k.get(&crate::knobs::SOURCES_ENABLED) > 0.5;
@@ -527,13 +534,18 @@ impl RowSpec {
                         let meta = reply.filter(|_| shown || interrupted || footer_vis).map(|i| parts::reply_meta(s, t, i));
                         let copied = crate::copied::is_copied(s, &format!("copy-{copy_id}"));
                         let footer_ver = s.message_footer_version();
-                        let tail_geom = [
-                            tail.to_bits(),
-                            copy_y.to_bits(),
-                            footer.to_bits(),
-                            k.get(&crate::knobs::WORKING_INTENSITY).to_bits(),
-                            crate::knobs::actions_tail(k).duration.to_bits(),
-                        ];
+                        let footer_info = (footer_ver != 0)
+                            .then(|| super::tail::turn_footer_info(t, reply.unwrap_or(*anchor), !*busy))
+                            .flatten();
+                        let tail_geom = (
+                            [
+                                tail.to_bits(),
+                                copy_y.to_bits(),
+                                footer.to_bits(),
+                                crate::knobs::actions_tail(k).duration.to_bits(),
+                            ],
+                            crate::knobs::working_knobs_stamp(k),
+                        );
                         let working_ver = (
                             s.working_state().since(session).map(f64::to_bits),
                             s.working_state().label(),
@@ -547,7 +559,7 @@ impl RowSpec {
                             (run_st, tail_state, words, fades_mask, working_ver, s.expanded().stamp("r-")),
                             tail_geom,
                             (live_thought_ver, launch_ver, retry_stamp, sources, favicons, meta),
-                            (s.turn_tail_extra_version(session), footer_ver, (footer_ver != 0).then_some((t.messages.len(), eff_busy))),
+                            (s.turn_tail_extra_version(session), footer_ver, footer_info, (footer_ver != 0).then_some(eff_busy)),
                         );
                         return rune::memo(self.key.clone(), ver, || {
                             ROW_BUILDS.set(ROW_BUILDS.get() + 1);

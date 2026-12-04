@@ -6,12 +6,26 @@ use opencode_kit::model::{Message, Part, Transcript};
 use crate::{TimelineHost, palette::Pal};
 use super::{RowContent, RowSpec};
 
-pub(super) fn layout<S: TimelineHost>(s: &S, p: &Pal) -> u64 {
+pub(super) fn layout<S: TimelineHost>(s: &S, p: &Pal, id: &str) -> u64 {
+    let max_w = crate::style::content_w();
+    let viewport_w = rune::memo::layout_with(&format!("scroll-{id}"), |r| r[2])
+        .or_else(|| s.timeline_frame().and_then(|k| rune::memo::layout_with(k, |r| r[2])));
+    let col_w = viewport_w.map(|w| (w - crate::style::sides()).clamp(0.0, max_w));
     let mut h = DefaultHasher::new();
-    (s.transcript_source_id(), s.content_width().to_bits(), crate::style::content_w().to_bits(),
-        crate::scroller::device_scale().to_bits(), p.generation, p.readable,
-        opencode_ui::readability::stamp(), opencode_i18n::locale().id(),
-        s.timeline_detail(), s.wrap_code_blocks()).hash(&mut h);
+    (
+        s.transcript_source_id(),
+        s.content_width().to_bits(),
+        max_w.to_bits(),
+        col_w.map(f32::to_bits),
+        crate::scroller::device_scale().to_bits(),
+        p.generation,
+        p.readable,
+        opencode_ui::readability::stamp(),
+        opencode_i18n::locale().id(),
+        s.timeline_detail(),
+        s.wrap_code_blocks(),
+    )
+        .hash(&mut h);
     for (key, value) in &s.knobs().values { (key, value.to_bits()).hash(&mut h); }
     h.finish()
 }
