@@ -37,6 +37,11 @@ pub fn is_open_web_video(path: &str) -> bool {
 /// via `Authorization` HTTP headers (never `auth_token` query parameters).
 pub fn remote_read_request(directory: &str, path: &str) -> (String, String) {
     use opencode_search::query::{encode_fs_path, percent_encode};
+    // A machine's file streams over the server's machine route, wherever the server is.
+    if let Some(p) = opencode_kit::machine_path::parse(path) {
+        let ext = opencode_kit::path::basename(p.path).rsplit('.').next().unwrap_or("").to_ascii_lowercase();
+        return (opencode_kit::client::machine_file_route(path), ext);
+    }
     // Outside-workspace absolute paths are read with their own parent folder as the Location
     // (`packages/app/src/workspaces/files/model.tsx:169-175`, `features/files/src/data.rs:97-102`).
     let (directory, rel) = if let Some(rel) = opencode_kit::path::strip_dir(path, directory) {
@@ -69,6 +74,10 @@ pub fn source(server: Option<&opencode_kit::client::Server>, directory: &str, pa
         let (req, _) = remote_read_request(directory, path);
         s.stream_url(&req)
     };
+    // A machine's file is on no disk here, local server or not.
+    if crate::data::is_machine_file(path) {
+        return server.and_then(stream_url);
+    }
     #[cfg(target_arch = "wasm32")]
     {
         return server.and_then(stream_url);

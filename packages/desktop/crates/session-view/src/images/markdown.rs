@@ -1,5 +1,6 @@
 //! Pictures for markdown in replies, as Desktop reads them: an image's file through the server
-//! (`readLocalImage`: a relative path in the session's directory, an absolute one in its own),
+//! (`readLocalImage`: a relative path in the session's directory, an absolute one in its own, a
+//! machine's file, `lnx:/home/kit/a.png`, by its machine path with no directory),
 //! a web image and an external link's favicon (`markdown.tsx`'s `markExternalLinkFavicons`)
 //! from the web. Each is fetched once on a worker thread and decoded by Rune's image cache.
 
@@ -505,6 +506,11 @@ fn image_source(directory: Option<&str>, src: &str) -> Option<Source> {
     let raw = src.trim();
     if raw.is_empty() || browser_policy::is_raw_unc_href(raw) {
         return None;
+    }
+    // A machine's file (`lnx:/home/kit/a.png`) reads through the server's machine route.
+    if let Some(path) = decode(raw).and_then(|p| opencode_kit::machine_path::canonical(&p)) {
+        let ext = path.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase())?;
+        return IMAGE_TYPES.contains(&ext.as_str()).then(|| Source::File { directory: String::new(), path });
     }
     let value = raw.replace(['\\'], "/").replace("%5C", "/").replace("%5c", "/");
     let lower = value.to_ascii_lowercase();

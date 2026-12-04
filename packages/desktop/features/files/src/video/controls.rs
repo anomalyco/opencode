@@ -34,7 +34,7 @@ const TIME: TextStyle = TextStyle::new(14.0, 400.0)
 fn failed_stage<H: FilesHost + 'static>(s: &H, p: &Pal, session_id: &str, path: &str) -> El {
     let outside = crate::data::is_outside(path);
     let can_browser = !outside && super::is_open_web_video(path) && s.can_preview_in_browser(session_id);
-    let can_reveal = !crate::data::is_virtual_skill(path)
+    let can_reveal = !crate::data::is_virtual(path)
         && if outside { s.can_reveal_outside() } else { s.can_open_in() };
     let mut actions = Vec::new();
     if can_browser {

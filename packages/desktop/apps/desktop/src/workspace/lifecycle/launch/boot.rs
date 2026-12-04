@@ -600,6 +600,10 @@ impl App {
         let home = (!self.home.is_empty()).then(|| (*self.home).clone());
         self.composer_ext.attach.markdown.set_fetch(
             std::sync::Arc::new(move |directory: &str, path: &str| {
+                // A machine's file is on no disk here, local server or not.
+                if opencode_kit::machine_path::is_machine_path(path) {
+                    return files.machine_file(path).map_err(|e| e.kind.to_string());
+                }
                 #[cfg(not(target_arch = "wasm32"))]
                 if files.is_local() {
                     let root = opencode_feature_open_in::pinned_local_root(directory, home.as_deref())

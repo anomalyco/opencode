@@ -384,8 +384,8 @@ fn artifact_menu(host: &dyn FilesHost, path: &str, source: bool, previewable: bo
     if !outside && host.opens_as_page(path) {
         menu = menu.item(Item::new("open-browser", opencode_i18n::t!("plugin.file.view.openInBrowser")));
     }
-    // A skill's virtual file is in no folder to show.
-    let reveals = !crate::data::is_virtual_skill(path) && if outside { host.can_reveal_outside() } else { host.can_open_in() };
+    // A skill's or a machine's file is in no folder to show.
+    let reveals = !crate::data::is_virtual(path) && if outside { host.can_reveal_outside() } else { host.can_open_in() };
     if reveals {
         menu = menu.item(Item::new(
             "reveal",

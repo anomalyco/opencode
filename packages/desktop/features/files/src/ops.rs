@@ -360,7 +360,7 @@ pub fn ensure_file_loaded(host: &mut dyn FilesHost, session_id: &str, path: &str
         // On wasm32, `video::source` returns `None` for any authenticated server (local or remote),
         // which intentionally falls through to `read_file` below.
         #[cfg(not(target_arch = "wasm32"))]
-        if server.is_local() {
+        if server.is_local() && !crate::data::is_machine_file(path) {
             let pane = host.files_mut();
             pane.reads.clear(session_id, path);
             let wrap = pane.wrap;
@@ -485,8 +485,8 @@ pub fn open_workspace_file_for_session(
     steal_focus: bool,
     tx: &mut Tx,
 ) {
-    // A skill's virtual file is no file of the folder the browser pane can show.
-    if lines.is_none() && !crate::data::is_virtual_skill(path) && host.opens_as_page(path) {
+    // A skill's or a machine's file is no file of the folder the browser pane can show.
+    if lines.is_none() && !crate::data::is_virtual(path) && host.opens_as_page(path) {
         host.open_workspace_preview(sid, path, tx);
         return;
     }

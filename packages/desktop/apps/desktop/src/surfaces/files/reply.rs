@@ -77,8 +77,9 @@ pub(crate) fn video(app: &App, href: &str) -> Option<String> {
     let (dir, link) = target(app, href)?;
     let remote = is_remote_session(app);
     match link {
-        Link::Inside { path, .. } if video::is_video(&path) => {
-            if remote {
+        // A machine's file streams through the server as a remote session's does.
+        Link::Inside { path, .. } | Link::Machine { path, .. } if video::is_video(&path) => {
+            if remote || crate::files::data::is_machine_file(&path) {
                 let unsafe_char = path.chars().any(|c| {
                     let n = c as u32;
                     c.is_control()
@@ -125,6 +126,8 @@ fn keep_reply_temp_media(temp: opencode_kit::client::TempMediaFile) -> Option<St
 /// - `Link::Inside`: verifies inside workspace via `video::source` (`verify_within_root` on local
 ///   sessions; ranged URL for unauthenticated remote servers or `Authorization`-header temp download
 ///   for password-protected remote servers — never `auth_token` in a URL).
+/// - `Link::Machine`: a machine's file, streamed or downloaded through the server's machine route
+///   as a remote session's file is.
 /// - `Link::Outside` (local sessions only): verifies via `browser_policy::verify_local_path`
 ///   (fixed drive / `MNT_LOCAL`, no UNC, mapped/`subst`-to-UNC, symlinks/junctions, or autofs;
 ///   regular file only).
@@ -136,8 +139,8 @@ pub(crate) fn load_video(app: &mut App, href: &str) -> Option<String> {
     };
     let remote = is_remote_session(app);
     match link {
-        Link::Inside { path, .. } if video::is_video(&path) => {
-            let src = if remote {
+        Link::Inside { path, .. } | Link::Machine { path, .. } if video::is_video(&path) => {
+            let src = if remote || crate::files::data::is_machine_file(&path) {
                 match app.live_server() {
                     Some(srv) if srv.has_auth() => {
                         #[cfg(not(target_arch = "wasm32"))]

@@ -9,6 +9,7 @@
 //! | An HTML file in the session's folder, on the app's own server with the browser on and the window wide | A page in the browser pane (`fileOrPage`, [`FilesHost::opens_as_page`]) |
 //! | A file outside the session's folder | Revealed in the file manager on a local fixed drive (never executed; UNC/device paths refused before touching disk) |
 //! | `skill://<id>/<file>`, a skill's virtual file | The file's tab, read through the server, at `:12` or `:12-20` |
+//! | `lnx:/home/kit/a.md`, `win:C:\a.png`, a machine's file (`opencode_kit::machine_path`) | The file's tab, read through the server's machine route, at `#L12`, `:12` or `:12-20` |
 //! | A file that isn't there | A toast naming it |
 //! | A bare word (`link`, `Makefile`) that isn't a file there | A toast saying it points nowhere (a bare word that is a file opens it) |
 //!
@@ -35,6 +36,9 @@ pub enum Link {
     /// the server and shown in the viewer as any file (official
     /// `gui-plugins/src/file/resolve-link.ts:27-29`, `:109-120`).
     Skill { path: String, lines: Option<(u32, u32)> },
+    /// A file on one of the server's machines, `<machine>:<absolute path>`
+    /// (`opencode_kit::machine_path`, canonical): read through the server's machine route.
+    Machine { path: String, lines: Option<(u32, u32)> },
 }
 
 /// Classifies `href` from a document in folder `base` (relative to `directory`, the session's
@@ -62,6 +66,10 @@ pub fn classify(href: &str, base: &str, directory: &str, home: &str) -> Link {
         let raw = href.split_once('#').map_or(href, |(path, _)| path);
         let (raw, lines) = split_line_suffix(raw);
         return Link::Skill { path: format!("skill://{}", collapse(&format!("{skill}/{}", decode(raw)))), lines };
+    }
+    // `lnx:/home/kit/a.md:12` reads as a scheme, so a machine's file is told apart first.
+    if !file_url && let Some(link) = machine(href, base) {
+        return link;
     }
     if !file_url && scheme(href) {
         return Link::Web(href.to_owned());
@@ -115,6 +123,23 @@ pub fn classify(href: &str, base: &str, directory: &str, home: &str) -> Link {
         return Link::Outside { path: norm };
     }
     Link::Inside { path: norm, lines, heading }
+}
+
+/// `href` as a machine's file, at its lines (`:12`, `:12-20`, `#L12`). A relative link in a
+/// machine's file (`base` its folder) names a file beside it.
+fn machine(href: &str, base: &str) -> Option<Link> {
+    use opencode_kit::machine_path::{canonical, is_machine_path, parse};
+    let (raw, frag) = href.split_once('#').map_or((href, None), |(p, f)| (p, Some(f)));
+    let (raw, lines) = split_line_suffix(raw);
+    let raw = decode(raw);
+    let raw = if is_machine_path(base) && !is_absolute(&raw) && !raw.starts_with('~') && !scheme(&raw) {
+        format!("{}/{raw}", base.trim_end_matches('/'))
+    } else {
+        raw
+    };
+    let path = canonical(&raw)?;
+    let p = parse(&path)?;
+    Some(Link::Machine { path: format!("{}:{}", p.machine, collapse(p.path)), lines: frag.and_then(parse_l_fragment).or(lines) })
 }
 
 /// Whether `path` is one bare word (`link`, `Makefile`): no folder, no extension.
@@ -312,7 +337,7 @@ pub fn click_reply_link(host: &mut dyn FilesHost, href: &str, click: ReplyFileCl
             reveal_outside_file(host, &abs);
         }
         Link::Outside { path } if !is_file_uri => reveal_outside_file(host, &path),
-        Link::Inside { .. } | Link::Outside { .. } | Link::Skill { .. } => {
+        Link::Inside { .. } | Link::Outside { .. } | Link::Skill { .. } | Link::Machine { .. } => {
             host.toast_say(opencode_i18n::t!("rune.files.link.outside").to_owned(), href.trim().to_owned());
         }
     }
@@ -361,7 +386,7 @@ fn reveal_reply_file(host: &mut dyn FilesHost, sid: &str, href: &str) -> bool {
             reveal_outside_file(host, &path);
             true
         }
-        Link::Web(_) | Link::Heading(_) | Link::Skill { .. } => false,
+        Link::Web(_) | Link::Heading(_) | Link::Skill { .. } | Link::Machine { .. } => false,
     }
 }
 
@@ -432,7 +457,7 @@ pub fn open_link(host: &mut dyn FilesHost, sid: &str, from: Option<&str>, href: 
         // Never hand a file outside the workspace to the OS shell (`ours.md` §4): it opens in
         // the viewer, a raw `file://` URL too.
         Link::Outside { path } => open_outside_file(host, sid, &path, tx),
-        Link::Skill { path, lines } => open_file_link(host, sid, &path, lines, None, tx),
+        Link::Skill { path, lines } | Link::Machine { path, lines } => open_file_link(host, sid, &path, lines, None, tx),
     }
 }
 
