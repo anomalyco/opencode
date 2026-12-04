@@ -146,7 +146,8 @@ export class TranscriptionResponse extends Schema.Class<TranscriptionResponse>("
 
 export const TranscriptionTextDeltaEvent = Schema.Struct({
   type: Schema.tag("text-delta"),
-  delta: Schema.String,
+  /** Transcript text since the previous delta, like text streaming's `TextDelta`. */
+  text: Schema.String,
 }).annotate({ identifier: "Transcription.Event.TextDelta" })
 
 export const TranscriptionSegmentEvent = Schema.Struct({

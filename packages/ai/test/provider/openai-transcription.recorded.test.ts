@@ -43,7 +43,7 @@ describe("OpenAI Transcription recorded", () => {
       const finish = events.at(-1)
       if (finish === undefined || finish.type !== "finish") throw new Error("Expected a finish event")
 
-      const deltas = events.filter((event) => event.type === "text-delta").map((event) => event.delta)
+      const deltas = events.filter((event) => event.type === "text-delta").map((event) => event.text)
       expect(deltas.length).toBeGreaterThan(1)
       expect(deltas.join("")).toBe(finish.text)
       expect(finish.text).toMatch(TRANSCRIPT)

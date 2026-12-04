@@ -362,7 +362,7 @@ describe("AI promise client", () => {
       model: openai.model("gpt-4o-mini-transcribe", { api: "openai-transcription" }),
       audio: bytes,
     }))
-      if (event.type === "text-delta") deltas.push(event.delta)
+      if (event.type === "text-delta") deltas.push(event.text)
     expect(deltas).toEqual(["Hello", " there."])
 
     const model = AssemblyAI.assemblyai({ apiKey: "test", baseURL: "https://assemblyai.test" }).model("universal-2", {

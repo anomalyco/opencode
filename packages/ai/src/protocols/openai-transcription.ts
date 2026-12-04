@@ -229,7 +229,7 @@ const onEvent = Effect.fnUntraced(function* (state: State, frame: string) {
     })
   if (event.type === "transcript.text.done") return [{ ...state, transcript: event }, []] as const
   if (event.type === "transcript.text.delta")
-    return [state, event.delta.length === 0 ? [] : [TranscriptionTextDeltaEvent.make({ delta: event.delta })]] as const
+    return [state, event.delta.length === 0 ? [] : [TranscriptionTextDeltaEvent.make({ text: event.delta })]] as const
   const next = segment(event)
   state.segments.push(next)
   return [state, [TranscriptionSegmentEvent.make({ segment: next })]] as const

@@ -1433,7 +1433,7 @@ const program = Effect.gen(function* () {
       audio,
     })
     .pipe(
-      Stream.tap((event) => (event.type === "text-delta" ? Console.log(event.delta) : Effect.void)),
+      Stream.tap((event) => (event.type === "text-delta" ? Console.log(event.text) : Effect.void)),
       Stream.runDrain,
     )
 
@@ -1465,7 +1465,7 @@ The promise client mirrors the Effect API:
 ```ts
 const audio = await ai.file("./call.mp3")
 const text = (await ai.transcription.generate({ model, audio })).text
-for await (const event of ai.transcription.stream({ model, audio })) if (event.type === "text-delta") write(event.delta)
+for await (const event of ai.transcription.stream({ model, audio })) if (event.type === "text-delta") write(event.text)
 const job = await ai.transcription.start({ model: assemblyai, audio })
 const status = await ai.transcription.status(assemblyai, job.id)
 ```

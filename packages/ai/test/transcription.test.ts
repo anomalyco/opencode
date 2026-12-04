@@ -271,7 +271,7 @@ describe("Transcription", () => {
         ),
       )
 
-      expect(events).toEqual([{ type: "text-delta", delta: "Hel" }])
+      expect(events).toEqual([{ type: "text-delta", text: "Hel" }])
       expect(error.reason).toMatchObject({ _tag: "InvalidProviderOutput", classification: "incomplete-stream" })
       expect(error.reason.http?.status).toBe(200)
     }),
