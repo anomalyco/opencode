@@ -18,7 +18,10 @@ console.log(await ai.text(input)) // just the answer's text
 const response = await ai.generate(input) // { message, usage?, finish }
 console.log(Message.text(response.message), response.usage?.totalTokens, response.finish.reason)
 // also Message.reasoning(response.message), Message.toolCalls(response.message)
-const generated = await ai.image.generate({ model: provider.model("gpt-image-2", { api: "openai-images" }), prompt: "A lighthouse" })
+const generated = await ai.image.generate({
+  model: provider.model("gpt-image-2", { api: "openai-images" }),
+  prompt: "A lighthouse",
+})
 await ai.write(generated.images[0], "./lighthouse.png") // also ai.file(path), ai.bytes(asset), ai.base64(asset), ai.materialize(asset)
 for await (const event of ai.stream(ai.request(input))) {
   // StreamEvent
@@ -222,6 +225,7 @@ try {
 | `quota-exceeded`    | Out of credits or plan limits; waiting rarely helps                                    | `status`, `code`, `retryAfterMs` |
 | `context-overflow`  | The request is longer than the model's context window                                  | `status`, `code`                 |
 | `payload-too-large` | The request body is over the provider's size limit                                     | `status`, `code`                 |
+| `invalid-reasoning` | The provider rejected reasoning state sent back to it, such as a thinking signature    | `status`, `code`                 |
 | `invalid-request`   | The provider rejected the request as sent, such as an unknown model or a bad parameter | `status`, `code`, `parameter`    |
 | `auth`              | Missing, invalid or unauthorized credentials                                           | `status`, `code`                 |
 | `content-filter`    | Blocked by the provider's content policy                                               | `status`, `code`                 |
@@ -234,6 +238,8 @@ try {
 `error.code` and `error.retryAfterMs` read the same values without narrowing. `error.message` is the provider's or
 transport's message, and `error.reason` keeps the full detail the kind is read from, such as the raw response body and
 headers.
+
+Today `invalid-reasoning` covers one message, Anthropic's ``Invalid `signature` in `thinking` block``.
 
 ### Raw provider events
 
@@ -1441,7 +1447,10 @@ const program = Effect.gen(function* () {
   response.language // the provider's own value, lowercased ("en", "eng", "english", "en_us")
 
   // Text deltas as the model transcribes, then one finish carrying the whole transcript.
-  yield* Transcription.stream({ model: provider.model("gpt-4o-mini-transcribe", { api: "openai-transcription" }), audio }).pipe(
+  yield* Transcription.stream({
+    model: provider.model("gpt-4o-mini-transcribe", { api: "openai-transcription" }),
+    audio,
+  }).pipe(
     Stream.tap((event) => (event.type === "text-delta" ? Console.log(event.delta) : Effect.void)),
     Stream.runDrain,
   )

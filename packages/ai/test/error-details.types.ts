@@ -14,6 +14,7 @@ export type Checks = [
       | "quota-exceeded"
       | "context-overflow"
       | "payload-too-large"
+      | "invalid-reasoning"
       | "invalid-request"
       | "auth"
       | "content-filter"
@@ -38,6 +39,7 @@ export const narrowing = (details: AIErrorDetails) => {
       return [details.status, details.code, details.retryAfterMs]
     case "context-overflow":
     case "payload-too-large":
+    case "invalid-reasoning":
     case "auth":
     case "content-filter":
       // @ts-expect-error a rejection that is not a throttle carries no `retryAfterMs`

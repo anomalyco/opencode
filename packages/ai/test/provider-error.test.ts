@@ -831,6 +831,7 @@ describe("AIError details", () => {
   const everyReason = [
     new InvalidRequestError({ message, classification: "context-overflow" }),
     new InvalidRequestError({ message, classification: "payload-too-large" }),
+    new InvalidRequestError({ message, classification: "invalid-reasoning" }),
     new InvalidRequestError({ message }),
     new UnsupportedOperationError({ message, operation: "compact" }),
     new AuthenticationError({ message }),
@@ -849,6 +850,7 @@ describe("AIError details", () => {
     expect(everyReason.map((error) => error.details.kind)).toEqual([
       "context-overflow",
       "payload-too-large",
+      "invalid-reasoning",
       "invalid-request",
       "unsupported",
       "auth",
@@ -864,12 +866,13 @@ describe("AIError details", () => {
     ])
   })
 
-  test("context-overflow and payload-too-large are exactly the classified invalid requests", () => {
+  test("context-overflow, payload-too-large and invalid-reasoning are exactly the classified invalid requests", () => {
     const classified = (error: AIError, classification: string) =>
       error.reason._tag === "InvalidRequest" && error.reason.classification === classification
     for (const error of everyReason) {
       expect(error.details.kind === "context-overflow").toBe(classified(error, "context-overflow"))
       expect(error.details.kind === "payload-too-large").toBe(classified(error, "payload-too-large"))
+      expect(error.details.kind === "invalid-reasoning").toBe(classified(error, "invalid-reasoning"))
     }
   })
 

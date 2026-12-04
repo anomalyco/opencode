@@ -1130,6 +1130,69 @@ describe("Anthropic Messages route", () => {
     }),
   )
 
+  it.effect("sends thinking back with the empty signature the endpoint streamed", () =>
+    Effect.gen(function* () {
+      const glm = LanguageModel.make({
+        id: "glm-4.6",
+        provider: "custom-gateway",
+        api: AnthropicMessages.api.with({
+          baseURL: "https://gateway.test/v1/",
+          auth: Auth.header("x-api-key", "test"),
+          metadataKey: "custom-gateway",
+        }),
+      })
+      const streamed = (start: Record<string, string>, signatureDeltas: string[]) =>
+        sseEvents(
+          { type: "message_start", message: { usage: { input_tokens: 5 } } },
+          { type: "content_block_start", index: 0, content_block: { type: "thinking", thinking: "", ...start } },
+          { type: "content_block_delta", index: 0, delta: { type: "thinking_delta", thinking: "Reasoning." } },
+          ...signatureDeltas.map((signature) => ({
+            type: "content_block_delta",
+            index: 0,
+            delta: { type: "signature_delta", signature },
+          })),
+          { type: "content_block_stop", index: 0 },
+          { type: "message_delta", delta: { stop_reason: "end_turn" }, usage: { output_tokens: 2 } },
+          { type: "message_stop" },
+        )
+      const replay = (body: string, signature: string) =>
+        Effect.gen(function* () {
+          const response = yield* generateResponse(ai.request({ model: glm, prompt: "Think." })).pipe(
+            Effect.provide(fixedResponse(body)),
+          )
+          expect(response.message.content).toEqual([
+            { type: "reasoning", text: "Reasoning.", providerMetadata: { "custom-gateway": { signature } } },
+          ])
+          return yield* compileRequest(ai.request({ model: glm, messages: [response.message], cache: "none" }))
+        })
+
+      for (const [body, signature] of [
+        [streamed({ signature: "" }, []), ""],
+        [streamed({}, [""]), ""],
+        // A trailing empty delta must not wipe the real signature before it.
+        [streamed({ signature: "" }, ["sig_1", ""]), "sig_1"],
+      ] as const) {
+        expect((yield* replay(body, signature)).body.messages).toEqual([
+          { role: "assistant", content: [{ type: "thinking", thinking: "Reasoning.", signature }] },
+        ])
+      }
+      expect((yield* compileUnsignedReasoning(glm)).body.messages).toEqual([])
+
+      const required = yield* compileRequest(
+        ai.request({
+          model: LanguageModel.make({ ...glm, compatibility: { requireSignature: true } }),
+          messages: [
+            Message.assistant([
+              { type: "reasoning", text: "Reasoning.", providerMetadata: { "custom-gateway": { signature: "" } } },
+            ]),
+          ],
+          cache: "none",
+        }),
+      )
+      expect(required.body.messages).toEqual([])
+    }),
+  )
+
   it.effect("round-trips redacted thinking as redacted_thinking blocks", () =>
     Effect.gen(function* () {
       const prepared = yield* compileRequest(
