@@ -6,7 +6,7 @@ import type { EndpointInput } from "../route/endpoint.js"
 import { Framing } from "../route/framing.js"
 import { Protocol } from "../route/protocol.js"
 import { Headers } from "effect/http"
-import { HttpTransport } from "../route/transport/index.js"
+import { HttpTransport } from "../route/transport/http.js"
 import {
   AIError,
   CacheTTL,

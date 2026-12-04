@@ -2,7 +2,7 @@ import { Effect, Option, Schema } from "effect"
 import { Tool } from "@opencode/schema/tool"
 import { Api } from "../api.js"
 import { Framing } from "../route/framing.js"
-import { HttpTransport } from "../route/transport/index.js"
+import { HttpTransport } from "../route/transport/http.js"
 import { Protocol } from "../route/protocol.js"
 import {
   AIError,

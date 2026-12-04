@@ -5,7 +5,7 @@ import { OpenResponses } from "../protocols/open-responses.js"
 import { ProviderShared } from "../protocols/shared.js"
 import { Provider } from "../provider.js"
 import { Protocol } from "../route/protocol.js"
-import { HttpTransport } from "../route/transport/index.js"
+import { HttpTransport } from "../route/transport/http.js"
 import type { LLMRequest } from "../schema/index.js"
 
 export type ReasoningEffort = "low" | "high" | "max" | (string & {})

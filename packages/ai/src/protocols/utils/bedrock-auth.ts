@@ -1,4 +1,3 @@
-import { AwsV4Signer } from "aws4fetch"
 import { Config, Effect, Option } from "effect"
 import { Headers } from "effect/http"
 import { Auth, type AuthInput } from "../../route/auth.js"
@@ -65,6 +64,7 @@ const signRequest = (input: {
 }) =>
   Effect.tryPromise({
     try: async () => {
+      const { AwsV4Signer } = await import("aws4fetch")
       const signed = await new AwsV4Signer({
         url: input.url,
         method: "POST",
