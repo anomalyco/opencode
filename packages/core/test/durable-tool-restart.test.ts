@@ -17,6 +17,7 @@ import { Database } from "@opencode/core/database/database"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { LayerNodePlatform } from "@opencode/core/effect/app-node-platform"
 import { Watcher } from "@opencode/core/filesystem/watcher"
+import { ServerHandoff } from "@opencode/core/codemode/handoff-signal"
 import { LocationServiceMap } from "@opencode/core/location-service-map"
 import { Model } from "@opencode/core/model"
 import { Permission } from "@opencode/core/permission"
@@ -107,6 +108,7 @@ const makeWorld = (fullCodemode = true) =>
         Layer.provide(
           AppNodeBuilder.build(
             LayerNode.group([
+              ServerHandoff.node,
               PersistentPty.node,
               Shell.daemonNode,
               Session.node,
@@ -433,6 +435,30 @@ describe("durable tool calls across a graceful restart", () => {
     }),
   )
 
+  it.live("saves a direct durable call for a ticketless Code Mode handoff", () =>
+    Effect.gen(function* () {
+      const { llm, project, boot } = yield* world
+      const tool = fake()
+      let turns = 0
+      yield* llm.serve((request) =>
+        request.tools.some((item) => item.name === "fake_durable") && turns++ === 0
+          ? TestLLM.toolCall("call-durable", "fake_durable", {})
+          : TestLLM.text("Done", "done"),
+      )
+      const location = { directory: AbsolutePath.make(project) }
+      const one = yield* boot(tool, location, yield* Deferred.make<void>())
+      yield* Effect.addFinalizer(() => Scope.close(one.scope, Exit.void))
+      const sessions = Context.get(one.app, Session.Service)
+      const session = yield* create(sessions, project)
+      yield* sessions.prompt({ sessionID: session.id, text: "run it" })
+      yield* until(() => tool.waits.length === 1)
+      // No daemon ticket: only the Code Mode handoff signal with full_codemode on keeps the call.
+      Context.get(one.app, ServerHandoff.Service).begin()
+      yield* Scope.close(one.scope, Exit.void)
+      expect(tool.cancels).toEqual([])
+    }),
+  )
+
   describe("without full_codemode", () => {
     it.live("runs a direct durable call as before: no saved data, cancelled at a handoff, not taken over", () =>
       Effect.gen(function* () {
@@ -600,6 +626,28 @@ describe("durable tool calls across a graceful restart", () => {
       }),
     )
   })
+
+  it.live("ignores a Code Mode handoff signal when full_codemode is off", () =>
+    Effect.gen(function* () {
+      const { llm, project, boot } = yield* makeWorld(false)
+      const tool = fake()
+      let turns = 0
+      yield* llm.serve((request) =>
+        request.tools.some((item) => item.name === "fake_durable") && turns++ === 0
+          ? TestLLM.toolCall("call-durable", "fake_durable", {})
+          : TestLLM.text("Done", "done"),
+      )
+      const location = { directory: AbsolutePath.make(project) }
+      const one = yield* boot(tool, location, yield* Deferred.make<void>())
+      const sessions = Context.get(one.app, Session.Service)
+      const session = yield* create(sessions, project)
+      yield* sessions.prompt({ sessionID: session.id, text: "run it" })
+      yield* until(() => tool.waits.length === 1)
+      Context.get(one.app, ServerHandoff.Service).begin()
+      yield* Scope.close(one.scope, Exit.void)
+      expect(tool.cancels).toEqual([{ token: "work-1" }])
+    }),
+  )
 
   // Only an interrupt leaves a saved call for the next server: work whose wait failed, or that the user stopped, is
   // cancelled even while the server hands off.

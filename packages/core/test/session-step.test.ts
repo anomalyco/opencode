@@ -246,6 +246,7 @@ const stopTwoTools = (how: {
   reason: "user" | "shutdown" | undefined
   locationClosed: boolean
   handoffPrepared?: boolean
+  codeModeHandoffPrepared?: boolean
   // What the cooperative tool does once asked to stop; by default it fails with its partial output.
   stopped?: Effect.Effect<never, Permission.DeclinedError>
 }) =>
@@ -300,6 +301,7 @@ const stopTwoTools = (how: {
         isLocationClosed: () => how.locationClosed,
         interruption: () => how.reason,
         handoffPrepared: () => how.handoffPrepared === true,
+        codeModeHandoffPrepared: () => how.codeModeHandoffPrepared === true,
         sessionID,
         assistantMessageID,
         agent: Agent.defaultID,
@@ -623,6 +625,24 @@ it.live("leaves an interrupted step as a crash would while the server hands its 
     expect(Exit.hasInterrupts(exit)).toBe(true)
     expect(requests).toBe(1)
     // No step end and no settled call: the next server finds the calls unsettled.
+    expect(data).not.toHaveProperty("error")
+    expect(data).toMatchObject({
+      content: [
+        { type: "tool", id: "call-cooperative", state: { status: "running" } },
+        { type: "tool", id: "call-stuck", state: { status: "running" } },
+      ],
+    })
+  }),
+)
+
+it.live("leaves an interrupted step for the next server on a ticketless Code Mode handoff", () =>
+  Effect.gen(function* () {
+    const { exit, data } = yield* stopTwoTools({
+      reason: "shutdown",
+      locationClosed: false,
+      codeModeHandoffPrepared: true,
+    })
+    expect(Exit.hasInterrupts(exit)).toBe(true)
     expect(data).not.toHaveProperty("error")
     expect(data).toMatchObject({
       content: [
