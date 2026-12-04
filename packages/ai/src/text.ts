@@ -261,7 +261,7 @@ export function loop(input: LLMLoopInput & { readonly schema?: OutputSchema }, o
           request,
           [],
           undefined,
-        ).pipe(hideAnswerTool(output)),
+        ),
       ),
     ),
   )
@@ -392,8 +392,9 @@ const driveLoop = (
 
 const OBJECT_TOOL = "generate_object"
 
-// The answer tool is how `schema` asks for the answer, not one of the caller's tools, so its call stays out of the
-// events; the `finish` carries the decoded `object`. Each step folds its events before this filter, so decoding sees it.
+// The answer tool is how `schema` asks for the answer, not one of the caller's tools, so its call stays out of
+// `stream`'s events; the `finish` carries the decoded `object`. The step folds its events before this filter, so
+// decoding sees it. `loop` keeps them: a step may call it alongside other tools and get an error result for it.
 const hideAnswerTool =
   (output: Tool | undefined) =>
   <R>(events: Stream.Stream<StreamEvent, AIError, R>) =>

@@ -395,7 +395,6 @@ describe("schema on ai.stream and ai.loop", () => {
       )
 
       expect(events.filter((event) => event.type === "tool-result").map((event) => event.name)).toEqual(["echo"])
-      expect(events.filter((event) => event.type === "tool-call").map((event) => event.name)).toEqual(["echo"])
       expect(events.filter((event) => event.type === "finish").map((event) => event.object)).toEqual([
         { city: "Paris" },
       ])
