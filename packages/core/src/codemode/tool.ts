@@ -276,15 +276,13 @@ type LocalRun = {
   readonly full: boolean
   /** The execute call that started the run, so a job can tell its script was saved. */
   readonly callID: string
-  /** The execute call's context, kept for cancelling a snapshot with no run left in this process. */
-  readonly context: ToolContext
+  /** Cancels this run through the execute call's own path, after it leaves this process. */
+  readonly cancel: Effect.Effect<void>
   /** Absent for code that failed to compile, which has nothing to suspend. */
   readonly program?: CodeMode.Program<RunServices, unknown>
   // Undefined once the run was suspended.
   readonly fiber: Fiber.Fiber<Settled | undefined, Error>
   readonly state: () => RunState
-  /** Stops the durable calls a saved state still had running, through the registry. */
-  readonly cancelInner: (state: RunState, context: ToolContext) => Effect.Effect<void>
   /** Set while a suspend saves the run; done once the save ended, whether or not it wrote a snapshot. */
   saving?: Deferred.Deferred<void>
   /** Set when a save stopped the run without writing its snapshot. */
@@ -302,8 +300,7 @@ const forget = (runID: string, run: LocalRun) => {
 /** What a saved run needs to be cancelled later, after its run has left this process. */
 type SavedRun = {
   readonly callID: string
-  readonly context: ToolContext
-  readonly cancelInner: (state: RunState, context: ToolContext) => Effect.Effect<void>
+  readonly cancel: Effect.Effect<void>
 }
 
 // Runs whose snapshots were written for the next server, by run ID with the call that started each. A wait that resumes
@@ -495,7 +492,7 @@ export const suspend: (
         ),
       )
       if (Exit.isFailure(written)) run.unsaved = true
-      else savedRuns.set(runID, { callID: run.callID, context: run.context, cancelInner: run.cancelInner })
+      else savedRuns.set(runID, { callID: run.callID, cancel: run.cancel })
       forget(runID, run)
       yield* Deferred.succeed(saving, undefined)
       return Exit.isSuccess(written)
@@ -512,41 +509,6 @@ export const suspend: (
   yield* Fiber.await(run.fiber)
   return saved
 })
-
-/**
- * Ends a run here, stops the durable calls a saved state still had running, and removes its snapshot. `caller` is the
- * call cancelling it, if any: a snapshot from another session is left alone. A run saved for the next server is left by
- * its waiter instead.
- */
-const cancelRun = (runID: string, caller?: ToolContext) =>
-  Effect.gen(function* () {
-    const savedBefore = savedRuns.get(runID)
-    forgetSaved(runID)
-    const local = runs.get(runID)
-    if (local !== undefined) {
-      yield* Fiber.interrupt(local.fiber)
-      // A suspend saving the run finishes first, so the snapshot it writes is seen below.
-      if (local.saving !== undefined) yield* Deferred.await(local.saving)
-      forget(runID, local)
-    }
-    // The save may have ended while this waited for it; its record was written before it resolved.
-    const record = savedRuns.get(runID) ?? savedBefore
-    forgetSaved(runID)
-    const store = yield* Effect.serviceOption(CodeModeSnapshots.Service)
-    if (Option.isNone(store)) return
-    const saved = yield* store.value.read(runID)
-    if (Option.isSome(saved)) {
-      const header = saved.value.header
-      const owner = caller?.sessionID ?? record?.context.sessionID
-      // Another run's or session's snapshot belongs to its own caller, so leave it and its work alone.
-      if (header.runID !== runID || owner === undefined || header.sessionID !== owner) return
-      if (record !== undefined) {
-        const state = decodeRunState(header.state)
-        if (Option.isSome(state)) yield* record.cancelInner(state.value, record.context)
-      }
-    }
-    yield* store.value.remove(runID)
-  })
 
 /** Whether a full Code Mode run is in this process, so a handoff has scripts to save. */
 export const hasFullRuns: Effect.Effect<boolean> = Effect.sync(() =>
@@ -600,8 +562,8 @@ export const parkSaved = (runID: string): Effect.Effect<void> => {
 }
 
 /** Cancels the runs a failed handoff saved, removing their snapshots so they end interrupted instead of resuming. */
-export const cancelSaved: Effect.Effect<void> = Effect.gen(function* () {
-  yield* Effect.forEach(Array.from(savedRuns.keys()), (runID) => cancelRun(runID).pipe(Effect.ignoreCause), {
+export const discardSaved: Effect.Effect<void> = Effect.gen(function* () {
+  yield* Effect.forEach(Array.from(savedRuns.values()), (run) => run.cancel.pipe(Effect.ignoreCause), {
     concurrency: "unbounded",
   })
   const waiting = Array.from(parked.values())
@@ -848,11 +810,10 @@ export const create = (
         sessionID: context.sessionID,
         full: mode.full,
         callID: context.id,
-        context,
+        cancel: cancelRun({ runID }, context),
         program: run,
         fiber: yield* Effect.forkDetach(settled),
         state,
-        cancelInner: cancelSaved,
       }
       runs.set(runID, local)
       return local
@@ -967,8 +928,7 @@ export const create = (
             sessionID: context.sessionID,
             full: mode.full,
             callID: context.id,
-            context,
-            cancelInner: cancelSaved,
+            cancel: Effect.void,
             fiber: yield* Effect.forkDetach(
               Effect.succeed<Settled>({
                 output: { output, toolCalls: [], files: [], error: true as const },

@@ -21,6 +21,6 @@ export const prepare: Effect.Effect<boolean> = Effect.gen(function* () {
  * through execute's cancel and let scripts start again on this server.
  */
 export const discard: Effect.Effect<void> = Effect.gen(function* () {
-  yield* CodeModeTool.cancelSaved
+  yield* CodeModeTool.discardSaved
   yield* CodeModeTool.unblockStarts
 })
