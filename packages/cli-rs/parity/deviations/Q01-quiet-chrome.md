@@ -79,3 +79,11 @@ experiment, and with it off the Rust client draws what TypeScript draws. Delete 
   that draws nothing (`crates/tui/src/plugins/prompt_footer.rs`, `PROBE`); a plugin that lists the slot's claims
   sees it.
 - Reason: a fact is on screen once.
+
+## Narrow terminals keep the ring
+
+- TypeScript: below the room its layout leaves, the footer drops the whole usage
+  (`packages/tui/src/feature-plugins/prompt/footer.tsx:54-58`).
+- Rust, quiet: below 60 columns the cost goes, then the tokens once they do not fit; the ring and a percent near
+  full stay (`fitted`).
+- Reason: the ring is the cheapest sign of how full the context is, and a click on it still opens the rest.

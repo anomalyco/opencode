@@ -26,6 +26,8 @@ const NEAR: i64 = 80;
 const FULL: i64 = 95;
 /// The ring filled by quarters, each one cell wide.
 const RING: [char; 5] = ['○', '◔', '◑', '◕', '●'];
+/// The indicator keeps its cost from this terminal width.
+const NARROW: u16 = 60;
 /// The section in the sidebar that shows the usage the indicator would repeat.
 const CONTEXT: &str = "opencode.sidebar.context";
 
@@ -197,7 +199,7 @@ fn view(model: &Model, session: &str) -> Node {
             .collect();
     let numbers: Vec<Span> = match (model.usage, model.quiet) {
         (None, _) => Vec::new(),
-        (Some((usage, cost)), true) => indicator(usage, cost, !model.sidebar),
+        (Some((usage, cost)), true) => fitted(usage, cost, model.width, model.sidebar),
         (Some((usage, cost)), false) => {
             let parts: Vec<String> =
                 [usage.map(format_usage), (cost > 0.0).then(|| money(cost))].into_iter().flatten().collect();
@@ -266,20 +268,53 @@ fn view(model: &Model, session: &str) -> Node {
     root(busy && shrink, children)
 }
 
-/// The quiet usage: the ring, then `429k · $3,108.02`, with the percent before them once the context nears full:
-/// `◕ 86% 172k · $3,140.10`. Without `numbers`, while the sidebar shows them, the ring alone. The spans without a
-/// role take the indicator's colour.
-fn indicator(usage: Option<Usage>, cost: f64, numbers: bool) -> Vec<Span> {
-    let percent = usage.and_then(|usage| usage.percent);
-    let mut parts: Vec<Span> = percent.map(|percent| Span::new(ring(percent).to_string())).into_iter().collect();
-    if numbers {
-        let lead = percent.and_then(|percent| Some(Span::new(format!("{percent}%")).fg(role(percent)?)));
-        let figures: Vec<String> = [usage.map(|usage| compact(usage.tokens)), (cost > 0.0).then(|| money(cost))]
-            .into_iter()
-            .flatten()
-            .collect();
-        parts.extend(lead.into_iter().chain((!figures.is_empty()).then(|| Span::new(figures.join(" · ")))));
+/// How much the indicator shows: each level adds to the ones before it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Detail {
+    Ring,
+    /// The percent, once the context nears full.
+    Percent,
+    Tokens,
+    Cost,
+}
+
+/// The indicator for a terminal `width` columns wide: the most it can show in the room the footer leaves usage
+/// ([`layout`]). Below [`NARROW`] the cost goes, then the tokens; the ring and a percent near full stay. While the
+/// `sidebar` shows the numbers, the ring alone.
+fn fitted(usage: Option<Usage>, cost: f64, width: u16, sidebar: bool) -> Vec<Span> {
+    if sidebar {
+        return indicator(usage, cost, Detail::Ring);
     }
+    let room = room(width);
+    let fits = |spans: &Vec<Span>| spans.iter().map(|span| span.text.width()).sum::<usize>() <= room;
+    let most = if width >= NARROW { Detail::Cost } else { Detail::Tokens };
+    [Detail::Cost, Detail::Tokens]
+        .into_iter()
+        .filter(|detail| *detail <= most)
+        .map(|detail| indicator(usage, cost, detail))
+        .find(fits)
+        .unwrap_or_else(|| indicator(usage, cost, Detail::Percent))
+}
+
+/// The cells the footer leaves the usage in a terminal `width` columns wide.
+fn room(width: u16) -> usize {
+    let width = (i64::from(width) - 8).max(0);
+    (width - (width / 2).min(28)) as usize
+}
+
+/// The quiet usage up to `detail`: the ring, then `429k · $3,108.02`, with the percent before them once the
+/// context nears full: `◕ 86% 172k · $3,140.10`. The spans without a role take the indicator's colour.
+fn indicator(usage: Option<Usage>, cost: f64, detail: Detail) -> Vec<Span> {
+    let percent = usage.and_then(|usage| usage.percent);
+    let ring = percent.map(|percent| Span::new(ring(percent).to_string()));
+    let lead = percent
+        .filter(|_| detail >= Detail::Percent)
+        .and_then(|percent| Some(Span::new(format!("{percent}%")).fg(role(percent)?)));
+    let tokens = usage.filter(|_| detail >= Detail::Tokens).map(|usage| compact(usage.tokens));
+    let figures: Vec<String> =
+        [tokens, (detail >= Detail::Cost && cost > 0.0).then(|| money(cost))].into_iter().flatten().collect();
+    let figures = (!figures.is_empty()).then(|| Span::new(figures.join(" · ")));
+    let parts: Vec<Span> = [ring, lead, figures].into_iter().flatten().collect();
     let gaps = (0..parts.len()).map(|index| (index > 0).then(|| Span::new(" ")));
     gaps.zip(parts).flat_map(|(gap, part)| gap.into_iter().chain([part])).collect()
 }
@@ -355,14 +390,32 @@ mod tests {
     fn the_percent_shows_iff_the_context_nears_full() {
         for percent in 0..=150 {
             let usage = Some(Usage { tokens: 1000.0, percent: Some(percent) });
-            let spans = indicator(usage, 1.0, true);
+            let spans = indicator(usage, 1.0, Detail::Cost);
             let lead = spans.iter().find(|span| span.text == format!("{percent}%"));
             let error = lead.is_some_and(|span| span.fg == Some("text.feedback.error.base".into()));
             assert_eq!(lead.is_some(), percent >= NEAR, "{percent}");
             assert_eq!(error, percent >= FULL, "{percent}");
             // While the sidebar shows the numbers, the indicator repeats none of them.
-            let ring: String = indicator(usage, 1.0, false).into_iter().map(|span| span.text).collect();
+            let ring: String = fitted(usage, 1.0, 200, true).into_iter().map(|span| span.text).collect();
             assert_eq!(ring, super::ring(percent).to_string());
+        }
+    }
+
+    #[test]
+    fn the_indicator_fits_and_drops_the_cost_before_the_tokens() {
+        for (percent, cost) in [(43, 3108.02), (86, 3140.1), (99, 0.0), (12, 123_456.78)] {
+            let usage = Usage { tokens: 2000.0 * percent as f64, percent: Some(percent) };
+            let mut wider = (false, false);
+            for width in 30..=200 {
+                let text: String = fitted(Some(usage), cost, width, false).into_iter().map(|span| span.text).collect();
+                let shown = (text.contains(&compact(usage.tokens)), text.contains('$'));
+                assert!(text.width() <= room(width), "{width}: {text}");
+                assert!(text.starts_with(ring(percent)) && text.contains('%') == (percent >= NEAR), "{width}: {text}");
+                assert!(shown.0 || !shown.1, "{width}: the cost went after the tokens: {text}");
+                assert!(width >= NARROW || !shown.1, "{width}: {text}");
+                assert!(shown.0 >= wider.0 && shown.1 >= wider.1, "{width}: a wider row shows less: {text}");
+                wider = shown;
+            }
         }
     }
 
