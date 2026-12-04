@@ -63,7 +63,7 @@ pub fn read_group<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, calls: &[Call]) -> E
     let long = rune::text::measure(&list, &[], UI, None).0 > column(cx.session) - 24.0 - 24.0 - title_w - 8.0;
     let k = super::key(first.id);
     let open = long && s.expanded().contains(&k);
-    let title = if pending { crate::working::shimmer(s, p, opencode_i18n::t!("ui.tool.read"), UI, 0.0).key("title") } else { text(opencode_i18n::t!("ui.tool.read")).key("title").font(UI).color(p.muted) };
+    let title = if pending { crate::working::shimmer(s, p, opencode_i18n::t!("ui.tool.read"), UI).key("title") } else { text(opencode_i18n::t!("ui.tool.read")).key("title").font(UI).color(p.muted) };
     let words = text(list).key("subtitle").font(if open { UI.lh(20.0) } else { UI }).color(p.text).spans(args);
     let words = if open { words.wrap() } else { words.truncate_fade() };
     let mut r = row()
@@ -235,7 +235,7 @@ pub fn skill_group<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, calls: &[Call]) -> 
     let names: Vec<(String, bool)> = calls.iter().filter_map(|c| skill_name(c).map(|n| (n.to_owned(), busy(c.status, cx.live)))).collect();
     if names.is_empty() {
         let d = Display::of(s, cx, first, false);
-        let title = if d.busy() { crate::working::shimmer(s, p, opencode_i18n::t!("ui.tool.skill"), UI, 0.0) } else { text(opencode_i18n::t!("ui.tool.skill")).font(UI).color(p.muted) };
+        let title = if d.busy() { crate::working::shimmer(s, p, opencode_i18n::t!("ui.tool.skill"), UI) } else { text(opencode_i18n::t!("ui.tool.skill")).font(UI).color(p.muted) };
         return row().key(format!("tool-{}", first.id)).w_full().h(28.0).center_y().child(title.key("title"));
     }
     // `ui.tool.loadedSkills` around its name: "Loaded" before it and "skill" or "skills" after.
@@ -261,7 +261,7 @@ pub(super) fn loaded_item<S: TimelineHost>(s: &S, p: &Pal, label: &str, values: 
     let value = if values.iter().any(|v| v.1) {
         let mut r = row().key("value").shrink().min_w(0.0).center_y();
         for (i, (v, loading)) in values.iter().enumerate() {
-            r = r.child(if *loading { crate::working::shimmer(s, p, v, UI, 0.0) } else { text(v.clone()).font(UI).color(p.text) });
+            r = r.child(if *loading { crate::working::shimmer(s, p, v, UI) } else { text(v.clone()).font(UI).color(p.text) });
             if i + 1 < values.len() {
                 r = r.child(text(", ").font(UI).color(p.text));
             }

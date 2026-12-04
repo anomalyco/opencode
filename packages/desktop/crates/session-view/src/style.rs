@@ -69,7 +69,7 @@ pub fn reasoning_at<S: TimelineHost>(s: &S, p: &Pal, key: &str, parts: &[Thought
     let closing = crate::disclosure::is_shutting(s, key);
     // `hideDetails={props.parts.every((part) => !part.text.trim())}` (`thought.tsx:50`).
     let has_details = parts.iter().any(|part| !part.body.trim().is_empty());
-    let title = if streaming { crate::working::shimmer(s, p, opencode_i18n::t!("ui.sessionTurn.status.thinking"), UI, 0.0) } else { text(opencode_i18n::t!("ui.message.thought")).font(UI).color(p.muted) };
+    let title = if streaming { crate::working::shimmer(s, p, opencode_i18n::t!("ui.sessionTurn.status.thinking"), UI) } else { text(opencode_i18n::t!("ui.message.thought")).font(UI).color(p.muted) };
     // While streaming, extract the latest completed thought summary heading from the active
     // thoughts (`message-content.tsx:917`, `reasoningHeading`), shown beside "Thinking" while
     // shut (`streaming && !open`) and kept primed while open or before the first heading arrives.

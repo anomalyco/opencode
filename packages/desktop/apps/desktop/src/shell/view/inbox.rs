@@ -412,7 +412,7 @@ fn working_header(s: &App, p: &Pal, open: bool) -> El {
 /// turns shut, and whose label shimmers when `shimmer`.
 fn toggle_header(s: &App, p: &Pal, g: Group, open: bool, shimmer: bool) -> El {
     let label = if shimmer {
-        session_view::working::shimmer(s, p, group_label(g), HEADER, 0.0)
+        session_view::working::shimmer(s, p, group_label(g), HEADER)
     } else {
         text(group_label(g)).key("label").font(HEADER).color(p.muted).group_color(p.text)
     };

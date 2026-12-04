@@ -515,7 +515,7 @@ pub fn trigger<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, c: &Call, d: Display, t
 
 fn title<S: TimelineHost>(s: &S, p: &Pal, t: &str, font: rune::TextStyle, d: Display) -> El {
     if d.busy() {
-        return crate::working::shimmer(s, p, t, font, 0.0).key("title");
+        return crate::working::shimmer(s, p, t, font).key("title");
     }
     text(t.to_owned()).key("title").font(font).color(p.muted)
 }

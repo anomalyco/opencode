@@ -3,6 +3,10 @@
 //! vertical ramps live in `WORD_PAD` (3 pt above and below the line box) and whose trailing
 //! horizontal ramp lives in `EDGE_X` (12 pt trailing padding).
 //!
+//! The live face keeps one key (`{key}.live`) as the words change: it moves to the new face's
+//! place at once and the outgoing words take a fresh node. Whatever runs inside the live face
+//! (a shimmer's loops) carries on across a change instead of starting over.
+//!
 //! Width springs directly to the new text's width on the same frame the reel starts rolling
 //! (`SLIDE` + `width_leads`). The reel runs on an interruptible `Live<[f32; 2]>` track so
 //! server-driven updates animate smoothly even on `Commit::Unprompted` and carry velocity when
@@ -237,23 +241,28 @@ impl<'a> Drum<'a> {
                 }
             };
             let face_y = (*p - base) as f32 * pitch + WORD_PAD;
+            let face_key = if is_live { format!("{}.live", self.key) } else { format!("{}.f{p}", self.key) };
             let face_box = if self.shrink {
                 row()
-                    .key(format!("{}.f{p}", self.key))
+                    .key(face_key)
                     .pin(Some(self.lead), Some(face_y), Some(0.0), None)
                     .h(line)
                     .center_y()
                     .transition(Transition::none())
+                    // The live face jumps to its new place with the words; the reel rolls it.
+                    .instant_changes()
                     .child(face_el)
             } else {
                 let fw = if words.is_empty() { 0.0 } else { rune::text::measure(words, &[], self.font, None).0 };
                 row()
-                    .key(format!("{}.f{p}", self.key))
+                    .key(face_key)
                     .absolute(self.lead, face_y)
                     .w(fw)
                     .h(line)
                     .center_y()
                     .transition(Transition::none())
+                    // The live face jumps to its new place with the words; the reel rolls it.
+                    .instant_changes()
                     .child(face_el)
             };
             strip = strip.child(face_box);

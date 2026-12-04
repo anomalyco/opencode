@@ -65,7 +65,7 @@ fn shimmer(a: &mut NodeArgs) -> Result<El, String> {
     let words = a.content().unwrap_or_default().to_owned();
     let font = text_style(a, TextStyle::new(13.0, 440.0));
     let pal = p(a);
-    cx::with_app(|app| session_view::working::shimmer(app, &pal, &words, font, *app.clock)).ok_or_else(|| "ui.shimmer draws only in a render".into())
+    cx::with_app(|app| session_view::working::shimmer(app, &pal, &words, font)).ok_or_else(|| "ui.shimmer draws only in a render".into())
 }
 
 /// Desktop's `Select` dropdown control (`packages/ui/src/forms/select/select.css:22-45`,

@@ -175,7 +175,7 @@ fn call_row<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, id: &str, n: usize, call: 
         let running = c["status"] == "running";
         let name_font = UI.lh(20.0);
         let shown = if running && cx.live {
-            crate::working::shimmer(s, p, name, name_font, 0.0)
+            crate::working::shimmer(s, p, name, name_font)
         } else {
             text(name.to_owned()).font(name_font).color(p.text)
         };
