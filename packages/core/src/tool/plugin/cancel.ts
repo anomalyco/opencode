@@ -63,7 +63,8 @@ export const Plugin = {
       }
       const busy =
         active.has(child.id) || (yield* SessionBackground.outstanding(jobs, lookup, child.id, active)).length > 0
-      if (!busy) return "finished" as const
+      // Nothing is running and no report is coming, as when it was already cancelled.
+      if (!busy) return "missing" as const
       yield* stopTree(child.id)
       // Stopping marks the tree first, so a report not yet admitted is dropped. One admitted earlier still waits in the
       // caller's inbox while this call runs.
