@@ -1,9 +1,9 @@
 import { expect } from "bun:test"
 import { Effect } from "effect"
-import { ai, LLMEvent, Media, Message, ToolDefinition } from "../../src/effect.js"
-import { Moonshot } from "../../src/providers.js"
-import { LLMClient } from "../../src/route.js"
+import { ai, StreamEvent, Media, Message, ToolDefinition } from "../../src/effect.js"
+import { Moonshot } from "../../src/providers/moonshot.js"
 import { recordedTests } from "../recorded-test.js"
+import { generateResponse } from "../lib/response.js"
 
 const apiKey = process.env.MOONSHOT_API_KEY ?? process.env.MOONSHOTAI_API_KEY ?? "fixture"
 const requires = [process.env.MOONSHOT_API_KEY ? "MOONSHOT_API_KEY" : "MOONSHOTAI_API_KEY"]
@@ -20,10 +20,10 @@ const weather = ToolDefinition.make({
 })
 
 for (const api of ["chat", "messages", "responses"] as const) {
-  const model = Moonshot.configure({
+  const model = Moonshot.moonshot({
     apiKey,
-    providerOptions: api === "messages" ? { effort: "low" } : { reasoningEffort: "low" },
-  })[api]("kimi-k3")
+    ...(api === "messages" ? { effort: "low" } : { reasoningEffort: "low" }),
+  }).model("kimi-k3", { api: api === "chat" ? "chat-completions" : api })
   const recorded = recordedTests({
     prefix: `moonshot-${api}`,
     provider: "moonshot",
@@ -38,7 +38,7 @@ for (const api of ["chat", "messages", "responses"] as const) {
       { tags: ["tool", "tool-choice", api === "responses" ? "error" : "usage"] },
       () =>
         Effect.gen(function* () {
-          const generate = LLMClient.generate(
+          const generate = ai.generate(
             ai.request({
               model,
               prompt: "Use get_weather to look up the current weather in Paris.",
@@ -56,13 +56,15 @@ for (const api of ["chat", "messages", "responses"] as const) {
           }
           const response = yield* generate
           if (toolChoice === "required") {
-            expect(response.toolCalls).toMatchObject([{ name: "get_weather", input: { city: "Paris" } }])
-            expect(response.finishReason.normalized).toBe("tool-calls")
+            expect(Message.toolCalls(response.message)).toMatchObject([
+              { name: "get_weather", input: { city: "Paris" } },
+            ])
+            expect(response.finish?.reason).toBe("tool-calls")
           }
           if (toolChoice === "none") {
-            expect(response.toolCalls).toHaveLength(0)
-            expect(response.text.length).toBeGreaterThan(0)
-            expect(response.finishReason.normalized).toBe("stop")
+            expect(Message.toolCalls(response.message)).toHaveLength(0)
+            expect(Message.text(response.message).length).toBeGreaterThan(0)
+            expect(response.finish?.reason).toBe("stop")
           }
           expect(response.usage?.inputTokens).toBeGreaterThan(0)
           expect(response.usage?.outputTokens).toBeGreaterThan(0)
@@ -79,7 +81,7 @@ for (const api of ["chat", "messages", "responses"] as const) {
         const image = yield* Effect.promise(() =>
           Bun.file(new URL("../fixtures/media/restroom.png", import.meta.url)).bytes(),
         )
-        const response = yield* LLMClient.generate(
+        const response = yield* generateResponse(
           ai.request({
             model,
             messages: [
@@ -92,8 +94,8 @@ for (const api of ["chat", "messages", "responses"] as const) {
           }),
         )
         expect(response.text.toLowerCase()).toContain("jiggling restroom prison")
-        expect(response.finishReason.normalized).toBe("stop")
-        expect(response.events.filter(LLMEvent.is.finish)).toHaveLength(1)
+        expect(response.finish?.reason).toBe("stop")
+        expect(response.events.filter((event) => event.type === "finish")).toHaveLength(1)
       }),
     120_000,
   )
@@ -104,7 +106,7 @@ for (const api of ["chat", "messages", "responses"] as const) {
     () =>
       Effect.gen(function* () {
         const format = { type: "json_schema", name: "location", schema, strict: true }
-        const response = yield* LLMClient.generate(
+        const response = yield* generateResponse(
           ai.request({
             model,
             prompt: "Return a JSON object containing the capital city of France.",
@@ -122,7 +124,7 @@ for (const api of ["chat", "messages", "responses"] as const) {
           }),
         )
         expect(JSON.parse(response.text)).toEqual({ city: "Paris" })
-        expect(response.finishReason.normalized).toBe("stop")
+        expect(response.finish?.reason).toBe("stop")
         expect(response.usage?.inputTokens).toBeGreaterThan(0)
         expect(response.usage?.outputTokens).toBeGreaterThan(0)
       }),

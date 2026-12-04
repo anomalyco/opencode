@@ -1,7 +1,10 @@
 import { Effect, Schema } from "effect"
+import { Api } from "../api.js"
 import { Protocol } from "../route/protocol.js"
+import type { CompactOperation } from "../route/client.js"
 import type { LLMRequest } from "../schema/index.js"
 import { OpenResponses } from "./open-responses.js"
+import { OpenResponsesChannel } from "./open-responses-channel.js"
 import { JsonObject, optionalNull, ProviderShared } from "./shared.js"
 import { ResponsesHostedTools } from "./utils/responses-hosted-tools.js"
 import { ResponsesCompaction } from "./utils/responses-compaction.js"
@@ -57,14 +60,14 @@ const adapter = {
 } satisfies OpenResponses.ProviderAdapter
 
 const fromRequest = Effect.fn("XAIResponses.fromRequest")(function* (request: LLMRequest) {
-  if (request.providerOptions?.contextManagement !== undefined)
+  if (request.native?.contextManagement !== undefined)
     return yield* ProviderShared.unsupportedOperation({
       operation: "in-band-compaction",
       provider: request.model.provider,
-      route: request.model.route.id,
+      route: request.model.api.name,
       message: "xAI requires explicit compaction through ai.compact; automatic context management is not supported",
     })
-  const options = yield* ProviderShared.validateWith(Schema.decodeUnknownEffect(Options))(request.providerOptions ?? {})
+  const options = yield* ProviderShared.validateWith(Schema.decodeUnknownEffect(Options))(request.native ?? {})
   const body = yield* OpenResponses.fromRequestWithAdapter(request, adapter)
   // xAI Responses does not support penalties (they are ignored), but does support top_k.
   return {
@@ -91,10 +94,35 @@ export const protocol = Protocol.make({
     from: fromRequest,
   },
   stream: ResponsesHostedTools.stream(adapter, HOSTED_TOOLS),
+  supportsEffortUpdates: OpenResponses.protocol.supportsEffortUpdates,
 })
 
-export const compact = ResponsesCompaction.make(adapter, (request) =>
+const compactFlat = ResponsesCompaction.make(adapter, (request) =>
   OpenResponses.lowerTools(ProviderShared.flattenTools(request.tools), adapter, OpenAIFreeform.tools(request)),
 )
+
+// /compact lowers the history itself, so flatten the whole request as `Protocol.make` does before every step's body:
+// past calls to namespaced tools then carry the same names as on those steps, and /compact reads the prefix they cached.
+export const compact: CompactOperation = (request, executor, options) =>
+  compactFlat(ProviderShared.flattenRequest(request), executor, options)
+
+export const transport = OpenResponsesChannel.transport<typeof Body.Type>({
+  id: ADAPTER,
+  name: NAME,
+  rotateAfterMs: 24 * 60 * 1000,
+  // xAI continues a chain only from stored responses: with `store: false` (the route default) `previous_response_id`
+  // fails with "Response with id=… not found", so those steps are sent in full over the reused connection. It also
+  // rejects `instructions` next to `previous_response_id` and keeps the instructions of the response it continues.
+  continuation: ({ instructions: _instructions, ...request }) => (request.store === false ? undefined : request),
+})
+
+export const api = Api.http({
+  name: "responses",
+  kind: "language",
+  protocol,
+  path: OpenResponses.PATH,
+  transport,
+  compact: { endpoint: compact },
+})
 
 export * as XAIResponses from "./xai-responses.js"

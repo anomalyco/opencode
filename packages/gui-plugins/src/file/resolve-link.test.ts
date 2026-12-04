@@ -84,7 +84,7 @@ describe("findFileLink", () => {
 
 describe("checkFileLinkExists", () => {
   test("confirms indexed and absolute files without reading them", async () => {
-    const onDisk = new Set(["C:/tmp/out.html"])
+    const onDisk = new Set(["C:/tmp/out.html", "win:C:/tmp/out.html"])
     const signal = new AbortController().signal
 
     const check = (href: string) =>
@@ -107,8 +107,26 @@ describe("checkFileLinkExists", () => {
     expect(await check("Interaction.ts")).toBe(false)
     expect(await check("C:/tmp/out.html")).toBe(true)
     expect(await check("C:/tmp/missing.html")).toBe(false)
+    expect(await check("win:C:\\tmp\\out.html:3")).toBe(true)
+    expect(await check("win:C:/tmp/missing.html")).toBe(false)
     expect(await check("~/README.md")).toBe(false)
     expect(await check("\\\\host\\share\\x.ts")).toBe(false)
     expect(await check("console.log")).toBe(false)
+  })
+
+  test("checks a home path once the files API expands it", async () => {
+    const check = (href: string) =>
+      checkFileLinkExists({
+        files: {
+          ...files,
+          exists: async (path: string) => path === "/Users/me/Downloads/clip.mp4",
+          resolve: (path: string) => path.replace(/^~/, "/Users/me"),
+        },
+        href,
+        signal: new AbortController().signal,
+      })
+
+    expect(await check("~/Downloads/clip.mp4")).toBe(true)
+    expect(await check("~/Downloads/missing.mp4")).toBe(false)
   })
 })

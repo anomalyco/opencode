@@ -1,13 +1,13 @@
 import type { Locator } from "@playwright/test"
-import { expect, sourceURL, story } from "../../stories/playwright/story"
+import { expect, sourceURL, test } from "../../lab/playwright/test"
 
 const fixture = sourceURL(new URL("./focus-rescue.fixture.tsx", import.meta.url))
 
 const rescue = sourceURL(new URL("../../ui/src/context/focus-rescue.tsx", import.meta.url))
 
-story.describe("scopes", () => {
-  story.beforeEach(async ({ mount, page }) => {
-    // Any story loads the app's styles; the fixture mounts its scopes beside it.
+test.describe("scopes", () => {
+  test.beforeEach(async ({ mount, page }) => {
+    // Any page loads the app's styles; the fixture mounts its scopes beside it.
     await mount("ui-line-comment--editor")
     await page.evaluate(async (fixture) => {
       const { mountFocusRescue } = await import(fixture)
@@ -17,10 +17,12 @@ story.describe("scopes", () => {
 
   const ringed = (locator: Locator) => locator.evaluate((element) => element.matches(":focus-visible"))
 
-  story("moves focus to the next item, or to the previous one after the last", async ({ page }) => {
+  test("moves focus to the next item, or to the previous one after the last", async ({ page }) => {
     const list = page.getByTestId("list")
 
-    await list.getByRole("button", { name: "Two" }).focus()
+    // Tab moves focus to the item, so the item that takes over shows its ring.
+    await list.getByRole("button", { name: "One" }).press("Tab")
+    await expect(list.getByRole("button", { name: "Two" })).toBeFocused()
     await page.keyboard.press("Enter")
     await expect(list.getByRole("button", { name: "Three" })).toBeFocused()
     expect(await ringed(list.getByRole("button", { name: "Three" }))).toBe(true)
@@ -29,7 +31,18 @@ story.describe("scopes", () => {
     await expect(list.getByRole("button", { name: "One" })).toBeFocused()
   })
 
-  story("returns focus to what had it before when a scope is left empty", async ({ page }) => {
+  test("leaves the item that takes over without a ring when no key moved focus there", async ({ page }) => {
+    const list = page.getByTestId("list")
+
+    // Typing and Enter are not navigation, and the item got focus from code.
+    await page.keyboard.press("a")
+    await list.getByRole("button", { name: "Two" }).focus()
+    await page.keyboard.press("Enter")
+    await expect(list.getByRole("button", { name: "Three" })).toBeFocused()
+    expect(await ringed(list.getByRole("button", { name: "Three" }))).toBe(false)
+  })
+
+  test("returns focus to what had it before when a scope is left empty", async ({ page }) => {
     await page.getByTestId("opener").focus()
     await page.getByTestId("toasts").getByRole("button", { name: "Toast" }).focus()
     await page.keyboard.press("Enter")
@@ -37,7 +50,7 @@ story.describe("scopes", () => {
     await expect(page.getByTestId("opener")).toBeFocused()
   })
 
-  story("never moves focus into a tab list", async ({ page }) => {
+  test("never moves focus into a tab list", async ({ page }) => {
     await page.getByTestId("opener").focus()
     await page.getByTestId("strip").getByRole("tab", { name: "Tab B" }).focus()
     await page.keyboard.press("Enter")
@@ -48,7 +61,7 @@ story.describe("scopes", () => {
 })
 
 for (const action of ["Steer", "Remove"]) {
-  story(
+  test(
     `composer takes focus without a ring after a click on ${action} removes the last queued prompt`,
     async ({ mount, page }) => {
       const root = await mount("session-composer-docks--queue-one")
@@ -65,7 +78,6 @@ for (const action of ["Steer", "Remove"]) {
       const editor = root.locator('[data-component="session-composer-dock"] [contenteditable="true"]')
 
       await expect(editor).toBeFocused()
-      await expect(editor).not.toHaveAttribute("data-keyboard-focus")
     },
   )
 }

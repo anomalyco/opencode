@@ -1,12 +1,11 @@
 import { describe, expect, test } from "bun:test"
-import { Effect, Layer } from "effect"
-import { AI } from "../src/index.js"
-import { OpenAI } from "../src/providers.js"
-import { RequestExecutor } from "../src/route.js"
-import { handlerLayer } from "./lib/http.js"
+import { Effect } from "effect"
+import { AI, Message } from "../src/index.js"
+import { OpenAI } from "../src/providers/openai.js"
+import { handlerFetch } from "./lib/http.js"
 import { sseEvents } from "./lib/sse.js"
 
-const openai = OpenAI.configure({
+const openai = OpenAI.openai({
   apiKey: "test",
   baseURL: "https://openai.test/v1",
   headers: { "x-shared": "provider" },
@@ -18,9 +17,7 @@ const chatBody = sseEvents(
 )
 
 // The client's own HTTP client must never be reached when a call brings its own `fetch`.
-const unreachable = RequestExecutor.layer.pipe(
-  Layer.provide(handlerLayer(() => Effect.die(new Error("the client's HTTP client was used")))),
-)
+const unreachable = handlerFetch(() => Effect.die(new Error("the client's HTTP client was used")))
 
 const recording = (response: () => Response) => {
   const seen: Array<Request> = []
@@ -33,25 +30,23 @@ const recording = (response: () => Response) => {
 
 describe("request transport fields", () => {
   test("sends a text call through its own fetch with call headers winning", async () => {
-    const ai = AI.make({ layer: unreachable })
+    const ai = AI.make({ fetch: unreachable })
     const recorder = recording(() => new Response(chatBody, { headers: { "content-type": "text/event-stream" } }))
 
     const response = await ai.generate({
-      model: openai.chat("gpt-4o-mini"),
+      model: openai.model("gpt-4o-mini", { api: "chat-completions" }),
       prompt: "Say hello.",
-      fetch: recorder.fetch,
-      headers: { "x-shared": "call" },
-      http: { query: { trace: "1" } },
+      http: { fetch: recorder.fetch, headers: { "x-shared": "call" }, query: { trace: "1" } },
     })
 
-    expect(response.text).toBe("Hello")
+    expect(Message.text(response.message)).toBe("Hello")
     expect(recorder.seen.map((request) => request.url)).toEqual(["https://openai.test/v1/chat/completions?trace=1"])
     expect(recorder.seen[0]?.headers.get("x-shared")).toBe("call")
     await ai.dispose()
   })
 
   test("sends an image call through its own fetch", async () => {
-    const ai = AI.make({ layer: unreachable })
+    const ai = AI.make({ fetch: unreachable })
     const recorder = recording(
       () =>
         new Response(JSON.stringify({ data: [{ b64_json: "AQID" }], output_format: "png" }), {
@@ -60,10 +55,9 @@ describe("request transport fields", () => {
     )
 
     const response = await ai.image.generate({
-      model: openai.image("gpt-image-1"),
+      model: openai.model("gpt-image-1", { api: "openai-images" }),
       prompt: "A lighthouse",
-      fetch: recorder.fetch,
-      headers: { "x-call": "yes" },
+      http: { fetch: recorder.fetch, headers: { "x-call": "yes" } },
     })
 
     expect(response.images).toHaveLength(1)
