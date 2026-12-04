@@ -361,6 +361,7 @@ const layer = Layer.effect(
           ? yield* beforeExecute(name, tool, input, context)
           : { tool: recorded.tool, input: recorded.input }
       const selected = event.tool === name ? tool : tools.get(event.tool)
+      // A recorded tool may be missing after a handoff; that yields "Tool is not available" like any missing tool.
       if (!selected) return yield* new Tool.Error({ message: `Tool is not available for this request: ${event.tool}` })
       if (recorded === undefined) context.before?.record(event.tool, event.input)
       return yield* executeTool(selected, event.tool, event.input, context, reachable)

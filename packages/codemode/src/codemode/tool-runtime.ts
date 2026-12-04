@@ -729,7 +729,7 @@ export const globals = <R>(
       Effect.suspend(() => {
         const key = call.key
         // An idempotent call the run admitted before a suspend is the same call running again.
-        const rerun = again && state.calls.some((call) => call.key === key)
+        const rerun = again && state.calls.some((candidate) => candidate.key === key)
         let input: unknown
         try {
           input = decode(name, tool, args)
@@ -742,7 +742,9 @@ export const globals = <R>(
           beforeOnce(runState, key, hooks["tool.before"]),
           hooks["tool.after"],
           Effect.flatMap(
-            failure(Effect.suspend(() => run(input, { key, again: rerun, suspending: call.suspending }))),
+            failure(
+              Effect.suspend(() => run(input, { key, again: rerun, suspending: call.suspending, idempotent: again })),
+            ),
             (raw) => output(name, tool, raw),
           ),
           call.suspending,

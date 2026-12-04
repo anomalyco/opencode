@@ -59,7 +59,7 @@ const imageStore = Layer.mock(Image.Service, {
   },
 })
 // A suspend whose save fails continues its run here instead of detaching it, so a test can observe the re-run of a
-// call an idempotent Code Mode program made.
+// call an idempotent Code Mode program made without a snapshot store.
 const unsavedSnapshots: CodeModeSnapshots.Interface = {
   ...CodeModeSnapshots.memory(),
   write: (runID) => Effect.fail(new CodeModeSnapshots.WriteError({ runID, cause: new Error("disk full") })),
@@ -1702,7 +1702,7 @@ describe("Tool", () => {
     }),
   )
 
-  full.effect("a plugin before hook fires once when a suspended Code Mode call resumes", () =>
+  full.effect("a plugin before hook fires once when a suspend cannot save and the run continues in place", () =>
     Effect.gen(function* () {
       const service = yield* Tool.Service
       const hooks = yield* PluginHooks.Service

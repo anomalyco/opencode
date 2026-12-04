@@ -48,6 +48,8 @@ export type ToolContext = {
   readonly again?: boolean
   /** Whether the run is suspending: an interruption now leaves the call to run again on resume. */
   readonly suspending?: () => boolean
+  /** This call is safe to interrupt at a suspend and run again on resume. */
+  readonly idempotent?: boolean
 }
 
 export type ExecuteFn<Input = unknown, Output = unknown, R = never> = (
