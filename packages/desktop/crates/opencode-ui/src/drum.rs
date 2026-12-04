@@ -1,7 +1,8 @@
 //! Linear-masked vertical word drum: new text rises from below, old text exits through the
-//! top, both at 100% opacity, softened strictly by a tight `clip_fade_linear` window whose
-//! vertical ramps live in `WORD_PAD` (3 pt above and below the line box) and whose trailing
-//! horizontal ramp lives in `EDGE_X` (12 pt trailing padding).
+//! top, both at 100% opacity, feathered by a `clip_fade_linear` window whose vertical ramps
+//! live in `WORD_PAD` (8 pt above and below the line box) and whose trailing horizontal ramp
+//! lives in `EDGE_X` (12 pt trailing padding). Faces sit one line plus one pad apart, so the
+//! face before rests just past the top ramp's clear end and the next just past the bottom's.
 //!
 //! The live face keeps one key (`{key}.live`) as the words change: it moves to the new face's
 //! place at once and the outgoing words take a fresh node. Whatever runs inside the live face
@@ -159,7 +160,10 @@ impl<'a> Drum<'a> {
 
     pub fn build(self) -> El {
         let line = self.font.line_px();
-        let pitch = line + 2.0 * WORD_PAD;
+        // The window is the line with a feather above and below; faces sit a line and a feather
+        // apart, so a resting neighbour lies wholly in the clear part outside the window.
+        let window = line + 2.0 * WORD_PAD;
+        let pitch = line + WORD_PAD;
         let text_w = if self.text.is_empty() {
             0.0
         } else {
@@ -225,7 +229,7 @@ impl<'a> Drum<'a> {
         let mut strip = el()
             .key(format!("{}.reel", self.key))
             .pin(Some(1.0), Some(0.0), Some(EDGE_X), None)
-            .h(pitch)
+            .h(window)
             .frame_motion(Anim::INSTANT)
             .live_offset(reel.smooth_with(reel_anim))
             .transition(Transition::identity());
@@ -273,7 +277,7 @@ impl<'a> Drum<'a> {
             .role("text")
             .label(self.text)
             .w(slot_w)
-            .h(pitch)
+            .h(window)
             .mt(-WORD_PAD)
             .mb(-WORD_PAD)
             .pl(1.0)

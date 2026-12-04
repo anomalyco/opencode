@@ -19,9 +19,13 @@ pub const SLIDE: Spring = Spring::new(0.36, 0.0);
 /// Clause reveal wipe spring, matched to `SLIDE` under `width_leads`.
 pub const WIPE: Spring = Spring::new(0.36 * 0.78, 0.0);
 
-/// Top and bottom padding around a word slot's 16 pt line box. The vertical `clip_fade_linear`
-/// ramp lives entirely inside this pad so resting ascenders and descenders stay 100% opaque.
-pub const WORD_PAD: f32 = 3.0;
+/// The feather above and below a word drum's 16 pt line box: rolling words fade out through the
+/// top and in from the bottom over this many points, as web's `TextReveal` does
+/// (`packages/ui/src/components/text-reveal.css`, `--text-reveal-edge: 17%` of a 300% mask on
+/// a 20 px line, about 10 px; here scaled to the 16 pt line). The `clip_fade_linear` ramp lives
+/// entirely in this pad, so resting ascenders and descenders stay fully opaque. At 3 pt the ramp
+/// sat above the glyphs and the roll read as a hard cut.
+pub const WORD_PAD: f32 = 8.0;
 
 /// Trailing horizontal linear ramp in padding (`pr(EDGE_X).mr(-EDGE_X)`), so resting text never
 /// sits inside the fade zone while shrinking or growing text wipes cleanly at the trailing edge.
