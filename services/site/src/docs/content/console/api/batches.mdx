@@ -188,14 +188,22 @@ A page also ends early, before about 4 MiB. While `has_more` is `true`, pass `ne
 }
 ```
 
-The endpoint returns `409` until the results are ready, so a loop can poll the first page until it succeeds.
+The endpoint returns `409` until the results are ready, so a loop can poll the first page while it gets `409`.
 
 ```bash
-until curl --fail --silent "https://opencode.ai/inference/v1/batches/$BATCH_ID/results" \
-  -H "Authorization: Bearer <token>" > results.json; do
+while true; do
+  code=$(curl --silent --output results.json --write-out "%{http_code}" \
+    "https://opencode.ai/inference/v1/batches/$BATCH_ID/results" \
+    -H "Authorization: Bearer <token>")
+  [ "$code" != 409 ] && break
   sleep 60
 done
+echo "$code"
 ```
+
+The loop stops on any other status. `200` means `results.json` holds the first page, and anything else holds an
+[error](#errors). Once a batch has ended, including one that failed as a whole, the endpoint returns `200`. A batch
+the provider refused before it ran has an empty page.
 
 There are no webhooks, so poll to learn when a batch ends.
 
