@@ -20,6 +20,7 @@ import {
   Stream,
 } from "effect"
 import { ChildProcess } from "effect/process"
+import type { ChildProcessSpawner } from "effect/process/ChildProcessSpawner"
 import { produce } from "immer"
 import { Shell } from "@opencode/schema/shell"
 import { AppProcess } from "@opencode/util/process"
@@ -37,6 +38,8 @@ import { FileRetention } from "./file-retention.js"
 import { Location } from "./location.js"
 import { PersistentPty } from "./persistent-pty.js"
 import { PluginHooks } from "./plugin/hooks.js"
+import { Sandbox } from "./sandbox.js"
+import { MxcSandbox } from "./sandbox/mxc.js"
 import { SessionEnvironment } from "./session/environment.js"
 import { SessionSchema } from "./session/schema.js"
 import { ShellCapture } from "./shell/capture.js"
@@ -713,7 +716,10 @@ const layer = () =>
         runFork(ShellCapture.sweepRemoteOutputDir(target, dir, keep, RETENTION))
       }
 
-      const spawned = makeRunPool<AppProcess.AppProcessError, { readonly target: Environment.Interface }>({
+      const spawned = makeRunPool<
+        AppProcess.AppProcessError,
+        { readonly target: Environment.Interface; readonly sandbox?: ChildProcessSpawner["Service"] }
+      >({
         location,
         bus,
         fork: (effect) => Effect.sync(() => runFork(effect)),
@@ -894,11 +900,25 @@ const layer = () =>
           ? ((Schema.is(SessionSchema.ID)(sessionID) ? yield* environments.get(sessionID) : undefined) ?? process.env)
           : undefined
         const cwdBase = workingDirectory.environment.id === target.id ? workingDirectory.absolute : location.directory
+        // Only commands on this host run in a configured sandbox.
+        const sandbox = target.local ? Sandbox.active(yield* config.entries()) : undefined
+        // A sandbox that cannot run commands fails this one before it starts. Other spawns stay on the host.
+        const launcher = sandbox
+          ? yield* MxcSandbox.spawner({
+              config: sandbox,
+              directory: location.directory,
+              launcher: target.spawner,
+            }).pipe(Effect.mapError((cause) => new AppProcess.AppProcessError({ command: input.command, cause })))
+          : undefined
         const invocation: ShellCreateBefore = {
           command: input.command,
           cwd: input.cwd ?? cwdBase,
           timeout: input.timeout ?? 0,
-          shell: target.shell ?? input.shell ?? (yield* shell.resolve({ priority: "config" })),
+          // A sandboxed command runs in the sandbox's shell, so hooks and command scanning see it instead of the shell
+          // the caller asked for.
+          shell: sandbox
+            ? MxcSandbox.shell(sandbox)
+            : (target.shell ?? input.shell ?? (yield* shell.resolve({ priority: "config" }))),
           env: { ...baseEnv, TERM: "xterm-256color", OPENCODE_TERMINAL: "1" },
         }
         yield* hooks.trigger("shell", "create.before", invocation)
@@ -933,6 +953,7 @@ const layer = () =>
           shell: invocation.shell,
           file,
           metadata: input.metadata ?? {},
+          ...(sandbox ? { sandbox: sandbox.backend } : {}),
           time: { started: Date.now() },
         }
         yield* annotate(info)
@@ -950,7 +971,8 @@ const layer = () =>
           outputPath: storagePath,
         }
 
-        if (daemonRuns && target.local) {
+        // The process daemon cannot start the sandbox's launcher, so sandboxed commands keep spawning here.
+        if (daemonRuns && target.local && !launcher) {
           return yield* daemonRuns.create(baseInput).pipe(
             Effect.catchTags({
               "PersistentPty.UnavailableError": (error) =>
@@ -964,7 +986,7 @@ const layer = () =>
           )
         }
 
-        return yield* spawned.runs.create({ ...baseInput, target })
+        return yield* spawned.runs.create({ ...baseInput, target, ...(launcher ? { sandbox: launcher } : {}) })
       })
 
       return Service.of({
@@ -1078,7 +1100,10 @@ const manageCommandProcess = (
 // Spawns a process through an Environment's file-backed spawner or streaming spawner and adapts it to CommandProcess.
 const spawnProcess = (
   runFork: <A, E>(effect: Effect.Effect<A, E>) => Fiber.Fiber<A, E>,
-  input: RunCreateInput & { readonly target: Environment.Interface },
+  input: RunCreateInput & {
+    readonly target: Environment.Interface
+    readonly sandbox?: ChildProcessSpawner["Service"]
+  },
   onFirstRemoteSpill: (target: Environment.Interface, storagePath: string) => void,
 ) => {
   const asProcessError = (cause: unknown) => new AppProcess.AppProcessError({ command: input.info.command, cause })
@@ -1126,20 +1151,22 @@ const spawnProcess = (
         }
       }
 
-      const handle = yield* input.target.spawner
-        .spawn(
-          ChildProcess.make(input.info.shell, input.args, {
-            cwd: input.info.cwd,
-            env: input.env,
-            // Local invocations already include the base host/session env (with hook removals applied);
-            // remote environments carry only overlay variables and extend the target's own env.
-            extendEnv: !input.target.local,
-            stdin: "ignore",
-            detached: process.platform !== "win32",
-            forceKillAfter: STOP_GRACE,
-          }),
-        )
-        .pipe(Effect.mapError(asProcessError))
+      const options = {
+        cwd: input.info.cwd,
+        env: input.env,
+        // Local invocations already include the base host/session env (with hook removals applied);
+        // remote environments carry only overlay variables and extend the target's own env.
+        extendEnv: !input.target.local,
+        stdin: "ignore",
+        detached: process.platform !== "win32",
+        forceKillAfter: STOP_GRACE,
+      } as const
+      // A sandbox builds its launch command line from the shell and the command, so the shell's arguments go unused.
+      const handle = yield* (
+        input.sandbox
+          ? input.sandbox.spawn(ChildProcess.make(input.info.command, [], { ...options, shell: input.info.shell }))
+          : input.target.spawner.spawn(ChildProcess.make(input.info.shell, input.args, options))
+      ).pipe(Effect.mapError(asProcessError))
 
       const capture = yield* ShellCapture.createCapture(input.target, input.outputPath, runFork, onFirstRemoteSpill)
       if (input.info.metadata.background === true) yield* capture.ensureFile()

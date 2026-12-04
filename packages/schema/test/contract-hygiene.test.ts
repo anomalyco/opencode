@@ -13,6 +13,7 @@ import { Project } from "../src/project.js"
 import { SkillAttachment } from "../src/prompt.js"
 import { Provider } from "../src/provider.js"
 import { Pty } from "../src/pty.js"
+import { Sandbox } from "../src/sandbox.js"
 import { Session } from "../src/session.js"
 import { SessionMessage } from "../src/session-message.js"
 import { SessionInbox } from "../src/session-inbox.js"
@@ -203,6 +204,12 @@ describe("contract hygiene", () => {
       Project.Time,
       Project.Info,
       Pty.Info,
+      Sandbox.Backend,
+      Sandbox.Mount,
+      Sandbox.Network,
+      Sandbox.Ui,
+      Sandbox.Policy,
+      Sandbox.Status,
       Session.ListAnchor,
       Session.ListCursor,
       Session.ListFilter,

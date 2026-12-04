@@ -101,6 +101,8 @@ export type SessionInboxCompactionPayload = {}
 
 export type ShellID = string
 
+export type SandboxBackend = "mxc"
+
 export type SessionMessageNative = { [x: string]: JsonValue }
 
 export type SessionMessageToolStateStreaming = { status: "streaming"; input: string }
@@ -591,6 +593,7 @@ export type SessionMessageShell = {
   status: "running" | "exited" | "timeout" | "killed"
   exit?: number | "Infinity" | "-Infinity" | "NaN"
   output?: { output: string; cursor: number; size: number; truncated: boolean }
+  sandbox?: SandboxBackend
 }
 
 export type ShellInfo = {
@@ -604,6 +607,7 @@ export type ShellInfo = {
   exit?: number
   signal?: string
   metadata: { [x: string]: any }
+  sandbox?: SandboxBackend
   time: { started: number; completed?: number }
 }
 
@@ -618,6 +622,7 @@ export type ShellInfo1 = {
   exit?: number
   signal?: string
   metadata: { [x: string]: JsonValue }
+  sandbox?: SandboxBackend
   time: { started: number; completed?: number }
 }
 
@@ -2880,6 +2885,35 @@ export type ConfigEntry =
             | boolean
             | { model?: ConfigModelShort | { providerID: string; model: string; variant?: string } }
           subagent_depth?: number
+          sandbox?:
+            | false
+            | {
+                backend: "mxc"
+                enabled?: boolean
+                containment?: "microvm" | "processcontainer"
+                shell?: string
+                pass_env?: Array<string>
+                environment?: { [x: string]: string }
+                image?: string
+                mount?: string
+                readonly_paths?: Array<string>
+                denied_paths?: Array<string>
+                network?: {
+                  egress?: {
+                    default?: "allow" | "deny"
+                    allow?: Array<{
+                      to?: Array<{ cidr: string; except?: Array<string> }>
+                      ports?: Array<{ port?: number; end_port?: number; protocol?: "tcp" | "udp" | "icmp" | "any" }>
+                    }>
+                    deny?: Array<{
+                      to?: Array<{ cidr: string; except?: Array<string> }>
+                      ports?: Array<{ port?: number; end_port?: number; protocol?: "tcp" | "udp" | "icmp" | "any" }>
+                    }>
+                  }
+                  ingress?: { default?: "allow" | "deny"; host_loopback?: "allow" | "deny" }
+                }
+                ui?: { disable?: boolean; clipboard?: "none" | "read" | "write" | "all"; injection?: boolean }
+              }
           location_idle_timeout?: string | false
           policies?: Array<{
             action:

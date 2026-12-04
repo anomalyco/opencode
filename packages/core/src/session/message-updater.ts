@@ -211,6 +211,7 @@ export function update(adapter: Adapter, event: SessionEvent.DurableEvent) {
             shellID: event.data.shell.id,
             command: event.data.shell.command,
             status: event.data.shell.status,
+            ...(event.data.shell.sandbox ? { sandbox: event.data.shell.sandbox } : {}),
             time: { created },
           }),
         )
