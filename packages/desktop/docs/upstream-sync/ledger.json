@@ -2,25 +2,25 @@
   "generated_at": "2026-12-05",
   "upstream_repo": "anomalyco/opencode",
   "upstream_reference_base": "f6e0c2d0833ffe772035f221fed923e1cd5fb408",
-  "upstream_head": "00f645303a267b993a47293b8ac325ebf804bd54",
+  "upstream_head": "87afee06f4800f6b0eb59b0b4e6a6702df388375",
   "upstream_pre_window_base": "3751be8138ebcf33343eb3f3d011b32fc814103c",
   "rune_desktop_repo": "anomalyco/opencode-rune",
-  "rune_desktop_head": "145655a2d6",
-  "post_1114_commit_count": 1314,
-  "post_1114_in_ledger": 458,
-  "post_1114_skipped": 856,
+  "rune_desktop_head": "b04a9cefee",
+  "post_1114_commit_count": 1321,
+  "post_1114_in_ledger": 461,
+  "post_1114_skipped": 860,
   "post_1114_skipped_breakdown": {
     "test-only": 57,
     "ci-bench-deps": 45,
-    "docs-site-data": 128,
+    "docs-site-data": 129,
     "tui-only": 46,
     "cli-acp-only": 51,
-    "server-core-ai-codemode-internal": 529
+    "server-core-ai-codemode-internal": 532
   },
   "pre_1114_carryover_rows": 15,
-  "total_ledger_rows": 479,
+  "total_ledger_rows": 482,
   "status_counts": {
-    "have it": 356,
+    "have it": 359,
     "not applicable": 121,
     "differs on purpose": 1,
     "partly": 1,
@@ -12484,6 +12484,94 @@
       "depends_on": "none",
       "risks": "none",
       "workstream": "N/A"
+    },
+    {
+      "id": "UP-459",
+      "window": "post-1120",
+      "pr": 68279,
+      "sha": "b554ad2ded",
+      "title": "feat(server): signed ticket URLs for machine file media",
+      "merged": "2026-12-04",
+      "packages": [
+        "server",
+        "protocol",
+        "client",
+        "app"
+      ],
+      "main_files": [
+        "packages/protocol/src/groups/machine.ts",
+        "packages/app/src/runtime/server/api.ts",
+        "packages/app/src/workspaces/files/content-machine.ts",
+        "packages/app/src/workspaces/files/model.tsx"
+      ],
+      "summary": "Adds POST /api/experimental/machine/file/ticket issuing short-lived signed read URLs for paired-machine media on password-protected servers, probes the URL with HEAD, falls back to download on error, and marks streamed content stale 60 s before expiry.",
+      "size": "M",
+      "status": "have it",
+      "rune_files": [
+        "crates/opencode-kit/src/client.rs",
+        "crates/opencode-kit/src/client/machine_files.rs",
+        "features/files/src/ops.rs",
+        "features/files/src/video.rs"
+      ],
+      "status_evidence": "PR #2438 (dev b04a9cefee) adds MachineFileTicket, Server::server_relative_url, Server::machine_file_ticket, and Server::head_ticket_ok, streams password-protected paired-machine videos via AuthVideoSource::Stream with fallback to TempMediaFile, and marks FileVideo stale 60 s before expiry for refresh on next ensure_file.",
+      "depends_on": "UP-449 (#68150), UP-450 (#68151)",
+      "risks": "none",
+      "workstream": "UPSTREAM"
+    },
+    {
+      "id": "UP-460",
+      "window": "post-1120",
+      "pr": 68139,
+      "sha": "01c3c3ffb4",
+      "title": "fix(app): keep the shown permission request when another arrives",
+      "merged": "2026-12-04",
+      "packages": [
+        "app"
+      ],
+      "main_files": [
+        "packages/app/src/session/requests/model.ts",
+        "packages/app/src/session/requests/session-request-tree.ts"
+      ],
+      "summary": "Passes the currently shown permission request ID into sessionPermissionRequest so a newly arriving permission in an earlier session of the tree cannot replace the shown request until it is resolved, filtered out, or outside the tree.",
+      "size": "XS",
+      "status": "have it",
+      "rune_files": [
+        "crates/session-view/src/dock/permission.rs",
+        "crates/session-view/src/dock/question/mod.rs",
+        "apps/desktop/src/kernel.rs"
+      ],
+      "status_evidence": "[verified-hunks] Already enforced in PR #2334 (dev 733edc940): crates/session-view/src/dock/permission.rs:46-87,116-167 (QueueState::Showing, step, queue, sync, active) pins the active request_id for the viewed session while it remains in the tree-scoped, non-replied, !auto_accept||required queue, reconciled in apps/desktop/src/kernel.rs:494 and Dock::forget (dock/question/mod.rs:74-76).",
+      "depends_on": "none",
+      "risks": "none",
+      "workstream": "UPSTREAM"
+    },
+    {
+      "id": "UP-461",
+      "window": "post-1120",
+      "pr": 68280,
+      "sha": "ad928cbdde",
+      "title": "feat(server): read workspace files through the machine file routes",
+      "merged": "2026-12-04",
+      "packages": [
+        "server",
+        "protocol",
+        "util"
+      ],
+      "main_files": [
+        "packages/protocol/src/groups/machine.ts",
+        "packages/server/src/handlers/machine.ts",
+        "packages/util/src/path.ts"
+      ],
+      "summary": "Extends machine-path parsing and machine file routes to accept workspace IDs (wrk_*) alongside paired machine names and rejects malformed leading double-slash or single-backslash paths.",
+      "size": "S",
+      "status": "have it",
+      "rune_files": [
+        "crates/opencode-kit/src/machine_path.rs"
+      ],
+      "status_evidence": "PR #2435 (dev 25f29410f4) aligns crates/opencode-kit/src/machine_path.rs to all 51 shared machine-paths.json cases, supporting wrk_* workspace paths and rejecting leading double-slash/backslash paths.",
+      "depends_on": "UP-449 (#68150)",
+      "risks": "none",
+      "workstream": "UPSTREAM"
     }
   ],
   "browser_security_review": {
