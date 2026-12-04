@@ -2869,6 +2869,7 @@ export type ConfigEntry =
           opencode_api?: boolean
           mcp_skills?: boolean
           compaction_jobs?: boolean
+          interrupt_cascade?: boolean
           sqlite_fts?: boolean
           google_ai_plan?: boolean
           browser_stream_tunnel?: boolean

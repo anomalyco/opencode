@@ -8,6 +8,7 @@ import { Event } from "@opencode/schema/event"
 import { FSUtil } from "@opencode/util/fs-util"
 import { Bus } from "../bus.js"
 import { CodeModeAgents } from "../codemode/agents.js"
+import { SessionStopping } from "./stopping.js"
 import { Database } from "../database/database.js"
 import { Instance } from "../instance/service.js"
 import { ShellResult } from "../shell/result.js"
@@ -58,7 +59,7 @@ export const make = Effect.fn("Session.make")(function* () {
     return session
   })
   const requireOpen = (session: SessionSchema.Info) =>
-    CodeModeAgents.isClosedWorker(session.id, session.metadata) || CodeModeAgents.isStopping(session.id)
+    CodeModeAgents.isClosedWorker(session.id, session.metadata) || SessionStopping.isStopping(session.id)
       ? Effect.fail(new ClosedError({ sessionID: session.id }))
       : Effect.void
   const message = Effect.fn("Session.message")(function* (sessionID: SessionSchema.ID, messageID: SessionMessage.ID) {

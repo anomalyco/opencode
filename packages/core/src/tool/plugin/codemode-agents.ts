@@ -8,6 +8,7 @@ import type { SessionHooks } from "@opencode/plugin/effect/session"
 import { Cause, Effect, Exit, Result, type Schema, Scope } from "effect"
 import { Agent } from "../../agent.js"
 import { CodeModeAgents } from "../../codemode/agents.js"
+import { SessionStopping } from "../../session/stopping.js"
 import { Config } from "../../config.js"
 import { Flag } from "../../flag.js"
 import { Job } from "../../job.js"
@@ -117,16 +118,17 @@ export const Plugin = {
     // descendants. Marks children stopping before cancelling their jobs so no late settlement reports to a parent.
     const stopTree = (sessionID: SessionSchema.ID): Effect.Effect<void> =>
       Effect.gen(function* () {
-        CodeModeAgents.markStopping(sessionID)
+        SessionStopping.markStopping(sessionID)
         return yield* Effect.gen(function* () {
           const stoppedChildren = new Set<SessionSchema.ID>()
           while (true) {
             yield* cancelPendingInbox(sessionID)
             const knownChildren = yield* sessions.list({ parentID: sessionID, limit: 1000 }).pipe(Effect.orDie)
-            for (const item of knownChildren.data) CodeModeAgents.markStopping(item.id)
+            for (const item of knownChildren.data) SessionStopping.markStopping(item.id)
             yield* Effect.gen(function* () {
               yield* jobs.cancelSession(sessionID)
-              yield* sessions.interrupt(sessionID)
+              // This walk owns the cascade, so the Session's own interrupt only stops this node.
+              yield* sessions.interrupt(sessionID, { cascade: false })
               yield* sessions.wait(sessionID).pipe(Effect.catchTag("Session.NotFoundError", () => Effect.void))
               yield* jobs.cancelSession(sessionID)
               const children = yield* sessions.list({ parentID: sessionID, limit: 1000 }).pipe(Effect.orDie)
@@ -137,7 +139,7 @@ export const Plugin = {
             }).pipe(
               Effect.ensuring(
                 Effect.sync(() => {
-                  for (const item of knownChildren.data) CodeModeAgents.unmarkStopping(item.id)
+                  for (const item of knownChildren.data) SessionStopping.unmarkStopping(item.id)
                 }),
               ),
             )
@@ -147,7 +149,7 @@ export const Plugin = {
             const hasNewChild = nextChildren.data.some((item) => !stoppedChildren.has(item.id))
             if (remainingInbox.length === 0 && !stillActive && !hasNewChild) return
           }
-        }).pipe(Effect.ensuring(Effect.sync(() => CodeModeAgents.unmarkStopping(sessionID))))
+        }).pipe(Effect.ensuring(Effect.sync(() => SessionStopping.unmarkStopping(sessionID))))
       })
 
     const closeAgent = (childID: SessionSchema.ID) =>
@@ -415,7 +417,9 @@ export const Plugin = {
                 .resume(child.id)
                 .pipe(
                   Effect.onInterrupt(() =>
-                    sessions.interrupt(child.id).pipe(Effect.andThen(sessions.wait(child.id).pipe(Effect.ignore))),
+                    sessions
+                      .interrupt(child.id, { cascade: false })
+                      .pipe(Effect.andThen(sessions.wait(child.id).pipe(Effect.ignore))),
                   ),
                 )
               const [last] = yield* sessions.messages({

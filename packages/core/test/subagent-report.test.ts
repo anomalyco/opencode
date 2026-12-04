@@ -4,6 +4,7 @@ import { AIError, TransportError } from "@opencode/ai/effect"
 import { Agent } from "@opencode/core/agent"
 import { Automation } from "@opencode/schema/automation"
 import { CodeModeAgents } from "@opencode/core/codemode/agents"
+import { SessionStopping } from "@opencode/core/session/stopping"
 import { Bus } from "@opencode/core/bus"
 import { Database } from "@opencode/core/database/database"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
@@ -184,7 +185,7 @@ describe("SubagentReport settlement", () => {
       const context = yield* buildExecution(scope, () => Effect.void)
       const execution = Context.get(context, SessionExecution.Service)
 
-      CodeModeAgents.markStopping(stopping)
+      SessionStopping.markStopping(stopping)
       yield* Effect.gen(function* () {
         const job = yield* jobs.start({
           id: stopping,
@@ -201,7 +202,7 @@ describe("SubagentReport settlement", () => {
         })
         yield* jobs.wait({ id: job.id })
         yield* execution.awaitIdle(stopping)
-      }).pipe(Effect.ensuring(Effect.sync(() => CodeModeAgents.unmarkStopping(stopping))))
+      }).pipe(Effect.ensuring(Effect.sync(() => SessionStopping.unmarkStopping(stopping))))
 
       expect(yield* SessionInbox.list(database.db, parent)).toEqual([])
       expect(yield* jobs.pendingBackground).toEqual([])

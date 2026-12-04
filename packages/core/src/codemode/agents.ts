@@ -49,11 +49,11 @@ export function sessionMarker(
   }
 }
 
-// Process-local registries for live worker handles in this process and sessions currently being torn down.
+// Process-local registry for live worker handles in this process. Sessions being torn down are tracked in
+// `session/stopping.ts`, which every kind of stop shares.
 // Durable read-only state is keyed strictly on `marker.closed === true` so historical children and live workers
 // owned by another process sharing the database are never falsely rejected as closed.
 const openWorkers = new Set<string>()
-const stoppingCounts = new Map<string, number>()
 
 export function openWorker(sessionID: string) {
   openWorkers.add(sessionID)
@@ -70,23 +70,6 @@ export function isOpenWorker(sessionID: string) {
 /** True when this worker session has been durably marked closed. */
 export function isClosedWorker(sessionID: string, metadata: Readonly<Record<string, unknown>> | undefined): boolean {
   return sessionMarker(sessionID, metadata)?.closed === true
-}
-
-export function markStopping(sessionID: string) {
-  stoppingCounts.set(sessionID, (stoppingCounts.get(sessionID) ?? 0) + 1)
-}
-
-export function unmarkStopping(sessionID: string) {
-  const count = stoppingCounts.get(sessionID) ?? 0
-  if (count <= 1) {
-    stoppingCounts.delete(sessionID)
-    return
-  }
-  stoppingCounts.set(sessionID, count - 1)
-}
-
-export function isStopping(sessionID: string) {
-  return (stoppingCounts.get(sessionID) ?? 0) > 0
 }
 
 /** A schema a script passed, ready to send to a model and to check its answer against. */
