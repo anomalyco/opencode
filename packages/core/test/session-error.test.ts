@@ -66,6 +66,29 @@ describe("toSessionError", () => {
     expect(toSessionError(llm(new UnknownProviderError({ message: "unknown" }))).type).toBe("provider.unknown")
   })
 
+  test("names the failure when the provider's message is a bare Error", () => {
+    const body = JSON.stringify({ type: "error", error: { type: "rate_limit_error", message: "Error" } })
+    const limited = RequestExecutor.httpFailure({
+      message: "Error",
+      url: "https://api.anthropic.com/v1/messages",
+      status: 429,
+      responseBody: body,
+    })
+    expect(toSessionError(limited)).toEqual({
+      type: "provider.rate-limit",
+      message: "The provider rate limited this request. Try again later. (HTTP 429)",
+      status: 429,
+      response: { body },
+    })
+    expect(toSessionError(llm(new AuthenticationError({ message: "Error" }))).message).toBe(
+      "The provider rejected the credentials. Check the API key or reconnect the provider.",
+    )
+    expect(toSessionError(llm(new UnknownProviderError({ message: "" }))).message).toBe("The provider request failed.")
+    expect(toSessionError(llm(new AuthenticationError({ message: "Incorrect API key provided" }))).message).toBe(
+      "Incorrect API key provided",
+    )
+  })
+
   test("separates the free and Go usage limits from paid rate limits, credit limits, and other providers' 429s", () => {
     const fail = (url: string, body: unknown, headers?: Record<string, string>) =>
       RequestExecutor.httpFailure({

@@ -34,6 +34,19 @@ const tokenSharingMessages = {
     "This ChatGPT connection isn't authorized for this request. Reconnect to ChatGPT or choose another connection.",
 }
 
+// What a provider failure says when the provider's own message names nothing.
+const genericMessages: Record<string, string> = {
+  "provider.rate-limit": "The provider rate limited this request. Try again later.",
+  "provider.auth": "The provider rejected the credentials. Check the API key or reconnect the provider.",
+  "provider.quota": "The provider's usage quota is used up. Check the account's plan or billing.",
+  "provider.content-filter": "The provider blocked this request under its content policy.",
+  "provider.transport": "The connection to the provider failed.",
+  "provider.internal": "The provider had an internal error. Try again later.",
+  "provider.invalid-output": "The provider sent a response that couldn't be read.",
+  "provider.invalid-request": "The provider rejected the request.",
+  "provider.timeout": "The provider request timed out.",
+}
+
 const FREE_USAGE_LIMIT_MESSAGE =
   "Free usage limit reached. Connect a provider or subscribe to OpenCode Go to keep going, or switch models."
 const BUDGET_LIMIT_MESSAGE = "Workspace usage limit reached. Model use is paused until the limit resets."
@@ -144,11 +157,21 @@ function providerError(type: string, reason: AIError["reason"]): SessionError.Er
   const retryAfterMs = "retryAfterMs" in reason ? reason.retryAfterMs : undefined
   return {
     type,
-    message: Object.entries(tokenSharingMessages).find(([code]) => reason.body?.includes(code))?.[1] ?? reason.message,
+    message:
+      Object.entries(tokenSharingMessages).find(([code]) => reason.body?.includes(code))?.[1] ??
+      providerMessage(type, reason.message, status),
     ...(status === undefined ? {} : { status }),
     ...(reason.body === undefined ? {} : { response: { body: reason.body } }),
     ...(retryAfterMs === undefined ? {} : { retryAfterMs }),
   }
+}
+
+// Some providers send a bare "Error" as the message, as Anthropic does for subscription rate limits, which would show
+// as "Error: Error". The failure's type still says what went wrong, so that names it instead.
+function providerMessage(type: string, message: string, status: number | undefined) {
+  if (!/^(error\.?)?$/i.test(message.trim())) return message
+  const summary = genericMessages[type] ?? "The provider request failed."
+  return status === undefined ? summary : `${summary} (HTTP ${status})`
 }
 
 /**
