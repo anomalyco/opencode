@@ -105,7 +105,7 @@ export const Plugin = define({
       // Confirmed skills are named by their whole path, so they never take or change a listed skill's ID.
       const confirmed = state.confirmed.map((skill) => ({
         skill,
-        id: Skill.ID.make(`${skill.server}:${path(skill.entry.uri).join(".")}`),
+        id: Skill.ID.make(`${label(skill.server)}:${path(skill.entry.uri).join(".")}`),
       }))
       for (const { skill, id } of [...ids(state.listed), ...confirmed]) {
         if (!SkillDiscovery.isSafeSegment(id) || editor.get(id)) continue
@@ -221,7 +221,7 @@ const accept = (skills: ReadonlyArray<Mcp.Skill>) =>
  * one skill under two URI schemes, also get a hash of the URI.
  */
 function ids(listed: ReadonlyArray<Served>) {
-  return Array.from(Map.groupBy(listed, (skill) => `${skill.server}:${skill.name}`)).flatMap(([id, group]) => {
+  return Array.from(Map.groupBy(listed, (skill) => `${label(skill.server)}:${skill.name}`)).flatMap(([id, group]) => {
     if (group.length === 1) return group.map((skill) => ({ skill, id: Skill.ID.make(id) }))
     const segments = group.map((skill) => path(skill.entry.uri))
     const longest = Math.max(...segments.map((parts) => parts.length))
@@ -230,9 +230,12 @@ function ids(listed: ReadonlyArray<Served>) {
         segments.map((parts) => parts.slice(-(index + 2)).join(".")),
       ).find((candidate) => new Set(candidate).size === candidate.length) ??
       group.map((skill, index) => `${segments[index]?.join(".")}.${Hash.sha256(skill.entry.uri).slice(0, 8)}`)
-    return group.map((skill, index) => ({ skill, id: Skill.ID.make(`${skill.server}:${labels[index]}`) }))
+    return group.map((skill, index) => ({ skill, id: Skill.ID.make(`${label(skill.server)}:${labels[index]}`) }))
   })
 }
+
+/** A server name as an ID's first part, which can't hold a path separator: `uber/gateway` becomes `uber%2Fgateway`. */
+const label = (server: string) => server.replace(/[/\\]/g, encodeURIComponent)
 
 const path = (uri: string) =>
   uri
