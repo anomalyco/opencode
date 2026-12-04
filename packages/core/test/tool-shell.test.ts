@@ -379,7 +379,8 @@ const durableShell = (
           return data
         }),
       wait: (data) => durable.wait(data, context).pipe(Effect.map((result) => result.output)),
-      cancel: (data) => Effect.sync(() => void (counters.cancels += 1)).pipe(Effect.andThen(durable.cancel(data))),
+      cancel: (data) =>
+        Effect.sync(() => void (counters.cancels += 1)).pipe(Effect.andThen(durable.cancel(data, context))),
     }),
   })
 }

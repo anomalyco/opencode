@@ -333,7 +333,7 @@ const layer = Layer.effect(
                   Exit.isSuccess(exit) ||
                   (Cause.hasInterruptsOnly(exit.cause) && Exit.isSuccess(saved) && handoff?.() === true)
                     ? Effect.void
-                    : Effect.ignoreCause(Effect.suspend(() => phases.cancel(data))),
+                    : Effect.ignoreCause(Effect.suspend(() => phases.cancel(data, context))),
                 ),
               ),
           ),
@@ -469,7 +469,7 @@ const layer = Layer.effect(
               Effect.onExit((exit) => {
                 if (data === undefined || Exit.isSuccess(exit)) return Effect.void
                 const work = data
-                return Effect.ignoreCause(spec.cancel(work))
+                return Effect.ignoreCause(spec.cancel(work, phase))
               }),
               Effect.map((value) => Result.succeed(value)),
               Effect.catchTag("Tool.Error", (failure) => Effect.succeed(Result.fail(failure))),
@@ -526,7 +526,7 @@ const layer = Layer.effect(
           "session.id": context.sessionID,
           "gen_ai.agent.name": context.agent,
         })
-        yield* Effect.suspend(() => spec.cancel(record.data)).pipe(Effect.mapError(settleError))
+        yield* Effect.suspend(() => spec.cancel(record.data, context)).pipe(Effect.mapError(settleError))
       }),
     })
 
