@@ -552,8 +552,8 @@ fn run_sign_in(host: &mut dyn ConnectHost, session: u32, provider: String, effec
     }
 }
 
-/// Reads the catalogs after a sign-in. The Console's workspace providers can land after its
-/// grant, so its refresh (`tries`) reads again until they show or the tries run out.
+/// Reads the catalogs after a sign-in. The Console's credential can land after its grant, so its
+/// refresh (`tries`) reads again until the credential shows or the tries run out.
 fn refresh_connection(host: &mut dyn ConnectHost, dir: Option<String>, provider: String, session: u32, attempt: u32, tries: Option<u32>) {
     catalog::sync_catalogs_with(
         host,
@@ -583,7 +583,7 @@ fn finish_refresh_connection(
         return;
     }
     if let Some(n) = tries.filter(|n| *n > 0)
-        && !console_loaded(host)
+        && !console_loaded(host, dir.as_deref())
     {
         host.spawn_job(ConnectJob::Timer {
             delay: Duration::from_millis(500),
@@ -592,7 +592,7 @@ fn finish_refresh_connection(
         return;
     }
     let catalog = Snapshot {
-        pending: tries == Some(0) && !console_loaded(host),
+        pending: tries == Some(0) && !console_loaded(host, dir.as_deref()),
         has_models: crate::has_models(host, &provider),
         sign_in_model: (provider != CONSOLE).then(|| sign_in_model(host, &provider)).flatten(),
     };
@@ -617,15 +617,14 @@ fn sign_in_model(host: &dyn ConnectHost, provider: &str) -> Option<crate::dialog
     Some(crate::dialog::ModelChoice { key: model.key, variant })
 }
 
-/// A signed-in Console workspace lists its own providers beside `opencode`, or paid `opencode`
-/// models when it adds none (the server lists only the free ones without a key). Provider names
-/// are Console's display values and are never read here.
-fn console_loaded(host: &dyn ConnectHost) -> bool {
-    let workspace_provider = catalog::provider_infos(host, crate::connect_dir(host))
-        .unwrap_or_default()
-        .iter()
-        .any(|p| p.integration.as_deref() == Some(CONSOLE) && p.id != CONSOLE);
-    workspace_provider || crate::connection_models(host, CONSOLE).iter().any(|m| m.provider == CONSOLE && !m.free)
+/// Whether the catalog sync that just landed (integrations, providers and models read together
+/// after the sign-in) shows OpenCode with an active credential, as the TUI continues after its
+/// one re-sync (`connected`, `packages/tui/src/component/dialog-integration.tsx`). A workspace may
+/// add no providers and, unfunded, no paid models, so neither is a signal.
+fn console_loaded(host: &dyn ConnectHost, dir: Option<&str>) -> bool {
+    catalog::integration_of(host, dir, CONSOLE)
+        .and_then(|i| i.accounts().first().copied())
+        .is_some_and(|c| c.status.is_none())
 }
 
 fn account_label(host: &dyn ConnectHost, provider: &str, account: &str) -> String {

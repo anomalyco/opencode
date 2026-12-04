@@ -500,6 +500,27 @@ mod scenes {
                 connect(State::Waiting(sel, Signin::Browser { method, auth, failed: false, paste: Paste::Unsupported })),
             );
         }),
+        // An unfunded workspace with no Go and no providers of its own: after the sign-in's
+        // re-sync, OpenCode lists only free models (opencode-console#10374).
+        ("connect-console-unfunded", |s| {
+            use opencode_feature_connect::{CatalogRead, ConnectReply, SyncAfter, apply_reply};
+            use opencode_kit::integration::{Connection, Integration};
+            let method = oauth("device", "Sign in with OpenCode");
+            let signin = Signin::Key(method.clone());
+            super::preview_step(s, "opencode", connect(State::Refreshing(sel(method), signin)));
+            let credential = Connection { credential: true, id: "cred-personal".into(), label: "Personal".into(), method: "oauth".into(), status: None };
+            let read = CatalogRead {
+                integrations: Some(vec![Integration { id: "opencode".into(), name: "OpenCode".into(), connections: vec![credential], ..Default::default() }]),
+                providers: Some(serde_json::json!([{ "id": "opencode", "name": "Personal / OpenCode", "integrationID": "opencode" }])),
+                models: Some(serde_json::json!([
+                    { "id": "big-pickle", "providerID": "opencode", "name": "Big Pickle", "cost": [{ "input": 0.0 }] },
+                    { "id": "minimax-free", "providerID": "opencode", "name": "MiniMax M2.5 Free", "cost": [{ "input": 0.0 }] },
+                ])),
+                agents: None,
+            };
+            let after = SyncAfter::RefreshConnection { dir: None, provider: "opencode".into(), session: 1, attempt: 2, tries: Some(20) };
+            apply_reply(s, ConnectReply::CatalogsSynced { dir: None, read, after }, &mut rune::Tx::default());
+        }),
         ("connect-browser", |s| {
             let method = oauth("poe", "Login with Poe (browser)");
             let auth = Authorization {
