@@ -1,5 +1,17 @@
 import { describe, expect, test } from "bun:test"
-import { Message, ToolMessage, ToolResultPart, Media, UserMessage, TextPart } from "@opencode/ai/effect"
+import {
+  ai,
+  LanguageModel,
+  Message,
+  ToolMessage,
+  ToolCallPart,
+  ToolResultPart,
+  Media,
+  UserMessage,
+  TextPart,
+} from "@opencode/ai/effect"
+import { OpenAIChat } from "@opencode/ai/internal/protocols"
+import { Effect } from "effect"
 import { boundImages, unsupportedParts } from "@opencode/core/session/model-request"
 
 const capabilities = (input: string[]) => ({ tools: true, input, output: ["text"] })
@@ -56,6 +68,43 @@ describe("SessionModelRequest.unsupportedParts", () => {
           },
         ],
       },
+    })
+  })
+
+  test("omits mixed-case tool images from text-only provider requests", async () => {
+    const model = LanguageModel.make({ id: "fixture", provider: "test", api: OpenAIChat.api })
+    const message = Message.tool(
+      ToolResultPart.make({
+        id: "call_image",
+        name: "mcp_render",
+        result: {
+          type: "content",
+          value: [
+            { type: "text", text: "rendered chart" },
+            { type: "file", uri: "data:IMAGE/PNG;base64,aGVsbG8=", mime: "IMAGE/PNG", name: "chart.png" },
+          ],
+        },
+      }),
+    )
+    const lower = async (input: string[]) => {
+      const history = [
+        Message.user("Render a chart"),
+        Message.assistant(ToolCallPart.make({ id: "call_image", name: "mcp_render", input: {} })),
+        message,
+      ]
+      const request = ai.request({ model, messages: unsupportedParts(history, capabilities(input)) })
+      return Effect.runPromise(OpenAIChat.fromRequest(request))
+    }
+
+    const vision = await lower(["text", "image"])
+    expect(JSON.stringify(vision.messages)).toContain('"type":"image_url"')
+    const text = await lower(["text"])
+    expect(JSON.stringify(text.messages)).not.toContain('"type":"image_url"')
+    expect(text.messages).toContainEqual({
+      role: "tool",
+      tool_call_id: "call_image",
+      content:
+        'rendered chart\nERROR: Cannot read "chart.png" (this model does not support image input). Inform the user.',
     })
   })
 

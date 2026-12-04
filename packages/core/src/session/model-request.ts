@@ -136,10 +136,11 @@ export const baseTranscript = (input: {
 }
 
 const mimeToModality = (mime: string) => {
-  if (mime.startsWith("image/")) return "image"
-  if (mime.startsWith("audio/")) return "audio"
-  if (mime.startsWith("video/")) return "video"
-  if (mime === "application/pdf") return "pdf"
+  const type = mime.toLowerCase()
+  if (type.startsWith("image/")) return "image"
+  if (type.startsWith("audio/")) return "audio"
+  if (type.startsWith("video/")) return "video"
+  if (type === "application/pdf") return "pdf"
 }
 
 // xAI rejects any other image type (e.g. GIF) with invalid_image, and the stored image would fail every later turn.
