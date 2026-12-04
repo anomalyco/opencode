@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use opencode_api::client::Client;
 use opencode_api::transport::{BoxFuture, Request, Response, Transport};
+use opencode_local::cli_config::Info;
 use opencode_local::model_pref::Model;
 use opencode_local::storage::Storage;
 use opencode_parity::fixtures_dir;
@@ -903,6 +904,18 @@ fn free_model_search_ties_keep_the_servers_order() {
     assert!(at("Pickle 3") < at("Pickle 2") && at("Pickle 2") < at("Pickle 1"), "{screen}");
 }
 
+#[test]
+fn every_model_is_found_by_its_id_and_by_provider_and_id() {
+    let (providers, models) = corpus_catalog();
+    let (h, _home) = serve(providers, models.clone(), support::decode(PICKER));
+    for info in models.as_array().unwrap() {
+        let (provider, id) = (info["providerID"].as_str().unwrap(), info["id"].as_str().unwrap());
+        for query in [id.to_owned(), format!("{provider}/{id}")] {
+            let found = model::options(&h.tui.local, &query);
+            assert!(found.iter().any(|option| option.value == Model::new(provider, id)), "{query}");
+        }
+    }
+}
 /// The corpus catalog, cut from models.dev (`packages/core/src/models-dev/snapshot.txt`) with its release dates: the
 /// providers, in the picker's provider order, and the models in server order (newest first).
 fn corpus_catalog() -> (Value, Value) {
@@ -974,36 +987,44 @@ fn corpus_catalog() -> (Value, Value) {
 /// cursor lands, and Enter) over the corpus catalog. `None` is unreachable.
 #[test]
 fn model_picker_corpus() {
-    // (query, provider, model, keystrokes). The empty query means the model used last.
-    const CORPUS: &[(&str, &str, &str, Option<usize>)] = &[
-        ("", "anthropic", "claude-opus-5-5", Some(1)),
-        ("openai", "openai", "gpt-6.2-sol", Some(7)),
-        ("sol", "openai", "gpt-6.2-sol", Some(6)),
-        ("6.2", "openai", "gpt-6.2-sol", Some(5)),
-        ("luna", "openai", "gpt-6-luna", Some(5)),
-        ("opus", "anthropic", "claude-opus-5-5", Some(5)),
-        ("claude", "anthropic", "claude-fable-5-2", Some(9)),
-        ("gpt-6.2-sol", "openai", "gpt-6.2-sol", None),
-        ("gpt-6.1-terra", "openai", "gpt-6.1-terra", None),
-        ("openai/gpt", "openai", "gpt-6.2-sol", None),
-        ("openai/6.2", "openai", "gpt-6.2-sol", None),
-        ("astra high", "openai", "gpt-6-astra", None),
+    // (query, provider, model, keystrokes today, keystrokes with the `model-picker` experiment). The empty query means
+    // the model used last.
+    type Row = (&'static str, &'static str, &'static str, Option<usize>, Option<usize>);
+    const CORPUS: &[Row] = &[
+        ("", "anthropic", "claude-opus-5-5", Some(1), Some(1)),
+        ("openai", "openai", "gpt-6.2-sol", Some(7), Some(7)),
+        ("sol", "openai", "gpt-6.2-sol", Some(6), Some(6)),
+        ("6.2", "openai", "gpt-6.2-sol", Some(5), Some(5)),
+        ("luna", "openai", "gpt-6-luna", Some(5), Some(5)),
+        ("opus", "anthropic", "claude-opus-5-5", Some(5), Some(5)),
+        ("claude", "anthropic", "claude-fable-5-2", Some(9), Some(9)),
+        ("gpt-6.2-sol", "openai", "gpt-6.2-sol", None, Some(13)),
+        ("gpt-6.1-terra", "openai", "gpt-6.1-terra", None, Some(14)),
+        ("openai/gpt", "openai", "gpt-6.2-sol", None, Some(14)),
+        ("openai/6.2", "openai", "gpt-6.2-sol", None, Some(11)),
+        ("astra high", "openai", "gpt-6-astra", None, None),
+        ("x-ai/grok", "openrouter", "x-ai/grok-4.7", None, Some(10)),
     ];
     let (providers, models) = corpus_catalog();
-    let (h, _home) = serve(providers, models);
-    let measured: Vec<_> = CORPUS
-        .iter()
-        .map(|&(query, provider, id, _)| {
-            let intended = Model::new(provider, id);
-            if query.is_empty() {
-                h.tui.local.set(&intended, true);
-            }
-            (query, provider, id, keystrokes(&h, query, &intended))
-        })
-        .collect();
+    let measure = |config: &str| -> Vec<_> {
+        let (h, _home) = serve(providers.clone(), models.clone(), support::decode(config));
+        CORPUS
+            .iter()
+            .map(|&(query, provider, id, ..)| {
+                let intended = Model::new(provider, id);
+                if query.is_empty() {
+                    h.tui.local.set(&intended, true);
+                }
+                keystrokes(&h, query, &intended)
+            })
+            .collect()
+    };
+    let (off, on) = (measure("{}"), measure(PICKER));
+    let measured: Vec<Row> =
+        CORPUS.iter().zip(off.iter().zip(&on)).map(|(row, (&off, &on))| (row.0, row.1, row.2, off, on)).collect();
     assert_eq!(measured, CORPUS);
+    assert!(fixtures_dir().join("../deviations/E16-model-picker.md").exists());
 }
-
 /// Keystrokes to choose `intended` by searching `query`: Enter after 0, 1, 2, … down presses until it is chosen;
 /// `None` when nothing matches or the presses wrap around.
 fn keystrokes(h: &support::Harness, query: &str, intended: &Model) -> Option<usize> {
@@ -1031,14 +1052,17 @@ fn keystrokes(h: &support::Harness, query: &str, intended: &Model) -> Option<usi
 }
 /// Opens the model picker on a server with one provider and `models` in server order. The directory is the home.
 fn picker(provider: Value, models: Value) -> (support::Harness, opencode_util::temp::TempDir) {
-    let (h, home) = serve(json!([provider]), models);
+    let (h, home) = serve(json!([provider]), models, support::decode("{}"));
     model::show(&h.tui.local, None);
     h.wait_for("esc");
     (h, home)
 }
 
-/// Mounts the TUI on a server with `providers` and `models` in server order. The directory is the home.
-fn serve(providers: Value, models: Value) -> (support::Harness, opencode_util::temp::TempDir) {
+/// The config that turns the `model-picker` experiment on.
+const PICKER: &str = r#"{ "experimental": { "model-picker": true } }"#;
+
+/// Mounts the TUI with `config` on a server with `providers` and `models` in server order. The directory is the home.
+fn serve(providers: Value, models: Value, config: Info) -> (support::Harness, opencode_util::temp::TempDir) {
     let dir = "/tmp/opencode/app";
     let fake = support::Fake::new(move |seen| match (seen.method.as_str(), seen.path.as_str()) {
         ("GET", "/api/location") => (200, support::location(dir)),
@@ -1052,6 +1076,7 @@ fn serve(providers: Value, models: Value) -> (support::Harness, opencode_util::t
         directory: dir.into(),
         roots: support::roots(support::home_paths(home.path()), "test"),
         route: Route::Home,
+        config: support::config(config),
         ..support::deps(Arc::new(fake))
     };
     let h = support::mount(100, 34, deps);

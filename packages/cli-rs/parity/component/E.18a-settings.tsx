@@ -36,6 +36,12 @@ registry.splice(
   registry.findIndex((experiment) => experiment.id === "new-designs"),
   1,
 )
+// The Rust-only model picker experiment (parity/deviations/E16-model-picker.md).
+registry.push({
+  id: "model-picker",
+  title: "Model picker",
+  description: "Try the model picker changes in progress, such as search by model ID and provider/model",
+})
 const experiments = {
   width: 80,
   height: 24,

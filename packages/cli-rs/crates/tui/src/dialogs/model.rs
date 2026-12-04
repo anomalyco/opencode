@@ -50,8 +50,13 @@ struct Catalog {
     recents: Vec<SelectOption<Model>>,
     /// Every row, in list order.
     rows: Vec<Row>,
-    /// The rows' titles and categories, prepared for search.
-    targets: fuzzy::Targets<2>,
+    /// The rows' titles and categories, prepared for search; with the `model-picker` experiment also their model and
+    /// provider IDs.
+    targets: fuzzy::Targets<4>,
+    /// The rows' provider names and IDs, for the left side of a `provider/model` search.
+    providers: fuzzy::Targets<2>,
+    /// The `model-picker` experiment is on.
+    experiment: bool,
     marker: Color,
 }
 
@@ -78,6 +83,11 @@ pub fn show(local: &Rc<Local>, integration: Option<String>) {
         return;
     }
     open(local, integration, String::new());
+}
+
+/// The options the model dialog lists for `query` when it opens now; for tests.
+pub fn options(local: &Local, query: &str) -> Vec<SelectOption<Model>> {
+    Catalog::new(local, None, &local.favorite(), Color::TRANSPARENT).options(query)
 }
 
 fn open(local: &Rc<Local>, integration: Option<String>, filter: String) {
@@ -250,22 +260,67 @@ impl Catalog {
             })
             .collect();
         sort_rows(&mut rows, connected);
-        let targets = fuzzy::Targets::new(&rows, |row| [Some(row.title.as_str()), row.category.as_deref()]);
-        Self { connected, sections, favorites: favorite_options, recents: recent_options, rows, targets, marker }
+        let experiment = local.experiment("model-picker");
+        let targets = fuzzy::Targets::new(&rows, |row| {
+            let ids = [row.value.model_id.as_str(), row.provider_id()].map(|id| experiment.then_some(id));
+            [Some(row.title.as_str()), row.category.as_deref(), ids[0], ids[1]]
+        });
+        let providers = fuzzy::Targets::new(&rows, |row| [Some(row.provider_name()), Some(row.provider_id())]);
+        Self {
+            connected,
+            sections,
+            favorites: favorite_options,
+            recents: recent_options,
+            rows,
+            targets,
+            providers,
+            experiment,
+            marker,
+        }
     }
 
+    /// The indexes of the rows matching `needle`, best first; equal scores keep list order, which is newest first per
+    /// provider. With the `model-picker` experiment, a search with `/` matches a model in either reading: the whole
+    /// search against its ID, which may hold a slash itself (`x-ai/grok-4.7` on OpenRouter), or the provider's name or
+    /// ID before the first `/` and the model's title or ID after it, where an empty side matches every row.
+    fn search(&self, needle: &str) -> Vec<usize> {
+        let scores = vec![std::cell::Cell::new(0.0_f64); self.rows.len()];
+        let keep = |index: usize, score: f64| {
+            scores[index].set(scores[index].get().max(score));
+            score
+        };
+        let go = |search: &str, score: &dyn Fn(&[f64; 4], f64, usize) -> f64| {
+            fuzzy::go_prepared(search, &self.targets, |keys, total, index| score(keys, total, index), 0.0, usize::MAX)
+        };
+        let mut matches = match needle.split_once('/').filter(|_| self.experiment) {
+            None => go(needle, &|_, total, index| keep(index, total)),
+            Some((provider, model)) => {
+                let mut found = go(needle, &|keys, _, index| keep(index, keys[2]));
+                let of_provider: HashSet<usize> = match provider.trim() {
+                    "" => (0..self.rows.len()).collect(),
+                    provider => fuzzy::go_prepared(provider, &self.providers, |_, score, _| score, 0.0, usize::MAX)
+                        .into_iter()
+                        .collect(),
+                };
+                found.extend(match model.trim() {
+                    "" => of_provider.into_iter().collect(),
+                    model => go(model, &|keys, _, index| {
+                        keep(index, if of_provider.contains(&index) { keys[0].max(keys[2]) } else { 0.0 })
+                    }),
+                });
+                found.sort_unstable();
+                found.dedup();
+                found
+            }
+        };
+        // fuzzysort returns equal scores in heap order.
+        matches.sort_by(|&a, &b| scores[b].get().total_cmp(&scores[a].get()).then(a.cmp(&b)));
+        matches
+    }
     fn options(&self, query: &str) -> Vec<SelectOption<Model>> {
         let needle = query.trim();
         if !needle.is_empty() {
-            let scores = vec![std::cell::Cell::new(0.0); self.rows.len()];
-            let record = |_: &[f64; 2], score: f64, index: usize| {
-                scores[index].set(score);
-                score
-            };
-            let mut matches = fuzzy::go_prepared(needle, &self.targets, record, 0.0, usize::MAX);
-            // fuzzysort returns equal scores in heap order; keep list order, which is newest first per provider.
-            matches.sort_by(|&a, &b| scores[b].get().total_cmp(&scores[a].get()).then(a.cmp(&b)));
-            let mut results: Vec<&Row> = matches.into_iter().map(|index| &self.rows[index]).collect();
+            let mut results: Vec<&Row> = self.search(needle).into_iter().map(|index| &self.rows[index]).collect();
             sort_rows(&mut results, false);
             results.sort_by_key(|row| !row.priority);
             return results

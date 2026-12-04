@@ -1,0 +1,18 @@
+# E16: the model picker experiment
+
+**TypeScript.** `DialogModel` searches each model's title and provider name with fuzzysort
+(`packages/tui/src/component/dialog-model.tsx:150-157`). The Experiments dialog lists no model picker experiment.
+
+**Rust.** The Rust-only experiment `model-picker` (`experimental["model-picker"]` in `cli.json`, listed in the
+Experiments dialog as "Model picker") changes the picker as follows. Off, the picker searches as in TypeScript, apart
+from E16-model-search-ties.
+
+1. Search by ID. The model ID and the provider ID are search keys next to the title and the provider name, so
+   `gpt-6.2-sol` finds GPT-6.2 Sol. A query with `/` matches a model in either reading: the whole query against the
+   model ID, which may hold a slash itself (`x-ai/grok` finds OpenRouter's `x-ai/grok-4.7`), or the provider's name or
+   ID with the part before the first `/` and the model's title or ID with the part after it (`openai/gpt` and
+   `openai/6.2`); an empty part matches every model.
+**Reason.** A person often knows a model by its ID or as `provider/model`, the form the CLI and config use, and today
+those queries find nothing. The rules sit behind one experiment so the lead can try them before they replace the
+TypeScript behaviour (`next/model-picker/plan.md`). `parity/component/E.18a-settings.tsx` records the Experiments
+dialog with the same registry as Rust, as it does for X02-new-designs-graduated.
