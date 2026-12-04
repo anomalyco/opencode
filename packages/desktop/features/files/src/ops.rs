@@ -312,7 +312,13 @@ pub fn ensure_file_loaded(host: &mut dyn FilesHost, session_id: &str, path: &str
     // can't play is read as any other file, and shows as the binary file it is. When a stale
     // reload arrives (e.g. a file changed while its session was off-screen), discard any prior
     // failed player or auth failure so a repaired/completed video retries cleanly.
-    if video::is_video(path) && host.files().reads.stale(session_id, path) {
+    let ticket_expired = host
+        .files()
+        .sessions
+        .get(session_id)
+        .and_then(|w| w.videos.get(path))
+        .is_some_and(video::FileVideo::ticket_expired);
+    if video::is_video(path) && (host.files().reads.stale(session_id, path) || ticket_expired) {
         let pane = host.files_mut();
         pane.forget_video_auth(session_id, path);
         if let Some(ws) = pane.sessions.get_mut(session_id) {
