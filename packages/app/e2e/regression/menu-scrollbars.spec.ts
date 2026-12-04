@@ -96,15 +96,18 @@ test("the permission dock shows a scrollbar while its command list overflows", a
       ],
     },
   })
+
   await page.goto(sessionHref(workspace.sessions[0]!.id))
   await expectSessionTitle(page, "Permission scrollbar")
 
   const list = page.locator('[data-component="dock-prompt"][data-kind="permission"] [data-slot="permission-patterns"]')
   await expect(list.locator("code")).toHaveCount(40)
+
   const size = await list.evaluate((element: HTMLElement) => ({
     overflow: element.scrollHeight > element.clientHeight,
     scrollbar: element.offsetWidth - element.clientWidth,
   }))
+
   expect(size.overflow).toBe(true)
   expect(size.scrollbar).toBeGreaterThan(0)
 })
