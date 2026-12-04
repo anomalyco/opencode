@@ -2407,54 +2407,62 @@ test("providers: a disconnect that finds no stored credentials keeps the provide
   await expect(disconnect).toBeVisible()
 })
 
-test("providers: a Console sign-in without Go or workspace connections lists its models at once", async ({
-  page,
-  context,
-}) => {
-  await context.route("https://auth.example.test/**", (route) => route.fulfill({ body: "Sign in" }))
-  const state = { authorized: false }
+// Console sends a workspace without balance or invoicing its priced `opencode` models disabled, so only free ones list.
+for (const models of [
+  { paid: { id: "paid", name: "Paid Model", cost: { input: 3 }, limit: { context: 200_000 } } },
+  { free: { id: "free", name: "Free Model", cost: { input: 0 }, limit: { context: 200_000 } } },
+]) {
+  const name = Object.values(models)[0].name
 
-  const { settings } = await open(page, {
-    // Only the workspace's own `opencode` provider, under a name that says nothing about the workspace.
-    provider: () =>
-      state.authorized
-        ? {
-            all: [
-              {
-                id: "opencode",
-                integrationID: "opencode",
-                name: "xyz",
-                models: { paid: { id: "paid", name: "Paid Model", cost: { input: 3 }, limit: { context: 200_000 } } },
-              },
-            ],
-            connected: ["opencode"],
-            default: {},
-          }
-        : NO_PROVIDER,
-    integrations: consoleIntegrations,
-    onIntegrationOAuth: () => ({ url: "https://auth.example.test/device?user_code=ABCD-EFGH" }),
-    onIntegrationOAuthStatus: () => {
-      state.authorized = true
+  test(`providers: a Console sign-in without Go or workspace connections lists ${name} at once`, async ({
+    page,
+    context,
+  }) => {
+    await context.route("https://auth.example.test/**", (route) => route.fulfill({ body: "Sign in" }))
+    const state = { authorized: false }
 
-      return "complete"
-    },
+    const { settings } = await open(page, {
+      // Only the workspace's own `opencode` provider, under a name that says nothing about the workspace.
+      provider: () =>
+        state.authorized
+          ? {
+              all: [
+                {
+                  id: "opencode",
+                  integrationID: "opencode",
+                  name: "xyz",
+                  models,
+                },
+              ],
+              connected: ["opencode"],
+              default: {},
+            }
+          : NO_PROVIDER,
+      integrations: consoleIntegrations,
+      onIntegrationOAuth: () => ({ url: "https://auth.example.test/device?user_code=ABCD-EFGH" }),
+      onIntegrationOAuthStatus: () => {
+        state.authorized = true
+
+        return "complete"
+      },
+    })
+
+    await settings.getByRole("tab", { name: "Providers", exact: true }).click()
+    await settings
+      .locator(".settings-provider-row")
+      .filter({ has: page.locator(".settings-provider-name", { hasText: /^OpenCode$/ }) })
+      .getByRole("button", { name: "Connect", exact: true })
+      .click()
+    const dialog = connectDialog(page)
+    const popup = page.waitForEvent("popup")
+    await dialog.getByRole("button", { name: "Sign in with OpenCode", exact: true }).click()
+    await popup
+
+    // It used to wait 10 seconds for a workspace it recognized by name, then say the models were still loading.
+    await expect(page.getByRole("option", { name, exact: true })).toBeVisible({ timeout: 3_000 })
+    await expect(page.getByText("Your models are still loading", { exact: false })).toHaveCount(0)
   })
-
-  await settings.getByRole("tab", { name: "Providers", exact: true }).click()
-  await settings
-    .locator(".settings-provider-row")
-    .filter({ has: page.locator(".settings-provider-name", { hasText: /^OpenCode$/ }) })
-    .getByRole("button", { name: "Connect", exact: true })
-    .click()
-  const dialog = connectDialog(page)
-  const popup = page.waitForEvent("popup")
-  await dialog.getByRole("button", { name: "Sign in with OpenCode", exact: true }).click()
-  await popup
-
-  // It used to wait 10 seconds for a workspace it recognized by name, then say the models were still loading.
-  await expect(page.getByRole("option", { name: "Paid Model", exact: true })).toBeVisible({ timeout: 3_000 })
-  await expect(page.getByText("Your models are still loading", { exact: false })).toHaveCount(0)
-})
+}
 
 test("providers: switching OpenCode accounts reads the catalog once", async ({ page }) => {
   const accounts = [
