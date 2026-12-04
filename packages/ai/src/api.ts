@@ -299,8 +299,8 @@ export interface CustomStreamOptions {
   /**
    * Sends one request through the request executor with the request's TLS, timeout and `fetch`, the caller's scoped
    * middleware and executor-wide middleware applied. Every HTTP request the API makes goes through it. A request to
-   * `baseURL`'s origin, or any request when there is none, also gets the request's `http.headers` (the provider's
-   * `headers` among them) under its own, and the provider's auth over both.
+   * `baseURL`'s origin also gets the request's `http.headers` (the provider's `headers` among them) under its own, and
+   * the provider's auth over both; with no `baseURL`, no request gets them.
    */
   readonly execute: (
     request: HttpClientRequest.HttpClientRequest,
@@ -560,12 +560,13 @@ const customTransport = (name: string, stream: StreamFunction): Transport<unknow
 })
 
 // Only the provider's own host gets its headers and credential, so a custom API that also fetches other URLs, such as
-// a media download, never sends them the key.
+// a media download, never sends them the key. Without a base URL there is no host to scope them to, so none is sent.
 const authorize = (prepared: CustomPrepared, request: LLMRequest, http: HttpClientRequest.HttpClientRequest) => {
   // `HttpClientRequest` types its method as `string`; every request it builds has a known one.
   if (
     !HttpMethod.isHttpMethod(http.method) ||
-    (prepared.baseURL !== undefined && URL.parse(http.url)?.origin !== URL.parse(prepared.baseURL)?.origin)
+    prepared.baseURL === undefined ||
+    URL.parse(http.url)?.origin !== URL.parse(prepared.baseURL)?.origin
   )
     return Effect.succeed(http)
   return Auth.toEffect(prepared.auth)({

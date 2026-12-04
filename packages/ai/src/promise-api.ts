@@ -12,8 +12,8 @@ export interface StreamOptions {
   /**
    * Sends one request like `fetch`, through the request executor: the request's TLS and timeout, the caller's
    * middleware and executor-wide middleware applied. Send every HTTP request the API makes through it. A request to
-   * `baseURL`'s origin, or any request when there is none, also gets the request's `http.headers` (the provider's
-   * `headers` among them) under its own, and the provider's auth over both.
+   * `baseURL`'s origin also gets the request's `http.headers` (the provider's `headers` among them) under its own, and
+   * the provider's auth over both; with no `baseURL`, no request gets them.
    */
   readonly fetch: (input: string | URL | Request, init?: RequestInit) => Promise<Response>
   /** Aborts when the call is interrupted or its events are no longer read. */

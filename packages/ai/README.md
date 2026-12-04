@@ -1980,7 +1980,7 @@ const local = Provider.make({
 const text = await ai.text({ model: local({ apiKey: false }).model("llama-3.3-70b"), prompt: "Hello" })
 ```
 
-`Api.make({ name, kind: "language", stream })` defines an API from one function. From `@opencode/ai`, `stream` is an async generator of `StreamEvent`s ending in a `finish`, given a `fetch` that sends through the request executor (timeout, TLS and middleware applied), an abort `signal` and the provider's `baseURL`; a thrown `AIError` fails the call as is. From `@opencode/ai/effect`, `stream` returns a `Stream` and gets an Effect `execute`. Requests to the `baseURL`'s origin, or every request when the provider sets no `baseURL`, carry the provider's `headers` and credential like a built-in API's; other hosts get neither.
+`Api.make({ name, kind: "language", stream })` defines an API from one function. From `@opencode/ai`, `stream` is an async generator of `StreamEvent`s ending in a `finish`, given a `fetch` that sends through the request executor (timeout, TLS and middleware applied), an abort `signal` and the provider's `baseURL`; a thrown `AIError` fails the call as is. From `@opencode/ai/effect`, `stream` returns a `Stream` and gets an Effect `execute`. Requests to the `baseURL`'s origin carry the provider's `headers` and credential like a built-in API's; other hosts get neither, and without a `baseURL` no request does.
 
 ```ts
 import { ai, Api, Provider, StreamEvent } from "@opencode/ai"

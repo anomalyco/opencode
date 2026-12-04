@@ -281,6 +281,39 @@ describe("Api.make on a provider", () => {
     }),
   )
 
+  it.effect("sends a custom API's requests without auth or headers when the provider has no base URL", () =>
+    Effect.gen(function* () {
+      const unscoped = Provider.make({
+        id: "unscoped",
+        auth: Provider.apiKey("UNSCOPED_API_KEY"),
+        apis: {
+          language: Api.make({
+            name: "unscoped",
+            kind: "language",
+            stream: (_request, _model, options) =>
+              Stream.unwrap(
+                options
+                  .execute(HttpClientRequest.get("https://unscoped.test/answer"))
+                  .pipe(Effect.as(Stream.make(StreamEvent.finish({ reason: "stop" })))),
+              ),
+          }),
+        },
+      })
+      const calls: Array<Call> = []
+      yield* ai
+        .text({ model: unscoped({ apiKey: "secret", headers: { "x-custom": "1" } }).model("m"), prompt: "hi" })
+        .pipe(
+          Effect.exit,
+          Effect.provide(
+            dynamicResponse((input) => observe(calls, input).pipe(Effect.map(({ call }) => input.respond(call.url)))),
+          ),
+        )
+      expect(calls.map((call) => [call.url, call.headers.get("authorization"), call.headers.get("x-custom")])).toEqual([
+        ["https://unscoped.test/answer", null, null],
+      ])
+    }),
+  )
+
   it.effect("resolves a custom API with no base URL", () =>
     Effect.gen(function* () {
       const keyless = Provider.make({
