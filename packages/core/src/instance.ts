@@ -6,6 +6,7 @@ import { AISDK } from "./aisdk.js"
 import { Model } from "./model.js"
 import { Provider } from "./provider.js"
 import { Command } from "./command.js"
+import { CodeModeSnapshotSweep } from "./codemode/snapshot-sweep.js"
 import { Config } from "./config.js"
 import { Flag } from "./flag.js"
 import { LayerNode } from "@opencode/util/effect/layer-node"
@@ -100,6 +101,7 @@ const nodes = [
   Mcp.node,
   Permission.node,
   Tool.node,
+  CodeModeSnapshotSweep.node,
   ToolOutput.node,
   Image.node,
   SkillInstructions.node,
